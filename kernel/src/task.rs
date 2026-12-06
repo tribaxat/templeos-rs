@@ -1,0 +1,844 @@
+//! Tasks, the cooperative scheduler and exceptions.
+//! Originals: `Kernel/Sched.HC` (context switch, `Yield`, the task queue), `Kernel/KTask.HC`
+//! (`TaskInit`, `Spawn`, `Exit`, `TaskEnd`), `Kernel/KExcept.HC`, `Kernel/KMisc.HC:142-157`
+//! (`Sleep`), `Kernel/KStart64.HC:3-40` and `Kernel/MultiProc.HC:116` (Adam and core 0).
+//!
+//! Left out until their users exist: the breakpoint patching in the context switch and
+//! `Exit`'s debugger branch (phase 5), the `<CTRL-ALT-...>` handling in the scheduler and
+//! the window, focus, drive and job parts of `TaskEnd` (phase 4).
+use crate::{console, cpu, mem, print, timer};
+use core::arch::{asm, global_asm};
+use core::mem::{offset_of, size_of};
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
+use klib::hc::*;
+use klib::que::{bt, lbtr, lbts, que_init, que_ins, que_rem};
+use x86_64::instructions::interrupts::{self, without_interrupts};
+
+/// `adam_task` and core 0's `CCPU`. Both come from the code heap, which lies below 2 GB
+/// as `TaskValidate` and 32-bit addresses in compiled code need.
+static mut ADAM: *mut CTask = null_mut();
+static mut CPU0: *mut CCPU = null_mut();
+/// `CSysFixedArea.init_fpu_mmx`: the FXSAVE image every task starts with.
+#[repr(align(16))]
+struct Fpu([u8; size_of::<CFPU>()]);
+static mut INIT_FPU: Fpu = Fpu([0; size_of::<CFPU>()]);
+/// `sys_semas`: one lock word per cache line. `Yield` reads `SEMA_SINGLE_USER`.
+pub static mut SYS_SEMAS: [[u64; DFT_CACHE_LINE_WIDTH as usize / 8]; SEMA_SEMAS_NUM as usize] =
+    [[0; DFT_CACHE_LINE_WIDTH as usize / 8]; SEMA_SEMAS_NUM as usize];
+/// `sys_num_spawned_tasks`.
+static mut NUM_SPAWNED: i64 = 0;
+static STARTED: AtomicBool = AtomicBool::new(false);
+/// `DYING_JIFFIES` (`KernelA.HH:3264`): how long a dead task's memory is kept.
+const DYING_JIFFIES: i64 = JIFFY_FREQ / 5;
+const FS_BASE_MSR: u32 = 0xC000_0100;
+
+// The context switch pushes and pops the registers straight into the `CTask`.
+const _: () = assert!(offset_of!(CTask, r15) - offset_of!(CTask, rcx) == 12 * 8);
+
+global_asm!(
+    r#"
+// rax = the new FS base. Keeps every other register.
+set_fs_base:
+    push rcx
+    push rdx
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, {FS_BASE_MSR}
+    wrmsr
+    pop rdx
+    pop rcx
+    ret
+
+// TASK_CONTEXT_SAVE (Sched.HC:53). Out: rsi = Fs. Interrupts are off.
+task_context_save:
+    push rsi
+    pushfq
+    mov rsi, fs:[{addr}]
+    pop qword ptr [rsi + {rflags}]
+    pop qword ptr [rsi + {rsi_}]
+    mov [rsi + {rax_}], rax
+    mov rax, rsp                    // push onto the task structure, as the original does
+    lea rsp, [rsi + {r15} + 8]
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rdi
+    push rbp
+    push rbx
+    push rdx
+    push rcx
+    mov rsp, rax
+    mov rax, [rsi + {fpu_mmx}]
+    fxsave64 [rax]
+    ret
+
+// _TASK_CONTEXT_RESTORE (Sched.HC:92): resumes the task Fs.
+task_context_restore:
+    inc qword ptr gs:[{cpu_swap_cnter}]
+    mov rsi, fs:[{addr}]
+    bt dword ptr [rsi + {rflags}], 9
+    jnc 2f
+    bts dword ptr gs:[{cpu_flags}], {RAN_A_TASK}
+2:  inc qword ptr [rsi + {swap_cnter}]
+    mov rax, [rsi + {fpu_mmx}]
+    fxrstor64 [rax]
+    mov rax, rsp
+    lea rsp, [rsi + {rcx_}]
+    pop rcx
+    pop rdx
+    pop rbx
+    pop rbp
+    pop rdi
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    mov rsp, rax
+    mov rax, [rsi + {rax_}]
+    push 0x60                       // CGDT.ds
+    push qword ptr [rsi + {rsp_}]
+    push qword ptr [rsi + {rflags}]
+    push 0x40                       // CGDT.cs64
+    push qword ptr [rsi + {rip}]
+    mov rsi, [rsi + {rsi_}]
+    iretq
+
+// END_RSI_TASK and _TASK_END_NOW (Sched.HC:140). The stack is given up, so it is only aligned.
+end_rsi_task:
+    mov rax, rsi
+    call set_fs_base
+    .global task_end_now
+task_end_now:
+    and rsp, -16
+    cld
+    call {task_end}
+    mov rsi, rax
+    call set_fs_base
+    jmp restore_rsi_task
+
+// _YIELD (Sched.HC:150). Rust calls it as a function without arguments.
+    .global task_yield
+task_yield:
+    pushfq
+    test byte ptr [rip + {semas} + {SINGLE_USER}], 1
+    jz 2f
+    popfq                           // single user: the task is not changed
+    ret
+2:  cli
+    call task_context_save
+    lea rbx, [rip + 9f]
+    mov [rsi + {rip}], rbx
+    pop qword ptr [rsi + {rflags}]
+    mov [rsi + {rsp_}], rsp
+    mov rsi, [rsi + {next_task}]
+
+// RESTORE_RSI_TASK (Sched.HC:166): runs the first ready task from rsi on.
+restore_rsi_task:
+    bt qword ptr [rsi + {task_flags}], {KILL_TASK}
+    jc end_rsi_task
+    test qword ptr [rsi + {task_flags}], {WAITING}
+    jnz 4f
+    mov rax, [rip + {cnts}]         // cnts.jiffies
+    cmp [rsi + {wake_jiffy}], rax
+    jg 4f
+    mov rax, rsi
+    call set_fs_base
+    jmp task_context_restore
+4:  mov rsi, [rsi + {next_task}]
+    cmp gs:[{seth_task}], rsi
+    jne restore_rsi_task
+    btr dword ptr gs:[{cpu_flags}], {RAN_A_TASK}
+    jc restore_rsi_task             // a task ran, so interrupts had their chance
+    mov rax, gs:[{idle_task}]       // nothing is ready: wait for an interrupt as the idle task
+    mov rsp, [rax + {stk}]
+    add rsp, {IDLE_STK_TOP}
+    call set_fs_base
+    sti
+    hlt
+    cli
+restore_seth_task_if_ready:
+    mov rsi, gs:[{seth_task}]
+    jmp restore_rsi_task
+9:  ret
+
+// Where a task's entry function returns to. The return leaves the stack 8 bytes off what
+// Rust expects at a function's start.
+    .global task_return
+task_return:
+    and rsp, -16
+    call {exit}
+
+// IRQ_TIMER (KInts.HC:15): the tick. It saves the task and goes back through the
+// scheduler, which ends a task that was told to die and skips one that began to wait.
+    .global irq_timer
+irq_timer:
+    call task_context_save
+    cld
+    mov rax, [rsp]
+    mov [rsi + {rip}], rax
+    mov rax, [rsp + 16]
+    mov [rsi + {rflags}], rax
+    mov rax, [rsp + 24]
+    mov [rsi + {rsp_}], rax
+    mov rdi, gs:[{cpu_addr}]
+    lock inc qword ptr [rdi + {total_jiffies}]
+    bt qword ptr [rsi + {task_flags}], {IDLE}
+    jnc 2f
+    lock inc qword ptr [rdi + {idle_pt_hits}]
+2:  mov rbx, rsi
+    and rsp, -16
+    call {tick}
+    mov rsi, rbx
+    cmp rsi, gs:[{idle_task}]
+    je restore_seth_task_if_ready
+    jmp restore_rsi_task
+
+// The try block of Rust code. rdi = function, rsi = its argument. Returns 0 if the
+// function returned and 1 if it threw. It does what compiled HolyC does around `try`:
+// `SysTry` with a catch handler and a continuation, then `SysUntry` (KExcept.HC:66).
+    .global sys_try_call
+sys_try_call:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    call {try_new}
+    lea rcx, [rip + 7f]
+    mov [rax + {hndlr_catch}], rcx
+    lea rcx, [rip + 8f]
+    mov [rax + {hndlr_untry}], rcx
+    mov [rax + {e_rsp}], rsp
+    mov [rax + {e_rbp}], rbp
+    pushfq
+    pop qword ptr [rax + {e_rflags}]
+    mov rdi, r13
+    call r12
+    call {sys_untry}
+    xor eax, eax
+6:  add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+7:  mov rax, fs:[{addr}]            // the catch handler: it runs on the thrower's stack
+    mov byte ptr [rax + {catch_except}], 1
+    ret
+8:  call {sys_untry}                // the continuation: rsp and rbp are the try's again
+    mov eax, 1
+    jmp 6b
+
+// TestExcept and TakeExcept (KExcept.HC:3-24) for the frame in rdi: calls its catch
+// handler with the registers of its try. Returns if the handler did not catch;
+// otherwise continues behind the try and never returns.
+    .global except_dispatch
+except_dispatch:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax, rdi
+    mov rbp, [rax + {e_rbp}]
+    mov rsi, [rax + {e_rsi}]
+    mov rdi, [rax + {e_rdi}]
+    mov r10, [rax + {e_r10}]
+    mov r11, [rax + {e_r11}]
+    mov r12, [rax + {e_r12}]
+    mov r13, [rax + {e_r13}]
+    mov r14, [rax + {e_r14}]
+    mov r15, [rax + {e_r15}]
+    push qword ptr [rax + {e_rflags}]
+    popfq
+    call [rax + {hndlr_catch}]
+    mov rax, fs:[{addr}]
+    cmp byte ptr [rax + {catch_except}], 0
+    jne 2f
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+2:  mov rax, [rax + {last_except}]
+    mov rsp, [rax + {e_rsp}]
+    jmp [rax + {hndlr_untry}]
+"#,
+    FS_BASE_MSR = const FS_BASE_MSR,
+    addr = const offset_of!(CTask, addr),
+    rflags = const offset_of!(CTask, rflags),
+    rip = const offset_of!(CTask, rip),
+    rsp_ = const offset_of!(CTask, rsp),
+    rsi_ = const offset_of!(CTask, rsi),
+    rax_ = const offset_of!(CTask, rax),
+    rcx_ = const offset_of!(CTask, rcx),
+    r15 = const offset_of!(CTask, r15),
+    fpu_mmx = const offset_of!(CTask, fpu_mmx),
+    swap_cnter = const offset_of!(CTask, swap_cnter),
+    next_task = const offset_of!(CTask, next_task),
+    task_flags = const offset_of!(CTask, task_flags),
+    wake_jiffy = const offset_of!(CTask, wake_jiffy),
+    stk = const offset_of!(CTask, stk),
+    catch_except = const offset_of!(CTask, catch_except),
+    last_except = const offset_of!(CTask, last_except),
+    KILL_TASK = const TASKf_KILL_TASK,
+    IDLE = const TASKf_IDLE,
+    WAITING = const 1 << TASKf_AWAITING_MSG | 1 << TASKf_SUSPENDED,
+    IDLE_STK_TOP = const MEM_DFT_STK as usize + offset_of!(CTaskStk, stk_base),
+    cpu_addr = const offset_of!(CCPU, addr),
+    cpu_flags = const offset_of!(CCPU, cpu_flags),
+    cpu_swap_cnter = const offset_of!(CCPU, swap_cnter),
+    seth_task = const offset_of!(CCPU, seth_task),
+    idle_task = const offset_of!(CCPU, idle_task),
+    total_jiffies = const offset_of!(CCPU, total_jiffies),
+    idle_pt_hits = const offset_of!(CCPU, idle_pt_hits),
+    RAN_A_TASK = const CPUf_RAN_A_TASK,
+    hndlr_catch = const offset_of!(CExcept, hndlr_catch),
+    hndlr_untry = const offset_of!(CExcept, hndlr_untry),
+    e_rsp = const offset_of!(CExcept, rsp),
+    e_rbp = const offset_of!(CExcept, rbp),
+    e_rflags = const offset_of!(CExcept, rflags),
+    e_rsi = const offset_of!(CExcept, rsi),
+    e_rdi = const offset_of!(CExcept, rdi),
+    e_r10 = const offset_of!(CExcept, r10),
+    e_r11 = const offset_of!(CExcept, r11),
+    e_r12 = const offset_of!(CExcept, r12),
+    e_r13 = const offset_of!(CExcept, r13),
+    e_r14 = const offset_of!(CExcept, r14),
+    e_r15 = const offset_of!(CExcept, r15),
+    SINGLE_USER = const SEMA_SINGLE_USER * DFT_CACHE_LINE_WIDTH,
+    semas = sym SYS_SEMAS,
+    cnts = sym timer::CNTS,
+    tick = sym timer::tick,
+    exit = sym exit,
+    task_end = sym task_end,
+    try_new = sym try_new,
+    sys_untry = sym sys_untry,
+);
+
+unsafe extern "sysv64" {
+    fn task_yield();
+    fn irq_timer();
+    fn task_end_now() -> !;
+    fn task_return() -> !;
+    fn sys_try_call(f: extern "sysv64" fn(*mut u8), data: *mut u8) -> u64;
+    fn except_dispatch(e: *mut CExcept);
+}
+
+/// True from the moment `Fs` is a task, so that `throw` has a chain to walk.
+pub fn started() -> bool {
+    STARTED.load(Ordering::Relaxed)
+}
+
+/// `adam_task`.
+pub fn adam() -> *mut CTask {
+    // SAFETY: written once by `init`.
+    unsafe { (&raw const ADAM).read() }
+}
+
+/// `TaskInit` (`KTask.HC:190`) for a task whose heaps `HeapCtrlInit` has just set up, which
+/// is why the original's first lines, which empty the heaps' block queues, are not here.
+fn task_init(task: *mut CTask, stk_size: i64) {
+    // SAFETY: `task` is a zeroed `CTask` with heaps; every member is written by value.
+    unsafe {
+        (*task).addr = task;
+        (*task).next_task = task;
+        (*task).last_task = task;
+        (*task).next_input_filter_task = task;
+        (*task).last_input_filter_task = task;
+        let num = &raw mut NUM_SPAWNED;
+        (*task).task_num = *num;
+        *num += 1;
+        (*task).rflags = RFLAGG_NORMAL;
+        (*task).win_inhibit = WIG_TASK_DFT as u32;
+        // An empty ring of children: the head is where a child's sibling links would be.
+        let children = (&raw mut (*task).next_child_task)
+            .byte_sub(offset_of!(CTask, next_sibling_task))
+            .cast();
+        (*task).next_child_task = children;
+        (*task).last_child_task = children;
+        que_init(&raw mut (*task).srv_ctrl.next_waiting); // JobCtrlInit (Job.HC:18)
+        que_init(&raw mut (*task).srv_ctrl.next_done);
+        que_init(&raw mut (*task).next_cc);
+        que_init(&raw mut (*task).next_except);
+        que_init(&raw mut (*task).next_ctrl);
+        que_init(&raw mut (*task).next_ode);
+
+        let heap = (*task).data_heap;
+        let fpu = mem::malloc_aligned(size_of::<CFPU>() as i64, 16, heap);
+        fpu.copy_from_nonoverlapping((&raw const INIT_FPU.0).cast(), size_of::<CFPU>());
+        (*task).fpu_mmx = fpu.cast();
+        let table = without_interrupts(|| klib::hash::hash_table_new(TASK_HASH_TABLE_SIZE, heap));
+        (*task).hash_table = mem::must(table);
+
+        // TaskStkNew (KTask.HC:104)
+        let base = offset_of!(CTaskStk, stk_base) as i64;
+        let size = if stk_size == 0 { MEM_DFT_STK } else { stk_size };
+        let stk = mem::malloc(size + base, heap) as *mut CTaskStk;
+        (*stk).next_stk = null_mut();
+        (*stk).stk_ptr = 0;
+        (*stk).stk_size = mem::msize(stk.cast()) - base;
+        (*task).stk = stk;
+        (*task).rsp = stk as i64 + base + (*stk).stk_size;
+
+        let text = &raw const console::TEXT;
+        (*task).text_attr = (WHITE << 4 | BLUE) as u8;
+        // `DrvTextAttrGet(':')` without drives (BlkDev/DskDrv.HC:328); drives are step 4.5.
+        (*task).border_attr = (BLACK << 4 | WHITE) as u8;
+        (*task).win_left = 1;
+        (*task).win_right = (*text).cols - 2;
+        (*task).win_top = 13;
+        (*task).win_bottom = (*text).rows - 2;
+        (*task).cur_dir = mem::must(without_interrupts(|| klib::mem::str_new(b"/Home", heap)));
+        // Seed(,task) (KMathB.HC:147)
+        let (mut seed, mut flags) = ((*task).rand_seed, (*task).task_flags);
+        klib::math::seed(
+            &mut seed,
+            &mut flags,
+            0,
+            core::arch::x86_64::_rdtsc() as i64,
+        );
+        ((*task).rand_seed, (*task).task_flags) = (seed, flags);
+    }
+}
+
+/// `TaskQueIns` (`Sched.HC:258`): puts `task` in the run queue before `pred`.
+fn task_que_ins(task: *mut CTask, pred: *mut CTask) {
+    // SAFETY: both are tasks; interrupts are off, so the scheduler sees whole links.
+    without_interrupts(|| unsafe {
+        let last = (*pred).last_task;
+        (*last).next_task = task;
+        (*pred).last_task = task;
+        (*task).last_task = last;
+        (*task).next_task = pred;
+    })
+}
+
+/// `TaskQueInsChild` (`Sched.HC:284`): makes `task` the last child of its parent.
+fn task_que_ins_child(task: *mut CTask) {
+    // SAFETY: as in `task_que_ins`; the parent's child ring was set up by `task_init`.
+    without_interrupts(|| unsafe {
+        let pred = (*(*task).parent_task).last_child_task;
+        let last = (*pred).last_sibling_task;
+        (*last).next_sibling_task = task;
+        (*pred).last_sibling_task = task;
+        (*task).last_sibling_task = last;
+        (*task).next_sibling_task = pred;
+    })
+}
+
+/// A heap control for `task` on `pool` (`HeapCtrlInit`, `Mem/HeapCtrl.HC:1`).
+fn heap_new(task: *mut CTask, pool: *mut CBlkPool) -> *mut CHeapCtrl {
+    let hc = mem::calloc(size_of::<CHeapCtrl>() as i64, mem::adam_heaps().1).cast();
+    // SAFETY: `hc` is zeroed and writable; the pool is one of the two system pools.
+    unsafe { klib::mem::heap_ctrl_init(hc, task, pool) };
+    hc
+}
+
+/// `Spawn` (`KTask.HC:242`) on this core. `entry` is where the task starts; the idle task
+/// has none. It gets `data` in rdi and, as HolyC code expects it, on the stack, and returns to `Exit`.
+/// A null `parent` is the core's first task. A task that is not queued never runs.
+pub fn spawn(
+    entry: Option<extern "sysv64" fn(*mut u8)>,
+    data: *mut u8,
+    name: &[u8],
+    parent: *mut CTask,
+    stk_size: i64,
+    queue: bool,
+) -> *mut CTask {
+    // SAFETY: the new task is ours until it is queued; every member is written by value.
+    unsafe {
+        let task = mem::calloc(size_of::<CTask>() as i64, (*adam()).code_heap) as *mut CTask;
+        (*task).task_signature = TASK_SIGNATURE_VAL as u32;
+        let parent = if parent.is_null() {
+            (*cpu::gs()).seth_task
+        } else {
+            parent
+        };
+        (*task).parent_task = parent;
+        (*task).gs = (*parent).gs;
+        (*task).code_heap = heap_new(task, &raw mut mem::CODE_BP);
+        let data_bp = (&raw const mem::DATA_BP).read();
+        (*task).data_heap = if data_bp.is_null() {
+            (*task).code_heap
+        } else {
+            heap_new(task, data_bp)
+        };
+        task_init(task, stk_size);
+        (*task).rip = entry.map_or(0, |f| f as usize as i64);
+        (*task).rdi = data as i64;
+        // Rust code needs the stack 16-byte aligned before the call that the return address
+        // stands for, so the argument is pushed a second time when that takes it.
+        let mut rsp = (*task).rsp as *mut u64;
+        for _ in 0..2 - (rsp as usize / 8) % 2 {
+            rsp = rsp.sub(1);
+            rsp.write(data as u64);
+        }
+        rsp = rsp.sub(1);
+        rsp.write(task_return as unsafe extern "sysv64" fn() -> ! as usize as u64);
+        (*task).rsp = rsp as i64;
+        (*(*task).hash_table).next = (*parent).hash_table;
+        let name = &name[..name.len().min(TASK_NAME_LEN as usize - 1)];
+        (&raw mut (*task).task_name)
+            .cast::<u8>()
+            .copy_from(name.as_ptr(), name.len());
+        (&raw mut (*task).task_title)
+            .cast::<u8>()
+            .copy_from(name.as_ptr(), name.len());
+        (*task).title_src = TTS_TASK_NAME as u8;
+        if queue {
+            without_interrupts(|| {
+                task_que_ins_child(task);
+                task_que_ins(task, cpu::fs());
+            });
+        }
+        task
+    }
+}
+
+/// Makes the Adam task and core 0's structure, as `KStart64.HC:3-40`, `KMain.HC:139-150`
+/// and `Core0Init` (`MultiProc.HC:354`) do, and points the timer interrupt at the
+/// scheduler. The caller is Adam from here on, still on the firmware's stack.
+pub fn init() {
+    let (code_heap, data_heap) = mem::adam_heaps();
+    // SAFETY: runs once on the boot core with interrupts off, after `mem::init`.
+    unsafe {
+        asm!("fninit", "fxsave64 [{}]", in(reg) &raw mut INIT_FPU, options(nostack));
+        // SSE starts with every exception masked.
+        (&raw mut INIT_FPU).cast::<u32>().byte_add(24).write(0x1F80);
+
+        let c = mem::calloc(size_of::<CCPU>() as i64, code_heap) as *mut CCPU;
+        let task = mem::calloc(size_of::<CTask>() as i64, code_heap) as *mut CTask;
+        (*c).addr = c; // CPUStructInit (MultiProc.HC:116)
+        (*c).idle_factor = 0.01;
+        que_init(&raw mut (*c).next_dying);
+        (*c).seth_task = task;
+        cpu::set_gs_base(c);
+
+        (*code_heap).mem_task = task;
+        (*data_heap).mem_task = task;
+        ((*task).code_heap, (*task).data_heap) = (code_heap, data_heap);
+        (*task).task_signature = TASK_SIGNATURE_VAL as u32;
+        (*task).gs = c;
+        task_init(task, MEM_ADAM_STK);
+        cpu::set_fs_base(task);
+        let name = b"Adam Task CPU00";
+        (&raw mut (*task).task_name)
+            .cast::<u8>()
+            .copy_from(name.as_ptr(), name.len());
+        (&raw mut (*task).task_title)
+            .cast::<u8>()
+            .copy_from(name.as_ptr(), name.len());
+        (*task).title_src = TTS_TASK_NAME as u8;
+        (*task).win_top += 1;
+        (&raw mut ADAM).write(task);
+        (&raw mut CPU0).write(c);
+        STARTED.store(true, Ordering::Relaxed);
+
+        // The idle task only lends its stack and its `CTask` to the halt in the scheduler.
+        let idle = spawn(None, null_mut(), b"Idle Task", task, 0, false);
+        lbts(&raw mut (*idle).task_flags, TASKf_IDLE);
+        (*c).idle_task = idle;
+    }
+    cpu::set_gate(
+        I_TIMER as u8,
+        irq_timer as unsafe extern "sysv64" fn() as usize as u64,
+        0,
+    );
+}
+
+/// Leaves the firmware's stack for Adam's and calls `f` there (`KStart64.HC:37`).
+pub fn run_on_adam_stack(f: extern "sysv64" fn() -> !) -> ! {
+    // SAFETY: Adam's stack is unused and its top is 8-byte aligned; nothing of the old
+    // stack is used again.
+    unsafe {
+        asm!("mov rsp, {sp}", "xor ebp, ebp", "call {f}", "ud2",
+            sp = in(reg) (*adam()).rsp & !15, f = in(reg) f, options(noreturn))
+    }
+}
+
+/// `Yield`: lets the other tasks run.
+pub fn yield_now() {
+    // SAFETY: `Fs` is a queued task; the scheduler restores every register.
+    unsafe { task_yield() }
+}
+
+/// `SleepUntil` (`KMisc.HC:142`).
+pub fn sleep_until(wake_jiffy: i64) {
+    let task = cpu::fs();
+    // SAFETY: `Fs` is the running task.
+    unsafe {
+        let old_idle = lbts(&raw mut (*task).task_flags, TASKf_IDLE);
+        (*task).wake_jiffy = wake_jiffy;
+        yield_now();
+        if !old_idle {
+            lbtr(&raw mut (*task).task_flags, TASKf_IDLE);
+        }
+    }
+}
+
+/// `Sleep` (`KMisc.HC:150`).
+pub fn sleep(ms: i64) {
+    if ms == 0 {
+        yield_now()
+    } else {
+        sleep_until(timer::jiffies() + ms * JIFFY_FREQ / 1000)
+    }
+}
+
+/// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
+pub extern "sysv64" fn exit() -> ! {
+    interrupts::disable();
+    // SAFETY: `Fs` is the running task; `task_end_now` gives up this stack.
+    unsafe {
+        lbts(&raw mut (*cpu::fs()).task_flags, TASKf_KILL_TASK);
+        task_end_now()
+    }
+}
+
+/// `TaskValidate` (`KTask.HC:22`).
+pub fn task_validate(task: *mut CTask) -> bool {
+    // SAFETY: an address in the low 2 GB is identity-mapped, so the two members can be read.
+    (1..=i32::MAX as usize).contains(&(task as usize))
+        && unsafe { (*task).addr == task && (*task).task_signature == TASK_SIGNATURE_VAL as u32 }
+}
+
+/// `Kill` (`KTask.HC:48`) without the break variant: tells the scheduler to end `task`.
+pub fn kill(task: *mut CTask, wait: bool) -> bool {
+    // SAFETY: the task is validated before each use.
+    unsafe {
+        if !task_validate(task) || task == (*cpu::gs()).seth_task {
+            return false;
+        }
+        lbts(&raw mut (*task).task_flags, TASKf_KILL_TASK);
+        while wait && task_validate(task) && bt(&raw const (*task).task_flags, TASKf_KILL_TASK) {
+            yield_now();
+        }
+    }
+    true
+}
+
+/// `Suspend` (`KTask.HC:78`): the scheduler skips a suspended task. Returns the old state.
+pub fn suspend(task: *mut CTask, state: bool) -> bool {
+    // SAFETY: the task is validated first; interrupts are off in between.
+    without_interrupts(|| unsafe {
+        if !task_validate(task) {
+            false
+        } else if state {
+            lbts(&raw mut (*task).task_flags, TASKf_SUSPENDED)
+        } else {
+            lbtr(&raw mut (*task).task_flags, TASKf_SUSPENDED)
+        }
+    })
+}
+
+/// `TaskRstAwaitingMsg` (`Job.HC:25`): wakes a task that waits for a message, and its pop-ups.
+pub fn task_rst_awaiting_msg(mut task: *mut CTask) {
+    // SAFETY: each task is validated before use.
+    without_interrupts(|| unsafe {
+        while task_validate(task) {
+            lbtr(&raw mut (*task).task_flags, TASKf_AWAITING_MSG);
+            task = (*task).popup_task;
+        }
+    })
+}
+
+/// `TaskEnd` (`KTask.HC:442`): takes the task `Fs` out of the queues and returns the task
+/// to run next. Called by the scheduler with interrupts off.
+extern "sysv64" fn task_end() -> *mut CTask {
+    let task = cpu::fs();
+    // SAFETY: `Fs` is a valid task and its rings are well formed; interrupts are off.
+    unsafe {
+        if (*task).task_end_cb != 0 {
+            (*task).wake_jiffy = 0;
+            lbtr(&raw mut (*task).task_flags, TASKf_KILL_TASK);
+            task_rst_awaiting_msg(task);
+            suspend(task, false);
+            (*task).rip = (*task).task_end_cb as i64;
+            (*task).task_end_cb = 0;
+            return task;
+        }
+        let parent = (*task).parent_task;
+        if !parent.is_null() && (*parent).popup_task == task {
+            (*parent).popup_task = null_mut();
+            kill(parent, false);
+            return parent;
+        }
+        // A task with children dies after them.
+        let children: *mut CTask = (&raw mut (*task).next_child_task)
+            .byte_sub(offset_of!(CTask, next_sibling_task))
+            .cast();
+        let mut child = (*children).next_sibling_task;
+        if child != children {
+            while child != children {
+                lbts(&raw mut (*child).task_flags, TASKf_KILL_TASK);
+                child = (*child).next_sibling_task;
+            }
+            return (*task).next_task;
+        }
+        while lbts(&raw mut (*task).task_flags, TASKf_TASK_LOCK) {
+            core::hint::spin_loop();
+        }
+        (*task).task_signature = 0;
+        (*task).win_inhibit = 0;
+        let (next, last) = (
+            (*task).next_input_filter_task,
+            (*task).last_input_filter_task,
+        );
+        (*last).next_input_filter_task = next;
+        (*next).last_input_filter_task = last;
+        let (next, last) = ((*task).next_sibling_task, (*task).last_sibling_task);
+        (*last).next_sibling_task = next;
+        (*next).last_sibling_task = last;
+        let (next, last) = ((*task).next_task, (*task).last_task);
+        (*last).next_task = next; // TaskQueRem (Sched.HC:272)
+        (*next).last_task = last;
+        lbtr(&raw mut (*task).task_flags, TASKf_TASK_LOCK);
+
+        // The memory is freed later, in case a pointer to the task lingers.
+        (*task).wake_jiffy = timer::jiffies() + DYING_JIFFIES;
+        let c = cpu::gs();
+        while lbts(&raw mut (*c).cpu_flags, CPUf_DYING_TASK_QUE) {
+            core::hint::spin_loop();
+        }
+        que_ins(task, (*c).last_dying);
+        lbtr(&raw mut (*c).cpu_flags, CPUf_DYING_TASK_QUE);
+        next
+    }
+}
+
+/// `TaskKillDying` (`KTask.HC:528`): frees the tasks that died more than `DYING_JIFFIES` ago.
+pub fn task_kill_dying() {
+    let (c, now) = (cpu::gs(), timer::jiffies());
+    // SAFETY: the dying queue holds whole `CTask`s that nothing else refers to. Interrupts
+    // are off while the queue is locked: `task_end` waits for the lock with interrupts
+    // off, and on one core nobody could release it then.
+    without_interrupts(|| unsafe {
+        if (*c).kill_jiffy >= now {
+            return;
+        }
+        while lbts(&raw mut (*c).cpu_flags, CPUf_DYING_TASK_QUE) {
+            core::hint::spin_loop();
+        }
+        let head: *mut CTaskDying = (&raw mut (*c).next_dying).cast();
+        let mut task = (*c).next_dying;
+        while task != head && (*task).wake_jiffy < now {
+            let next = (*task).next.cast();
+            que_rem(task);
+            let dead = task as *mut CTask; // TaskDel (KTask.HC:434)
+            let (code_heap, data_heap) = ((*dead).code_heap, (*dead).data_heap);
+            mem::heap_ctrl_del(code_heap);
+            if data_heap != code_heap {
+                mem::heap_ctrl_del(data_heap);
+            }
+            mem::free(dead.cast());
+            task = next;
+        }
+        lbtr(&raw mut (*c).cpu_flags, CPUf_DYING_TASK_QUE);
+        (*c).kill_jiffy = now + DYING_JIFFIES;
+    })
+}
+
+/// The first half of `SysTry` (`KExcept.HC:66`): a new frame at the end of `Fs`'s chain.
+extern "sysv64" fn try_new() -> *mut CExcept {
+    let task = cpu::fs();
+    // SAFETY: `Fs` is the running task.
+    unsafe {
+        let e = mem::malloc(size_of::<CExcept>() as i64, (*task).data_heap) as *mut CExcept;
+        que_ins(e, (*task).last_except);
+        e
+    }
+}
+
+/// `SysUntry` (`KExcept.HC:79`): drops the newest frame.
+extern "sysv64" fn sys_untry() {
+    // SAFETY: called only between `try_new` and the end of that try.
+    unsafe {
+        let e = (*cpu::fs()).last_except;
+        que_rem(e);
+        mem::free(e.cast());
+    }
+}
+
+/// Calls `f(data)` inside a try block. True if it threw; `Fs->except_ch` then says what.
+/// The frames between the throw and here are dropped without their destructors, so `f`
+/// must not own anything across a call that can throw.
+pub fn try_call(f: extern "sysv64" fn(*mut u8), data: *mut u8) -> bool {
+    // SAFETY: `Fs` is a task; `sys_try_call` keeps the registers Rust expects.
+    unsafe { sys_try_call(f, data) != 0 }
+}
+
+/// `throw` (`KExcept.HC:86`): offers the exception `ch`, up to eight characters, to each
+/// catch handler from the newest on. Without a taker the kernel panics. The callers are
+/// recorded as zero: Rust code has no frame-pointer chain to walk.
+pub fn throw(ch: u64) -> ! {
+    if !started() {
+        let ch = ch.to_le_bytes();
+        panic(
+            core::str::from_utf8(&ch).unwrap_or("exception before the first task"),
+            0,
+        );
+    }
+    let task = cpu::fs();
+    // SAFETY: `Fs` is the running task and its exception chain holds frames of live trys.
+    unsafe {
+        (*task).except_ch = ch as i64;
+        (*task).except_callers = [null_mut(); TASK_EXCEPT_CALLERS as usize];
+        (*task).except_rbp = 0;
+        (*task).catch_except = 0;
+        while (*task).next_except != (&raw mut (*task).next_except).cast() {
+            let e = (*task).last_except;
+            except_dispatch(e);
+            que_rem(e);
+            mem::free(e.cast());
+        }
+    }
+    put_except(false);
+    panic("Unhandled Exception", 0)
+}
+
+/// `PutExcept` (`KExcept.HC:44`): prints the exception and says whether it is caught. The
+/// original prints the callers as symbols (`%P`), which need the symbol table of phase 4.
+pub fn put_except(catch_it: bool) {
+    let task = cpu::fs();
+    // SAFETY: `Fs` is the running task.
+    let (ch, callers) = unsafe { (((*task).except_ch).to_le_bytes(), (*task).except_callers) };
+    print!("Except:");
+    ch.iter()
+        .take_while(|&&c| c != 0)
+        .for_each(|&c| console::put_char(c));
+    for caller in &callers[..6] {
+        print!(":{:X}", *caller as usize);
+    }
+    print!("\n");
+    // SAFETY: as above.
+    unsafe { (*task).catch_except = catch_it as i8 };
+}
+
+/// `Panic` (`KDbg.HC:638`). The original enters the debugger, which is phase 5; this
+/// prints the message and stops the machine.
+pub fn panic(msg: &str, num: u64) -> ! {
+    interrupts::disable();
+    print!("\nPanic: {msg} {num:#X}\n");
+    cpu::halt()
+}

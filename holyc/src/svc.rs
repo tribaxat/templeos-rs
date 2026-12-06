@@ -109,7 +109,8 @@ impl Svc {
     fn format(&self, fmt: i64, argv: &[i64]) -> Option<Vec<u8>> {
         let defs = |n: &[u8]| self.lookup(n);
         // SAFETY: the pointers come from HolyC code, as for the original.
-        unsafe { klib::str_print_join(cstr(fmt), argv, &defs) }.ok()
+        // `local_time_offset` is 0, as HomeLocalize.HC:8 sets it.
+        unsafe { klib::str_print_join(cstr(fmt), argv, &defs, 0) }.ok()
     }
 
     fn put(&self, text: &[u8]) {

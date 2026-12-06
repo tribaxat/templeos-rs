@@ -5,8 +5,7 @@ Usage:
                                                  is missing or older than the program
   py -I tools/scripts/diff_ref.py --all          run every program again
 
-Each program runs on the reference machine (tos_ref.py run), one at a time because the
-runs share vm/run.img. What it printed is saved as Name.txt with carriage returns removed;
+Each program runs on the reference machine (tos_ref.py run), one at a time. What it printed is saved as Name.txt with carriage returns removed;
 tos_ref.py already drops the cursor byte, the trailing NUL and the word-wrap command.
 """
 import os

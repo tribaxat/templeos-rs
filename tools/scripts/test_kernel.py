@@ -2,9 +2,10 @@
 
 Usage: py -I tools/scripts/test_kernel.py
 
-Every run must show the bring-up steps in order and end with the dump of one deliberate fault.
-The fault is chosen at build time through the environment variable KERNEL_FAULT, so that stubs
-with and without an error code and the double-fault stack are all exercised.
+The plain build must show every step of phase 3 in order, echo the keys the test types at its
+prompt and halt on the line "halt". Six more builds end in a deliberate fault instead, chosen at
+build time through the environment variable KERNEL_FAULT, so that the stubs with and without an
+error code, the double-fault stack and an exception nobody catches are all exercised.
 """
 import os
 import re
@@ -13,16 +14,28 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script directory from sys.path
 import run_kernel   # noqa: E402
 
-STEPS = ['TempleOS kernel started', 'serial log ready', 'frame buffer: ', 'memory map: ', 'ACPI root pointer: 0x',
-         'time: ', 'low memory page: 0x', 'boot services exited', 'GDT, TSS and IDT loaded', 'page tables active',
-         'ref cr0=80000031', 'fault 0x03 ', 'continued after breakpoint', ' checked, 0 bad', 'byte at top of RAM',
-         ': true', 'byte in frame buffer', ': true', 'screen filled']
+# Steps 3.1 to 3.9, which every build reaches.
+BRING_UP = ['TempleOS kernel started', 'serial log ready', 'frame buffer: ', 'memory map: ', 'ACPI root pointer: 0x',
+            'time: ', 'low memory page: 0x', 'boot services exited', 'GDT, TSS and IDT loaded', 'page tables active',
+            'ref cr0=80000031', 'fault 0x03 ', 'continued after breakpoint', ' checked, 0 bad', 'byte at top of RAM',
+            ': true', 'byte in frame buffer', ': true', 'TempleOS kernel', 'heap: code pool ',
+            'the freed block is used again: true', 'ACPI: ', 'time stamp counter: ', 'tick started']
+# Steps 3.10 to 3.13: tasks, exceptions, messages and the prompt. The test types KEYS.
+KEYS = 'Abc 1x\b2!\nhalt\n'
+TASKS = ['Adam task ready', 'tick: ', 'ababab', 'tasks: two tasks took turns', 'sleep: 50 ms took 5',
+         'tasks: dead tasks freed: true', 'except: caught true TestExc', 'except: nested true Outer',
+         'except: divide true DivZero', 'msg: code 1 with 1 and 2', 'keyboard ready', '> Abc 1x\b2!', '> halt', 'halted']
 # KERNEL_FAULT value: start of the expected dump. cs and ss prove that the stub left the frame aligned.
-FAULTS = {'': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault 0x06 err=0x0 ',
+FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault 0x06 err=0x0 ',
           'gp': 'fault 0x0d err=0x0 ', 'df': 'fault 0x08 err=0x0 '}
 # QEMU arguments, and for a run that must fail, the lines it has to print instead.
 MACHINES = [('-m 256', None), ('-m 5120', None), ('-machine q35', None), ('-smp 4', None), ('-cpu max', None),
-            ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
+            ('-accel whpx', None), ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
+
+
+def fail(name, log, why):
+    sys.stdout.write(log)
+    raise SystemExit(f'FAILED [{name}]: {why}')
 
 
 def check(name, log, steps):
@@ -30,31 +43,48 @@ def check(name, log, steps):
     for step in steps:
         at = log.find(step, pos)
         if at < 0:
-            sys.stdout.write(log)
-            raise SystemExit(f'FAILED [{name}]: {step!r} is missing or out of order')
+            fail(name, log, f'{step!r} is missing or out of order')
         pos = at + len(step)
-    if 'halted' in log[pos:] or 'panic' in log or 'error: the deliberate' in log:
-        sys.stdout.write(log)
-        raise SystemExit(f'FAILED [{name}]: the kernel went on after the final halt, or panicked')
-    print(f'ok   {name}')
+    if 'halted' in log[pos:] or 'panic' in log:
+        fail(name, log, 'the kernel went on after the final halt, or panicked')
+
+
+def number(name, log, pattern, lo, hi):
+    """The number that `pattern` captures must lie in lo..hi."""
+    found = re.search(pattern, log)
+    if not found or not lo <= int(found.group(1)) <= hi:
+        fail(name, log, f'{pattern!r} must give {lo} to {hi}')
 
 
 def boot(name, qemu_args, fault, steps=None):
     os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = qemu_args, fault
-    log = run_kernel.run()
-    if steps is None:
-        steps = STEPS + [FAULTS[fault], 'cs=0x40 ss=0x60', 'halted']
-        if not fault:   # the page fault must report the address the kernel said it would write to
+    log = run_kernel.run(keys=KEYS)
+    if steps is not None:
+        check(name, log, steps)
+    elif fault == 'throw':
+        check(name, log, BRING_UP + TASKS[:9] + ['Except:Uncaught:', 'Panic: Unhandled Exception', 'halted'])
+    elif fault:
+        steps = BRING_UP + [FAULTS[fault], 'cs=0x40 ss=0x60', 'halted']
+        if fault == 'pf':   # the page fault must report the address the kernel said it would write to
             target = re.search(r'writing to unmapped address 0x([0-9a-f]+)', log)
             steps[-2:-2] = [f'cr2=0x{int(target.group(1), 16):016x}' if target else 'writing to unmapped address']
-    check(name, log, steps)
+        check(name, log, steps)
+    else:
+        check(name, log, BRING_UP + TASKS)
+        # QEMU's emulated timer loses ticks on a Windows host (28 to 76 of 100 were seen), so only
+        # the hardware-assisted machine must count every one. No machine may count too many.
+        number(name, log, r'tick: (\d+) jiffies in 100 ms', 99 if 'whpx' in qemu_args else 10, 101)
+        number(name, log, r'sleep: 50 ms took (\d+) jiffies', 50, 52)
+    print(f'ok   {name}')
     return log
 
 
-for fault in sorted(FAULTS, reverse=True):   # the plain build comes last, so target/ ends up holding it
-    boot(f'fault {fault or "page fault"}', '', fault)
-for args, steps in MACHINES:
+for fault in sorted(FAULTS) + ['throw']:
+    boot(f'fault {fault}', '', fault)
+for args, steps in MACHINES:   # the plain build comes last, so target/ ends up holding it
     log = boot(args, args, '', steps)
-    if args == '-m 5120' and 'writing to unmapped address 0x100000000' in log:
-        raise SystemExit('FAILED [-m 5120]: RAM above 4 GB is not in the identity map')
+    if args == '-m 5120':
+        number(args, log, r'data pool (\d+) MB', 2048, 4096)   # the RAM above 4 GB is in the heap
+    if args == '-machine q35' and 'PCI Express Some(' not in log:
+        fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
 print('kernel boot ok')

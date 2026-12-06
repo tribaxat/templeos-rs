@@ -1,9 +1,23 @@
-//! Kernel library code ported from the original HolyC: the `Print` formatter
-//! `StrPrintJoin` (Kernel/StrPrint.HC:208-874) and the maths it uses. `no_std`; the
-//! host tests use it as the mock kernel's formatter, the kernel takes it over in 3.11.
+//! The kernel library: code ported from the original HolyC that needs no hardware, so it
+//! runs and is tested on the host. This file holds the `Print` formatter `StrPrintJoin`
+//! (Kernel/StrPrint.HC:208-874) and the maths it uses; the modules hold the heap, hash
+//! tables, strings and the rest. `holyc` uses the formatter, the kernel uses everything.
 #![no_std]
 extern crate alloc;
 use alloc::vec::Vec;
+
+pub mod acpi;
+pub mod date;
+pub mod hash;
+#[rustfmt::skip] // generated; a test compares it with the generator's output
+pub mod hc;
+pub mod kbd;
+pub mod math;
+pub mod mem;
+pub mod qsort;
+pub mod que;
+pub mod scan;
+pub mod str;
 
 const PAD_ZERO: u32 = 0x001;
 const LEFT_JUSTIFY: u32 = 0x002;
@@ -28,10 +42,10 @@ const NEG_LETS: &[u8] = b"\x1Fm\xE6npfazy";
 /// Why formatting stopped.
 #[derive(Debug, PartialEq)]
 pub enum Fail {
-    /// `throw('StrPrint')`: an argument is missing.
+    /// `throw('StrPrint')`, and `throw('Scan')` in `scan`: an argument is missing.
     Args,
-    /// A code that needs kernel state not ported yet: `D`, `T`, `p`, `P`, `F`; or
-    /// `S` and `Z` naming an undefined define.
+    /// A code that needs kernel state not ported yet: `p`, `P`, `F`; or `S` and `Z`
+    /// naming an undefined define.
     Code(u8),
 }
 
@@ -647,12 +661,18 @@ fn f64_arg(a: &mut Args, flags: &mut u32) -> Result<f64, Fail> {
     Ok(d)
 }
 
-/// `StrPrintJoin`: formats `argv` by `fmt`.
+/// `StrPrintJoin`: formats `argv` by `fmt`. `local_time_offset` is the kernel
+/// variable of that name, which `%D` and `%T` add to their `CDate`.
 ///
 /// # Safety
 /// Arguments that `fmt` uses as strings (`%s`, `%z`, `%Q`, `%q`, `%S`, `%Z`) are null
 /// or point to readable NUL-terminated strings, as in the original.
-pub unsafe fn str_print_join(fmt: &[u8], argv: &[i64], defs: Defines) -> Result<Vec<u8>, Fail> {
+pub unsafe fn str_print_join(
+    fmt: &[u8],
+    argv: &[i64],
+    defs: Defines,
+    local_time_offset: i64,
+) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     let at = |i: usize| fmt.get(i).copied().unwrap_or(0);
     let mut a = Args { v: argv, i: 0 };
@@ -887,7 +907,23 @@ pub unsafe fn str_print_join(fmt: &[u8], argv: &[i64], defs: Defines) -> Result<
                 };
                 out_str(&mut out, s, len, flags);
             }
-            b'D' | b'T' | b'p' | b'P' | b'F' => return Err(Fail::Code(code)),
+            b'D' | b'T' => {
+                // `MPrintDate` and `MPrintTime` (StrPrint.HC:42-54).
+                let ds = date::date2struct(a.next()?.wrapping_add(local_time_offset));
+                let (f, v): (&[u8], _) = if code == b'D' {
+                    let year = i64::from(ds.year % 100);
+                    (
+                        b"%02d/%02d/%02d",
+                        [ds.mon.into(), ds.day_of_mon.into(), year],
+                    )
+                } else {
+                    (b"%02d:%02d:%02d", [ds.hour, ds.min, ds.sec].map(i64::from))
+                };
+                // SAFETY: the format takes no string argument.
+                let s = unsafe { str_print_join(f, &v, defs, 0) }?;
+                out_str(&mut out, &s, len, flags);
+            }
+            b'p' | b'P' | b'F' => return Err(Fail::Code(code)),
             _ => {}
         }
     }
@@ -903,7 +939,7 @@ mod tests {
         // SAFETY: the tests pass no string arguments except valid literals.
         let defs = |n: &[u8]| (n == b"D").then(|| b"one\0two\0".to_vec());
         // SAFETY: the tests pass only NUL-terminated literals as string arguments.
-        let v = unsafe { str_print_join(fmt.as_bytes(), args, &defs) }.unwrap();
+        let v = unsafe { str_print_join(fmt.as_bytes(), args, &defs, 0) }.unwrap();
         String::from_utf8_lossy(&v).into_owned()
     }
 
@@ -949,7 +985,7 @@ mod tests {
         let none = |_: &[u8]| None;
         // SAFETY: no string arguments.
         assert_eq!(
-            unsafe { str_print_join(b"%d", &[], &none) },
+            unsafe { str_print_join(b"%d", &[], &none, 0) },
             Err(Fail::Args)
         );
         let d = b"D\0";

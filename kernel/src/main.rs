@@ -1,15 +1,27 @@
-//! TempleOS kernel, a UEFI application. Steps 3.1 to 3.5 of docs/Implementation-Plan.md:
-//! take what is needed from the firmware, leave boot services, run on our own GDT, IDT and
-//! page tables, and report a deliberate fault on the serial port.
+//! TempleOS kernel, a UEFI application. Phase 3 of docs/Implementation-Plan.md: take what is
+//! needed from the firmware, leave boot services, run on our own GDT, IDT and page tables,
+//! bring up the heap, the text console, the tick and the scheduler, and end at a prompt
+//! that echoes the keyboard. Each step logs a line that `tools/scripts/test_kernel.py` checks.
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod acpi;
+mod apic;
 mod boot;
+mod console;
 mod cpu;
+mod font;
+mod kbd;
+mod mem;
 mod paging;
 mod serial;
+mod task;
+mod timer;
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU32, Ordering};
 use uefi::boot::MemoryType;
 use uefi::mem::memory_map::MemoryMap;
 use uefi::prelude::*;
@@ -104,11 +116,18 @@ fn main() -> Status {
         boot.fb.base,
         memory_works(boot.fb.base)
     );
-    boot.fb.fill(0, 0, 0xAA);
-    log!("screen filled");
+    if let Err(e) = console::init(boot.fb) {
+        log!("console error: {e}");
+        cpu::halt()
+    }
+    print!("TempleOS kernel\n");
+    if let Err(e) = bring_up(&boot, top) {
+        print!("error: {e}\n");
+        cpu::halt()
+    }
 
-    // The final deliberate fault. `tools/scripts/test_kernel.py` builds with KERNEL_FAULT set to
-    // reach the other stubs: with and without an error code, and the double-fault stack.
+    // A deliberate fault, chosen at build time. `tools/scripts/test_kernel.py` sets
+    // KERNEL_FAULT to reach the stubs with and without an error code and the double-fault stack.
     // SAFETY: each arm faults on purpose and the handler halts, so nothing runs afterwards.
     unsafe {
         match option_env!("KERNEL_FAULT") {
@@ -118,12 +137,217 @@ fn main() -> Status {
             Some("ud") => asm!("ud2"),
             Some("gp") => (0x8000_0000_0000_0000u64 as *mut u8).write_volatile(0), // not canonical
             Some("df") => asm!("mov rsp, {0}", "push rax", in(reg) top + 0x1000), // no stack for the page fault
-            _ => {
+            Some("pf") => {
                 log!("writing to unmapped address {:#x}", top);
                 (top as *mut u8).write_volatile(0)
             }
+            _ => {}
         }
     }
-    log!("error: the deliberate fault did not happen");
-    cpu::halt()
+
+    task::init();
+    log!("Adam task ready");
+    task::run_on_adam_stack(adam)
+}
+
+/// Steps 3.6, 3.8 and 3.9: the heap, the ACPI tables, the interrupt controllers and the tick.
+fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
+    mem::init(boot)?;
+    let (_, heap) = mem::adam_heaps();
+    let a = mem::malloc(100, heap);
+    let size = mem::msize(a);
+    mem::free(a);
+    let b = mem::malloc(100, heap);
+    mem::free(b);
+    log!(
+        "heap: 100 bytes take {size}; the freed block is used again: {}",
+        a == b
+    );
+
+    let tables = acpi::read(boot.acpi_rsdp, top)?;
+    let madt = &tables.madt;
+    log!(
+        "ACPI: {} processors, local APIC {:#x}, {} IOAPIC, HPET {:x?}, PCI Express {:x?}",
+        madt.cpus,
+        madt.lapic,
+        madt.ioapic_cnt,
+        tables.hpet,
+        tables.mcfg.map(|m| m.base)
+    );
+    log!("ACPI: FADT {:x?}", tables.fadt);
+    // The keyboard's interrupt keeps the original's vector (`KInts.HC:216`, IRQ 1 at 0x21).
+    apic::init(madt, top, &[(1, 0x21)])?;
+    timer::init(tables.hpet?, top)?;
+    log!("tick started");
+    if tables.fadt.is_some_and(|f| !f.i8042) {
+        return Err("the machine has no PS/2 keyboard controller"); // USB keyboards are phase 8
+    }
+    kbd::init();
+    Ok(())
+}
+
+/// How many letter tasks have finished.
+static DONE: AtomicU32 = AtomicU32::new(0);
+
+/// A task of the scheduler check: prints its letter three times and yields in between.
+extern "sysv64" fn letter(data: *mut u8) {
+    for _ in 0..3 {
+        print!("{}", data as u8 as char);
+        task::yield_now();
+    }
+    DONE.fetch_add(1, Ordering::Relaxed);
+}
+
+extern "sysv64" fn thrower(data: *mut u8) {
+    task::throw(data as u64)
+}
+
+extern "sysv64" fn divider(data: *mut u8) {
+    // SAFETY: the divide fault is the point; the handler throws 'DivZero'.
+    unsafe { asm!("div {0}", in(reg) data as u64, inout("rax") 1u64 => _, inout("rdx") 0u64 => _) }
+}
+
+/// An inner try catches the first exception; the second one passes it to the caller's try.
+extern "sysv64" fn nested(_: *mut u8) {
+    if task::try_call(thrower, u64::from_le_bytes(*b"Inner\0\0\0") as *mut u8) {
+        task::throw(u64::from_le_bytes(*b"Outer\0\0\0"));
+    }
+}
+
+/// A task of the message check: waits for a command message and logs it.
+extern "sysv64" fn waiter(_: *mut u8) {
+    let (code, arg1, arg2) = kbd::get_msg(1 << klib::hc::MSG_CMD, cpu::fs());
+    log!("msg: code {code} with {arg1} and {arg2}");
+    DONE.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The prompt of phase 3: echoes each line that is typed. The line `halt` stops the machine.
+extern "sysv64" fn prompt(_: *mut u8) {
+    // SAFETY: a single pointer write; the keyboard poll reads it between tasks.
+    unsafe { (&raw mut kbd::SYS_FOCUS_TASK).write(cpu::fs()) };
+    log!("keyboard ready");
+    let mut line = [0; 78];
+    loop {
+        print!("> ");
+        let len = kbd::get_s(&mut line);
+        if &line[..len] == b"halt" {
+            cpu::halt();
+        }
+    }
+}
+
+/// Logs what `Spawn` and `TaskInit` wrote as `ref key=value` lines, the format of
+/// `tools/scripts/probes/CpuState.HC`.
+fn log_task(task: *mut klib::hc::CTask) {
+    // SAFETY: both tasks are alive; their names end in a zero.
+    unsafe {
+        let name = |t: *mut klib::hc::CTask| {
+            alloc::string::String::from_utf8_lossy(klib::cstr((&raw const (*t).task_name).cast()))
+                .into_owned()
+        };
+        let adam = task::adam();
+        log!("ref adam.name={}", name(adam));
+        log!("ref adam.stk_size={:X}", { (*(*adam).stk).stk_size });
+        log!("ref task.name={}", name(task));
+        log!("ref task.stk_size={:X}", { (*(*task).stk).stk_size });
+        let win = (
+            (*task).win_left,
+            (*task).win_right,
+            (*task).win_top,
+            (*task).win_bottom,
+        );
+        log!("ref task.win={} {} {} {}", win.0, win.1, win.2, win.3);
+        log!("ref task.win_inhibit={:X}", { (*task).win_inhibit });
+        log!("ref task.text_attr={:X}", { (*task).text_attr });
+        log!("ref task.title_src={}", { (*task).title_src });
+        log!("ref task.hash_mask={:X}", { (*(*task).hash_table).mask });
+        log!("ref task.parent={}", name((*task).parent_task));
+    }
+}
+
+/// The exception code of the running task as text.
+fn except_ch() -> alloc::string::String {
+    // SAFETY: `Fs` is the running task.
+    let ch = unsafe { (*cpu::fs()).except_ch }.to_le_bytes();
+    ch.iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as char)
+        .collect()
+}
+
+/// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
+extern "sysv64" fn adam() -> ! {
+    x86_64::instructions::interrupts::enable();
+    let start = timer::jiffies();
+    timer::busy(100_000);
+    log!("tick: {} jiffies in 100 ms", timer::jiffies() - start);
+
+    // SAFETY: the pool and the heap are read while no other task runs.
+    let used = || unsafe {
+        (
+            (&raw const mem::CODE_BP.used_u8s).read_unaligned(),
+            (*(*task::adam()).code_heap).used_u8s,
+        )
+    };
+    let before = used();
+    let spawn = |f: extern "sysv64" fn(*mut u8), data: u8, name| {
+        task::spawn(
+            Some(f),
+            data as *mut u8,
+            name,
+            core::ptr::null_mut(),
+            0,
+            true,
+        )
+    };
+    let a = spawn(letter, b'a', b"Probe");
+    log_task(a);
+    spawn(letter, b'b', b"Letter b");
+    while DONE.load(Ordering::Relaxed) < 2 {
+        task::yield_now();
+    }
+    print!("\n");
+    log!("tasks: two tasks took turns");
+    let start = timer::jiffies();
+    task::sleep(50);
+    log!("sleep: 50 ms took {} jiffies", timer::jiffies() - start);
+    task::sleep(250);
+    task::task_kill_dying();
+    log!(
+        "tasks: dead tasks freed: {}",
+        !task::task_validate(a) && used() == before
+    );
+
+    let caught = task::try_call(thrower, u64::from_le_bytes(*b"TestExc\0") as *mut u8);
+    log!("except: caught {caught} {}", except_ch());
+    let caught = task::try_call(nested, core::ptr::null_mut());
+    log!("except: nested {caught} {}", except_ch());
+    let caught = task::try_call(divider, core::ptr::null_mut());
+    log!("except: divide {caught} {}", except_ch());
+    if option_env!("KERNEL_FAULT") == Some("throw") {
+        task::throw(u64::from_le_bytes(*b"Uncaught"));
+    }
+
+    let waiter = spawn(waiter, 0, b"Waiter");
+    task::yield_now();
+    kbd::task_msg(
+        waiter,
+        core::ptr::null_mut(),
+        klib::hc::MSG_KEY_DOWN,
+        9,
+        9,
+        0,
+    ); // not what it waits for
+    kbd::task_msg(waiter, core::ptr::null_mut(), klib::hc::MSG_CMD, 1, 2, 0);
+    while DONE.load(Ordering::Relaxed) < 3 {
+        task::yield_now();
+    }
+
+    spawn(prompt, 0, b"Prompt");
+    // What the window manager does once Adam runs (`Adam/WinMgr.HC:241,309,442`).
+    loop {
+        kbd::poll();
+        task::task_kill_dying();
+        task::sleep(10);
+    }
 }

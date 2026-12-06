@@ -10,6 +10,7 @@ use uefi::table::cfg::ConfigTableEntry;
 const PAGE: u64 = 4096;
 const MB: u64 = 1 << 20;
 
+#[derive(Clone, Copy)]
 pub struct FrameBuffer {
     pub base: u64,
     pub size: u64,
@@ -19,24 +20,6 @@ pub struct FrameBuffer {
     pub stride: usize,
     /// Byte order of a pixel: blue first when set, red first otherwise.
     pub bgr: bool,
-}
-
-impl FrameBuffer {
-    /// Fills the screen with one colour.
-    pub fn fill(&self, red: u8, green: u8, blue: u8) {
-        let (first, last) = if self.bgr { (blue, red) } else { (red, blue) };
-        let pixel = u32::from_le_bytes([first, green, last, 0]);
-        for y in 0..self.height {
-            for x in 0..self.width {
-                // SAFETY: `collect_and_exit` checked that stride * height * 4 bytes fit in the frame buffer.
-                unsafe {
-                    (self.base as *mut u32)
-                        .add(y * self.stride + x)
-                        .write_volatile(pixel)
-                }
-            }
-        }
-    }
 }
 
 pub struct BootInfo {

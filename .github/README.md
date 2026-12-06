@@ -11,9 +11,9 @@ This project is a homage to **Terry A. Davis** (1969–2018), who wrote all of T
 Work in progress. The desktop does not run yet.
 
 - `holyc/`: the HolyC compiler crate. All 507 HolyC source files from the TempleOS 5.03 ISO parse, and the back end compiles HolyC to x86-64 and runs it one statement at a time. 43 test programs in `holyc/tests/diff/` print the same bytes as on the original.
-- `klib/`: kernel library code ported from HolyC, so far the `Print` formatter.
+- `klib/`: the kernel library ported from HolyC: heap, hash tables, strings, `Print` and `StrScan`, dates, sorting, maths.
 - `hcbindgen/`: turns the HolyC class definitions of the kernel headers into Rust structs.
-- `kernel/`: the Rust kernel. It boots under UEFI in QEMU with its own descriptor tables and page tables.
+- `kernel/`: the Rust kernel. It boots under UEFI in QEMU to a text prompt, with heaps, a timer tick, cooperative tasks, exceptions and the PS/2 keyboard.
 - `tools/scripts/`: host tools for the RedSea file system and for running HolyC programs on the original TempleOS in QEMU, which serves as the reference for correct behaviour.
 
 Only the kernel and the compiler are rewritten. Everything above them stays as the original HolyC source, compiled at boot, as on the original system.
