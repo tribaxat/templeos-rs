@@ -30,7 +30,16 @@ enum Loc {
 
 /// Registers for register variables, in the order they are handed out; the last two
 /// only for values that are not pointers (OptPass3.HC:516-531).
-const REG_VARS: [u8; 8] = [enc::RSI, enc::RDI, enc::R10, enc::R11, enc::R14, enc::R15, enc::R12, enc::R13];
+const REG_VARS: [u8; 8] = [
+    enc::RSI,
+    enc::RDI,
+    enc::R10,
+    enc::R11,
+    enc::R14,
+    enc::R15,
+    enc::R12,
+    enc::R13,
+];
 
 /// An addressable object: its type, its array dimensions, and where it is.
 #[derive(Clone)]
@@ -130,8 +139,19 @@ impl<'a, 'p> Gen<'a, 'p> {
         })
     }
 
+    fn check_gotos(&self) -> R<()> {
+        for (n, &l) in &self.gotos {
+            if !self.e.is_placed(l) {
+                let n = String::from_utf8_lossy(n).into_owned();
+                return Err(self.p.error(format!("Undefined goto label {n} ")));
+            }
+        }
+        Ok(())
+    }
+
     /// Places the code written so far, with its strings, and calls it.
     fn run(&mut self) -> R<i64> {
+        self.check_gotos()?;
         self.strings();
         self.b.svc.syms = &self.p.syms;
         let addr = ok(self.p, self.b.place(&mut self.e))?;
@@ -815,7 +835,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                             self.e.shift_i(if uns { 5 } else { 7 }, Rm::R(RAX), n);
                         }
                     }
-                    Some(k) if uns => self.e.alu_i(4, Rm::R(RAX), (k - 1) as i32),
+                    Some(_) if uns => self.mask(),
                     _ => self.divide(uns, div),
                 }
             }
@@ -824,6 +844,12 @@ impl<'a, 'p> Gen<'a, 'p> {
             _ => return self.err("Invalid operator at "),
         }
         Ok(t)
+    }
+
+    /// RAX AND (RCX-1): `%` by the power of two in RCX.
+    fn mask(&mut self) {
+        self.e.alu_i(5, Rm::R(RCX), 1);
+        self.e.alu(4, Rm::R(RAX), RCX);
     }
 
     fn divide(&mut self, uns: bool, quotient: bool) {
@@ -965,7 +991,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             match (op, rhs.filter(|&k| k > 0 && k & (k - 1) == 0)) {
                 // `%=` by a constant power of two is an AND, also on signed values
                 // (OptPass012.HC:847-853); `/=` shifts (839-845).
-                (lex::TK_MOD_EQU, Some(k)) => self.e.alu_i(4, Rm::R(RAX), (k - 1) as i32),
+                (lex::TK_MOD_EQU, Some(_)) => self.mask(),
                 (lex::TK_DIV_EQU, Some(k)) => {
                     let n = k.trailing_zeros() as u8;
                     if n > 0 {
@@ -1954,20 +1980,24 @@ impl<'a, 'p> Gen<'a, 'p> {
         let mut bad = alloc::vec![false; fun.members.len()];
         let mut tried = false;
         let find = |n: &[u8]| fun.members.iter().rposition(|m| m.name == n);
-        walk_stmt(body, &mut |e| match e {
-            Expr::Var(n) => {
-                if let Some(i) = find(n) {
-                    uses[i] += 1;
+        walk_stmt(
+            body,
+            &mut |e| match e {
+                Expr::Var(n) => {
+                    if let Some(i) = find(n) {
+                        uses[i] += 1;
+                    }
                 }
-            }
-            Expr::Unary(op, a) if *op == c(b'&') => mark(a, &find, &mut bad),
-            Expr::Member(a, _, false) | Expr::Cast(a, _) => mark(a, &find, &mut bad),
-            _ => {}
-        }, &mut |s| {
-            if let Stmt::Try(..) = s {
-                tried = true;
-            }
-        });
+                Expr::Unary(op, a) if *op == c(b'&') => mark(a, &find, &mut bad),
+                Expr::Member(a, _, false) | Expr::Cast(a, _) => mark(a, &find, &mut bad),
+                _ => {}
+            },
+            &mut |s| {
+                if let Stmt::Try(..) = s {
+                    tried = true;
+                }
+            },
+        );
         let mut out = BTreeMap::new();
         if tried {
             return out;
@@ -1991,7 +2021,10 @@ impl<'a, 'p> Gen<'a, 'p> {
         let mut free = REG_VARS.to_vec();
         for i in order {
             let ptr = self.s().fwd(fun.members[i].ty).stars > 0;
-            if let Some(k) = free.iter().position(|&r| !ptr || !matches!(r, enc::R12 | enc::R13)) {
+            if let Some(k) = free
+                .iter()
+                .position(|&r| !ptr || !matches!(r, enc::R12 | enc::R13))
+            {
                 out.insert(i, free.remove(k));
             }
         }
@@ -2061,12 +2094,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         g.e.byte(&[0xC9]); // LEAVE
         let pop = g.pop(f);
         g.e.ret(pop);
-        for (n, &l) in &g.gotos {
-            if !g.e.is_placed(l) {
-                let n = String::from_utf8_lossy(n).into_owned();
-                return Err(g.p.error(format!("Undefined goto label {n} ")));
-            }
-        }
+        g.check_gotos()?;
         g.strings();
         let addr = ok(g.p, g.b.place(&mut g.e))?;
         g.b.funs.insert(f, addr);
@@ -2091,7 +2119,9 @@ fn mark(e: &Expr, find: &impl Fn(&[u8]) -> Option<usize>, bad: &mut [bool]) {
 fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
     f(e);
     match e {
-        Expr::Unary(_, a) | Expr::Post(_, a) | Expr::Member(a, _, _) | Expr::Cast(a, _) => walk_expr(a, f),
+        Expr::Unary(_, a) | Expr::Post(_, a) | Expr::Member(a, _, _) | Expr::Cast(a, _) => {
+            walk_expr(a, f)
+        }
         Expr::Bin(_, a, b) | Expr::Chain(_, a, b) | Expr::Index(a, b) => {
             walk_expr(a, f);
             walk_expr(b, f);

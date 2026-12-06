@@ -1,7 +1,8 @@
 //! The differential test (Track-D-Back-End.md 7): each `tests/diff/Name.HC` is compiled
 //! and run with the mock kernel, and what it prints is compared with `Name.txt`, the
 //! output of the original on the reference machine (`tools/scripts/diff_ref.py`).
-//! `DIFF=Name` runs one program.
+//! `DIFF=Name` runs one program. The host support is for Windows on x86-64 (decision D9).
+#![cfg(all(windows, target_arch = "x86_64"))]
 mod host;
 
 use std::path::Path;
@@ -31,11 +32,18 @@ fn run_all(root: &Path) {
         .collect();
     names.sort();
     let mut failed = Vec::new();
+    // Kernel functions programs called that the mock kernel lacks (Track-D 4.8).
+    let mut gaps = std::collections::BTreeSet::new();
     for name in &names {
         // Printed first: a fault outside generated code ends the process.
         eprintln!("diff: {name}");
         let src = std::fs::read(dir.join(format!("{name}.HC"))).unwrap();
         let (out, ended) = host::run(&mut p, &format!("/Home/{name}.HC"), &src);
+        gaps.extend(
+            ended
+                .iter()
+                .filter_map(|e| e.strip_prefix("unbound ").map(String::from)),
+        );
         // What this build printed, for comparing by hand.
         let outs = Path::new(env!("CARGO_TARGET_TMPDIR")).join("diff");
         std::fs::create_dir_all(&outs).unwrap();
@@ -63,6 +71,9 @@ fn run_all(root: &Path) {
                 show(&want)
             ));
         }
+    }
+    if !gaps.is_empty() {
+        eprintln!("unbound kernel functions: {gaps:?}");
     }
     for f in &failed {
         eprintln!("FAIL {f}");

@@ -51,6 +51,10 @@ pub struct Back {
     pub pow: u64,
     pub fmod: u64,
     except: Option<Except>,
+    /// The thunk to `Host::trap`, made once.
+    trap_thunk: u64,
+    /// A cell holding the address of `throw`, for services that raise an exception.
+    throw_cell: u64,
     /// Compiler services; boxed so the address the thunks hold stays put.
     pub svc: alloc::boxed::Box<crate::svc::Svc>,
 }
@@ -94,8 +98,11 @@ impl Back {
             pow: 0,
             fmod: 0,
             except: None,
+            trap_thunk: 0,
+            throw_cell: 0,
             svc: alloc::boxed::Box::default(),
         };
+        b.throw_cell = b.alloc(8)?;
         b.fmod = b.x87(FMOD, false)?;
         b.pow = b.x87(POW, true)?;
         Some(b)
@@ -214,7 +221,8 @@ impl Back {
 
     /// A HolyC-callable entry to a Rust function (Track-D-Back-End.md 4.6). The callee
     /// may change R10 and R11, which a HolyC callee keeps, and needs RSP aligned to 16
-    /// with 32 bytes of shadow space. `ctx` is passed as a second argument.
+    /// with 32 bytes of shadow space. `ctx`, a `Svc`, is passed as a second argument;
+    /// an exception the service left in `Svc::throw` is thrown on return.
     pub fn thunk(&mut self, f: u64, pop: u16, ctx: Option<u64>) -> Result<u64, &'static str> {
         let mut e = Enc::new();
         e.push(enc::RBP);
@@ -229,6 +237,20 @@ impl Back {
         e.alu_i(5, Rm::R(enc::RSP), 32);
         e.mov_ri(enc::RAX, f as i64);
         e.call_rm(Rm::R(enc::RAX));
+        if let Some(c) = ctx {
+            let off = core::mem::offset_of!(crate::svc::Svc, throw) as i32;
+            let done = e.label();
+            e.mov_ri(enc::RCX, c as i64);
+            e.load(enc::RDX, Rm::M(enc::RCX, off), 8, true);
+            e.test(enc::RDX, enc::RDX);
+            e.jcc(enc::CC_E, To::Label(done));
+            e.byte(&[0x31, 0xC0]); // XOR EAX,EAX
+            e.store(Rm::M(enc::RCX, off), enc::RAX, 8);
+            e.push(enc::RAX); // no_log
+            e.push(enc::RDX); // ch
+            e.call_rm(Rm::Rip(To::Abs(self.throw_cell)));
+            e.place(done);
+        }
         e.lea(enc::RSP, Rm::M(enc::RBP, -16));
         e.pop(enc::R11);
         e.pop(enc::R10);
@@ -239,7 +261,10 @@ impl Back {
 
     /// `PUSH name; CALL Trap; JMP abort`: what an unbound function runs.
     fn trap(&mut self, name: &[u8]) -> Result<u64, &'static str> {
-        let trap = self.thunk(self.host.trap, 8, None)?;
+        if self.trap_thunk == 0 {
+            self.trap_thunk = self.thunk(self.host.trap, 8, None)?;
+        }
+        let trap = self.trap_thunk;
         let mut e = Enc::new();
         let l = e.label();
         e.lea(enc::RAX, Rm::Rip(To::Label(l)));
@@ -291,10 +316,14 @@ impl Back {
         let top = self.alloc(8).ok_or("Out of code heap ")?;
         let frames = self.alloc(FRAMES * 128).ok_or("Out of code heap ")?;
         let uncaught = self.trap(b"throw: uncaught exception")?;
+        let full = self.trap(b"SysTry: more than 4096 try levels")?;
         let (rax, rcx, rsp, rbp) = (enc::RAX, enc::RCX, enc::RSP, enc::RBP);
         let mut e = Enc::new();
         // SysTry(catch,untry)
         e.load(rax, Rm::Rip(To::Abs(top)), 8, true);
+        e.mov_ri(rcx, FRAMES as i64);
+        e.alu(7, Rm::R(rax), rcx);
+        e.jcc(enc::CC_AE, To::Abs(full));
         e.shift_i(4, Rm::R(rax), 7);
         e.lea(rcx, Rm::Rip(To::Abs(frames)));
         e.alu(0, Rm::R(rax), rcx);
@@ -352,6 +381,7 @@ impl Back {
             top,
         };
         self.except = Some(x);
+        self.write(self.throw_cell, &x.throw.to_le_bytes());
         Ok(x)
     }
 }

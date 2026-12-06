@@ -902,6 +902,7 @@ mod tests {
     fn p(fmt: &str, args: &[i64]) -> String {
         // SAFETY: the tests pass no string arguments except valid literals.
         let defs = |n: &[u8]| (n == b"D").then(|| b"one\0two\0".to_vec());
+        // SAFETY: the tests pass only NUL-terminated literals as string arguments.
         let v = unsafe { str_print_join(fmt.as_bytes(), args, &defs) }.unwrap();
         String::from_utf8_lossy(&v).into_owned()
     }
@@ -946,6 +947,7 @@ mod tests {
         ];
         assert_eq!(p("%s|%Q|%z|%5s|", &args), "a\"b\n|a\\\"b\\n|one|     |");
         let none = |_: &[u8]| None;
+        // SAFETY: no string arguments.
         assert_eq!(
             unsafe { str_print_join(b"%d", &[], &none) },
             Err(Fail::Args)

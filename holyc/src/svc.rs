@@ -9,6 +9,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub struct Svc {
+    /// An exception a service raises: the thunk throws it when the service returns.
+    pub throw: i64,
     /// Text `StreamPrint` produced, one buffer per enclosing `#exe{}` block.
     pub streams: Vec<Vec<u8>>,
     /// Defines made while code ran, oldest first.
@@ -49,6 +51,7 @@ pub const FUNS: &[(&str, Fun)] = &[
 impl Svc {
     pub fn new() -> Self {
         Svc {
+            throw: 0,
             streams: Vec::new(),
             defs: Vec::new(),
             opts: 0,
@@ -71,6 +74,16 @@ impl Svc {
             Sym::Define(t) => Some(t.clone()),
             _ => None,
         }
+    }
+
+    /// `UndefinedDefine` (Kernel/KDefine.HC:43): reports the name and throws.
+    // shortcut: no ST_ERR_ST colour prefix on the message; add it with DolDoc output.
+    fn undefined(&mut self, name: &[u8]) {
+        let mut m = b"Undefined Define: '".to_vec();
+        m.extend_from_slice(name);
+        m.extend_from_slice(b"'.\n");
+        self.put(&m);
+        self.throw = i64::from_le_bytes(*b"UndefDef");
     }
 
     /// A define's text in the code heap, with two NULs after it so a list ends.
@@ -195,13 +208,20 @@ impl Svc {
             return 0;
         };
         let a = self.alloc(size * DEPTHS);
+        if a == 0 {
+            return 0;
+        }
         self.recs.insert(id, a);
         let c = &s.classes[id];
         let name = self.string(&c.name);
         let raw = i64::from(c.raw.unwrap_or(10));
         for d in 0..DEPTHS {
             let r = a + d * size;
-            let ty = if c.raw.is_some() { HTT_INTERNAL_TYPE } else { HTT_CLASS };
+            let ty = if c.raw.is_some() {
+                HTT_INTERNAL_TYPE
+            } else {
+                HTT_CLASS
+            };
             self.set(r, b"CHashClass", b"type", ty);
             self.set(r, b"CHashClass", b"str", name as i64);
             self.set(r, b"CHashClass", b"ptr_stars_cnt", d as i64);
@@ -284,7 +304,9 @@ extern "win64" fn hash_find(a: *const i64, s: *mut Svc) -> i64 {
             return 0;
         };
         match t.find(name) {
-            Some(Sym::Class(c)) if f[2] & (HTT_CLASS | HTT_INTERNAL_TYPE) != 0 => s.class(*c, 0) as i64,
+            Some(Sym::Class(c)) if f[2] & (HTT_CLASS | HTT_INTERNAL_TYPE) != 0 => {
+                s.class(*c, 0) as i64
+            }
             Some(Sym::Define(_)) if f[2] & HTT_DEFINE_STR != 0 => {
                 let r = s.alloc(s.size_of(b"CHashDefineStr"));
                 let n = s.string(name);
@@ -313,7 +335,9 @@ extern "win64" fn member_meta_data(a: *const i64, s: *mut Svc) -> i64 {
 
 extern "win64" fn member_meta_find(a: *const i64, s: *mut Svc) -> i64 {
     // SAFETY: a string from HolyC code.
-    with(s, a, 2, false, |s, f, _| s.meta_find(unsafe { cstr(f[0]) }, f[1]))
+    with(s, a, 2, false, |s, f, _| {
+        s.meta_find(unsafe { cstr(f[0]) }, f[1])
+    })
 }
 
 impl Default for Svc {
@@ -440,21 +464,46 @@ extern "win64" fn define_print(a: *const i64, s: *mut Svc) -> i64 {
 }
 
 extern "win64" fn define(a: *const i64, s: *mut Svc) -> i64 {
-    // SAFETY: a string from HolyC code.
     with(s, a, 1, false, |s, f, _| {
-        s.copy(unsafe { cstr(f[0]) }).unwrap_or(0) as i64
+        // SAFETY: a string from HolyC code.
+        let name = unsafe { cstr(f[0]) };
+        match s.copy(name) {
+            Some(a) => a as i64,
+            None if f[0] != 0 => {
+                s.undefined(name);
+                0
+            }
+            None => 0,
+        }
     })
 }
 
+/// Entry `sub` of a list made by `DefineLstLoad`, not counting `@` aliases; NULL out
+/// of range or for a define that is not a list (`sub_idx`, KDefine.HC:13-41,60-72).
 extern "win64" fn define_sub(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 2, false, |s, f, _| {
-        // SAFETY: a string from HolyC code; the copy ends with two NULs.
-        unsafe {
-            match s.copy(cstr(f[1])) {
-                Some(l) if f[0] >= 0 => klib::lst_sub(f[0], l as *const u8) as i64,
-                _ => 0,
+        // SAFETY: a string from HolyC code.
+        let name = unsafe { cstr(f[1]) };
+        let Some(text) = s.lookup(name) else {
+            if f[1] != 0 {
+                s.undefined(name);
             }
+            return 0;
+        };
+        if s.lists.get(name) != Some(&text) || f[0] < 0 {
+            return 0;
         }
+        let (mut at, mut k) = (0, 0);
+        for e in text.split(|&c| c == 0) {
+            if e.first() != Some(&b'@') {
+                if k == f[0] {
+                    return s.copy(name).map_or(0, |b| (b + at) as i64);
+                }
+                k += 1;
+            }
+            at += e.len() as u64 + 1;
+        }
+        0
     })
 }
 
