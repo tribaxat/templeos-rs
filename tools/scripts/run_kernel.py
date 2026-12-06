@@ -3,7 +3,9 @@
 Usage:
   py -I tools/scripts/run_kernel.py [timeout-seconds, default 60] [screenshot.ppm]
 
-Prints the serial output. The kernel ends the run itself through the isa-debug-exit device.
+Prints the serial output. When the kernel reports "keyboard ready", the script types the line
+"halt" through the QEMU monitor; the kernel's prompt then stops the machine, which ends the run
+through the isa-debug-exit device. A kernel that faults ends the run the same way.
 With a screenshot path the device is left out, so the kernel stays halted; the screen is saved
 when the timeout expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS,
 for example "-d int,cpu_reset" when the machine resets without a message.
@@ -23,7 +25,17 @@ LOG = 'target/serial.log'
 BOOT_DIR = 'target/esp/EFI/BOOT'
 
 
-def run(timeout=60, shot=None):
+# Monitor key names for the characters that are not their own name.
+KEYS = {' ': 'spc', '\n': 'ret', '\b': 'backspace', '-': 'minus', '.': 'dot', ',': 'comma', '!': 'shift-1'}
+
+
+def read_log(log):
+    with open(log, 'rb') as f:
+        return f.read().decode('latin-1')
+
+
+def run(timeout=60, shot=None, keys='halt\n'):
+    """Boots the kernel and returns its serial log. `keys` is typed once the keyboard is ready."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     cargo = shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi'], cwd=ROOT, check=True,
@@ -45,9 +57,17 @@ def run(timeout=60, shot=None):
     if not shot:
         args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
     p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-    try:
-        p.wait(timeout)
-    except subprocess.TimeoutExpired:
+    end = time.monotonic() + timeout
+    while p.poll() is None and time.monotonic() < end:
+        time.sleep(0.2)
+        if keys and os.path.exists(log) and 'keyboard ready' in read_log(log):
+            for key in keys:
+                name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
+                p.stdin.write(f'sendkey {name}\n')
+                p.stdin.flush()
+                time.sleep(0.15)   # QEMU holds a key down for 100 ms
+            keys = None
+    if p.poll() is None:
         if shot:
             p.stdin.write('screendump ' + os.path.abspath(shot).replace(os.sep, '/') + '\n')
             p.stdin.flush()
@@ -59,8 +79,7 @@ def run(timeout=60, shot=None):
         p.wait(30)
     if not os.path.exists(log):
         raise SystemExit('QEMU wrote no serial log: it did not start')
-    with open(log, 'rb') as f:
-        return f.read().decode('latin-1')
+    return read_log(log)
 
 
 if __name__ == '__main__':

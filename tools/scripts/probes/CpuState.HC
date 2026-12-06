@@ -1,4 +1,4 @@
-//Prints the CPU and memory set-up of the original kernel as "ref key=value" lines.
+//Prints the CPU, memory, timer and task set-up of the original kernel as "ref key=value" lines.
 //tools/scripts/test_kernel_ref.py compares them with the same lines from the Rust kernel.
 asm {
 _PROBE_CR0::	MOV_EAX_CR0
@@ -67,5 +67,29 @@ U0 Probe()
     "ref pte.%X=%X\n",addrs[i],*MemPageTable(addrs[i])&~0x60;
   Date2Struct(&ds,Now+local_time_offset); //the CMOS clock as read, without the time zone
   "ref time=%d-%02d-%02d %02d:%02d:%02d\n",ds.year,ds.mon,ds.day_of_mon,ds.hour,ds.min,ds.sec;
+  "ref hpet.freq=%d\n",cnts.HPET_freq;
+  "ref adam.name=%s\n",adam_task->task_name;
+  "ref adam.stk_size=%X\n",adam_task->stk->stk_size;
+}
+
+U0 ProbeTaskFn(I64)
+{//A task that only waits, so its CTask still holds what Spawn and TaskInit wrote.
+  while (TRUE)
+    Sleep(100);
+}
+
+U0 ProbeTask()
+{
+  CTask *task=Spawn(&ProbeTaskFn,NULL,"Probe");
+  "ref task.name=%s\n",task->task_name;
+  "ref task.stk_size=%X\n",task->stk->stk_size;
+  "ref task.win=%d %d %d %d\n",task->win_left,task->win_right,task->win_top,task->win_bottom;
+  "ref task.win_inhibit=%X\n",task->win_inhibit;
+  "ref task.text_attr=%X\n",task->text_attr;
+  "ref task.title_src=%d\n",task->title_src;
+  "ref task.hash_mask=%X\n",task->hash_table->mask;
+  "ref task.parent=%s\n",task->parent_task->task_name;
+  Kill(task);
 }
 Probe;
+ProbeTask;

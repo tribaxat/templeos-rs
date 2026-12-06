@@ -1,0 +1,116 @@
+//! The clocks: the HPET, the 1,000 Hz tick of the local APIC timer and the time stamp
+//! counter's frequency. Only this module touches the HPET's registers.
+//! Originals: `TimersInit` (`Kernel/KMain.HC:89`), `IntCore0TimerHndlr`, `HPET`, `TimeCal`
+//! and `Busy` (`Kernel/KMisc.HC:47-140`). The original's tick is the 8254's.
+use crate::{apic, log};
+use core::arch::x86_64::_rdtsc;
+use core::mem::zeroed;
+use klib::hc::{CCntsGlbls, I_TIMER, JIFFY_FREQ, SYS_TIMER0_PERIOD};
+
+/// `cnts`: HolyC code reads the counters and frequencies by member.
+/// The generated class is packed; the wrapper aligns it, so its counters can be read whole.
+#[repr(C, align(8))]
+pub struct Cnts(pub CCntsGlbls);
+// SAFETY: all-zero bytes are a valid `CCntsGlbls`.
+pub static mut CNTS: Cnts = Cnts(unsafe { zeroed() });
+/// The HPET's registers; zero until `init`.
+static mut HPET_BASE: u64 = 0;
+const GCAP_ID: u64 = 0x00;
+const GEN_CONF: u64 = 0x10;
+const MAIN_CNT: u64 = 0xF0;
+
+fn hpet_reg(offset: u64) -> *mut u64 {
+    // SAFETY: the address is written once by `init`, with interrupts off.
+    (unsafe { (&raw const HPET_BASE).read() } + offset) as *mut u64
+}
+
+/// `HPET` (`KMisc.HC:79`): the main counter.
+pub fn hpet() -> i64 {
+    // SAFETY: `init` checked that the HPET is there, inside the identity map.
+    unsafe { hpet_reg(MAIN_CNT).read_volatile() as i64 }
+}
+
+/// `cnts.jiffies`: milliseconds since the tick started.
+pub fn jiffies() -> i64 {
+    // SAFETY: an aligned 8-byte read; the timer interrupt is the only writer.
+    unsafe { (&raw const CNTS.0.jiffies).read_volatile() }
+}
+
+/// The value the HPET's counter has `us` microseconds from now.
+pub fn hpet_after(us: i64) -> i64 {
+    // SAFETY: `HPET_freq` is written once by `init`.
+    hpet() + unsafe { (&raw const CNTS.0.HPET_freq).read() } * us / 1_000_000
+}
+
+/// `Busy` (`KMisc.HC:130`): waits `us` microseconds without yielding.
+pub fn busy(us: i64) {
+    let end = hpet_after(us);
+    while hpet() < end {
+        core::hint::spin_loop();
+    }
+}
+
+/// `IntCore0TimerHndlr` (`KMisc.HC:47`). Called by the timer interrupt, which the scheduler
+/// owns, with interrupts off.
+pub extern "sysv64" fn tick() {
+    // SAFETY: only this handler writes the two counters, and it cannot interrupt itself.
+    unsafe {
+        let cnts = &raw mut CNTS.0;
+        (*cnts).jiffies += 1;
+        (*cnts).timer += SYS_TIMER0_PERIOD + 1;
+    }
+    apic::eoi();
+}
+
+/// Starts the HPET, measures the local APIC timer and the time stamp counter against it
+/// and starts the tick. The caller has pointed vector `I_TIMER` at its handler.
+pub fn init(hpet_base: u64, top: u64) -> Result<(), &'static str> {
+    if hpet_base & 7 != 0 || hpet_base >= top - 0x400 {
+        return Err("the HPET lies outside the mapped memory");
+    }
+    // SAFETY: runs once on the boot core with interrupts off. The HPET's registers are
+    // inside the identity map. Only this function writes the frequencies.
+    unsafe {
+        (&raw mut HPET_BASE).write(hpet_base);
+        // The upper half is the counter's period in femtoseconds (`KMain.HC:109-113`).
+        let cap = hpet_reg(GCAP_ID).read_volatile();
+        let period = (cap >> 32) as i64;
+        if !(100_000 < period && period < 1_000_000_000) {
+            return Err("the HPET reports an impossible period");
+        }
+        if cap & 1 << 13 == 0 {
+            return Err("the HPET counter is 32 bits wide"); // it would wrap every few minutes
+        }
+        let cnts = &raw mut CNTS.0;
+        (*cnts).HPET_freq = 1_000_000_000_000_000 / period;
+        (*cnts).HPET_kHz_freq = 1_000_000_000_000 / period;
+        hpet_reg(GEN_CONF).write_volatile(hpet_reg(GEN_CONF).read_volatile() | 1);
+        (*cnts).HPET_initial = hpet();
+
+        // 20 ms of HPET time: long enough for one part in 2,000, short enough to boot fast.
+        let ticks = (*cnts).HPET_freq / 50;
+        let (start, tsc) = (hpet(), _rdtsc());
+        apic::timer_start_count();
+        let mut reads = 0u32;
+        while hpet() - start < ticks {
+            reads += 1;
+            if reads == 1 << 26 {
+                return Err("the HPET does not count");
+            }
+        }
+        let (steps, tsc, took) = (apic::timer_counted(), _rdtsc() - tsc, hpet() - start);
+        // As `TimeCal` computes it (`KMisc.HC:91-104`).
+        (*cnts).time_stamp_freq = ((*cnts).HPET_freq as i128 * tsc as i128 / took as i128) as i64;
+        (*cnts).time_stamp_kHz_freq = (*cnts).time_stamp_freq / 1000;
+        (*cnts).time_stamp_freq_initial = (*cnts).time_stamp_freq;
+        (*cnts).time_stamp_calibrated = 1;
+        let per_jiffy = steps as i64 * (*cnts).HPET_freq / took / JIFFY_FREQ;
+        if per_jiffy == 0 || per_jiffy > u32::MAX as i64 {
+            return Err("the local APIC timer does not count");
+        }
+        apic::timer_periodic(I_TIMER as u8, per_jiffy as u32);
+        log!("time stamp counter: {} Hz", { (*cnts).time_stamp_freq });
+        log!("ref hpet.freq={}", { (*cnts).HPET_freq });
+    }
+    Ok(())
+}

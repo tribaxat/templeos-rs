@@ -5,6 +5,8 @@ use core::fmt;
 use x86_64::instructions::port::Port;
 
 const COM1: u16 = 0x3F8;
+const NL: u8 = 10;
+const CR: u8 = 13;
 
 fn out(reg: u16, value: u8) {
     // SAFETY: writes to the COM1 registers only change the UART's own state.
@@ -19,6 +21,14 @@ pub fn init() {
     out(3, 0x03); // 8 data bits, no parity, 1 stop bit
     out(2, 0xC7); // FIFOs on and cleared
     out(4, 0x03); // DTR and RTS
+}
+
+/// Writes one byte; a line feed gets its carriage return.
+pub fn put_char(byte: u8) {
+    if byte == NL {
+        put(CR);
+    }
+    put(byte);
 }
 
 fn put(byte: u8) {
@@ -37,12 +47,7 @@ pub struct Serial;
 
 impl fmt::Write for Serial {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        for b in s.bytes() {
-            if b == b'\n' {
-                put(b'\r');
-            }
-            put(b);
-        }
+        s.bytes().for_each(put_char);
         Ok(())
     }
 }

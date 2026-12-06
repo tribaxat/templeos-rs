@@ -1,12 +1,18 @@
-//! GDT, TSS, IDT and the fault handlers. Only this module loads descriptor tables.
-//! Originals: `Kernel/KStart16.HC:39-49` (GDT), `Kernel/KInts.HC:166-213` (IDT and fault stubs).
-use crate::{log, serial};
+//! GDT, TSS, IDT, the interrupt stubs and the FS and GS bases. Only this module loads
+//! descriptor tables.
+//! Originals: `Kernel/KStart16.HC:39-49` (GDT), `Kernel/KInts.HC:97-213` (IDT and fault stubs),
+//! `Kernel/KUtils.HC:432-456` (segment bases).
+use crate::{apic, console, log, serial, task};
 use core::arch::{asm, global_asm, naked_asm};
+use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
+use klib::hc::{CCPU, CDevGlbls, CTask};
 use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, FS, GS, SS, Segment};
 use x86_64::instructions::tables::{lgdt, lidt, load_tss};
 use x86_64::instructions::{hlt, interrupts};
 use x86_64::registers::control::Cr2;
+use x86_64::registers::model_specific::{FsBase, GsBase};
 use x86_64::structures::DescriptorTablePointer;
 use x86_64::structures::gdt::SegmentSelector;
 use x86_64::structures::tss::TaskStateSegment;
@@ -33,6 +39,12 @@ static mut TSS: TaskStateSegment = TaskStateSegment::new();
 const DF_STACK_SIZE: usize = 0x4000;
 static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
 static mut IDT: [[u64; 2]; 256] = [[0; 2]; 256];
+/// `dev`: HolyC code reads `dev.idt` and adds APIC register addresses to `dev.uncached_alias`,
+/// which stays 0 because the low 4 GB are identity-mapped.
+// SAFETY: all-zero bytes are a valid `CDevGlbls`: integers and null pointers.
+pub static mut DEV: CDevGlbls = unsafe { core::mem::zeroed() };
+/// What vectors 0x20 to 0xFF call before the end-of-interrupt. Set by `set_handler`.
+static mut HANDLERS: [Option<fn()>; 256] = [None; 256];
 
 /// What `fault_common` leaves on the stack.
 #[repr(C)]
@@ -61,14 +73,15 @@ struct Regs {
     ss: u64,
 }
 
-// One 16-byte stub per CPU exception: push a zero where the CPU pushes no error code
-// (mask 0x60227D00 has a bit for each vector that does), push the vector, join the common path.
+// One 16-byte stub per vector: push a zero where the CPU pushes no error code (mask
+// 0x60227D00 has a bit for each exception that does), push the vector, join the common path.
+// The original builds 7-byte stubs at run time (`IntFaultHndlrsNew`, `KInts.HC:166`).
 global_asm!(
     r#"
 .altmacro
 .macro fault_stub n
     .balign 16
-    .if ((0x60227D00 >> \n) & 1) == 0
+    .if \n >= 32 || ((0x60227D00 >> \n) & 1) == 0
     push 0
     .endif
     push \n
@@ -77,20 +90,16 @@ global_asm!(
     .balign 16
 fault_stubs:
 .set vector, 0
-.rept 32
+.rept 256
     fault_stub %vector
     .set vector, vector + 1
 .endr
-int_nop:
-    iretq
 "#,
     common = sym fault_common,
 );
 
 unsafe extern "C" {
     static fault_stubs: u8;
-    /// Vectors 0x20-0xFF have no handler yet. The original points them at `IntNop`.
-    static int_nop: u8;
 }
 
 #[unsafe(naked)]
@@ -113,13 +122,40 @@ extern "C" fn fault_common() {
     add rsp, 16         // vector and error code
     iretq
 "#,
-        fault = sym fault,
+        fault = sym interrupt,
     )
 }
 
-/// Prints the register dump. A breakpoint returns to the program; every other fault halts.
-extern "sysv64" fn fault(r: &Regs) {
-    log!(
+/// Every vector arrives here. An exception prints the register dump and halts, except the
+/// breakpoint, which returns, and the divide fault, which throws as `IntDivZero` does
+/// (`KInts.HC:150`). The other vectors call their handler, if any, and acknowledge the
+/// interrupt, which is all `IntNop` does (`KInts.HC:143`).
+extern "sysv64" fn interrupt(r: &Regs) {
+    static DUMPING: AtomicBool = AtomicBool::new(false);
+    if r.vector >= 0x20 {
+        // SAFETY: the table is written only by `set_handler`, with interrupts off.
+        // The vector comes from the stubs, so it is below 256.
+        let slot = (&raw const HANDLERS).cast::<Option<fn()>>();
+        if let Some(handler) = unsafe { slot.add(r.vector as usize).read() } {
+            handler();
+        }
+        // A spurious interrupt of the local APIC has no in-service bit to clear.
+        if r.vector != apic::SPURIOUS_VECTOR {
+            apic::eoi();
+        }
+        return;
+    }
+    if r.vector == 0 && task::started() {
+        task::throw(u64::from_le_bytes(*b"DivZero\0"));
+    }
+    // The screen gets the dump too, unless the fault is inside an earlier dump.
+    let out: &mut dyn Write = if DUMPING.swap(true, Ordering::Relaxed) {
+        &mut serial::Serial
+    } else {
+        &mut console::Console
+    };
+    let _ = writeln!(
+        out,
         "fault {:#04x} err={:#x} rip={:#018x} rsp={:#018x} cr2={:#018x} rflags={:#x} cs={:#x} ss={:#x}",
         r.vector,
         r.err,
@@ -130,31 +166,80 @@ extern "sysv64" fn fault(r: &Regs) {
         r.cs,
         r.ss
     );
-    log!(
-        " rax={:016x} rbx={:016x} rcx={:016x} rdx={:016x}",
-        r.rax,
-        r.rbx,
-        r.rcx,
-        r.rdx
+    let _ = writeln!(
+        out,
+        " rax={:016x} rbx={:016x} rcx={:016x} rdx={:016x}\n rsi={:016x} rdi={:016x} rbp={:016x}  r8={:016x}",
+        r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.r8
     );
-    log!(
-        " rsi={:016x} rdi={:016x} rbp={:016x}  r8={:016x}",
-        r.rsi,
-        r.rdi,
-        r.rbp,
-        r.r8
+    let _ = writeln!(
+        out,
+        "  r9={:016x} r10={:016x} r11={:016x} r12={:016x}\n r13={:016x} r14={:016x} r15={:016x}",
+        r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15
     );
-    log!(
-        "  r9={:016x} r10={:016x} r11={:016x} r12={:016x}",
-        r.r9,
-        r.r10,
-        r.r11,
-        r.r12
-    );
-    log!(" r13={:016x} r14={:016x} r15={:016x}", r.r13, r.r14, r.r15);
     if r.vector != 3 {
         halt();
     }
+    DUMPING.store(false, Ordering::Relaxed);
+}
+
+/// Makes `handler` run, with interrupts off, each time `vector` arrives.
+pub fn set_handler(vector: u8, handler: fn()) {
+    interrupts::without_interrupts(|| {
+        // SAFETY: interrupts are off, so `interrupt` is not reading the table.
+        unsafe {
+            (&raw mut HANDLERS)
+                .cast::<Option<fn()>>()
+                .add(vector as usize)
+                .write(Some(handler))
+        }
+    })
+}
+
+/// `IntEntrySet` (`KInts.HC:109`): points `vector` at `handler` through an interrupt gate
+/// (type 0x8E, `IDTET_IRQ`) on the 64-bit code segment.
+pub fn set_gate(vector: u8, handler: u64, ist: u64) {
+    let entry = [
+        handler & 0xFFFF
+            | (CS64 as u64) << 16
+            | ist << 32
+            | 0x8E << 40
+            | (handler >> 16 & 0xFFFF) << 48,
+        handler >> 32,
+    ];
+    interrupts::without_interrupts(|| {
+        // SAFETY: the entry is inside the static table; with interrupts off the CPU does not
+        // read a half-written entry.
+        unsafe {
+            (&raw mut IDT)
+                .cast::<[u64; 2]>()
+                .add(vector as usize)
+                .write(entry)
+        }
+    })
+}
+
+/// `Fs`: the current task, read from the self pointer at the start of its `CTask`.
+pub fn fs() -> *mut CTask {
+    let task;
+    // SAFETY: the FS base points at a `CTask` from `set_fs_base` on; `mem::init` sets Adam's.
+    unsafe { asm!("mov {}, fs:[0]", out(reg) task, options(nostack, readonly, preserves_flags)) };
+    task
+}
+
+/// `Gs`: this core's `CCPU`, read from its self pointer.
+pub fn gs() -> *mut CCPU {
+    let cpu;
+    // SAFETY: the GS base points at a `CCPU` from `set_gs_base` on; `task::init` sets it.
+    unsafe { asm!("mov {}, gs:[0]", out(reg) cpu, options(nostack, readonly, preserves_flags)) };
+    cpu
+}
+
+pub fn set_fs_base(task: *mut CTask) {
+    FsBase::write(VirtAddr::from_ptr(task));
+}
+
+pub fn set_gs_base(cpu: *mut CCPU) {
+    GsBase::write(VirtAddr::from_ptr(cpu));
 }
 
 /// Stops this core for good. Under QEMU it also ends the run.
@@ -200,21 +285,16 @@ pub fn init() {
         GS::set_reg(SegmentSelector(DS64));
         load_tss(SegmentSelector(TR));
 
-        let idt = &raw mut IDT;
-        for (vector, entry) in (*idt).iter_mut().enumerate() {
-            let (handler, ist) = match vector {
-                8 => (&raw const fault_stubs as u64 + 16 * 8, 1),
-                0..0x20 => (&raw const fault_stubs as u64 + 16 * vector as u64, 0),
-                _ => (&raw const int_nop as u64, 0),
-            };
-            // An interrupt gate (type 0x8E, `IDTET_IRQ`), built as `IntEntrySet` does (`Kernel/KInts.HC:110-125`).
-            entry[0] = handler & 0xFFFF
-                | (CS64 as u64) << 16
-                | ist << 32
-                | 0x8E << 40
-                | (handler >> 16 & 0xFFFF) << 48;
-            entry[1] = handler >> 32;
+        for vector in 0..=255u8 {
+            // Double faults get the stack of their own.
+            set_gate(
+                vector,
+                &raw const fault_stubs as u64 + 16 * vector as u64,
+                (vector == 8) as u64,
+            );
         }
+        let idt = &raw mut IDT;
+        (&raw mut DEV.idt).write_unaligned(idt.cast()); // the generated class is packed
         lidt(&table_pointer(idt));
     }
 }

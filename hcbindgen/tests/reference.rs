@@ -67,27 +67,15 @@ fn layouts_match_reference_machine() {
     assert_eq!(classes, 24);
 }
 
-/// The generated Rust for KernelA.HH compiles, so its size and offset assertions hold.
+/// `klib/src/hc.rs` is the current output for KernelA.HH. `klib` compiles it, so its size
+/// and offset assertions hold. Regenerate it through a temporary file, because the build
+/// of the generator reads the old one:
+/// `cargo run -q -p hcbindgen -- extracted/TempleOS /Kernel/KernelA.HH > target/hc.rs`
 #[test]
-fn kernel_bindings_compile() {
+fn klib_bindings_are_current() {
     let Some(root) = root() else { return };
     let mut p = kernel_a(&root);
     let code = hcbindgen::generate(&mut p, "/Kernel/KernelA.HH");
-    let dir = std::env::temp_dir().join(format!("hcbindgen-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("kernel_a.rs");
-    std::fs::write(&src, code).unwrap();
-    let rustc = Path::new(env!("CARGO")).with_file_name("rustc");
-    let out = std::process::Command::new(rustc)
-        .args(["--edition", "2024", "--crate-type", "lib", "--out-dir"])
-        .arg(&dir)
-        .arg(&src)
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let file = include_str!("../../klib/src/hc.rs").replace("\r\n", "\n");
+    assert!(code == file, "klib/src/hc.rs is stale");
 }

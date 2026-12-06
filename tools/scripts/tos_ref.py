@@ -113,34 +113,41 @@ def make_base():
 def run(prog, timeout=120):
     if not os.path.exists(BASE):
         raise SystemExit('vm/ref-base.img is missing; run: py -I tools/scripts/tos_ref.py make-base')
-    disk, iso = os.path.join(VM, 'run.img'), os.path.join(VM, 'run.iso')
-    shutil.copyfile(BASE, disk)
-    with open(prog, 'rb') as f:
-        make_iso(iso, {'Prog.HC': f.read(), 'Harness.HC': HARNESS})
-    vm = Vm(disk, iso, 'c')
-    time.sleep(6)
-    vm.type('1')         # boot loader menu: drive C
+    # One pair of files per process, so several reference runs can go at the same time.
+    disk, iso = (os.path.join(VM, f'run-{os.getpid()}.{ext}') for ext in ('img', 'iso'))
     try:
-        vm.p.wait(timeout)
-    except subprocess.TimeoutExpired:
-        shot = os.path.join(VM, 'timeout.ppm').replace(os.sep, '/')
-        vm.cmd('screendump ' + shot)
-        time.sleep(2)
-        vm.quit()
-        raise SystemExit(f'no result after {timeout} s; screen saved to {shot}')
-    with tempfile.TemporaryDirectory() as out:
-        with contextlib.redirect_stdout(io.StringIO()):
-            redsea_extract.main(disk, out, 1)   # MBR slot 1 is drive D
-        with open(os.path.join(out, 'Out.TXT'), 'rb') as f:
-            # DocSave adds a cursor character (5) and a terminating NUL
-            text = f.read().replace(b'\x05', b'').rstrip(b'\0').decode('latin-1')
-            return text.removeprefix('$WW+H,1$')   # the terminal's word-wrap setting survives DocClear
+        shutil.copyfile(BASE, disk)
+        with open(prog, 'rb') as f:
+            make_iso(iso, {'Prog.HC': f.read(), 'Harness.HC': HARNESS})
+        vm = Vm(disk, iso, 'c')
+        time.sleep(6)
+        vm.type('1')         # boot loader menu: drive C
+        try:
+            vm.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            shot = os.path.join(VM, 'timeout.ppm').replace(os.sep, '/')
+            vm.cmd('screendump ' + shot)
+            time.sleep(2)
+            vm.quit()
+            raise SystemExit(f'no result after {timeout} s; screen saved to {shot}')
+        with tempfile.TemporaryDirectory() as out:
+            with contextlib.redirect_stdout(io.StringIO()):
+                redsea_extract.main(disk, out, 1)   # MBR slot 1 is drive D
+            with open(os.path.join(out, 'Out.TXT'), 'rb') as f:
+                # DocSave adds a cursor character (5) and a terminating NUL
+                text = f.read().replace(b'\x05', b'').rstrip(b'\0').decode('latin-1')
+    finally:   # also after a timeout or a failed extract, or the copies pile up in vm/
+        for path in (disk, iso):
+            if os.path.exists(path):
+                os.remove(path)
+    return text.removeprefix('$WW+H,1$')   # the terminal's word-wrap setting survives DocClear
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['make-base']:
         make_base()
     elif len(sys.argv) in (3, 4) and sys.argv[1] == 'run':
-        sys.stdout.write(run(sys.argv[2], *map(int, sys.argv[3:])))
+        # The text is bytes of the TempleOS font; write them unchanged, with LF line ends.
+        sys.stdout.buffer.write(run(sys.argv[2], *map(int, sys.argv[3:])).encode('latin-1'))
     else:
         raise SystemExit(__doc__)

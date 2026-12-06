@@ -1,0 +1,405 @@
+//! The PS/2 keyboard and the task messages that carry its keys. Only this module touches
+//! ports 0x60 and 0x64.
+//! Originals: `Kernel/SerialDev/Keyboard.HC` (`KbdInit`, `KbdPktRead`, `KbdHndlr`,
+//! `KbdMsgsQue`), `Mouse.HC:313-354` (`KbdMsHndlr`, `KbdMsInit`), `Message.HC` (`ScanMsg`,
+//! `GetMsg`, `GetKey`, `GetChar`, `GetS`) and `Kernel/Job.HC:119` (`TaskMsg`).
+//!
+//! Left out until their users exist: the mouse, the `<CTRL-ALT-...>` handlers, macro
+//! recording, and `JobsHndlr` inside `ScanMsg` (step 4.10).
+use crate::{console, cpu, mem, task, timer};
+use core::arch::x86_64::_rdtsc;
+use core::mem::{size_of, zeroed};
+use core::ptr::null_mut;
+use klib::hc::*;
+use klib::kbd::{kbd_build_sc, scan_code2char};
+use klib::que::{bt, fifo_i64, fifo_u8, lbtr, lbts, que_ins, que_rem};
+use x86_64::instructions::interrupts::without_interrupts;
+use x86_64::instructions::port::Port;
+
+/// The generated class is packed; the wrapper aligns it for the bit operations.
+#[repr(C, align(8))]
+pub struct Kbd(pub CKbdStateGlbls);
+/// `kbd`: HolyC code reads the scan code and the bit map of keys that are down.
+// SAFETY: all-zero bytes are a valid `CKbdStateGlbls`.
+pub static mut KBD: Kbd = Kbd(unsafe { zeroed() });
+/// `sys_focus_task`: the task that gets the keys.
+pub static mut SYS_FOCUS_TASK: *mut CTask = null_mut();
+/// The last byte and scan code seen by the interrupt (`KbdPktRead`) and by the task
+/// level (`KbdHndlr`); the two decode the same bytes at different times.
+static mut IRQ_LAST: (u8, i64) = (0, 0);
+static mut TASK_LAST_RAW: u8 = 0;
+
+fn status() -> u8 {
+    // SAFETY: reading the controller's status register changes nothing.
+    unsafe { Port::new(KBD_CTRL as u16).read() }
+}
+
+fn data() -> u8 {
+    // SAFETY: reading the data port takes the byte the controller offers.
+    unsafe { Port::new(KBD_PORT as u16).read() }
+}
+
+/// `KbdCmdSend` (`Keyboard.HC:22`): writes when the controller can take a byte, for at
+/// most an eighth of a second. The original throws on a time-out; its callers catch it.
+fn cmd_send(port: i64, val: u8) -> Result<(), ()> {
+    let end = timer::hpet_after(125_000);
+    while timer::hpet() < end {
+        if status() & 2 == 0 {
+            // SAFETY: the controller's input buffer is empty, so it takes the byte.
+            unsafe { Port::new(port as u16).write(val) };
+            return Ok(());
+        }
+    }
+    Err(())
+}
+
+/// `KbdCmdRead` (`Keyboard.HC:34`).
+fn cmd_read() -> Result<u8, ()> {
+    let end = timer::hpet_after(125_000);
+    while timer::hpet() < end {
+        if status() & 1 != 0 {
+            return Ok(data());
+        }
+    }
+    Err(())
+}
+
+/// `KbdCmdFlush` (`Keyboard.HC:43`): throws away what arrives in 30 ms.
+fn cmd_flush() {
+    let end = timer::hpet_after(30_000);
+    while timer::hpet() < end {
+        data();
+    }
+}
+
+/// `KbdLEDsSet` (`Keyboard.HC:50`).
+fn leds_set(sc: i64) {
+    let lock = |flag, bit| ((sc & flag != 0) as u8) << bit;
+    let v = lock(SCF_SCROLL, 0) | lock(SCF_NUM, 1) | lock(SCF_CAPS, 2);
+    let _ = cmd_send(KBD_PORT, 0xED).and_then(|()| cmd_send(KBD_PORT, v));
+}
+
+/// `KbdMsInit` and `KbdInit` (`Mouse.HC:348`, `Keyboard.HC:372`) for the keyboard. The
+/// interrupt arrives through the IOAPIC, which `apic::init` has set up.
+pub fn init() {
+    let heap = mem::adam_heaps().1;
+    // SAFETY: runs once, before the interrupt handler is installed.
+    unsafe {
+        let kbd = &raw mut KBD.0;
+        kbd.write(zeroed());
+        (*kbd).fifo = mem::must(fifo_u8::new(8, heap));
+        (*kbd).fifo2 = mem::must(fifo_u8::new(0x1000, heap));
+        (*kbd).scan_code_fifo = mem::must(fifo_i64::new(0x1000, heap));
+    }
+    cmd_flush();
+    let set_up = || {
+        cmd_send(KBD_CTRL, 0xA7)?; // disable the mouse
+        cmd_send(KBD_CTRL, 0xAE)?; // enable the keyboard
+        // The original inherits the controller's set-up from the BIOS. UEFI firmware may
+        // leave it otherwise, so the interrupt and the translation to scan code set 1
+        // are switched on here and the keyboard's clock is released.
+        cmd_send(KBD_CTRL, 0x20)?;
+        let cfg = cmd_read()?;
+        cmd_send(KBD_CTRL, 0x60)?;
+        cmd_send(KBD_PORT, cfg & !0x10 | 0x41)?;
+        cmd_send(KBD_PORT, 0xF0)?; // scan code set 2, which the controller translates
+        cmd_send(KBD_PORT, 0x02)
+    };
+    if set_up().is_err() {
+        cmd_flush();
+    }
+    leds_set(0);
+    cpu::set_handler(0x21, irq_kbd);
+}
+
+/// `IRQKbd` (`Keyboard.HC:359`).
+fn irq_kbd() {
+    // SAFETY: only this handler and `init` write the flag.
+    unsafe { (&raw mut KBD.0.irqs_working).write(1) };
+    pkt_read();
+}
+
+/// `KbdPktRead` (`Keyboard.HC:339`): takes one byte from the controller. A byte goes on to
+/// the task level at once, except the prefix 0xE0, which waits for the byte it belongs to.
+/// Called with interrupts off.
+fn pkt_read() {
+    // SAFETY: interrupts are off, so nothing else uses the keyboard state or the FIFOs.
+    unsafe {
+        let kbd = &raw mut KBD.0;
+        let tsc = _rdtsc() as i64;
+        if tsc > (*kbd).timestamp + ((&raw const timer::CNTS.0.time_stamp_freq).read() >> 3) {
+            fifo_u8::flush((*kbd).fifo); // a prefix that is an eighth of a second old
+        }
+        (*kbd).timestamp = tsc;
+        let raw = data();
+        let (last, mut down) = (&raw mut IRQ_LAST, (*kbd).last_down_scan_code);
+        kbd_build_sc(raw, &mut (*last).0, &mut (*last).1, &mut down);
+        (*kbd).last_down_scan_code = down;
+        let waiting = fifo_u8::cnt((*kbd).fifo) != 0;
+        fifo_u8::ins((*kbd).fifo, raw);
+        if waiting || raw != 0xE0 {
+            while let Some(b) = fifo_u8::rem((*kbd).fifo) {
+                fifo_u8::ins((*kbd).fifo2, b);
+            }
+        }
+    }
+}
+
+/// One step of `KbdHndlr` (`Keyboard.HC:389`): decodes a byte at task level.
+fn build(raw: u8) {
+    // SAFETY: the task-level state is used only by the task that polls the keyboard;
+    // interrupts are off while the key that both levels write is copied in and out.
+    let (set_leds, sc) = without_interrupts(|| unsafe {
+        let kbd = &raw mut KBD.0;
+        let (mut sc, mut down) = ((*kbd).scan_code, (*kbd).last_down_scan_code);
+        let mut last = (&raw const TASK_LAST_RAW).read();
+        let set_leds = kbd_build_sc(raw, &mut last, &mut sc, &mut down);
+        (&raw mut TASK_LAST_RAW).write(last);
+        ((*kbd).scan_code, (*kbd).last_down_scan_code) = (sc, down);
+        (set_leds, sc)
+    });
+    if set_leds {
+        leds_set(sc);
+    }
+}
+
+/// `KbdHndlr` (`Keyboard.HC:389`): turns the bytes of one key into a scan code in
+/// `kbd.scan_code_fifo` and keeps the bit maps of the keys that are down.
+fn hndlr() {
+    // SAFETY: as in `build`; the FIFO that the interrupt fills is read with interrupts off.
+    unsafe {
+        let kbd = &raw mut KBD.0;
+        let next = || without_interrupts(|| fifo_u8::rem((*kbd).fifo2));
+        let Some(raw) = next() else { return };
+        build(raw);
+        if raw == 0xE0
+            && let Some(raw) = next()
+        {
+            build(raw);
+        }
+        let sc = (*kbd).scan_code;
+        if sc & SCF_NEW_KEY == 0 {
+            return;
+        }
+        let sc = sc & !(SCF_NEW_KEY | SCF_NEW_KEY << 32);
+        (*kbd).scan_code = sc;
+        (*kbd).new_key_timestamp = (*kbd).timestamp;
+        fifo_i64::ins((*kbd).scan_code_fifo, sc);
+        (*kbd).cnt += 1;
+        let (key, raw_key) = (sc & 0xFF, sc >> 32 & 0xFF);
+        if sc & SCF_KEY_UP == 0 {
+            (*kbd).last_down_scan_code = sc;
+            lbts(&raw mut (*kbd).down_bitmap, key);
+            lbts(&raw mut (*kbd).down_bitmap2, raw_key);
+        } else {
+            lbtr(&raw mut (*kbd).down_bitmap, key);
+            lbtr(&raw mut (*kbd).down_bitmap2, raw_key);
+        }
+    }
+}
+
+/// `KbdMsHndlr` and `KbdMsgsQue` (`Mouse.HC:313`, `Keyboard.HC:413`): decodes what the
+/// interrupt collected and sends the keys to the focus task. The window manager calls
+/// the two in the original; until Adam runs, the Adam task does. While no interrupt has
+/// been seen the controller is polled, so a byte that got stuck does not block the rest.
+pub fn poll() {
+    // SAFETY: the keyboard state is aligned by its wrapper; the focus task is validated
+    // by `task_msg`.
+    unsafe {
+        let kbd = &raw const KBD.0;
+        while (*kbd).irqs_working == 0 && status() & 1 != 0 {
+            without_interrupts(pkt_read);
+        }
+        while without_interrupts(|| fifo_u8::cnt((*kbd).fifo2)) != 0 {
+            hndlr();
+        }
+        let focus = (&raw const SYS_FOCUS_TASK).read();
+        while !focus.is_null()
+            && let Some(sc) = fifo_i64::rem((*kbd).scan_code_fifo)
+        {
+            let code = if sc & SCF_KEY_UP != 0 {
+                MSG_KEY_UP
+            } else {
+                MSG_KEY_DOWN
+            };
+            task_msg(
+                focus,
+                null_mut(),
+                code,
+                i64::from(scan_code2char(sc)),
+                sc,
+                0,
+            );
+        }
+    }
+}
+
+/// `JobDel` (`Job.HC:1`).
+fn job_del(job: *mut CJob) {
+    // SAFETY: the job is out of its queue and nothing else refers to it.
+    unsafe { mem::free((*job).aux_str) };
+    mem::free(job.cast());
+}
+
+/// `TaskMsg` (`Job.HC:119`): puts a message in a task's queue and wakes the task. A
+/// negative code sends the message and the one after it, a key down and its key up.
+pub fn task_msg(
+    srv: *mut CTask,
+    master: *mut CTask,
+    msg_code: i64,
+    arg1: i64,
+    arg2: i64,
+    flags: i64,
+) -> *mut CJob {
+    // SAFETY: both tasks are validated before use, and again once interrupts are off.
+    unsafe {
+        if !task::task_validate(srv)
+            || !master.is_null() && !task::task_validate(master)
+            || !(*srv).popup_task.is_null() && !bt(&raw const (*srv).task_flags, TASKf_FILTER_INPUT)
+        {
+            return null_mut();
+        }
+        let mut job = mem::calloc(size_of::<CJob>() as i64, mem::adam_heaps().1) as *mut CJob;
+        (*job).master_task = master;
+        (*job).job_code = JOBT_MSG;
+        (*job).msg_code = msg_code.abs();
+        ((*job).aux1, (*job).aux2, (*job).flags) = (arg1, arg2, flags);
+        without_interrupts(|| {
+            let mut to = srv;
+            while bt(&raw const (*to).task_flags, TASKf_FILTER_INPUT)
+                && flags >> JOBf_DONT_FILTER & 1 == 0
+            {
+                to = (*to).next_input_filter_task;
+            }
+            let ctrl = &raw mut (*to).srv_ctrl;
+            (*job).ctrl = ctrl;
+            while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
+                core::hint::spin_loop();
+            }
+            if task::task_validate(to) {
+                lbtr(&raw mut (*to).task_flags, TASKf_IDLE);
+                task::task_rst_awaiting_msg(to);
+                que_ins(job, (*ctrl).last_waiting);
+                lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
+            } else {
+                job_del(job);
+                job = null_mut();
+            }
+        });
+        if msg_code < 0 {
+            task_msg(srv, master, -msg_code + 1, arg1, arg2, flags);
+        }
+        job
+    }
+}
+
+/// `ScanMsg` (`Message.HC:38`): takes the first message of `task` whose code has its bit
+/// in `mask` and throws away the ones before it. Returns the code and the two arguments,
+/// or `MSG_NULL`. A pop-up also reads its parent's messages.
+pub fn scan_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
+    // SAFETY: `task` is a live task; its queue is changed with interrupts off.
+    unsafe {
+        let head: *mut CJob = (&raw mut (*task).srv_ctrl.next_waiting).cast();
+        loop {
+            let job = without_interrupts(|| {
+                let job = (*head).next;
+                // Only messages are queued until `JobsHndlr` takes the other jobs (step 4.10).
+                if job == head || (*job).job_code != JOBT_MSG {
+                    return null_mut();
+                }
+                que_rem(job);
+                job
+            });
+            if job.is_null() {
+                break;
+            }
+            let res = ((*job).msg_code, (*job).aux1, (*job).aux2);
+            job_del(job);
+            let described = res.0 == MSG_KEY_DOWN
+                && res.2 & SCF_KEY_DESC != 0
+                && bt(&raw const (*task).win_inhibit, WIf_SELF_KEY_DESC);
+            if !described && (0..64).contains(&res.0) && mask >> res.0 & 1 != 0 {
+                return res;
+            }
+        }
+        let parent = (*task).parent_task;
+        if !parent.is_null() && (*parent).popup_task == task {
+            return scan_msg(mask, parent);
+        }
+        (MSG_NULL, 0, 0)
+    }
+}
+
+/// `GetMsg` (`Message.HC:95`): waits for a message with its bit in `mask`.
+pub fn get_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
+    // SAFETY: `task` is a live task.
+    unsafe {
+        lbtr(&raw mut (*task).task_flags, TASKf_IDLE);
+        loop {
+            let res = scan_msg(mask, task);
+            if res.0 != MSG_NULL {
+                lbtr(&raw mut (*task).task_flags, TASKf_IDLE);
+                return res;
+            }
+            lbts(&raw mut (*task).task_flags, TASKf_IDLE);
+            task::yield_now();
+        }
+    }
+}
+
+/// `GetKey` (`Message.HC:146`) without the echo and the cursor: sleeps until a key goes
+/// down and returns its character, 0 for a key without one, and its scan code.
+pub fn get_key() -> (i64, i64) {
+    let fs = cpu::fs();
+    loop {
+        // SAFETY: `Fs` is the running task. The flag is set before the queue is looked at,
+        // so a message that arrives in between clears it and the task does not sleep on it.
+        unsafe {
+            lbts(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
+            // `ScanKey` (`Message.HC:127`)
+            let (code, ch, sc) = scan_msg(1 << MSG_KEY_DOWN, fs);
+            if code != MSG_NULL {
+                lbtr(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
+                return (ch, sc);
+            }
+            lbts(&raw mut (*fs).task_flags, TASKf_IDLE);
+            task::yield_now();
+            lbtr(&raw mut (*fs).task_flags, TASKf_IDLE);
+        }
+    }
+}
+
+/// `GetChar` (`Message.HC:185`) without the echo: waits for a key that has a character.
+pub fn get_char() -> u8 {
+    loop {
+        let (ch, _) = get_key();
+        if ch != 0 {
+            return ch as u8;
+        }
+    }
+}
+
+/// `GetS` (`Message.HC:214`) with `allow_ext` off, the variant that needs no document:
+/// reads a line into `buf` with echo and backspace. Returns its length.
+pub fn get_s(buf: &mut [u8]) -> usize {
+    let mut i = 0;
+    loop {
+        match get_char() {
+            b'\n' => {
+                console::put_char(b'\n');
+                return i;
+            }
+            8 if i > 0 => {
+                i -= 1;
+                console::put_char(8);
+            }
+            8 => {}
+            ch if i < buf.len() => {
+                buf[i] = ch;
+                i += 1;
+                console::put_char(ch);
+            }
+            _ => {}
+        }
+    }
+}

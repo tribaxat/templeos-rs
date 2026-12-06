@@ -1,0 +1,200 @@
+//! The block pools, Adam's heap and the Rust allocator on it.
+//! Original: `BlkPoolsInit` (`Kernel/Mem/BlkPool.HC:29`), which reads the BIOS memory map;
+//! this reads the firmware's. The heap code itself is `klib::mem`.
+use crate::boot::BootInfo;
+use crate::{log, task};
+use core::alloc::{GlobalAlloc, Layout};
+use core::mem::{size_of, zeroed};
+use core::ptr::null_mut;
+use klib::hc::{CBlkPool, CHeapCtrl, CMemBlk, MEM_PAG_BITS};
+use klib::mem as heap;
+use uefi::boot::MemoryType;
+use uefi::mem::memory_map::MemoryMap;
+use x86_64::instructions::interrupts::without_interrupts;
+
+/// The exception of an allocation that fails.
+const OUT_MEM: u64 = u64::from_le_bytes(*b"OutMem\0\0");
+const MB: u64 = 1 << 20;
+const GB: u64 = 1 << 30;
+
+/// `sys_code_bp`: memory that 32-bit displacements reach, so compiled code lives here.
+// SAFETY: all-zero bytes are a valid, empty `CBlkPool`.
+pub static mut CODE_BP: CBlkPool = unsafe { zeroed() };
+/// `sys_data_bp`: the memory above the code pool. Null when there is none; then data
+/// comes from the code pool, as in the original.
+pub static mut DATA_BP: *mut CBlkPool = null_mut();
+/// Adam's code heap (`CSysFixedArea.adam_hc`).
+// SAFETY: all-zero bytes are a valid `CHeapCtrl`; `init` sets it up before use.
+static mut ADAM_HC: CHeapCtrl = unsafe { zeroed() };
+/// Adam's data heap: `ADAM_HC` again, or a heap on the data pool.
+static mut ADAM_DATA_HC: *mut CHeapCtrl = null_mut();
+
+/// Adam's code heap and data heap.
+pub fn adam_heaps() -> (*mut CHeapCtrl, *mut CHeapCtrl) {
+    // SAFETY: the pointer is written once by `init`, before anything reads it.
+    (&raw mut ADAM_HC, unsafe {
+        (&raw const ADAM_DATA_HC).read()
+    })
+}
+
+/// Gives all conventional memory above 1 MB to the pools and makes Adam's heaps.
+pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
+    // The code heap limit of `BlkPool.HC:37-42`.
+    let total = boot.ram_top;
+    let limit = if total <= 2 * GB {
+        total
+    } else if total <= 4 * GB {
+        total / 4
+    } else {
+        2 * GB
+    };
+    let pags = |lo: u64, hi: u64| ((hi - lo) >> MEM_PAG_BITS) as i64;
+    let (code, hc) = (&raw mut CODE_BP, &raw mut ADAM_HC);
+    let mut data: *mut CBlkPool = null_mut();
+    for d in boot
+        .map
+        .entries()
+        .filter(|d| d.ty == MemoryType::CONVENTIONAL)
+    {
+        // `boot` checked that the descriptor is page aligned and does not wrap.
+        let (lo, hi) = (d.phys_start.max(MB), d.phys_start + d.page_count * 4096);
+        // A map that offers the same memory twice would make the heap give it out twice.
+        let end = |e: &uefi::mem::memory_map::MemoryDescriptor| e.phys_start + e.page_count * 4096;
+        let conventional = boot
+            .map
+            .entries()
+            .filter(|e| e.ty == MemoryType::CONVENTIONAL);
+        if conventional
+            .filter(|e| e.phys_start < hi && d.phys_start < end(e))
+            .count()
+            != 1
+        {
+            return Err("memory map descriptors overlap");
+        }
+        // SAFETY: conventional memory above 1 MB belongs to nobody: the image, the stack and
+        // the memory map have other types, and `paging` took its tables out of the map.
+        // The identity map covers all of it.
+        unsafe {
+            if lo < hi.min(limit) {
+                heap::blk_pool_add(code, lo as *mut CMemBlk, pags(lo, hi.min(limit)));
+            }
+            let lo = lo.max(limit);
+            if lo < hi && data.is_null() && hi - lo >= MB {
+                data = lo as *mut CBlkPool;
+                heap::blk_pool_init(data, pags(lo, hi));
+            } else if lo < hi && !data.is_null() {
+                heap::blk_pool_add(data, lo as *mut CMemBlk, pags(lo, hi));
+            }
+        }
+    }
+    // SAFETY: runs once on the boot core with interrupts off; the pools were set up above.
+    unsafe {
+        if (*code).alloced_u8s == 0 {
+            return Err("no usable memory above 1 MB");
+        }
+        heap::heap_ctrl_init(hc, null_mut(), code); // `task::init` names the task
+        let mut data_hc = hc;
+        if !data.is_null() {
+            data_hc = heap::calloc(size_of::<CHeapCtrl>() as i64, hc).cast();
+            if data_hc.is_null() {
+                return Err("no memory for the data heap");
+            }
+            heap::heap_ctrl_init(data_hc, null_mut(), data);
+        }
+        (&raw mut DATA_BP).write(data);
+        (&raw mut ADAM_DATA_HC).write(data_hc);
+        let data_mb = if data.is_null() {
+            0
+        } else {
+            (*data).alloced_u8s >> 20
+        };
+        log!(
+            "heap: code pool {} MB, data pool {} MB",
+            { (*code).alloced_u8s } >> 20,
+            data_mb
+        );
+    }
+    Ok(())
+}
+
+/// Throws `'OutMem'` for a null pointer, as the original's allocator does
+/// (`MAllocFree.HC:19`).
+pub fn must<T>(p: *mut T) -> *mut T {
+    if p.is_null() {
+        task::throw(OUT_MEM);
+    }
+    p
+}
+
+/// `MAlloc`: never null. Out of memory throws `'OutMem'` (`MAllocFree.HC:19`).
+pub fn malloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
+    // SAFETY: the callers pass a heap control of a live task. Interrupts are off while the
+    // heap is locked, as in the original.
+    must(without_interrupts(|| unsafe { heap::malloc(size, hc) }))
+}
+
+/// `CAlloc`: as [`malloc`], zeroed.
+pub fn calloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
+    let res = malloc(size, hc);
+    // SAFETY: `malloc` returned `size` writable bytes.
+    unsafe { res.write_bytes(0, size as usize) };
+    res
+}
+
+/// `MAllocAligned` (`MAllocFree.HC:466`).
+pub fn malloc_aligned(size: i64, alignment: i64, hc: *mut CHeapCtrl) -> *mut u8 {
+    // SAFETY: as in `malloc`.
+    must(without_interrupts(|| unsafe {
+        heap::malloc_aligned(size, alignment, hc, 0)
+    }))
+}
+
+/// `Free`. A pointer that no heap gave out is a kernel bug (`MAllocFree.HC:245`).
+pub fn free(addr: *mut u8) {
+    // SAFETY: the callers pass null or a live allocation.
+    if !without_interrupts(|| unsafe { heap::free(addr) }) {
+        task::panic("Bad Free", addr as u64);
+    }
+}
+
+/// `MSize`: the usable size of an allocation.
+pub fn msize(addr: *mut u8) -> i64 {
+    // SAFETY: the callers pass null or a live allocation.
+    unsafe { heap::msize(addr) }
+}
+
+/// `HeapCtrlDel`.
+pub fn heap_ctrl_del(hc: *mut CHeapCtrl) {
+    // SAFETY: the callers pass a heap control of a task that is gone.
+    without_interrupts(|| unsafe { heap::heap_ctrl_del(hc) })
+}
+
+/// Rust's allocator: Adam's data heap. Rust code allocates only short-lived buffers.
+struct AdamHeap;
+
+// SAFETY: `klib::mem` returns blocks that do not overlap and stay valid until freed;
+// interrupts are off around each call, so a handler cannot meet a locked heap.
+unsafe impl GlobalAlloc for AdamHeap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let (size, hc) = (layout.size() as i64, adam_heaps().1);
+        if hc.is_null() {
+            return null_mut();
+        }
+        // SAFETY: `hc` is Adam's data heap, set up by `init`.
+        without_interrupts(|| unsafe {
+            if layout.align() <= 8 {
+                heap::malloc(size, hc)
+            } else {
+                heap::malloc_aligned(size, layout.align() as i64, hc, 0)
+            }
+        })
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, _: Layout) {
+        // SAFETY: `ptr` came from `alloc`.
+        without_interrupts(|| unsafe { heap::free(ptr) });
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: AdamHeap = AdamHeap;
