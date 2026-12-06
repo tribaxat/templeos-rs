@@ -1,0 +1,71 @@
+//Prints the CPU and memory set-up of the original kernel as "ref key=value" lines.
+//tools/scripts/test_kernel_ref.py compares them with the same lines from the Rust kernel.
+asm {
+_PROBE_CR0::	MOV_EAX_CR0
+	RET
+_PROBE_CR3::	MOV_EAX_CR3
+	RET
+_PROBE_CR4::	MOV_EAX_CR4
+	RET
+_PROBE_EFER::	MOV	ECX,IA32_EFER
+	RDMSR
+	RET
+_PROBE_CS::	XOR	EAX,EAX
+	MOV	AX,CS
+	RET
+_PROBE_SS::	XOR	EAX,EAX
+	MOV	AX,SS
+	RET
+_PROBE_DS::	XOR	EAX,EAX
+	MOV	AX,DS
+	RET
+_PROBE_ES::	XOR	EAX,EAX
+	MOV	AX,ES
+	RET
+_PROBE_TR::	XOR	EAX,EAX
+	STR	AX
+	RET
+}
+_extern _PROBE_CR0 I64 ProbeCR0();
+_extern _PROBE_CR3 I64 ProbeCR3();
+_extern _PROBE_CR4 I64 ProbeCR4();
+_extern _PROBE_EFER I64 ProbeEFER();
+_extern _PROBE_CS I64 ProbeCS();
+_extern _PROBE_SS I64 ProbeSS();
+_extern _PROBE_DS I64 ProbeDS();
+_extern _PROBE_ES I64 ProbeES();
+_extern _PROBE_TR I64 ProbeTR();
+
+I64 vects[4]={3,13,14,0x40},addrs[4]={0,0x200000,0x7FE00000,0xFEE00000}; //HolyC has no initialised local arrays
+
+U0 Probe()
+{
+  U64 *g=&sys_gdt,*idt=dev.idt,*pml4=*MEM_PML4(U64 *),*pml3=*MEM_PML3(U64 *);
+  I64 i;
+  CDateStruct ds;
+  "ref cr0=%X\n",ProbeCR0;
+  "ref cr3.flags=%X\n",ProbeCR3&0xFFF;
+  "ref cr4=%X\n",ProbeCR4;
+  "ref efer=%X\n",ProbeEFER&0xFFFFFFFF;
+  "ref sel.cs=%X\n",ProbeCS;
+  "ref sel.ss=%X\n",ProbeSS;
+  "ref sel.ds=%X\n",ProbeDS;
+  "ref sel.es=%X\n",ProbeES;
+  "ref sel.tr=%X\n",ProbeTR;
+  "ref gdt.cs32=%X\n",g[6];
+  "ref gdt.cs64=%X\n",g[8];
+  "ref gdt.cs64_ring3=%X\n",g[10];
+  "ref gdt.ds=%X\n",g[12];
+  "ref gdt.ds_ring3=%X\n",g[14];
+  "ref gdt.tr.type=%X\n",g[16]>>40&0xFF;
+  for (i=0;i<4;i++) //selector and flags of an IDT entry
+    "ref idt.%X=%X\n",vects[i],idt[vects[i]*2]>>16&0xFFFFFFFF;
+  "ref page_size=%X\n",mem_page_size;
+  "ref pml4.flags=%X\n",pml4[0]&0xFDF; //without the accessed bit
+  "ref pml3.flags=%X\n",pml3[0]&0xFDF;
+  for (i=0;i<4;i++) //without the accessed and dirty bits
+    "ref pte.%X=%X\n",addrs[i],*MemPageTable(addrs[i])&~0x60;
+  Date2Struct(&ds,Now+local_time_offset); //the CMOS clock as read, without the time zone
+  "ref time=%d-%02d-%02d %02d:%02d:%02d\n",ds.year,ds.mon,ds.day_of_mon,ds.hour,ds.min,ds.sec;
+}
+Probe;

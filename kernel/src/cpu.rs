@@ -1,0 +1,251 @@
+//! GDT, TSS, IDT and the fault handlers. Only this module loads descriptor tables.
+//! Originals: `Kernel/KStart16.HC:39-49` (GDT), `Kernel/KInts.HC:166-213` (IDT and fault stubs).
+use crate::{log, serial};
+use core::arch::{asm, global_asm, naked_asm};
+use x86_64::VirtAddr;
+use x86_64::instructions::segmentation::{CS, DS, ES, FS, GS, SS, Segment};
+use x86_64::instructions::tables::{lgdt, lidt, load_tss};
+use x86_64::instructions::{hlt, interrupts};
+use x86_64::registers::control::Cr2;
+use x86_64::structures::DescriptorTablePointer;
+use x86_64::structures::gdt::SegmentSelector;
+use x86_64::structures::tss::TaskStateSegment;
+
+// Selectors are member offsets of `CGDT` (`Kernel/KernelA.HH:348`). HolyC code names them
+// (`Kernel/KInts.HC:120`, `Demo/Lectures/Ring3.HC:17-51`), so the layout is the original's.
+const CS64: u16 = 0x40;
+const DS64: u16 = 0x60;
+const TR: u16 = 0x80;
+
+/// The start of `CGDT`: eight 16-byte entries and `tr[0]`. Other cores' entries come in phase 6.
+static mut GDT: [[u64; 2]; 9] = [
+    [0, 0],                     // null
+    [0, 0],                     // boot_ds: segment of the real-mode boot image, absent under UEFI
+    [0, 0],                     // boot_cs
+    [0x00CF_9A00_0000_FFFF, 0], // cs32
+    [0x0020_9A00_0000_0000, 0], // cs64
+    [0x0020_FA00_0000_0000, 0], // cs64_ring3
+    [0x00CF_9200_0000_FFFF, 0], // ds
+    [0x00CF_F200_0000_FFFF, 0], // ds_ring3
+    [0, 0],                     // tr[0], set by `init`
+];
+static mut TSS: TaskStateSegment = TaskStateSegment::new();
+const DF_STACK_SIZE: usize = 0x4000;
+static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
+static mut IDT: [[u64; 2]; 256] = [[0; 2]; 256];
+
+/// What `fault_common` leaves on the stack.
+#[repr(C)]
+struct Regs {
+    rax: u64,
+    rbx: u64,
+    rcx: u64,
+    rdx: u64,
+    rsi: u64,
+    rdi: u64,
+    rbp: u64,
+    r8: u64,
+    r9: u64,
+    r10: u64,
+    r11: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+    vector: u64,
+    err: u64,
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+}
+
+// One 16-byte stub per CPU exception: push a zero where the CPU pushes no error code
+// (mask 0x60227D00 has a bit for each vector that does), push the vector, join the common path.
+global_asm!(
+    r#"
+.altmacro
+.macro fault_stub n
+    .balign 16
+    .if ((0x60227D00 >> \n) & 1) == 0
+    push 0
+    .endif
+    push \n
+    jmp {common}
+.endm
+    .balign 16
+fault_stubs:
+.set vector, 0
+.rept 32
+    fault_stub %vector
+    .set vector, vector + 1
+.endr
+int_nop:
+    iretq
+"#,
+    common = sym fault_common,
+);
+
+unsafe extern "C" {
+    static fault_stubs: u8;
+    /// Vectors 0x20-0xFF have no handler yet. The original points them at `IntNop`.
+    static int_nop: u8;
+}
+
+#[unsafe(naked)]
+extern "C" fn fault_common() {
+    naked_asm!(
+        r#"
+    push r15; push r14; push r13; push r12; push r11; push r10; push r9; push r8
+    push rbp; push rdi; push rsi; push rdx; push rcx; push rbx; push rax
+    mov rdi, rsp
+    mov rbp, rsp
+    sub rsp, 512        // FXSAVE area: the handler is Rust code and may use SSE registers
+    and rsp, -16
+    fxsave64 [rsp]
+    cld
+    call {fault}
+    fxrstor64 [rsp]
+    mov rsp, rbp
+    pop rax; pop rbx; pop rcx; pop rdx; pop rsi; pop rdi; pop rbp
+    pop r8; pop r9; pop r10; pop r11; pop r12; pop r13; pop r14; pop r15
+    add rsp, 16         // vector and error code
+    iretq
+"#,
+        fault = sym fault,
+    )
+}
+
+/// Prints the register dump. A breakpoint returns to the program; every other fault halts.
+extern "sysv64" fn fault(r: &Regs) {
+    log!(
+        "fault {:#04x} err={:#x} rip={:#018x} rsp={:#018x} cr2={:#018x} rflags={:#x} cs={:#x} ss={:#x}",
+        r.vector,
+        r.err,
+        r.rip,
+        r.rsp,
+        Cr2::read_raw(),
+        r.rflags,
+        r.cs,
+        r.ss
+    );
+    log!(
+        " rax={:016x} rbx={:016x} rcx={:016x} rdx={:016x}",
+        r.rax,
+        r.rbx,
+        r.rcx,
+        r.rdx
+    );
+    log!(
+        " rsi={:016x} rdi={:016x} rbp={:016x}  r8={:016x}",
+        r.rsi,
+        r.rdi,
+        r.rbp,
+        r.r8
+    );
+    log!(
+        "  r9={:016x} r10={:016x} r11={:016x} r12={:016x}",
+        r.r9,
+        r.r10,
+        r.r11,
+        r.r12
+    );
+    log!(" r13={:016x} r14={:016x} r15={:016x}", r.r13, r.r14, r.r15);
+    if r.vector != 3 {
+        halt();
+    }
+}
+
+/// Stops this core for good. Under QEMU it also ends the run.
+pub fn halt() -> ! {
+    interrupts::disable();
+    log!("halted");
+    serial::qemu_exit();
+    loop {
+        hlt();
+    }
+}
+
+fn table_pointer<T>(table: *const T) -> DescriptorTablePointer {
+    DescriptorTablePointer {
+        limit: (size_of::<T>() - 1) as u16,
+        base: VirtAddr::from_ptr(table),
+    }
+}
+
+/// Replaces the firmware's GDT and IDT with ours. Interrupts stay disabled.
+pub fn init() {
+    interrupts::disable();
+    // SAFETY: runs once on the boot core with interrupts off, so nothing else reads or writes
+    // these statics. The tables are static, so they stay valid after they are loaded.
+    // The selectors loaded below name the code, data and TSS descriptors written here.
+    unsafe {
+        let tss = &raw mut TSS;
+        // Double faults get their own stack, so a stack overflow is reported instead of resetting.
+        (*tss).interrupt_stack_table[0] =
+            VirtAddr::from_ptr(&raw const DF_STACK) + DF_STACK_SIZE as u64;
+        let (base, limit) = (tss as u64, size_of::<TaskStateSegment>() as u64 - 1);
+        let gdt = &raw mut GDT;
+        (*gdt)[TR as usize / 16] = [
+            limit | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56,
+            base >> 32,
+        ];
+        lgdt(&table_pointer(gdt));
+        CS::set_reg(SegmentSelector(CS64));
+        SS::set_reg(SegmentSelector(DS64));
+        DS::set_reg(SegmentSelector(DS64));
+        ES::set_reg(SegmentSelector(DS64));
+        FS::set_reg(SegmentSelector(DS64));
+        GS::set_reg(SegmentSelector(DS64));
+        load_tss(SegmentSelector(TR));
+
+        let idt = &raw mut IDT;
+        for (vector, entry) in (*idt).iter_mut().enumerate() {
+            let (handler, ist) = match vector {
+                8 => (&raw const fault_stubs as u64 + 16 * 8, 1),
+                0..0x20 => (&raw const fault_stubs as u64 + 16 * vector as u64, 0),
+                _ => (&raw const int_nop as u64, 0),
+            };
+            // An interrupt gate (type 0x8E, `IDTET_IRQ`), built as `IntEntrySet` does (`Kernel/KInts.HC:110-125`).
+            entry[0] = handler & 0xFFFF
+                | (CS64 as u64) << 16
+                | ist << 32
+                | 0x8E << 40
+                | (handler >> 16 & 0xFFFF) << 48;
+            entry[1] = handler >> 32;
+        }
+        lidt(&table_pointer(idt));
+    }
+}
+
+/// Logs selectors and descriptors as `ref key=value` lines, the format of `tools/scripts/probes/CpuState.HC`.
+pub fn log_state() {
+    let tr: u16;
+    // SAFETY: STR only copies the task register into a general register.
+    unsafe { asm!("str {0:x}", out(reg) tr, options(nomem, nostack, preserves_flags)) };
+    log!("ref sel.cs={:X}", CS::get_reg().0);
+    log!("ref sel.ss={:X}", SS::get_reg().0);
+    log!("ref sel.ds={:X}", DS::get_reg().0);
+    log!("ref sel.es={:X}", ES::get_reg().0);
+    log!("ref sel.tr={:X}", tr);
+    // SAFETY: the tables are written only by `init`, which has finished; the CPU itself only sets accessed bits.
+    let (gdt, idt) = unsafe {
+        (
+            (&raw const GDT).read_volatile(),
+            (&raw const IDT).read_volatile(),
+        )
+    };
+    let names = ["cs32", "cs64", "cs64_ring3", "ds", "ds_ring3"];
+    for (name, entry) in names.iter().zip(&gdt[3..8]) {
+        log!("ref gdt.{name}={:X}", entry[0]);
+    }
+    log!("ref gdt.tr.type={:X}", gdt[8][0] >> 40 & 0xFF);
+    for vector in [3, 13, 14, 0x40] {
+        // Selector and flags of the entry.
+        log!(
+            "ref idt.{vector:X}={:X}",
+            idt[vector][0] >> 16 & 0xFFFF_FFFF
+        );
+    }
+}

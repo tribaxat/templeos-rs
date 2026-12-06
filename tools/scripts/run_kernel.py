@@ -1,0 +1,69 @@
+"""Build the kernel and boot it in QEMU under OVMF (UEFI, no BIOS).
+
+Usage:
+  py -I tools/scripts/run_kernel.py [timeout-seconds, default 60] [screenshot.ppm]
+
+Prints the serial output. The kernel ends the run itself through the isa-debug-exit device.
+With a screenshot path the device is left out, so the kernel stays halted; the screen is saved
+when the timeout expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS,
+for example "-d int,cpu_reset" when the machine resets without a message.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+from tos_ref import QEMU_DIR, ROOT   # noqa: E402
+
+VARS = 'target/ovmf-vars.fd'
+LOG = 'target/serial.log'
+BOOT_DIR = 'target/esp/EFI/BOOT'
+
+
+def run(timeout=60, shot=None):
+    # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
+    cargo = shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
+    subprocess.run([cargo, 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi'], cwd=ROOT, check=True,
+                   stdout=sys.stderr)
+    os.makedirs(os.path.join(ROOT, BOOT_DIR), exist_ok=True)
+    shutil.copyfile(os.path.join(ROOT, 'target/x86_64-unknown-uefi/debug/kernel.efi'),
+                    os.path.join(ROOT, BOOT_DIR, 'BOOTX64.EFI'))
+    # A fresh variable store each run: a boot order saved under one machine type sends another to the EFI shell.
+    shutil.copyfile(os.path.join(QEMU_DIR, 'share/edk2-i386-vars.fd'), os.path.join(ROOT, VARS))
+    log = os.path.join(ROOT, LOG)
+    if os.path.exists(log):   # a QEMU that fails to start must not leave the previous run's log to be read
+        os.remove(log)
+    code = os.path.join(QEMU_DIR, 'share/edk2-x86_64-code.fd')
+    args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *os.environ.get('TOS_QEMU_ARGS', '').split(),
+            '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
+            '-drive', f'if=pflash,format=raw,file={VARS}',
+            '-drive', 'format=raw,file=fat:rw:target/esp',
+            '-serial', f'file:{LOG}', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
+    if not shot:
+        args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+    p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+    try:
+        p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        if shot:
+            p.stdin.write('screendump ' + os.path.abspath(shot).replace(os.sep, '/') + '\n')
+            p.stdin.flush()
+            time.sleep(2)
+        else:
+            print(f'no exit after {timeout} s; QEMU stopped', file=sys.stderr)
+        p.stdin.write('quit\n')
+        p.stdin.flush()
+        p.wait(30)
+    if not os.path.exists(log):
+        raise SystemExit('QEMU wrote no serial log: it did not start')
+    with open(log, 'rb') as f:
+        return f.read().decode('latin-1')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 3 or sys.argv[1:2] in (['-h'], ['--help']):
+        raise SystemExit(__doc__)
+    sys.stdout.write(run(int(sys.argv[1]) if sys.argv[1:] else 60, *sys.argv[2:3]))
