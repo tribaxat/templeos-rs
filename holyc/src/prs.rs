@@ -338,7 +338,12 @@ impl<'a> Prs<'a> {
                     return Ok(true);
                 }
                 let e = self.expr()?;
-                match self.eval(&e) {
+                match self
+                    .eval(&e)
+                    .map(Ok)
+                    .or_else(|| self.run_expr(&e))
+                    .transpose()?
+                {
                     Some(v) if !v.truth() => self.warn("Assert Failed "),
                     // Labels and functions need the running system.
                     None => self.warn("Assert not checked "),
@@ -350,6 +355,10 @@ impl<'a> Prs<'a> {
                 self.advance()?;
                 if !self.is_op(b'{') {
                     return self.err("Missing '}' at ");
+                }
+                if self.back.is_some() {
+                    self.exe_block()?;
+                    return Ok(true);
                 }
                 let body = self.block_tokens()?;
                 self.exe.push(body);
@@ -410,8 +419,8 @@ impl<'a> Prs<'a> {
                     let Some(e) = r? else {
                         return Ok(true);
                     };
-                    let v = match self.eval(&e) {
-                        Some(v) => v.truth(),
+                    let v = match self.eval(&e).map(Ok).or_else(|| self.run_expr(&e)) {
+                        Some(v) => v?.truth(),
                         None => {
                             // The original runs the expression; it can read variables.
                             self.warn("#if expression is not constant; taken as false ");

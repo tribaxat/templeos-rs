@@ -107,9 +107,24 @@ impl<'a, 'p> Gen<'a, 'p> {
         Ok(())
     }
 
+    /// Compiles and runs one expression at global scope (`LexExpression`,
+    /// PrsExp.HC:1168): its value, as bits for an F64.
+    pub fn eval(p: &'a Prs<'p>, b: &'a mut Back, e: &Expr) -> R<crate::exp::Val> {
+        let mut g = Gen::new(p, b, None);
+        let t = g.value(e)?;
+        g.e.ret(0);
+        let v = g.run()?;
+        Ok(if g.is_f(t) {
+            crate::exp::Val::F(f64::from_bits(v as u64))
+        } else {
+            crate::exp::Val::I(v)
+        })
+    }
+
     /// Places the code written so far, with its strings, and calls it.
     fn run(&mut self) -> R<i64> {
         self.strings();
+        self.b.svc.syms = &self.p.syms;
         let addr = ok(self.p, self.b.place(&mut self.e))?;
         ok(self.p, self.b.call(addr))
     }

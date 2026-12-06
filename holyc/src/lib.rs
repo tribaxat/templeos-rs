@@ -11,4 +11,5 @@ pub mod prs;
 pub mod run;
 pub mod source;
 pub mod stmt;
+pub mod svc;
 pub mod sym;

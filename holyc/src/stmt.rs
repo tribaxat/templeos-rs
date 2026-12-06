@@ -389,7 +389,9 @@ impl Prs<'_> {
     // DefinePrint's text is its format with each conversion printed as 0. Phase 2 runs them.
     fn expr_stmt(&mut self, out: &mut Vec<Stmt>) -> R<()> {
         let e = self.expr()?;
-        if let Expr::Call(f, args) = &e
+        // With a back end these calls run instead.
+        if self.back.is_none()
+            && let Expr::Call(f, args) = &e
             && let [Some(Expr::Str(name)), rest @ ..] = &args[..]
         {
             let arg2 = match rest.first() {
@@ -658,7 +660,12 @@ impl Prs<'_> {
                 0
             } else {
                 let e = self.expr()?;
-                match self.eval(&e) {
+                match self
+                    .eval(&e)
+                    .map(Ok)
+                    .or_else(|| self.run_expr(&e))
+                    .transpose()?
+                {
                     Some(v) if v.i() < 0 => return self.err("Invalid array size at "),
                     Some(v) => v.i(),
                     None => {

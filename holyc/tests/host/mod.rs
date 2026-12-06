@@ -68,25 +68,6 @@ extern "win64" fn put_s(a: *const i64) -> i64 {
     0
 }
 
-/// `Print(U8 *fmt,...)`: fmt, then argc, then argv.
-extern "win64" fn print(a: *const i64) -> i64 {
-    // SAFETY: a variadic call pushes the format, the count and that many arguments.
-    let (fmt, argv) = unsafe {
-        let argc = (*a.add(1)).clamp(0, 1 << 16) as usize;
-        (cstr(*a), std::slice::from_raw_parts(a.add(2), argc))
-    };
-    // SAFETY: string arguments come from HolyC code, as on the original.
-    match unsafe { klib::str_print_join(fmt, argv) } {
-        Ok(s) => put(&s),
-        Err(e) => end(format!("Print: {e:?}")),
-    }
-    0
-}
-
-extern "win64" fn option(_: *const i64) -> i64 {
-    0
-}
-
 /// Argument `i`.
 fn arg(a: *const i64, i: usize) -> i64 {
     // SAFETY: the thunk passes the caller's argument slots; mocks read only as many
@@ -184,8 +165,6 @@ type Mock = extern "win64" fn(*const i64) -> i64;
 const MOCKS: &[(&str, Mock)] = &[
     ("PutChars", put_chars),
     ("PutS", put_s),
-    ("Print", print),
-    ("Option", option),
     ("MAlloc", malloc),
     ("CAlloc", malloc),
     ("Free", free),

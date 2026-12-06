@@ -1,0 +1,9 @@
+42
+48
+1 1 1
+hello
+42 -1
+0 1 2 
+n is three
+"hello" one two 3 1
+one

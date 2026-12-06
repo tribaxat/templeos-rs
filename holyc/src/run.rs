@@ -48,6 +48,8 @@ pub struct Back {
     pub pow: u64,
     pub fmod: u64,
     except: Option<Except>,
+    /// Compiler services; boxed so the address the thunks hold stays put.
+    pub svc: alloc::boxed::Box<crate::svc::Svc>,
 }
 
 // x87 sequences on [RSP] and [RSP+8]; SSE2 has no remainder or power.
@@ -88,6 +90,7 @@ impl Back {
             pow: 0,
             fmod: 0,
             except: None,
+            svc: alloc::boxed::Box::default(),
         };
         b.fmod = b.x87(FMOD, false)?;
         b.pow = b.x87(POW, true)?;
@@ -176,9 +179,14 @@ impl Back {
         if let Some(&s) = self.slots.get(&f) {
             return Ok(s);
         }
-        let target = match (self.host.fun)(name) {
-            Some(f) => self.thunk(f, pop)?,
-            None => self.trap(name)?,
+        let svc = crate::svc::FUNS.iter().find(|s| s.0.as_bytes() == name);
+        let target = match (svc, (self.host.fun)(name)) {
+            (Some(s), _) => {
+                let ctx = &mut *self.svc as *mut crate::svc::Svc as u64;
+                self.thunk(s.1 as usize as u64, pop, Some(ctx))?
+            }
+            (None, Some(f)) => self.thunk(f, pop, None)?,
+            (None, None) => self.trap(name)?,
         };
         let s = self.alloc(8).ok_or("Out of code heap ")?;
         self.write(s, &target.to_le_bytes());
@@ -202,14 +210,17 @@ impl Back {
 
     /// A HolyC-callable entry to a Rust function (Track-D-Back-End.md 4.6). The callee
     /// may change R10 and R11, which a HolyC callee keeps, and needs RSP aligned to 16
-    /// with 32 bytes of shadow space.
-    pub fn thunk(&mut self, f: u64, pop: u16) -> Result<u64, &'static str> {
+    /// with 32 bytes of shadow space. `ctx` is passed as a second argument.
+    pub fn thunk(&mut self, f: u64, pop: u16, ctx: Option<u64>) -> Result<u64, &'static str> {
         let mut e = Enc::new();
         e.push(enc::RBP);
         e.mov(enc::RBP, enc::RSP);
         e.push(enc::R10);
         e.push(enc::R11);
         e.lea(enc::RCX, Rm::M(enc::RBP, 16));
+        if let Some(c) = ctx {
+            e.mov_ri(enc::RDX, c as i64);
+        }
         e.alu_i(4, Rm::R(enc::RSP), -16);
         e.alu_i(5, Rm::R(enc::RSP), 32);
         e.mov_ri(enc::RAX, f as i64);
@@ -224,7 +235,7 @@ impl Back {
 
     /// `PUSH name; CALL Trap; JMP abort`: what an unbound function runs.
     fn trap(&mut self, name: &[u8]) -> Result<u64, &'static str> {
-        let trap = self.thunk(self.host.trap, 8)?;
+        let trap = self.thunk(self.host.trap, 8, None)?;
         let mut e = Enc::new();
         let l = e.label();
         e.lea(enc::RAX, Rm::Rip(To::Label(l)));
@@ -238,7 +249,9 @@ impl Back {
     }
 
     pub fn call(&mut self, addr: u64) -> Result<i64, &'static str> {
-        match (self.host.call)(addr) {
+        let call = self.host.call;
+        self.svc.back = self as *mut Back;
+        match call(addr) {
             Some(v) => Ok(v),
             None => {
                 // An ended program leaves its try frames behind.
@@ -337,6 +350,58 @@ impl Prs<'_> {
         };
         let r = Gen::top(self, &mut b, stmts);
         self.back = Some(b);
+        self.apply_defines();
         r
+    }
+
+    /// Defines that running code made go into the symbol table (Kernel/KDefine.HC).
+    fn apply_defines(&mut self) {
+        if let Some(b) = &mut self.back {
+            for (name, text) in core::mem::take(&mut b.svc.defs) {
+                self.syms.add(name, crate::sym::Sym::Define(text));
+            }
+        }
+    }
+
+    /// The value of an expression the parser needs, found by running it.
+    pub(crate) fn run_expr(&mut self, e: &crate::ast::Expr) -> Option<R<crate::exp::Val>> {
+        let mut b = self.back.take()?;
+        let r = Gen::eval(self, &mut b, e);
+        self.back = Some(b);
+        self.apply_defines();
+        Some(r)
+    }
+
+    /// `#exe{}` with a back end (PrsStmt.HC:805-840): its statements run as they are
+    /// parsed, at global scope; the text they pass to `StreamPrint` is read next.
+    /// The current token is the `{`.
+    pub(crate) fn exe_block(&mut self) -> R<()> {
+        let saved = (
+            self.fun.take(),
+            self.dol.take(),
+            core::mem::take(&mut self.brk),
+        );
+        if let Some(b) = &mut self.back {
+            b.svc.streams.push(alloc::vec::Vec::new());
+        }
+        let mut r = self.advance();
+        while r.is_ok() && self.tok != crate::lex::Tok::Eof && !self.is_op(b'}') {
+            let mut v = alloc::vec::Vec::new();
+            r = self.stmt(&mut v, true).and_then(|_| self.exec(&v));
+        }
+        (self.fun, self.dol, self.brk) = saved;
+        let text = self.back.as_mut().and_then(|b| b.svc.streams.pop());
+        r?;
+        if !self.is_op(b'}') {
+            return self.err("Missing '}' at ");
+        }
+        if let Some(t) = text.filter(|t| !t.is_empty()) {
+            self.lex.push(
+                alloc::string::String::from("StreamBlk"),
+                t,
+                alloc::vec::Vec::new(),
+            );
+        }
+        self.advance()
     }
 }

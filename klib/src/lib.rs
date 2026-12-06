@@ -30,9 +30,14 @@ const NEG_LETS: &[u8] = b"\x1Fm\xE6npfazy";
 pub enum Fail {
     /// `throw('StrPrint')`: an argument is missing.
     Args,
-    /// A code that needs kernel state not ported yet: `S`, `Z`, `D`, `T`, `p`, `P`, `F`.
+    /// A code that needs kernel state not ported yet: `D`, `T`, `p`, `P`, `F`; or
+    /// `S` and `Z` naming an undefined define.
     Code(u8),
 }
+
+/// The text of a define by name, for `%S` and `%Z`: a string, or a list of
+/// NUL-terminated entries.
+pub type Defines<'a> = &'a dyn Fn(&[u8]) -> Option<Vec<u8>>;
 
 /// The bytes of a NUL-terminated string, without the NUL; empty for a null pointer.
 ///
@@ -641,9 +646,9 @@ fn f64_arg(a: &mut Args, flags: &mut u32) -> Result<f64, Fail> {
 /// `StrPrintJoin`: formats `argv` by `fmt`.
 ///
 /// # Safety
-/// Arguments that `fmt` uses as strings (`%s`, `%z`, `%Q`, `%q`) are null or point to
-/// readable NUL-terminated strings, as in the original.
-pub unsafe fn str_print_join(fmt: &[u8], argv: &[i64]) -> Result<Vec<u8>, Fail> {
+/// Arguments that `fmt` uses as strings (`%s`, `%z`, `%Q`, `%q`, `%S`, `%Z`) are null
+/// or point to readable NUL-terminated strings, as in the original.
+pub unsafe fn str_print_join(fmt: &[u8], argv: &[i64], defs: Defines) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     let at = |i: usize| fmt.get(i).copied().unwrap_or(0);
     let mut a = Args { v: argv, i: 0 };
@@ -861,7 +866,24 @@ pub unsafe fn str_print_join(fmt: &[u8], argv: &[i64]) -> Result<Vec<u8>, Fail> 
                 }
             }
             b'%' => out.push(b'%'),
-            b'S' | b'Z' | b'D' | b'T' | b'p' | b'P' | b'F' => return Err(Fail::Code(code)),
+            b'S' | b'Z' => {
+                // `Define` and `DefineSub` (Kernel/KDefine.HC:49-72).
+                let sub = if code == b'Z' { a.next()? } else { 0 };
+                // SAFETY: see the function's contract.
+                let name = unsafe { cstr(a.next()? as *const u8) };
+                let mut d = defs(name).ok_or(Fail::Code(code))?;
+                d.extend([0, 0]);
+                // SAFETY: `d` ends in two NULs, so it is a list.
+                let s = unsafe {
+                    if code == b'Z' {
+                        cstr(lst_sub(sub, d.as_ptr()))
+                    } else {
+                        cstr(d.as_ptr())
+                    }
+                };
+                out_str(&mut out, s, len, flags);
+            }
+            b'D' | b'T' | b'p' | b'P' | b'F' => return Err(Fail::Code(code)),
             _ => {}
         }
     }
@@ -875,7 +897,8 @@ mod tests {
 
     fn p(fmt: &str, args: &[i64]) -> String {
         // SAFETY: the tests pass no string arguments except valid literals.
-        let v = unsafe { str_print_join(fmt.as_bytes(), args) }.unwrap();
+        let defs = |n: &[u8]| (n == b"D").then(|| b"one\0two\0".to_vec());
+        let v = unsafe { str_print_join(fmt.as_bytes(), args, &defs) }.unwrap();
         String::from_utf8_lossy(&v).into_owned()
     }
 
@@ -918,7 +941,16 @@ mod tests {
             0,
         ];
         assert_eq!(p("%s|%Q|%z|%5s|", &args), "a\"b\n|a\\\"b\\n|one|     |");
-        assert_eq!(unsafe { str_print_join(b"%d", &[]) }, Err(Fail::Args));
+        let none = |_: &[u8]| None;
+        assert_eq!(
+            unsafe { str_print_join(b"%d", &[], &none) },
+            Err(Fail::Args)
+        );
+        let d = b"D\0";
+        assert_eq!(
+            p("%S|%Z", &[d.as_ptr() as i64, 1, d.as_ptr() as i64]),
+            "one|two"
+        );
     }
 
     #[test]
