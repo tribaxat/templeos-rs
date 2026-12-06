@@ -113,7 +113,17 @@ def make_base():
 def run(prog, timeout=120):
     if not os.path.exists(BASE):
         raise SystemExit('vm/ref-base.img is missing; run: py -I tools/scripts/tos_ref.py make-base')
-    disk, iso = os.path.join(VM, 'run.img'), os.path.join(VM, 'run.iso')
+    # one disk and ISO per process: a second run must not overwrite the files of a running guest
+    disk, iso = (os.path.join(VM, f'run-{os.getpid()}.{ext}') for ext in ('img', 'iso'))
+    try:
+        return run_on(prog, timeout, disk, iso)
+    finally:
+        for path in (disk, iso):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+
+
+def run_on(prog, timeout, disk, iso):
     shutil.copyfile(BASE, disk)
     with open(prog, 'rb') as f:
         make_iso(iso, {'Prog.HC': f.read(), 'Harness.HC': HARNESS})
@@ -123,7 +133,7 @@ def run(prog, timeout=120):
     try:
         vm.p.wait(timeout)
     except subprocess.TimeoutExpired:
-        shot = os.path.join(VM, 'timeout.ppm').replace(os.sep, '/')
+        shot = os.path.join(VM, f'timeout-{os.getpid()}.ppm').replace(os.sep, '/')
         vm.cmd('screendump ' + shot)
         time.sleep(2)
         vm.quit()
