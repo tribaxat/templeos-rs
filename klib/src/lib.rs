@@ -106,19 +106,58 @@ pub fn floor(d: f64) -> f64 {
     frndint(d, 1)
 }
 
-/// `Pow10I64` (Kernel/KMathB.HC:31): the table `KMain.HC:47-49` fills.
+/// `Pow10` (Kernel/KMathA.HC:523-556): ten to the power `x` the way the original's
+/// x87 code computes it, with the same truncating rounding and the same stores to
+/// 64 bits, so the results carry the same errors.
+pub fn pow10(x: f64) -> f64 {
+    let mut a = x;
+    let mut b = 0f64;
+    let mut cw = [0u16; 2];
+    // SAFETY: x87 control word and stack use on slots owned by this function; the
+    // stack is left empty and the control word is restored.
+    unsafe {
+        core::arch::asm!(
+            "fnstcw word ptr [{cw}]",
+            "movzx {t:e}, word ptr [{cw}]",
+            "or {t:e}, 0x0F00", // truncate, 64-bit precision as on TempleOS
+            "mov word ptr [{cw} + 2], {t:x}",
+            "fldcw word ptr [{cw} + 2]",
+            "fldl2t",
+            "fld qword ptr [{a}]",
+            "fmulp st(1), st",
+            "fst qword ptr [{a}]",
+            "frndint",
+            "fld qword ptr [{a}]",
+            "fsubrp st(1), st",
+            "f2xm1",
+            "fld1",
+            "faddp st(1), st",
+            "fstp qword ptr [{b}]",
+            "fld qword ptr [{a}]",
+            "fld qword ptr [{b}]",
+            "fscale",
+            "fstp qword ptr [{b}]",
+            "fstp st(0)",
+            "fldcw word ptr [{cw}]",
+            cw = in(reg) cw.as_mut_ptr(),
+            t = out(reg) _,
+            a = in(reg) &mut a,
+            b = in(reg) &mut b,
+            options(nostack),
+        );
+    }
+    b
+}
+
+/// `Pow10I64` (Kernel/KMathB.HC:31): the table `KMain.HC:47-49` fills with `Pow10`.
 pub fn pow10_i64(i: i64) -> f64 {
     if i > 308 {
-        return f64::INFINITY;
+        f64::INFINITY
+    } else if i < -308 {
+        0.0
+    } else {
+        pow10(i as f64)
     }
-    if i < -308 {
-        return 0.0;
-    }
-    let mut d = 1.0;
-    for _ in 0..i.unsigned_abs() {
-        d *= 10.0;
-    }
-    if i < 0 { 1.0 / d } else { d }
 }
 
 /// `FloorI64` (Kernel/KMathB.HC:56).

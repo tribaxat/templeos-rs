@@ -112,21 +112,9 @@ fn digit(c: u8) -> Option<i64> {
     c.is_ascii_digit().then(|| i64::from(c - b'0'))
 }
 
-/// `i*Pow10I64(n)` (Kernel/KMathB.HC:26). Not bit-exact with the x87 original.
+/// `i*Pow10I64(n)` (Compiler/Lex.HC:579-600), with the original's x87 powers of ten.
 fn scale(i: i64, n: i64) -> f64 {
-    let mut p = 1.0f64;
-    for _ in 0..n.unsigned_abs().min(308) {
-        p *= 10.0;
-    }
-    if n < -308 {
-        0.0
-    } else if n > 308 {
-        i as f64 * f64::INFINITY
-    } else if n < 0 {
-        i as f64 / p
-    } else {
-        i as f64 * p
-    }
+    i as f64 * klib::pow10_i64(n)
 }
 
 /// The record number in the body of a `$IB,"<1>",BI=1$` or `$IS...$` command.
@@ -670,9 +658,10 @@ mod tests {
             lex("0 42 0x1F 0XfF 0b101 1x10"),
             [0, 42, 31, 255, 5, 0x110].map(Tok::I64)
         );
+        // The original's x87 powers of ten are not exact: .25 and 2e3 are an ulp off.
         assert_eq!(
             lex("1.5 .25 2e3 5e-1 1.25e1 3."),
-            [1.5, 0.25, 2000.0, 0.5, 12.5, 3.0].map(Tok::F64)
+            [1.5, 0.25000000000000006, 1999.9999999999998, 0.5, 12.5, 3.0].map(Tok::F64)
         );
         assert_eq!(lex("0xFFFFFFFFFFFFFFFF"), [Tok::I64(-1)]);
     }

@@ -1,0 +1,19 @@
+123.45679M
+12.345000K
+123456.79K
+12.345000K
+
+With the ',' flag:
+123,456.8K
+ 12.345,0K
+
+Floating Point:
+1.2345678900000m
+12.345000000000K
+        1234.57æ
+ 12345000000.00æ
+
+xxxxxxxxxxxxxxxxxxxxxxxxx
+yyyyyyyyyyyyyyyyyyyyyyyyy
+zzzz
+

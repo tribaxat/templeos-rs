@@ -1,0 +1,9 @@
+[abc][     abc][abc     ][abc]
+[]
+[a][ab][ABC][    x][y    ]
+[zzz][ww][]
+[zero][two][b][]
+[a\"b\\c\td][100%]
+[100%%][a
+bA][x%y]
+[        ab][c	d       ]
