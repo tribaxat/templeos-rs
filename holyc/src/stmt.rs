@@ -389,7 +389,9 @@ impl Prs<'_> {
     // DefinePrint's text is its format with each conversion printed as 0. Phase 2 runs them.
     fn expr_stmt(&mut self, out: &mut Vec<Stmt>) -> R<()> {
         let e = self.expr()?;
-        if let Expr::Call(f, args) = &e
+        // With a back end these calls run instead.
+        if self.back.is_none()
+            && let Expr::Call(f, args) = &e
             && let [Some(Expr::Str(name)), rest @ ..] = &args[..]
         {
             let arg2 = match rest.first() {
@@ -658,7 +660,12 @@ impl Prs<'_> {
                 0
             } else {
                 let e = self.expr()?;
-                match self.eval(&e) {
+                match self
+                    .eval(&e)
+                    .map(Ok)
+                    .or_else(|| self.run_expr(&e))
+                    .transpose()?
+                {
                     Some(v) if v.i() < 0 => return self.err("Invalid array size at "),
                     Some(v) => v.i(),
                     None => {
@@ -732,7 +739,7 @@ impl Prs<'_> {
     /// `PrsFunJoin`, PrsStmt.HC:62-138: a function or function-pointer signature.
     /// The argument list is current.
     fn fun_join(&mut self, ret: Ty, name: Option<Vec<u8>>, flags: u32, link: Link) -> R<FunId> {
-        self.syms.funs.push(Fun {
+        let fun = Fun {
             name: name.clone().unwrap_or_default(),
             ret,
             members: Vec::new(),
@@ -742,11 +749,27 @@ impl Prs<'_> {
             link,
             body: None,
             size: 0,
+        };
+        // A function declared without a body in this task's table is filled in, so
+        // code compiled against the declaration calls the definition (PrsStmt.HC:70-95).
+        let old = name.as_ref().and_then(|n| match self.syms.find_top(n) {
+            Some(&Sym::Fun(f)) if self.syms.funs[f].body.is_none() => Some(f),
+            _ => None,
         });
-        let f = self.syms.funs.len() - 1;
-        if let Some(n) = name {
-            self.syms.add(n, Sym::Fun(f));
-        }
+        let f = match old {
+            Some(f) => {
+                self.syms.funs[f] = fun;
+                f
+            }
+            None => {
+                self.syms.funs.push(fun);
+                let f = self.syms.funs.len() - 1;
+                if let Some(n) = name {
+                    self.syms.add(n, Sym::Fun(f));
+                }
+                f
+            }
+        };
         self.var_list(Owner::Fun(f), Mode::FunArg, None, &mut Vec::new())?;
         let fun = &mut self.syms.funs[f];
         fun.arg_cnt = fun.members.iter().filter(|m| !m.dot_dot_dot).count();
@@ -962,6 +985,9 @@ impl Prs<'_> {
                     self.reg_prefix(&mut m_reg)?;
                 }
                 let d = self.decl_type(base, true, true)?;
+                if mode == Mode::FunArg && !d.dims.is_empty() {
+                    return self.err("No arrays in fun args at ");
+                }
                 let name = d.name.unwrap_or_default();
                 let dup = match o {
                     Owner::Class(c) => self.syms.member(c, &name).is_some(),

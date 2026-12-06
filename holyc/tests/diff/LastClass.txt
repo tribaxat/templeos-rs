@@ -1,0 +1,4 @@
+is a "CTask".
+is a "Student".
+is a "School".
+is a "I64i".

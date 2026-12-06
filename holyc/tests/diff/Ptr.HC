@@ -1,0 +1,22 @@
+//Pointer arithmetic, pointer difference and postfix casts.
+I64 arr[5]={10,20,30,40,50};
+I64 *p=arr,*q=&arr[3],big=0x123456789;
+U8 *bp=arr;
+I16 *w=arr;
+"%d %d %d %d\n",*p,p[2],*(p+1),*(1+p);
+"%d %d %d\n",q-p,p-q,&arr[4]-&arr[1];
+"%d %d %d\n",bp[8],*(bp+16),w[4];
+p++; "%d ",*p;
+p+=2; "%d ",*p;
+p--; "%d ",*p;
+p-=1; "%d\n",*p;
+"%d %d\n",q(U8 *)-p(U8 *),q(I64)-p(I64);
+"%d %d %d\n",big(U8),big(U16),big(I32);
+"%d %d\n",(big)(U8),(big+1)(U8);
+big(U8)=0xFF;
+"%X\n",big;
+*w=-1;
+"%d %d\n",arr[0],w[0];
+bp+=3;
+*bp=1;
+"%X\n",arr[0];

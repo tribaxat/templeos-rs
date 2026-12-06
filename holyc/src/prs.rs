@@ -51,6 +51,9 @@ pub struct Prs<'a> {
     pub(crate) dol: Option<i64>,
     /// Inside a loop or switch, where `break` has a target (`lb_break`).
     pub(crate) brk: bool,
+    /// With a back end, each top-level statement is compiled and run before the next
+    /// one is parsed (Track-D-Back-End.md 4.4).
+    pub back: Option<Box<crate::run::Back>>,
 }
 
 impl<'a> Prs<'a> {
@@ -72,6 +75,7 @@ impl<'a> Prs<'a> {
             fun: None,
             dol: None,
             brk: false,
+            back: None,
         }
     }
 
@@ -138,7 +142,9 @@ impl<'a> Prs<'a> {
         self.advance()?;
         let mut out = Vec::new();
         while self.tok != Tok::Eof {
+            let n = out.len();
             self.stmt(&mut out, true)?;
+            self.exec(&out[n..])?;
         }
         Ok(out)
     }
@@ -332,7 +338,12 @@ impl<'a> Prs<'a> {
                     return Ok(true);
                 }
                 let e = self.expr()?;
-                match self.eval(&e) {
+                match self
+                    .eval(&e)
+                    .map(Ok)
+                    .or_else(|| self.run_expr(&e))
+                    .transpose()?
+                {
                     Some(v) if !v.truth() => self.warn("Assert Failed "),
                     // Labels and functions need the running system.
                     None => self.warn("Assert not checked "),
@@ -344,6 +355,10 @@ impl<'a> Prs<'a> {
                 self.advance()?;
                 if !self.is_op(b'{') {
                     return self.err("Missing '}' at ");
+                }
+                if self.back.is_some() {
+                    self.exe_block()?;
+                    return Ok(true);
                 }
                 let body = self.block_tokens()?;
                 self.exe.push(body);
@@ -404,8 +419,8 @@ impl<'a> Prs<'a> {
                     let Some(e) = r? else {
                         return Ok(true);
                     };
-                    let v = match self.eval(&e) {
-                        Some(v) => v.truth(),
+                    let v = match self.eval(&e).map(Ok).or_else(|| self.run_expr(&e)) {
+                        Some(v) => v?.truth(),
                         None => {
                             // The original runs the expression; it can read variables.
                             self.warn("#if expression is not constant; taken as false ");
