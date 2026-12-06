@@ -24,7 +24,13 @@ enum Loc {
     M(u8, i32),
     Abs(u64),
     Rax(i32),
+    /// A register variable.
+    Reg(u8),
 }
+
+/// Registers for register variables, in the order they are handed out; the last two
+/// only for values that are not pointers (OptPass3.HC:516-531).
+const REG_VARS: [u8; 8] = [enc::RSI, enc::RDI, enc::R10, enc::R11, enc::R14, enc::R15, enc::R12, enc::R13];
 
 /// An addressable object: its type, its array dimensions, and where it is.
 #[derive(Clone)]
@@ -47,6 +53,8 @@ pub struct Gen<'a, 'p> {
     tables: Vec<(usize, Vec<usize>)>,
     /// Enclosing `try` levels, which `return` leaves with `SysUntry`.
     trys: usize,
+    /// Register variables of the function: member index to register.
+    regs: BTreeMap<usize, u8>,
     ret: usize,
 }
 
@@ -80,6 +88,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             strs: Vec::new(),
             tables: Vec::new(),
             trys: 0,
+            regs: BTreeMap::new(),
             ret,
         }
     }
@@ -253,6 +262,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Loc::M(b, d) => Rm::M(b, d),
             Loc::Abs(a) => Rm::Rip(To::Abs(a)),
             Loc::Rax(d) => Rm::M(RAX, d),
+            Loc::Reg(r) => Rm::R(r),
         }
     }
 
@@ -262,6 +272,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Loc::M(b, d) => Loc::M(b, d.wrapping_add(off)),
             Loc::Abs(a) => Loc::Abs(a.wrapping_add(off as i64 as u64)),
             Loc::Rax(d) => Loc::Rax(d.wrapping_add(off)),
+            Loc::Reg(r) => Loc::Reg(r),
         }
     }
 
@@ -308,10 +319,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                             at: Loc::Abs(a),
                         }
                     } else {
+                        let at = match self.regs.get(&i) {
+                            Some(&r) => Loc::Reg(r),
+                            None => Loc::M(RBP, m.offset as i32),
+                        };
                         Obj {
                             ty: m.ty,
                             dims: m.dims.clone(),
-                            at: Loc::M(RBP, m.offset as i32),
+                            at,
                         }
                     }
                 } else {
@@ -671,12 +686,37 @@ impl<'a, 'p> Gen<'a, 'p> {
             return self.op_assign(op, a, b);
         }
         let ta = self.value(a)?;
+        let tb = self.right(b)?;
+        let rhs = self.konst(b).filter(|_| self.konst(a).is_none());
+        self.arith(op, ta, tb, rhs)
+    }
+
+    /// The right operand into RCX, the left one staying in RAX. A constant or a
+    /// variable is loaded straight into RCX; anything else goes through the stack.
+    fn right(&mut self, b: &Expr) -> R<Ty> {
+        match b {
+            Expr::Int(i) => {
+                self.e.mov_ri(RCX, *i);
+                return Ok(self.internal(if *i < 0 { 11 } else { sym::RT_I64 }));
+            }
+            Expr::Var(_) => {
+                if let Some(o) = self.obj(b)? {
+                    if !o.dims.is_empty() {
+                        self.e.lea(RCX, Self::rm(o.at));
+                        return Ok(Self::ptr(o.ty));
+                    }
+                    let (size, signed) = self.width(o.ty);
+                    self.e.load(RCX, Self::rm(o.at), size, signed);
+                    return Ok(o.ty);
+                }
+            }
+            _ => {}
+        }
         self.e.push(RAX);
         let tb = self.value(b)?;
         self.e.mov(RCX, RAX);
         self.e.pop(RAX);
-        let rhs = self.konst(b).filter(|_| self.konst(a).is_none());
-        self.arith(op, ta, tb, rhs)
+        Ok(tb)
     }
 
     /// RAX op RCX with operand classes `ta` and `tb`. `rhs` is the right operand when
@@ -1489,10 +1529,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             Expr::Bin(op, a, b) => (*op, self.value(a)?, b),
             _ => return self.err("Missing expression at "),
         };
-        self.e.push(RAX);
-        let tb = self.value(b)?;
-        self.e.mov(RCX, RAX);
-        self.e.pop(RAX);
+        let tb = self.right(b)?;
         self.branch(op, ta, tb, fail, false);
         self.e.mov(RAX, RCX);
         Ok(if self.is_f(ta) || self.is_f(tb) {
@@ -1824,8 +1861,12 @@ impl<'a, 'p> Gen<'a, 'p> {
             return Ok(());
         }
         if let Some(init) = init {
-            let (ty, dims, off) = (m.ty, m.dims.clone(), m.offset);
-            self.init(Loc::M(RBP, off as i32), ty, &dims, init)?;
+            let (ty, dims) = (m.ty, m.dims.clone());
+            let at = match self.regs.get(&i) {
+                Some(&r) => Loc::Reg(r),
+                None => Loc::M(RBP, m.offset as i32),
+            };
+            self.init(at, ty, &dims, init)?;
         }
         Ok(())
     }
@@ -1902,6 +1943,61 @@ impl<'a, 'p> Gen<'a, 'p> {
         Ok(())
     }
 
+    /// Chooses register variables: 8-byte integer or pointer locals and arguments whose
+    /// address is never taken and whose memory is never read another way, most used
+    /// first. None in a function with `try` (PrsStmt.HC:852). `noreg` keeps a variable
+    /// in memory. Smaller integers stay in memory too, where the original would warn
+    /// "Using 64-bit reg var" and widen them.
+    fn reg_vars(&self, f: FunId, body: &Stmt) -> BTreeMap<usize, u8> {
+        let fun = &self.s().funs[f];
+        let mut uses = alloc::vec![0usize; fun.members.len()];
+        let mut bad = alloc::vec![false; fun.members.len()];
+        let mut tried = false;
+        let find = |n: &[u8]| fun.members.iter().rposition(|m| m.name == n);
+        walk_stmt(body, &mut |e| match e {
+            Expr::Var(n) => {
+                if let Some(i) = find(n) {
+                    uses[i] += 1;
+                }
+            }
+            Expr::Unary(op, a) if *op == c(b'&') => mark(a, &find, &mut bad),
+            Expr::Member(a, _, false) | Expr::Cast(a, _) => mark(a, &find, &mut bad),
+            _ => {}
+        }, &mut |s| {
+            if let Stmt::Try(..) = s {
+                tried = true;
+            }
+        });
+        let mut out = BTreeMap::new();
+        if tried {
+            return out;
+        }
+        let mut order: Vec<usize> = (0..fun.members.len())
+            .filter(|&i| {
+                let m = &fun.members[i];
+                let t = self.s().fwd(m.ty);
+                uses[i] > 0
+                    && !bad[i]
+                    && !m.is_static
+                    && !m.dot_dot_dot
+                    && m.dims.is_empty()
+                    && m.reg != sym::Reg::None
+                    && self.s().size(t) == 8
+                    && !self.is_f(t)
+                    && (t.stars > 0 || self.s().classes[t.class].raw.is_some())
+            })
+            .collect();
+        order.sort_by_key(|&i| core::cmp::Reverse(uses[i]));
+        let mut free = REG_VARS.to_vec();
+        for i in order {
+            let ptr = self.s().fwd(fun.members[i].ty).stars > 0;
+            if let Some(k) = free.iter().position(|&r| !ptr || !matches!(r, enc::R12 | enc::R13)) {
+                out.insert(i, free.remove(k));
+            }
+        }
+        out
+    }
+
     /// Compiles a function, or binds a declaration to the kernel symbol of its name.
     fn define_fun(&mut self, f: FunId) -> R<()> {
         let fun = &self.s().funs[f];
@@ -1938,14 +2034,30 @@ impl<'a, 'p> Gen<'a, 'p> {
             return self.err("interrupt functions come with phase 4 ");
         }
         let mut g = Gen::new(self.p, self.b, Some(f));
+        g.regs = g.reg_vars(f, body);
         g.e.push(RBP);
         g.e.mov(RBP, RSP);
         let frame = fun.size.wrapping_neg().wrapping_add(7) & !7;
         if frame > 0 {
             g.e.alu_i(5, Rm::R(RSP), frame as i32);
         }
+        // A function keeps the registers its register variables use; arguments in
+        // registers are loaded from their slots (OptPass789A.HC:698-718).
+        let saved: Vec<(usize, u8)> = g.regs.iter().map(|(&i, &r)| (i, r)).collect();
+        for &(i, r) in &saved {
+            g.e.push(r);
+            if i < fun.arg_cnt {
+                g.e.load(r, Rm::M(RBP, fun.members[i].offset as i32), 8, true);
+            }
+        }
         g.stmt(body)?;
         g.e.place(g.ret);
+        if !saved.is_empty() {
+            g.e.lea(RSP, Rm::M(RBP, -(frame as i32) - 8 * saved.len() as i32));
+            for &(_, r) in saved.iter().rev() {
+                g.e.pop(r);
+            }
+        }
         g.e.byte(&[0xC9]); // LEAVE
         let pop = g.pop(f);
         g.e.ret(pop);
@@ -1960,5 +2072,79 @@ impl<'a, 'p> Gen<'a, 'p> {
         g.b.funs.insert(f, addr);
         ok(g.p, g.b.bind(f, addr))?;
         Ok(())
+    }
+}
+
+/// A variable whose memory is used directly: `&x`, `x.u8[0]`, `x(U8)`.
+fn mark(e: &Expr, find: &impl Fn(&[u8]) -> Option<usize>, bad: &mut [bool]) {
+    match e {
+        Expr::Var(n) => {
+            if let Some(i) = find(n) {
+                bad[i] = true;
+            }
+        }
+        Expr::Member(a, _, false) | Expr::Cast(a, _) | Expr::Index(a, _) => mark(a, find, bad),
+        _ => {}
+    }
+}
+
+fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
+    f(e);
+    match e {
+        Expr::Unary(_, a) | Expr::Post(_, a) | Expr::Member(a, _, _) | Expr::Cast(a, _) => walk_expr(a, f),
+        Expr::Bin(_, a, b) | Expr::Chain(_, a, b) | Expr::Index(a, b) => {
+            walk_expr(a, f);
+            walk_expr(b, f);
+        }
+        Expr::Call(_, args) => args.iter().flatten().for_each(|a| walk_expr(a, f)),
+        Expr::CallPtr(p, args) => {
+            walk_expr(p, f);
+            args.iter().flatten().for_each(|a| walk_expr(a, f));
+        }
+        _ => {}
+    }
+}
+
+fn walk_init(i: &Init, f: &mut impl FnMut(&Expr)) {
+    match i {
+        Init::Expr(e) => walk_expr(e, f),
+        Init::List(v) => v.iter().for_each(|x| walk_init(x, f)),
+    }
+}
+
+/// Every expression and statement of a function body.
+fn walk_stmt(s: &Stmt, f: &mut impl FnMut(&Expr), g: &mut impl FnMut(&Stmt)) {
+    g(s);
+    match s {
+        Stmt::Expr(e) | Stmt::Return(Some(e)) => walk_expr(e, f),
+        Stmt::Block(v) => v.iter().for_each(|x| walk_stmt(x, f, g)),
+        Stmt::If(e, a, b) => {
+            walk_expr(e, f);
+            walk_stmt(a, f, g);
+            if let Some(b) = b {
+                walk_stmt(b, f, g);
+            }
+        }
+        Stmt::While(e, b) | Stmt::DoWhile(b, e) => {
+            walk_expr(e, f);
+            walk_stmt(b, f, g);
+        }
+        Stmt::For(i, e, st, b) => {
+            walk_stmt(i, f, g);
+            walk_expr(e, f);
+            walk_stmt(st, f, g);
+            walk_stmt(b, f, g);
+        }
+        Stmt::Switch(_, e, v) => {
+            walk_expr(e, f);
+            v.iter().for_each(|x| walk_stmt(x, f, g));
+        }
+        Stmt::Try(a, b) => {
+            walk_stmt(a, f, g);
+            walk_stmt(b, f, g);
+        }
+        Stmt::Lock(b) => walk_stmt(b, f, g),
+        Stmt::Local(_, Some(i)) => walk_init(i, f),
+        _ => {}
     }
 }

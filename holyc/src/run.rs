@@ -267,23 +267,35 @@ impl Back {
         }
     }
 
-    /// `SysTry`, `SysUntry` and `throw` (Kernel/KExcept.HC:64-113), written as code
+    /// `SysTry`, `SysUntry` and `throw` (Kernel/KExcept.HC:1-113), written as code
     /// because they move RSP and RBP. A try frame is (catch, untry, RSP after the
-    /// call to `SysTry`, RBP); frames are a stack in the heap. `ch` and `catch` are
-    /// the offsets of `CTask.except_ch` and `CTask.catch_except`.
+    /// call to `SysTry`, RBP, then the registers register variables use); frames are a
+    /// stack in the heap. `throw` restores the registers before it runs a catch block,
+    /// as `_TEST_EXCEPT` does. `ch` and `catch` are the offsets of `CTask.except_ch`
+    /// and `CTask.catch_except`.
     pub fn except(&mut self, ch: i32, catch: i32) -> Result<Except, &'static str> {
         if let Some(e) = self.except {
             return Ok(e);
         }
         const FRAMES: usize = 4096;
+        const SAVED: [u8; 8] = [
+            enc::RSI,
+            enc::RDI,
+            enc::R10,
+            enc::R11,
+            enc::R12,
+            enc::R13,
+            enc::R14,
+            enc::R15,
+        ];
         let top = self.alloc(8).ok_or("Out of code heap ")?;
-        let frames = self.alloc(FRAMES * 32).ok_or("Out of code heap ")?;
+        let frames = self.alloc(FRAMES * 128).ok_or("Out of code heap ")?;
         let uncaught = self.trap(b"throw: uncaught exception")?;
         let (rax, rcx, rsp, rbp) = (enc::RAX, enc::RCX, enc::RSP, enc::RBP);
         let mut e = Enc::new();
         // SysTry(catch,untry)
         e.load(rax, Rm::Rip(To::Abs(top)), 8, true);
-        e.shift_i(4, Rm::R(rax), 5);
+        e.shift_i(4, Rm::R(rax), 7);
         e.lea(rcx, Rm::Rip(To::Abs(frames)));
         e.alu(0, Rm::R(rax), rcx);
         for (i, from) in [Rm::M(rsp, 8), Rm::M(rsp, 16)].into_iter().enumerate() {
@@ -293,6 +305,9 @@ impl Back {
         e.lea(rcx, Rm::M(rsp, 24));
         e.store(Rm::M(rax, 16), rcx, 8);
         e.store(Rm::M(rax, 24), rbp, 8);
+        for (i, &r) in SAVED.iter().enumerate() {
+            e.store(Rm::M(rax, 32 + 8 * i as i32), r, 8);
+        }
         e.op(&[], true, false, &[0xFF], 0, Rm::Rip(To::Abs(top)), &[]); // INC
         e.ret(16);
         let sys_untry = e.buf.len();
@@ -311,11 +326,14 @@ impl Back {
         e.test(rcx, rcx);
         e.jcc(enc::CC_E, To::Abs(uncaught));
         e.alu_i(5, Rm::R(rcx), 1);
-        e.shift_i(4, Rm::R(rcx), 5);
+        e.shift_i(4, Rm::R(rcx), 7);
         e.lea(rax, Rm::Rip(To::Abs(frames)));
         e.alu(0, Rm::R(rax), rcx);
         e.push(rax);
         e.load(rbp, Rm::M(rax, 24), 8, true);
+        for (i, &r) in SAVED.iter().enumerate() {
+            e.load(r, Rm::M(rax, 32 + 8 * i as i32), 8, true);
+        }
         e.call_rm(Rm::M(rax, 0));
         e.pop(rax);
         e.load(rcx, Rm::Rip(To::Abs(self.host.fs)), 8, true);
