@@ -111,6 +111,10 @@ pub fn floor(d: f64) -> f64 {
     frndint(d, 1)
 }
 
+pub fn ceil(d: f64) -> f64 {
+    frndint(d, 2)
+}
+
 /// `Pow10` (Kernel/KMathA.HC:523-556): ten to the power `x` the way the original's
 /// x87 code computes it, with the same truncating rounding and the same stores to
 /// 64 bits, so the results carry the same errors.

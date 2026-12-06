@@ -162,7 +162,37 @@ extern "win64" fn trap(a: *const i64) -> i64 {
 
 type Mock = extern "win64" fn(*const i64) -> i64;
 
+/// The maths functions that are x87 assembly in the original (Kernel/KMathA.HC).
+fn f64_fn(a: *const i64, f: fn(f64) -> f64) -> i64 {
+    f(f64::from_bits(arg(a, 0) as u64)).to_bits() as i64
+}
+
+extern "win64" fn pow10(a: *const i64) -> i64 {
+    f64_fn(a, klib::pow10)
+}
+
+extern "win64" fn log10(a: *const i64) -> i64 {
+    f64_fn(a, klib::log10)
+}
+
+extern "win64" fn round(a: *const i64) -> i64 {
+    f64_fn(a, klib::round)
+}
+
+extern "win64" fn floor(a: *const i64) -> i64 {
+    f64_fn(a, klib::floor)
+}
+
+extern "win64" fn ceil(a: *const i64) -> i64 {
+    f64_fn(a, klib::ceil)
+}
+
 const MOCKS: &[(&str, Mock)] = &[
+    ("Pow10", pow10),
+    ("Log10", log10),
+    ("Round", round),
+    ("Floor", floor),
+    ("Ceil", ceil),
     ("PutChars", put_chars),
     ("PutS", put_s),
     ("MAlloc", malloc),
@@ -308,7 +338,10 @@ pub fn system(root: &Path) -> Prs<'static> {
     let start = "public extern I8i Option(I64i num,I8i val);\nOption(0,0);\n\
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\
-                 #include \"/Compiler/CompilerB.HH\"\n";
+                 #include \"/Compiler/CompilerB.HH\"\n\
+                 F64 *pow10_I64;\n#include \"/Kernel/KMathB.HC\"\n\
+                 U0 Pow10Init()\n{\n  I64 i;\n  pow10_I64=CAlloc(sizeof(F64)*(308+308+2));\n\
+                 for (i=-308;i<309;i++)\n    pow10_I64[i+309]=Pow10(i);\n}\nPow10Init;\n";
     if let Err(e) = p.text("/StartOS.HC", start.as_bytes()) {
         panic!("{}:{}: {}", e.file, e.line, e.msg);
     }

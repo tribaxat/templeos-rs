@@ -975,9 +975,10 @@ impl<'a, 'p> Gen<'a, 'p> {
         match &m.dft {
             Some(Dft::LastClass) => {
                 // The class name of the previous argument (PrsExp.HC:458-466).
+                // The base class, after typed unions: `I64 *` gives "I64i".
                 let name = match last {
                     Some(t) => {
-                        let t = self.s().fwd(t);
+                        let t = self.s().fwd(Ty { stars: 0, ..t });
                         self.s().classes[t.class].name.clone()
                     }
                     None => Vec::new(),
