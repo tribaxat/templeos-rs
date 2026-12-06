@@ -87,6 +87,90 @@ extern "win64" fn option(_: *const i64) -> i64 {
     0
 }
 
+/// Argument `i`.
+fn arg(a: *const i64, i: usize) -> i64 {
+    // SAFETY: the thunk passes the caller's argument slots; mocks read only as many
+    // as their declaration has.
+    unsafe { *a.add(i) }
+}
+
+/// `MAlloc` and `CAlloc` on the host allocator, with the size in front of the block
+/// for `MSize`. Blocks are never reused, so `Free` does nothing.
+fn alloc_block(size: i64) -> i64 {
+    let size = size.max(0) as usize;
+    let v: &mut [u64] = Box::leak(vec![0u64; size.div_ceil(8) + 2].into_boxed_slice());
+    v[1] = size as u64;
+    v.as_mut_ptr() as i64 + 16
+}
+
+extern "win64" fn malloc(a: *const i64) -> i64 {
+    alloc_block(arg(a, 0))
+}
+
+extern "win64" fn free(_: *const i64) -> i64 {
+    0
+}
+
+extern "win64" fn msize(a: *const i64) -> i64 {
+    match arg(a, 0) {
+        0 => 0,
+        // SAFETY: a block from `alloc_block` has its size 8 bytes in front.
+        p => unsafe { *((p - 8) as *const i64) },
+    }
+}
+
+/// # Safety
+/// The HolyC caller passes `n` readable bytes at `p`, as on the original.
+unsafe fn bytes<'a>(p: i64, n: i64) -> &'a mut [u8] {
+    // SAFETY: as for this function.
+    unsafe { std::slice::from_raw_parts_mut(p as *mut u8, n.max(0) as usize) }
+}
+
+extern "win64" fn mem_cpy(a: *const i64) -> i64 {
+    let (d, s, n) = (arg(a, 0), arg(a, 1), arg(a, 2));
+    // SAFETY: pointers from HolyC code; `copy` allows overlap, MemCpy goes forward.
+    unsafe { std::ptr::copy(s as *const u8, d as *mut u8, n.max(0) as usize) };
+    d
+}
+
+extern "win64" fn mem_set(a: *const i64) -> i64 {
+    // SAFETY: as for `bytes`.
+    unsafe { bytes(arg(a, 0), arg(a, 2)) }.fill(arg(a, 1) as u8);
+    arg(a, 0)
+}
+
+extern "win64" fn str_cpy(a: *const i64) -> i64 {
+    // SAFETY: as for `cstr`; the destination is the caller's buffer.
+    unsafe {
+        let s = cstr(arg(a, 1));
+        std::ptr::copy(s.as_ptr(), arg(a, 0) as *mut u8, s.len());
+        *((arg(a, 0) as *mut u8).add(s.len())) = 0;
+    }
+    0
+}
+
+/// -1, 0 or 1, as `_STRCMP` and `_MEMCMP` return (Kernel/StrA.HC:85, KUtils.HC:69).
+fn sign(o: std::cmp::Ordering) -> i64 {
+    o as i64
+}
+
+extern "win64" fn str_cmp(a: *const i64) -> i64 {
+    // SAFETY: as for `cstr`.
+    sign(unsafe { cstr(arg(a, 0)).cmp(cstr(arg(a, 1))) })
+}
+
+extern "win64" fn str_n_cmp(a: *const i64) -> i64 {
+    let n = arg(a, 2).max(0) as usize;
+    // SAFETY: as for `cstr`.
+    let (x, y) = unsafe { (cstr(arg(a, 0)), cstr(arg(a, 1))) };
+    sign(x[..n.min(x.len())].cmp(&y[..n.min(y.len())]))
+}
+
+extern "win64" fn mem_cmp(a: *const i64) -> i64 {
+    // SAFETY: as for `bytes`.
+    sign(unsafe { bytes(arg(a, 0), arg(a, 2)).cmp(&bytes(arg(a, 1), arg(a, 2))) })
+}
+
 extern "win64" fn trap(a: *const i64) -> i64 {
     // SAFETY: the trap stub pushes the address of the function's name.
     let name = unsafe { cstr(*a) };
@@ -102,6 +186,16 @@ const MOCKS: &[(&str, Mock)] = &[
     ("PutS", put_s),
     ("Print", print),
     ("Option", option),
+    ("MAlloc", malloc),
+    ("CAlloc", malloc),
+    ("Free", free),
+    ("MSize", msize),
+    ("MemCpy", mem_cpy),
+    ("MemSet", mem_set),
+    ("StrCpy", str_cpy),
+    ("StrCmp", str_cmp),
+    ("StrNCmp", str_n_cmp),
+    ("MemCmp", mem_cmp),
 ];
 
 fn fun(name: &[u8]) -> Option<u64> {

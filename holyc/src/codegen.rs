@@ -43,6 +43,10 @@ pub struct Gen<'a, 'p> {
     brk: Option<usize>,
     gotos: BTreeMap<Vec<u8>, usize>,
     strs: Vec<(usize, Vec<u8>)>,
+    /// Switch tables: their label and the case labels.
+    tables: Vec<(usize, Vec<usize>)>,
+    /// Enclosing `try` levels, which `return` leaves with `SysUntry`.
+    trys: usize,
     ret: usize,
 }
 
@@ -74,6 +78,8 @@ impl<'a, 'p> Gen<'a, 'p> {
             brk: None,
             gotos: BTreeMap::new(),
             strs: Vec::new(),
+            tables: Vec::new(),
+            trys: 0,
             ret,
         }
     }
@@ -108,7 +114,15 @@ impl<'a, 'p> Gen<'a, 'p> {
         ok(self.p, self.b.call(addr))
     }
 
+    /// Switch tables and string constants go after the code (OptPass789A.HC:1101-1106).
     fn strings(&mut self) {
+        for (l, t) in core::mem::take(&mut self.tables) {
+            self.e.place(l);
+            let base = self.e.buf.len();
+            for c in t {
+                self.e.rel_entry(c, base);
+            }
+        }
         for (l, s) in core::mem::take(&mut self.strs) {
             self.e.place(l);
             self.e.byte(&s);
@@ -277,13 +291,6 @@ impl<'a, 'p> Gen<'a, 'p> {
                             ty: m.ty,
                             dims: m.dims.clone(),
                             at: Loc::Abs(a),
-                        }
-                    } else if !m.dims.is_empty() && m.offset > 0 && m.name != b"argv" {
-                        // An array argument is a pointer (PrsExp.HC:795-799).
-                        Obj {
-                            ty: Self::ptr(m.ty),
-                            dims: Vec::new(),
-                            at: Loc::M(RBP, m.offset as i32),
                         }
                     } else {
                         Obj {
@@ -520,7 +527,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                     Some(&a) => self.e.mov_ri(RAX, a as i64),
                     None => {
                         let pop = self.pop(*f);
-                        let s = ok(self.p, self.b.slot(n, pop))?;
+                        let s = ok(self.p, self.b.slot(*f, n, pop))?;
                         self.e.load(RAX, Rm::Rip(To::Abs(s)), 8, true);
                     }
                 }
@@ -962,24 +969,31 @@ impl<'a, 'p> Gen<'a, 'p> {
                 };
                 self.value(&Expr::Str(name))?;
             }
-            Some(Dft::Expr(e)) => {
-                let v = match self.b.dfts.get(&(f, i)) {
-                    Some(&v) => v,
-                    None => {
-                        let mut g = Gen::new(self.p, self.b, None);
-                        let t = g.value(e)?;
-                        g.convert(t, m.ty);
-                        g.e.ret(0);
-                        let v = g.run()?;
-                        self.b.dfts.insert((f, i), v);
-                        v
-                    }
-                };
+            Some(Dft::Expr(_)) => {
+                let v = self.dft_value(f, i)?;
                 self.e.mov_ri(RAX, v);
             }
             None => return self.err("Missing argument at "),
         }
         Ok(())
+    }
+
+    /// Computes default argument `i` of `f` by compiling and running it, once.
+    fn dft_value(&mut self, f: FunId, i: usize) -> R<i64> {
+        if let Some(&v) = self.b.dfts.get(&(f, i)) {
+            return Ok(v);
+        }
+        let m = &self.s().funs[f].members[i];
+        let Some(Dft::Expr(e)) = &m.dft else {
+            return Ok(0);
+        };
+        let mut g = Gen::new(self.p, self.b, None);
+        let t = g.value(e)?;
+        g.convert(t, m.ty);
+        g.e.ret(0);
+        let v = g.run()?;
+        self.b.dfts.insert((f, i), v);
+        Ok(v)
     }
 
     /// Pushes the arguments of a call to `f` right to left, extra arguments of a
@@ -1064,7 +1078,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             None => {
                 let name = self.s().funs[f].name.clone();
                 let pop = self.pop(f);
-                let s = ok(self.p, self.b.slot(&name, pop))?;
+                let s = ok(self.p, self.b.slot(f, &name, pop))?;
                 self.e.call_rm(Rm::Rip(To::Abs(s)));
             }
         }
@@ -1326,6 +1340,65 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.byte(&[0xDD, 0x1C, 0x24]);
                 self.e.pop(RAX);
             }
+            0x80 => {
+                // QueInit(head): both links point at the head
+                self.e.store(Rm::M(RAX, 0), RAX, 8);
+                self.e.store(Rm::M(RAX, 8), RAX, 8);
+            }
+            0x81 | 0x82 => {
+                // QueIns(entry,pred) after pred; QueInsRev(entry,succ) before succ
+                let (fwd, back) = if ic == 0x81 { (0, 8) } else { (8, 0) };
+                self.e.load(RDX, Rm::M(RCX, fwd), 8, true);
+                self.e.store(Rm::M(RAX, fwd), RDX, 8);
+                self.e.store(Rm::M(RAX, back), RCX, 8);
+                self.e.store(Rm::M(RCX, fwd), RAX, 8);
+                self.e.store(Rm::M(RDX, back), RAX, 8);
+            }
+            0x83 => {
+                // QueRem(entry)
+                self.e.load(RCX, Rm::M(RAX, 0), 8, true);
+                self.e.load(RDX, Rm::M(RAX, 8), 8, true);
+                self.e.store(Rm::M(RDX, 0), RCX, 8);
+                self.e.store(Rm::M(RCX, 8), RDX, 8);
+            }
+            0xA5..=0xA8 => {
+                // SwapU8, SwapU16, SwapU32, SwapI64
+                let size = [1, 2, 4, 8][(ic - 0xA5) as usize];
+                self.e.load(RDX, Rm::M(RAX, 0), size, false);
+                self.e.load(R8, Rm::M(RCX, 0), size, false);
+                self.e.store(Rm::M(RAX, 0), R8, size);
+                self.e.store(Rm::M(RCX, 0), RDX, size);
+            }
+            0x62 => self.e.push(RAX),
+            0x63 => self.e.pop(RAX),
+            0x6C => self.e.byte(&[0x9C, 0x58]), // PUSHFQ; POP RAX
+            0x6D => self.e.setcc(enc::CC_B),    // Carry: CF as the last operation left it
+            0x6E => self.e.byte(&[0x50, 0x9D]), // PUSH RAX; POPFQ
+            0x6F | 0x70 => {}                   // GetRAX, SetRAX: the value is in RAX
+            0x72 => self.e.mov(RBP, RAX),
+            0x74 => self.e.mov(RSP, RAX),
+            0x64 => self.e.byte(&[0x0F, 0xAE, 0x38]), // CLFLUSH [RAX]
+            0x65 => self.e.byte(&[0x0F, 0x01, 0x38]), // INVLPG [RAX]
+            0x66..=0x68 => {
+                // InU8, InU16, InU32: emitted as the original does; never run on the host
+                self.e.mov(RDX, RAX);
+                self.e.byte(&[0x31, 0xC0]);
+                self.e.byte(match ic {
+                    0x66 => &[0xEC],
+                    0x67 => &[0x66, 0xED],
+                    _ => &[0xED],
+                });
+            }
+            0x69..=0x6B => {
+                // OutU8, OutU16, OutU32
+                self.e.mov(RDX, RAX);
+                self.e.mov(RAX, RCX);
+                self.e.byte(match ic {
+                    0x69 => &[0xEE],
+                    0x6A => &[0x66, 0xEF],
+                    _ => &[0xEF],
+                });
+            }
             0x71 => self.e.mov(RAX, RBP),
             0x73 => self.e.mov(RAX, RSP),
             0x76 => {
@@ -1360,13 +1433,16 @@ impl<'a, 'p> Gen<'a, 'p> {
                     Ok(())
                 }
             }
-            Expr::Bin(op, a, b) if is_cmp(*op) => {
-                let ta = self.value(a)?;
-                self.e.push(RAX);
-                let tb = self.value(b)?;
-                self.e.mov(RCX, RAX);
-                self.e.pop(RAX);
-                self.branch(*op, ta, tb, l, when);
+            Expr::Unary(op, a) if *op == c(b'!') => self.cond(a, l, !when),
+            Expr::Bin(op, ..) | Expr::Chain(op, ..) if is_cmp(*op) => {
+                if when {
+                    let skip = self.e.label();
+                    self.cond_chain(e, skip)?;
+                    self.e.jmp(To::Label(l));
+                    self.e.place(skip);
+                } else {
+                    self.cond_chain(e, l)?;
+                }
                 Ok(())
             }
             _ => {
@@ -1379,6 +1455,28 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(())
             }
         }
+    }
+
+    /// A comparison or chain as a condition: jumps to `fail` as soon as one comparison
+    /// is false, so later operands are not evaluated. Leaves the last right operand in
+    /// RAX and returns its class.
+    fn cond_chain(&mut self, e: &Expr, fail: usize) -> R<Ty> {
+        let (op, ta, b) = match e {
+            Expr::Chain(op, a, b) => (*op, self.cond_chain(a, fail)?, b),
+            Expr::Bin(op, a, b) => (*op, self.value(a)?, b),
+            _ => return self.err("Missing expression at "),
+        };
+        self.e.push(RAX);
+        let tb = self.value(b)?;
+        self.e.mov(RCX, RAX);
+        self.e.pop(RAX);
+        self.branch(op, ta, tb, fail, false);
+        self.e.mov(RAX, RCX);
+        Ok(if self.is_f(ta) || self.is_f(tb) {
+            self.f64t()
+        } else {
+            tb
+        })
     }
 
     fn branch(&mut self, op: u16, ta: Ty, tb: Ty, l: usize, when: bool) {
@@ -1486,6 +1584,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let t = self.value(e)?;
                     self.convert(t, self.s().funs[f].ret);
                 }
+                // PrsStmt.HC:1083-1101: once per enclosing try.
+                if self.trys > 0 {
+                    self.e.push(RAX);
+                    for _ in 0..self.trys {
+                        self.call_named(b"SysUntry")?;
+                    }
+                    self.e.pop(RAX);
+                }
                 self.e.jmp(To::Label(self.ret));
             }
             Stmt::Lock(body) => {
@@ -1496,12 +1602,167 @@ impl<'a, 'p> Gen<'a, 'p> {
             Stmt::Fun(f) => self.define_fun(*f)?,
             Stmt::Glbl(g) => self.define_glbl(*g)?,
             Stmt::Asm(_) => return self.err("asm blocks come with the assembler (phase 4) "),
-            Stmt::Switch(..) => return self.err("switch not supported yet "),
-            Stmt::Try(..) => return self.err("try not supported yet "),
+            Stmt::Switch(nobound, e, body) => self.switch(*nobound, e, body)?,
+            Stmt::Try(body, catch) => self.try_catch(body, catch)?,
             Stmt::Case(..) | Stmt::Default | Stmt::Start | Stmt::End => {
                 return self.err("case outside switch ");
             }
         }
+        Ok(())
+    }
+
+    /// Calls a kernel function by name, with its arguments already pushed.
+    fn call_named(&mut self, name: &[u8]) -> R<()> {
+        let Some(Sym::Fun(f)) = self.s().find(name) else {
+            return self.err("Missing header for SysTry() and SysUntry() at ");
+        };
+        let f = *f;
+        match self.b.funs.get(&f) {
+            Some(&a) => self.e.call(To::Abs(a)),
+            None => {
+                let pop = self.pop(f);
+                let s = ok(self.p, self.b.slot(f, name, pop))?;
+                self.e.call_rm(Rm::Rip(To::Abs(s)));
+            }
+        }
+        Ok(())
+    }
+
+    /// `try`, PrsStmt.HC:842-902. The catch block runs as a subroutine of `throw`
+    /// and ends with `RET`.
+    fn try_catch(&mut self, body: &Stmt, catch: &Stmt) -> R<()> {
+        let (lcatch, untry, done) = (self.e.label(), self.e.label(), self.e.label());
+        self.e.lea(RAX, Rm::Rip(To::Label(untry)));
+        self.e.push(RAX);
+        self.e.lea(RAX, Rm::Rip(To::Label(lcatch)));
+        self.e.push(RAX);
+        self.call_named(b"SysTry")?;
+        self.trys += 1;
+        self.stmt(body)?;
+        self.e.place(untry);
+        self.call_named(b"SysUntry")?;
+        self.e.jmp(To::Label(done));
+        self.e.place(lcatch);
+        self.stmt(catch)?;
+        self.trys -= 1;
+        self.e.ret(0);
+        self.e.place(done);
+        Ok(())
+    }
+
+    /// `switch`, PrsStmt.HC:578-789: the value minus the lowest case indexes a table
+    /// of 32-bit offsets. `start:` code is a subroutine that every case entered from
+    /// the table calls; falling into a case from above skips it.
+    fn switch(&mut self, nobound: bool, e: &Expr, body: &[Stmt]) -> R<()> {
+        let (end, dft) = (self.e.label(), self.e.label());
+        let mut cases = Vec::new();
+        let mut has_dft = false;
+        for s in body {
+            match s {
+                Stmt::Case(a, b) => cases.push((*a, *b, self.e.label())),
+                Stmt::Default => has_dft = true,
+                _ => {}
+            }
+        }
+        let lo = cases.iter().map(|c| c.0).min().unwrap_or(i64::MAX);
+        let hi = cases.iter().map(|c| c.1).max().unwrap_or(i64::MIN);
+        let lo = if (1..=16).contains(&lo) { 0 } else { lo };
+        let range = hi.wrapping_sub(lo).wrapping_add(1);
+        if lo > hi || !(1..=0xFFFF).contains(&range) {
+            return self.err("switch range error at ");
+        }
+        let mut table = alloc::vec![dft; range as usize];
+        for &(a, b, l) in &cases {
+            for k in a..=b {
+                let slot = &mut table[(k - lo) as usize];
+                if *slot != dft {
+                    return self.err("Duplicate case at ");
+                }
+                *slot = l;
+            }
+        }
+        let jt = self.e.label();
+        self.value(e)?;
+        self.e.mov_ri(RCX, lo);
+        self.e.alu(5, Rm::R(RAX), RCX);
+        if !nobound {
+            self.e.mov_ri(RCX, range);
+            self.e.alu(7, Rm::R(RAX), RCX);
+            self.e.jcc(enc::CC_AE, To::Label(dft));
+        }
+        self.e.lea(RCX, Rm::Rip(To::Label(jt)));
+        self.e.shift_i(4, Rm::R(RAX), 2);
+        self.e.alu(0, Rm::R(RAX), RCX);
+        self.e.load(RAX, Rm::M(RAX, 0), 4, true);
+        self.e.alu(0, Rm::R(RAX), RCX);
+        self.e.jmp_rm(Rm::R(RAX));
+        // (start label, break label, jump over the start code, start code begins at)
+        let mut groups: Vec<(Option<usize>, usize, usize, Option<usize>)> = Vec::new();
+        let mut case = cases.iter();
+        let old = self.brk;
+        for s in body {
+            let entry = match s {
+                Stmt::Case(..) => case.next().map(|c| c.2),
+                Stmt::Default => Some(dft),
+                _ => None,
+            };
+            if matches!(s, Stmt::Case(..) | Stmt::Default | Stmt::Start | Stmt::End) {
+                // The start code of the innermost group ends here.
+                if let Some(g) = groups.last_mut()
+                    && let Some(from) = g.3.take()
+                {
+                    if self.e.buf.len() == from || matches!(s, Stmt::End) {
+                        g.0 = None;
+                    } else {
+                        self.e.ret(0);
+                    }
+                    self.e.place(g.2);
+                    if let Some(l) = g.0 {
+                        self.e.call(To::Label(l));
+                    }
+                }
+            }
+            match s {
+                Stmt::Start => {
+                    let (start, brk, fwd) = (self.e.label(), self.e.label(), self.e.label());
+                    self.e.jmp(To::Label(fwd));
+                    self.e.place(start);
+                    groups.push((Some(start), brk, fwd, Some(self.e.buf.len())));
+                }
+                Stmt::End => {
+                    if let Some(g) = groups.pop() {
+                        self.e.place(g.1);
+                    }
+                }
+                Stmt::Case(..) | Stmt::Default => {
+                    let Some(entry) = entry else {
+                        return self.err("case outside switch ");
+                    };
+                    if groups.is_empty() {
+                        self.e.place(entry);
+                    } else {
+                        let fwd = self.e.label();
+                        self.e.jmp(To::Label(fwd));
+                        self.e.place(entry);
+                        for l in groups.iter().filter_map(|g| g.0) {
+                            self.e.call(To::Label(l));
+                        }
+                        self.e.place(fwd);
+                    }
+                }
+                _ => {
+                    self.brk = Some(groups.last().map_or(end, |g| g.1));
+                    let r = self.stmt(s);
+                    self.brk = old;
+                    r?;
+                }
+            }
+        }
+        self.e.place(end);
+        if !has_dft {
+            self.e.place(dft);
+        }
+        self.tables.push((jt, table));
         Ok(())
     }
 
@@ -1604,14 +1865,33 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// Compiles a function, or binds a declaration to the kernel symbol of its name.
     fn define_fun(&mut self, f: FunId) -> R<()> {
         let fun = &self.s().funs[f];
+        for i in 0..fun.arg_cnt {
+            self.dft_value(f, i)?;
+        }
         let Some(body) = &fun.body else {
             if let Link::Intern(_) = fun.link {
                 return Ok(());
             }
-            // Makes the slot, bound to the kernel function or to the trap.
             let name = fun.name.clone();
+            if let Some(i) = [&b"SysTry"[..], b"SysUntry", b"throw"]
+                .iter()
+                .position(|&n| n == name)
+            {
+                let task = self.s().class_of(b"CTask");
+                let off = |m: &[u8]| {
+                    task.and_then(|c| self.s().member(c, m))
+                        .map(|m| m.offset as i32)
+                };
+                let (Some(ch), Some(catch)) = (off(b"except_ch"), off(b"catch_except")) else {
+                    return self.err("Missing CTask for exceptions ");
+                };
+                let x = ok(self.p, self.b.except(ch, catch))?;
+                let addr = [x.sys_try, x.sys_untry, x.throw][i];
+                return ok(self.p, self.b.bind(f, addr));
+            }
+            // Makes the slot, bound to the kernel function or to the trap.
             let pop = self.pop(f);
-            ok(self.p, self.b.slot(&name, pop))?;
+            ok(self.p, self.b.slot(f, &name, pop))?;
             return Ok(());
         };
         if fun.flags & sym::FSF_INTERRUPT != 0 {
@@ -1637,9 +1917,8 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         g.strings();
         let addr = ok(g.p, g.b.place(&mut g.e))?;
-        let name = fun.name.clone();
         g.b.funs.insert(f, addr);
-        ok(g.p, g.b.bind(&name, addr))?;
+        ok(g.p, g.b.bind(f, addr))?;
         Ok(())
     }
 }

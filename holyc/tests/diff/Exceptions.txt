@@ -1,0 +1,24 @@
+D2
+D1
+1 D2 hndlr
+Ch:Point1:
+Caught in D2
+3 D2
+D1
+1 2 D2 hndlr
+Ch:Point2:
+Demo hndlr
+Ch:Point2:
+D2
+D1
+1 2 4 3 Demo hndlr
+Ch:Point3:
+D2
+D1
+1 2 4 D2 hndlr
+Ch:Point4:
+Demo hndlr
+Ch:Point4:
+D2
+D1
+1 2 4 3 

@@ -43,18 +43,6 @@ fn zero_conversions(fmt: &[u8]) -> Vec<u8> {
     out
 }
 
-/// An array declared with `[]` takes its length from its initialiser.
-fn open_dim(m: &mut Member, init: &Init, elem: i64) {
-    if m.dims.first() == Some(&0) {
-        m.dims[0] = match init {
-            Init::List(v) => v.len() as i64,
-            Init::Expr(Expr::Str(s)) => s.len() as i64 + 1,
-            Init::Expr(_) => 0,
-        };
-        m.size = elem.wrapping_mul(m.count());
-    }
-}
-
 /// A declarator after its base type: `**name[2][3]` or `(*name)(args)`.
 pub struct Decl {
     pub name: Option<Vec<u8>>,
@@ -744,7 +732,7 @@ impl Prs<'_> {
     /// `PrsFunJoin`, PrsStmt.HC:62-138: a function or function-pointer signature.
     /// The argument list is current.
     fn fun_join(&mut self, ret: Ty, name: Option<Vec<u8>>, flags: u32, link: Link) -> R<FunId> {
-        self.syms.funs.push(Fun {
+        let fun = Fun {
             name: name.clone().unwrap_or_default(),
             ret,
             members: Vec::new(),
@@ -754,11 +742,27 @@ impl Prs<'_> {
             link,
             body: None,
             size: 0,
+        };
+        // A function declared without a body in this task's table is filled in, so
+        // code compiled against the declaration calls the definition (PrsStmt.HC:70-95).
+        let old = name.as_ref().and_then(|n| match self.syms.find_top(n) {
+            Some(&Sym::Fun(f)) if self.syms.funs[f].body.is_none() => Some(f),
+            _ => None,
         });
-        let f = self.syms.funs.len() - 1;
-        if let Some(n) = name {
-            self.syms.add(n, Sym::Fun(f));
-        }
+        let f = match old {
+            Some(f) => {
+                self.syms.funs[f] = fun;
+                f
+            }
+            None => {
+                self.syms.funs.push(fun);
+                let f = self.syms.funs.len() - 1;
+                if let Some(n) = name {
+                    self.syms.add(n, Sym::Fun(f));
+                }
+                f
+            }
+        };
         self.var_list(Owner::Fun(f), Mode::FunArg, None, &mut Vec::new())?;
         let fun = &mut self.syms.funs[f];
         fun.arg_cnt = fun.members.iter().filter(|m| !m.dot_dot_dot).count();
@@ -808,9 +812,7 @@ impl Prs<'_> {
                 self.advance()?;
                 let v = &self.syms.glbls[g].var;
                 let (ty, dims) = (v.ty, v.dims.clone());
-                let init = self.init(ty, &dims)?;
-                open_dim(&mut self.syms.glbls[g].var, &init, elem);
-                self.syms.glbls[g].init = Some(init);
+                self.syms.glbls[g].init = Some(self.init(ty, &dims)?);
             }
             out.push(Stmt::Glbl(g));
             if self.is_op(b',') {
@@ -976,6 +978,9 @@ impl Prs<'_> {
                     self.reg_prefix(&mut m_reg)?;
                 }
                 let d = self.decl_type(base, true, true)?;
+                if mode == Mode::FunArg && !d.dims.is_empty() {
+                    return self.err("No arrays in fun args at ");
+                }
                 let name = d.name.unwrap_or_default();
                 let dup = match o {
                     Owner::Class(c) => self.syms.member(c, &name).is_some(),
@@ -1039,10 +1044,7 @@ impl Prs<'_> {
                         self.advance()?;
                         let m = &self.owner_members(o)[idx];
                         let (ty, dims) = (m.ty, m.dims.clone());
-                        let v = self.init(ty, &dims)?;
-                        let elem = self.syms.size(ty);
-                        open_dim(&mut self.owner_members(o)[idx], &v, elem);
-                        init = Some(v);
+                        init = Some(self.init(ty, &dims)?);
                     }
                     Mode::Local if self.is_op(b'=') => {
                         self.advance()?;

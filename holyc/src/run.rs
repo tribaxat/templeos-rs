@@ -7,7 +7,6 @@ use crate::enc::{self, Enc, Rm, To};
 use crate::prs::{Prs, R};
 use crate::sym::{FunId, GlblId};
 use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 
 /// What the back end needs from the system it runs on. Filled in by the host test
 /// support, and by the kernel in step 4.2.
@@ -42,12 +41,13 @@ pub struct Back {
     pub glbls: BTreeMap<GlblId, u64>,
     pub statics: BTreeMap<(FunId, usize), u64>,
     pub dfts: BTreeMap<(FunId, usize), i64>,
-    /// Per function name: a cell holding the newest code, for calls compiled before
-    /// the function was defined (`CALL [slot]`, OptPass789A.HC:345).
-    slots: BTreeMap<Vec<u8>, u64>,
+    /// Per function: a cell holding its code, for calls compiled before it was
+    /// defined (`CALL [&exe_addr]`, PrsExp.HC:569, OptPass789A.HC:345).
+    slots: BTreeMap<FunId, u64>,
     /// Helper routines: RAX op RCX to RAX, on F64 bits.
     pub pow: u64,
     pub fmod: u64,
+    except: Option<Except>,
 }
 
 // x87 sequences on [RSP] and [RSP+8]; SSE2 has no remainder or power.
@@ -87,6 +87,7 @@ impl Back {
             slots: BTreeMap::new(),
             pow: 0,
             fmod: 0,
+            except: None,
         };
         b.fmod = b.x87(FMOD, false)?;
         b.pow = b.x87(POW, true)?;
@@ -171,8 +172,8 @@ impl Back {
 
     /// The call slot of a function name. A new slot holds the kernel's function of
     /// that name, which removes `pop` bytes of arguments, or a trap that reports the name.
-    pub fn slot(&mut self, name: &[u8], pop: u16) -> Result<u64, &'static str> {
-        if let Some(&s) = self.slots.get(name) {
+    pub fn slot(&mut self, f: FunId, name: &[u8], pop: u16) -> Result<u64, &'static str> {
+        if let Some(&s) = self.slots.get(&f) {
             return Ok(s);
         }
         let target = match (self.host.fun)(name) {
@@ -181,17 +182,17 @@ impl Back {
         };
         let s = self.alloc(8).ok_or("Out of code heap ")?;
         self.write(s, &target.to_le_bytes());
-        self.slots.insert(name.to_vec(), s);
+        self.slots.insert(f, s);
         Ok(s)
     }
 
-    /// Points the slot of `name` at `addr`.
-    pub fn bind(&mut self, name: &[u8], addr: u64) -> Result<(), &'static str> {
-        let s = match self.slots.get(name) {
+    /// Points the slot of function `f` at `addr`.
+    pub fn bind(&mut self, f: FunId, addr: u64) -> Result<(), &'static str> {
+        let s = match self.slots.get(&f) {
             Some(&s) => s,
             None => {
                 let s = self.alloc(8).ok_or("Out of code heap ")?;
-                self.slots.insert(name.to_vec(), s);
+                self.slots.insert(f, s);
                 s
             }
         };
@@ -236,9 +237,96 @@ impl Back {
         self.place(&mut e)
     }
 
-    pub fn call(&self, addr: u64) -> Result<i64, &'static str> {
-        (self.host.call)(addr).ok_or(ENDED)
+    pub fn call(&mut self, addr: u64) -> Result<i64, &'static str> {
+        match (self.host.call)(addr) {
+            Some(v) => Ok(v),
+            None => {
+                // An ended program leaves its try frames behind.
+                if let Some(e) = self.except {
+                    self.write(e.top, &[0; 8]);
+                }
+                Err(ENDED)
+            }
+        }
     }
+
+    /// `SysTry`, `SysUntry` and `throw` (Kernel/KExcept.HC:64-113), written as code
+    /// because they move RSP and RBP. A try frame is (catch, untry, RSP after the
+    /// call to `SysTry`, RBP); frames are a stack in the heap. `ch` and `catch` are
+    /// the offsets of `CTask.except_ch` and `CTask.catch_except`.
+    pub fn except(&mut self, ch: i32, catch: i32) -> Result<Except, &'static str> {
+        if let Some(e) = self.except {
+            return Ok(e);
+        }
+        const FRAMES: usize = 4096;
+        let top = self.alloc(8).ok_or("Out of code heap ")?;
+        let frames = self.alloc(FRAMES * 32).ok_or("Out of code heap ")?;
+        let uncaught = self.trap(b"throw: uncaught exception")?;
+        let (rax, rcx, rsp, rbp) = (enc::RAX, enc::RCX, enc::RSP, enc::RBP);
+        let mut e = Enc::new();
+        // SysTry(catch,untry)
+        e.load(rax, Rm::Rip(To::Abs(top)), 8, true);
+        e.shift_i(4, Rm::R(rax), 5);
+        e.lea(rcx, Rm::Rip(To::Abs(frames)));
+        e.alu(0, Rm::R(rax), rcx);
+        for (i, from) in [Rm::M(rsp, 8), Rm::M(rsp, 16)].into_iter().enumerate() {
+            e.load(rcx, from, 8, true);
+            e.store(Rm::M(rax, i as i32 * 8), rcx, 8);
+        }
+        e.lea(rcx, Rm::M(rsp, 24));
+        e.store(Rm::M(rax, 16), rcx, 8);
+        e.store(Rm::M(rax, 24), rbp, 8);
+        e.op(&[], true, false, &[0xFF], 0, Rm::Rip(To::Abs(top)), &[]); // INC
+        e.ret(16);
+        let sys_untry = e.buf.len();
+        e.op(&[], true, false, &[0xFF], 1, Rm::Rip(To::Abs(top)), &[]); // DEC
+        e.ret(0);
+        // throw(ch,no_log): runs the catch blocks newest first, each as a subroutine
+        // on the frame's RBP, until one sets Fs->catch_except.
+        let throw = e.buf.len();
+        let (top_l, next) = (e.label(), e.label());
+        e.load(rax, Rm::Rip(To::Abs(self.host.fs)), 8, true);
+        e.load(rcx, Rm::M(rsp, 8), 8, true);
+        e.store(Rm::M(rax, ch), rcx, 8);
+        e.op(&[], false, false, &[0xC6], 0, Rm::M(rax, catch), &[0]); // MOV BYTE ...,0
+        e.place(top_l);
+        e.load(rcx, Rm::Rip(To::Abs(top)), 8, true);
+        e.test(rcx, rcx);
+        e.jcc(enc::CC_E, To::Abs(uncaught));
+        e.alu_i(5, Rm::R(rcx), 1);
+        e.shift_i(4, Rm::R(rcx), 5);
+        e.lea(rax, Rm::Rip(To::Abs(frames)));
+        e.alu(0, Rm::R(rax), rcx);
+        e.push(rax);
+        e.load(rbp, Rm::M(rax, 24), 8, true);
+        e.call_rm(Rm::M(rax, 0));
+        e.pop(rax);
+        e.load(rcx, Rm::Rip(To::Abs(self.host.fs)), 8, true);
+        e.op(&[], false, false, &[0x80], 7, Rm::M(rcx, catch), &[0]); // CMP BYTE ...,0
+        e.jcc(enc::CC_E, To::Label(next));
+        e.load(rsp, Rm::M(rax, 16), 8, true);
+        e.jmp_rm(Rm::M(rax, 8));
+        e.place(next);
+        e.op(&[], true, false, &[0xFF], 1, Rm::Rip(To::Abs(top)), &[]); // DEC
+        e.jmp(To::Label(top_l));
+        let base = self.place(&mut e)?;
+        let x = Except {
+            sys_try: base,
+            sys_untry: base + sys_untry as u64,
+            throw: base + throw as u64,
+            top,
+        };
+        self.except = Some(x);
+        Ok(x)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Except {
+    pub sys_try: u64,
+    pub sys_untry: u64,
+    pub throw: u64,
+    top: u64,
 }
 
 impl Prs<'_> {

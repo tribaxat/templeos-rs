@@ -1,0 +1,22 @@
+//Bit tests, bit scans and the other inline kernel functions.
+I64 f=0;
+"%d %d ",Bts(&f,3),Bts(&f,3);
+"%d %d ",Bt(&f,3),Bt(&f,4);
+"%d %d ",Btc(&f,4),Btr(&f,3);
+"%d %d\n",LBts(&f,10),LBtr(&f,10);
+"%X\n",f;
+"%d %d %d %d\n",Bsf(0x50),Bsr(0x50),Bsf(0),Bsr(0);
+"%d %d %d\n",ToUpper('a'),ToUpper('Z'),ToUpper('1');
+"%d %d %d\n",StrLen("hello"),StrLen(""),ToBool(7);
+"%d %d %d %d\n",MinI64(-3,2),MaxI64(-3,2),MinU64(-3,2),MaxU64(-3,2);
+"%d %d %d %d\n",AbsI64(-9),AbsI64(9),SignI64(-9),SignI64(0);
+"%d %d\n",SqrI64(-12),SqrU64(12);
+U64 q=100;
+"%d ",ModU64(&q,7);
+"%d\n",q;
+I64 x=1,y=2;
+SwapI64(&x,&y);
+"%d %d\n",x,y;
+U8 u1=3,u2=4;
+SwapU8(&u1,&u2);
+"%d %d\n",u1,u2;

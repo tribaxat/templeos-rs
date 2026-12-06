@@ -42,7 +42,7 @@ fn run_all(root: &Path) {
         std::fs::write(outs.join(format!("{name}.out")), &out).unwrap();
         let Ok(want) = std::fs::read(dir.join(format!("{name}.txt"))) else {
             failed.push(format!(
-                "{name}: no reference output; run tools/scripts/diff_ref.py"
+                "{name}: no reference output; run tools/scripts/diff_ref.py; ended: {ended:?}"
             ));
             continue;
         };
