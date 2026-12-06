@@ -1173,7 +1173,14 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
     }
 
-    fn call_ptr(&mut self, fp: &Expr, args: &[Option<Expr>]) -> R<Ty> {
+    fn call_ptr(&mut self, mut fp: &Expr, args: &[Option<Expr>]) -> R<Ty> {
+        // `(*fp)(x)` calls what `fp` points to, as `fp(x)` does.
+        while let Expr::Unary(op, a) = fp
+            && *op == c(b'*')
+            && self.sig(a).is_some()
+        {
+            fp = a;
+        }
         let Some(f) = self.sig(fp) else {
             return self.err("Not a function pointer at ");
         };
@@ -1530,7 +1537,8 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         match s {
-            Stmt::Empty | Stmt::NoWarn(_) | Stmt::Class(_) => {}
+            Stmt::Empty | Stmt::NoWarn(_) => {}
+            Stmt::Class(c) => self.class_meta(*c)?,
             Stmt::Expr(e) => {
                 self.value(e)?;
             }
@@ -1779,6 +1787,22 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.e.place(dft);
         }
         self.tables.push((jt, table));
+        Ok(())
+    }
+
+    /// Runs the metadata expressions of a class's members (`dft_val 6/2`); a string
+    /// gives its address.
+    fn class_meta(&mut self, c: usize) -> R<()> {
+        for (i, m) in self.s().classes[c].members.iter().enumerate() {
+            for (k, (_, v)) in m.meta.iter().enumerate() {
+                let Init::Expr(e) = v else { continue };
+                let v = match Gen::eval(self.p, self.b, e)? {
+                    crate::exp::Val::I(i) => i,
+                    crate::exp::Val::F(f) => f.to_bits() as i64,
+                };
+                self.b.meta.insert((c, i, k), v);
+            }
+        }
         Ok(())
     }
 

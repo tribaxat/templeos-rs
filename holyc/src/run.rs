@@ -41,6 +41,9 @@ pub struct Back {
     pub glbls: BTreeMap<GlblId, u64>,
     pub statics: BTreeMap<(FunId, usize), u64>,
     pub dfts: BTreeMap<(FunId, usize), i64>,
+    /// Member metadata values by class, member and entry, computed when the class is
+    /// compiled (PrsVar.HC:675-687).
+    pub meta: BTreeMap<(crate::sym::ClassId, usize, usize), i64>,
     /// Per function: a cell holding its code, for calls compiled before it was
     /// defined (`CALL [&exe_addr]`, PrsExp.HC:569, OptPass789A.HC:345).
     slots: BTreeMap<FunId, u64>,
@@ -86,6 +89,7 @@ impl Back {
             glbls: BTreeMap::new(),
             statics: BTreeMap::new(),
             dfts: BTreeMap::new(),
+            meta: BTreeMap::new(),
             slots: BTreeMap::new(),
             pow: 0,
             fmod: 0,
