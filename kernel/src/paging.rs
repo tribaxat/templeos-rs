@@ -81,7 +81,8 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
             PhysFrame::containing_address(PhysAddr::new(base)),
             Cr3Flags::empty(),
         );
-        Efer::write_raw(0x500);
+        // LME only, as `Kernel/KStart64.HC:50-54` writes it; the CPU keeps the read-only LMA set, so it reads 0x500.
+        Efer::write_raw(0x100);
     }
     Ok(top)
 }

@@ -2,7 +2,6 @@
 //! Originals: `Kernel/KStart16.HC:39-49` (GDT), `Kernel/KInts.HC:166-213` (IDT and fault stubs).
 use crate::{log, serial};
 use core::arch::{asm, global_asm, naked_asm};
-use core::sync::atomic::AtomicU64;
 use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, FS, GS, SS, Segment};
 use x86_64::instructions::tables::{lgdt, lidt, load_tss};
@@ -34,9 +33,6 @@ static mut TSS: TaskStateSegment = TaskStateSegment::new();
 const DF_STACK_SIZE: usize = 0x4000;
 static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
 static mut IDT: [[u64; 2]; 256] = [[0; 2]; 256];
-
-/// Interrupts on vectors 0x20-0xFF, which have no handler yet. The original points them at `IntNop`.
-pub static UNHANDLED: AtomicU64 = AtomicU64::new(0);
 
 /// What `fault_common` leaves on the stack.
 #[repr(C)]
@@ -85,17 +81,16 @@ fault_stubs:
     fault_stub %vector
     .set vector, vector + 1
 .endr
-int_count:
-    lock inc qword ptr [rip + {unhandled}]
+int_nop:
     iretq
 "#,
     common = sym fault_common,
-    unhandled = sym UNHANDLED,
 );
 
 unsafe extern "C" {
     static fault_stubs: u8;
-    static int_count: u8;
+    /// Vectors 0x20-0xFF have no handler yet. The original points them at `IntNop`.
+    static int_nop: u8;
 }
 
 #[unsafe(naked)]
@@ -210,7 +205,7 @@ pub fn init() {
             let (handler, ist) = match vector {
                 8 => (&raw const fault_stubs as u64 + 16 * 8, 1),
                 0..0x20 => (&raw const fault_stubs as u64 + 16 * vector as u64, 0),
-                _ => (&raw const int_count as u64, 0),
+                _ => (&raw const int_nop as u64, 0),
             };
             // An interrupt gate (type 0x8E, `IDTET_IRQ`), built as `IntEntrySet` does (`Kernel/KInts.HC:110-125`).
             entry[0] = handler & 0xFFFF

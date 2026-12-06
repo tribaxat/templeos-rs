@@ -133,19 +133,21 @@ fn frame_buffer() -> Result<FrameBuffer, &'static str> {
 }
 
 fn acpi_rsdp() -> Result<u64, &'static str> {
+    // SAFETY: a non-null configuration table address points at firmware memory that is mapped; 8 bytes are read.
+    let signed =
+        |addr| addr != 0 && unsafe { (addr as *const [u8; 8]).read_unaligned() } == *b"RSD PTR ";
+    // An entry without the signature is skipped, so a bad ACPI 2.0 entry falls back to the ACPI 1.0 one.
     let find = |guid| {
         uefi::system::with_config_table(|t| {
-            t.iter().find(|e| e.guid == guid).map(|e| e.address as u64)
+            t.iter()
+                .filter(|e| e.guid == guid)
+                .map(|e| e.address as u64)
+                .find(|&addr| signed(addr))
         })
     };
-    let addr = find(ConfigTableEntry::ACPI2_GUID)
+    find(ConfigTableEntry::ACPI2_GUID)
         .or_else(|| find(ConfigTableEntry::ACPI_GUID))
-        .ok_or("no ACPI root pointer")?;
-    // SAFETY: a non-null configuration table address points at firmware memory that is mapped; 8 bytes are read.
-    if addr == 0 || unsafe { (addr as *const [u8; 8]).read_unaligned() } != *b"RSD PTR " {
-        return Err("ACPI root pointer has no signature");
-    }
-    Ok(addr)
+        .ok_or("no ACPI root pointer with a signature")
 }
 
 /// Collects the boot information and leaves boot services.

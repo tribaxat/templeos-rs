@@ -33,6 +33,9 @@ def run(timeout=60, shot=None):
                     os.path.join(ROOT, BOOT_DIR, 'BOOTX64.EFI'))
     # A fresh variable store each run: a boot order saved under one machine type sends another to the EFI shell.
     shutil.copyfile(os.path.join(QEMU_DIR, 'share/edk2-i386-vars.fd'), os.path.join(ROOT, VARS))
+    log = os.path.join(ROOT, LOG)
+    if os.path.exists(log):   # a QEMU that fails to start must not leave the previous run's log to be read
+        os.remove(log)
     code = os.path.join(QEMU_DIR, 'share/edk2-x86_64-code.fd')
     args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *os.environ.get('TOS_QEMU_ARGS', '').split(),
             '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
@@ -54,7 +57,9 @@ def run(timeout=60, shot=None):
         p.stdin.write('quit\n')
         p.stdin.flush()
         p.wait(30)
-    with open(os.path.join(ROOT, LOG), 'rb') as f:
+    if not os.path.exists(log):
+        raise SystemExit('QEMU wrote no serial log: it did not start')
+    with open(log, 'rb') as f:
         return f.read().decode('latin-1')
 
 
