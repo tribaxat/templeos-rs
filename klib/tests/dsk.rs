@@ -1,0 +1,1136 @@
+//! `klib::dsk` and `klib::compress` against the independent Python tools: images built by
+//! `tools/scripts/mkimage.py` are read here, images written here are read back by
+//! `tools/scripts/redsea_extract.py`, and the original ISO, when it lies in the
+//! repository root, is read and its `.Z` files are expanded and compressed again.
+use klib::compress::compress;
+use klib::dsk::*;
+use klib::hc::*;
+use klib::mem::{blk_pool_init, free, heap_ctrl_init};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::ptr::null_mut;
+
+type Tree = BTreeMap<String, Vec<u8>>;
+const RECURSE_FILES: i64 = FUF_RECURSE | FUF_JUST_FILES;
+
+/// A task with a heap, the block device globals and one RAM drive, `B`.
+struct Machine {
+    cx: Ctx,
+    dv: *mut CDrv,
+    disk: Vec<u8>,
+    _ram: Vec<u64>,
+}
+
+fn zeroed<T>(n: usize) -> *mut T {
+    vec![0u64; (n * size_of::<T>()).div_ceil(8)]
+        .leak()
+        .as_mut_ptr()
+        .cast()
+}
+
+/// Mounts `disk` the way `BlkDevAdd` does (Kernel/BlkDev/DskAddDev.HC:29-50), with its
+/// boot block at block `drv_offset`. The small structures are leaked.
+fn machine(disk: Vec<u8>, drv_offset: i64) -> Result<Machine, Throw> {
+    machine_with(disk, drv_offset, 8_000)
+}
+
+/// As `machine`, with a heap of `pags` pages of 512 bytes.
+fn machine_with(mut disk: Vec<u8>, drv_offset: i64, pags: usize) -> Result<Machine, Throw> {
+    let mut ram = vec![0u64; pags * 64];
+    let (task, hc, blkdev) = (
+        zeroed::<CTask>(1),
+        zeroed::<CHeapCtrl>(1),
+        zeroed::<CBlkDevGlbls>(1),
+    );
+    let cx = Ctx {
+        fs: task,
+        adam: task,
+        blkdev,
+        now: || 737_017 << 32,
+    };
+    // SAFETY: every structure is zeroed, lives as long as the machine and is set up as
+    // the module asks: slots for 26 devices and drives, a disk of `max_blk+1` blocks.
+    unsafe {
+        blk_pool_init(ram.as_mut_ptr().cast(), pags as i64);
+        heap_ctrl_init(hc, task, ram.as_mut_ptr().cast());
+        (*task).data_heap = hc;
+        (*blkdev).blkdevs = zeroed(BLKDEVS_NUM as usize);
+        (*blkdev).drvs = zeroed(DRVS_NUM as usize);
+        for i in 0..DRVS_NUM as usize {
+            (*blkdev).let_to_drv[i] = (*blkdev).drvs.add(i);
+        }
+        (*blkdev).boot_drv_let = b'B';
+        (*blkdev).home_dir = c"B:/Home".as_ptr() as *mut u8;
+        let bd = blk_dev_next_free_slot(&cx, b'B', BDT_RAM)?;
+        (*bd).RAM_dsk = disk.as_mut_ptr();
+        (*bd).max_blk = (disk.len() / 512) as i64 - 1;
+        (*bd).drv_offset = drv_offset;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        let dv = drv_make_free_slot(&cx, b'B')?;
+        (*dv).bd = bd;
+        (*dv).drv_offset = drv_offset;
+        (*dv).size = (*bd).max_blk + 1 - drv_offset;
+        (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+        (*dv).fs_type = FSt_REDSEA as u16;
+        blk_dev_init(&cx, bd)?;
+        drv(&cx, b'B')?;
+        Ok(Machine {
+            cx,
+            dv,
+            disk,
+            _ram: ram,
+        })
+    }
+}
+
+impl Machine {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Throw> {
+        let mut size = 0;
+        // SAFETY: the machine is set up; a result holds `size` bytes and a zero.
+        unsafe {
+            let p = file_read(&self.cx, name.as_bytes(), Some(&mut size), None)?;
+            if p.is_null() {
+                return Ok(None);
+            }
+            let data = std::slice::from_raw_parts(p, size as usize + 1).to_vec();
+            free(p);
+            assert_eq!(data[size as usize], 0, "{name}");
+            Ok(Some(data[..size as usize].to_vec()))
+        }
+    }
+
+    /// The files under `mask` by `FilesFind`: name without the drive, entry.
+    fn list(&self, mask: &str, flags: i64) -> Result<Vec<(String, CDirEntry)>, Throw> {
+        let mut out = Vec::new();
+        // SAFETY: the list's nodes are live until `dir_tree_del`.
+        unsafe {
+            let head = files_find(&self.cx, mask.as_bytes(), flags)?;
+            let mut de = head;
+            while !de.is_null() {
+                let name = String::from_utf8_lossy(klib::cstr((*de).full_name)).into_owned();
+                assert!((*de).sub.is_null());
+                out.push((name[2..].to_string(), *de));
+                de = (*de).next;
+            }
+            dir_tree_del(head);
+        }
+        Ok(out)
+    }
+
+    fn cur_dir(&self) -> String {
+        // SAFETY: the task's directory is a string.
+        unsafe { String::from_utf8_lossy(klib::cstr((*self.cx.fs).cur_dir)).into_owned() }
+    }
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("dsk")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn py(script: &str, args: &[&Path]) {
+    let out = Command::new("py")
+        .arg("-I")
+        .arg(repo().join("tools/scripts").join(script))
+        .args(args)
+        .output()
+        .expect("py runs");
+    assert!(
+        out.status.success(),
+        "{script}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAILED"), "{script}: {text}");
+}
+
+/// The files of a host directory by their TempleOS path, and its directories.
+fn host_tree(root: &Path) -> (Tree, Vec<String>) {
+    fn walk(dir: &Path, at: &str, files: &mut Tree, dirs: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = format!("{at}/{}", p.file_name().unwrap().to_string_lossy());
+            if p.is_dir() {
+                walk(&p, &name, files, dirs);
+                dirs.push(name);
+            } else {
+                files.insert(name, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    let (mut files, mut dirs) = (Tree::new(), Vec::new());
+    walk(root, "", &mut files, &mut dirs);
+    (files, dirs)
+}
+
+fn write_tree(root: &Path, files: &Tree) {
+    for (name, data) in files {
+        let p = root.join(&name[1..]);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+}
+
+fn noise(n: usize) -> Vec<u8> {
+    (0..n)
+        .map(|i| (i * i % 251) as u8 ^ (i >> 7) as u8)
+        .collect()
+}
+
+fn small_tree() -> Tree {
+    let mut files = Tree::from([
+        ("/A.HC".into(), b"\"Hello\\n\";\n".to_vec()),
+        ("/Empty.DD".into(), vec![]),
+        ("/Big.BIN".into(), noise(70_000)),
+        ("/Sub/B.HC".into(), vec![b'x'; 512]),
+        ("/Sub/Deep/C.TXT".into(), b"deep".to_vec()),
+        ("/Sub/Packed.DD.Z".into(), compress(&noise(3000))),
+    ]);
+    for i in 0..20 {
+        files.insert(format!("/Many/F{i:02}.HC"), format!("{i}").into_bytes()); // a directory of three blocks
+    }
+    files
+}
+
+/// An image of `files` by `mkimage.py`, with `free` megabytes unused.
+fn image(name: &str, files: &Tree, free: &str) -> Vec<u8> {
+    let dir = tmp(name);
+    write_tree(&dir.join("src"), files);
+    let img = dir.join("img");
+    py(
+        "mkimage.py",
+        &[Path::new("--free"), Path::new(free), &img, &dir.join("src")],
+    );
+    std::fs::read(img).unwrap()
+}
+
+/// What `redsea_extract.py` finds in the machine's disk.
+fn extract(m: &Machine, name: &str) -> (Tree, Vec<String>) {
+    let dir = tmp(name);
+    std::fs::write(dir.join("img"), &m.disk).unwrap();
+    py("redsea_extract.py", &[&dir.join("img"), &dir.join("out")]);
+    host_tree(&dir.join("out"))
+}
+
+/// Every file is found by `FilesFind` and read by `FileRead` with the bytes of the tree;
+/// a file stored under a `.Z` name is read expanded.
+fn check_reads(m: &Machine, files: &Tree) {
+    let mut found = m.list("/*", RECURSE_FILES).unwrap();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let names: Vec<&String> = found.iter().map(|(n, _)| n).collect();
+    assert_eq!(names, files.keys().collect::<Vec<_>>());
+    for ((name, de), data) in found.iter().zip(files.values()) {
+        assert_eq!({ de.size }, data.len() as i64, "{name}");
+        let want = if name.ends_with(".Z") {
+            klib_expand(data)
+        } else {
+            data.clone()
+        };
+        assert!(m.read(name).unwrap() == Some(want), "{name}");
+    }
+}
+
+#[test]
+fn reads_a_small_image() {
+    let files = small_tree();
+    let m = machine(image("small", &files, "1"), 0).unwrap();
+    check_reads(&m, &files);
+    // The other form of a name, and the directories above (Kernel/BlkDev/DskFile.HC:18-60).
+    assert_eq!(m.read("/Sub/Packed.DD").unwrap(), Some(noise(3000)));
+    assert_eq!(m.read("/Sub/Packed.DD.Z").unwrap(), Some(noise(3000)));
+    assert_eq!(m.read("/A.HC.Z").unwrap().as_ref(), files.get("/A.HC"));
+    assert_eq!(
+        m.read("/Sub/Deep/A.HC").unwrap().as_ref(),
+        files.get("/A.HC")
+    );
+    assert_eq!(m.read("/Sub/Deep/Missing.HC").unwrap(), None);
+    assert_eq!(m.read("/NoDir/A.HC").unwrap(), None);
+    // Nothing stays allocated: the heap of 4 MB would run out.
+    for _ in 0..3000 {
+        assert_eq!(m.read("/Sub/Deep/Packed.DD").unwrap(), Some(noise(3000)));
+        assert_eq!(m.read("/Sub/Deep/Missing.HC").unwrap(), None);
+        assert_eq!(m.list("/*", RECURSE_FILES).unwrap().len(), files.len());
+    }
+    assert_eq!(m.cur_dir(), "/");
+    let names = |mask: &str, flags| -> Vec<String> {
+        m.list(mask, flags)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
+    };
+    // Directories first, then by extension, then by name (Kernel/BlkDev/DskDirA.HC:59).
+    assert_eq!(
+        names("/*", 0),
+        [
+            "/.",
+            "/..",
+            "/Many",
+            "/Sub",
+            "/Big.BIN",
+            "/Empty.DD",
+            "/A.HC"
+        ]
+    );
+    assert_eq!(
+        names("/Sub/*.HC;*.TXT", FUF_RECURSE | FUF_FLATTEN_TREE),
+        ["/Sub/Deep", "/Sub/Deep/C.TXT", "/Sub/B.HC"]
+    );
+    let mut text = names("/*", RECURSE_FILES | FUF_JUST_TXT);
+    text.sort();
+    assert_eq!(
+        text,
+        files
+            .keys()
+            .filter(|n| !n.ends_with(".BIN"))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    // SAFETY: the machine is set up; results are freed or checked for null.
+    unsafe {
+        let cx = &m.cx;
+        assert_eq!(cd(cx, Some(b"/Sub/Deep"), false), Ok(true));
+        assert_eq!(m.cur_dir(), "/Sub/Deep");
+        assert_eq!(cd(cx, Some(b"../../Many/Nope"), false), Ok(false));
+        assert_eq!(m.cur_dir(), "/Many");
+        assert_eq!(is_dir(cx, b"B:/Sub/Deep"), Ok(true));
+        assert_eq!(is_dir(cx, b"/Sub/B.HC"), Ok(false));
+        assert_eq!(m.cur_dir(), "/Many");
+        let mut de: CDirEntry = std::mem::zeroed();
+        assert_eq!(
+            file_find(cx, b"F07.HC.Z", &mut de, FUF_Z_OR_NOT_Z),
+            Ok(true)
+        );
+        assert_eq!(klib::cstr(de.full_name), b"B:/Many/F07.HC");
+        free(de.full_name);
+        assert_eq!(
+            file_find(cx, b"A.HC", &mut de, FUF_SCAN_PARENTS | FUF_JUST_FILES),
+            Ok(true)
+        );
+        assert_eq!(klib::cstr(de.full_name), b"B:/A.HC");
+        free(de.full_name);
+        assert_eq!(file_find(cx, b"A.HC", null_mut(), 0), Ok(false));
+        assert_eq!(
+            file_find(cx, b"/Sub", null_mut(), FUF_JUST_FILES),
+            Ok(false)
+        );
+        assert_eq!(file_find(cx, b"Q:/A.HC", null_mut(), 0), Ok(false));
+        assert_eq!(
+            file_find(cx, b"A.HC", null_mut(), FUF_RECURSE),
+            Err(Throw::Fuf)
+        );
+        for (name, flags, want) in [
+            ("../A.HC", 0, "B:/A.HC"),
+            ("~/X", 0, "B:/Home/X"),
+            ("::/Sub/./Deep/../B.HC", 0, "B:/Sub/B.HC"),
+            ("/A.HC.Z", FUF_Z_OR_NOT_Z, "B:/A.HC"),
+        ] {
+            let abs = file_name_abs(cx, name.as_bytes(), flags).unwrap();
+            assert_eq!(klib::cstr(abs), want.as_bytes(), "{name}");
+            free(abs);
+        }
+        // Upwards from the directory of the name, but never in the root (DskStrA.HC:311).
+        for (name, want) in [("B", "B:/Sub/B.HC"), ("A", "B:/Sub/Deep/A.HC")] {
+            let st = dir_file(cx, b"/Sub/Deep/C.TXT", Some(name.as_bytes()), b"HC").unwrap();
+            assert_eq!(klib::cstr(st), want.as_bytes());
+            free(st);
+        }
+    }
+}
+
+#[test]
+fn reads_the_whole_tree() {
+    let root = repo().join("extracted/TempleOS");
+    if !root.exists() {
+        eprintln!(
+            "skipped: {} is missing; run tools/scripts/redsea_extract.py",
+            root.display()
+        );
+        return;
+    }
+    let dir = tmp("full");
+    py("mkimage.py", &[&dir.join("img"), &root]);
+    let (files, _) = host_tree(&root);
+    let disk = std::fs::read(dir.join("img")).unwrap();
+    assert!(disk.len() > files.values().map(Vec::len).sum::<usize>() + (16 << 20));
+    let m = machine_with(disk, 0, 150_000).unwrap();
+    check_reads(&m, &files);
+    // SAFETY: the machine is set up.
+    unsafe { assert!(file_write(&m.cx, b"/Home/Big.BIN", &noise(15 << 20), 0, 0).unwrap() > 0) };
+    assert_eq!(m.read("/Home/Big.BIN").unwrap(), Some(noise(15 << 20)));
+}
+
+/// Writes, a directory, a copy and deletions, then the image as `redsea_extract.py` sees it.
+fn write_and_extract(m: &Machine, files: Tree, name: &str) {
+    let big = noise(40_000);
+    // The extractor writes a `.Z` file expanded under the name without `.Z`.
+    let mut files: Tree = files
+        .into_iter()
+        .map(|(n, d)| {
+            if n.ends_with(".Z") {
+                (n[..n.len() - 2].to_string(), klib_expand(&d))
+            } else {
+                (n, d)
+            }
+        })
+        .collect();
+    // SAFETY: the machine is set up.
+    unsafe {
+        let cx = &m.cx;
+        let mut put = |name: &str, data: &[u8]| {
+            assert!(
+                matches!(file_write(cx, name.as_bytes(), data, 0, 0), Ok(c) if c != 0),
+                "{name}"
+            );
+            files.insert(name.trim_end_matches(".Z").into(), data.to_vec());
+        };
+        put("/New.TXT", b"new");
+        put("/Zip.DD.Z", &big);
+        put("/Made/By/Write/X.BIN", &big[..513]);
+        put("/None.DD", b"");
+        put("/Twice.DD", &big);
+        put("/Twice.DD", b"shorter");
+        for i in 0..40 {
+            put(&format!("/Made/G{i:02}.HC"), &big[..i * 100]); // the directory moves as it grows
+        }
+        assert_eq!(dir_mk(cx, b"/Made/Dir", 0), Ok(true));
+        assert_eq!(dir_mk(cx, b"/Made/Dir", 0), Ok(false));
+        assert_eq!(dir_mk(cx, b"/Made/Bad*Name", 0), Ok(false));
+        put("/Made/Dir/In.TXT", b"inside");
+        assert_eq!(
+            copy_single(cx, b"/Twice.DD", b"/Made/Dir/Copy.DD"),
+            Ok(true)
+        );
+        assert_eq!(
+            copy_single(cx, b"/Zip.DD.Z", b"/Made/Unzipped.DD"),
+            Ok(true)
+        );
+        assert_eq!(
+            copy_single(cx, b"/Made/G33.HC", b"/Made/G33.HC.Z"),
+            Ok(true)
+        );
+        assert_eq!(
+            copy_single(cx, b"/Made/G33.HC", b"/Made/Dir/../G33.HC"),
+            Ok(false)
+        );
+        assert_eq!(copy_single(cx, b"/Missing", b"/Made/Dir/M"), Ok(false));
+        assert_eq!(del(cx, b"/Made/G1*.HC;!*5*", false, false), Ok(9));
+        assert_eq!(del(cx, b"/New.TXT", false, false), Ok(1));
+        assert_eq!(del(cx, b"/New.TXT", false, false), Ok(0));
+        // Blocks that were freed are used again: the drive does not fill up.
+        for _ in 0..300 {
+            put("/Made/Again.BIN", &big);
+        }
+        files.insert("/Made/Dir/Copy.DD".into(), b"shorter".to_vec());
+        files.insert("/Made/Unzipped.DD".into(), big.clone());
+        files.retain(|n, _| n != "/New.TXT" && !(n.starts_with("/Made/G1") && n != "/Made/G15.HC"));
+        let f = fopen(cx, b"/Made/Open.BIN", b"w", 3).unwrap();
+        assert_eq!(fblk_write(cx, f, big.as_ptr(), FFB_NEXT_BLK, 2), Ok(true));
+        assert_eq!(
+            fblk_write(cx, f, big[1024..].as_ptr(), FFB_NEXT_BLK, 2),
+            Ok(false)
+        );
+        assert_eq!(fblk_write(cx, f, big[1024..].as_ptr(), 2, 1), Ok(true));
+        fclose(cx, f).unwrap();
+        files.insert("/Made/Open.BIN".into(), big[..1536].to_vec());
+        let f = fopen(cx, b"/Made/Open.BIN", b"r", 0).unwrap();
+        let mut blk = [0u8; 512];
+        assert_eq!(fblk_read(cx, f, blk.as_mut_ptr(), 1, 1), Ok(true));
+        assert_eq!(blk, big[512..1024]);
+        assert_eq!(fblk_read(cx, f, blk.as_mut_ptr(), 3, 1), Ok(false));
+        assert_eq!(fblk_write(cx, f, blk.as_ptr(), 0, 1), Ok(false));
+        fclose(cx, f).unwrap();
+        assert!(fopen(cx, b"/Made/Missing.BIN", b"r", 0).unwrap().is_null());
+    }
+    for (name, data) in &files {
+        assert_eq!(m.read(name).unwrap().as_ref(), Some(data), "{name}");
+    }
+    let (got, dirs) = extract(m, name);
+    assert_eq!(
+        got.keys().collect::<Vec<_>>(),
+        files.keys().collect::<Vec<_>>()
+    );
+    assert!(got == files);
+    assert!(
+        dirs.contains(&"/Made/Dir".to_string()) && dirs.contains(&"/Made/By/Write".to_string())
+    );
+}
+
+/// A stored `.Z` file as `redsea_extract.py` writes it.
+fn klib_expand(arc: &[u8]) -> Vec<u8> {
+    let (_ram, hc) = heap();
+    // SAFETY: the heap is live; the result holds the returned count of bytes.
+    unsafe {
+        let (p, n) = klib::compress::expand_buf(arc, hc).unwrap();
+        std::slice::from_raw_parts(p, n as usize).to_vec()
+    }
+}
+
+fn heap() -> (Vec<u64>, *mut CHeapCtrl) {
+    let mut ram = vec![0u64; 20_000 * 64];
+    let hc = zeroed::<CHeapCtrl>(1);
+    // SAFETY: the pool memory lives as long as the caller keeps it.
+    unsafe {
+        blk_pool_init(ram.as_mut_ptr().cast(), 20_000);
+        heap_ctrl_init(hc, null_mut(), ram.as_mut_ptr().cast());
+    }
+    (ram, hc)
+}
+
+#[test]
+fn writes_what_the_extractor_reads() {
+    let files = small_tree();
+    let m = machine(image("write", &files, "1"), 0).unwrap();
+    write_and_extract(&m, files, "written");
+}
+
+#[test]
+fn formats_an_empty_disk() {
+    // `BlkDevInit` formats a RAM disk without a boot block (Kernel/BlkDev/DskBlkDev.HC:47-50).
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    assert_eq!(m.list("/*", 0).unwrap().len(), 2);
+    write_and_extract(&m, Tree::new(), "formatted");
+}
+
+/// The original ISO: every file expands to what `redsea_extract.py` wrote, and
+/// `CompressBuf` gives back the bytes that the original system stored.
+#[test]
+fn original_iso() {
+    let (iso, root) = (
+        repo().join("TempleOS_v5-03.ISO"),
+        repo().join("extracted/TempleOS"),
+    );
+    if !iso.exists() || !root.exists() {
+        eprintln!(
+            "skipped: {} or {} is missing",
+            iso.display(),
+            root.display()
+        );
+        return;
+    }
+    let (files, _) = host_tree(&root);
+    let m = machine_with(std::fs::read(iso).unwrap(), 88, 150_000).unwrap();
+    let found = m.list("/*", RECURSE_FILES).unwrap();
+    assert_eq!(found.len(), files.len());
+    let mut packed = 0;
+    for (name, de) in found {
+        let data = m.read(&name).unwrap().unwrap();
+        assert_eq!(
+            Some(&data),
+            files.get(name.trim_end_matches(".Z")),
+            "{name}"
+        );
+        if name.ends_with(".Z") {
+            let (dir, file) = name.rsplit_once('/').unwrap();
+            let (mut size, mut attr) = (0, 0);
+            // SAFETY: the machine is set up; the result holds `size` bytes.
+            unsafe {
+                let dir = if dir.is_empty() { "/" } else { dir };
+                let raw = red_sea_file_read(
+                    &m.cx,
+                    m.dv,
+                    dir.as_bytes(),
+                    file.as_bytes(),
+                    &mut size,
+                    &mut attr,
+                )
+                .unwrap();
+                assert!(
+                    !raw.is_null() && size == de.size && attr & RS_ATTR_COMPRESSED != 0,
+                    "{name}"
+                );
+                assert!(
+                    compress(&data) == std::slice::from_raw_parts(raw, size as usize),
+                    "{name}"
+                );
+                free(raw);
+            }
+            packed += 1;
+        }
+    }
+    assert_eq!(packed, 644);
+}
+
+/// Damaged images give errors, not panics or reads outside the disk.
+#[test]
+fn damaged_images() {
+    let files = small_tree();
+    let good = image("damaged", &files, "1");
+    // The entry of a file or directory: its name field is two bytes into it.
+    let entry = |name: &str| {
+        let mut field = name.as_bytes().to_vec();
+        field.resize(38, 0);
+        good.windows(38).position(|w| w == field).unwrap() - 2
+    };
+    let with = |at: usize, val: i64| {
+        let mut bad = good.clone();
+        bad[at..at + 8].copy_from_slice(&val.to_le_bytes());
+        machine(bad, 0)
+    };
+    let (clus, size) = (40, 48);
+    for c in [
+        -1,
+        -2,
+        1 << 40,
+        i64::MAX,
+        i64::MIN,
+        (good.len() / 512) as i64 - 1,
+    ] {
+        let m = with(entry("Big.BIN") + clus, c).unwrap();
+        assert_eq!(m.read("/Big.BIN"), Err(Throw::Drv), "cluster {c}");
+        // SAFETY: the machine is set up.
+        unsafe {
+            assert_eq!(
+                copy_single(&m.cx, b"/Big.BIN", b"/Copy.BIN"),
+                Err(Throw::Drv),
+                "cluster {c}"
+            );
+            assert_eq!(
+                del(&m.cx, b"/Big.BIN", false, false),
+                Err(Throw::Drv),
+                "cluster {c}"
+            );
+        }
+    }
+    for s in [good.len() as i64, i64::MAX, -1, i64::MIN] {
+        let m = with(entry("Big.BIN") + size, s).unwrap();
+        assert_eq!(m.read("/Big.BIN"), Err(Throw::Drv), "size {s}");
+        // SAFETY: the machine is set up.
+        unsafe {
+            assert!(
+                s == -1 || file_write(&m.cx, b"/Big.BIN", b"new", 0, 0).is_err(),
+                "size {s}"
+            )
+        };
+    }
+    // A directory that is its own child, its own grandchild, or the root.
+    let own = i64::from_le_bytes(good[entry("Sub") + clus..][..8].try_into().unwrap());
+    let root = i64::from_le_bytes(good[24..32].try_into().unwrap());
+    for c in [own, root] {
+        let m = with(entry("Deep") + clus, c).unwrap();
+        assert_eq!(m.list("/*", RECURSE_FILES).err(), Some(Throw::Drv));
+        assert_eq!(m.cur_dir(), "/");
+        assert!(m.read("/Sub/Deep/Deep/Deep/B.HC").is_ok());
+        assert_eq!(m.read("/A.HC").unwrap().as_ref(), files.get("/A.HC"));
+    }
+    // A directory with a size no drive holds, and one without an end.
+    for s in [0, 511, -512, i64::MAX, good.len() as i64] {
+        let m = with(own as usize * 512 + size, s).unwrap();
+        assert_eq!(m.read("/Sub/B.HC"), Err(Throw::Drv), "size {s}");
+        assert_eq!(
+            m.list("/*", RECURSE_FILES).err(),
+            Some(Throw::Drv),
+            "size {s}"
+        );
+    }
+    let mut bad = good.clone();
+    let many =
+        i64::from_le_bytes(good[entry("Many") + clus..][..8].try_into().unwrap()) as usize * 512;
+    for e in bad[many..many + 3 * 512].chunks_mut(64) {
+        e[2] = b'x';
+    }
+    let m = machine(bad, 0).unwrap();
+    assert_eq!(m.list("/Many/*", 0).unwrap().len(), 24);
+    // SAFETY: the machine is set up.
+    unsafe {
+        assert_eq!(
+            file_write(&m.cx, b"/Many/New.HC", b"new", 0, 0),
+            Err(Throw::Drv)
+        )
+    };
+    // A compressed file shorter than its header, and one that claims more than it holds.
+    let packed = entry("Packed.DD.Z");
+    for s in [0, 5, 16, 17, 100] {
+        assert_eq!(
+            with(packed + size, s).unwrap().read("/Sub/Packed.DD"),
+            Err(Throw::Compress),
+            "size {s}"
+        );
+    }
+    let data = i64::from_le_bytes(good[packed + clus..][..8].try_into().unwrap()) as usize * 512;
+    for (at, val) in [
+        (0, i64::MAX),
+        (0, 3),
+        (8, 1 << 40),
+        (8, -1),
+        (16, 0),
+        (16, 9),
+    ] {
+        assert_eq!(
+            with(data + at, val).unwrap().read("/Sub/Packed.DD"),
+            Err(Throw::Compress),
+            "{at} {val}"
+        );
+    }
+    // The boot block: drive size, root, bitmap size, signature.
+    for (at, val) in [
+        (16, i64::MAX),
+        (16, 0),
+        (16, -5),
+        (32, 0),
+        (32, 1 << 50),
+        (32, -1),
+    ] {
+        assert_eq!(with(at, val).err(), Some(Throw::Drv), "{at} {val}");
+    }
+    for r in [-1, 1, 1 << 40, own] {
+        let m = with(24, r).unwrap();
+        assert!(
+            m.read("/A.HC").is_err() || m.read("/A.HC") == Ok(None),
+            "root {r}"
+        );
+        // SAFETY: the machine is set up.
+        unsafe {
+            let _ = file_write(&m.cx, b"/Sub/New.HC", b"new", 0, 0);
+        }
+    }
+    // Any damage to the first blocks: every call returns.
+    let mut x = 1u32;
+    let mut rnd = |n: usize| {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345);
+        (x >> 8) as usize % n
+    };
+    for round in 0..300 {
+        let mut bad = good.clone();
+        for _ in 0..1 + round % 6 {
+            let at = if round % 3 == 0 {
+                rnd(64)
+            } else {
+                512 + rnd(12 * 512)
+            };
+            bad[at] = if round % 2 == 0 {
+                rnd(256) as u8
+            } else {
+                bad[at] ^ 1 << rnd(8)
+            };
+        }
+        let Ok(m) = machine(bad, 0) else { continue };
+        let _ = m.list("/*", RECURSE_FILES);
+        for name in files.keys() {
+            let _ = m.read(name);
+        }
+        // SAFETY: the machine is set up.
+        unsafe {
+            let cx = &m.cx;
+            let _ = file_write(cx, b"/Sub/Deep/New/W.DD.Z", &good[..3000], 0, 0);
+            let _ = dir_mk(cx, b"/Many/Dir", 9);
+            let _ = copy_single(cx, b"/Big.BIN", b"/Sub/Big2.BIN");
+            let _ = del(cx, b"/Many/*", false, true);
+            let _ = file_write(cx, b"/Big.BIN", &good[..9000], 0, 0);
+        }
+        let _ = m.list("/*", RECURSE_FILES);
+    }
+}
+
+/// `tests/ref/DskOps.txt` is what `tools/scripts/probes/DskOpsRef.HC` printed on the
+/// reference machine after writing, copying and deleting files in a new directory `/T`
+/// of its RedSea drive. The same calls here, on a RAM disk that `RedSeaFmt` made, must
+/// give the same lines.
+#[test]
+fn reference_operations() {
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let cx = &m.cx;
+    let do_buf: Vec<u8> = (0..4096usize)
+        .map(|i| b'a' + (i * i % 7) as u8 + (i / 500) as u8)
+        .collect();
+    let hash = |b: &[u8]| {
+        b.iter()
+            .fold(0u32, |h, &b| h.wrapping_mul(33).wrapping_add(b as u32))
+    };
+    // SAFETY: every pointer passed is a NUL-terminated string.
+    let text = |p: *const u8| unsafe { String::from_utf8_lossy(klib::cstr(p)).into_owned() };
+    fn tree(de: *mut CDirEntry, out: &mut String) {
+        // SAFETY: the nodes of a `FilesFind` tree are live.
+        unsafe {
+            let mut de = de;
+            while !de.is_null() {
+                let name = String::from_utf8_lossy(klib::cstr((*de).full_name)).into_owned();
+                *out += &format!("{}:{:X}:{}", &name[2..], { (*de).attr }, { (*de).size });
+                if !(*de).sub.is_null() {
+                    *out += "{";
+                    tree((*de).sub, out);
+                    *out += "}";
+                }
+                if !(*de).next.is_null() {
+                    *out += "|";
+                }
+                de = (*de).next;
+            }
+        }
+    }
+    let mut got = Vec::new();
+    // SAFETY: the machine is set up; every result is checked for null before it is read.
+    unsafe {
+        let write = |name: &str, data: &[u8]| file_write(cx, name.as_bytes(), data, 0, 0).unwrap();
+        let copy = |f1: &str, f2: &str| copy_single(cx, f1.as_bytes(), f2.as_bytes()).unwrap();
+        dir_mk(cx, b"T", 0).unwrap();
+        cd(cx, Some(b"T"), false).unwrap();
+        write("A.TXT", b"hello");
+        write("B.DD.Z", &do_buf[..3000]);
+        write("Empty.HC", b"");
+        dir_mk(cx, b"Sub", 0).unwrap();
+        write("Sub/C.HC", &do_buf[..513]);
+        write("Sub/Deep/D.HC.Z", &do_buf[..100]);
+        write("Sub/Deep/E.TXT", &do_buf[..2000]);
+        for i in 0..12 {
+            write(&format!("Many/F{i:02}.HC"), &do_buf[..i * 50]);
+        }
+        copy("A.TXT", "Sub/A2.TXT");
+        copy("B.DD.Z", "B2.DD");
+        copy("B2.DD", "Sub/B3.DD.Z");
+        copy("Sub/C.HC", "C2.HC");
+        copy("Empty.HC", "Sub/Empty2.HC");
+        copy("Nope.HC", "Sub/Nope2.HC");
+        write("A.TXT", b"rewritten");
+        got.push(format!(
+            "Del={}",
+            del(cx, b"Many/F0*.HC;!*5*", false, false).unwrap()
+        ));
+        dir_mk(cx, b"Many/Dir", 20).unwrap();
+
+        let find = |mask: &str, flags: i64| {
+            let de = files_find(cx, mask.as_bytes(), flags).unwrap();
+            let mut line = format!("FilesFind([{mask}],{flags:X})=");
+            tree(de, &mut line);
+            dir_tree_del(de);
+            line
+        };
+        let (r, files, dirs) = (FUF_RECURSE, FUF_JUST_FILES, FUF_JUST_DIRS);
+        for (mask, flags) in [
+            ("*", 0),
+            ("*", r),
+            ("*", r | files),
+            ("*", r | FUF_FLATTEN_TREE),
+            ("*", dirs),
+            ("*", r | dirs),
+            ("*", files),
+            ("*.HC*;!C*", r | files),
+            ("*", r | files | FUF_JUST_TXT),
+            ("*", r | files | FUF_JUST_SRC),
+            ("Sub/*.TXT", 0),
+            ("Sub/*.HC;*.TXT", r),
+            ("Sub", 0),
+            ("Sub/Deep", files),
+            ("D:/T/Many/*5*", 0),
+            ("/T/Many/Dir", 0),
+            ("A.TXT", FUF_SINGLE),
+            ("Sub", FUF_SINGLE),
+            ("Nope", FUF_SINGLE),
+            ("Nope/*", 0),
+            ("Nope", 0),
+        ] {
+            got.push(find(&mask.replace("D:", "B:"), flags).replace("B:", "D:"));
+        }
+        let (z, up) = (FUF_Z_OR_NOT_Z, FUF_SCAN_PARENTS);
+        for (name, flags) in [
+            ("A.TXT", 0),
+            ("B.DD", 0),
+            ("B.DD", z),
+            ("B.DD.Z", z),
+            ("B2.DD.Z", z),
+            ("Sub", files),
+            ("Sub", dirs),
+            ("Sub/Deep/A.TXT", up),
+            ("Sub/Deep/B.DD", up | z),
+            ("Sub/Deep/Nope", up),
+            ("/T/Sub/C.HC", 0),
+            ("D:/T/Sub/../A.TXT", 0),
+            ("Q:/x", 0),
+            ("Sub/Deep", 0),
+            (".", 0),
+            ("..", 0),
+            ("Many/F05.HC", files),
+            ("", 0),
+        ] {
+            let mut de: CDirEntry = std::mem::zeroed();
+            let found = file_find(cx, name.replace("D:", "B:").as_bytes(), &mut de, flags).unwrap();
+            got.push(
+                format!("FileFind([{name}],{flags:X})=")
+                    + &if found {
+                        let line = format!(
+                            "[{}],[{}],{:X},{}",
+                            &text(de.full_name)[2..],
+                            text(de.name.as_ptr()),
+                            { de.attr },
+                            { de.size }
+                        );
+                        free(de.full_name);
+                        line
+                    } else {
+                        "0".into()
+                    },
+            );
+        }
+        let read = |name: &str| {
+            let (mut size, mut attr) = (0, 0);
+            let b = file_read(cx, name.as_bytes(), Some(&mut size), Some(&mut attr)).unwrap();
+            if b.is_null() {
+                return format!("FileRead([{name}])=0");
+            }
+            let line = format!(
+                "FileRead([{name}])={size},{attr:X},{:X}",
+                hash(std::slice::from_raw_parts(b, size as usize))
+            );
+            free(b);
+            line
+        };
+        for name in [
+            "A.TXT",
+            "B.DD",
+            "B.DD.Z",
+            "B2.DD",
+            "B2.DD.Z",
+            "Sub/B3.DD",
+            "Sub/Deep/D.HC",
+            "Sub/Deep/A.TXT",
+            "Sub/Deep/B2.DD.Z",
+            "Nope",
+            "Empty.HC",
+            "Sub/Empty2.HC",
+            "Many/F11.HC",
+            "Sub",
+        ] {
+            got.push(read(name));
+        }
+        for name in [
+            "Sub",
+            "Sub/Deep",
+            "A.TXT",
+            "Nope",
+            "D:/T",
+            "/",
+            "Sub/Nope/..",
+        ] {
+            got.push(format!(
+                "IsDir([{name}])={}",
+                is_dir(cx, name.replace("D:", "B:").as_bytes()).unwrap() as i64
+            ));
+        }
+        for (dirname, name, ext) in [
+            ("Sub/Deep/E.TXT", None, ""),
+            ("Sub/Deep", Some("A"), "TXT"),
+            ("Sub/Deep", None, "HC"),
+            ("Sub/Deep", Some("C"), "HC"),
+            ("Sub/Deep", Some("Nope"), ".X"),
+            ("Nope/Zip", Some("A"), "TXT"),
+            ("Sub/Deep/E.TXT", Some("B.DD"), "Z"),
+        ] {
+            let st = dir_file(
+                cx,
+                dirname.as_bytes(),
+                name.map(str::as_bytes),
+                ext.as_bytes(),
+            )
+            .unwrap();
+            got.push(format!(
+                "DirFile([{dirname}],[{}],[{ext}])=[{}]",
+                name.unwrap_or(""),
+                &text(st)[2..]
+            ));
+            free(st);
+        }
+        for (name, flags) in [("B.DD", z), ("Sub/Deep/A.TXT", up), ("Nope.X", z)] {
+            let st = file_name_abs(cx, name.as_bytes(), flags).unwrap();
+            got.push(format!(
+                "FileNameAbs([{name}],{flags:X})=[{}]",
+                &text(st)[2..]
+            ));
+            free(st);
+        }
+        for (name, make_dirs) in [
+            ("Sub/Deep", false),
+            ("../Nope", false),
+            ("/T/Many", false),
+            ("..", false),
+            ("NewDir/X", true),
+            ("../../A.TXT", false),
+            ("", false),
+            ("D:/T", false),
+        ] {
+            let res = cd(cx, Some(name.replace("D:", "B:").as_bytes()), make_dirs).unwrap();
+            got.push(format!(
+                "Cd([{name}],{})={},[{}]",
+                make_dirs as i64,
+                res as i64,
+                m.cur_dir()
+            ));
+        }
+        let all = files_find(cx, b"*", r).unwrap();
+        for name in [
+            "/T/Sub/Deep/E.TXT",
+            "/T/Sub",
+            "/T/Nope",
+            "/T/Many/Dir",
+            "/T/Sub/Deep/Nope",
+        ] {
+            let de = cd2dir_entry(all, format!("B:{name}").as_bytes());
+            let res = if de.is_null() {
+                "0".into()
+            } else {
+                format!("[{}]", text((*de).name.as_ptr()))
+            };
+            got.push(format!("Cd2DirEntry([{name}])={res}"));
+        }
+        dir_tree_del(all);
+
+        let mut buf = [0u8; 512];
+        let f = fopen(cx, b"Open.BIN", b"w", 3).unwrap();
+        for (blk, cnt, at) in [(FFB_NEXT_BLK, 2, 0), (FFB_NEXT_BLK, 2, 1024), (2, 1, 1024)] {
+            let blk_name = if blk == FFB_NEXT_BLK {
+                "next".to_string()
+            } else {
+                blk.to_string()
+            };
+            got.push(format!(
+                "FBlkWrite({blk_name},{cnt})={}",
+                fblk_write(cx, f, do_buf[at..].as_ptr(), blk, cnt).unwrap() as i64
+            ));
+        }
+        fclose(cx, f).unwrap();
+        got.push(read("Open.BIN"));
+        let f = fopen(cx, b"Open.BIN", b"r", 0).unwrap();
+        got.push(format!("FOpen(r)={},{}", { (*f).max_blk }, {
+            (*f).de.size
+        }));
+        let res = fblk_read(cx, f, buf.as_mut_ptr(), 1, 1).unwrap();
+        got.push(format!("FBlkRead(1,1)={},{:X}", res as i64, hash(&buf)));
+        let res = fblk_read(cx, f, buf.as_mut_ptr(), FFB_NEXT_BLK, 1).unwrap();
+        got.push(format!("FBlkRead(next,1)={},{:X}", res as i64, hash(&buf)));
+        got.push(format!(
+            "FBlkRead(3,1)={}",
+            fblk_read(cx, f, buf.as_mut_ptr(), 3, 1).unwrap() as i64
+        ));
+        got.push(format!(
+            "FBlkWrite(0,1)={}",
+            fblk_write(cx, f, buf.as_ptr(), 0, 1).unwrap() as i64
+        ));
+        fclose(cx, f).unwrap();
+        got.push(format!(
+            "FOpen(Nope.BIN)={}",
+            fopen(cx, b"Nope.BIN", b"r", 0).unwrap() as usize
+        ));
+        let f = fopen(cx, b"A.TXT", b"w+", 0).unwrap();
+        got.push(format!("FOpen(w+)={},{}", { (*f).max_blk }, {
+            (*f).de.size
+        }));
+        got.push(format!(
+            "FBlkWrite(0,1)={}",
+            fblk_write(cx, f, do_buf.as_ptr(), 0, 1).unwrap() as i64
+        ));
+        got.push(format!(
+            "FBlkWrite(1,1)={}",
+            fblk_write(cx, f, do_buf.as_ptr(), 1, 1).unwrap() as i64
+        ));
+        fclose(cx, f).unwrap();
+        got.push(read("A.TXT"));
+        got.push(find("*", r));
+    }
+    let want: Vec<&str> = include_str!("ref/DskOps.txt").lines().collect();
+    for (g, w) in got.iter().zip(&want) {
+        assert_eq!(g, w);
+    }
+    assert_eq!(got.len(), want.len());
+    extract(&m, "ops"); // the extractor reads what the calls left
+}
+
+/// Drive letters, the block and cluster calls, and a second RAM drive that `BlkDevInit`
+/// allocates and formats.
+#[test]
+fn drives_and_clusters() {
+    let m = machine(image("drives", &small_tree(), "1"), 0).unwrap();
+    let (cx, dv, data) = (&m.cx, m.dv, noise(3 * 512));
+    let blks = (m.disk.len() / 512) as i64;
+    // SAFETY: the machine is set up; buffers hold the blocks that are read and written.
+    unsafe {
+        assert_eq!(drv2let(cx, null_mut()), Ok(b'B'));
+        for l in [0, b'b', b':', b'~'] {
+            assert_eq!(let2drv(cx, l), Ok(dv));
+        }
+        assert_eq!(let2drv(cx, b'A'), Err(Throw::Drv));
+        assert_eq!(let2drv(cx, b'1'), Err(Throw::Drv));
+        assert_eq!(drv_next_free_let(cx, b'A'), Ok(b'A'));
+        assert_eq!(drv_next_free_let(cx, b'B'), Err(Throw::Drv)); // the next free letter is not a RAM drive
+        assert_eq!(
+            blk_dev_next_free_slot(cx, b'C', BDT_RAM),
+            Err(Throw::BlkDev)
+        );
+        let bd = let2blk_dev(cx, 0).unwrap();
+        assert_eq!(drv_is_writable(cx, b'B'), Ok(bd));
+        (*bd).flags |= BDF_READ_ONLY as u32;
+        assert_eq!(drv_is_writable(cx, b'B'), Err(Throw::Drv));
+        assert_eq!(file_write(cx, b"/X.TXT", b"x", 0, 0), Err(Throw::BlkDev));
+        (*bd).flags &= !(BDF_READ_ONLY as u32);
+
+        let mut buf = [0u8; 512];
+        let c = clus_alloc(cx, dv, 0, 3, false).unwrap();
+        assert_eq!(
+            (clus2blk(dv, c), clus_num_next(dv, c, 2)),
+            (Ok(c), Ok(c + 2))
+        );
+        assert_eq!(clus_write(cx, dv, data.as_ptr(), c, 3), Ok(0));
+        assert_eq!(clus_read(cx, dv, buf.as_mut_ptr(), c + 1, 1), Ok(c + 2));
+        assert_eq!(buf, data[512..1024]);
+        assert_eq!(m.disk[(c as usize + 1) * 512..][..512], buf);
+        for (blk, cnt) in [
+            (blks, 1),
+            (blks - 1, 2),
+            (-1, 1),
+            (0, i64::MAX),
+            (i64::MAX, 1),
+        ] {
+            assert_eq!(
+                blk_read(cx, dv, buf.as_mut_ptr(), blk, cnt),
+                Err(Throw::Drv),
+                "{blk} {cnt}"
+            );
+            assert_eq!(
+                blk_write(cx, dv, buf.as_ptr(), blk, cnt),
+                Err(Throw::Drv),
+                "{blk} {cnt}"
+            );
+        }
+        assert_eq!(blk_read(cx, dv, null_mut(), -5, 0), Ok(true));
+        red_sea_free_clus(cx, dv, c, 3).unwrap();
+        assert_eq!(clus_alloc(cx, dv, 0, 3, true), Ok(c));
+        assert_eq!(clus_alloc(cx, dv, 0, blks, true), Err(Throw::Drv)); // more than is free
+        assert_eq!(red_sea_free_clus(cx, dv, blks - 1, 2), Err(Throw::Drv));
+        assert_eq!(red_sea_free_clus(cx, dv, 0, 5), Ok(()));
+
+        assert_eq!(cd(cx, Some(b"/Sub"), false), Ok(true));
+        dsk_chg(cx, b'B').unwrap();
+        assert_eq!(m.cur_dir(), "/");
+
+        let bd2 = blk_dev_next_free_slot(cx, b'A', BDT_RAM).unwrap();
+        (*bd2).max_blk = 1999;
+        (*bd2).bd_signature = BD_SIGNATURE_VAL as u32;
+        let dv2 = drv_make_free_slot(cx, b'A').unwrap();
+        (*dv2).bd = bd2;
+        (*dv2).dv_signature = DRV_SIGNATURE_VAL as u32;
+        assert_eq!(drv(cx, b'A'), Ok(true));
+        assert!((*bd2).max_blk >= 1999 && !(*bd2).RAM_dsk.is_null());
+        assert!(matches!(file_write(cx, b"F.TXT", &data, 0, 0), Ok(c) if c > 0));
+        assert_eq!(cd(cx, Some(b"B:/Sub"), false), Ok(true));
+        assert_eq!(copy_single(cx, b"A:/F.TXT", b"F2.TXT"), Ok(true));
+        assert_eq!(m.read("B:/Sub/F2.TXT").unwrap(), Some(data.clone()));
+        let st = dir_cur(cx.fs, (*cx.fs).data_heap).unwrap();
+        assert_eq!(klib::cstr(st), b"B:/Sub");
+        free(st);
+        red_sea_fmt(cx, b'A', false).unwrap();
+        assert_eq!(m.read("A:/F.TXT").unwrap(), None);
+        assert_eq!(m.list("A:/*", 0).unwrap().len(), 2);
+        assert_eq!(m.cur_dir(), "/Sub");
+        let disk2 = (*bd2).RAM_dsk;
+        blk_dev_del(cx, bd2).unwrap();
+        free(disk2); // `BlkDevDel` leaves the disk allocated
+        assert_eq!(let2drv(cx, b'A'), Err(Throw::Drv));
+    }
+}

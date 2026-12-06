@@ -7,7 +7,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub mod acpi;
+pub mod compress;
 pub mod date;
+pub mod dsk;
 pub mod hash;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
 pub mod hc;

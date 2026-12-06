@@ -1,0 +1,840 @@
+//! The RedSea file system of Kernel/BlkDev/FileSysRedSea.HC, and `Name2DirClus` of
+//! DskStrB.HC. Safety: see the parent module.
+use super::*;
+use crate::que::{bt, lbtr, lbts, que_init, que_ins, que_rem};
+use crate::str::str_first_rem;
+
+/// Bytes of a directory entry on disk, and bits a bitmap block holds.
+const CDIR: usize = CDIR_SIZE as usize;
+const BLK: usize = BLK_SIZE as usize;
+const BLK_BITS: i64 = BLK_SIZE << 3;
+/// Offsets in a directory entry on disk, which is a `CDirEntry` from `start`.
+const NAME: usize = 2;
+const CLUS: usize = 40;
+const SIZE: usize = 48;
+
+/// The name in a directory entry on disk, or in a `CDirEntry`: up to its NUL.
+pub(super) fn name_of(field: &[u8]) -> &[u8] {
+    let field = &field[..field.len().min(CDIR_FILENAME_LEN as usize)];
+    &field[..field.iter().position(|&c| c == 0).unwrap_or(field.len())]
+}
+
+fn ent_name(e: &[u8]) -> &[u8] {
+    name_of(&e[NAME..])
+}
+
+fn ent_attr(e: &[u8]) -> i64 {
+    i64::from(u16::from_le_bytes([e[0], e[1]]))
+}
+
+fn ent_i64(e: &[u8], at: usize) -> i64 {
+    let mut b = [0; 8];
+    b.copy_from_slice(&e[at..at + 8]);
+    i64::from_le_bytes(b)
+}
+
+fn ent_set(e: &mut [u8], at: usize, val: i64) {
+    e[at..at + 8].copy_from_slice(&val.to_le_bytes());
+}
+
+/// A directory entry as it lies on disk.
+fn ent(attr: i64, name: &[u8], clus: i64, size: i64, datetime: i64) -> [u8; CDIR] {
+    let mut e = [0; CDIR];
+    e[..2].copy_from_slice(&(attr as u16).to_le_bytes());
+    e[NAME..NAME + name.len()].copy_from_slice(name);
+    ent_set(&mut e, CLUS, clus);
+    ent_set(&mut e, SIZE, size);
+    ent_set(&mut e, 56, datetime);
+    e
+}
+
+/// The part of a `CDirEntry` that is stored on disk.
+unsafe fn de_bytes<'a>(de: *mut CDirEntry) -> &'a mut [u8] {
+    // SAFETY: a `CDirEntry` has `CDIR_SIZE` bytes from `start`.
+    unsafe { core::slice::from_raw_parts_mut((&raw mut (*de).start).cast(), CDIR) }
+}
+
+/// A `CDirEntry` of zeros.
+pub(super) fn de_zero() -> CDirEntry {
+    // SAFETY: the structure holds integers and pointers, for which zero is a value.
+    unsafe { core::mem::zeroed() }
+}
+
+/// `CFileNameTo` (DskStrB.HC:1): the name as a directory entry holds it, if it is valid.
+pub(super) fn cfile_name(src: &[u8]) -> Option<[u8; CDIR_FILENAME_LEN as usize]> {
+    let mut dst = [0; CDIR_FILENAME_LEN as usize];
+    file_name_chk(src).then(|| dst[..src.len()].copy_from_slice(src))?;
+    Some(dst)
+}
+
+/// The directory that starts at block `clus`, in whole blocks. The original reads the
+/// size from the first entry and trusts it. Block 0 is what `Name2DirClus` returns for a
+/// directory that does not exist; the original then reads the boot block as a directory,
+/// here it is an empty one.
+unsafe fn dir_read(cx: &Ctx, dv: *mut CDrv, clus: i64) -> Result<Vec<u8>, Throw> {
+    if clus == 0 {
+        return Ok(Vec::new());
+    }
+    let mut first = [0u8; BLK];
+    // SAFETY: each buffer has room for the blocks read into it.
+    unsafe {
+        blk_read(cx, dv, first.as_mut_ptr(), clus, 1)?;
+        let blks = ent_i64(&first, SIZE) >> BLK_SIZE_BITS;
+        if blks < 1 || blks > (*dv).size {
+            return Err(Throw::Drv);
+        }
+        let mut buf = zeroed((blks << BLK_SIZE_BITS) as usize)?;
+        blk_read(cx, dv, buf.as_mut_ptr(), clus, blks)?;
+        Ok(buf)
+    }
+}
+
+/// The directory with its first entry named `.`, as the original's scans rename it.
+unsafe fn dir_read_dot(cx: &Ctx, dv: *mut CDrv, clus: i64) -> Result<Vec<u8>, Throw> {
+    // SAFETY: as for `dir_read`.
+    let mut buf = unsafe { dir_read(cx, dv, clus)? };
+    if let Some(name) = buf.get_mut(NAME..NAME + 2) {
+        name.copy_from_slice(b".\0");
+    }
+    Ok(buf)
+}
+
+/// The entries of a directory up to the one with an empty name.
+fn entries(buf: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let entries = buf.as_chunks::<CDIR>().0.iter().map(|e| &e[..]);
+    entries.take_while(|e| e[NAME] != 0)
+}
+
+/// Writes the block of a directory buffer that holds entry `i`.
+unsafe fn dir_write(cx: &Ctx, dv: *mut CDrv, buf: &[u8], clus: i64, i: usize) -> Result<(), Throw> {
+    let j = i * CDIR / BLK;
+    // SAFETY: entry `i` lies in `buf`, which is whole blocks.
+    unsafe { blk_write(cx, dv, buf[j * BLK..].as_ptr(), clus + j as i64, 1)? };
+    Ok(())
+}
+
+/// The boot block of a drive.
+unsafe fn boot_read(cx: &Ctx, dv: *mut CDrv) -> Result<CRedSeaBoot, Throw> {
+    // SAFETY: a `CRedSeaBoot` is one block of integers.
+    unsafe {
+        let mut br: CRedSeaBoot = core::mem::zeroed();
+        blk_read(cx, dv, (&raw mut br).cast(), (*dv).drv_offset, 1)?;
+        Ok(br)
+    }
+}
+
+fn boot_ok(br: &CRedSeaBoot) -> bool {
+    br.signature as i64 == MBR_PT_REDSEA && br.signature2 == 0xAA55
+}
+
+/// `RedSeaFreeFreeLst` (FileSysRedSea.HC:3).
+pub unsafe fn red_sea_free_free_lst(dv: *mut CDrv) {
+    // SAFETY: `next_free` is null or the head of a well-formed queue of allocations.
+    unsafe {
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        let mut tmpf = (*dv).next_free;
+        while !tmpf.is_null() && tmpf != head {
+            let next = (*tmpf).next;
+            free(tmpf.cast());
+            tmpf = next;
+        }
+        (*dv).next_free = null_mut();
+    }
+}
+
+/// `DrvFATBlkClean` (DskDrv.HC:105) for RedSea, which has one bitmap.
+unsafe fn drv_fat_blk_clean(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
+    // SAFETY: `cur_fat_blk` is the block `RedSeaInit` allocated.
+    unsafe {
+        if (*dv).fat_blk_dirty & 1 != 0 {
+            blk_write(
+                cx,
+                dv,
+                (*dv).cur_fat_blk.cast(),
+                (*dv).fat1 + (*dv).cur_fat_blk_num,
+                1,
+            )?;
+            (*dv).fat_blk_dirty &= !1;
+        }
+    }
+    Ok(())
+}
+
+/// `DrvFATBlkSet` (DskDrv.HC:122): makes the bitmap block of cluster `c` the current one
+/// and returns the bit of `c` in it. Not in the original: a cluster the bitmap does not
+/// cover is an error.
+unsafe fn drv_fat_blk_set(cx: &Ctx, dv: *mut CDrv, c: i64) -> Result<i64, Throw> {
+    // SAFETY: `cur_fat_blk` is the block `RedSeaInit` allocated.
+    unsafe {
+        let bit = c.wrapping_sub((*dv).data_area);
+        let fat_blk_num = bit >> (BLK_SIZE_BITS + 3);
+        if c == INVALID_CLUS
+            || bit < 0
+            || fat_blk_num >= (*dv).data_area.wrapping_sub((*dv).drv_offset)
+        {
+            return Err(Throw::Drv);
+        }
+        if (*dv).cur_fat_blk.is_null() {
+            return Err(Throw::Drv);
+        }
+        if fat_blk_num != (*dv).cur_fat_blk_num {
+            drv_fat_blk_clean(cx, dv)?;
+            (*dv).cur_fat_blk_num = fat_blk_num;
+            blk_read(
+                cx,
+                dv,
+                (*dv).cur_fat_blk.cast(),
+                (*dv).fat1 + fat_blk_num,
+                1,
+            )?;
+        }
+        Ok(bit & (BLK_BITS - 1))
+    }
+}
+
+/// `RedSeaFreeLstBuild` (FileSysRedSea.HC:24): the runs of free blocks, from the bitmap.
+unsafe fn red_sea_free_lst_build(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
+    // SAFETY: the queue head is the two pointers in the drive; nodes are fresh allocations.
+    unsafe {
+        let (mut first, max_blk) = ((*dv).data_area, (*dv).size.wrapping_add((*dv).drv_offset));
+        red_sea_free_free_lst(dv);
+        que_init(&raw mut (*dv).next_free);
+        while first < max_blk {
+            let mut i = 0;
+            while first + i < max_blk {
+                let bit = drv_fat_blk_set(cx, dv, first + i)?;
+                if bt((*dv).cur_fat_blk, bit) {
+                    break;
+                }
+                i += 1;
+            }
+            if i != 0 {
+                free_lst_add(cx, dv, first, i)?;
+            }
+            first += i + 1;
+        }
+    }
+    Ok(())
+}
+
+/// A new node at the end of the free list.
+unsafe fn free_lst_add(cx: &Ctx, dv: *mut CDrv, start: i64, size: i64) -> Result<(), Throw> {
+    // SAFETY: the node is a fresh allocation; the drive's queue is well formed.
+    unsafe {
+        let tmpf = cx.amalloc(size_of::<CFreeLst>() as i64)?.cast::<CFreeLst>();
+        (*tmpf).size = size;
+        (*tmpf).start = start;
+        que_ins(tmpf, (*dv).last_free);
+    }
+    Ok(())
+}
+
+/// `RedSeaInit` (FileSysRedSea.HC:58): takes the drive's geometry from its boot block.
+/// Not in the original: a boot block is refused when its drive is larger than the device
+/// or its bitmap is not smaller than the drive.
+pub unsafe fn red_sea_init(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
+    // SAFETY: see the module.
+    unsafe {
+        let br = boot_read(cx, dv)?;
+        let room = (*(*dv).bd)
+            .max_blk
+            .wrapping_add(1)
+            .wrapping_sub((*dv).drv_offset);
+        if !boot_ok(&br) || br.sects > room || br.bitmap_sects < 1 || br.bitmap_sects >= br.sects {
+            return Err(Throw::Drv);
+        }
+        (*dv).fs_type = FSt_REDSEA as u16;
+        red_sea_free_free_lst(dv);
+        (*dv).spc = 1;
+        (*dv).size = br.sects;
+        (*dv).data_area = (*dv).drv_offset.wrapping_add(br.bitmap_sects);
+        (*dv).root_clus = br.root_clus;
+        (*dv).fat1 = (*dv).drv_offset + 1;
+        (*dv).fat2 = (*dv).fat1;
+        // `DrvFATBlkAlloc` (DskDrv.HC:95)
+        free((*dv).cur_fat_blk.cast());
+        (*dv).cur_fat_blk = null_mut();
+        (*dv).cur_fat_blk = cx.amalloc(BLK_SIZE)?.cast();
+        (*dv).cur_fat_blk_num = 0;
+        (*dv).fat_blk_dirty = 0;
+        blk_read(cx, dv, (*dv).cur_fat_blk.cast(), (*dv).fat1, 1)?;
+    }
+    Ok(())
+}
+
+/// `RedSeaValidate` (FileSysRedSea.HC:82).
+pub unsafe fn red_sea_validate(cx: &Ctx, drv_let: u8) -> Result<bool, Throw> {
+    // SAFETY: `let2drv` returns a checked drive.
+    unsafe {
+        let Ok(dv) = let2drv(cx, drv_let) else {
+            return Ok(false);
+        };
+        Ok((*dv).fs_type as i64 == FSt_REDSEA && boot_ok(&boot_read(cx, dv)?))
+    }
+}
+
+/// `RedSeaFmt` (FileSysRedSea.HC:94): an empty file system over the whole drive. The
+/// original mixes the time-stamp counter into `unique_id`; this takes the date alone.
+pub unsafe fn red_sea_fmt(cx: &Ctx, drv_let: u8, quick: bool) -> Result<(), Throw> {
+    // SAFETY: `let2drv` returns a checked drive; the buffers written are whole blocks.
+    unsafe {
+        let dv = let2drv(cx, drv_let)?;
+        let now = (cx.now)();
+        let mut br: CRedSeaBoot = core::mem::zeroed();
+        (*dv).fs_type = FSt_REDSEA as u16;
+        br.signature = MBR_PT_REDSEA as u8;
+        br.signature2 = 0xAA55;
+        br.drv_offset = (*dv).drv_offset;
+        br.sects = (*dv).size;
+        br.bitmap_sects = br.sects.wrapping_add(BLK_BITS - 1) / BLK_BITS;
+        br.unique_id = now;
+        // `BlkWriteZero` (DskBlk.HC:2)
+        let zero = [0u8; BLK];
+        let n = if quick {
+            br.bitmap_sects + 1
+        } else {
+            (*dv).size
+        };
+        for i in 0..n {
+            blk_write(cx, dv, zero.as_ptr(), (*dv).drv_offset + i, 1)?;
+        }
+        blk_write(cx, dv, (&raw const br).cast(), (*dv).drv_offset, 1)?;
+        red_sea_init(cx, dv)?;
+        clus_alloc(cx, dv, 0, 1, false)?; // the last bitmap block, which bit 0 stands for
+        let bd = (*dv).bd;
+        let root_dir_blks = (*bd).init_root_dir_blks.clamp(1, (*dv).size);
+        let root = clus_alloc(cx, dv, 0, root_dir_blks, false)?;
+        br.root_clus = root;
+        blk_write(cx, dv, (&raw const br).cast(), (*dv).drv_offset, 1)?;
+        let mut root_dir = zeroed((root_dir_blks << BLK_SIZE_BITS) as usize)?;
+        let attr = RS_ATTR_DIR | RS_ATTR_CONTIGUOUS;
+        root_dir[..CDIR].copy_from_slice(&ent(
+            attr,
+            b".",
+            root,
+            root_dir_blks << BLK_SIZE_BITS,
+            now,
+        ));
+        root_dir[CDIR..2 * CDIR].copy_from_slice(&ent(attr, b"..", root, 0, now));
+        blk_write(cx, dv, root_dir.as_ptr(), root, root_dir_blks)?;
+        red_sea_init(cx, dv)
+    }
+}
+
+/// `Name2DirClus` and `Name2ParentDirClus` (DskStrB.HC:10, 50): the first block of the
+/// directory `dirname`, a path from the root, and of the directory above it. Both are 0
+/// when a part of the path is not a directory.
+unsafe fn name2clus(cx: &Ctx, dv: *mut CDrv, dirname: &[u8]) -> Result<(i64, i64), Throw> {
+    // SAFETY: the drive is checked first.
+    unsafe {
+        redsea_drv(dv)?;
+        let (mut cur, mut parent) = ((*dv).root_clus, (*dv).root_clus);
+        let mut buf = dirname.to_vec();
+        let mut de = de_zero();
+        while !buf.is_empty() {
+            parent = cur;
+            let part = str_first_rem(&mut buf, b"/");
+            if !part.is_empty() {
+                if !red_sea_file_find(cx, dv, cur, &part, &mut de, FUF_JUST_DIRS)? {
+                    return Ok((0, 0));
+                }
+                cur = de.clus;
+            }
+        }
+        Ok((cur, parent))
+    }
+}
+
+/// `Name2DirClus` (DskStrB.HC:10).
+pub unsafe fn name2dir_clus(cx: &Ctx, dv: *mut CDrv, dirname: &[u8]) -> Result<i64, Throw> {
+    // SAFETY: see the module.
+    Ok(unsafe { name2clus(cx, dv, dirname)? }.0)
+}
+
+/// `Name2ParentDirClus` (DskStrB.HC:50).
+pub unsafe fn name2parent_dir_clus(cx: &Ctx, dv: *mut CDrv, dirname: &[u8]) -> Result<i64, Throw> {
+    // SAFETY: see the module.
+    Ok(unsafe { name2clus(cx, dv, dirname)? }.1)
+}
+
+/// `RedSeaFileFind` (FileSysRedSea.HC:155): looks `name` up in the directory at
+/// `cur_dir_clus` and fills `res`, which is zeroed when nothing is found.
+pub unsafe fn red_sea_file_find(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir_clus: i64,
+    name: &[u8],
+    res: *mut CDirEntry,
+    fuf_flags: i64,
+) -> Result<bool, Throw> {
+    if fuf_flags & !FUG_FILE_FIND != 0 {
+        return Err(Throw::Fuf);
+    }
+    // SAFETY: `res` is a `CDirEntry`; the drive is checked before use.
+    unsafe {
+        res.write_bytes(0, 1);
+        if (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA || cfile_name(name).is_none() {
+            return Ok(false);
+        }
+        let buf = dir_read_dot(cx, dv, cur_dir_clus)?;
+        for e in entries(&buf) {
+            let attr = ent_attr(e);
+            if attr & RS_ATTR_DELETED == 0
+                && !(fuf_flags & FUF_JUST_DIRS != 0 && attr & RS_ATTR_DIR == 0)
+                && !(fuf_flags & FUF_JUST_FILES != 0 && attr & RS_ATTR_DIR != 0)
+                && ent_name(e) == name
+            {
+                de_bytes(res).copy_from_slice(e);
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// `RedSeaFileRead` (FileSysRedSea.HC:207): the file's blocks in a new allocation with a
+/// zero behind its bytes, or null. Not in the original: a size the drive cannot hold is
+/// an error.
+pub unsafe fn red_sea_file_read(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    filename: &[u8],
+    size: &mut i64,
+    attr: &mut i64,
+) -> Result<*mut u8, Throw> {
+    (*size, *attr) = (0, 0);
+    // SAFETY: the drive is checked; the buffer has room for the blocks read into it.
+    unsafe {
+        if (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
+            return Ok(null_mut());
+        }
+        let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
+        let mut de = de_zero();
+        if !red_sea_file_find(cx, dv, cur_dir_clus, filename, &mut de, FUF_JUST_FILES)? {
+            return Ok(null_mut());
+        }
+        let blks = blk_cnt(de.size);
+        if de.size < 0 || blks < 0 || blks > (*dv).size {
+            return Err(Throw::Drv);
+        }
+        let buf = cx.calloc(((blks << BLK_SIZE_BITS) + 1) as usize)?;
+        if let Err(e) = blk_read(cx, dv, buf, de.clus, blks) {
+            free(buf);
+            return Err(e);
+        }
+        *size = de.size;
+        *attr = file_attr(name_of(&de.name), de.attr as i64);
+        Ok(buf)
+    }
+}
+
+/// `RedSeaCd` (FileSysRedSea.HC:236): is `name` a directory in the one at `cur_dir_clus`?
+pub unsafe fn red_sea_cd(cx: &Ctx, name: &[u8], cur_dir_clus: i64) -> Result<bool, Throw> {
+    // SAFETY: the drive is checked by `red_sea_file_find`.
+    unsafe {
+        let dv = drv_chk((*cx.fs).cur_dv)?;
+        red_sea_file_find(cx, dv, cur_dir_clus, name, &mut de_zero(), FUF_JUST_DIRS)
+    }
+}
+
+/// `RedSeaFreeClus` (FileSysRedSea.HC:248): marks `cnt` blocks from `c` free. Not in the
+/// original: blocks outside the data area are an error.
+pub unsafe fn red_sea_free_clus(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    mut c: i64,
+    cnt: i64,
+) -> Result<(), Throw> {
+    // SAFETY: the drive is checked; the free list is well formed.
+    unsafe {
+        if c == 0 || (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
+            return Ok(());
+        }
+        let end = c.checked_add(cnt).ok_or(Throw::Drv)?;
+        if cnt < 0
+            || cnt > 0 && (c < (*dv).data_area || end > (*dv).drv_offset.wrapping_add((*dv).size))
+        {
+            return Err(Throw::Drv);
+        }
+        if (*dv).next_free.is_null() {
+            red_sea_free_lst_build(cx, dv)?;
+        }
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        let mut tmpf = (*dv).next_free;
+        loop {
+            if tmpf == head {
+                free_lst_add(cx, dv, c, cnt)?;
+                break;
+            }
+            if (*tmpf).start + (*tmpf).size == c {
+                (*tmpf).size += cnt;
+                break;
+            }
+            if end == (*tmpf).start {
+                (*tmpf).size += cnt;
+                (*tmpf).start = c;
+                break;
+            }
+            tmpf = (*tmpf).next;
+        }
+        while c < end {
+            let bit = drv_fat_blk_set(cx, dv, c)?;
+            lbtr((*dv).cur_fat_blk, bit);
+            (*dv).fat_blk_dirty |= 1;
+            c += 1;
+        }
+        drv_fat_blk_clean(cx, dv)
+    }
+}
+
+/// `RedSeaAllocClus` (FileSysRedSea.HC:300): `cnt` blocks in a row from the smallest free
+/// run that holds them.
+pub unsafe fn red_sea_alloc_clus(cx: &Ctx, dv: *mut CDrv, cnt: i64) -> Result<i64, Throw> {
+    if cnt <= 0 {
+        return Err(Throw::Drv);
+    }
+    // SAFETY: the free list is well formed.
+    unsafe {
+        if (*dv).next_free.is_null() {
+            red_sea_free_lst_build(cx, dv)?;
+        }
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        let (mut tmpf, mut best_free, mut best_size) =
+            ((*dv).next_free, null_mut::<CFreeLst>(), i64::MAX);
+        while tmpf != head {
+            if (*tmpf).size >= cnt && (*tmpf).size < best_size {
+                best_free = tmpf;
+                best_size = (*tmpf).size;
+                if best_size == cnt {
+                    break;
+                }
+            }
+            tmpf = (*tmpf).next;
+        }
+        if best_free.is_null() {
+            return Err(Throw::Drv);
+        }
+        let first = (*best_free).start;
+        for i in 0..cnt {
+            let bit = drv_fat_blk_set(cx, dv, first + i)?;
+            lbts((*dv).cur_fat_blk, bit);
+            (*dv).fat_blk_dirty |= 1;
+        }
+        drv_fat_blk_clean(cx, dv)?;
+        (*best_free).size -= cnt;
+        if (*best_free).size != 0 {
+            (*best_free).start += cnt;
+        } else {
+            que_rem(best_free);
+            free(best_free.cast());
+        }
+        Ok(first)
+    }
+}
+
+/// `RedSeaDirNew` (FileSysRedSea.HC:350): writes `tmpde` into the directory `cur_dir`,
+/// over an entry of the same name, into a deleted slot or at the end. A full directory
+/// moves to a run one block longer. Always false, as in the original.
+pub unsafe fn red_sea_dir_new(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    tmpde: *mut CDirEntry,
+    free_old_chain: bool,
+) -> Result<bool, Throw> {
+    // SAFETY: `tmpde` is a `CDirEntry`; buffers written are whole blocks.
+    unsafe {
+        (*tmpde).attr |= RS_ATTR_CONTIGUOUS as u16;
+        let new = *de_bytes(tmpde).first_chunk::<CDIR>().ok_or(Throw::Drv)?;
+        let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
+        let mut buf = dir_read(cx, dv, cur_dir_clus)?;
+        if buf.is_empty() {
+            return Err(Throw::Drv);
+        }
+        let mut written = false;
+        // The first entry is the directory itself. A directory without an empty entry is
+        // damaged; the original searches on behind its buffer.
+        for i in 1..=buf.len() / CDIR {
+            let e = buf.get_mut(i * CDIR..(i + 1) * CDIR).ok_or(Throw::Drv)?;
+            if e[NAME] == 0 {
+                if !written {
+                    e.copy_from_slice(&new);
+                }
+                if (i + 2) * CDIR <= buf.len() {
+                    dir_write(cx, dv, &buf, cur_dir_clus, i)?;
+                } else {
+                    dir_grow(cx, dv, cur_dir, cur_dir_clus, buf)?;
+                }
+                break;
+            } else if ent_attr(e) & RS_ATTR_DELETED != 0 {
+                if !written {
+                    e.copy_from_slice(&new);
+                    dir_write(cx, dv, &buf, cur_dir_clus, i)?;
+                    written = true;
+                }
+            } else if ent_name(e) == ent_name(&new) {
+                if free_old_chain {
+                    red_sea_free_clus(cx, dv, ent_i64(e, CLUS), blk_cnt(ent_i64(e, SIZE)))?;
+                }
+                let e = &mut buf[i * CDIR..(i + 1) * CDIR];
+                if written {
+                    e[1] |= (RS_ATTR_DELETED >> 8) as u8;
+                } else {
+                    e.copy_from_slice(&new);
+                }
+                dir_write(cx, dv, &buf, cur_dir_clus, i)?;
+                break;
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The end of `RedSeaDirNew` for a full directory (FileSysRedSea.HC:379-414): moves it to
+/// a run one block longer and points the boot block or the parent directory at it. The
+/// `..` entries of its subdirectories keep the old block, as in the original.
+unsafe fn dir_grow(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    cur_dir_clus: i64,
+    mut buf: Vec<u8>,
+) -> Result<(), Throw> {
+    // SAFETY: buffers written are whole blocks.
+    unsafe {
+        let blks = (buf.len() / BLK) as i64;
+        red_sea_free_clus(cx, dv, cur_dir_clus, blks)?;
+        let c = clus_alloc(cx, dv, 0, blks + 1, true)?;
+        buf.try_reserve_exact(BLK).map_err(|_| Throw::OutMem)?;
+        buf.resize(buf.len() + BLK, 0);
+        ent_set(&mut buf, SIZE, (blks + 1) << BLK_SIZE_BITS);
+        ent_set(&mut buf, CLUS, c);
+        blk_write(cx, dv, buf.as_ptr(), c, blks + 1)?;
+        if cur_dir_clus == (*dv).root_clus {
+            let mut br = boot_read(cx, dv)?;
+            br.root_clus = c;
+            blk_write(cx, dv, (&raw const br).cast(), (*dv).drv_offset, 1)?;
+            (*dv).root_clus = c;
+        } else {
+            let mut parent_dir = cur_dir.to_vec();
+            let tmp = crate::str::str_last_rem(&mut parent_dir, b"/");
+            if parent_dir.is_empty() {
+                parent_dir.push(b'/');
+            }
+            let mut de2 = de_zero();
+            let parent_clus = name2dir_clus(cx, dv, &parent_dir)?;
+            if !red_sea_file_find(cx, dv, parent_clus, &tmp, &mut de2, FUF_JUST_DIRS)? {
+                return Err(Throw::Drv);
+            }
+            de2.clus = c;
+            de2.size = (blks + 1) << BLK_SIZE_BITS;
+            red_sea_dir_new(cx, dv, &parent_dir, &mut de2, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// `RedSeaFilesDel` (FileSysRedSea.HC:456): deletes the entries of `cur_dir` that match
+/// the mask and frees their blocks; returns the number of files. A name that starts with
+/// a dot is never deleted. The `print_msg` argument is left out with the messages.
+pub unsafe fn red_sea_files_del(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    files_find_mask: &[u8],
+    fuf_flags: i64,
+    del_dir: bool,
+) -> Result<i64, Throw> {
+    let mut res = 0;
+    // SAFETY: buffers written are whole blocks.
+    unsafe {
+        let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
+        let mut buf = dir_read_dot(cx, dv, cur_dir_clus)?;
+        for i in 0..buf.len() / CDIR {
+            let e = &mut buf[i * CDIR..(i + 1) * CDIR];
+            let attr = ent_attr(e);
+            if e[NAME] == 0 {
+                break;
+            }
+            if attr & RS_ATTR_DELETED == 0
+                && e[NAME] != b'.'
+                && (del_dir || attr & RS_ATTR_DIR == 0)
+                && files_find_match(ent_name(e), files_find_mask, fuf_flags)
+            {
+                if attr & RS_ATTR_DIR == 0 {
+                    res += 1;
+                }
+                e[1] |= (RS_ATTR_DELETED >> 8) as u8;
+                let (clus, size) = (ent_i64(e, CLUS), ent_i64(e, SIZE));
+                dir_write(cx, dv, &buf, cur_dir_clus, i)?;
+                red_sea_free_clus(cx, dv, clus, blk_cnt(size))?;
+            }
+        }
+    }
+    Ok(res)
+}
+
+/// `RedSeaFileWrite` (FileSysRedSea.HC:509): replaces the file `name` in `cur_dir` by
+/// `buf`; returns its first block, -1 for an empty file, 0 for an invalid name. The
+/// original writes whole blocks from the caller's buffer; here the rest of the last
+/// block is zero.
+pub unsafe fn red_sea_file_write(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    name: &[u8],
+    buf: &[u8],
+    cdt: i64,
+    attr: i64,
+) -> Result<i64, Throw> {
+    // SAFETY: the drive is checked; buffers written are whole blocks.
+    unsafe {
+        let mut de = de_zero();
+        let Some(dname) = cfile_name(name) else {
+            return Ok(0);
+        };
+        if (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
+            return Ok(0);
+        }
+        de.name = dname;
+        red_sea_files_del(cx, dv, cur_dir, name, 0, false)?;
+        de.size = buf.len() as i64;
+        let (whole, rest) = buf.split_at(buf.len() & !(BLK - 1));
+        de.clus = INVALID_CLUS;
+        if !buf.is_empty() {
+            de.clus = clus_alloc(cx, dv, 0, blk_cnt(de.size), true)?; // always contiguous
+            blk_write(cx, dv, whole.as_ptr(), de.clus, (whole.len() / BLK) as i64)?;
+            if !rest.is_empty() {
+                let mut last = [0u8; BLK];
+                last[..rest.len()].copy_from_slice(rest);
+                blk_write(
+                    cx,
+                    dv,
+                    last.as_ptr(),
+                    de.clus + (whole.len() / BLK) as i64,
+                    1,
+                )?;
+            }
+        }
+        de.attr = (attr | RS_ATTR_CONTIGUOUS) as u16;
+        de.datetime = cdt;
+        red_sea_dir_new(cx, dv, cur_dir, &mut de, true)?;
+        Ok(de.clus)
+    }
+}
+
+/// `RedSeaFilesFind` (FileSysRedSea.HC:537): a list of the entries of the current
+/// directory that match the mask, newest link first; with `FUF_RECURSE` every directory
+/// is listed with its content under `sub`. Not in the original: a directory that is its
+/// own ancestor is an error, where the original descends until memory runs out.
+pub unsafe fn red_sea_files_find(
+    cx: &Ctx,
+    files_find_mask: &[u8],
+    fuf_flags: i64,
+    parent: *mut CDirEntry,
+) -> Result<*mut CDirEntry, Throw> {
+    if fuf_flags & !FUG_FILES_FIND != 0 {
+        return Err(Throw::Fuf);
+    }
+    let mut res = null_mut();
+    // SAFETY: see the module.
+    unsafe {
+        let r = files_find_dir(cx, files_find_mask, fuf_flags, parent, &mut res);
+        if r.is_err() {
+            dir_tree_del(res); // the original leaks the list when it throws
+        }
+        r.map(|_| res)
+    }
+}
+
+unsafe fn files_find_dir(
+    cx: &Ctx,
+    mask: &[u8],
+    fuf_flags: i64,
+    parent: *mut CDirEntry,
+    res: &mut *mut CDirEntry,
+) -> Result<(), Throw> {
+    // SAFETY: each node is a fresh `CDirEntry`; the drive is checked.
+    unsafe {
+        let dv = drv_chk((*cx.fs).cur_dv)?;
+        let cur_dir = cx.cur_dir();
+        let (cur_dir_clus, parent_clus) = name2clus(cx, dv, &cur_dir)?;
+        let mut buf = dir_read_dot(cx, dv, cur_dir_clus)?;
+        if buf.len() >= 2 * CDIR {
+            ent_set(&mut buf[CDIR..], CLUS, parent_clus);
+        }
+        let recurse = fuf_flags & FUF_RECURSE != 0;
+        for e in entries(&buf) {
+            let (attr, name) = (ent_attr(e), ent_name(e));
+            if attr & RS_ATTR_DELETED != 0 {
+                continue;
+            }
+            let dir = attr & RS_ATTR_DIR != 0;
+            let descend = recurse && dir && name[0] != b'.';
+            let full_name = if descend {
+                dir_name_abs_vec(cx, name)?
+            } else {
+                file_name_abs_vec(cx, name, 0)?
+            };
+            if !descend
+                && !((dir || fuf_flags & FUF_JUST_DIRS == 0)
+                    && !(recurse && name[0] == b'.' && dir)
+                    && files_find_match(&full_name, mask, fuf_flags))
+            {
+                continue;
+            }
+            let tmpde = cx.calloc(size_of::<CDirEntry>())?.cast::<CDirEntry>();
+            de_bytes(tmpde).copy_from_slice(e);
+            (*tmpde).parent = parent;
+            (*tmpde).next = *res;
+            *res = tmpde;
+            (*tmpde).full_name = cx.str_new(&full_name)?;
+            if descend {
+                let (mut up, clus) = (parent, (*tmpde).clus);
+                while !up.is_null() && (*up).clus != clus {
+                    up = (*up).parent;
+                }
+                if clus == cur_dir_clus || !up.is_null() {
+                    return Err(Throw::Drv);
+                }
+                if cd(cx, Some(name), false)? {
+                    (*tmpde).sub = red_sea_files_find(cx, mask, fuf_flags, tmpde)?;
+                    cd(cx, Some(b".."), false)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `RedSeaMkDir` (FileSysRedSea.HC:602): a directory `name` in the current directory,
+/// which `cur_dir` must be, with room for `entry_cnt` entries. The original writes the
+/// new directory's first block at whatever `FileWrite` returns, block 0 after a failure;
+/// here a failure is false.
+pub unsafe fn red_sea_mk_dir(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    name: &[u8],
+    entry_cnt: i64,
+) -> Result<bool, Throw> {
+    // SAFETY: the buffer written is whole blocks.
+    unsafe {
+        let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
+        if !(0..=(*drv_chk(dv)?).size).contains(&entry_cnt) || cfile_name(name).is_none() {
+            return Ok(false);
+        }
+        let size = ((entry_cnt as usize + 3) * CDIR).next_multiple_of(BLK);
+        let mut buf = zeroed(size)?;
+        let c = file_write(cx, name, &buf, 0, RS_ATTR_DIR)?;
+        if c <= 0 {
+            return Ok(false);
+        }
+        let (attr, now) = (RS_ATTR_DIR | RS_ATTR_CONTIGUOUS, (cx.now)());
+        buf[..CDIR].copy_from_slice(&ent(attr, name, c, size as i64, now));
+        buf[CDIR..2 * CDIR].copy_from_slice(&ent(attr, b"..", cur_dir_clus, 0, now));
+        blk_write(cx, dv, buf.as_ptr(), c, 1)?;
+    }
+    Ok(true)
+}
