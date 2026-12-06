@@ -51,6 +51,9 @@ pub struct Prs<'a> {
     pub(crate) dol: Option<i64>,
     /// Inside a loop or switch, where `break` has a target (`lb_break`).
     pub(crate) brk: bool,
+    /// With a back end, each top-level statement is compiled and run before the next
+    /// one is parsed (Track-D-Back-End.md 4.4).
+    pub back: Option<Box<crate::run::Back>>,
 }
 
 impl<'a> Prs<'a> {
@@ -72,6 +75,7 @@ impl<'a> Prs<'a> {
             fun: None,
             dol: None,
             brk: false,
+            back: None,
         }
     }
 
@@ -138,7 +142,9 @@ impl<'a> Prs<'a> {
         self.advance()?;
         let mut out = Vec::new();
         while self.tok != Tok::Eof {
+            let n = out.len();
             self.stmt(&mut out, true)?;
+            self.exec(&out[n..])?;
         }
         Ok(out)
     }

@@ -1,0 +1,23 @@
+//Results that the original's optimiser changes, Track-D-Back-End.md section 3.
+I64 m7=-7,x,y,z;
+I32 s=-6;
+U32 t=2;
+U8 a=200,b=250;
+"%d %d %d %d\n",m7/2,m7/3,m7/4,m7/1;
+"%d %d %d\n",-7/2,-7/4,-7%4;
+x=m7; x/=2; y=m7; y/=3; z=m7; z/=8;
+"%d %d %d\n",x,y,z;
+"%d %d %d\n",m7%4,m7%2,m7%3;
+x=m7; x%=4; y=m7; y%=3; z=m7; z%=16;
+"%d %d %d\n",x,y,z;
+"%d %d\n",s/t,s%t;
+"%d %d\n",-7<0x8000000000000000,m7<0x8000000000000000;
+"%d %d\n",a-b<0,a-b;
+y=0; z=(0 && (y=5)); "%d %d\n",y,z;
+y=0; z=(1 || (y=6)); "%d %d\n",y,z;
+y=0; if (0 && (y=7)) "no\n"; "%d\n",y;
+y=0; if (1 || (y=8)) "yes\n"; "%d\n",y;
+"%d %d %d\n",!5,!0,!!-3;
+"%d %d\n",0x8000000000000000/2,0xFFFFFFFFFFFFFFFF>1;
+x=1;
+"%d %d\n",x<<63>>63,(x<<63)/2;

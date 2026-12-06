@@ -36,6 +36,9 @@ dependencies = [
 [[package]]
 name = "holyc"
 version = "0.1.0"
+dependencies = [
+ "klib",
+]
 
 [[package]]
 name = "kernel"
@@ -44,6 +47,10 @@ dependencies = [
  "uefi",
  "x86_64",
 ]
+
+[[package]]
+name = "klib"
+version = "0.1.0"
 
 [[package]]
 name = "log"

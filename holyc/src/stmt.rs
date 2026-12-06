@@ -43,6 +43,18 @@ fn zero_conversions(fmt: &[u8]) -> Vec<u8> {
     out
 }
 
+/// An array declared with `[]` takes its length from its initialiser.
+fn open_dim(m: &mut Member, init: &Init, elem: i64) {
+    if m.dims.first() == Some(&0) {
+        m.dims[0] = match init {
+            Init::List(v) => v.len() as i64,
+            Init::Expr(Expr::Str(s)) => s.len() as i64 + 1,
+            Init::Expr(_) => 0,
+        };
+        m.size = elem.wrapping_mul(m.count());
+    }
+}
+
 /// A declarator after its base type: `**name[2][3]` or `(*name)(args)`.
 pub struct Decl {
     pub name: Option<Vec<u8>>,
@@ -796,7 +808,9 @@ impl Prs<'_> {
                 self.advance()?;
                 let v = &self.syms.glbls[g].var;
                 let (ty, dims) = (v.ty, v.dims.clone());
-                self.syms.glbls[g].init = Some(self.init(ty, &dims)?);
+                let init = self.init(ty, &dims)?;
+                open_dim(&mut self.syms.glbls[g].var, &init, elem);
+                self.syms.glbls[g].init = Some(init);
             }
             out.push(Stmt::Glbl(g));
             if self.is_op(b',') {
@@ -1025,7 +1039,10 @@ impl Prs<'_> {
                         self.advance()?;
                         let m = &self.owner_members(o)[idx];
                         let (ty, dims) = (m.ty, m.dims.clone());
-                        init = Some(self.init(ty, &dims)?);
+                        let v = self.init(ty, &dims)?;
+                        let elem = self.syms.size(ty);
+                        open_dim(&mut self.owner_members(o)[idx], &v, elem);
+                        init = Some(v);
                     }
                     Mode::Local if self.is_op(b'=') => {
                         self.advance()?;

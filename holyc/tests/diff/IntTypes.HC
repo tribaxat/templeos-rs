@@ -1,0 +1,28 @@
+//Loads, stores and operators on mixed signed and unsigned integers of each size.
+I8 i8=-100;
+U8 u8=200;
+I16 i16=-30000;
+U16 u16=60000;
+I32 i32=-2000000000;
+U32 u32=4000000000;
+U64 u64=0xFFFFFFFFFFFFFFF0;
+I64 i64=-7;
+Bool bo=TRUE;
+"%d %d %d %d\n",i8,u8,i16,u16;
+"%d %d %d %d\n",i32,u32,u64,bo;
+i8=200; u8=-1; i16=70000; u16=-2; i32=0x1FFFFFFFF; u32=-3; bo=255;
+"%d %d %d %d %d %d %d\n",i8,u8,i16,u16,i32,u32,bo;
+i8=-100; u8=200; i16=-30000; u16=60000; i32=-6; u32=2;
+"%d %d %d\n",i32/u32,i32%u32,i32>>1;
+"%d %d %d\n",i8/u8,i8%u8,u8/i8;
+"%d %d %d\n",i16/u16,u16/i16,i16*u16;
+"%d %d %d %d\n",i8<u8,i8>u8,i8<i16,u16>i16;
+"%d %d %d\n",u64>>4,i64>>1,u64/16;
+"%d %d %d\n",u64<0,u64>i64,i64<u64;
+u32=4000000000;
+"%d %d\n",u32*u32,u32+u32;
+"%d %d %d\n",-u8,-u8<0,-u32<0;
+"%d %d %d\n",u8-250,u8-250<0,i8-u8;
+"%d %d\n",~u8,~i8;
+i64=-1;
+"%d %d %d\n",i64<u8,i64<i8,i64==u64;
