@@ -1,5 +1,5 @@
 [workspace]
 resolver = "3"
-members = ["holyc", "kernel"]
+members = ["holyc", "hcbindgen", "kernel"]
 # The kernel builds only for x86_64-unknown-uefi, so plain `cargo test` leaves it out.
-default-members = ["holyc"]
+default-members = ["holyc", "hcbindgen"]

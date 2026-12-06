@@ -1,5 +1,7 @@
 //! HolyC lexer: a port of the plain-text path of `Lex`, Compiler/Lex.HC:441-1195.
-//! Preprocessor directives are not handled yet; `#` comes out as a token.
+//! Input is a stack of frames (files and `#define` bodies, `CLexFile`). Directives are
+//! handled one level up, in `prs.rs`; here `#` comes out as a token.
+use alloc::string::String;
 use alloc::vec::Vec;
 
 // Multi-character tokens use the original codes (Kernel/KernelA.HH:2088-2119).
@@ -29,8 +31,16 @@ pub const TK_SUB_EQU: u16 = 0x11A;
 pub const TK_MOD_EQU: u16 = 0x122;
 pub const TK_DOT_DOT: u16 = 0x123;
 pub const TK_ELLIPSIS: u16 = 0x124;
+// Returned for nested directives while an `#if` expression is read (`CCF_IN_IF`).
+pub const TK_IF: u16 = 0x11B;
+pub const TK_IFDEF: u16 = 0x11C;
+pub const TK_IFNDEF: u16 = 0x11D;
+pub const TK_IFAOT: u16 = 0x11E;
+pub const TK_IFJIT: u16 = 0x11F;
+pub const TK_ENDIF: u16 = 0x120;
+pub const TK_ELSE: u16 = 0x121;
 
-const STR_LEN: usize = 144; // Kernel/KernelA.HH:41
+pub const STR_LEN: usize = 144; // Kernel/KernelA.HH:41
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -56,12 +66,42 @@ pub struct LexError {
     pub msg: &'static str,
 }
 
-pub struct Lexer<'a> {
-    src: &'a [u8],
+/// What a `$` outside a string turned out to be.
+enum Doc {
+    /// `$$`
+    Dollar,
+    /// The text ended inside the command.
+    End,
+    /// `$IB...$` or `$IS...$`
+    Tok(Tok),
+    /// `$SY,n$`: shifted text, which is part of an identifier.
+    Script(u8),
+    /// Any other command.
+    Skip,
+}
+
+/// One input on the include stack (`CLexFile`).
+struct Frame {
+    text: Vec<u8>,
     pos: usize,
+    line: usize,
+    /// Absolute name for a file, empty for a `#define` body.
+    name: String,
+    bins: Vec<(u32, Vec<u8>)>,
+    /// Character pushed back when the next frame was pushed (`last_U16`, LexLib.HC:1).
+    saved: u8,
+}
+
+pub struct Lexer {
+    frames: Vec<Frame>,
+    /// Files whose text has been read to the end, in order.
+    pub done: Vec<String>,
+    /// Last character returned, and whether `getc` returns it again (`CCF_USE_LAST_U16`).
+    last: u8,
+    use_last: bool,
     last_was_dot: bool,
-    /// Lone `$` characters still expected in string text (`cc->dollar_cnt`).
-    dollar_cnt: u32,
+    /// A token found while an identifier was read, returned next.
+    pending: Option<Tok>,
 }
 
 fn hex(c: u8) -> Option<i64> {
@@ -105,39 +145,140 @@ fn ins_bin(body: &[u8]) -> Option<Tok> {
     }
 }
 
-impl<'a> Lexer<'a> {
-    pub fn new(text: &'a [u8]) -> Self {
-        Lexer {
-            src: text,
-            pos: 0,
+impl Lexer {
+    /// A lexer over plain text with no binary records.
+    pub fn new(text: &[u8]) -> Self {
+        let mut l = Lexer {
+            frames: Vec::new(),
+            done: Vec::new(),
+            last: 0,
+            use_last: false,
             last_was_dot: false,
-            dollar_cnt: 0,
+            pending: None,
+        };
+        l.push(String::new(), text.to_vec(), Vec::new());
+        l
+    }
+
+    /// `LexIncludeStr`: continue with `text`, then return to the current input.
+    /// An empty `name` marks a `#define` body.
+    pub fn push(&mut self, name: String, text: Vec<u8>, bins: Vec<(u32, Vec<u8>)>) {
+        if let Some(f) = self.frames.last_mut() {
+            f.saved = if core::mem::take(&mut self.use_last) {
+                self.last
+            } else {
+                0
+            };
         }
+        self.frames.push(Frame {
+            text,
+            pos: 0,
+            line: 1,
+            name,
+            bins,
+            saved: 0,
+        });
     }
 
-    /// 1-based line of the next character.
+    /// Number of open inputs.
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Drops every input except the outermost, after an error.
+    pub fn reset(&mut self) {
+        self.frames.truncate(1);
+        self.use_last = false;
+        self.pending = None;
+        self.last_was_dot = false;
+    }
+
+    /// The innermost file and line, for messages.
+    pub fn pos(&self) -> (&str, usize) {
+        self.frames
+            .iter()
+            .rev()
+            .find(|f| !f.name.is_empty())
+            .or(self.frames.first())
+            .map_or(("", 0), |f| (&f.name, f.line))
+    }
+
+    /// True while a `#define` body is being read (`LFSF_DEFINE`).
+    pub fn in_define(&self) -> bool {
+        self.frames.len() > 1 && self.frames.last().is_some_and(|f| f.name.is_empty())
+    }
+
+    /// 1-based line of the next character in the innermost input.
     pub fn line(&self) -> usize {
-        1 + self.src[..self.pos].iter().filter(|&&c| c == b'\n').count()
+        self.frames.last().map_or(0, |f| f.line)
     }
 
-    /// `LexGetChar`: 0 at the end, and the end is never passed.
-    fn getc(&mut self) -> u8 {
+    /// The data of binary record `n` of the innermost file; empty if there is none,
+    /// as `LexGetChar` gives an empty string for a missing record (Lex.HC:164).
+    pub fn bin(&self, n: u32) -> Vec<u8> {
+        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        f.and_then(|f| f.bins.iter().find(|b| b.0 == n))
+            .map_or(Vec::new(), |b| b.1.clone())
+    }
+
+    /// `LexGetChar`: 0 at the end of the outermost input, and that end is never passed.
+    /// The end of an inner input pops it (Lex.HC:217-223).
+    pub fn getc(&mut self) -> u8 {
+        if core::mem::take(&mut self.use_last) {
+            self.count_line(self.last, 1);
+            return self.last;
+        }
         loop {
-            match self.src.get(self.pos).copied().unwrap_or(0) {
-                0 => return 0,
-                5 => self.pos += 1, // CH_CURSOR
+            let Some(f) = self.frames.last_mut() else {
+                return 0;
+            };
+            match f.text.get(f.pos).copied().unwrap_or(0) {
+                0 => {
+                    if self.frames.len() == 1 {
+                        self.last = 0;
+                        return 0;
+                    }
+                    if let Some(f) = self.frames.pop().filter(|f| !f.name.is_empty()) {
+                        self.done.push(f.name);
+                    }
+                    if let Some(c) = self
+                        .frames
+                        .last_mut()
+                        .map(|f| core::mem::take(&mut f.saved))
+                        && c != 0
+                    {
+                        self.last = c;
+                        self.count_line(c, 1);
+                        return c;
+                    }
+                }
+                5 => f.pos += 1, // CH_CURSOR
                 c => {
-                    self.pos += 1;
-                    return if c == 31 { b' ' } else { c }; // CH_SHIFT_SPACE
+                    f.pos += 1;
+                    if c == b'\n' {
+                        f.line += 1;
+                    }
+                    self.last = if c == 31 { b' ' } else { c }; // CH_SHIFT_SPACE
+                    return self.last;
                 }
             }
         }
     }
 
     /// `CCF_USE_LAST_U16`: give back the character `getc` just returned.
-    fn unget(&mut self, c: u8) {
+    pub fn unget(&mut self, c: u8) {
         if c != 0 {
-            self.pos -= 1;
+            self.use_last = true;
+            self.count_line(c, -1);
+        }
+    }
+
+    /// Keeps `line` at the line of the next character across `unget`.
+    fn count_line(&mut self, c: u8, d: isize) {
+        if c == b'\n'
+            && let Some(f) = self.frames.last_mut()
+        {
+            f.line = f.line.saturating_add_signed(d);
         }
     }
 
@@ -190,13 +331,16 @@ impl<'a> Lexer<'a> {
                 b'\\' => s.push(self.escape().0),
                 b'$' => {
                     s.push(b'$');
-                    if self.dollar_cnt > 0 {
-                        self.dollar_cnt -= 1;
-                    } else {
-                        let c = self.getc();
-                        if c != b'$' {
-                            self.dollar_cnt = 1;
-                            self.unget(c);
+                    let mut c = self.getc();
+                    if c != b'$' {
+                        // A DolDoc command: in document mode it reaches the string whole,
+                        // quotes included (LexDollar, Lex.HC:93-105).
+                        while c != 0 && c != b'$' {
+                            s.push(c);
+                            c = self.getc();
+                        }
+                        if c != 0 {
+                            s.push(c);
                         }
                     }
                 }
@@ -337,28 +481,77 @@ impl<'a> Lexer<'a> {
         true
     }
 
+    /// DolDoc markup after a `$` outside strings (Lex.HC:1097-1114). In document mode
+    /// the commands are entries that `LexGetChar` steps over, except binary records and
+    /// shifted text (Lex.HC:158-196).
+    fn doldoc(&mut self) -> Doc {
+        let mut c = self.getc();
+        if c == b'$' {
+            return Doc::Dollar;
+        }
+        let mut body = Vec::new();
+        while c != 0 && c != b'$' {
+            body.push(c);
+            c = self.getc();
+        }
+        if c == 0 {
+            return Doc::End;
+        }
+        if let Some(t) = ins_bin(&body) {
+            return Doc::Tok(t);
+        }
+        match body.strip_prefix(b"SY,") {
+            // TK_SUPERSCRIPT, TK_SUBSCRIPT, TK_NORMALSCRIPT become '>', '<', '='.
+            Some([b'-', ..]) => Doc::Script(b'>'),
+            Some(n) if n.iter().all(|&d| d == b'0') => Doc::Script(b'='),
+            Some(_) => Doc::Script(b'<'),
+            None => Doc::Skip,
+        }
+    }
+
+    /// Lex.HC:471-516: an identifier. Shifted text continues it; other markup inside
+    /// it is stepped over.
+    fn ident(&mut self, first: u8) -> Result<Tok, LexError> {
+        let mut s = alloc::vec![first];
+        loop {
+            if s.len() >= STR_LEN {
+                return self.err("Ident limited to STR_LEN chars");
+            }
+            let c = self.getc();
+            // char_bmp_alpha_numeric, Kernel/StrA.HC:330
+            if c.is_ascii_alphanumeric() || c == b'_' || c == b'@' || c >= 128 {
+                s.push(c);
+            } else if c == b'$' {
+                match self.doldoc() {
+                    Doc::Script(c) => s.push(c),
+                    Doc::Skip => {}
+                    Doc::Dollar => {
+                        self.pending = Some(Tok::Op(b'$'.into()));
+                        return Ok(Tok::Ident(s));
+                    }
+                    Doc::Tok(t) => {
+                        self.pending = Some(t);
+                        return Ok(Tok::Ident(s));
+                    }
+                    Doc::End => return Ok(Tok::Ident(s)),
+                }
+            } else {
+                self.unget(c);
+                return Ok(Tok::Ident(s));
+            }
+        }
+    }
+
     /// The next token.
     pub fn lex(&mut self) -> Result<Tok, LexError> {
+        if let Some(t) = self.pending.take() {
+            return Ok(t);
+        }
         loop {
             let ch = self.getc();
             match ch {
                 0 => return Ok(Tok::Eof),
-                b'@' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | 128..=255 => {
-                    let mut s = alloc::vec![ch];
-                    loop {
-                        if s.len() >= STR_LEN {
-                            return self.err("Ident limited to STR_LEN chars");
-                        }
-                        let c = self.getc();
-                        // char_bmp_alpha_numeric, Kernel/StrA.HC:330
-                        if c.is_ascii_alphanumeric() || c == b'_' || c == b'@' || c >= 128 {
-                            s.push(c);
-                        } else {
-                            self.unget(c);
-                            return Ok(Tok::Ident(s));
-                        }
-                    }
-                }
+                b'@' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | 128..=255 => return self.ident(ch),
                 b'0'..=b'9' => return Ok(self.number(ch)),
                 b'"' => return Ok(Tok::Str(self.string())),
                 b'\'' => return self.char_const(),
@@ -375,23 +568,13 @@ impl<'a> Lexer<'a> {
                     self.unget(c);
                     return Ok(Tok::Op(b'.'.into()));
                 }
-                b'$' => {
-                    // "$$" is a dollar sign; "$...$" is DolDoc markup (Lex.HC:1097-1114)
-                    let start = self.pos;
-                    let mut c = self.getc();
-                    if c == b'$' || c == 0 {
-                        return Ok(Tok::Op(b'$'.into()));
-                    }
-                    while c != 0 && c != b'$' {
-                        c = self.getc();
-                    }
-                    if c == 0 {
-                        return Ok(Tok::Eof);
-                    }
-                    if let Some(t) = ins_bin(&self.src[start..self.pos - 1]) {
-                        return Ok(t);
-                    }
-                }
+                b'$' => match self.doldoc() {
+                    Doc::Dollar => return Ok(Tok::Op(b'$'.into())),
+                    Doc::End => return Ok(Tok::Eof),
+                    Doc::Tok(t) => return Ok(t),
+                    Doc::Script(c) => return self.ident(c),
+                    Doc::Skip => {}
+                },
                 b'#'
                 | b'!'
                 | b'%'..=b'-'
@@ -573,6 +756,12 @@ mod tests {
             Tok::Ident(b"b".to_vec()),
         ];
         assert_eq!(lex(src), want);
+        // Shifted text joins an identifier; other markup inside one is stepped over.
+        let id = |s: &str| Tok::Ident(s.as_bytes().to_vec());
+        assert_eq!(
+            lex("a$SY,3$n$SY,0$ $SY,-1$x b$FG,2$c d$$"),
+            [id("a<n="), id(">x"), id("bc"), id("d"), op('$')]
+        );
     }
 
     #[test]
