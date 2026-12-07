@@ -1,6 +1,6 @@
 //! Syntax tree. The original emits intermediate code while it parses; this tree holds
 //! the same information for `hcbindgen` and for the back end of phase 2.
-use crate::lex::{self, Tok};
+use crate::lex;
 use crate::sym::{ClassId, FunId, GlblId, Ty};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -70,8 +70,8 @@ pub enum Stmt {
     NoWarn(Vec<Vec<u8>>),
     /// A local variable: index into the function's members, and its initialiser.
     Local(usize, Option<Init>),
-    /// `asm {}`, kept as tokens for the assembler of phase 4.
-    Asm(Vec<Tok>),
+    /// `asm {}`, assembled. At global scope it is already placed.
+    Asm(crate::asm::Blk),
     Fun(FunId),
     Glbl(GlblId),
     Class(ClassId),

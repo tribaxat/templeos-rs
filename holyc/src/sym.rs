@@ -138,10 +138,116 @@ pub enum Sym {
     Fun(FunId),
     Glbl(GlblId),
     Define(Vec<u8>),
-    /// An exported assembler label (`HTT_EXPORT_SYS_SYM`).
-    Export,
+    /// An exported assembler label (`HTT_EXPORT_SYS_SYM`) and its address; 0 when
+    /// nothing was placed (no back end, or a symbol of an ahead-of-time module).
+    Export(u64),
     /// An opcode, register or assembler keyword from `OpCodes.DD`.
     Asm,
+}
+
+/// What a name of `OpCodes.DD` is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AsmSym {
+    /// `REGT_*` and the register number.
+    Reg(u8, u8),
+    /// `AKW_*`
+    Kw(u8),
+    /// Index into `Syms::opcodes`.
+    Op(usize),
+    /// A HolyC keyword, which `Syms::new` already knows.
+    Keyword,
+}
+
+/// One encoding of an opcode (`CInst`, Kernel/KernelA.HH:1754-1764).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inst {
+    pub opcode: Vec<u8>,
+    /// `IEF_*`
+    pub flags: u16,
+    /// `/0` to `/7`, or `SV_*`.
+    pub slash: u8,
+    /// `OM_*`
+    pub om: u8,
+    /// `ARGT_*`
+    pub arg1: u8,
+    pub arg2: u8,
+}
+
+// Kernel/KernelA.HH:1737-1753.
+pub const IEF_OP_SIZE16: u16 = 0x001;
+pub const IEF_OP_SIZE32: u16 = 0x002;
+pub const IEF_PLUS_OPCODE: u16 = 0x004;
+pub const IEF_DONT_SWITCH_MODES: u16 = 0x008;
+pub const IEF_DFT: u16 = 0x010;
+pub const IEF_NOT_IN_64_BIT: u16 = 0x020;
+pub const IEF_48_REX: u16 = 0x040;
+pub const IEF_REX_ONLY_R8_R15: u16 = 0x080;
+pub const IEF_REX_XOR_LIKE: u16 = 0x100;
+pub const IEF_STI_LIKE: u16 = 0x200;
+pub const IEF_ENDING_ZERO: u16 = 0x400;
+pub const SV_R_REG: u8 = 8;
+pub const SV_I_REG: u8 = 9;
+pub const SV_NONE: u8 = 11;
+
+/// `ST_ARG_TYPES`, Compiler/CInit.HC:227-234: the index is `ARGT_*`
+/// (Kernel/KernelA.HH:1889-1951). Entry 38 is a blank the original never matches.
+const ARG_TYPES: [&str; 56] = [
+    "NONE", "REL8", "REL16", "REL32", "IMM8", "IMM16", "IMM32", "IMM64", "UIMM8", "UIMM16",
+    "UIMM32", "UIMM64", "R8", "R16", "R32", "R64", "RM8", "RM16", "RM32", "RM64", "M8", "M16",
+    "M32", "M64", "M1632", "M16N32", "M16N16", "M32N32", "MOFFS8", "MOFFS16", "MOFFS32", "MOFFS64",
+    "AL", "AX", "EAX", "RAX", "CL", "DX", " ", "SREG", "SS", "DS", "ES", "FS", "GS", "CS", "ST0",
+    "STI", "MM", "MM32", "MM64", "XMM", "XMM32", "XMM64", "XMM128", "XMM0",
+];
+
+impl Inst {
+    /// `AsmPrsInsFlags`, Compiler/AsmInit.HC:1-48. Returns the token after the flags.
+    fn flags(
+        &mut self,
+        l: &mut crate::lex::Lexer,
+        mut t: crate::lex::Tok,
+    ) -> Result<crate::lex::Tok, crate::lex::LexError> {
+        use crate::lex::Tok;
+        const OM: [&str; 8] = ["NO", "CB", "CW", "CD", "CP", "IB", "IW", "ID"];
+        loop {
+            match &t {
+                Tok::Ident(n) => match OM.iter().position(|o| o.as_bytes() == &n[..]) {
+                    Some(i) => self.om = i as u8,
+                    None => return Ok(t),
+                },
+                Tok::I64(16) => self.flags |= IEF_OP_SIZE16,
+                Tok::I64(32) => self.flags |= IEF_OP_SIZE32,
+                Tok::Op(c) => {
+                    let c = *c;
+                    if c == u16::from(b'+') || c == u16::from(b'/') {
+                        if c == u16::from(b'+') {
+                            self.flags |= IEF_PLUS_OPCODE;
+                        }
+                        t = l.lex()?;
+                        match &t {
+                            Tok::I64(v @ 0..8) => self.slash = *v as u8,
+                            Tok::Ident(n) if n == b"R" => self.slash = SV_R_REG,
+                            Tok::Ident(n) if n == b"I" => self.slash = SV_I_REG,
+                            _ => return Ok(t),
+                        }
+                    } else {
+                        self.flags |= match u8::try_from(c).unwrap_or(0) {
+                            b'!' => IEF_DONT_SWITCH_MODES,
+                            b'&' => IEF_DFT,
+                            b'%' => IEF_NOT_IN_64_BIT,
+                            b'=' => IEF_48_REX,
+                            b'`' => IEF_REX_ONLY_R8_R15,
+                            b'^' => IEF_REX_XOR_LIKE,
+                            b'*' => IEF_STI_LIKE,
+                            b'$' => IEF_ENDING_ZERO,
+                            _ => return Ok(t),
+                        };
+                    }
+                }
+                _ => return Ok(t),
+            }
+            t = l.lex()?;
+        }
+    }
 }
 
 // Function and storage flags. The names follow `FSF_*` (Compiler/CompilerA.HH); the values are our own.
@@ -255,6 +361,7 @@ const KEYWORDS: [&str; 48] = [
 ];
 
 // Raw types, Kernel/KernelA.HH:1564-1578.
+pub const RT_I0: u8 = 2;
 pub const RT_I8: u8 = 4;
 pub const RT_U8: u8 = 5;
 pub const RT_I64: u8 = 10;
@@ -293,6 +400,15 @@ pub struct Syms {
     pub glbls: Vec<Glbl>,
     /// Innermost last. Layer 0 holds the keywords and internal types (`cmp.asm_hash`).
     layers: Vec<BTreeMap<Vec<u8>, Sym>>,
+    /// In the kernel: the address of the running task's `CHashTable`. Symbols then live
+    /// in `tables`, one layer per task table, and a lookup follows the tables' `next`
+    /// links as `HashFind` does (Kernel/KHashA.HC:88-106), ending in layer 0.
+    pub scope: Option<fn() -> u64>,
+    tables: BTreeMap<u64, BTreeMap<Vec<u8>, Sym>>,
+    /// Registers, assembler keywords and opcodes by name (the rest of `cmp.asm_hash`).
+    pub asm: BTreeMap<Vec<u8>, AsmSym>,
+    /// The encodings of each opcode; aliases share an entry.
+    pub opcodes: Vec<Vec<Inst>>,
 }
 
 impl Default for Syms {
@@ -308,6 +424,10 @@ impl Syms {
             funs: Vec::new(),
             glbls: Vec::new(),
             layers: alloc::vec![BTreeMap::new()],
+            scope: None,
+            tables: BTreeMap::new(),
+            asm: BTreeMap::new(),
+            opcodes: Vec::new(),
         };
         for (i, k) in KEYWORDS.iter().enumerate() {
             s.add(k.as_bytes().to_vec(), Sym::Keyword(i as u8));
@@ -322,38 +442,105 @@ impl Syms {
         s
     }
 
-    /// Adds the names declared in `Compiler/OpCodes.DD`, as `AsmHashLoad` does
-    /// (Compiler/AsmInit.HC:50-209). Keywords and internal types keep their meaning.
+    /// Loads `Compiler/OpCodes.DD` as `AsmHashLoad` does (Compiler/AsmInit.HC:50-209):
+    /// registers, assembler keywords, and every opcode with all its encodings.
+    /// Keywords and internal types keep their meaning.
     pub fn load_opcodes(&mut self, text: &[u8]) -> Result<(), crate::lex::LexError> {
         use crate::lex::{Lexer, Tok};
+        const KINDS: [&str; 12] = [
+            "NONE",
+            "R8",
+            "R16",
+            "R32",
+            "R64",
+            "SEG",
+            "FSTK",
+            "MM",
+            "XMM",
+            "OPCODE",
+            "KEYWORD",
+            "ASM_KEYWORD",
+        ];
         let mut l = Lexer::new(text);
-        let mut names = Vec::new();
-        let mut want_name = true;
-        loop {
-            match l.lex()? {
-                Tok::Eof => break,
-                Tok::Ident(_) if want_name => {
-                    // The statement kind is ignored; the next identifier is the name.
-                    if let Tok::Ident(name) = l.lex()? {
-                        names.push(name);
+        let op = |t: &Tok, c: u8| *t == Tok::Op(c.into());
+        let mut t = l.lex()?;
+        while t != Tok::Eof {
+            let bad = |l: &Lexer, msg| crate::lex::LexError {
+                line: l.line(),
+                msg,
+            };
+            let Tok::Ident(kind) = &t else {
+                return Err(bad(&l, "Expecting identifier at "));
+            };
+            let kind = KINDS.iter().position(|k| k.as_bytes() == &kind[..]);
+            let (Some(kind @ 1..), Tok::Ident(name)) = (kind, l.lex()?) else {
+                return Err(bad(&l, "Unknown Stmt"));
+            };
+            t = l.lex()?;
+            let entry = if kind == 9 {
+                let mut ins = Vec::new();
+                while t != Tok::Eof && !op(&t, b';') && !op(&t, b':') {
+                    let mut i = Inst {
+                        slash: SV_NONE,
+                        ..Inst::default()
+                    };
+                    while let Tok::I64(b) = t {
+                        i.opcode.push(b as u8);
+                        t = l.lex()?;
                     }
-                    want_name = false;
-                }
-                Tok::Op(c) if c == u16::from(b':') && !want_name => {
-                    // Aliases of an opcode, up to the ';'.
-                    while let Tok::Ident(n) = l.lex()? {
-                        names.push(n);
+                    if op(&t, b',') {
+                        t = l.lex()?;
+                    } else if !op(&t, b';') {
+                        return Err(bad(&l, "Expecting ',' at "));
                     }
-                    want_name = true;
+                    t = i.flags(&mut l, t)?;
+                    for arg in [&mut i.arg1, &mut i.arg2] {
+                        let Tok::Ident(n) = &t else { break };
+                        // `DefineMatch` gives -1 for an unknown name, stored in a U8.
+                        *arg = ARG_TYPES
+                            .iter()
+                            .position(|a| a.as_bytes() == &n[..])
+                            .map_or(255, |a| a as u8);
+                        t = l.lex()?;
+                    }
+                    ins.push(i);
                 }
-                Tok::Op(c) if c == u16::from(b';') => want_name = true,
-                _ => {}
+                self.opcodes.push(ins);
+                let entry = AsmSym::Op(self.opcodes.len() - 1);
+                if op(&t, b':') {
+                    // Aliases, up to the ';'.
+                    loop {
+                        t = l.lex()?;
+                        let Tok::Ident(n) = &t else { break };
+                        self.add_asm(n.clone(), entry);
+                    }
+                }
+                entry
+            } else {
+                let Tok::I64(v) = t else {
+                    return Err(bad(&l, "Expecting int at "));
+                };
+                t = l.lex()?;
+                match kind {
+                    10 => AsmSym::Keyword,
+                    11 => AsmSym::Kw(v as u8),
+                    _ => AsmSym::Reg(kind as u8, v as u8),
+                }
+            };
+            self.add_asm(name, entry);
+            if !op(&t, b';') {
+                return Err(bad(&l, "Missing ';' at"));
             }
-        }
-        for n in names {
-            self.layers[0].entry(n).or_insert(Sym::Asm);
+            t = l.lex()?;
         }
         Ok(())
+    }
+
+    fn add_asm(&mut self, name: Vec<u8>, entry: AsmSym) {
+        self.layers[0].entry(name.clone()).or_insert(Sym::Asm);
+        if entry != AsmSym::Keyword {
+            self.asm.insert(name, entry);
+        }
     }
 
     /// The class of an internal type by raw type; the last one registered wins,
@@ -382,19 +569,44 @@ impl Syms {
     }
 
     pub fn find(&self, name: &[u8]) -> Option<&Sym> {
-        self.layers.iter().rev().find_map(|l| l.get(name))
+        let Some(scope) = self.scope else {
+            return self.layers.iter().rev().find_map(|l| l.get(name));
+        };
+        let mut t = scope();
+        while t != 0 {
+            if let Some(s) = self.tables.get(&t).and_then(|l| l.get(name)) {
+                return Some(s);
+            }
+            // SAFETY: a task's table and the tables it is chained to are alive while
+            // the task runs.
+            t = unsafe { (*(t as *const klib::hc::CHashTable)).next } as u64;
+        }
+        self.layers[0].get(name)
     }
 
     /// Looks in the innermost layer only (`HashSingleTableFind`).
     pub fn find_top(&self, name: &[u8]) -> Option<&Sym> {
-        self.layers.last().and_then(|l| l.get(name))
+        match self.scope {
+            Some(scope) => self.tables.get(&scope()),
+            None => self.layers.last(),
+        }
+        .and_then(|l| l.get(name))
     }
 
     /// `HashAdd`: a new entry hides an older one of the same name.
     pub fn add(&mut self, name: Vec<u8>, sym: Sym) {
-        if let Some(l) = self.layers.last_mut() {
+        let l = match self.scope {
+            Some(scope) => Some(self.tables.entry(scope()).or_default()),
+            None => self.layers.last_mut(),
+        };
+        if let Some(l) = l {
             l.insert(name, sym);
         }
+    }
+
+    /// Forgets the symbols of a task table that is being deleted.
+    pub fn drop_table(&mut self, table: u64) {
+        self.tables.remove(&table);
     }
 
     /// Names an ahead-of-time module exports: its functions, global variables and
@@ -402,7 +614,7 @@ impl Syms {
     /// `HTT_EXPORT_SYS_SYM` (Kernel/KLoad.HC:181).
     pub fn exports(&self) -> Vec<Vec<u8>> {
         self.globals()
-            .filter(|(_, s)| matches!(s, Sym::Export | Sym::Fun(_) | Sym::Glbl(_)))
+            .filter(|(_, s)| matches!(s, Sym::Export(_) | Sym::Fun(_) | Sym::Glbl(_)))
             .map(|(n, _)| n.clone())
             .collect()
     }

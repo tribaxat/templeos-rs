@@ -8,7 +8,8 @@ Prints the serial output. When the kernel reports "keyboard ready", the script t
 through the isa-debug-exit device. A kernel that faults ends the run the same way.
 With a screenshot path the device is left out, so the kernel stays halted; the screen is saved
 when the timeout expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS,
-for example "-d int,cpu_reset" when the machine resets without a message.
+for example "-d int,cpu_reset" when the machine resets without a message. The environment
+variable TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of its prompt.
 """
 import os
 import shutil
@@ -26,7 +27,9 @@ BOOT_DIR = 'target/esp/EFI/BOOT'
 
 
 # Monitor key names for the characters that are not their own name.
-KEYS = {' ': 'spc', '\n': 'ret', '\b': 'backspace', '-': 'minus', '.': 'dot', ',': 'comma', '!': 'shift-1'}
+KEYS = {' ': 'spc', '\n': 'ret', '\b': 'backspace', '-': 'minus', '.': 'dot', ',': 'comma', '!': 'shift-1',
+        '"': 'shift-apostrophe', '%': 'shift-5', '*': 'shift-8', ';': 'semicolon', '(': 'shift-9', ')': 'shift-0',
+        '=': 'equal', '+': 'shift-equal', '{': 'shift-bracket_left', '}': 'shift-bracket_right', '\\': 'backslash'}
 
 
 def read_log(log):
@@ -34,8 +37,10 @@ def read_log(log):
         return f.read().decode('latin-1')
 
 
-def run(timeout=60, shot=None, keys='halt\n'):
-    """Boots the kernel and returns its serial log. `keys` is typed once the keyboard is ready."""
+def run(timeout=60, shot=None, keys='halt\n', test=None):
+    """Boots the kernel and returns its serial log. `keys` is typed once the keyboard is ready.
+    `test` is a HolyC file the kernel runs instead of its prompt, or several, each behind a byte 1
+    and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     cargo = shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi'], cwd=ROOT, check=True,
@@ -43,6 +48,20 @@ def run(timeout=60, shot=None, keys='halt\n'):
     os.makedirs(os.path.join(ROOT, BOOT_DIR), exist_ok=True)
     shutil.copyfile(os.path.join(ROOT, 'target/x86_64-unknown-uefi/debug/kernel.efi'),
                     os.path.join(ROOT, BOOT_DIR, 'BOOTX64.EFI'))
+    image = os.path.join(ROOT, 'target/esp/TempleOS.IMG')
+    if not os.path.exists(image) or os.environ.get('TOS_IMAGE') == 'new':
+        import mkimage   # the RAM disk: the original tree with our patched files laid over it
+        with open(image, 'wb') as f:
+            dirs = [os.path.join(ROOT, d) for d in ('extracted/TempleOS', 'patches')]
+            f.write(mkimage.build_image([d for d in dirs if os.path.isdir(d)]))
+    test_hc = os.path.join(ROOT, 'target/esp/Test.HC')
+    if test:
+        with open(test, 'rb') as f:
+            text = f.read()
+        with open(test_hc, 'wb') as f:   # one program is a bundle of one
+            f.write(text if text[:1] == b'\x01' else b'\x01Test\n' + text)
+    elif os.path.exists(test_hc):
+        os.remove(test_hc)
     # A fresh variable store each run: a boot order saved under one machine type sends another to the EFI shell.
     shutil.copyfile(os.path.join(QEMU_DIR, 'share/edk2-i386-vars.fd'), os.path.join(ROOT, VARS))
     log = os.path.join(ROOT, LOG)
@@ -85,4 +104,5 @@ def run(timeout=60, shot=None, keys='halt\n'):
 if __name__ == '__main__':
     if len(sys.argv) > 3 or sys.argv[1:2] in (['-h'], ['--help']):
         raise SystemExit(__doc__)
-    sys.stdout.write(run(int(sys.argv[1]) if sys.argv[1:] else 60, *sys.argv[2:3]))
+    sys.stdout.write(run(int(sys.argv[1]) if sys.argv[1:] else 60, *sys.argv[2:3],
+                         test=os.environ.get('TOS_TEST_HC')))

@@ -112,17 +112,32 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// Top-level statements: definitions take effect at once, other statements are
     /// compiled, called and dropped (`ExeCmdLine`, Kernel/KTask.HC:302-351).
-    pub fn top(p: &'a Prs<'p>, b: &'a mut Back, stmts: &[Stmt]) -> R<()> {
+    /// The value is what the code left in RAX, if any code ran. The host is told the
+    /// raw type of the last statement, if it was an expression (`LexStmt2Bin`).
+    pub fn top(p: &'a Prs<'p>, b: &'a mut Back, stmts: &[Stmt]) -> R<Option<i64>> {
         let mut g = Gen::new(p, b, None);
+        let mut ty = sym::RT_I0;
         for s in stmts {
-            g.stmt(s)?;
+            ty = match s {
+                Stmt::Expr(e) => {
+                    let t = g.value(e)?;
+                    g.raw(t)
+                }
+                _ => {
+                    g.stmt(s)?;
+                    sym::RT_I0
+                }
+            };
         }
         if g.e.buf.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         g.e.ret(0);
-        g.run()?;
-        Ok(())
+        let v = g.run()?;
+        if let Some(answer) = g.b.host.answer {
+            answer(v, ty);
+        }
+        Ok(Some(v))
     }
 
     /// Compiles and runs one expression at global scope (`LexExpression`,
@@ -139,6 +154,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         })
     }
 
+    /// Shows a definition to HolyC code, where there is a hash table for it.
+    fn publish(&mut self, name: &[u8], sym: &Sym, addr: u64) {
+        self.b.publish(&self.p.syms, name, sym, addr);
+    }
+
     fn check_gotos(&self) -> R<()> {
         for (n, &l) in &self.gotos {
             if !self.e.is_placed(l) {
@@ -153,8 +173,8 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn run(&mut self) -> R<i64> {
         self.check_gotos()?;
         self.strings();
-        self.b.svc.syms = &self.p.syms;
-        let addr = ok(self.p, self.b.place(&mut self.e))?;
+        self.b.enter(&self.p.syms);
+        let addr = ok(self.p, self.b.place_in(&mut self.e, true))?;
         ok(self.p, self.b.call(addr))
     }
 
@@ -301,6 +321,53 @@ impl<'a, 'p> Gen<'a, 'p> {
         f.members.iter().rposition(|m| m.name == name)
     }
 
+    /// The address of an exported assembler label that was placed.
+    fn export(&self, name: &[u8]) -> Option<u64> {
+        match self.s().find(name) {
+            Some(Sym::Export(a)) if *a != 0 => Some(*a),
+            _ => None,
+        }
+    }
+
+    /// An `asm {}` block inside a function: its bytes join the function's code
+    /// (`IC_ASM`, PrsStmt.HC:944-948), its labels are labels of the function, and its
+    /// fields are patched when the function is placed (CMain.HC:174-300).
+    fn asm(&mut self, b: &crate::asm::Blk) -> R<()> {
+        let base = self.e.buf.len();
+        for (name, pos) in &b.labels {
+            let l = self.label(name);
+            if self.e.is_placed(l) {
+                return self.err("Duplicate goto label at ");
+            }
+            self.e.place_at(l, base + pos);
+        }
+        self.e.byte(&b.code);
+        for f in &b.abss {
+            let off = base as i64;
+            let val = match f.reloc {
+                enc::Reloc::Sub => f.val.wrapping_sub(off),
+                _ => f.val.wrapping_add(off),
+            };
+            let pos = f.pos + base;
+            self.e.asm.push(enc::AsmFix { pos, val, ..*f });
+        }
+        for (pos, size, rel, name) in &b.gotos {
+            let l = self.label(name);
+            let reloc = if *rel {
+                enc::Reloc::Rel(l)
+            } else {
+                enc::Reloc::Imm(l)
+            };
+            self.e.asm.push(enc::AsmFix {
+                pos: pos + base,
+                size: *size,
+                val: 0,
+                reloc,
+            });
+        }
+        Ok(())
+    }
+
     fn glbl_addr(&mut self, g: usize) -> R<u64> {
         if let Some(&a) = self.b.glbls.get(&g) {
             return Ok(a);
@@ -316,9 +383,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         let m = &self.s().funs[f].members[i];
         let size = self.s().size(m.ty).wrapping_mul(m.count()).max(8) as usize;
-        let a = self
-            .b
-            .alloc(size)
+        let a = (self.b.host.alloc)(size, true)
             .ok_or_else(|| self.p.error("Out of code heap ".into()))?;
         self.b.statics.insert((f, i), a);
         Ok(a)
@@ -355,13 +420,24 @@ impl<'a, 'p> Gen<'a, 'p> {
                             let g = *g;
                             let a = self.glbl_addr(g)?;
                             let v = &self.s().glbls[g].var;
+                            // A kernel global can be out of reach of a RIP-relative operand.
+                            let at = match self.b.far.get(&g) {
+                                Some(&cell) => {
+                                    self.e.load(RAX, Rm::Rip(To::Abs(cell)), 8, true);
+                                    Loc::Rax(0)
+                                }
+                                None => Loc::Abs(a),
+                            };
                             Obj {
                                 ty: v.ty,
                                 dims: v.dims.clone(),
-                                at: Loc::Abs(a),
+                                at,
                             }
                         }
-                        _ => return self.err("Undefined identifier at "),
+                        _ => {
+                            let n = String::from_utf8_lossy(n);
+                            return Err(self.p.error(format!("Undefined identifier {n} at ")));
+                        }
                     }
                 }
             }
@@ -565,6 +641,11 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Some(o) => Ok(self.load(&o)),
                 None => self.err("Not array or ptr "),
             },
+            // An exported assembler label is its address (PrsExp.HC:849-858).
+            Expr::Var(n) if self.local(n).is_none() && self.export(n).is_some() => {
+                self.e.mov_ri(RAX, self.export(n).unwrap_or(0) as i64);
+                Ok(self.i64t()) // RT_PTR is RT_I64
+            }
             Expr::Var(_) | Expr::Member(..) | Expr::Index(..) => match self.obj(e)? {
                 Some(o) => Ok(self.load(&o)),
                 None => self.err("Invalid lval at "),
@@ -719,7 +800,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.mov_ri(RCX, *i);
                 return Ok(self.internal(if *i < 0 { 11 } else { sym::RT_I64 }));
             }
-            Expr::Var(_) => {
+            Expr::Var(n) if self.local(n).is_some() || self.export(n).is_none() => {
                 if let Some(o) = self.obj(b)? {
                     if !o.dims.is_empty() {
                         self.e.lea(RCX, Self::rm(o.at));
@@ -1286,10 +1367,15 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         match ic {
             0x15 => {
-                // Fs: on the host a pointer from a fixed cell, not FS:[0] (Track-D 4.7).
-                let fs = self.b.host.fs;
-                self.e.load(RAX, Rm::Rip(To::Abs(fs)), 8, true);
+                // Fs: `MOV RAX,FS:[0]` (OptPass789A.HC:421-428); on the host a pointer
+                // from a fixed cell (Track-D 4.7).
+                match self.b.host.fs {
+                    0 => self.e.byte(&[0x64, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0]),
+                    fs => self.e.load(RAX, Rm::Rip(To::Abs(fs)), 8, true),
+                }
             }
+            // Gs: `MOV RAX,GS:[0]`, the current CCPU (OptPass789A.HC:425).
+            0x17 => self.e.byte(&[0x65, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0]),
             0x1B => {
                 // ToI64
                 self.e.movq_xr(0, RAX);
@@ -1601,7 +1687,10 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         match s {
             Stmt::Empty | Stmt::NoWarn(_) => {}
-            Stmt::Class(c) => self.class_meta(*c)?,
+            Stmt::Class(c) => {
+                self.class_meta(*c)?;
+                self.publish(&self.s().classes[*c].name, &Sym::Class(*c), 0);
+            }
             Stmt::Expr(e) => {
                 self.value(e)?;
             }
@@ -1686,9 +1775,25 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.stmt(body)?;
             }
             Stmt::Local(i, init) => self.local_init(*i, init.as_ref())?,
-            Stmt::Fun(f) => self.define_fun(*f)?,
-            Stmt::Glbl(g) => self.define_glbl(*g)?,
-            Stmt::Asm(_) => return self.err("asm blocks come with the assembler (phase 4) "),
+            Stmt::Fun(f) => {
+                self.define_fun(*f)?;
+                if let Some(a) = self.b.fun_addr(*f) {
+                    self.publish(&self.s().funs[*f].name, &Sym::Fun(*f), a);
+                }
+            }
+            Stmt::Glbl(g) => {
+                self.define_glbl(*g)?;
+                let gl = &self.s().glbls[*g];
+                if let (Link::Normal, Some(&a)) = (&gl.link, self.b.glbls.get(g)) {
+                    self.publish(&gl.var.name, &Sym::Glbl(*g), a);
+                }
+            }
+            // At global scope the parser placed the block (`Prs::asm_blk`).
+            Stmt::Asm(b) => {
+                if self.fun.is_some() {
+                    self.asm(b)?;
+                }
+            }
             Stmt::Switch(nobound, e, body) => self.switch(*nobound, e, body)?,
             Stmt::Try(body, catch) => self.try_catch(body, catch)?,
             Stmt::Case(..) | Stmt::Default | Stmt::Start | Stmt::End => {
@@ -1945,16 +2050,21 @@ impl<'a, 'p> Gen<'a, 'p> {
         let gl = &self.s().glbls[g];
         let a = match &gl.link {
             Link::Normal => None,
-            Link::UExtern(n) | Link::UImport(n) => (self.b.host.data)(n),
+            Link::UExtern(n) | Link::UImport(n) => self.export(n).or_else(|| (self.b.host.data)(n)),
             _ => (self.b.host.data)(&gl.var.name),
         };
         let a = match a {
-            Some(a) => a,
+            Some(a) => {
+                let cell = self.b.alloc(8);
+                let cell = cell.ok_or_else(|| self.p.error("Out of code heap ".into()))?;
+                self.b.write(cell, &a.to_le_bytes());
+                self.b.far.insert(g, cell);
+                a
+            }
             None => {
                 let size = self.s().size(gl.var.ty).wrapping_mul(gl.var.count());
                 let size = usize::try_from(size).unwrap_or(0).max(8);
-                self.b
-                    .alloc(size)
+                (self.b.host.alloc)(size, true)
                     .ok_or_else(|| self.p.error("Out of code heap ".into()))?
             }
         };
@@ -2042,6 +2152,13 @@ impl<'a, 'p> Gen<'a, 'p> {
                 return Ok(());
             }
             let name = fun.name.clone();
+            // `_extern LABEL`: the function is the code at the label (PrsStmt.HC:250-260).
+            if let Link::UExtern(n) = &fun.link
+                && let Some(a) = self.export(n)
+            {
+                self.b.funs.insert(f, a);
+                return ok(self.p, self.b.bind(f, a));
+            }
             if let Some(i) = [&b"SysTry"[..], b"SysUntry", b"throw"]
                 .iter()
                 .position(|&n| n == name)
@@ -2096,7 +2213,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         g.e.ret(pop);
         g.check_gotos()?;
         g.strings();
-        let addr = ok(g.p, g.b.place(&mut g.e))?;
+        let addr = ok(g.p, g.b.place_in(&mut g.e, true))?;
         g.b.funs.insert(f, addr);
         ok(g.p, g.b.bind(f, addr))?;
         Ok(())

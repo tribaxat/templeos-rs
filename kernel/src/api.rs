@@ -1,0 +1,375 @@
+//! The kernel as HolyC code sees it: one function or static per name of
+//! `kernel/exports.txt`, with the name and the arguments of its declaration in
+//! `Kernel/KernelB.HH`, `Kernel/KernelC.HH` or `Compiler/CompilerB.HH`. The generated
+//! wrappers of `exports.rs` call these. Pointers come from HolyC code, which can pass
+//! anything; as on the original, a bad one faults.
+#![allow(non_snake_case, non_upper_case_globals)]
+
+mod dsk;
+mod jobs;
+mod lib;
+mod strs;
+
+pub use dsk::*;
+pub use jobs::*;
+pub use lib::*;
+pub use strs::*;
+
+use crate::{console, cpu, mem, task};
+use core::ptr::null_mut;
+use klib::hc::*;
+
+// Global variables that have no home in a device module (Kernel/KGlbls.HC, KernelB.HH).
+// HolyC code reads and writes them; the kernel reads them by value.
+pub static mut local_time_offset: i64 = 0;
+/// One core until phase 6.
+pub static mut mp_cnt: i64 = 1;
+pub static mut sys_run_level: u32 = 0;
+pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;
+pub static mut mem_boot_base: u32 = 0;
+pub static mut sys_pci_busses: u16 = 0;
+pub static mut sys_compile_time: i64 = 0;
+pub static mut mem_page_size: u64 = 0x20_0000;
+pub static mut mem_heap_base: *mut u8 = null_mut();
+pub static mut mem_heap_limit: *mut u8 = null_mut();
+pub static mut mem_mapped_space: *mut u8 = null_mut();
+pub static mut mem_physical_space: *mut u8 = null_mut();
+// SAFETY: all-zero bytes are valid progress bars.
+pub static mut sys_progresses: [CProgress; PROGRESS_BARS_NUM as usize] =
+    unsafe { core::mem::zeroed() };
+/// The functions Adam installs for the kernel to call (`EXT_*`), and `ext`, which points
+/// at them.
+pub static mut EXTS: [usize; EXT_EXTS_NUM as usize] = [0; EXT_EXTS_NUM as usize];
+pub static mut ext: *mut usize = &raw mut EXTS as *mut usize;
+pub static mut sys_code_bp: *mut CBlkPool = &raw mut mem::CODE_BP;
+pub static mut rev_bits_table: *const u8 = &raw const REV_BITS as *const u8;
+pub static mut set_bits_table: *const u8 = &raw const SET_BITS as *const u8;
+
+/// `rev_bits_table` and `set_bits_table` (KMain.HC:28-40): each byte with its bits
+/// reversed, and the number of bits set in each byte.
+static REV_BITS: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = (i as u8).reverse_bits();
+        i += 1;
+    }
+    t
+};
+static SET_BITS: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = (i as u8).count_ones() as u8;
+        i += 1;
+    }
+    t
+};
+
+fn lto() -> i64 {
+    // SAFETY: a read of a variable that HolyC code sets (`HomeLocalize.HC:8`).
+    unsafe { (&raw const local_time_offset).read() }
+}
+
+/// A string argument: empty for NULL.
+pub(crate) fn s<'a>(p: *const u8) -> &'a [u8] {
+    // SAFETY: HolyC code passes NULL or a NUL-terminated string.
+    unsafe { klib::cstr(p) }
+}
+
+/// A list argument: NUL-terminated entries up to an empty one, without the last NUL.
+fn lst<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    let mut n = 0;
+    // SAFETY: HolyC code passes a list that ends in an empty entry.
+    unsafe {
+        while *p.add(n) != 0 {
+            n += klib::cstr(p.add(n)).len() + 1;
+        }
+        core::slice::from_raw_parts(p, n.saturating_sub(1))
+    }
+}
+
+/// The heap a `mem_task` argument names: a task's data heap, `Fs`'s for NULL, or the heap
+/// control itself, whose signature lies where a task's does (`MAllocFree.HC:16-22`).
+fn heap(mem_task: *mut CTask) -> *mut CHeapCtrl {
+    let t = if mem_task.is_null() {
+        cpu::fs()
+    } else {
+        mem_task
+    };
+    // SAFETY: `t` is a task or a heap control; both have their signature at this offset.
+    unsafe {
+        if (*t).task_signature == TASK_SIGNATURE_VAL as u32 {
+            (*t).data_heap
+        } else {
+            t.cast()
+        }
+    }
+}
+
+fn adam_heap() -> *mut CTask {
+    task::adam()
+}
+
+// Output. Key devices and documents take over in step F9.
+
+pub fn PutChars(ch: u64) {
+    ch.to_le_bytes()
+        .into_iter()
+        .take_while(|&c| c != 0)
+        .for_each(console::put_char);
+}
+
+/// One key to the output. Key devices take over in step F9.
+pub fn PutKey(ch: i64, _sc: i64) {
+    if ch != 0 {
+        console::put_char(ch as u8);
+    }
+}
+
+/// `DirCur` as the prompt shows it.
+fn dir_cur() -> alloc::vec::Vec<u8> {
+    dsk::prompt_dir()
+}
+
+pub fn PutS(st: *mut u8) {
+    s(st).iter().copied().for_each(console::put_char);
+}
+
+// Heap (Kernel/Mem/MAllocFree.HC)
+
+pub fn MAlloc(size: i64, mem_task: *mut CTask) -> *mut u8 {
+    mem::malloc(size, heap(mem_task))
+}
+
+pub fn CAlloc(size: i64, mem_task: *mut CTask) -> *mut u8 {
+    mem::calloc(size, heap(mem_task))
+}
+
+pub fn Free(addr: *mut u8) {
+    mem::free(addr)
+}
+
+pub fn MSize(src: *mut u8) -> i64 {
+    mem::msize(src)
+}
+
+pub fn MSize2(src: *mut u8) -> i64 {
+    // SAFETY: NULL or a live allocation.
+    unsafe { klib::mem::msize2(src) }
+}
+
+pub fn MHeapCtrl(src: *mut u8) -> *mut CHeapCtrl {
+    // SAFETY: NULL or a live allocation.
+    unsafe { klib::mem::mheap_ctrl(src) }
+}
+
+pub fn MAllocIdent(src: *mut u8, mem_task: *mut CTask) -> *mut u8 {
+    if src.is_null() {
+        return src;
+    }
+    let size = mem::msize(src);
+    let dst = MAlloc(size, mem_task);
+    // SAFETY: both blocks hold `size` bytes.
+    unsafe { dst.copy_from_nonoverlapping(src, size as usize) };
+    dst
+}
+
+pub fn AMAlloc(size: i64) -> *mut u8 {
+    MAlloc(size, adam_heap())
+}
+
+pub fn ACAlloc(size: i64) -> *mut u8 {
+    CAlloc(size, adam_heap())
+}
+
+pub fn StrNew(buf: *mut u8, mem_task: *mut CTask) -> *mut u8 {
+    let hc = heap(mem_task);
+    // SAFETY: a heap control of a live task.
+    let p = x86_64::instructions::interrupts::without_interrupts(|| unsafe {
+        klib::mem::str_new(s(buf), hc)
+    });
+    mem::must(p)
+}
+
+pub fn AStrNew(buf: *mut u8) -> *mut u8 {
+    StrNew(buf, adam_heap())
+}
+
+// Memory and strings that are assembly in the original (Kernel/KUtils.HC, StrA.HC)
+
+pub fn MemCpy(dst: *mut u8, src: *mut u8, cnt: i64) -> *mut u8 {
+    // SAFETY: the caller's buffers; `copy` allows overlap, where MemCpy goes forward.
+    unsafe { core::ptr::copy(src, dst, cnt.max(0) as usize) };
+    dst
+}
+
+pub fn MemSet(dst: *mut u8, val: i64, cnt: i64) -> *mut u8 {
+    // SAFETY: the caller's buffer.
+    unsafe { dst.write_bytes(val as u8, cnt.max(0) as usize) };
+    dst
+}
+
+pub fn MemSetU16(dst: *mut u16, val: i64, cnt: i64) -> *mut u16 {
+    for i in 0..cnt.max(0) as usize {
+        // SAFETY: the caller's buffer of `cnt` values.
+        unsafe { dst.add(i).write_unaligned(val as u16) };
+    }
+    dst
+}
+
+pub fn MemSetU32(dst: *mut u32, val: i64, cnt: i64) -> *mut u32 {
+    for i in 0..cnt.max(0) as usize {
+        // SAFETY: the caller's buffer of `cnt` values.
+        unsafe { dst.add(i).write_unaligned(val as u32) };
+    }
+    dst
+}
+
+pub fn MemCmp(ptr1: *mut u8, ptr2: *mut u8, cnt: i64) -> i64 {
+    let n = cnt.max(0) as usize;
+    // SAFETY: the caller's buffers of `cnt` bytes.
+    let (a, b) = unsafe {
+        (
+            core::slice::from_raw_parts(ptr1, n),
+            core::slice::from_raw_parts(ptr2, n),
+        )
+    };
+    a.cmp(b) as i64
+}
+
+pub fn StrCpy(dst: *mut u8, src: *mut u8) {
+    if dst.is_null() {
+        return;
+    }
+    let src = s(src);
+    // SAFETY: the caller's buffer holds the string and its NUL.
+    unsafe {
+        core::ptr::copy(src.as_ptr(), dst, src.len());
+        dst.add(src.len()).write(0);
+    }
+}
+
+pub fn StrCmp(st1: *mut u8, st2: *mut u8) -> i64 {
+    klib::str::str_cmp(s(st1), s(st2))
+}
+
+pub fn StrICmp(st1: *mut u8, st2: *mut u8) -> i64 {
+    klib::str::str_icmp(s(st1), s(st2))
+}
+
+pub fn StrNCmp(st1: *mut u8, st2: *mut u8, n: i64) -> i64 {
+    klib::str::str_ncmp(s(st1), s(st2), n)
+}
+
+pub fn StrNICmp(st1: *mut u8, st2: *mut u8, n: i64) -> i64 {
+    klib::str::str_nicmp(s(st1), s(st2), n)
+}
+
+// Maths that is x87 assembly in the original (Kernel/KMathA.HC)
+
+pub fn Pow10(d: f64) -> f64 {
+    klib::pow10(d)
+}
+
+pub fn Log10(d: f64) -> f64 {
+    klib::log10(d)
+}
+
+pub fn Log2(d: f64) -> f64 {
+    klib::math::log2(d)
+}
+
+pub fn Ln(d: f64) -> f64 {
+    klib::math::ln(d)
+}
+
+pub fn Exp(d: f64) -> f64 {
+    klib::math::exp(d)
+}
+
+pub fn Round(d: f64) -> f64 {
+    klib::round(d)
+}
+
+pub fn Floor(d: f64) -> f64 {
+    klib::floor(d)
+}
+
+pub fn Ceil(d: f64) -> f64 {
+    klib::ceil(d)
+}
+
+pub fn Trunc(d: f64) -> f64 {
+    klib::math::trunc(d)
+}
+
+pub fn Sign(d: f64) -> f64 {
+    klib::math::sign(d)
+}
+
+pub fn Arg(x: f64, y: f64) -> f64 {
+    klib::math::arg(x, y)
+}
+
+// Tasks (Kernel/KTask.HC, Sched.HC, KMisc.HC)
+
+pub fn Yield() {
+    task::yield_now()
+}
+
+pub fn Sleep(mS: i64) {
+    task::sleep(mS)
+}
+
+pub fn SleepUntil(wake_jiffy: i64) {
+    task::sleep_until(wake_jiffy)
+}
+
+/// `target_cpu` is ignored: there is one core until phase 6.
+pub fn Spawn(
+    fp_start_addr: usize,
+    data: *mut u8,
+    task_name: *mut u8,
+    _target_cpu: i64,
+    parent: *mut CTask,
+    stk_size: i64,
+    flags: i64,
+) -> *mut CTask {
+    let name = if task_name.is_null() {
+        b"Unnamed Task"
+    } else {
+        s(task_name)
+    };
+    let queue = flags >> JOBf_ADD_TO_QUE & 1 != 0;
+    task::spawn(fp_start_addr as u64, data, name, parent, stk_size, queue)
+}
+
+pub fn Exit() {
+    task::exit()
+}
+
+// shortcut: `just_break` kills as well; the break path needs `Break`, with step F7.
+pub fn Kill(task: *mut CTask, wait: bool, _just_break: bool) -> bool {
+    task::kill(task, wait)
+}
+
+pub fn Suspend(task: *mut CTask, state: bool) -> bool {
+    task::suspend(task, state)
+}
+
+pub fn TaskValidate(task: *mut CTask) -> bool {
+    task::task_validate(task)
+}
+
+pub fn PutExcept(catch_it: bool) {
+    task::put_except(catch_it)
+}
+
+pub fn IsRaw() -> bool {
+    // SAFETY: `Fs` is the running task.
+    unsafe { (*cpu::fs()).display_flags >> DISPLAYf_NOT_RAW & 1 == 0 }
+}

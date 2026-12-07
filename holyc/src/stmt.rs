@@ -154,6 +154,9 @@ impl Prs<'_> {
                         } else {
                             self.advance()?;
                             self.glbl_list(c, Link::Normal, flags, out)?;
+                            // The original compiles a function where it parses it; here
+                            // the caller does, before a later `asm {}` or array size needs it.
+                            return Ok(());
                         }
                         flags &= sym::FSF_ASM;
                         continue;
@@ -163,8 +166,8 @@ impl Prs<'_> {
                         if self.fun.is_none() {
                             return self.err("Use Asm Blk at ");
                         }
-                        let t = self.asm_ins()?;
-                        out.push(Stmt::Asm(t));
+                        let b = self.asm_blk(true)?;
+                        out.push(Stmt::Asm(b));
                         if !self.is_op(b',') {
                             return Ok(());
                         }
@@ -214,15 +217,8 @@ impl Prs<'_> {
         match k {
             sym::KW_ASM => {
                 self.advance()?;
-                if !self.is_op(b'{') {
-                    return self.err("Expecting '{' at ");
-                }
-                self.asm = true;
-                let t = self.block_tokens();
-                self.asm = false;
-                let t = t?;
-                self.asm_labels(&t);
-                out.push(Stmt::Asm(t));
+                let b = self.asm_blk(false)?;
+                out.push(Stmt::Asm(b));
                 self.advance()?;
                 return Ok(Some(false));
             }
@@ -445,36 +441,6 @@ impl Prs<'_> {
         self.call(f, !putc)
     }
 
-    /// The tokens of one assembler instruction, from the opcode to the end of its line.
-    // shortcut: the original parses the operands by the opcode's table entry (CmpJoin with
-    // CMPF_ONE_ASM_INS); the end of the line stands in until the assembler exists (phase 4).
-    fn asm_ins(&mut self) -> R<Vec<Tok>> {
-        let line = self.lex.pos().1;
-        let mut t = alloc::vec![self.tok.clone()];
-        self.asm = true;
-        let r = loop {
-            if let Err(e) = self.advance() {
-                break Err(e);
-            }
-            if self.tok == Tok::Eof || self.lex.pos().1 != line {
-                break Ok(t);
-            }
-            t.push(self.tok.clone());
-        };
-        self.asm = false;
-        r
-    }
-
-    /// Exported labels of an `asm {}` block go into the symbol table, so that HolyC
-    /// code can bind to them with `_extern`.
-    fn asm_labels(&mut self, t: &[Tok]) {
-        for w in t.windows(2) {
-            if let (Tok::Ident(n), Tok::Op(lex::TK_DBL_COLON)) = (&w[0], &w[1]) {
-                self.syms.add(n.clone(), Sym::Export);
-            }
-        }
-    }
-
     /// `switch`, PrsStmt.HC:578-789. Case values are computed here, as the original
     /// does, because a bare `case:` depends on the previous one.
     fn switch(&mut self) -> R<Stmt> {
@@ -565,7 +531,7 @@ impl Prs<'_> {
                 self.advance()?;
                 // shortcut: a symbol not exported yet is taken as `_import`, which is what
                 // OPTf_EXTERNS_TO_IMPORTS does; that option is set in #exe blocks we do not run.
-                if k == sym::KW__EXTERN && self.sym(&n) == Some(Sym::Export) {
+                if k == sym::KW__EXTERN && matches!(self.sym(&n), Some(Sym::Export(_))) {
                     Link::UExtern(n)
                 } else {
                     Link::UImport(n)
@@ -786,6 +752,11 @@ impl Prs<'_> {
             let d = self.decl_type(base, true, false)?;
             let Some(name) = d.name else {
                 return Ok(());
+            };
+            // `extern` of a name that is an exported label binds to it (PrsStmt.HC:237-241).
+            let link = match self.sym(&name) {
+                Some(Sym::Export(_)) if link == Link::Extern => Link::UExtern(name.clone()),
+                _ => link.clone(),
             };
             if self.is_op(b'(') {
                 let f = self.fun_join(d.ty, Some(name), flags, link.clone())?;
@@ -1231,6 +1202,9 @@ mod tests {
     #[test]
     fn functions_and_linkage() {
         let mut p = with("");
+        p.syms
+            .load_opcodes(b"ASM_KEYWORD DU8 77; OPCODE NOP 0x90;")
+            .unwrap();
         parse(
             &mut p,
             "asm {EXP_SYM:: DU8 0; @@1: NOP}\n\

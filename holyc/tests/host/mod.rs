@@ -3,12 +3,12 @@
 //! handler that turns a fault in generated code into the end of the program, and the
 //! mock kernel functions.
 use holyc::enc::{self, Enc, Rm, To};
-use holyc::prs::Prs;
+use holyc::prs::{Prs, Shared};
 use holyc::run::{Back, Host};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -30,6 +30,8 @@ static ABORTED: AtomicBool = AtomicBool::new(false);
 static ENTRY: AtomicU64 = AtomicU64::new(0);
 static ABORT: AtomicU64 = AtomicU64::new(0);
 static REGION: AtomicU64 = AtomicU64::new(0);
+/// Bytes of the region handed out. Nothing is freed.
+static USED: AtomicUsize = AtomicUsize::new(STUBS);
 
 /// The root of the extracted source, if present.
 pub fn root() -> Option<PathBuf> {
@@ -218,6 +220,13 @@ fn data(_: &[u8]) -> Option<u64> {
     None
 }
 
+fn alloc(size: usize, _task: bool) -> Option<u64> {
+    let start = (USED.load(Ordering::SeqCst) + 7) & !7;
+    let end = start.checked_add(size).filter(|&e| e <= HEAP)?;
+    USED.store(end, Ordering::SeqCst);
+    Some(REGION.load(Ordering::SeqCst) + start as u64)
+}
+
 /// HolyC code does not probe the stack, and Windows commits it one guard page at a
 /// time, so the pages are touched first.
 #[inline(never)]
@@ -315,14 +324,15 @@ pub fn system(root: &Path) -> Prs<'static> {
     // SAFETY: the handler only touches the context of faults inside the region.
     unsafe { AddVectoredExceptionHandler(1, on_fault) };
     let host = Host {
-        heap: (base + STUBS as u64) as *mut u8,
-        heap_len: HEAP - STUBS,
+        alloc,
         fun,
         data,
         call,
         fs,
         trap: trap as Mock as usize as u64,
         abort,
+        except: None,
+        answer: None,
     };
     let root2 = root.to_path_buf();
     let mut p = Prs::new(
@@ -334,7 +344,7 @@ pub fn system(root: &Path) -> Prs<'static> {
     );
     let ops = std::fs::read(root.join("Compiler/OpCodes.DD")).unwrap();
     p.syms.load_opcodes(&ops).unwrap();
-    p.back = Some(Box::new(Back::new(host).expect("helper routines")));
+    p.back = Some(Shared::new(Back::new(host).expect("helper routines")));
     let start = "public extern I8i Option(I64i num,I8i val);\nOption(0,0);\n\
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\

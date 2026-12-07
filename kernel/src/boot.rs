@@ -4,6 +4,7 @@ use crate::log;
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::runtime::{self, Time};
 use uefi::table::cfg::ConfigTableEntry;
 
@@ -34,6 +35,11 @@ pub struct BootInfo {
     pub time: Option<Time>,
     /// One page below 1 MB for starting other cores (the original uses 0x97000, `Kernel/MultiProc.HC:283`).
     pub low_page: u64,
+    /// `\Test.HC` of the boot volume, if it is there: HolyC text the kernel runs once the
+    /// compiler is up, which is how the tests feed it programs.
+    pub test: Option<&'static [u8]>,
+    /// `TempleOS.IMG` of the boot volume: the RedSea image that becomes the RAM disk.
+    pub image: Option<&'static mut [u8]>,
 }
 
 impl BootInfo {
@@ -133,6 +139,31 @@ fn acpi_rsdp() -> Result<u64, &'static str> {
         .ok_or("no ACPI root pointer with a signature")
 }
 
+/// The content of a file in the root directory of the volume the kernel was started
+/// from, in pages of its own that stay allocated. `None` if the file is missing or
+/// cannot be read.
+fn load(name: &uefi::CStr16) -> Option<&'static mut [u8]> {
+    let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
+    let mut root = fs.open_volume().ok()?;
+    let file = root.open(name, FileMode::Read, FileAttribute::empty());
+    let mut file = file.ok()?.into_regular_file()?;
+    file.set_position(RegularFile::END_OF_FILE).ok()?;
+    let size = usize::try_from(file.get_position().ok()?).ok()?;
+    file.set_position(0).ok()?;
+    let pages = size.div_ceil(PAGE as usize).max(1);
+    let mem = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages).ok()?;
+    // SAFETY: the pages were just allocated for this, are writable and are never freed.
+    let buf = unsafe { core::slice::from_raw_parts_mut(mem.as_ptr(), size) };
+    let mut done = 0;
+    while done < size {
+        match file.read(&mut buf[done..]) {
+            Ok(n) if n > 0 => done += n,
+            _ => return None,
+        }
+    }
+    Some(buf)
+}
+
 /// Collects the boot information and leaves boot services.
 /// After an `Ok` nothing may call boot services or the firmware console.
 pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
@@ -146,6 +177,8 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     if low_page + PAGE > MB {
         return Err("firmware ignored the 1 MB limit");
     }
+    let test = load(uefi::cstr16!("Test.HC")).map(|b| &*b);
+    let image = load(uefi::cstr16!("TempleOS.IMG"));
 
     // SAFETY: no protocol, pool allocation or other boot-services reference is alive here.
     // The map lives in a LOADER_DATA pool block, which the firmware never reclaims.
@@ -178,5 +211,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         acpi_rsdp,
         time,
         low_page,
+        test,
+        image,
     })
 }

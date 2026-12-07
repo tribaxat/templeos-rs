@@ -11,24 +11,33 @@ use alloc::collections::BTreeMap;
 /// What the back end needs from the system it runs on. Filled in by the host test
 /// support, and by the kernel in step 4.2.
 pub struct Host {
-    /// The code heap: readable, writable and executable, owned by the back end.
-    pub heap: *mut u8,
-    pub heap_len: usize,
+    /// Allocates readable, writable and executable memory in the code heap, aligned to 8.
+    /// `task` memory belongs to the task that compiles and dies with it; the rest lives
+    /// as long as the system. All of it lies within 2 GB.
+    pub alloc: fn(size: usize, task: bool) -> Option<u64>,
     /// A kernel function by name: the address of an `extern "win64" fn(args: *const i64)
     /// -> i64` that gets a pointer to the HolyC argument slots. F64 values are bits.
     pub fun: fn(&[u8]) -> Option<u64>,
-    /// A kernel global variable by name.
+    /// A kernel global variable by name. It may lie anywhere; code reaches it through
+    /// a cell that holds its address.
     pub data: fn(&[u8]) -> Option<u64>,
     /// Calls code at an address with no arguments and returns RAX, or `None` when the
     /// program was ended by `abort`.
     pub call: fn(u64) -> Option<i64>,
-    /// The cell that holds the current task pointer (`Fs`). Within 2 GB of the heap.
+    /// The cell that holds the current task pointer (`Fs`), within 2 GB of the heap.
+    /// 0 where the FS segment base is the task, as in the kernel.
     pub fs: u64,
     /// A function as for `fun` that records the name of an unbound function, its argument.
     pub trap: u64,
     /// Code that ends the program: the innermost `call` returns `None`. Within 2 GB
-    /// of the heap.
+    /// of the heap. 0 where `trap` does not return.
     pub abort: u64,
+    /// `SysTry`, `SysUntry` and `throw` with the HolyC convention, where the system has
+    /// them. Without them the back end writes its own (`Back::except`).
+    pub except: Option<[u64; 3]>,
+    /// Called after a top-level statement ran, with its result and raw type
+    /// (`Fs->answer`, Kernel/KTask.HC:343-348).
+    pub answer: Option<fn(i64, u8)>,
 }
 
 /// The error of a statement whose program ended in `abort`.
@@ -36,9 +45,10 @@ pub const ENDED: &str = "Program ended ";
 
 pub struct Back {
     pub host: Host,
-    used: usize,
     pub funs: BTreeMap<FunId, u64>,
     pub glbls: BTreeMap<GlblId, u64>,
+    /// Kernel globals: the cell that holds the address of each.
+    pub far: BTreeMap<GlblId, u64>,
     pub statics: BTreeMap<(FunId, usize), u64>,
     pub dfts: BTreeMap<(FunId, usize), i64>,
     /// Member metadata values by class, member and entry, computed when the class is
@@ -53,6 +63,8 @@ pub struct Back {
     except: Option<Except>,
     /// The thunk to `Host::trap`, made once.
     trap_thunk: u64,
+    /// The stubs unbound functions run.
+    traps: alloc::collections::BTreeSet<u64>,
     /// A cell holding the address of `throw`, for services that raise an exception.
     throw_cell: u64,
     /// Compiler services; boxed so the address the thunks hold stays put.
@@ -88,9 +100,9 @@ impl Back {
     pub fn new(host: Host) -> Option<Self> {
         let mut b = Back {
             host,
-            used: 0,
             funs: BTreeMap::new(),
             glbls: BTreeMap::new(),
+            far: BTreeMap::new(),
             statics: BTreeMap::new(),
             dfts: BTreeMap::new(),
             meta: BTreeMap::new(),
@@ -99,6 +111,7 @@ impl Back {
             fmod: 0,
             except: None,
             trap_thunk: 0,
+            traps: Default::default(),
             throw_cell: 0,
             svc: alloc::boxed::Box::default(),
         };
@@ -150,38 +163,30 @@ impl Back {
         self.place(&mut e).ok()
     }
 
-    /// Allocates `size` bytes in the code heap, aligned to 8. The allocator only
-    /// moves forward; the kernel's code heap replaces it in phase 4.
+    /// Allocates `size` bytes of the code heap that live as long as the system.
     pub fn alloc(&mut self, size: usize) -> Option<u64> {
-        let start = self.used.checked_add(7)? & !7;
-        let end = start.checked_add(size)?;
-        if end > self.host.heap_len {
-            return None;
-        }
-        self.used = end;
-        Some(self.host.heap as u64 + start as u64)
+        (self.host.alloc)(size, false)
     }
 
-    /// Copies bytes into the code heap at an address `alloc` returned.
+    /// Copies bytes to an address `Host::alloc` returned.
     pub fn write(&mut self, addr: u64, bytes: &[u8]) {
-        let base = self.host.heap as u64;
-        let ok =
-            addr >= base && (addr - base) as usize + bytes.len() <= self.used && !bytes.is_empty();
-        if ok {
-            // SAFETY: the range lies inside the part of the heap that `alloc` handed out;
-            // the host guarantees the region is writable memory owned by the back end.
-            unsafe {
-                core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
-            }
+        if addr != 0 {
+            // SAFETY: the callers pass an allocation of at least `bytes.len()` bytes.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) }
         }
     }
 
-    /// Places finished code in the heap and returns its address.
-    pub fn place(&mut self, e: &mut Enc) -> Result<u64, &'static str> {
-        let addr = self.alloc(e.buf.len()).ok_or("Out of code heap ")?;
+    /// Places finished code in the heap and returns its address. `task` code belongs
+    /// to the compiling task: functions and statements. Thunks and helpers do not.
+    pub fn place_in(&mut self, e: &mut Enc, task: bool) -> Result<u64, &'static str> {
+        let addr = (self.host.alloc)(e.buf.len(), task).ok_or("Out of code heap ")?;
         let code = e.finish(addr).ok_or("Jump out of range ")?.to_vec();
         self.write(addr, &code);
         Ok(addr)
+    }
+
+    pub fn place(&mut self, e: &mut Enc) -> Result<u64, &'static str> {
+        self.place_in(e, false)
     }
 
     /// The call slot of a function name. A new slot holds the kernel's function of
@@ -191,18 +196,53 @@ impl Back {
             return Ok(s);
         }
         let svc = crate::svc::FUNS.iter().find(|s| s.0.as_bytes() == name);
-        let target = match (svc, (self.host.fun)(name)) {
-            (Some(s), _) => {
+        // The kernel's own function wins over the compiler's stand-in for it.
+        let target = match ((self.host.fun)(name), svc) {
+            (Some(f), _) => self.thunk(f, pop, None)?,
+            (None, Some(s)) => {
                 let ctx = &mut *self.svc as *mut crate::svc::Svc as u64;
                 self.thunk(s.1 as usize as u64, pop, Some(ctx))?
             }
-            (None, Some(f)) => self.thunk(f, pop, None)?,
             (None, None) => self.trap(name)?,
         };
         let s = self.alloc(8).ok_or("Out of code heap ")?;
         self.write(s, &target.to_le_bytes());
         self.slots.insert(f, s);
         Ok(s)
+    }
+
+    /// The code of function `f`: its own, or the kernel function it is bound to. `None`
+    /// for a function that is declared and not there.
+    pub fn fun_addr(&self, f: FunId) -> Option<u64> {
+        if let Some(&a) = self.funs.get(&f) {
+            return Some(a);
+        }
+        let s = *self.slots.get(&f)?;
+        // SAFETY: a slot is eight bytes this back end allocated and wrote.
+        let a = unsafe { (s as *const u64).read() };
+        (!self.traps.contains(&a)).then_some(a)
+    }
+
+    /// Gives the services the shared state, which they reach through pointers while
+    /// generated code runs.
+    pub fn enter(&mut self, syms: &crate::sym::Syms) {
+        self.svc.syms = syms as *const _ as *mut _;
+        self.svc.back = self as *mut Back;
+    }
+
+    /// `Svc::publish` with the state it needs.
+    pub fn publish(
+        &mut self,
+        syms: &crate::sym::Syms,
+        name: &[u8],
+        sym: &crate::sym::Sym,
+        addr: u64,
+    ) {
+        self.enter(syms);
+        let svc: *mut crate::svc::Svc = &mut *self.svc;
+        // SAFETY: the services are a heap object of their own; they reach the back end
+        // through the pointer `enter` stored, and `self` is not used during the call.
+        unsafe { (*svc).publish(name, sym, addr) }
     }
 
     /// Points the slot of function `f` at `addr`.
@@ -270,21 +310,25 @@ impl Back {
         e.lea(enc::RAX, Rm::Rip(To::Label(l)));
         e.push(enc::RAX);
         e.call(To::Abs(trap));
-        e.jmp(To::Abs(self.host.abort));
+        match self.host.abort {
+            0 => e.byte(&[0xCC]), // the trap threw
+            a => e.jmp(To::Abs(a)),
+        }
         e.place(l);
         e.byte(name);
         e.byte(&[0]);
-        self.place(&mut e)
+        let a = self.place(&mut e)?;
+        self.traps.insert(a);
+        Ok(a)
     }
 
     pub fn call(&mut self, addr: u64) -> Result<i64, &'static str> {
         let call = self.host.call;
-        self.svc.back = self as *mut Back;
         match call(addr) {
             Some(v) => Ok(v),
             None => {
                 // An ended program leaves its try frames behind.
-                if let Some(e) = self.except {
+                if let Some(e) = self.except.filter(|e| e.top != 0) {
                     self.write(e.top, &[0; 8]);
                 }
                 Err(ENDED)
@@ -301,6 +345,17 @@ impl Back {
     pub fn except(&mut self, ch: i32, catch: i32) -> Result<Except, &'static str> {
         if let Some(e) = self.except {
             return Ok(e);
+        }
+        if let Some([sys_try, sys_untry, throw]) = self.host.except {
+            let x = Except {
+                sys_try,
+                sys_untry,
+                throw,
+                top: 0,
+            };
+            self.except = Some(x);
+            self.write(self.throw_cell, &throw.to_le_bytes());
+            return Ok(x);
         }
         const FRAMES: usize = 4096;
         const SAVED: [u8; 8] = [
@@ -397,31 +452,19 @@ pub struct Except {
 impl Prs<'_> {
     /// Compiles and runs top-level statements that have just been parsed.
     pub(crate) fn exec(&mut self, stmts: &[Stmt]) -> R<()> {
-        let Some(mut b) = self.back.take() else {
+        let Some(mut b) = self.back.clone() else {
             return Ok(());
         };
-        let r = Gen::top(self, &mut b, stmts);
-        self.back = Some(b);
-        self.apply_defines();
-        r
-    }
-
-    /// Defines that running code made go into the symbol table (Kernel/KDefine.HC).
-    fn apply_defines(&mut self) {
-        if let Some(b) = &mut self.back {
-            for (name, text) in core::mem::take(&mut b.svc.defs) {
-                self.syms.add(name, crate::sym::Sym::Define(text));
-            }
+        if let Some(v) = Gen::top(self, &mut b, stmts)? {
+            self.res = v;
         }
+        Ok(())
     }
 
     /// The value of an expression the parser needs, found by running it.
     pub(crate) fn run_expr(&mut self, e: &crate::ast::Expr) -> Option<R<crate::exp::Val>> {
-        let mut b = self.back.take()?;
-        let r = Gen::eval(self, &mut b, e);
-        self.back = Some(b);
-        self.apply_defines();
-        Some(r)
+        let mut b = self.back.clone()?;
+        Some(Gen::eval(self, &mut b, e))
     }
 
     /// `#exe{}` with a back end (PrsStmt.HC:805-840): its statements run as they are

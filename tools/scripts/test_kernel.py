@@ -20,11 +20,15 @@ BRING_UP = ['TempleOS kernel started', 'serial log ready', 'frame buffer: ', 'me
             'ref cr0=80000031', 'fault 0x03 ', 'continued after breakpoint', ' checked, 0 bad', 'byte at top of RAM',
             ': true', 'byte in frame buffer', ': true', 'TempleOS kernel', 'heap: code pool ',
             'the freed block is used again: true', 'ACPI: ', 'time stamp counter: ', 'tick started']
-# Steps 3.10 to 3.13: tasks, exceptions, messages and the prompt. The test types KEYS.
-KEYS = 'Abc 1x\b2!\nhalt\n'
+# Steps 3.10 to 3.13 and 4.2 to 4.5: tasks, exceptions, messages, the RAM disk, the compiler and the prompt,
+# which compiles and runs what the test types: a function, a call of it with a typing mistake corrected, and
+# a line that does not compile.
+KEYS = 'I64 F(I64 n) {return n*7;}\n"%d\\n",F(5x\b6);\nAbc!\nhalt\n'
 TASKS = ['Adam task ready', 'tick: ', 'ababab', 'tasks: two tasks took turns', 'sleep: 50 ms took 5',
          'tasks: dead tasks freed: true', 'except: caught true TestExc', 'except: nested true Outer',
-         'except: divide true DivZero', 'msg: code 1 with 1 and 2', 'keyboard ready', '> Abc 1x\b2!', '> halt', 'halted']
+         'except: divide true DivZero', 'msg: code 1 with 1 and 2', 'compiler ready', 'keyboard ready',
+         '> I64 F(I64 n) {return n*7;}', '> "%d\\n",F(5x\b6);', '392', '> Abc!', 'Undefined identifier',
+         '> halt', 'halted']
 # KERNEL_FAULT value: start of the expected dump. cs and ss prove that the stub left the frame aligned.
 FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault 0x06 err=0x0 ',
           'gp': 'fault 0x0d err=0x0 ', 'df': 'fault 0x08 err=0x0 '}
@@ -71,9 +75,10 @@ def boot(name, qemu_args, fault, steps=None):
         check(name, log, steps)
     else:
         check(name, log, BRING_UP + TASKS)
-        # QEMU's emulated timer loses ticks on a Windows host (28 to 76 of 100 were seen), so only
-        # the hardware-assisted machine must count every one. No machine may count too many.
-        number(name, log, r'tick: (\d+) jiffies in 100 ms', 99 if 'whpx' in qemu_args else 10, 101)
+        # QEMU's emulated timer loses ticks on a Windows host (28 to 76 of 100 were seen, and 6 right
+        # after the firmware read the 55 MB RAM disk image), so only the hardware-assisted machine must
+        # count every one. No machine may count too many, and every machine must tick.
+        number(name, log, r'tick: (\d+) jiffies in 100 ms', 99 if 'whpx' in qemu_args else 2, 101)
         number(name, log, r'sleep: 50 ms took (\d+) jiffies', 50, 52)
     print(f'ok   {name}')
     return log

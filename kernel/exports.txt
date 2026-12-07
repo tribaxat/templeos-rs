@@ -1,0 +1,380 @@
+# Kernel functions and global variables that HolyC code can reach, by their names in
+# Kernel/KernelB.HH, Kernel/KernelC.HH and Compiler/CompilerB.HH. hcbindgen turns this
+# list into kernel/src/exports.rs (tools/scripts/gen.sh); each function is implemented
+# under kernel/src/api. A line "name = place" gives the Rust place of a global that is
+# not a static called "name" in api.
+
+# Output
+PutChars
+PutS
+Print
+PrintErr
+PrintWarn
+IsRaw
+
+# Heap
+MAlloc
+CAlloc
+Free
+MSize
+MSize2
+MHeapCtrl
+MAllocIdent
+AMAlloc
+ACAlloc
+StrNew
+AStrNew
+HeapCtrlInit
+HeapCtrlDel
+
+# Memory and strings
+MemCpy
+MemSet
+MemSetU16
+MemSetU32
+MemCmp
+StrCpy
+StrCmp
+StrICmp
+StrNCmp
+StrNICmp
+StrMatch
+StrIMatch
+StrFind
+StrOcc
+StrLastOcc
+StrFirstRem
+StrLastRem
+StrUtil
+MStrUtil
+LstSub
+LstMatch
+ScanFlags
+StrPrintFlags
+StrPrintJoin
+StrPrint
+CatPrint
+MStrPrint
+Str2I64
+Str2F64
+Str2Date
+StrScan
+
+# Queues, vectors, FIFOs
+LinkedLstCnt
+LinkedLstDel
+QueCnt
+QueDel
+QueVectU8New
+QueVectU8Put
+QueVectU8Del
+QueVectU8Get
+FifoU8New
+FifoU8Del
+FifoU8Ins
+FifoU8Rem
+FifoU8Peek
+FifoU8Flush
+FifoU8Cnt
+FifoI64New
+FifoI64Del
+FifoI64Ins
+FifoI64Rem
+FifoI64Peek
+FifoI64Flush
+FifoI64Cnt
+
+# Hash tables
+HashStr
+HashSingleTableFind
+HashBucketFind
+HashAdd
+HashRemDel
+HashTypeNum
+HashVal
+HashTableNew
+HashDel
+HashTableDel
+HashTablePurge
+HashGenericAdd
+FramePtr
+FramePtrAdd
+FramePtrSet
+FramePtrDel
+HashFind
+DefineLoad
+DefineLstLoad
+DefinePrint
+Define
+DefineSub
+DefineCnt
+DefineMatch
+
+# Maths
+Pow10
+Log10
+Log2
+Ln
+Exp
+Round
+Floor
+Ceil
+Trunc
+Sign
+Arg
+Clamp
+Min
+Max
+Pow
+Sqr
+Pow10I64
+FloorI64
+CeilI64
+RoundI64
+FloorU64
+CeilU64
+ClampI64
+ClampU64
+RandI16
+RandU16
+RandI32
+RandU32
+RandI64
+RandU64
+Rand
+Seed
+D3Norm
+D3NormSqr
+D3Dist
+D3DistSqr
+D3Dot
+D3Cross
+D3Add
+D3Sub
+D3Mul
+D3Div
+D3Zero
+D3Copy
+D3Equ
+D3AddEqu
+D3SubEqu
+D3MulEqu
+D3DivEqu
+D3Unit
+BEqu
+LBEqu
+BFieldExtU32
+BFieldOrU32
+BCnt
+
+# Dates
+Date2Struct
+Struct2Date
+Now
+YearStartDate
+DayOfWeek
+FirstDayOfMon
+LastDayOfMon
+FirstDayOfYear
+LastDayOfYear
+
+# Sorting and calls
+QSortI64
+QSort
+Call
+
+# Keyboard tables
+ScanCode2Char
+Char2ScanCode
+
+# Tasks
+Yield
+Sleep
+SleepUntil
+Spawn
+Exit
+Kill
+Suspend
+TaskValidate
+PutExcept
+
+# Drives, directories, files
+BlkRead
+BlkWrite
+BlkDevDel
+BlkDevNextFreeSlot
+Let2BlkDev
+FBlkRead
+FBlkWrite
+FClose
+FOpen
+Clus2Blk
+ClusNumNext
+ClusRead
+ClusWrite
+ClusBlkRead
+ClusBlkWrite
+ClusAlloc
+CopySingle
+Del
+DirEntryDel
+DirNew
+DirTreeDel
+Cd
+DirMk
+IsDir
+DirContextDel
+DirContextNew
+Drv
+Drv2Let
+DrvIsWritable
+DrvMakeFreeSlot
+DrvNextFreeLet
+DrvTextAttrGet
+DskChg
+Let2BlkDevType
+Let2Drv
+Let2Let
+FileRead
+FileWrite
+FileFind
+FilesFind
+Cd2DirEntry
+DirCur
+DirFile
+DirNameAbs
+ExtDft
+ExtChg
+FileAttr
+FileExtDot
+FileExtRem
+FileNameAbs
+FileNameChk
+FilesFindMatch
+IsDotC
+IsDotZ
+RedSeaFreeClus
+CompressBuf
+ExpandBuf
+ToggleZorNotZ
+DrvUnlock
+DrvLock
+BlkDevLock
+BlkDevUnlock
+DrvChk
+BlkDevChk
+
+# Jobs, messages, command line
+TaskExe
+TaskText
+TaskMsg
+JobResScan
+JobResGet
+JobDel
+TaskWait
+PostMsg
+PostMsgWait
+Msg
+JobsHndlr
+PopUp
+PopUpPrint
+Adam
+AdamLog
+AdamErr
+XTalk
+XTalkWait
+XTalkStr
+XTalkStrWait
+InStr
+In
+SrvCmdLine
+UserCmdLine
+SrvTaskCont
+User
+ExePutS
+ExePrint
+ExePutS2
+ExePrint2
+FlushMsgs
+ScanMsg
+GetMsg
+GetKey
+GetChar
+ScanKey
+ScanChar
+GetS
+GetStr
+CallExtStr
+BirthWait
+DeathWait
+TaskKillDying
+TaskRstAwaitingMsg
+PutKey
+
+# Global variables
+blkdev
+fp_getstr2
+sys_winmgr_task
+cnts = crate::timer::CNTS.0
+dev = crate::cpu::DEV
+text = crate::console::TEXT
+kbd = crate::kbd::KBD.0
+adam_task = crate::task::ADAM
+sys_focus_task = crate::kbd::SYS_FOCUS_TASK
+sys_semas = crate::task::SYS_SEMAS
+cpu_structs = crate::task::CPU0
+sys_code_bp
+sys_data_bp = crate::mem::DATA_BP
+local_time_offset
+mp_cnt
+sys_run_level
+sys_boot_src
+mem_boot_base
+sys_pci_busses
+sys_compile_time
+mem_page_size
+mem_heap_base
+mem_heap_limit
+mem_mapped_space
+mem_physical_space
+ext
+rev_bits_table
+set_bits_table
+sys_progresses
+progress1 = api::sys_progresses[0].val
+progress1_max = api::sys_progresses[0].max
+progress1_t0 = api::sys_progresses[0].t0
+progress1_tf = api::sys_progresses[0].tf
+progress1_desc = api::sys_progresses[0].desc
+progress2 = api::sys_progresses[1].val
+progress2_max = api::sys_progresses[1].max
+progress2_t0 = api::sys_progresses[1].t0
+progress2_tf = api::sys_progresses[1].tf
+progress2_desc = api::sys_progresses[1].desc
+progress3 = api::sys_progresses[2].val
+progress3_max = api::sys_progresses[2].max
+progress3_t0 = api::sys_progresses[2].t0
+progress3_tf = api::sys_progresses[2].tf
+progress3_desc = api::sys_progresses[2].desc
+progress4 = api::sys_progresses[3].val
+progress4_max = api::sys_progresses[3].max
+progress4_t0 = api::sys_progresses[3].t0
+progress4_tf = api::sys_progresses[3].tf
+progress4_desc = api::sys_progresses[3].desc
+char_bmp_alpha = klib::str::CHAR_BMP_ALPHA
+char_bmp_alpha_numeric = klib::str::CHAR_BMP_ALPHA_NUMERIC
+char_bmp_alpha_numeric_no_at = klib::str::CHAR_BMP_ALPHA_NUMERIC_NO_AT
+char_bmp_word = klib::str::CHAR_BMP_WORD
+char_bmp_filename = klib::str::CHAR_BMP_FILENAME
+char_bmp_dec_numeric = klib::str::CHAR_BMP_DEC_NUMERIC
+char_bmp_hex_numeric = klib::str::CHAR_BMP_HEX_NUMERIC
+char_bmp_white_space = klib::str::CHAR_BMP_WHITE_SPACE
+char_bmp_non_eol_white_space = klib::str::CHAR_BMP_NON_EOL_WHITE_SPACE
+char_bmp_zero_cr_nl_cursor = klib::str::CHAR_BMP_ZERO_CR_NL_CURSOR
+char_bmp_zero_tab_cr_nl_cursor = klib::str::CHAR_BMP_ZERO_TAB_CR_NL_CURSOR
+char_bmp_zero_tab_cr_nl_cursor_dollar = klib::str::CHAR_BMP_ZERO_TAB_CR_NL_CURSOR_DOLLAR
+char_bmp_macro = klib::str::CHAR_BMP_MACRO
+char_bmp_printable = klib::str::CHAR_BMP_PRINTABLE
+char_bmp_displayable = klib::str::CHAR_BMP_DISPLAYABLE
+char_bmp_safe_dollar = klib::str::CHAR_BMP_SAFE_DOLLAR
+char_bmp_non_eol = klib::str::CHAR_BMP_NON_EOL

@@ -236,6 +236,12 @@ impl Prs<'_> {
                 return self.mods(e, inc);
             }
             Tok::Ident(n) => {
+                if self.asm && (self.aotc.has(&n) || self.local(&n).is_some()) {
+                    // A label or import of the block hides other symbols; a local
+                    // variable is its frame offset and takes no index (PrsExp.HC:784-793).
+                    self.advance()?;
+                    return self.maybe_mods(Expr::Var(n), inc);
+                }
                 if self.local(&n).is_some() {
                     self.advance()?;
                     return self.mods(Expr::Var(n), inc);
@@ -250,7 +256,7 @@ impl Prs<'_> {
                         let e = self.call(f, false)?;
                         return self.mods(e, inc);
                     }
-                    Some(Sym::Export) => Expr::Var(n),
+                    Some(Sym::Export(_)) => Expr::Var(n),
                     None if self.asm => Expr::Var(n),
                     Some(Sym::Class(c)) => {
                         let e = self.offset_of(sym::Ty { class: c, stars: 0 })?;
@@ -560,7 +566,7 @@ impl Prs<'_> {
         }
     }
 
-    fn bin(&self, op: u16, a: Val, b: Val) -> Option<Val> {
+    pub(crate) fn bin(&self, op: u16, a: Val, b: Val) -> Option<Val> {
         let c = |x: u8| u16::from(x);
         let flag = |t: bool| Some(Val::I(t.into()));
         match op {
