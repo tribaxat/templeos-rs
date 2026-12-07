@@ -303,6 +303,25 @@ impl Svc {
         e as *mut T
     }
 
+    /// The `CDbgInfo` of function `f`, made from the table the back end kept, or NULL.
+    fn dbg_info(&mut self, f: crate::sym::FunId) -> *mut klib::hc::CDbgInfo {
+        // SAFETY: `back` is set while code is compiled or runs.
+        let Some(b) = (unsafe { self.back.as_mut() }) else {
+            return core::ptr::null_mut();
+        };
+        let Some((first, last, body)) = b.dbg.remove(&f) else {
+            return core::ptr::null_mut();
+        };
+        let mut v = alloc::vec![first, last];
+        v.extend(body);
+        let Some(p) = (b.host.alloc)(v.len() * 4, true) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: the block was just allocated with room for `v`.
+        unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), p as *mut u32, v.len()) };
+        p as *mut klib::hc::CDbgInfo
+    }
+
     /// A NUL-terminated copy of `text` in the task's code heap, or NULL.
     fn cstr(&mut self, text: &[u8]) -> *mut u8 {
         // SAFETY: `back` is set while code is compiled or runs.
@@ -358,8 +377,11 @@ impl Svc {
                     }
                     (*h).exe_addr = addr as *mut u8;
                     (*h).arg_cnt = fun.arg_cnt as u32;
+                    // The locals' area below RBP, negative (PrsStmt.HC:170).
+                    (*h).size = fun.size & !7;
                     (*h).return_class = self.class(fun.ret.class, fun.ret.stars);
                     (*h).src_link = self.cstr(&fun.src);
+                    (*h).dbg_info = self.dbg_info(*f);
                     klib::hash::hash_add(h, table);
                     if let Some(f) = self.back.as_ref().and_then(|b| b.host.last_fun) {
                         f(h as u64);

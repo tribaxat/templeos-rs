@@ -5,8 +5,8 @@
 use crate::{apic, console, log, serial, task};
 use core::arch::{asm, global_asm, naked_asm};
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, Ordering};
-use klib::hc::{CCPU, CDevGlbls, CTask};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use klib::hc::{CCPU, CDevGlbls, CTask, I_DBG};
 use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, FS, GS, SS, Segment};
 use x86_64::instructions::tables::{lgdt, lidt, load_tss};
@@ -126,13 +126,26 @@ extern "C" fn fault_common() {
     )
 }
 
-/// Every vector arrives here. An exception prints the register dump and halts, except the
-/// breakpoint, which returns, and the divide fault, which throws as `IntDivZero` does
-/// (`KInts.HC:150`). The other vectors call their handler, if any, and acknowledge the
-/// interrupt, which is all `IntNop` does (`KInts.HC:143`).
-extern "sysv64" fn interrupt(r: &Regs) {
+/// Every vector arrives here. `INT I_DBG` and an exception in HolyC code enter the
+/// debugger in the running task (`debug`). A divide fault throws as `IntDivZero` does
+/// (`KInts.HC:150`). Any other exception prints the register dump and halts, except the
+/// breakpoint, which returns. The other vectors call their handler, if any, and
+/// acknowledge the interrupt, which is all `IntNop` does (`KInts.HC:143`).
+extern "sysv64" fn interrupt(r: &mut Regs) {
     static DUMPING: AtomicBool = AtomicBool::new(false);
-    if r.vector >= 0x20 {
+    let (lo, hi) = crate::mem::image();
+    let in_holyc = !(lo..hi).contains(&r.rip);
+    // A breakpoint or a single step stops where it was asked to, Rust code included.
+    let stop = matches!(r.vector, 1 | 3) || r.vector == I_DBG as u64;
+    if task::started()
+        && !DUMPING.load(Ordering::Relaxed)
+        && (stop || r.vector < 0x20 && r.vector != 8 && r.vector != 0 && in_holyc)
+    {
+        return debug(r);
+    }
+    // `INT I_DBG` that cannot enter the debugger dumps and halts below.
+    if r.vector >= 0x20 && r.vector != I_DBG as u64 {
+        IRQ_RIP.store(r.rip, Ordering::Relaxed);
         // SAFETY: the table is written only by `set_handler`, with interrupts off.
         // The vector comes from the stubs, so it is below 256.
         let slot = (&raw const HANDLERS).cast::<Option<fn()>>();
@@ -151,7 +164,8 @@ extern "sysv64" fn interrupt(r: &Regs) {
         task::throw(u64::from_le_bytes(*b"DivZero\0"));
     }
     // The screen gets the dump too, unless the fault is inside an earlier dump.
-    let out: &mut dyn Write = if DUMPING.swap(true, Ordering::Relaxed) {
+    let nested = DUMPING.swap(true, Ordering::Relaxed);
+    let out: &mut dyn Write = if nested {
         &mut serial::Serial
     } else {
         &mut console::Console
@@ -179,7 +193,8 @@ extern "sysv64" fn interrupt(r: &Regs) {
         r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15
     );
     // Decoding allocates; after the registers are out, a fault or hang in it costs nothing.
-    if let Some(ins) = crate::api::fault_ins(r.rip) {
+    // A fault inside an earlier dump does not decode again, which could fault again.
+    if let Some(ins) = (!nested).then(|| crate::api::fault_ins(r.rip)).flatten() {
         let ins = ins
             .iter()
             .map(|&c| if c == b'\t' { ' ' } else { c as char });
@@ -189,6 +204,75 @@ extern "sysv64" fn interrupt(r: &Regs) {
         halt();
     }
     DUMPING.store(false, Ordering::Relaxed);
+}
+
+/// `INT_FAULT` (`KInts.HC:61`): the registers go into the running task's `CTask`, where
+/// `Fault2` runs the debugger on the task's own stack and the debugger shows and changes
+/// them; the interrupt returns to what they hold then. The FPU state is kept by
+/// `fault_common`. A double fault, a fault in Rust code and a fault while dumping keep
+/// the dump of `interrupt`: the kernel's own state is not to be trusted there.
+fn debug(r: &mut Regs) {
+    let t = fs();
+    // SAFETY: `Fs` is the running task; its register members are plain data that the
+    // scheduler reads only when the task is switched out, which single-user mode stops.
+    unsafe {
+        (*t).rax = r.rax as i64;
+        (*t).rbx = r.rbx as i64;
+        (*t).rcx = r.rcx as i64;
+        (*t).rdx = r.rdx as i64;
+        (*t).rsi = r.rsi as i64;
+        (*t).rdi = r.rdi as i64;
+        (*t).rbp = r.rbp as i64;
+        (*t).r8 = r.r8 as i64;
+        (*t).r9 = r.r9 as i64;
+        (*t).r10 = r.r10 as i64;
+        (*t).r11 = r.r11 as i64;
+        (*t).r12 = r.r12 as i64;
+        (*t).r13 = r.r13 as i64;
+        (*t).r14 = r.r14 as i64;
+        (*t).r15 = r.r15 as i64;
+        (*t).rip = r.rip as i64;
+        (*t).rflags = r.rflags as i64;
+        (*t).rsp = r.rsp as i64;
+        (*t).fault_num = r.vector as i64;
+        (*t).fault_err_code = r.err as i64;
+    }
+    crate::api::fault2(r.vector as i64, r.err as i64);
+    // SAFETY: as above.
+    unsafe {
+        r.rax = (*t).rax as u64;
+        r.rbx = (*t).rbx as u64;
+        r.rcx = (*t).rcx as u64;
+        r.rdx = (*t).rdx as u64;
+        r.rsi = (*t).rsi as u64;
+        r.rdi = (*t).rdi as u64;
+        r.rbp = (*t).rbp as u64;
+        r.r8 = (*t).r8 as u64;
+        r.r9 = (*t).r9 as u64;
+        r.r10 = (*t).r10 as u64;
+        r.r11 = (*t).r11 as u64;
+        r.r12 = (*t).r12 as u64;
+        r.r13 = (*t).r13 as u64;
+        r.r14 = (*t).r14 as u64;
+        r.r15 = (*t).r15 as u64;
+        r.rip = (*t).rip as u64;
+        r.rflags = (*t).rflags as u64;
+        r.rsp = (*t).rsp as u64;
+    }
+}
+
+/// Where the interrupt being handled stopped the running task: what `<CTRL-ALT-d>` puts
+/// a breakpoint on (`keydev.ctrl_alt_ret_addr`, KeyDev.HC:144).
+static IRQ_RIP: AtomicU64 = AtomicU64::new(0);
+
+pub fn irq_rip() -> u64 {
+    IRQ_RIP.load(Ordering::Relaxed)
+}
+
+/// `INT I_DBG`, which `Panic` and `Dbg` raise to enter the debugger (KDbg.HC:640).
+pub fn int_dbg() {
+    // SAFETY: the vector's stub saves and restores every register.
+    unsafe { asm!("int {n}", n = const I_DBG) };
 }
 
 /// Makes `handler` run, with interrupts off, each time `vector` arrives.
@@ -204,14 +288,38 @@ pub fn set_handler(vector: u8, handler: fn()) {
     })
 }
 
-/// `IntEntrySet` (`KInts.HC:109`): points `vector` at `handler` through an interrupt gate
-/// (type 0x8E, `IDTET_IRQ`) on the 64-bit code segment.
+/// Points `vector` at `handler` on the 64-bit code segment through an interrupt gate
+/// (type 0x8E, `IDTET_IRQ`).
 pub fn set_gate(vector: u8, handler: u64, ist: u64) {
+    write_gate(vector, handler, ist, 0x8E);
+}
+
+/// `IntEntrySet` (`KInts.HC:109`): points `vector` at `handler` with gate type `ty`
+/// (`IDTET_IRQ` or `IDTET_TRAP`) and privilege `dpl`, and returns the old handler. The
+/// stack index of the old entry stays, so the double fault keeps its own stack.
+pub fn int_entry_set(vector: u8, handler: u64, ty: u8, dpl: u8) -> u64 {
+    // SAFETY: the entry is inside the static table.
+    let [lo, hi] = unsafe {
+        (&raw const IDT)
+            .cast::<[u64; 2]>()
+            .add(vector as usize)
+            .read()
+    };
+    write_gate(
+        vector,
+        handler,
+        lo >> 32 & 7,
+        0x80 | (ty & 0x1F) | (dpl & 3) << 5,
+    );
+    lo & 0xFFFF | (lo >> 48 & 0xFFFF) << 16 | hi << 32
+}
+
+fn write_gate(vector: u8, handler: u64, ist: u64, attr: u8) {
     let entry = [
         handler & 0xFFFF
             | (CS64 as u64) << 16
             | ist << 32
-            | 0x8E << 40
+            | (attr as u64) << 40
             | (handler >> 16 & 0xFFFF) << 48,
         handler >> 32,
     ];
@@ -271,6 +379,12 @@ fn table_pointer<T>(table: *const T) -> DescriptorTablePointer {
 /// Replaces the firmware's GDT and IDT with ours. Interrupts stay disabled.
 pub fn init() {
     interrupts::disable();
+    // SAFETY: CPUID exists on every x86-64 CPU; leaf 1 gives the CLFLUSH line size in
+    // 8-byte units (KMain.HC:7). Runs before other tasks exist.
+    unsafe {
+        crate::api::sys_cache_line_width =
+            i64::from(core::arch::x86_64::__cpuid(1).ebx >> 8 & 0xFF) * 8;
+    }
     // SAFETY: runs once on the boot core with interrupts off, so nothing else reads or writes
     // these statics. The tables are static, so they stay valid after they are loaded.
     // The selectors loaded below name the code, data and TSS descriptors written here.

@@ -75,6 +75,9 @@ pub enum Stmt {
     Fun(FunId),
     Glbl(GlblId),
     Class(ClassId),
+    /// The source line of the next statement of a block, or of its closing `}`, for the
+    /// function's line table (`CDbgInfo`, OptPass789A.HC:1075). Only inside functions.
+    Line(u32),
 }
 
 /// Text of an operator token, for printing.

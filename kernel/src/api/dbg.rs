@@ -2,8 +2,8 @@
 //! walks, pointer checks, dumps, `Break` and `throw`. `Dbg` and `Panic` dump and halt
 //! until the debugger of phase 5 (Track-F-TempleOS-On-UEFI.md 4.8).
 use super::strs::{format, puts};
-use super::{blkdev, s};
-use crate::{cpu, task, timer};
+use super::{Free, blkdev, s};
+use crate::{cpu, hc, task, timer};
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 use klib::hc::*;
@@ -72,6 +72,10 @@ pub fn TaskCaller(t: *mut CTask, num: i64, saved_context: bool) -> *mut u8 {
     // SAFETY: a valid task that is not running; its saved registers point into its stack.
     unsafe {
         if num == 0 {
+            // A task that yielded resumes at a `RET`; the return address is on its stack.
+            if (*t).rip != task::yield_ret() {
+                return (*t).rip as *mut u8;
+            }
             let rsp = (*t).rsp as *const *mut u8;
             return if on_stk(rsp.cast(), t) {
                 *rsp
@@ -81,6 +85,103 @@ pub fn TaskCaller(t: *mut CTask, num: i64, saved_context: bool) -> *mut u8 {
         }
         walk((*t).rbp as *const *const u8, num - 1, t)
     }
+}
+
+/// `StrPrintJoin` of a format the kernel writes.
+fn fmt(f: &core::ffi::CStr, argv: &[i64]) -> Vec<u8> {
+    format(
+        f.as_ptr().cast_mut().cast(),
+        argv.len() as i64,
+        argv.as_ptr(),
+    )
+}
+
+/// `CallerRep` (KDbg.HC:152): the return address above each frame from `rbp` up.
+pub fn CallerRep(rbp: *mut *mut u8, task: *mut CTask) {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    let mut rbp = if !rbp.is_null() {
+        rbp as *const *const u8
+    } else if task == cpu::fs() {
+        // SAFETY: read once; the thunk's frame of this call.
+        unsafe { FRAME }.wrapping_sub(2).cast()
+    } else {
+        // SAFETY: a task's saved register.
+        unsafe { (*task).rbp as *const *const u8 }
+    };
+    let mut out = b"CallerRep:\n".to_vec();
+    while on_stk(rbp.cast(), task) {
+        let ptr = rbp.wrapping_add(1);
+        // SAFETY: `rbp` and the word above it lie in the task's stack.
+        let (ret, next) = unsafe { (*ptr as i64, *rbp) };
+        out.extend(fmt(c"%08X:%08tX:%P\n", &[ptr as i64, ret, ret]));
+        if rbp as u64 >= next as u64 {
+            break;
+        }
+        rbp = next.cast();
+    }
+    puts(&out);
+}
+
+/// `StkRep` (KDbg.HC:104): 32 words of the stack, each named, the return addresses of
+/// frames in red.
+pub fn StkRep(task: *mut CTask) {
+    const LEN: usize = 32; // STK_REP_LEN
+    let task = if task.is_null() { cpu::fs() } else { task };
+    if !task::task_validate(task) {
+        return;
+    }
+    let mut my = [0i64; LEN];
+    // SAFETY: the running task's thunk frame, or a stopped task's saved registers; the
+    // words copied lie at the top of its stack, as in the original.
+    let (rsp, mut rbp, mut addr) = unsafe {
+        let (rsp, rbp) = if task == cpu::fs() {
+            let f = FRAME;
+            (f.wrapping_add(1), *f.wrapping_sub(2))
+        } else {
+            ((*task).rsp as *const i64, (*task).rbp)
+        };
+        core::ptr::copy_nonoverlapping(rsp, my.as_mut_ptr(), LEN);
+        let addr = if (*task).rip == task::yield_ret() {
+            *rsp
+        } else {
+            (*task).rip
+        };
+        (rsp, rbp, addr)
+    };
+    let fs = cpu::fs();
+    // SAFETY: `Fs` is the running task; its table is swapped so `%P` names the
+    // symbols of `task`, and put back below.
+    let old = unsafe {
+        let old = (*fs).hash_table;
+        (*fs).hash_table = (*task).hash_table;
+        old
+    };
+    let mut out = Vec::new();
+    for i in 0..LEN {
+        out.extend(fmt(
+            c"%08X [RSP+%04X]: %016X ",
+            &[rsp.wrapping_add(i) as i64, i as i64 * 8, my[i]],
+        ));
+        while on_stk(rbp as *const u8, task) {
+            let j = (rbp - rsp as i64) >> 3;
+            if j < 0 || j >= i as i64 {
+                break;
+            }
+            addr = my[j as usize + 1];
+            if rbp >= my[j as usize] {
+                break;
+            }
+            rbp = my[j as usize];
+        }
+        if my[i] == addr {
+            out.extend_from_slice(b"$RED$");
+        }
+        out.extend(fmt(c"%P$FG$\n", &[my[i]]));
+    }
+    out.push(b'\n');
+    // SAFETY: as above.
+    unsafe { (*fs).hash_table = old };
+    puts(&out);
 }
 
 pub fn ChkPtr(p: *mut u8) -> bool {
@@ -179,19 +280,509 @@ pub fn D(addr: *mut u8, cnt: i64, show_offset: bool) {
 }
 
 pub fn Panic(msg: *mut u8, msg_num: i64, panic: bool) {
-    // SAFETY: plain stores into `dbg`.
-    unsafe {
-        let d = &raw mut super::dbg;
-        (*d).msg = msg;
-        (*d).msg_num = msg_num;
-        (*d).panic = panic as i8;
+    if !task::started() {
+        // No task to run the debugger in yet: say what it was and halt.
+        let text = alloc::string::String::from_utf8_lossy(s(msg)).into_owned();
+        task::panic(&text, msg_num as u64);
     }
-    let text = alloc::string::String::from_utf8_lossy(s(msg)).into_owned();
-    task::panic(&text, msg_num as u64)
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        // SAFETY: plain stores into `dbg`.
+        unsafe {
+            let d = &raw mut super::dbg;
+            (*d).msg = msg;
+            (*d).msg_num = msg_num;
+            (*d).panic = panic as i8;
+        }
+        cpu::int_dbg();
+    })
 }
 
 pub fn Dbg(msg: *mut u8, msg_num: i64) {
     Panic(msg, msg_num, false)
+}
+
+// The debugger (KDbg.HC:443-652). It is a nested command line in the task that faulted,
+// in raw mode, with single-user mode keeping the other tasks and the window manager out.
+
+fn sema_bit(sema: i64, val: Option<bool>) -> bool {
+    // SAFETY: an element of the semaphore array.
+    unsafe {
+        let p = (&raw mut task::SYS_SEMAS[sema as usize]).cast::<u8>();
+        match val {
+            Some(true) => lbts(p, 0),
+            Some(false) => lbtr(p, 0),
+            None => bt(p, 0),
+        }
+    }
+}
+
+pub fn SingleUser(val: bool) -> bool {
+    sema_bit(SEMA_SINGLE_USER, Some(val))
+}
+
+pub fn IsSingleUser() -> bool {
+    sema_bit(SEMA_SINGLE_USER, None)
+}
+
+pub fn DbgMode(val: bool) -> bool {
+    sema_bit(SEMA_DBG_MODE, Some(val))
+}
+
+pub fn IsDbgMode() -> bool {
+    sema_bit(SEMA_DBG_MODE, None)
+}
+
+/// Set by `G` in the debugger; the debugger's command line ends before its next line.
+static mut DBG_GO: bool = false;
+/// How many debugger command lines run, one inside the other.
+static mut DBG_DEPTH: i64 = 0;
+
+fn dbg_go() -> bool {
+    // SAFETY: read and cleared by the running task only; tasks do not switch in the
+    // debugger.
+    unsafe { (&raw mut DBG_GO).replace(false) }
+}
+
+/// `BptFind` (KDbg.HC:343): the breakpoint of `task` at `addr`, taken out of its list
+/// with `rem`.
+fn bpt_find(addr: u64, task: *mut CTask, rem: bool) -> Option<*mut CBpt> {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut res = None;
+        // SAFETY: a valid task; its breakpoint list holds records this module made.
+        unsafe {
+            let mut link = &raw mut (*task).bpt_lst;
+            let mut b = (*task).bpt_lst;
+            while !b.is_null() {
+                let next = (*b).next;
+                if (*b).addr as u64 == addr {
+                    res = Some(b);
+                    if rem {
+                        link.write_unaligned(next);
+                    } else {
+                        link = &raw mut (*b).next;
+                    }
+                } else {
+                    link = &raw mut (*b).next;
+                }
+                b = next;
+            }
+        }
+        res
+    })
+}
+
+pub fn BptFind(needle_addr: *mut u8, haystack_task: *mut CTask, rem: bool) -> *mut CBpt {
+    let task = if haystack_task.is_null() {
+        cpu::fs()
+    } else {
+        haystack_task
+    };
+    bpt_find(needle_addr as u64, task, rem).unwrap_or(null_mut())
+}
+
+/// `BptS` (KDbg.HC:366): TRUE if there was one already.
+pub fn BptS(addr: *mut u8, task: *mut CTask, live: bool) -> bool {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        if bpt_find(addr as u64, task, false).is_some() {
+            return true;
+        }
+        let b = super::CAlloc(size_of::<CBpt>() as i64, task) as *mut CBpt;
+        // SAFETY: a fresh record; `addr` is code the caller names, as in the original.
+        unsafe {
+            (*b).addr = addr;
+            (*b).val = *addr;
+            (*b).next = (*task).bpt_lst;
+            (*task).bpt_lst = b;
+            if task == cpu::fs() && live {
+                *addr = OC_BPT as u8;
+            }
+        }
+        false
+    })
+}
+
+/// `BptR` (KDbg.HC:387): TRUE if there was one.
+pub fn BptR(addr: *mut u8, task: *mut CTask, live: bool, rem: bool) -> bool {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let Some(b) = bpt_find(addr as u64, task, rem) else {
+            return false;
+        };
+        // SAFETY: a record of the list; its address held the byte it keeps.
+        unsafe {
+            if task == cpu::fs() && live {
+                *(*b).addr = (*b).val;
+            }
+        }
+        if rem {
+            Free(b.cast());
+        }
+        true
+    })
+}
+
+/// `B` (KDbg.HC:404): toggles a breakpoint; TRUE if it was removed.
+pub fn B(addr: *mut u8, task: *mut CTask, live: bool) -> bool {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        if bpt_find(addr as u64, task, false).is_some() {
+            BptR(addr, task, live, true)
+        } else {
+            BptS(addr, task, live);
+            false
+        }
+    })
+}
+
+/// `B2` (KDbg.HC:419): removes all breakpoints of `task`; returns how many.
+pub fn B2(task: *mut CTask, live: bool) -> i64 {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut n = 0;
+        // SAFETY: a valid task; its list holds records this module made.
+        unsafe {
+            let mut b = (*task).bpt_lst;
+            (*task).bpt_lst = null_mut();
+            while !b.is_null() {
+                let next = (*b).next;
+                if task == cpu::fs() && live {
+                    *(*b).addr = (*b).val;
+                }
+                Free(b.cast());
+                b = next;
+                n += 1;
+            }
+        }
+        n
+    })
+}
+
+/// The breakpoints of `task` into its code (`OC_BPT`), or the original bytes back, as the
+/// scheduler does when it switches the task in and out (Sched.HC:89, :106).
+pub fn bpts_live(task: *mut CTask, live: bool) {
+    // SAFETY: a valid task; its list holds records this module made.
+    unsafe {
+        let mut b = (*task).bpt_lst;
+        while !b.is_null() {
+            *(*b).addr = if live { OC_BPT as u8 } else { (*b).val };
+            b = (*b).next;
+        }
+    }
+}
+
+/// `S` (KDbg.HC:479): runs one instruction of `task`, with its breakpoints out.
+pub fn S(ip: *mut u8, task: *mut CTask) {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        // SAFETY: a valid task; plain members.
+        unsafe {
+            if ip as i64 != INVALID_PTR {
+                (*task).rip = ip as i64;
+            }
+            lbts(&raw mut (*task).task_flags, TASKf_DISABLE_BPTS);
+            lbts(&raw mut (*task).rflags, RFLAGf_TRAP);
+        }
+        task::suspend(task, false);
+        if task == cpu::fs() {
+            // SAFETY: as for `dbg_go`.
+            if IsDbgMode() && unsafe { DBG_DEPTH } > 0 {
+                // SAFETY: as above.
+                unsafe { DBG_GO = true };
+            }
+        } else {
+            super::Exit();
+        }
+    })
+}
+
+pub fn Dm(addr: *mut u8, cnt: i64) {
+    D(addr, cnt, false)
+}
+
+/// `Da` (KDbg.HC:209): words of memory with their symbols.
+/// Where the original faults on a bad address and enters the debugger, the port reads in
+/// Rust code, where a fault halts the machine; it throws `'BadAddr'` instead. Nothing
+/// owned is held by the callers at this point.
+fn bad_addr(addr: u64, len: u64) {
+    if !ChkPtr(addr as *mut u8) || !ChkPtr(addr.wrapping_add(len - 1) as *mut u8) {
+        task::throw(u64::from_le_bytes(*b"BadAddr\0"));
+    }
+}
+
+pub fn Da(addr: *mut *mut u8, cnt: i64) {
+    bad_addr(addr as u64, 8 * cnt.max(1) as u64);
+    let mut out = Vec::new();
+    for i in 0..cnt.max(0) as usize {
+        let p = addr.wrapping_add(i);
+        // SAFETY: the words are mapped (`bad_addr`).
+        let v = unsafe { p.read_unaligned() } as i64;
+        out.extend(fmt(c"%08X:%08X,%P\n", &[p as i64, v, v]));
+    }
+    puts(&out);
+}
+
+/// `Dr` (KDbg.HC:328): the registers a task saved.
+pub fn Dr(task: *mut CTask) {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    let mut out = Vec::new();
+    for i in 0..16 {
+        // SAFETY: a register slot of a valid task.
+        let v = unsafe { *TaskRegAddr(task, i) };
+        out.extend(fmt(c"%3Z:%016X\n", &[i, c"ST_U64_REGS".as_ptr() as i64, v]));
+    }
+    // SAFETY: as above.
+    out.extend(fmt(c"RIP:%016X\n", &[unsafe { (*task).rip }]));
+    puts(&out);
+}
+
+/// `Help` (StrB.HC:115).
+pub fn Help() {
+    if IsDbgMode() {
+        DbgHelp();
+    } else {
+        let mut cmd = *b"Type(\"::/Doc/HelpIndex.DD\");DocTop;View;\0";
+        super::PopUp(cmd.as_mut_ptr(), null_mut(), null_mut());
+    }
+}
+
+/// `G` (KDbg.HC:443): resumes `task`, at `ip` unless it is `INVALID_PTR`.
+pub fn G(ip: *mut u8, task: *mut CTask) {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    // SAFETY: the debugger's task or one the caller names; plain members.
+    unsafe {
+        if ip as i64 != INVALID_PTR {
+            (*task).rip = ip as i64;
+        }
+        if bpt_find((*task).rip as u64, task, false).is_some() {
+            puts(
+                b"\nDo one of the following, first:\n\
+                >S;\t\t\t//Single step\n\
+                >B2;\t\t\t//Clear all break points\n\
+                >G2;\t\t\t//Clear all break points and Go\n\n\
+                After resuming, <CTRL-ALT-n> next focus task\n\
+                After resuming, <CTRL-ALT-v> flushes scrn VGA cache\n",
+            );
+            return;
+        }
+        lbtr(&raw mut (*task).task_flags, TASKf_DISABLE_BPTS);
+        lbtr(&raw mut (*task).rflags, RFLAGf_TRAP); // no single step
+    }
+    task::suspend(task, false);
+    if task == cpu::fs() {
+        // SAFETY: as for `dbg_go`.
+        if IsDbgMode() && unsafe { DBG_DEPTH } > 0 {
+            puts(b"Exit Dbg\n");
+            // SAFETY: as for `dbg_go`.
+            unsafe { DBG_GO = true };
+        }
+    } else {
+        super::Exit();
+    }
+}
+
+/// `G2` (KDbg.HC:469): removes all breakpoints, gives the focus back and goes.
+pub fn G2(ip: *mut u8, task: *mut CTask) {
+    let task = if task.is_null() { cpu::fs() } else { task };
+    B2(task, true);
+    // SAFETY: `ext` holds the functions Adam installed.
+    let focus = unsafe { super::EXTS[EXT_WIN_FOCUS as usize] };
+    if focus != 0 {
+        // SAFETY: Adam's `WinFocus` takes the task; `dbg` is a kernel global.
+        unsafe {
+            task::call(
+                focus as u64,
+                &[(&raw const super::dbg.focus_task).read_unaligned() as i64],
+            )
+        };
+    }
+    super::VGAFlush();
+    G(ip, task);
+}
+
+pub fn DbgHelp() {
+    puts(
+        b"\n\
+        The cmd line is basically the same as normal.\tHere are some common\n\
+        debugging commands.\n\n\
+        >EdLite(\"FileName\");\t\t//Edit file.\n\
+        >D(0x100000);\t\t\t//Dump page tables.\n\
+        >Dm(0x100000);\t\t\t//Dump page tables.\n\
+        >Dm(Fs,sizeof(CTask));\t\t//Dump current task record.\n\
+        >ClassRep(Fs,\"CTask\",1);\t//Dump current task record.\n\
+        >ClassRep(Fs,,1);\t\t//(It knows lastclass.)\n\
+        >CallerRep;\t\t\t//Stack trace report.\n\
+        >Da(_RSP);\t\t\t//Dump stk.\n\
+        >Dr;\t\t\t\t//Dump Regs.\n\
+        >1+2*3+&Print;\t\t\t//Show calculation res.\n\
+        >*(0x70000)(I64 *)=0x123456789;\t//Assign value to 0x70000-0x70007.\n\
+        >_RAX=0x1234;\t\t\t//Set RAX to 0x1234.\n\
+        >_RIP=&Break;\t\t//Set RIP.\n\
+        >I64 i;\t\t\t\t//Declare variable.\n\
+        >i=_RCX+_RDX;\t\t\t//Assign to variable.\n\
+        >U(&Print+0x8);\t\t\t//Unassemble Print.\n\
+        >Uf(\"Print\");\t\t\t//Unassembler function \"Print\".\n\
+        >Man(\"Print\");\t\t\t//Edit Src for \"Print\".\n\
+        >E(_RIP);\t\t\t//Edit Src Code.\n\
+        >Fix;\t\t\t\t//Edit Last Err Src Code.\n\
+        >B(&Main+0x20);\t\t\t//Toggle break point.\n\
+        >B2;\t\t\t\t//Clear all break points.\n\
+        >S;\t\t\t\t//Single step.\n\
+        >G;\t\t\t\t//Resume execution.\n\
+        >G2;\t\t\t\t//B2;VGAFlush;WinFocus;G;\n\
+        >Exit;\t\t\t\t//Exit (kill) task.\n\n\
+        After resuming, <CTRL-ALT-n> next focus task.\n\
+        After resuming, <CTRL-ALT-v> flushes scrn VGA cache.\n\n",
+    );
+}
+
+/// `Dbg2` (KDbg.HC:535): the command line, reading the keyboard by polling.
+fn dbg2() {
+    let fs = cpu::fs();
+    // SAFETY: `dbg` is a kernel global.
+    let d = &raw mut super::dbg;
+    // SAFETY: as above; `Fs` is the running task.
+    unsafe {
+        if (*d).panic != 0 {
+            let rip = (*fs).rip as u64;
+            if super::IsRaw() {
+                puts(&ui(rip, 64, false).0);
+            } else {
+                unasm(rip, 1, 64, false);
+            }
+        } else {
+            (*d).panic = 1;
+        }
+    }
+    // SAFETY: `Fs` is the running task; the other members are kernel globals. Tasks do not
+    // switch here, so nothing else changes them in between.
+    let (old_waiting, old_inhibit, old_getstr2) = unsafe {
+        let w = lbtr(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
+        let i = (*fs).win_inhibit;
+        (*fs).win_inhibit = WIG_USER_TASK_DFT as u32;
+        crate::kbd::SYS_FOCUS_TASK = fs;
+        crate::kbd::KBD.0.scan_code = 0;
+        // NULL makes `GetStr` read a raw line, which is `SysGetStr2` (KDbg.HC:337).
+        let g = (&raw mut super::fp_getstr2).replace(0);
+        (w, i, g)
+    };
+    let old_single = SingleUser(false);
+    // SAFETY: a counter the mouse driver writes.
+    while unsafe { (&raw const super::ms_hard.install_attempts).read_unaligned() } == 0 {
+        task::yield_now();
+    }
+    SingleUser(old_single);
+    // UserTaskCont (KTask.HC:383), until `G`.
+    // SAFETY: as for `dbg_go`.
+    unsafe { DBG_DEPTH += 1 };
+    loop {
+        let mut done = false;
+        if crate::job::tried(|| match hc::cmd_line_until(dbg_go) {
+            Ok(()) => done = true,
+            Err(e) => crate::job::print_error(&e),
+        }) {
+            task::put_except(true);
+        }
+        if done {
+            break;
+        }
+    }
+    // SAFETY: as above.
+    unsafe {
+        DBG_DEPTH -= 1;
+        (&raw mut super::fp_getstr2).write(old_getstr2);
+        (*fs).win_inhibit = old_inhibit;
+        if old_waiting {
+            lbts(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
+        } else {
+            lbtr(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
+        }
+    }
+}
+
+/// `Fault3` (KDbg.HC:567): the banner, the message of `Dbg` or `Panic`, the callers.
+fn fault3(fault_num: i64) {
+    puts(b"\n\tTempleOS Debugger\n\n>Help;\t//For help.\n\n");
+    super::Beep(62, true);
+    // SAFETY: `dbg` is a kernel global.
+    let (msg, num, panic) = unsafe {
+        let d = &raw const super::dbg;
+        ((*d).msg, (*d).msg_num, (*d).panic)
+    };
+    if fault_num == I_DBG && !msg.is_null() {
+        let mut t = b"\n!!!".to_vec();
+        t.extend_from_slice(s(msg));
+        if num != 0 {
+            t.extend(alloc::format!("{num:016X}").bytes());
+        }
+        t.extend_from_slice(b"!!!\n\n");
+        puts(&t);
+    }
+    if panic != 0 {
+        // SAFETY: the task's saved frame pointer, from the fault.
+        CallerRep(unsafe { (*cpu::fs()).rbp } as *mut *mut u8, null_mut());
+    }
+    dbg2();
+}
+
+/// `Fault2` (KDbg.HC:593), which `cpu::debug` calls with the task's registers saved in it.
+pub fn fault2(fault_num: i64, err: i64) {
+    let fs = cpu::fs();
+    let was_single = SingleUser(true);
+    // SAFETY: kernel globals; `Fs` is the running task.
+    unsafe {
+        if !IsDbgMode() {
+            (&raw mut super::dbg.focus_task).write_unaligned(crate::kbd::SYS_FOCUS_TASK);
+        }
+        crate::kbd::SYS_FOCUS_TASK = null_mut();
+        if fault_num == I_BPT {
+            (*fs).rip -= 1;
+        }
+    }
+    bpts_live(fs, false); // TASK_CONTEXT_SAVE takes them out (Sched.HC:89)
+    // shortcut: `Fs->dbg_task` (EXT_DBG_RESUME) is not honoured; nothing in the tree sets it.
+    let was_raw = super::Raw(true);
+    let was_silent = super::Silent(false);
+    // SAFETY: only the address of a kernel global is taken.
+    let flags = unsafe { &raw mut crate::console::TEXT.raw_flags };
+    // SAFETY: the console's flags; the generated class is packed.
+    let old_flags = unsafe { flags.read_unaligned() };
+    // SAFETY: as above.
+    unsafe { flags.write_unaligned(old_flags | RWF_SHOW_DOLLAR | RWF_SCROLL) };
+    let mut t = b"Task \"".to_vec();
+    // SAFETY: `Fs` is the running task; its title is a NUL-terminated array.
+    t.extend_from_slice(unsafe { klib::cstr((&raw const (*fs).task_title).cast()) });
+    t.extend_from_slice(b"\"\n");
+    t.extend(fmt(
+        c"Fault:0x%02X %Z\t\tErr Code:%08X\n",
+        &[fault_num, fault_num, c"ST_INT_NAMES".as_ptr() as i64, err],
+    ));
+    puts(&t);
+    let was_in_dbg = DbgMode(true);
+    // SAFETY: as above.
+    let (rip, rsp) = unsafe { ((*fs).rip, (*fs).rsp) };
+    puts(&fmt(c"RIP:%08X", &[rip]));
+    puts(&fmt(c":%pRSP:%08X\n", &[rip, rsp]));
+    if fault_num == I_PAGE_FAULT {
+        let a = x86_64::registers::control::Cr2::read_raw() as i64;
+        puts(&fmt(c"Fault Addr:%08X:%p\n", &[a, a]));
+    }
+    fault3(fault_num);
+    DbgMode(was_in_dbg);
+    super::Silent(was_silent);
+    super::Raw(was_raw);
+    // SAFETY: as above.
+    unsafe { flags.write_unaligned(old_flags) };
+    SingleUser(was_single);
+    // SAFETY: `Fs` is the running task.
+    if unsafe { lbtr(&raw mut (*fs).task_flags, TASKf_KILL_AFTER_DBG) } {
+        super::Exit();
+    }
+    // The task resumes as `_TASK_CONTEXT_RESTORE` would let it (Sched.HC:106).
+    // SAFETY: as above.
+    if !unsafe { bt(&raw const (*fs).task_flags, TASKf_DISABLE_BPTS) } {
+        bpts_live(fs, true);
+    }
 }
 
 /// `DrvsRelease` and `BlkDevsRelease` (DskDrv.HC:27, DskBlkDev.HC:114): the locks `t`
@@ -317,22 +908,107 @@ fn fun_seg_find(addr: u64) -> Option<(*mut CHashSrcSym, u64)> {
     res.map(|r| (r, best))
 }
 
-/// `SrcEdLink` (FunSeg.HC:300): `FL:file,line` of the source of `addr`, from the
-/// `src_link` of its function. Line tables (`CDbgInfo`) are phase 5.
-fn src_ed_link(addr: u64) -> Option<Vec<u8>> {
+/// A `CDbgInfo`: the first line, and the entries (see `holyc::codegen::Gen::dbg_info`).
+type LineTable = (i64, &'static [u32]);
+
+/// The function or exported symbol `addr` lies in, with its source link and its line
+/// table: the first line and the entries, the last of which is the end of the code.
+fn src_sym(addr: u64) -> Option<(&'static [u8], Option<LineTable>)> {
     let (h, _) = fun_seg_find(addr)?;
-    // SAFETY: an entry found above; its link is a string or NULL.
-    let link = unsafe {
+    // SAFETY: an entry found above; its link is a string or NULL, and a line table the
+    // compiler wrote has `max_line - min_line + 2` entries.
+    unsafe {
         if i64::from((*h).r#type) & (HTT_FUN | HTT_EXPORT_SYS_SYM) == 0 {
             return None;
         }
-        s((*h).src_link)
-    };
-    (!link.is_empty()).then(|| link.to_vec())
+        let d = (*h).dbg_info;
+        let table = (!d.is_null()).then(|| {
+            let (min, max) = ((*d).min_line, (*d).max_line);
+            let n = max.wrapping_sub(min).wrapping_add(2) as usize;
+            let body = core::slice::from_raw_parts((&raw const (*d).body).cast::<u32>(), n);
+            (i64::from(min), body)
+        });
+        Some((s((*h).src_link), table))
+    }
 }
 
-pub fn SrcEdLink(addr: *mut u8, _cnt: i64, mem_task: *mut CTask) -> *mut u8 {
-    let Some(mut text) = src_ed_link(addr as u64) else {
+/// `SrcLineNum` (FunSeg.HC:206): the line whose code starts at `addr`, or within `cnt`
+/// bytes after it; without a line table, the line of the definition. -1 if unknown.
+pub fn SrcLineNum(addr: *mut u8, cnt: i64) -> i64 {
+    let addr = addr as i64;
+    let Some((link, table)) = src_sym(addr as u64) else {
+        return -1;
+    };
+    let Some((min, body)) = table else {
+        let at = link
+            .iter()
+            .rposition(|&c| c == b',')
+            .map_or(link.len(), |i| i + 1);
+        return klib::scan::str2i64(&link[at..], 10).0;
+    };
+    let b = |i: usize| i64::from(body[i]);
+    let lines = body.len() - 1;
+    let Some(first) = (0..lines).find(|&i| body[i] != 0) else {
+        return -1;
+    };
+    let mut last = lines - 1;
+    while body[last] == 0 && last > first {
+        last -= 1;
+    }
+    // Interpolate a guess, then move to the line that starts at or after `addr`.
+    let guess =
+        (addr - b(first)) as f64 * (last - first + 1) as f64 / (b(last) - b(first) + 1) as f64;
+    let mut cur = (guess as i64).clamp(first as i64, last as i64) as usize;
+    while (body[cur] == 0 || b(cur) >= addr) && cur > first {
+        cur -= 1;
+    }
+    while (body[cur] == 0 || b(cur) < addr) && cur < last {
+        cur += 1;
+    }
+    if addr < b(cur) + cnt {
+        cur as i64 + min
+    } else {
+        -1
+    }
+}
+
+/// `SrcFileName` (FunSeg.HC:256) without the copy: the file of the definition of `addr`.
+/// With a line table, only when a line starts within `cnt` bytes before `addr` and its
+/// code reaches `addr`.
+fn src_file_name(addr: u64, cnt: i64) -> Option<&'static [u8]> {
+    let (link, table) = src_sym(addr)?;
+    if let Some((_, body)) = table {
+        let addr = addr as i64;
+        let hit = (0..body.len() - 1).any(|i| {
+            let start = i64::from(body[i]);
+            start > 0
+                && start <= addr
+                && addr < start + cnt
+                && body[i + 1..]
+                    .iter()
+                    .find(|&&x| x != 0)
+                    .is_some_and(|&x| addr < i64::from(x))
+        });
+        if !hit {
+            return None;
+        }
+    }
+    let link = link.get(link.iter().position(|&c| c == b':')? + 1..)?;
+    Some(&link[..link.iter().rposition(|&c| c == b',').unwrap_or(link.len())])
+}
+
+/// `SrcEdLink` (FunSeg.HC:296): `FL:file,line` of the source of `addr`.
+fn src_ed_link(addr: u64, cnt: i64) -> Option<Vec<u8>> {
+    let file = src_file_name(addr, cnt)?;
+    let line = SrcLineNum(addr as *mut u8, cnt).max(1);
+    let mut t = b"FL:".to_vec();
+    t.extend_from_slice(file);
+    t.extend(alloc::format!(",{line}").bytes());
+    Some(t)
+}
+
+pub fn SrcEdLink(addr: *mut u8, cnt: i64, mem_task: *mut CTask) -> *mut u8 {
+    let Some(mut text) = src_ed_link(addr as u64, cnt) else {
         return null_mut();
     };
     text.push(0);
@@ -343,13 +1019,6 @@ pub fn SrcEdLink(addr: *mut u8, _cnt: i64, mem_task: *mut CTask) -> *mut u8 {
 /// holds functions with line tables: `addr` as `&Fun+0x0010` or `Sym+0x0010`, else in
 /// hex. `field_len` is the width of `%*tp`, or 0 for `%p`.
 fn fun_seg_text(addr: u64, field_len: i64) -> Vec<u8> {
-    let fmt = |f: &core::ffi::CStr, argv: &[i64]| {
-        format(
-            f.as_ptr().cast_mut().cast(),
-            argv.len() as i64,
-            argv.as_ptr(),
-        )
-    };
     let found = if addr == 0 { None } else { fun_seg_find(addr) };
     let Some((h, offset)) = found else {
         return if field_len != 0 {
@@ -373,7 +1042,7 @@ fn fun_seg_text(addr: u64, field_len: i64) -> Vec<u8> {
 
 /// `PutSrcLink` (FunSeg.HC:317) into a buffer: a link to the source of `addr`.
 fn src_link(addr: u64) -> Option<Vec<u8>> {
-    let src = src_ed_link(addr)?;
+    let src = src_ed_link(addr, 1)?;
     let mut t = b"$LK,\"".to_vec();
     t.extend(fun_seg_text(addr, 0));
     t.extend_from_slice(b"\",A=\"");
@@ -382,27 +1051,35 @@ fn src_link(addr: u64) -> Option<Vec<u8>> {
     Some(t)
 }
 
-/// The text of a branch target in `Ui` (UAsm.HC:552-558): its source link, else `%P`.
-/// Without the debugger, `IsDbgMode` is false.
-fn branch_text(dst: u64) -> Vec<u8> {
-    if let Some(link) = src_link(dst) {
-        return link;
-    }
-    let text = fun_seg_text(dst, 0);
-    if super::IsRaw() {
+/// `%p`, and `%P`, which links to the address unless the output is raw (StrPrint.HC:414).
+/// shortcut: the original also links in raw mode when it prints into a given buffer
+/// (`StrPrint`); upgrade if a raw `StrPrint` of `%P` shows up.
+pub(super) fn fun_seg(addr: i64, field_len: i64, link: bool) -> Vec<u8> {
+    let text = fun_seg_text(addr as u64, field_len);
+    if !link || super::IsRaw() {
         return text;
     }
     let mut t = b"$LK,\"".to_vec();
     t.extend(text);
-    t.extend(alloc::format!("\",A=\"AD:0x{dst:X}\"$").bytes());
+    t.extend(alloc::format!("\",A=\"AD:0x{addr:X}\"$").bytes());
     t
+}
+
+/// The text of a branch target in `Ui` (UAsm.HC:559-564): `%p` in the debugger, else its
+/// source link, else `%P`.
+fn branch_text(dst: u64) -> Vec<u8> {
+    if IsDbgMode() {
+        return fun_seg(dst as i64, 0, false);
+    }
+    src_link(dst).unwrap_or_else(|| fun_seg(dst as i64, 0, true))
 }
 
 /// `Ui` (UAsm.HC:240): the text of the instruction at `rip`, the address after it and the
 /// branch target, or -1.
 fn ui(rip: u64, seg_size: i64, just_ins: bool) -> (Vec<u8>, u64, i64) {
-    // SAFETY: as on the original, which reads the bytes at any address it is given. No
-    // instruction with its prefixes is longer than this in practice.
+    bad_addr(rip, 32);
+    // SAFETY: the 32 bytes are mapped (`bad_addr`). No instruction with its prefixes is
+    // longer than this in practice.
     let code = unsafe { core::slice::from_raw_parts(rip as *const u8, 32) };
     let hex = |b: &[u8]| -> Vec<u8> {
         b.iter()

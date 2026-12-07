@@ -156,6 +156,21 @@ extern "C" fn MemSetU32(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::MemSetU32(a(0) as *mut u32, a(1) as i64, a(2) as i64) as i64
 }
+extern "C" fn MemSetI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MemSetI64(a(0) as *mut i64, a(1) as i64, a(2) as i64) as i64
+}
+extern "C" fn IntEntrySet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::IntEntrySet(a(0) as i64, a(1) as usize, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn CallStkGrow(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::CallStkGrow(a(0) as i64, a(1) as i64, a(2) as usize, a(3), p.wrapping_add(4)) as i64
+}
 extern "C" fn MemCmp(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -1565,6 +1580,16 @@ extern "C" fn Silent(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::Silent(a(0) as u8 != 0) as i64
 }
+extern "C" fn IsSilent(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::IsSilent() as i64
+}
+extern "C" fn ScrnCast(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ScrnCast(a(0) as u8 != 0, a(1) as u8 != 0, a(2) as *mut u8) as i64
+}
 extern "C" fn tS(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -1707,6 +1732,16 @@ extern "C" fn LexExpressionI64(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::LexExpressionI64(a(0) as *mut CCmpCtrl) as i64
 }
+extern "C" fn LexExpression2Bin(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexExpression2Bin(a(0) as *mut CCmpCtrl, a(1) as *mut i64) as i64
+}
+extern "C" fn PassTrace(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PassTrace(a(0) as i64) as i64
+}
 extern "C" fn LexExpressionF64(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -1738,6 +1773,16 @@ extern "C" fn ExeFile(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExeFile(a(0) as *mut u8, a(1) as i64) as i64
 }
+extern "C" fn Cmp(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Cmp(a(0) as *mut u8, a(1) as *mut u8, a(2) as *mut u8, a(3) as u8) as i64
+}
+extern "C" fn Load(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Load(a(0) as *mut u8, a(1) as i64, a(2) as *mut CBinFile) as i64
+}
 extern "C" fn RunFile(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -1757,6 +1802,18 @@ extern "C" fn Caller(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Caller(a(0) as i64) as i64
+}
+extern "C" fn CallerRep(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::CallerRep(a(0) as *mut *mut u8, a(1) as *mut CTask);
+    0
+}
+extern "C" fn StkRep(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::StkRep(a(0) as *mut CTask);
+    0
 }
 extern "C" fn TaskCaller(p: *const i64) -> i64 {
     crate::api::frame(p);
@@ -1788,6 +1845,93 @@ extern "C" fn D(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0);
+    0
+}
+extern "C" fn Dm(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Dm(a(0) as *mut u8, a(1) as i64);
+    0
+}
+extern "C" fn Da(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Da(a(0) as *mut *mut u8, a(1) as i64);
+    0
+}
+extern "C" fn Dr(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Dr(a(0) as *mut CTask);
+    0
+}
+extern "C" fn B(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::B(a(0) as *mut u8, a(1) as *mut CTask, a(2) as u8 != 0) as i64
+}
+extern "C" fn B2(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::B2(a(0) as *mut CTask, a(1) as u8 != 0) as i64
+}
+extern "C" fn BptFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::BptFind(a(0) as *mut u8, a(1) as *mut CTask, a(2) as u8 != 0) as i64
+}
+extern "C" fn BptR(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::BptR(a(0) as *mut u8, a(1) as *mut CTask, a(2) as u8 != 0, a(3) as u8 != 0) as i64
+}
+extern "C" fn BptS(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::BptS(a(0) as *mut u8, a(1) as *mut CTask, a(2) as u8 != 0) as i64
+}
+extern "C" fn DbgMode(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::DbgMode(a(0) as u8 != 0) as i64
+}
+extern "C" fn IsDbgMode(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::IsDbgMode() as i64
+}
+extern "C" fn SingleUser(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::SingleUser(a(0) as u8 != 0) as i64
+}
+extern "C" fn IsSingleUser(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::IsSingleUser() as i64
+}
+extern "C" fn G(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::G(a(0) as *mut u8, a(1) as *mut CTask);
+    0
+}
+extern "C" fn G2(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::G2(a(0) as *mut u8, a(1) as *mut CTask);
+    0
+}
+extern "C" fn S(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::S(a(0) as *mut u8, a(1) as *mut CTask);
+    0
+}
+extern "C" fn Help(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Help();
     0
 }
 extern "C" fn Panic(p: *const i64) -> i64 {
@@ -1972,6 +2116,11 @@ extern "C" fn SrcEdLink(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::SrcEdLink(a(0) as *mut u8, a(1) as i64, a(2) as *mut CTask) as i64
 }
+extern "C" fn SrcLineNum(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::SrcLineNum(a(0) as *mut u8, a(1) as i64) as i64
+}
 extern "C" fn ProgressBarsRst(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -2030,6 +2179,9 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"MemSet" => MemSet,
         b"MemSetU16" => MemSetU16,
         b"MemSetU32" => MemSetU32,
+        b"MemSetI64" => MemSetI64,
+        b"IntEntrySet" => IntEntrySet,
+        b"CallStkGrow" => CallStkGrow,
         b"MemCmp" => MemCmp,
         b"StrCpy" => StrCpy,
         b"StrCmp" => StrCmp,
@@ -2301,6 +2453,8 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"VGAFlush" => VGAFlush,
         b"Raw" => Raw,
         b"Silent" => Silent,
+        b"IsSilent" => IsSilent,
+        b"ScrnCast" => ScrnCast,
         b"tS" => tS,
         b"Busy" => Busy,
         b"TimeCal" => TimeCal,
@@ -2328,22 +2482,44 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"PrsKeyWord" => PrsKeyWord,
         b"LexExpression" => LexExpression,
         b"LexExpressionI64" => LexExpressionI64,
+        b"LexExpression2Bin" => LexExpression2Bin,
+        b"PassTrace" => PassTrace,
         b"LexExpressionF64" => LexExpressionF64,
         b"LexD2I32" => LexD2I32,
         b"LexD3I32" => LexD3I32,
         b"LexAttachDoc" => LexAttachDoc,
         b"ExeCmdLine" => ExeCmdLine,
         b"ExeFile" => ExeFile,
+        b"Cmp" => Cmp,
+        b"Load" => Load,
         b"RunFile" => RunFile,
         b"LastFun" => LastFun,
         b"OptClassFwd" => OptClassFwd,
         b"Caller" => Caller,
+        b"CallerRep" => CallerRep,
+        b"StkRep" => StkRep,
         b"TaskCaller" => TaskCaller,
         b"ChkPtr" => ChkPtr,
         b"UnusedStk" => UnusedStk,
         b"TaskRegAddr" => TaskRegAddr,
         b"RawPrint" => RawPrint,
         b"D" => D,
+        b"Dm" => Dm,
+        b"Da" => Da,
+        b"Dr" => Dr,
+        b"B" => B,
+        b"B2" => B2,
+        b"BptFind" => BptFind,
+        b"BptR" => BptR,
+        b"BptS" => BptS,
+        b"DbgMode" => DbgMode,
+        b"IsDbgMode" => IsDbgMode,
+        b"SingleUser" => SingleUser,
+        b"IsSingleUser" => IsSingleUser,
+        b"G" => G,
+        b"G2" => G2,
+        b"S" => S,
+        b"Help" => Help,
         b"Panic" => Panic,
         b"Dbg" => Dbg,
         b"Break" => Break,
@@ -2377,6 +2553,7 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"InFile" => InFile,
         b"JobQue" => JobQue,
         b"SrcEdLink" => SrcEdLink,
+        b"SrcLineNum" => SrcLineNum,
         b"ProgressBarsRst" => ProgressBarsRst,
         b"Man" => Man,
         b"FBUpdate" => FBUpdate,
@@ -2411,6 +2588,8 @@ pub fn data(name: &[u8]) -> Option<u64> {
             b"sys_pci_busses" => &raw const api::sys_pci_busses as u64,
             b"sys_compile_time" => &raw const api::sys_compile_time as u64,
             b"mem_page_size" => &raw const api::mem_page_size as u64,
+            b"sys_heap_init_flag" => &raw const api::sys_heap_init_flag as u64,
+            b"sys_cache_line_width" => &raw const api::sys_cache_line_width as u64,
             b"mem_heap_base" => &raw const api::mem_heap_base as u64,
             b"mem_heap_limit" => &raw const api::mem_heap_limit as u64,
             b"mem_mapped_space" => &raw const api::mem_mapped_space as u64,
@@ -2502,6 +2681,8 @@ const _: () = assert!(size(unsafe { &raw const api::mem_boot_base }) == 4);
 const _: () = assert!(size(unsafe { &raw const api::sys_pci_busses }) == 2);
 const _: () = assert!(size(unsafe { &raw const api::sys_compile_time }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::mem_page_size }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::sys_heap_init_flag }) == 1);
+const _: () = assert!(size(unsafe { &raw const api::sys_cache_line_width }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::mem_heap_base }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::mem_heap_limit }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::mem_mapped_space }) == 8);

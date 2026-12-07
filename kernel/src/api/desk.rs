@@ -78,10 +78,11 @@ pub fn desk_init() {
     }
     KeyDevAdd(KD_FILTER, KD_FILTER, 0x4000_0000, false);
     KeyDevAdd(KD_RAW, KD_RAW, 0x6000_0000, false);
-    // The <CTRL-ALT> keys of KeyDevInit without the debugger's D. Their callbacks are
-    // Rust, marked by their letter; HolyC code adds its own with `CtrlAltCBSet`.
+    // The <CTRL-ALT> keys of KeyDevInit. Their callbacks are Rust, marked by their letter;
+    // HolyC code adds its own with `CtrlAltCBSet`.
     for (ch, desc, in_irq) in [
         (b'C', c"Cmd/Break Execution", true),
+        (b'D', c"Cmd/Enter Debugger", true),
         (b'F', c"Cmd/Toggle Aux Font", false),
         (b'M', c"Cmd/Toggle Mute", false),
         (b'N', c"Cmd/Next Focus Task", true),
@@ -132,6 +133,21 @@ pub fn ctrl_alt_cb(i: usize, sc: i64, in_irq: bool) {
             unsafe { task::call(cb as u64, &[sc]) };
         }
         b'C' => flag(CTRL_ALT_C),
+        // `CtrlAltD` (KeyDev.HC:138): a breakpoint where the interrupt stopped the task.
+        b'D' if !super::IsDbgMode() => {
+            let fs = cpu::fs();
+            // SAFETY: this core's idle task and the window manager's saved `rip`.
+            unsafe {
+                if fs == (*cpu::gs()).idle_task {
+                    let wm = super::sys_winmgr_task;
+                    if !wm.is_null() {
+                        super::BptS((*wm).rip as *mut u8, wm, true);
+                    }
+                } else {
+                    super::BptS(cpu::irq_rip() as *mut u8, fs, true);
+                }
+            }
+        }
         b'N' => flag(CTRL_ALT_TAB),
         b'X' => flag(CTRL_ALT_X),
         b'V' => VGAFlush(),
@@ -541,6 +557,40 @@ pub fn Silent(val: bool) -> bool {
     display_bit(DISPLAYf_SILENT, val)
 }
 
+pub fn IsSilent() -> bool {
+    // SAFETY: the running task's flags.
+    unsafe { bt(&raw const (*cpu::fs()).display_flags, DISPLAYf_SILENT) }
+}
+
+/// `ScrnCast` (KMisc.HC:206): the window manager saves a GR file per frame while
+/// `scrncast.record` is set. The sound log of the original is not kept.
+pub fn ScrnCast(val: bool, just_audio: bool, print_fmt: *mut u8) -> bool {
+    // SAFETY: `scrncast` is a kernel global; its bit is changed atomically, as in the
+    // original, and the other fields are written only by this function.
+    unsafe {
+        let sc = &raw mut scrncast;
+        (*sc).just_audio = just_audio as i8;
+        let record = (&raw mut (*sc).record).cast::<u8>();
+        let old = if val {
+            let old = lbtr(record, 0);
+            if !old {
+                super::Free((*sc).print_fmt);
+                (*sc).print_fmt = super::AStrNew(print_fmt);
+                (*sc).t0_now = super::Now();
+                (*sc).t0_tS = tS();
+                (*sc).snd_head.tS = (*sc).t0_tS;
+                (*sc).snd_head.ona = (*sc).ona;
+                lbts(record, 0);
+            }
+            old
+        } else {
+            lbtr(record, 0)
+        };
+        Snd(0);
+        old
+    }
+}
+
 pub fn tS() -> f64 {
     // SAFETY: counters written once by `timer::init`.
     let (init, freq) = unsafe {
@@ -811,8 +861,79 @@ unsafe extern "C" {
 // refuse instead if a real-disk build (phase 7) needs BootRAM.
 static RAM_REBOOT: [u8; 4] = [0xFA, 0xF4, 0xEB, 0xFD];
 
+// `PUT_HEX_U64` to `PUT_STR` (StrA.HC:20-62): output for `asm {}` code, with the number
+// in RAX or the string in RSI. They keep every register, as `PUSH_C_REGS` and HolyC's own
+// convention do together; the Rust they call may change more of them than HolyC would.
+core::arch::global_asm!(
+    r#"
+.macro hc_put fn, arg1, arg2
+    push rax
+    push rcx
+    push rdx
+    push rbx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rdi, \arg1
+    mov rsi, \arg2
+    mov rbx, rsp
+    and rsp, -16
+    cld
+    call \fn
+    mov rsp, rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+.endm
+hc_put_hex_u64: hc_put {hex}, rax, 16
+hc_put_hex_u32: hc_put {hex}, rax, 8
+hc_put_hex_u16: hc_put {hex}, rax, 4
+hc_put_hex_u8: hc_put {hex}, rax, 2
+hc_put_chars: hc_put {chars}, rax, 0
+hc_put_str: hc_put {str}, rsi, 0
+"#,
+    hex = sym put_hex,
+    chars = sym put_chars,
+    str = sym put_str,
+);
+
+unsafe extern "C" {
+    static hc_put_hex_u64: u8;
+    static hc_put_hex_u32: u8;
+    static hc_put_hex_u16: u8;
+    static hc_put_hex_u8: u8;
+    static hc_put_chars: u8;
+    static hc_put_str: u8;
+}
+
+/// `PutHex` (StrA.HC:12): `num` as `width` hex digits.
+extern "sysv64" fn put_hex(num: i64, width: i64) {
+    let width = width.clamp(0, 16) as usize;
+    let mut t = alloc::format!("{:016X}", num).into_bytes();
+    puts(&t.split_off(16 - width));
+}
+
+extern "sysv64" fn put_chars(ch: u64) {
+    PutChars(ch)
+}
+
+extern "sysv64" fn put_str(st: *mut u8) {
+    PutS(st)
+}
+
 /// The labels by name, for the compiler's symbol table.
-pub fn labels() -> [(&'static [u8], u64); 13] {
+pub fn labels() -> [(&'static [u8], u64); 19] {
     let w = |i: usize| (&raw const MEM_WORDS) as u64 + 8 * i as u64;
     [
         (b"MEM_E801", (&raw const MEM_E801) as u64),
@@ -828,6 +949,12 @@ pub fn labels() -> [(&'static [u8], u64); 13] {
         (b"SYS_IDLE_PT", &raw const sys_idle_pt as u64),
         (b"SYS_RAM_REBOOT", RAM_REBOOT.as_ptr() as u64),
         (b"SYS_RAM_REBOOT_END", RAM_REBOOT.as_ptr() as u64 + 4),
+        (b"PUT_HEX_U64", &raw const hc_put_hex_u64 as u64),
+        (b"PUT_HEX_U32", &raw const hc_put_hex_u32 as u64),
+        (b"PUT_HEX_U16", &raw const hc_put_hex_u16 as u64),
+        (b"PUT_HEX_U8", &raw const hc_put_hex_u8 as u64),
+        (b"PUT_CHARS", &raw const hc_put_chars as u64),
+        (b"PUT_STR", &raw const hc_put_str as u64),
     ]
 }
 

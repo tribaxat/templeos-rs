@@ -4,9 +4,7 @@
 
 A rewrite of the TempleOS 5.03 kernel and HolyC compiler in Rust, so that TempleOS runs on UEFI-era x86-64 machines. TempleOS is already a 64-bit long-mode OS. The work is replacing the BIOS-era platform layer and the two ahead-of-time compiled binaries. It is not a 32-bit to 64-bit port.
 
-Status: phases 0 to 4 are done; phase 5 (tools and the OS test suite) is under way. The ticks in `docs/Implementation-Plan.md` are the detailed status. The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
-
-The imported phase 5 completion notes describe the development workspace as of 2026-12-07, including work being shipped separately. This documentation publication does not merge or certify those source changes; verify the checked-out revision before relying on a phase 5 capability.
+Status: phases 0 to 4 are done; phase 5 (tools and the OS test suite) is under way. The ticks in `docs/Implementation-Plan.md` are the detailed status. The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen. Of phase 5, steps 5.1 to 5.7 are done (the suite runner, the missing names, the unassembler, line tables, the debugger with breakpoints and single step, `Cmp` as a compile check); what is left is in `docs/Phase-5-Remaining.md`.
 
 Accepted extension: an agent-first modern desktop and UNIX-style tools, with an expanded host-assisted development workflow followed by an agent and application toolchain inside the OS. `docs/Agent-Desktop-Plan.md` defines AD1 to AD21 and phases 9 to 13. These capabilities are planned, not implemented. Keep the original environment as a separate compatibility profile; new desktop/tool languages are chosen by fit rather than mandated as Rust or HolyC.
 
@@ -26,6 +24,7 @@ Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFI
 | Detailed order and design of phase 4, steps 4.1 to 4.13 | [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md) |
 | What is left of phase 4, in order | [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md) |
 | Detailed order and design of phase 5, steps 5.1 to 5.8 | [docs/Track-G-Tools.md](docs/Track-G-Tools.md) |
+| What is left of phase 5, in order | [docs/Phase-5-Remaining.md](docs/Phase-5-Remaining.md) |
 | Index of findings, and which files were never read | [docs/reverse-engineering/README.md](docs/reverse-engineering/README.md) |
 | RedSea, `.Z`, `TOSB`, DolDoc binary records | [docs/reverse-engineering/01-ISO-and-file-formats.md](docs/reverse-engineering/01-ISO-and-file-formats.md) |
 | What is on the ISO, start-up order, charter | [docs/reverse-engineering/02-Source-tree.md](docs/reverse-engineering/02-Source-tree.md) |

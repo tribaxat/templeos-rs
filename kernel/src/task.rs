@@ -75,7 +75,15 @@ task_context_save:
     mov rsp, rax
     mov rax, [rsi + {fpu_mmx}]
     fxsave64 [rax]
-    ret
+    mov rdx, [rsi + {bpt_lst}]      // the task's breakpoints out of the code (Sched.HC:89)
+3:  test rdx, rdx
+    jz 4f
+    mov rdi, [rdx + {bpt_addr}]
+    mov al, [rdx + {bpt_val}]
+    mov [rdi], al
+    mov rdx, [rdx + {bpt_next}]
+    jmp 3b
+4:  ret
 
 // _TASK_CONTEXT_RESTORE (Sched.HC:92): resumes the task Fs.
 task_context_restore:
@@ -84,7 +92,16 @@ task_context_restore:
     bt dword ptr [rsi + {rflags}], 9
     jnc 2f
     bts dword ptr gs:[{cpu_flags}], {RAN_A_TASK}
-2:  inc qword ptr [rsi + {swap_cnter}]
+2:  bt qword ptr [rsi + {task_flags}], {DISABLE_BPTS}
+    jc 4f
+    mov rdx, [rsi + {bpt_lst}]      // and back in, as OC_BPT (Sched.HC:106)
+3:  test rdx, rdx
+    jz 4f
+    mov rdi, [rdx + {bpt_addr}]
+    mov byte ptr [rdi], 0xCC
+    mov rdx, [rdx + {bpt_next}]
+    jmp 3b
+4:  inc qword ptr [rsi + {swap_cnter}]
     mov rax, [rsi + {fpu_mmx}]
     fxrstor64 [rax]
     mov rax, rsp
@@ -213,7 +230,12 @@ irq_timer:
     bt qword ptr [rsi + {task_flags}], {IDLE}
     jnc 2f
     lock inc qword ptr [rdi + {idle_pt_hits}]
-2:  mov rbx, rsi
+2:  mov rax, [rdi + {profiler_timer_irq}]
+    test rax, rax
+    jz 3f
+    push rsi
+    call rax                        // ProfTimerInt(task), which removes its argument
+3:  mov rbx, rsi
     and rsp, -16
     call {tick}
     mov rsi, rbx
@@ -395,8 +417,27 @@ hc_call:
     pop rbx
     pop rbp
     ret
+
+// hc_call on another stack, whose top is in rcx; rbp still leads back to this one.
+    .global hc_call_on
+hc_call_on:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rsp, rcx
+    jmp 3b
 "#,
     FS_BASE_MSR = const FS_BASE_MSR,
+    bpt_lst = const offset_of!(CTask, bpt_lst),
+    profiler_timer_irq = const offset_of!(CCPU, profiler_timer_irq),
+    bpt_addr = const offset_of!(CBpt, addr),
+    bpt_val = const offset_of!(CBpt, val),
+    bpt_next = const offset_of!(CBpt, next),
+    DISABLE_BPTS = const TASKf_DISABLE_BPTS,
     addr = const offset_of!(CTask, addr),
     rflags = const offset_of!(CTask, rflags),
     rip = const offset_of!(CTask, rip),
@@ -464,6 +505,7 @@ unsafe extern "sysv64" {
     fn hc_sys_untry();
     fn hc_throw();
     fn hc_call(addr: u64, argc: usize, argv: *const i64) -> i64;
+    fn hc_call_on(addr: u64, argc: usize, argv: *const i64, top: u64) -> i64;
 }
 
 extern "sysv64" fn throw_sysv(ch: u64) -> ! {
@@ -487,6 +529,50 @@ pub fn hc_except() -> [u64; 3] {
 pub unsafe fn call(addr: u64, args: &[i64]) -> i64 {
     // SAFETY: as for this function; `hc_call` keeps the registers Rust expects.
     unsafe { hc_call(addr, args.len(), args.as_ptr()) }
+}
+
+/// `TaskStkNew` (`KTask.HC:100`): a stack record of at least `size` bytes in `heap`.
+fn stk_new(size: i64, heap: *mut CHeapCtrl) -> *mut CTaskStk {
+    let base = offset_of!(CTaskStk, stk_base) as i64;
+    let stk = mem::malloc(size + base, heap) as *mut CTaskStk;
+    // SAFETY: a fresh block of at least `base` bytes.
+    unsafe {
+        (*stk).next_stk = null_mut();
+        (*stk).stk_ptr = 0;
+        (*stk).stk_size = mem::msize(stk.cast()) - base;
+    }
+    stk
+}
+
+/// The first address above a stack record's stack.
+fn stk_top(stk: *mut CTaskStk) -> u64 {
+    // SAFETY: a record made by `stk_new`.
+    unsafe { &raw const (*stk).stk_base as u64 + (*stk).stk_size as u64 }
+}
+
+/// `CallStkGrow` (`KTask.HC:110`): calls `addr` with `args`, on a new stack of `size` bytes
+/// in the task's data heap when less than `threshold` bytes of the current one are left.
+///
+/// # Safety
+/// As for `call`. A throw out of `addr` leaves the new stack in `Fs->stk`, as in the
+/// original.
+pub unsafe fn call_stk_grow(threshold: i64, size: i64, addr: u64, args: &[i64]) -> i64 {
+    if crate::api::UnusedStk(null_mut()) >= threshold {
+        // SAFETY: as for this function.
+        return unsafe { call(addr, args) };
+    }
+    let task = cpu::fs();
+    // SAFETY: `Fs` is the running task; the new record goes on its list of stacks while
+    // the call runs on it, so `UnusedStk` measures the right one.
+    unsafe {
+        let stk = stk_new(size, (*task).data_heap);
+        (*stk).next_stk = (*task).stk;
+        (*task).stk = stk;
+        let res = hc_call_on(addr, args.len(), args.as_ptr(), stk_top(stk) & !15);
+        (*task).stk = (*stk).next_stk;
+        mem::free(stk.cast());
+        res
+    }
 }
 
 /// True from the moment `Fs` is a task, so that `throw` has a chain to walk.
@@ -535,15 +621,9 @@ fn task_init(task: *mut CTask, stk_size: i64) {
         let table = without_interrupts(|| klib::hash::hash_table_new(TASK_HASH_TABLE_SIZE, heap));
         (*task).hash_table = mem::must(table);
 
-        // TaskStkNew (KTask.HC:104)
-        let base = offset_of!(CTaskStk, stk_base) as i64;
-        let size = if stk_size == 0 { MEM_DFT_STK } else { stk_size };
-        let stk = mem::malloc(size + base, heap) as *mut CTaskStk;
-        (*stk).next_stk = null_mut();
-        (*stk).stk_ptr = 0;
-        (*stk).stk_size = mem::msize(stk.cast()) - base;
+        let stk = stk_new(if stk_size == 0 { MEM_DFT_STK } else { stk_size }, heap);
         (*task).stk = stk;
-        (*task).rsp = stk as i64 + base + (*stk).stk_size;
+        (*task).rsp = stk_top(stk) as i64;
 
         let text = &raw const console::TEXT;
         (*task).text_attr = (WHITE << 4 | BLUE) as u8;
@@ -759,6 +839,11 @@ pub fn sleep(ms: i64) {
     }
 }
 
+/// `_RET`: where a task that yielded resumes (`StkRep`, KDbg.HC:122).
+pub fn yield_ret() -> i64 {
+    task_yield_ret as *const () as usize as i64
+}
+
 /// Makes `task`, which is not running, continue at `f`, as `task->rip=&Break` does
 /// (`KExcept.HC:146`, `Sched.HC:248`). A task that yielded resumes at a `RET`, so `f`
 /// takes its place and returns from `Yield` when it is done, as in the original. A task
@@ -766,7 +851,7 @@ pub fn sleep(ms: i64) {
 pub fn redirect(task: *mut CTask, f: extern "sysv64" fn()) {
     // SAFETY: a task that is not running; its saved stack pointer is in its stack.
     without_interrupts(|| unsafe {
-        if (*task).rip != task_yield_ret as *const () as usize as i64 {
+        if (*task).rip != yield_ret() {
             let rsp = ((*task).rsp as u64 & !15) as *mut u64;
             let rsp = rsp.sub(1);
             rsp.write(task_return as unsafe extern "sysv64" fn() -> ! as usize as u64);

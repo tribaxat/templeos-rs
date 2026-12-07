@@ -69,3 +69,84 @@ sys_focus_task=ew;
 LBts(sys_ctrl_alt_flags,CTRL_ALT_C);
 Sleep(50);
 "escalive:%d\n",TaskValidate(ew);
+//Cmp is a compile check: an AOT compile starts from an almost empty table, so the file
+//includes its header as a .PRJ file does. The reference machine prints "cmp:0 1" too.
+//Load with LDF_JUST_LOAD returns NULL here, since Cmp wrote no module (I30).
+jl="#include \"/Kernel/KernelA.HH\"\nI64 CcFun(I64 x) {return x*3;}\n";
+FileWrite("CcOk.HC",jl,StrLen(jl));
+jl="#include \"/Kernel/KernelA.HH\"\nI64 CcBad( {\n";
+FileWrite("CcBad.HC",jl,StrLen(jl));
+I64 cc_ok=Cmp("CcOk.HC"),cc_bad=Cmp("CcBad.HC");
+"cmp:%d %d\n",cc_ok,cc_bad;
+"load:%d\n",Load("CcOk",LDF_JUST_LOAD);
+//Step 5.2: names the suite needed; the reference machine prints the same lines.
+I64 a[4];
+MemSetI64(a,0x1122334455667788,4);
+"memset:%X %X\n",a[0],a[3];
+I64 Rec(I64 n)
+{
+  if (n) return 1+CallStkGrow(0x800,0x100000,&Rec,n-1);
+  return 0;
+}
+"grow:%d\n",Rec(100000);
+I64 R3(I64 n,I64 lo,I64 hi)
+{
+  if (lo<=n<hi) return 1+R3(n-1,lo,hi);
+  else if (n) return R3(n-1,lo,hi);
+  return 0;
+}
+"grow3:%d\n",CallStkGrow(0x100000,0x200000,&R3,20000,1000,2000);
+"silent:%d ",IsSilent;
+Bool old_s=Silent(ON);
+"hidden";
+I64 s2=IsSilent;
+Silent(old_s);
+"%d\n",s2;
+CCmpCtrl *cc=CmpCtrlNew("2+3*4;1.5*2",CCF_DONT_FREE_BUF);
+Lex(cc);
+I64 type;
+U8 *mc=LexExpression2Bin(cc,&type);
+"bin:%d %d\n",Call(mc),type==RT_F64;
+Free(mc);
+Lex(cc);
+mc=LexExpression2Bin(cc,&type);
+"binf:%.1f %d\n",Call(mc)(F64),type==RT_F64;
+Free(mc);
+CmpCtrlDel(cc);
+I64 hits=0;
+interrupt U0 IntHit()
+{
+  hits++;
+}
+asm {
+_FIRE::
+	INT	I_USER
+	RET
+}
+_extern _FIRE U0 Fire();
+U8 *old_irq=IntEntrySet(I_USER,&IntHit,IDTET_TRAP);
+Fire;Fire;Fire;
+IntEntrySet(I_USER,old_irq,IDTET_IRQ);
+"int:%d\n",hits;
+//Step 5.4: the line table holds the first code of each statement, by line from the
+//header; SrcLineNum gives each line back.
+I64 LtFun(I64 n)
+{
+  I64 i,
+      s=0;
+  for (i=0;i<n;i++)
+    s+=i;
+  if (s>10) {
+    s=s*2;
+  } else
+    s--;
+  return s;
+}
+CHashFun *lt_f=HashFind("LtFun",Fs->hash_table,HTT_FUN);
+CDbgInfo *lt=lt_f->dbg_info;
+I64 lt_i,lt_n=lt->max_line+1-lt->min_line;
+"lines:";
+for (lt_i=0;lt_i<lt_n;lt_i++)
+  if (lt->body[lt_i] && SrcLineNum(lt->body[lt_i])==lt->min_line+lt_i)
+    " %d",lt_i;
+"\nltrange:%d %d\n",lt->body[0]==lt_f->exe_addr,lt->body[lt_n]>lt->body[0];

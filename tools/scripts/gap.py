@@ -10,7 +10,7 @@ never missing. The defining file of a name is taken from Kernel.MAP and Compiler
 
 Three lists are printed, each grouped by defining file:
   desktop  used by the files compiled at boot (Adam/ without Opt/, the root .HC files)
-  apps     used only by Apps/ and Adam/Opt/Utils/
+  apps     used only by Apps/, Adam/Opt/Utils/, Demo/ and Misc/OSTestSuite.HC
   later    names of LATER, left to a later phase on purpose
 With -v the names are printed, otherwise counts. The exit status is 1 while the desktop
 list is not empty.
@@ -22,10 +22,10 @@ import sys
 HEADERS = ("Kernel/KernelB.HH", "Kernel/KernelC.HH", "Compiler/CompilerB.HH")
 BOOT = ("Adam", "StartOS.HC", "MakeHome.HC", "HomeSys.HC", "HomeWrappers.HC",
         "HomeLocalize.HC", "HomeKeyPlugIns.HC", "Once.HC")
-APPS = ("Apps", "Adam/Opt/Utils")
+APPS = ("Apps", "Adam/Opt/Utils", "Demo", "Misc/OSTestSuite.HC")
 # Left out of phase 4 on purpose (docs/Track-F-TempleOS-On-UEFI.md 4.8): name -> phase.
 LATER = {n: p for p, names in {
-    5: "Cmp Load B B2 G G2 S BptS BptR BptRAll DbgMode SingleUser Uf Ur "
+    5: "B B2 G G2 S BptS BptR BptRAll DbgMode SingleUser Uf Ur "
        "LoadKernel ModuleLoaded CmpLoad",
     6: "MPInt MPIntAll MPNMInt MPHalt Core0StartMP CoreAPSethTask TSSBusy "
        "COREAP_16BIT_INIT COREAP_16BIT_INIT_END",

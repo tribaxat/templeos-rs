@@ -65,6 +65,8 @@ pub struct Gen<'a, 'p> {
     /// Register variables of the function: member index to register.
     regs: BTreeMap<usize, u8>,
     ret: usize,
+    /// The source line of each `Stmt::Line` and the label at its code.
+    lines: Vec<(u32, usize)>,
 }
 
 fn ok<T>(p: &Prs, r: Result<T, &str>) -> R<T> {
@@ -99,6 +101,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             trys: 0,
             regs: BTreeMap::new(),
             ret,
+            lines: Vec::new(),
         }
     }
 
@@ -154,6 +157,16 @@ impl<'a, 'p> Gen<'a, 'p> {
         })
     }
 
+    /// Compiles an expression into a block of the task's code heap that returns its value
+    /// (`LexExpression2Bin`, PrsExp.HC:1117): the block's address, and whether the value is
+    /// an F64. The caller runs it with `Call` and frees it.
+    pub fn bin(p: &'a Prs<'p>, b: &'a mut Back, e: &Expr) -> R<(u64, bool)> {
+        let mut g = Gen::new(p, b, None);
+        let t = g.value(e)?;
+        g.e.ret(0);
+        Ok((g.place()?, g.is_f(t)))
+    }
+
     /// Shows a definition to HolyC code, where there is a hash table for it.
     fn publish(&mut self, name: &[u8], sym: &Sym, addr: u64) {
         self.b.publish(&self.p.syms, name, sym, addr);
@@ -169,12 +182,45 @@ impl<'a, 'p> Gen<'a, 'p> {
         Ok(())
     }
 
-    /// Places the code written so far, with its strings, and calls it.
-    fn run(&mut self) -> R<i64> {
+    /// The line table of function `f`, placed at `addr` (`CDbgInfo`, OptPass789A.HC:26-35,
+    /// :1075-1079, :1145-1149): the first line is the header's, the last the closing
+    /// brace's; entry `i` is the first code of line `first+i` or 0, entry 0 the start
+    /// and the entry after the last line the end of the code. Addresses are 32-bit, as
+    /// the code heap is.
+    fn dbg_info(&self, f: FunId, addr: u64) -> (u32, u32, Vec<u32>) {
+        let src = &self.s().funs[f].src;
+        let at = src.iter().rposition(|&c| c == b',').map_or(0, |i| i + 1);
+        let first = core::str::from_utf8(&src[at..])
+            .ok()
+            .and_then(|t| t.parse::<u32>().ok())
+            .unwrap_or(0);
+        let last = self.lines.last().map_or(first, |l| l.0).max(first);
+        let n = (last - first + 1) as usize;
+        let mut body = alloc::vec![0u32; n + 1];
+        body[0] = addr as u32;
+        for &(l, lb) in &self.lines {
+            if let (Some(i), Some(pos)) = (l.checked_sub(first), self.e.pos(lb))
+                && (i as usize) < n
+                && body[i as usize] == 0
+            {
+                body[i as usize] = (addr + pos as u64) as u32;
+            }
+        }
+        body[n] = (addr + self.e.buf.len() as u64) as u32;
+        (first, last, body)
+    }
+
+    /// Places the code written so far, with its strings, in the task's code heap.
+    fn place(&mut self) -> R<u64> {
         self.check_gotos()?;
         self.strings();
         self.b.enter(&self.p.syms);
-        let addr = ok(self.p, self.b.place_in(&mut self.e, true))?;
+        ok(self.p, self.b.place_in(&mut self.e, true))
+    }
+
+    /// Places the code written so far and calls it.
+    fn run(&mut self) -> R<i64> {
+        let addr = self.place()?;
         ok(self.p, self.b.call(addr))
     }
 
@@ -804,6 +850,15 @@ impl<'a, 'p> Gen<'a, 'p> {
         if (lex::TK_SHL_EQU..=lex::TK_SUB_EQU).contains(&op) || op == lex::TK_MOD_EQU {
             return self.op_assign(op, a, b);
         }
+        // A constant on the left is loaded after the right operand, so a call there does not
+        // run above a pushed constant: the original's frames are that small, and
+        // `CallStkGrow` sizes in the demos depend on it (Demo/StkGrow.HC).
+        if let (Expr::Int(_), false) = (a, matches!(b, Expr::Int(_))) {
+            let tb = self.value(b)?;
+            self.e.mov(RCX, RAX);
+            let ta = self.value(a)?;
+            return self.arith(op, ta, tb, None);
+        }
         let ta = self.value(a)?;
         let tb = self.right(b)?;
         let rhs = self.konst(b).filter(|_| self.konst(a).is_none());
@@ -1233,9 +1288,13 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     /// Whether the callee removes its fixed arguments (`RET imm16`).
+    /// A variadic function never removes its arguments here, `argpop` or not: the only
+    /// such function, `CallStkGrow`, is the kernel's, and its thunk removes a fixed count.
+    /// The caller's stack ends the same either way.
     fn callee_pops(&self, f: FunId) -> bool {
         let fun = &self.s().funs[f];
-        ((fun.arg_cnt > 0 && !fun.varargs) || fun.flags & sym::FSF_ARGPOP != 0)
+        !fun.varargs
+            && (fun.arg_cnt > 0 || fun.flags & sym::FSF_ARGPOP != 0)
             && fun.flags & sym::FSF_NOARGPOP == 0
     }
 
@@ -1714,6 +1773,13 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         match s {
             Stmt::Empty | Stmt::NoWarn(_) => {}
+            Stmt::Line(l) => {
+                if self.fun.is_some() {
+                    let lb = self.e.label();
+                    self.e.place(lb);
+                    self.lines.push((*l, lb));
+                }
+            }
             Stmt::Class(c) => {
                 self.class_meta(*c)?;
                 self.publish(&self.s().classes[*c].name, &Sym::Class(*c), 0);
@@ -1807,6 +1873,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 if let Some(a) = self.b.fun_addr(*f) {
                     self.publish(&self.s().funs[*f].name, &Sym::Fun(*f), a);
                 }
+                self.b.dbg.remove(f); // a table nobody published is not kept
             }
             Stmt::Glbl(g) => {
                 self.define_glbl(*g)?;
@@ -2225,9 +2292,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             ok(self.p, self.b.slot(f, &name, pop))?;
             return Ok(());
         };
-        if fun.flags & sym::FSF_INTERRUPT != 0 {
-            return self.err("interrupt functions come with phase 4 ");
-        }
+        let irq = fun.flags & sym::FSF_INTERRUPT != 0;
         let mut g = Gen::new(self.p, self.b, Some(f));
         g.regs = g.reg_vars(f, body);
         g.e.push(RBP);
@@ -2238,7 +2303,16 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         // A function keeps the registers its register variables use; arguments in
         // registers are loaded from their slots (OptPass789A.HC:698-718).
-        let saved: Vec<(usize, u8)> = g.regs.iter().map(|(&i, &r)| (i, r)).collect();
+        // An interrupt function can stop any code, so it keeps every register
+        // (OptPass789A.HC:703); it takes no arguments.
+        let saved: Vec<(usize, u8)> = if irq {
+            (0..16)
+                .filter(|&r| r != RSP && r != RBP)
+                .map(|r| (usize::MAX, r))
+                .collect()
+        } else {
+            g.regs.iter().map(|(&i, &r)| (i, r)).collect()
+        };
         for &(i, r) in &saved {
             g.e.push(r);
             if i < fun.arg_cnt {
@@ -2254,11 +2328,20 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
         }
         g.e.byte(&[0xC9]); // LEAVE
-        let pop = g.pop(f);
-        g.e.ret(pop);
+        if irq {
+            if fun.flags & sym::FSF_HASERRCODE != 0 {
+                g.e.alu_i(0, Rm::R(RSP), 8); // ADD RSP,8: the error code
+            }
+            g.e.byte(&[0x48, 0xCF]); // IRETQ (OptPass789A.HC:405-408)
+        } else {
+            let pop = g.pop(f);
+            g.e.ret(pop);
+        }
         g.check_gotos()?;
         g.strings();
         let addr = ok(g.p, g.b.place_in(&mut g.e, true))?;
+        let dbg = g.dbg_info(f, addr);
+        g.b.dbg.insert(f, dbg);
         g.b.funs.insert(f, addr);
         ok(g.p, g.b.bind(f, addr))?;
         Ok(())

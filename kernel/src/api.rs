@@ -37,6 +37,10 @@ pub static mut mem_boot_base: u32 = 0;
 pub static mut sys_pci_busses: u16 = 256;
 pub static mut sys_compile_time: i64 = 0;
 pub static mut mem_page_size: u64 = 0x20_0000;
+/// The heap is never filled at allocation (`SYS_HEAP_INIT_FLAG`, KStart32.HC:21).
+pub static mut sys_heap_init_flag: u8 = 0;
+/// Set from CPUID by `cpu::init` (KMain.HC:7).
+pub static mut sys_cache_line_width: i64 = 64;
 pub static mut mem_heap_base: *mut u8 = null_mut();
 pub static mut mem_heap_limit: *mut u8 = null_mut();
 pub static mut mem_mapped_space: *mut u8 = null_mut();
@@ -193,15 +197,36 @@ pub fn AStrNew(buf: *mut u8) -> *mut u8 {
 
 // Memory and strings that are assembly in the original (Kernel/KUtils.HC, StrA.HC)
 
+// HolyC code may name any address, 0 included, which Rust's `copy` and `write_bytes` do
+// not allow; those go through `REP MOVSB` and `REP STOSB`, as the original's (StrA.HC).
+// The rest use Rust's, which QEMU's emulation runs much faster.
 pub fn MemCpy(dst: *mut u8, src: *mut u8, cnt: i64) -> *mut u8 {
-    // SAFETY: the caller's buffers; `copy` allows overlap, where MemCpy goes forward.
-    unsafe { core::ptr::copy(src, dst, cnt.max(0) as usize) };
+    let n = cnt.max(0) as usize;
+    if dst.is_null() || src.is_null() {
+        // SAFETY: the caller's buffers, as in the original; it copies forward.
+        unsafe {
+            core::arch::asm!("rep movsb", inout("rdi") dst => _, inout("rsi") src => _,
+                inout("rcx") n => _, options(nostack, preserves_flags));
+        }
+    } else {
+        // SAFETY: the caller's buffers; `copy` allows overlap, where MemCpy goes forward.
+        unsafe { core::ptr::copy(src, dst, n) };
+    }
     dst
 }
 
 pub fn MemSet(dst: *mut u8, val: i64, cnt: i64) -> *mut u8 {
-    // SAFETY: the caller's buffer.
-    unsafe { dst.write_bytes(val as u8, cnt.max(0) as usize) };
+    let n = cnt.max(0) as usize;
+    if dst.is_null() {
+        // SAFETY: the caller's buffer, as in the original.
+        unsafe {
+            core::arch::asm!("rep stosb", inout("rdi") dst => _, in("al") val as u8,
+                inout("rcx") n => _, options(nostack, preserves_flags));
+        }
+    } else {
+        // SAFETY: the caller's buffer.
+        unsafe { dst.write_bytes(val as u8, n) };
+    }
     dst
 }
 
@@ -219,6 +244,35 @@ pub fn MemSetU32(dst: *mut u32, val: i64, cnt: i64) -> *mut u32 {
         unsafe { dst.add(i).write_unaligned(val as u32) };
     }
     dst
+}
+
+pub fn MemSetI64(dst: *mut i64, val: i64, cnt: i64) -> *mut i64 {
+    for i in 0..cnt.max(0) as usize {
+        // SAFETY: the caller's buffer of `cnt` values.
+        unsafe { dst.add(i).write_unaligned(val) };
+    }
+    dst
+}
+
+pub fn CallStkGrow(
+    stk_size_threshold: i64,
+    stk_size: i64,
+    fp_addr: usize,
+    argc: i64,
+    argv: *const i64,
+) -> i64 {
+    // SAFETY: the caller passes `argc` arguments for the function at `fp_addr`.
+    unsafe {
+        let args = core::slice::from_raw_parts(argv, argc.max(0) as usize);
+        task::call_stk_grow(stk_size_threshold, stk_size, fp_addr as u64, args)
+    }
+}
+
+pub fn IntEntrySet(irq: i64, fp_new_hndlr: usize, r#type: i64, dpl: i64) -> *mut u8 {
+    let Ok(irq) = u8::try_from(irq) else {
+        return null_mut();
+    };
+    cpu::int_entry_set(irq, fp_new_hndlr as u64, r#type as u8, dpl as u8) as *mut u8
 }
 
 pub fn MemCmp(ptr1: *mut u8, ptr2: *mut u8, cnt: i64) -> i64 {
@@ -340,7 +394,18 @@ pub fn Spawn(
     task::spawn(fp_start_addr as u64, data, name, parent, stk_size, queue)
 }
 
+/// `Exit` (KTask.HC:1): in the debugger, the task ends once the debugger returns.
 pub fn Exit() {
+    // SAFETY: a read of a kernel global.
+    if cpu::fs() == unsafe { crate::kbd::SYS_FOCUS_TASK } && IsDbgMode() {
+        // SAFETY: `Fs` is the running task.
+        unsafe { klib::que::lbts(&raw mut (*cpu::fs()).task_flags, TASKf_KILL_AFTER_DBG) };
+        G(INVALID_PTR as *mut u8, null_mut());
+        return;
+    }
+    if !IsDbgMode() {
+        SingleUser(false);
+    }
     task::exit()
 }
 

@@ -36,6 +36,9 @@ MemCpy
 MemSet
 MemSetU16
 MemSetU32
+MemSetI64
+IntEntrySet
+CallStkGrow
 MemCmp
 StrCpy
 StrCmp
@@ -336,6 +339,8 @@ mem_boot_base
 sys_pci_busses
 sys_compile_time
 mem_page_size
+sys_heap_init_flag
+sys_cache_line_width
 mem_heap_base
 mem_heap_limit
 mem_mapped_space
@@ -395,6 +400,8 @@ WinInside
 VGAFlush
 Raw
 Silent
+IsSilent
+ScrnCast
 tS
 Busy
 TimeCal
@@ -442,12 +449,16 @@ LexExcept
 PrsKeyWord
 LexExpression
 LexExpressionI64
+LexExpression2Bin
+PassTrace
 LexExpressionF64
 LexD2I32
 LexD3I32
 LexAttachDoc
 ExeCmdLine
 ExeFile
+Cmp
+Load
 RunFile
 LastFun
 OptClassFwd
@@ -455,12 +466,30 @@ cmp
 
 # Without the debugger, and the unassembler (api/dbg.rs)
 Caller
+CallerRep
+StkRep
 TaskCaller
 ChkPtr
 UnusedStk
 TaskRegAddr
 RawPrint
 D
+Dm
+Da
+Dr
+B
+B2
+BptFind
+BptR
+BptS
+DbgMode
+IsDbgMode
+SingleUser
+IsSingleUser
+G
+G2
+S
+Help
 Panic
 Dbg
 Break
@@ -498,6 +527,7 @@ EdLite
 InFile
 JobQue
 SrcEdLink
+SrcLineNum
 
 # Applications
 ProgressBarsRst

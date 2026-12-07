@@ -72,6 +72,9 @@ pub struct Back {
     throw_cell: u64,
     /// Compiler services; boxed so the address the thunks hold stays put.
     pub svc: alloc::boxed::Box<crate::svc::Svc>,
+    /// The line table of each function compiled and not yet published:
+    /// first line, last line, entries (see `Gen::dbg_info`).
+    pub dbg: BTreeMap<FunId, (u32, u32, alloc::vec::Vec<u32>)>,
 }
 
 // x87 sequences on [RSP] and [RSP+8]; SSE2 has no remainder or power.
@@ -104,6 +107,7 @@ impl Back {
         let mut b = Back {
             host,
             funs: BTreeMap::new(),
+            dbg: BTreeMap::new(),
             glbls: BTreeMap::new(),
             far: BTreeMap::new(),
             statics: BTreeMap::new(),
@@ -468,6 +472,16 @@ impl Prs<'_> {
     pub(crate) fn run_expr(&mut self, e: &crate::ast::Expr) -> Option<R<crate::exp::Val>> {
         let mut b = self.back.clone()?;
         Some(Gen::eval(self, &mut b, e))
+    }
+
+    /// `LexExpression2Bin` (PrsExp.HC:1117): the expression at the current token, compiled
+    /// and not run; see `Gen::bin`. None without a back end.
+    pub fn lex_expression_bin(&mut self) -> R<Option<(u64, bool)>> {
+        let e = self.expr()?;
+        let Some(mut b) = self.back.clone() else {
+            return Ok(None);
+        };
+        Gen::bin(self, &mut b, &e).map(Some)
     }
 
     /// `#exe{}` with a back end (PrsStmt.HC:805-840): its statements run as they are
