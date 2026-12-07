@@ -93,6 +93,9 @@ pub struct Prs<'a> {
     pub back: Option<Shared<crate::run::Back>>,
     /// What the last statement that ran left in RAX (`ExeCmdLine`, KTask.HC:345).
     pub res: i64,
+    /// `CCF_JUST_LOAD`: top-level statements are compiled but not called, `#exe{}` blocks
+    /// included, which inherit the flag (`ExeCmdLine`, KTask.HC:341; PrsStmt.HC:818).
+    pub just_load: bool,
     /// `CCF_PMT`: asked for the next line when the input is used up (`CmdLinePmt`,
     /// Lex.HC:225). `None` from it ends the input.
     pub more: Option<Box<dyn FnMut() -> Option<Vec<u8>> + 'a>>,
@@ -123,6 +126,7 @@ impl<'a> Prs<'a> {
             brk: false,
             back: None,
             res: 0,
+            just_load: false,
             more: None,
             cwd: None,
         }

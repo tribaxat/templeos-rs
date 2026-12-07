@@ -6,6 +6,15 @@ Adam("I64 g_adam=5;");
 CJob *j=TaskExe(adam_task,Fs,"3+4;",0);
 "taskexe:%d\n",JobResGet(j);
 "exeprint:%d\n",ExePrint("2+%d;",3);
+//ExeFile with CCF_JUST_LOAD compiles, calls nothing, and returns 1, or 0 on an error;
+//the reference machine prints "justload:1 15 0" too.
+U8 *jl="RawPrint(0,\"ran\\n\");\nI64 JlFun(I64 x) {return x*3;}\n";
+FileWrite("JlOk.HC",jl,StrLen(jl));
+jl="I64 JlBad( {\n";
+FileWrite("JlBad.HC",jl,StrLen(jl));
+I64 jl_ok=ExeFile("JlOk.HC",CCF_JUST_LOAD);
+I64 jl_bad=ExeFile("JlBad.HC",CCF_JUST_LOAD);
+"justload:%d %d %d\n",jl_ok,JlFun(5),jl_bad;
 U0 Waiter(I64)
 {
   I64 a1,a2,code=GetMsg(&a1,&a2,1<<MSG_CMD);

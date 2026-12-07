@@ -257,7 +257,7 @@ static mut TEST: Option<&'static [u8]> = None;
 /// Compiles and runs the text `data` points at, as a file called `name`, and prints a
 /// compile error. An exception the code throws passes to the caller's try.
 fn exe(name: &str, text: &[u8]) {
-    if let Err(e) = hc::exe(name, text) {
+    if let Err(e) = hc::exe(name, text, false) {
         print!("{}:{}: {}\n", e.file, e.line, e.msg);
     }
 }

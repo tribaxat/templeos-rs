@@ -428,13 +428,23 @@ pub fn ExeCmdLine(cc: *mut CCmpCtrl) -> i64 {
     }
 }
 
-// shortcut: the flags (`CCF_JUST_LOAD` and the rest) are ignored and the file runs; honour
-// them when a caller that passes them (DocCodeTools.HC:482) must work.
-pub fn ExeFile(name: *mut u8, _ccf_flags: i64) -> i64 {
+// shortcut: of the flags only `CCF_JUST_LOAD` is honoured; `CCF_CMD_LINE`
+// (DocTerm.HC:126) is ignored until a caller needs it.
+pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
     let mut text = b"#include \"".to_vec();
     text.extend_from_slice(s(name));
     text.extend_from_slice(b"\";");
-    job::exe(&text)
+    if ccf_flags & CCF_JUST_LOAD == 0 {
+        return job::exe(&text);
+    }
+    // `ExePutS` catches the compile error and returns 0 (`Compiler/CMain.HC:593`).
+    match hc::exe("/ExePutS.HC", &text, true) {
+        Ok(res) => res,
+        Err(e) => {
+            job::print_error(&e);
+            0
+        }
+    }
 }
 
 /// `LastFun` (CMisc.HC:12): calls the function the running task defined last.
