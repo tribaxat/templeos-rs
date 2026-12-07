@@ -1,10 +1,10 @@
 # P7-usb: xHCI readiness and implementation contract
 
-This is the bounded prerequisite for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25), recorded on 2026-12-08 against `40e5748be576092a021423f660683b3c362384c1`. It proposes the contract for review; it does not implement a driver, complete phase 7, or prove USB input. The dispatch authorization permits this document and its PR despite the issue's older publication-only wording. Merge remains held.
+This is the proposed implementation contract for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25), based on `40e5748be576092a021423f660683b3c362384c1`. It does not implement a driver, complete phase 7, or prove USB input.
 
 ## Evidence and scope
 
-The worktree and read-only main checkout have no `.codegraph/`. Inspection used the supplied AGENTS instructions, main-checkout `AGENTS.md`, tracked `CLAUDE.md`, and the source plans. The old local memory saying docs are untracked is superseded by `CLAUDE.md`. No original sources, VM assets, shared scripts, or root-checkout files were changed. No VM was started.
+The baseline interfaces below constrain the proposed driver. Capability inspection establishes available emulator options, not successful guest behavior.
 
 | Baseline interface | Finding and consequence |
 |---|---|
@@ -21,17 +21,18 @@ Authoritative references are [Intel xHCI 1.2b](https://cdrdv2-public.intel.com/6
 
 ## Reusable transfer and lifecycle contract
 
-Use concrete private Rust types first, without a driver framework or exported HolyC ABI. Keep descriptor parsing and ring/state arithmetic free of MMIO so host tests can exercise the production logic.
+Use concrete private Rust types first, without a driver framework or exported HolyC ABI. Keep descriptor parsing and ring/state arithmetic in a hardware-independent `klib` module so the existing Cargo host tests exercise production logic. MMIO and device access remain in the kernel's controller module.
 
 * A device handle contains controller identity, slot and generation. An endpoint handle additionally identifies the endpoint address and active configuration. A recycled slot never validates an old handle.
-* The lifecycle is `Disconnected -> Debouncing -> Resetting -> Addressing -> Describing -> Configuring -> Ready -> Quiescing -> Disconnected`. Any active state may enter `Quiescing` on removal/error; unrecoverable controller faults enter `Offline`. Publish `Ready` only after validated descriptors, successful SET_CONFIGURATION and Configure Endpoint. Address assignment uses xHCI Address Device, not an independently sent SET_ADDRESS. For full-speed endpoint zero, fetch its initial descriptor bytes and update the maximum packet size before the full read.
-* `submit_control(handle, setup, data, deadline)` and `submit_interrupt_in(endpoint, capacity, deadline)` return a transfer ID or a synchronous error. Setup direction and `wLength` must agree with the bounded data buffer; zero-data requests have no data stage. Reject unsupported transfer kinds before reserving DMA or ringing a doorbell.
+* The lifecycle is `Disconnected -> Debouncing -> Resetting -> Addressing -> Describing -> Configuring -> Ready -> Quiescing -> Disconnected`. Any active state may enter `Quiescing` on removal/error; unrecoverable controller faults enter `Offline`. Publish `Ready` only after validated descriptors, successful SET_CONFIGURATION and Configure Endpoint. Address assignment uses xHCI Address Device, not an independently sent SET_ADDRESS. For full-speed endpoint zero, fetch its initial descriptor bytes and use Evaluate Context to update the maximum packet size before the full read.
+* `submit_control(handle, setup, data, deadline)` and `submit_interrupt_in(endpoint, capacity)` return a transfer ID or a synchronous error. Interrupt-IN may remain pending while a device has no data; it has no automatic idle timeout. Completion, explicit cancellation, detach or a controller fault ends it. Setup direction and `wLength` must agree with the bounded data buffer; zero-data requests have no data stage. Reject unsupported transfer kinds before reserving DMA or ringing a doorbell.
 * Submission copies OUT data into driver-owned DMA memory. IN data is exposed only as a bounded completed result; callers never lend stack memory to hardware. No callback is invoked from ring processing. Consumers poll a completion queue and explicitly submit the next interrupt read.
 * Accepted transfers produce exactly one terminal result: `Success(actual_length)`, `ShortPacket(actual_length)`, `Stall`, `Disconnected`, `Timeout`, `Cancelled`, `ControllerFault` or `ProtocolError`. Synchronous failures include `InvalidHandle`, `InvalidDescriptor`, `Unsupported`, `NoMemory` and `QueueFull`. Preserve the raw completion code for diagnosis; clamp nothing silently. A residual length greater than the submitted length is a protocol fault.
 * `cancel(id)` is idempotent. A terminal timeout/cancel result invalidates the caller's transfer, but does **not** release DMA memory. Stop Endpoint and establish a safe dequeue position (or Disable Slot on detach); retire pending events before reusing ring storage. If bounded recovery fails, stop/reset the controller and disable PCI bus mastering. Quarantine allocations until DMA is demonstrably stopped; an unresponsive controller must remain offline with its finite allocation budget retained.
-* On detach, invalidate handles first, reject new submissions and complete pending requests once. `Removed` is observable without waiting indefinitely for a command. Internal cleanup may continue with memory quarantined. A late event cannot complete a newly connected device's transfer: validate active TRB ownership, endpoint, slot and generation, and never reuse a DMA address while a stale event can still refer to it.
+* A STALL completes the affected transfer once and blocks further submissions to that endpoint until recovery. Reset Endpoint transitions the halted xHCI endpoint to stopped; Set TR Dequeue Pointer skips the retired TD. For non-EP0 endpoints, also clear the device halt with CLEAR_FEATURE(ENDPOINT_HALT) over EP0 before resuming traffic. EP0 does not use that request: its next SETUP clears the device-side protocol stall, after controller-side recovery. Complete all recovery within the 2 s budget or take the controller offline with DMA quarantined. See xHCI sections 4.6.8 and 4.6.10.
+* On detach, invalidate handles first, reject new submissions and complete pending requests once. `Disconnected` is observable without waiting indefinitely for a command. Internal cleanup may continue with memory quarantined. A late event cannot complete a newly connected device's transfer: validate active TRB ownership, endpoint, slot and generation, and never reuse a DMA address while a stale event can still refer to it.
 
-CPU0 owns controller mutation initially. Service at least once per millisecond while transfers are active, with at most 256 events processed per call; yield between calls. Interrupt-disabled sections protect short bookkeeping only, never an entire hardware wait. The implementation owner must coordinate this service point in `main.rs`/`task.rs`; it is not available in the baseline.
+CPU0 owns controller mutation initially. Target a service call each millisecond while transfers are active; cooperative scheduling cannot guarantee that interval. Process pending event-ring completions before evaluating deadlines, so late service does not misclassify already completed transfers. Process at most 256 events per call; if more are pending, defer deadline decisions until the backlog is drained. Yield between calls. Interrupt-disabled sections protect short bookkeeping only, never an entire hardware wait. Coordinate this service point in `main.rs`/`task.rs`; it is not available in the baseline.
 
 ## Bounded implementation policy
 
@@ -44,10 +45,10 @@ CPU0 owns controller mutation initially. Service at least once per millisecond w
 | Submission | At most 32 outstanding transfers controller-wide and one per endpoint initially; at most 8 endpoints including EP0 per device. Control payload at most 4096 bytes; interrupt-IN at most 1024 bytes and no larger than the validated endpoint allowance. Reserve an entire TD atomically; rollback a failed reservation without publishing partial TRBs. |
 | Descriptors | Device descriptor exactly 18 bytes with correct type; initial EP0 read at least 8. Configuration header at least 9 bytes, `9 <= wTotalLength <= 4096`, at most 4 configurations and 8 interfaces. Fetch each configuration by index, select a supported configuration with alternate setting zero. Reject too many endpoints/interfaces rather than truncating. |
 | Parsing | Parse only the actual returned bytes. Every nested descriptor has `bLength >= 2` and lies within `wTotalLength` and the returned length. Known descriptors meet their minimum size. Checked addition advances the cursor; unknown bounded descriptors are skipped. Validate interface association, unique active endpoint addresses, declared counts, direction/type, speed-specific packet size and interval. Reject unsupported alternate settings needed to operate a device. Optional strings are not required for readiness. |
-| Time | 100 ms stable-connect debounce; 1 s each for firmware handoff, controller halt/reset readiness, port reset, command completion and EP0 transfer; 10 s absolute enumeration budget. Interrupt requests require a caller deadline no greater than 1 s. Recovery gets at most 2 s total, then offline/quarantine. At most one automatic port retry per connection generation, inside the original enumeration budget. |
-| Clock failure | Use wrapping elapsed-tick arithmetic with durations below half the counter range, not unchecked absolute additions. Each wait also has at most 1,000,000 polls; an exhausted poll budget is a failure, never permission to extend a deadline. Guest deadlines and the host watchdog are separate measurements. |
+| Time | 100 ms stable-connect debounce; 1 s each for firmware handoff, controller halt/reset readiness, port reset, command completion and EP0 transfer; 10 s absolute enumeration budget. Interrupt-IN has no idle deadline; its resources remain bounded by submission limits and explicit cancel/detach recovery. Recovery, including STALL recovery, gets at most 2 s total, then offline/quarantine. At most one automatic port retry per connection generation, inside the original enumeration budget. |
+| Clock failure | Use wrapping elapsed-tick arithmetic with durations below half the counter range, not unchecked absolute additions. HPET deadlines govern normal waits. A separate finite watchdog counts consecutive identical HPET readings, resets on progress, and reports ClockFault rather than transfer Timeout when exhausted. Establish and test its conservative threshold against the HPET period and fastest supported polling rate before implementation; a fixed total poll count must not shorten a functioning-clock deadline. Guest deadlines and the host watchdog are separate measurements. |
 
-Treat PORTSC change bits as write-one-to-clear: construct writes from permitted fields, not a blind read-modify-write. Validate event type, aligned in-range TRB address, active owner and lengths before dereferencing. An unexpected/corrupt event fails the affected controller safely. Ring overflow is a failure requiring bounded recovery, never success with dropped completions. Test wraparound after more than two complete ring traversals.
+Treat PORTSC change bits, ERDP.EHB, USBSTS status bits and IMAN.IP according to their write-one-to-clear semantics: construct writes from permitted fields, not blind read-modify-write. Validate event type, aligned in-range TRB address, active owner and lengths before dereferencing. An unexpected/corrupt event fails the affected controller safely. The 32-transfer submission cap limits transfer-completion bursts, but commands and port events also consume the event ring. Event Ring Full requires bounded recovery, never success with dropped completions. Test wraparound after more than two complete ring traversals.
 
 ## Exact QEMU fixture
 
@@ -68,7 +69,7 @@ The exact future fixture is below. It is **unrun**, and combined argument accept
 
 ```powershell
 & 'C:/Program Files/qemu/qemu-system-x86_64.exe' `
-  -machine pc-q35-11.1,usb=off -accel tcg -m 2048 -smp 1 `
+  -machine pc-q35-11.1,usb=off -accel whpx -m 2048 -smp 1 `
   -drive 'if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu/share/edk2-x86_64-code.fd' `
   -drive 'if=pflash,format=raw,file=target/p7-usb/run-001/ovmf-vars.fd' `
   -drive 'format=raw,file=fat:rw:target/p7-usb/run-001/esp' `
@@ -88,7 +89,7 @@ Retain QMP input/output separately from serial. After the greeting, send these e
 {"execute":"quit","id":"quit"}
 ```
 
-The harness must wait for `DEVICE_DELETED` and the guest's removal/retirement evidence before `device_add`; an initial `device_del` return only acknowledges the request. The host watchdog terminates only its own process after 120 s and records timeout as failure. Repeat with `-accel whpx`, a new run directory and unchanged guest deadlines. Also run an empty-controller fixture (omit both HID `-device` arguments), a no-controller compatibility fixture (omit all three), and USB 1.x variants (`usb_version=1`, observed speed logged). These are separate runs, never changes to a live ESP.
+The harness must wait for `DEVICE_DELETED` and the guest's removal/retirement evidence before `device_add`; an initial `device_del` return only acknowledges the request. The host watchdog terminates only its own process after 120 s and records timeout as failure. Use WHPX first; repeat with `-accel tcg`, a new run directory and unchanged guest deadlines, comparing failures against clean main because baseline TCG failures are known. Also run an empty-controller fixture (omit both HID `-device` arguments), a no-controller compatibility fixture (omit all three), and USB 1.x variants (`usb_version=1`, observed speed logged). These are separate runs, never changes to a live ESP.
 
 ## Validation matrix and oracles
 
@@ -105,16 +106,18 @@ All rows below are **pending implementation/execution**. Stock HID emulation sup
 | Ring boundaries | Fill to capacity, overfill, wrap >512 completions, wrong cycle, unaligned/out-of-range event pointer, duplicate completion | QueueFull before overwrite; correct cycle accounting; duplicate cannot complete twice; invalid pointer never dereferenced. |
 | Disconnect race | QMP removal while EP0 or interrupt-IN is pending; deterministic host event permutations before/after completion | Exactly one terminal result; no DMA reuse until quiesced; mouse remains usable unless controller-wide recovery is explicitly logged. |
 | Reconnect/stale event | Re-add same port, then replay old completion in host/guest injection | New generation; stale handle rejected; no completion delivered to new device. Repeat 100 cycles with bounded allocation totals. |
-| Transfer timeout | Suppress one completion in host and development guest injection | Deadline result and bounded Stop Endpoint/recovery; no free while hardware may write. No change to production timeout constants. |
+| Idle interrupt-IN | Leave keyboard idle beyond 1 s, then deliver input or cancel | No automatic timeout/reset traffic while idle; exactly one completion or cancellation with safe DMA retirement. |
+| Transfer timeout | Suppress an EP0 completion in host and development guest injection | Deadline result and bounded Stop Endpoint/recovery; no free while hardware may write. No change to production timeout constants. |
+| Late service | Queue a completion, advance fake HPET beyond deadline, then service | Pending completion wins over timeout; remaining events are drained before deadline decisions. |
+| STALL recovery | Stall EP0 and a non-EP0 endpoint separately | Reset Endpoint and safe dequeue repair precede reuse; non-EP0 device halt is cleared; subsequent transfer succeeds or bounded recovery takes controller offline. |
 | Controller/clock stuck | Suppress command completion, freeze fake HPET, force never-clearing reset, fail recovery | Poll budget/host watchdog detects failure; controller offline and allocations quarantined, no repeated unbounded allocations. |
 | DMA/setup limits | Allocation failure, address above 32-bit limit when AC64 is clear, unsupported scratchpad/page requirements, BAR arithmetic overflow | Clean failure before bus mastering/doorbells; existing desktop remains available. |
 
-Proposed host-test entry point, **not present in this baseline**: `kernel/tests/usb_contract.rs`, a standalone `rustc --test` harness importing the production hardware-independent USB modules by path. This avoids a new dependency or crate and does not attempt to run the UEFI kernel as a host executable. The owner must create and validate this entry point before reporting host coverage:
+Proposed production module, **not present in this baseline**: `klib/src/usb.rs`, containing hardware-independent descriptor parsing and ring/lifecycle arithmetic with unit tests. Register it in `klib/src/lib.rs`; the kernel consumes the same logic. Tests then run under the existing workspace gate without a standalone harness or new dependency. The filtered command must execute real tests, not count zero matching tests as coverage:
 
 ```powershell
-New-Item -ItemType Directory -Force target/p7-usb | Out-Null
-& 'C:/Users/AIITACO/.cargo/bin/rustc.exe' --edition=2024 --test kernel/tests/usb_contract.rs -o target/p7-usb/usb-contract-tests.exe
-& './target/p7-usb/usb-contract-tests.exe' --nocapture
+cargo test -p klib usb:: -- --nocapture
+cargo test
 ```
 
 Guest fault-injection selection and automation commands remain a readiness gate with #32; no nonexistent `test_usb.py` command is presented as usable. Agree a development-only selection mechanism before implementation launch. Each run must record source SHA/dirty diff, tool versions, exact argv, firmware and image hashes, case ID, injected-vs-real classification, device generation, transfer ID, raw completion code, actual bytes, elapsed guest ticks, allocation/retirement counters, serial/QMP transcript and final verdict. A desktop prompt or zero process exit code is not the oracle. Require one terminal completion per accepted transfer, no outstanding DMA after successful quiescence, no increasing allocation total across reconnect cycles, and explicit bounded quarantine after failed recovery.
@@ -136,7 +139,7 @@ Reference/corpus assets must be provisioned read-only or copied into isolated fi
 
 ## Remaining readiness gates and handoff
 
-1. The coordinator obtains the planned Opus review of this exact PR head and accepts or revises the proposed contract. No design is silently promoted to implemented policy.
+1. Resolve shared DMA/MMIO and service contracts, including a calibrated frozen-clock watchdog threshold and host tests proving normal deadlines are not shortened. The proposed contract is not implemented behavior.
 2. #32 confirms isolated image/output provisioning, serialized VM ownership, QMP transcript capture and watchdog cleanup. Agree the exact automation command and guest fault-injection selector; those do not exist yet. Confirm the combined fixture in a first authorized boot before claiming feature readiness.
 3. Coordinate narrow changes to `main.rs`/`task.rs` service scheduling and `paging.rs` MMIO/cache policy; define a fallible pinned DMA allocation path and cross-core PCI serialization if phase 6 lands first. The USB owner owns `pci.rs` and new USB/xHCI modules, not unrelated shared infrastructure.
 4. Implement host-testable parser, ring accounting and lifecycle first; pass the matrix's host cases. Then implement DMA/MMIO, controller reset and command/event rings, root-port enumeration and cancellation. Add interrupt-IN transport only through the same lifecycle contract before handing to HID consumers.
