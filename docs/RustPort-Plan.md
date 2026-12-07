@@ -1,0 +1,264 @@
+# Plan: TempleOS on modern x86-64 hardware, rewritten in Rust
+
+Written 2026-12-06 from the TempleOS 5.03 ISO in this workspace. The detailed findings behind it are in [reverse-engineering/](reverse-engineering/README.md). Citations such as `Kernel/KMain.HC:216` are paths inside `extracted/TempleOS/`.
+
+## 1. What the request actually means
+
+TempleOS is **already an x86-64 long-mode operating system** (`Kernel/KStart64.HC:44-71`). There is no 32-bit to 64-bit port to do. What stops it running on a new machine is the platform around the CPU: it needs a BIOS, a VGA card, an 8259 PIC, PS/2 input and an IDE disk. A UEFI-only PC has none of these.
+
+The compatibility port has two parts:
+
+1. **Replace the platform layer**: BIOS with UEFI, VGA with a GOP framebuffer, PIC/PIT with APIC, PS/2 with USB, IDE with AHCI/NVMe, BIOS tables with ACPI.
+2. **Rewrite the ahead-of-time compiled part in Rust**: the kernel and the HolyC compiler.
+
+The accepted scope also includes an agent-first modern desktop, UNIX-style tools and development from inside the OS. [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) defines this extension and strengthens the host-assisted development workflow already in use. Its implementation is planned, not complete.
+
+## 2. How the evidence was gathered
+
+| Step | Tool | Result |
+|---|---|---|
+| Unpack the ISO | `tools/scripts/redsea_extract.py` (written for this) | 651 files, 38.6 MB, 0 failures, in `extracted/TempleOS/` |
+| Read the source | Three read-only research passes over Kernel, Compiler, and Adam/Apps/Docs | Sections 3 and 4 below |
+| Check the binary format | Parsed the `TOSB` header and patch table of both shipped binaries | Kernel: 931 exports, 19 imports. Compiler: 287 exports, 835 imports, 1 `MAIN` |
+| `reverse-engineer-everything` (REE) | Cloned `gryszzz/reverse-engineer-everything` at `3e8f7df` into `tools/ree`, built it, ran `inspect`, `inspect-artifact`, `inspect-firmware-regions`, `inspect-binary-layout` | **No usable output.** See below |
+
+**The ISO is not a normal ISO.** It is a stub ISO9660/El Torito wrapper around a RedSea file system (512-byte blocks, 64-byte directory entries, contiguous files). Standard ISO tools see an empty disc. Files ending `.Z` use TempleOS's own LZW variant (`Kernel/Compress.HC`). The extractor handles both.
+
+**REE could not analyse this target.** It classified the ISO, the kernel binary and the source tree as "Unclassified target" and `Compiler.BIN` as "possible firmware". `inspect-artifact` returned `unsupported binary format`. The firmware and layout routes need Linux plus binwalk or pwntools, and neither knows the `TOSB` format. This did not cost anything: the ISO ships the complete source of every binary on it, so reading the source is stronger evidence than disassembly.
+
+**Not verified at the time:** these findings were written before anything was booted. The reference machine has since confirmed the points that the later phases checked on it (class layout, CPU and paging state). The research passes read the core files and grepped the rest; files they did not read are listed in section 11.
+
+## 3. What is on the ISO
+
+| Part | Lines of HolyC | How it runs | Role |
+|---|---|---|---|
+| `Kernel/` | 23,900 | AOT, `0000Kernel.BIN.C` (190 KB) | Boot, memory, tasks, drivers, file systems, strings, hash tables |
+| `Compiler/` | 18,700 | AOT, `Compiler.BIN` (194 KB) | HolyC JIT/AOT compiler, assembler, unassembler |
+| `Adam/` | 36,300 | **JIT-compiled from source at every boot** (`StartOS.HC:18`) | Graphics, DolDoc, window manager, tools |
+| `Apps/` | 12,300 | JIT on demand | 12 applications |
+| `Demo/` | 26,300 | JIT on demand | 212 demo files |
+| `Misc/`, root | 3,300 | JIT | Installer, test suite, start-up scripts |
+| `Doc/` | 110 files | DolDoc | Documentation, including the design charter |
+
+Only about 43,000 lines are compiled ahead of time. The other 78,000 lines are HolyC source that the compiler turns into machine code while the system runs. The command line is the compiler (`Kernel/KTask.HC:302`). That fact drives the whole plan.
+
+The charter (`Doc/Charter.DD`) fixes several properties as design, not accident: ring 0 only (`:46`), one identity-mapped address space (`:50`), 640x480 in 16 colours (`:22`), no networking (`:52`), one 8x8 font (`:62`), and public domain (`:56`).
+
+## 4. What breaks on a modern PC
+
+| Area | TempleOS 5.03 does this | Citation | Replacement |
+|---|---|---|---|
+| Boot | Real-mode BIOS loaders, kernel loaded at 0x7C00 and must fit under 640 KB | `KernelA.HH:3835`, `Adam/Opt/Boot/*` | UEFI application |
+| Memory map | INT 15h E801/E820 | `Kernel/KStart16.HC:92-116` | UEFI memory map |
+| Display | VGA mode 12h, four planes at 0xA0000, ports 0x3C0-0x3DA | `Kernel/KMain.HC:65-87`, `Adam/Gr/GrScrn.HC:366-395` | GOP linear framebuffer |
+| Interrupts | 8259 PIC; IOAPIC never used | `Kernel/KInts.HC:129-141` | LAPIC + IOAPIC from ACPI MADT |
+| Timer | PIT at 1000 Hz; HPET assumed at 0xFED00000 and enabled through an Intel LPC register | `Kernel/KMain.HC:94-119` | LAPIC timer calibrated from TSC/HPET |
+| Cores | INIT/SIPI broadcast, counts whoever answers | `Kernel/MultiProc.HC:283-352` | Enumerate from MADT |
+| PCI | BIOS32 service calls, dropping to 32-bit mode for each | `Kernel/PCIBIOS.HC:68-288` | ECAM from ACPI MCFG, port 0xCF8 fallback |
+| Disks | ATA/ATAPI polled PIO on IDE ports | `Kernel/BlkDev/DskATA.HC`, `DskATAId.HC:134-189` | AHCI and NVMe |
+| Partitions | MBR only | `Kernel/BlkDev/DskAddDev.HC:80-152` | Add GPT |
+| Input | i8042 PS/2 only | `Kernel/SerialDev/Keyboard.HC:424-438` | xHCI + USB HID, keep PS/2 as fallback |
+| Sound | PC speaker through PIT channel 2 | `Kernel/KMisc.HC:179-204` | Square wave through Intel HD Audio |
+| Clock, reset | CMOS ports, port 0x92 | `Kernel/KDate.HC:145-170`, `KMain.HC:122-133` | CMOS with UEFI time fallback; ACPI reset register |
+
+The compiler has its own constraint: code must live below 2 GB. That assumption is spread across rel32 calls, U32 jump tables, the `.BIN` relocation format and debug info (`Compiler/OptPass4.HC:220-230`, `OptPass789A.HC:1129-1131`, `Kernel/KLoad.HC:102`, `KernelA.HH:725`).
+
+## 5. Recommended architecture
+
+### 5.1 Scope: compatibility port and modern environment
+
+In the compatibility profile, Rust replaces the two ahead-of-time binaries. `Adam/`, `Apps/` and `Demo/` stay as HolyC source. Adam is compiled at boot; applications and demos are compiled when loaded.
+
+Reason: a TempleOS without a live HolyC compiler is a different operating system. Keeping the HolyC layer also gives an objective finish line, which is the original desktop and the original test suite running unchanged.
+
+A separate modern profile adds a new desktop, tools and native agent. The application language and toolkit remain open; Rust is not mandatory outside the existing kernel/compiler. Preserve the original profile and its tests while building the new one. See decisions D1, D10 to D14 and [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md).
+
+### 5.2 Kernel design
+
+- **One binary.** The kernel is itself a UEFI application (`x86_64-unknown-uefi` target). It reads what it needs from firmware, calls `ExitBootServices`, and carries on. No separate boot loader.
+- **Compatibility profile: ring 0, one address space, identity-mapped.** HolyC code reads and writes kernel memory directly, so Rust's safety guarantees end at the HolyC boundary. The modern profile plans protected processes and validated service boundaries; these do not exist yet.
+- **Compatibility scheduler:** cooperative, one ring of tasks per core, as in `Kernel/Sched.HC`. Modern processes require independent cancellation and preemption, designed in AD6.
+- **Keep the internal abstractions** that HolyC code sees: `CTask`, `CHeapCtrl`, `CBlkDev`, `CDrv`, `CHashTable`, the `MSG_*` message queue.
+
+### 5.3 The HolyC boundary
+
+Adam calls kernel functions by name and pokes kernel structs by field. Two things make that work:
+
+1. **Struct layout.** `KernelA.HH` stays the source of truth. A build-time tool (`hcbindgen`, built on the new compiler's parser) reads its class definitions and emits matching Rust structs. HolyC classes are packed with no alignment padding; 24 kernel classes match the reference machine.
+2. **Calling convention.** HolyC pushes every argument on the stack and the callee pops them (`Compiler/PrsStmt.HC:116`). Rust has no such convention. The build generates a small assembly thunk for each kernel function listed in `KernelB.HH` and `KernelC.HH` (about 580 `public` declarations).
+
+### 5.4 Compiler design
+
+- A new HolyC compiler in Rust, built as a library that works both inside the kernel (`no_std`) and on a normal host for testing.
+- Front end produces a syntax tree. The original emits intermediate code straight from the parser; the tree is needed anyway for `hcbindgen`.
+- The lexer must read DolDoc: source files carry `$...$` markup and binary records after a NUL (`Adam/DolDoc/DocFile.HC:12-26`), and `$IB$` embeds binary data into code (`Compiler/Lex.HC:158-181`).
+- Own x86-64 back end: a tree walk that writes machine code per function or top-level statement, values through the stack, with register variables and a right-operand peephole on top (decisions P1, I8). `F64` uses SSE2; remainder, power, trigonometry and the powers of ten use x87 as the original does (decisions D3, I7).
+- 64-bit clean from the start. Keep the code heap one contiguous region so JIT code still calls JIT code with rel32, and reach the kernel through 64-bit thunks. This removes the "below 2 GB physical" requirement.
+- Reuse `Compiler/OpCodes.DD` (325 opcode entries) as data to generate the assembler and unassembler tables.
+
+### 5.5 Display
+
+The compatibility display stays 640x480 in 16 colours. Adam renders into an 8-bit image, and `GrUpdateScrn` turns it into four colour planes (`DCBlotColor4`) that `GrUpdateVGAGraphics` writes to the VGA (`Adam/Gr/GrScrn.HC:366-395`). The patched `GrUpdateVGAGraphics` hands the planes to the kernel function `FBUpdate`, which maps each pixel through the 16-entry palette and scales by a whole number onto the GOP frame buffer, redrawing only the 8-pixel groups that changed. The palette is set and read through `FBPaletteSet` and `FBPaletteGet`, which keep the 6-bit values the VGA DAC keeps. The raw console of the kernel draws on the same screen.
+
+The modern display plans available GOP resolutions, full-colour software composition, scalable text and a documented Unicode policy. It is separate from the legacy rendering contract. See AD11 and AD12.
+
+### 5.6 HolyC files that are patched
+
+Our copies live in `patches/` and `tools/scripts/mkimage.py` lays them over the original tree when it builds the RAM disk. Each change carries a comment that starts "UEFI port".
+
+| File | Change |
+|---|---|
+| `Kernel/KernelUEFI.HH` (new) | Declares `FBUpdate`, `FBPaletteSet` and `FBPaletteGet`, the kernel functions the patches below call. The kernel compiles it after the five headers |
+| `StartOS.HC` | Lines 1-12 removed: the kernel compiles `Option` and the five headers, and our header, before it runs this file |
+| `Adam/Gr/GrScrn.HC` | `GrUpdateVGAGraphics` calls `FBUpdate` with the planes (or the zoomed planes) instead of writing the VGA planes |
+| `Adam/Gr/GrPalette.HC` | `GrPaletteIndicesSet` does nothing; `GrPaletteColorSet` and `GrPaletteColorGet` call `FBPaletteSet` and `FBPaletteGet` instead of the DAC ports |
+| `Adam/Gr/GrInitB.HC` | The write of the VGA map mask is removed |
+
+Not patched, though section 4 expected it:
+
+- `Adam/Opt/Boot/*` compiles unchanged: the boot loaders assemble, and `MakeHome.HC` keeps including them. Running `BootHDIns` or `BootRAM` does nothing useful; `BootRAM` stops the machine (`SYS_RAM_REBOOT` is a halt).
+- `Adam/ABlkDev/Mount.HC` compiles; calling `Mount` reaches the ATA functions, which trap until phase 7.
+- `Adam/DevInfo.HC` compiles against the kernel labels `MEM_E801`, `MEM_E820` and the page-table counts, which the kernel provides as zeros; `PCIRep` works through `PCIReadU8` and `PCIReadU16`.
+- `Misc/OSInstall.HC` is not reached on a RAM boot.
+- Four demos that write VGA ports (`Demo/Graphics/Balloon.HC` and three others) will not work.
+
+## 6. Phases
+
+Each phase ends with something that can be run and checked. The task-level breakdown is in [Implementation-Plan.md](Implementation-Plan.md).
+
+| # | Phase | Deliverable | Done when |
+|---|---|---|---|
+| 0 | Tooling and reference | Rust toolchain, QEMU with OVMF, git repository. The original ISO booted in QEMU (BIOS mode) as the reference machine | `Misc/OSTestSuite.HC` runs on the reference and its output is saved |
+| 1 | HolyC front end (host) | Lexer with DolDoc input, parser, class layout, `hcbindgen` | All 500 `.HC` and 7 `.HH` files from the ISO parse without error; generated structs match sizes reported by the reference machine |
+| 2 | HolyC back end (host) | x86-64 code generation and the calling convention, running JIT code inside a host test process with a mock kernel | Compute-only demos give the same output as the reference |
+| 3 | Kernel bring-up (done) | UEFI boot, framebuffer console, serial log, memory map, page tables, heaps, IDT, LAPIC timer, tasks, hash tables, strings and `Print` formats, exceptions, PS/2 keyboard | Boots in QEMU/OVMF to a Rust prompt; unit tests pass |
+| 4 | **TempleOS on UEFI** (done) | Compiler inside the kernel; assembler for `asm{}` blocks (Adam's `Gr/GrAsm.HC` and `Gr/GrTextBase.HC` need it at boot); RedSea image loaded from the EFI partition into a RAM disk; `.Z` support; PS/2 input; display path of 5.5; patches of 5.6 | `StartOS.HC` compiles Adam and the original desktop appears in QEMU with no BIOS |
+| 5 | Tools | Unassembler, debugger, line tables, `Cmp` as a compile check (I30) | `Demo/Asm/*` run; every `OSTestSuite` test runs to its end on one core, Titanium aside (I31) |
+| 6 | Multicore | Core start-up from MADT, Seth tasks, job queue | `Demo/MultiCore/*` run |
+| 7 | Modern drivers | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, UEFI installer | Installs to and boots from an NVMe disk with USB input in QEMU |
+| 8 | Real hardware | Test on at least three physical machines | Boots, input and disk work, test suite passes |
+| 9 | Modern application foundation | Application SDK/ABI, protected processes, executable loading, durable workspaces | A separately built application runs, faults safely, installs and survives reboot |
+| 10 | Modern desktop and tools | Command shell, streams, UNIX-style utilities, compositor, widgets, terminal, editor, file browser | The desktop supports file editing, command pipelines and application launch |
+| 11 | Connectivity and native agent | Network and TLS services, model adapter, guest-native agent tools and UI | The agent inside the guest creates, builds, tests and launches an application; build location is explicit |
+| 12 | Native builds and recovery | Guest application toolchain, reproducible packages, rollback and recovery boot | An application builds without the build host; a bad update is recoverable |
+| 13 | Integrated modern release | Repeatable agent-driven development and modern-profile hardware validation | AD20 and AD21 acceptance evidence exists |
+
+The host workflow extension AD1 to AD4 can begin now. Phases 9 to 13 have detailed tasks and dependencies in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). QEMU prototypes can proceed before phase 8; installation gates require durable phase 7 storage. Phase 8 validates the compatibility profile, not automatically the modern one. Networking is phase 11 work. Original phase 0 to 8 completion criteria remain unchanged.
+
+Phase 4 is the milestone that proves the approach. It needs no new disk or USB driver, because the RAM disk and QEMU's PS/2 cover both.
+
+**Original compatibility-port estimate only.** About 40,000 to 55,000 lines of Rust: kernel core 12,000 to 15,000, compiler and assembler 15,000 to 20,000, new drivers 12,000 to 18,000 (xHCI is the largest single one). The original 12 to 18 month estimate for one experienced developer came from line counts, not measured progress. Neither estimate covers the modern desktop and agent extension.
+
+## 7. Testing
+
+- **Reference machine:** the original ISO in QEMU. Every behavioural question is settled by running it there.
+- **Compiler:** differential tests. The same HolyC program runs on the reference and on the new compiler; program output is compared, not machine code.
+- **Corpus:** the 500 HolyC files on the ISO are the parser's test set.
+- **Acceptance:** `Misc/OSTestSuite.HC` (1,723 lines) drives the demos automatically.
+- **Kernel:** unit tests on the host for everything that does not touch hardware (RedSea, FAT32, the `.Z` codec, heap, hash tables, print formats). The Python extractor in `tools/scripts/` is a second implementation to check RedSea and `.Z` against.
+
+## 8. Risks
+
+| Risk | Why it matters | Mitigation |
+|---|---|---|
+| HolyC semantics are defined only by the original compiler | No type checking, 64-bit promotion, unusual precedence, callee-pop, `#exe`, defaults compiled at declaration time | Differential testing from phase 2; the whole ISO as corpus |
+| Struct layouts drift between Rust and `KernelA.HH` | HolyC reads fields by offset with no checks | Generate Rust structs from the header; never hand-write them |
+| xHCI and USB HID | Largest and most error-prone driver | Last phase; PS/2 fallback stays |
+| x87 to SSE2 changes floating-point results | Physics demos and games may diverge slightly | Decision D3; compare demo output early |
+| Laptops without a usable low-memory region or with odd ACPI tables | Core start-up needs memory under 1 MB | Reserve it before `ExitBootServices`; single-core fallback |
+| Secure Boot | The kernel is unsigned | Document that Secure Boot must be off |
+| Modernization scope | A desktop, protected runtime, network stack and native toolchain substantially exceed the compatibility port | Separate profiles, explicit AD gates and deferred non-goals in the modern roadmap |
+
+## 9. Not in this plan
+
+- Multi-user accounts, full POSIX/Linux binary compatibility, a KDE port, GPU acceleration and local model inference are not requirements for the first modern release. Networking, protected processes and higher-resolution graphics are now in the modern-profile scope.
+- A full ACPI AML interpreter. Tables only (MADT, MCFG, HPET, FADT).
+- BIOS boot. The original ISO already does that.
+- ARM or any other CPU.
+- A wholesale translation of Adam, Apps and Demo into Rust. New desktop components replace selected responsibilities while the original HolyC profile remains available; their implementation language is not fixed.
+
+## 10. Decisions
+
+D1 to D5 were accepted on 2026-12-06. D6 to D9 are the user's answers to the open questions of [Track-D-Back-End.md](Track-D-Back-End.md), also given on 2026-12-06.
+
+| ID | Question | Decision |
+|---|---|---|
+| D1 | Rewrite only Kernel and Compiler in Rust, or everything including Adam and Apps? | For the compatibility profile, Kernel and Compiler only. The modern extension adds new desktop/tools components without requiring a wholesale Rust translation; see D10 and D11 |
+| D2 | Allow third-party Rust crates? The charter bans third-party libraries | A short list for firmware and CPU plumbing (`uefi`, `x86_64`); drivers and the compiler are written in-house |
+| D3 | Must floating-point results match the original bit for bit? | No. Use SSE2 |
+| D4 | Keep 640x480x16 scaled up, or add higher resolutions? | Keep the legacy contract in the compatibility profile. The modern profile adds a separate full-colour, higher-resolution display path; see D12 |
+| D5 | Is "runs in QEMU with UEFI" (phase 4) an acceptable first release, before real-hardware drivers? | Yes |
+| D6 | `Print` in the phase 2 tests: compile the original or port it? | Port `StrPrintJoin` to Rust now, in the `no_std` crate `klib` that step 3.11 extends |
+| D7 | Is the symbol table visible to HolyC code part of phase 2? | Yes: `HashFind` and member metadata work in phase 2 |
+| D8 | Do step 2.14 (speed) before phase 4? | Yes, in phase 2 |
+| D9 | Host platforms for the JIT tests | Windows only |
+
+Direction accepted on 2026-12-07; implementation choices and gates are detailed in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md):
+
+| ID | Question | Decision |
+|---|---|---|
+| D10 | Extend beyond the original Adam environment? | Yes. Build a modern desktop with UNIX-style tools and integrated agent-driven application development; preserve a separate compatibility profile |
+| D11 | Must new desktop and tools use Rust? | No. Keep the existing Rust kernel/compiler; choose application language, runtime and toolkit by target feasibility and a working prototype. Existing dependency approval rules remain in force |
+| D12 | Do original display, networking and ring-0 constraints apply to the modern profile? | No. Plan high-resolution full-colour graphics, networking and protected processes there. Preserve original constraints for compatibility behavior; separate boot profiles avoid claiming isolation from unrestricted HolyC |
+| D13 | Where does the agent execute? | Expand the existing host-assisted workflow first, then implement guest-native orchestration and workspace tools. Remote inference and explicitly labelled remote builds are allowed initially; a later gate requires local application compilation |
+| D14 | What proves the new product? | From the desktop, an agent creates, builds, tests and launches an application that persists across reboot; local-build and failed-update recovery gates follow. KDE and the user's Omarchy reference are experience/workflow inspiration, not compatibility commitments |
+
+Choices made in the phase 2 work plan (P1 to P6) and during phase 2 (I4 to I9). The user has not reviewed them:
+
+| ID | Question | Decision |
+|---|---|---|
+| P1 | How does the back end work? | A tree walk straight to machine code; no intermediate code and no optimiser passes except those of I8 |
+| P2 | Which of the original's optimiser effects are reproduced? | Those that change integer results (division and `%=` by a power of two, the folding of constant division). Not the NaN order or `-0.0 < 0.0` (inside D3) |
+| P3 | Where does the host test support live? | Test code under `holyc/tests/`, not a crate |
+| P4 | Which declarations do tests compile against? | The real `KernelA.HH`, `CompilerA.HH`, `KernelB.HH`, `KernelC.HH` and `CompilerB.HH`, as `StartOS.HC` includes them, plus the original `Kernel/KMathB.HC` |
+| P5 | Zero variables? | No, as on the original; test programs read no variable before writing it |
+| P6 | Compiler warnings | Collected in a list, never written to the program's output |
+| I4 | How do `SysTry`, `SysUntry` and `throw` work? | Machine-code stubs the back end writes itself, because they move RSP and RBP; try frames are a stack in the code heap and save the register-variable registers as `SaveExceptRegs` does |
+| I5 | How does HolyC code reach the compiler (`StreamPrint`, `Option`, the define table, `HashFind`, `Print` with `%S`)? | Rust functions in `holyc/src/svc.rs`, called through thunks that pass a context pointer. Defines made by running code enter the symbol table after the statement; a service raises an exception through `Svc::throw` |
+| I6 | How is the symbol table shown to HolyC code (D7)? | `HashFind` builds `CHashClass`, `CMemberLst`, `CMemberLstMeta`, `CArrayDim` and `CHashDefineStr` records in the layout of the parsed `KernelA.HH` on demand; the compiler's own table stays the source of truth |
+| I7 | Where SSE2 has no instruction (remainder, power, sine, cosine, tangent, arc tangent, `Log10`, `Pow10`, `Round`, `Floor`) | x87 instructions, in the original's order: `Pow10` repeats `_POW10`, so `Print` and float literals carry the original's rounding errors, which the reference output shows |
+| I8 | Which variables go into registers (D8)? | 8-byte integer and pointer locals and arguments whose memory is never used directly, most used first, none in a function with `try`. Smaller integers stay in memory, where the original widens them to 64 bits with a warning. Constant and variable right operands skip the stack |
+| I9 | `[]` arrays with an initialiser | Not given a length: 5.03 itself fails on them with "Missing ';'", so `Demo/GlblVars.HC` is tested with sized arrays |
+
+Choices made during implementation, where the work plan left them open. The user has not reviewed them:
+
+| ID | Question | Decision |
+|---|---|---|
+| I1 | Which GDT selector values? (step 3.4) | The original's, with the 16-byte entry layout of `CGDT`, because HolyC code uses `offset(CGDT.member)` and `sys_gdt` is exported |
+| I2 | Build the uncached alias of the low 4 GB? (step 3.5) | No. Only two demos and one documentation `Define` read `dev.uncached_alias`. The low 4 GB is identity-mapped instead, so the alias can be address 0 |
+| I3 | Keep the firmware's CR0, CR4 and EFER, or set them? (step 3.5) | Set them to the original's values (0x80000031, 0xB0, 0x500), with OSFXSR and OSXMMEXCPT added to CR4 for SSE2. The kernel then behaves the same on every firmware |
+| I10 | How does the kernel get the generated structs? (step 3.6) | `klib/src/hc.rs` is the checked-in output of `hcbindgen` for `Kernel/KernelA.HH`. A build script cannot make it, because `hcbindgen` depends on `holyc`, which depends on `klib`. A test in `hcbindgen` fails when the file is stale |
+| I11 | What shape do kernel globals have? | `cnts`, `dev`, `text`, `kbd` and `sys_semas` are statics of the generated classes, because HolyC code reads them by member. The Adam task and core 0's `CCPU` come from the code heap, which lies below 2 GB as `TaskValidate` requires |
+| I12 | Which memory goes to which pool? (step 3.6) | The limit of `BlkPool.HC:37-42`: conventional memory between 1 MB and the limit is the code pool, memory above it the data pool. With 2 GB or less there is one pool, as in the original. The code pool also starts no lower than 2 GB under the end of the kernel image, so code reaches the kernel's statics with RIP-relative operands (I23); memory below that goes to the data pool |
+| I13 | Which clock gives the tick? (step 3.9) | The local APIC timer at 1,000 Hz on vector 0x20. It and the time stamp counter are measured against the HPET that ACPI names. A machine without a 64-bit HPET is refused; phase 8 adds another clock if a test machine needs one |
+| I14 | How do interrupts arrive? (steps 3.9, 3.13) | The 8259s are remapped to 0x20-0x2F and masked for good. The keyboard's IRQ 1 goes through the IOAPIC to vector 0x21, the original's number. Other vectors acknowledge and return, as `IntNop` does. The mouse's IRQ 12 goes to vector 0x2C, the original's |
+| I15 | How do exceptions work in Rust kernel code? (step 3.12) | With the original's `CExcept` chain, so HolyC catch blocks can share it in phase 4. A throw drops the Rust frames between it and the try without running destructors, so code that can throw holds nothing owned across the call. `Panic` prints and halts until the debugger exists. The callers that `throw` records are zero for a throw from Rust code |
+| I16 | Who polls the keyboard before Adam runs? (step 3.13) | The Adam task of the Rust kernel calls `KbdMsHndlr` and `KbdMsgsQue` every 10 ms until `sys_winmgr_task` is set; from then on the window manager does it, as in the original. While no interrupt of a device has been seen, the controller is polled, and a byte with the auxiliary bit goes to the mouse |
+| I17 | How does HolyC code call the kernel? (step 4.1) | `hcbindgen exports` generates, from the headers and `kernel/exports.txt`, one wrapper per function that unpacks the argument slots and calls a typed Rust function in `kernel/src/api`. The back end writes the thunk to it into the code heap at run time. No assembly file is generated |
+| I18 | How does generated code reach a kernel global? (step 4.2) | Through a cell in the code heap that holds its address, so the kernel image may lie anywhere. A global that HolyC code defines is reached RIP-relative as before |
+| I19 | How do tasks share the compiler? (step 4.2) | One symbol table and one back end for the system, one parser per compilation. The symbol table has a layer per task hash table and follows the tables' `next` links. No reference into the shared state is held while generated code runs |
+| I20 | Where does the compiler's stack come from? (step 4.2) | The stack of the task that compiles. The `holyc` crate is built with `opt-level = 2` in every profile, because unoptimised its recursion overflows the 256 KB default stack on Adam's larger functions. The margin has not been measured |
+| I21 | How does HolyC code see symbols? (step 4.2) | The compiler's table stays the source of truth. Each function, global variable, class and define is also written into the task's `CHashTable` as the class of `KernelA.HH` when it is defined. A define made by `DefineLoad` goes into both. The user has not confirmed this choice (open question 1 of [Track-F-TempleOS-On-UEFI.md](Track-F-TempleOS-On-UEFI.md)). Each function and global record also carries `src_link` (`FL:file,line`). The only HolyC caller that removes entries is `HashTablePurge(adam_task->hash_table)` (`StartOS.HC:16`); the compiler keeps knowing what it purges |
+| I22 | What is the boot drive? (steps 4.4, 4.5) | `TempleOS.IMG`, a plain RedSea image on the EFI partition, read into memory before `ExitBootServices` and mounted as RAM drive B. Files are stored uncompressed under their names without `.Z`. Writes are lost at power-off. Because of that, `FileFind` tries a name that misses in its other form too, the name the file has on the ISO (`ACTask.HC:135` looks for `StandBy.DD.Z`); `FilesFind` and `Copy` do not, so `Copy("Accts.DD.Z",...)` in `Apps/Budget/Install.HC` copies nothing |
+| I23 | Where is the kernel loaded? (step 4.6) | At a preferred base of 256 MB (`kernel/build.rs`, `/BASE:0x10000000`). lld's default, 0x140000000, lies above 4 GB on machines with more than 5 GB, too far for a RIP-relative operand from the code pool. The firmware may still relocate the image; `mem::init` then fails with a message if no code pool fits |
+| I24 | How does HolyC code drive the lexer? (step 4.11) | `CmpCtrlNew` makes a real `CCmpCtrl` and a `holyc::prs::Prs` kept in a table by the record's address. After each call the kernel writes `token`, `cur_str`, `cur_str_len`, `cur_i64`, `cur_f64` and `hash_entry`; before each it reads `htc.hash_table_lst` (NULL stops define expansion) and `CCF_USE_LAST_U16`. `LexAttachDoc` lexes the text `DocSave` makes |
+| I25 | Who are the built-in key devices and `<CTRL-ALT>` callbacks? (steps 4.10, 4.11) | Rust. Their entries in `keydev` hold small marks (1, 2, or the letter) instead of HolyC addresses, and the walks of `PutKey`, `PutS` and the keyboard handler run them directly; HolyC entries are called through `task::call` |
+| I26 | What does the display call take? (step 4.7) | The four colour planes that `DCBlotColor4` makes, so the screen zoom of `GrZoomInScrn` keeps working, through `FBUpdate` of `patches/Kernel/KernelUEFI.HH`. Only 8-pixel groups that changed are redrawn |
+| I27 | What does the kernel boot into? (step 4.12) | The desktop: Adam runs `StartOS.HC` after the self-checks. `\Test.HC` on the boot volume replaces it for the tests. The phase-3 prompt is gone; a terminal's prompt writes `prompt` to the serial log, and tests read results that `RawPrint` copies there |
+| I28 | How does HolyC code reach the kernel's assembler labels? (step 4.11) | As `Export` symbols of the compiler: `MEM_E801`, `MEM_E820`, the page-table counts (zeros), `SYS_IDLE_PT` (the idle point of the scheduler), `SYS_RAM_REBOOT` (a halt) and the two core start-up bounds |
+| I29 | How does `Caller` find HolyC frames? (step 4.11) | Each generated wrapper records the address of its argument slots; the thunk's frame lies just below, so `Caller` walks the RBP chain from there |
+| I30 | `Cmp` and `Load` with `.BIN` files? (phase 5, question 1) | A compile check without `.BIN` files. `Cmp` compiles the file as `ExeFile(name,CCF_JUST_LOAD)` does, with the `#ifaot` branches, writes no file, prints `Errs:`, and returns the error count (0 or 1: the compiler stops at its first error). `Load` with `LDF_JUST_LOAD` returns NULL and reads nothing; without it, it traps. The editor's compile check (`DocCodeTools.HC:441`) then works. An AOT compile on the original starts from an almost empty table, so a file must include its headers as a `.PRJ` file does; the kernel's compile sees the task's symbols and accepts such a file too. The back end has no relocatable output, so `.BIN` modules can be neither written nor loaded; no phase plans it |
+| I31 | What does "passes" mean for the test suite? (phase 5, question 2) | A test passes when it runs to its end without a stall, fault, throw or compile error, as on the reference machine; Titanium may stall. In addition `test_kernel_suite.py` and `tos_suite.py` save a screen at each closing point of each test (before each `DeathWait`, and where the next test starts), for review by eye when a phase closes. There is no automatic comparison: many demos animate or call `Rand` |
+| I32 | Do files written at run time survive? (phase 5, question 3; Track F question 4) | No. The RAM disk is lost at power-off and `Reboot` until the disk drivers of phase 7, including the registry and saved documents. The suite writes and reads its files within one boot |
+| I33 | How fine are the line tables? (step 5.4) | One entry per statement: the parser marks each statement of a block, its closing brace and the statement after a local declaration, and the back end records the code there. The original's entries follow the lines its intermediate code was made on, look-ahead included, so the two differ line by line; the first and last entries, which `Uf`, `sizeof` of a function and Psalmody use, mean the same |
+| I34 | How does the debugger run? (step 5.5) | As on the original, in the task that faulted, on its stack. `cpu::interrupt` hands `INT I_DBG`, breakpoints, single steps and exceptions in HolyC code (a `rip` outside the kernel image) to `cpu::debug`, which saves the registers into the task, runs the ported `Fault2` and puts them back into the interrupt frame. A double fault and a fault in Rust code still dump and halt, and so does an exception thrown in Rust code that nobody catches |
+| I35 | Who removes the arguments of a variadic `argpop` function? (step 5.2) | The caller. The kernel's thunks remove a fixed count, and `CallStkGrow` is the only such function in the tree; for the caller the stack ends the same |
+| I36 | Where do `%p` and `%P` come from? (step 5.2) | `klib` prints them through a callback, `klib::str_print_join_fun_seg`, which the kernel fills from its symbol tables (`api::fun_seg`, `StrPrintFunSeg` without its cache). Without the callback they fail as before |
+
+## 11. Gaps in the research
+
+These files were grepped but not read in full. They may hold further hardware assumptions or semantics that change details of this plan.
+
+- Kernel: `KMathA/B`, `StrA/B`, `StrPrint`, `StrScan`, `FileSysFAT`, most of `FileSysRedSea`, `DskDir*`, most of `KernelA.HH`, `KernelB.HH`, `KernelC.HH`.
+- Compiler: the bodies of `BackA/B/C`, most of `OptPass012`, the instruction encoder in `Asm.HC`, `UAsm.HC`.
+- Adam: `DocRecalc`, the sprite editor, `FileMgr`, `DskPrt`, `AMathODE`. Individual apps and demos were categorised, not read.
