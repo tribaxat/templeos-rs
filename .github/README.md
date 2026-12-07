@@ -8,7 +8,7 @@ This project is a homage to **Terry A. Davis** (1969–2018), who wrote all of T
 
 ## Status
 
-Work in progress. The original desktop boots under UEFI in QEMU; the closing reviews of phase 4 are open.
+Work in progress. Phase 4 is done: the original desktop boots under UEFI in QEMU.
 
 - `holyc/`: the HolyC compiler crate. All 507 HolyC source files from the TempleOS 5.03 ISO parse, and the back end compiles HolyC to x86-64 and runs it one statement at a time. 45 test programs in `holyc/tests/diff/` print the same bytes as on the original.
 - `klib/`: the kernel library ported from HolyC: heap, hash tables, strings, `Print` and `StrScan`, dates, sorting, maths.

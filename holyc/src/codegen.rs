@@ -321,12 +321,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         f.members.iter().rposition(|m| m.name == name)
     }
 
-    /// The address of an exported assembler label that was placed.
     /// Whether `name` is a global of the kernel, reached through a cell.
     fn far(&self, name: &[u8]) -> bool {
         matches!(self.s().find(name), Some(Sym::Glbl(g)) if self.b.far.contains_key(g))
     }
 
+    /// The address of an exported assembler label that was placed.
     fn export(&self, name: &[u8]) -> Option<u64> {
         match self.s().find(name) {
             Some(Sym::Export(a)) if *a != 0 => Some(*a),

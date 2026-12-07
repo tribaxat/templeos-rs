@@ -4,8 +4,8 @@
 //! `KbdMsgsQue`), `Mouse.HC:313-354` (`KbdMsHndlr`, `KbdMsInit`), `Message.HC` (`ScanMsg`,
 //! `GetMsg`, `GetKey`, `GetChar`, `GetS`) and `Kernel/Job.HC:119` (`TaskMsg`).
 //!
-//! Left out until their users exist: the mouse, the `<CTRL-ALT-...>` handlers, macro
-//! recording, and `JobsHndlr` inside `ScanMsg` (step 4.10).
+//! Left out until their users exist: macro recording, and `JobsHndlr` inside `ScanMsg`.
+//! The mouse is `ms`; the `<CTRL-ALT-...>` keys are dispatched here.
 use crate::{console, cpu, mem, ms, task, timer};
 use core::arch::x86_64::_rdtsc;
 use core::mem::{size_of, zeroed};

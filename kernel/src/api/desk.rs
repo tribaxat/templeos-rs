@@ -1180,13 +1180,6 @@ pub fn DrvRep() {
             }
             let bd = (*dv).bd;
             let drv_let = super::Drv2Let(dv);
-            let ch = if (*dv).fs_type as i64 >> FStf_DISABLE & 1 != 0 {
-                b'-'
-            } else if drv_let == (*b).boot_drv_let {
-                b':'
-            } else {
-                b'+'
-            };
             let attr = i64::from(super::DrvTextAttrGet(drv_let));
             pr(
                 c"$FG,%d$$BG,%d$%C %-8Z %-10Z %04X %04X %02X\n",
@@ -1203,7 +1196,6 @@ pub fn DrvRep() {
                     i64::from((*bd).unit),
                 ],
             );
-            let _ = ch; // the original computes it and does not print it
             if (*bd).r#type as i64 == BDT_ISO_FILE_READ || (*bd).r#type as i64 == BDT_ISO_FILE_WRITE
             {
                 pr(c"\x1f\x1f\x1fFile=\"%s\"\n", &[(*bd).file_dsk_name as i64]);

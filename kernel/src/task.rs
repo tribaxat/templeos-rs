@@ -4,8 +4,7 @@
 //! (`Sleep`), `Kernel/KStart64.HC:3-40` and `Kernel/MultiProc.HC:116` (Adam and core 0).
 //!
 //! Left out until their users exist: the breakpoint patching in the context switch and
-//! `Exit`'s debugger branch (phase 5), the `<CTRL-ALT-...>` handling in the scheduler and
-//! the window, focus, drive and job parts of `TaskEnd` (phase 4).
+//! `Exit`'s debugger branch (phase 5).
 use crate::{console, cpu, mem, print, timer};
 use core::arch::{asm, global_asm};
 use core::mem::{offset_of, size_of};
@@ -760,7 +759,6 @@ pub fn sleep(ms: i64) {
     }
 }
 
-/// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
 /// Makes `task`, which is not running, continue at `f`, as `task->rip=&Break` does
 /// (`KExcept.HC:146`, `Sched.HC:248`). A task that yielded resumes at a `RET`, so `f`
 /// takes its place and returns from `Yield` when it is done, as in the original. A task
@@ -778,6 +776,7 @@ pub fn redirect(task: *mut CTask, f: extern "sysv64" fn()) {
     })
 }
 
+/// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
 pub extern "sysv64" fn exit() -> ! {
     interrupts::disable();
     // SAFETY: `Fs` is the running task; `task_end_now` gives up this stack.

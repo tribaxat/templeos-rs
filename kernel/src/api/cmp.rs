@@ -223,7 +223,7 @@ pub fn Lex(cc: *mut CCmpCtrl) -> i64 {
     if let Err(e) = p.advance() {
         except_err(cc, e);
     }
-    sync_out(cc, &p.tok.clone())
+    sync_out(cc, &p.tok)
 }
 
 pub fn LexGetChar(cc: *mut CCmpCtrl) -> i64 {
@@ -257,23 +257,38 @@ pub fn LexFirstRem(cc: *mut CCmpCtrl, marker: *mut u8, len: i64) -> *mut u8 {
 }
 
 pub fn LexExtStr(cc: *mut CCmpCtrl, size: *mut i64, lex_next: bool) -> *mut u8 {
-    // SAFETY: a record made by `CmpCtrlNew`; its strings are heap blocks.
+    // The current string with its length, which may count NUL bytes (`LexLib.HC:248`).
+    let piece = |cc: *mut CCmpCtrl| -> &[u8] {
+        // SAFETY: a record made by `CmpCtrlNew`; `cur_str` holds `cur_str_len` bytes.
+        unsafe {
+            let (p, n) = ((*cc).cur_str, (*cc).cur_str_len - 1);
+            if p.is_null() || n <= 0 {
+                &[]
+            } else {
+                core::slice::from_raw_parts(p, n as usize)
+            }
+        }
+    };
+    // The result lives on the HolyC heap: `Lex` can throw, which skips Rust destructors.
+    let (mut st, mut len) = (new(piece(cc)), piece(cc).len());
+    // SAFETY: as above; `st` holds `len` bytes and a NUL.
     unsafe {
-        let mut text = s((*cc).cur_str).to_vec();
         while (*cc).token == TK_STR {
             if !lex_next && LexGetChar(cc) != b'\\' as i64 {
                 (*cc).flags |= CCF_USE_LAST_U16;
                 break;
             }
             if Lex(cc) == TK_STR {
-                text.extend_from_slice(s((*cc).cur_str));
+                let joined = [core::slice::from_raw_parts(st, len), piece(cc)].concat();
+                Free(st);
+                (st, len) = (new(&joined), joined.len());
             }
         }
         if !size.is_null() {
-            size.write_unaligned(text.len() as i64 + 1);
+            size.write_unaligned(len as i64 + 1);
         }
-        new(&text)
     }
+    st
 }
 
 pub fn LexExcept(cc: *mut CCmpCtrl, msg: *mut u8) {
@@ -291,7 +306,7 @@ fn expression(cc: *mut CCmpCtrl) -> Val {
         Ok(v) => v,
         Err(e) => except_err(cc, e),
     };
-    sync_out(cc, &prs(cc).tok.clone());
+    sync_out(cc, &p.tok);
     v
 }
 
@@ -400,7 +415,7 @@ pub fn ExeCmdLine(cc: *mut CCmpCtrl) -> i64 {
     let p = sync_in(cc);
     match p.exe_cmd_line(exe_blk) {
         Ok(v) => {
-            sync_out(cc, &prs(cc).tok.clone());
+            sync_out(cc, &p.tok);
             v
         }
         Err(e) => except_err(cc, e),
