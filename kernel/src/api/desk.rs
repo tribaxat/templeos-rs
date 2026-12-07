@@ -171,7 +171,7 @@ fn builtin_put(mark: usize, text: &[u8], sc: i64) -> bool {
         // SAFETY: `Fs` is the running task.
         KD_FILTER if unsafe { bt(&raw const (*fs).task_flags, TASKf_INPUT_FILTER_TASK) } => {
             for &ch in text {
-                crate::kbd::task_msg(fs, null_mut(), MSG_KEY_DOWN, ch as i64, sc, 0);
+                crate::job::post_msg(fs, MSG_KEY_DOWN, ch as i64, sc, 0); // Msg
             }
             true
         }
