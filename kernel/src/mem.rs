@@ -16,6 +16,7 @@ use x86_64::instructions::interrupts::without_interrupts;
 const OUT_MEM: u64 = u64::from_le_bytes(*b"OutMem\0\0");
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
+const NO_CODE_POOL: &str = "no memory for the code pool below 2 GB and near the kernel";
 
 /// `sys_code_bp`: memory that 32-bit displacements reach, so compiled code lives here.
 // SAFETY: all-zero bytes are a valid, empty `CBlkPool`.
@@ -69,6 +70,11 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     // `asm {}` blocks too (`Adam/Gr/GrAsm.HC:12`), so it stays within 2 GB of the image's
     // end. Memory below that floor goes to the data pool.
     let floor = image().1.saturating_sub(2 * GB - 16 * MB).max(MB);
+    // Above the limit the code pool would stay empty and the two data ranges below would
+    // overlap in `[limit, floor)`, adding that memory to the data pool twice.
+    if floor >= limit {
+        return Err(NO_CODE_POOL);
+    }
     let pags = |lo: u64, hi: u64| ((hi - lo) >> MEM_PAG_BITS) as i64;
     let (code, hc) = (&raw mut CODE_BP, &raw mut ADAM_HC);
     let mut data: *mut CBlkPool = null_mut();
@@ -113,7 +119,7 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     // SAFETY: runs once on the boot core with interrupts off; the pools were set up above.
     unsafe {
         if (*code).alloced_u8s == 0 {
-            return Err("no memory for the code pool below 2 GB and near the kernel");
+            return Err(NO_CODE_POOL);
         }
         heap::heap_ctrl_init(hc, null_mut(), code); // `task::init` names the task
         let mut data_hc = hc;
