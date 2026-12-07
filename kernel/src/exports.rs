@@ -1824,6 +1824,22 @@ extern "C" fn throw(p: *const i64) -> i64 {
     api::throw(a(0) as i64, a(1) as u8 != 0);
     0
 }
+extern "C" fn Ui(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Ui(a(0) as *mut u8, a(1) as *mut *mut u8, a(2) as i64, a(3) as *mut i64, a(4) as u8 != 0);
+    0
+}
+extern "C" fn U(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::U(a(0) as *mut u8, a(1) as i64, a(2) as i64) as i64
+}
+extern "C" fn Un(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Un(a(0) as *mut u8, a(1) as i64, a(2) as i64) as i64
+}
 extern "C" fn GridInit(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -2334,6 +2350,9 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"BreakLock" => BreakLock,
         b"BreakUnlock" => BreakUnlock,
         b"throw" => throw,
+        b"Ui" => Ui,
+        b"U" => U,
+        b"Un" => Un,
         b"GridInit" => GridInit,
         b"MsUpdate" => MsUpdate,
         b"MsSet" => MsSet,

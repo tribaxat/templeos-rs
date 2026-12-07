@@ -14,3 +14,4 @@ pub mod source;
 pub mod stmt;
 pub mod svc;
 pub mod sym;
+pub mod uasm;
