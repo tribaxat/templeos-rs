@@ -40,8 +40,8 @@ Authoritative references: [UEFI Specification 2.10](https://uefi.org/specs/UEFI/
 | Operation | Contract |
 |---|---|
 | `read(dev, lba, count, buf)` | `count == 0` succeeds without I/O. Otherwise `lba + count` must not exceed the block count, and `buf` must hold `count × L` bytes. `Ok` means every byte is valid. On `Err` the contents of `buf` are unspecified; they may be partly written. The driver splits a request at the controller limit (NVMe `MDTS`, the AHCI PRD table size) and bounces data through driver-owned DMA memory. A caller's buffer is never handed to hardware. |
-| `write(dev, lba, count, buf)` | Same range and length checks. A read-only device fails with `ReadOnly` before any I/O. `Ok` means the device completed every command. It does **not** mean the data is durable. On `Err` any prefix of the range, in whole blocks, may have been written. Split requests are not atomic. Single-block atomicity on power loss is a device property, not a contract of this layer. |
-| `flush(dev)` | `Ok` is the durability point: every write that returned `Ok` before `flush` was called is on stable media. NVMe issues Flush when the controller reports a volatile write cache, and otherwise succeeds without a command. AHCI issues `FLUSH CACHE EXT`. The RAM disk succeeds immediately. A failed flush is reported, never retried silently, and leaves durability unknown. |
+| `write(dev, lba, count, buf)` | Same range and length checks. A read-only device fails with `ReadOnly` before any I/O. `Ok` means the device completed every command. It does **not** mean the data is durable. Submit chunks sequentially and stop on the first error: earlier completed chunks precede an indeterminate failed chunk; later unsubmitted chunks are untouched by this request. The failed chunk may contain a mixture of old and new data subject to the device's reported atomicity guarantees; this layer promises neither prefix-only modification nor whole-block integrity. Split requests are not atomic. |
+| `flush(dev)` | On persistent devices, `Ok` is the durability point: every write that returned `Ok` before `flush` was called is on stable media. NVMe issues Flush when the controller reports a volatile write cache, and otherwise succeeds without a command. AHCI issues `FLUSH CACHE EXT`. The RAM disk succeeds immediately but remains volatile: flush gives it no power-loss persistence. A failed flush is reported, never retried silently, and leaves durability unknown. |
 | `info(dev)` | Block size, block count, read-only flag, volatile-write-cache presence and the controller's model/serial strings, all validated and bounded. |
 
 Proposed time bounds, measured in elapsed HPET ticks as in the USB contract: 1 s per command wait, matching the original ATA deadline; three retries for `read` only; no automatic retry for `write` or `flush`, because a retried write can reorder with later work; a controller-ready bound from NVMe `CAP.TO` (in 500 ms units, capped at 30 s by project policy). These are proposed project limits, not specification requirements.
@@ -77,8 +77,8 @@ These match [P7-USB-Readiness.md](P7-USB-Readiness.md) and add no incompatible i
 
 ## Conflicts surfaced
 
-1. **`api/dsk.rs` runs disk calls with interrupts off.** `d()` wraps every `klib::dsk` call in `without_interrupts`. A hardware wait inside it would block the timer and the keyboard for up to the command deadline, against the USB contract's rule that interrupt-off sections never cover a hardware wait. Proposed resolution: keep `d()` for structure updates, and run the device operation outside it, under a per-device busy flag. This changes a shared kernel file and needs coordinator approval.
-2. **Device type value for HolyC.** `BDT_TYPES_NUM` is 6 and the `CBlkDev` layout is fixed. Proposed: AHCI and NVMe disks appear to HolyC as `BDT_ATA` on letters `C`–`L` (`dsk.rs`, `let2blk_dev_type`). A Rust side table, indexed by the `blkdevs` slot, records the real controller and device handle. This keeps the generated layout unchanged. It must be checked against `Adam/` code that reads `base0`, `base1` or `unit`, and against `Mount`, which calls ATA probing (Implementation-Plan step 4.8).
+1. **`api/dsk.rs` runs disk calls with interrupts off.** `d()` wraps every `klib::dsk` call in `without_interrupts`. A hardware wait inside it would block the timer and the keyboard for up to the command deadline, against the USB contract's rule that interrupt-off sections never cover a hardware wait. Selected direction: restrict interrupt exclusion to structure updates and run device waits outside it with serialized device ownership. Audit every filesystem path through `d()`, including `FBlkRead`, file operations and RedSea helpers, not just exported `BlkRead`/`BlkWrite`. Preserve state validity across yields; this shared-file change requires coordinated ownership.
+2. **Device type value for HolyC.** `BDT_TYPES_NUM` is 6 and the `CBlkDev` layout is fixed. Selected direction: AHCI and NVMe disks appear to HolyC as `BDT_ATA` on letters `C`–`L` (`dsk.rs`, `let2blk_dev_type`). A Rust side table, indexed by the `blkdevs` slot, records the real controller and device handle. This keeps the generated layout unchanged. It must be checked against `Adam/` code that reads `base0`, `base1` or `unit`, and against `Mount`, which calls ATA probing (Implementation-Plan step 4.8).
 3. **Recognizing a TempleOS partition on GPT.** The original has no GPT type GUID. Proposed for reading: probe each used partition's first block for the RedSea boot signature, the way `DskAddDev.HC:114` probes MBR partitions. Writing a partition table needs a project-assigned type GUID. That choice belongs to the installer issue and is open.
 4. **4096-byte devices.** These are rejected for compatibility drives (see "Units and block size"). If the phase-7 acceptance image must use 4096-byte blocks, this slice is insufficient.
 5. **Pre-existing:** `klib::dsk::blk_read` and `blk_write` pass HolyC's `buf` to `core::ptr::copy`. A NULL `buf` with `cnt > 0` is undefined behaviour there, and the project rules require `MemCpy`-style copies for HolyC pointers. It is outside this documentation pass. It should be fixed when the hardware dispatch is added to these functions.
@@ -89,15 +89,16 @@ These match [P7-USB-Readiness.md](P7-USB-Readiness.md) and add no incompatible i
 
 Order of checks:
 
-1. **Protective MBR (LBA 0)** — spec 5.2.3. Signature `0x55 0xAA` at bytes 510–511. Exactly one partition record has type `0xEE`, starts at LBA 1 and has size `min(N, 0xFFFFFFFF)`. Project policy: a record of size `0xFFFFFFFF` is accepted on any disk with `N >= 0xFFFFFFFF`. No `0xEE` record means "not GPT", and the original MBR path applies. A hybrid MBR (`0xEE` plus other records) is rejected as `Unsupported` in the first slice.
+1. **Protective MBR (LBA 0)** — spec 5.2.3. Signature `0x55 0xAA` at bytes 510–511. Exactly one partition record has type `0xEE` and starts at LBA 1; normal size is `min(N, 0xFFFFFFFF)`. Recovery policy: a nonzero smaller size is accepted only as a stale protective size, forcing read-only `Degraded` status, and only if a complete GPT copy independently validates against the actual device bounds. A size exceeding the actual device extent (unless correctly saturated at `0xFFFFFFFF`) is rejected. Only a valid MBR with no `0xEE` record can enter the original MBR path. Once a protective record exists, missing headers or a wrong logical-block interpretation are corrupt/unsupported, never permission for MBR fallback. A hybrid MBR (`0xEE` plus other records) is rejected as `Unsupported` in the first slice.
 2. **Header** — spec 5.3.2, checked on the primary at LBA 1 and on the backup at LBA `N`:
    * signature `EFI PART`; revision `0x00010000` (project policy: any other value is `Unsupported`);
    * `92 <= HeaderSize <= L`; `HeaderCRC32` over `HeaderSize` bytes with the CRC field taken as zero; the 4 reserved bytes at offset 20 are zero;
    * `MyLBA` equals the LBA the block was read from;
-   * `FirstUsableLBA <= LastUsableLBA`, and `LastUsableLBA < N`;
+   * `FirstUsableLBA <= LastUsableLBA`, and `LastUsableLBA < N`; validate metadata exclusion independently for each copy, even if its peer is invalid;
    * `SizeOfPartitionEntry` is 128 × 2^n. Project limits: at most 4096 bytes per entry, `NumberOfPartitionEntries <= 1024`, and the array at most 1 MiB, computed with checked multiplication;
-   * the entry array spans `ceil(Number × Size / L)` blocks from `PartitionEntryLBA`. That span lies inside the device, does not include LBA 0, LBA 1 or LBA `N`, and does not overlap `[FirstUsableLBA, LastUsableLBA]`. For the primary it lies below `FirstUsableLBA`; for the backup, above `LastUsableLBA`;
-   * the array reserves at least 16384 bytes (`EFI_GPT_PART_ENTRY_MIN_SIZE`). Project policy: a smaller reservation is accepted read-only and logged, because the minimum constrains writers.
+   * let `A = ceil(max(Number × Size, 16384) / L)`, computed with checked arithmetic. Require `FirstUsableLBA >= 2 + A` and `LastUsableLBA < N - A`, rejecting an undersized device before subtraction. These bounds reserve both headers and minimum table areas even during backup-only recovery; for 128 entries of 128 bytes the minimum first usable LBA is 34 at 512 bytes or 6 at 4096 bytes;
+   * the actual entry-array span is `ceil(Number × Size / L)` blocks from `PartitionEntryLBA`. It lies inside the device, excludes LBA 0, LBA 1 and LBA `N`, and never overlaps the usable range. The primary array starts at or above LBA 2 and ends before `FirstUsableLBA`; the backup array starts after `LastUsableLBA` and ends before LBA `N`;
+   * the declared entry array is at least 16384 bytes (`EFI_GPT_PART_ENTRY_MIN_SIZE`); smaller arrays are rejected in this slice rather than inferred to have unrepresented reserved space.
 3. **Entry array.** `PartitionEntryArrayCRC32` over exactly `Number × Size` bytes.
 4. **Entries** — spec 5.3.3. A zero type GUID marks an unused entry, and its other fields are ignored. For a used entry: `StartingLBA <= EndingLBA` (both inclusive); both lie inside the usable range; no two used entries overlap (sort by start, then compare neighbours); no two used entries share a nonzero unique GUID; and at most 128 entries are used, more being `Unsupported`. The name is 36 UTF-16LE code units and may lack a terminator. Attribute bits are preserved and not interpreted. Bytes of an entry beyond 128 are ignored.
 5. **Primary and backup.**
@@ -105,11 +106,11 @@ Order of checks:
 | Primary | Backup | Result |
 |---|---|---|
 | valid | valid, consistent | Mount. "Consistent" means the same disk GUID, usable range, entry count, entry size and entry-array CRC, with each header's `AlternateLBA` naming the other. |
-| valid | invalid, missing or inconsistent | Mount read-only, report `Degraded`. Covers a truncated image and a grown disk whose backup is not at `N`. |
+| valid | invalid, missing or inconsistent | Mount read-only, report `Degraded`, only if protective-MBR recovery policy and all actual-device bounds pass. A grown disk may qualify; truncation beyond an advertised usable range does not. |
 | invalid | valid | Mount read-only from the backup, report `Degraded`. The spec permits restoring the primary when platform policy allows. This slice's policy forbids automatic repair. |
 | invalid | invalid | `Corrupt`. Nothing is mounted. The MBR path is not tried, because the protective MBR claimed the disk. |
 
-"Read-only" here means no partition-table writes and `BDF_READ_ONLY` on each resulting drive until an explicit repair tool exists.
+"Read-only" means no partition-table writes and write rejection in the Rust device/partition authority below mutable HolyC flags. Also expose `BDF_READ_ONLY` on each resulting drive, but `BDF_READ_ONLY_OVERRIDE` must not bypass degraded-state enforcement. No explicit repair tool exists in this slice.
 
 ## Fixtures
 
@@ -126,10 +127,11 @@ Fixture images are built in memory by the host tests from one valid template, th
 | G-arr-in-usable, G-arr-over-hdr, G-arr-past-end | Entry array overlapping the usable range, a header LBA, or past `N` | Rejected |
 | G-usable-inverted, G-usable-past-end | `First > Last`; `Last >= N` | Rejected |
 | G-part-inverted, G-part-outside, G-part-overlap, G-part-dup-guid, G-part-129 | Bad partition records (CRCs recomputed so only the rule under test fails) | Rejected |
-| G-mbr-none, G-mbr-hybrid, G-mbr-size | No `0xEE`; `0xEE` plus a FAT record; wrong `0xEE` size | Not GPT; `Unsupported`; rejected |
-| G-trunc-k | Every block-granular prefix of G-ok-512 from 0 blocks to its full length | Never a panic or an out-of-slice read; a prefix that lacks the primary array is not mounted; one that has the primary but not the backup is `Degraded` |
+| G-mbr-none, G-mbr-hybrid, G-mbr-size | No `0xEE`; `0xEE` plus a FAT record; zero or excessive protective size | Not GPT; `Unsupported`; rejected |
+| G-backup-metadata | Invalid primary, CRC-valid backup advertising FirstUsableLBA=0 and a partition over LBAs 0–1 | Rejected independently of primary validity; no metadata can become a partition |
+| G-trunc-k | Every block-granular prefix of G-ok-512 from 0 blocks to its full length | No panic/out-of-slice read. Reject every shortened prefix whose protective size or advertised metadata/usable range exceeds actual bounds; the full unchanged image succeeds. Merely retaining the primary array does not permit mounting. |
 | G-grown | G-ok-512 with 64 zero blocks appended | `Degraded`, read-only |
-| G-wrong-L | A 512-byte image presented with `L` = 4096 | Not GPT (no header at the 4096-byte LBA 1) |
+| G-wrong-L | A 512-byte image presented with `L` = 4096 | Corrupt/unsupported; protective `0xEE` forbids MBR fallback despite missing headers at the interpreted LBAs |
 | G-redsea | G-ok-512 with a RedSea boot block in partition 2 | Partition 2 becomes a compatibility `CDrv` with `drv_offset` equal to its `StartingLBA` |
 
 Block-layer host tests use a memory-backed device: range checks at `N`, `N + 1` and `u64::MAX`; a zero count; read-only rejection; a short buffer; the error-to-`Throw` mapping; and the `BlkWrite` write-then-flush order, recorded by a fake device.
@@ -173,7 +175,7 @@ cargo test -p klib gpt:: -- --list
 
 A filtered run counts as coverage only if `--list` shows every fixture ID of the table above as a test name; zero matched tests is a failure.
 
-**Proposed virtual-disk integration fixture** (unrun; harness, run directories and VM serialisation belong to #32, as for USB). The run directory `target/p7-block/run-001/` holds a private ESP, a fresh `ovmf-vars.fd` and `disk.img`. The image is created with `qemu-img create -f raw target/p7-block/run-001/disk.img 64M` and then partitioned by the proposed generator. The harness must refuse any `file=` that is not a regular file under `target/p7-block/`, so a physical drive path can never be passed.
+**Proposed virtual-disk integration fixture** (unrun; harness, run directories and VM serialisation belong to #32, as for USB). The run directory `target/p7-block/run-001/` holds a private ESP, a fresh `ovmf-vars.fd` and `disk.img`. The image is created with `qemu-img create -f raw target/p7-block/run-001/disk.img 64M` and then partitioned by the proposed generator. Validate backend roles separately after canonicalizing paths and resolving links: writable disk/variable-store backends must be regular files inside this private run directory; the `fat:rw:` backend must be this run's private ESP directory; external firmware is allowed only as an explicitly allowlisted regular firmware file with `readonly=on` and a recorded hash. Reject device/physical-drive paths, unexpected backend protocols and writable paths escaping the run directory. Never apply a regular-file check to the FAT directory itself or authorize arbitrary external files as firmware.
 
 ```powershell
 & 'C:/Program Files/qemu/qemu-system-x86_64.exe' `
@@ -209,7 +211,7 @@ Every run records the source SHA and dirty diff, the exact argv, firmware, ESP a
 
 ## Remaining implementation gates
 
-1. The coordinator decides conflicts 1–3: interrupts around hardware waits in `api/dsk.rs`, `BDT_ATA` with a side table, and partition recognition. Confirm the GPT rules marked "spec" against the UEFI 2.10 text.
+1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Confirm the GPT rules marked "spec" against the UEFI 2.10 text.
 2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
 3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
 4. Implement `klib/src/gpt.rs`, CRC-32 and the memory-backed block-layer tests first, and pass every host fixture. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
