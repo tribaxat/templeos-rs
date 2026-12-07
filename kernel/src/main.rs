@@ -260,11 +260,6 @@ fn exe(name: &str, text: &[u8]) {
     }
 }
 
-extern "sysv64" fn exe_line(data: *mut u8) {
-    // SAFETY: `prompt` passes a pointer to its line, which outlives the call.
-    exe("/Home/Cmd.HC", unsafe { *data.cast::<&[u8]>() });
-}
-
 /// Runs `f(data)` and reports an exception nobody inside caught.
 fn guarded(f: extern "sysv64" fn(*mut u8), data: *mut u8) {
     if task::try_call(f, data) {
@@ -312,24 +307,6 @@ extern "sysv64" fn test(_: *mut u8) {
     cpu::halt()
 }
 
-/// The prompt: compiles and runs each line that is typed, as the shell loop of
-/// `Kernel/KTask.HC:302` does. The line `halt` stops the machine.
-extern "sysv64" fn prompt(_: *mut u8) {
-    // SAFETY: a single pointer write; the keyboard poll reads it between tasks.
-    unsafe { (&raw mut kbd::SYS_FOCUS_TASK).write(cpu::fs()) };
-    log!("keyboard ready");
-    let mut line = [0; 78];
-    loop {
-        print!("> ");
-        let len = kbd::get_s(&mut line);
-        if &line[..len] == b"halt" {
-            cpu::halt();
-        }
-        let mut text: &[u8] = &line[..len];
-        guarded(exe_line, (&raw mut text).cast());
-    }
-}
-
 /// Logs what `Spawn` and `TaskInit` wrote as `ref key=value` lines, the format of
 /// `tools/scripts/probes/CpuState.HC`.
 fn log_task(task: *mut klib::hc::CTask) {
@@ -370,15 +347,10 @@ fn except_ch() -> alloc::string::String {
 }
 
 /// `KMain.HC:213-225`: Adam runs `StartOS.HC`, which builds the desktop, and then serves.
-/// With a test file the desktop build runs that instead, in Adam.
-fn start_os(test: Option<&'static [u8]>) {
+fn start_os() {
     log!("StartOS");
     let threw = job::tried(|| {
-        match test {
-            // The bundle's first program, after its byte 1 and name line.
-            Some(t) => job::exe(t.splitn(2, |&c| c == b'\n').nth(1).unwrap_or(t)),
-            None => job::exe(b"Cd(\"/\");#include \"/StartOS\";"),
-        };
+        job::exe(b"Cd(\"/\");#include \"/StartOS\";");
     });
     if threw {
         api::Raw(true);
@@ -475,13 +447,10 @@ extern "sysv64" fn adam() -> ! {
         }
     }
     // SAFETY: written before the first task ran.
-    let test_text = unsafe { (&raw const TEST).read() };
-    if option_env!("KERNEL_DESKTOP").is_some() {
-        start_os(test_text);
-    } else if test_text.is_some() {
+    if unsafe { (&raw const TEST).read() }.is_some() {
         spawn(test, 0, b"Test");
     } else {
-        spawn(prompt, 0, b"Prompt");
+        start_os();
     }
     // What the window manager does once Adam runs (`Adam/WinMgr.HC:241,309,442`), and
     // Adam's own work as the server of `Adam()` jobs (`SrvTaskCont`, `KTask.HC:352`).

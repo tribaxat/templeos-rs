@@ -341,6 +341,10 @@ pub fn cmd_line_pmt() -> Vec<u8> {
         super::strs::puts(&super::dir_cur());
         super::strs::puts(b">");
         lbts(&raw mut (*fs).task_flags, TASKf_CMD_LINE_PMT);
+        // On the desktop the prompt is in a document; tests wait for this line instead.
+        if !super::IsRaw() {
+            crate::log!("prompt");
+        }
         let st = GetStr(null_mut(), null_mut(), GSF_SHIFT_ESC_EXIT);
         lbtr(&raw mut (*fs).task_flags, TASKf_CMD_LINE_PMT);
         let mut line = s(st).trim_ascii_end().to_vec();
