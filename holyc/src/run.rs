@@ -38,6 +38,9 @@ pub struct Host {
     /// Called after a top-level statement ran, with its result and raw type
     /// (`Fs->answer`, Kernel/KTask.HC:343-348).
     pub answer: Option<fn(i64, u8)>,
+    /// Called with each function record published into the running task's table
+    /// (`Fs->last_fun`, which `LastFun` calls).
+    pub last_fun: Option<fn(u64)>,
 }
 
 /// The error of a statement whose program ended in `abort`.

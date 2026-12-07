@@ -5,17 +5,23 @@
 //! anything; as on the original, a bad one faults.
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod cmp;
+mod dbg;
+mod desk;
 mod dsk;
 mod jobs;
 mod lib;
 mod strs;
 
+pub use cmp::*;
+pub use dbg::*;
+pub use desk::*;
 pub use dsk::*;
 pub use jobs::*;
 pub use lib::*;
 pub use strs::*;
 
-use crate::{console, cpu, mem, task};
+use crate::{cpu, mem, task};
 use core::ptr::null_mut;
 use klib::hc::*;
 
@@ -27,7 +33,8 @@ pub static mut mp_cnt: i64 = 1;
 pub static mut sys_run_level: u32 = 0;
 pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;
 pub static mut mem_boot_base: u32 = 0;
-pub static mut sys_pci_busses: u16 = 0;
+/// Every bus number is scanned: configuration space has no BIOS to ask for the last one.
+pub static mut sys_pci_busses: u16 = 256;
 pub static mut sys_compile_time: i64 = 0;
 pub static mut mem_page_size: u64 = 0x20_0000;
 pub static mut mem_heap_base: *mut u8 = null_mut();
@@ -69,6 +76,11 @@ static SET_BITS: [u8; 256] = {
 fn lto() -> i64 {
     // SAFETY: a read of a variable that HolyC code sets (`HomeLocalize.HC:8`).
     unsafe { (&raw const local_time_offset).read() }
+}
+
+/// Text to the running task's output, through the key devices as `Print` sends it.
+pub(crate) fn out(text: &str) {
+    strs::puts(text.as_bytes())
 }
 
 /// A string argument: empty for NULL.
@@ -114,29 +126,9 @@ fn adam_heap() -> *mut CTask {
     task::adam()
 }
 
-// Output. Key devices and documents take over in step F9.
-
-pub fn PutChars(ch: u64) {
-    ch.to_le_bytes()
-        .into_iter()
-        .take_while(|&c| c != 0)
-        .for_each(console::put_char);
-}
-
-/// One key to the output. Key devices take over in step F9.
-pub fn PutKey(ch: i64, _sc: i64) {
-    if ch != 0 {
-        console::put_char(ch as u8);
-    }
-}
-
 /// `DirCur` as the prompt shows it.
 fn dir_cur() -> alloc::vec::Vec<u8> {
     dsk::prompt_dir()
-}
-
-pub fn PutS(st: *mut u8) {
-    s(st).iter().copied().for_each(console::put_char);
 }
 
 // Heap (Kernel/Mem/MAllocFree.HC)

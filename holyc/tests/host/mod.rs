@@ -333,6 +333,7 @@ pub fn system(root: &Path) -> Prs<'static> {
         abort,
         except: None,
         answer: None,
+        last_fun: None,
     };
     let root2 = root.to_path_buf();
     let mut p = Prs::new(

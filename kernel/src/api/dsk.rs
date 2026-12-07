@@ -323,8 +323,14 @@ pub fn FilesFind(files_find_mask: *mut u8, fuf_flags: i64) -> *mut CDirEntry {
     d(|c| unsafe { dsk::files_find(c, s(files_find_mask), fuf_flags) })
 }
 
+/// The RAM disk holds the ISO's `.Z` files expanded, without `.Z` (decision I22), so a
+/// name that misses is also tried in its other form, the name the file has on the ISO
+/// (`ACTask.HC:135` looks for `StandBy.DD.Z`).
 pub fn FileFind(filename: *mut u8, _de: *mut CDirEntry, fuf_flags: i64) -> bool {
-    d(|c| unsafe { dsk::file_find(c, s(filename), _de, fuf_flags) })
+    d(|c| unsafe {
+        Ok(dsk::file_find(c, s(filename), _de, fuf_flags)?
+            || dsk::file_find(c, s(filename), _de, fuf_flags | FUF_Z_OR_NOT_Z)?)
+    })
 }
 
 /// A missing file gives NULL and the message of the original (DskFile.HC:62).

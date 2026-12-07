@@ -70,7 +70,7 @@ fn cwd() -> String {
 }
 
 /// A compilation on the shared state.
-fn prs() -> Option<Prs<'static>> {
+pub fn prs() -> Option<Prs<'static>> {
     let (syms, back) = state()?;
     let mut p = Prs::new(Box::new(read), false);
     p.syms = syms.clone();
@@ -135,7 +135,8 @@ fn sys_defines() {
     }
 }
 
-/// Makes the compiler and compiles the kernel headers, as `StartOS.HC:1-12` does.
+/// Makes the compiler and compiles the kernel headers, as `StartOS.HC:1-12` does, and the
+/// header of the port's own functions; the patched `StartOS.HC` leaves them out.
 pub fn init() -> Result<(), String> {
     let host = Host {
         alloc,
@@ -147,9 +148,13 @@ pub fn init() -> Result<(), String> {
         abort: 0,
         except: Some(task::hc_except()),
         answer: Some(crate::api::answer),
+        last_fun: Some(crate::api::last_fun),
     };
     let mut syms = Syms::new();
     syms.scope = Some(scope);
+    for (name, addr) in crate::api::labels() {
+        syms.add(name.to_vec(), holyc::sym::Sym::Export(addr));
+    }
     let ops = read("/Compiler/OpCodes.DD").unwrap_or_default();
     syms.load_opcodes(&ops).map_err(|e| String::from(e.msg))?;
     let back = Back::new(host).ok_or("no code heap for the compiler")?;
@@ -159,7 +164,7 @@ pub fn init() -> Result<(), String> {
     let start = "public extern I8i Option(I64i num,I8i val);\nOption(0,0);\n\
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\
-                 #include \"/Compiler/CompilerB.HH\"\n";
+                 #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
     exe("/StartOS.HC", start.as_bytes())
         .map(|_| ())
         .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))

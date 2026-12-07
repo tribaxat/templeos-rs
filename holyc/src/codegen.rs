@@ -321,6 +321,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         f.members.iter().rposition(|m| m.name == name)
     }
 
+    /// Whether `name` is a global of the kernel, reached through a cell.
+    fn far(&self, name: &[u8]) -> bool {
+        matches!(self.s().find(name), Some(Sym::Glbl(g)) if self.b.far.contains_key(g))
+    }
+
     /// The address of an exported assembler label that was placed.
     fn export(&self, name: &[u8]) -> Option<u64> {
         match self.s().find(name) {
@@ -546,7 +551,9 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn addressable(&self, e: &Expr) -> bool {
         match e {
-            Expr::Var(_) | Expr::Member(..) | Expr::Index(..) => true,
+            // An exported assembler label is a value, its address.
+            Expr::Var(n) => self.local(n).is_some() || self.export(n).is_none(),
+            Expr::Member(..) | Expr::Index(..) => true,
             Expr::Unary(op, _) => *op == c(b'*'),
             Expr::Cast(a, _) => self.addressable(a),
             _ => false,
@@ -637,6 +644,15 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.lea(RAX, Rm::Rip(To::Label(l)));
                 Ok(self.i64t())
             }
+            // `*` of a class variable, not a pointer, is its address as a value
+            // (Apps/ToTheFront/TTFFire.HC:218, checked on the reference machine).
+            Expr::Unary(op, a) if *op == c(b'*') && self.is_struct(a) => match self.obj(a)? {
+                Some(o) => {
+                    self.e.lea(RAX, Self::rm(o.at));
+                    Ok(Self::ptr(o.ty))
+                }
+                None => self.err("Not array or ptr "),
+            },
             Expr::Unary(op, _) if *op == c(b'*') => match self.obj(e)? {
                 Some(o) => Ok(self.load(&o)),
                 None => self.err("Not array or ptr "),
@@ -690,6 +706,8 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn unary(&mut self, op: u16, a: &Expr) -> R<Ty> {
         match op {
             lex::TK_PLUS_PLUS | lex::TK_MINUS_MINUS => self.inc(a, op == lex::TK_PLUS_PLUS, false),
+            // `&` of a value that has no address is the value as a pointer (PrsExp.HC:153).
+            _ if op == c(b'&') && !self.addressable(a) => Ok(Self::ptr(self.value(a)?)),
             _ if op == c(b'&') => match self.obj(a)? {
                 Some(o) => {
                     self.e.lea(RAX, Self::rm(o.at));
@@ -800,7 +818,8 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.mov_ri(RCX, *i);
                 return Ok(self.internal(if *i < 0 { 11 } else { sym::RT_I64 }));
             }
-            Expr::Var(n) if self.local(n).is_some() || self.export(n).is_none() => {
+            // A kernel global is reached through RAX (a cell), which holds the left operand.
+            Expr::Var(n) if self.local(n).is_some() || self.export(n).is_none() && !self.far(n) => {
                 if let Some(o) = self.obj(b)? {
                     if !o.dims.is_empty() {
                         self.e.lea(RCX, Self::rm(o.at));
@@ -1280,6 +1299,14 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Expr::Index(b, _) => self.sig(b),
             _ => None,
+        })
+    }
+
+    /// Whether `e` is a variable or member of a class type that is not a pointer.
+    fn is_struct(&self, e: &Expr) -> bool {
+        self.static_ty(e).is_some_and(|t| {
+            let t = self.s().fwd(t);
+            t.stars == 0 && self.s().classes[t.class].raw.is_none()
         })
     }
 
@@ -2050,7 +2077,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         let gl = &self.s().glbls[g];
         let a = match &gl.link {
             Link::Normal => None,
-            Link::UExtern(n) | Link::UImport(n) => self.export(n).or_else(|| (self.b.host.data)(n)),
+            // A kernel in Rust exports its globals by their HolyC names, not by the
+            // assembler labels of `_extern` (KernelB.HH:52).
+            Link::UExtern(n) | Link::UImport(n) => self
+                .export(n)
+                .or_else(|| (self.b.host.data)(n))
+                .or_else(|| (self.b.host.data)(&gl.var.name)),
             _ => (self.b.host.data)(&gl.var.name),
         };
         let a = match a {
@@ -2129,6 +2161,19 @@ impl<'a, 'p> Gen<'a, 'p> {
             .collect();
         order.sort_by_key(|&i| core::cmp::Reverse(uses[i]));
         let mut free = REG_VARS.to_vec();
+        // `reg R12 w1` takes R12 before any other variable is placed, used or not:
+        // assembler statements in the function name the register (Adam/Gr/GrScrn.HC:168,233).
+        for (i, m) in fun.members.iter().enumerate() {
+            if let sym::Reg::Named(r) = m.reg
+                && !m.is_static
+                && m.dims.is_empty()
+                && free.contains(&r)
+            {
+                free.retain(|&x| x != r);
+                out.insert(i, r);
+            }
+        }
+        order.retain(|i| !out.contains_key(i));
         for i in order {
             let ptr = self.s().fwd(fun.members[i].ty).stars > 0;
             if let Some(k) = free

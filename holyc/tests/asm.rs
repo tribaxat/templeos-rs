@@ -93,3 +93,50 @@ fn reference_bytes() {
     }
     assert_eq!(failed, 0, "of {} snippets", snippets.len());
 }
+
+/// The two files of Adam with `asm {}` blocks assemble, after the headers and the
+/// files `Adam/Gr/MakeGr.HC` includes before them, in its order.
+#[test]
+fn gr_files_assemble() {
+    let Some(root) = root() else { return };
+    let root2 = root.clone();
+    let mut p = Prs::new(
+        Box::new(move |name: &str| std::fs::read(root2.join(name.trim_start_matches('/'))).ok()),
+        false,
+    );
+    p.syms
+        .load_opcodes(&std::fs::read(root.join("Compiler/OpCodes.DD")).unwrap())
+        .unwrap();
+    let mut blocks = Vec::new();
+    for f in [
+        "/Kernel/KernelA.HH",
+        "/Compiler/CompilerA.HH",
+        "/Kernel/KernelB.HH",
+        "/Kernel/KernelC.HH",
+        "/Compiler/CompilerB.HH",
+        "/Adam/Gr/GrInitA.HC",
+        "/Adam/Gr/Gr.HH",
+        "/Adam/Gr/GrExt.HC",
+        "/Adam/Gr/GrGlbls.HC",
+        "/Adam/Gr/GrTextBase.HC",
+        "/Adam/Gr/GrAsm.HC",
+    ] {
+        let stmts = p
+            .file(f)
+            .unwrap_or_else(|e| panic!("{}:{}: {}", e.file, e.line, e.msg));
+        if f.contains("Asm") || f.contains("TextBase") {
+            for s in &stmts {
+                if let Stmt::Asm(b) = s {
+                    blocks.push((f, b.code.len()));
+                }
+            }
+        }
+    }
+    println!("{blocks:?}");
+    assert!(blocks.iter().any(|b| b.0.ends_with("GrAsm.HC") && b.1 > 0));
+    assert!(
+        blocks
+            .iter()
+            .any(|b| b.0.ends_with("GrTextBase.HC") && b.1 > 0)
+    );
+}

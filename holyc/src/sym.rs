@@ -121,6 +121,8 @@ pub struct Fun {
     pub body: Option<Stmt>,
     /// Running size of the argument area or of the locals while they are declared.
     pub size: i64,
+    /// Where it was declared, `FL:file,line` (`HashSrcFileSet`, KHashB.HC:154).
+    pub src: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -128,6 +130,8 @@ pub struct Glbl {
     pub var: Member,
     pub link: Link,
     pub init: Option<Init>,
+    /// As for `Fun::src`.
+    pub src: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

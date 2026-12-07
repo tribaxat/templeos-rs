@@ -4,8 +4,7 @@
 //! (`Sleep`), `Kernel/KStart64.HC:3-40` and `Kernel/MultiProc.HC:116` (Adam and core 0).
 //!
 //! Left out until their users exist: the breakpoint patching in the context switch and
-//! `Exit`'s debugger branch (phase 5), the `<CTRL-ALT-...>` handling in the scheduler and
-//! the window, focus, drive and job parts of `TaskEnd` (phase 4).
+//! `Exit`'s debugger branch (phase 5).
 use crate::{console, cpu, mem, print, timer};
 use core::arch::{asm, global_asm};
 use core::mem::{offset_of, size_of};
@@ -144,6 +143,9 @@ task_yield:
 
 // RESTORE_RSI_TASK (Sched.HC:166): runs the first ready task from rsi on.
 restore_rsi_task:
+    test qword ptr [rip + {ctrl_alt_flags}], {CTRL_ALT_ANY}
+    jnz handle_ctrl_alt
+restore_rsi_task2:
     bt qword ptr [rsi + {task_flags}], {KILL_TASK}
     jc end_rsi_task
     test qword ptr [rsi + {task_flags}], {WAITING}
@@ -165,11 +167,27 @@ restore_rsi_task:
     call set_fs_base
     sti
     hlt
+// SYS_IDLE_PT (Sched.HC:203): where an interrupt finds the idle task; the profiler and
+// the debugger name it.
+    .global sys_idle_pt
+sys_idle_pt:
     cli
 restore_seth_task_if_ready:
     mov rsi, gs:[{seth_task}]
     jmp restore_rsi_task
+// _RET: where a task that yielded resumes; its stack holds the return address of `Yield`.
+    .global task_yield_ret
+task_yield_ret:
 9:  ret
+
+// HANDLE_SYSF_KEY_EVENT (Sched.HC:211): a <CTRL-ALT> key asked the scheduler for
+// something. The task in rsi was saved, so the registers are free.
+handle_ctrl_alt:
+    and rsp, -16
+    mov rdi, rsi
+    call {ctrl_alt}
+    mov rsi, rax
+    jmp restore_rsi_task2
 
 // Where a task's entry function returns to. The return leaves the stack 8 bytes off what
 // Rust expects at a function's start.
@@ -426,6 +444,9 @@ hc_call:
     tick = sym timer::tick,
     exit = sym exit,
     task_end = sym task_end,
+    ctrl_alt = sym ctrl_alt,
+    ctrl_alt_flags = sym crate::api::sys_ctrl_alt_flags,
+    CTRL_ALT_ANY = const 1 << CTRL_ALT_DEL | 1 << CTRL_ALT_TAB | 1 << CTRL_ALT_X | 1 << CTRL_ALT_C,
     try_new = sym try_new,
     sys_untry = sym sys_untry,
     throw = sym throw_sysv,
@@ -433,6 +454,7 @@ hc_call:
 
 unsafe extern "sysv64" {
     fn task_yield();
+    fn task_yield_ret();
     fn irq_timer();
     fn task_end_now() -> !;
     fn task_return() -> !;
@@ -554,7 +576,7 @@ fn task_init(task: *mut CTask, stk_size: i64) {
 }
 
 /// `TaskQueIns` (`Sched.HC:258`): puts `task` in the run queue before `pred`.
-fn task_que_ins(task: *mut CTask, pred: *mut CTask) {
+pub fn task_que_ins(task: *mut CTask, pred: *mut CTask) {
     // SAFETY: both are tasks; interrupts are off, so the scheduler sees whole links.
     without_interrupts(|| unsafe {
         let last = (*pred).last_task;
@@ -737,6 +759,23 @@ pub fn sleep(ms: i64) {
     }
 }
 
+/// Makes `task`, which is not running, continue at `f`, as `task->rip=&Break` does
+/// (`KExcept.HC:146`, `Sched.HC:248`). A task that yielded resumes at a `RET`, so `f`
+/// takes its place and returns from `Yield` when it is done, as in the original. A task
+/// stopped elsewhere gets an aligned stack under `f` that ends the task if `f` returns.
+pub fn redirect(task: *mut CTask, f: extern "sysv64" fn()) {
+    // SAFETY: a task that is not running; its saved stack pointer is in its stack.
+    without_interrupts(|| unsafe {
+        if (*task).rip != task_yield_ret as *const () as usize as i64 {
+            let rsp = ((*task).rsp as u64 & !15) as *mut u64;
+            let rsp = rsp.sub(1);
+            rsp.write(task_return as unsafe extern "sysv64" fn() -> ! as usize as u64);
+            (*task).rsp = rsp as i64;
+        }
+        (*task).rip = f as usize as i64;
+    })
+}
+
 /// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
 pub extern "sysv64" fn exit() -> ! {
     interrupts::disable();
@@ -800,6 +839,10 @@ extern "sysv64" fn task_end() -> *mut CTask {
     let task = cpu::fs();
     // SAFETY: `Fs` is a valid task and its rings are well formed; interrupts are off.
     unsafe {
+        if task == (&raw const crate::api::sys_task_being_scrn_updated).read() {
+            lbts(&raw mut (*task).task_flags, TASKf_KILL_TASK);
+            return (*task).next_task;
+        }
         if (*task).task_end_cb != 0 {
             (*task).wake_jiffy = 0;
             lbtr(&raw mut (*task).task_flags, TASKf_KILL_TASK);
@@ -815,6 +858,7 @@ extern "sysv64" fn task_end() -> *mut CTask {
             kill(parent, false);
             return parent;
         }
+        crate::api::drvs_release(task);
         // A task with children dies after them.
         let children: *mut CTask = (&raw mut (*task).next_child_task)
             .byte_sub(offset_of!(CTask, next_sibling_task))
@@ -827,8 +871,37 @@ extern "sysv64" fn task_end() -> *mut CTask {
             }
             return (*task).next_task;
         }
+        if lbtr(&raw mut (*task).display_flags, DISPLAYf_SHOW) {
+            lbts(&raw mut SYS_SEMAS[SEMA_UPDATE_WIN_Z_BUF as usize], 0);
+        }
         while lbts(&raw mut (*task).task_flags, TASKf_TASK_LOCK) {
             core::hint::spin_loop();
+        }
+        let ctrl = &raw mut (*task).srv_ctrl;
+        while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
+            core::hint::spin_loop();
+        }
+        // JobQueDel (Job.HC:9) of both queues.
+        for head in [&raw mut (*ctrl).next_waiting, &raw mut (*ctrl).next_done] {
+            let head = head.cast::<CJob>();
+            let mut job = (*head).next;
+            while job != head {
+                let next = (*job).next;
+                que_rem(job);
+                crate::job::job_del(job);
+                job = next;
+            }
+        }
+        if !bt(&raw const (*task).display_flags, DISPLAYf_NOT_RAW) {
+            lbts(&raw mut SYS_SEMAS[SEMA_FLUSH_VGA_IMAGE as usize], 0); // IsRaw: VGAFlush
+        }
+        if (&raw const crate::kbd::SYS_FOCUS_TASK).read() == task {
+            lbtr(&raw mut SYS_SEMAS[SEMA_SINGLE_USER as usize], 0);
+            (&raw mut crate::kbd::SYS_FOCUS_TASK).write(null_mut());
+            let f = (&raw const crate::api::fp_set_std_palette).read();
+            if f != 0 {
+                call(f as u64, &[]);
+            }
         }
         (*task).task_signature = 0;
         (*task).win_inhibit = 0;
@@ -844,6 +917,7 @@ extern "sysv64" fn task_end() -> *mut CTask {
         let (next, last) = ((*task).next_task, (*task).last_task);
         (*last).next_task = next; // TaskQueRem (Sched.HC:272)
         (*next).last_task = last;
+        lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
         lbtr(&raw mut (*task).task_flags, TASKf_TASK_LOCK);
 
         // The memory is freed later, in case a pointer to the task lingers.
@@ -855,6 +929,84 @@ extern "sysv64" fn task_end() -> *mut CTask {
         que_ins(task, (*c).last_dying);
         lbtr(&raw mut (*c).cpu_flags, CPUf_DYING_TASK_QUE);
         next
+    }
+}
+
+/// `TaskFocusNext` (`Sched.HC:38`): the next task after the focus task that takes focus.
+pub fn task_focus_next() {
+    // SAFETY: tasks of the run ring; the window manager's function is HolyC code.
+    unsafe {
+        let focus = &raw mut crate::kbd::SYS_FOCUS_TASK;
+        let mut from = focus.read();
+        focus.write(null_mut());
+        if from.is_null() {
+            from = adam();
+        }
+        let mut t = (*from).next_task;
+        loop {
+            if !bt(&raw const (*t).win_inhibit, WIf_SELF_FOCUS) {
+                focus.write(t);
+                let to_top = *crate::api::ext.add(EXT_WIN_TO_TOP as usize);
+                if to_top != 0 {
+                    call(to_top as u64, &[t as i64, 1]);
+                }
+                return;
+            }
+            t = (*t).next_task;
+            if t == from {
+                return;
+            }
+        }
+    }
+}
+
+/// `HANDLE_SYSF_KEY_EVENT` (`Sched.HC:211`): Del reboots, Tab moves the focus, X ends and
+/// C breaks the focus task. Returns the task to run. Interrupts are off.
+extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
+    cpu::set_fs_base(rsi);
+    let flags = &raw mut crate::api::sys_ctrl_alt_flags;
+    // SAFETY: the flags, and tasks of the run ring.
+    unsafe {
+        if lbtr(flags, CTRL_ALT_DEL) {
+            crate::kbd::reset();
+        }
+        if rsi == (*cpu::gs()).idle_task {
+            return (*cpu::gs()).seth_task;
+        }
+        if lbtr(flags, CTRL_ALT_TAB) {
+            task_focus_next();
+            return rsi;
+        }
+        let focus = (&raw const crate::kbd::SYS_FOCUS_TASK).read();
+        if lbtr(flags, CTRL_ALT_X) {
+            task_focus_next();
+            if focus.is_null() {
+                return (*cpu::gs()).seth_task;
+            }
+            if !bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS) {
+                lbts(&raw mut (*focus).task_flags, TASKf_KILL_TASK);
+            }
+            return focus;
+        }
+        if !lbtr(flags, CTRL_ALT_C) {
+            return rsi;
+        }
+        if focus.is_null() {
+            return (*cpu::gs()).seth_task;
+        }
+        if bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS) {
+            return rsi;
+        }
+        if lbtr(&raw mut (*focus).task_flags, TASKf_BREAK_LOCKED) {
+            lbts(&raw mut (*focus).task_flags, TASKf_PENDING_BREAK);
+            return rsi;
+        }
+        redirect(focus, crate::api::break_entry);
+        if !bt(&raw const (*focus).task_flags, TASKf_BREAK_TO_SHIFT_ESC) {
+            (*focus).wake_jiffy = 0;
+            task_rst_awaiting_msg(focus);
+        }
+        rsi
     }
 }
 
@@ -931,6 +1083,15 @@ pub fn throw(ch: u64) -> ! {
         );
     }
     let task = cpu::fs();
+    // `AdamLog("Except:...")` of the original (KExcept.HC:95), to the serial log when the
+    // kernel is built with KERNEL_TRACE set; it would split program output otherwise.
+    if option_env!("KERNEL_TRACE").is_some() {
+        // SAFETY: `Fs` is the running task; its name is a NUL-terminated array.
+        let name = unsafe { klib::cstr((&raw const (*task).task_name).cast()) };
+        let code = ch.to_le_bytes();
+        let code = &code[..code.iter().position(|&c| c == 0).unwrap_or(8)];
+        crate::log!("throw {} in {}", ascii(code), ascii(name));
+    }
     // SAFETY: `Fs` is the running task and its exception chain holds frames of live trys.
     unsafe {
         (*task).except_ch = ch as i64;
@@ -954,14 +1115,13 @@ pub fn put_except(catch_it: bool) {
     let task = cpu::fs();
     // SAFETY: `Fs` is the running task.
     let (ch, callers) = unsafe { (((*task).except_ch).to_le_bytes(), (*task).except_callers) };
-    print!("Except:");
-    ch.iter()
-        .take_while(|&&c| c != 0)
-        .for_each(|&c| console::put_char(c));
+    let mut text = alloc::string::String::from("Except:");
+    text.extend(ch.iter().take_while(|&&c| c != 0).map(|&c| c as char));
     for caller in &callers[..6] {
-        print!(":{:X}", *caller as usize);
+        text += &alloc::format!(":{:X}", *caller as usize);
     }
-    print!("\n");
+    text.push('\n');
+    crate::api::out(&text);
     // SAFETY: as above.
     unsafe { (*task).catch_except = catch_it as i8 };
 }
@@ -972,4 +1132,17 @@ pub fn panic(msg: &str, num: u64) -> ! {
     interrupts::disable();
     print!("\nPanic: {msg} {num:#X}\n");
     cpu::halt()
+}
+
+/// Bytes as text for the log; anything but printable ASCII shows as `.`.
+fn ascii(b: &[u8]) -> alloc::string::String {
+    b.iter()
+        .map(|&c| {
+            if (32..127).contains(&c) {
+                c as char
+            } else {
+                '.'
+            }
+        })
+        .collect()
 }

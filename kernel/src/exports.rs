@@ -12,1199 +12,1987 @@ const fn size<T>(_: *const T) -> usize {
 }
 
 extern "C" fn PutChars(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PutChars(a(0) as u64);
     0
 }
 extern "C" fn PutS(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PutS(a(0) as *mut u8);
     0
 }
+extern "C" fn PutKey(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PutKey(a(0) as i64, a(1) as i64);
+    0
+}
+extern "C" fn KeyDescSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KeyDescSet(a(0) as *mut u8, a(1), p.wrapping_add(2));
+    0
+}
+extern "C" fn KeyDevAdd(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KeyDevAdd(a(0) as usize, a(1) as usize, a(2) as i64, a(3) as u8 != 0) as i64
+}
+extern "C" fn CtrlAltCBSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::CtrlAltCBSet(a(0) as u8, a(1) as usize, a(2) as *mut u8, a(3) as *mut u8, a(4) as u8 != 0);
+    0
+}
 extern "C" fn Print(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Print(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn PrintErr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PrintErr(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn PrintWarn(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PrintWarn(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn IsRaw(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::IsRaw() as i64
 }
 extern "C" fn MAlloc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MAlloc(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn CAlloc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CAlloc(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn Free(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Free(a(0) as *mut u8);
     0
 }
 extern "C" fn MSize(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MSize(a(0) as *mut u8) as i64
 }
 extern "C" fn MSize2(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MSize2(a(0) as *mut u8) as i64
 }
 extern "C" fn MHeapCtrl(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MHeapCtrl(a(0) as *mut u8) as i64
 }
 extern "C" fn MAllocIdent(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MAllocIdent(a(0) as *mut u8, a(1) as *mut CTask) as i64
 }
 extern "C" fn AMAlloc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::AMAlloc(a(0) as i64) as i64
 }
 extern "C" fn ACAlloc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ACAlloc(a(0) as i64) as i64
 }
 extern "C" fn StrNew(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrNew(a(0) as *mut u8, a(1) as *mut CTask) as i64
 }
 extern "C" fn AStrNew(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::AStrNew(a(0) as *mut u8) as i64
 }
 extern "C" fn HeapCtrlInit(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HeapCtrlInit(a(0) as *mut CHeapCtrl, a(1) as *mut CTask, a(2) as *mut CBlkPool) as i64
 }
 extern "C" fn HeapCtrlDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HeapCtrlDel(a(0) as *mut CHeapCtrl);
     0
 }
 extern "C" fn MemCpy(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MemCpy(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn MemSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MemSet(a(0) as *mut u8, a(1) as i64, a(2) as i64) as i64
 }
 extern "C" fn MemSetU16(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MemSetU16(a(0) as *mut u16, a(1) as i64, a(2) as i64) as i64
 }
 extern "C" fn MemSetU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MemSetU32(a(0) as *mut u32, a(1) as i64, a(2) as i64) as i64
 }
 extern "C" fn MemCmp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MemCmp(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn StrCpy(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrCpy(a(0) as *mut u8, a(1) as *mut u8);
     0
 }
 extern "C" fn StrCmp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrCmp(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn StrICmp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrICmp(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn StrNCmp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrNCmp(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn StrNICmp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrNICmp(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn StrMatch(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrMatch(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn StrIMatch(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrIMatch(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn StrFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrFind(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn StrOcc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrOcc(a(0) as *mut u8, a(1) as u8) as i64
 }
 extern "C" fn StrLastOcc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrLastOcc(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn StrFirstRem(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrFirstRem(a(0) as *mut u8, a(1) as *mut u8, a(2) as *mut u8) as i64
 }
 extern "C" fn StrLastRem(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrLastRem(a(0) as *mut u8, a(1) as *mut u8, a(2) as *mut u8) as i64
 }
 extern "C" fn StrUtil(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrUtil(a(0) as *mut u8, a(1) as i64) as i64
 }
 extern "C" fn MStrUtil(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MStrUtil(a(0) as *mut u8, a(1) as i64, f64::from_bits(a(2) as u64)) as i64
 }
 extern "C" fn LstSub(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LstSub(a(0) as i64, a(1) as *mut u8) as i64
 }
 extern "C" fn LstMatch(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LstMatch(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn ScanFlags(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ScanFlags(a(0) as *mut u8, a(1) as *mut u8, a(2) as *mut u8);
     0
 }
 extern "C" fn StrPrintFlags(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrPrintFlags(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn StrPrintJoin(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrPrintJoin(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64, a(3) as *mut i64) as i64
 }
 extern "C" fn StrPrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrPrint(a(0) as *mut u8, a(1) as *mut u8, a(2), p.wrapping_add(3)) as i64
 }
 extern "C" fn CatPrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CatPrint(a(0) as *mut u8, a(1) as *mut u8, a(2), p.wrapping_add(3)) as i64
 }
 extern "C" fn MStrPrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::MStrPrint(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn Str2I64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Str2I64(a(0) as *mut u8, a(1) as i64, a(2) as *mut *mut u8) as i64
 }
 extern "C" fn Str2F64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Str2F64(a(0) as *mut u8, a(1) as *mut *mut u8).to_bits() as i64
 }
 extern "C" fn Str2Date(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Str2Date(a(0) as *mut u8) as i64
 }
 extern "C" fn StrScan(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::StrScan(a(0) as *mut u8, a(1) as *mut u8, a(2), p.wrapping_add(3)) as i64
 }
 extern "C" fn LinkedLstCnt(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LinkedLstCnt(a(0) as *mut *mut u8) as i64
 }
 extern "C" fn LinkedLstDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LinkedLstDel(a(0) as *mut *mut u8);
     0
 }
 extern "C" fn QueCnt(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QueCnt(a(0) as *mut CQue) as i64
 }
 extern "C" fn QueDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QueDel(a(0) as *mut CQue, a(1) as u8 != 0);
     0
 }
 extern "C" fn QueVectU8New(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QueVectU8New(a(0) as i64) as i64
 }
 extern "C" fn QueVectU8Put(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QueVectU8Put(a(0) as *mut CQueVectU8, a(1) as i64, a(2) as u8);
     0
 }
 extern "C" fn QueVectU8Del(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QueVectU8Del(a(0) as *mut CQueVectU8);
     0
 }
 extern "C" fn QueVectU8Get(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QueVectU8Get(a(0) as *mut CQueVectU8, a(1) as i64) as i64
 }
 extern "C" fn FifoU8New(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8New(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn FifoU8Del(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8Del(a(0) as *mut CFifoU8);
     0
 }
 extern "C" fn FifoU8Ins(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8Ins(a(0) as *mut CFifoU8, a(1) as u8) as i64
 }
 extern "C" fn FifoU8Rem(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8Rem(a(0) as *mut CFifoU8, a(1) as *mut u8) as i64
 }
 extern "C" fn FifoU8Peek(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8Peek(a(0) as *mut CFifoU8, a(1) as *mut u8) as i64
 }
 extern "C" fn FifoU8Flush(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8Flush(a(0) as *mut CFifoU8);
     0
 }
 extern "C" fn FifoU8Cnt(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoU8Cnt(a(0) as *mut CFifoU8) as i64
 }
 extern "C" fn FifoI64New(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64New(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn FifoI64Del(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64Del(a(0) as *mut CFifoI64);
     0
 }
 extern "C" fn FifoI64Ins(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64Ins(a(0) as *mut CFifoI64, a(1) as i64) as i64
 }
 extern "C" fn FifoI64Rem(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64Rem(a(0) as *mut CFifoI64, a(1) as *mut i64) as i64
 }
 extern "C" fn FifoI64Peek(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64Peek(a(0) as *mut CFifoI64, a(1) as *mut i64) as i64
 }
 extern "C" fn FifoI64Flush(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64Flush(a(0) as *mut CFifoI64);
     0
 }
 extern "C" fn FifoI64Cnt(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FifoI64Cnt(a(0) as *mut CFifoI64) as i64
 }
 extern "C" fn HashStr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashStr(a(0) as *mut u8) as i64
 }
 extern "C" fn HashSingleTableFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashSingleTableFind(a(0) as *mut u8, a(1) as *mut CHashTable, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn HashBucketFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashBucketFind(a(0) as *mut u8, a(1) as *mut CHashTable) as i64
 }
 extern "C" fn HashAdd(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashAdd(a(0) as *mut CHash, a(1) as *mut CHashTable);
     0
 }
 extern "C" fn HashRemDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashRemDel(a(0) as *mut CHash, a(1) as *mut CHashTable, a(2) as i64) as i64
 }
 extern "C" fn HashTypeNum(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashTypeNum(a(0) as *mut CHash) as i64
 }
 extern "C" fn HashVal(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashVal(a(0) as *mut CHash) as i64
 }
 extern "C" fn HashTableNew(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashTableNew(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn HashDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashDel(a(0) as *mut CHashSrcSym);
     0
 }
 extern "C" fn HashTableDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashTableDel(a(0) as *mut CHashTable);
     0
 }
 extern "C" fn HashTablePurge(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashTablePurge(a(0) as *mut CHashTable) as i64
 }
 extern "C" fn HashGenericAdd(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashGenericAdd(a(0) as *mut u8, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64, a(5) as *mut CTask) as i64
 }
 extern "C" fn FramePtr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FramePtr(a(0) as *mut u8, a(1) as *mut CTask) as i64
 }
 extern "C" fn FramePtrAdd(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FramePtrAdd(a(0) as *mut u8, a(1) as i64, a(2) as *mut CTask) as i64
 }
 extern "C" fn FramePtrSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FramePtrSet(a(0) as *mut u8, a(1) as i64, a(2) as *mut CTask) as i64
 }
 extern "C" fn FramePtrDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FramePtrDel(a(0) as *mut u8, a(1) as *mut CTask) as i64
 }
 extern "C" fn HashFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::HashFind(a(0) as *mut u8, a(1) as *mut CHashTable, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn DefineLoad(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DefineLoad(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn DefineLstLoad(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DefineLstLoad(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn DefinePrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DefinePrint(a(0) as *mut u8, a(1) as *mut u8, a(2), p.wrapping_add(3));
     0
 }
 extern "C" fn Define(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Define(a(0) as *mut u8) as i64
 }
 extern "C" fn DefineSub(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DefineSub(a(0) as i64, a(1) as *mut u8) as i64
 }
 extern "C" fn DefineCnt(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DefineCnt(a(0) as *mut u8) as i64
 }
 extern "C" fn DefineMatch(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DefineMatch(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn Pow10(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Pow10(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Log10(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Log10(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Log2(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Log2(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Ln(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Ln(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Exp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Exp(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Round(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Round(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Floor(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Floor(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Ceil(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Ceil(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Trunc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Trunc(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Sign(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Sign(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Arg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Arg(f64::from_bits(a(0) as u64), f64::from_bits(a(1) as u64)).to_bits() as i64
 }
 extern "C" fn Clamp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Clamp(f64::from_bits(a(0) as u64), f64::from_bits(a(1) as u64), f64::from_bits(a(2) as u64)).to_bits() as i64
 }
 extern "C" fn Min(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Min(f64::from_bits(a(0) as u64), f64::from_bits(a(1) as u64)).to_bits() as i64
 }
 extern "C" fn Max(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Max(f64::from_bits(a(0) as u64), f64::from_bits(a(1) as u64)).to_bits() as i64
 }
 extern "C" fn Pow(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Pow(f64::from_bits(a(0) as u64), f64::from_bits(a(1) as u64)).to_bits() as i64
 }
 extern "C" fn Sqr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Sqr(f64::from_bits(a(0) as u64)).to_bits() as i64
 }
 extern "C" fn Pow10I64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Pow10I64(a(0) as i64).to_bits() as i64
 }
 extern "C" fn FloorI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FloorI64(a(0) as i64, a(1) as i64) as i64
 }
 extern "C" fn CeilI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CeilI64(a(0) as i64, a(1) as i64) as i64
 }
 extern "C" fn RoundI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RoundI64(a(0) as i64, a(1) as i64) as i64
 }
 extern "C" fn FloorU64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FloorU64(a(0) as u64, a(1) as u64) as i64
 }
 extern "C" fn CeilU64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CeilU64(a(0) as u64, a(1) as u64) as i64
 }
 extern "C" fn ClampI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClampI64(a(0) as i64, a(1) as i64, a(2) as i64) as i64
 }
 extern "C" fn ClampU64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClampU64(a(0) as u64, a(1) as u64, a(2) as u64) as i64
 }
 extern "C" fn RandI16(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RandI16() as i64
 }
 extern "C" fn RandU16(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RandU16() as i64
 }
 extern "C" fn RandI32(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RandI32() as i64
 }
 extern "C" fn RandU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RandU32() as i64
 }
 extern "C" fn RandI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RandI64() as i64
 }
 extern "C" fn RandU64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RandU64() as i64
 }
 extern "C" fn Rand(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Rand().to_bits() as i64
 }
 extern "C" fn Seed(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Seed(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn D3Norm(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Norm(a(0) as *mut CD3).to_bits() as i64
 }
 extern "C" fn D3NormSqr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3NormSqr(a(0) as *mut CD3).to_bits() as i64
 }
 extern "C" fn D3Dist(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Dist(a(0) as *mut CD3, a(1) as *mut CD3).to_bits() as i64
 }
 extern "C" fn D3DistSqr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3DistSqr(a(0) as *mut CD3, a(1) as *mut CD3).to_bits() as i64
 }
 extern "C" fn D3Dot(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Dot(a(0) as *mut CD3, a(1) as *mut CD3).to_bits() as i64
 }
 extern "C" fn D3Cross(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Cross(a(0) as *mut CD3, a(1) as *mut CD3, a(2) as *mut CD3) as i64
 }
 extern "C" fn D3Add(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Add(a(0) as *mut CD3, a(1) as *mut CD3, a(2) as *mut CD3) as i64
 }
 extern "C" fn D3Sub(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Sub(a(0) as *mut CD3, a(1) as *mut CD3, a(2) as *mut CD3) as i64
 }
 extern "C" fn D3Mul(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Mul(a(0) as *mut CD3, f64::from_bits(a(1) as u64), a(2) as *mut CD3) as i64
 }
 extern "C" fn D3Div(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Div(a(0) as *mut CD3, a(1) as *mut CD3, f64::from_bits(a(2) as u64)) as i64
 }
 extern "C" fn D3Zero(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Zero(a(0) as *mut CD3) as i64
 }
 extern "C" fn D3Copy(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Copy(a(0) as *mut CD3, a(1) as *mut CD3) as i64
 }
 extern "C" fn D3Equ(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Equ(a(0) as *mut CD3, f64::from_bits(a(1) as u64), f64::from_bits(a(2) as u64), f64::from_bits(a(3) as u64)) as i64
 }
 extern "C" fn D3AddEqu(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3AddEqu(a(0) as *mut CD3, a(1) as *mut CD3) as i64
 }
 extern "C" fn D3SubEqu(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3SubEqu(a(0) as *mut CD3, a(1) as *mut CD3) as i64
 }
 extern "C" fn D3MulEqu(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3MulEqu(a(0) as *mut CD3, f64::from_bits(a(1) as u64)) as i64
 }
 extern "C" fn D3DivEqu(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3DivEqu(a(0) as *mut CD3, f64::from_bits(a(1) as u64)) as i64
 }
 extern "C" fn D3Unit(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::D3Unit(a(0) as *mut CD3) as i64
 }
 extern "C" fn BEqu(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BEqu(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0) as i64
 }
 extern "C" fn LBEqu(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LBEqu(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0) as i64
 }
 extern "C" fn BFieldExtU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BFieldExtU32(a(0) as *mut u8, a(1) as i64, a(2) as i64) as i64
 }
 extern "C" fn BFieldOrU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BFieldOrU32(a(0) as *mut u8, a(1) as i64, a(2) as u32);
     0
 }
 extern "C" fn BCnt(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BCnt(a(0) as i64) as i64
 }
 extern "C" fn Date2Struct(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Date2Struct(a(0) as *mut CDateStruct, a(1) as i64);
     0
 }
 extern "C" fn Struct2Date(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Struct2Date(a(0) as *mut CDateStruct) as i64
 }
 extern "C" fn Now(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Now() as i64
 }
 extern "C" fn YearStartDate(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::YearStartDate(a(0) as i64) as i64
 }
 extern "C" fn DayOfWeek(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DayOfWeek(a(0) as i64) as i64
 }
 extern "C" fn FirstDayOfMon(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FirstDayOfMon(a(0) as i64) as i64
 }
 extern "C" fn LastDayOfMon(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LastDayOfMon(a(0) as i64) as i64
 }
 extern "C" fn FirstDayOfYear(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FirstDayOfYear(a(0) as i64) as i64
 }
 extern "C" fn LastDayOfYear(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::LastDayOfYear(a(0) as i64) as i64
 }
 extern "C" fn QSortI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QSortI64(a(0) as *mut i64, a(1) as i64, a(2) as usize);
     0
 }
 extern "C" fn QSort(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::QSort(a(0) as *mut u8, a(1) as i64, a(2) as i64, a(3) as usize);
     0
 }
 extern "C" fn Call(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Call(a(0) as *mut u8) as i64
 }
 extern "C" fn ScanCode2Char(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ScanCode2Char(a(0) as i64) as i64
 }
 extern "C" fn Char2ScanCode(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Char2ScanCode(a(0) as i64, a(1) as i64) as i64
 }
 extern "C" fn Yield(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Yield();
     0
 }
 extern "C" fn Sleep(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Sleep(a(0) as i64);
     0
 }
 extern "C" fn SleepUntil(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::SleepUntil(a(0) as i64);
     0
 }
 extern "C" fn Spawn(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Spawn(a(0) as usize, a(1) as *mut u8, a(2) as *mut u8, a(3) as i64, a(4) as *mut CTask, a(5) as i64, a(6) as i64) as i64
 }
 extern "C" fn Exit(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Exit();
     0
 }
 extern "C" fn Kill(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Kill(a(0) as *mut CTask, a(1) as u8 != 0, a(2) as u8 != 0) as i64
 }
 extern "C" fn Suspend(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Suspend(a(0) as *mut CTask, a(1) as u8 != 0) as i64
 }
 extern "C" fn TaskValidate(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskValidate(a(0) as *mut CTask) as i64
 }
 extern "C" fn PutExcept(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PutExcept(a(0) as u8 != 0);
     0
 }
 extern "C" fn BlkRead(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkRead(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn BlkWrite(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkWrite(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn BlkDevDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkDevDel(a(0) as *mut CBlkDev);
     0
 }
 extern "C" fn BlkDevNextFreeSlot(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkDevNextFreeSlot(a(0) as u8, a(1) as i64) as i64
 }
 extern "C" fn Let2BlkDev(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Let2BlkDev(a(0) as u8, a(1) as u8 != 0) as i64
 }
 extern "C" fn FBlkRead(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FBlkRead(a(0) as *mut CFile, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn FBlkWrite(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FBlkWrite(a(0) as *mut CFile, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn FClose(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FClose(a(0) as *mut CFile);
     0
 }
 extern "C" fn FOpen(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FOpen(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn Clus2Blk(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Clus2Blk(a(0) as *mut CDrv, a(1) as i64) as i64
 }
 extern "C" fn ClusNumNext(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClusNumNext(a(0) as *mut CDrv, a(1) as i64, a(2) as i64) as i64
 }
 extern "C" fn ClusRead(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClusRead(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn ClusWrite(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClusWrite(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn ClusBlkRead(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClusBlkRead(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn ClusBlkWrite(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClusBlkWrite(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as i64, a(3) as i64) as i64
 }
 extern "C" fn ClusAlloc(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ClusAlloc(a(0) as *mut CDrv, a(1) as i64, a(2) as i64, a(3) as u8 != 0) as i64
 }
 extern "C" fn CopySingle(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CopySingle(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn Del(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Del(a(0) as *mut u8, a(1) as u8 != 0, a(2) as u8 != 0, a(3) as u8 != 0) as i64
 }
 extern "C" fn DirEntryDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirEntryDel(a(0) as *mut CDirEntry);
     0
 }
 extern "C" fn DirNew(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirNew(a(0) as *mut CDrv, a(1) as *mut u8, a(2) as *mut CDirEntry, a(3) as u8 != 0) as i64
 }
 extern "C" fn DirTreeDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirTreeDel(a(0) as *mut CDirEntry);
     0
 }
 extern "C" fn Cd(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Cd(a(0) as *mut u8, a(1) as u8 != 0) as i64
 }
 extern "C" fn DirMk(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirMk(a(0) as *mut u8, a(1) as i64) as i64
 }
 extern "C" fn IsDir(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::IsDir(a(0) as *mut u8) as i64
 }
 extern "C" fn DirContextDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirContextDel(a(0) as *mut CDirContext, a(1) as u8 != 0);
     0
 }
 extern "C" fn DirContextNew(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirContextNew(a(0) as *mut u8, a(1) as u8 != 0, a(2) as u8 != 0, a(3) as u8 != 0) as i64
 }
 extern "C" fn Drv(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Drv(a(0) as u8) as i64
 }
 extern "C" fn Drv2Let(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Drv2Let(a(0) as *mut CDrv) as i64
 }
 extern "C" fn DrvIsWritable(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvIsWritable(a(0) as u8, a(1) as u8 != 0) as i64
 }
 extern "C" fn DrvMakeFreeSlot(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvMakeFreeSlot(a(0) as u8) as i64
 }
 extern "C" fn DrvNextFreeLet(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvNextFreeLet(a(0) as u8) as i64
 }
 extern "C" fn DrvTextAttrGet(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvTextAttrGet(a(0) as u8) as i64
 }
 extern "C" fn DskChg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DskChg(a(0) as u8);
     0
 }
 extern "C" fn Let2BlkDevType(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Let2BlkDevType(a(0) as u8) as i64
 }
 extern "C" fn Let2Drv(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Let2Drv(a(0) as u8, a(1) as u8 != 0) as i64
 }
 extern "C" fn Let2Let(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Let2Let(a(0) as u8) as i64
 }
 extern "C" fn FileRead(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileRead(a(0) as *mut u8, a(1) as *mut i64, a(2) as *mut i64) as i64
 }
 extern "C" fn FileWrite(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileWrite(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64, a(3) as i64, a(4) as i64) as i64
 }
 extern "C" fn FileFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileFind(a(0) as *mut u8, a(1) as *mut CDirEntry, a(2) as i64) as i64
 }
 extern "C" fn FilesFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FilesFind(a(0) as *mut u8, a(1) as i64) as i64
 }
 extern "C" fn Cd2DirEntry(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Cd2DirEntry(a(0) as *mut CDirEntry, a(1) as *mut u8) as i64
 }
 extern "C" fn DirCur(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirCur(a(0) as *mut CTask, a(1) as *mut CTask) as i64
 }
 extern "C" fn DirFile(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirFile(a(0) as *mut u8, a(1) as *mut u8, a(2) as *mut u8) as i64
 }
 extern "C" fn DirNameAbs(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DirNameAbs(a(0) as *mut u8) as i64
 }
 extern "C" fn ExtDft(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExtDft(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn ExtChg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExtChg(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn FileAttr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileAttr(a(0) as *mut u8, a(1) as i64) as i64
 }
 extern "C" fn FileExtDot(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileExtDot(a(0) as *mut u8) as i64
 }
 extern "C" fn FileExtRem(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileExtRem(a(0) as *mut u8, a(1) as *mut u8) as i64
 }
 extern "C" fn FileNameAbs(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileNameAbs(a(0) as *mut u8, a(1) as i64) as i64
 }
 extern "C" fn FileNameChk(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FileNameChk(a(0) as *mut u8) as i64
 }
 extern "C" fn FilesFindMatch(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FilesFindMatch(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn IsDotC(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::IsDotC(a(0) as *mut u8) as i64
 }
 extern "C" fn IsDotZ(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::IsDotZ(a(0) as *mut u8) as i64
 }
 extern "C" fn RedSeaFreeClus(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::RedSeaFreeClus(a(0) as *mut CDrv, a(1) as i64, a(2) as i64);
     0
 }
 extern "C" fn CompressBuf(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CompressBuf(a(0) as *mut u8, a(1) as i64, a(2) as *mut CTask) as i64
 }
 extern "C" fn ExpandBuf(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExpandBuf(a(0) as *mut CArcCompress, a(1) as *mut CTask) as i64
 }
 extern "C" fn ToggleZorNotZ(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ToggleZorNotZ(a(0) as *mut u8) as i64
 }
 extern "C" fn DrvUnlock(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvUnlock(a(0) as *mut CDrv, a(1) as u8 != 0) as i64
 }
 extern "C" fn DrvLock(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvLock(a(0) as *mut CDrv) as i64
 }
 extern "C" fn BlkDevLock(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkDevLock(a(0) as *mut CBlkDev) as i64
 }
 extern "C" fn BlkDevUnlock(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkDevUnlock(a(0) as *mut CBlkDev, a(1) as u8 != 0) as i64
 }
 extern "C" fn DrvChk(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DrvChk(a(0) as *mut CDrv, a(1) as u8 != 0) as i64
 }
 extern "C" fn BlkDevChk(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkDevChk(a(0) as *mut CBlkDev, a(1) as u8 != 0) as i64
 }
 extern "C" fn TaskExe(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskExe(a(0) as *mut CTask, a(1) as *mut CTask, a(2) as *mut u8, a(3) as i64) as i64
 }
 extern "C" fn TaskText(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskText(a(0) as *mut CTask, a(1) as *mut CTask, a(2) as *mut u8, a(3) as i64) as i64
 }
 extern "C" fn TaskMsg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskMsg(a(0) as *mut CTask, a(1) as *mut CTask, a(2) as i64, a(3) as i64, a(4) as i64, a(5) as i64) as i64
 }
 extern "C" fn JobResScan(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::JobResScan(a(0) as *mut CJob, a(1) as *mut i64) as i64
 }
 extern "C" fn JobResGet(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::JobResGet(a(0) as *mut CJob) as i64
 }
 extern "C" fn JobDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::JobDel(a(0) as *mut CJob);
     0
 }
 extern "C" fn TaskWait(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskWait(a(0) as *mut CTask, a(1) as u8 != 0);
     0
 }
 extern "C" fn PostMsg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PostMsg(a(0) as *mut CTask, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
     0
 }
 extern "C" fn PostMsgWait(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PostMsgWait(a(0) as *mut CTask, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
     0
 }
 extern "C" fn Msg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Msg(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64);
     0
 }
 extern "C" fn JobsHndlr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::JobsHndlr(a(0) as i64, a(1) as *mut CTask) as i64
 }
 extern "C" fn PopUp(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PopUp(a(0) as *mut u8, a(1) as *mut CTask, a(2) as *mut *mut CTask) as i64
 }
 extern "C" fn PopUpPrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::PopUpPrint(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn Adam(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::Adam(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn AdamLog(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::AdamLog(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn AdamErr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::AdamErr(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn XTalk(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::XTalk(a(0) as *mut CTask, a(1) as *mut u8, a(2), p.wrapping_add(3));
     0
 }
 extern "C" fn XTalkWait(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::XTalkWait(a(0) as *mut CTask, a(1) as *mut u8, a(2), p.wrapping_add(3));
     0
 }
 extern "C" fn XTalkStr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::XTalkStr(a(0) as *mut CTask, a(1) as *mut u8, a(2), p.wrapping_add(3));
     0
 }
 extern "C" fn XTalkStrWait(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::XTalkStrWait(a(0) as *mut CTask, a(1) as *mut u8, a(2), p.wrapping_add(3));
     0
 }
 extern "C" fn InStr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::InStr(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn In(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::In(a(0) as *mut u8, a(1), p.wrapping_add(2));
     0
 }
 extern "C" fn SrvCmdLine(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::SrvCmdLine();
     0
 }
 extern "C" fn UserCmdLine(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::UserCmdLine();
     0
 }
 extern "C" fn SrvTaskCont(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::SrvTaskCont();
     0
 }
 extern "C" fn User(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::User(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn ExePutS(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExePutS(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64, a(3) as *mut CLexHashTableContext) as i64
 }
 extern "C" fn ExePrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExePrint(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn ExePutS2(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExePutS2(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn ExePrint2(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ExePrint2(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn FlushMsgs(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::FlushMsgs(a(0) as *mut CTask) as i64
 }
 extern "C" fn ScanMsg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ScanMsg(a(0) as *mut i64, a(1) as *mut i64, a(2) as i64, a(3) as *mut CTask) as i64
 }
 extern "C" fn GetMsg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::GetMsg(a(0) as *mut i64, a(1) as *mut i64, a(2) as i64, a(3) as *mut CTask) as i64
 }
 extern "C" fn GetKey(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::GetKey(a(0) as *mut i64, a(1) as u8 != 0, a(2) as u8 != 0) as i64
 }
 extern "C" fn GetChar(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::GetChar(a(0) as *mut i64, a(1) as u8 != 0, a(2) as u8 != 0) as i64
 }
 extern "C" fn ScanKey(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ScanKey(a(0) as *mut i64, a(1) as *mut i64, a(2) as u8 != 0) as i64
 }
 extern "C" fn ScanChar(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::ScanChar() as i64
 }
 extern "C" fn GetS(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::GetS(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0) as i64
 }
 extern "C" fn GetStr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::GetStr(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64) as i64
 }
 extern "C" fn CallExtStr(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::CallExtStr(a(0) as *mut u8, a(1), p.wrapping_add(2)) as i64
 }
 extern "C" fn BirthWait(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::BirthWait(a(0) as *mut *mut CTask, a(1) as i64) as i64
 }
 extern "C" fn DeathWait(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::DeathWait(a(0) as *mut *mut CTask, a(1) as u8 != 0);
     0
 }
 extern "C" fn TaskKillDying(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskKillDying();
     0
 }
 extern "C" fn TaskRstAwaitingMsg(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
     api::TaskRstAwaitingMsg(a(0) as *mut CTask);
     0
 }
-extern "C" fn PutKey(p: *const i64) -> i64 {
+extern "C" fn HashPublic(p: *const i64) -> i64 {
+    crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
-    api::PutKey(a(0) as i64, a(1) as i64);
+    api::HashPublic(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0) as i64
+}
+extern "C" fn HashDefineLstAdd(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::HashDefineLstAdd(a(0) as *mut u8, a(1) as i64, a(2) as *mut CHashTable) as i64
+}
+extern "C" fn HashEntrySize(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::HashEntrySize(a(0) as *mut CHashSrcSym) as i64
+}
+extern "C" fn HashTableSize2(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::HashTableSize2(a(0) as *mut CHashTable) as i64
+}
+extern "C" fn TaskQueIns(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::TaskQueIns(a(0) as *mut CTask, a(1) as *mut CTask);
     0
+}
+extern "C" fn TaskQueRem(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::TaskQueRem(a(0) as *mut CTask);
+    0
+}
+extern "C" fn TaskDerivedValsUpdate(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::TaskDerivedValsUpdate(a(0) as *mut CTask, a(1) as u8 != 0);
+    0
+}
+extern "C" fn WinDerivedValsUpdate(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::WinDerivedValsUpdate(a(0) as *mut CTask);
+    0
+}
+extern "C" fn WinInside(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::WinInside(a(0) as i64, a(1) as i64, a(2) as *mut CTask, a(3) as i64) as i64
+}
+extern "C" fn VGAFlush(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::VGAFlush();
+    0
+}
+extern "C" fn Raw(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Raw(a(0) as u8 != 0) as i64
+}
+extern "C" fn Silent(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Silent(a(0) as u8 != 0) as i64
+}
+extern "C" fn tS(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::tS().to_bits() as i64
+}
+extern "C" fn Busy(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Busy(a(0) as i64);
+    0
+}
+extern "C" fn TimeCal(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::TimeCal() as i64
+}
+extern "C" fn EndianI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::EndianI64(a(0) as i64) as i64
+}
+extern "C" fn Blink(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Blink(f64::from_bits(a(0) as u64)) as i64
+}
+extern "C" fn Reboot(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Reboot();
+    0
+}
+extern "C" fn Ona2Freq(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Ona2Freq(a(0) as i64).to_bits() as i64
+}
+extern "C" fn Freq2Ona(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Freq2Ona(f64::from_bits(a(0) as u64)) as i64
+}
+extern "C" fn Snd(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Snd(a(0) as i8);
+    0
+}
+extern "C" fn SndRst(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::SndRst();
+    0
+}
+extern "C" fn Beep(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Beep(a(0) as i8, a(1) as u8 != 0);
+    0
+}
+extern "C" fn YorN(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::YorN() as i64
+}
+extern "C" fn PressAKey(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PressAKey() as i64
+}
+extern "C" fn AreYouSure(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::AreYouSure() as i64
+}
+extern "C" fn Color2Str(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Color2Str(a(0) as *mut u8, a(1) as u32) as i64
+}
+extern "C" fn Str2ColorU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Str2ColorU32(a(0) as *mut u8) as i64
+}
+extern "C" fn CmpCtrlNew(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::CmpCtrlNew(a(0) as *mut u8, a(1) as i64, a(2) as *mut u8) as i64
+}
+extern "C" fn CmpCtrlDel(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::CmpCtrlDel(a(0) as *mut CCmpCtrl);
+    0
+}
+extern "C" fn CmpCtrlSize(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::CmpCtrlSize(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn Lex(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Lex(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn LexGetChar(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexGetChar(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn LexFirstRem(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexFirstRem(a(0) as *mut CCmpCtrl, a(1) as *mut u8, a(2) as i64) as i64
+}
+extern "C" fn LexExtStr(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexExtStr(a(0) as *mut CCmpCtrl, a(1) as *mut i64, a(2) as u8 != 0) as i64
+}
+extern "C" fn LexExcept(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexExcept(a(0) as *mut CCmpCtrl, a(1) as *mut u8);
+    0
+}
+extern "C" fn PrsKeyWord(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PrsKeyWord(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn LexExpression(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexExpression(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn LexExpressionI64(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexExpressionI64(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn LexExpressionF64(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexExpressionF64(a(0) as *mut CCmpCtrl).to_bits() as i64
+}
+extern "C" fn LexD2I32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexD2I32(a(0) as *mut CCmpCtrl, a(1) as *mut CD2I32) as i64
+}
+extern "C" fn LexD3I32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexD3I32(a(0) as *mut CCmpCtrl, a(1) as *mut CD3I32) as i64
+}
+extern "C" fn LexAttachDoc(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LexAttachDoc(a(0) as *mut CCmpCtrl, a(1) as *mut CLexFile, a(2) as *mut CDoc, a(3) as *mut u8, a(4) as *mut CDocEntry, a(5) as i64);
+    0
+}
+extern "C" fn ExeCmdLine(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ExeCmdLine(a(0) as *mut CCmpCtrl) as i64
+}
+extern "C" fn ExeFile(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ExeFile(a(0) as *mut u8, a(1) as i64) as i64
+}
+extern "C" fn RunFile(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::RunFile(a(0) as *mut u8, a(1) as i64, a(2), p.wrapping_add(3)) as i64
+}
+extern "C" fn LastFun(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::LastFun(a(0) as i64, a(1) as *mut i64) as i64
+}
+extern "C" fn OptClassFwd(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::OptClassFwd(a(0) as *mut CHashClass) as i64
+}
+extern "C" fn Caller(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Caller(a(0) as i64) as i64
+}
+extern "C" fn TaskCaller(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::TaskCaller(a(0) as *mut CTask, a(1) as i64, a(2) as u8 != 0) as i64
+}
+extern "C" fn ChkPtr(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ChkPtr(a(0) as *mut u8) as i64
+}
+extern "C" fn UnusedStk(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::UnusedStk(a(0) as *mut CTask) as i64
+}
+extern "C" fn TaskRegAddr(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::TaskRegAddr(a(0) as *mut CTask, a(1) as i64) as i64
+}
+extern "C" fn RawPrint(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::RawPrint(a(0) as i64, a(1) as *mut u8, a(2), p.wrapping_add(3));
+    0
+}
+extern "C" fn D(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::D(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0);
+    0
+}
+extern "C" fn Panic(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Panic(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0);
+    0
+}
+extern "C" fn Dbg(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Dbg(a(0) as *mut u8, a(1) as i64);
+    0
+}
+extern "C" fn Break(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Break();
+    0
+}
+extern "C" fn BreakLock(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::BreakLock(a(0) as *mut CTask) as i64
+}
+extern "C" fn BreakUnlock(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::BreakUnlock(a(0) as *mut CTask) as i64
+}
+extern "C" fn throw(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::throw(a(0) as i64, a(1) as u8 != 0);
+    0
+}
+extern "C" fn GridInit(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::GridInit();
+    0
+}
+extern "C" fn MsUpdate(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MsUpdate(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as u8 != 0, a(4) as u8 != 0);
+    0
+}
+extern "C" fn MsSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MsSet(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn KbdMsHndlr(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdMsHndlr(a(0) as u8 != 0, a(1) as u8 != 0);
+    0
+}
+extern "C" fn KbdMsgsQue(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdMsgsQue() as i64
+}
+extern "C" fn KbdMsEvtTime(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdMsEvtTime() as i64
+}
+extern "C" fn KbdTypeMatic(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdTypeMatic(a(0) as u8);
+    0
+}
+extern "C" fn Char2KeyName(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Char2KeyName(a(0) as i64, a(1) as u8 != 0) as i64
+}
+extern "C" fn ScanCode2KeyName(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ScanCode2KeyName(a(0) as i64) as i64
+}
+extern "C" fn PCIReadU8(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIReadU8(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn PCIReadU16(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIReadU16(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn PCIReadU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIReadU32(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn PCIWriteU8(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIWriteU8(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn PCIWriteU16(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIWriteU16(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn PCIWriteU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIWriteU32(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn PCIClassFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIClassFind(a(0) as i64, a(1) as i64) as i64
+}
+extern "C" fn PutFileLink(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PutFileLink(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64, a(3) as u8 != 0);
+    0
+}
+extern "C" fn Dir(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Dir(a(0) as *mut u8, a(1) as u8 != 0) as i64
+}
+extern "C" fn DrvRep(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::DrvRep();
+    0
+}
+extern "C" fn ToFileLine(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ToFileLine(a(0) as *mut u8, a(1) as *mut *mut u8, a(2) as *mut i64);
+    0
+}
+extern "C" fn EdLite(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::EdLite(a(0) as *mut u8, a(1) as i64, a(2) as i64) as i64
+}
+extern "C" fn InFile(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::InFile(a(0) as *mut u8);
+    0
+}
+extern "C" fn JobQue(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::JobQue(a(0) as usize, a(1) as *mut u8, a(2) as i64, a(3) as i64, a(4) as i64, a(5) as *mut u8, a(6) as i64, a(7) as i64) as i64
+}
+extern "C" fn SrcEdLink(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::SrcEdLink(a(0) as *mut u8, a(1) as i64, a(2) as *mut CTask) as i64
+}
+extern "C" fn ProgressBarsRst(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ProgressBarsRst(a(0) as *mut u8);
+    0
+}
+extern "C" fn Man(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Man(a(0) as *mut u8, a(1) as i64) as i64
+}
+extern "C" fn FBUpdate(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::FBUpdate(a(0) as *mut u8, a(1) as u8 != 0);
+    0
+}
+extern "C" fn FBPaletteSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::FBPaletteSet(a(0) as i64, a(1) as i64);
+    0
+}
+extern "C" fn FBPaletteGet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::FBPaletteGet(a(0) as i64) as i64
 }
 
 pub fn fun(name: &[u8]) -> Option<Fun> {
     Some(match name {
         b"PutChars" => PutChars,
         b"PutS" => PutS,
+        b"PutKey" => PutKey,
+        b"KeyDescSet" => KeyDescSet,
+        b"KeyDevAdd" => KeyDevAdd,
+        b"CtrlAltCBSet" => CtrlAltCBSet,
         b"Print" => Print,
         b"PrintErr" => PrintErr,
         b"PrintWarn" => PrintWarn,
@@ -1485,7 +2273,96 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"DeathWait" => DeathWait,
         b"TaskKillDying" => TaskKillDying,
         b"TaskRstAwaitingMsg" => TaskRstAwaitingMsg,
-        b"PutKey" => PutKey,
+        b"HashPublic" => HashPublic,
+        b"HashDefineLstAdd" => HashDefineLstAdd,
+        b"HashEntrySize" => HashEntrySize,
+        b"HashTableSize2" => HashTableSize2,
+        b"TaskQueIns" => TaskQueIns,
+        b"TaskQueRem" => TaskQueRem,
+        b"TaskDerivedValsUpdate" => TaskDerivedValsUpdate,
+        b"WinDerivedValsUpdate" => WinDerivedValsUpdate,
+        b"WinInside" => WinInside,
+        b"VGAFlush" => VGAFlush,
+        b"Raw" => Raw,
+        b"Silent" => Silent,
+        b"tS" => tS,
+        b"Busy" => Busy,
+        b"TimeCal" => TimeCal,
+        b"EndianI64" => EndianI64,
+        b"Blink" => Blink,
+        b"Reboot" => Reboot,
+        b"Ona2Freq" => Ona2Freq,
+        b"Freq2Ona" => Freq2Ona,
+        b"Snd" => Snd,
+        b"SndRst" => SndRst,
+        b"Beep" => Beep,
+        b"YorN" => YorN,
+        b"PressAKey" => PressAKey,
+        b"AreYouSure" => AreYouSure,
+        b"Color2Str" => Color2Str,
+        b"Str2ColorU32" => Str2ColorU32,
+        b"CmpCtrlNew" => CmpCtrlNew,
+        b"CmpCtrlDel" => CmpCtrlDel,
+        b"CmpCtrlSize" => CmpCtrlSize,
+        b"Lex" => Lex,
+        b"LexGetChar" => LexGetChar,
+        b"LexFirstRem" => LexFirstRem,
+        b"LexExtStr" => LexExtStr,
+        b"LexExcept" => LexExcept,
+        b"PrsKeyWord" => PrsKeyWord,
+        b"LexExpression" => LexExpression,
+        b"LexExpressionI64" => LexExpressionI64,
+        b"LexExpressionF64" => LexExpressionF64,
+        b"LexD2I32" => LexD2I32,
+        b"LexD3I32" => LexD3I32,
+        b"LexAttachDoc" => LexAttachDoc,
+        b"ExeCmdLine" => ExeCmdLine,
+        b"ExeFile" => ExeFile,
+        b"RunFile" => RunFile,
+        b"LastFun" => LastFun,
+        b"OptClassFwd" => OptClassFwd,
+        b"Caller" => Caller,
+        b"TaskCaller" => TaskCaller,
+        b"ChkPtr" => ChkPtr,
+        b"UnusedStk" => UnusedStk,
+        b"TaskRegAddr" => TaskRegAddr,
+        b"RawPrint" => RawPrint,
+        b"D" => D,
+        b"Panic" => Panic,
+        b"Dbg" => Dbg,
+        b"Break" => Break,
+        b"BreakLock" => BreakLock,
+        b"BreakUnlock" => BreakUnlock,
+        b"throw" => throw,
+        b"GridInit" => GridInit,
+        b"MsUpdate" => MsUpdate,
+        b"MsSet" => MsSet,
+        b"KbdMsHndlr" => KbdMsHndlr,
+        b"KbdMsgsQue" => KbdMsgsQue,
+        b"KbdMsEvtTime" => KbdMsEvtTime,
+        b"KbdTypeMatic" => KbdTypeMatic,
+        b"Char2KeyName" => Char2KeyName,
+        b"ScanCode2KeyName" => ScanCode2KeyName,
+        b"PCIReadU8" => PCIReadU8,
+        b"PCIReadU16" => PCIReadU16,
+        b"PCIReadU32" => PCIReadU32,
+        b"PCIWriteU8" => PCIWriteU8,
+        b"PCIWriteU16" => PCIWriteU16,
+        b"PCIWriteU32" => PCIWriteU32,
+        b"PCIClassFind" => PCIClassFind,
+        b"PutFileLink" => PutFileLink,
+        b"Dir" => Dir,
+        b"DrvRep" => DrvRep,
+        b"ToFileLine" => ToFileLine,
+        b"EdLite" => EdLite,
+        b"InFile" => InFile,
+        b"JobQue" => JobQue,
+        b"SrcEdLink" => SrcEdLink,
+        b"ProgressBarsRst" => ProgressBarsRst,
+        b"Man" => Man,
+        b"FBUpdate" => FBUpdate,
+        b"FBPaletteSet" => FBPaletteSet,
+        b"FBPaletteGet" => FBPaletteGet,
         _ => return None,
     })
 }
@@ -1560,6 +2437,26 @@ pub fn data(name: &[u8]) -> Option<u64> {
             b"char_bmp_displayable" => &raw const klib::str::CHAR_BMP_DISPLAYABLE as u64,
             b"char_bmp_safe_dollar" => &raw const klib::str::CHAR_BMP_SAFE_DOLLAR as u64,
             b"char_bmp_non_eol" => &raw const klib::str::CHAR_BMP_NON_EOL as u64,
+            b"sys_macro_head" => &raw const api::sys_macro_head as u64,
+            b"sys_macro_task" => &raw const api::sys_macro_task as u64,
+            b"sys_clip_doc" => &raw const api::sys_clip_doc as u64,
+            b"sys_task_being_scrn_updated" => &raw const api::sys_task_being_scrn_updated as u64,
+            b"sys_os_version" => &raw const api::sys_os_version as u64,
+            b"ac" => &raw const api::ac as u64,
+            b"acd" => &raw const api::acd as u64,
+            b"dbg" => &raw const api::dbg as u64,
+            b"keydev" => &raw const api::keydev as u64,
+            b"ms" => &raw const api::ms as u64,
+            b"ms_last" => &raw const api::ms_last as u64,
+            b"ms_grid" => &raw const api::ms_grid as u64,
+            b"ms_hard" => &raw const api::ms_hard as u64,
+            b"ms_hard_last" => &raw const api::ms_hard_last as u64,
+            b"scrncast" => &raw const api::scrncast as u64,
+            b"fp_update_ctrls" => &raw const api::fp_update_ctrls as u64,
+            b"fp_doc_put" => &raw const api::fp_doc_put as u64,
+            b"fp_set_std_palette" => &raw const api::fp_set_std_palette as u64,
+            b"cmp" => &raw const api::cmp as u64,
+            b"sys_ctrl_alt_flags" => &raw const api::sys_ctrl_alt_flags as u64,
             _ => return None,
         }
     })
@@ -1631,3 +2528,23 @@ const _: () = assert!(size(unsafe { &raw const klib::str::CHAR_BMP_PRINTABLE }) 
 const _: () = assert!(size(unsafe { &raw const klib::str::CHAR_BMP_DISPLAYABLE }) == 64);
 const _: () = assert!(size(unsafe { &raw const klib::str::CHAR_BMP_SAFE_DOLLAR }) == 64);
 const _: () = assert!(size(unsafe { &raw const klib::str::CHAR_BMP_NON_EOL }) == 64);
+const _: () = assert!(size(unsafe { &raw const api::sys_macro_head }) == 112);
+const _: () = assert!(size(unsafe { &raw const api::sys_macro_task }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::sys_clip_doc }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::sys_task_being_scrn_updated }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::sys_os_version }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::ac }) == 232);
+const _: () = assert!(size(unsafe { &raw const api::acd }) == 114);
+const _: () = assert!(size(unsafe { &raw const api::dbg }) == 65);
+const _: () = assert!(size(unsafe { &raw const api::keydev }) == 240);
+const _: () = assert!(size(unsafe { &raw const api::ms }) == 168);
+const _: () = assert!(size(unsafe { &raw const api::ms_last }) == 168);
+const _: () = assert!(size(unsafe { &raw const api::ms_grid }) == 80);
+const _: () = assert!(size(unsafe { &raw const api::ms_hard }) == 131);
+const _: () = assert!(size(unsafe { &raw const api::ms_hard_last }) == 131);
+const _: () = assert!(size(unsafe { &raw const api::scrncast }) == 68);
+const _: () = assert!(size(unsafe { &raw const api::fp_update_ctrls }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::fp_doc_put }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::fp_set_std_palette }) == 8);
+const _: () = assert!(size(unsafe { &raw const api::cmp }) == 536);
+const _: () = assert!(size(unsafe { &raw const api::sys_ctrl_alt_flags }) == 8);

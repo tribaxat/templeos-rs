@@ -10,7 +10,7 @@ use crate::hc::{CD3, TASKf_NONTIMER_RAND};
 use core::arch::asm;
 
 /// The square root, by the x87 instruction as in the original (`FSQRT`, KMathA.HC).
-fn sqrt(mut d: f64) -> f64 {
+pub fn sqrt(mut d: f64) -> f64 {
     // SAFETY: the x87 stack is left as it was found; `d` is a local.
     unsafe {
         asm!("fld qword ptr [{d}]", "fsqrt", "fstp qword ptr [{d}]", d = in(reg) &mut d,

@@ -20,9 +20,12 @@ mod hc;
 mod job;
 mod kbd;
 mod mem;
+mod ms;
 mod paging;
+mod pci;
 mod ramdisk;
 mod serial;
+mod snd;
 mod task;
 mod timer;
 
@@ -78,9 +81,15 @@ fn main() -> Status {
             cpu::halt()
         }
     };
+    // SAFETY: written once, before any task runs.
+    unsafe { (&raw mut api::mem_mapped_space).write(top as *mut u8) };
     log!(
-        "page tables active: identity map of {:#x} bytes in 2 MB pages",
-        top
+        "page tables active: identity map of {:#x} bytes in 2 MB pages at {:#x}",
+        top,
+        x86_64::registers::control::Cr3::read()
+            .0
+            .start_address()
+            .as_u64()
     );
 
     cpu::log_state();
@@ -194,14 +203,16 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
         tables.mcfg.map(|m| m.base)
     );
     log!("ACPI: FADT {:x?}", tables.fadt);
-    // The keyboard's interrupt keeps the original's vector (`KInts.HC:216`, IRQ 1 at 0x21).
-    apic::init(madt, top, &[(1, 0x21)])?;
+    // The keyboard and the mouse keep the original's vectors (`KInts.HC:216`, IRQ 1 at
+    // 0x21, IRQ 12 at 0x2C).
+    apic::init(madt, top, &[(1, 0x21), (12, 0x2C)])?;
     timer::init(tables.hpet?, top)?;
     log!("tick started");
     if tables.fadt.is_some_and(|f| !f.i8042) {
         return Err("the machine has no PS/2 keyboard controller"); // USB keyboards are phase 8
     }
     kbd::init();
+    ms::init();
     Ok(())
 }
 
@@ -251,11 +262,6 @@ fn exe(name: &str, text: &[u8]) {
     }
 }
 
-extern "sysv64" fn exe_line(data: *mut u8) {
-    // SAFETY: `prompt` passes a pointer to its line, which outlives the call.
-    exe("/Home/Cmd.HC", unsafe { *data.cast::<&[u8]>() });
-}
-
 /// Runs `f(data)` and reports an exception nobody inside caught.
 fn guarded(f: extern "sysv64" fn(*mut u8), data: *mut u8) {
     if task::try_call(f, data) {
@@ -303,24 +309,6 @@ extern "sysv64" fn test(_: *mut u8) {
     cpu::halt()
 }
 
-/// The prompt: compiles and runs each line that is typed, as the shell loop of
-/// `Kernel/KTask.HC:302` does. The line `halt` stops the machine.
-extern "sysv64" fn prompt(_: *mut u8) {
-    // SAFETY: a single pointer write; the keyboard poll reads it between tasks.
-    unsafe { (&raw mut kbd::SYS_FOCUS_TASK).write(cpu::fs()) };
-    log!("keyboard ready");
-    let mut line = [0; 78];
-    loop {
-        print!("> ");
-        let len = kbd::get_s(&mut line);
-        if &line[..len] == b"halt" {
-            cpu::halt();
-        }
-        let mut text: &[u8] = &line[..len];
-        guarded(exe_line, (&raw mut text).cast());
-    }
-}
-
 /// Logs what `Spawn` and `TaskInit` wrote as `ref key=value` lines, the format of
 /// `tools/scripts/probes/CpuState.HC`.
 fn log_task(task: *mut klib::hc::CTask) {
@@ -360,9 +348,26 @@ fn except_ch() -> alloc::string::String {
         .collect()
 }
 
+/// `KMain.HC:213-225`: Adam runs `StartOS.HC`, which builds the desktop, and then serves.
+fn start_os() {
+    log!("StartOS");
+    let threw = job::tried(|| {
+        job::exe(b"Cd(\"/\");#include \"/StartOS\";");
+    });
+    if threw {
+        api::Raw(true);
+        api::Silent(false);
+        task::put_except(true);
+    }
+    // SAFETY: a bit of a variable HolyC code reads.
+    unsafe { klib::que::lbts(&raw mut api::sys_run_level, klib::hc::RLf_ADAM_SERVER) };
+    log!("Adam serves");
+}
+
 /// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
+    api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     let start = timer::jiffies();
     timer::busy(100_000);
     log!("tick: {} jiffies in 100 ms", timer::jiffies() - start);
@@ -428,6 +433,14 @@ extern "sysv64" fn adam() -> ! {
         task::yield_now();
     }
 
+    task::spawn(
+        ms::install as *const () as usize as u64,
+        core::ptr::null_mut(),
+        b"Mouse Driver",
+        core::ptr::null_mut(),
+        0,
+        true,
+    );
     match hc::init() {
         Ok(()) => log!("compiler ready"),
         Err(e) => {
@@ -439,12 +452,15 @@ extern "sysv64" fn adam() -> ! {
     if unsafe { (&raw const TEST).read() }.is_some() {
         spawn(test, 0, b"Test");
     } else {
-        spawn(prompt, 0, b"Prompt");
+        start_os();
     }
     // What the window manager does once Adam runs (`Adam/WinMgr.HC:241,309,442`), and
     // Adam's own work as the server of `Adam()` jobs (`SrvTaskCont`, `KTask.HC:352`).
     loop {
-        kbd::poll();
+        // SAFETY: a read of a pointer that HolyC code sets.
+        if unsafe { (&raw const api::sys_winmgr_task).read() }.is_null() {
+            kbd::poll();
+        }
         task::task_kill_dying();
         job::jobs_hndlr(true, core::ptr::null_mut());
         task::sleep(10);

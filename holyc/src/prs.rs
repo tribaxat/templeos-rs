@@ -155,6 +155,39 @@ impl<'a> Prs<'a> {
         self.stmts()
     }
 
+    /// Pushes `text` as the input of a lexer that HolyC code drives (`CmpCtrlNew`,
+    /// Lex.HC:28); nothing is parsed yet.
+    pub fn open(&mut self, name: &str, text: &[u8]) -> R<()> {
+        self.push_file(String::from(name), text)
+    }
+
+    /// Whether identifiers are looked up for defines (`cc->htc.hash_table_lst` not NULL).
+    pub fn set_defines(&mut self, on: bool) {
+        self.no_defines = !on;
+    }
+
+    /// `LexExpression` (PrsExp.HC:1168): the expression at the current token, run.
+    pub fn lex_expression(&mut self) -> R<crate::exp::Val> {
+        let e = self.expr()?;
+        match self.run_expr(&e) {
+            Some(v) => v,
+            None => self
+                .eval(&e)
+                .map_or_else(|| self.err("Not a constant at "), Ok),
+        }
+    }
+
+    /// `ExeCmdLine` (KTask.HC:302): runs statements from the current token until the input
+    /// ends, or until a `}` with `exe_blk` (`CCF_EXE_BLK`). Returns the last value.
+    pub fn exe_cmd_line(&mut self, exe_blk: bool) -> R<i64> {
+        while self.tok != Tok::Eof && !(exe_blk && self.is_op(b'}')) {
+            let mut v = Vec::new();
+            self.stmt(&mut v, true)?;
+            self.exec(&v)?;
+        }
+        Ok(self.res)
+    }
+
     /// Runs `f` on input `lex` at global scope, with the current parse state set aside
     /// and restored afterwards, as `ExePrint` runs text in the middle of a compile.
     fn nested<T>(&mut self, lex: Lexer, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -215,6 +248,12 @@ impl<'a> Prs<'a> {
         }
         self.lex.push(name, text, bins);
         Ok(())
+    }
+
+    /// The current position as a source link, `FL:file,line` (KHashB.HC:160).
+    pub fn src_link(&self) -> Vec<u8> {
+        let (file, line) = self.lex.pos();
+        format!("FL:{file},{}", line.max(1)).into_bytes()
     }
 
     pub fn error(&self, msg: String) -> Error {
