@@ -56,10 +56,13 @@ def tree_blks(entries):
     return dir_blks(entries) + sum(tree_blks(x) if isinstance(x, list) else blks(len(x)) for _, x in entries)
 
 
-def build_volume(src, drv_offset):
-    """Return a RedSea volume whose boot block sits at block drv_offset of the final image."""
-    tree = scan(src)
-    res = tree_blks(tree)
+def build_volume(src, drv_offset, free=0):
+    """Return a RedSea volume whose boot block sits at block drv_offset of the final image.
+
+    src is a directory or the result of scan(); free is the number of blocks left unused.
+    """
+    tree = scan(src) if isinstance(src, str) else src
+    res = tree_blks(tree) + free
     bitmap = 1
     while True:   # the bitmap covers the volume, which contains the bitmap
         sects = (drv_offset + 1 + bitmap + res + 3) // 4 * 4 - drv_offset
@@ -99,7 +102,7 @@ def build_volume(src, drv_offset):
         return clus, size
 
     root, _ = place(tree, '.', 0)
-    assert nxt <= drv_offset + sects
+    assert nxt + free <= drv_offset + sects
     put(drv_offset, struct.pack('<3xB4xqqqqq', 0x88, drv_offset, sects, root, bitmap, now))
     vol[510:512] = b'\x55\xaa'
     used = nxt - data_area

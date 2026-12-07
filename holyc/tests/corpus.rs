@@ -132,7 +132,7 @@ fn every_source_file_parses() {
         }
         // Kernel/KMain.HC loads the compiler; Adam sees both modules' exports.
         for n in p.syms.exports() {
-            adam.syms.add(n, holyc::sym::Sym::Export);
+            adam.syms.add(n, holyc::sym::Sym::Export(0));
         }
     }
     if let Err(e) = adam.file("/StartOS.HC") {

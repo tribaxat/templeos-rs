@@ -22,9 +22,44 @@ pub type R<T> = Result<T, Error>;
 /// Reads a file by its absolute TempleOS name, such as `/Kernel/KernelA.HH.Z`.
 pub type Reader<'a> = dyn FnMut(&str) -> Option<Vec<u8>> + 'a;
 
+/// State that compilations share: the symbol table and the back end. In the kernel a
+/// statement that runs can yield, and another task then compiles with the same state,
+/// or the statement itself compiles more text (`ExePrint`). Each compilation has its
+/// own `Prs`; none keeps a reference into the shared state across a call into
+/// generated code.
+pub struct Shared<T>(alloc::rc::Rc<core::cell::UnsafeCell<T>>);
+
+impl<T> Shared<T> {
+    pub fn new(v: T) -> Self {
+        Shared(alloc::rc::Rc::new(core::cell::UnsafeCell::new(v)))
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T> core::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: one thread of control runs at a time (tasks switch only inside calls
+        // into generated code), and no reference outlives such a call.
+        unsafe { &*self.0.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as for `deref`.
+        unsafe { &mut *self.0.get() }
+    }
+}
+
 pub struct Prs<'a> {
     pub lex: Lexer,
-    pub syms: Syms,
+    pub syms: Shared<Syms>,
     /// The current token (`cc->token`).
     pub tok: Tok,
     /// Tokens read ahead and given back.
@@ -41,6 +76,8 @@ pub struct Prs<'a> {
     no_defines: bool,
     /// Inside `asm {}` (`CCF_ASM_EXPRESSIONS`): unknown identifiers are labels.
     pub(crate) asm: bool,
+    /// The `asm {}` block being assembled (`cc->aotc`).
+    pub(crate) aotc: crate::asm::Asm,
     /// Home directory, for `~` in file names (`blkdev.home_dir` without the drive letter).
     pub home: String,
     /// Registry values set by `RegDft`, by path.
@@ -53,14 +90,22 @@ pub struct Prs<'a> {
     pub(crate) brk: bool,
     /// With a back end, each top-level statement is compiled and run before the next
     /// one is parsed (Track-D-Back-End.md 4.4).
-    pub back: Option<Box<crate::run::Back>>,
+    pub back: Option<Shared<crate::run::Back>>,
+    /// What the last statement that ran left in RAX (`ExeCmdLine`, KTask.HC:345).
+    pub res: i64,
+    /// `CCF_PMT`: asked for the next line when the input is used up (`CmdLinePmt`,
+    /// Lex.HC:225). `None` from it ends the input.
+    pub more: Option<Box<dyn FnMut() -> Option<Vec<u8>> + 'a>>,
+    /// The current directory, where the system has one (`Fs->cur_dir`). Without it a
+    /// relative name is taken from the directory of the including file.
+    pub cwd: Option<fn() -> String>,
 }
 
 impl<'a> Prs<'a> {
     pub fn new(read: Box<Reader<'a>>, aot: bool) -> Self {
         Prs {
             lex: Lexer::new(b""),
-            syms: Syms::new(),
+            syms: Shared::new(Syms::new()),
             tok: Tok::Eof,
             peeked: Vec::new(),
             read,
@@ -72,10 +117,14 @@ impl<'a> Prs<'a> {
             home: String::from("/Home"),
             reg: BTreeMap::new(),
             asm: false,
+            aotc: crate::asm::Asm::default(),
             fun: None,
             dol: None,
             brk: false,
             back: None,
+            res: 0,
+            more: None,
+            cwd: None,
         }
     }
 
@@ -145,6 +194,9 @@ impl<'a> Prs<'a> {
             let n = out.len();
             self.stmt(&mut out, true)?;
             self.exec(&out[n..])?;
+            if self.back.is_some() {
+                out.truncate(n); // compiled and run; a long file would keep its whole tree
+            }
         }
         Ok(out)
     }
@@ -258,6 +310,16 @@ impl<'a> Prs<'a> {
                         return Ok(());
                     }
                     continue;
+                }
+                Tok::Eof => {
+                    if let Some(mut more) = self.more.take() {
+                        let line = more();
+                        self.more = Some(more);
+                        if let Some(line) = line {
+                            self.lex.push(String::from("CmdLine"), line, Vec::new());
+                            continue;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -585,6 +647,9 @@ impl<'a> Prs<'a> {
                 }
             }
         }
+        if let Some(b) = &mut self.back {
+            b.publish(&self.syms, &name, &Sym::Define(buf.clone()), 0);
+        }
         self.syms.add(name, Sym::Define(buf));
         Ok(())
     }
@@ -621,7 +686,7 @@ impl<'a> Prs<'a> {
             .rfind('/')
             .map_or("/", |i| if i == 0 { "/" } else { &cur[..i] });
         let mut rest = name;
-        let mut dir = String::from(cur);
+        let mut dir = self.cwd.map_or_else(|| String::from(cur), |f| f());
         if rest.as_bytes().get(1) == Some(&b':') {
             dir = String::from("/");
             rest = &rest[2..];

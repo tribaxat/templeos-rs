@@ -124,6 +124,18 @@ impl Gen<'_> {
         }
     }
 
+    /// The Rust type of a function argument or result: `Bool` is `bool`, a function
+    /// pointer is an address, and only pointers into `klib::hc` keep their class.
+    fn arg_ty(&self, m: &Member) -> String {
+        if m.fun.is_some() {
+            return "usize".into();
+        }
+        if m.ty.stars == 0 && self.s.classes[m.ty.class].name == b"Bool" {
+            return "bool".into();
+        }
+        self.ty(m.ty)
+    }
+
     /// The Rust type of a member, with its array dimensions.
     fn member_ty(&self, m: &Member) -> String {
         // A function pointer holds the address of a HolyC function.
@@ -260,6 +272,131 @@ pub fn generate(p: &mut Prs, source: &str) -> String {
         }
     }
     out + &g.out
+}
+
+/// The five headers `StartOS.HC` includes, in its order. The classes of the first are
+/// the ones `klib::hc` holds.
+pub const HEADERS: [&str; 5] = [
+    "/Kernel/KernelA.HH",
+    "/Compiler/CompilerA.HH",
+    "/Kernel/KernelB.HH",
+    "/Kernel/KernelC.HH",
+    "/Compiler/CompilerB.HH",
+];
+
+/// The names in the text of `kernel/exports.txt`.
+pub fn export_names(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Rust for the kernel's export table (Track-F-TempleOS-On-UEFI.md 4.2). `names` are
+/// functions and global variables the headers declare. Each function gets a wrapper
+/// that unpacks the HolyC argument slots and calls `api::<name>` with typed arguments,
+/// so a Rust function whose signature differs from the header does not compile. Each
+/// global is the static `api::<name>`, or the place a line `name = place` gives; its size
+/// is checked.
+pub fn exports(root: &Path, names: &[&str]) -> Result<String, String> {
+    let root2 = root.to_path_buf();
+    let mut p = Prs::new(
+        Box::new(move |name: &str| {
+            let name = name.strip_suffix(".Z").unwrap_or(name);
+            std::fs::read(root2.join(name.trim_start_matches('/'))).ok()
+        }),
+        false,
+    );
+    let mut in_klib = 0;
+    for h in HEADERS {
+        p.file(h)
+            .map_err(|e| format!("{}:{}: {}", e.file, e.line, e.msg))?;
+        if in_klib == 0 {
+            in_klib = p.syms.classes.len();
+        }
+    }
+    let s = &p.syms;
+    let g = Gen {
+        s,
+        emit: (0..s.classes.len())
+            .map(|c| c < in_klib && is_emitted(s, c))
+            .collect(),
+        out: String::new(),
+    };
+    let (mut wrappers, mut funs, mut data, mut checks) =
+        (String::new(), String::new(), String::new(), String::new());
+    for line in names {
+        // `name = place` gives a global that is not a static called `name` in `api`.
+        let (name, place) = match line.split_once('=') {
+            Some((n, p)) => (n.trim(), p.trim().to_string()),
+            None => (*line, format!("api::{line}")),
+        };
+        match s.find(name.as_bytes()) {
+            Some(Sym::Fun(f)) => {
+                let f = &s.funs[*f];
+                let mut args = Vec::new();
+                for (i, m) in f.members[..f.arg_cnt].iter().enumerate() {
+                    let t = g.arg_ty(m);
+                    args.push(match t.as_str() {
+                        "bool" => format!("a({i}) as u8 != 0"),
+                        "f64" => format!("f64::from_bits(a({i}) as u64)"),
+                        _ if t.starts_with('[') => {
+                            return Err(format!("{name}: argument {i} is passed by value"));
+                        }
+                        _ => format!("a({i}) as {t}"),
+                    });
+                }
+                if f.varargs {
+                    args.push(format!("a({})", f.arg_cnt));
+                    args.push(format!("p.wrapping_add({})", f.arg_cnt + 1));
+                }
+                let call = format!("api::{name}({})", args.join(", "));
+                let body = match g.arg_ty(&Member::new(Vec::new(), f.ret)).as_str() {
+                    "[u8; 0]" => format!("{call};\n    0"),
+                    "f64" => format!("{call}.to_bits() as i64"),
+                    _ => format!("{call} as i64"),
+                };
+                writeln!(
+                    wrappers,
+                    "extern \"C\" fn {name}(p: *const i64) -> i64 {{\n    \
+                     let a = |i: usize| unsafe {{ *p.add(i) }};\n    {body}\n}}"
+                )
+                .ok();
+                writeln!(funs, "        b\"{name}\" => {name},").ok();
+            }
+            Some(Sym::Glbl(v)) => {
+                let v = &s.glbls[*v].var;
+                writeln!(
+                    data,
+                    "            b\"{name}\" => &raw const {place} as u64,"
+                )
+                .ok();
+                let size = s.size(v.ty).wrapping_mul(v.count());
+                if size > 0 {
+                    writeln!(
+                        checks,
+                        "const _: () = assert!(size(unsafe {{ &raw const {place} }}) == {size});"
+                    )
+                    .ok();
+                }
+            }
+            _ => return Err(format!("{name}: not a function or global of the headers")),
+        }
+    }
+    Ok(format!(
+        "//! Generated by hcbindgen from kernel/exports.txt. Do not edit.\n\
+         //! Each wrapper reads the argument slots the thunk points it at, one per declared\n\
+         //! argument, which is the invariant of every `unsafe` block here.\n\
+         #![allow(non_snake_case, unused_imports, unused_variables, unused_unsafe, clippy::all)]\n\
+         use crate::api;\nuse klib::hc::*;\n\n\
+         pub type Fun = extern \"C\" fn(*const i64) -> i64;\n\n\
+         const fn size<T>(_: *const T) -> usize {{\n    core::mem::size_of::<T>()\n}}\n\n\
+         {wrappers}\npub fn fun(name: &[u8]) -> Option<Fun> {{\n    Some(match name {{\n{funs}        \
+         _ => return None,\n    }})\n}}\n\npub fn data(name: &[u8]) -> Option<u64> {{\n    \
+         // SAFETY: only the address of each static is taken.\n    \
+         Some(unsafe {{\n        match name {{\n{data}            _ => return None,\n        }}\n    \
+         }})\n}}\n\n{checks}"
+    ))
 }
 
 #[cfg(test)]

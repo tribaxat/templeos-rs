@@ -7,3 +7,4 @@ edition = "2024"
 uefi = { version = "0.41.0", default-features = false }
 x86_64 = { version = "0.15.5", default-features = false, features = ["instructions"] }
 klib = { path = "../klib" }
+holyc = { path = "../holyc" }

@@ -2,6 +2,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod asm;
 pub mod ast;
 pub mod codegen;
 pub mod enc;

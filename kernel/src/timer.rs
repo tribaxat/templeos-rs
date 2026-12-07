@@ -114,3 +114,30 @@ pub fn init(hpet_base: u64, top: u64) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+/// The clock registers of the CMOS chip as `NowDateTimeStruct` reads them (`KDate.HC:140-172`):
+/// seconds, minutes, hours, day of week, day, month, year; and whether they are BCD.
+pub fn cmos_time() -> ([u8; 7], bool) {
+    use x86_64::instructions::port::Port;
+    let (mut index, mut data) = (Port::<u8>::new(0x70), Port::<u8>::new(0x71));
+    // SAFETY: ports 0x70 and 0x71 are the CMOS index and data registers; reads only.
+    let mut read = |reg: u8| unsafe {
+        index.write(reg);
+        data.read()
+    };
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut b = [0; 7];
+        loop {
+            while read(0x0A) & 0x80 != 0 {
+                core::hint::spin_loop();
+            }
+            for (v, reg) in b.iter_mut().zip([0, 2, 4, 6, 7, 8, 9]) {
+                *v = read(reg);
+            }
+            if read(0x0A) & 0x80 == 0 {
+                break;
+            }
+        }
+        (b, read(0x0B) & 4 == 0)
+    })
+}

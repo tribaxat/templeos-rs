@@ -7,18 +7,17 @@ use crate::run::Back;
 use crate::sym::{Sym, Syms};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use klib::hc::{CArrayDim, CHashClass, CHashDefineStr, CMemberLst, CMemberLstMeta};
 
 pub struct Svc {
     /// An exception a service raises: the thunk throws it when the service returns.
     pub throw: i64,
     /// Text `StreamPrint` produced, one buffer per enclosing `#exe{}` block.
     pub streams: Vec<Vec<u8>>,
-    /// Defines made while code ran, oldest first.
-    pub defs: Vec<(Vec<u8>, Vec<u8>)>,
     /// Compiler options, `OPTf_*` bits (`cc->opts`).
     opts: u64,
     /// The symbol table and the back end, valid while code runs.
-    pub syms: *const Syms,
+    pub syms: *mut Syms,
     pub back: *mut Back,
     /// Copies of define texts handed to HolyC code, by name.
     copies: BTreeMap<Vec<u8>, (Vec<u8>, u64)>,
@@ -26,6 +25,8 @@ pub struct Svc {
     lists: BTreeMap<Vec<u8>, Vec<u8>>,
     /// `CHashClass` records handed to HolyC code, by class.
     recs: BTreeMap<usize, u64>,
+    /// The classes whose records are in a hash table.
+    published: alloc::collections::BTreeSet<usize>,
 }
 
 type Fun = extern "win64" fn(*const i64, *mut Svc) -> i64;
@@ -53,26 +54,30 @@ impl Svc {
         Svc {
             throw: 0,
             streams: Vec::new(),
-            defs: Vec::new(),
             opts: 0,
-            syms: core::ptr::null(),
+            syms: core::ptr::null_mut(),
             back: core::ptr::null_mut(),
             copies: BTreeMap::new(),
             lists: BTreeMap::new(),
             recs: BTreeMap::new(),
+            published: Default::default(),
         }
     }
 
-    /// The text of a define: one made by running code, else one of the symbol table.
+    /// The text of a define.
     fn lookup(&self, name: &[u8]) -> Option<Vec<u8>> {
-        if let Some((_, t)) = self.defs.iter().rev().find(|d| d.0 == name) {
-            return Some(t.clone());
-        }
-        // SAFETY: `syms` is set to the parser's table before code runs; the parser
-        // only reads it while code runs.
-        match unsafe { self.syms.as_ref() }?.find(name)? {
+        match self.table()?.find(name)? {
             Sym::Define(t) => Some(t.clone()),
             _ => None,
+        }
+    }
+
+    /// A define made by running code (Kernel/KDefine.HC:1-11).
+    fn def(&mut self, name: Vec<u8>, text: Vec<u8>) {
+        // SAFETY: `syms` is the shared table; no compilation holds a reference into it
+        // while code runs.
+        if let Some(s) = unsafe { self.syms.as_mut() } {
+            s.add(name, Sym::Define(text));
         }
     }
 
@@ -133,165 +138,261 @@ impl Svc {
 }
 
 /// `PTR_STARS_NUM`: a class is five records, one per pointer depth (PrsLib.HC:40-60).
-const DEPTHS: u64 = 5;
+const DEPTHS: usize = 5;
 const HTT_DEFINE_STR: i64 = 0x04;
 const HTT_CLASS: i64 = 0x10;
 const HTT_INTERNAL_TYPE: i64 = 0x20;
 
 // The symbol table as HolyC sees it: records in the layout of Kernel/KernelA.HH:639-848,
-// made from the compiler's table when `HashFind` asks for them.
+// which `klib::hc` holds, made from the compiler's table.
 impl Svc {
     fn table<'a>(&self) -> Option<&'a Syms> {
-        // SAFETY: `syms` points to the parser's table, which outlives the call and is
-        // only read while code runs.
+        // SAFETY: `syms` points to the shared table, which outlives the call.
         unsafe { self.syms.as_ref() }
     }
 
-    /// Offset and size of member `f` of kernel class `c`.
-    fn field(&self, c: &[u8], f: &[u8]) -> Option<(u64, usize)> {
-        let s = self.table()?;
-        let m = s.member(s.class_of(c)?, f)?;
-        Some((m.offset as u64, s.size(m.ty).clamp(1, 8) as usize))
-    }
-
-    fn size_of(&self, c: &[u8]) -> u64 {
-        self.table()
-            .and_then(|s| Some(s.classes[s.class_of(c)?].size as u64))
-            .unwrap_or(0)
-    }
-
-    fn alloc(&mut self, n: u64) -> u64 {
-        // SAFETY: `back` is set by `Back::call` for the duration of the call.
-        unsafe { self.back.as_mut() }
-            .and_then(|b| b.alloc(n as usize))
-            .unwrap_or(0)
-    }
-
-    /// Writes `v` into field `f` of the `c` record at `a`.
-    fn set(&mut self, a: u64, c: &[u8], f: &[u8], v: i64) {
-        if let (Some((o, n)), true) = (self.field(c, f), a != 0)
-            // SAFETY: as for `alloc`.
-            && let Some(b) = unsafe { self.back.as_mut() }
-        {
-            b.write(a + o, &v.to_le_bytes()[..n]);
+    /// A zeroed record: its links and unset members are NULL. Null when memory is out.
+    fn alloc<T>(&mut self, n: usize) -> *mut T {
+        let size = core::mem::size_of::<T>() * n;
+        // SAFETY: `back` is set while code is compiled or runs.
+        let a = unsafe { self.back.as_mut() }
+            .and_then(|b| b.alloc(size.max(1)))
+            .unwrap_or(0) as *mut u8;
+        if !a.is_null() {
+            // SAFETY: `size` bytes were just allocated at `a`.
+            unsafe { a.write_bytes(0, size) };
         }
+        a.cast()
     }
 
-    /// Reads field `f` of the `c` record at `a`, which HolyC code passed.
-    fn get(&self, a: i64, c: &[u8], f: &[u8]) -> i64 {
-        let Some((o, n)) = self.field(c, f) else {
-            return 0;
-        };
-        let mut v = [0u8; 8];
-        // SAFETY: `a` points to such a record, as on the original.
-        unsafe { core::ptr::copy_nonoverlapping((a as u64 + o) as *const u8, v.as_mut_ptr(), n) };
-        i64::from_le_bytes(v)
-    }
-
-    fn string(&mut self, s: &[u8]) -> u64 {
-        let a = self.alloc(s.len() as u64 + 2);
-        // SAFETY: as for `alloc`.
-        if let Some(b) = unsafe { self.back.as_mut() } {
-            let mut v = s.to_vec();
-            v.extend([0, 0]);
-            b.write(a, &v);
+    fn string(&mut self, s: &[u8]) -> *mut u8 {
+        let a: *mut u8 = self.alloc(s.len() + 2);
+        if !a.is_null() {
+            // SAFETY: the block holds the text and two NULs, so a list ends.
+            unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), a, s.len()) };
         }
         a
     }
 
     /// The records of a class; the one for `stars` pointer depth is `stars` records on.
-    fn class(&mut self, id: usize, stars: u8) -> u64 {
-        let size = self.size_of(b"CHashClass");
-        if let Some(&a) = self.recs.get(&id) {
-            return a + u64::from(stars.min(4)) * size;
-        }
-        let Some(s) = self.table() else {
-            return 0;
+    fn class(&mut self, id: usize, stars: u8) -> *mut CHashClass {
+        let a = match self.recs.get(&id) {
+            Some(&a) => a as *mut CHashClass,
+            None => {
+                let a: *mut CHashClass = self.alloc(DEPTHS);
+                if a.is_null() {
+                    return a;
+                }
+                self.recs.insert(id, a as u64);
+                self.class_fill(id, a);
+                a
+            }
         };
-        let a = self.alloc(size * DEPTHS);
-        if a == 0 {
-            return 0;
-        }
-        self.recs.insert(id, a);
-        let c = &s.classes[id];
-        let name = self.string(&c.name);
-        let raw = i64::from(c.raw.unwrap_or(10));
-        for d in 0..DEPTHS {
-            let r = a + d * size;
-            let ty = if c.raw.is_some() {
-                HTT_INTERNAL_TYPE
-            } else {
-                HTT_CLASS
-            };
-            self.set(r, b"CHashClass", b"type", ty);
-            self.set(r, b"CHashClass", b"str", name as i64);
-            self.set(r, b"CHashClass", b"ptr_stars_cnt", d as i64);
-            self.set(r, b"CHashClass", b"raw_type", if d == 0 { raw } else { 10 });
-            self.set(r, b"CHashClass", b"size", if d == 0 { c.size } else { 8 });
-        }
-        self.set(a, b"CHashClass", b"neg_offset", c.neg_offset);
-        self.set(a, b"CHashClass", b"member_cnt", c.members.len() as i64);
-        if let Some(b) = c.base {
-            let b = self.class(b, 0);
-            self.set(a, b"CHashClass", b"base_class", b as i64);
-        }
-        if let Some(f) = c.fwd {
-            let f = self.class(f.class, f.stars);
-            self.set(a, b"CHashClass", b"fwd_class", f as i64);
-        }
-        let mut link = (a, &b"CHashClass"[..], &b"member_lst_and_root"[..]);
-        for (i, m) in c.members.iter().enumerate() {
-            let r = self.alloc(self.size_of(b"CMemberLst"));
-            self.set(link.0, link.1, link.2, r as i64);
-            link = (r, b"CMemberLst", b"next");
-            let n = self.string(&m.name);
-            self.set(r, b"CMemberLst", b"str", n as i64);
-            let mc = self.class(m.ty.class, m.ty.stars);
-            self.set(r, b"CMemberLst", b"member_class", mc as i64);
-            self.set(r, b"CMemberLst", b"offset", m.offset);
-            self.set(r, b"CMemberLst", b"size", m.size);
-            // `dim` is a CArrayDim inside the record; its chain holds the dimensions.
-            let (dim, _) = self.field(b"CMemberLst", b"dim").unwrap_or((0, 0));
-            self.set(r + dim, b"CArrayDim", b"total_cnt", m.count());
-            let mut prev = r + dim;
-            for k in 0..m.dims.len() {
-                let d = self.alloc(self.size_of(b"CArrayDim"));
-                self.set(prev, b"CArrayDim", b"next", d as i64);
-                self.set(d, b"CArrayDim", b"cnt", m.dims[k]);
-                let rest = m.dims[k..].iter().fold(1i64, |x, &y| x.wrapping_mul(y));
-                self.set(d, b"CArrayDim", b"total_cnt", rest);
-                prev = d;
-            }
-            let mut mlink = (r, &b"CMemberLst"[..], &b"meta"[..]);
-            for (k, (key, v)) in m.meta.iter().enumerate() {
-                let t = self.alloc(self.size_of(b"CMemberLstMeta"));
-                self.set(mlink.0, mlink.1, mlink.2, t as i64);
-                mlink = (t, b"CMemberLstMeta", b"next");
-                let key = self.string(key);
-                self.set(t, b"CMemberLstMeta", b"str", key as i64);
-                let is_str = matches!(v, crate::ast::Init::Expr(crate::ast::Expr::Str(_)));
-                self.set(t, b"CMemberLstMeta", b"flags", is_str.into());
-                // SAFETY: as for `alloc`.
-                let val = unsafe { self.back.as_ref() }
-                    .and_then(|b| b.meta.get(&(id, i, k)).copied())
-                    .unwrap_or(0);
-                self.set(t, b"CMemberLstMeta", b"user_data", val);
-            }
-        }
-        a + u64::from(stars.min(4)) * size
+        a.wrapping_add(usize::from(stars.min(4)))
     }
 
-    /// `CMemberLstMeta` named `needle` of the member list entry at `ml`.
-    fn meta_find(&self, needle: &[u8], ml: i64) -> i64 {
-        let mut meta = self.get(ml, b"CMemberLst", b"meta");
-        while meta != 0 {
-            // SAFETY: a string pointer in a record.
-            if unsafe { cstr(self.get(meta, b"CMemberLstMeta", b"str")) } == needle {
-                return meta;
+    /// Writes the records of class `id` at `a`. Run again when the class is defined,
+    /// because a record made for a forward reference has no members yet.
+    fn class_fill(&mut self, id: usize, a: *mut CHashClass) {
+        let Some(s) = self.table() else {
+            return;
+        };
+        let c = &s.classes[id];
+        let name = self.string(&c.name);
+        let ty = if c.raw.is_some() {
+            HTT_INTERNAL_TYPE
+        } else {
+            HTT_CLASS
+        };
+        let base = c.base.map_or(core::ptr::null_mut(), |b| self.class(b, 0));
+        let fwd = c
+            .fwd
+            .map_or(core::ptr::null_mut(), |f| self.class(f.class, f.stars));
+        // SAFETY: `a` holds `DEPTHS` records; every record written below is a fresh,
+        // zeroed allocation of its class.
+        unsafe {
+            for d in 0..DEPTHS {
+                let r = a.add(d);
+                (*r).r#type = ty as u32;
+                (*r).str = name;
+                (*r).ptr_stars_cnt = d as u8;
+                (*r).raw_type = if d == 0 { c.raw.unwrap_or(10) } else { 10 };
+                (*r).size = if d == 0 { c.size } else { 8 };
             }
-            meta = self.get(meta, b"CMemberLstMeta", b"next");
+            (*a).neg_offset = c.neg_offset;
+            (*a).member_cnt = c.members.len() as u32;
+            (*a).base_class = base;
+            (*a).fwd_class = fwd;
+            let mut link: *mut *mut CMemberLst = &raw mut (*a).member_lst_and_root;
+            for (i, m) in c.members.iter().enumerate() {
+                let r: *mut CMemberLst = self.alloc(1);
+                if r.is_null() {
+                    return;
+                }
+                link.write_unaligned(r);
+                link = &raw mut (*r).next;
+                (*a).last_in_member_lst = r;
+                (*r).str = self.string(&m.name);
+                (*r).member_class = self.class(m.ty.class, m.ty.stars);
+                (*r).offset = m.offset;
+                (*r).size = m.size;
+                // `dim` is a CArrayDim inside the record; its chain holds the dimensions.
+                (*r).dim.total_cnt = m.count();
+                let mut prev: *mut CArrayDim = &raw mut (*r).dim;
+                for k in 0..m.dims.len() {
+                    let d: *mut CArrayDim = self.alloc(1);
+                    if d.is_null() {
+                        return;
+                    }
+                    (*prev).next = d;
+                    (*d).cnt = m.dims[k];
+                    (*d).total_cnt = m.dims[k..].iter().fold(1i64, |x, &y| x.wrapping_mul(y));
+                    prev = d;
+                }
+                let mut mlink: *mut *mut CMemberLstMeta = &raw mut (*r).meta;
+                for (k, (key, v)) in m.meta.iter().enumerate() {
+                    let t: *mut CMemberLstMeta = self.alloc(1);
+                    if t.is_null() {
+                        return;
+                    }
+                    mlink.write_unaligned(t);
+                    mlink = &raw mut (*t).next;
+                    (*t).str = self.string(key);
+                    let is_str = matches!(v, crate::ast::Init::Expr(crate::ast::Expr::Str(_)));
+                    (*t).flags = is_str.into();
+                    (*t).user_data = self
+                        .back
+                        .as_ref()
+                        .and_then(|b| b.meta.get(&(id, i, k)).copied())
+                        .unwrap_or(0);
+                }
+            }
         }
-        0
+    }
+
+    /// In the kernel, the hash table of the running task (`Syms::scope`).
+    fn task_table(&self) -> Option<*mut klib::hc::CHashTable> {
+        let t = self.table()?.scope?();
+        (t != 0).then_some(t as *mut klib::hc::CHashTable)
+    }
+
+    /// A zeroed hash entry of `size` bytes named `name`, of the running task's heap,
+    /// which `HashDel` can free.
+    fn entry<T>(&mut self, name: &[u8], ty: i64) -> *mut T {
+        // SAFETY: `back` is set while code is compiled or runs.
+        let Some(b) = (unsafe { self.back.as_mut() }) else {
+            return core::ptr::null_mut();
+        };
+        let size = core::mem::size_of::<T>();
+        let (Some(e), Some(st)) = (
+            (b.host.alloc)(size, true),
+            (b.host.alloc)(name.len() + 1, true),
+        ) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: both blocks were just allocated with these sizes; every hash class
+        // starts with the members of `CHash`.
+        unsafe {
+            (e as *mut u8).write_bytes(0, size);
+            core::ptr::copy_nonoverlapping(name.as_ptr(), st as *mut u8, name.len());
+            (st as *mut u8).add(name.len()).write(0);
+            let h = e as *mut klib::hc::CHash;
+            (*h).str = st as *mut u8;
+            (*h).r#type = ty as u32;
+        }
+        e as *mut T
+    }
+
+    /// Kernel only: puts a definition into the running task's hash table, where HolyC
+    /// code finds it with `HashFind` (Track-F-TempleOS-On-UEFI.md 4.5). `addr` is the
+    /// code of a function or the storage of a global.
+    pub fn publish(&mut self, name: &[u8], sym: &Sym, addr: u64) {
+        use klib::hc::*;
+        let Some(table) = self.task_table() else {
+            return;
+        };
+        let Some(s) = self.table() else {
+            return;
+        };
+        // SAFETY: `table` is the running task's table; each entry is fresh, zeroed and
+        // of its class's size.
+        unsafe {
+            match sym {
+                Sym::Define(text) => {
+                    let h: *mut CHashDefineStr = self.entry(name, HTT_DEFINE_STR | HTF_PUBLIC);
+                    let data = self
+                        .back
+                        .as_mut()
+                        .and_then(|b| (b.host.alloc)(text.len() + 1, true));
+                    let (false, Some(data)) = (h.is_null(), data) else {
+                        return;
+                    };
+                    core::ptr::copy_nonoverlapping(text.as_ptr(), data as *mut u8, text.len());
+                    (data as *mut u8).add(text.len()).write(0);
+                    (*h).data = data as *mut u8;
+                    (*h).cnt = -1;
+                    klib::hash::hash_add(h, table);
+                }
+                Sym::Fun(f) => {
+                    let fun = &s.funs[*f];
+                    let public = if fun.flags & crate::sym::FSF_PUBLIC != 0 {
+                        HTF_PUBLIC
+                    } else {
+                        0
+                    };
+                    let h: *mut CHashFun = self.entry(name, HTT_FUN | public);
+                    if h.is_null() {
+                        return;
+                    }
+                    (*h).exe_addr = addr as *mut u8;
+                    (*h).arg_cnt = fun.arg_cnt as u32;
+                    (*h).return_class = self.class(fun.ret.class, fun.ret.stars);
+                    klib::hash::hash_add(h, table);
+                }
+                Sym::Glbl(g) => {
+                    let v = &s.glbls[*g].var;
+                    let h: *mut CHashGlblVar = self.entry(name, HTT_GLBL_VAR | HTF_PUBLIC);
+                    if h.is_null() {
+                        return;
+                    }
+                    (*h).data_addr = addr as *mut u8;
+                    (*h).size = s.size(v.ty).wrapping_mul(v.count());
+                    (*h).var_class = self.class(v.ty.class, v.ty.stars);
+                    (*h).dim.total_cnt = v.count();
+                    // The storage belongs to the code heap of the task, not to the entry.
+                    (*h).flags = GVF_ALIAS;
+                    klib::hash::hash_add(h, table);
+                }
+                Sym::Class(c) => {
+                    let known = self.recs.contains_key(c);
+                    let a = self.class(*c, 0);
+                    if a.is_null() {
+                        return;
+                    }
+                    if known {
+                        self.class_fill(*c, a);
+                    }
+                    // A class declared `extern` and defined later is one entry.
+                    if self.published.insert(*c) {
+                        klib::hash::hash_add(a, table);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `CMemberLstMeta` named `needle` of the member list entry `ml`, which HolyC code
+    /// passed.
+    fn meta_find(&self, needle: &[u8], ml: i64) -> *mut CMemberLstMeta {
+        // SAFETY: `ml` points to such a record, as on the original.
+        unsafe {
+            let mut meta = (*(ml as *mut CMemberLst)).meta;
+            while !meta.is_null() && cstr((*meta).str as i64) != needle {
+                meta = (*meta).next;
+            }
+            meta
+        }
     }
 }
 
@@ -309,13 +410,18 @@ extern "win64" fn hash_find(a: *const i64, s: *mut Svc) -> i64 {
                 s.class(*c, 0) as i64
             }
             Some(Sym::Define(_)) if f[2] & HTT_DEFINE_STR != 0 => {
-                let r = s.alloc(s.size_of(b"CHashDefineStr"));
-                let n = s.string(name);
-                let d = s.copy(name).unwrap_or(0);
-                s.set(r, b"CHashDefineStr", b"type", HTT_DEFINE_STR);
-                s.set(r, b"CHashDefineStr", b"str", n as i64);
-                s.set(r, b"CHashDefineStr", b"data", d as i64);
-                s.set(r, b"CHashDefineStr", b"cnt", -1);
+                let r: *mut CHashDefineStr = s.alloc(1);
+                if r.is_null() {
+                    return 0;
+                }
+                let (n, d) = (s.string(name), s.copy(name).unwrap_or(0));
+                // SAFETY: a fresh record of this class.
+                unsafe {
+                    (*r).r#type = HTT_DEFINE_STR as u32;
+                    (*r).str = n;
+                    (*r).data = d as *mut u8;
+                    (*r).cnt = -1;
+                }
                 r as i64
             }
             _ => 0,
@@ -327,17 +433,16 @@ extern "win64" fn hash_find(a: *const i64, s: *mut Svc) -> i64 {
 extern "win64" fn member_meta_data(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 2, false, |s, f, _| {
         // SAFETY: a string from HolyC code.
-        match s.meta_find(unsafe { cstr(f[0]) }, f[1]) {
-            0 => 0,
-            m => s.get(m, b"CMemberLstMeta", b"user_data"),
-        }
+        let m = s.meta_find(unsafe { cstr(f[0]) }, f[1]);
+        // SAFETY: null or a record of the member's list.
+        unsafe { m.as_ref() }.map_or(0, |m| m.user_data)
     })
 }
 
 extern "win64" fn member_meta_find(a: *const i64, s: *mut Svc) -> i64 {
     // SAFETY: a string from HolyC code.
     with(s, a, 2, false, |s, f, _| {
-        s.meta_find(unsafe { cstr(f[0]) }, f[1])
+        s.meta_find(unsafe { cstr(f[0]) }, f[1]) as i64
     })
 }
 
@@ -423,7 +528,7 @@ extern "win64" fn define_load(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 2, false, |s, f, _| {
         // SAFETY: strings from HolyC code.
         let (name, text) = unsafe { (cstr(f[0]).to_vec(), cstr(f[1]).to_vec()) };
-        s.defs.push((name, text));
+        s.def(name, text);
         0
     })
 }
@@ -450,7 +555,7 @@ extern "win64" fn define_lst_load(a: *const i64, s: *mut Svc) -> i64 {
             p += e.len() as i64 + 1;
         }
         s.lists.insert(name.clone(), text.clone());
-        s.defs.push((name, text));
+        s.def(name, text);
         0
     })
 }
@@ -459,7 +564,7 @@ extern "win64" fn define_print(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 2, true, |s, f, v| {
         let text = s.format(f[1], v).unwrap_or_default();
         // SAFETY: a string from HolyC code.
-        s.defs.push((unsafe { cstr(f[0]) }.to_vec(), text));
+        s.def(unsafe { cstr(f[0]) }.to_vec(), text);
         0
     })
 }

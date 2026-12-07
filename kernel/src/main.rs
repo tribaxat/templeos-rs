@@ -8,14 +8,20 @@
 extern crate alloc;
 
 mod acpi;
+mod api;
 mod apic;
 mod boot;
 mod console;
 mod cpu;
+#[rustfmt::skip]
+mod exports;
 mod font;
+mod hc;
+mod job;
 mod kbd;
 mod mem;
 mod paging;
+mod ramdisk;
 mod serial;
 mod task;
 mod timer;
@@ -145,7 +151,20 @@ fn main() -> Status {
         }
     }
 
+    // SAFETY: no task runs yet.
+    unsafe { (&raw mut TEST).write(boot.test) };
     task::init();
+    match boot.image.take().map(ramdisk::init) {
+        Some(Ok(())) => log!("RAM disk mounted"),
+        Some(Err(e)) => {
+            log!("RAM disk: {e:?}");
+            cpu::halt()
+        }
+        None => {
+            log!("no TempleOS.IMG on the boot volume");
+            cpu::halt()
+        }
+    }
     log!("Adam task ready");
     task::run_on_adam_stack(adam)
 }
@@ -221,7 +240,71 @@ extern "sysv64" fn waiter(_: *mut u8) {
     DONE.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The prompt of phase 3: echoes each line that is typed. The line `halt` stops the machine.
+/// `\Test.HC` of the boot volume (`boot::BootInfo::test`). Written before the first task runs.
+static mut TEST: Option<&'static [u8]> = None;
+
+/// Compiles and runs the text `data` points at, as a file called `name`, and prints a
+/// compile error. An exception the code throws passes to the caller's try.
+fn exe(name: &str, text: &[u8]) {
+    if let Err(e) = hc::exe(name, text) {
+        print!("{}:{}: {}\n", e.file, e.line, e.msg);
+    }
+}
+
+extern "sysv64" fn exe_line(data: *mut u8) {
+    // SAFETY: `prompt` passes a pointer to its line, which outlives the call.
+    exe("/Home/Cmd.HC", unsafe { *data.cast::<&[u8]>() });
+}
+
+/// Runs `f(data)` and reports an exception nobody inside caught.
+fn guarded(f: extern "sysv64" fn(*mut u8), data: *mut u8) {
+    if task::try_call(f, data) {
+        task::put_except(true);
+    }
+}
+
+/// One program of `\Test.HC`: its name, a line end, its text.
+extern "sysv64" fn exe_part(data: *mut u8) {
+    // SAFETY: `test` passes a pointer to the part, which outlives the task.
+    let part = unsafe { *data.cast::<&[u8]>() };
+    let eol = part.iter().position(|&c| c == b'\n');
+    let eol = eol.unwrap_or(part.len());
+    let name = core::str::from_utf8(&part[..eol]).unwrap_or("Test");
+    log!("\n=== {name}"); // a line of its own, whatever the last program printed
+    exe(&alloc::format!("/Home/{name}.HC"), &part[eol..]);
+}
+
+extern "sysv64" fn test_part(data: *mut u8) {
+    guarded(exe_part, data);
+    DONE.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The task that runs `\Test.HC`, for the tests: programs that each start with a byte 1
+/// and a name line. Every program runs in a task of its own, so its symbols are gone
+/// when it ends. The machine stops after the last one.
+extern "sysv64" fn test(_: *mut u8) {
+    // SAFETY: written once, before tasks ran.
+    let text = unsafe { (&raw const TEST).read() }.unwrap_or_default();
+    for mut part in text.split(|&c| c == 1).filter(|p| !p.is_empty()) {
+        let done = DONE.load(Ordering::Relaxed);
+        task::spawn(
+            test_part as *const () as usize as u64,
+            (&raw mut part).cast(),
+            b"Test",
+            cpu::fs(),
+            0,
+            true,
+        );
+        while DONE.load(Ordering::Relaxed) == done {
+            task::sleep(1);
+        }
+    }
+    log!("\n=== end");
+    cpu::halt()
+}
+
+/// The prompt: compiles and runs each line that is typed, as the shell loop of
+/// `Kernel/KTask.HC:302` does. The line `halt` stops the machine.
 extern "sysv64" fn prompt(_: *mut u8) {
     // SAFETY: a single pointer write; the keyboard poll reads it between tasks.
     unsafe { (&raw mut kbd::SYS_FOCUS_TASK).write(cpu::fs()) };
@@ -233,6 +316,8 @@ extern "sysv64" fn prompt(_: *mut u8) {
         if &line[..len] == b"halt" {
             cpu::halt();
         }
+        let mut text: &[u8] = &line[..len];
+        guarded(exe_line, (&raw mut text).cast());
     }
 }
 
@@ -292,7 +377,7 @@ extern "sysv64" fn adam() -> ! {
     let before = used();
     let spawn = |f: extern "sysv64" fn(*mut u8), data: u8, name| {
         task::spawn(
-            Some(f),
+            f as usize as u64,
             data as *mut u8,
             name,
             core::ptr::null_mut(),
@@ -343,11 +428,25 @@ extern "sysv64" fn adam() -> ! {
         task::yield_now();
     }
 
-    spawn(prompt, 0, b"Prompt");
-    // What the window manager does once Adam runs (`Adam/WinMgr.HC:241,309,442`).
+    match hc::init() {
+        Ok(()) => log!("compiler ready"),
+        Err(e) => {
+            print!("compiler: {e}\n");
+            cpu::halt()
+        }
+    }
+    // SAFETY: written before the first task ran.
+    if unsafe { (&raw const TEST).read() }.is_some() {
+        spawn(test, 0, b"Test");
+    } else {
+        spawn(prompt, 0, b"Prompt");
+    }
+    // What the window manager does once Adam runs (`Adam/WinMgr.HC:241,309,442`), and
+    // Adam's own work as the server of `Adam()` jobs (`SrvTaskCont`, `KTask.HC:352`).
     loop {
         kbd::poll();
         task::task_kill_dying();
+        job::jobs_hndlr(true, core::ptr::null_mut());
         task::sleep(10);
     }
 }

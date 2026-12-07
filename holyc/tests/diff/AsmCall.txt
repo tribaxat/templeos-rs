@@ -1,0 +1,12 @@
+log:1
+log:3
+log:6
+log:10
+log:15
+Sum:15
+log:1
+log:3
+log:15
+log:105
+Mul:105
+Size:2624

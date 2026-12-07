@@ -1,0 +1,580 @@
+//! Block devices on memory, drives, clusters, RedSea, directories and files, ported from
+//! Kernel/BlkDev: DskBlk.HC, DskBlkDev.HC, DskDrv.HC and DskClus.HC here, FileSysRedSea.HC
+//! in `redsea`, DskStrA.HC and DskStrB.HC in `path`, the rest in `file`.
+//!
+//! The original takes its surroundings from globals; here a [`Ctx`] carries them. Where
+//! the original throws, a function returns a [`Throw`] and the kernel wrapper throws.
+//! Strings come in as byte slices without their NUL. What the original returns in
+//! `MAlloc`ed memory is allocated from the task's heap, so HolyC code can `Free` it;
+//! buffers that never leave a function are Rust vectors.
+//!
+//! Left out: every device type but `BDT_RAM`, FAT32, the disk cache, the messages the
+//! original prints, `bd->last_time`, `RS_ATTR_RESIDENT` files, and the locks. `DrvLock`
+//! and `BlkDevLock` wait with `Yield`; nothing here yields, and the system has one core,
+//! so a lock taken and released inside one of these functions cannot be seen.
+//!
+//! An image is untrusted. `BlkRead` and `BlkWrite` refuse blocks outside the RAM disk,
+//! and sizes and cluster numbers read from disk are checked before they are used, where
+//! the original trusts them.
+//!
+//! # Safety
+//! Every function here is unsafe for the same reasons: the pointers in the [`Ctx`] must
+//! be live as its fields describe, every `CDrv`, `CBlkDev`, `CDirEntry` and `CFile`
+//! pointer passed in must be null or point to such a structure, and the structures must
+//! be consistent as this module leaves them: a `RAM_dsk` holds `max_blk+1` blocks and
+//! heap pointers are null or live allocations.
+#![allow(clippy::missing_safety_doc)] // one contract for all, above
+use crate::hc::*;
+use crate::mem::{calloc, free, malloc, msize, str_new};
+use alloc::vec::Vec;
+use core::ptr::null_mut;
+
+mod file;
+mod path;
+mod redsea;
+pub use file::*;
+pub use path::*;
+pub use redsea::*;
+
+/// The exception the original throws at this point, by its name there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Throw {
+    /// `'Drv'`: no such drive, a block outside it, a full drive, a damaged file system.
+    Drv,
+    /// `'BlkDev'`: no such device, or a write to a read-only one.
+    BlkDev,
+    /// `'FUF'`: a flag the function does not accept.
+    Fuf,
+    /// `'File'`
+    File,
+    /// `'Compress'`: a damaged compressed buffer.
+    Compress,
+    /// `'OutMem'`
+    OutMem,
+}
+
+/// What the original takes from globals.
+pub struct Ctx {
+    /// `Fs`: the task whose `cur_dv` and `cur_dir` are used and whose `data_heap` results
+    /// are allocated from.
+    pub fs: *mut CTask,
+    /// `adam_task`: its `data_heap` is where `AMAlloc` allocates.
+    pub adam: *mut CTask,
+    /// `blkdev`, with `blkdevs` and `drvs` pointing to `BLKDEVS_NUM` and `DRVS_NUM` slots.
+    pub blkdev: *mut CBlkDevGlbls,
+    /// `Now` (Kernel/KDate.HC:181).
+    pub now: fn() -> i64,
+}
+
+impl Ctx {
+    /// `CAlloc` from the task's heap.
+    unsafe fn calloc(&self, size: usize) -> Result<*mut u8, Throw> {
+        // SAFETY: `fs` is a live task with a heap.
+        let p = unsafe { calloc(size as i64, (*self.fs).data_heap) };
+        if p.is_null() {
+            Err(Throw::OutMem)
+        } else {
+            Ok(p)
+        }
+    }
+
+    /// `StrNew` from the task's heap.
+    unsafe fn str_new(&self, st: &[u8]) -> Result<*mut u8, Throw> {
+        // SAFETY: `fs` is a live task with a heap.
+        let p = unsafe { str_new(st, (*self.fs).data_heap) };
+        if p.is_null() {
+            Err(Throw::OutMem)
+        } else {
+            Ok(p)
+        }
+    }
+
+    /// `AMAlloc`.
+    unsafe fn amalloc(&self, size: i64) -> Result<*mut u8, Throw> {
+        // SAFETY: `adam` is a live task with a heap.
+        let p = unsafe { malloc(size, (*self.adam).data_heap) };
+        if p.is_null() {
+            Err(Throw::OutMem)
+        } else {
+            Ok(p)
+        }
+    }
+
+    /// `Fs->cur_dir`; empty when it is null.
+    unsafe fn cur_dir(&self) -> Vec<u8> {
+        // SAFETY: `cur_dir` is null or a NUL-terminated string.
+        unsafe { crate::cstr((*self.fs).cur_dir).to_vec() }
+    }
+
+    /// `Free(Fs->cur_dir); Fs->cur_dir=StrNew(dir);`
+    unsafe fn cur_dir_set(&self, dir: &[u8]) -> Result<(), Throw> {
+        // SAFETY: `cur_dir` is null or a live allocation.
+        unsafe {
+            let new = self.str_new(dir)?;
+            free((*self.fs).cur_dir);
+            (*self.fs).cur_dir = new;
+        }
+        Ok(())
+    }
+
+    /// `blkdev.home_dir`; empty when it is null.
+    unsafe fn home_dir(&self) -> &[u8] {
+        // SAFETY: `home_dir` is null or a NUL-terminated string.
+        unsafe { crate::cstr((*self.blkdev).home_dir) }
+    }
+}
+
+/// A zeroed vector whose size comes from disk: out of memory is an error, not a panic.
+fn zeroed(len: usize) -> Result<Vec<u8>, Throw> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| Throw::OutMem)?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
+/// The blocks that `size` bytes take. Negative for a size no file can have.
+fn blk_cnt(size: i64) -> i64 {
+    size.wrapping_add(BLK_SIZE - 1) >> BLK_SIZE_BITS
+}
+
+/// `BlkDevChk` (DskBlkDev.HC:163) with `except=TRUE`.
+pub unsafe fn blk_dev_chk(bd: *mut CBlkDev) -> Result<*mut CBlkDev, Throw> {
+    // SAFETY: `bd` is null or a block device.
+    unsafe {
+        if bd.is_null()
+            || (*bd).bd_signature as i64 != BD_SIGNATURE_VAL
+            || !(BDT_NULL < (*bd).r#type as i64 && ((*bd).r#type as i64) < BDT_TYPES_NUM)
+        {
+            return Err(Throw::BlkDev);
+        }
+    }
+    Ok(bd)
+}
+
+/// `DrvChk` (DskDrv.HC:137) with `except=TRUE`.
+pub unsafe fn drv_chk(dv: *mut CDrv) -> Result<*mut CDrv, Throw> {
+    // SAFETY: `dv` is null or a drive.
+    if dv.is_null() || unsafe { (*dv).dv_signature } as i64 != DRV_SIGNATURE_VAL {
+        return Err(Throw::Drv);
+    }
+    Ok(dv)
+}
+
+/// `BlkDevInit` (DskBlkDev.HC:34), the `BDT_RAM` case. False for the other types.
+pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
+    // SAFETY: see the module.
+    unsafe {
+        let dv = let2drv(cx, (*bd).first_drv_let)?;
+        if (*bd).flags & BDF_INITIALIZED as u32 != 0 {
+            return Ok(true);
+        }
+        (*bd).flags |= (BDF_INITIALIZED | BDF_INIT_IN_PROGRESS) as u32;
+        let ram = (*bd).r#type as i64 == BDT_RAM;
+        if ram {
+            if (*bd).RAM_dsk.is_null() {
+                (*bd).RAM_dsk = cx.amalloc((*bd).max_blk.wrapping_add(1) << BLK_SIZE_BITS)?;
+                (*bd).max_blk = (msize((*bd).RAM_dsk) >> BLK_SIZE_BITS) - 1;
+            }
+            (*dv).fs_type = FSt_REDSEA as u16;
+            (*dv).size = (*bd).max_blk + 1 - (*bd).drv_offset;
+            if red_sea_validate(cx, (*bd).first_drv_let)? {
+                red_sea_init(cx, dv)?;
+            } else {
+                red_sea_fmt(cx, (*bd).first_drv_let, true)?;
+            }
+        }
+        (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
+        Ok(ram)
+    }
+}
+
+/// The checks of `BlkRead` and `BlkWrite` (DskBlk.HC:31, 72), and the address of block
+/// `blk` in the RAM disk. Not in the original: the blocks must lie in the RAM disk, so a
+/// negative block or a drive size from a damaged boot block cannot reach other memory.
+unsafe fn ram_blks(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    blk: i64,
+    cnt: i64,
+    write: bool,
+) -> Result<*mut u8, Throw> {
+    // SAFETY: see the module; the result is inside the `max_blk+1` blocks of the disk.
+    unsafe {
+        let bd = blk_dev_chk((*drv_chk(dv)?).bd)?;
+        blk_dev_init(cx, bd)?;
+        let flags = (*bd).flags as i64;
+        if write && flags & BDF_READ_ONLY != 0 && flags & BDF_READ_ONLY_OVERRIDE == 0 {
+            return Err(Throw::BlkDev);
+        }
+        let end = blk.checked_add(cnt).ok_or(Throw::Drv)?;
+        let (offset, size, max_blk) = ((*dv).drv_offset, (*dv).size, (*bd).max_blk);
+        if offset != 0 && blk < offset || end > offset.wrapping_add(size) {
+            return Err(Throw::Drv);
+        }
+        if (*bd).r#type as i64 != BDT_RAM {
+            return Err(Throw::BlkDev);
+        }
+        if (*bd).RAM_dsk.is_null() || blk < 0 || end > max_blk.wrapping_add(1) {
+            return Err(Throw::Drv);
+        }
+        Ok((*bd).RAM_dsk.add((blk << BLK_SIZE_BITS) as usize))
+    }
+}
+
+/// `BlkRead` (DskBlk.HC:31): `cnt` blocks from block `blk` of the drive's device to `buf`.
+pub unsafe fn blk_read(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    buf: *mut u8,
+    blk: i64,
+    cnt: i64,
+) -> Result<bool, Throw> {
+    if cnt > 0 {
+        // SAFETY: `buf` has room for `cnt` blocks; the source is checked by `ram_blks`.
+        unsafe {
+            let src = ram_blks(cx, dv, blk, cnt, false)?;
+            core::ptr::copy(src, buf, (cnt << BLK_SIZE_BITS) as usize);
+        }
+    }
+    Ok(true)
+}
+
+/// `BlkWrite` (DskBlk.HC:72): `cnt` blocks from `buf` to block `blk`.
+pub unsafe fn blk_write(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    buf: *const u8,
+    blk: i64,
+    cnt: i64,
+) -> Result<bool, Throw> {
+    if cnt > 0 {
+        // SAFETY: `buf` holds `cnt` blocks; the destination is checked by `ram_blks`.
+        unsafe {
+            let dst = ram_blks(cx, dv, blk, cnt, true)?;
+            core::ptr::copy(buf, dst, (cnt << BLK_SIZE_BITS) as usize);
+        }
+    }
+    Ok(true)
+}
+
+/// `BlkDevNextFreeSlot` (DskBlkDev.HC:115).
+pub unsafe fn blk_dev_next_free_slot(
+    cx: &Ctx,
+    first_drv_let: u8,
+    r#type: i64,
+) -> Result<*mut CBlkDev, Throw> {
+    // SAFETY: `blkdevs` has `BLKDEVS_NUM` slots.
+    unsafe {
+        if let2blk_dev_type(cx, first_drv_let)? != r#type {
+            return Err(Throw::BlkDev);
+        }
+        for i in 0..BLKDEVS_NUM as usize {
+            let res = (*cx.blkdev).blkdevs.add(i);
+            if (*res).bd_signature as i64 != BD_SIGNATURE_VAL {
+                res.write_bytes(0, 1);
+                (*res).first_drv_let = first_drv_let;
+                (*res).r#type = r#type as u32;
+                (*res).blk_size = BLK_SIZE as u32;
+                (*res).max_blk = 0xEFFF_FFFF;
+                (*res).flags = match r#type {
+                    BDT_RAM => 0,
+                    BDT_ISO_FILE_READ => BDF_READ_CACHE | BDF_READ_ONLY,
+                    BDT_ATAPI => {
+                        (*res).blk_size = DVD_BLK_SIZE as u32;
+                        BDF_READ_CACHE | BDF_REMOVABLE | BDF_READ_ONLY
+                    }
+                    _ => BDF_READ_CACHE,
+                } as u32;
+                return Ok(res);
+            }
+        }
+    }
+    Err(Throw::BlkDev)
+}
+
+/// `DrvDel` (DskDrv.HC:76).
+unsafe fn drv_del(dv: *mut CDrv) {
+    // SAFETY: the drive's heap pointers are null or live.
+    unsafe {
+        if (*dv).fs_type as i64 == FSt_REDSEA && !(*dv).next_free.is_null() {
+            red_sea_free_free_lst(dv);
+        }
+        free((*dv).cur_fat_blk.cast());
+        free((*dv).fis.cast());
+        dv.write_bytes(0, 1);
+    }
+}
+
+/// `BlkDevDel` (DskBlkDev.HC:153), with `DrvBlkDevDel` (DskDrv.HC:85).
+pub unsafe fn blk_dev_del(cx: &Ctx, bd: *mut CBlkDev) -> Result<(), Throw> {
+    // SAFETY: `drvs` has `DRVS_NUM` slots; the device's heap pointers are null or live.
+    unsafe {
+        for i in 0..DRVS_NUM as usize {
+            let dv = (*cx.blkdev).drvs.add(i);
+            if (*dv).bd == bd {
+                drv_del(dv);
+            }
+        }
+        fclose(cx, (*bd).file_dsk)?;
+        free((*bd).file_dsk_name);
+        free((*bd).dev_id_record.cast());
+        bd.write_bytes(0, 1);
+    }
+    Ok(())
+}
+
+/// `Let2BlkDev` (DskBlkDev.HC:176) with `except=TRUE`.
+pub unsafe fn let2blk_dev(cx: &Ctx, drv_let: u8) -> Result<*mut CBlkDev, Throw> {
+    // SAFETY: `let2drv` returns a checked drive.
+    unsafe { blk_dev_chk((*let2drv(cx, drv_let)?).bd) }
+}
+
+/// `Drv2Let` (DskDrv.HC:149): the letter of a drive, of the current one for null.
+pub unsafe fn drv2let(cx: &Ctx, mut dv: *mut CDrv) -> Result<u8, Throw> {
+    // SAFETY: see the module.
+    unsafe {
+        if dv.is_null() {
+            dv = (*cx.fs).cur_dv;
+        }
+        Ok((*drv_chk(dv)?).drv_let)
+    }
+}
+
+/// `Let2Let` (DskDrv.HC:158): 0 is the current drive, `:` the boot drive, `~` the home drive.
+pub unsafe fn let2let(cx: &Ctx, drv_let: u8) -> Result<u8, Throw> {
+    // SAFETY: see the module.
+    let l = unsafe {
+        match drv_let {
+            0 => drv2let(cx, null_mut())?,
+            b':' => (*cx.blkdev).boot_drv_let,
+            b'~' => cx.home_dir().first().copied().unwrap_or(0),
+            l => l,
+        }
+    };
+    Ok(l.to_ascii_uppercase())
+}
+
+/// `Let2BlkDevType` (DskDrv.HC:170).
+pub unsafe fn let2blk_dev_type(cx: &Ctx, drv_let: u8) -> Result<i64, Throw> {
+    // SAFETY: see the module.
+    Ok(match unsafe { let2let(cx, drv_let)? } {
+        b'A'..=b'B' => BDT_RAM,
+        b'C'..=b'L' => BDT_ATA,
+        b'M'..=b'P' => BDT_ISO_FILE_READ,
+        b'Q'..=b'S' => BDT_ISO_FILE_WRITE,
+        b'T'..=b'Z' => BDT_ATAPI,
+        _ => BDT_NULL,
+    })
+}
+
+/// `Let2Drv` (DskDrv.HC:187) with `except=TRUE`.
+pub unsafe fn let2drv(cx: &Ctx, drv_let: u8) -> Result<*mut CDrv, Throw> {
+    // SAFETY: see the module; the letter is checked before it indexes the table.
+    unsafe {
+        if drv_let == 0 {
+            return drv_chk((*cx.fs).cur_dv);
+        }
+        let l = let2let(cx, drv_let)?;
+        if !l.is_ascii_uppercase() {
+            return Err(Throw::Drv);
+        }
+        drv_chk((*cx.blkdev).let_to_drv[(l - b'A') as usize])
+    }
+}
+
+/// `DrvIsWritable` (DskDrv.HC:206): the drive's device, or an error where the original
+/// throws or returns null.
+pub unsafe fn drv_is_writable(cx: &Ctx, drv_let: u8) -> Result<*mut CBlkDev, Throw> {
+    // SAFETY: `let2blk_dev` returns a checked device.
+    unsafe {
+        let bd = let2blk_dev(cx, drv_let)?;
+        if (*bd).flags as i64 & BDF_READ_ONLY != 0 {
+            return Err(Throw::Drv);
+        }
+        Ok(bd)
+    }
+}
+
+/// `DrvMakeFreeSlot` (DskDrv.HC:42).
+pub unsafe fn drv_make_free_slot(cx: &Ctx, drv_let: u8) -> Result<*mut CDrv, Throw> {
+    // SAFETY: `drvs` has `DRVS_NUM` slots and the index is checked.
+    unsafe {
+        let i = let2let(cx, drv_let)?.wrapping_sub(b'A');
+        if i as i64 >= DRVS_NUM {
+            return Err(Throw::Drv);
+        }
+        let res = (*cx.blkdev).drvs.add(i as usize);
+        res.write_bytes(0, 1);
+        (*res).drv_let = b'A' + i;
+        Ok(res)
+    }
+}
+
+/// `DrvNextFreeLet` (DskDrv.HC:55).
+pub unsafe fn drv_next_free_let(cx: &Ctx, first_drv_let: u8) -> Result<u8, Throw> {
+    // SAFETY: `drvs` has `DRVS_NUM` slots and the index is checked.
+    unsafe {
+        let first = let2let(cx, first_drv_let)?.wrapping_sub(b'A');
+        let r#type = let2blk_dev_type(cx, first_drv_let)?;
+        for i in first..DRVS_NUM as u8 {
+            if (*(*cx.blkdev).drvs.add(i as usize)).dv_signature as i64 != DRV_SIGNATURE_VAL {
+                if let2blk_dev_type(cx, i + b'A')? != r#type {
+                    break;
+                }
+                return Ok(i + b'A');
+            }
+        }
+    }
+    Err(Throw::Drv)
+}
+
+/// `DrvTextAttrGet` (DskDrv.HC:307): the colours a drive letter is shown in.
+pub unsafe fn drv_text_attr_get(cx: &Ctx, drv_let: u8) -> Result<u8, Throw> {
+    const BLKDEV_TEXT_ATTR: [i64; 6] = [BLACK, LTCYAN, WHITE, LTGREEN, LTRED, LTBLUE];
+    const DRV_TEXT_ATTR: [i64; 3] = [BLACK, BLUE, RED];
+    // SAFETY: see the module.
+    unsafe {
+        let l = let2let(cx, drv_let)?;
+        Ok(if l.is_ascii_uppercase() {
+            BLKDEV_TEXT_ATTR[let2blk_dev_type(cx, l)? as usize] << 4 | DRV_TEXT_ATTR[l as usize % 3]
+        } else {
+            BLACK << 4 | WHITE
+        } as u8)
+    }
+}
+
+/// `DskChg` (DskDrv.HC:233): removable media are not ported, so this initialises the
+/// device, changes to the drive and drops its list of free blocks.
+pub unsafe fn dsk_chg(cx: &Ctx, drv_let: u8) -> Result<(), Throw> {
+    // SAFETY: `let2drv` returns a checked drive.
+    unsafe {
+        let dv = let2drv(cx, drv_let)?;
+        let bd = (*dv).bd;
+        if !bd.is_null() && (*bd).flags as i64 & BDF_INITIALIZED == 0 {
+            blk_dev_init(cx, bd)?;
+        }
+        drv(cx, drv_let)?;
+        red_sea_free_free_lst(dv);
+    }
+    Ok(())
+}
+
+/// `Drv` (DskDrv.HC:259): changes the task to a drive and its root. False for a file
+/// system that is not supported.
+pub unsafe fn drv(cx: &Ctx, drv_let: u8) -> Result<bool, Throw> {
+    // SAFETY: both pointers are checked before use.
+    unsafe {
+        let dv = let2drv(cx, drv_let)?;
+        let bd = blk_dev_chk((*dv).bd)?;
+        if dv != (*cx.fs).cur_dv {
+            let flags = (*bd).flags as i64;
+            if flags & BDF_REMOVABLE != 0 && flags & BDF_INITIALIZED == 0 {
+                dsk_chg(cx, drv2let(cx, dv)?)?;
+            }
+            if (*bd).r#type as i64 == BDT_RAM {
+                blk_dev_init(cx, bd)?;
+            }
+        }
+        (*cx.fs).cur_dv = dv;
+        cx.cur_dir_set(b"/")?;
+        Ok((*dv).fs_type as i64 == FSt_REDSEA)
+    }
+}
+
+/// The drive is a checked RedSea drive, the only file system ported.
+unsafe fn redsea_drv(dv: *mut CDrv) -> Result<(), Throw> {
+    // SAFETY: `drv_chk` returns a drive.
+    if unsafe { (*drv_chk(dv)?).fs_type } as i64 != FSt_REDSEA {
+        return Err(Throw::Drv);
+    }
+    Ok(())
+}
+
+/// `ClusNumNext` (DskClus.HC:1): the `cnt`th cluster after `c`.
+pub unsafe fn clus_num_next(dv: *mut CDrv, c: i64, cnt: i64) -> Result<i64, Throw> {
+    // SAFETY: see the module.
+    unsafe { redsea_drv(dv)? };
+    Ok(if cnt <= 0 { c } else { c.wrapping_add(cnt) })
+}
+
+/// `Clus2Blk` (DskClus.HC:31).
+pub unsafe fn clus2blk(dv: *mut CDrv, c: i64) -> Result<i64, Throw> {
+    // SAFETY: see the module.
+    unsafe { redsea_drv(dv)? };
+    Ok(c)
+}
+
+/// `ClusBlkRead` (DskClus.HC:44): `blks` blocks from cluster `c`; returns the next cluster.
+pub unsafe fn clus_blk_read(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    buf: *mut u8,
+    c: i64,
+    blks: i64,
+) -> Result<i64, Throw> {
+    // SAFETY: as for `blk_read`.
+    unsafe {
+        redsea_drv(dv)?;
+        blk_read(cx, dv, buf, c, blks)?;
+    }
+    Ok(if blks <= 0 { c } else { c.wrapping_add(blks) })
+}
+
+/// `ClusRead` (DskClus.HC:82).
+pub unsafe fn clus_read(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    buf: *mut u8,
+    c: i64,
+    cnt: i64,
+) -> Result<i64, Throw> {
+    // SAFETY: as for `blk_read`; `drv_chk` returns a drive.
+    unsafe { clus_blk_read(cx, dv, buf, c, cnt.wrapping_mul((*drv_chk(dv)?).spc)) }
+}
+
+/// `ClusBlkWrite` (DskClus.HC:87): returns 0 for RedSea.
+pub unsafe fn clus_blk_write(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    buf: *const u8,
+    c: i64,
+    blks: i64,
+) -> Result<i64, Throw> {
+    // SAFETY: as for `blk_write`.
+    unsafe {
+        redsea_drv(dv)?;
+        blk_write(cx, dv, buf, c, blks)?;
+    }
+    Ok(if blks <= 0 { c } else { 0 })
+}
+
+/// `ClusWrite` (DskClus.HC:123).
+pub unsafe fn clus_write(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    buf: *const u8,
+    c: i64,
+    cnt: i64,
+) -> Result<i64, Throw> {
+    // SAFETY: as for `blk_write`; `drv_chk` returns a drive.
+    unsafe { clus_blk_write(cx, dv, buf, c, cnt.wrapping_mul((*drv_chk(dv)?).spc)) }
+}
+
+/// `ClusAlloc` (DskClus.HC:128): `cnt` clusters; RedSea ignores `c` and `contiguous`.
+pub unsafe fn clus_alloc(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    c: i64,
+    cnt: i64,
+    _contiguous: bool,
+) -> Result<i64, Throw> {
+    // SAFETY: see the module.
+    unsafe {
+        redsea_drv(dv)?;
+        if cnt <= 0 {
+            Ok(c)
+        } else {
+            red_sea_alloc_clus(cx, dv, cnt)
+        }
+    }
+}

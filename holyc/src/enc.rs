@@ -56,11 +56,36 @@ struct Fix {
     to: To,
 }
 
+/// What moves a field of an assembler block when its code is placed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reloc {
+    /// The address of the code is added (`AAT_ADD_*`, Compiler/CMain.HC:183-196).
+    Add,
+    /// The address of the code is subtracted (`AAT_SUB_*`).
+    Sub,
+    /// The distance from the end of the field to a label (`IET_REL_*` with
+    /// `IEF_GOTO_LABEL`, CMain.HC:226-282).
+    Rel(usize),
+    /// The address of a label (`IET_IMM_*`).
+    Imm(usize),
+}
+
+/// A field of `size` bytes at `pos` whose value before the move is `val`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AsmFix {
+    pub pos: usize,
+    pub size: u8,
+    pub val: i64,
+    pub reloc: Reloc,
+}
+
 #[derive(Default)]
 pub struct Enc {
     pub buf: Vec<u8>,
     labels: Vec<Option<usize>>,
     fixes: Vec<Fix>,
+    /// Fields of assembler blocks.
+    pub asm: Vec<AsmFix>,
 }
 
 impl Enc {
@@ -75,6 +100,11 @@ impl Enc {
 
     pub fn place(&mut self, l: usize) {
         self.labels[l] = Some(self.buf.len());
+    }
+
+    /// Places a label at a position of code already written.
+    pub fn place_at(&mut self, l: usize, pos: usize) {
+        self.labels[l] = Some(pos);
     }
 
     pub fn is_placed(&self, l: usize) -> bool {
@@ -117,6 +147,30 @@ impl Enc {
             let d = target.wrapping_sub(addr.wrapping_add(f.end as u64)) as i64;
             let d = i32::try_from(d).ok()?;
             self.buf[f.pos..f.pos + 4].copy_from_slice(&d.to_le_bytes());
+        }
+        for f in &self.asm {
+            let n = usize::from(f.size);
+            let label = |l: usize| Some(self.labels.get(l).copied()?? as i64);
+            let (v, signed) = match f.reloc {
+                Reloc::Add => (f.val.wrapping_add(addr as i64), false),
+                Reloc::Sub => (f.val.wrapping_sub(addr as i64), true),
+                Reloc::Rel(l) => (label(l)? - (f.pos + n) as i64, true),
+                Reloc::Imm(l) => (label(l)?.wrapping_add(addr as i64), false),
+            };
+            // The original stores without a check; its code heap is below 2 GB.
+            let fits = match (n, signed) {
+                (1, true) => i8::try_from(v).is_ok(),
+                (2, true) => i16::try_from(v).is_ok(),
+                (4, true) => i32::try_from(v).is_ok(),
+                (4, false) => u32::try_from(v).is_ok(),
+                _ => true,
+            };
+            if !fits {
+                return None;
+            }
+            self.buf
+                .get_mut(f.pos..f.pos + n)?
+                .copy_from_slice(&v.to_le_bytes()[..n]);
         }
         Some(&self.buf)
     }

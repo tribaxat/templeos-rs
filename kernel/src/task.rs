@@ -17,8 +17,8 @@ use x86_64::instructions::interrupts::{self, without_interrupts};
 
 /// `adam_task` and core 0's `CCPU`. Both come from the code heap, which lies below 2 GB
 /// as `TaskValidate` and 32-bit addresses in compiled code need.
-static mut ADAM: *mut CTask = null_mut();
-static mut CPU0: *mut CCPU = null_mut();
+pub static mut ADAM: *mut CTask = null_mut();
+pub static mut CPU0: *mut CCPU = null_mut();
 /// `CSysFixedArea.init_fpu_mmx`: the FXSAVE image every task starts with.
 #[repr(align(16))]
 struct Fpu([u8; size_of::<CFPU>()]);
@@ -283,6 +283,100 @@ except_dispatch:
 2:  mov rax, [rax + {last_except}]
     mov rsp, [rax + {e_rsp}]
     jmp [rax + {hndlr_untry}]
+
+// SysTry(catch_start,untry_start) for HolyC code (KExcept.HC:66): arguments on the stack,
+// 16 bytes removed on return. The frame gets the caller's rbp, its rsp after the call
+// and the registers that hold its register variables (SaveExceptRegs).
+    .global hc_sys_try
+hc_sys_try:
+    push rsi
+    push rdi
+    push r10
+    push r11
+    mov rax, rsp
+    and rsp, -16
+    push rax
+    sub rsp, 8
+    call {try_new}
+    add rsp, 8
+    pop rsp
+    pop r11
+    pop r10
+    pop rdi
+    pop rsi
+    mov rcx, [rsp + 8]
+    mov [rax + {hndlr_catch}], rcx
+    mov rcx, [rsp + 16]
+    mov [rax + {hndlr_untry}], rcx
+    lea rcx, [rsp + 24]
+    mov [rax + {e_rsp}], rcx
+    mov [rax + {e_rbp}], rbp
+    mov [rax + {e_rsi}], rsi
+    mov [rax + {e_rdi}], rdi
+    mov [rax + {e_r10}], r10
+    mov [rax + {e_r11}], r11
+    mov [rax + {e_r12}], r12
+    mov [rax + {e_r13}], r13
+    mov [rax + {e_r14}], r14
+    mov [rax + {e_r15}], r15
+    pushfq
+    pop qword ptr [rax + {e_rflags}]
+    ret 16
+
+// SysUntry() for HolyC code, which keeps rsi, rdi, r10 and r11 across a call.
+    .global hc_sys_untry
+hc_sys_untry:
+    push rsi
+    push rdi
+    push r10
+    push r11
+    mov rax, rsp
+    and rsp, -16
+    push rax
+    sub rsp, 8
+    call {sys_untry}
+    add rsp, 8
+    pop rsp
+    pop r11
+    pop r10
+    pop rdi
+    pop rsi
+    ret
+
+// throw(ch,no_log) for HolyC code. It does not return here.
+    .global hc_throw
+hc_throw:
+    mov rdi, [rsp + 8]
+    and rsp, -16
+    call {throw}
+
+// hc_call(addr, argc, argv): calls HolyC code with the arguments pushed right to left.
+// HolyC code keeps rbp, rsi, rdi and r10 to r15; it removes its arguments unless it is
+// variadic, so rsp is taken from rbp afterwards. The result is rax.
+    .global hc_call
+hc_call:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+3:  test rsi, rsi
+    jz 4f
+    dec rsi
+    push qword ptr [rdx + rsi * 8]
+    jmp 3b
+4:  call rdi
+    cld
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
 "#,
     FS_BASE_MSR = const FS_BASE_MSR,
     addr = const offset_of!(CTask, addr),
@@ -334,6 +428,7 @@ except_dispatch:
     task_end = sym task_end,
     try_new = sym try_new,
     sys_untry = sym sys_untry,
+    throw = sym throw_sysv,
 );
 
 unsafe extern "sysv64" {
@@ -343,6 +438,33 @@ unsafe extern "sysv64" {
     fn task_return() -> !;
     fn sys_try_call(f: extern "sysv64" fn(*mut u8), data: *mut u8) -> u64;
     fn except_dispatch(e: *mut CExcept);
+    fn hc_sys_try();
+    fn hc_sys_untry();
+    fn hc_throw();
+    fn hc_call(addr: u64, argc: usize, argv: *const i64) -> i64;
+}
+
+extern "sysv64" fn throw_sysv(ch: u64) -> ! {
+    throw(ch)
+}
+
+/// `SysTry`, `SysUntry` and `throw` as HolyC code calls them.
+pub fn hc_except() -> [u64; 3] {
+    [
+        hc_sys_try as unsafe extern "sysv64" fn() as usize as u64,
+        hc_sys_untry as unsafe extern "sysv64" fn() as usize as u64,
+        hc_throw as unsafe extern "sysv64" fn() as usize as u64,
+    ]
+}
+
+/// Calls HolyC code at `addr` with `args` and returns what it left in RAX.
+///
+/// # Safety
+/// `addr` is code of a HolyC function that takes `args.len()` arguments. It can read and
+/// write any memory and can throw, which drops the Rust frames above the catching try.
+pub unsafe fn call(addr: u64, args: &[i64]) -> i64 {
+    // SAFETY: as for this function; `hc_call` keeps the registers Rust expects.
+    unsafe { hc_call(addr, args.len(), args.as_ptr()) }
 }
 
 /// True from the moment `Fs` is a task, so that `throw` has a chain to walk.
@@ -409,7 +531,16 @@ fn task_init(task: *mut CTask, stk_size: i64) {
         (*task).win_right = (*text).cols - 2;
         (*task).win_top = 13;
         (*task).win_bottom = (*text).rows - 2;
-        (*task).cur_dir = mem::must(without_interrupts(|| klib::mem::str_new(b"/Home", heap)));
+        // The home directory, once there is a drive (`KTask.HC:231-235`).
+        let home = (&raw const crate::ramdisk::BLKDEV.home_dir).read_unaligned();
+        let dir = if home.is_null() {
+            &b"/Home"[..]
+        } else {
+            let drv = (&raw const crate::ramdisk::BLKDEV.let_to_drv).read_unaligned();
+            (*task).cur_dv = drv[usize::from(*home - b'A') & 31];
+            &klib::cstr(home)[2..]
+        };
+        (*task).cur_dir = mem::must(without_interrupts(|| klib::mem::str_new(dir, heap)));
         // Seed(,task) (KMathB.HC:147)
         let (mut seed, mut flags) = ((*task).rand_seed, (*task).task_flags);
         klib::math::seed(
@@ -455,11 +586,11 @@ fn heap_new(task: *mut CTask, pool: *mut CBlkPool) -> *mut CHeapCtrl {
     hc
 }
 
-/// `Spawn` (`KTask.HC:242`) on this core. `entry` is where the task starts; the idle task
-/// has none. It gets `data` in rdi and, as HolyC code expects it, on the stack, and returns to `Exit`.
+/// `Spawn` (`KTask.HC:242`) on this core. `entry` is the address of the function the task
+/// starts in, a Rust `extern "sysv64" fn(*mut u8)` or a HolyC function; the idle task has 0. It gets `data` in rdi and, as HolyC code expects it, on the stack, and returns to `Exit`.
 /// A null `parent` is the core's first task. A task that is not queued never runs.
 pub fn spawn(
-    entry: Option<extern "sysv64" fn(*mut u8)>,
+    entry: u64,
     data: *mut u8,
     name: &[u8],
     parent: *mut CTask,
@@ -485,7 +616,7 @@ pub fn spawn(
             heap_new(task, data_bp)
         };
         task_init(task, stk_size);
-        (*task).rip = entry.map_or(0, |f| f as usize as i64);
+        (*task).rip = entry as i64;
         (*task).rdi = data as i64;
         // Rust code needs the stack 16-byte aligned before the call that the return address
         // stands for, so the argument is pushed a second time when that takes it.
@@ -556,7 +687,7 @@ pub fn init() {
         STARTED.store(true, Ordering::Relaxed);
 
         // The idle task only lends its stack and its `CTask` to the halt in the scheduler.
-        let idle = spawn(None, null_mut(), b"Idle Task", task, 0, false);
+        let idle = spawn(0, null_mut(), b"Idle Task", task, 0, false);
         lbts(&raw mut (*idle).task_flags, TASKf_IDLE);
         (*c).idle_task = idle;
     }

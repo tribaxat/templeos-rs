@@ -234,13 +234,6 @@ pub fn poll() {
     }
 }
 
-/// `JobDel` (`Job.HC:1`).
-fn job_del(job: *mut CJob) {
-    // SAFETY: the job is out of its queue and nothing else refers to it.
-    unsafe { mem::free((*job).aux_str) };
-    mem::free(job.cast());
-}
-
 /// `TaskMsg` (`Job.HC:119`): puts a message in a task's queue and wakes the task. A
 /// negative code sends the message and the one after it, a key down and its key up.
 pub fn task_msg(
@@ -282,7 +275,7 @@ pub fn task_msg(
                 que_ins(job, (*ctrl).last_waiting);
                 lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
             } else {
-                job_del(job);
+                crate::job::job_del(job);
                 job = null_mut();
             }
         });
@@ -314,7 +307,7 @@ pub fn scan_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
                 break;
             }
             let res = ((*job).msg_code, (*job).aux1, (*job).aux2);
-            job_del(job);
+            crate::job::job_del(job);
             let described = res.0 == MSG_KEY_DOWN
                 && res.2 & SCF_KEY_DESC != 0
                 && bt(&raw const (*task).win_inhibit, WIf_SELF_KEY_DESC);

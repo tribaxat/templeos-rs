@@ -3,3 +3,8 @@ resolver = "3"
 members = ["holyc", "hcbindgen", "klib", "kernel"]
 # The kernel builds only for x86_64-unknown-uefi, so plain `cargo test` leaves it out.
 default-members = ["holyc", "hcbindgen", "klib"]
+
+# The compiler runs on task stacks of 256 KB (Kernel/KernelA.HH:2840) and compiles all of
+# Adam at every boot. Unoptimised, its recursion overflows such a stack and it is slow.
+[profile.dev.package.holyc]
+opt-level = 2

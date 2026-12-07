@@ -79,3 +79,14 @@ fn klib_bindings_are_current() {
     let file = include_str!("../../klib/src/hc.rs").replace("\r\n", "\n");
     assert!(code == file, "klib/src/hc.rs is stale");
 }
+
+/// `kernel/src/exports.rs` is the current output for `kernel/exports.txt`:
+/// `cargo run -q -p hcbindgen -- exports extracted/TempleOS kernel/exports.txt`
+#[test]
+fn kernel_exports_are_current() {
+    let Some(root) = root() else { return };
+    let names = hcbindgen::export_names(include_str!("../../kernel/exports.txt"));
+    let code = hcbindgen::exports(&root, &names).unwrap();
+    let file = include_str!("../../kernel/src/exports.rs").replace("\r\n", "\n");
+    assert!(code == file, "kernel/src/exports.rs is stale");
+}
