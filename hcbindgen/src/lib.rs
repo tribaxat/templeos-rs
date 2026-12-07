@@ -284,6 +284,10 @@ pub const HEADERS: [&str; 5] = [
     "/Compiler/CompilerB.HH",
 ];
 
+/// The header of the kernel functions the UEFI port adds, which the patched `StartOS.HC`
+/// includes after the five (docs/RustPort-Plan.md 5.6).
+pub const UEFI_HEADER: &str = "/Kernel/KernelUEFI.HH";
+
 /// The names in the text of `kernel/exports.txt`.
 pub fn export_names(text: &str) -> Vec<&str> {
     text.lines()
@@ -299,16 +303,18 @@ pub fn export_names(text: &str) -> Vec<&str> {
 /// global is the static `api::<name>`, or the place a line `name = place` gives; its size
 /// is checked.
 pub fn exports(root: &Path, names: &[&str]) -> Result<String, String> {
-    let root2 = root.to_path_buf();
+    // The port's own header lies in `patches/`, beside the extracted tree.
+    let dirs = [root.to_path_buf(), root.join("../../patches")];
     let mut p = Prs::new(
         Box::new(move |name: &str| {
             let name = name.strip_suffix(".Z").unwrap_or(name);
-            std::fs::read(root2.join(name.trim_start_matches('/'))).ok()
+            dirs.iter()
+                .find_map(|d| std::fs::read(d.join(name.trim_start_matches('/'))).ok())
         }),
         false,
     );
     let mut in_klib = 0;
-    for h in HEADERS {
+    for h in HEADERS.iter().chain(&[UEFI_HEADER]) {
         p.file(h)
             .map_err(|e| format!("{}:{}: {}", e.file, e.line, e.msg))?;
         if in_klib == 0 {

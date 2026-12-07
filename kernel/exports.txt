@@ -500,3 +500,8 @@ SrcEdLink
 ProgressBarsRst
 Man
 sys_ctrl_alt_flags
+
+# The screen of the UEFI port (patches/Kernel/KernelUEFI.HH)
+FBUpdate
+FBPaletteSet
+FBPaletteGet

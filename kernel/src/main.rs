@@ -82,8 +82,12 @@ fn main() -> Status {
         }
     };
     log!(
-        "page tables active: identity map of {:#x} bytes in 2 MB pages",
-        top
+        "page tables active: identity map of {:#x} bytes in 2 MB pages at {:#x}",
+        top,
+        x86_64::registers::control::Cr3::read()
+            .0
+            .start_address()
+            .as_u64()
     );
 
     cpu::log_state();
@@ -365,6 +369,27 @@ fn except_ch() -> alloc::string::String {
         .collect()
 }
 
+/// `KMain.HC:213-225`: Adam runs `StartOS.HC`, which builds the desktop, and then serves.
+/// With a test file the desktop build runs that instead, in Adam.
+fn start_os(test: Option<&'static [u8]>) {
+    log!("StartOS");
+    let threw = job::tried(|| {
+        match test {
+            // The bundle's first program, after its byte 1 and name line.
+            Some(t) => job::exe(t.splitn(2, |&c| c == b'\n').nth(1).unwrap_or(t)),
+            None => job::exe(b"Cd(\"/\");#include \"/StartOS\";"),
+        };
+    });
+    if threw {
+        api::Raw(true);
+        api::Silent(false);
+        task::put_except(true);
+    }
+    // SAFETY: a bit of a variable HolyC code reads.
+    unsafe { klib::que::lbts(&raw mut api::sys_run_level, klib::hc::RLf_ADAM_SERVER) };
+    log!("Adam serves");
+}
+
 /// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
@@ -450,7 +475,10 @@ extern "sysv64" fn adam() -> ! {
         }
     }
     // SAFETY: written before the first task ran.
-    if unsafe { (&raw const TEST).read() }.is_some() {
+    let test_text = unsafe { (&raw const TEST).read() };
+    if option_env!("KERNEL_DESKTOP").is_some() {
+        start_os(test_text);
+    } else if test_text.is_some() {
         spawn(test, 0, b"Test");
     } else {
         spawn(prompt, 0, b"Prompt");

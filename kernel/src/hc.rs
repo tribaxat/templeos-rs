@@ -135,7 +135,8 @@ fn sys_defines() {
     }
 }
 
-/// Makes the compiler and compiles the kernel headers, as `StartOS.HC:1-12` does.
+/// Makes the compiler and compiles the kernel headers, as `StartOS.HC:1-12` does, and the
+/// header of the port's own functions; the patched `StartOS.HC` leaves them out.
 pub fn init() -> Result<(), String> {
     let host = Host {
         alloc,
@@ -163,7 +164,7 @@ pub fn init() -> Result<(), String> {
     let start = "public extern I8i Option(I64i num,I8i val);\nOption(0,0);\n\
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\
-                 #include \"/Compiler/CompilerB.HH\"\n";
+                 #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
     exe("/StartOS.HC", start.as_bytes())
         .map(|_| ())
         .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))

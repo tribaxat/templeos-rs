@@ -168,6 +168,10 @@ restore_rsi_task2:
     call set_fs_base
     sti
     hlt
+// SYS_IDLE_PT (Sched.HC:203): where an interrupt finds the idle task; the profiler and
+// the debugger name it.
+    .global sys_idle_pt
+sys_idle_pt:
     cli
 restore_seth_task_if_ready:
     mov rsi, gs:[{seth_task}]
@@ -1072,6 +1076,15 @@ pub fn throw(ch: u64) -> ! {
         );
     }
     let task = cpu::fs();
+    // `AdamLog("Except:...")` of the original (KExcept.HC:95), to the serial log when the
+    // kernel is built with KERNEL_TRACE set; it would split program output otherwise.
+    if option_env!("KERNEL_TRACE").is_some() {
+        // SAFETY: `Fs` is the running task; its name is a NUL-terminated array.
+        let name = unsafe { klib::cstr((&raw const (*task).task_name).cast()) };
+        let code = ch.to_le_bytes();
+        let code = &code[..code.iter().position(|&c| c == 0).unwrap_or(8)];
+        crate::log!("throw {} in {}", ascii(code), ascii(name));
+    }
     // SAFETY: `Fs` is the running task and its exception chain holds frames of live trys.
     unsafe {
         (*task).except_ch = ch as i64;
@@ -1113,4 +1126,17 @@ pub fn panic(msg: &str, num: u64) -> ! {
     interrupts::disable();
     print!("\nPanic: {msg} {num:#X}\n");
     cpu::halt()
+}
+
+/// Bytes as text for the log; anything but printable ASCII shows as `.`.
+fn ascii(b: &[u8]) -> alloc::string::String {
+    b.iter()
+        .map(|&c| {
+            if (32..127).contains(&c) {
+                c as char
+            } else {
+                '.'
+            }
+        })
+        .collect()
 }

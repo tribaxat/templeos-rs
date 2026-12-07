@@ -427,6 +427,22 @@ pub fn RunFile(name: *mut u8, ccf_flags: i64, argc: i64, argv: *const i64) -> i6
 pub fn last_fun(h: u64) {
     // SAFETY: `Fs` is the running task.
     unsafe { (*cpu::fs()).last_fun = h as *mut CHashFun };
+    // Built with KERNEL_TRACE set, the log names each function's address, so that an
+    // address in a fault dump can be found in HolyC code.
+    if option_env!("KERNEL_TRACE").is_some() {
+        // SAFETY: a record the compiler just published.
+        let (addr, name) = unsafe {
+            (
+                (*(h as *mut CHashFun)).exe_addr,
+                s((*(h as *mut CHashFun)).str),
+            )
+        };
+        crate::log!(
+            "fun {:x} {}",
+            addr as u64,
+            alloc::string::String::from_utf8_lossy(name)
+        );
+    }
 }
 
 pub fn OptClassFwd(mut c: *mut CHashClass) -> *mut CHashClass {

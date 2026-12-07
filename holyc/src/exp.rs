@@ -524,6 +524,8 @@ impl Prs<'_> {
             Expr::Int(i) => Val::I(*i),
             Expr::Float(f) => Val::F(*f),
             Expr::Dollar => Val::I(self.dol?),
+            // In an `asm {}` block only differences of its labels are meaningful.
+            Expr::Var(n) if self.asm => Val::I(self.aotc.label_at(n)? as i64),
             Expr::Unary(op, a) => {
                 let a = self.eval(a)?;
                 match (*op, a) {

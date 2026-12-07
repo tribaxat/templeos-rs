@@ -50,6 +50,24 @@ pub fn desk_init() {
         (*bin).org = base as i64;
         (*bin).file_size = (end - base) as i64;
         super::mem_boot_base = (bin as u64 + size_of::<CBinFile>() as u64) as u32;
+        // The run levels the kernel has reached once Adam runs (KStart16.HC:88 to
+        // KMain.HC:211); a second core (RLf_MP) is phase 6.
+        super::sys_run_level |= [
+            RLf_16BIT,
+            RLf_VGA,
+            RLf_32BIT,
+            RLf_PATCHED,
+            RLf_16MEG_SYS_CODE_BP,
+            RLf_64BIT,
+            RLf_16MEG_ADAM_HEAP_CTRL,
+            RLf_FULL_HEAPS,
+            RLf_RAW,
+            RLf_INTERRUPTS,
+            RLf_BLKDEV,
+            RLf_COMPILER,
+        ]
+        .iter()
+        .fold(0, |m, &b| m | 1 << b);
         que_init(addr_of_mut!(sys_macro_head).cast::<CQue>());
         que_init(addr_of_mut!(scrncast.snd_head).cast::<CQue>());
         let kd = addr_of_mut!(keydev);
@@ -791,8 +809,20 @@ static mut MEM_E820: [CMemE820; MEM_E820_ENTRIES_NUM as usize + 1] = unsafe { ze
 /// and the two bounds of the code that starts other cores, which has no length here.
 static mut MEM_WORDS: [u64; 7] = [0; 7];
 
+unsafe extern "C" {
+    /// The idle point of the scheduler (`task.rs`).
+    static sys_idle_pt: u8;
+}
+
+/// `SYS_RAM_REBOOT` to `SYS_RAM_REBOOT_END` (Kernel/KStart64.HC), the code `BootRAM`
+/// copies low and jumps to. A soft reboot into a new kernel file has no UEFI form, so it
+/// is `CLI; HLT; JMP $-1`.
+// shortcut: BootRAM still copies the file over the kernel's image header first; make it
+// refuse instead if a real-disk build (phase 7) needs BootRAM.
+static RAM_REBOOT: [u8; 4] = [0xFA, 0xF4, 0xEB, 0xFD];
+
 /// The labels by name, for the compiler's symbol table.
-pub fn labels() -> [(&'static [u8], u64); 10] {
+pub fn labels() -> [(&'static [u8], u64); 13] {
     let w = |i: usize| (&raw const MEM_WORDS) as u64 + 8 * i as u64;
     [
         (b"MEM_E801", (&raw const MEM_E801) as u64),
@@ -805,6 +835,9 @@ pub fn labels() -> [(&'static [u8], u64); 10] {
         (b"MEM_512GIG_NUM", w(5)),
         (b"COREAP_16BIT_INIT", w(6)),
         (b"COREAP_16BIT_INIT_END", w(6)),
+        (b"SYS_IDLE_PT", &raw const sys_idle_pt as u64),
+        (b"SYS_RAM_REBOOT", RAM_REBOOT.as_ptr() as u64),
+        (b"SYS_RAM_REBOOT_END", RAM_REBOOT.as_ptr() as u64 + 4),
     ]
 }
 
@@ -1290,4 +1323,32 @@ pub fn Man(st: *mut u8, edf_dof_flags: i64) -> bool {
     let res = crate::job::call_ext_str(b"Ed", &[link as i64, edf_dof_flags]) as u8 != 0;
     mem::free(link);
     res
+}
+
+// The screen of the UEFI port (patches/Kernel/KernelUEFI.HH)
+
+pub fn FBUpdate(planes: *mut u8, flush: bool) {
+    const PLANES: usize = 4 * (GR_WIDTH * GR_HEIGHT / 8) as usize;
+    if planes.is_null() {
+        return;
+    }
+    // SAFETY: the caller passes `gr.dc1->body` or the zoomed image, four planes long.
+    console::gr_update(
+        unsafe { core::slice::from_raw_parts(planes, PLANES) },
+        flush,
+    )
+}
+
+/// `GrPaletteColorSet` (GrPalette.HC:31): the DAC keeps the top 6 bits of each colour.
+pub fn FBPaletteSet(color_num: i64, bgr48: i64) {
+    let c = |shift: i64| ((bgr48 >> shift & 0xFFFF) >> 10) as u8;
+    console::palette_set(color_num as usize, [c(32), c(16), c(0)]);
+}
+
+/// `GrPaletteColorGet` (GrPalette.HC:47): each 6-bit value scaled as the original does,
+/// `0xFFFF<<10*v/0xFC00`, in which `<<` binds first.
+pub fn FBPaletteGet(color_num: i64) -> i64 {
+    let w = |v: u8| (0xFFFF_i64 << 10) * i64::from(v) / 0xFC00;
+    let [r, g, b] = console::palette_get(color_num as usize);
+    w(r) << 32 | w(g) << 16 | w(b)
 }

@@ -23,6 +23,9 @@ fn on_stk(p: *const u8, t: *mut CTask) -> bool {
     // SAFETY: a live task and its stack record.
     unsafe {
         let stk = (*t).stk;
+        if stk.is_null() {
+            return false;
+        }
         let base = (&raw const (*stk).stk_base).cast::<u8>();
         base <= p && p < base.wrapping_add((*stk).stk_size as usize)
     }
@@ -35,6 +38,9 @@ fn walk(mut rbp: *const *const u8, mut num: i64, t: *mut CTask) -> *mut u8 {
     unsafe {
         while num > 0 {
             num -= 1;
+            if !on_stk(rbp.cast(), t) {
+                return null_mut();
+            }
             let next = *rbp as *const *const u8;
             if rbp >= next || !on_stk(next.cast(), t) {
                 return null_mut();

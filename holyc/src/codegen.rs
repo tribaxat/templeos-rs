@@ -322,6 +322,11 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     /// The address of an exported assembler label that was placed.
+    /// Whether `name` is a global of the kernel, reached through a cell.
+    fn far(&self, name: &[u8]) -> bool {
+        matches!(self.s().find(name), Some(Sym::Glbl(g)) if self.b.far.contains_key(g))
+    }
+
     fn export(&self, name: &[u8]) -> Option<u64> {
         match self.s().find(name) {
             Some(Sym::Export(a)) if *a != 0 => Some(*a),
@@ -804,7 +809,8 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.mov_ri(RCX, *i);
                 return Ok(self.internal(if *i < 0 { 11 } else { sym::RT_I64 }));
             }
-            Expr::Var(n) if self.local(n).is_some() || self.export(n).is_none() => {
+            // A kernel global is reached through RAX (a cell), which holds the left operand.
+            Expr::Var(n) if self.local(n).is_some() || self.export(n).is_none() && !self.far(n) => {
                 if let Some(o) = self.obj(b)? {
                     if !o.dims.is_empty() {
                         self.e.lea(RCX, Self::rm(o.at));
@@ -2138,6 +2144,19 @@ impl<'a, 'p> Gen<'a, 'p> {
             .collect();
         order.sort_by_key(|&i| core::cmp::Reverse(uses[i]));
         let mut free = REG_VARS.to_vec();
+        // `reg R12 w1` takes R12 before any other variable is placed, used or not:
+        // assembler statements in the function name the register (Adam/Gr/GrScrn.HC:168,233).
+        for (i, m) in fun.members.iter().enumerate() {
+            if let sym::Reg::Named(r) = m.reg
+                && !m.is_static
+                && m.dims.is_empty()
+                && free.contains(&r)
+            {
+                free.retain(|&x| x != r);
+                out.insert(i, r);
+            }
+        }
+        order.retain(|i| !out.contains_key(i));
         for i in order {
             let ptr = self.s().fwd(fun.members[i].ty).stars > 0;
             if let Some(k) = free

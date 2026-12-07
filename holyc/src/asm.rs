@@ -198,6 +198,12 @@ impl Asm {
         self.blk.code.len()
     }
 
+    /// The offset in the block of a label defined so far, for `#assert` inside the block
+    /// (Adam/Opt/Boot/BootDVD.HC:188).
+    pub fn label_at(&self, name: &[u8]) -> Option<usize> {
+        self.locals.get(name).or_else(|| self.labels.get(name))?.val
+    }
+
     /// `AsmMakeArgMask`, Asm.HC:177-266: the argument types operand `k` can be.
     #[allow(clippy::match_overlapping_arm)] // the arms are tried in order, as the if-chain of the original
     fn arg_mask(&mut self, k: usize) -> u64 {

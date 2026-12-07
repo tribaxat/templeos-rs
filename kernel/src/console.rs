@@ -1,6 +1,7 @@
 //! The raw text console: 80 by 60 characters of the 8x8 font on a 640x480 image, which is
-//! scaled by a whole number onto the GOP frame buffer and centred. Only this module writes
-//! to the frame buffer.
+//! scaled by a whole number onto the GOP frame buffer and centred, and the desktop's
+//! 16-colour image on the same screen (`gr_update`). Only this module writes to the frame
+//! buffer.
 //! Original: `RawPutChar` (`Kernel/Display.HC:1-86`), which draws on VGA mode 12h.
 use crate::boot::FrameBuffer;
 use crate::font::FONT;
@@ -90,6 +91,116 @@ fn show(y: usize, lines: usize, x: usize, width: usize) {
                 let pixel = if on { 0x00FF_FFFF } else { 0 }; // white is the same in RGB and BGR
                 for dy in 0..s.scale {
                     let line = (s.top + y * s.scale + dy) * s.fb.stride + s.left + x * s.scale;
+                    for dx in 0..s.scale {
+                        (s.fb.base as *mut u32).add(line + dx).write_volatile(pixel);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The 16 colours of the desktop as the VGA DAC holds them: 6 bits each of red, green
+/// and blue. They start as `gr_palette_std` (`Adam/Gr/GrPalette.HC:63`).
+static mut DAC: [[u8; 3]; 16] = [
+    [0, 0, 0],
+    [0, 0, 42],
+    [0, 42, 0],
+    [0, 42, 42],
+    [42, 0, 0],
+    [42, 0, 42],
+    [42, 21, 0],
+    [42, 42, 42],
+    [21, 21, 21],
+    [21, 21, 63],
+    [21, 63, 21],
+    [21, 63, 63],
+    [63, 21, 21],
+    [63, 21, 63],
+    [63, 63, 21],
+    [63, 63, 63],
+];
+/// Bytes in one plane of the desktop's image: one bit per pixel, the leftmost in bit 0.
+const PLANE: usize = LINE * HEIGHT;
+/// The four planes last shown, so that only what changed is drawn again.
+static mut SHOWN: [u8; 4 * PLANE] = [0; 4 * PLANE];
+/// The planes no longer match the screen: the palette changed or raw text covered it.
+static mut STALE: bool = true;
+
+/// Sets colour `i` of the palette to 6-bit red, green and blue (the VGA DAC write of
+/// `GrPaletteColorSet`, `GrPalette.HC:31`).
+pub fn palette_set(i: usize, rgb: [u8; 3]) {
+    // SAFETY: plain data, written by the task that draws.
+    unsafe {
+        let dac = &raw mut DAC;
+        if i < 16 {
+            (*dac)[i] = rgb.map(|v| v & 63);
+            STALE = true;
+        }
+    }
+}
+
+/// Colour `i` as 6-bit red, green and blue.
+pub fn palette_get(i: usize) -> [u8; 3] {
+    // SAFETY: plain data.
+    unsafe {
+        let dac = &raw const DAC;
+        if i < 16 { (*dac)[i] } else { [0; 3] }
+    }
+}
+
+/// Shows the desktop's 640x480 image in 16 colours: four planes of `PLANE` bytes, bit
+/// `k` of byte `n` being pixel `8n+k` of colour bit 0, 1, 2 or 3 (`DCBlotColor4`,
+/// `Adam/Gr/GrAsm.HC:108`). Groups of 8 pixels that did not change are skipped unless
+/// `flush` is set. This is what `GrUpdateVGAGraphics` writes to the VGA planes.
+pub fn gr_update(planes: &[u8], flush: bool) {
+    if planes.len() < 4 * PLANE {
+        return;
+    }
+    // SAFETY: the statics are used only by the task that draws, the window manager;
+    // `init` fitted the scaled image into the frame buffer.
+    unsafe {
+        let Some(s) = (&raw const SCREEN).as_ref().and_then(|s| s.as_ref()) else {
+            return;
+        };
+        let flush = flush | (&raw mut STALE).replace(false);
+        let shown = &raw mut SHOWN;
+        let shown = &mut *shown;
+        let dac = &raw const DAC;
+        let colors = (*dac).map(|[r, g, b]| {
+            let w = |v: u8| u32::from(v << 2 | v >> 4);
+            if s.fb.bgr {
+                w(r) << 16 | w(g) << 8 | w(b)
+            } else {
+                w(b) << 16 | w(g) << 8 | w(r)
+            }
+        });
+        for n in 0..PLANE {
+            let bytes = [
+                planes[n],
+                planes[PLANE + n],
+                planes[2 * PLANE + n],
+                planes[3 * PLANE + n],
+            ];
+            let old = [
+                shown[n],
+                shown[PLANE + n],
+                shown[2 * PLANE + n],
+                shown[3 * PLANE + n],
+            ];
+            if !flush && bytes == old {
+                continue;
+            }
+            for (p, &b) in bytes.iter().enumerate() {
+                shown[p * PLANE + n] = b;
+            }
+            let (y, x0) = (n / LINE, n % LINE * 8);
+            for k in 0..8 {
+                let c = (0..4).fold(0, |c, p| c | (bytes[p] >> k & 1) << p);
+                let pixel = colors[c as usize];
+                for dy in 0..s.scale {
+                    let line =
+                        (s.top + y * s.scale + dy) * s.fb.stride + s.left + (x0 + k) * s.scale;
                     for dx in 0..s.scale {
                         (s.fb.base as *mut u32).add(line + dx).write_volatile(pixel);
                     }
