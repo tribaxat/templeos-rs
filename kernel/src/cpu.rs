@@ -146,10 +146,8 @@ extern "sysv64" fn interrupt(r: &Regs) {
         return;
     }
     if r.vector == 0 && task::started() {
-        // SAFETY: `Fs` is the running task; its name is a NUL-terminated array.
-        let name = unsafe { klib::cstr((&raw const (*fs()).task_name).cast()) };
-        let name = core::str::from_utf8(name).unwrap_or("?");
-        crate::log!("divide fault at {:#x} in {name}", r.rip);
+        // The name's `String` dies inside the statement, before the throw.
+        crate::log!("divide fault at {:#x} in {}", r.rip, task::name(fs()));
         task::throw(u64::from_le_bytes(*b"DivZero\0"));
     }
     // The screen gets the dump too, unless the fault is inside an earlier dump.

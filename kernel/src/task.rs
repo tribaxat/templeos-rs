@@ -1086,11 +1086,9 @@ pub fn throw(ch: u64) -> ! {
     // `AdamLog("Except:...")` of the original (KExcept.HC:95), to the serial log when the
     // kernel is built with KERNEL_TRACE set; it would split program output otherwise.
     if option_env!("KERNEL_TRACE").is_some() {
-        // SAFETY: `Fs` is the running task; its name is a NUL-terminated array.
-        let name = unsafe { klib::cstr((&raw const (*task).task_name).cast()) };
         let code = ch.to_le_bytes();
         let code = &code[..code.iter().position(|&c| c == 0).unwrap_or(8)];
-        crate::log!("throw {} in {}", ascii(code), ascii(name));
+        crate::log!("throw {} in {}", ascii(code), name(task));
     }
     // SAFETY: `Fs` is the running task and its exception chain holds frames of live trys.
     unsafe {
@@ -1132,6 +1130,12 @@ pub fn panic(msg: &str, num: u64) -> ! {
     interrupts::disable();
     print!("\nPanic: {msg} {num:#X}\n");
     cpu::halt()
+}
+
+/// `task`'s name as text for the log. `task` must be a live task.
+pub fn name(task: *mut CTask) -> alloc::string::String {
+    // SAFETY: the caller passes a live task; its name is a NUL-terminated array.
+    ascii(unsafe { klib::cstr((&raw const (*task).task_name).cast()) })
 }
 
 /// Bytes as text for the log; anything but printable ASCII shows as `.`.
