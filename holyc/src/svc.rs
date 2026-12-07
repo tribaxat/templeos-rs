@@ -303,6 +303,23 @@ impl Svc {
         e as *mut T
     }
 
+    /// A NUL-terminated copy of `text` in the task's code heap, or NULL.
+    fn cstr(&mut self, text: &[u8]) -> *mut u8 {
+        // SAFETY: `back` is set while code is compiled or runs.
+        let Some(p) =
+            (unsafe { self.back.as_mut() }).and_then(|b| (b.host.alloc)(text.len() + 1, true))
+        else {
+            return core::ptr::null_mut();
+        };
+        let p = p as *mut u8;
+        // SAFETY: the block was just allocated with room for the text and its NUL.
+        unsafe {
+            core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
+            p.add(text.len()).write(0);
+        }
+        p
+    }
+
     /// Kernel only: puts a definition into the running task's hash table, where HolyC
     /// code finds it with `HashFind` (Track-F-TempleOS-On-UEFI.md 4.5). `addr` is the
     /// code of a function or the storage of a global.
@@ -320,16 +337,11 @@ impl Svc {
             match sym {
                 Sym::Define(text) => {
                     let h: *mut CHashDefineStr = self.entry(name, HTT_DEFINE_STR | HTF_PUBLIC);
-                    let data = self
-                        .back
-                        .as_mut()
-                        .and_then(|b| (b.host.alloc)(text.len() + 1, true));
-                    let (false, Some(data)) = (h.is_null(), data) else {
+                    let data = self.cstr(text);
+                    if h.is_null() || data.is_null() {
                         return;
-                    };
-                    core::ptr::copy_nonoverlapping(text.as_ptr(), data as *mut u8, text.len());
-                    (data as *mut u8).add(text.len()).write(0);
-                    (*h).data = data as *mut u8;
+                    }
+                    (*h).data = data;
                     (*h).cnt = -1;
                     klib::hash::hash_add(h, table);
                 }
@@ -347,6 +359,7 @@ impl Svc {
                     (*h).exe_addr = addr as *mut u8;
                     (*h).arg_cnt = fun.arg_cnt as u32;
                     (*h).return_class = self.class(fun.ret.class, fun.ret.stars);
+                    (*h).src_link = self.cstr(&fun.src);
                     klib::hash::hash_add(h, table);
                     if let Some(f) = self.back.as_ref().and_then(|b| b.host.last_fun) {
                         f(h as u64);
@@ -359,6 +372,7 @@ impl Svc {
                         return;
                     }
                     (*h).data_addr = addr as *mut u8;
+                    (*h).src_link = self.cstr(&s.glbls[*g].src);
                     (*h).size = s.size(v.ty).wrapping_mul(v.count());
                     (*h).var_class = self.class(v.ty.class, v.ty.stars);
                     (*h).dim.total_cnt = v.count();

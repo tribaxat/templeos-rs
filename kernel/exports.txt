@@ -467,3 +467,35 @@ Break
 BreakLock
 BreakUnlock
 throw
+
+# Keyboard, mouse, PCI (api/desk.rs, ms.rs, pci.rs)
+GridInit
+MsUpdate
+MsSet
+KbdMsHndlr
+KbdMsgsQue
+KbdMsEvtTime
+KbdTypeMatic
+Char2KeyName
+ScanCode2KeyName
+PCIReadU8
+PCIReadU16
+PCIReadU32
+PCIWriteU8
+PCIWriteU16
+PCIWriteU32
+PCIClassFind
+
+# Files, links, jobs (api/desk.rs, api/dbg.rs)
+PutFileLink
+Dir
+DrvRep
+ToFileLine
+EdLite
+InFile
+JobQue
+SrcEdLink
+
+# Applications
+ProgressBarsRst
+Man

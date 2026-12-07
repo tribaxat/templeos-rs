@@ -715,6 +715,7 @@ impl Prs<'_> {
             link,
             body: None,
             size: 0,
+            src: self.src_link(),
         };
         // A function declared without a body in this task's table is filled in, so
         // code compiled against the declaration calls the definition (PrsStmt.HC:70-95).
@@ -779,10 +780,12 @@ impl Prs<'_> {
             var.dims = d.dims;
             var.fun = d.fun;
             var.size = elem.wrapping_mul(var.count());
+            let src = self.src_link();
             self.syms.glbls.push(Glbl {
                 var,
                 link: link.clone(),
                 init: None,
+                src,
             });
             let g = self.syms.glbls.len() - 1;
             self.syms.add(name, Sym::Glbl(g));

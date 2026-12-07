@@ -20,7 +20,9 @@ mod hc;
 mod job;
 mod kbd;
 mod mem;
+mod ms;
 mod paging;
+mod pci;
 mod ramdisk;
 mod serial;
 mod snd;
@@ -195,14 +197,16 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
         tables.mcfg.map(|m| m.base)
     );
     log!("ACPI: FADT {:x?}", tables.fadt);
-    // The keyboard's interrupt keeps the original's vector (`KInts.HC:216`, IRQ 1 at 0x21).
-    apic::init(madt, top, &[(1, 0x21)])?;
+    // The keyboard and the mouse keep the original's vectors (`KInts.HC:216`, IRQ 1 at
+    // 0x21, IRQ 12 at 0x2C).
+    apic::init(madt, top, &[(1, 0x21), (12, 0x2C)])?;
     timer::init(tables.hpet?, top)?;
     log!("tick started");
     if tables.fadt.is_some_and(|f| !f.i8042) {
         return Err("the machine has no PS/2 keyboard controller"); // USB keyboards are phase 8
     }
     kbd::init();
+    ms::init();
     Ok(())
 }
 
@@ -430,6 +434,14 @@ extern "sysv64" fn adam() -> ! {
     }
 
     api::desk_init();
+    task::spawn(
+        ms::install as *const () as usize as u64,
+        core::ptr::null_mut(),
+        b"Mouse Driver",
+        core::ptr::null_mut(),
+        0,
+        true,
+    );
     match hc::init() {
         Ok(()) => log!("compiler ready"),
         Err(e) => {
@@ -446,7 +458,10 @@ extern "sysv64" fn adam() -> ! {
     // What the window manager does once Adam runs (`Adam/WinMgr.HC:241,309,442`), and
     // Adam's own work as the server of `Adam()` jobs (`SrvTaskCont`, `KTask.HC:352`).
     loop {
-        kbd::poll();
+        // SAFETY: a read of a pointer that HolyC code sets.
+        if unsafe { (&raw const api::sys_winmgr_task).read() }.is_null() {
+            kbd::poll();
+        }
         task::task_kill_dying();
         job::jobs_hndlr(true, core::ptr::null_mut());
         task::sleep(10);

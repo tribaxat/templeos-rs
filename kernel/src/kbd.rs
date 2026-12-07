@@ -6,7 +6,7 @@
 //!
 //! Left out until their users exist: the mouse, the `<CTRL-ALT-...>` handlers, macro
 //! recording, and `JobsHndlr` inside `ScanMsg` (step 4.10).
-use crate::{console, cpu, mem, task, timer};
+use crate::{console, cpu, mem, ms, task, timer};
 use core::arch::x86_64::_rdtsc;
 use core::mem::{size_of, zeroed};
 use core::ptr::null_mut;
@@ -41,7 +41,7 @@ fn data() -> u8 {
 
 /// `KbdCmdSend` (`Keyboard.HC:22`): writes when the controller can take a byte, for at
 /// most an eighth of a second. The original throws on a time-out; its callers catch it.
-fn cmd_send(port: i64, val: u8) -> Result<(), ()> {
+pub(crate) fn cmd_send(port: i64, val: u8) -> Result<(), ()> {
     let end = timer::hpet_after(125_000);
     while timer::hpet() < end {
         if status() & 2 == 0 {
@@ -54,7 +54,7 @@ fn cmd_send(port: i64, val: u8) -> Result<(), ()> {
 }
 
 /// `KbdCmdRead` (`Keyboard.HC:34`).
-fn cmd_read() -> Result<u8, ()> {
+pub(crate) fn cmd_read() -> Result<u8, ()> {
     let end = timer::hpet_after(125_000);
     while timer::hpet() < end {
         if status() & 1 != 0 {
@@ -65,7 +65,7 @@ fn cmd_read() -> Result<u8, ()> {
 }
 
 /// `KbdCmdFlush` (`Keyboard.HC:43`): throws away what arrives in 30 ms.
-fn cmd_flush() {
+pub(crate) fn cmd_flush() {
     let end = timer::hpet_after(30_000);
     while timer::hpet() < end {
         data();
@@ -110,6 +110,7 @@ pub fn init() {
     }
     leds_set(0);
     cpu::set_handler(0x21, irq_kbd);
+    cpu::set_handler(0x2C, irq_ms);
 }
 
 /// `IRQKbd` (`Keyboard.HC:359`).
@@ -198,26 +199,102 @@ fn hndlr() {
     }
 }
 
-/// `KbdMsHndlr` and `KbdMsgsQue` (`Mouse.HC:313`, `Keyboard.HC:413`): decodes what the
-/// interrupt collected and sends the keys to the focus task. The window manager calls
-/// the two in the original; until Adam runs, the Adam task does. While no interrupt has
-/// been seen the controller is polled, so a byte that got stuck does not block the rest.
-pub fn poll() {
-    // SAFETY: the keyboard state is aligned by its wrapper; the focus task is validated
-    // by `task_msg`.
+/// `IRQMsHard` (`Mouse.HC:96`).
+fn irq_ms() {
+    // SAFETY: plain stores into the mouse record and the keyboard flags.
     unsafe {
-        let kbd = &raw const KBD.0;
-        while (*kbd).irqs_working == 0 && status() & 1 != 0 {
-            without_interrupts(pkt_read);
+        crate::api::ms_hard.irqs_working = 1;
+        if ms::install_in_progress() || !ms::installed() {
+            set_rst();
+            return;
         }
-        while without_interrupts(|| fifo_u8::cnt((*kbd).fifo2)) != 0 {
-            hndlr();
+    }
+    ms::pkt_read(data());
+}
+
+/// `kbd.rst`: the controller's state is unknown; the next `KbdMsHndlr` starts over.
+pub fn set_rst() {
+    // SAFETY: a plain store.
+    unsafe { KBD.0.rst = 1 };
+}
+
+/// `KbdMsRst` (`Mouse.HC:303`).
+pub fn ms_rst() {
+    cmd_flush();
+    // SAFETY: the FIFOs are emptied with interrupts off.
+    without_interrupts(|| unsafe {
+        let kbd = &raw mut KBD.0;
+        fifo_u8::flush((*kbd).fifo2);
+        fifo_i64::flush((*kbd).scan_code_fifo);
+        (*kbd).scan_code = 0;
+        (*kbd).rst = 0;
+    });
+    ms::flush();
+}
+
+/// Reads what the controller holds: a byte with the auxiliary bit is the mouse's.
+fn read_pending(kbd_too: bool, ms_too: bool) {
+    without_interrupts(|| {
+        while status() & 1 != 0 {
+            let aux = status() & 0x20 != 0;
+            match (aux, kbd_too, ms_too) {
+                (true, _, true) => ms::pkt_read(data()),
+                (false, true, _) => pkt_read(),
+                _ => break,
+            }
         }
+    });
+}
+
+/// `KbdMsHndlr` (`Mouse.HC:325`): decodes what the interrupts collected, polling the
+/// controller for a device whose interrupt has not been seen.
+pub fn ms_hndlr(poll_kbd: bool, poll_ms: bool) {
+    if ms::install_in_progress() {
+        task::yield_now();
+        return;
+    }
+    // SAFETY: the flags are plain data.
+    let (rst, kbd_irqs, ms_irqs) = unsafe {
+        (
+            KBD.0.rst != 0,
+            KBD.0.irqs_working != 0,
+            crate::api::ms_hard.irqs_working != 0,
+        )
+    };
+    if rst {
+        return ms_rst();
+    }
+    read_pending(
+        poll_kbd || !kbd_irqs,
+        (poll_ms || ms::installed()) && !ms_irqs,
+    );
+    // SAFETY: as above.
+    if unsafe { KBD.0.rst } != 0 {
+        return ms_rst();
+    }
+    // SAFETY: the FIFO is read with interrupts off.
+    while without_interrupts(|| unsafe { fifo_u8::cnt(KBD.0.fifo2) }) != 0 {
+        hndlr();
+    }
+    while ms::pending() {
+        if ms::installed() {
+            ms::hndlr();
+        } else {
+            ms_rst();
+        }
+    }
+}
+
+/// `KbdMsgsQue` (`Keyboard.HC:467`): sends the decoded keys to the focus task.
+pub fn msgs_que() -> i64 {
+    let mut code = MSG_NULL;
+    // SAFETY: the focus task is validated by `task_msg`; the FIFO is the task level's.
+    unsafe {
         let focus = (&raw const SYS_FOCUS_TASK).read();
         while !focus.is_null()
-            && let Some(sc) = fifo_i64::rem((*kbd).scan_code_fifo)
+            && let Some(sc) = fifo_i64::rem(KBD.0.scan_code_fifo)
         {
-            let code = if sc & SCF_KEY_UP != 0 {
+            code = if sc & SCF_KEY_UP != 0 {
                 MSG_KEY_UP
             } else {
                 MSG_KEY_DOWN
@@ -232,6 +309,14 @@ pub fn poll() {
             );
         }
     }
+    code
+}
+
+/// What the window manager does with the keyboard and the mouse; until it runs, the
+/// Adam task calls this (decision I16).
+pub fn poll() {
+    ms_hndlr(false, false);
+    msgs_que();
 }
 
 /// `TaskMsg` (`Job.HC:119`): puts a message in a task's queue and wakes the task. A
@@ -403,4 +488,18 @@ pub fn reset() -> ! {
     x86_64::instructions::interrupts::disable();
     let _ = cmd_send(KBD_CTRL, 0xFE);
     crate::cpu::halt()
+}
+
+/// `KbdTypeMatic` (`Keyboard.HC:86`): the repeat rate and delay of held keys.
+pub fn type_matic(delay: u8) {
+    let set = || {
+        cmd_send(KBD_CTRL, 0xA7)?; // disable the mouse
+        cmd_send(KBD_CTRL, 0xAE)?; // enable the keyboard
+        cmd_send(KBD_PORT, 0xF3)?;
+        cmd_send(KBD_PORT, delay)?;
+        cmd_send(KBD_CTRL, 0xA8) // enable the mouse
+    };
+    if without_interrupts(set).is_err() {
+        cmd_flush();
+    }
 }

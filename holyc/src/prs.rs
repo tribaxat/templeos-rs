@@ -250,6 +250,12 @@ impl<'a> Prs<'a> {
         Ok(())
     }
 
+    /// The current position as a source link, `FL:file,line` (KHashB.HC:160).
+    pub fn src_link(&self) -> Vec<u8> {
+        let (file, line) = self.lex.pos();
+        format!("FL:{file},{}", line.max(1)).into_bytes()
+    }
+
     pub fn error(&self, msg: String) -> Error {
         let (file, line) = self.lex.pos();
         Error {

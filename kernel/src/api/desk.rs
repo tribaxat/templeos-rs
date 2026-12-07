@@ -735,3 +735,487 @@ pub fn labels() -> [(&'static [u8], u64); 10] {
         (b"COREAP_16BIT_INIT_END", w(6)),
     ]
 }
+
+// Keyboard and mouse (SerialDev/Keyboard.HC, Mouse.HC)
+
+pub fn GridInit() {
+    crate::ms::grid_init()
+}
+
+pub fn MsUpdate(x: i64, y: i64, z: i64, l: bool, r: bool) {
+    crate::ms::update(x, y, z, l, r)
+}
+
+pub fn MsSet(x: i64, y: i64, z: i64, l: i64, r: i64) {
+    crate::ms::set(x, y, z, l, r)
+}
+
+pub fn KbdMsHndlr(poll_kbd: bool, poll_ms: bool) {
+    crate::kbd::ms_hndlr(poll_kbd, poll_ms)
+}
+
+pub fn KbdMsgsQue() -> i64 {
+    crate::kbd::msgs_que()
+}
+
+pub fn KbdMsEvtTime() -> i64 {
+    // SAFETY: plain reads of the two records.
+    unsafe {
+        let (m, k) = (ms_hard.timestamp, &raw const crate::kbd::KBD.0);
+        if m > (*k).timestamp {
+            m
+        } else {
+            (*k).new_key_timestamp
+        }
+    }
+}
+
+pub fn KbdTypeMatic(delay: u8) {
+    crate::kbd::type_matic(delay)
+}
+
+/// `Char2KeyName` (Keyboard.HC:201) into `out`.
+fn key_name(out: &mut alloc::vec::Vec<u8>, ch: i64, include_ctrl: bool) {
+    let name: &[u8] = match ch {
+        0x0A => b"ENTER",
+        0x08 => b"BACKSPACE",
+        0x09 => b"TAB",
+        0x1B => b"ESC",
+        0x1C => b"SHIFT_ESC",
+        0 | 29 | 30 => b"",
+        0x1F => b"SHIFT_SPACE",
+        0x20 => b"SPACE",
+        1..=0x1E => {
+            // The original leaves its buffer unset without "CTRL"; it is empty here.
+            if include_ctrl {
+                out.extend_from_slice(b"CTRL");
+            }
+            out.push((ch - 1) as u8 + b'a');
+            return;
+        }
+        // SAFETY: a bit of a 256-bit map.
+        _ if (0..256).contains(&ch)
+            && unsafe { bt(&raw const klib::str::CHAR_BMP_PRINTABLE, ch) } =>
+        {
+            out.push(ch as u8);
+            return;
+        }
+        _ => b"",
+    };
+    out.extend_from_slice(name);
+}
+
+pub fn Char2KeyName(ch: i64, include_ctrl: bool) -> *mut u8 {
+    let mut out = alloc::vec::Vec::new();
+    key_name(&mut out, ch, include_ctrl);
+    super::strs::new(&out)
+}
+
+pub fn ScanCode2KeyName(sc: i64) -> *mut u8 {
+    let mut out = alloc::vec::Vec::new();
+    for (flag, name) in [
+        (SCF_CTRL, &b"CTRL"[..]),
+        (SCF_ALT, b"ALT"),
+        (SCF_SHIFT, b"SHIFT"),
+    ] {
+        if sc & flag != 0 {
+            out.extend_from_slice(name);
+        }
+    }
+    let ch = klib::kbd::scan_code2char(sc & 255);
+    if ch != 0 {
+        key_name(&mut out, i64::from(ch), false);
+    } else {
+        let name: &[u8] = match sc & 255 {
+            SC_BACKSPACE => b"BACK",
+            SC_CAPS => b"CAPS",
+            SC_NUM => b"NUM",
+            SC_SCROLL => b"SCROLL",
+            SC_CURSOR_UP => b"UP",
+            SC_CURSOR_DOWN => b"DOWN",
+            SC_CURSOR_LEFT => b"LEFT",
+            SC_CURSOR_RIGHT => b"RIGHT",
+            SC_PAGE_UP => b"PAGE_UP",
+            SC_PAGE_DOWN => b"PAGE_DOWN",
+            SC_HOME => b"HOME",
+            SC_END => b"END",
+            SC_INS => b"INS",
+            SC_DELETE => b"DELETE",
+            SC_F1 => b"F1",
+            SC_F2 => b"F2",
+            SC_F3 => b"F3",
+            SC_F4 => b"F4",
+            SC_F5 => b"F5",
+            SC_F6 => b"F6",
+            SC_F7 => b"F7",
+            SC_F8 => b"F8",
+            SC_F9 => b"F9",
+            SC_F10 => b"F10",
+            SC_F11 => b"F11",
+            SC_F12 => b"F12",
+            SC_GUI => b"WINDOWS",
+            SC_PRTSCRN1 => b"PRTSCRN1",
+            SC_PRTSCRN2 => b"PRTSCRN2",
+            _ => b"",
+        };
+        out.extend_from_slice(name);
+    }
+    super::strs::new(&out)
+}
+
+// PCI (PCIBIOS.HC:163-288)
+
+pub fn PCIReadU8(bus: i64, dev: i64, fun: i64, rg: i64) -> u8 {
+    crate::pci::read(bus, dev, fun, rg) as u8
+}
+
+pub fn PCIReadU16(bus: i64, dev: i64, fun: i64, rg: i64) -> u16 {
+    crate::pci::read(bus, dev, fun, rg) as u16
+}
+
+pub fn PCIReadU32(bus: i64, dev: i64, fun: i64, rg: i64) -> u32 {
+    crate::pci::read(bus, dev, fun, rg)
+}
+
+pub fn PCIWriteU8(bus: i64, dev: i64, fun: i64, rg: i64, val: i64) {
+    crate::pci::write(bus, dev, fun, rg, val, 1)
+}
+
+pub fn PCIWriteU16(bus: i64, dev: i64, fun: i64, rg: i64, val: i64) {
+    crate::pci::write(bus, dev, fun, rg, val, 2)
+}
+
+pub fn PCIWriteU32(bus: i64, dev: i64, fun: i64, rg: i64, val: i64) {
+    crate::pci::write(bus, dev, fun, rg, val, 4)
+}
+
+/// The `n`th function whose class code is `class_code`, as `bus<<16+dev<<8+fun`, or -1.
+pub fn PCIClassFind(class_code: i64, mut n: i64) -> i64 {
+    for bus in 0..256 {
+        for dev in 0..32 {
+            for fun in 0..8 {
+                if PCIReadU16(bus, dev, fun, 0) == 0xFFFF {
+                    continue;
+                }
+                if (PCIReadU32(bus, dev, fun, 8) >> 8) as i64 == class_code & 0xFF_FFFF {
+                    if n == 0 {
+                        return bus << 16 | dev << 8 | fun;
+                    }
+                    n -= 1;
+                }
+            }
+        }
+    }
+    -1
+}
+
+// Files and links (BlkDev/DskDirA.HC:160-211, DskDirB.HC:102, DskDrv.HC:331, EdLite.HC,
+// Job.HC:474). The texts are the original's, byte for byte, through `Print`.
+
+/// `Print` with a format string of the original and its arguments.
+fn pr(fmt: &core::ffi::CStr, args: &[i64]) {
+    super::Print(fmt.as_ptr() as *mut u8, args.len() as i64, args.as_ptr());
+}
+
+pub fn PutFileLink(filename: *mut u8, full_name: *mut u8, line: i64, plain_text: bool) {
+    if filename.is_null() {
+        return;
+    }
+    let f = filename as i64;
+    if super::IsRaw() {
+        if line != 0 {
+            pr(c"%s,%04d", &[f, line]);
+        } else {
+            pr(c"%s", &[f]);
+        }
+        return;
+    }
+    let name = s(filename);
+    if name.first() == Some(&b'A') && name.get(2) == Some(&b':') {
+        let f3 = f + 3;
+        if line != 0 {
+            pr(c"$LK,\"%s,%04d\",A=\"AL:%s,%d\"$", &[f3, line, f3, line]);
+        } else {
+            pr(c"$LK,\"%s\",A=\"AI:%s\"$", &[f3, f3]);
+        }
+        return;
+    }
+    let made = if full_name.is_null() {
+        super::FileNameAbs(filename, 0)
+    } else {
+        null_mut()
+    };
+    let full = if full_name.is_null() { made } else { full_name } as i64;
+    match (plain_text, line != 0) {
+        (true, true) => pr(c"$LK,\"%s,%04d\",A=\"PL:%s,%d\"$", &[f, line, full, line]),
+        (true, false) => pr(c"$LK,\"%s\",A=\"PI:%s\"$", &[f, full]),
+        (false, true) => pr(c"$LK,\"%s,%04d\",A=\"FL:%s,%d\"$", &[f, line, full, line]),
+        (false, false) => pr(c"$LK,\"%s\",A=\"FI:%s\"$", &[f, full]),
+    }
+    mem::free(made);
+}
+
+/// `PutDirLink` (DskDirA.HC:197).
+fn put_dir_link(dirname: *mut u8, full_name: *mut u8) {
+    if super::IsRaw() {
+        return pr(c"%s", &[dirname as i64]);
+    }
+    let made = if full_name.is_null() {
+        super::DirNameAbs(dirname)
+    } else {
+        null_mut()
+    };
+    let full = if full_name.is_null() { made } else { full_name } as i64;
+    pr(
+        c"$MA,T=\"%s\",LM=\"Cd(\\\"%s\\\");Dir;\n\"$",
+        &[dirname as i64, full],
+    );
+    mem::free(made);
+}
+
+pub fn Dir(files_find_mask: *mut u8, full: bool) -> i64 {
+    let mut de = super::FilesFind(files_find_mask, 0);
+    let mut st = super::DirCur(null_mut(), null_mut());
+    let mut res = 0;
+    if st.is_null() {
+        super::strs::puts(b"Invalid Drive\n"); // PrintErr in the original
+        return 0;
+    }
+    if de.is_null() {
+        pr(c"No matching entries\n", &[]);
+        mem::free(st);
+        return 0;
+    }
+    // SAFETY: the list `FilesFind` returned, whose entries this function frees.
+    unsafe {
+        mem::free(st);
+        st = super::MAllocIdent((*de).full_name, null_mut());
+        super::StrLastRem(st, c"/".as_ptr() as *mut u8, null_mut());
+        if *st.add(2) == 0 {
+            st.add(2).write(b'/');
+            st.add(3).write(0);
+        }
+        let (mut csize, mut c) = (0xFFFFi64, 0xFFFFi64);
+        let mut d = de;
+        while !d.is_null() {
+            csize = csize.max((*d).size);
+            c = c.max((*d).clus);
+            d = (*d).next;
+        }
+        let bsr = |v: i64| 63 - v.leading_zeros() as i64;
+        let (csize, c) = (bsr(csize) / 4 + 1, bsr(c) / 4 + 1);
+        pr(
+            c"$MA,T=\"Directory\",LM=\"PopUpCd;Dir;\n\"$\x1fof\x1f%s\n",
+            &[st as i64],
+        );
+        let (size, blk) = (c"SIZE".as_ptr() as i64, c"BLK".as_ptr() as i64);
+        if full {
+            pr(
+                c"__DATE__\x1f__TIME__\x1f%*ts\x1f%*ts\n",
+                &[csize, size, c, blk],
+            );
+        } else {
+            pr(c"DATE_\x1fTIME_\x1f%*ts\n", &[csize, size]);
+        }
+        while !de.is_null() {
+            let next = (*de).next;
+            res += 1;
+            if full {
+                let t = (*de).datetime;
+                pr(
+                    c"%D\x1f%T\x1f%0*tX\x1f%0*tX ",
+                    &[t, t, csize, (*de).size, c, (*de).clus],
+                );
+            } else {
+                let mut ds: CDateStruct = zeroed();
+                super::Date2Struct(
+                    &mut ds,
+                    (*de).datetime + (&raw const super::local_time_offset).read(),
+                );
+                let f = |v: u8| i64::from(v);
+                pr(
+                    c"%02d/%02d\x1f%02d:%02d\x1f%0*tX ",
+                    &[
+                        f(ds.mon),
+                        f(ds.day_of_mon),
+                        f(ds.hour),
+                        f(ds.min),
+                        csize,
+                        (*de).size,
+                    ],
+                );
+            }
+            let name = (&raw mut (*de).name).cast::<u8>();
+            if i64::from((*de).attr) & RS_ATTR_DIR != 0 {
+                put_dir_link(name, (*de).full_name);
+            } else {
+                PutFileLink(name, (*de).full_name, 0, false);
+            }
+            pr(c"\n", &[]);
+            super::DirEntryDel(de);
+            de = next;
+        }
+        mem::free(st);
+    }
+    res
+}
+
+pub fn DrvRep() {
+    pr(c"\nDefined Drives:\n", &[]);
+    // SAFETY: the drive array of the RAM disk and its block devices.
+    unsafe {
+        let b = &raw const super::blkdev;
+        for i in 0..DRVS_NUM as usize {
+            let dv = (*b).drvs.add(i);
+            if (*b).drvs.is_null() || (*dv).dv_signature != DRV_SIGNATURE_VAL as u32 {
+                continue;
+            }
+            let bd = (*dv).bd;
+            let drv_let = super::Drv2Let(dv);
+            let ch = if (*dv).fs_type as i64 >> FStf_DISABLE & 1 != 0 {
+                b'-'
+            } else if drv_let == (*b).boot_drv_let {
+                b':'
+            } else {
+                b'+'
+            };
+            let attr = i64::from(super::DrvTextAttrGet(drv_let));
+            pr(
+                c"$FG,%d$$BG,%d$%C %-8Z %-10Z %04X %04X %02X\n",
+                &[
+                    attr & 15,
+                    attr >> 4,
+                    i64::from(drv_let),
+                    i64::from((*dv).fs_type) & FSG_TYPE_MASK,
+                    c"ST_DRV_TYPES".as_ptr() as i64,
+                    i64::from((*bd).r#type),
+                    c"ST_BLKDEV_TYPES".as_ptr() as i64,
+                    i64::from((*bd).base0),
+                    i64::from((*bd).base1),
+                    i64::from((*bd).unit),
+                ],
+            );
+            let _ = ch; // the original computes it and does not print it
+            if (*bd).r#type as i64 == BDT_ISO_FILE_READ || (*bd).r#type as i64 == BDT_ISO_FILE_WRITE
+            {
+                pr(c"\x1f\x1f\x1fFile=\"%s\"\n", &[(*bd).file_dsk_name as i64]);
+            }
+            let off = (*dv).drv_offset;
+            pr(
+                c"\x1f\x1f\x1f%016X-%016X\n$FG$$BG$",
+                &[off, off + (*dv).size - 1],
+            );
+        }
+        pr(c"Home Dir:\"%s\"\n", &[(*b).home_dir as i64]);
+    }
+}
+
+pub fn ToFileLine(fl_file_line: *mut u8, filename: *mut *mut u8, linenum: *mut i64) {
+    let text = s(fl_file_line);
+    let rest = text
+        .iter()
+        .position(|&c| c == b':')
+        .map_or(&[][..], |i| &text[i + 1..]);
+    let (name, num) = match rest.iter().rposition(|&c| c == b',') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, &[][..]),
+    };
+    let n = num
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .fold(0i64, |n, &d| n * 10 + i64::from(d - b'0'));
+    // SAFETY: the caller's two variables.
+    unsafe {
+        *filename = super::strs::new(name);
+        *linenum = n;
+    }
+}
+
+/// `EdLite` (EdLite.HC:58), the raw-screen editor of the debugger.
+// shortcut: not ported; it prints the file name and returns FALSE. It runs only in raw
+// mode, which the desktop leaves for the debugger of phase 5.
+pub fn EdLite(filename: *mut u8, _num: i64, _edf_dof_flags: i64) -> bool {
+    pr(c"EdLite: %s\n", &[filename as i64]);
+    false
+}
+
+pub fn InFile(filename: *mut u8) {
+    let name = super::ExtDft(filename, c"IN.Z".as_ptr() as *mut u8);
+    let fs = cpu::fs();
+    // SAFETY: the running task's drive and directory.
+    let (drv, dir) = unsafe {
+        (
+            i64::from(super::Drv2Let((*fs).cur_dv)),
+            (*fs).cur_dir as i64,
+        )
+    };
+    let fmt = c"Cd(\"%C:%s\");;#include \"%s\"";
+    super::InStr(fmt.as_ptr() as *mut u8, 3, [drv, dir, name as i64].as_ptr());
+    mem::free(name);
+}
+
+/// `JobQue` (MultiProc.HC:213): one core, so only core 0 takes jobs; its Seth task is
+/// Adam, whose loop runs them.
+#[allow(clippy::too_many_arguments)] // the header's arguments
+pub fn JobQue(
+    fp_addr: usize,
+    data: *mut u8,
+    target_cpu: i64,
+    flags: i64,
+    job_code: i64,
+    aux_str: *mut u8,
+    aux1: i64,
+    aux2: i64,
+) -> *mut CJob {
+    if !(0..super::mp_cnt_now()).contains(&target_cpu) {
+        task::throw(u64::from_le_bytes(*b"MultCore"));
+    }
+    let job = super::ACAlloc(size_of::<CJob>() as i64).cast::<CJob>();
+    // SAFETY: a fresh job, and the Seth task's job queue, locked as in the original.
+    unsafe {
+        if !aux_str.is_null() {
+            (*job).aux_str = super::AStrNew(aux_str);
+        }
+        (*job).job_code = job_code;
+        (*job).addr = fp_addr;
+        (*job).fun_arg = data;
+        (*job).flags = flags;
+        (*job).aux1 = aux1;
+        (*job).aux2 = aux2;
+        let seth = (*cpu::gs()).seth_task;
+        let ctrl = &raw mut (*seth).srv_ctrl;
+        (*job).ctrl = ctrl;
+        while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
+            task::yield_now();
+        }
+        without_interrupts(|| {
+            lbtr(&raw mut (*seth).task_flags, TASKf_AWAITING_MSG);
+            que_ins(job.cast::<CQue>(), (*ctrl).last_waiting.cast::<CQue>());
+        });
+        lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
+    }
+    job
+}
+
+pub fn ProgressBarsRst(path: *mut u8) {
+    crate::job::call_ext_str(b"ProgressBarsRegTf", &[path as i64]);
+    // SAFETY: plain data.
+    unsafe { (&raw mut super::sys_progresses).write(zeroed()) };
+}
+
+/// `Man` (FunSeg.HC:346): edits the source of a symbol, through Adam's `Ed`.
+pub fn Man(st: *mut u8, edf_dof_flags: i64) -> bool {
+    if super::IsRaw() {
+        // SAFETY: the running task's table chain.
+        let h = unsafe { klib::hash::hash_find(s(st), (*cpu::fs()).hash_table, HTG_SRC_SYM, 1) };
+        // SAFETY: an entry found above.
+        if h.is_null() || unsafe { (*h.cast::<CHashSrcSym>()).src_link }.is_null() {
+            return false;
+        }
+        return EdLite(st, 1, edf_dof_flags);
+    }
+    let link = super::strs::new(&[b"MN:", s(st)].concat());
+    let res = crate::job::call_ext_str(b"Ed", &[link as i64, edf_dof_flags]) as u8 != 0;
+    mem::free(link);
+    res
+}

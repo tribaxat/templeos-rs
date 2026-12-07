@@ -261,3 +261,71 @@ pub fn BreakUnlock(t: *mut CTask) -> bool {
 pub fn throw(ch: i64, _no_log: bool) {
     task::throw(ch as u64)
 }
+
+/// `FunSegFind` (FunSeg.HC:55) outside debug mode: the function or exported symbol of
+/// the running task's tables that starts closest below `addr`, at most 0xFFFF before it.
+fn fun_seg_find(addr: u64) -> Option<*mut CHashSrcSym> {
+    let (mut best, mut res, mut has_lower) = (0xFFFFu64, None, false);
+    // SAFETY: the running task's table chain; entries are read by their type bits.
+    unsafe {
+        let mut table = (*cpu::fs()).hash_table;
+        while !table.is_null() {
+            for i in 0..=(*table).mask as usize {
+                let mut h = *(*table).body.add(i);
+                while !h.is_null() {
+                    let t = i64::from((*h).r#type);
+                    let start = if t & HTT_FUN != 0 {
+                        let f = h.cast::<CHashFun>();
+                        let flags = (*f).flags;
+                        if flags >> Cf_EXTERN & 1 == 0 && flags >> Ff_INTERNAL & 1 == 0 {
+                            (*f).exe_addr as u64
+                        } else {
+                            0
+                        }
+                    } else if t & HTT_EXPORT_SYS_SYM != 0 {
+                        (*h.cast::<CHashExport>()).val as u64
+                    } else {
+                        0
+                    };
+                    let j = addr.wrapping_sub(start);
+                    if start != 0 && j <= best {
+                        let lower = s((*h).str).iter().any(u8::is_ascii_lowercase);
+                        let prefer = j < best
+                            || !has_lower
+                            || t & HTT_FUN != 0
+                                && res.is_some_and(|r: *mut CHashSrcSym| {
+                                    i64::from((*r).r#type) & HTT_EXPORT_SYS_SYM != 0
+                                });
+                        if prefer {
+                            (best, res, has_lower) = (j, Some(h.cast()), lower);
+                        }
+                    }
+                    h = (*h).next;
+                }
+            }
+            table = (*table).next;
+        }
+    }
+    res
+}
+
+/// `SrcEdLink` (FunSeg.HC:300): `FL:file,line` of the source of `addr`, from the
+/// `src_link` of its function. Line tables (`CDbgInfo`) are phase 5.
+pub fn SrcEdLink(addr: *mut u8, _cnt: i64, mem_task: *mut CTask) -> *mut u8 {
+    let Some(h) = fun_seg_find(addr as u64) else {
+        return null_mut();
+    };
+    // SAFETY: an entry found above; its link is a string or NULL.
+    let link = unsafe {
+        if i64::from((*h).r#type) & (HTT_FUN | HTT_EXPORT_SYS_SYM) == 0 {
+            return null_mut();
+        }
+        s((*h).src_link)
+    };
+    if link.is_empty() {
+        return null_mut();
+    }
+    let mut text = link.to_vec();
+    text.push(0);
+    super::StrNew(text.as_mut_ptr(), mem_task)
+}

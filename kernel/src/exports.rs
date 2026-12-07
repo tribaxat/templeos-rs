@@ -1824,6 +1824,149 @@ extern "C" fn throw(p: *const i64) -> i64 {
     api::throw(a(0) as i64, a(1) as u8 != 0);
     0
 }
+extern "C" fn GridInit(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::GridInit();
+    0
+}
+extern "C" fn MsUpdate(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MsUpdate(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as u8 != 0, a(4) as u8 != 0);
+    0
+}
+extern "C" fn MsSet(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MsSet(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn KbdMsHndlr(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdMsHndlr(a(0) as u8 != 0, a(1) as u8 != 0);
+    0
+}
+extern "C" fn KbdMsgsQue(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdMsgsQue() as i64
+}
+extern "C" fn KbdMsEvtTime(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdMsEvtTime() as i64
+}
+extern "C" fn KbdTypeMatic(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::KbdTypeMatic(a(0) as u8);
+    0
+}
+extern "C" fn Char2KeyName(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Char2KeyName(a(0) as i64, a(1) as u8 != 0) as i64
+}
+extern "C" fn ScanCode2KeyName(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ScanCode2KeyName(a(0) as i64) as i64
+}
+extern "C" fn PCIReadU8(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIReadU8(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn PCIReadU16(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIReadU16(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn PCIReadU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIReadU32(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64) as i64
+}
+extern "C" fn PCIWriteU8(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIWriteU8(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn PCIWriteU16(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIWriteU16(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn PCIWriteU32(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIWriteU32(a(0) as i64, a(1) as i64, a(2) as i64, a(3) as i64, a(4) as i64);
+    0
+}
+extern "C" fn PCIClassFind(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PCIClassFind(a(0) as i64, a(1) as i64) as i64
+}
+extern "C" fn PutFileLink(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::PutFileLink(a(0) as *mut u8, a(1) as *mut u8, a(2) as i64, a(3) as u8 != 0);
+    0
+}
+extern "C" fn Dir(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Dir(a(0) as *mut u8, a(1) as u8 != 0) as i64
+}
+extern "C" fn DrvRep(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::DrvRep();
+    0
+}
+extern "C" fn ToFileLine(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ToFileLine(a(0) as *mut u8, a(1) as *mut *mut u8, a(2) as *mut i64);
+    0
+}
+extern "C" fn EdLite(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::EdLite(a(0) as *mut u8, a(1) as i64, a(2) as i64) as i64
+}
+extern "C" fn InFile(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::InFile(a(0) as *mut u8);
+    0
+}
+extern "C" fn JobQue(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::JobQue(a(0) as usize, a(1) as *mut u8, a(2) as i64, a(3) as i64, a(4) as i64, a(5) as *mut u8, a(6) as i64, a(7) as i64) as i64
+}
+extern "C" fn SrcEdLink(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::SrcEdLink(a(0) as *mut u8, a(1) as i64, a(2) as *mut CTask) as i64
+}
+extern "C" fn ProgressBarsRst(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ProgressBarsRst(a(0) as *mut u8);
+    0
+}
+extern "C" fn Man(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::Man(a(0) as *mut u8, a(1) as i64) as i64
+}
 
 pub fn fun(name: &[u8]) -> Option<Fun> {
     Some(match name {
@@ -2174,6 +2317,32 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"BreakLock" => BreakLock,
         b"BreakUnlock" => BreakUnlock,
         b"throw" => throw,
+        b"GridInit" => GridInit,
+        b"MsUpdate" => MsUpdate,
+        b"MsSet" => MsSet,
+        b"KbdMsHndlr" => KbdMsHndlr,
+        b"KbdMsgsQue" => KbdMsgsQue,
+        b"KbdMsEvtTime" => KbdMsEvtTime,
+        b"KbdTypeMatic" => KbdTypeMatic,
+        b"Char2KeyName" => Char2KeyName,
+        b"ScanCode2KeyName" => ScanCode2KeyName,
+        b"PCIReadU8" => PCIReadU8,
+        b"PCIReadU16" => PCIReadU16,
+        b"PCIReadU32" => PCIReadU32,
+        b"PCIWriteU8" => PCIWriteU8,
+        b"PCIWriteU16" => PCIWriteU16,
+        b"PCIWriteU32" => PCIWriteU32,
+        b"PCIClassFind" => PCIClassFind,
+        b"PutFileLink" => PutFileLink,
+        b"Dir" => Dir,
+        b"DrvRep" => DrvRep,
+        b"ToFileLine" => ToFileLine,
+        b"EdLite" => EdLite,
+        b"InFile" => InFile,
+        b"JobQue" => JobQue,
+        b"SrcEdLink" => SrcEdLink,
+        b"ProgressBarsRst" => ProgressBarsRst,
+        b"Man" => Man,
         _ => return None,
     })
 }
