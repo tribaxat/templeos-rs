@@ -348,6 +348,9 @@ impl Svc {
                     (*h).arg_cnt = fun.arg_cnt as u32;
                     (*h).return_class = self.class(fun.ret.class, fun.ret.stars);
                     klib::hash::hash_add(h, table);
+                    if let Some(f) = self.back.as_ref().and_then(|b| b.host.last_fun) {
+                        f(h as u64);
+                    }
                 }
                 Sym::Glbl(g) => {
                     let v = &s.glbls[*g].var;

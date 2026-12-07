@@ -396,3 +396,11 @@ pub fn get_s(buf: &mut [u8]) -> usize {
         }
     }
 }
+
+/// `Reboot` (`KMain.HC:122`): the original pulses the reset line through port 0x92; the
+/// keyboard controller's reset command does the same on machines without that port.
+pub fn reset() -> ! {
+    x86_64::instructions::interrupts::disable();
+    let _ = cmd_send(KBD_CTRL, 0xFE);
+    crate::cpu::halt()
+}

@@ -359,6 +359,7 @@ pub fn exports(root: &Path, names: &[&str]) -> Result<String, String> {
                 writeln!(
                     wrappers,
                     "extern \"C\" fn {name}(p: *const i64) -> i64 {{\n    \
+                     crate::api::frame(p);\n    \
                      let a = |i: usize| unsafe {{ *p.add(i) }};\n    {body}\n}}"
                 )
                 .ok();

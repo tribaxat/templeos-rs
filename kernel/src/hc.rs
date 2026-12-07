@@ -70,7 +70,7 @@ fn cwd() -> String {
 }
 
 /// A compilation on the shared state.
-fn prs() -> Option<Prs<'static>> {
+pub fn prs() -> Option<Prs<'static>> {
     let (syms, back) = state()?;
     let mut p = Prs::new(Box::new(read), false);
     p.syms = syms.clone();
@@ -147,9 +147,13 @@ pub fn init() -> Result<(), String> {
         abort: 0,
         except: Some(task::hc_except()),
         answer: Some(crate::api::answer),
+        last_fun: Some(crate::api::last_fun),
     };
     let mut syms = Syms::new();
     syms.scope = Some(scope);
+    for (name, addr) in crate::api::labels() {
+        syms.add(name.to_vec(), holyc::sym::Sym::Export(addr));
+    }
     let ops = read("/Compiler/OpCodes.DD").unwrap_or_default();
     syms.load_opcodes(&ops).map_err(|e| String::from(e.msg))?;
     let back = Back::new(host).ok_or("no code heap for the compiler")?;

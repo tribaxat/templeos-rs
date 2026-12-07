@@ -5,17 +5,23 @@
 //! anything; as on the original, a bad one faults.
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod cmp;
+mod dbg;
+mod desk;
 mod dsk;
 mod jobs;
 mod lib;
 mod strs;
 
+pub use cmp::*;
+pub use dbg::*;
+pub use desk::*;
 pub use dsk::*;
 pub use jobs::*;
 pub use lib::*;
 pub use strs::*;
 
-use crate::{console, cpu, mem, task};
+use crate::{cpu, mem, task};
 use core::ptr::null_mut;
 use klib::hc::*;
 
@@ -114,29 +120,9 @@ fn adam_heap() -> *mut CTask {
     task::adam()
 }
 
-// Output. Key devices and documents take over in step F9.
-
-pub fn PutChars(ch: u64) {
-    ch.to_le_bytes()
-        .into_iter()
-        .take_while(|&c| c != 0)
-        .for_each(console::put_char);
-}
-
-/// One key to the output. Key devices take over in step F9.
-pub fn PutKey(ch: i64, _sc: i64) {
-    if ch != 0 {
-        console::put_char(ch as u8);
-    }
-}
-
 /// `DirCur` as the prompt shows it.
 fn dir_cur() -> alloc::vec::Vec<u8> {
     dsk::prompt_dir()
-}
-
-pub fn PutS(st: *mut u8) {
-    s(st).iter().copied().for_each(console::put_char);
 }
 
 // Heap (Kernel/Mem/MAllocFree.HC)

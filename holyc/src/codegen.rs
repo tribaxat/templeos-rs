@@ -546,7 +546,9 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn addressable(&self, e: &Expr) -> bool {
         match e {
-            Expr::Var(_) | Expr::Member(..) | Expr::Index(..) => true,
+            // An exported assembler label is a value, its address.
+            Expr::Var(n) => self.local(n).is_some() || self.export(n).is_none(),
+            Expr::Member(..) | Expr::Index(..) => true,
             Expr::Unary(op, _) => *op == c(b'*'),
             Expr::Cast(a, _) => self.addressable(a),
             _ => false,
@@ -690,6 +692,8 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn unary(&mut self, op: u16, a: &Expr) -> R<Ty> {
         match op {
             lex::TK_PLUS_PLUS | lex::TK_MINUS_MINUS => self.inc(a, op == lex::TK_PLUS_PLUS, false),
+            // `&` of a value that has no address is the value as a pointer (PrsExp.HC:153).
+            _ if op == c(b'&') && !self.addressable(a) => Ok(Self::ptr(self.value(a)?)),
             _ if op == c(b'&') => match self.obj(a)? {
                 Some(o) => {
                     self.e.lea(RAX, Self::rm(o.at));
@@ -2050,7 +2054,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         let gl = &self.s().glbls[g];
         let a = match &gl.link {
             Link::Normal => None,
-            Link::UExtern(n) | Link::UImport(n) => self.export(n).or_else(|| (self.b.host.data)(n)),
+            // A kernel in Rust exports its globals by their HolyC names, not by the
+            // assembler labels of `_extern` (KernelB.HH:52).
+            Link::UExtern(n) | Link::UImport(n) => self
+                .export(n)
+                .or_else(|| (self.b.host.data)(n))
+                .or_else(|| (self.b.host.data)(&gl.var.name)),
             _ => (self.b.host.data)(&gl.var.name),
         };
         let a = match a {

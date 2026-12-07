@@ -1,0 +1,440 @@
+//! The compiler as HolyC code drives it: `CmpCtrlNew`, `Lex` and the `Lex*` helpers,
+//! `ExeCmdLine`, `ExeFile` (Compiler/Lex.HC, LexLib.HC, PrsExp.HC, PrsLib.HC, CMain.HC,
+//! CMisc.HC, OptLib.HC, Kernel/KTask.HC:302).
+//!
+//! A `CCmpCtrl` that HolyC code holds is a real record of `KernelA.HH`, but the lexing is
+//! done by a `holyc::prs::Prs` kept beside it, found by the record's address. After each
+//! call the members HolyC code reads are written back: `token`, `cur_str`,
+//! `cur_str_len`, `cur_i64`, `cur_f64`, `hash_entry` and `lex_include_stk`. Before each
+//! call two are read: `htc.hash_table_lst` (NULL turns off define expansion) and the
+//! `CCF_USE_LAST_U16` flag (give the last character again).
+use super::strs::new;
+use super::{Free, s};
+use crate::{cpu, hc, job, mem};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::mem::zeroed;
+use core::ptr::null_mut;
+use holyc::exp::Val;
+use holyc::lex::Tok;
+use holyc::prs::Prs;
+use klib::hc::*;
+
+// SAFETY: all-zero bytes are a valid `CCmpGlbls`; Adam only reads it.
+pub static mut cmp: CCmpGlbls = unsafe { zeroed() };
+
+/// The parser of each `CCmpCtrl`, by the record's address.
+static mut CCS: BTreeMap<usize, Box<Prs<'static>>> = BTreeMap::new();
+
+fn ccs() -> &'static mut BTreeMap<usize, Box<Prs<'static>>> {
+    // SAFETY: tasks switch only inside HolyC code and no reference to the map itself is
+    // held across such a call. A parser lives in its own box, so a reference to it stays
+    // valid while HolyC code adds or removes other entries.
+    unsafe { (&raw mut CCS).as_mut().unwrap_unchecked() }
+}
+
+/// The parser of `cc`. A record that `CmpCtrlNew` did not make throws.
+fn prs<'a>(cc: *mut CCmpCtrl) -> &'a mut Prs<'static> {
+    match ccs().get_mut(&(cc as usize)) {
+        Some(p) => p,
+        None => crate::task::throw(u64::from_le_bytes(*b"Compiler")),
+    }
+}
+
+pub fn CmpCtrlNew(buf: *mut u8, flags: i64, filename: *mut u8) -> *mut CCmpCtrl {
+    let fs = cpu::fs();
+    let cc = super::CAlloc(size_of::<CCmpCtrl>() as i64, null_mut()).cast::<CCmpCtrl>();
+    let f = super::CAlloc(size_of::<CLexFile>() as i64, null_mut()).cast::<CLexFile>();
+    let name = if filename.is_null() {
+        new(b"/Tmp.DD")
+    } else {
+        super::FileNameAbs(filename, 0)
+    };
+    // SAFETY: fresh, zeroed records; `Fs` is the running task.
+    unsafe {
+        klib::que::que_init(cc);
+        (*cc).flags = flags;
+        (*cc).opts = 1 << OPTf_WARN_UNUSED_VAR | 1 << OPTf_WARN_HEADER_MISMATCH;
+        let table = (*fs).hash_table;
+        (*cc).htc.hash_mask = HTG_TYPE_MASK - HTT_IMPORT_SYS_SYM;
+        (*cc).htc.define_hash_table = table;
+        (*cc).htc.hash_table_lst = table;
+        (*cc).htc.glbl_hash_table = table;
+        (*cc).htc.local_hash_table = table;
+        (*cc).char_bmp_alpha_numeric = if flags & CCF_KEEP_AT_SIGN != 0 {
+            (&raw const klib::str::CHAR_BMP_ALPHA_NUMERIC_NO_AT)
+                .cast_mut()
+                .cast()
+        } else {
+            (&raw const klib::str::CHAR_BMP_ALPHA_NUMERIC)
+                .cast_mut()
+                .cast()
+        };
+        (*f).depth = -1;
+        (*f).full_name = name;
+        (*f).buf = buf;
+        (*f).buf_ptr = buf;
+        (*f).line_start = buf;
+        (*f).line_num = 1;
+        (*cc).lex_include_stk = f;
+        (*cc).cur_buf_ptr = buf;
+    }
+    let Some(mut p) = hc::prs() else {
+        crate::task::throw(u64::from_le_bytes(*b"Compiler"))
+    };
+    if p.open(&alloc::string::String::from_utf8_lossy(s(name)), s(buf))
+        .is_err()
+    {
+        crate::task::throw(u64::from_le_bytes(*b"Compiler"));
+    }
+    if flags & CCF_PMT != 0 {
+        p.more = Some(Box::new(|| Some(super::cmd_line_pmt())));
+    }
+    ccs().insert(cc as usize, Box::new(p));
+    cc
+}
+
+pub fn CmpCtrlDel(cc: *mut CCmpCtrl) {
+    // The parser is dropped here, outside HolyC code.
+    drop(ccs().remove(&(cc as usize)));
+    // SAFETY: a record made by `CmpCtrlNew`.
+    unsafe {
+        let f = (*cc).lex_include_stk;
+        if !f.is_null() {
+            if (*cc).flags & CCF_DONT_FREE_BUF == 0 && (*f).flags & LFSF_DOC == 0 {
+                Free((*f).buf);
+            }
+            Free((*f).full_name);
+            Free(f.cast());
+        }
+        Free((*cc).cur_str);
+        Free((*cc).dollar_buf);
+        Free(cc.cast());
+    }
+}
+
+pub fn CmpCtrlSize(cc: *mut CCmpCtrl) -> i64 {
+    // SAFETY: a record made by `CmpCtrlNew`.
+    unsafe {
+        let f = (*cc).lex_include_stk;
+        let mut res = super::MSize2((*cc).cur_str) + super::MSize2(cc.cast());
+        if !f.is_null() {
+            res += super::MSize2((*f).full_name) + super::MSize2(f.cast());
+            if (*cc).flags & CCF_DONT_FREE_BUF == 0 {
+                res += super::MSize2((*f).buf);
+            }
+        }
+        res
+    }
+}
+
+/// Prints a lexer or parser error at the position of `p` and throws `'Compiler'`.
+fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
+    let p = prs(cc);
+    let (file, line) = p.lex.pos();
+    super::strs::print_err(msg, b"", b"");
+    let mut at = alloc::format!(" {file},{line}\n").into_bytes();
+    at.push(0);
+    super::PutS(at.as_mut_ptr());
+    // SAFETY: a record made by `CmpCtrlNew`.
+    unsafe { (*cc).error_cnt += 1 };
+    job::compile_error_quiet()
+}
+
+/// Gives back the last character when HolyC code set `CCF_USE_LAST_U16`, and reads
+/// whether defines expand.
+fn sync_in(cc: *mut CCmpCtrl) -> &'static mut Prs<'static> {
+    let p = prs(cc);
+    // SAFETY: a record made by `CmpCtrlNew`.
+    unsafe {
+        if (*cc).flags & CCF_USE_LAST_U16 != 0 {
+            (*cc).flags &= !CCF_USE_LAST_U16;
+            p.lex.unget((*cc).last_U16 as u8);
+        }
+        p.set_defines(!(*cc).htc.hash_table_lst.is_null());
+    }
+    p
+}
+
+/// Writes the current token into the record.
+fn sync_out(cc: *mut CCmpCtrl, tok: &Tok) -> i64 {
+    // SAFETY: a record made by `CmpCtrlNew`; `Fs` is the running task.
+    unsafe {
+        let str_tok = |cc: *mut CCmpCtrl, text: &[u8]| {
+            Free((*cc).cur_str);
+            (*cc).cur_str = new(text);
+            (*cc).cur_str_len = text.len() as i64 + 1;
+        };
+        (*cc).hash_entry = null_mut();
+        (*cc).token = match tok {
+            Tok::Eof => 0,
+            Tok::Ident(n) => {
+                str_tok(cc, n);
+                let table = (*cc).htc.hash_table_lst;
+                if !table.is_null() {
+                    let mask = (*cc).htc.hash_mask;
+                    (*cc).hash_entry = klib::hash::hash_find(n, table, mask, 1).cast();
+                }
+                TK_IDENT
+            }
+            Tok::Str(v) => {
+                str_tok(cc, v);
+                TK_STR
+            }
+            Tok::I64(i) => {
+                (*cc).cur_i64 = *i;
+                TK_I64
+            }
+            Tok::Char(c) => {
+                (*cc).cur_i64 = *c as i64;
+                TK_CHAR_CONST
+            }
+            Tok::F64(f) => {
+                (*cc).cur_f64 = *f;
+                TK_F64
+            }
+            Tok::Op(c) => *c as i64,
+            Tok::InsBin(n) => {
+                (*cc).cur_i64 = *n as i64;
+                TK_INS_BIN
+            }
+            Tok::InsBinSize(n) => {
+                (*cc).cur_i64 = *n as i64;
+                TK_INS_BIN_SIZE
+            }
+        };
+        (*cc).token
+    }
+}
+
+pub fn Lex(cc: *mut CCmpCtrl) -> i64 {
+    let p = sync_in(cc);
+    if let Err(e) = p.advance() {
+        except(cc, e.msg.as_bytes());
+    }
+    sync_out(cc, &p.tok.clone())
+}
+
+pub fn LexGetChar(cc: *mut CCmpCtrl) -> i64 {
+    let c = sync_in(cc).lex.getc();
+    // SAFETY: a record made by `CmpCtrlNew`.
+    unsafe { (*cc).last_U16 = c as i64 };
+    c as i64
+}
+
+/// `_len` is declared `I64` and used as a pointer.
+pub fn LexFirstRem(cc: *mut CCmpCtrl, marker: *mut u8, len: i64) -> *mut u8 {
+    let len = len as *mut i64;
+    let marker = s(marker);
+    let mut text = Vec::new();
+    loop {
+        let c = LexGetChar(cc) as u8;
+        if c == 0 || marker.contains(&c) {
+            if c != 0 {
+                // SAFETY: a record made by `CmpCtrlNew`.
+                unsafe { (*cc).flags |= CCF_USE_LAST_U16 };
+            }
+            break;
+        }
+        text.push(c);
+    }
+    if !len.is_null() {
+        // SAFETY: the caller's variable.
+        unsafe { len.write_unaligned(text.len() as i64) };
+    }
+    new(&text)
+}
+
+pub fn LexExtStr(cc: *mut CCmpCtrl, size: *mut i64, lex_next: bool) -> *mut u8 {
+    // SAFETY: a record made by `CmpCtrlNew`; its strings are heap blocks.
+    unsafe {
+        let mut text = s((*cc).cur_str).to_vec();
+        while (*cc).token == TK_STR {
+            if !lex_next && LexGetChar(cc) != b'\\' as i64 {
+                (*cc).flags |= CCF_USE_LAST_U16;
+                break;
+            }
+            if Lex(cc) == TK_STR {
+                text.extend_from_slice(s((*cc).cur_str));
+            }
+        }
+        if !size.is_null() {
+            size.write_unaligned(text.len() as i64 + 1);
+        }
+        new(&text)
+    }
+}
+
+pub fn LexExcept(cc: *mut CCmpCtrl, msg: *mut u8) {
+    except(cc, s(msg))
+}
+
+pub fn PrsKeyWord(cc: *mut CCmpCtrl) -> i64 {
+    prs(cc).keyword().map_or(-1, i64::from)
+}
+
+/// `LexExpression2Bin` and the call: the value and whether it is `F64`.
+fn expression(cc: *mut CCmpCtrl) -> Val {
+    let p = sync_in(cc);
+    let v = match p.lex_expression() {
+        Ok(v) => v,
+        Err(e) => except(cc, e.msg.as_bytes()),
+    };
+    sync_out(cc, &prs(cc).tok.clone());
+    v
+}
+
+pub fn LexExpression(cc: *mut CCmpCtrl) -> i64 {
+    match expression(cc) {
+        Val::I(i) => i,
+        Val::F(f) => f.to_bits() as i64,
+    }
+}
+
+pub fn LexExpressionI64(cc: *mut CCmpCtrl) -> i64 {
+    match expression(cc) {
+        Val::I(i) => i,
+        Val::F(f) => f as i64,
+    }
+}
+
+pub fn LexExpressionF64(cc: *mut CCmpCtrl) -> f64 {
+    match expression(cc) {
+        Val::I(i) => i as f64,
+        Val::F(f) => f,
+    }
+}
+
+fn point(cc: *mut CCmpCtrl, n: usize) -> [i32; 3] {
+    let mut v = [0; 3];
+    // SAFETY: a record made by `CmpCtrlNew`.
+    let tok = || unsafe { (*cc).token };
+    if tok() != b'(' as i64 {
+        except(cc, b"Expecting '(' at ");
+    }
+    Lex(cc);
+    for (i, x) in v.iter_mut().enumerate().take(n) {
+        *x = LexExpressionI64(cc) as i32;
+        let (want, msg): (u8, &[u8]) = if i + 1 < n {
+            (b',', b"Expecting ',' at ")
+        } else {
+            (b')', b"Expecting ')' at ")
+        };
+        if tok() != want as i64 {
+            except(cc, msg);
+        }
+        Lex(cc);
+    }
+    v
+}
+
+pub fn LexD2I32(cc: *mut CCmpCtrl, p: *mut CD2I32) -> *mut CD2I32 {
+    let [x, y, _] = point(cc, 2);
+    // SAFETY: the caller's point.
+    unsafe {
+        (*p).x = x;
+        (*p).y = y;
+    }
+    p
+}
+
+pub fn LexD3I32(cc: *mut CCmpCtrl, p: *mut CD3I32) -> *mut CD3I32 {
+    let [x, y, z] = point(cc, 3);
+    // SAFETY: the caller's point.
+    unsafe {
+        (*p).x = x;
+        (*p).y = y;
+        (*p).z = z;
+    }
+    p
+}
+
+/// `LexAttachDoc` (Lex.HC:325): lexes the text of a document from here on. The text
+/// is what `DocSave` stores, which the lexer reads as it reads a `.HC` file.
+// shortcut: `tmpf->cur_entry` does not follow the lexer, so `EdRI` (DocCodeTools.HC) sees
+// no entries; it needs the lexer to walk `CDocEntry` lists as the original does.
+pub fn LexAttachDoc(
+    cc: *mut CCmpCtrl,
+    _tmpf: *mut CLexFile,
+    doc: *mut CDoc,
+    abs_filename: *mut u8,
+    _doc_e: *mut CDocEntry,
+    _col: i64,
+) {
+    let mut size = 0i64;
+    let buf = if doc.is_null() {
+        super::FileRead(abs_filename, &mut size, null_mut())
+    } else {
+        job::call_ext_str(b"DocSave", &[doc as i64, &raw mut size as i64]) as *mut u8
+    };
+    let text = if buf.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: `DocSave` and `FileRead` return a block of `size` bytes.
+        unsafe { core::slice::from_raw_parts(buf, size.max(0) as usize) }
+    };
+    // SAFETY: a record made by `CmpCtrlNew`.
+    let name = unsafe { s((*(*cc).lex_include_stk).full_name).to_vec() };
+    let r = prs(cc).open(&alloc::string::String::from_utf8_lossy(&name), text);
+    mem::free(buf);
+    if r.is_err() {
+        except(cc, b"Bad document at ");
+    }
+}
+
+pub fn ExeCmdLine(cc: *mut CCmpCtrl) -> i64 {
+    // SAFETY: a record made by `CmpCtrlNew`.
+    let exe_blk = unsafe { (*cc).flags } & CCF_EXE_BLK != 0;
+    let p = sync_in(cc);
+    match p.exe_cmd_line(exe_blk) {
+        Ok(v) => {
+            sync_out(cc, &prs(cc).tok.clone());
+            v
+        }
+        Err(e) => except(cc, e.msg.as_bytes()),
+    }
+}
+
+pub fn ExeFile(name: *mut u8, _ccf_flags: i64) -> i64 {
+    let mut text = b"#include \"".to_vec();
+    text.extend_from_slice(s(name));
+    text.extend_from_slice(b"\";");
+    job::exe(&text)
+}
+
+/// `LastFun` (CMisc.HC:12): calls the function the running task defined last.
+pub fn LastFun(argc: i64, argv: *mut i64) -> i64 {
+    // SAFETY: `Fs` is the running task; `last_fun` is a record the compiler published.
+    let f = unsafe { (*cpu::fs()).last_fun };
+    // SAFETY: as above.
+    if f.is_null() || unsafe { (*f).exe_addr }.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller passes `argc` arguments for the function.
+    unsafe {
+        let args = core::slice::from_raw_parts(argv, argc.max(0) as usize);
+        crate::task::call((*f).exe_addr as u64, args)
+    }
+}
+
+pub fn RunFile(name: *mut u8, ccf_flags: i64, argc: i64, argv: *const i64) -> i64 {
+    ExeFile(name, ccf_flags);
+    LastFun(argc, argv.cast_mut())
+}
+
+/// The compiler published a function record into the running task's table.
+pub fn last_fun(h: u64) {
+    // SAFETY: `Fs` is the running task.
+    unsafe { (*cpu::fs()).last_fun = h as *mut CHashFun };
+}
+
+pub fn OptClassFwd(mut c: *mut CHashClass) -> *mut CHashClass {
+    // SAFETY: a class record and its forward chain.
+    unsafe {
+        while !(*c).fwd_class.is_null() {
+            c = (*c).fwd_class;
+        }
+    }
+    c
+}

@@ -4,9 +4,13 @@
 # under kernel/src/api. A line "name = place" gives the Rust place of a global that is
 # not a static called "name" in api.
 
-# Output
+# Output and key devices
 PutChars
 PutS
+PutKey
+KeyDescSet
+KeyDevAdd
+CtrlAltCBSet
 Print
 PrintErr
 PrintWarn
@@ -309,7 +313,6 @@ BirthWait
 DeathWait
 TaskKillDying
 TaskRstAwaitingMsg
-PutKey
 
 # Global variables
 blkdev
@@ -378,3 +381,89 @@ char_bmp_printable = klib::str::CHAR_BMP_PRINTABLE
 char_bmp_displayable = klib::str::CHAR_BMP_DISPLAYABLE
 char_bmp_safe_dollar = klib::str::CHAR_BMP_SAFE_DOLLAR
 char_bmp_non_eol = klib::str::CHAR_BMP_NON_EOL
+
+# What the desktop needs (api/desk.rs)
+HashPublic
+HashDefineLstAdd
+HashEntrySize
+HashTableSize2
+TaskQueIns
+TaskQueRem
+TaskDerivedValsUpdate
+WinDerivedValsUpdate
+WinInside
+VGAFlush
+Raw
+Silent
+tS
+Busy
+TimeCal
+EndianI64
+Blink
+Reboot
+Ona2Freq
+Freq2Ona
+Snd
+SndRst
+Beep
+YorN
+PressAKey
+AreYouSure
+Color2Str
+Str2ColorU32
+sys_macro_head
+sys_macro_task
+sys_clip_doc
+sys_task_being_scrn_updated
+sys_os_version
+ac
+acd
+dbg
+keydev
+ms
+ms_last
+ms_grid
+ms_hard
+ms_hard_last
+scrncast
+fp_update_ctrls
+fp_doc_put
+fp_set_std_palette
+
+# The compiler as HolyC code drives it (api/cmp.rs)
+CmpCtrlNew
+CmpCtrlDel
+CmpCtrlSize
+Lex
+LexGetChar
+LexFirstRem
+LexExtStr
+LexExcept
+PrsKeyWord
+LexExpression
+LexExpressionI64
+LexExpressionF64
+LexD2I32
+LexD3I32
+LexAttachDoc
+ExeCmdLine
+ExeFile
+RunFile
+LastFun
+OptClassFwd
+cmp
+
+# Without the debugger (api/dbg.rs)
+Caller
+TaskCaller
+ChkPtr
+UnusedStk
+TaskRegAddr
+RawPrint
+D
+Panic
+Dbg
+Break
+BreakLock
+BreakUnlock
+throw

@@ -738,6 +738,19 @@ pub fn sleep(ms: i64) {
 }
 
 /// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
+/// Makes `task`, which is not running, continue at `f` on its own stack, as
+/// `task->rip=&Break` does (`KExcept.HC:146`). The stack is aligned as at a call.
+pub fn redirect(task: *mut CTask, f: extern "sysv64" fn() -> !) {
+    // SAFETY: a task that is not running; its saved stack pointer is in its stack.
+    without_interrupts(|| unsafe {
+        let rsp = ((*task).rsp as u64 & !15) as *mut u64;
+        let rsp = rsp.sub(1);
+        rsp.write(task_return as unsafe extern "sysv64" fn() -> ! as usize as u64);
+        (*task).rsp = rsp as i64;
+        (*task).rip = f as usize as i64;
+    })
+}
+
 pub extern "sysv64" fn exit() -> ! {
     interrupts::disable();
     // SAFETY: `Fs` is the running task; `task_end_now` gives up this stack.

@@ -23,6 +23,7 @@ mod mem;
 mod paging;
 mod ramdisk;
 mod serial;
+mod snd;
 mod task;
 mod timer;
 
@@ -428,6 +429,7 @@ extern "sysv64" fn adam() -> ! {
         task::yield_now();
     }
 
+    api::desk_init();
     match hc::init() {
         Ok(()) => log!("compiler ready"),
         Err(e) => {

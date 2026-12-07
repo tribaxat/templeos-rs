@@ -265,6 +265,11 @@ pub fn exe(text: &[u8]) -> i64 {
 /// Prints a compile error and throws `'Compiler'` (`LexExcept`, `Compiler/CExcept.HC:32`).
 pub fn compile_error(e: &holyc::prs::Error) -> ! {
     print!("{}:{}: {}\n", e.file, e.line, e.msg);
+    compile_error_quiet()
+}
+
+/// Throws `'Compiler'` once the error is printed.
+pub fn compile_error_quiet() -> ! {
     task::throw(u64::from_le_bytes(*b"Compiler"))
 }
 
