@@ -37,6 +37,23 @@ pub fn adam_heaps() -> (*mut CHeapCtrl, *mut CHeapCtrl) {
     })
 }
 
+unsafe extern "C" {
+    /// The start of the kernel's PE image, defined by the linker.
+    static __ImageBase: u8;
+}
+
+/// The kernel's loaded image: its start and end (`SizeOfImage` of the PE header, 80 bytes
+/// into the NT headers that `e_lfanew` at 0x3C points to).
+pub fn image() -> (u64, u64) {
+    // SAFETY: the firmware loaded the whole image, headers included.
+    unsafe {
+        let base = &raw const __ImageBase;
+        let nt = base.add(base.add(0x3C).cast::<u32>().read_unaligned() as usize);
+        let size = nt.add(80).cast::<u32>().read_unaligned();
+        (base as u64, base as u64 + u64::from(size))
+    }
+}
+
 /// Gives all conventional memory above 1 MB to the pools and makes Adam's heaps.
 pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     // The code heap limit of `BlkPool.HC:37-42`.
@@ -48,6 +65,10 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     } else {
         2 * GB
     };
+    // Code also reaches the kernel's statics with RIP-relative operands, from HolyC
+    // `asm {}` blocks too (`Adam/Gr/GrAsm.HC:12`), so it stays within 2 GB of the image's
+    // end. Memory below that floor goes to the data pool.
+    let floor = image().1.saturating_sub(2 * GB - 16 * MB).max(MB);
     let pags = |lo: u64, hi: u64| ((hi - lo) >> MEM_PAG_BITS) as i64;
     let (code, hc) = (&raw mut CODE_BP, &raw mut ADAM_HC);
     let mut data: *mut CBlkPool = null_mut();
@@ -75,22 +96,24 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
         // the memory map have other types, and `paging` took its tables out of the map.
         // The identity map covers all of it.
         unsafe {
-            if lo < hi.min(limit) {
-                heap::blk_pool_add(code, lo as *mut CMemBlk, pags(lo, hi.min(limit)));
+            let (clo, chi) = (lo.max(floor), hi.min(limit));
+            if clo < chi {
+                heap::blk_pool_add(code, clo as *mut CMemBlk, pags(clo, chi));
             }
-            let lo = lo.max(limit);
-            if lo < hi && data.is_null() && hi - lo >= MB {
-                data = lo as *mut CBlkPool;
-                heap::blk_pool_init(data, pags(lo, hi));
-            } else if lo < hi && !data.is_null() {
-                heap::blk_pool_add(data, lo as *mut CMemBlk, pags(lo, hi));
+            for (lo, hi) in [(lo, hi.min(floor)), (lo.max(limit), hi)] {
+                if lo < hi && data.is_null() && hi - lo >= MB {
+                    data = lo as *mut CBlkPool;
+                    heap::blk_pool_init(data, pags(lo, hi));
+                } else if lo < hi && !data.is_null() {
+                    heap::blk_pool_add(data, lo as *mut CMemBlk, pags(lo, hi));
+                }
             }
         }
     }
     // SAFETY: runs once on the boot core with interrupts off; the pools were set up above.
     unsafe {
         if (*code).alloced_u8s == 0 {
-            return Err("no usable memory above 1 MB");
+            return Err("no memory for the code pool below 2 GB and near the kernel");
         }
         heap::heap_ctrl_init(hc, null_mut(), code); // `task::init` names the task
         let mut data_hc = hc;

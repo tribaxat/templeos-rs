@@ -2436,6 +2436,7 @@ pub fn data(name: &[u8]) -> Option<u64> {
             b"fp_doc_put" => &raw const api::fp_doc_put as u64,
             b"fp_set_std_palette" => &raw const api::fp_set_std_palette as u64,
             b"cmp" => &raw const api::cmp as u64,
+            b"sys_ctrl_alt_flags" => &raw const api::sys_ctrl_alt_flags as u64,
             _ => return None,
         }
     })
@@ -2526,3 +2527,4 @@ const _: () = assert!(size(unsafe { &raw const api::fp_update_ctrls }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::fp_doc_put }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::fp_set_std_palette }) == 8);
 const _: () = assert!(size(unsafe { &raw const api::cmp }) == 536);
+const _: () = assert!(size(unsafe { &raw const api::sys_ctrl_alt_flags }) == 8);

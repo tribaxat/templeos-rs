@@ -186,29 +186,29 @@ pub fn Dbg(msg: *mut u8, msg_num: i64) {
     Panic(msg, msg_num, false)
 }
 
-/// `DrvsRelease` and `BlkDevsRelease` (DskDrv.HC:27, DskBlkDev.HC:114): the locks the
-/// running task holds.
-pub fn drvs_release() {
-    let fs = cpu::fs();
+/// `DrvsRelease` and `BlkDevsRelease` (DskDrv.HC:27, DskBlkDev.HC:114): the locks `t`
+/// holds. `TaskEnd` calls this with interrupts off, so it unlocks without the `Yield` of
+/// `DrvUnlock`; the RAM disk needs no reset (`rst`).
+pub fn drvs_release(t: *mut CTask) {
     // SAFETY: the drive and device arrays that `ramdisk::init` allocated, or NULL.
     unsafe {
         let b = &raw const blkdev;
-        for i in 0..DRVS_NUM as usize {
-            let dv = (*b).drvs.add(i);
-            if !(*b).drvs.is_null()
-                && (*dv).owning_task == fs
-                && (*dv).dv_signature == DRV_SIGNATURE_VAL as u32
-            {
-                super::DrvUnlock(dv, true);
+        if !(*b).drvs.is_null() {
+            for i in 0..DRVS_NUM as usize {
+                let dv = (*b).drvs.add(i);
+                if (*dv).owning_task == t && (*dv).dv_signature == DRV_SIGNATURE_VAL as u32 {
+                    (*dv).owning_task = null_mut();
+                    lbtr(&raw mut (*dv).locked_flags, DVlf_LOCKED);
+                }
             }
         }
-        for i in 0..BLKDEVS_NUM as usize {
-            let bd = (*b).blkdevs.add(i);
-            if !(*b).blkdevs.is_null()
-                && (*bd).owning_task == fs
-                && (*bd).bd_signature == BD_SIGNATURE_VAL as u32
-            {
-                super::BlkDevUnlock(bd, true);
+        if !(*b).blkdevs.is_null() {
+            for i in 0..BLKDEVS_NUM as usize {
+                let bd = (*b).blkdevs.add(i);
+                if (*bd).owning_task == t && (*bd).bd_signature == BD_SIGNATURE_VAL as u32 {
+                    (*bd).owning_task = null_mut();
+                    lbtr(&raw mut (*bd).locked_flags, BDlf_LOCKED);
+                }
             }
         }
     }
@@ -225,13 +225,13 @@ pub fn Break() {
         (*fs).wake_jiffy = 0;
     }
     task::task_rst_awaiting_msg(fs);
-    drvs_release();
+    drvs_release(fs);
     super::FlushMsgs(null_mut());
     task::throw(u64::from_le_bytes(*b"Break\0\0\0"))
 }
 
 /// Where a task that a `BreakUnlock` of another task found a pending break resumes.
-extern "sysv64" fn break_entry() -> ! {
+pub extern "sysv64" fn break_entry() -> ! {
     Break();
     task::exit()
 }

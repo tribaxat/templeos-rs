@@ -144,6 +144,9 @@ task_yield:
 
 // RESTORE_RSI_TASK (Sched.HC:166): runs the first ready task from rsi on.
 restore_rsi_task:
+    test qword ptr [rip + {ctrl_alt_flags}], {CTRL_ALT_ANY}
+    jnz handle_ctrl_alt
+restore_rsi_task2:
     bt qword ptr [rsi + {task_flags}], {KILL_TASK}
     jc end_rsi_task
     test qword ptr [rsi + {task_flags}], {WAITING}
@@ -170,6 +173,15 @@ restore_seth_task_if_ready:
     mov rsi, gs:[{seth_task}]
     jmp restore_rsi_task
 9:  ret
+
+// HANDLE_SYSF_KEY_EVENT (Sched.HC:211): a <CTRL-ALT> key asked the scheduler for
+// something. The task in rsi was saved, so the registers are free.
+handle_ctrl_alt:
+    and rsp, -16
+    mov rdi, rsi
+    call {ctrl_alt}
+    mov rsi, rax
+    jmp restore_rsi_task2
 
 // Where a task's entry function returns to. The return leaves the stack 8 bytes off what
 // Rust expects at a function's start.
@@ -426,6 +438,9 @@ hc_call:
     tick = sym timer::tick,
     exit = sym exit,
     task_end = sym task_end,
+    ctrl_alt = sym ctrl_alt,
+    ctrl_alt_flags = sym crate::api::sys_ctrl_alt_flags,
+    CTRL_ALT_ANY = const 1 << CTRL_ALT_DEL | 1 << CTRL_ALT_TAB | 1 << CTRL_ALT_X | 1 << CTRL_ALT_C,
     try_new = sym try_new,
     sys_untry = sym sys_untry,
     throw = sym throw_sysv,
@@ -813,6 +828,10 @@ extern "sysv64" fn task_end() -> *mut CTask {
     let task = cpu::fs();
     // SAFETY: `Fs` is a valid task and its rings are well formed; interrupts are off.
     unsafe {
+        if task == (&raw const crate::api::sys_task_being_scrn_updated).read() {
+            lbts(&raw mut (*task).task_flags, TASKf_KILL_TASK);
+            return (*task).next_task;
+        }
         if (*task).task_end_cb != 0 {
             (*task).wake_jiffy = 0;
             lbtr(&raw mut (*task).task_flags, TASKf_KILL_TASK);
@@ -828,6 +847,7 @@ extern "sysv64" fn task_end() -> *mut CTask {
             kill(parent, false);
             return parent;
         }
+        crate::api::drvs_release(task);
         // A task with children dies after them.
         let children: *mut CTask = (&raw mut (*task).next_child_task)
             .byte_sub(offset_of!(CTask, next_sibling_task))
@@ -840,8 +860,37 @@ extern "sysv64" fn task_end() -> *mut CTask {
             }
             return (*task).next_task;
         }
+        if lbtr(&raw mut (*task).display_flags, DISPLAYf_SHOW) {
+            lbts(&raw mut SYS_SEMAS[SEMA_UPDATE_WIN_Z_BUF as usize], 0);
+        }
         while lbts(&raw mut (*task).task_flags, TASKf_TASK_LOCK) {
             core::hint::spin_loop();
+        }
+        let ctrl = &raw mut (*task).srv_ctrl;
+        while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
+            core::hint::spin_loop();
+        }
+        // JobQueDel (Job.HC:9) of both queues.
+        for head in [&raw mut (*ctrl).next_waiting, &raw mut (*ctrl).next_done] {
+            let head = head.cast::<CJob>();
+            let mut job = (*head).next;
+            while job != head {
+                let next = (*job).next;
+                que_rem(job);
+                crate::job::job_del(job);
+                job = next;
+            }
+        }
+        if !bt(&raw const (*task).display_flags, DISPLAYf_NOT_RAW) {
+            lbts(&raw mut SYS_SEMAS[SEMA_FLUSH_VGA_IMAGE as usize], 0); // IsRaw: VGAFlush
+        }
+        if (&raw const crate::kbd::SYS_FOCUS_TASK).read() == task {
+            lbtr(&raw mut SYS_SEMAS[SEMA_SINGLE_USER as usize], 0);
+            (&raw mut crate::kbd::SYS_FOCUS_TASK).write(null_mut());
+            let f = (&raw const crate::api::fp_set_std_palette).read();
+            if f != 0 {
+                call(f as u64, &[]);
+            }
         }
         (*task).task_signature = 0;
         (*task).win_inhibit = 0;
@@ -857,6 +906,7 @@ extern "sysv64" fn task_end() -> *mut CTask {
         let (next, last) = ((*task).next_task, (*task).last_task);
         (*last).next_task = next; // TaskQueRem (Sched.HC:272)
         (*next).last_task = last;
+        lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
         lbtr(&raw mut (*task).task_flags, TASKf_TASK_LOCK);
 
         // The memory is freed later, in case a pointer to the task lingers.
@@ -868,6 +918,84 @@ extern "sysv64" fn task_end() -> *mut CTask {
         que_ins(task, (*c).last_dying);
         lbtr(&raw mut (*c).cpu_flags, CPUf_DYING_TASK_QUE);
         next
+    }
+}
+
+/// `TaskFocusNext` (`Sched.HC:38`): the next task after the focus task that takes focus.
+pub fn task_focus_next() {
+    // SAFETY: tasks of the run ring; the window manager's function is HolyC code.
+    unsafe {
+        let focus = &raw mut crate::kbd::SYS_FOCUS_TASK;
+        let mut from = focus.read();
+        focus.write(null_mut());
+        if from.is_null() {
+            from = adam();
+        }
+        let mut t = (*from).next_task;
+        loop {
+            if !bt(&raw const (*t).win_inhibit, WIf_SELF_FOCUS) {
+                focus.write(t);
+                let to_top = *crate::api::ext.add(EXT_WIN_TO_TOP as usize);
+                if to_top != 0 {
+                    call(to_top as u64, &[t as i64, 1]);
+                }
+                return;
+            }
+            t = (*t).next_task;
+            if t == from {
+                return;
+            }
+        }
+    }
+}
+
+/// `HANDLE_SYSF_KEY_EVENT` (`Sched.HC:211`): Del reboots, Tab moves the focus, X ends and
+/// C breaks the focus task. Returns the task to run. Interrupts are off.
+extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
+    cpu::set_fs_base(rsi);
+    let flags = &raw mut crate::api::sys_ctrl_alt_flags;
+    // SAFETY: the flags, and tasks of the run ring.
+    unsafe {
+        if lbtr(flags, CTRL_ALT_DEL) {
+            crate::kbd::reset();
+        }
+        if rsi == (*cpu::gs()).idle_task {
+            return (*cpu::gs()).seth_task;
+        }
+        if lbtr(flags, CTRL_ALT_TAB) {
+            task_focus_next();
+            return rsi;
+        }
+        let focus = (&raw const crate::kbd::SYS_FOCUS_TASK).read();
+        if lbtr(flags, CTRL_ALT_X) {
+            task_focus_next();
+            if focus.is_null() {
+                return (*cpu::gs()).seth_task;
+            }
+            if !bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS) {
+                lbts(&raw mut (*focus).task_flags, TASKf_KILL_TASK);
+            }
+            return focus;
+        }
+        if !lbtr(flags, CTRL_ALT_C) {
+            return rsi;
+        }
+        if focus.is_null() {
+            return (*cpu::gs()).seth_task;
+        }
+        if bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS) {
+            return rsi;
+        }
+        if lbtr(&raw mut (*focus).task_flags, TASKf_BREAK_LOCKED) {
+            lbts(&raw mut (*focus).task_flags, TASKf_PENDING_BREAK);
+            return rsi;
+        }
+        redirect(focus, crate::api::break_entry);
+        if !bt(&raw const (*focus).task_flags, TASKf_BREAK_TO_SHIFT_ESC) {
+            (*focus).wake_jiffy = 0;
+            task_rst_awaiting_msg(focus);
+        }
+        rsi
     }
 }
 

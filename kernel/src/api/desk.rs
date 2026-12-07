@@ -39,23 +39,16 @@ pub static mut fp_set_std_palette: usize = 0;
 // SAFETY: all-zero bytes are a valid header.
 static mut KERNEL_BIN: CBinFile = unsafe { zeroed() };
 
-unsafe extern "C" {
-    /// The start of the kernel's PE image, defined by the linker.
-    static __ImageBase: u8;
-}
-
 /// The parts of `SysGlblsInit` and `KeyDevInit` (KMain.HC:10,51-54, KeyDev.HC:201) the
 /// kernel had no use for before Adam: queue heads and the two built-in key devices.
 pub fn desk_init() {
-    // SAFETY: runs in Adam before any HolyC code. The PE header gives the image size
-    // (`e_lfanew` at 0x3C, `SizeOfImage` 80 bytes into the NT headers).
+    let (base, end) = mem::image();
+    // SAFETY: runs in Adam before any HolyC code.
     unsafe {
-        let base = &raw const __ImageBase;
-        let nt = base.add((base.add(0x3C).cast::<u32>().read_unaligned()) as usize);
         let bin = addr_of_mut!(KERNEL_BIN);
         (*bin).bin_signature = BIN_SIGNATURE_VAL as u32;
         (*bin).org = base as i64;
-        (*bin).file_size = nt.add(80).cast::<u32>().read_unaligned() as i64;
+        (*bin).file_size = (end - base) as i64;
         super::mem_boot_base = (bin as u64 + size_of::<CBinFile>() as u64) as u32;
         que_init(addr_of_mut!(sys_macro_head).cast::<CQue>());
         que_init(addr_of_mut!(scrncast.snd_head).cast::<CQue>());
@@ -67,6 +60,85 @@ pub fn desk_init() {
     }
     KeyDevAdd(KD_FILTER, KD_FILTER, 0x4000_0000, false);
     KeyDevAdd(KD_RAW, KD_RAW, 0x6000_0000, false);
+    // The <CTRL-ALT> keys of KeyDevInit without the debugger's D. Their callbacks are
+    // Rust, marked by their letter; HolyC code adds its own with `CtrlAltCBSet`.
+    for (ch, desc, in_irq) in [
+        (b'C', c"Cmd/Break Execution", true),
+        (b'F', c"Cmd/Toggle Aux Font", false),
+        (b'M', c"Cmd/Toggle Mute", false),
+        (b'N', c"Cmd/Next Focus Task", true),
+        (b'T', c"Cmd/Terminal Window", false),
+        (b'V', c"Cmd/VGA Flush", true),
+        (b'X', c"Cmd/Kill Focused Task", true),
+    ] {
+        CtrlAltCBSet(
+            ch,
+            ch as usize,
+            desc.as_ptr() as *mut u8,
+            null_mut(),
+            in_irq,
+        );
+    }
+}
+
+/// `sys_ctrl_alt_flags` (KernelB.HH:206): what the scheduler does next (`CTRL_ALT_*`).
+pub static mut sys_ctrl_alt_flags: [i64; 1] = [0];
+
+/// Runs the callback of <CTRL-ALT> and letter `i` (`Keyboard.HC:349-355`) if it was
+/// registered for this level and has a description for the shift state.
+pub fn ctrl_alt_cb(i: usize, sc: i64, in_irq: bool) {
+    // SAFETY: the three arrays of 26 entries that `desk_init` allocated.
+    let (cb, desc) = unsafe {
+        let kd = addr_of_mut!(keydev);
+        let cb = *((*kd).fp_ctrl_alt_cbs as *const usize).add(i);
+        if cb == 0 || bt(addr_of_mut!((*kd).ctrl_alt_in_irq_flags), i as i64) != in_irq {
+            return;
+        }
+        let descs = if sc & SCF_SHIFT != 0 {
+            (*kd).ctrl_alt_shift_descs
+        } else {
+            (*kd).ctrl_alt_no_shift_descs
+        };
+        (cb, *descs.add(i))
+    };
+    if desc.is_null() {
+        return;
+    }
+    let flag = |bit| {
+        // SAFETY: a bit of the flags the scheduler reads.
+        unsafe { lbts(&raw mut sys_ctrl_alt_flags, bit) };
+    };
+    match cb as u8 {
+        _ if cb > 0xFF => {
+            // SAFETY: a HolyC `U0 (*)(I64 sc)` that `CtrlAltCBSet` stored.
+            unsafe { task::call(cb as u64, &[sc]) };
+        }
+        b'C' => flag(CTRL_ALT_C),
+        b'N' => flag(CTRL_ALT_TAB),
+        b'X' => flag(CTRL_ALT_X),
+        b'V' => VGAFlush(),
+        b'T' => {
+            super::User(null_mut(), 0, null_mut());
+        }
+        b'M' => {
+            // SAFETY: a semaphore bit.
+            if unsafe { lbtr(sema(SEMA_MUTE), 0) } {
+                return;
+            }
+            Snd(0);
+            // SAFETY: as above.
+            unsafe { lbts(sema(SEMA_MUTE), 0) };
+        }
+        b'F' => {
+            // SAFETY: the console's two font pointers.
+            unsafe {
+                let t = &raw mut console::TEXT;
+                let (a, b) = ((*t).font, (*t).aux_font);
+                ((*t).font, (*t).aux_font) = (b, a);
+            }
+        }
+        _ => {}
+    }
 }
 
 // Key devices (KeyDev.HC). The two built-in ones are Rust: their entries hold these marks

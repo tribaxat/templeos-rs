@@ -3,7 +3,7 @@
 Usage: py -I tools/scripts/test_kernel.py
 
 The plain build must show every step of phase 3 in order, echo the keys the test types at its
-prompt and halt on the line "halt". Six more builds end in a deliberate fault instead, chosen at
+prompt and halt on the line "halt"; it then runs test_jobs.HC. Six more builds end in a deliberate fault instead, chosen at
 build time through the environment variable KERNEL_FAULT, so that the stubs with and without an
 error code, the double-fault stack and an exception nobody catches are all exercised.
 """
@@ -33,6 +33,10 @@ TASKS = ['Adam task ready', 'tick: ', 'ababab', 'tasks: two tasks took turns', '
 FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault 0x06 err=0x0 ',
           'gp': 'fault 0x0d err=0x0 ', 'df': 'fault 0x08 err=0x0 '}
 # QEMU arguments, and for a run that must fail, the lines it has to print instead.
+# tools/scripts/test_jobs.HC, run instead of the prompt: Adam(), PopUpPrint, TaskExe, ExePrint, messages, and the
+# scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10).
+JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'msg:1 7 8', 'ctrlaltx:0', 'caught:Break', 'ctrlaltc:0',
+        'break:Break', '=== end', 'halted']
 MACHINES = [('-m 256', None), ('-m 5120', None), ('-machine q35', None), ('-smp 4', None), ('-cpu max', None),
             ('-accel whpx', None), ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
 
@@ -92,4 +96,7 @@ for args, steps in MACHINES:   # the plain build comes last, so target/ ends up 
         number(args, log, r'data pool (\d+) MB', 2048, 4096)   # the RAM above 4 GB is in the heap
     if args == '-machine q35' and 'PCI Express Some(' not in log:
         fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
+os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = '', ''
+check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC')), JOBS)
+print('ok   jobs')
 print('kernel boot ok')

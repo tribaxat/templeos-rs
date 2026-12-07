@@ -136,6 +136,7 @@ fn pkt_read() {
         let (last, mut down) = (&raw mut IRQ_LAST, (*kbd).last_down_scan_code);
         kbd_build_sc(raw, &mut (*last).0, &mut (*last).1, &mut down);
         (*kbd).last_down_scan_code = down;
+        ctrl_alt_key((*last).1, true);
         let waiting = fifo_u8::cnt((*kbd).fifo) != 0;
         fifo_u8::ins((*kbd).fifo, raw);
         if waiting || raw != 0xE0 {
@@ -143,6 +144,28 @@ fn pkt_read() {
                 fifo_u8::ins((*kbd).fifo2, b);
             }
         }
+    }
+}
+
+/// The <CTRL-ALT> part of `KbdBuildSC` (`Keyboard.HC:333`): Del asks the scheduler to
+/// reboot; a letter runs its callback at the level (`in_irq`) it was registered for.
+fn ctrl_alt_key(sc: i64, in_irq: bool) {
+    if sc & SCF_CTRL == 0 || sc & SCF_ALT == 0 || sc & SCF_KEY_UP != 0 {
+        return;
+    }
+    let key = sc & 255;
+    if key == SC_DELETE && sc & SCF_SHIFT == 0 {
+        // SAFETY: a bit of the flags the scheduler reads.
+        unsafe { lbts(&raw mut crate::api::sys_ctrl_alt_flags, CTRL_ALT_DEL) };
+        return;
+    }
+    let ch = match key {
+        SC_ESC => b't',
+        SC_TAB => b'n',
+        k => scan_code2char(k),
+    };
+    if ch.is_ascii_lowercase() {
+        crate::api::ctrl_alt_cb((ch - b'a') as usize, sc, in_irq);
     }
 }
 
@@ -159,6 +182,7 @@ fn build(raw: u8) {
         ((*kbd).scan_code, (*kbd).last_down_scan_code) = (sc, down);
         (set_leds, sc)
     });
+    ctrl_alt_key(sc, false);
     if set_leds {
         leds_set(sc);
     }
