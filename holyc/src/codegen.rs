@@ -644,6 +644,15 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.lea(RAX, Rm::Rip(To::Label(l)));
                 Ok(self.i64t())
             }
+            // `*` of a class variable, not a pointer, is its address as a value
+            // (Apps/ToTheFront/TTFFire.HC:218, checked on the reference machine).
+            Expr::Unary(op, a) if *op == c(b'*') && self.is_struct(a) => match self.obj(a)? {
+                Some(o) => {
+                    self.e.lea(RAX, Self::rm(o.at));
+                    Ok(Self::ptr(o.ty))
+                }
+                None => self.err("Not array or ptr "),
+            },
             Expr::Unary(op, _) if *op == c(b'*') => match self.obj(e)? {
                 Some(o) => Ok(self.load(&o)),
                 None => self.err("Not array or ptr "),
@@ -1290,6 +1299,14 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             Expr::Index(b, _) => self.sig(b),
             _ => None,
+        })
+    }
+
+    /// Whether `e` is a variable or member of a class type that is not a pointer.
+    fn is_struct(&self, e: &Expr) -> bool {
+        self.static_ty(e).is_some_and(|t| {
+            let t = self.s().fwd(t);
+            t.stars == 0 && self.s().classes[t.class].raw.is_none()
         })
     }
 

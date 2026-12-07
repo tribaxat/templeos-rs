@@ -3,7 +3,7 @@
 //! A job is a request in a task's `srv_ctrl` queue: text to compile, a function to call,
 //! a task to spawn or a message.
 use crate::kbd::{self, task_msg};
-use crate::{cpu, hc, mem, print, task};
+use crate::{cpu, hc, mem, task};
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 use klib::hc::*;
@@ -264,7 +264,7 @@ pub fn exe(text: &[u8]) -> i64 {
 
 /// Prints a compile error and throws `'Compiler'` (`LexExcept`, `Compiler/CExcept.HC:32`).
 pub fn compile_error(e: &holyc::prs::Error) -> ! {
-    print!("{}:{}: {}\n", e.file, e.line, e.msg);
+    crate::api::out(&alloc::format!("{}:{}: {}\n", e.file, e.line, e.msg));
     compile_error_quiet()
 }
 

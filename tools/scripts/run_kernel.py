@@ -6,8 +6,8 @@ Usage:
 Prints the serial output. The kernel boots to the desktop. Once the two terminals of HomeSys.HC
 log "prompt", the script opens a third with <CTRL-ALT-T> through the QEMU monitor and types
 "Reboot;" there; with QEMU's -no-reboot the reset ends the run. A kernel that faults ends the run
-through the isa-debug-exit device. With a screenshot path nothing is typed and the device is
-left out, so the machine keeps running or stays halted; the screen is saved when the timeout
+through the isa-debug-exit device. With a screenshot path the device is left out and the reset is
+not typed, so the machine keeps running or stays halted; the screen is saved when the timeout
 expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS, for example
 "-d int,cpu_reset" when the machine resets without a message. The environment variable
 TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of StartOS.HC.
@@ -33,6 +33,7 @@ REBOOT = '\x14\x01Reboot;\n'
 KEYS = {' ': 'spc', '\n': 'ret', '\b': 'backspace', '-': 'minus', '.': 'dot', ',': 'comma', '!': 'shift-1',
         '"': 'shift-apostrophe', '%': 'shift-5', '*': 'shift-8', ';': 'semicolon', '(': 'shift-9', ')': 'shift-0',
         '=': 'equal', '+': 'shift-equal', '{': 'shift-bracket_left', '}': 'shift-bracket_right', '\\': 'backslash',
+        ':': 'shift-semicolon', '/': 'slash', '#': 'shift-3', '_': 'shift-minus', "'": 'apostrophe',
         '\x14': 'ctrl-alt-t'}
 
 
@@ -79,7 +80,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2)):
             '-drive', 'format=raw,file=fat:rw:target/esp',
             '-serial', f'file:{LOG}', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
     if shot:
-        keys = None
+        keys = None if keys is REBOOT else keys
     else:
         args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
     p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)

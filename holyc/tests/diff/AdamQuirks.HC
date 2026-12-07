@@ -65,3 +65,15 @@ U0 CastReg()
   Free(buf);
 }
 CastReg;
+
+//* of a class variable that is not a pointer (Apps/ToTheFront/TTFFire.HC:218).
+class QHead
+{
+  QHead *next,*last;
+  I64 v;
+};
+QHead qhead;
+qhead.next=&qhead;
+qhead.v=5;
+QHead *qp=qhead.next;
+"%d %d %d\n",qp==*qhead,qp==&qhead,qhead.v;

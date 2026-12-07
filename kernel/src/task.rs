@@ -1108,14 +1108,13 @@ pub fn put_except(catch_it: bool) {
     let task = cpu::fs();
     // SAFETY: `Fs` is the running task.
     let (ch, callers) = unsafe { (((*task).except_ch).to_le_bytes(), (*task).except_callers) };
-    print!("Except:");
-    ch.iter()
-        .take_while(|&&c| c != 0)
-        .for_each(|&c| console::put_char(c));
+    let mut text = alloc::string::String::from("Except:");
+    text.extend(ch.iter().take_while(|&&c| c != 0).map(|&c| c as char));
     for caller in &callers[..6] {
-        print!(":{:X}", *caller as usize);
+        text += &alloc::format!(":{:X}", *caller as usize);
     }
-    print!("\n");
+    text.push('\n');
+    crate::api::out(&text);
     // SAFETY: as above.
     unsafe { (*task).catch_except = catch_it as i8 };
 }

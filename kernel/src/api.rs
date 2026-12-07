@@ -83,6 +83,11 @@ fn lto() -> i64 {
     unsafe { (&raw const local_time_offset).read() }
 }
 
+/// Text to the running task's output, through the key devices as `Print` sends it.
+pub(crate) fn out(text: &str) {
+    strs::puts(text.as_bytes())
+}
+
 /// A string argument: empty for NULL.
 pub(crate) fn s<'a>(p: *const u8) -> &'a [u8] {
     // SAFETY: HolyC code passes NULL or a NUL-terminated string.
