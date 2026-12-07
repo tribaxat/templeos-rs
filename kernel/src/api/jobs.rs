@@ -344,6 +344,8 @@ pub fn cmd_line_pmt() -> Vec<u8> {
         // On the desktop the prompt is in a document; tests wait for this line instead.
         if !super::IsRaw() {
             crate::log!("prompt");
+        } else if super::IsDbgMode() {
+            crate::log!("dbg prompt");
         }
         let st = GetStr(null_mut(), null_mut(), GSF_SHIFT_ESC_EXIT);
         lbtr(&raw mut (*fs).task_flags, TASKf_CMD_LINE_PMT);

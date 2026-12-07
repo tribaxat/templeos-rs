@@ -7,7 +7,8 @@ terminals of HomeSys.HC prompt, the test opens a third with <CTRL-ALT-T> and typ
 a call of it with a typing mistake corrected, and Reboot, which ends the run. Raw output is copied to the serial
 log, where the test finds the results. It then runs test_jobs.HC. Six more builds end in a deliberate fault
 instead, chosen at build time through the environment variable KERNEL_FAULT, so that the stubs with and without
-an error code, the double-fault stack and an exception nobody catches are all exercised.
+an error code, the double-fault stack and an exception nobody catches are all exercised. A last boot drives the
+debugger on the desktop: Dbg and G, a fault and Exit, a breakpoint, a single step and G2.
 """
 import os
 import re
@@ -34,10 +35,21 @@ TASKS = ['Adam task ready', 'tick: ', 'ababab', 'tasks: two tasks took turns', '
 FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault 0x06 err=0x0 ',
           'gp': 'fault 0x0d err=0x0 ', 'df': 'fault 0x08 err=0x0 '}
 # QEMU arguments, and for a run that must fail, the lines it has to print instead.
-# tools/scripts/test_jobs.HC, run instead of the prompt: Adam(), PopUpPrint, TaskExe, ExePrint, ExeFile, messages, and
-# the scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10).
+# tools/scripts/test_jobs.HC, run instead of the prompt: Adam(), PopUpPrint, TaskExe, ExePrint, ExeFile, Cmp,
+# messages, the scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10), and the names of step 5.2.
 JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'justload:1 15 0', 'msg:1 7 8', 'ctrlaltx:0',
-        'caught:Break', 'ctrlaltc:0', 'break:Break', 'esc:28', 'escalive:0', '=== end', 'halted']
+        'caught:Break', 'ctrlaltc:0', 'break:Break', 'esc:28', 'escalive:0', 'cmp:0 1', 'load:0',
+        'memset:1122334455667788 1122334455667788', 'grow:100000', 'grow3:1000', 'silent:0 1', 'bin:14 0',
+        'binf:3.0 1', 'int:3', 'lines: 0 2 4 6 7 8 10 11', 'ltrange:1 1', '=== end', 'halted']
+# Steps 5.5 and 5.6, the debugger, on the desktop under -accel whpx: Dbg; enters it and G; leaves; a fault in
+# HolyC code enters it and Exit; ends the task; a breakpoint enters it, S; steps one instruction and G2; removes
+# the breakpoint and goes on.
+DBG_KEYS = ('\x14\x01Dbg;\n\x01\x01G;\n\x01U0 Bad() {*(0x8000000000000000)(I64*)=1;}\nBad;\n\x01\x01Exit;\n\x01\x01'
+            '\x14\x01I64 Sq(I64 x) {return x*x;}\nB(&Sq);\nRawPrint(0,"sq=%d\\n",Sq(3));\n\x01\x01S;\n\x01\x01'
+            'G2;\n\x01\x01Reboot;\n')
+DBG = ['Fault:0x32 Dbg', 'dbg prompt', 'G;', 'Exit Dbg', 'Fault:0x0D General Protection', '&Bad+', 'dbg prompt',
+       'Exit;', 'Exit Dbg', 'Fault:0x03 Breakpoint', '&Sq+0x0000', 'Fault:0x01 SingleStep', '&Sq+0x0001', 'G2;',
+       'Exit Dbg', 'sq=9']
 MACHINES = [('-m 256', None), ('-m 5120', None), ('-machine q35', None), ('-smp 4', None), ('-cpu max', None),
             ('-accel whpx', None), ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
 
@@ -100,4 +112,13 @@ for args, steps in MACHINES:   # the plain build comes last, so target/ ends up 
 os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = '', ''
 check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC')), JOBS)
 print('ok   jobs')
+os.environ['TOS_QEMU_ARGS'] = '-accel whpx'
+log = run_kernel.run(150, keys=DBG_KEYS)
+pos = 0
+for step in DBG:
+    at = log.find(step, pos)
+    if at < 0:
+        fail('debugger', log, f'{step!r} is missing or out of order')
+    pos = at + len(step)
+print('ok   debugger')
 print('kernel boot ok')

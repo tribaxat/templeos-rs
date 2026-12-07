@@ -1,6 +1,6 @@
 # Track G: tools (phase 5)
 
-Work plan for phase 5 of [Implementation-Plan.md](Implementation-Plan.md). It starts from the kernel that phase 4 left, described in [Track-F-TempleOS-On-UEFI.md](Track-F-TempleOS-On-UEFI.md) and [Phase-4-Remaining.md](Phase-4-Remaining.md). Rules, layout and commands are in [../CLAUDE.md](../CLAUDE.md). State on 2026-12-07: G2 to G7 are done, the profiler call of G8 is in, and the three questions of section 5 are answered. What is left is the rest of G8, the suite, and G9.
+Work plan for phase 5 of [Implementation-Plan.md](Implementation-Plan.md). It starts from the kernel that phase 4 left, described in [Track-F-TempleOS-On-UEFI.md](Track-F-TempleOS-On-UEFI.md) and [Phase-4-Remaining.md](Phase-4-Remaining.md). Rules, layout and commands are in [../CLAUDE.md](../CLAUDE.md). State on 2026-12-07: G2 to G7 are done, the profiler call of G8 is in, and the three questions of section 5 are answered. What is left is the rest of G8, the suite, and G9, listed in [Phase-5-Remaining.md](Phase-5-Remaining.md).
 
 ## 1. Goal
 

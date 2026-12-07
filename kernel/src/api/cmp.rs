@@ -320,6 +320,33 @@ pub fn LexExpression(cc: *mut CCmpCtrl) -> i64 {
     }
 }
 
+static mut PASS_TRACE: i64 = 0;
+
+/// `PassTrace` (CMisc.HC:50) keeps its value and returns the old one. The back end has no
+/// optimizer passes to show, and the original writes into `Fs->last_cc`, which the port
+/// does not keep (shortcut: no trace output; upgrade if a pass trace is ever wanted).
+pub fn PassTrace(i: i64) -> i64 {
+    // SAFETY: read and written only here; tasks switch only inside HolyC code.
+    unsafe { (&raw mut PASS_TRACE).replace(i) }
+}
+
+/// `LexExpression2Bin` (PrsExp.HC:1117): the expression compiled into a block of the
+/// task's code heap, which the caller runs with `Call` and frees.
+pub fn LexExpression2Bin(cc: *mut CCmpCtrl, _type: *mut i64) -> *mut u8 {
+    let p = sync_in(cc);
+    let (addr, f) = match p.lex_expression_bin() {
+        Ok(Some(r)) => r,
+        Ok(None) => return null_mut(),
+        Err(e) => except_err(cc, e),
+    };
+    sync_out(cc, &p.tok);
+    if !_type.is_null() {
+        // SAFETY: the caller's variable.
+        unsafe { *_type = if f { RT_F64 } else { RT_I64 } };
+    }
+    addr as *mut u8
+}
+
 pub fn LexExpressionI64(cc: *mut CCmpCtrl) -> i64 {
     match expression(cc) {
         Val::I(i) => i,
@@ -445,6 +472,38 @@ pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
             0
         }
     }
+}
+
+/// `Cmp` (`Compiler/CMain.HC:419`) as a compile check: it compiles the file ahead of time
+/// and returns the error count, but writes no `.BIN` file and no map (RustPort-Plan
+/// section 10, I30). The only caller on the desktop is the editor's compile check
+/// (`Adam/DolDoc/DocCodeTools.HC:441`).
+pub fn Cmp(filename: *mut u8, _map_name: *mut u8, _out_name: *mut u8, _drv_let: u8) -> i64 {
+    let name = super::ExtDft(filename, c"PRJ.Z".as_ptr() as *mut u8);
+    let mut text = b"#include \"".to_vec();
+    text.extend_from_slice(s(name));
+    text.extend_from_slice(b"\";");
+    Free(name);
+    let errs = match hc::cmp(&text) {
+        Ok(()) => 0,
+        Err(e) => {
+            job::print_error(&e);
+            1 // the compiler stops at its first error
+        }
+    };
+    drop(text);
+    crate::print!("Errs:{errs} Warns:0 Code:0 Size:0\n");
+    errs
+}
+
+/// `Load` (`Kernel/KLoad.HC:181`): with `LDF_JUST_LOAD`, the second half of the editor's
+/// compile check, it returns NULL and reads nothing, since `Cmp` wrote no module. A
+/// `.BIN` module cannot be loaded (I30).
+pub fn Load(_filename: *mut u8, ld_flags: i64, _bfh_addr: *mut CBinFile) -> *mut u8 {
+    if ld_flags & LDF_JUST_LOAD == 0 {
+        hc::unbound("Load");
+    }
+    null_mut()
 }
 
 /// `LastFun` (CMisc.HC:12): calls the function the running task defined last.

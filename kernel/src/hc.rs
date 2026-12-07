@@ -53,7 +53,11 @@ fn call(addr: u64) -> Option<i64> {
 extern "C" fn trap(a: *const i64) -> i64 {
     // SAFETY: the trap stub pushes the address of the function's name.
     let name = unsafe { klib::cstr(*a as *const u8) };
-    let name = String::from_utf8_lossy(name);
+    unbound(&String::from_utf8_lossy(name))
+}
+
+/// Names a kernel function the kernel does not have, or not in this form, and throws.
+pub fn unbound(name: &str) -> ! {
     log!("unbound: {name}");
     print!("Unbound kernel function {name}\n");
     task::throw(u64::from_le_bytes(*b"Unbound\0"))
@@ -100,13 +104,31 @@ pub fn exe(name: &str, text: &[u8], just_load: bool) -> Result<i64, Error> {
     Ok(if just_load { 1 } else { p.res })
 }
 
-/// The terminal loop of `UserTaskCont` (`KTask.HC:383`): compiles and runs what is
-/// typed at the prompt, line after line. It returns only with a compile error.
-pub fn cmd_line() -> Result<(), Error> {
+/// `CmpBuf` (`Compiler/CMain.HC:157`) without its output: compiles `text` the way `Cmp`
+/// does, with the `#ifaot` branches, and runs nothing. The back end has no relocatable
+/// output, so no module comes out of it.
+pub fn cmp(text: &[u8]) -> Result<(), Error> {
     let Some(mut p) = prs() else {
         return Ok(());
     };
-    p.more = Some(Box::new(|| Some(crate::api::cmd_line_pmt())));
+    p.aot = true;
+    p.just_load = true;
+    p.text("/Cmp.HC", text).map(|_| ())
+}
+
+/// The terminal loop of `UserTaskCont` (`KTask.HC:383`): compiles and runs what is
+/// typed at the prompt, line after line. It returns only with a compile error.
+pub fn cmd_line() -> Result<(), Error> {
+    cmd_line_until(|| false)
+}
+
+/// `cmd_line` until `stop` says so before a line is read: the debugger's command line
+/// ends with `G` (KDbg.HC:461).
+pub fn cmd_line_until(stop: fn() -> bool) -> Result<(), Error> {
+    let Some(mut p) = prs() else {
+        return Ok(());
+    };
+    p.more = Some(Box::new(move || (!stop()).then(crate::api::cmd_line_pmt)));
     p.text("CmdLine", b"").map(|_| ())
 }
 

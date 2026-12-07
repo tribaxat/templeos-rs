@@ -2,7 +2,7 @@
 
 Workspace for TempleOS and HolyC.
 
-The plans and reference notes are now versioned here. Their imported implementation status describes the development workspace on 2026-12-07, including phase 5 changes being shipped separately. This documentation publication adds no runtime features. See [.github/README.md](.github/README.md) for the public project overview.
+The plans and reference notes are versioned here with the code they describe. See [.github/README.md](.github/README.md) for the public project overview.
 
 ## Contents
 

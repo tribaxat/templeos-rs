@@ -104,7 +104,15 @@ impl Prs<'_> {
             if self.is_op(b'{') {
                 self.advance()?;
                 let mut b = Vec::new();
-                while !self.is_op(b'}') && self.tok != Tok::Eof {
+                loop {
+                    // shortcut: a line of an #include inside a function body is taken as a
+                    // line of the function's file; no code in the tree does that.
+                    if self.fun.is_some() {
+                        b.push(Stmt::Line(self.lex.pos().1 as u32));
+                    }
+                    if self.is_op(b'}') || self.tok == Tok::Eof {
+                        break;
+                    }
                     self.stmt(&mut b, true)?;
                 }
                 out.push(Stmt::Block(b));
@@ -151,6 +159,8 @@ impl Prs<'_> {
                             if self.is_op(b'}') {
                                 return Ok(());
                             }
+                            // The loop goes on to the next statement (PrsStmt.HC:1163-1164).
+                            out.push(Stmt::Line(self.lex.pos().1 as u32));
                         } else {
                             self.advance()?;
                             self.glbl_list(c, Link::Normal, flags, out)?;
@@ -1139,9 +1149,13 @@ mod tests {
             .collect()
     }
 
+    /// A function's statements without the line markers of its line table.
     fn body(p: &Prs, f: usize) -> Vec<Stmt> {
         match p.syms.funs[f].body.clone() {
-            Some(Stmt::Block(v)) => v,
+            Some(Stmt::Block(v)) => v
+                .into_iter()
+                .filter(|s| !matches!(s, Stmt::Line(_)))
+                .collect(),
             b => panic!("{b:?}"),
         }
     }

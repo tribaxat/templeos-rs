@@ -469,7 +469,16 @@ pub fn get_key() -> (i64, i64) {
                 return (ch, sc);
             }
             lbts(&raw mut (*fs).task_flags, TASKf_IDLE);
-            task::yield_now();
+            if crate::api::IsDbgMode() {
+                // The debugger runs with interrupts off and reads the keyboard by polling
+                // (`Message.HC:159`).
+                without_interrupts(|| {
+                    ms_hndlr(true, false);
+                    msgs_que();
+                });
+            } else {
+                task::yield_now();
+            }
             lbtr(&raw mut (*fs).task_flags, TASKf_IDLE);
         }
     }

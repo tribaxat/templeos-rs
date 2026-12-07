@@ -4,8 +4,6 @@ Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](Rust
 
 Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phase 5 is broken down in detail; phases 6 to 8 are outlined and get their detail when the phase before them is done.
 
-The imported completion notes describe the development workspace on 2026-12-07, including phase 5 work being shipped separately. Publishing these notes does not merge or certify that implementation; check the source revision and recorded test evidence before treating a capability as available on a particular branch.
-
 The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD21 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
 
 ## Change from the first plan
@@ -132,7 +130,7 @@ The working order, the design and the open questions are in [Track-G-Tools.md](T
 - [x] 5.5 Debugger: a fault in HolyC code enters the original's nested command line in the faulting task (decision I34); `G`, `G2`, `Exit`, `Dbg`, `Panic`, `DbgMode`, `SingleUser`, `Dr`, `Da`, `Dm`, `Help` (G5).
 - [x] 5.6 Breakpoints and single step: `BptS`, `BptR`, `BptFind`, `B`, `B2`, `S`, the scheduler's breakpoint patching, `<CTRL-ALT-d>` (G6).
 - [x] 5.7 `Cmp` as a compile check without `.BIN` files, and `Load` with `LDF_JUST_LOAD` returning NULL (decision I30, G7). `test_jobs.HC` checks the error counts against the reference machine.
-- [ ] 5.8 The profiler call in the timer interrupt, and the rest of the suite until every test runs to its end (G8).
+- [ ] 5.8 The profiler call in the timer interrupt (done), and the rest of the suite until every test runs to its end (G8). What is left is in [Phase-5-Remaining.md](Phase-5-Remaining.md).
 
 Done when: `test_kernel_suite.py` reports every test as run or skipped on one core, Titanium aside, and `Demo/Asm/*` run.
 

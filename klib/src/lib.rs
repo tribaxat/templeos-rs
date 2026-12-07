@@ -55,6 +55,10 @@ pub enum Fail {
 /// NUL-terminated entries.
 pub type Defines<'a> = &'a dyn Fn(&[u8]) -> Option<Vec<u8>>;
 
+/// The text of `%p` (`false`) or `%P` (`true`) for a code address and the field length,
+/// from `StrPrintFunSeg` (StrPrint.HC:414-431), which needs the kernel's symbol tables.
+pub type FunSeg<'a> = &'a dyn Fn(i64, i64, bool) -> Vec<u8>;
+
 /// The bytes of a NUL-terminated string, without the NUL; empty for a null pointer.
 ///
 /// # Safety
@@ -675,6 +679,21 @@ pub unsafe fn str_print_join(
     defs: Defines,
     local_time_offset: i64,
 ) -> Result<Vec<u8>, Fail> {
+    // SAFETY: as for this function.
+    unsafe { str_print_join_fun_seg(fmt, argv, defs, local_time_offset, None) }
+}
+
+/// `str_print_join` with the text of `%p` and `%P`; without it they fail as `Fail::Code`.
+///
+/// # Safety
+/// As for `str_print_join`.
+pub unsafe fn str_print_join_fun_seg(
+    fmt: &[u8],
+    argv: &[i64],
+    defs: Defines,
+    local_time_offset: i64,
+    fun_seg: Option<FunSeg>,
+) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     let at = |i: usize| fmt.get(i).copied().unwrap_or(0);
     let mut a = Args { v: argv, i: 0 };
@@ -925,7 +944,13 @@ pub unsafe fn str_print_join(
                 let s = unsafe { str_print_join(f, &v, defs, 0) }?;
                 out_str(&mut out, &s, len, flags);
             }
-            b'p' | b'P' | b'F' => return Err(Fail::Code(code)),
+            b'p' | b'P' => {
+                let fun_seg = fun_seg.ok_or(Fail::Code(code))?;
+                let field_len = if flags & TRUNCATE != 0 { len } else { 0 };
+                let s = fun_seg(a.next()?, field_len, code == b'P');
+                out_str(&mut out, &s, len, flags);
+            }
+            b'F' => return Err(Fail::Code(code)),
             _ => {}
         }
     }
@@ -970,6 +995,24 @@ mod tests {
             "456 abA xxx"
         );
         assert_eq!(p("%*d %%", &[4, 7]), "   7 %");
+    }
+
+    #[test]
+    fn fun_seg() {
+        // The field length reaches `StrPrintFunSeg` only with `t` (FunSeg.HC:140).
+        let fs = |a: i64, l: i64, link: bool| alloc::format!("{a}:{l}:{link}").into_bytes();
+        let none = |_: &[u8]| None;
+        // SAFETY: no string arguments.
+        let v = unsafe {
+            str_print_join_fun_seg(b"[%p][%12p][%9tp][%P]", &[1, 2, 3, 4], &none, 0, Some(&fs))
+        };
+        assert_eq!(
+            v.unwrap(),
+            b"[1:0:false][   2:0:false][3:9:false][4:0:true]"
+        );
+        // SAFETY: as above.
+        let v = unsafe { str_print_join(b"%p", &[1], &none, 0) };
+        assert!(matches!(v, Err(Fail::Code(b'p'))));
     }
 
     #[test]

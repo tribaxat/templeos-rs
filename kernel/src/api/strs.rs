@@ -130,7 +130,7 @@ pub(super) fn format(fmt: *mut u8, argc: i64, argv: *const i64) -> Vec<u8> {
     // caller's, as for the original.
     let r = unsafe {
         let argv = core::slice::from_raw_parts(argv, argc.max(0) as usize);
-        klib::str_print_join(s(fmt), argv, &define_text, lto())
+        klib::str_print_join_fun_seg(s(fmt), argv, &define_text, lto(), Some(&super::fun_seg))
     };
     match r {
         Ok(text) => text,

@@ -2,17 +2,20 @@
 
 Usage:
   py -I tools/scripts/tos_ref.py make-base        once: install TempleOS into vm/ref-base.img (about 4 minutes)
-  py -I tools/scripts/tos_ref.py run Prog.HC [timeout-seconds, default 120]
+  py -I tools/scripts/tos_ref.py run Prog.HC [timeout-seconds, default 120] [shots dir]
                                                   run a HolyC file there and print what it printed
 
 A run copies the base disk, puts the program on a RedSea ISO (drive T), boots drive C,
 whose Home/Once.HC executes T:/Harness.HC. The harness saves the terminal document to
 D:/Out.TXT (drive D is RedSea, so the host can read it) and stops QEMU through the
 isa-debug-exit device. The output is DolDoc text: it can contain $...$ markup.
+With a shots directory, each line "shot <name>" the program writes to port 0xE9 (QEMU's debugcon)
+saves the screen there as <seq>-<name>.ppm.
 """
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,11 +56,11 @@ KEYS = {' ': 'spc', '\n': 'ret', ';': 'semicolon', '"': 'shift-apostrophe', "'":
 
 
 class Vm:
-    def __init__(self, disk, cdrom, boot):
+    def __init__(self, disk, cdrom, boot, extra=()):
         args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *os.environ.get('TOS_QEMU_ARGS', '').split(),
                 '-display', 'none', '-monitor', 'stdio',
                 '-drive', f'file={disk},format=raw,if=ide', '-cdrom', cdrom, '-boot', boot,
-                '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+                '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', *extra]
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
 
     def cmd(self, line):
@@ -73,6 +76,14 @@ class Vm:
         if self.p.poll() is None:
             self.cmd('quit')
         self.p.wait(30)
+
+
+def screendumps(cmd, text, shots, seen):
+    """Saves the screen for each whole "shot <name>" line of text after the first `seen`; returns the count."""
+    names = re.findall(r'^shot (\S+)\r?\n', text, re.M)
+    for i in range(seen, len(names)):
+        cmd(f'screendump {os.path.abspath(shots).replace(os.sep, "/")}/{i:03d}-{names[i]}.ppm')
+    return len(names)
 
 
 def make_iso(path, files):
@@ -110,21 +121,25 @@ def make_base():
     os.remove(setup_iso)
 
 
-def run(prog, timeout=120):
+def run(prog, timeout=120, shots=None):
     if not os.path.exists(BASE):
         raise SystemExit('vm/ref-base.img is missing; run: py -I tools/scripts/tos_ref.py make-base')
     # One pair of files per process, so several reference runs can go at the same time.
-    disk, iso = (os.path.join(VM, f'run-{os.getpid()}.{ext}') for ext in ('img', 'iso'))
+    disk, iso, con = (os.path.join(VM, f'run-{os.getpid()}.{ext}') for ext in ('img', 'iso', 'con'))
     try:
         shutil.copyfile(BASE, disk)
         with open(prog, 'rb') as f:
             make_iso(iso, {'Prog.HC': f.read(), 'Harness.HC': HARNESS})
-        vm = Vm(disk, iso, 'c')
+        vm = Vm(disk, iso, 'c', ['-debugcon', 'file:' + con] if shots else [])
         time.sleep(6)
         vm.type('1')         # boot loader menu: drive C
-        try:
-            vm.p.wait(timeout)
-        except subprocess.TimeoutExpired:
+        end, seen = time.monotonic() + timeout, 0
+        while vm.p.poll() is None and time.monotonic() < end:
+            time.sleep(0.2)
+            if shots and os.path.exists(con):
+                with open(con, 'rb') as f:
+                    seen = screendumps(vm.cmd, f.read().decode('latin-1'), shots, seen)
+        if vm.p.poll() is None:
             shot = os.path.join(VM, 'timeout.ppm').replace(os.sep, '/')
             vm.cmd('screendump ' + shot)
             time.sleep(2)
@@ -137,7 +152,7 @@ def run(prog, timeout=120):
                 # DocSave adds a cursor character (5) and a terminating NUL
                 text = f.read().replace(b'\x05', b'').rstrip(b'\0').decode('latin-1')
     finally:   # also after a timeout or a failed extract, or the copies pile up in vm/
-        for path in (disk, iso):
+        for path in (disk, iso, con):
             if os.path.exists(path):
                 os.remove(path)
     return text.removeprefix('$WW+H,1$')   # the terminal's word-wrap setting survives DocClear
@@ -146,8 +161,9 @@ def run(prog, timeout=120):
 if __name__ == '__main__':
     if sys.argv[1:] == ['make-base']:
         make_base()
-    elif len(sys.argv) in (3, 4) and sys.argv[1] == 'run':
+    elif len(sys.argv) in (3, 4, 5) and sys.argv[1] == 'run':
         # The text is bytes of the TempleOS font; write them unchanged, with LF line ends.
-        sys.stdout.buffer.write(run(sys.argv[2], *map(int, sys.argv[3:])).encode('latin-1'))
+        text = run(sys.argv[2], *map(int, sys.argv[3:4]), *sys.argv[4:5])
+        sys.stdout.buffer.write(text.encode('latin-1'))
     else:
         raise SystemExit(__doc__)

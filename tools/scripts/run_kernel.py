@@ -20,7 +20,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
-from tos_ref import QEMU_DIR, ROOT   # noqa: E402
+from tos_ref import QEMU_DIR, ROOT, screendumps   # noqa: E402
 
 VARS = 'target/ovmf-vars.fd'
 LOG = 'target/serial.log'
@@ -34,7 +34,7 @@ KEYS = {' ': 'spc', '\n': 'ret', '\b': 'backspace', '-': 'minus', '.': 'dot', ',
         '"': 'shift-apostrophe', '%': 'shift-5', '*': 'shift-8', ';': 'semicolon', '(': 'shift-9', ')': 'shift-0',
         '=': 'equal', '+': 'shift-equal', '{': 'shift-bracket_left', '}': 'shift-bracket_right', '\\': 'backslash',
         ':': 'shift-semicolon', '/': 'slash', '#': 'shift-3', '_': 'shift-minus', "'": 'apostrophe',
-        '\x14': 'ctrl-alt-t'}
+        '&': 'shift-7', '<': 'shift-comma', '>': 'shift-dot', '\x03': 'ctrl-alt-c', '\x04': 'ctrl-alt-d', '\x14': 'ctrl-alt-t'}
 
 
 def read_log(log):
@@ -42,11 +42,12 @@ def read_log(log):
         return f.read().decode('latin-1')
 
 
-def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2)):
+def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T> and byte 0x01 waits two seconds.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
-    and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it."""
+    and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
+    With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     cargo = shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
     subprocess.run([cargo, 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi'], cwd=ROOT, check=True,
@@ -84,9 +85,11 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2)):
     else:
         args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
     p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-    end = time.monotonic() + timeout
+    end, seen = time.monotonic() + timeout, 0
     while p.poll() is None and time.monotonic() < end:
         time.sleep(0.2)
+        if shots and os.path.exists(log):
+            seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
         if keys and os.path.exists(log) and read_log(log).count(ready[0]) >= ready[1]:
             for key in keys:
                 if key == '\x01':

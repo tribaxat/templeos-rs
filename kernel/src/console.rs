@@ -9,7 +9,7 @@ use crate::serial;
 use core::fmt;
 use klib::hc::{
     CTextGlbls, FONT_HEIGHT, GR_HEIGHT, GR_WIDTH, RWF_IN_DOLLAR, RWF_LAST_DOLLAR, RWF_SCROLL,
-    RWF_SHOW_DOLLAR,
+    RWF_SHOW_DOLLAR, VGAM_GRAPHICS, VGAM_TEXT,
 };
 
 const WIDTH: usize = GR_WIDTH as usize;
@@ -72,6 +72,10 @@ pub fn init(fb: FrameBuffer) -> Result<(), &'static str> {
         (&raw mut IMAGE).write_bytes(0, 1);
         (*text).raw_col = 0;
         (*text).raw_flags = RWF_SHOW_DOLLAR | RWF_SCROLL;
+        // The legacy VGA windows, identity-mapped as on the original (KMain.HC:69). Demos
+        // still write there (Demo/Lectures/MiniGrLib.HC); nothing shows it under UEFI.
+        (*text).vga_alias = VGAM_GRAPHICS as *mut u8;
+        (*text).vga_text_alias = VGAM_TEXT as *mut u8;
     }
     Ok(())
 }

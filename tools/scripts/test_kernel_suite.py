@@ -5,13 +5,16 @@ Usage: py -I tools/scripts/test_kernel_suite.py [chunk number ...]
 Each chunk boots the kernel once. The chunks are laid into the RAM disk as /Tmp/Suite<k>.HC, with a RawPrint
 in TS that logs "suite <i>. <name>" to the serial log as each test starts, and "suite end" and Reboot after the
 last test. When both terminals prompt, the script opens a third and types #include "::/Tmp/Suite<k>.HC";.
-A chunk may take twice its reference time (docs/OSTestSuite-Reference.md) plus two minutes for the boot.
+A chunk may take twice its reference time (docs/OSTestSuite-Reference.md) plus two minutes for the boot, plus
+two seconds for each screenshot point.
 The kernel is built with KERNEL_TRACE set, so the log also names every throw.
 
 Per test it prints "ran" (the next test started), "skipped on one core" (the six tests that need mp_cnt>1),
 "stalled" (the last test started when the time ran out), "fault" or "panic" (the kernel stopped in it),
 or "not reached"; then the throws and unbound kernel functions logged during the test. The logs stay in
 target/suite/, and target/suite/result.md holds the table. TOS_QEMU_ARGS defaults to "-accel whpx".
+target/suite/shots/chunk<k>/ holds a screen per closing point of each test (tos_suite.with_shots), to compare
+by eye with the reference run's shots when a phase closes.
 """
 import os
 import re
@@ -30,8 +33,8 @@ OUT = os.path.join(run_kernel.ROOT, 'target/suite')
 
 def kernel_text(text):
     """The chunk with a serial marker at the start of each test and at the end, then Reboot to end QEMU."""
+    text = tos_suite.with_shots(text, rb'RawPrint(0,"shot %s\n",ts_name);')
     mark = b'  progress4=ts_i++;'
-    assert text.count(mark) == 1
     text = text.replace(mark, b'  RawPrint(0,"suite %d. %s\\n",ts_i,desc);\n' + mark)
     return text + b'\nRawPrint(0,"suite end\\n");\nReboot;\n'
 
@@ -68,9 +71,12 @@ def main():
     picked = [int(a) for a in sys.argv[1:]] or range(len(parts))
     overlay = os.path.join(OUT, 'tree')
     os.makedirs(os.path.join(overlay, 'Tmp'), exist_ok=True)
+    pauses = []   # each shot point waits a second for the screendump; allow two
     for k, (_, _, text) in enumerate(parts):
+        text = kernel_text(text)
+        pauses.append(2 * text.count(b'TsShot;'))
         with open(os.path.join(overlay, f'Tmp/Suite{k}.HC'), 'wb') as f:
-            f.write(kernel_text(text))
+            f.write(text)
     image = os.path.join(run_kernel.ROOT, 'target/esp/TempleOS.IMG')
     os.makedirs(os.path.dirname(image), exist_ok=True)
     dirs = [os.path.join(run_kernel.ROOT, d) for d in ('extracted/TempleOS', 'patches')] + [overlay]
@@ -83,7 +89,9 @@ def main():
         for k in picked:
             label, names, _ = parts[k]
             keys = f'\x14\x01#include "::/Tmp/Suite{k}.HC";\n'
-            log = run_kernel.run(2 * REF_SECONDS[k] + 120, keys=keys)
+            shots = os.path.join(OUT, f'shots/chunk{k}')
+            os.makedirs(shots, exist_ok=True)
+            log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots)
             with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
                 f.write(log)
             chunk_rows = results(names, log)

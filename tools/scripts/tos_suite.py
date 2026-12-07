@@ -5,6 +5,7 @@ Set TOS_QEMU_ARGS="-accel whpx -m 1024"; without an accelerator the suite does n
 Test numbers are kept: tests outside a chunk become "ts_i++;". Titanium gets a chunk of its own,
 because it stalls under QEMU. The suite has no assertions; a chunk passes when it runs to its end.
 test_kernel_suite.py runs the same chunks on the Rust kernel through chunks().
+Screens for review by eye go to <work dir>/shots/chunk<k>/<seq>-<test>.ppm (see with_shots), about 2 MB each.
 """
 import os
 import re
@@ -51,6 +52,21 @@ def chunks(count=6):
     return out_chunks
 
 
+def with_shots(text, say):
+    """The chunk with screenshot points for review by eye: before each DeathWait, which closes a test's window,
+    at the start of each test, where the previous one has ended, and at the end. TsShot runs `say`, which must
+    send "shot <test name>" and a line end to the host, then waits a second for the host's screendump."""
+    head = b'U8 *ts_name="Start";\nU0 TsShot()\n{\n  ' + say + b'\n  Sleep(1000);\n}\n'
+    text = re.sub(rb'^(\s*)DeathWait\(', rb'\1TsShot;DeathWait(', text, flags=re.M)
+    mark = b'  progress4=ts_i++;'
+    assert text.count(mark) == 1
+    return head + text.replace(mark, b'  TsShot;\n  ts_name=desc;\n' + mark) + b'\nTsShot;\n'
+
+
+# The reference machine has no serial log: TsShot writes to QEMU's debugcon port, which tos_ref.py watches.
+REF_SAY = rb'U8 *s=MStrPrint("shot %s\n",ts_name),*p=s; while (*p) OutU8(0xE9,*p++); Free(s);'
+
+
 if __name__ == '__main__':
     work, count, timeout = sys.argv[1], int((sys.argv[2:3] or ['6'])[0]), (sys.argv[3:4] or ['2400'])[0]
     os.makedirs(work, exist_ok=True)
@@ -59,8 +75,10 @@ if __name__ == '__main__':
     procs = []
     for k, (label, names, text) in enumerate(parts):
         path = os.path.join(work, f'chunk{k}.HC')
-        open(path, 'wb').write(text)
-        cmd = [sys.executable, '-I', os.path.join(root, 'tools/scripts/tos_ref.py'), 'run', path, timeout]
+        open(path, 'wb').write(with_shots(text, REF_SAY))
+        shots = os.path.join(work, f'shots/chunk{k}')
+        os.makedirs(shots, exist_ok=True)
+        cmd = [sys.executable, '-I', os.path.join(root, 'tools/scripts/tos_ref.py'), 'run', path, timeout, shots]
         p = subprocess.Popen(cmd, cwd=root, stdout=open(os.path.join(work, f'chunk{k}.out'), 'wb'),
                              stderr=open(os.path.join(work, f'chunk{k}.err'), 'wb'))
         procs.append((k, label, len(names), p))
