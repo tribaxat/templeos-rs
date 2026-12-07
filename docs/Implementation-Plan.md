@@ -136,6 +136,8 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 ## Phases 6 to 8: outline
 
+P7-usb ([issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25)) has a proposed [USB readiness contract and fixture](P7-USB-Readiness.md). The prerequisite review, harness coordination and implementation gates remain open; no driver or phase acceptance is complete.
+
 | Phase | Work | Done when |
 |---|---|---|
 | 6 Multicore | Start cores listed in the MADT, Seth tasks, multicore jobs, tick forwarding | `Demo/MultiCore/*` run |
