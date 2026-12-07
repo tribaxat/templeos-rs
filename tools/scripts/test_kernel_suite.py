@@ -1,0 +1,106 @@
+"""Run Misc/OSTestSuite.HC on the Rust kernel, in the chunks tos_suite.py runs on the reference machine.
+
+Usage: py -I tools/scripts/test_kernel_suite.py [chunk number ...]
+
+Each chunk boots the kernel once. The chunks are laid into the RAM disk as /Tmp/Suite<k>.HC, with a RawPrint
+in TS that logs "suite <i>. <name>" to the serial log as each test starts, and "suite end" and Reboot after the
+last test. When both terminals prompt, the script opens a third and types #include "::/Tmp/Suite<k>.HC";.
+A chunk may take twice its reference time (docs/OSTestSuite-Reference.md) plus two minutes for the boot.
+The kernel is built with KERNEL_TRACE set, so the log also names every throw.
+
+Per test it prints "ran" (the next test started), "skipped on one core" (the six tests that need mp_cnt>1),
+"stalled" (the last test started when the time ran out), "fault" or "panic" (the kernel stopped in it),
+or "not reached"; then the throws and unbound kernel functions logged during the test. The logs stay in
+target/suite/, and target/suite/result.md holds the table. TOS_QEMU_ARGS defaults to "-accel whpx".
+"""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script directory from sys.path
+import mkimage     # noqa: E402
+import run_kernel  # noqa: E402
+import tos_suite   # noqa: E402
+
+# Guest seconds each chunk took on the reference machine; Titanium never ended there.
+REF_SECONDS = [833, 275, 554, 380, 412, 529, 300]
+ONE_CORE_SKIPS = {'MPRadix', 'LoadTest', 'MPPrint', 'Lock', 'Interrupts', 'CPURep'}
+OUT = os.path.join(run_kernel.ROOT, 'target/suite')
+
+
+def kernel_text(text):
+    """The chunk with a serial marker at the start of each test and at the end, then Reboot to end QEMU."""
+    mark = b'  progress4=ts_i++;'
+    assert text.count(mark) == 1
+    text = text.replace(mark, b'  RawPrint(0,"suite %d. %s\\n",ts_i,desc);\n' + mark)
+    return text + b'\nRawPrint(0,"suite end\\n");\nReboot;\n'
+
+
+def results(names, log):
+    """(name, outcome, notes) for each test of a chunk, from its serial log."""
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r'^suite \d+\. (\w+)', log, re.M)]
+    ended = 'suite end' in log
+    rows = []
+    for name in names:
+        k = next((j for j, (_, n) in enumerate(starts) if n == name), None)
+        if k is None:
+            rows.append((name, 'not reached', ''))
+            continue
+        last = k == len(starts) - 1
+        part = log[starts[k][0]:starts[k + 1][0] if not last else len(log)]
+        if name in ONE_CORE_SKIPS:
+            outcome = 'skipped on one core'
+        elif not last or ended:
+            outcome = 'ran'
+        elif re.search(r'^fault 0x', part, re.M):
+            outcome = 'fault'
+        elif 'panic' in part.lower():
+            outcome = 'panic'
+        else:
+            outcome = 'stalled'
+        notes = re.findall(r'^(?:throw \S+ in .*|unbound: .*)$', part, re.M)
+        rows.append((name, outcome, '; '.join(dict.fromkeys(n.strip() for n in notes))))
+    return rows
+
+
+def main():
+    parts = tos_suite.chunks()
+    picked = [int(a) for a in sys.argv[1:]] or range(len(parts))
+    overlay = os.path.join(OUT, 'tree')
+    os.makedirs(os.path.join(overlay, 'Tmp'), exist_ok=True)
+    for k, (_, _, text) in enumerate(parts):
+        with open(os.path.join(overlay, f'Tmp/Suite{k}.HC'), 'wb') as f:
+            f.write(kernel_text(text))
+    image = os.path.join(run_kernel.ROOT, 'target/esp/TempleOS.IMG')
+    os.makedirs(os.path.dirname(image), exist_ok=True)
+    dirs = [os.path.join(run_kernel.ROOT, d) for d in ('extracted/TempleOS', 'patches')] + [overlay]
+    with open(image, 'wb') as f:   # 64 MB free: the disk tests of the suite write files
+        f.write(mkimage.build_image([d for d in dirs if os.path.isdir(d)], 64))
+    os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx')
+    os.environ['KERNEL_TRACE'] = '1'
+    rows = []
+    try:
+        for k in picked:
+            label, names, _ = parts[k]
+            keys = f'\x14\x01#include "::/Tmp/Suite{k}.HC";\n'
+            log = run_kernel.run(2 * REF_SECONDS[k] + 120, keys=keys)
+            with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
+                f.write(log)
+            chunk_rows = results(names, log)
+            ran = sum(r[1] in ('ran', 'skipped on one core') for r in chunk_rows)
+            print(f'chunk{k} {label}: {ran} of {len(names)} ran', flush=True)
+            for name, outcome, notes in chunk_rows:
+                if outcome not in ('ran', 'skipped on one core') or notes:
+                    print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
+            rows += chunk_rows
+    finally:
+        os.remove(image)   # run_kernel.py rebuilds the plain image without the chunks
+    with open(os.path.join(OUT, 'result.md'), 'w') as f:
+        f.write('| Test | Rust kernel | Notes |\n|---|---|---|\n')
+        f.writelines(f'| {n} | {o} | {x} |\n' for n, o, x in rows)
+    ok = sum(r[1] in ('ran', 'skipped on one core') for r in rows)
+    print(f'{ok} of {len(rows)} tests ran or were skipped on one core')
+
+
+if __name__ == '__main__':
+    main()
