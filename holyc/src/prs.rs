@@ -155,12 +155,6 @@ impl<'a> Prs<'a> {
         self.stmts()
     }
 
-    /// Pushes `text` as the input of a lexer that HolyC code drives (`CmpCtrlNew`,
-    /// Lex.HC:28); nothing is parsed yet.
-    pub fn open(&mut self, name: &str, text: &[u8]) -> R<()> {
-        self.push_file(String::from(name), text)
-    }
-
     /// Whether identifiers are looked up for defines (`cc->htc.hash_table_lst` not NULL).
     pub fn set_defines(&mut self, on: bool) {
         self.no_defines = !on;
@@ -234,7 +228,9 @@ impl<'a> Prs<'a> {
         Ok(out)
     }
 
-    fn push_file(&mut self, name: String, data: &[u8]) -> R<()> {
+    /// Pushes `data` as the input of the lexer, named `name`; nothing is parsed yet. HolyC
+    /// code drives such a lexer after `CmpCtrlNew` (Lex.HC:28).
+    pub fn push_file(&mut self, name: String, data: &[u8]) -> R<()> {
         let src = source::split(data).map_err(|m| self.error(format!("{name}: {m}")))?;
         let bins = src.bins.iter().map(|b| (b.num, b.data.to_vec())).collect();
         self.push(name, src.text.to_vec(), bins)

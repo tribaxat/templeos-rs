@@ -83,8 +83,11 @@ pub fn CmpCtrlNew(buf: *mut u8, flags: i64, filename: *mut u8) -> *mut CCmpCtrl 
     let Some(mut p) = hc::prs() else {
         crate::task::throw(u64::from_le_bytes(*b"Compiler"))
     };
-    if p.open(&alloc::string::String::from_utf8_lossy(s(name)), s(buf))
-        .is_err()
+    if p.push_file(
+        alloc::string::String::from_utf8_lossy(s(name)).into_owned(),
+        s(buf),
+    )
+    .is_err()
     {
         drop(p); // a throw would skip its destructor
         crate::task::throw(u64::from_le_bytes(*b"Compiler"));
@@ -401,7 +404,10 @@ pub fn LexAttachDoc(
     };
     // SAFETY: a record made by `CmpCtrlNew`.
     let name = unsafe { s((*(*cc).lex_include_stk).full_name).to_vec() };
-    let r = prs(cc).open(&alloc::string::String::from_utf8_lossy(&name), text);
+    let r = prs(cc).push_file(
+        alloc::string::String::from_utf8_lossy(&name).into_owned(),
+        text,
+    );
     mem::free(buf);
     drop(name);
     if let Err(e) = r {
