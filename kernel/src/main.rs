@@ -367,6 +367,7 @@ fn start_os() {
 /// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
+    api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     let start = timer::jiffies();
     timer::busy(100_000);
     log!("tick: {} jiffies in 100 ms", timer::jiffies() - start);
@@ -432,7 +433,6 @@ extern "sysv64" fn adam() -> ! {
         task::yield_now();
     }
 
-    api::desk_init();
     task::spawn(
         ms::install as *const () as usize as u64,
         core::ptr::null_mut(),

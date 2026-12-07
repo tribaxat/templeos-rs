@@ -135,8 +135,9 @@ pub fn palette_set(i: usize, rgb: [u8; 3]) {
     // SAFETY: plain data, written by the task that draws.
     unsafe {
         let dac = &raw mut DAC;
-        if i < 16 {
-            (*dac)[i] = rgb.map(|v| v & 63);
+        let rgb = rgb.map(|v| v & 63);
+        if i < 16 && (*dac)[i] != rgb {
+            (*dac)[i] = rgb;
             STALE = true;
         }
     }

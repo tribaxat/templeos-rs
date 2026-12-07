@@ -30,11 +30,6 @@ use klib::hc::*;
 pub static mut local_time_offset: i64 = 0;
 /// One core until phase 6.
 pub static mut mp_cnt: i64 = 1;
-
-fn mp_cnt_now() -> i64 {
-    // SAFETY: a read of a variable HolyC code may write.
-    unsafe { (&raw const mp_cnt).read() }
-}
 pub static mut sys_run_level: u32 = 0;
 pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;
 pub static mut mem_boot_base: u32 = 0;

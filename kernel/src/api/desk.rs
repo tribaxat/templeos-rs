@@ -199,14 +199,6 @@ fn key_devs(mut f: impl FnMut(*mut CKeyDevEntry) -> bool) {
         }
         let head = addr_of_mut!(keydev.put_key_head);
         let mut k = (*head).next;
-        if k.is_null() {
-            // Before `desk_init` only the raw screen takes output (`KeyDevInit` runs early
-            // in `KMain.HC:13`).
-            let mut raw: CKeyDevEntry = zeroed();
-            (raw.put_key, raw.put_s) = (KD_RAW, KD_RAW);
-            f(&mut raw);
-            return;
-        }
         while k != head {
             if f(k) {
                 break;
@@ -395,33 +387,31 @@ pub fn HashEntrySize(h: *mut CHashSrcSym) -> i64 {
     }
 }
 
-fn msize2(p: *mut u8) -> i64 {
-    super::MSize2(p)
-}
-
 fn entry_size2(h: *mut CHashSrcSym) -> i64 {
     // SAFETY: an entry of a kernel hash table, as `HashEntrySize2` (CHash.HC:33) reads it.
     unsafe {
         let t = i64::from((*h).r#type);
-        let mut res = msize2(h.cast());
+        let mut res = super::MSize2(h.cast());
         if t & HTT_DICT_WORD == 0 {
-            res += msize2((*h).str);
+            res += super::MSize2((*h).str);
         }
         if t & HTG_SRC_SYM != 0 {
-            res += msize2((*h).src_link) + msize2((*h).idx) + msize2((*h).import_name);
+            res += super::MSize2((*h).src_link)
+                + super::MSize2((*h).idx)
+                + super::MSize2((*h).import_name);
             if t & (HTT_FUN | HTT_EXPORT_SYS_SYM) != 0 {
-                res += msize2((*h).dbg_info.cast());
+                res += super::MSize2((*h).dbg_info.cast());
             }
             if t & HTT_DEFINE_STR != 0 {
-                res += msize2((*h.cast::<CHashDefineStr>()).data);
+                res += super::MSize2((*h.cast::<CHashDefineStr>()).data);
             } else if t & HTT_GLBL_VAR != 0 {
                 let g = h.cast::<CHashGlblVar>();
                 if (*g).flags & GVF_ALIAS == 0 {
-                    res += msize2((*g).data_addr);
+                    res += super::MSize2((*g).data_addr);
                 }
             }
         } else if t & (HTT_FILE | HTT_MODULE) != 0 {
-            res += msize2((*h.cast::<CHashGeneric>()).user_data0 as *mut u8);
+            res += super::MSize2((*h.cast::<CHashGeneric>()).user_data0 as *mut u8);
         }
         res
     }
@@ -441,22 +431,14 @@ pub fn HashTableSize2(table: *mut CHashTable) -> i64 {
                 h = (*h).next;
             }
         }
-        res + msize2((*table).body.cast()) + msize2(table.cast())
+        res + super::MSize2((*table).body.cast()) + super::MSize2(table.cast())
     }
 }
 
 // The task queue and window values (Sched.HC:287-312, KTask.HC:286, Display.HC)
 
 pub fn TaskQueIns(t: *mut CTask, pred: *mut CTask) {
-    let pred = if pred.is_null() { cpu::fs() } else { pred };
-    // SAFETY: live tasks of the scheduler's ring, changed with interrupts off.
-    without_interrupts(|| unsafe {
-        let last = (*pred).last_task;
-        (*last).next_task = t;
-        (*pred).last_task = t;
-        (*t).last_task = last;
-        (*t).next_task = pred;
-    })
+    task::task_que_ins(t, if pred.is_null() { cpu::fs() } else { pred })
 }
 
 pub fn TaskQueRem(t: *mut CTask) {
@@ -1008,6 +990,9 @@ pub fn PCIClassFind(class_code: i64, mut n: i64) -> i64 {
         for dev in 0..32 {
             for fun in 0..8 {
                 if PCIReadU16(bus, dev, fun, 0) == 0xFFFF {
+                    if fun == 0 {
+                        break; // no device in this slot
+                    }
                     continue;
                 }
                 // Functions 1 to 7 exist only behind a multifunction function 0.
@@ -1290,7 +1275,8 @@ pub fn JobQue(
     aux1: i64,
     aux2: i64,
 ) -> *mut CJob {
-    if !(0..super::mp_cnt_now()).contains(&target_cpu) {
+    // SAFETY: a read of a variable HolyC code may write.
+    if !(0..unsafe { (&raw const super::mp_cnt).read() }).contains(&target_cpu) {
         task::throw(u64::from_le_bytes(*b"MultCore"));
     }
     let job = super::ACAlloc(size_of::<CJob>() as i64).cast::<CJob>();

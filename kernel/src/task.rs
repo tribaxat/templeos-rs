@@ -577,7 +577,7 @@ fn task_init(task: *mut CTask, stk_size: i64) {
 }
 
 /// `TaskQueIns` (`Sched.HC:258`): puts `task` in the run queue before `pred`.
-fn task_que_ins(task: *mut CTask, pred: *mut CTask) {
+pub fn task_que_ins(task: *mut CTask, pred: *mut CTask) {
     // SAFETY: both are tasks; interrupts are off, so the scheduler sees whole links.
     without_interrupts(|| unsafe {
         let last = (*pred).last_task;

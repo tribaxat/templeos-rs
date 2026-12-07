@@ -229,17 +229,11 @@ fn irq_ms() {
     unsafe {
         crate::api::ms_hard.irqs_working = 1;
         if ms::install_in_progress() || !ms::installed() {
-            set_rst();
+            KBD.0.rst = 1; // the controller's state is unknown; KbdMsHndlr starts over
             return;
         }
     }
     ms::pkt_read(data());
-}
-
-/// `kbd.rst`: the controller's state is unknown; the next `KbdMsHndlr` starts over.
-pub fn set_rst() {
-    // SAFETY: a plain store.
-    unsafe { KBD.0.rst = 1 };
 }
 
 /// `KbdMsRst` (`Mouse.HC:303`).
@@ -258,13 +252,23 @@ pub fn ms_rst() {
 
 /// Reads what the controller holds: a byte with the auxiliary bit is the mouse's.
 fn read_pending(kbd_too: bool, ms_too: bool) {
+    if !kbd_too && !ms_too {
+        return;
+    }
     without_interrupts(|| {
-        while status() & 1 != 0 {
-            let aux = status() & 0x20 != 0;
-            match (aux, kbd_too, ms_too) {
-                (true, _, true) => ms::pkt_read(data()),
-                (false, true, _) => pkt_read(),
-                _ => break,
+        loop {
+            let st = status();
+            if st & 1 == 0 {
+                break;
+            }
+            let aux = st & 0x20 != 0;
+            if !(if aux { ms_too } else { kbd_too }) {
+                break; // the other device's interrupt takes it
+            }
+            if aux {
+                ms::pkt_read(data())
+            } else {
+                pkt_read()
             }
         }
     });
