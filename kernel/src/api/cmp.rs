@@ -86,6 +86,7 @@ pub fn CmpCtrlNew(buf: *mut u8, flags: i64, filename: *mut u8) -> *mut CCmpCtrl 
     if p.open(&alloc::string::String::from_utf8_lossy(s(name)), s(buf))
         .is_err()
     {
+        drop(p); // a throw would skip its destructor
         crate::task::throw(u64::from_le_bytes(*b"Compiler"));
     }
     if flags & CCF_PMT != 0 {
@@ -130,16 +131,25 @@ pub fn CmpCtrlSize(cc: *mut CCmpCtrl) -> i64 {
 }
 
 /// Prints a lexer or parser error at the position of `p` and throws `'Compiler'`.
+/// The text is dropped before the throw, which skips destructors.
 fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
-    let p = prs(cc);
-    let (file, line) = p.lex.pos();
-    super::strs::print_err(msg, b"", b"");
-    let mut at = alloc::format!(" {file},{line}\n").into_bytes();
-    at.push(0);
-    super::PutS(at.as_mut_ptr());
+    {
+        let (file, line) = prs(cc).lex.pos();
+        super::strs::print_err(msg, b"", b"");
+        super::out(&alloc::format!(" {file},{line}\n"));
+    }
     // SAFETY: a record made by `CmpCtrlNew`.
     unsafe { (*cc).error_cnt += 1 };
     job::compile_error_quiet()
+}
+
+/// `except` for an error of the parser, which it takes and drops before the throw.
+fn except_err(cc: *mut CCmpCtrl, e: holyc::prs::Error) -> ! {
+    let mut msg = [0u8; 64];
+    let n = e.msg.len().min(msg.len());
+    msg[..n].copy_from_slice(&e.msg.as_bytes()[..n]);
+    drop(e);
+    except(cc, &msg[..n])
 }
 
 /// Gives back the last character when HolyC code set `CCF_USE_LAST_U16`, and reads
@@ -211,7 +221,7 @@ fn sync_out(cc: *mut CCmpCtrl, tok: &Tok) -> i64 {
 pub fn Lex(cc: *mut CCmpCtrl) -> i64 {
     let p = sync_in(cc);
     if let Err(e) = p.advance() {
-        except(cc, e.msg.as_bytes());
+        except_err(cc, e);
     }
     sync_out(cc, &p.tok.clone())
 }
@@ -279,7 +289,7 @@ fn expression(cc: *mut CCmpCtrl) -> Val {
     let p = sync_in(cc);
     let v = match p.lex_expression() {
         Ok(v) => v,
-        Err(e) => except(cc, e.msg.as_bytes()),
+        Err(e) => except_err(cc, e),
     };
     sync_out(cc, &prs(cc).tok.clone());
     v
@@ -378,8 +388,9 @@ pub fn LexAttachDoc(
     let name = unsafe { s((*(*cc).lex_include_stk).full_name).to_vec() };
     let r = prs(cc).open(&alloc::string::String::from_utf8_lossy(&name), text);
     mem::free(buf);
-    if r.is_err() {
-        except(cc, b"Bad document at ");
+    drop(name);
+    if let Err(e) = r {
+        except_err(cc, e);
     }
 }
 
@@ -392,10 +403,12 @@ pub fn ExeCmdLine(cc: *mut CCmpCtrl) -> i64 {
             sync_out(cc, &prs(cc).tok.clone());
             v
         }
-        Err(e) => except(cc, e.msg.as_bytes()),
+        Err(e) => except_err(cc, e),
     }
 }
 
+// shortcut: the flags (`CCF_JUST_LOAD` and the rest) are ignored and the file runs; honour
+// them when a caller that passes them (DocCodeTools.HC:482) must work.
 pub fn ExeFile(name: *mut u8, _ccf_flags: i64) -> i64 {
     let mut text = b"#include \"".to_vec();
     text.extend_from_slice(s(name));

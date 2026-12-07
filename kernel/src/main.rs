@@ -81,6 +81,8 @@ fn main() -> Status {
             cpu::halt()
         }
     };
+    // SAFETY: written once, before any task runs.
+    unsafe { (&raw mut api::mem_mapped_space).write(top as *mut u8) };
     log!(
         "page tables active: identity map of {:#x} bytes in 2 MB pages at {:#x}",
         top,

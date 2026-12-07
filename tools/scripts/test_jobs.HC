@@ -46,3 +46,17 @@ Sleep(50);
 I64 caught=0;
 try Break; catch {caught=Fs->except_ch; Fs->catch_except=TRUE;}
 "break:%c\n",caught;
+U0 EscWaiter(I64)
+{
+  I64 a1,a2;
+  LBts(&Fs->task_flags,TASKf_BREAK_TO_SHIFT_ESC);
+  GetMsg(&a1,&a2,1<<MSG_KEY_DOWN);
+  "esc:%d\n",a1;
+}
+CTask *ew=Spawn(&EscWaiter,NULL,"EscWaiter");
+Sleep(20);
+ew->win_inhibit=0;
+sys_focus_task=ew;
+LBts(sys_ctrl_alt_flags,CTRL_ALT_C);
+Sleep(50);
+"escalive:%d\n",TaskValidate(ew);

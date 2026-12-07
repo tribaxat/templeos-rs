@@ -199,7 +199,15 @@ fn key_devs(mut f: impl FnMut(*mut CKeyDevEntry) -> bool) {
         }
         let head = addr_of_mut!(keydev.put_key_head);
         let mut k = (*head).next;
-        while !k.is_null() && k != head {
+        if k.is_null() {
+            // Before `desk_init` only the raw screen takes output (`KeyDevInit` runs early
+            // in `KMain.HC:13`).
+            let mut raw: CKeyDevEntry = zeroed();
+            (raw.put_key, raw.put_s) = (KD_RAW, KD_RAW);
+            f(&mut raw);
+            return;
+        }
+        while k != head {
             if f(k) {
                 break;
             }
@@ -1001,6 +1009,16 @@ pub fn PCIClassFind(class_code: i64, mut n: i64) -> i64 {
             for fun in 0..8 {
                 if PCIReadU16(bus, dev, fun, 0) == 0xFFFF {
                     continue;
+                }
+                // Functions 1 to 7 exist only behind a multifunction function 0.
+                if fun == 0 && PCIReadU8(bus, dev, 0, 0x0E) & 0x80 == 0 {
+                    if PCIReadU32(bus, dev, 0, 8) >> 8 == (class_code & 0xFF_FFFF) as u32 {
+                        if n == 0 {
+                            return bus << 16 | dev << 8;
+                        }
+                        n -= 1;
+                    }
+                    break;
                 }
                 if (PCIReadU32(bus, dev, fun, 8) >> 8) as i64 == class_code & 0xFF_FFFF {
                     if n == 0 {

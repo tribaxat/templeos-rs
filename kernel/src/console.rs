@@ -124,7 +124,9 @@ static mut DAC: [[u8; 3]; 16] = [
 const PLANE: usize = LINE * HEIGHT;
 /// The four planes last shown, so that only what changed is drawn again.
 static mut SHOWN: [u8; 4 * PLANE] = [0; 4 * PLANE];
-/// The planes no longer match the screen: the palette changed or raw text covered it.
+/// The planes no longer match the screen because the palette changed. Raw text drawn over
+/// the desktop stays until its groups change or `VGAFlush` asks for a full redraw, as on
+/// the original's VGA.
 static mut STALE: bool = true;
 
 /// Sets colour `i` of the palette to 6-bit red, green and blue (the VGA DAC write of

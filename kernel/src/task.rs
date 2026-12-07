@@ -176,6 +176,9 @@ sys_idle_pt:
 restore_seth_task_if_ready:
     mov rsi, gs:[{seth_task}]
     jmp restore_rsi_task
+// _RET: where a task that yielded resumes; its stack holds the return address of `Yield`.
+    .global task_yield_ret
+task_yield_ret:
 9:  ret
 
 // HANDLE_SYSF_KEY_EVENT (Sched.HC:211): a <CTRL-ALT> key asked the scheduler for
@@ -452,6 +455,7 @@ hc_call:
 
 unsafe extern "sysv64" {
     fn task_yield();
+    fn task_yield_ret();
     fn irq_timer();
     fn task_end_now() -> !;
     fn task_return() -> !;
@@ -757,15 +761,19 @@ pub fn sleep(ms: i64) {
 }
 
 /// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
-/// Makes `task`, which is not running, continue at `f` on its own stack, as
-/// `task->rip=&Break` does (`KExcept.HC:146`). The stack is aligned as at a call.
-pub fn redirect(task: *mut CTask, f: extern "sysv64" fn() -> !) {
+/// Makes `task`, which is not running, continue at `f`, as `task->rip=&Break` does
+/// (`KExcept.HC:146`, `Sched.HC:248`). A task that yielded resumes at a `RET`, so `f`
+/// takes its place and returns from `Yield` when it is done, as in the original. A task
+/// stopped elsewhere gets an aligned stack under `f` that ends the task if `f` returns.
+pub fn redirect(task: *mut CTask, f: extern "sysv64" fn()) {
     // SAFETY: a task that is not running; its saved stack pointer is in its stack.
     without_interrupts(|| unsafe {
-        let rsp = ((*task).rsp as u64 & !15) as *mut u64;
-        let rsp = rsp.sub(1);
-        rsp.write(task_return as unsafe extern "sysv64" fn() -> ! as usize as u64);
-        (*task).rsp = rsp as i64;
+        if (*task).rip != task_yield_ret as *const () as usize as i64 {
+            let rsp = ((*task).rsp as u64 & !15) as *mut u64;
+            let rsp = rsp.sub(1);
+            rsp.write(task_return as unsafe extern "sysv64" fn() -> ! as usize as u64);
+            (*task).rsp = rsp as i64;
+        }
         (*task).rip = f as usize as i64;
     })
 }

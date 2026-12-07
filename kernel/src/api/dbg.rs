@@ -83,9 +83,10 @@ pub fn TaskCaller(t: *mut CTask, num: i64, saved_context: bool) -> *mut u8 {
 }
 
 pub fn ChkPtr(p: *mut u8) -> bool {
-    // shortcut: everything below 4 GB is identity-mapped and present (decision I3);
-    // the original asks the page table.
-    !p.is_null() && (p as u64) < 0x1_0000_0000
+    // Every page below `mem_mapped_space` is identity-mapped and present (`paging::init`),
+    // so the page table the original asks has nothing more to say.
+    // SAFETY: a read of a variable written once at boot.
+    !p.is_null() && p < unsafe { (&raw const super::mem_mapped_space).read() }
 }
 
 pub fn UnusedStk(t: *mut CTask) -> i64 {
@@ -236,10 +237,9 @@ pub fn Break() {
     task::throw(u64::from_le_bytes(*b"Break\0\0\0"))
 }
 
-/// Where a task that a `BreakUnlock` of another task found a pending break resumes.
-pub extern "sysv64" fn break_entry() -> ! {
-    Break();
-    task::exit()
+/// Where a task resumes that `<CTRL-ALT-C>` or a `BreakUnlock` of another task breaks.
+pub extern "sysv64" fn break_entry() {
+    Break()
 }
 
 pub fn BreakLock(t: *mut CTask) -> bool {

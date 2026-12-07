@@ -376,7 +376,9 @@ pub extern "sysv64" fn install(_: *mut u8) {
         (*h).has_ext_bttns = 0;
     }
     // The controller's answers must not reach the interrupt handlers, as the original
-    // masks IRQ 12 while it installs; this takes well under a second.
+    // masks IRQ 12 while it installs. With a mouse this takes milliseconds.
+    // shortcut: without one the time-outs can keep interrupts off for seconds; poll with
+    // interrupts on if a machine without a PS/2 mouse must boot quickly.
     without_interrupts(rst);
     kbd::ms_rst();
     // SAFETY: as above.
