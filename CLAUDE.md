@@ -1,0 +1,271 @@
+# TempleOS Rust port
+
+## What this project is
+
+A rewrite of the TempleOS 5.03 kernel and HolyC compiler in Rust, so that TempleOS runs on UEFI-era x86-64 machines. TempleOS is already a 64-bit long-mode OS. The work is replacing the BIOS-era platform layer and the two ahead-of-time compiled binaries. It is not a 32-bit to 64-bit port.
+
+Status: phases 0 to 4 are done; phase 5 (tools and the OS test suite) is under way. The ticks in `docs/Implementation-Plan.md` are the detailed status. The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
+
+The imported phase 5 completion notes describe the development workspace as of 2026-12-07, including work being shipped separately. This documentation publication does not merge or certify those source changes; verify the checked-out revision before relying on a phase 5 capability.
+
+Accepted extension: an agent-first modern desktop and UNIX-style tools, with an expanded host-assisted development workflow followed by an agent and application toolchain inside the OS. `docs/Agent-Desktop-Plan.md` defines AD1 to AD21 and phases 9 to 13. These capabilities are planned, not implemented. Keep the original environment as a separate compatibility profile; new desktop/tool languages are chosen by fit rather than mandated as Rust or HolyC.
+
+Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFILE%/.cargo/bin`, which a project hook adds to `PATH` for the Bash tool (other shells may lack it). QEMU 11.1.0 is in `C:\Program Files\qemu` (not on `PATH`); its `share/edk2-x86_64-code.fd` is the OVMF firmware. `tools/scripts/tos_ref.py` runs a HolyC file on the original TempleOS (the reference machine) in QEMU and returns its output.
+
+## Read before working
+
+| Need | Document |
+|---|---|
+| Phases, architecture, decisions, risks | [docs/RustPort-Plan.md](docs/RustPort-Plan.md) |
+| Agent-first desktop, modern tools, host workflow and native development | [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md) |
+| What to do next, task by task | [docs/Implementation-Plan.md](docs/Implementation-Plan.md) |
+| Detailed order for the HolyC front end, steps 1.4 to 1.13 | [docs/Track-B-Front-End.md](docs/Track-B-Front-End.md) |
+| Detailed order for the HolyC back end, phase 2 | [docs/Track-D-Back-End.md](docs/Track-D-Back-End.md) |
+| Detailed order for the first kernel steps, 3.1 to 3.5 | [docs/Track-C-Kernel-Bring-Up.md](docs/Track-C-Kernel-Bring-Up.md) |
+| Detailed order and design of the kernel services, steps 3.6 to 3.13 | [docs/Track-E-Kernel-Services.md](docs/Track-E-Kernel-Services.md) |
+| Detailed order and design of phase 4, steps 4.1 to 4.13 | [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md) |
+| What is left of phase 4, in order | [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md) |
+| Detailed order and design of phase 5, steps 5.1 to 5.8 | [docs/Track-G-Tools.md](docs/Track-G-Tools.md) |
+| Index of findings, and which files were never read | [docs/reverse-engineering/README.md](docs/reverse-engineering/README.md) |
+| RedSea, `.Z`, `TOSB`, DolDoc binary records | [docs/reverse-engineering/01-ISO-and-file-formats.md](docs/reverse-engineering/01-ISO-and-file-formats.md) |
+| What is on the ISO, start-up order, charter | [docs/reverse-engineering/02-Source-tree.md](docs/reverse-engineering/02-Source-tree.md) |
+| Kernel behaviour to reproduce | [docs/reverse-engineering/03-Kernel.md](docs/reverse-engineering/03-Kernel.md) |
+| Compiler behaviour to reproduce | [docs/reverse-engineering/04-Compiler.md](docs/reverse-engineering/04-Compiler.md) |
+| DolDoc, graphics, window manager, services | [docs/reverse-engineering/05-Adam.md](docs/reverse-engineering/05-Adam.md) |
+| Legacy hardware assumptions and replacements | [docs/reverse-engineering/06-Hardware-dependencies.md](docs/reverse-engineering/06-Hardware-dependencies.md) |
+| HolyC language differences from C | [docs/HolyC.md](docs/HolyC.md) |
+
+Read the document for the area you are about to touch. Do not load all of them for every task.
+
+## Layout
+
+| Path | Content | Rule |
+|---|---|---|
+| `TempleOS_v5-03.ISO` | Original image | Never modify |
+| `extracted/TempleOS/` | Original HolyC source, 651 files | Read-only reference. Regenerate with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS` |
+| `Cargo.toml` | Cargo workspace | Members: `holyc`, `hcbindgen`, `klib`, `kernel`. All but `kernel` are default members, so plain `cargo test` and `cargo clippy` skip the kernel |
+| `holyc/` | HolyC compiler, a `no_std` + `alloc` library crate. Front end: `lex`, `prs`, `exp`, `stmt`, `sym`. Back end: `enc` (encoder), `codegen`, `run` (code heap, slots, thunks, the `Host` interface), `svc` (compiler services HolyC calls). `uasm`: the unassembler | Must build for the host and for `x86_64-unknown-uefi`. `tests/corpus.rs` runs it over `extracted/TempleOS`; `tests/diff.rs` with `tests/host/` (Windows x86-64 only) runs `tests/diff/*.HC` and compares with `*.txt`; `tests/asm.rs` and `tests/uasm.rs` compare the assembler and unassembler with `tests/ref/`, printed by `tools/scripts/probes/AsmRef.HC` and `UAsmRef.HC` |
+| `klib/` | `no_std` + `alloc` kernel library ported from HolyC, everything that needs no hardware: `hc` (the generated structs), `mem` (heap), `que` (queues, FIFOs, bit operations), `hash` (hash tables, `Define` lists), `str`, `scan`, `date`, `qsort`, `math`, `acpi` (table parser), `kbd` (scan-code decoding), and `StrPrintJoin` in `lib.rs` | Used by `holyc` and `kernel`. `src/hc.rs` is generated: never edit it, regenerate it (see "Commands"). Each module's tests recompute `tests/ref/*.txt`, printed on the reference machine by `tools/scripts/probes/*Ref.HC` |
+| `hcbindgen/` | Host binary and library: HolyC class definitions to `#[repr(C, packed)]` Rust structs and constants, with size and offset assertions | `tests/reference.rs` compares its layouts with `tests/ref_layouts.txt`, printed on the reference machine by `tests/ref_layouts.HC` |
+| `kernel/` | The Rust kernel, a `no_std` UEFI application. Modules: `serial` (COM1 log), `boot` (firmware data, `ExitBootServices`), `cpu` (GDT, TSS, IDT, interrupt stubs, fault dumps), `paging`, `mem` (pools, Adam's heap, Rust allocator), `console` (frame buffer: raw text and the desktop's 16-colour image), `acpi`, `apic` (8259 mask, local APIC, IOAPIC), `timer` (HPET, tick), `task` (scheduler, exceptions, `<CTRL-ALT>` events), `kbd` (i8042, keyboard, messages), `ms` (PS/2 mouse), `pci` (configuration ports), `snd` (PC speaker), `ramdisk`, `hc` (the compiler in the kernel), `job` (jobs, filters, command lines), `api` (what HolyC code calls; `api/desk.rs`, `cmp.rs`, `dbg.rs` hold the desktop's functions, the lexer for HolyC code and the debugger subset). `build.rs` sets the image base and writes `target/kernel.map` | Builds only with `-p kernel --target x86_64-unknown-uefi`. Port and control-register access stays inside the module that owns the device |
+| `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
+| `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
+| `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original | |
+| `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
+| `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
+| `docs/` | Plan and findings | Keep current, see "Documentation" below |
+| `.claude/` (local integration, when present) | Project settings for Claude Code: `settings.json` and `hooks/guard.py` (refuses shell-written text with backslashes; puts `cargo` on `PATH`) | Not included in this documentation publication. Keep the hook small; test a change with sample commands before relying on it |
+| `AGENTS.md`, `.codex/` (local integration, when present) | Codex entry point to this shared guide, shell guard, local Rust PATH configuration and copies of the Claude project notes | Where installed, `py -I .codex/setup_local.py` prepares local config and missing notes; `py -I .codex/hooks/test_guard.py` checks the guard. These integration files are not included in this documentation publication |
+| `.gitattributes` (when present) | LF line endings for every text file except reference output kept byte for byte | Preserve LF even in checkouts without this local file |
+
+## Decisions already made
+
+Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07. Do not reopen them without the user asking.
+
+1. For the compatibility profile, Rust replaces `Kernel/` and `Compiler/` only. `Adam/`, `Apps/` and `Demo/` stay HolyC; Adam compiles at boot and apps/demos when loaded. The modern profile adds new desktop and tools without requiring a wholesale translation of the originals.
+2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`). Drivers and the compiler are written in-house. Ask before adding any other dependency.
+3. Floating point uses SSE2. Bit-exact results against the original x87 code are not required.
+4. The compatibility display stays 640x480 in 16 colours, scaled onto GOP. The modern profile plans a separate high-resolution, full-colour display and text system.
+5. The first release target is phase 4: the original desktop running in QEMU under UEFI.
+6. `Print` is ported to Rust in `klib`, not compiled from the original.
+7. The symbol table visible to HolyC code (`HashFind`, member metadata) is part of phase 2.
+8. Register variables and the speed steps are part of phase 2.
+9. The JIT tests run on a Windows host only.
+10. Extend the existing host-assisted agent workflow, then add guest-native agent orchestration and workspace tools. Remote inference and explicitly identified remote builds are allowed initially; a later milestone requires local application compilation.
+11. Modern tools and desktop languages remain open, selected by a working target prototype. Existing dependency approval rules remain in force. KDE and the user's Omarchy reference are interaction/workflow inspiration, not compatibility requirements.
+12. Networking and protected processes are in scope for the modern profile. Unrestricted legacy HolyC stays in a separate compatibility boot profile until an explicit isolation design exists. See D10 to D14 in the main plan and AD1 to AD21 in the desktop plan.
+
+Section 10 of the plan also lists choices made during implementation (I1 to I36: GDT selector values, no uncached alias, control register values, checked-in generated structs, pool split, tick source, interrupt routing, exceptions in Rust code, keyboard polling, generated export wrappers, cells for kernel globals, one shared compiler, the optimised `holyc` crate, symbols mirrored into hash tables, the RAM disk image, the kernel's load address, the lexer for HolyC code, Rust key devices, the display call, booting to the desktop, kernel labels, `Caller`, `Cmp` as a compile check, what passes in the suite, files lost at power-off, line tables per statement, the debugger on the faulting task's stack, caller-popped variadic `argpop`, `%p` through a callback). Those are open to review.
+
+The compatibility profile retains the TempleOS charter's ring 0 execution, one identity-mapped address space, cooperative scheduling and no networking. The modern profile explicitly revises those constraints through the new roadmap. Keep implementations small in both profiles. Existing kernel behavior and HolyC-boundary rules remain in force until the relevant changes are implemented and tested.
+
+## Rules
+
+### Source of truth
+
+- The original HolyC source in `extracted/TempleOS/` defines correct compatibility behaviour. When compatibility docs and source disagree, source wins; then fix the doc. New modern-profile behavior follows its explicit specification and acceptance tests; do not invent reference equivalence for features absent from the original.
+- Before reimplementing a function, read its original. The findings docs summarise; they do not replace reading the code. Many files were only grepped; the list is in the findings index.
+- Cite originals as `Kernel/KMain.HC:216` (path inside `extracted/TempleOS/`) in commit messages and in doc updates.
+- Do not guess behaviour. If the source does not settle a question, check it on the reference machine with `tos_ref.py run`, or say that it is unchecked.
+- A screen that looks wrong, a demo that fails, or a review finding about HolyC behaviour is first run on the reference machine. Several were the original's own behaviour: `(U8)` casts, `throw(1)` hanging, `g1[]={...}` failing on 5.03, an empty `Budget` page, and two of seven `code-review` findings.
+
+### The HolyC boundary
+
+- Kernel structs that HolyC code touches must match `Kernel/KernelA.HH` byte for byte. Generate them with `hcbindgen` from the header. Never hand-write or reorder them. One exception stands: the GDT in `kernel/src/cpu.rs` is a hand-written array that follows `CGDT`.
+- Kernel functions listed in `KernelB.HH` and `KernelC.HH` are called with the HolyC convention: all arguments on the stack, callee pops. Expose them through generated wrappers, not hand-written ones: add the name to `kernel/exports.txt`, write the function in `kernel/src/api` with the header's name and arguments, and run `sh tools/scripts/gen.sh`.
+- A Rust function that HolyC code calls, and that calls back into HolyC or can throw, holds no owned value (`Vec`, `Box`, `String`) across that call: a throw drops the Rust frames without running destructors. This rule was broken twice (`cmp.rs`, `LexExtStr`); before a commit, check every new or changed `api/*` function that calls back into HolyC for such values.
+- HolyC code can read and write any memory. Do not rely on Rust invariants holding across a call into HolyC.
+- Pointers from HolyC may be NULL, unaligned or overlapping. Do not pass them to `ptr::copy`, `slice::from_raw_parts` or other functions whose contract excludes that; `MemCpy` and `MemSet` use `rep movsb` and `rep stosb` for this reason. An address HolyC asks the kernel to read (debugger, unassembler) is checked and throws `'BadAddr'` instead of faulting in Rust.
+- Changes to files under `Adam/`, `Apps/` or `Demo/` are limited to the hardware-touching files listed in section 5.6 of the plan. Keep our patched copies outside `extracted/`.
+
+### Rust
+
+- `no_std` in the kernel. The compiler crate must also build and test on the host with `std`.
+- Every `unsafe` block gets a `// SAFETY:` comment stating the invariant it relies on. Keep `unsafe` inside small functions with safe signatures where the HolyC boundary allows it.
+- No `unwrap` or `expect` on values that come from disk, firmware tables, hardware or HolyC code. Validate at those boundaries and return an error.
+- Hardware access goes through one module per device class. No port or MMIO access scattered through the kernel.
+- Keep the line count low. No abstraction, trait or generic parameter without a second user. No code "for later".
+- Run `cargo fmt` and `cargo clippy` before calling a change done.
+
+### Testing
+
+- Everything that does not touch hardware gets host unit tests: RedSea, FAT32, the `.Z` codec, heap, hash tables, print formats, lexer, parser, code generation.
+- The 500 `.HC` and 7 `.HH` files from the ISO are the parser's corpus. A parser change is not done until the whole corpus still parses.
+- Compiler correctness is checked by comparing program output against the reference machine, not by comparing machine code.
+- `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
+- Kernel state that the original also has (control registers, descriptor tables, page table entries) is compared with the reference machine: print it there from a HolyC probe in `tools/scripts/probes/` as `ref key=value` lines, log the same lines in the kernel, and let `test_kernel_ref.py` compare. An intended difference goes into that script's `EXPECTED` table with its reason.
+- A kernel change is not done until `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` pass.
+- A kernel gate that fails is rerun on clean `main` (a worktree or `git stash push -u`) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed. On 2026-12-07 the TCG runs (`test_kernel_diff.py` without WHPX, the `-cpu max` and `-m 256` set-ups of `test_kernel.py`) failed on `main` too; two sessions lost close to an hour each bisecting them. Never loosen a timing bound only to make TCG pass.
+- A function ported into `klib` gets a probe in `tools/scripts/probes/` that prints `name(arguments)=result` lines on the reference machine, and a test that recomputes the saved lines in `klib/tests/ref/`. Floating-point results may differ in the last bits (decision 3); nothing else may. Compare floats by their bits, so NaN matches NaN.
+- Probe output passes through DolDoc: `$` doubles, and the terminal document keeps about 1000 lines unless the probe calls `DocMax;` or packs several facts per line. A probe key that differs only through the probe itself is fixed or dropped, with the reason in the commit.
+- A test that exercises recursion or a cycle (macro expansion, include chains) carries a depth counter. A `cargo test` that hangs is stopped, not waited on.
+- A back-end change is not done until the differential set (`cargo test -p holyc --test diff`) passes. A new program gets its `.txt` from `diff_ref.py`; it prints no `$`, no addresses or times, and compiles on the original without warnings.
+- Report what was actually run. If something was not booted or not tested, say so.
+
+### Documentation
+
+An iteration is one completed unit of work: a feature, a fix, a refactor, a research pass. **An iteration is not finished until this check is done.** Before reporting the work as done, go through the table and update every file whose trigger applies, in the same change as the code.
+
+| If this iteration... | Update |
+|---|---|
+| Learned something from the original source that the findings lack or get wrong | The matching file in `docs/reverse-engineering/` |
+| Read a file listed under "Files not read in full" | Remove it from that list in `docs/reverse-engineering/README.md` |
+| Completed, added, split or dropped a task | Tick or edit it in `docs/Implementation-Plan.md` |
+| Finished a phase, changed its scope, or changed a "done when" condition | `docs/RustPort-Plan.md` |
+| Made or changed a design decision | Section 10 of `docs/RustPort-Plan.md` and "Decisions already made" here |
+| Added, moved or removed a crate, directory or tool | "Layout" here and the contents list in `README.md` |
+| Added or changed a build, test or run command | "Commands" here |
+| Changed project status (toolchain installed, first code, phase reached) | "Status" at the top of this file |
+| Introduced a convention others must follow, or found a rule here to be wrong | "Rules" here |
+| Patched a HolyC file | Section 5.6 of `docs/RustPort-Plan.md` |
+| Changed a file format or the HolyC boundary | `docs/reverse-engineering/01-ISO-and-file-formats.md` or `04-Compiler.md` |
+
+- If no trigger applies, change nothing. Do not edit docs just to show activity.
+- In the final report of each iteration, state which docs were updated, or that none needed it.
+- Docs describe the current state, not the history. Replace outdated text; do not append change logs.
+- Write docs in plain, complete sentences.
+- `CLAUDE.md`, `README.md` and `docs/` are tracked. Edit them in the task's own checkout and include relevant changes in its commit. Older checkouts may still have local-only copies and `.git/info/exclude` entries; preserve those copies when bringing the tracked documentation in. `.github/README.md` is the public project overview. Reference sources and VM images remain local to the main checkout. Local memory notes describing guides and plans as untracked predate their publication; these rules take precedence.
+- Plan items carry stable prefixed IDs (G1, D3, F6). When the user names a bare number, quote back the item meant before starting work.
+- When the user asks for a plan or report "as md", write it as a file in `docs/`.
+
+### Shell
+
+- The Bash tool mangles backslashes in heredocs, `sed -i` scripts and `-c` one-liners (NUL, BEL and form-feed bytes, split string literals). The project hook `.claude/hooks/guard.py` refuses such commands. Write the text, or a script that holds it, with the Write or Edit tool, and run scripts as `py -I file.py`.
+- Paths and values in docs or config are written with Write or Edit too; a shell-written Windows path lost its backslashes once.
+- Files are LF (`.gitattributes`). A Python script that writes a file opens it with `newline="\n"`.
+- In PowerShell, a multi-line commit message goes into a file and `git commit -F <file>`.
+- HolyC sources hold control bytes (0x1F shifted spaces, DolDoc markers) that `cat` hides; inspect them with `xxd` or `od -c` when text looks garbled.
+- Regenerate `klib/src/hc.rs` and `kernel/src/exports.rs` only with `sh tools/scripts/gen.sh`: redirecting the generator straight onto a file the build needs empties it.
+
+### Git and shipping
+
+- Never work on `main`. Fetch, then branch from `origin/main`. Rebase on `origin/main` before the PR; the member lists of `Cargo.toml` and `Cargo.lock` conflict when branches add crates.
+- Stage only the files of this task; other sessions may have changes in the same checkout.
+- Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, wait for CI to pass, merge, delete the branch locally and on the remote, and remove scratch worktrees.
+- Built-in commands such as `/ship` do nothing in T3 Code sessions; do the steps above directly.
+- Every final report ends with the branch, the commits, the PR and merge state, and a short list of what is left for the user to do.
+
+### Definition of done
+
+Before reporting work as done, in this order:
+
+1. The gates of "Testing" that apply, plus `cargo fmt` and both `cargo clippy` lines. Long gates run in the background while the next steps proceed.
+2. `code-review` on the diff; fix what it finds (after checking HolyC claims on the reference machine).
+3. `security-review` when `unsafe` code, a parser of disk or firmware data, or the JIT changed.
+4. `simplify`, then `ponytail:ponytail-audit` at the end of a phase or a large change.
+5. The "Documentation" check.
+
+The report names which of these ran and which were skipped.
+
+### Parallel work and delegation
+
+- Two sessions in one checkout share `target/esp`: one replaced `BOOTX64.EFI` under the other's running suite. A second session works in its own worktree, or boots from its own copy of `target/esp`.
+- At most two delegated tasks run at once. Every delegate that failed so far died on the account's usage limit, not on its task, and several at once reach the limit sooner.
+- Each delegate owns disjoint files; the parent alone edits shared files such as `klib/src/lib.rs` and `kernel/exports.txt`, and makes reference outputs the delegates need.
+- A delegate commits work in progress early in its worktree. After a delegate fails, check which of its files landed before redoing it.
+- A delegate brief repeats the rules of "Shell" above; delegates do not read this file reliably.
+- Long runs (the suite, up to two hours; `test_kernel.py`, about 6 minutes) run in the background, and the session keeps working on docs or review meanwhile.
+
+### Safety of the working machine
+
+- Never write to a physical disk, partition or the host's EFI partition. All disk and boot testing happens in QEMU against image files.
+- Ask before installing toolchains or system software.
+
+## Skills to use
+
+The review skills and their order are in "Definition of done". Besides those:
+
+| Situation | Skill or note |
+|---|---|
+| Starting a new piece of a phase | `caveman:lean-build` |
+| Small fix or behaviour change | `caveman:surgical-patch` |
+| Kernel hang, triple fault, memory corruption | The memory note `debugging-hung-kernel` (QEMU monitor sampling, `target/kernel.map`, `KERNEL_TRACE`, DR0 watchpoints under TCG); rebuild the image before sampling it |
+| Finding where something lives in the original source | The `Explore` agent |
+| Commit messages | `caveman:caveman-commit` |
+
+## Commands
+
+Available now:
+
+```sh
+# Extract a RedSea ISO or MBR disk image; an optional third argument picks the MBR slot (0-3)
+py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
+# Build a RedSea data ISO from a directory
+py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
+# Host tool tests
+py -I tools/scripts/test_redsea.py
+# Rust: tests (the corpus test needs extracted/TempleOS), lint, no_std build
+cargo test
+cargo fmt && cargo clippy --all-targets
+cargo build --target x86_64-unknown-uefi
+# Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
+# Once both terminals log "prompt", it opens a third with <CTRL-ALT-T> and types "Reboot;", which ends the
+# run (about 20 seconds with -accel whpx). With a screenshot path nothing is typed by default and the
+# screen is saved at the timeout. In typed keys, bytes 0x14, 0x03 and 0x04 are <CTRL-ALT-T>, -C and -D, and 0x01 waits
+# two seconds; the debugger logs "dbg prompt" when it waits for a line.
+# test_kernel.py boots it fifteen times (six deliberate faults, seven machine set-ups, one of them with
+# -accel whpx, tools/scripts/test_jobs.HC, and the debugger driven on the desktop under -accel whpx); on the
+# desktop it types RawPrint lines into a terminal and finds their output in the log (about 6 minutes).
+# test_kernel_ref.py runs probes/CpuState.HC on the reference machine and compares its "ref key=value" lines
+# with the kernel's (about 40 seconds). Needs vm/ref-base.img.
+# Built with KERNEL_TRACE set, the kernel logs each HolyC function's address and every throw; the linker
+# writes target/kernel.map, which names the Rust function a fault dump's rip lies in.
+cargo clippy -p kernel --target x86_64-unknown-uefi
+py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+py -I tools/scripts/test_kernel.py
+py -I tools/scripts/test_kernel_ref.py
+# The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
+sh tools/scripts/gen.sh
+# Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
+py -I tools/scripts/gap.py [-v]
+# The RAM disk image: the original tree with overlay directories laid over it. run_kernel.py builds
+# target/esp/TempleOS.IMG when it is missing; TOS_IMAGE=new rebuilds it.
+py -I tools/scripts/mkimage.py [--free MB] <out.img> <tree> [overlay ...]
+# HolyC inside the kernel: TOS_TEST_HC names a file the kernel compiles and runs instead of StartOS.HC.
+# test_kernel_diff.py runs the differential programs that way and compares (one boot, about 40 seconds).
+# Compile errors reach the serial log only in this mode; on the desktop they appear only on screen, so
+# code that needs Adam (GetI64 and the like) is checked with a screenshot instead.
+TOS_TEST_HC=Prog.HC py -I tools/scripts/run_kernel.py [timeout-seconds]
+py -I tools/scripts/test_kernel_diff.py [Name ...]
+# HolyC back end: the differential test (DIFF=Name runs one program; outputs go to target/tmp/diff/),
+# and reference outputs for programs whose .txt is missing or stale (about 15 seconds each; --all redoes all)
+cargo test -p holyc --test diff
+py -I tools/scripts/diff_ref.py [Name ...|--all]
+# Reference machine. make-base installs the original into vm/ref-base.img once (about 4 minutes).
+# run executes a HolyC file there and prints its output as DolDoc text (about 12 seconds).
+py -I tools/scripts/tos_ref.py make-base
+# With a shots directory, each "shot <name>" line the program writes to port 0xE9 saves the screen there.
+py -I tools/scripts/tos_ref.py run Prog.HC [timeout-seconds] [shots-dir]
+# Extra QEMU arguments for the reference machine come from TOS_QEMU_ARGS, for example "-accel whpx".
+# The original OS test suite, split over parallel reference machines (about 15 minutes with WHPX)
+TOS_QEMU_ARGS="-accel whpx -m 1024" py -I tools/scripts/tos_suite.py <workdir>
+# The same chunks on the Rust kernel, one boot each (-accel whpx by default, built with KERNEL_TRACE).
+# Prints each test's outcome and the throws and unbound functions logged in it; target/suite/ keeps the
+# logs, result.md, the table, and shots/chunk<k>/, a screen at each closing point of each test (tos_suite.py saves the
+# same under <workdir>/shots/ for comparison by eye, about 2 MB a screen). Up to about two hours; chunk numbers pick chunks (0-5, 6 is Titanium).
+py -I tools/scripts/test_kernel_suite.py [chunk ...]
+# The original ISO as a live CD, BIOS mode, with a window. It stops at "Install onto hard drive (y or n)?"
+"C:/Program Files/qemu/qemu-system-x86_64.exe" -m 2048 -cdrom TempleOS_v5-03.ISO -boot d
+```
+
+When the kernel resets without a message, set `TOS_QEMU_ARGS="-d int,cpu_reset"` before `run_kernel.py`.

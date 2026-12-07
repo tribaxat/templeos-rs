@@ -4,7 +4,7 @@ A rewrite of the TempleOS 5.03 kernel and HolyC compiler in Rust, so that Temple
 
 ## Homage
 
-This project is a homage to **Terry A. Davis** (1969–2018), who wrote all of TempleOS alone: the kernel, the HolyC compiler, the editor, the graphics library and every program that ships with it. The original source is the reference for everything here, and the goal is to keep his system running on modern hardware, not to replace it.
+This project is a homage to **Terry A. Davis** (1969–2018), who wrote all of TempleOS alone: the kernel, the HolyC compiler, the editor, the graphics library and every program that ships with it. The original source defines the compatibility environment, which keeps his system running on modern hardware. A separate planned modern environment builds on that foundation.
 
 ## Status
 
@@ -17,7 +17,13 @@ Work in progress. Phase 4 is done: the original desktop boots under UEFI in QEMU
 - `patches/`: the few HolyC files that touched VGA hardware, changed to call the kernel's frame-buffer functions.
 - `tools/scripts/`: host tools for the RedSea file system and for running HolyC programs on the original TempleOS in QEMU, which serves as the reference for correct behaviour.
 
-Only the kernel and the compiler are rewritten. Everything above them stays as the original HolyC source, compiled at boot, as on the original system.
+In the compatibility environment, only the kernel and compiler are rewritten. Adam stays in HolyC and compiles at boot; applications and demos compile when loaded.
+
+## Roadmap
+
+The [implementation plan](../docs/Implementation-Plan.md) retains the original desktop, multicore, modern drivers and hardware-validation milestones. The [agent-first desktop plan](../docs/Agent-Desktop-Plan.md) adds a separate modern environment with UNIX-style tools, a higher-resolution desktop, protected applications, networking and an integrated coding agent. These additions are planned, not implemented.
+
+The new work expands host-assisted development first, then moves agent orchestration and workspace tools into the OS. Later gates add local application compilation and recovery from failed updates. Desktop and application languages will be selected by fit; they are not restricted to Rust or HolyC. See the [architecture and decisions](../docs/RustPort-Plan.md) and [project guide](../CLAUDE.md).
 
 ## Licence
 

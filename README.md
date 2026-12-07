@@ -1,0 +1,41 @@
+# TempleOS
+
+Workspace for TempleOS and HolyC.
+
+The plans and reference notes are now versioned here. Their imported implementation status describes the development workspace on 2026-12-07, including phase 5 changes being shipped separately. This documentation publication adds no runtime features. See [.github/README.md](.github/README.md) for the public project overview.
+
+## Contents
+
+- `TempleOS_v5-03.ISO`: TempleOS 5.03 install image, 17,346,560 bytes, downloaded 2026-12-06 from https://templeos.net/downloads/TempleOS_v5-03.ISO
+  - SHA256: `3C68CA395D0B64F779F1FFA330E2685798B17862E3C36AE4E349537FD676B40B`
+  - The hash was computed after download. It has not been compared with a published value.
+- [docs/HolyC.md](docs/HolyC.md): HolyC language notes, summarised from the TempleOS documentation.
+- [docs/reverse-engineering/](docs/reverse-engineering/README.md): findings from taking the ISO apart: file formats, source tree, kernel, compiler, Adam, hardware dependencies.
+- [docs/RustPort-Plan.md](docs/RustPort-Plan.md): plan to run TempleOS on UEFI-era x86-64 hardware with the kernel and compiler rewritten in Rust.
+- [docs/Implementation-Plan.md](docs/Implementation-Plan.md): the same plan broken into tasks with checkboxes.
+- [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md): planned modern desktop and UNIX-style tools, expanded host-assisted workflow, native agent integration, local application builds and recovery. Includes phases 9 to 13 and detailed tasks AD1 to AD21; these features are not yet implemented.
+- [docs/Track-D-Back-End.md](docs/Track-D-Back-End.md): detailed work plan for phase 2, the HolyC back end.
+- [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md): detailed work plan for phase 4, the original desktop under UEFI.
+- [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md): what is left of phase 4, in the order it should be done.
+- [CLAUDE.md](CLAUDE.md): shared project rules for Claude Code and Codex sessions.
+- Local agent integrations may provide `AGENTS.md` and `.codex/` with tool equivalents, shell guards and setup helpers. They are not included in this documentation publication; use the tracked project guide for shared rules.
+- `extracted/TempleOS/`: the 651 files from the ISO, with `.Z` files expanded. Rebuild with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS`.
+- `tools/scripts/redsea_extract.py`: RedSea file system and `.Z` extractor for the ISO and for MBR disk images. The ISO is a RedSea image, so ordinary ISO tools show it as empty.
+- `tools/scripts/redsea_mkiso.py`: builds a RedSea data ISO from a directory. `tools/scripts/test_redsea.py` tests both tools.
+- `tools/scripts/tos_suite.py`: runs the original `Misc/OSTestSuite.HC` on the reference machine in parallel chunks. `tools/scripts/test_kernel_suite.py` runs the same chunks on the Rust kernel and tabulates each test.
+- `tools/scripts/tos_ref.py`: the reference machine. It installs the original TempleOS into a QEMU disk image under `vm/` and runs a HolyC file there, returning its output.
+- `Cargo.toml`, `holyc/`: Cargo workspace and the HolyC compiler crate: lexer, preprocessor, parser and an x86-64 back end that compiles and runs HolyC one statement at a time. `holyc/tests/diff/` holds HolyC programs whose output is compared with the original's.
+- `klib/`: the kernel library ported from HolyC, everything that needs no hardware: heap, hash tables, strings, `Print` and `StrScan`, dates, sorting, maths, the ACPI parser and scan-code decoding.
+- `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.
+- `hcbindgen/`: turns HolyC class definitions into Rust structs and constants. Its layouts are checked against the reference machine.
+- `kernel/`: the Rust kernel, a UEFI application. It boots to the original TempleOS desktop: it mounts a RedSea RAM disk, compiles Adam from it at boot with the `holyc` crate, and drives the frame buffer, the PS/2 keyboard and mouse, the PC speaker and PCI configuration space.
+- `kernel/exports.txt`: the kernel functions and globals that HolyC code can call; `hcbindgen` generates `kernel/src/exports.rs` from it (`tools/scripts/gen.sh`).
+- `patches/`: our copies of the HolyC files that touch hardware, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; they are laid over the original tree when the RAM disk image is built.
+- `tools/scripts/mkimage.py`: builds `TempleOS.IMG`, the RedSea image the kernel mounts as its RAM disk. `tools/scripts/gap.py` lists the kernel symbols the HolyC code still misses. `tools/scripts/test_kernel_diff.py` runs the differential programs inside the kernel.
+- `tools/scripts/run_kernel.py`: builds the kernel and boots it in QEMU under OVMF, returning the serial output. `tools/scripts/test_kernel.py` boots several machine set-ups to the desktop, types into a terminal and checks the output, `tools/scripts/test_jobs.HC` checks jobs and `<CTRL-ALT>` keys, and `tools/scripts/test_kernel_ref.py` compares the kernel's CPU and paging state with the original's, read by `tools/scripts/probes/CpuState.HC` on the reference machine.
+- Local `.claude/` integrations may supply shell guards and Rust PATH setup; they are not included in this documentation publication. Preserve LF line endings for text files.
+- `tools/ree/`: clone of https://github.com/gryszzz/reverse-engineer-everything (third-party; it does not recognise TempleOS formats).
+
+## Running
+
+Boot the ISO in a virtual machine (VirtualBox, VMware or QEMU), 64-bit guest. TempleOS has no networking.

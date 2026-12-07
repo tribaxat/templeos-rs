@@ -1,0 +1,180 @@
+# Implementation plan
+
+Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](RustPort-Plan.md) explains why; this file says what to do, in order. Tick a box when its task is done and verified.
+
+Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phase 5 is broken down in detail; phases 6 to 8 are outlined and get their detail when the phase before them is done.
+
+The imported completion notes describe the development workspace on 2026-12-07, including phase 5 work being shipped separately. Publishing these notes does not merge or certify that implementation; check the source revision and recorded test evidence before treating a capability as available on a particular branch.
+
+The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD21 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
+
+## Change from the first plan
+
+`Adam/Gr/GrAsm.HC` and `Adam/Gr/GrTextBase.HC` contain `asm{}` blocks and are compiled at every boot. The assembler is therefore needed in phase 4, not phase 5. It has moved.
+
+## Phase 0: tooling and reference machine
+
+Goal: a way to build, a way to run, and a way to ask the original system questions.
+
+- [x] 0.1 `git init`. Ignore `target/`, `extracted/`, `tools/ree/` and the ISO. The ISO's SHA256 is already in `README.md`.
+- [x] 0.2 Install Rust (stable) with the `x86_64-unknown-uefi` target. Ask the user first.
+- [x] 0.3 Install QEMU and obtain OVMF firmware. Ask the user first.
+- [x] 0.4 Boot the original ISO in QEMU in BIOS mode. Record the working command in `CLAUDE.md`.
+- [x] 0.5 Install the original to a QEMU disk image, so the reference machine can write files that survive a shutdown. `tos_ref.py make-base` does it. The installer formats both partitions as FAT32, so the script reformats drive D as RedSea for output files.
+- [x] 0.6 Extend `tools/scripts/redsea_extract.py` to read a RedSea partition from an MBR disk image. This is how results come out of the reference machine; TempleOS has no serial or network output.
+- [x] 0.7 Write a host tool that builds a RedSea ISO from a directory (uncompressed, contiguous files). This is how test programs go into the reference machine. Done as `tools/scripts/redsea_mkiso.py`. TempleOS mounts its output as drive T.
+- [x] 0.8 Reference harness: put a HolyC file in, boot, run it, shut down, read its output file back. One command: `py -I tools/scripts/tos_ref.py run Prog.HC`, about 12 seconds per run.
+- [x] 0.9 Run `Misc/OSTestSuite.HC` on the reference machine and save what it produces. Result: 170 of the 171 tests run to their end under QEMU with WHPX; test 12, `Apps/Titanium`, stalls. Details are in [OSTestSuite-Reference.md](OSTestSuite-Reference.md).
+
+Done when: one command runs a HolyC snippet on the original TempleOS and returns its output as text on the host.
+
+Key presses: `sendkey` through the QEMU monitor works. `make-base` types the installer answers with fixed waits between them. A run needs one key, the boot-menu choice; everything else is started by `C:/Home/Once.HC` on the base image.
+
+## Phase 1: HolyC front end on the host
+
+Goal: read every HolyC file on the ISO into a syntax tree, and generate Rust structs from kernel headers.
+
+Read first: [04-Compiler.md](reverse-engineering/04-Compiler.md), [HolyC.md](HolyC.md), `Compiler/Lex.HC`, `PrsExp.HC`, `PrsStmt.HC`, `PrsVar.HC`, `CInit.HC:287-329`.
+
+- [x] 1.1 Cargo workspace. Crate `holyc`: a library, `no_std` with `alloc`, tested on the host.
+- [x] 1.2 Source reader: split a file at the first NUL into text and binary records (format in [01](reverse-engineering/01-ISO-and-file-formats.md)). The lexer strips `$...$` markup, keeps `$$` as a dollar sign, and keeps `$IB$` and `$IS$` as tokens. A `BP=` reference to a record in another file is not carried in the token yet.
+- [x] 1.3 Lexer: identifiers, numbers, strings, character constants of up to 8 bytes, nested `/* */` comments, all operators including `` ` ``, `^^` and `...`.
+- [x] 1.4 Preprocessor inside the lexer: `#include`, `#define` (text only), `#if`/`#ifdef`/`#ifndef`/`#ifaot`/`#ifjit`/`#else`/`#endif`, `#assert`, `#help_index`, `#help_file`. `#exe{}` blocks are kept as tokens and insert no text; they run in phase 2 (step 2.11).
+- [x] 1.5 Expression parser, using the original precedence table. Postfix casts, chained comparisons, calls without parentheses, default-argument gaps, string and character statements.
+- [x] 1.6 Statement parser: `if`, `while`, `do`, `for`, `goto`, labels, `switch` with ranges, bare `case:`, `start:`/`end:` and `switch []`, `try`/`catch`, `lock{}`, `no_warn`.
+- [x] 1.7 Declarations: variables with `reg`/`noreg`, functions with flags (`interrupt`, `haserrcode`, `public`, `argpop`, `noargpop`), variadics, `extern`/`import`/`_extern`/`_import`/`_intern`.
+- [x] 1.8 Classes and unions: single inheritance, typed unions (`I64i union I64`), repeated `pad`/`reserved` members, member metadata, `lastclass`, `offset`, `sizeof`.
+- [x] 1.9 `asm{}` blocks: capture the token stream unparsed. The assembler comes in phase 4.
+- [x] 1.10 Class layout: compute member offsets and sizes. Members are packed with no padding (`PrsVar.HC:408-721`).
+- [x] 1.11 Corpus test: parse all 500 `.HC` and 7 `.HH` files, following includes the way `Kernel.PRJ`, `Compiler.PRJ` and `StartOS.HC` do.
+- [x] 1.12 `hcbindgen`: a host binary that turns HolyC class definitions into Rust structs and constants.
+- [x] 1.13 Check layouts against the reference machine: `hcbindgen/tests/reference.rs` compares 24 kernel classes with `ref_layouts.txt`, which `ref_layouts.HC` printed there. All match.
+
+Done when: the corpus test passes and step 1.13 matches for every class checked. Both held on 2026-12-06. The stand-ins that phase 2 must replace are marked `shortcut:` in `holyc/src/`.
+
+## Phase 2: HolyC back end on the host
+
+Goal: compile HolyC to x86-64 and run it inside a host test process.
+
+Read first: `Compiler/PrsLib.HC:249-322`, `OptPass789A.HC`, `BackLib.HC`, `PrsExp.HC:394-583`, `Kernel/KExcept.HC`, `Kernel/KHashA.HC`. The working order and the design points are in [Track-D-Back-End.md](Track-D-Back-End.md).
+
+- [x] 2.1 Executable memory on the host, declared by hand (`VirtualAlloc`). Windows only (decision D9); no Linux host is in use.
+- [x] 2.2 x86-64 instruction encoder for the subset the code generator emits (`holyc/src/enc.rs`).
+- [x] 2.3 Code generator, simple first: every value through the stack, no register variables. Integer operations with implicit 64-bit promotion (`holyc/src/codegen.rs`).
+- [x] 2.4 Calling convention: arguments on the stack right to left, callee pops with `RET imm16`, caller pops for variadics, hidden `argc`/`argv`, result in RAX.
+- [x] 2.5 Symbol tables with the original semantics: chained tables, newest entry shadows older ones, forward references through an indirect call slot.
+- [x] 2.6 Statement-at-a-time execution: compile one top-level statement, run it, continue. This is `ExeCmdLine`.
+- [x] 2.7 Mock kernel for tests: `Print` with the original format codes, `MAlloc`, `Free`, `PutChars`, `throw` support. `Print` is the Rust port of `StrPrintJoin` in `klib` (decision D6), not a mock.
+- [x] 2.8 `F64` with SSE2, including the int/float conversion rules and `` ` `` (power).
+- [x] 2.9 `switch` jump tables with relative entries, sub-switches, unchecked `switch []`.
+- [x] 2.10 `try`/`catch`/`throw`, including `return` inside `try`.
+- [x] 2.11 `#exe{}` and `StreamPrint`; default-argument values evaluated at declaration time.
+- [x] 2.12 Class member access, sub-integer access (`i.u8[2]`), member metadata lookup at run time (decision D7).
+- [x] 2.13 Differential tests: a set of HolyC programs run on both the reference harness and the new compiler; outputs must be equal. Start from the compute-only files in `Demo/`. 43 programs in `holyc/tests/diff/` match.
+- [x] 2.14 Only after 2.13 is green: register variables and the peephole steps that matter for speed (decision D8). Measured on the host: `Fib(34)` plus a 10^9-step loop took 1.14 s with stack-only code and 0.71 s after this step.
+
+Done when: the differential test set passes. Floating-point output may differ in the last digits; record each such case. Met on 2026-12-06: every program matches byte for byte, so no float differences are recorded.
+
+## Phase 3: kernel bring-up
+
+Goal: a Rust kernel that boots under UEFI in QEMU and runs tasks.
+
+Read first: [03-Kernel.md](reverse-engineering/03-Kernel.md), [06-Hardware-dependencies.md](reverse-engineering/06-Hardware-dependencies.md), and the original of each piece before writing it. The order and the design of steps 3.6 to 3.13 are in [Track-E-Kernel-Services.md](Track-E-Kernel-Services.md).
+
+- [x] 3.1 Crate `kernel` for `x86_64-unknown-uefi`. Run script: build, copy to an EFI directory, start QEMU with OVMF. Done as `tools/scripts/run_kernel.py`; `tools/scripts/test_kernel.py` boots the kernel and checks the serial log.
+- [x] 3.2 Serial log on the 16550 port for debugging under QEMU.
+- [x] 3.3 Before leaving firmware: GOP frame buffer details, memory map, ACPI root pointer, current time, a block of memory below 1 MB for later core start-up. Then `ExitBootServices`.
+- [x] 3.4 Own GDT, IDT and fault handlers that print registers to serial. The dump on the screen is part of step 3.7, which brings the text console. The GDT keeps the original selector values (see [03-Kernel.md](reverse-engineering/03-Kernel.md)). A double fault has its own stack. The identity map has no guard pages, so a stack that overflows into mapped memory is not caught.
+- [x] 3.5 Identity-mapped page tables with 2 MB pages over all RAM, the frame buffer and at least the low 4 GB. No uncached alias. CR0, CR4 and EFER are set to the original's values plus the two SSE bits, not left as the firmware had them. `tools/scripts/test_kernel_ref.py` compares 27 facts about steps 3.4 and 3.5 with the reference machine.
+- [x] 3.6 Memory: block pools and per-task heap controls with the semantics of `BlkPool.HC` and `MAllocFree.HC`, including `MSize` and one contiguous code heap. The heap is `klib::mem`; its sizes match a probe on the reference machine. `kernel::mem` builds the pools from the firmware memory map and puts the Rust allocator on Adam's data heap.
+- [x] 3.7 Frame-buffer text console with the original 8x8 font (`Kernel/FontStd.HC`): a port of `RawPutChar`, 80 by 60 characters, scaled by a whole number and centred. Fault dumps go to the screen too.
+- [x] 3.8 ACPI table reader: MADT, HPET, MCFG, FADT. No AML. The parser is `klib::acpi`, with host tests on corrupt tables.
+- [x] 3.9 Local APIC and timer giving a 1,000 Hz tick; TSC calibration. Both are measured against the HPET. A machine without a 64-bit HPET is refused until phase 8.
+- [x] 3.10 Tasks: `CTask` generated by `hcbindgen`, FS and GS bases, `Spawn`, `Yield`, sleep, per-core ring, idle task, context switch with FXSAVE. The scheduler is the assembly of `Sched.HC`, without breakpoint patching and without the `<CTRL-ALT>` keys, which need the debugger and the window manager.
+- [x] 3.11 Kernel library with host tests: hash tables, `Define` tables, string functions, `StrPrint` formats, `StrScan`, date and time, `QSort`, math. Each module of `klib` recomputes lines that a probe in `tools/scripts/probes/` printed on the reference machine (`klib/tests/ref/`). Not ported yet: the `Print` codes `%p`, `%P` and `%F`.
+- [x] 3.12 Exceptions: `SysTry`, `SysUntry`, `throw`, `Panic`. Rust code catches through `task::try_call`. `Panic` prints and halts until the debugger of phase 5 exists.
+- [x] 3.13 PS/2 keyboard through the IOAPIC, scan-code decoding and the message queue (`GetMsg`, `ScanMsg`). `JobsHndlr`, the mouse and the `<CTRL-ALT>` handlers come with steps 4.10 and 4.7.
+
+Done when: QEMU boots to a text prompt drawn on the frame buffer, two tasks alternate with `Yield`, and the keyboard echoes. Met on 2026-12-06: `tools/scripts/test_kernel.py` checks all three in seven machine set-ups.
+
+## Phase 4: TempleOS on UEFI (first release)
+
+Goal: the original Adam source compiles at boot and the desktop appears.
+
+The working order, the design and the open questions are in [Track-F-TempleOS-On-UEFI.md](Track-F-TempleOS-On-UEFI.md). It starts with the gap list of step 4.3.
+
+- [x] 4.1 Export table: `hcbindgen exports` reads the prototypes of `KernelB.HH`, `KernelC.HH` and `CompilerB.HH` and writes, for each name of `kernel/exports.txt`, a wrapper that unpacks the HolyC argument slots and calls a typed Rust function of `kernel/src/api`. The thunk itself is written into the code heap by the back end (`Back::thunk`), so no assembly is generated. A test fails when the checked-in `kernel/src/exports.rs` is stale.
+- [x] 4.2 Compiler inside the kernel: the `holyc` crate linked in, code in the task's code heap, `Fs` and `Gs` through the segment registers, the kernel's `SysTry`, `SysUntry` and `throw`, one symbol layer per task table, and a prompt that compiles and runs each line. All 43 differential programs print the reference bytes inside the kernel (`test_kernel_diff.py`). The `holyc` crate is built optimised in every profile, because unoptimised its recursion overflows a 256 KB task stack on Adam's larger functions.
+- [x] 4.3 Symbol gap list: `tools/scripts/gap.py` compares what the HolyC code uses with `kernel/exports.txt` and prints the missing names by defining file. It lists no name for the desktop and none for `Apps/`; 13 names remain for phases 5 to 7 (`U`, `Un`, the ATA functions, `Fmt`, `MPInt` and others).
+- [x] 4.4 RAM disk: `kernel::boot` reads `TempleOS.IMG` from the boot volume before leaving firmware, and `kernel::ramdisk` mounts it as drive B, the boot drive. `tools/scripts/mkimage.py` builds the image from `extracted/TempleOS` with the files of `patches/` laid over it.
+- [x] 4.5 Block layer and RedSea on the RAM disk: `klib::dsk` and `klib::compress`, with host tests against `redsea_extract.py` and three probes on the reference machine. The kernel exports them; `#include` and `FileRead` work from HolyC code. Not ported: the disk cache, ATA, FAT32 and ISO files.
+- [x] 4.6 Assembler: `holyc::asm` reads its tables from `Compiler/OpCodes.DD`; 865 instruction encodings match bytes from the reference machine (`holyc/tests/ref/Asm.txt`), three differential programs with `asm{}` pass on the host and inside the kernel, and a host test assembles `Adam/Gr/GrAsm.HC` and `Adam/Gr/GrTextBase.HC`. An operand that names a kernel global (`U64 [&rev_bits_table]`) is RIP-relative: the kernel is linked at a preferred base of 256 MB and the code pool starts no lower than 2 GB under the image, so the global is always in reach. `#assert` inside a block sees the labels defined so far.
+- [x] 4.7 Display call: `FBUpdate` takes the four colour planes that `DCBlotColor4` makes (640x480, 16 colours), maps them through the VGA palette of `FBPaletteSet` and draws the 8-pixel groups that changed onto the GOP frame buffer, scaled by a whole number (`kernel::console`). The two functions and `FBPaletteGet` are declared in `patches/Kernel/KernelUEFI.HH`.
+- [x] 4.8 Patched HolyC files (plan section 5.6) in `patches/`: `Adam/Gr/GrScrn.HC`, `GrPalette.HC`, `GrInitB.HC`, `StartOS.HC`, and the header `Kernel/KernelUEFI.HH`. `Mount.HC`, `DevInfo.HC` and `MakeHome.HC` stay unpatched: `DevInfo.HC` compiles against kernel labels the kernel provides, `MakeHome.HC` compiles the BIOS boot tools, which assemble, and `Mount` reaches the ATA functions only when it is called, which traps until phase 7.
+- [x] 4.9 PS/2 mouse: `kernel::ms` on the i8042's second port, IRQ 12 at vector 0x2C, `MsHardDrvrInstall` as a task, `KbdMsHndlr`, `MsSet`, `MsUpdate`, `GridInit`. A wheel mouse (4-byte packets) is found under QEMU.
+- [x] 4.10 Jobs and inter-task calls: `kernel::job` ports `Job.HC`, the command line tasks and `InputFilterTask`; `JobQue` runs on core 0; `Break`, `BreakLock` and `BreakUnlock`; the `<CTRL-ALT>` keys dispatch from the keyboard handler at interrupt and task level, and the scheduler acts on Del, Tab, X and C (`Sched.HC:211`); `TaskEnd` releases drive locks and job queues. `tools/scripts/test_jobs.HC` checks `Adam()`, `PopUpPrint`, `TaskExe`, `ExePrint`, messages, `<CTRL-ALT-X>`, `<CTRL-ALT-C>` and `Break` in `test_kernel.py`.
+- [x] 4.11 Remaining kernel functions from the gap list: key devices (`PutKey`, `PutS` through `keydev`), `Snd` on PIT channel 2 (`kernel::snd`), PCI configuration space through ports 0xCF8 and 0xCFC (`kernel::pci`), the debugger subset without the debugger (`Caller`, `D`, `ChkPtr`, `Panic`, `Dbg`), `SrcEdLink` from the `src_link` the compiler now writes into each record, the compiler interface for HolyC (`CmpCtrlNew`, `Lex`, `LexExpression`, `ExeCmdLine` and the rest, on a `Prs` kept beside each `CCmpCtrl`), `Dir`, `DrvRep` and `PutFileLink`. `EdLite` prints the file name and returns FALSE.
+- [x] 4.12 Run `StartOS.HC`: the kernel runs it in Adam after its self-checks, as `KMain.HC:213-225` does, and the desktop appears with the two terminals of `HomeSys.HC`; the first runs `Once.HC`. `test_kernel.py` boots every machine set-up to the desktop, opens a terminal with `<CTRL-ALT-T>`, types `RawPrint(500,"%d\n",6*7);` and a function call and finds the results in the serial log. From QEMU's start to the typed results takes about 20 s under WHPX and about 35 s under plain emulation, building the RAM disk excluded. A screenshot matches the reference machine's by eye, the AutoComplete window included.
+- [x] 4.13 Every program of `Apps/` reaches its first screen when started from a terminal; [OSTestSuite-Reference.md](OSTestSuite-Reference.md) lists them. The demos of `Misc/OSTestSuite.HC` were not run.
+
+Done when: QEMU with OVMF and no BIOS support shows the TempleOS desktop, a command typed in a terminal compiles and runs, and `Apps/` programs start. Met on 2026-12-07, after `code-review`, `simplify`, `security-review` and `ponytail-audit` passes over the phase.
+
+## Phase 5: tools
+
+Goal: `Misc/OSTestSuite.HC` runs to its end on one core, as on the reference machine, and `Demo/Asm/*` run.
+
+The working order, the design and the open questions are in [Track-G-Tools.md](Track-G-Tools.md). Its three questions are answered (decisions I30 to I32 of the plan).
+
+- [x] 5.1 The suite on the Rust kernel: `tools/scripts/test_kernel_suite.py` runs `OSTestSuite.HC` in chunks and records each test's result beside the reference's (G1). 121 of 171 ran; the rest are in `OSTestSuite-Reference.md`.
+- [x] 5.2 The 11 names the suite's programs use and the kernel lacked (`CallerRep`, `StkRep`, `CallStkGrow`, `MemSetI64`, `IntEntrySet` with `interrupt` functions, and others), `%p` and `%P`, and the assembler routines `PUT_HEX_*`, `PUT_CHARS` and `PUT_STR` (G2).
+- [x] 5.3 Unassembler: `Ui`, `U`, `Un` in `holyc` on the opcode tables of the assembler, checked line by line against the reference machine; the fault dump shows the instruction at `rip` (G3).
+- [x] 5.4 Line tables: `CDbgInfo` for each function, one entry per statement (decision I33), `SrcLineNum`, `SrcEdLink`; `Uf` covers whole functions (G4).
+- [x] 5.5 Debugger: a fault in HolyC code enters the original's nested command line in the faulting task (decision I34); `G`, `G2`, `Exit`, `Dbg`, `Panic`, `DbgMode`, `SingleUser`, `Dr`, `Da`, `Dm`, `Help` (G5).
+- [x] 5.6 Breakpoints and single step: `BptS`, `BptR`, `BptFind`, `B`, `B2`, `S`, the scheduler's breakpoint patching, `<CTRL-ALT-d>` (G6).
+- [x] 5.7 `Cmp` as a compile check without `.BIN` files, and `Load` with `LDF_JUST_LOAD` returning NULL (decision I30, G7). `test_jobs.HC` checks the error counts against the reference machine.
+- [ ] 5.8 The profiler call in the timer interrupt, and the rest of the suite until every test runs to its end (G8).
+
+Done when: `test_kernel_suite.py` reports every test as run or skipped on one core, Titanium aside, and `Demo/Asm/*` run.
+
+## Phases 6 to 8: outline
+
+| Phase | Work | Done when |
+|---|---|---|
+| 6 Multicore | Start cores listed in the MADT, Seth tasks, multicore jobs, tick forwarding | `Demo/MultiCore/*` run |
+| 7 Drivers | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, installer that writes to the EFI partition | Installs to and boots from an NVMe image with USB input in QEMU |
+| 8 Hardware | Three physical machines; never the development machine's own disk | Boots, input and disk work, test suite passes |
+
+## Phases 9 to 13: agent-first modern environment
+
+These extend the project without changing the compatibility gates of phases 0 to 8. New tools and desktop components may use the language that fits best; the kernel and HolyC compiler remain Rust.
+
+| Phase or track | Detailed tasks | Done when |
+|---|---|---|
+| Host workflow extension | AD1 to AD4: reproducible runs, bounded guest test interface, development loop and failure recovery | A successful and failed change each have a reproducible evidence bundle |
+| 9 Application foundation | AD5 to AD8: stack selection, protected processes, executable loading and durable storage | A separately built application runs, faults safely, installs and survives reboot |
+| 10 Desktop and tools | AD9 to AD12: shell/streams, UNIX-style utilities, display services and desktop applications | The user can edit files, compose commands and launch an application |
+| 11 Native agent | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |
+| 12 Native builds and recovery | AD17 to AD19: guest toolchain, packaging and recoverable updates | Local application compilation works without the build host; a bad update is recoverable |
+| 13 Integrated release | AD20 to AD21: full product scenario and modern-profile hardware validation | Recorded end-to-end acceptance in QEMU and on the explicitly supported hardware |
+
+See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, acceptance tests, decisions and non-goals. Do not mark these phases complete from compatibility-profile test results.
+
+## Order and dependencies
+
+```
+0 ──► 1 ──► 2 ──┐
+      │         ├──► 4 ──► 5 ──► 6 ──► 7 ──► 8
+      └──► 3 ───┘
+```
+
+Phase 3 needs only `hcbindgen` from phase 1, so phases 2 and 3 can run side by side.
+
+AD1 to AD4 can proceed alongside existing phase 5 work. Modern application and graphics prototypes can start in QEMU before phase 8; phase 9 persistence acceptance depends on phase 7's durable storage path. Phases 10 and 11 depend on phase 9's protected runtime. Phase 12 adds native application builds and recovery; phase 13 validates the combined product. Multicore is useful but does not block an initial desktop prototype. Networking belongs to phase 11 and is not implied by phase 7 drivers.
+
+Two parts are planned in more detail so they can be worked on in parallel: [Track-B-Front-End.md](Track-B-Front-End.md) covers steps 1.4 to 1.13, and [Track-C-Kernel-Bring-Up.md](Track-C-Kernel-Bring-Up.md) covers steps 3.1 to 3.5, which do not need `hcbindgen`. Both are finished. [Track-D-Back-End.md](Track-D-Back-End.md) covers phase 2.
+
+## Open questions to settle on the reference machine
+
+- Which `Print` format behaviours are not obvious from `StrPrint.HC`? (step 2.7)
+- Which demos depend on x87 precision? (step 2.13)
+- Does Adam rely on code addresses fitting in 32 bits anywhere outside the compiler? Not settled: the code pool lies below 2 GB, so such a reliance cannot show (step 4.12).
