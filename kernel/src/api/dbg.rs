@@ -4,6 +4,7 @@
 use super::strs::{format, puts};
 use super::{blkdev, s};
 use crate::{cpu, task, timer};
+use alloc::vec::Vec;
 use core::ptr::null_mut;
 use klib::hc::*;
 use klib::que::{bt, lbtr, lbts};
@@ -269,8 +270,9 @@ pub fn throw(ch: i64, _no_log: bool) {
 }
 
 /// `FunSegFind` (FunSeg.HC:55) outside debug mode: the function or exported symbol of
-/// the running task's tables that starts closest below `addr`, at most 0xFFFF before it.
-fn fun_seg_find(addr: u64) -> Option<*mut CHashSrcSym> {
+/// the running task's tables that starts closest below `addr`, at most 0xFFFF before it,
+/// and how far before.
+fn fun_seg_find(addr: u64) -> Option<(*mut CHashSrcSym, u64)> {
     let (mut best, mut res, mut has_lower) = (0xFFFFu64, None, false);
     // SAFETY: the running task's table chain; entries are read by their type bits.
     unsafe {
@@ -312,26 +314,198 @@ fn fun_seg_find(addr: u64) -> Option<*mut CHashSrcSym> {
             table = (*table).next;
         }
     }
-    res
+    res.map(|r| (r, best))
 }
 
 /// `SrcEdLink` (FunSeg.HC:300): `FL:file,line` of the source of `addr`, from the
 /// `src_link` of its function. Line tables (`CDbgInfo`) are phase 5.
-pub fn SrcEdLink(addr: *mut u8, _cnt: i64, mem_task: *mut CTask) -> *mut u8 {
-    let Some(h) = fun_seg_find(addr as u64) else {
-        return null_mut();
-    };
+fn src_ed_link(addr: u64) -> Option<Vec<u8>> {
+    let (h, _) = fun_seg_find(addr)?;
     // SAFETY: an entry found above; its link is a string or NULL.
     let link = unsafe {
         if i64::from((*h).r#type) & (HTT_FUN | HTT_EXPORT_SYS_SYM) == 0 {
-            return null_mut();
+            return None;
         }
         s((*h).src_link)
     };
-    if link.is_empty() {
+    (!link.is_empty()).then(|| link.to_vec())
+}
+
+pub fn SrcEdLink(addr: *mut u8, _cnt: i64, mem_task: *mut CTask) -> *mut u8 {
+    let Some(mut text) = src_ed_link(addr as u64) else {
         return null_mut();
-    }
-    let mut text = link.to_vec();
+    };
     text.push(0);
     super::StrNew(text.as_mut_ptr(), mem_task)
+}
+
+/// `StrPrintFunSeg` (FunSeg.HC:134) without `PRTF_COMMA` and the cache, which only
+/// holds functions with line tables: `addr` as `&Fun+0x0010` or `Sym+0x0010`, else in
+/// hex. `field_len` is the width of `%*tp`, or 0 for `%p`.
+fn fun_seg_text(addr: u64, field_len: i64) -> Vec<u8> {
+    let fmt = |f: &core::ffi::CStr, argv: &[i64]| {
+        format(
+            f.as_ptr().cast_mut().cast(),
+            argv.len() as i64,
+            argv.as_ptr(),
+        )
+    };
+    let found = if addr == 0 { None } else { fun_seg_find(addr) };
+    let Some((h, offset)) = found else {
+        return if field_len != 0 {
+            fmt(c"%*tX", &[field_len, addr as i64])
+        } else {
+            fmt(c"%X", &[addr as i64])
+        };
+    };
+    // SAFETY: an entry found above, with its name.
+    let (is_fun, name) = unsafe { (i64::from((*h).r#type) & HTT_FUN != 0, s((*h).str)) };
+    let mut st = if is_fun { b"&".to_vec() } else { Vec::new() };
+    st.extend_from_slice(name);
+    st.push(0);
+    let offset = offset.min(0xFFFF) as i64;
+    if field_len > 7 {
+        fmt(c"%*ts+0x%04X", &[field_len - 7, st.as_ptr() as i64, offset])
+    } else {
+        fmt(c"%s+0x%04X", &[st.as_ptr() as i64, offset])
+    }
+}
+
+/// `PutSrcLink` (FunSeg.HC:317) into a buffer: a link to the source of `addr`.
+fn src_link(addr: u64) -> Option<Vec<u8>> {
+    let src = src_ed_link(addr)?;
+    let mut t = b"$LK,\"".to_vec();
+    t.extend(fun_seg_text(addr, 0));
+    t.extend_from_slice(b"\",A=\"");
+    t.extend(src);
+    t.extend_from_slice(b"\"$");
+    Some(t)
+}
+
+/// The text of a branch target in `Ui` (UAsm.HC:552-558): its source link, else `%P`.
+/// Without the debugger, `IsDbgMode` is false.
+fn branch_text(dst: u64) -> Vec<u8> {
+    if let Some(link) = src_link(dst) {
+        return link;
+    }
+    let text = fun_seg_text(dst, 0);
+    if super::IsRaw() {
+        return text;
+    }
+    let mut t = b"$LK,\"".to_vec();
+    t.extend(text);
+    t.extend(alloc::format!("\",A=\"AD:0x{dst:X}\"$").bytes());
+    t
+}
+
+/// `Ui` (UAsm.HC:240): the text of the instruction at `rip`, the address after it and the
+/// branch target, or -1.
+fn ui(rip: u64, seg_size: i64, just_ins: bool) -> (Vec<u8>, u64, i64) {
+    // SAFETY: as on the original, which reads the bytes at any address it is given. No
+    // instruction with its prefixes is longer than this in practice.
+    let code = unsafe { core::slice::from_raw_parts(rip as *const u8, 32) };
+    let hex = |b: &[u8]| -> Vec<u8> {
+        b.iter()
+            .flat_map(|b| alloc::format!("{b:02X}").into_bytes())
+            .collect()
+    };
+    let mut line1 = Vec::new();
+    if !super::IsRaw()
+        && let Some(link) = src_link(rip)
+    {
+        line1 = link;
+        line1.push(b'\n');
+    }
+    line1.extend(fun_seg_text(rip, 24));
+    line1.push(b' ');
+    let area1 = line1.len();
+    line1.extend(hex(&code[..6]));
+    line1.push(b' ');
+    let mut line2 = fun_seg_text(rip.wrapping_add(6), 24);
+    line2.push(b' ');
+    let area2 = line2.len();
+    line2.extend(hex(&code[6..12]));
+    let Some(tables) = crate::hc::uasm() else {
+        return (Vec::new(), rip.wrapping_add(1), -1);
+    };
+    let ins = tables.ui(code, rip, seg_size, &mut branch_text);
+    if just_ins {
+        line1.clear();
+    }
+    line1.extend(ins.text);
+    line1.push(b'\n');
+    line2.push(b'\n');
+    if !just_ins {
+        for i in ins.len..6 {
+            line1[area1 + 2 * i..area1 + 2 * i + 2].fill(b' ');
+        }
+        for i in ins.len.max(6)..12 {
+            line2[area2 + 2 * (i - 6)..area2 + 2 * (i - 6) + 2].fill(b' ');
+        }
+        if ins.len > 6 {
+            line1.extend(line2);
+        }
+    }
+    let dst = ins.jmp_dst.map_or(-1, |d| d as i64);
+    (line1, rip.wrapping_add(ins.len as u64), dst)
+}
+
+pub fn Ui(buf: *mut u8, _rip: *mut *mut u8, seg_size: i64, _jmp_dst: *mut i64, just_ins: bool) {
+    // SAFETY: the caller's variables, as for the original.
+    unsafe {
+        let (text, next, dst) = ui(_rip.read_unaligned() as u64, seg_size, just_ins);
+        super::strs::put(buf, &text);
+        _rip.write_unaligned(next as *mut u8);
+        if !_jmp_dst.is_null() {
+            _jmp_dst.write_unaligned(dst);
+        }
+    }
+}
+
+/// `U` and `Un` (UAsm.HC:653-682): `cnt` instructions, or the instructions in `cnt` bytes.
+fn unasm(mut rip: u64, cnt: i64, seg_size: i64, bytes: bool) -> (u64, i64) {
+    if seg_size == 16 {
+        super::PrintWarn(
+            c"16-bit unassembly is not well supported.\n"
+                .as_ptr()
+                .cast_mut()
+                .cast(),
+            0,
+            null_mut(),
+        );
+    }
+    puts(b"$HL,1$");
+    let (end, mut i) = (rip.wrapping_add(cnt as u64), 0);
+    while if bytes { rip < end } else { i < cnt } {
+        let (text, next, _) = ui(rip, seg_size, false);
+        rip = next;
+        puts(&text);
+        i += 1;
+    }
+    puts(b"$HL,0$");
+    (rip, i)
+}
+
+pub fn U(rip: *mut u8, cnt: i64, seg_size: i64) -> *mut u8 {
+    unasm(rip as u64, cnt, seg_size, false).0 as *mut u8
+}
+
+pub fn Un(rip: *mut u8, cnt: i64, seg_size: i64) -> i64 {
+    unasm(rip as u64, cnt, seg_size, true).1
+}
+
+/// The instruction at `rip` for a fault dump, when its bytes are mapped.
+pub fn fault_ins(rip: u64) -> Option<Vec<u8>> {
+    let mapped = |a: u64| ChkPtr(a as *mut u8);
+    let tables = crate::hc::uasm()?;
+    if !mapped(rip) || !mapped(rip.wrapping_add(32)) {
+        return None;
+    }
+    // SAFETY: the 32 bytes lie below `mem_mapped_space`, so they are mapped.
+    let code = unsafe { core::slice::from_raw_parts(rip as *const u8, 32) };
+    Some(
+        tables
+            .ui(code, rip, 64, &mut |d| alloc::format!("{d:X}").into_bytes())
+            .text,
+    )
 }

@@ -178,6 +178,13 @@ extern "sysv64" fn interrupt(r: &Regs) {
         "  r9={:016x} r10={:016x} r11={:016x} r12={:016x}\n r13={:016x} r14={:016x} r15={:016x}",
         r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15
     );
+    // Decoding allocates; after the registers are out, a fault or hang in it costs nothing.
+    if let Some(ins) = crate::api::fault_ins(r.rip) {
+        let ins = ins
+            .iter()
+            .map(|&c| if c == b'\t' { ' ' } else { c as char });
+        let _ = writeln!(out, " {}", ins.collect::<alloc::string::String>());
+    }
     if r.vector != 3 {
         halt();
     }

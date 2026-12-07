@@ -12,6 +12,14 @@ use holyc::sym::Syms;
 /// What every compilation shares. Written once by `init`.
 static mut STATE: Option<(Shared<Syms>, Shared<Back>)> = None;
 
+/// The unassembler's tables, built by `init` from the opcode tables.
+static mut UASM: Option<holyc::uasm::Tables> = None;
+
+pub fn uasm() -> Option<&'static holyc::uasm::Tables> {
+    // SAFETY: written once by `init`, before any other task exists; only read afterwards.
+    unsafe { (&raw const UASM).as_ref()?.as_ref() }
+}
+
 fn state() -> Option<&'static mut (Shared<Syms>, Shared<Back>)> {
     // SAFETY: `STATE` is written once, before the first task compiles; tasks switch
     // only inside generated code, and no reference into the state outlives such a call.
@@ -159,6 +167,9 @@ pub fn init() -> Result<(), String> {
     }
     let ops = read("/Compiler/OpCodes.DD").unwrap_or_default();
     syms.load_opcodes(&ops).map_err(|e| String::from(e.msg))?;
+    let tables = holyc::uasm::Tables::new(&syms);
+    // SAFETY: runs once in Adam, before any other task exists.
+    unsafe { (&raw mut UASM).write(Some(tables)) };
     let back = Back::new(host).ok_or("no code heap for the compiler")?;
     // SAFETY: runs once in Adam, before any other task exists.
     unsafe { (&raw mut STATE).write(Some((Shared::new(syms), Shared::new(back)))) };

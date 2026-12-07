@@ -55,7 +55,7 @@ const AKW_BINFILE: u8 = 88;
 
 /// `cmp.size_arg_mask`, Compiler/AsmInit.HC:61-65: the argument types an operand of
 /// each size in bytes can be; 0 is "no size given".
-const SIZE_MASK: [u64; 9] = [
+pub(crate) const SIZE_MASK: [u64; 9] = [
     0x3F_F0FF_FFFE,
     0x11_1011_1112,
     0x22_2022_2224,

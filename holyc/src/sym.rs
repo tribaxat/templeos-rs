@@ -413,6 +413,8 @@ pub struct Syms {
     pub asm: BTreeMap<Vec<u8>, AsmSym>,
     /// The encodings of each opcode; aliases share an entry.
     pub opcodes: Vec<Vec<Inst>>,
+    /// The name each entry of `opcodes` was defined with, not an alias.
+    pub op_names: Vec<Vec<u8>>,
 }
 
 impl Default for Syms {
@@ -432,6 +434,7 @@ impl Syms {
             tables: BTreeMap::new(),
             asm: BTreeMap::new(),
             opcodes: Vec::new(),
+            op_names: Vec::new(),
         };
         for (i, k) in KEYWORDS.iter().enumerate() {
             s.add(k.as_bytes().to_vec(), Sym::Keyword(i as u8));
@@ -510,6 +513,7 @@ impl Syms {
                     ins.push(i);
                 }
                 self.opcodes.push(ins);
+                self.op_names.push(name.clone());
                 let entry = AsmSym::Op(self.opcodes.len() - 1);
                 if op(&t, b':') {
                     // Aliases, up to the ';'.

@@ -25,7 +25,7 @@ BOOT = ("Adam", "StartOS.HC", "MakeHome.HC", "HomeSys.HC", "HomeWrappers.HC",
 APPS = ("Apps", "Adam/Opt/Utils")
 # Left out of phase 4 on purpose (docs/Track-F-TempleOS-On-UEFI.md 4.8): name -> phase.
 LATER = {n: p for p, names in {
-    5: "U Un Ui Cmp Load B B2 G G2 S BptS BptR BptRAll DbgMode SingleUser Uf Ur "
+    5: "Cmp Load B B2 G G2 S BptS BptR BptRAll DbgMode SingleUser Uf Ur "
        "LoadKernel ModuleLoaded CmpLoad",
     6: "MPInt MPIntAll MPNMInt MPHalt Core0StartMP CoreAPSethTask TSSBusy "
        "COREAP_16BIT_INIT COREAP_16BIT_INIT_END",

@@ -453,7 +453,7 @@ LastFun
 OptClassFwd
 cmp
 
-# Without the debugger (api/dbg.rs)
+# Without the debugger, and the unassembler (api/dbg.rs)
 Caller
 TaskCaller
 ChkPtr
@@ -467,6 +467,9 @@ Break
 BreakLock
 BreakUnlock
 throw
+Ui
+U
+Un
 
 # Keyboard, mouse, PCI (api/desk.rs, ms.rs, pci.rs)
 GridInit
