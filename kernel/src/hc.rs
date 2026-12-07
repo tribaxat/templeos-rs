@@ -81,13 +81,15 @@ pub fn prs() -> Option<Prs<'static>> {
 
 /// `ExePutS` (`Compiler/CMain.HC:621`): compiles and runs `text` in the running task, one
 /// statement at a time. `name` is the file name errors show. Code that throws leaves
-/// through the caller's try.
-pub fn exe(name: &str, text: &[u8]) -> Result<i64, Error> {
+/// through the caller's try. With `just_load` (`CCF_JUST_LOAD`) nothing is called and
+/// the value is 1 (`ExeCmdLine`, `KTask.HC:359`).
+pub fn exe(name: &str, text: &[u8], just_load: bool) -> Result<i64, Error> {
     let Some(mut p) = prs() else {
         return Ok(0);
     };
+    p.just_load = just_load;
     p.text(name, text)?;
-    Ok(p.res)
+    Ok(if just_load { 1 } else { p.res })
 }
 
 /// The terminal loop of `UserTaskCont` (`KTask.HC:383`): compiles and runs what is
@@ -165,7 +167,7 @@ pub fn init() -> Result<(), String> {
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\
                  #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
-    exe("/StartOS.HC", start.as_bytes())
+    exe("/StartOS.HC", start.as_bytes(), false)
         .map(|_| ())
         .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))
 }

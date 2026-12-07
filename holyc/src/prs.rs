@@ -93,6 +93,9 @@ pub struct Prs<'a> {
     pub back: Option<Shared<crate::run::Back>>,
     /// What the last statement that ran left in RAX (`ExeCmdLine`, KTask.HC:345).
     pub res: i64,
+    /// `CCF_JUST_LOAD`: top-level statements are compiled but not called, `#exe{}` blocks
+    /// included, which inherit the flag (`ExeCmdLine`, KTask.HC:341; PrsStmt.HC:818).
+    pub just_load: bool,
     /// `CCF_PMT`: asked for the next line when the input is used up (`CmdLinePmt`,
     /// Lex.HC:225). `None` from it ends the input.
     pub more: Option<Box<dyn FnMut() -> Option<Vec<u8>> + 'a>>,
@@ -123,6 +126,7 @@ impl<'a> Prs<'a> {
             brk: false,
             back: None,
             res: 0,
+            just_load: false,
             more: None,
             cwd: None,
         }
@@ -153,12 +157,6 @@ impl<'a> Prs<'a> {
     pub fn text(&mut self, name: &str, text: &[u8]) -> R<Vec<Stmt>> {
         self.push_file(String::from(name), text)?;
         self.stmts()
-    }
-
-    /// Pushes `text` as the input of a lexer that HolyC code drives (`CmpCtrlNew`,
-    /// Lex.HC:28); nothing is parsed yet.
-    pub fn open(&mut self, name: &str, text: &[u8]) -> R<()> {
-        self.push_file(String::from(name), text)
     }
 
     /// Whether identifiers are looked up for defines (`cc->htc.hash_table_lst` not NULL).
@@ -234,7 +232,9 @@ impl<'a> Prs<'a> {
         Ok(out)
     }
 
-    fn push_file(&mut self, name: String, data: &[u8]) -> R<()> {
+    /// Pushes `data` as the input of the lexer, named `name`; nothing is parsed yet. HolyC
+    /// code drives such a lexer after `CmpCtrlNew` (Lex.HC:28).
+    pub fn push_file(&mut self, name: String, data: &[u8]) -> R<()> {
         let src = source::split(data).map_err(|m| self.error(format!("{name}: {m}")))?;
         let bins = src.bins.iter().map(|b| (b.num, b.data.to_vec())).collect();
         self.push(name, src.text.to_vec(), bins)

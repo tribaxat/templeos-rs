@@ -34,10 +34,10 @@ TASKS = ['Adam task ready', 'tick: ', 'ababab', 'tasks: two tasks took turns', '
 FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault 0x06 err=0x0 ',
           'gp': 'fault 0x0d err=0x0 ', 'df': 'fault 0x08 err=0x0 '}
 # QEMU arguments, and for a run that must fail, the lines it has to print instead.
-# tools/scripts/test_jobs.HC, run instead of the prompt: Adam(), PopUpPrint, TaskExe, ExePrint, messages, and the
-# scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10).
-JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'msg:1 7 8', 'ctrlaltx:0', 'caught:Break', 'ctrlaltc:0',
-        'break:Break', 'esc:28', 'escalive:0', '=== end', 'halted']
+# tools/scripts/test_jobs.HC, run instead of the prompt: Adam(), PopUpPrint, TaskExe, ExePrint, ExeFile, messages, and
+# the scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10).
+JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'justload:1 15 0', 'msg:1 7 8', 'ctrlaltx:0',
+        'caught:Break', 'ctrlaltc:0', 'break:Break', 'esc:28', 'escalive:0', '=== end', 'halted']
 MACHINES = [('-m 256', None), ('-m 5120', None), ('-machine q35', None), ('-smp 4', None), ('-cpu max', None),
             ('-accel whpx', None), ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
 

@@ -257,7 +257,7 @@ static mut TEST: Option<&'static [u8]> = None;
 /// Compiles and runs the text `data` points at, as a file called `name`, and prints a
 /// compile error. An exception the code throws passes to the caller's try.
 fn exe(name: &str, text: &[u8]) {
-    if let Err(e) = hc::exe(name, text) {
+    if let Err(e) = hc::exe(name, text, false) {
         print!("{}:{}: {}\n", e.file, e.line, e.msg);
     }
 }
@@ -312,16 +312,12 @@ extern "sysv64" fn test(_: *mut u8) {
 /// Logs what `Spawn` and `TaskInit` wrote as `ref key=value` lines, the format of
 /// `tools/scripts/probes/CpuState.HC`.
 fn log_task(task: *mut klib::hc::CTask) {
-    // SAFETY: both tasks are alive; their names end in a zero.
+    // SAFETY: both tasks are alive.
     unsafe {
-        let name = |t: *mut klib::hc::CTask| {
-            alloc::string::String::from_utf8_lossy(klib::cstr((&raw const (*t).task_name).cast()))
-                .into_owned()
-        };
         let adam = task::adam();
-        log!("ref adam.name={}", name(adam));
+        log!("ref adam.name={}", task::name(adam));
         log!("ref adam.stk_size={:X}", { (*(*adam).stk).stk_size });
-        log!("ref task.name={}", name(task));
+        log!("ref task.name={}", task::name(task));
         log!("ref task.stk_size={:X}", { (*(*task).stk).stk_size });
         let win = (
             (*task).win_left,
@@ -334,7 +330,7 @@ fn log_task(task: *mut klib::hc::CTask) {
         log!("ref task.text_attr={:X}", { (*task).text_attr });
         log!("ref task.title_src={}", { (*task).title_src });
         log!("ref task.hash_mask={:X}", { (*(*task).hash_table).mask });
-        log!("ref task.parent={}", name((*task).parent_task));
+        log!("ref task.parent={}", task::name((*task).parent_task));
     }
 }
 

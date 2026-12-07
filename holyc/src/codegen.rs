@@ -129,7 +129,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
             };
         }
-        if g.e.buf.is_empty() {
+        if g.e.buf.is_empty() || p.just_load {
             return Ok(None);
         }
         g.e.ret(0);
