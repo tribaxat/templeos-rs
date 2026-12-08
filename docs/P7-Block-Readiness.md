@@ -182,7 +182,28 @@ G-redsea runs end to end as `gpt_redsea_partition` in `klib/tests/dsk.rs`. The s
 4. `klib::dsk` mounts the drive at that offset and reads every file back.
 5. `redsea_extract.py` reads the same bytes after the protective record is replaced by an MBR record of type `0x88`. It finds the same tree.
 
-Hazard for the integration slice: `BlkDevInit` sets `dv->size` to the end of the device and **formats** the drive when `RedSeaValidate` fails (`klib::dsk::blk_dev_init`, as in `Kernel/BlkDev/DskBlkDev.HC:45-50`). A GPT drive must not be mounted through that path. Use a drive's `size` from `blk::drives`, mount only `Fs::RedSea` drives, and never format automatically, or the backup table and other partitions can be overwritten.
+### Mounting GPT drives
+
+`klib::dsk::gpt_drvs_add(cx, bd, drives)` mounts the `Fs::RedSea` drives that `blk::drives` found on a device, the way `BlkDevAdd` mounts MBR partitions (`Kernel/BlkDev/DskAddDev.HC:88-101`):
+* Letters come from `DrvNextFreeLet(bd->first_drv_let + n)`.
+* `drv_offset` and `size` are copied from the drive, and `prt_num` is the GPT index.
+* Then `RedSeaInit` runs. It never formats.
+
+Before it mounts anything, it marks the device `BDF_INITIALIZED`, so `BlkDevInit` (`DskBlkDev.HC:45-50`) never takes its format path. A drive whose range overflows, or which no longer fits the device, makes the call fail. `RedSeaInit` bounds a file system only by the device, so a drive is also left unmounted, with its slot freed, if `RedSeaInit` fails or the boot block now claims more sectors than the partition holds. If any drive is read-only, the device gets `BDF_READ_ONLY`.
+
+`blk_dev_init` no longer formats a GPT disk. When the boot block at the drive's offset fails `RedSeaValidate` on a RAM device whose block 0 the GPT claims (`gpt::claimed`: signature `0xAA55` and any `0xEE` record), it now restores the drive's size and returns `'BlkDev'`. This matters because original HolyC code clears `BDF_INITIALIZED` (`Adam/ABlkDev/DskPrt.HC:155`). A RAM disk whose boot block validates, such as the boot image, is unaffected, as is an unclaimed one. The guard is not tied to a HolyC flag; it reads the disk itself.
+
+Host fixtures in `klib/tests/dsk.rs` run the production code on a second RAM device, letter A, that holds the G-redsea disk:
+* `gpt_drive_mount`: drive A gets offset 2048, size 4096 and partition index 1. Reads before the partition and after it fail with `'Drv'`. Every file reads back, and drive B is unchanged.
+* `gpt_device_never_formatted`: after `BDF_INITIALIZED` is cleared, a valid boot block is initialised again with the same window. A damaged one gives `'BlkDev'` and leaves the disk byte for byte unchanged.
+* `gpt_degraded_read_only`: a degraded table mounts with `BDF_READ_ONLY`. Reads work. `BlkWrite` and `FileWrite` are refused.
+* `gpt_mount_rechecks_size`: a boot block that grew after the scan is not mounted.
+* `gpt_redsea_partition`: G-redsea through `gpt_drvs_add`. It also checks that the whole disk, mounted as one RAM drive from block 0, is refused rather than formatted.
+
+Unresolved boundaries, which need the device side table of conflict 2 or hardware dispatch:
+* **Read-only override.** `BDF_READ_ONLY_OVERRIDE`, which HolyC code may set, still lifts the read-only state of a degraded table. `gpt_degraded_read_only` pins this current behaviour. Enforcement below the HolyC flags needs a Rust table of devices, consulted in `blk_read`/`blk_write`.
+* **Re-initialisation bound.** When HolyC code clears `BDF_INITIALIZED`, a GPT drive is initialised again from its boot block, which `RedSeaInit` bounds by the device, not by the partition. The partition's size must also live in that table.
+* **Device types.** Only `BDT_RAM` has storage today. That gives letters A and B only, and the boot drive is B. Hardware disks on `BDT_ATA` letters C to L need the dispatch of conflict 2. Nothing in the kernel calls `gpt_drvs_add` yet, and the kernel's boot RAM disk takes the unchanged path.
 
 ## Fixtures
 
@@ -243,7 +264,7 @@ py -I tools/scripts/test_kernel_diff.py
 cargo test -p klib gpt:: -- --nocapture
 cargo test -p klib gpt:: -- --list
 cargo test -p klib --lib blk::
-cargo test -p klib --test dsk gpt_redsea_partition
+cargo test -p klib --test dsk gpt_
 ```
 
 **Proposed, not yet valid**: tests of the write and flush path, the error-to-`Throw` mapping and the `BlkWrite` write-then-flush order. These need the device enum that the hardware slice adds.
@@ -289,5 +310,5 @@ Every run records the source SHA and dirty diff, the exact argv, firmware, ESP a
 1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Decide whether the archived full text of chapter 5 (see "Specification evidence for the parser") satisfies the specification-text gate before the parser merges. Otherwise, check it again against a direct copy from uefi.org.
 2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
 3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
-4. `klib::gpt`, `klib::blk` and G-redsea pass on the host. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
+4. `klib::gpt`, `klib::blk`, G-redsea and the GPT mount (`gpt_drvs_add`) pass on the host. Then add the device side table that holds the degraded state and the partition bounds below the HolyC flags, and the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
 5. Implement NVMe, then AHCI, against this contract. Record the integration evidence above and the repository gates. Keep #22 open until then. Installation, partition writing and NVMe boot remain separate phase-7 work.
