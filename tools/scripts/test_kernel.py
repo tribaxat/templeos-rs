@@ -40,7 +40,7 @@ FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault
 # messages, the scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10), and the names of step 5.2.
 JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'justload:1 15 0', 'msg:1 7 8', 'ctrlaltx:0',
         'caught:Break', 'ctrlaltc:0', 'break:Break', 'esc:28', 'escalive:0', 'cmp:0 1', 'load:0',
-        'stackpages:1 1', 'stackbounds:2', 'profiler:1', 'memset:1122334455667788 1122334455667788', 'grow:100000', 'grow3:1000',
+        'stackpages:1 1', 'stackbounds:2', 'profiler:1', 'memset:1122334455667788 1122334455667788', 'grow:100000', 'grow0:100000 1', 'grow3:1000',
         'stkabi:1900 1900 12345 1 0 1', 'stkspan:1', 'silent:0 1', 'bin:14 0',
         'binf:3.0 1', 'int:3', 'lines: 0 2 4 6 7 8 10 11', 'ltrange:1 1', '=== end', 'halted']
 # Steps 5.5 and 5.6, the debugger, on the desktop under -accel whpx: Dbg; enters it and G; leaves; a fault in

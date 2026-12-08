@@ -492,7 +492,7 @@ pub fn msize_for(size: i64) -> Option<i64> {
         }
         pags = (1 << i) + MEM_EXTRA_HASH2_PAGS;
     }
-    Some((pags << PAG_BITS) - BLK - USED)
+    pags.checked_mul(MEM_PAG_SIZE)?.checked_sub(BLK + USED)
 }
 
 /// `MHeapCtrl` (MAllocFree.HC:367): the heap control an allocation came from.
@@ -623,6 +623,8 @@ pub(crate) mod tests {
         }
         assert_eq!(msize_for(-1), None);
         assert_eq!(msize_for(i64::MAX), None);
+        // The last bucket's bytes do not fit in an i64.
+        assert_eq!(msize_for((1 << 62) + 1024), None);
     }
 
     #[test]

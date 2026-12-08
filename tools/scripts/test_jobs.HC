@@ -116,6 +116,15 @@ I64 Rec(I64 n)
   return 0;
 }
 "grow:%d\n",Rec(100000);
+//UEFI port: with a tiny threshold each grow starts with little stack left, and must leave
+//the stack record below it as it was. 5.03 itself faults here: its grow needs more.
+I64 Rec0(I64 n)
+{
+  if (n) return 1+CallStkGrow(0x100,0x100000,&Rec0,n-1);
+  return 0;
+}
+I64 grow0_size=Fs->stk->stk_size;
+"grow0:%d %d\n",Rec0(100000),Fs->stk->stk_size==grow0_size;
 I64 R3(I64 n,I64 lo,I64 hi)
 {
   if (lo<=n<hi) return 1+R3(n-1,lo,hi);

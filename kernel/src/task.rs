@@ -554,10 +554,12 @@ unsafe extern "sysv64" {
 static mut STK_GROW_SLOW: u64 = 0;
 
 /// Stack that `call_stk_grow_fast` keeps for the Rust frames of a grow (thunk, export,
-/// `call_stk_grow`, `stk_new`, `malloc`, a throw) on top of the caller's threshold. The
-/// original grows in assembly and needs none; without it `Rec(100000)` in
-/// `test_jobs.HC` overwrote the stack record below `stk_base`.
-const GROW_FRAMES: usize = 0x800;
+/// `call_stk_grow`, `stk_new`, `malloc`, HeapLog's hook, an `OutMem` throw) on top of the
+/// caller's threshold; the original grows in assembly and needs none. Painted stacks
+/// under the debug kernel with `KERNEL_TRACE` used at most 2441 bytes for a grow, 2601
+/// with HeapLog on and 4745 for an `OutMem` throw (#13, PR #164). Too little overwrites
+/// the stack record below `stk_base`.
+const GROW_FRAMES: usize = 0x2000;
 
 /// `CallStkGrow` as HolyC code calls it, growing through `slow`, the address HolyC code
 /// called before: the compiler's thunk to the `CallStkGrow` export.
