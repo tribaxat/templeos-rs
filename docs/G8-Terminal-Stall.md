@@ -1,62 +1,69 @@
 # G8: the stall in a new terminal (issue #14)
 
-This document records the investigation of the intermittent terminal stall listed under "Open problems" in [Phase-5-Remaining.md](Phase-5-Remaining.md). The cause is not established yet. The document holds the source comparison, the evidence from the saved suite logs, the hypotheses still open, and the fixture that is to decide between them. The repair acceptance of issue #14 stays open.
+This document records the investigation and repair of the intermittent terminal stall listed under "Open problems" in [Phase-5-Remaining.md](Phase-5-Remaining.md): the evidence, the cause, the two repairs in `kernel/src/kbd.rs`, the fixture that reproduces both problems, and what is still open.
 
 ## Evidence from the suite logs of 2026-12-07
 
-The logs of the last suite run are in `target/suite/` of the main checkout. Each chunk logs `suite <n>. <name>` when a test starts, `file <path>` when a file is compiled and `prompt` when a terminal waits for a line.
+The logs of that suite run are in `target/suite/` of the main checkout. Each chunk logs `suite <n>. <name>` when a test starts, `file <path>` when a file is compiled and `prompt` when a terminal waits for a line.
 
 | Log | Test | What the log shows after the test starts |
 |---|---|---|
 | `chunk0.log` | ZoneOut | `file /Doc/EdPullDown.DD`, `prompt`, then nothing. `/Demo/Games/ZoneOut` is never compiled. |
 | `chunk1-stall.log` | Primes | The same: the menu file, `prompt`, then nothing. |
-| `chunk2.log` | LightTable | The text compiled: `/Demo/Graphics/LightTable.HC.Z` and every function up to `LightTable` are logged. The stall comes later, while the test posts its messages or waits for the end. |
-| `chunk4.log` | RevFile | The text compiled: `/Demo/RevFileDemo/Rev.HC.Z` and `Rev` are logged. No prompt follows, so the stall is inside the program (`Rev`, `Type` or `Sleep`) or in the `Exit` that follows. |
+| `chunk2.log` | LightTable | The text compiled: `/Demo/Graphics/LightTable.HC.Z` and every function up to `LightTable` are logged. The stall comes later. |
+| `chunk4.log` | RevFile | The text compiled: `/Demo/RevFileDemo/Rev.HC.Z` and `Rev` are logged. The stall is inside the program or the `Exit` after it. |
 
-So "the text sent to it never compiles" holds for ZoneOut and Primes only. LightTable and RevFile stalled at a later point. They may be a different problem and are kept apart below.
+ZoneOut and Primes show the terminal stall described here. LightTable and RevFile stalled after their text compiled and are not covered by this document.
 
-In ZoneOut and Primes the new terminal reached its prompt, which means `User` returned from `TaskWait` and sent its text with `TaskText`. The text then did not reach the command line: either the keys were never queued for the terminal, or they were queued and then dropped or blocked.
+## The cause: `GetKey` slept without being idle
 
-## Comparison with the original
+The original `GetKey` (`Kernel/SerialDev/Message.HC:146`) scans for a key and, when none is there, sets `TASKf_IDLE` and then `TASKf_AWAITING_MSG` immediately before `Yield`. The Rust `kbd::get_key` set `TASKf_AWAITING_MSG` first, then scanned the queue with `scan_msg`, and only then set `TASKf_IDLE`.
 
-The Rust code was compared line by line with the original `TaskExe`, `TaskText`, `TaskMsg`, `JobResScan`, `JobResGet`, `TaskWait`, `PostMsg`, `JobRunOne`, `JobsHndlr`, `PopUp`, `Adam`, `XTalk` (`Kernel/Job.HC`), `SrvTaskCont`, `UserCmdLine`, `User`, `DeathWait`, `TaskEnd` (`Kernel/KTask.HC`), `InputFilterTask`, `ScanMsg`, `GetMsg`, `GetKey` (`Kernel/SerialDev/Message.HC`), `KDInputFilterPutKey` (`Kernel/KeyDev.HC:108`) and `CmdLinePmt` (`Compiler/CMisc.HC:127`).
+A timer tick goes through `RESTORE_RSI_TASK` with the interrupted task (`Kernel/KInts.HC:57`, `restore_rsi_task` in `kernel/src/task.rs`), and the scheduler skips a task that has `TASKf_AWAITING_MSG` set. A tick that lands in the Rust window therefore puts the terminal to sleep with `TASKf_IDLE` clear. It wakes only when a message arrives. `TaskWait`, which `User` (`Kernel/KTask.HC:424`) and `DeathWait` call before they send text, waits for `TASKf_IDLE` and never sends that message, so the terminal shows its prompt and the text never comes. In the original the same tick finds `TASKf_IDLE` already set, which makes the sleep harmless.
 
-`kernel/src/job.rs` and `kernel/src/api/jobs.rs` follow the original in the order of the filter ring updates, the job queue locking, the `TASKf_IDLE`, `TASKf_AWAITING_MSG`, `TASKf_FILTER_INPUT` and `TASKf_CMD_LINE_PMT` flags, and the interrupt state around each. Scheduling is cooperative in both (`Kernel/Sched.HC:19`), so the filter task spawned by `TaskText` cannot run before `TaskText` has linked it into the ring and queued the job. No divergence in these two files explains the stall.
+The bounded fixture caught this state on the Rust kernel: `ts stall user cycle=2` with `flags=210` (`TASKf_CMD_LINE_PMT` and `TASKf_AWAITING_MSG`, no `TASKf_IDLE`), no input filter, and no queued job, for the whole five-second deadline.
 
-These differences were found:
+The Rust order was chosen to avoid a lost wake-up, but none is possible: the keyboard interrupt only fills a FIFO (`pkt_read`), messages are queued at task level (`msgs_que`), and a tick never switches away from a task that is ready. `kbd::get_key` now follows the original order.
 
-1. **`ScanMsg` does not run the task's jobs (in `kernel/src/kbd.rs`, outside this task's files).** The original `ScanMsg` (`Message.HC:51`) calls `JobsHndlr` when the task is `Fs`, so a `TaskExe`, call or spawn job at the head of a terminal's queue runs before the messages behind it are read. `kbd::scan_msg` returns `MSG_NULL` when the head job is not a message. A terminal waiting at its prompt with such a job at the head would show exactly the stall of ZoneOut and Primes: the prompt, then no key ever read. With a `JOBT_TEXT_INPUT` job, or any code `JobsHndlr` does not run, at the head the original loops in `ScanMsg` with no `Yield` and stops the core, while the Rust kernel stalls only that task.
+## A second divergence: `ScanMsg` and the task's jobs
 
-   No code path queues such a job for a `User` terminal in the suite's tests. The callers of `TaskExe` that target a new task (`Adam/DolDoc/DocCodeTools.HC:445`, `DocMacro.HC:165`, `DocPopUp.HC:6`, `PopUp` in `Job.HC:359`) all target a `SrvCmdLine` servant, whose `SrvTaskCont` runs `JobsHndlr` in the Rust kernel too. `Adam` targets the Adam task, and `JobQue` targets the Seth task (Adam on one core), whose loop runs jobs. `TaskText` queues to the filter task; it would queue to the terminal itself only if the terminal's `next_input_filter_task` were the terminal while its `last_input_filter_task` were not, which no code sets. So the divergence is real, but nothing found so far brings it into play in the stalled tests. The `--exe` mode of the fixture reproduces it directly.
-2. **`User` formats its text once, the original twice.** `User` (`KTask.HC:424`) prints `fmt` with `StrPrintJoin` and passes the result to `XTalk` as its format, which prints it again; the Rust `User` formats once. Text with a `%` differs. The suite's texts have no `%`, so this does not explain the stall. It is unchecked on the reference machine and left for later.
-3. **A stale ring unlink in `TaskEnd` (same in the original).** An input filter takes itself out of the ring (`Message.HC:30`) and later `TaskEnd` (`KTask.HC:503`, `task::task_end`) unlinks it again through its own old links. If a new filter is linked between the two, for example because the dying filter is `sys_task_being_scrn_updated` and its `TaskEnd` is postponed, the second unlink resets the terminal's links to itself and drops the new filter from the ring. `TaskWait` then returns early and a later `TaskText` spawns a second filter beside the first. The original has the same code, so this would be a timing difference at most.
+The original `ScanMsg` (`Message.HC:51`) calls `JobsHndlr` when the task is `Fs`, so a `TaskExe`, call or spawn job queued for a terminal runs before the messages behind it are read. `kbd::scan_msg` returned `MSG_NULL` when the first job was not a message, so such a job blocked every key behind it. The fixture's `--exe` mode proved it: the reference machine passed 4 of 4 cycles, and the Rust kernel stalled every cycle with a `code=2` (`JOBT_EXE_STR`) job at the head of the terminal's queue and the keys behind it. `kbd::scan_msg` now runs `job::jobs_hndlr` for `Fs`. With a job `JobsHndlr` leaves, such as text input, at the head, the original loops without yielding and stops the core; the Rust kernel returns `MSG_NULL` instead.
 
-## Hypotheses still open
+No path in the suite queues such a job for a `User` terminal, so this repair is not the cause of the suite stalls.
 
-- **H1, keys dropped before the prompt.** `TaskWait` in `User` returns as soon as the new terminal is idle with an empty queue. `Refresh` (`Adam/WinMgr.HC:10`) and `Sleep` set `TASKf_IDLE` while they wait, so a terminal still inside `UserStartUp` can look idle. The filter then queues the keys early. If any code between that point and `GetStr` reads messages with a mask that excludes `MSG_KEY_DOWN`, `ScanMsg` throws the keys away. No such reader in the start-up path has been found yet.
-- **H2, keys blocked behind a non-message job.** See difference 1. The source gives this hypothesis no trigger in the stalled tests, so it is the least likely of the three, but it is the only one with a known Rust divergence.
-- **H3, a broken filter ring.** See difference 3: a text job queued to a filter that is already gone is freed by `enqueue` and lost.
+## Other differences, left as they are
+
+- `User` formats its text once and the original twice (`KTask.HC:424` passes the printed text to `XTalk` as a format). Only text with a `%` differs; it is unchecked on the reference machine.
+- `TaskEnd` unlinks an input filter from the ring a second time (`KTask.HC:503`), through links that are stale if a new filter was added in between. The original has the same code.
 
 ## The fixture
 
-`tools/scripts/test_terminal_stall.HC` repeats what the suite does around a new terminal, in four shapes that cycle: `User` with text and a deadline in place of `DeathWait` (TSFile), `User` then `XTalk` (TSFileChar), `User` with two line ends then `TaskWait` and a key (DoLightTable), and `XTalk` followed by `::/Demo/Graphics/Lines` and a key (TSFileChar with a demo). The text each cycle sends stores the cycle number in a variable of the fixture, so a missed text is detected directly. Every wait has a five-second deadline. A missed deadline logs `ts stall <stage> cycle=<n>` with the terminal's flags, its filter links and its pop-up, and the first 16 waiting jobs (code, message, arguments) of the terminal and of each filter around it, copied with interrupts off. The stage tells which hypothesis applies: no job and no filter points to H1 or H3, a non-message job at the head points to H2, and a filter that keeps its job points to a scheduling problem.
-
-`TermStallExe` tests H2 directly. It starts a terminal, waits for its prompt, queues `TaskExe(t,NULL,text,1<<JOBf_FREE_ON_COMPLETE)` with text that stores `-cycle`, and then sends text with `XTalk` that stores `cycle`. On the original the terminal's `GetKey` reaches `ScanMsg`, whose `JobsHndlr` runs the job, and then the keys follow. The expected Rust result, from the source, is `ts stall exejob` with a `code=2` (`JOBT_EXE_STR`) job at the head of the terminal's queue, then `ts stall text` with the key messages queued behind it. If both machines behave that way, the divergence is proven. It becomes a product fix only once a trace shows such a job at the head of a terminal in a real stall.
-
-`tools/scripts/test_terminal_stall.py` runs it:
+`tools/scripts/test_terminal_stall.HC` repeats what the suite does around a new terminal, in four shapes that cycle: `User` with text (TSFile), `User` then `XTalk` (TSFileChar), `User` with two line ends then `TaskWait` and a key (DoLightTable), and `XTalk` with `::/Demo/Graphics/Lines` and a key. The text of each cycle stores the cycle number in a variable of the fixture, so a lost text is detected directly. Every wait has a five-second deadline. A missed deadline logs `ts stall <stage> cycle=<n>` with the terminal's flags, filter links and pop-up, and the first 16 waiting jobs of the terminal and of the filters around it. `TermStallExe` queues a `TaskExe` job for a terminal at its prompt and then sends text, which tests the `ScanMsg` divergence.
 
 ```sh
 py -I tools/scripts/test_terminal_stall.py [cycles]               # Rust kernel, -accel whpx by default
 py -I tools/scripts/test_terminal_stall.py --ref [cycles]         # the reference machine
-py -I tools/scripts/test_terminal_stall.py [--ref] --exe [cycles] # H2, default 4 cycles
+py -I tools/scripts/test_terminal_stall.py [--ref] --exe [cycles] # the TaskExe case, default 4 cycles
 ```
 
-The fixture has not been run yet: the virtual machines are reserved for the validation of issue #28. It is not known whether the fixture compiles on either machine. No kernel trace hook was added: the fixture's queue dump already shows the job at the head.
+## Validation
 
-## Next steps
+On 2026-12-08, under `-accel whpx`:
 
-1. Run `--ref --exe` and then `--exe` on the Rust kernel. The reference must pass; the Rust kernel is expected to log `ts stall exejob` with `code=2` at the head. That proves or disproves difference 1.
-2. Run the fixture on the reference machine with `--ref 40`. Every cycle must pass there; a failure there is a fixture error or the original's behaviour.
-3. Run it on the Rust kernel with 40 cycles, several times, under `-accel whpx` and once without it. A run without a stall shows the fixture does not reach the trigger; then run the chunks that stalled (`test_kernel_suite.py 0 1 2 4`) with the same diagnostics added to their tests.
-4. From the first `ts stall` lines, decide between H1, H2 and H3, and only then change `job.rs`, `api/jobs.rs`, or, with the owner's agreement, `kbd.rs`.
-5. Investigate the LightTable and RevFile stalls separately: their text compiled, so they are not the terminal stall described here.
+| Run | Before the repairs | After |
+|---|---|---|
+| `--ref --exe` (reference) | 4 of 4 | (unchanged) |
+| `--ref 40` (reference) | 40 of 40 | (unchanged) |
+| `--exe` (Rust) | 0 of 4, `code=2` at the head | 4 of 4 |
+| `40` (Rust) | one run 40 of 40; the next, with only the `ScanMsg` repair, caught `ts stall user` | three runs, 120 of 120 |
+| Suite chunk 1 (Primes..Bounce) | 0 of 26: Primes stalled at its prompt | 26 of 26 |
+| Suite chunk 0 (BlackDiamond..MPAdd) | 5 of 26: ZoneOut stalled (2026-12-07); with only the `ScanMsg` repair, 6 of 26, Varoom stalled after its file compiled | 9 of 26: ZoneOut and Varoom ran; BattleLines stopped, see below |
+
+The stall is intermittent, so a run without it does not prove the repair on its own; the evidence is the captured state, the source comparison and repeated runs together.
+
+Kernel gates on the final code: `test_kernel.py` passed 15 of 15 (a first run lost the first typed line of the `-m 5120` set-up under TCG; the rerun on this code and a run on clean `main` at 14d1ea5 both passed). `test_kernel_ref.py` matched 38 facts. `test_kernel_diff.py` passed 45 programs under `-accel whpx`; under plain TCG it ends with `no exit after 300 s`, as clean `main` at 14d1ea5 does.
+
+## Still open
+
+- **BattleLines.** The game ran; after the test's `CH_SHIFT_ESC` the log shows `throw Compiler in Unnamed Task` and a new prompt, and the `Exit;` that `DeathWait` sends never runs, so chunk 0 stops there. It is not the stall above: the terminal compiled text after its prompt. It is not yet compared with the reference machine.
+- LightTable and RevFile (chunks 2 and 4) were not rerun.

@@ -403,13 +403,20 @@ pub fn task_msg(
 /// in `mask` and throws away the ones before it. Returns the code and the two arguments,
 /// or `MSG_NULL`. A pop-up also reads its parent's messages.
 pub fn scan_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
+    let irqs = x86_64::instructions::interrupts::are_enabled();
     // SAFETY: `task` is a live task; its queue is changed with interrupts off.
     unsafe {
         let head: *mut CJob = (&raw mut (*task).srv_ctrl.next_waiting).cast();
         loop {
+            // A task reading its own messages runs the jobs queued before them first
+            // (`Message.HC:51`), or a `TaskExe` job blocks every key behind it (issue #14).
+            if task == cpu::fs() {
+                crate::job::jobs_hndlr(irqs, task);
+            }
             let job = without_interrupts(|| {
                 let job = (*head).next;
-                // Only messages are queued until `JobsHndlr` takes the other jobs (step 4.10).
+                // The original spins here on a job `JobsHndlr` leaves, such as text input;
+                // returning lets the other tasks run.
                 if job == head || (*job).job_code != JOBT_MSG {
                     return null_mut();
                 }
@@ -458,14 +465,15 @@ pub fn get_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
 pub fn get_key() -> (i64, i64) {
     let fs = cpu::fs();
     loop {
-        // SAFETY: `Fs` is the running task. The flag is set before the queue is looked at,
-        // so a message that arrives in between clears it and the task does not sleep on it.
+        // SAFETY: `Fs` is the running task. `TASKf_AWAITING_MSG` is set after `TASKf_IDLE`
+        // and only just before the yield, as in the original: a timer tick skips a task
+        // that has it set, and one caught in `scan_msg` with it would sleep not idle, so
+        // `TaskWait` on it would never return (issue #14). Messages are queued at task
+        // level only, so none can arrive between the scan and the yield.
         unsafe {
-            lbts(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
             // `ScanKey` (`Message.HC:127`)
             let (code, ch, sc) = scan_msg(1 << MSG_KEY_DOWN, fs);
             if code != MSG_NULL {
-                lbtr(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
                 return (ch, sc);
             }
             lbts(&raw mut (*fs).task_flags, TASKf_IDLE);
@@ -477,6 +485,7 @@ pub fn get_key() -> (i64, i64) {
                     msgs_que();
                 });
             } else {
+                lbts(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
                 task::yield_now();
             }
             lbtr(&raw mut (*fs).task_flags, TASKf_IDLE);
