@@ -663,7 +663,7 @@ fn dbg2() {
         crate::kbd::SYS_FOCUS_TASK = fs;
         #[cfg(dev_debugkey_trace)]
         crate::debugkey_trace::record(crate::debugkey_trace::Site::ResetBefore, 0, 0, 0);
-        crate::kbd::KBD.0.scan_code = 0;
+        crate::kbd::debugger_reset();
         #[cfg(dev_debugkey_trace)]
         crate::debugkey_trace::record(crate::debugkey_trace::Site::ResetAfter, 0, 0, 0);
         // NULL makes `GetStr` read a raw line, which is `SysGetStr2` (KDbg.HC:337).

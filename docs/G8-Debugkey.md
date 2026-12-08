@@ -1,15 +1,92 @@
 # G8-debugkey: Ctrl-Alt-D debugger input
 
-The decoders match in four controlled FIFO phases, but the real Ctrl-Alt-D
-scenario still differs and issue #17 remains open. In the historical canonical
-simultaneous-chord trials, the reference produced `first_d=0` in 5/5 trials and
-the port produced `first_d=1` in 2/2. On integrated main `29c02c2`, one new
-simultaneous trial and one new staggered trial each produced reference 0/port 1.
-Historical staggered trials produced 1/1 on both machines (2/2 each).
-The next command executed once and G2 returned in the completed comparisons.
-The cause of the port's differing IRQ/task-decoder timing is not established;
-neither a production fix nor a conclusion that no fix is needed is justified yet.
-Wall-clock injection alone does not identify the decoder phase at Dbg2 entry.
+The canonical simultaneous Ctrl-Alt-D trial now matches the reference: no leading
+`d`, one execution of `G8Next`, and a successful return through `G2`. The port
+finishes decoding buffered raw keys before clearing the task scan code at debugger
+entry. Issue #17 remains open for the full kernel gate and independent review.
+This is a bounded input fix, not a claim about input rates or every arrival order.
+
+## Buffered-key reset fix
+
+The decisive pair on 2026-12-08 used the unchanged `DbgKeyIRQ.HC` printing loop,
+WHPX and one simultaneous `sendkey ctrl-alt-d 100` per machine. The original
+5.03 printed `first_d=0`; the unfixed port printed `first_d=1` and its command
+line contained `dG8Next;`. Both printed `next_calls=1` and `returned=1`.
+The pair is retained under `target/g8/decisive-pair-99e5-1`; its port run is
+`20261208-190919-30580-0`, at `b7ee589609e7a36569e3e1b5e608865922603ab2`.
+
+`Kernel/KDbg.HC:551` clears `kbd.scan_code`; the port already did that.
+The original clears `SCF_NEW_KEY` for a Ctrl-Alt-letter make in
+`Kernel/SerialDev/Keyboard.HC:359-378`. The earlier port trace below establishes
+the failing boundary: Ctrl and Alt were decoded before reset, while their `d`
+remained in `fifo2`. Decoding that byte after reset loses the modifiers and
+turns it into an ordinary character.
+
+`kbd::debugger_reset` now drains only the already-buffered `fifo2` through the
+existing `hndlr`, and then clears `scan_code`. Only the FIFO-empty check and
+the reset share an interrupt-masked section, so an IRQ cannot enqueue a byte
+between those operations. The drain calls `hndlr` outside that section;
+HolyC callbacks and LED commands retain the caller's interrupt state. This
+means interrupts remain on for an IF=1 caller, but it does not enable them
+for an IF=0 caller. **Known limitation L17-1:** task-level HolyC Ctrl-Alt
+callbacks run with IF=0 in debugger context, a pre-existing condition because
+debugger fault entry uses an interrupt gate. Their progress is not established
+by this scope change. The helper does not read the controller or flush the
+raw, decoded or message queues. Ordinary
+keys follow the existing `SCF_NEW_KEY` enqueue path into `scan_code_fifo`, with
+the same capacity rules; existing decoded keys and task messages stay queued.
+The pending chord's `d` follows the existing Ctrl-Alt-letter suppression rule.
+Task decoding calls `ctrl_alt_key(sc, false)`, so `ctrl_alt_cb` rejects the D
+hook registered with `in_irq=true` (`Kernel/KeyDev.HC:212`); the default D hook
+also refuses entry while `IsDbgMode` is set. This decoding cannot re-enter the
+default D callback; this argument does not establish non-re-entry for other
+HolyC callbacks. The null-FIFO guard preserves early debugger entry.
+No owned Rust allocation is held by the new helper across a keyboard callback.
+
+Draining before reset is a port-side ordering adjustment, **not** an operation
+performed by original `Dbg2`. The controlled original FIFO cases below remain
+valid: the original can show `d` in other arrival orders. Those decoder-only
+tests do not exercise the new kernel entry helper. No rate, cadence, observer,
+BootRAM or KCfg work forms part of this fix.
+
+The fix starts at main `289f9a10b27c5ae1a32f0735aeeb0abfec73c034`, excluding the
+unpublished clock/cadence/trace work preserved on `backlog/g8-debugkey-phase-1`.
+The tested post-review runtime head is
+`dd22a6f42a53cbe193ba151473e41a63f0666538`. It narrows interrupt masking as
+described above. Formatting passed before that commit; the remaining granted
+checks below passed on that exact head, in order.
+All runtime records report a clean source tree and disabled trace overrides.
+
+| Granted check, in execution order | Result |
+|---|---|
+| `cargo fmt` | Exit 0 |
+| `cargo clippy --all-targets` | Exit 0 |
+| `cargo clippy -p kernel --target x86_64-unknown-uefi` | Exit 0 |
+| `cargo test` | Exit 0; no failed or ignored tests |
+| One port-only canonical IRQ trial, 150-second bound | `first_d=0`, `next_calls=1`, `returned=1`; literal `G8Next;`; exit 0, no timeout |
+| `test_kernel_ref.py`, WHPX | Exit 0; 52 facts match |
+| `test_kernel_diff.py`, WHPX | Exit 0; 45 programs match; QEMU exit 1 is the guest halt, no timeout |
+
+The post-review port run is `20261208-192939-38280-0`; the reference gate's port
+run is `20261208-193025-25628-0`; the differential run is
+`20261208-193043-40472-0`. The port probe reported `preexisting_msgs=1`, flushed
+before readiness by its existing `FlushMsgs`; it still recorded exactly one
+`G8Next` call and a return. Raw logs and invocations remain under
+`target/g8/repair1-99e5-1`, with full
+`run.json`, serial logs and images in each `target/runs/<id>` directory.
+The [machine-readable evidence](evidence/G8-Debugkey-keyfix.json) records the
+facts, source revisions and hashes. One own VM ran at a time with
+`CARGO_BUILD_JOBS=4`; lane 2 and CPU slot 1 were released at
+`2026-12-08T18:31:26.7730702Z`, after an audit found zero owned QEMU, Python,
+Cargo or rustc processes. The other worker's reference VM was left running.
+The earlier fix-head evidence at `64e9dcd` remains in
+`target/g8/keyfix-99e5-1` and the evidence JSON; it is separate from this repair.
+
+`test_kernel.py` is deliberately pending a separate all-lane grant. Independent
+exact-head re-review and merge are also pending. There is no fixture for the
+kernel helper. Queue preservation and default-D non-re-entry are source
+arguments, not a test of arbitrary HolyC callbacks, throws, or LED commands.
+There is no physical-keyboard or long-held-key validation in this bundle.
 
 ## Original input path
 
@@ -266,10 +343,10 @@ Driver exit 0 validates the bounded result fields and return, **not equivalence*
 `same_first_d=false` remains evidence of the unexplained observed divergence.
 
 The four reference FIFO cases establish that the original can produce either
-character outcome in different phases. They do not explain why the port reaches
-a different phase in the canonical scenario. Attribution needs a trace of raw
-byte arrival, task decoding, Dbg2 reset and first returned key on both machines.
-No production behavior change has been made; the need for one remains unresolved.
+character outcome in different phases. They do not explain why the machines
+reach different phases in the canonical scenario. The buffered-key reset fix
+above addresses the observed port boundary without claiming reference timing
+attribution or starting another instrumentation study.
 
 The host regression `debugger_reset_preserves_reference_input_orderings` in
 `klib/src/kbd.rs` checks all four measured decoder phases and rejects character
@@ -305,8 +382,8 @@ consumed. The earlier hcbindgen attempt failed before the probe; actual referenc
 compilation/execution now supersedes that limitation.
 
 F3's historical tally and unsupported no-fix conclusion are corrected here.
-F5 shared phase/status updates remain coordinator-owned, and #17 is not closed.
-The coordinator owns independent review and shared-plan updates. No agents,
-review requests, watches or merges were started. Physical-keyboard testing and
+Issue #17 is not closed. The coordinator owns independent review and completion
+of the pending full kernel gate. No agents, review requests, watches or merges
+were started by the implementation owner. Physical-keyboard testing and
 real long-held typematic streams remain outside these bounded trials; one repeat
 make is covered by the reference FIFO fixture.

@@ -1,0 +1,92 @@
+{
+  "issue": 17,
+  "worktree": "C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba",
+  "base": "289f9a10b27c5ae1a32f0735aeeb0abfec73c034",
+  "runtime_head": "64e9dcd40752cb2db247433002bdd2437f1102f4",
+  "branch": "fix/g8-debugkey-reset-input",
+  "acceleration": "whpx",
+  "cargo_build_jobs": 4,
+  "trace_overrides": false,
+  "probe": "tools/scripts/probes/DbgKeyIRQ.HC",
+  "injection": "simultaneous HMP sendkey ctrl-alt-d 100; port byte04 uses the same 100ms default",
+  "baseline_pair": {
+    "head": "b7ee589609e7a36569e3e1b5e608865922603ab2",
+    "artifacts": "target/g8/decisive-pair-99e5-1",
+    "reference": {
+      "version": "TempleOS 5.03",
+      "first_d": 0,
+      "next_calls": 1,
+      "returned": 1,
+      "preexisting_msgs": 0,
+      "reference_log_sha256": "aac7c31b07375676cead65da185d3afd988d757e0a70f6140d445918ac34f548",
+      "commands_sha256": "2f0ddb85af22dd808c3837f316ac9ad091dd199b5d8cafd90876cabdcba1075c",
+      "before_next_input_ppm_sha256": "f865419ee268a890e94c7503a1304803ed8b9bce389053ad14601e8c9bba01d8",
+      "after_next_input_ppm_sha256": "59723217237d3dbf7ffb0871d52e40157803335f3584763e886749a186a2345d"
+    },
+    "port": {
+      "run_id": "20261208-190919-30580-0",
+      "first_d": 1,
+      "next_calls": 1,
+      "returned": 1,
+      "preexisting_msgs": 0,
+      "command": "dG8Next;",
+      "serial_sha256": "79fabda727b0d44fba03decc02ed52903c355f99ee9edf61f48f4c0631fdc3b7"
+    }
+  },
+  "fixed_port": {
+    "run_id": "20261208-191348-11728-0",
+    "artifacts": "target/g8/keyfix-99e5-1/port",
+    "first_d": 0,
+    "next_calls": 1,
+    "returned": 1,
+    "preexisting_msgs": 0,
+    "command": "G8Next;",
+    "qemu_exit": 0,
+    "timed_out": false,
+    "kernel_sha256": "0328822790f66245939276bb791519dc16a338d15cdbb4e19a9827a65d1511e8",
+    "serial_sha256": "d6d0a4b1dd708f128b5e43368aea7ad7297b7ad234f11480d7587d90432ec90f"
+  },
+  "gates": [
+    {"command": "cargo fmt", "exit": 0},
+    {"command": "cargo clippy --all-targets", "exit": 0},
+    {"command": "cargo clippy -p kernel --target x86_64-unknown-uefi", "exit": 0},
+    {"command": "cargo test", "exit": 0},
+    {"command": "test_kernel_ref.py", "exit": 0, "facts": 52, "port_run_id": "20261208-191446-3252-0"},
+    {"command": "test_kernel_diff.py", "exit": 0, "programs": 45, "run_id": "20261208-191504-11152-0", "qemu_exit": 1, "timed_out": false}
+  ],
+  "gate_logs": "target/g8/keyfix-99e5-1",
+  "host_results_sha256": "c7afff69158ac495d76c1411b7386229e1768913aab0157b76e99decd4f21b32",
+  "vm_results_sha256": "47cc9d2181e203c3280e8406b085a1110e6ac5084e54e814d6139e071725e748",
+  "release_utc": "2026-12-08T18:15:57.2409834Z",
+  "owned_processes_after": {"qemu": 0, "python": 0, "cargo": 0, "rustc": 0},
+  "repair1": {
+    "runtime_head": "dd22a6f42a53cbe193ba151473e41a63f0666538",
+    "source_dirty": false,
+    "gate_logs": "target/g8/repair1-99e5-1",
+    "results_sha256": "ca3478b27d9ad5d5a68eeebeba57ec1b33f6279773901b9ddf0a1a4b8e23b84d",
+    "gates": [
+      {"command": "cargo clippy --all-targets", "exit": 0},
+      {"command": "cargo clippy -p kernel --target x86_64-unknown-uefi", "exit": 0},
+      {"command": "cargo test", "exit": 0},
+      {"command": "canonical port-only trial", "exit": 0},
+      {"command": "test_kernel_ref.py", "exit": 0, "facts": 52, "port_run_id": "20261208-193025-25628-0"},
+      {"command": "test_kernel_diff.py", "exit": 0, "programs": 45, "run_id": "20261208-193043-40472-0", "qemu_exit": 1, "timed_out": false}
+    ],
+    "port": {
+      "run_id": "20261208-192939-38280-0",
+      "first_d": 0,
+      "next_calls": 1,
+      "returned": 1,
+      "preexisting_msgs": 1,
+      "command": "G8Next;",
+      "qemu_exit": 0,
+      "timed_out": false,
+      "kernel_sha256": "487125b358a2382c07617e544b84279e5f3ecc002cb16bc758b1922f74d2e813",
+      "serial_sha256": "d7baf74cabe30d0bc63c68e2766b3acc9d4a428a196c36753565acb695299a45"
+    },
+    "release_utc": "2026-12-08T18:31:26.7730702Z",
+    "owned_processes_after": {"qemu": 0, "python": 0, "cargo": 0, "rustc": 0}
+  },
+  "pending": ["test_kernel.py under a separate all-lane grant", "independent exact-head re-review", "merge"],
+  "limits": "One canonical trial per machine before the fix, one port-only trial on each tested fix head. No rate-equivalence, physical-keyboard or long-held-key claim. No new ordinary-queued-key VM fixture: preservation is established by the unchanged enqueue path and absence of FIFO/message flushes."
+}
