@@ -78,6 +78,10 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     }
     let pags = |lo: u64, hi: u64| ((hi - lo) >> MEM_PAG_BITS) as i64;
     let (code, hc) = (&raw mut CODE_BP, &raw mut ADAM_HC);
+    // A heap control with a null pool (HeapLog's `HeapCtrlInit(,,sys_data_bp)` when there is
+    // no data pool) takes pages from the code pool, the initial `sys_code_bp`. `CODE_BP` is a
+    // static that is never moved, and this runs before any heap exists.
+    heap::set_sys_code_bp(code);
     let mut data: *mut CBlkPool = null_mut();
     for d in boot
         .map

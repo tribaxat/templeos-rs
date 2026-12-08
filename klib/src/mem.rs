@@ -9,6 +9,7 @@ use crate::hc::*;
 use crate::que::{lbtr, lbts, que_init, que_ins, que_rem};
 use core::mem::{offset_of, size_of};
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 const PAG_BITS: i64 = MEM_PAG_BITS;
 const BLK: i64 = size_of::<CMemBlk>() as i64;
@@ -58,12 +59,37 @@ pub unsafe fn blk_pool_init(bp: *mut CBlkPool, pags: i64) {
     }
 }
 
-/// `MemPagAlloc` (MemPag.HC:11): takes at least `pags` pages from the pool. Null when the
-/// pool has none.
+/// `sys_code_bp` as the pool of a heap control whose `bp` is null (`MemPag.HC:20,87`).
+/// Null until the kernel sets it, then fixed for the life of the system.
+static SYS_CODE_BP: AtomicPtr<CBlkPool> = AtomicPtr::new(null_mut());
+
+/// Sets the pool that a null `bp` stands for. The kernel calls it once, before any heap use,
+/// with a pool that lives as long as the system; it is never changed afterwards, so a block
+/// is always freed to the pool it came from.
+pub fn set_sys_code_bp(bp: *mut CBlkPool) {
+    SYS_CODE_BP.store(bp, Ordering::Relaxed);
+}
+
+/// `if (!bp) bp=sys_code_bp;` (`MemPag.HC:20,87`). The heap control's own `bp` stays null.
+fn pool(bp: *mut CBlkPool) -> *mut CBlkPool {
+    if bp.is_null() {
+        SYS_CODE_BP.load(Ordering::Relaxed)
+    } else {
+        bp
+    }
+}
+
+/// `MemPagAlloc` (MemPag.HC:11): takes at least `pags` pages from the pool, or from
+/// `sys_code_bp` when `bp` is null. Null when the pool has none, or when `bp` is null and no
+/// `sys_code_bp` was set.
 ///
 /// # Safety
-/// `bp` is an initialised pool.
+/// `bp` is null or an initialised pool.
 pub unsafe fn mem_pag_alloc(mut pags: i64, bp: *mut CBlkPool) -> *mut CMemBlk {
+    let bp = pool(bp);
+    if bp.is_null() {
+        return null_mut();
+    }
     // SAFETY: the pool's lists hold only blocks that were given to it.
     unsafe {
         lock(&raw mut (*bp).locked_flags);
@@ -129,13 +155,20 @@ pub unsafe fn mem_pag_alloc(mut pags: i64, bp: *mut CBlkPool) -> *mut CMemBlk {
     }
 }
 
-/// `MemPagFree` (MemPag.HC:83): returns pages that are not linked to a heap control.
+/// `MemPagFree` (MemPag.HC:83): returns pages that are not linked to a heap control, to
+/// `sys_code_bp` when `bp` is null.
 ///
 /// # Safety
-/// `m` is null or a block that `mem_pag_alloc` returned from `bp`.
+/// `m` is null or a block that `mem_pag_alloc` returned from `bp`; a non-null `m` with a
+/// null `bp` therefore implies that `sys_code_bp` is set.
 pub unsafe fn mem_pag_free(m: *mut CMemBlk, bp: *mut CBlkPool) {
-    if m.is_null() {
-        return;
+    let bp = pool(bp);
+    if m.is_null() || bp.is_null() {
+        debug_assert!(
+            m.is_null(),
+            "block freed to a null pool with no sys_code_bp"
+        );
+        return; // a contract breach leaks the block rather than writing near address 0
     }
     // SAFETY: guaranteed by the caller.
     unsafe {
@@ -211,7 +244,8 @@ unsafe fn mem_pag_task_free(m: *mut CMemBlk, hc: *mut CHeapCtrl) -> bool {
 /// `HeapCtrlInit` (HeapCtrl.HC:1) for a heap control the caller has allocated and zeroed.
 ///
 /// # Safety
-/// `hc` points to a zeroed, writable `CHeapCtrl`; `bp` is an initialised pool.
+/// `hc` points to a zeroed, writable `CHeapCtrl`; `bp` is an initialised pool, or null for
+/// `sys_code_bp` (see `set_sys_code_bp`).
 pub unsafe fn heap_ctrl_init(hc: *mut CHeapCtrl, task: *mut CTask, bp: *mut CBlkPool) {
     // SAFETY: guaranteed by the caller.
     unsafe {
