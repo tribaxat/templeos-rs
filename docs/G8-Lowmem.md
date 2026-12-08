@@ -19,7 +19,7 @@ The `-m 256` failure was not a memory problem. It was the TCG slowdown that 9dfc
 | 4267ed2 (main after #9, before 9dfc812) | `-m 256` (TCG) | 2 boots | 2 of 2 ok, 54 and 47 s | `memory map: 107 entries, 151 MB usable, RAM ends at 0x10000000` |
 | 4267ed2 | none (TCG) | 1 boot | ok, 47 s | `memory map: 107 entries, 1943 MB usable, RAM ends at 0x80000000` |
 
-The historical runs used detached worktrees of their revision under `target/g8/`, with a copy of the reference tree as `extracted/`; their RAM disk images had SHA-256 `28ff759d...b182c8` (40e5748) and `e1ddf712...c83e44` (4267ed2). Their serial logs were kept as `target/g8/*.serial.log` in those worktrees; they are not in git.
+The historical runs used detached worktrees of their revision under `target/g8/`, with a copy of the reference tree as `extracted/`; their RAM disk images had SHA-256 `28ff759d...b182c8` (40e5748) and `e1ddf712...c83e44` (4267ed2). Those scratch worktrees and their serial logs were removed after the runs; the decisive lines above were copied from those logs. The runs on this branch keep their records in `target/runs/<id>/` of this checkout, which is not in git.
 
 What the evidence settles:
 
