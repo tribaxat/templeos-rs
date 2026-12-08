@@ -146,6 +146,22 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Built with KERNEL_TRACE set, logs where the kernel was loaded and how much of the code
+/// pool is in use, so that low-memory runs show their headroom (docs/G8-Lowmem.md).
+pub fn log_use() {
+    if option_env!("KERNEL_TRACE").is_some() {
+        let (lo, hi) = image();
+        // SAFETY: only reads two counters of the pool `init` set up; a torn value only skews the log.
+        let code = &raw const CODE_BP;
+        let (used, all) = unsafe { ((*code).used_u8s, (*code).alloced_u8s) };
+        log!(
+            "heap use: image {lo:#x}..{hi:#x}, code pool {} of {} KB",
+            used >> 10,
+            all >> 10
+        );
+    }
+}
+
 /// Throws `'OutMem'` for a null pointer, as the original's allocator does
 /// (`MAllocFree.HC:19`).
 pub fn must<T>(p: *mut T) -> *mut T {

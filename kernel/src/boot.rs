@@ -76,6 +76,12 @@ impl BootInfo {
             self.usable().0 / MB,
             self.ram_top
         );
+        // Every descriptor, for comparing machine sizes (docs/G8-Lowmem.md).
+        if option_env!("KERNEL_TRACE").is_some() {
+            for d in self.map.entries() {
+                log!("mmap {:?} {:#x} {} pages", d.ty, d.phys_start, d.page_count);
+            }
+        }
         log!("ACPI root pointer: {:#x}", self.acpi_rsdp);
         match &self.time {
             Some(t) => log!("time: {t}"),

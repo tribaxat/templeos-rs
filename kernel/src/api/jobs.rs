@@ -343,6 +343,7 @@ pub fn cmd_line_pmt() -> Vec<u8> {
         lbts(&raw mut (*fs).task_flags, TASKf_CMD_LINE_PMT);
         // On the desktop the prompt is in a document; tests wait for this line instead.
         if !super::IsRaw() {
+            crate::mem::log_use();
             crate::log!("prompt");
             crate::serial::event("ready", &["prompt"]);
         } else if super::IsDbgMode() {
