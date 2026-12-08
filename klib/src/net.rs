@@ -829,10 +829,15 @@ impl Tcp {
             return Ok(());
         }
         // RFC 9293 3.10.7.4: the part before `rcv_nxt` is a duplicate and is trimmed;
-        // a segment starting after it is out of order and dropped (no reassembly).
+        // a segment starting after it is out of order and dropped (no reassembly). At a
+        // zero receive window any new data or FIN is unacceptable too, so the whole
+        // segment, its ACK and window included, is dropped and the current ACK goes back.
         let len = data.len() + (h.flags & FIN != 0) as usize;
         let skip = self.rcv_nxt.wrapping_sub(h.seq) as usize;
-        if seq_lt(self.rcv_nxt, h.seq) || (skip > 0 && skip >= len) {
+        if seq_lt(self.rcv_nxt, h.seq)
+            || (skip > 0 && skip >= len)
+            || (len > skip && self.rx.len() == TCP_BUF)
+        {
             self.ack_now |= len > 0;
             return Ok(());
         }
@@ -1645,6 +1650,54 @@ mod tests {
         send(&mut t, peer(seq - 1, 1001, FIN | ACK, 4096, &[1, 2]), 30);
         let (h, _) = out(&mut t, 30).unwrap();
         assert_eq!((t.state, h.ack, h.window), (State::Established, seq + 1, 0));
+    }
+
+    /// Fills the receive buffer of a connection opened with peer ISS `peer_iss`; returns
+    /// the next expected sequence number.
+    fn fill(t: &mut Tcp, peer_iss: u32) -> u32 {
+        let mut seq = peer_iss.wrapping_add(1);
+        for _ in 0..TCP_BUF / 1024 {
+            send(t, peer(seq, 1001, ACK, 4096, &[1; 1024]), 20);
+            seq = seq.wrapping_add(1024);
+        }
+        assert_eq!(out(t, 20).unwrap().0.window, 0);
+        seq
+    }
+
+    #[test]
+    fn tcp_zero_window_probe_leaves_send_state() {
+        for peer_iss in [5000u32, u32::MAX - 100] {
+            // A probe that ACKs our FIN must not move FIN-WAIT-1.
+            for (flags, data) in [
+                (ACK, &b"x"[..]),
+                (FIN | ACK, &[][..]),
+                (FIN | ACK, &b"x"[..]),
+            ] {
+                let mut t = open_at(1000, peer_iss);
+                let next = fill(&mut t, peer_iss);
+                t.close();
+                assert_eq!(out(&mut t, 30).unwrap().0.flags, FIN | ACK);
+                send(&mut t, peer(next, 1002, flags, 4096, data), 40);
+                let (h, _) = out(&mut t, 40).unwrap();
+                assert_eq!((t.state, h.ack, h.window), (State::FinWait1, next, 0));
+                // A pure ACK at the zero window is still acceptable.
+                send(&mut t, peer(next, 1002, ACK, 4096, &[]), 50);
+                assert_eq!(t.state, State::FinWait2);
+            }
+        }
+        // A probe must not free unacknowledged data or change the send window.
+        for flags in [ACK, FIN | ACK] {
+            let mut t = open();
+            let next = fill(&mut t, 5000);
+            t.write(b"y").unwrap();
+            assert_eq!(out(&mut t, 30).unwrap().1, b"y");
+            send(&mut t, peer(next, 1002, flags, 0, b"x"), 40);
+            assert_eq!(out(&mut t, 40).unwrap().0.ack, next);
+            assert_eq!(t.write(&[2; TCP_BUF]), Ok(TCP_BUF - 1));
+            // The byte is still retransmitted on timeout.
+            let (h, d) = out(&mut t, 30 + RTO_INIT).unwrap();
+            assert_eq!((h.seq, &d[..1]), (1001, &b"y"[..]));
+        }
     }
 
     #[test]
