@@ -1,5 +1,7 @@
 # OS test suite on the reference machine
 
+This document preserves historical original and Rust observations from 2026-12-06/07. The [fresh 2026-12-08 diagnostic baseline](G8-Baseline-Results.md) supersedes its Rust totals for current status: raw 141 ran +5 skips; strict 133 diagnostic-free advances, nine diagnostics, three other stalls and 21 not reached. Supplementary union coverage reaches 155 entries, leaving 16 gaps. G8 is incomplete and Titanium's fresh Graphics throw is not covered by the stall-only I31 exception. The historical original 170/171 below is not a fresh full-reference result.
+
 `Misc/OSTestSuite.HC` starts 171 demos and apps in turn and feeds each a few key presses. It has no assertions and prints only the elapsed time, so "passes" means "ran to its end without stalling". It does not show that a demo drew the right thing.
 
 This is the baseline for the phase 5 condition "`Misc/OSTestSuite.HC` passes on one core".
