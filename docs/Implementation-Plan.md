@@ -137,6 +137,8 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 ## Phases 6 to 8: outline
 
+P6-cores ([issue #19](https://github.com/AMisljenovic/templeos-rs/issues/19)) consumes the merged MADT identities and has a [parked-AP startup slice](P6-AP-Startup.md): reserved low-page trampoline, per-core resources, targeted INIT/SIPI and bounded check-in. Host/UEFI validation is separate from the pending VM/reference and 1/4-CPU count gates. Seth tasks and cross-core jobs remain #20; no phase 6 acceptance is complete.
+
 P7-pci ([shared #23 prerequisite](https://github.com/AMisljenovic/templeos-rs/issues/23)) has merged host decoders and a [shared PCI contract](P7-PCI-Host.md). The runtime slice adds serialized scan/probe ownership and restricted identity-MMIO cache handling; its reviewed merge and kernel VM gates remain pending. AHCI/NVMe/xHCI drivers, DMA allocation and durable storage acceptance remain unfinished.
 
 P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has a [host-only command and polling model](P7-AHCI-Host.md) in `klib::ahci`, using the merged block range/read-only contract. PCI/MMIO/DMA integration, controller discovery, durable disk I/O and disposable-image reboot validation remain unimplemented; this preparation does not complete the AHCI driver or phase 7.

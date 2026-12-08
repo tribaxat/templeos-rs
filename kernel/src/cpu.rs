@@ -6,7 +6,7 @@ use crate::{apic, console, log, serial, task};
 use core::arch::{asm, global_asm, naked_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use klib::hc::{CCPU, CDevGlbls, CTask, I_DBG};
+use klib::hc::{CCPU, CDevGlbls, CTSS, CTask, I_DBG, MP_PROCESSORS_NUM};
 use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, FS, GS, SS, Segment};
 use x86_64::instructions::tables::{lgdt, lidt, load_tss};
@@ -15,7 +15,6 @@ use x86_64::registers::control::Cr2;
 use x86_64::registers::model_specific::{FsBase, GsBase};
 use x86_64::structures::DescriptorTablePointer;
 use x86_64::structures::gdt::SegmentSelector;
-use x86_64::structures::tss::TaskStateSegment;
 
 // Selectors are member offsets of `CGDT` (`Kernel/KernelA.HH:348`). HolyC code names them
 // (`Kernel/KInts.HC:120`, `Demo/Lectures/Ring3.HC:17-51`), so the layout is the original's.
@@ -23,21 +22,25 @@ const CS64: u16 = 0x40;
 const DS64: u16 = 0x60;
 const TR: u16 = 0x80;
 
-/// The start of `CGDT`: eight 16-byte entries and `tr[0]`. Other cores' entries come in phase 6.
-static mut GDT: [[u64; 2]; 9] = [
-    [0, 0],                     // null
-    [0, 0],                     // boot_ds: segment of the real-mode boot image, absent under UEFI
-    [0, 0],                     // boot_cs
-    [0x00CF_9A00_0000_FFFF, 0], // cs32
-    [0x0020_9A00_0000_0000, 0], // cs64
-    [0x0020_FA00_0000_0000, 0], // cs64_ring3
-    [0x00CF_9200_0000_FFFF, 0], // ds
-    [0x00CF_F200_0000_FFFF, 0], // ds_ring3
-    [0, 0],                     // tr[0], set by `init`
-];
-static mut TSS: TaskStateSegment = TaskStateSegment::new();
+const CPU_LIMIT: usize = MP_PROCESSORS_NUM as usize;
+type Gdt = [[u64; 2]; 8 + 2 * CPU_LIMIT];
+const fn initial_gdt() -> Gdt {
+    let mut gdt = [[0; 2]; 8 + 2 * CPU_LIMIT];
+    gdt[3][0] = 0x00CF_9A00_0000_FFFF;
+    gdt[4][0] = 0x0020_9A00_0000_0000;
+    gdt[5][0] = 0x0020_FA00_0000_0000;
+    gdt[6][0] = 0x00CF_9200_0000_FFFF;
+    gdt[7][0] = 0x00CF_F200_0000_FFFF;
+    gdt
+}
+/// Original `CGDT` layout: fixed segments, then each core's TR and ring-3 TR.
+static mut GDT: Gdt = initial_gdt();
+// SAFETY: zero bytes are a valid generated CTSS, initialized before LTR.
+static mut TSS: CTSS = unsafe { core::mem::zeroed() };
 const DF_STACK_SIZE: usize = 0x4000;
-static mut DF_STACK: [u8; DF_STACK_SIZE] = [0; DF_STACK_SIZE];
+#[repr(C, align(4096))]
+struct FaultStack([u8; DF_STACK_SIZE]);
+static mut DF_STACK: FaultStack = FaultStack([0; DF_STACK_SIZE]);
 static mut IDT: [[u64; 2]; 256] = [[0; 2]; 256];
 /// `dev`: HolyC code reads `dev.idt` and adds APIC register addresses to `dev.uncached_alias`,
 /// which stays 0 because the low 4 GB are identity-mapped.
@@ -408,9 +411,14 @@ pub fn init() {
     unsafe {
         let tss = &raw mut TSS;
         // Double faults get their own stack, so a stack overflow is reported instead of resetting.
-        (*tss).interrupt_stack_table[0] =
-            VirtAddr::from_ptr(&raw const DF_STACK) + DF_STACK_SIZE as u64;
-        let (base, limit) = (tss as u64, size_of::<TaskStateSegment>() as u64 - 1);
+        (*tss).ist1 = &raw const DF_STACK as i64 + DF_STACK_SIZE as i64;
+        (*tss).io_map_offset = core::mem::offset_of!(CTSS, io_map) as u16;
+        (&raw mut (*tss).io_map)
+            .cast::<u8>()
+            .write_bytes(0xFF, 8192);
+        (*tss).tr = TR;
+        (*tss).tr_ring3 = TR + CPU_LIMIT as u16 * 16;
+        let (base, limit) = (tss as u64, size_of::<CTSS>() as u64 - 1);
         let gdt = &raw mut GDT;
         (*gdt)[TR as usize / 16] = [
             limit | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56,
@@ -437,6 +445,117 @@ pub fn init() {
         (&raw mut DEV.idt).write_unaligned(idt.cast()); // the generated class is packed
         lidt(&table_pointer(idt));
     }
+}
+
+/// Attach the generated TSS to core zero's HolyC-visible generated CCPU.
+pub fn attach_bsp(c: *mut CCPU) {
+    // SAFETY: `task::init` calls once on its freshly allocated CCPU array.
+    unsafe {
+        (*c).tss = &raw mut TSS;
+        (&raw mut DEV.mp_apic_ids)
+            .cast::<u8>()
+            .write(apic::id() as u8);
+    }
+}
+
+const AP_STACK_SIZE: usize = 0x1_0000;
+
+/// Prepare an AP without executing anything on it. All allocations are permanent
+/// once published, including on timeout. `MultiProc.HC:76-130`, with I37 stacks.
+pub fn prepare_ap(c: *mut CCPU, num: usize) -> Result<(u64, u64), &'static str> {
+    if num == 0 || num >= CPU_LIMIT {
+        return Err("AP CPU index exceeds the GDT");
+    }
+    let stacks = crate::mem::try_calloc(AP_STACK_SIZE + 4 * DF_STACK_SIZE, 4096);
+    if stacks.is_null() {
+        return Err("no memory for AP stacks");
+    }
+    let tss = crate::mem::try_calloc(size_of::<CTSS>(), 8).cast::<CTSS>();
+    if tss.is_null() {
+        crate::mem::free(stacks);
+        return Err("no memory for AP TSS");
+    }
+    let idt = crate::mem::try_calloc(4096, 4096).cast::<[u64; 2]>();
+    if idt.is_null() {
+        crate::mem::free(tss.cast());
+        crate::mem::free(stacks);
+        return Err("no memory for AP IDT");
+    }
+    // SAFETY: fresh disjoint allocations, an unused CCPU array entry and unused
+    // GDT descriptors; the BSP publishes them before it sends any INIT/SIPI.
+    unsafe {
+        let tr = TR + num as u16 * 16;
+        let ring3 = tr + CPU_LIMIT as u16 * 16;
+        (*tss).st0 = stacks.add(AP_STACK_SIZE).cast();
+        (*tss).st1 = stacks.add(AP_STACK_SIZE + DF_STACK_SIZE).cast();
+        (*tss).st2 = stacks.add(AP_STACK_SIZE + 2 * DF_STACK_SIZE).cast();
+        (*tss).rsp0 = (*tss).st0 as i64 + DF_STACK_SIZE as i64;
+        (*tss).rsp1 = (*tss).st1 as i64 + DF_STACK_SIZE as i64;
+        (*tss).rsp2 = (*tss).st2 as i64 + DF_STACK_SIZE as i64;
+        (*tss).ist1 = stacks as i64 + (AP_STACK_SIZE + 4 * DF_STACK_SIZE) as i64;
+        (*tss).io_map_offset = core::mem::offset_of!(CTSS, io_map) as u16;
+        (&raw mut (*tss).io_map)
+            .cast::<u8>()
+            .write_bytes(0xFF, 8192);
+        (*tss).tr = tr;
+        (*tss).tr_ring3 = ring3;
+        let (base, limit) = (tss as u64, size_of::<CTSS>() as u64 - 1);
+        let desc = [
+            limit | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56,
+            base >> 32,
+        ];
+        let gdt = (&raw mut GDT).cast::<[u64; 2]>();
+        gdt.add(tr as usize / 16).write(desc);
+        gdt.add(ring3 as usize / 16).write(desc);
+        (*c).addr = c;
+        (*c).num = num as i64;
+        (*c).idle_factor = 0.01;
+        klib::que::que_init(&raw mut (*c).next_dying);
+        (*c).tss = tss;
+        // AP exceptions halt only that AP; they must not enter BSP task/debug code
+        // or the QEMU exit device. No task/FS exists on parked processors.
+        let handler = ap_park as *const () as u64;
+        for vector in 0..256 {
+            idt.add(vector).write([
+                handler & 0xFFFF
+                    | (CS64 as u64) << 16
+                    | ((vector == 8) as u64) << 32
+                    | 0x8E << 40
+                    | (handler >> 16 & 0xFFFF) << 48,
+                handler >> 32,
+            ]);
+        }
+    }
+    Ok((stacks as u64 + AP_STACK_SIZE as u64, idt as u64))
+}
+
+/// Load only this AP's descriptors and bases. No task is created or scheduled.
+pub fn init_secondary(c: *mut CCPU, idt: u64) {
+    // SAFETY: `prepare_ap` allocated all tables and stacks before this AP claimed
+    // its immutable mailbox; the shared code/data descriptors are already loaded
+    // by the BSP, and this AP alone loads its private TSS descriptor.
+    unsafe {
+        lgdt(&table_pointer(&raw const GDT));
+        CS::set_reg(SegmentSelector(CS64));
+        SS::set_reg(SegmentSelector(DS64));
+        DS::set_reg(SegmentSelector(DS64));
+        ES::set_reg(SegmentSelector(DS64));
+        FS::set_reg(SegmentSelector(DS64));
+        GS::set_reg(SegmentSelector(DS64));
+        FsBase::write(VirtAddr::zero());
+        set_gs_base(c);
+        load_tss(SegmentSelector((*(*c).tss).tr));
+        lidt(&DescriptorTablePointer {
+            limit: 4095,
+            base: VirtAddr::new(idt),
+        });
+    }
+}
+
+/// Park this AP permanently, without serial I/O or the machine-wide halt path.
+#[unsafe(naked)]
+pub extern "sysv64" fn ap_park() -> ! {
+    naked_asm!("cli", "2:", "hlt", "jmp 2b")
 }
 
 /// Logs selectors and descriptors as `ref key=value` lines, the format of `tools/scripts/probes/CpuState.HC`.

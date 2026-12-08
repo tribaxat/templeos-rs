@@ -3,7 +3,8 @@
 Usage: py -I tools/scripts/test_kernel_ref.py
 
 probes/CpuState.HC prints the original's control registers, selectors, GDT and IDT entries, page
-table entries and clock as "ref key=value" lines. The Rust kernel logs the same lines. Every key
+table entries, clock, CPU count, per-core CCPU/TSS fields and the APIC-ID set as "ref key=value"
+lines. The Rust kernel logs the same lines. Use identical TOS_QEMU_ARGS (including -smp) for both. Every key
 must be equal, except for the differences listed in EXPECTED. Needs vm/ref-base.img.
 """
 import datetime

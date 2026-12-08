@@ -93,3 +93,21 @@ U0 ProbeTask()
 }
 Probe;
 ProbeTask;
+
+//The original assigns logical core numbers in arrival order. Compare the set of
+//hardware IDs instead of assuming its AP order matches MADT order.
+U0 ProbeMP()
+{
+  I64 i;
+  CCPU *c;
+  "ref mp.count=%d\n",mp_cnt;
+  for (i=0;i<mp_cnt;i++) {
+    c=&cpu_structs[i];
+    "ref mp.cpu.%d.num=%d\n",i,c->num;
+    "ref mp.cpu.%d.self=%d\n",i,c->addr==c;
+    "ref mp.cpu.%d.tr=%X\n",i,c->tr;
+    "ref mp.cpu.%d.tss_tr=%X\n",i,c->tss->tr;
+    "ref mp.apic.%d=1\n",dev.mp_apic_ids[i];
+  }
+}
+ProbeMP;

@@ -1,6 +1,6 @@
 # P6-cores: host-only MADT topology preparation
 
-This preparatory slice references [#19](https://github.com/AMisljenovic/templeos-rs/issues/19). It adds `klib::madt` without a kernel caller. Issue #19, phase 6 and all AP startup acceptance criteria remain incomplete. Prerequisite [#18](https://github.com/AMisljenovic/templeos-rs/issues/18) gates dependent integration and completion. No AP trampoline, CPU initialization, hardware writes or multicore acceptance is included.
+This parser slice references [#19](https://github.com/AMisljenovic/templeos-rs/issues/19). `klib::madt` now supplies identities to the separately documented [parked-AP kernel startup](P6-AP-Startup.md). The parser itself performs no hardware access. Issue #19 and phase 6 acceptance remain incomplete pending kernel VM validation; Seth tasks and cross-core jobs belong to #20.
 
 ## Input and output contract
 
@@ -23,4 +23,4 @@ The original `MPAPICInit` records each running core's hardware LAPIC ID (`Kernel
 
 The current `klib::acpi::madt` counts type 0/9 records whenever flags have either low bit set, including online-only and flags 3, without a revision check. It does not retain identities and tolerates short processor payloads by not counting them. `kernel::acpi::read` consumes this existing result for current boot. Neither file is changed here. The new parser intentionally applies revision-aware flags, counts online-only identities separately and caps only enabled selection. Future integration must use enabled identities for startup and a completed handshake for the running count; neither parser's enumeration count substitutes for successful starts.
 
-After the prerequisite integrates, the owner must update the base and coordinate the ACPI, APIC, boot, CPU, memory, paging and task contracts. That work must validate/reserve trampoline memory, provide per-core resources and hardware-mode capability checks, report omitted enabled CPUs, use targeted startup with bounded handshakes and single-core fallback, and prove exact usable CPU reports in QEMU 1/2/4-core boots. This preparation cannot satisfy those gates or close #19. Validation records and review state belong in the preparatory PR rather than this contract.
+The [kernel startup contract](P6-AP-Startup.md) covers reserved trampoline memory, per-core resources, xAPIC capability limits, truncation reporting, targeted startup and bounded single-core fallback. QEMU CPU-count and reference gates remain pending, so the parser and kernel code together do not yet close #19. Validation records and review state belong in the PR rather than this parser contract.
