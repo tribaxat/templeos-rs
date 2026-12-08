@@ -1,0 +1,444 @@
+//! USB HID boot-protocol keyboards and mice (HID 1.11 appendix B), decoded into the input
+//! the kernel already consumes. A keyboard report becomes the PS/2 scan-code set 1 bytes an
+//! i8042 keyboard would send, so the kernel's byte FIFO, `kbd::kbd_build_sc`, lock keys and
+//! `<CTRL-ALT>` handling stay unchanged. A mouse report becomes the button and delta values
+//! that `kernel/src/ms.rs` `hndlr` computes from a PS/2 packet. Report bytes come from the
+//! device and are untrusted: short reports are rejected, unknown usages ignored.
+//!
+//! Key repeat is not produced here: PS/2 keyboards repeat in hardware, a HID keyboard does
+//! not, so the kernel must resend the last make code itself. No transport, LEDs or report
+//! descriptor parsing is done; see docs/P7-HID-Host-Logic.md.
+use crate::usb::Error;
+use crate::usb::descriptor::{Configuration, Endpoint};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Keyboard,
+    Mouse,
+}
+
+/// A boot interface (class 3, subclass 1) and its first usable interrupt-IN endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Boot {
+    pub kind: Kind,
+    pub interface: u8,
+    pub endpoint: Endpoint,
+}
+
+/// The boot keyboards (protocol 1) and mice (protocol 2) of a validated configuration.
+/// An interface without an IN endpoint large enough for its boot report is skipped.
+pub fn boot_interfaces<'a>(config: &'a Configuration<'_>) -> impl Iterator<Item = Boot> + 'a {
+    config.interfaces().filter_map(|i| {
+        let (kind, min) = match (i.class, i.subclass, i.protocol) {
+            (3, 1, 1) => (Kind::Keyboard, 8),
+            (3, 1, 2) => (Kind::Mouse, 3),
+            _ => return None,
+        };
+        let endpoint = *i
+            .endpoints()
+            .find(|e| e.address & 0x80 != 0 && e.packet_size >= min)?;
+        Some(Boot {
+            kind,
+            interface: i.number,
+            endpoint,
+        })
+    })
+}
+
+/// A class request to an interface (HID 1.11 section 7.2). EP0's transfer length for
+/// `Endpoint::submit` is the setup packet's wLength, bytes 6 and 7.
+fn class_request(in_: bool, request: u8, value: u16, interface: u8, length: u16) -> [u8; 8] {
+    let [v0, v1] = value.to_le_bytes();
+    let [l0, l1] = length.to_le_bytes();
+    [
+        if in_ { 0xA1 } else { 0x21 },
+        request,
+        v0,
+        v1,
+        interface,
+        0,
+        l0,
+        l1,
+    ]
+}
+
+/// SET_PROTOCOL(boot): no data stage.
+pub fn set_protocol_boot(interface: u8) -> [u8; 8] {
+    class_request(false, 0x0B, 0, interface, 0)
+}
+
+/// SET_IDLE for all reports; `duration` counts 4 ms, 0 reports only on change.
+pub fn set_idle(interface: u8, duration: u8) -> [u8; 8] {
+    class_request(false, 0x0A, u16::from(duration) << 8, interface, 0)
+}
+
+/// GET_REPORT(Input, ID 0) of `length` bytes.
+pub fn get_report_input(interface: u8, length: u16) -> [u8; 8] {
+    class_request(true, 0x01, 0x0100, interface, length)
+}
+
+const E0: u16 = 0x100;
+/// Set 1 make code of each keyboard usage (HUT 1.12 chapter 10), bit 8 for the E0 prefix,
+/// 0 for none. Print Screen (0x46) has a longer sequence, see `key`.
+/// shortcut: Pause (0x48) is ignored: its PS/2 sequence `E1 1D 45 E1 9D C5` reaches
+/// `kbd_build_sc`, which knows only E0, as ctrl and num lock keys; emit it once an E1
+/// decoder exists.
+#[rustfmt::skip]
+const USAGE: [u16; 0x66] = [
+    0, 0, 0, 0, 0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, // a-l
+    0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C, // m-z
+    0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, // 1-0
+    0x1C, 0x01, 0x0E, 0x0F, 0x39, 0x0C, 0x0D, 0x1A, 0x1B, 0x2B, 0x2B, 0x27, 0x28, 0x29, // enter-`
+    0x33, 0x34, 0x35, 0x3A, // , . / caps
+    0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58, // F1-F12
+    0, 0x46, 0, // print screen, scroll lock, pause
+    E0 | 0x52, E0 | 0x47, E0 | 0x49, E0 | 0x53, E0 | 0x4F, E0 | 0x51, // ins home pgup del end pgdn
+    E0 | 0x4D, E0 | 0x4B, E0 | 0x50, E0 | 0x48, // right left down up
+    0x45, E0 | 0x35, 0x37, 0x4A, 0x4E, E0 | 0x1C, // num lock, keypad / * - + enter
+    0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49, 0x52, 0x53, // keypad 1-9 0 .
+    0x56, E0 | 0x5D, // non-US \, application
+];
+/// Modifier byte bits 0-7: left ctrl, shift, alt, GUI, then the right ones.
+const MODIFIER: [u16; 8] = [
+    0x1D,
+    0x2A,
+    0x38,
+    E0 | 0x5B,
+    E0 | 0x1D,
+    0x36,
+    E0 | 0x38,
+    E0 | 0x5C,
+];
+
+fn code(c: u16, down: bool, emit: &mut impl FnMut(u8)) {
+    if c == 0 {
+        return;
+    }
+    if c & E0 != 0 {
+        emit(0xE0);
+    }
+    emit(c as u8 | if down { 0 } else { 0x80 });
+}
+
+fn key(usage: u8, down: bool, emit: &mut impl FnMut(u8)) {
+    let seq: &[u8] = match (usage, down) {
+        (0x46, true) => &[0xE0, 0x2A, 0xE0, 0x37],
+        (0x46, false) => &[0xE0, 0xB7, 0xE0, 0xAA],
+        _ => {
+            return code(
+                USAGE.get(usize::from(usage)).copied().unwrap_or(0),
+                down,
+                emit,
+            );
+        }
+    };
+    seq.iter().for_each(|&b| emit(b));
+}
+
+/// Usages of a key array, each once; 0 to 3 are no key or error codes.
+fn distinct(keys: &[u8; 6]) -> impl Iterator<Item = u8> + '_ {
+    keys.iter()
+        .enumerate()
+        .filter(|&(i, &k)| k > 3 && !keys[..i].contains(&k))
+        .map(|(_, &k)| k)
+}
+
+/// The keys a keyboard last reported down, to turn reports into presses and releases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keyboard {
+    modifiers: u8,
+    keys: [u8; 6],
+}
+
+impl Keyboard {
+    /// One boot report: modifier byte, reserved byte, six key usages. Bytes past the
+    /// eighth are ignored. Emits releases before presses, so a report that swaps shift for
+    /// a key does not shift it. A report with ErrorRollOver, POSTFail or ErrorUndefined in
+    /// the array (phantom state) updates only the modifiers; the held keys stay down.
+    pub fn report(&mut self, report: &[u8], emit: &mut impl FnMut(u8)) -> Result<(), Error> {
+        let r: &[u8; 8] = report.first_chunk().ok_or(Error::Invalid)?;
+        let mut keys = [0; 6];
+        keys.copy_from_slice(&r[2..]);
+        // Non-US # (0x32) is the backslash key's position (0x31): one key, one press.
+        keys = keys.map(|k| if k == 0x32 { 0x31 } else { k });
+        if keys.iter().any(|k| (1..=3).contains(k)) {
+            keys = self.keys;
+        }
+        for k in distinct(&self.keys).filter(|k| !keys.contains(k)) {
+            key(k, false, emit);
+        }
+        let (old, new) = (self.modifiers, r[0]);
+        for (bit, &c) in MODIFIER.iter().enumerate() {
+            if old & !new & 1 << bit != 0 {
+                code(c, false, emit);
+            }
+        }
+        for (bit, &c) in MODIFIER.iter().enumerate() {
+            if new & !old & 1 << bit != 0 {
+                code(c, true, emit);
+            }
+        }
+        for k in distinct(&keys).filter(|k| !self.keys.contains(k)) {
+            key(k, true, emit);
+        }
+        (self.modifiers, self.keys) = (new, keys);
+        Ok(())
+    }
+
+    /// Releases every held key and modifier: call on detach, before a reconnected
+    /// device's first report, so nothing stays down.
+    pub fn release_all(&mut self, emit: &mut impl FnMut(u8)) {
+        let _ = self.report(&[0; 8], emit); // cannot fail: eight bytes
+    }
+}
+
+/// What `kernel/src/ms.rs` `hndlr` derives from a PS/2 packet: buttons left, right,
+/// middle, 4 and 5, and the deltas added to `ms_hard.prescale` (y grows downwards, z
+/// grows when the wheel turns towards the user).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MsPkt {
+    pub bttns: [i8; 5],
+    pub dx: i64,
+    pub dy: i64,
+    pub dz: i64,
+}
+
+/// One boot mouse report: buttons, dx, dy, then a wheel byte if present. Boot protocol
+/// leaves bytes past the third device-specific; most mice send the wheel there.
+pub fn mouse(report: &[u8]) -> Result<MsPkt, Error> {
+    let [b, x, y, rest @ ..] = report else {
+        return Err(Error::Invalid);
+    };
+    Ok(MsPkt {
+        bttns: [0, 1, 2, 3, 4].map(|i| (b >> i & 1) as i8),
+        dx: i64::from(*x as i8),
+        dy: i64::from(*y as i8),
+        dz: rest.first().map_or(0, |&w| -i64::from(w as i8)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hc::*;
+    use crate::kbd::{kbd_build_sc, scan_code2char};
+    use crate::usb::descriptor::{Speed, configuration};
+    use alloc::vec::Vec;
+
+    fn bytes(kbd: &mut Keyboard, report: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        kbd.report(report, &mut |b| out.push(b)).unwrap();
+        out
+    }
+
+    /// Feeds bytes through the kernel's decoder; returns the characters of new key downs.
+    fn typed(raw: &[u8], state: &mut (u8, i64, i64)) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &b in raw {
+            kbd_build_sc(b, &mut state.0, &mut state.1, &mut state.2);
+            let sc = state.1;
+            if sc & SCF_KEY_UP == 0 && sc & SCF_NEW_KEY != 0 {
+                out.push(scan_code2char(sc & 0xFFFF_FFFF));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn letters_digits_and_shift_through_the_existing_decoder() {
+        let mut kbd = Keyboard::default();
+        let mut state = (0, 0, 0);
+        let mut text = Vec::new();
+        for usage in 4..=0x27u8 {
+            let raw = bytes(&mut kbd, &[0, 0, usage, 0, 0, 0, 0, 0]);
+            text.extend(typed(&raw, &mut state));
+            let raw = bytes(&mut kbd, &[0; 8]);
+            assert!(typed(&raw, &mut state).is_empty());
+        }
+        assert_eq!(text, b"abcdefghijklmnopqrstuvwxyz1234567890");
+        let raw = bytes(&mut kbd, &[2, 0, 4, 0, 0, 0, 0, 0]);
+        assert_eq!(raw, [0x2A, 0x1E]);
+        assert_eq!(typed(&raw, &mut state), [0, b'A']); // shift itself has no character
+    }
+
+    #[test]
+    fn release_order_extended_keys_and_duplicates() {
+        let mut kbd = Keyboard::default();
+        bytes(&mut kbd, &[2, 0, 4, 0, 0, 0, 0, 0]);
+        // shift+a to b: a up, shift up, then b down unshifted.
+        assert_eq!(
+            bytes(&mut kbd, &[0, 0, 5, 0, 0, 0, 0, 0]),
+            [0x9E, 0xAA, 0x30]
+        );
+        assert_eq!(
+            bytes(&mut kbd, &[0x10, 0, 0x52, 0x52, 0, 0, 0, 0]),
+            [0xB0, 0xE0, 0x1D, 0xE0, 0x48] // right ctrl, up arrow once
+        );
+        assert_eq!(
+            bytes(&mut kbd, &[0x10, 0, 0, 0x52, 0, 0, 0, 0]),
+            [] // the duplicate moved; still down
+        );
+        let mut out = Vec::new();
+        kbd.release_all(&mut |b| out.push(b));
+        assert_eq!(out, [0xE0, 0xC8, 0xE0, 0x9D]);
+        assert_eq!(kbd, Keyboard::default());
+    }
+
+    #[test]
+    fn phantom_state_keeps_keys_and_short_reports_fail() {
+        let mut kbd = Keyboard::default();
+        bytes(&mut kbd, &[0, 0, 4, 5, 0, 0, 0, 0]);
+        assert_eq!(bytes(&mut kbd, &[1, 0, 1, 1, 1, 1, 1, 1]), [0x1D]);
+        assert_eq!(bytes(&mut kbd, &[1, 0, 4, 2, 0, 0, 0, 0]), []);
+        assert_eq!(bytes(&mut kbd, &[1, 0, 4, 0, 0, 0, 0, 0, 9]), [0xB0]);
+        let before = kbd;
+        for n in 0..8 {
+            assert_eq!(
+                kbd.report(&[0x80; 8][..n], &mut |_| panic!()),
+                Err(Error::Invalid)
+            );
+        }
+        assert_eq!(kbd, before);
+    }
+
+    #[test]
+    fn print_screen_sequence_and_pause_ignored() {
+        let mut kbd = Keyboard::default();
+        assert_eq!(
+            bytes(&mut kbd, &[0, 0, 0x46, 0x48, 0, 0, 0, 0]),
+            [0xE0, 0x2A, 0xE0, 0x37]
+        );
+        assert_eq!(bytes(&mut kbd, &[0; 8]), [0xE0, 0xB7, 0xE0, 0xAA]);
+    }
+
+    /// Pause with modifiers held leaves the decoder's flags alone (PR77-F1: its E1
+    /// sequence released ctrl and toggled num lock in `kbd_build_sc`).
+    #[test]
+    fn pause_keeps_held_modifiers_in_the_decoder() {
+        for (mods, flags) in [
+            (0x01, SCF_CTRL),
+            (0x02, SCF_SHIFT),
+            (0x05, SCF_CTRL | SCF_ALT),
+            (0x10, SCF_CTRL),
+        ] {
+            let mut kbd = Keyboard::default();
+            let mut state = (0, 0, 0);
+            let mut feed = |r: &[u8; 8]| {
+                for b in bytes(&mut kbd, r) {
+                    kbd_build_sc(b, &mut state.0, &mut state.1, &mut state.2);
+                }
+                state.1 & (SCF_CTRL | SCF_SHIFT | SCF_ALT | SCF_NUM)
+            };
+            assert_eq!(feed(&[mods, 0, 0, 0, 0, 0, 0, 0]), flags);
+            assert_eq!(feed(&[mods, 0, 0x48, 0, 0, 0, 0, 0]), flags, "{mods:x}");
+            assert_eq!(feed(&[mods, 0, 0x48, 4, 0, 0, 0, 0]), flags);
+            assert_eq!(feed(&[mods, 0, 0, 0, 0, 0, 0, 0]), flags);
+            assert_eq!(feed(&[0; 8]), 0);
+        }
+    }
+
+    /// Backslash and non-US # are one key position (PR77-F2): one make, one break.
+    #[test]
+    fn backslash_aliases_are_one_key() {
+        let mut kbd = Keyboard::default();
+        assert_eq!(bytes(&mut kbd, &[0, 0, 0x31, 0x32, 0, 0, 0, 0]), [0x2B]);
+        assert_eq!(bytes(&mut kbd, &[0, 0, 0x31, 0, 0, 0, 0, 0]), []);
+        assert_eq!(bytes(&mut kbd, &[0, 0, 0x32, 0, 0, 0, 0, 0]), []);
+        assert_eq!(bytes(&mut kbd, &[0; 8]), [0xAB]);
+    }
+
+    /// Every make has a matching break and none repeats; release_all leaves nothing down.
+    #[test]
+    fn mutation_sweep_keeps_presses_balanced() {
+        let mut kbd = Keyboard::default();
+        let mut down: Vec<u16> = Vec::new();
+        let mut prefix = 0u16;
+        let mut track = |b: u8| {
+            assert_ne!(b, 0xE1);
+            if b == 0xE0 {
+                prefix = E0;
+            } else {
+                let c = prefix | u16::from(b & 0x7F);
+                prefix = 0;
+                if b & 0x80 == 0 {
+                    assert!(!down.contains(&c), "{c:x} pressed twice");
+                    down.push(c);
+                } else {
+                    let at = down
+                        .iter()
+                        .position(|&d| d == c)
+                        .expect("break without make");
+                    down.swap_remove(at);
+                }
+            }
+        };
+        let base = [0x22, 0, 4, 0x46, 0x52, 0x31, 0x48, 0x65];
+        for index in 0..8 {
+            for value in 0..=255 {
+                let mut r = base;
+                r[index] = value;
+                kbd.report(&r, &mut track).unwrap();
+                r[(index + 3) % 8] ^= value;
+                kbd.report(&r, &mut track).unwrap();
+            }
+        }
+        kbd.release_all(&mut track);
+        drop(track);
+        assert!(down.is_empty());
+    }
+
+    #[test]
+    fn every_usage_has_a_code_except_the_long_sequences() {
+        for (usage, &c) in USAGE.iter().enumerate().skip(4) {
+            assert_eq!(c == 0, matches!(usage, 0x46 | 0x48), "{usage:x}");
+            // Only backslash and non-US # share a key position (0x2B).
+            let same = USAGE.iter().filter(|&&d| d == c).count();
+            assert!(c == 0 || same == 1 || c == 0x2B, "{usage:x}");
+        }
+        let mut out = Vec::new();
+        for usage in 0x66..=0xFF {
+            key(usage, true, &mut |b| out.push(b));
+        }
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn mouse_reports() {
+        let m = mouse(&[0x1F, 0xFF, 5, 1]).unwrap();
+        assert_eq!(m.bttns, [1, 1, 1, 1, 1]);
+        assert_eq!((m.dx, m.dy, m.dz), (-1, 5, -1));
+        let m = mouse(&[0xE2, 0x80, 0x7F]).unwrap();
+        assert_eq!(m.bttns, [0, 1, 0, 0, 0]);
+        assert_eq!((m.dx, m.dy, m.dz), (-128, 127, 0));
+        assert_eq!(mouse(&[0, 0, 0, 0x80]).unwrap().dz, 128);
+        for n in 0..3 {
+            assert_eq!(mouse(&[0; 3][..n]), Err(Error::Invalid));
+        }
+    }
+
+    #[test]
+    fn requests() {
+        assert_eq!(set_protocol_boot(2), [0x21, 0x0B, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(set_idle(0, 0), [0x21, 0x0A, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(set_idle(1, 125), [0x21, 0x0A, 0, 125, 1, 0, 0, 0]);
+        assert_eq!(get_report_input(1, 8), [0xA1, 0x01, 0, 1, 1, 0, 8, 0]);
+    }
+
+    #[test]
+    fn selects_boot_keyboard_and_mouse() {
+        // Keyboard (interface 0, EP 0x81) and mouse (interface 1, EP 0x82) in one device.
+        let mut config = Vec::from([9, 2, 0, 0, 3, 1, 0, 0x80, 50]);
+        for (n, protocol, ep, size) in [(0u8, 1u8, 0x81u8, 8u8), (1, 2, 0x82, 4), (2, 1, 0x83, 4)] {
+            config.extend([9, 4, n, 0, 1, 3, 1, protocol, 0]);
+            config.extend([9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0]);
+            config.extend([7, 5, ep, 3, size, 0, 10]);
+        }
+        config[2] = config.len() as u8;
+        let config = configuration(&config, Speed::Full).unwrap();
+        let found: Vec<_> = boot_interfaces(&config)
+            .map(|b| (b.kind, b.interface, b.endpoint.address))
+            .collect();
+        // Interface 2's 4-byte endpoint cannot carry an 8-byte keyboard report.
+        assert_eq!(found, [(Kind::Keyboard, 0, 0x81), (Kind::Mouse, 1, 0x82)]);
+    }
+}

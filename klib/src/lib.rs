@@ -14,6 +14,7 @@ pub mod date;
 pub mod dsk;
 pub mod gpt;
 pub mod hash;
+pub mod hid;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
 pub mod hc;
 pub mod kbd;
