@@ -159,7 +159,7 @@ These extend the project without changing the compatibility gates of phases 0 to
 
 | Phase or track | Detailed tasks | Done when |
 |---|---|---|
-| Host workflow extension | AD1 to AD4: reproducible runs, bounded guest test interface, development loop and failure recovery | A successful and failed change each have a reproducible evidence bundle |
+| Host workflow extension | AD1 to AD4: reproducible runs, [AD2 bounded guest test interface](AD2-Guest-Events.md), development loop and failure recovery | A successful and failed change each have a reproducible evidence bundle |
 | 9 Application foundation | AD5 to AD8: stack selection, protected processes, executable loading and durable storage | A separately built application runs, faults safely, installs and survives reboot |
 | 10 Desktop and tools | AD9 to AD12: shell/streams, UNIX-style utilities, display services and desktop applications | The user can edit files, compose commands and launch an application |
 | 11 Native agent | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |

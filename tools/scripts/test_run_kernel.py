@@ -7,11 +7,14 @@ Each test points run_kernel at a temporary root, so target/ of the checkout is n
 test needs an extracted tree (TOS_TREE or extracted/TempleOS) and is skipped without one.
 """
 import json
+import io
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
@@ -202,6 +205,241 @@ class FakeQemu:
 
     def poll(self):
         return 0
+
+
+class SerialEvidence(Fixture):
+    """Actual run()/manifest path with disposable replay inputs and no executable VM."""
+    READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
+
+    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0):
+        rec = self.recorded()
+        old = self.manifest('rec')
+        old['timeout'] = 0  # The timeout fixture never sleeps or enters the live loop.
+        with open(os.path.join(rec, 'run.json'), 'w') as f:
+            json.dump(old, f)
+        owner = self
+
+        class Process:
+            def __init__(self, args, cwd, **kw):
+                if mode == 'launch-error':
+                    raise FileNotFoundError('fixture launch failed')
+                log = next(a[5:] for a in args if a.startswith('file:') and a.endswith('serial.log'))
+                if data is not None:
+                    put(os.path.join(cwd, log), data)
+                self.returncode = None if mode in ('timeout', 'control-error') else exit_code
+                self.stdin = io.StringIO()
+                if mode == 'control-error':
+                    self.stdin.write = mock.Mock(side_effect=BrokenPipeError('fixture monitor failed'))
+                self.killed = False
+                owner.process = self
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout):
+                if self.returncode is None:
+                    self.returncode = 0
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+        with mock.patch.object(run_kernel, 'source', return_value={'head': 'fixture'}), \
+                mock.patch.object(run_kernel.subprocess, 'Popen', Process):
+            try:
+                self.text = run_kernel.run(replay=rec)
+            finally:
+                name = next(n for n in os.listdir(self.runs) if n not in ('rec', '.lock'))
+                self.record = self.manifest(name)
+                self.log = os.path.join(self.runs, name, 'serial.log')
+        return self.record['guest_events']
+
+    def assert_raw_result(self, data, exit_code=0, timed_out=False):
+        self.assertEqual(self.text, data.decode('latin-1'))
+        with open(self.log, 'rb') as f:
+            self.assertEqual(f.read(), data)
+        result = self.record['result']
+        self.assertEqual(result['qemu_exit'], exit_code)
+        self.assertEqual(result['timed_out'], timed_out)
+        self.assertEqual(result['serial_bytes'], len(data))
+        self.assertEqual(result['serial_sha256'], run_kernel.sha256(self.log))
+
+    def test_valid_fragmented_events_recorded_once_without_changing_raw_result(self):
+        # The marker crosses the recorder's 4096-byte read boundary.
+        data = (b'\n' * 4093 + self.READY
+                + b'@TOS-EVENT\t1\tdiagnostic\terror\tboot.test\tfixture only\n'
+                + b'@TOS-EVENT\t1\ttest\tmem.copy\tfail\n')
+        evidence = self.run_record(data)
+        self.assert_raw_result(data)
+        self.assertEqual(evidence['schema'], 1)
+        self.assertTrue(evidence['serial_present'])
+        self.assertIsNone(evidence['error'])
+        self.assertIsNone(evidence['limit'])
+        self.assertEqual(evidence['events'], [
+            {'version': 1, 'kind': 'ready', 'stage': 'desktop'},
+            {'version': 1, 'kind': 'diagnostic', 'level': 'error', 'code': 'boot.test',
+             'message': 'fixture only'},
+            {'version': 1, 'kind': 'test', 'name': 'mem.copy', 'outcome': 'fail'}])
+        self.assertEqual(evidence['counters'], {
+            'bytes_seen': len(data), 'lines_seen': 4096, 'events_seen': 3,
+            'ignored_lines': 4093, 'malformed_lines': 0, 'oversized_lines': 0, 'truncated_lines': 0})
+        self.assertNotIn('accepted', self.record)
+        self.assertNotIn('accepted', evidence)
+
+    def test_legacy_no_event_and_empty_serial_runs(self):
+        for data in (b'prompt\nprompt\nserial log ready\n', b''):
+            with self.subTest(data=data):
+                # Separate run directories allow one recorder per stream.
+                evidence = self.run_record(data)
+                self.assert_raw_result(data)
+                self.assertEqual(evidence['events'], [])
+                self.assertTrue(evidence['serial_present'])
+                self.assertIsNone(evidence['error'])
+                self.assertEqual(evidence['counters']['bytes_seen'], len(data))
+                shutil.rmtree(self.runs)
+
+    def test_malformed_oversized_and_truncated_evidence_is_retained(self):
+        data = (b'@TOS-EVENT\t2\tready\tdesktop\n'
+                + b'x' * 1025 + self.READY + self.READY
+                + b'@TOS-EVENT\t1\ttest\tunfinished\tpass')
+        evidence = self.run_record(data)
+        self.assert_raw_result(data)
+        self.assertEqual(len(evidence['events']), 1)
+        for counter in ('malformed_lines', 'oversized_lines', 'truncated_lines'):
+            self.assertEqual(evidence['counters'][counter], 1)
+        self.assertEqual(evidence['counters']['events_seen'], 1)
+        self.assertIsNone(evidence['limit'])
+
+    def test_each_budget_is_recorded_without_changing_runner_outcome(self):
+        ge = run_kernel.guest_events
+        cases = [('events', self.READY * (ge.MAX_EVENTS + 1), ge.MAX_EVENTS),
+                 ('lines', b'\n' * (ge.MAX_LINES + 1) + self.READY, 0),
+                 ('bytes', b'x' * (ge.MAX_SERIAL_BYTES + 1) + self.READY, 0)]
+        for reason, data, count in cases:
+            with self.subTest(reason=reason):
+                evidence = self.run_record(data)
+                self.assert_raw_result(data)
+                self.assertEqual(evidence['limit'], reason)
+                self.assertEqual(len(evidence['events']), count)
+                self.assertLessEqual(evidence['counters']['bytes_seen'], ge.MAX_SERIAL_BYTES)
+                self.assertIsNone(evidence['error'])
+                shutil.rmtree(self.runs)
+
+    def test_failed_launch_has_missing_serial_evidence_and_original_error(self):
+        with self.assertRaisesRegex(FileNotFoundError, 'fixture launch failed'):
+            self.run_record(mode='launch-error')
+        self.assertEqual(self.record['result']['failed_stage'], 'launch')
+        evidence = self.record['guest_events']
+        self.assertFalse(evidence['serial_present'])
+        self.assertEqual(evidence['events'], [])
+        self.assertEqual(evidence['counters']['bytes_seen'], 0)
+        self.assertIsNone(evidence['error'])
+
+    def test_timeout_still_quits_and_records_events(self):
+        evidence = self.run_record(self.READY, mode='timeout')
+        self.assert_raw_result(self.READY, timed_out=True)
+        self.assertEqual(self.process.stdin.getvalue(), 'quit\n')
+        self.assertEqual(len(evidence['events']), 1)
+
+    def test_control_error_still_kills_and_preserves_original_error(self):
+        with self.assertRaisesRegex(BrokenPipeError, 'fixture monitor failed'):
+            self.run_record(self.READY, mode='control-error')
+        self.assertTrue(self.process.killed)
+        self.assertEqual(self.record['result']['failed_stage'], 'run')
+        self.assertEqual(len(self.record['guest_events']['events']), 1)
+
+    def test_nonzero_exit_and_missing_log_semantics_are_preserved(self):
+        evidence = self.run_record(self.READY, exit_code=7)
+        self.assert_raw_result(self.READY, exit_code=7)
+        self.assertEqual(len(evidence['events']), 1)
+        shutil.rmtree(self.runs)
+        with self.assertRaisesRegex(SystemExit, 'QEMU wrote no serial log'):
+            self.run_record(data=None)
+        self.assertEqual(self.record['result']['failed_stage'], 'result')
+        self.assertFalse(self.record['guest_events']['serial_present'])
+
+    def test_decoder_failure_never_masks_exit_timeout_or_original_failure(self):
+        for mode in ('exit', 'timeout', 'launch-error', 'control-error'):
+            with self.subTest(mode=mode), mock.patch.object(
+                    run_kernel.guest_events, 'Decoder', side_effect=RuntimeError('recording broken')):
+                if mode in ('exit', 'timeout'):
+                    evidence = self.run_record(self.READY, mode=mode)
+                    self.assert_raw_result(self.READY, timed_out=(mode == 'timeout'))
+                else:
+                    error = FileNotFoundError if mode == 'launch-error' else BrokenPipeError
+                    with self.assertRaises(error):
+                        self.run_record(self.READY, mode=mode)
+                    evidence = self.record['guest_events']
+                self.assertEqual(evidence['error'], 'RuntimeError: recording broken')
+                self.assertIsNone(evidence['counters'])
+                shutil.rmtree(self.runs)
+
+    def test_decoding_interrupt_still_writes_the_original_result(self):
+        for mode in ('exit', 'launch-error'):
+            with self.subTest(mode=mode), mock.patch.object(
+                    run_kernel.guest_events, 'Decoder', side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_record(self.READY, mode=mode)
+                result = self.record['result']
+                if mode == 'exit':
+                    self.assertEqual(result['qemu_exit'], 0)
+                else:
+                    self.assertEqual(result['failed_stage'], 'launch')
+                    self.assertEqual(result['error'], 'FileNotFoundError: fixture launch failed')
+                shutil.rmtree(self.runs)
+
+    def test_feed_and_finish_failures_are_diagnostics_not_runner_failures(self):
+        for method in ('feed', 'finish'):
+            with self.subTest(method=method), mock.patch.object(
+                    run_kernel.guest_events.Decoder, method, side_effect=ValueError('x' * 2000)):
+                evidence = self.run_record(self.READY)
+                self.assert_raw_result(self.READY)
+                self.assertEqual(len(evidence['error']), 512)
+                self.assertTrue(evidence['error'].startswith('ValueError: '))
+                shutil.rmtree(self.runs)
+
+    def test_recording_reads_are_bounded_and_read_errors_preserve_partial_evidence(self):
+        original = run_kernel.record_guest_events
+        real_open = open
+        ge = run_kernel.guest_events
+        data = self.READY + b'x' * (2 * ge.MAX_SERIAL_BYTES)
+        for fail_read in (False, True):
+            requests, received = [], []
+
+            @contextmanager
+            def tracked_open(path, mode):
+                with real_open(path, mode) as serial:
+                    class Reader:
+                        def read(inner, size):
+                            self.assertGreater(size, 0)
+                            self.assertLessEqual(size, 4096)
+                            requests.append(size)
+                            if fail_read and len(requests) == 2:
+                                raise OSError('fixture serial read failed')
+                            chunk = serial.read(size)
+                            received.append(len(chunk))
+                            return chunk
+                    yield Reader()
+
+            def instrument(run_dir, manifest):
+                with mock.patch('builtins.open', side_effect=tracked_open):
+                    original(run_dir, manifest)
+
+            with self.subTest(fail_read=fail_read), mock.patch.object(
+                    run_kernel, 'record_guest_events', side_effect=instrument):
+                evidence = self.run_record(data)
+                self.assert_raw_result(data)
+                self.assertEqual(len(evidence['events']), 1, evidence)
+                self.assertLessEqual(sum(received), ge.MAX_SERIAL_BYTES)
+                if fail_read:
+                    self.assertEqual(evidence['error'], 'OSError: fixture serial read failed')
+                    self.assertEqual(evidence['counters']['bytes_seen'], 4096)
+                    self.assertEqual(evidence['counters']['truncated_lines'], 1)
+                else:
+                    self.assertIsNone(evidence['error'])
+                    self.assertEqual(evidence['limit'], 'bytes')
+                    self.assertEqual(sum(received), ge.MAX_SERIAL_BYTES)
+                shutil.rmtree(self.runs)
 
 
 class LockTimeoutAtRetention(Fixture):
