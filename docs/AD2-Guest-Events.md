@@ -5,8 +5,9 @@ and AD2 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). `tools/scripts/guest_
 implements and tests the proposed wire format below. `run_kernel.py` records decoded evidence in
 its existing run manifest. Opt-in development builds emit the events listed below. The kernel,
 reference, differential and focused VM gates passed on the pinned source in
-[the validation report](evidence/AD2-2026-12-08.md). Fresh exact-head review and coordinator
-completion remain pending; AD2 stays unchecked and issue #33 stays open.
+[the validation report](evidence/AD2-2026-12-08.md). An independent review of the exact head found
+no remaining acceptance gap, and PR #95 merged it; AD2 is complete. Its accepted limits are stated
+in the sections below and in the validation report.
 
 ## Existing mechanism and planned boundary
 
