@@ -15,6 +15,8 @@ or "not reached"; then the throws and unbound kernel functions logged during the
 target/suite/, and target/suite/result.md holds the table. TOS_QEMU_ARGS defaults to "-accel whpx".
 target/suite/shots/chunk<k>/ holds a screen per closing point of each test (tos_suite.with_shots), to compare
 by eye with the reference run's shots when a phase closes.
+TOS_TREE names a read-only extracted tree, as for run_kernel.py. Run one suite at a time per checkout:
+target/suite/ (logs, image, shots) is shared, unlike the run directories of run_kernel.py.
 """
 import os
 import re
@@ -67,7 +69,8 @@ def results(names, log):
 
 
 def main():
-    parts = tos_suite.chunks()
+    tree = os.environ.get('TOS_TREE') or os.path.join(run_kernel.ROOT, 'extracted/TempleOS')
+    parts = tos_suite.chunks(tree=tree)
     picked = [int(a) for a in sys.argv[1:]] or range(len(parts))
     overlay = os.path.join(OUT, 'tree')
     os.makedirs(os.path.join(overlay, 'Tmp'), exist_ok=True)
@@ -78,7 +81,6 @@ def main():
         with open(os.path.join(overlay, f'Tmp/Suite{k}.HC'), 'wb') as f:
             f.write(text)
     image = os.path.join(OUT, 'TempleOS.IMG')   # its own image: the shared cache stays the plain one
-    tree = os.environ.get('TOS_TREE') or os.path.join(run_kernel.ROOT, 'extracted/TempleOS')
     dirs = [tree, os.path.join(run_kernel.ROOT, 'patches'), overlay]
     with open(image, 'wb') as f:   # 64 MB free: the disk tests of the suite write files
         f.write(mkimage.build_image([d for d in dirs if os.path.isdir(d)], 64))

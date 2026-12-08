@@ -231,12 +231,16 @@ cargo build --target x86_64-unknown-uefi
 # writes target/kernel.map, which names the Rust function a fault dump's rip lies in.
 # Every boot is recorded in target/runs/<id>/: its own esp/ (kernel, RAM disk image, Test.HC), ovmf-vars.fd,
 # serial.log, kernel.map, source.diff and run.json (source revision and dirty state, toolchain versions, build
-# settings, QEMU command line, firmware and image hashes, typed keys, result). --replay boots a recorded run's
-# kernel and image again with its QEMU arguments and keys. TOS_RUNS_KEEP (default 20) finished runs are kept.
-# In a worktree without extracted/, TOS_TREE names a read-only extracted tree, for example the main checkout's.
+# settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
+# --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
+# refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
+# that ended last are kept; a run without a result is never removed.
+# In a worktree without extracted/, TOS_TREE names a read-only extracted tree, for example the main checkout's
+# (run_kernel.py and test_kernel_suite.py). test_run_kernel.py tests the run records without booting.
 cargo clippy -p kernel --target x86_64-unknown-uefi
 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 py -I tools/scripts/run_kernel.py --replay target/runs/<id>
+py -I tools/scripts/test_run_kernel.py
 py -I tools/scripts/test_kernel.py
 py -I tools/scripts/test_kernel_ref.py
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)

@@ -17,9 +17,11 @@ Each run gets its own directory target/runs/<id>/ with its own copies of the ker
 image, Test.HC and the firmware variable store, so a concurrent build or run cannot replace the files
 of a running VM. It also holds serial.log, kernel.map, source.diff (the uncommitted changes against
 HEAD) and run.json: the source revision, toolchain versions, build settings, the QEMU command line,
-the firmware and image hashes, the typed keys and the result. --replay boots a recorded run's own
-kernel and image again with its recorded QEMU arguments and keys, without building, into a new run
-directory. The newest TOS_RUNS_KEEP finished runs are kept (20 if not set).
+the firmware and image hashes, the typed keys and the result, or the stage that failed and why.
+--replay boots a recorded run's own kernel and image again with its recorded firmware, QEMU arguments
+and keys, without building, into a new run directory; it refuses to start when a boot file or the
+firmware no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (20 if not set) that
+ended last are kept; a run that has no result yet is never removed.
 
 The RAM disk image is built from TOS_TREE (default extracted/TempleOS, read only) with patches/ laid
 over it, and cached as target/esp/TempleOS.IMG; TOS_IMAGE=new rebuilds the cache.
@@ -97,20 +99,53 @@ def toolchain():
             'python': sys.version.split()[0], 'host': platform.platform()}
 
 
-def build_image():
-    """The cached RAM disk image: the read-only original tree with our patched files laid over it."""
-    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
+def image_into(dest, image=None):
+    """Puts the RAM disk image of this run at dest and returns where it came from: `image` if given, else the
+    cache of the read-only original tree with our patched files laid over it, built when missing."""
+    if image:
+        shutil.copyfile(image, dest)
+        return {'source': image}
     if os.path.exists(IMAGE) and os.environ.get('TOS_IMAGE') != 'new':
-        return {'cache': IMAGE}
+        shutil.copyfile(IMAGE, dest)   # the cache is only ever replaced whole, so this is one generation
+        return {'source': 'cache'}
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     if not os.path.isdir(tree):
         raise SystemExit(f'{tree} is missing: extract the ISO there, or set TOS_TREE to a read-only copy')
     import mkimage
+    data = mkimage.build_image([tree, os.path.join(ROOT, 'patches')])
+    with open(dest, 'wb') as f:   # the run boots these bytes whatever happens to the cache
+        f.write(data)
     os.makedirs(os.path.dirname(IMAGE), exist_ok=True)
     tmp = f'{IMAGE}.{os.getpid()}'
     with open(tmp, 'wb') as f:
-        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches')]))
-    os.replace(tmp, IMAGE)   # a concurrent run copies either the old image or the new one, never half
-    return {'cache': IMAGE, 'built_from': [tree, 'patches']}
+        f.write(data)
+    try:
+        os.replace(tmp, IMAGE)
+    except PermissionError:   # Windows: another run is copying the cache; it stays as it was
+        os.remove(tmp)
+    return {'source': 'built', 'tree': tree, 'overlay': 'patches'}
+
+
+class Lock:
+    """Serialises pruning with the copying of a replay's source between processes. A lock older than
+    two minutes is left over from a killed process and taken over; both holders take about a second."""
+    def __enter__(self):
+        self.path = os.path.join(ROOT, RUNS, '.lock')
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.path) > 120:
+                        os.remove(self.path)
+                except OSError:
+                    pass
+                time.sleep(0.1)
+
+    def __exit__(self, *exc):
+        os.remove(self.path)
 
 
 def new_run_dir():
@@ -125,25 +160,57 @@ def new_run_dir():
     raise SystemExit('no free run directory')
 
 
-def prune(keep):
-    """Removes the oldest finished runs beyond `keep`; a run without a result may still be booting."""
+def prune(keep, current):
+    """Removes the finished runs that ended longest ago beyond `keep`, never `current` (the caller's run).
+    A run without a result is still booting, or its process was killed; it is left alone."""
     runs = os.path.join(ROOT, RUNS)
-    done = []
-    for name in sorted(os.listdir(runs)):
-        try:
-            with open(os.path.join(runs, name, 'run.json')) as f:
-                if 'result' in json.load(f):
-                    done.append(name)
-        except (OSError, ValueError):
-            pass
-    for name in done[:max(0, len(done) - keep)]:
-        shutil.rmtree(os.path.join(runs, name), ignore_errors=True)
+    with Lock():
+        done = []
+        for name in os.listdir(runs):
+            try:
+                with open(os.path.join(runs, name, 'run.json')) as f:
+                    done.append((json.load(f)['result']['ended'], name))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        done.sort()
+        old = [name for _, name in done if name != os.path.basename(current)]
+        for name in old[:max(0, len(done) - keep)]:
+            shutil.rmtree(os.path.join(runs, name), ignore_errors=True)
 
 
 def write_manifest(run_dir, manifest):
     with open(os.path.join(ROOT, run_dir, 'run.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(manifest, f, indent=1)
         f.write('\n')
+
+
+def replay_inputs(replay, abs_dir, manifest):
+    """Copies a recorded run's boot files into this run and checks them and the firmware against the
+    recorded hashes; returns the recorded manifest. The copy runs under the lock, so pruning cannot
+    remove the source half way."""
+    old_dir = replay if os.path.isabs(replay) else os.path.join(ROOT, replay)
+    with Lock():
+        with open(os.path.join(old_dir, 'run.json')) as f:
+            old = json.load(f)
+        shutil.copytree(os.path.join(old_dir, 'esp'), os.path.join(abs_dir, 'esp'), dirs_exist_ok=True)
+        if os.path.exists(os.path.join(old_dir, 'kernel.map')):
+            shutil.copyfile(os.path.join(old_dir, 'kernel.map'), os.path.join(abs_dir, 'kernel.map'))
+    want = {'esp/EFI/BOOT/BOOTX64.EFI': old.get('build', {}).get('kernel_sha256'),
+            'esp/TempleOS.IMG': old.get('image', {}).get('sha256'),
+            'esp/Test.HC': old.get('test', {}).get('sha256')}
+    fw = old.get('firmware', {})
+    want.update({fw.get('code'): fw.get('code_sha256'), fw.get('vars_template'): fw.get('vars_sha256')})
+    for path, sha in want.items():
+        full = path and os.path.join(abs_dir, path)
+        got = sha256(full) if full and os.path.exists(full) else None
+        if not path or got != sha:
+            raise SystemExit(f'replay: {path} does not match the recording of {old.get("id")}: '
+                             f'recorded {sha}, found {got}')
+    for key in ('build', 'image', 'test', 'firmware'):   # the recorded provenance, checked above
+        if key in old:
+            manifest[key] = old[key]
+    manifest['replay_of'] = {'id': old['id'], 'source': old['source'], 'toolchain': old['toolchain']}
+    return old
 
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None):
@@ -153,112 +220,118 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
     `image` is a RAM disk image to boot instead of the cached one. `replay` is a recorded run directory
-    whose kernel, image, Test.HC, QEMU arguments and keys are used again; the other arguments are ignored."""
+    whose kernel, image, Test.HC, firmware, QEMU arguments and keys are used again; the other arguments
+    are ignored. A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
     run_dir = new_run_dir()
     abs_dir = os.path.join(ROOT, run_dir)
     boot_efi = os.path.join(abs_dir, 'esp/EFI/BOOT/BOOTX64.EFI')
     manifest = {'id': os.path.basename(run_dir), 'dir': run_dir, 'argv': sys.argv,
-                'started': datetime.datetime.now().isoformat(timespec='seconds'),
-                'source': source(abs_dir), 'toolchain': toolchain()}
-    if replay:
-        old_dir = os.path.join(ROOT, replay) if not os.path.isabs(replay) else replay
-        with open(os.path.join(old_dir, 'run.json')) as f:
-            old = json.load(f)
-        shutil.copytree(os.path.join(old_dir, 'esp'), os.path.join(abs_dir, 'esp'), dirs_exist_ok=True)
-        for name in ('kernel.map',):
-            if os.path.exists(os.path.join(old_dir, name)):
-                shutil.copyfile(os.path.join(old_dir, name), os.path.join(abs_dir, name))
-        manifest['replay_of'] = old['id']
-        manifest['build'] = old['build']
-        timeout, keys, ready, shot = old['timeout'], old['keys'], tuple(old['ready']), None
-        extra = old['qemu']['extra']
-        debug_exit = old['qemu']['debug_exit']
-        manifest['image'] = {'source': f'{replay}/esp/TempleOS.IMG'}
-    else:
-        env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE')}
-        cmd = [cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi']
-        manifest['build'] = {'command': cmd[1:], 'profile': 'debug', 'env': env}
-        write_manifest(run_dir, manifest)
-        built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
-        if built.returncode:
-            manifest['result'] = {'build_failed': built.returncode}
-            write_manifest(run_dir, manifest)
-            raise SystemExit(f'cargo build failed; run recorded in {run_dir}')
-        shutil.copyfile(os.path.join(ROOT, 'target/x86_64-unknown-uefi/debug/kernel.efi'), boot_efi)
-        if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
-            shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), os.path.join(abs_dir, 'kernel.map'))
-        manifest['image'] = {'source': image} if image else build_image()
-        shutil.copyfile(image or IMAGE, os.path.join(abs_dir, 'esp/TempleOS.IMG'))
-        if test:
-            with open(test, 'rb') as f:
-                text = f.read()
-            with open(os.path.join(abs_dir, 'esp/Test.HC'), 'wb') as f:   # one program is a bundle of one
-                f.write(text if text[:1] == b'\x01' else b'\x01Test\n' + text)
-            manifest['test'] = {'source': test}
-        if shot:
-            keys = None if keys is REBOOT else keys
-        extra = os.environ.get('TOS_QEMU_ARGS', '').split()
-        debug_exit = not shot
-    test_hc = os.path.join(abs_dir, 'esp/Test.HC')
-    if os.path.exists(test_hc):
-        manifest.setdefault('test', {})['sha256'] = sha256(test_hc)
-    manifest['build']['kernel_sha256'] = sha256(boot_efi)
-    manifest['image']['sha256'] = sha256(os.path.join(abs_dir, 'esp/TempleOS.IMG'))
-    # A fresh variable store each run: a boot order saved under one machine type sends another to the EFI shell.
-    shutil.copyfile(VARS_TEMPLATE, os.path.join(abs_dir, 'ovmf-vars.fd'))
-    manifest['firmware'] = {'code': CODE, 'code_sha256': sha256(CODE),
-                            'vars_template': VARS_TEMPLATE, 'vars_sha256': sha256(VARS_TEMPLATE)}
-    log = os.path.join(abs_dir, 'serial.log')
-    args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *extra,
-            '-drive', f'if=pflash,format=raw,readonly=on,file={CODE}',
-            '-drive', f'if=pflash,format=raw,file={run_dir}/ovmf-vars.fd',
-            '-drive', f'format=raw,file=fat:rw:{run_dir}/esp',
-            '-serial', f'file:{run_dir}/serial.log', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
-    if debug_exit:
-        args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
-    manifest['qemu'] = {'args': args, 'extra': extra, 'debug_exit': debug_exit}
-    manifest.update(timeout=timeout, keys=keys, ready=list(ready), shot=shot, shots=shots)
-    write_manifest(run_dir, manifest)
-    p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-    end, seen, typed = time.monotonic() + timeout, 0, keys
-    while p.poll() is None and time.monotonic() < end:
-        time.sleep(0.2)
-        if shots and os.path.exists(log):
-            seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
-        if typed and os.path.exists(log) and read_log(log).count(ready[0]) >= ready[1]:
-            for key in typed:
-                if key == '\x01':
-                    time.sleep(2)
-                    continue
-                name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
-                p.stdin.write(f'sendkey {name}\n')
-                p.stdin.flush()
-                time.sleep(0.15)   # QEMU holds a key down for 100 ms
-            typed = None
-    timed_out = p.poll() is None
-    if timed_out:
-        if shot:
-            p.stdin.write('screendump ' + os.path.abspath(shot).replace(os.sep, '/') + '\n')
-            p.stdin.flush()
-            time.sleep(2)
+                'started': datetime.datetime.now().isoformat(timespec='seconds')}
+    p, stage = None, 'record'
+    try:
+        manifest.update(source=source(abs_dir), toolchain=toolchain())
+        if replay:
+            stage = 'replay'
+            old = replay_inputs(replay, abs_dir, manifest)
+            code, template = old['firmware']['code'], old['firmware']['vars_template']
+            timeout, keys, ready, shot = old['timeout'], old['keys'], tuple(old['ready']), None
+            extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
-            print(f'no exit after {timeout} s; QEMU stopped', file=sys.stderr)
-        p.stdin.write('quit\n')
-        p.stdin.flush()
-        p.wait(30)
-    result = {'qemu_exit': p.returncode, 'timed_out': timed_out, 'keys_typed': keys is not None and typed is None,
-              'seconds': round(time.time() - started, 1)}
-    if os.path.exists(log):
-        result.update(serial_bytes=os.path.getsize(log), serial_sha256=sha256(log))
-    manifest['result'] = result
+            stage = 'build'
+            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE')}
+            cmd = [cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi']
+            manifest['build'] = {'command': cmd[1:], 'profile': 'debug', 'env': env}
+            write_manifest(run_dir, manifest)
+            built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
+            if built.returncode:
+                raise SystemExit(f'cargo build failed with {built.returncode}')
+            stage = 'inputs'
+            shutil.copyfile(os.path.join(ROOT, 'target/x86_64-unknown-uefi/debug/kernel.efi'), boot_efi)
+            if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
+                shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), os.path.join(abs_dir, 'kernel.map'))
+            manifest['build']['kernel_sha256'] = sha256(boot_efi)
+            manifest['image'] = image_into(os.path.join(abs_dir, 'esp/TempleOS.IMG'), image)
+            manifest['image']['sha256'] = sha256(os.path.join(abs_dir, 'esp/TempleOS.IMG'))
+            if test:
+                with open(test, 'rb') as f:
+                    text = f.read()
+                test_hc = os.path.join(abs_dir, 'esp/Test.HC')
+                with open(test_hc, 'wb') as f:   # one program is a bundle of one
+                    f.write(text if text[:1] == b'\x01' else b'\x01Test\n' + text)
+                manifest['test'] = {'source': test, 'sha256': sha256(test_hc)}
+            if shot:
+                keys = None if keys is REBOOT else keys
+            code, template = CODE, VARS_TEMPLATE
+            extra, debug_exit = os.environ.get('TOS_QEMU_ARGS', '').split(), not shot
+            manifest['firmware'] = {'code': code, 'code_sha256': sha256(code),
+                                    'vars_template': template, 'vars_sha256': sha256(template)}
+        # A fresh variable store each run: a boot order saved under one machine type sends another to the EFI shell.
+        shutil.copyfile(template, os.path.join(abs_dir, 'ovmf-vars.fd'))
+        log = os.path.join(abs_dir, 'serial.log')
+        args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *extra,
+                '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
+                '-drive', f'if=pflash,format=raw,file={run_dir}/ovmf-vars.fd',
+                '-drive', f'format=raw,file=fat:rw:{run_dir}/esp',
+                '-serial', f'file:{run_dir}/serial.log', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
+        if debug_exit:
+            args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+        manifest['qemu'] = {'args': args, 'extra': extra, 'debug_exit': debug_exit}
+        manifest.update(timeout=timeout, keys=keys, ready=list(ready), shot=shot, shots=shots)
+        write_manifest(run_dir, manifest)
+        stage = 'launch'
+        p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        stage = 'run'
+        end, seen, typed = time.monotonic() + timeout, 0, keys
+        while p.poll() is None and time.monotonic() < end:
+            time.sleep(0.2)
+            if shots and os.path.exists(log):
+                seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
+            if typed and os.path.exists(log) and read_log(log).count(ready[0]) >= ready[1]:
+                for key in typed:
+                    if key == '\x01':
+                        time.sleep(2)
+                        continue
+                    name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
+                    p.stdin.write(f'sendkey {name}\n')
+                    p.stdin.flush()
+                    time.sleep(0.15)   # QEMU holds a key down for 100 ms
+                typed = None
+        timed_out = p.poll() is None
+        if timed_out:
+            if shot:
+                p.stdin.write('screendump ' + os.path.abspath(shot).replace(os.sep, '/') + '\n')
+                p.stdin.flush()
+                time.sleep(2)
+            else:
+                print(f'no exit after {timeout} s; QEMU stopped', file=sys.stderr)
+            p.stdin.write('quit\n')
+            p.stdin.flush()
+            p.wait(30)
+        stage = 'result'
+        if not os.path.exists(log):
+            raise SystemExit('QEMU wrote no serial log: it did not start')
+        text = read_log(log)
+    except BaseException as e:   # also Ctrl-C: no run is left without a result, no QEMU left running
+        if p and p.poll() is None:
+            p.kill()
+            p.wait(30)
+        manifest['result'] = {'failed_stage': stage, 'error': f'{type(e).__name__}: {e}',
+                              'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
+                              'seconds': round(time.time() - started, 1)}
+        write_manifest(run_dir, manifest)
+        print(f'run failed at {stage}; recorded in {run_dir}', file=sys.stderr)
+        raise
+    manifest['result'] = {'qemu_exit': p.returncode, 'timed_out': timed_out,
+                          'keys_typed': keys is not None and typed is None,
+                          'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
+                          'seconds': round(time.time() - started, 1),
+                          'serial_bytes': os.path.getsize(log), 'serial_sha256': sha256(log)}
     write_manifest(run_dir, manifest)
     print(f'run recorded in {run_dir}', file=sys.stderr)
-    prune(int(os.environ.get('TOS_RUNS_KEEP') or 20))
-    if not os.path.exists(log):
-        raise SystemExit('QEMU wrote no serial log: it did not start')
-    return read_log(log)
+    prune(int(os.environ.get('TOS_RUNS_KEEP') or 20), run_dir)
+    return text
 
 
 if __name__ == '__main__':
