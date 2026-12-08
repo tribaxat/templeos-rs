@@ -247,8 +247,9 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
     let root = ROOT.load(Ordering::Relaxed);
     if overlaps(root, TABLE_END.load(Ordering::Relaxed))
         || overlaps(boot.fb.base, boot.fb.base + boot.fb.size)
+        || overlaps(crate::dma::range().0, crate::dma::range().1)
     {
-        return Err("MMIO page shares page tables or framebuffer");
+        return Err("MMIO page shares page tables, framebuffer or DMA pages");
     }
     let image = crate::mem::image();
     if overlaps(image.0, image.1) {
