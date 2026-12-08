@@ -1,6 +1,34 @@
 # G8-lowmem: the 256 MiB boot gate
 
-This document belongs to issue #16. It holds the memory budget of a 256 MiB guest, the ranked hypotheses for the `-m 256` failure of `test_kernel.py`, and the exact reproduction. It is an analysis slice: no VM was booted for it, because another task held the VM lease. The reproduction and the verdict are still to be run (see "Checkpoint").
+This document belongs to issue #16. It holds the memory budget of a 256 MiB guest, the hypotheses for the `-m 256` failure of `test_kernel.py`, the reproduction, and its result.
+
+## Result
+
+The `-m 256` failure was not a memory problem. It was the TCG slowdown that 9dfc812 introduced and eefab1f (#15) fixed: on 40e5748 the default 2048 MiB size fails under TCG in exactly the same way, and `-m 256` passes there under WHPX. Current main passes the unchanged `-m 256` set-up, so no fix is needed for this issue (hypothesis 1 below). Runs of 2026-12-08, all on the plain debug kernel, through `target/g8_gate.py` (the gate's own `boot()`, input and checks):
+
+| Revision | QEMU arguments (after `-m 2048`) | Runs | Result | Decisive lines |
+|---|---|---|---|---|
+| 01cbf21 (this branch on origin/main 0aa8f14) | `-m 256` (TCG, the gate) | `20261208-075218-24848-0`, `20261208-075317-32988-0`, `20261208-075409-35688-0` | 3 of 3 `ok   -m 256`, 59.2, 46.6 and 44.9 s | `memory map: 107 entries, 151 MB usable, RAM ends at 0x10000000`, `heap: code pool 151 MB, data pool 0 MB` |
+| 01cbf21 | `-m 256 -accel whpx` | `20261208-075455-36592-0`, `20261208-075523-32876-0` | 2 of 2 ok, 28.3 and 28.2 s | same |
+| 01cbf21 | none (2048 MiB control, TCG) | `20261208-075552-41400-0` | ok, 46.1 s | `memory map: 107 entries, 1943 MB usable, RAM ends at 0x80000000` |
+| 01cbf21, `KERNEL_TRACE=1` | `-m 256` (TCG) | `20261208-075647-28436-0` | ok (evidence only) | `heap use: image 0xdaae000..0xdca2000, code pool 46228 of 154676 KB` (highest of six prompts) |
+| 01cbf21, `KERNEL_TRACE=1` | none (TCG) | `20261208-075734-38708-0` | ok (evidence only) | `heap use: image 0x10000000..0x101f4000, code pool 45172 of 1989684 KB` (highest) |
+| 40e5748 (main after #12) | `-m 256` (TCG) | 2 boots, no run directories (historical runner) | 2 of 2 `FAILED [-m 256]: 'prompt' is missing or out of order`, 161 and 151 s | last line `file /Doc/EdPullDown.DD`, after `file /Home/HomeSys.HC.Z`; no `prompt`, no panic (a plain build does not log throws) |
+| 40e5748 | `-m 256 -accel whpx` | 1 boot | `ok   -m 256 -accel whpx`, 28 s | six `prompt` lines |
+| 40e5748 | none (2048 MiB control, TCG) | 2 boots | 2 of 2 `FAILED [default size]: 'prompt' is missing or out of order`, 151 s each | `memory map: 107 entries, 1943 MB usable, RAM ends at 0x80000000`; last line `file /Doc/EdPullDown.DD` |
+| 4267ed2 (main after #9, before 9dfc812) | `-m 256` (TCG) | 2 boots | 2 of 2 ok, 54 and 47 s | `memory map: 107 entries, 151 MB usable, RAM ends at 0x10000000` |
+| 4267ed2 | none (TCG) | 1 boot | ok, 47 s | `memory map: 107 entries, 1943 MB usable, RAM ends at 0x80000000` |
+
+The historical runs used detached worktrees of their revision under `target/g8/`, with a copy of the reference tree as `extracted/`; their RAM disk images had SHA-256 `28ff759d...b182c8` (40e5748) and `e1ddf712...c83e44` (4267ed2). Their serial logs were kept as `target/g8/*.serial.log` in those worktrees; they are not in git.
+
+What the evidence settles:
+
+- **Timing, not memory.** At 40e5748 both sizes stop at the same point, after Adam has compiled (`file /Doc/EdPullDown.DD` is the `adam_compiled_boundary` marker of [TCG-Boot-Investigation.md](TCG-Boot-Investigation.md)), where that investigation measured the slow redraw. The same kernel at 256 MiB passes under WHPX in 28 seconds.
+- **Headroom.** At 256 MiB the code pool is 154,676 KiB and at most 46,228 KiB of it was in use at a prompt, the same as at 2048 MiB (45,172 KiB). A prompt snapshot cannot show an earlier peak, but no `OutMem` was thrown in any trace run: the only throws were the deliberate bring-up checks (`TestExc`, `Inner`, `Outer`, `DivZero`).
+- **Placement.** Measured load bases: `0xdaae000` at 256 MiB (relocated, since `0x10000000` is the RAM end) and `0x10000000` at 2048 MiB. Both runs passed, so relocation causes no failure.
+- **Memory map.** The trace runs' `mmap` lines give the same non-conventional memory at both sizes: `LOADER_DATA` 53.1 MiB (mostly the RAM disk image), `BOOT_SERVICES_DATA` 38.7 MiB, `BOOT_SERVICES_CODE` 4.3 MiB, `RUNTIME_SERVICES_DATA` 2.3 MiB, `LOADER_CODE` 2.0 MiB (the kernel), `ACPI_NON_VOLATILE` 2.0 MiB, `RUNTIME_SERVICES_CODE` 1.0 MiB and `ACPI_RECLAIM` 0.1 MiB. Only `CONVENTIONAL` differs (151.7 against 1943.7 MiB). The 43 MiB of boot-services memory could be reclaimed after `ExitBootServices`; the kernel does not do so, and nothing here needs it.
+
+Gate results on this branch are listed under "Checkpoint".
 
 ## The gate
 
@@ -20,7 +48,7 @@ Sources: `kernel/src/boot.rs`, `kernel/src/mem.rs`, `kernel/src/paging.rs`, `ker
 | Conventional memory at the kernel's start (`memory map: ... usable`) | Firmware map after `ExitBootServices` | 1942 to 1945 MB | 151 MB | yes |
 | Fixed loss below RAM end | Difference of the two rows above | about 105 MB | about 105 MB | no |
 | RAM disk image `TempleOS.IMG` | `boot::load`, `LOADER_DATA` pages; `mkimage.py --free 16` | 55,625,728 bytes (53 MiB) | same | no |
-| Kernel image | PE `SizeOfImage` 0x1D8000 (1.8 MiB), debug build; `DYNAMIC_BASE`, 0x20B8 bytes of relocations | expected at its preferred base `0x10000000` if that range is free; not recorded | expected to be relocated, because `0x10000000` is the RAM end; not recorded | no |
+| Kernel image | PE `SizeOfImage` 0x1D8000 (1.8 MiB), debug build; `DYNAMIC_BASE`, 0x20B8 bytes of relocations | measured at its preferred base `0x10000000` (run `20261208-075734-38708-0`) | measured relocated to `0xdaae000` (run `20261208-075647-28436-0`) | no |
 | Firmware, boot-services code and data, ACPI, below 1 MB | Not `CONVENTIONAL`, so `mem::init` never reclaims them | the rest of the 105 MB, about 50 MB | same | no |
 | Page tables | `paging::init`: 1 PML4, 1 PDPT, 4 directories (the map always covers 4 GB) | 24 KiB | 24 KiB | no |
 | Low page for other cores | `boot.rs`, below 1 MB | 4 KiB at `0x9f000` | same | no |
@@ -38,12 +66,12 @@ What the table shows:
 - The fixed loss is about 105 MB at both sizes. At 256 MiB it is 41 percent of RAM; at 2048 MiB it is 5 percent. The heap at 256 MiB is 151 MB, 7.8 percent of the default heap.
 - The pool layout does not change with size. Below 2 GB, both sizes take the same branch of `mem::init`: one code pool, no data pool. No ratio or fixed size in `mem.rs` or `paging.rs` crosses a boundary between 256 and 2048 MiB.
 - The frame buffer at `0x80000000` lies above RAM at 256 MiB and right at the RAM end at 2048 MiB. `paging::init` maps at least 4 GB, so it is mapped in both cases.
-- The kernel's preferred base, `0x10000000` (`kernel/build.rs:1-6`), is exactly the RAM end at 256 MiB, so at that size the firmware cannot load the image there and must relocate it. At other sizes the preferred base is used only when that range is free (`kernel/build.rs:1-3`); RAM size alone does not guarantee it, and other firmware may place the image elsewhere. No recorded run logs its load base, so both columns of the kernel row are expectations, not measurements.
+- The kernel's preferred base, `0x10000000` (`kernel/build.rs:1-6`), is exactly the RAM end at 256 MiB, so at that size the firmware cannot load the image there and must relocate it. At other sizes the preferred base is used only when that range is free (`kernel/build.rs:1-3`); RAM size alone does not guarantee it, and other firmware may place the image elsewhere. The kernel row holds the bases measured in the two trace runs of "Result" on this OVMF; other runs need their own measurement.
 - `target/kernel.map` gives addresses for the preferred base. Symbolizing a fault dump's `rip` from any run, at any size, therefore needs that run's actual load base: subtract the delta `base - 0x10000000` before looking the address up. Only a `KERNEL_TRACE` build of current main logs the base (`heap use: image <base>..<end>`, see "Diagnostics added"), and only when it reaches a desktop prompt. A run without that line, including every plain run and every historical kernel, has an unknown base, and its `rip` values are not symbolized.
 - `boot::load` returns `None` when it cannot allocate the image's pages, and the kernel then logs `no TempleOS.IMG on the boot volume`. That message would hide an allocation failure. Every recorded 256 MiB run logged `RAM disk mounted`, so it did not happen there. At what smaller size it would happen was not measured: it depends on the free, contiguous memory the firmware has left before `ExitBootServices`, which no log records.
-- The heap use at the prompt is not logged by the plain kernel, so the headroom at 256 MiB is not known yet. The diagnostic below adds a snapshot at each prompt.
+- The plain kernel does not log heap use. The `KERNEL_TRACE` diagnostic below logs a snapshot at each prompt; "Result" gives the measured values.
 
-No unchecked size larger than the available memory and no integer problem were found in `boot.rs`, `mem.rs` or `paging.rs`, so this slice fixes nothing.
+No unchecked size larger than the available memory and no integer problem were found in `boot.rs`, `mem.rs` or `paging.rs`.
 
 ## Recorded runs
 
@@ -62,6 +90,8 @@ Every recorded run, passing or failing, logged `memory map: 107 entries, 151 MB 
 The 2026-12-07 failures named in the memory note and in `docs/Phase-5-Remaining.md` left no saved log. The only saved `test_kernel.py` output of that day in the main checkout (`target/tk.out`, 05:58) shows `ok   -m 256`. The reported WHPX failure has no record at all.
 
 ## Hypotheses, ranked
+
+Ranked before the reproduction. "Result" confirms hypothesis 1 and finds no evidence for 2 to 5 in the runs it lists.
 
 1. **Test-harness timing under TCG (most likely).** The set-up runs without WHPX and inherits the 150-second bound. Between 7b8cfd9 and 9dfc812 every TCG boot slowed by tens of seconds ([TCG-Boot-Investigation.md](TCG-Boot-Investigation.md)); eefab1f fixed it. The one failing log stops in the middle of Adam's compilation with no error, which is what a slow run looks like, and runs with the fix finish in about 50 seconds.
    Confirms it: on 40e5748, `-m 256` under TCG times out at a different file each run, without `throw` lines in a `KERNEL_TRACE` build, while `-m 256 -accel whpx` on the same revision reaches the prompts; on current main, the unchanged gate passes.
@@ -179,4 +209,10 @@ From the `KERNEL_TRACE` runs, in addition:
 
 ## Checkpoint
 
-Done in this slice: the budget, the hypotheses, the two trace diagnostics and the reproduction plan. Next, once the VM lease frees: run the reproduction on current main and on 40e5748 and 4267ed2, decide between hypotheses 1 to 5 from the captured lines, then either fix the cause with a regression test and pass the unchanged `test_kernel.py`, or record the precise unresolved blocker here.
+Reproduced and attributed (see "Result"); no kernel fix is needed for #16. The unchanged gates pass on this branch (01cbf21, on origin/main 0aa8f14, with the trace-only diagnostics), 2026-12-08:
+
+- `py -I tools/scripts/test_kernel.py`: all fifteen boots ok in 404 s, `-m 256` among them (run `20261208-081323-39844-0`, 46.6 s, under TCG as the gate runs it).
+- `py -I tools/scripts/test_kernel_ref.py`: `kernel matches the original: 52 facts`, 78 s.
+- `TOS_QEMU_ARGS="-accel whpx" py -I tools/scripts/test_kernel_diff.py`: `kernel differential run ok: 45 programs` (run `20261208-082016-37808-0`), 34 s. It ran under WHPX because the TCG run of this gate also fails on main (CLAUDE.md, "Testing").
+
+All three ran with `KERNEL_TRACE`, `KERNEL_FAULT`, `TOS_TEST_HC`, `TOS_IMAGE` and `TOS_QEMU_ARGS` unset except as shown.
