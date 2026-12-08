@@ -519,12 +519,11 @@ pub fn get_s(buf: &mut [u8]) -> usize {
     }
 }
 
-/// `Reboot` (`KMain.HC:122`): the original pulses the reset line through port 0x92; the
-/// keyboard controller's reset command does the same on machines without that port.
-pub fn reset() -> ! {
-    x86_64::instructions::interrupts::disable();
+/// Pulses the reset line through the keyboard controller's command 0xFE, the second way
+/// `acpi::reset` tries. Returns if the controller does not take the command or the pulse
+/// does not reset the machine.
+pub fn reset_pulse() {
     let _ = cmd_send(KBD_CTRL, 0xFE);
-    crate::cpu::halt()
 }
 
 /// `KbdTypeMatic` (`Keyboard.HC:86`): the repeat rate and delay of held keys.

@@ -1,6 +1,10 @@
 //! Finds the ACPI tables and hands them to the parser in `klib::acpi`. The firmware's
-//! tables lie inside the identity map, so nothing is mapped here.
-use klib::acpi::{self, Fadt, HEADER, Madt, Mcfg};
+//! tables lie inside the identity map, so nothing is mapped here. This module also owns
+//! the ACPI registers that reset the machine and turn it off.
+use crate::{cpu, kbd, log, pci, timer};
+use klib::acpi::{self, Fadt, HEADER, Madt, Mcfg, ResetReg, SlpTyp};
+use x86_64::instructions::interrupts;
+use x86_64::instructions::port::Port;
 
 pub struct Tables {
     pub madt: Madt,
@@ -32,6 +36,7 @@ fn table(addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
 pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
     let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;
     let (mut madt, mut hpet, mut mcfg, mut fadt) = (None, Err("no HPET table"), None, None);
+    let mut ssdt_s5 = Ok(None);
     let root_table = table(root.addr, top)?;
     if root_table[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" }) {
         return Err("ACPI root table has the wrong signature");
@@ -44,13 +49,129 @@ pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
             b"HPET" => hpet = acpi::hpet(t),
             b"MCFG" => mcfg = acpi::mcfg(t),
             b"FACP" => fadt = Some(acpi::fadt(t)),
+            b"SSDT" if matches!(ssdt_s5, Ok(None)) => ssdt_s5 = acpi::s5(t),
             _ => {}
         }
     }
+    power_init(fadt, ssdt_s5, top);
     Ok(Tables {
         madt: madt.ok_or("no MADT")?,
         hpet,
         mcfg,
         fadt,
     })
+}
+
+/// What `reset` and `power_off` use, read from the tables at boot.
+#[derive(Clone, Copy)]
+struct Power {
+    reset: Result<ResetReg, &'static str>,
+    pm1_cnt: Result<(u16, u16), &'static str>,
+    s5: Result<SlpTyp, &'static str>,
+}
+
+const NO_FADT: &str = "no FADT";
+static mut POWER: Power = Power {
+    reset: Err(NO_FADT),
+    pm1_cnt: Err(NO_FADT),
+    s5: Err(NO_FADT),
+};
+
+/// The S5 sleep types come from the DSDT, else from the first SSDT that defines `_S5_`.
+fn power_init(fadt: Option<Fadt>, ssdt_s5: Result<Option<SlpTyp>, &'static str>, top: u64) {
+    let Some(f) = fadt else { return };
+    let dsdt_s5 = match f.dsdt {
+        0 => Ok(None),
+        addr => table(addr, top).and_then(|t| match &t[..4] {
+            b"DSDT" => acpi::s5(t),
+            _ => Err("DSDT has the wrong signature"),
+        }),
+    };
+    let s5 = match dsdt_s5 {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => ssdt_s5.and_then(|s| s.ok_or("no _S5_ in the DSDT or an SSDT")),
+        Err(why) => Err(why),
+    };
+    let reset = f.reset.and_then(|r| match r.space {
+        0 if r.addr >= top => Err("reset register lies outside the mapped memory"),
+        _ => Ok(r),
+    });
+    let p = Power {
+        reset,
+        pm1_cnt: f.pm1_cnt,
+        s5,
+    };
+    log!(
+        "ACPI: reset {:x?}, PM1 control {:x?}, S5 {:?}",
+        p.reset,
+        p.pm1_cnt,
+        p.s5
+    );
+    // SAFETY: runs once at boot, before anything reads `POWER`.
+    unsafe { (&raw mut POWER).write(p) };
+}
+
+fn power() -> Power {
+    // SAFETY: written once by `power_init` at boot, read-only afterwards.
+    unsafe { (&raw const POWER).read() }
+}
+
+/// `Reboot` (`KMain.HC:122`) pulses the reset line through port 0x92. This tries the
+/// FADT's reset register, then the keyboard controller's reset command, then a triple
+/// fault; each gets half a second to take effect.
+pub fn reset() -> ! {
+    interrupts::disable();
+    match power().reset {
+        Ok(r) => {
+            log!("reset: ACPI reset register");
+            match r.space {
+                // SAFETY: `power_init` checked the address lies inside the identity map;
+                // the FADT names it as the reset register, so the write resets the machine.
+                0 => unsafe { (r.addr as *mut u8).write_volatile(r.value) },
+                // SAFETY: an I/O port the FADT names as the reset register.
+                1 => unsafe { Port::<u8>::new(r.addr as u16).write(r.value) },
+                _ => pci::write(
+                    0,
+                    (r.addr >> 32 & 0xFFFF) as i64,
+                    (r.addr >> 16 & 0xFFFF) as i64,
+                    (r.addr & 0xFFFF) as i64,
+                    r.value as i64,
+                    1,
+                ),
+            }
+            timer::busy(500_000);
+        }
+        Err(why) => log!("reset: no ACPI reset register: {why}"),
+    }
+    log!("reset: keyboard controller");
+    kbd::reset_pulse();
+    timer::busy(500_000);
+    log!("reset: triple fault");
+    cpu::triple_fault()
+}
+
+/// Enters ACPI S5, soft off: writes SLP_TYPa and SLP_TYPb with SLP_EN into the PM1a and
+/// PM1b control registers (ACPI 6.5 16.1.7). Returns why it could not.
+// shortcut: ACPI mode is assumed on, as UEFI firmware leaves it; no SMI_CMD handshake and
+// no _PTS or _GTS methods, since there is no AML interpreter.
+pub fn power_off() -> Result<core::convert::Infallible, &'static str> {
+    let p = power();
+    let (a, b) = p.pm1_cnt?;
+    let (typ_a, typ_b) = p.s5?;
+    log!("power off: S5 through PM1 control {a:#x} {b:#x}, SLP_TYP {typ_a} {typ_b}");
+    interrupts::without_interrupts(|| {
+        for (port, typ) in [(a, typ_a), (b, typ_b)] {
+            if port != 0 {
+                let mut cnt = Port::<u16>::new(port);
+                // SAFETY: the FADT names the port as a PM1 control register; writing
+                // SLP_EN with the S5 type turns the machine off.
+                unsafe {
+                    let cur = cnt.read();
+                    cnt.write(acpi::pm1_sleep(cur, typ));
+                }
+            }
+        }
+        timer::busy(1_000_000);
+    });
+    Err("the machine is still on a second after the S5 request")
 }

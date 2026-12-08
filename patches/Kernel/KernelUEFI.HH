@@ -8,4 +8,8 @@ public extern U0 FBUpdate(U8 *planes,Bool flush=FALSE);
 #help_index "Graphics/Color"
 public extern U0 FBPaletteSet(I64 color_num,I64 bgr48); //A CBGR48.
 public extern I64 FBPaletteGet(I64 color_num); //A CBGR48 with 6 bits a color.
+
+#help_index "Boot"
+public extern Bool PowerOff();
+//Turn the machine off through ACPI S5. Returns FALSE, with the reason in the serial log, if it cannot.
 #help_index ""

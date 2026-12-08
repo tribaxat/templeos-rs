@@ -369,6 +369,23 @@ pub fn halt() -> ! {
     }
 }
 
+/// Resets the machine by a triple fault: with an empty IDT, a breakpoint cannot be
+/// delivered, nor can the double fault that follows. The last way `acpi::reset` tries.
+pub fn triple_fault() -> ! {
+    interrupts::disable();
+    let empty = DescriptorTablePointer {
+        limit: 0,
+        base: VirtAddr::zero(),
+    };
+    // SAFETY: interrupts are off, and the next instruction faults on purpose; nothing runs
+    // after it.
+    unsafe {
+        lidt(&empty);
+        asm!("int3");
+    }
+    halt()
+}
+
 fn table_pointer<T>(table: *const T) -> DescriptorTablePointer {
     DescriptorTablePointer {
         limit: (size_of::<T>() - 1) as u16,

@@ -624,7 +624,15 @@ pub fn Blink(hz: f64) -> bool {
 }
 
 pub fn Reboot() {
-    crate::kbd::reset()
+    crate::acpi::reset()
+}
+
+/// The UEFI port's power-off (patches/Kernel/KernelUEFI.HH): the original has none. Returns
+/// FALSE, with the reason in the serial log, when ACPI S5 cannot be entered.
+pub fn PowerOff() -> bool {
+    let Err(why) = crate::acpi::power_off();
+    crate::log!("power off failed: {why}");
+    false
 }
 
 pub fn Ona2Freq(ona: i64) -> f64 {
