@@ -7,7 +7,7 @@ This document is part of [issue #24](https://github.com/AMisljenovic/templeos-rs
 * **Proposed** means a contract that no code implements yet.
 * **Assumption** means a hardware or firmware fact that no source read here settles. The first authorised boot or the hardware validation of #31 must check it.
 
-The block-level read, write and flush semantics are in [P7-Block-Readiness.md](P7-Block-Readiness.md). The PCI and MMIO rules are in [P7-PCI-Host.md](P7-PCI-Host.md). The NVMe values and queue bookkeeping are in [P7-NVMe-Host-Logic.md](P7-NVMe-Host-Logic.md). The interfaces of #22 PR81 (drive side table, hardware dispatch in `klib::dsk`) are not merged, so this document does not use them, and block integration is not claimed. Unmerged PR100 is not used either.
+The block-level read, write and flush semantics are in [P7-Block-Readiness.md](P7-Block-Readiness.md). The PCI and MMIO rules are in [P7-PCI-Host.md](P7-PCI-Host.md). The NVMe values and queue bookkeeping are in [P7-NVMe-Host-Logic.md](P7-NVMe-Host-Logic.md). #22 PR81 merged the GPT mount and its drive bounds. The drive side table and the hardware dispatch in `klib::dsk` do not exist yet, so this document does not use them, and block integration is not claimed.
 
 ## Sources read for this pass
 

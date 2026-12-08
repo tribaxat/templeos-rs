@@ -1,6 +1,6 @@
 # P7-block: block-device and GPT readiness contract
 
-This is the proposed implementation contract for [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22), based on `782c9b4` (`origin/main` when this pass started). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that AHCI and NVMe consumers will need. It does not implement a driver, change the HolyC boundary, or complete phase 7. The GPT parser and a read-only block layer exist as registered host modules (`klib::gpt`, `klib::blk`); nothing has been booted.
+This is the block-device contract of [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that the AHCI ([#23](https://github.com/AMisljenovic/templeos-rs/issues/23)) and NVMe ([#24](https://github.com/AMisljenovic/templeos-rs/issues/24)) drivers consume. The GPT parser (`klib::gpt`), the read-only block layer (`klib::blk`) and the GPT RedSea mount with Rust-owned drive bounds (`klib::dsk::gpt_drvs_add`) are implemented and host-tested. No driver exists, nothing calls the GPT mount at boot, and phase 7 is not complete. "Acceptance status" at the end maps the issue's criteria to their evidence.
 
 ## Evidence and scope
 
@@ -10,12 +10,12 @@ The baseline interfaces below constrain the proposed design. Original-source cit
 |---|---|
 | `klib/src/dsk.rs`, `blk_read`, `blk_write`, `ram_blks` | The only device type is `BDT_RAM`. Both functions return `Ok(true)` for `cnt <= 0`, check the drive window with checked addition and refuse blocks outside `max_blk+1`, then copy with `core::ptr::copy`. A hardware type must be added behind the same checks, before any copy or DMA. |
 | `kernel/src/api/dsk.rs`, `BlkRead`, `BlkWrite`, `d` | The HolyC exports run the whole `klib::dsk` call inside `without_interrupts`. That is safe for a memory copy. It conflicts with a hardware wait (see "Conflicts"). |
-| `kernel/src/ramdisk.rs`, `init`, `throw` | Mounts the firmware-loaded `TempleOS.IMG` as drive `B` with `drv_offset` 0 and maps `Throw` to the original exception names. This path must stay unchanged and keep passing its gates. |
+| `kernel/src/ramdisk.rs`, `init`, `throw` | Mounts the firmware-loaded `TempleOS.IMG` as drive `B` with `drv_offset` 0 and maps `Throw` to the original exception names. It also holds the drive-bound table `BOUNDS`, in which the boot drive has no entry. This path must stay unchanged and keep passing its gates. |
 | `Kernel/BlkDev/DskBlk.HC:31`, `:71` | Original `BlkRead`/`BlkWrite`: `cnt <= 0` is success; the range check is `drv_offset && blk < drv_offset` or `blk+cnt > drv_offset+size`, throwing `'Drv'`; a write to a read-only device throws `'BlkDev'`. Blocks are absolute device sectors of `BLK_SIZE` (512, `KernelA.HH:2308`). |
 | `Kernel/BlkDev/DskATA.HC:355-369`, `:465-500` | The original ATA path waits with `Yield`, uses a 1 s deadline per wait, retries three times, then throws `'BlkDev'`. It never issues a cache flush; a write returns when the PIO transfer ends. |
 | `Kernel/BlkDev/DskAddDev.HC:31-151` | Partitions come from the MBR and extended MBR chain. `dv->drv_offset` and `dv->size` are set from the partition record, and RedSea is recognised by the boot block signature `MBR_PT_REDSEA` (`:114`). The original has no GPT code: a search of `extracted/TempleOS` for `GPT`, `EFI PART` and `0xEE` finds no partition handling. |
 | `KernelA.HH:2601-2650`, `CBlkDev` | HolyC-visible fields include `type` (`BDT_RAM` … `BDT_ATAPI`, `BDT_TYPES_NUM` 6), `flags`, `base0`, `base1`, `unit`, `blk_size`, `drv_offset` and `max_blk`. The layout is generated and must not change. |
-| `kernel/src/pci.rs`, `kernel/src/paging.rs`, `kernel/src/mem.rs`, `kernel/src/timer.rs` | Same baseline as [P7-USB-Readiness.md](P7-USB-Readiness.md): configuration mechanism 1 only, no BAR or capability walker, 4 GiB identity map with no cache-attribute API, `malloc_aligned` throws on failure and carries no DMA limit, HPET ticks are available. |
+| `kernel/src/pci.rs`, `kernel/src/paging.rs`, `kernel/src/dma.rs`, `kernel/src/timer.rs` | Bounded `pci::scan`, `Device::claim`, `probe_bars`, `map_bar` and the owned Command stages ([P7-PCI-Host.md](P7-PCI-Host.md)); `paging::map_mmio` makes a BAR's leaves strong UC; `dma` reserves 1 MiB below 4 GiB at boot with per-owner page caps ([P7-DMA-Integration.md](P7-DMA-Integration.md)); HPET deadlines exist. No boot path calls the PCI or DMA functions yet. |
 
 This slice is: one block contract shared by the RAM disk, AHCI and NVMe; a hardware-independent GPT reader; and the fixtures and commands that prove both. Out of scope for this slice: the AHCI and NVMe drivers themselves, partition-table writing and repair, the installer, FAT32, a disk cache, TRIM/discard, multiple NVMe I/O queues, hot removal of disks, and physical hardware.
 
@@ -26,7 +26,7 @@ Authoritative references: [UEFI Specification 2.10](https://uefi.org/specs/UEFI/
 ### Layers and ownership
 
 1. **Device layer (kernel).** One module per controller class (`kernel/src/ahci.rs`, `kernel/src/nvme.rs`, proposed) owns its MMIO, DMA memory and PCI function. Each exposes the same four operations on a device handle: `read`, `write`, `flush` and `info`. Dispatch is a `match` on the device kind, the way the original switches on `bd->type`. With RAM, AHCI and NVMe there are three users, so one small enum is justified; no trait object or generic framework is proposed.
-2. **Partition layer (`klib`, host-testable).** Proposed `klib/src/gpt.rs`: pure functions over byte slices. It never performs I/O and never allocates more than its bounded tables.
+2. **Partition layer (`klib`, host-testable).** `klib/src/gpt.rs`, implemented: pure functions over byte slices. It never performs I/O and never allocates more than its bounded tables.
 3. **Compatibility drive layer (`klib::dsk`).** `CDrv` keeps `drv_offset` and `size` in 512-byte sectors. A GPT partition becomes a `CDrv` exactly as an MBR partition does in `DskAddDev.HC:94-95`.
 
 ### Units and block size
@@ -66,14 +66,19 @@ HolyC code has no sync call: the original's writes were complete when `BlkWrite`
 
 CPU0 owns every controller. Queue depth is one command per device in the first slice. Completion is polled. A wait must run with interrupts enabled and must `Yield` between polls, as `DskATA.HC` does. Interrupt-disabled sections cover only short bookkeeping. Cross-CPU locking is deferred to phase 6 and must be in place before a second CPU calls a driver.
 
-## Shared DMA and MMIO assumptions
+## DMA and MMIO ownership
 
-These match [P7-USB-Readiness.md](P7-USB-Readiness.md) and add no incompatible interface:
+The block drivers share one PCI, MMIO and DMA contract with USB, audio and networking. It is merged and host-tested, and no boot path uses it yet. The detailed rules are in [P7-PCI-Host.md](P7-PCI-Host.md) and [P7-DMA-Integration.md](P7-DMA-Integration.md). What a block driver must follow:
 
-* MMIO comes only from a validated 64-bit or 32-bit memory BAR, sized with decoding disabled, whose whole extent lies inside the identity map. An unmapped BAR is rejected; no alias mapping is added. Cache attributes for MMIO need the same `paging.rs` policy the USB contract requests. Both drivers wait for that single change.
-* DMA memory is allocated fallibly, 4 KiB aligned and physically contiguous, and checked against the controller's address width (AHCI `CAP.S64A`, NVMe 64-bit always). Proposed budget: at most 1 MiB pinned per controller, including quarantined memory. NVMe uses one admin queue pair and one I/O queue pair of 64 entries, with PRP lists inside that budget. AHCI uses one port command list, one received-FIS area and one command table per active slot.
-* Ownership is explicit. Memory handed to a controller stays owned by the driver until completion or a proven stop. No owned Rust value is held across a call into HolyC.
-* `pci.rs` gains bounded discovery and BAR sizing once. The USB contract already places those helpers in `pci.rs`. Whichever issue lands first adds them, and the other reuses them. The block owner must not add a second discovery walker.
+* **PCI functions.** `kernel/src/pci.rs` is the only owner of configuration ports, and the block drivers add no second discovery walker. A driver claims its function with `Device::claim` only after proving that the firmware and every earlier DMA user are quiescent. A claim is never released in the current design. The owned Command stages enable memory decoding first and bus mastering only after the driver's DMA structures are programmed. Clearing bus mastering does not prove that DMA has stopped.
+* **MMIO.** Registers come only from a probed memory BAR mapped by `Device::map_bar`, which `paging::map_mmio` makes strong UC after checking that no RAM, firmware memory, page table or frame buffer shares its 2 MiB leaves. Registers are accessed with volatile 32-bit accesses. A 64-bit register is accessed as two 32-bit halves, low then high.
+* **DMA memory.** It comes only from the boot-time 1 MiB reservation below 4 GiB, through `dma::alloc(owner, pages)`. The caps are 38 pages for `Nvme` and 33 for `Ahci`. An allocation is fallible, zero-filled, page-aligned and physically contiguous, and it never falls back to the heaps.
+* **Ownership.** A region is freed only after an observed stop of its controller. On any other failure it is quarantined, as is a dropped handle, and never reused in that boot. No region handle is held across a call into HolyC.
+* **Buffers.** The caller's buffer is never handed to the controller. Data passes through driver-owned bounce pages, copied with `rep movsb` after `blk::Dev::check` has validated the length.
+* **Ordering.** Writes are published before the doorbell with a compiler fence, and completions are consumed after an acquire fence. Bus-master snooping of write-back memory is an assumption that the hardware validation of #31 must confirm.
+* **Waits and errors.** Every wait has an HPET deadline, a frozen-clock watchdog and a `Yield` between polls. Failures map onto the error vocabulary of this contract ("Errors" above and "Error vocabulary" in P7-DMA-Integration.md).
+
+Conflict 1 below, the interrupt-off disk calls, still has to be resolved before a driver waits on hardware.
 
 ## Conflicts surfaced
 
@@ -159,7 +164,8 @@ Project policy, or a departure from text that the spec addresses to writers:
 
 ### Host slice status
 
-`klib/src/gpt.rs` implements this section as `gpt::parse(l, last, read)` and `gpt::crc32`. It is registered in `klib/src/lib.rs`. It has 40 tests inside the module, named after the fixture IDs with `-` written as `_`. Two of them do not correspond to a fixture ID above:
+`klib/src/gpt.rs` implements this section as `gpt::parse(l, last, read)` and `gpt::crc32`. It is registered in `klib/src/lib.rs`. It has 41 tests inside the module, named after the fixture IDs with `-` written as `_`. Three of them do not correspond to a fixture ID above:
+* `g_mbr_saturated`: a protective size of `0xFFFFFFFF` is accepted exactly when the last LBA does not fit in 32 bits.
 * `g_trunc_read`: the disk geometry stays valid, but the reader fails past block k, for every k. When the primary array is unreadable the result is `Io`. When the primary is readable and the backup is not, the disk is degraded.
 * `g_crc_collision`: the backup entry 0 changes while the array CRC stays `0xC48EA280`. The result is degraded, and the primary copy is used.
 
@@ -196,7 +202,7 @@ Each mounted drive gets a `klib::dsk::Bound` in a Rust-owned table, `Ctx.bounds`
 * A write to a read-only bound fails with `'BlkDev'`, even with `BDF_READ_ONLY_OVERRIDE` set and `BDF_READ_ONLY` cleared.
 * A device with bounds serves only drives that have one. A copy of a drive, or another slot pointed at the device, gets `'Drv'`.
 
-`RedSeaInit` refuses a boot block that would reach past the bound, before it changes any drive state. When `BlkDevInit` runs again on a bounded drive, which happens after HolyC code clears `BDF_INITIALIZED` (`Adam/ABlkDev/DskPrt.HC:155`), it restores the drive's window from the bound instead of widening it to the device. Unlike the original, a `BlkDevInit` that fails, for example because `RedSeaInit` refuses the re-initialisation, also clears `BDF_INIT_IN_PROGRESS`. A drive that `RedSeaInit` refuses at mount time is left unmounted and its slot is freed, but its bound stays. Only `BlkDevDel` clears bounds, all of the device's at once. `DrvMakeFreeSlot` leaves the slot's bound in place, so HolyC code that frees a partition drive and rebuilds the slot on the same device, with `drv_offset` 0, a whole-device `size` and `BDF_READ_ONLY_OVERRIDE` set, still gets only the partition's window and its read-only state. `gpt_drvs_add` refuses with `'Drv'` a free slot whose bound names another device, because taking it would leave that device unbounded. A read-only drive also sets `BDF_READ_ONLY` on the device, so HolyC code sees the state. That flag is informative only; the bound is the authority.
+`RedSeaInit` refuses a boot block that would reach past the bound, before it changes any drive state. When `BlkDevInit` runs again on a bounded drive, which happens after HolyC code clears `BDF_INITIALIZED` (`Adam/ABlkDev/DskPrt.HC:155`), it restores the drive's window from the bound instead of widening it to the device. Unlike the original, a `BlkDevInit` that fails, for example because `RedSeaInit` refuses the re-initialisation, also clears `BDF_INIT_IN_PROGRESS`. A drive that `RedSeaInit` refuses at mount time is left unmounted and its slot is freed, but its bound stays. Only `BlkDevDel` clears bounds, all of the device's at once. `DrvMakeFreeSlot` leaves the slot's bound in place, so HolyC code that frees a partition drive and rebuilds the slot on the same device, with `drv_offset` 0, a whole-device `size` and `BDF_READ_ONLY_OVERRIDE` set, still gets only the partition's window and its read-only state. `gpt_drvs_add` skips a free slot whose bound names another device, because taking it would leave that device unbounded. It continues with the next free letter of the device's own type, and fails with `'Drv'` when that type has no free letter left, so a RAM device never takes an ATA letter. A mount that fails part-way leaves its earlier drives mounted and bounded, as `BlkDevAdd` does; the caller deletes the device with `BlkDevDel` to undo it. The device's `first_drv_let` is set to the letter of its first mounted drive, because `BlkDevInit`, which every block request runs, finds the device through that letter (`Kernel/BlkDev/DskBlkDev.HC:34`). A read-only drive also sets `BDF_READ_ONLY` on the device, so HolyC code sees the state. That flag is informative only; the bound is the authority.
 
 `blk_dev_init` no longer formats a GPT disk. When the boot block at the drive's offset fails `RedSeaValidate` on a RAM device whose block 0 the GPT claims (`gpt::claimed`: signature `0xAA55` and any `0xEE` record), it now restores the drive's size and returns `'BlkDev'`. This matters because original HolyC code clears `BDF_INITIALIZED` (`Adam/ABlkDev/DskPrt.HC:155`). A RAM disk whose boot block validates, such as the boot image, is unaffected, as is an unclaimed one. The guard is not tied to a HolyC flag; it reads the disk itself.
 
@@ -205,7 +211,7 @@ Host fixtures in `klib/tests/dsk.rs` run the production code on a second RAM dev
 * `gpt_device_never_formatted`: after `BDF_INITIALIZED` is cleared, a valid boot block is initialised again with the same window. A damaged one gives `'BlkDev'` and leaves the disk byte for byte unchanged.
 * `gpt_degraded_read_only`: a degraded table mounts read-only. Reads work. `BlkWrite` and `FileWrite` are refused, also after HolyC code sets `BDF_READ_ONLY_OVERRIDE` and clears `BDF_READ_ONLY`, and the disk stays byte for byte unchanged.
 * `gpt_mount_rechecks_size`: a boot block that grew after the scan is not mounted, and a drive rebuilt in the freed slot still cannot write block 0.
-* `gpt_bound_survives_free_slot`: after `DrvMakeFreeSlot`, a drive rebuilt in slot A over the whole device with the override set cannot write block 0 or block 6144, and the disk is unchanged. A second device cannot be mounted into that slot. On a degraded table, the rebuilt drive cannot write inside the partition either.
+* `gpt_bound_survives_free_slot`: after `DrvMakeFreeSlot`, a drive rebuilt in slot A over the whole device with the override set cannot write block 0 or block 6144, and the disk is unchanged. A second device does not take that slot: with no other free RAM letter its mount fails with `'Drv'`, and once drive B is freed it mounts there, with both bounds kept and its `first_drv_let` set to B. A third RAM device, with both RAM slots bound, fails with `'Drv'` instead of taking an ATA letter. On a degraded table, the rebuilt drive cannot write inside the partition either.
 * `gpt_bound_holds`: with the drive's `size` widened to the device, the first sector past the partition (6144) cannot be read or written. With `drv_offset` set to 0, block 0 is refused. A boot block that claims one sector more is refused when the device is initialised again, and the window stays 2048 to 6143. A copy of the drive is refused. `BlkDevDel` leaves no bound behind.
 * `gpt_redsea_partition`: G-redsea through `gpt_drvs_add`. It also checks that the whole disk, mounted as one RAM drive from block 0, is refused rather than formatted.
 
@@ -236,7 +242,7 @@ Fixture images are built in memory by the host tests from one valid template, th
 | G-wrong-L | A 512-byte image presented with `L` = 4096 | Corrupt/unsupported; protective `0xEE` forbids MBR fallback despite missing headers at the interpreted LBAs |
 | G-redsea | G-ok-512 with a RedSea boot block in partition 2 | Partition 2 becomes a compatibility `CDrv` with `drv_offset` equal to its `StartingLBA` |
 
-Block-layer host tests use a memory-backed device: range checks at `N`, `N + 1` and `u64::MAX`; a zero count; read-only rejection; a short buffer; the error-to-`Throw` mapping; and the `BlkWrite` write-then-flush order, recorded by a fake device.
+The block-layer host tests in `klib::blk` use a memory-backed device. They cover range checks at `N`, `N + 1` and `u64::MAX`, a zero count, read-only rejection and a short buffer. Two more tests are to be added with the first driver dispatch: the error-to-`Throw` mapping, and the `BlkWrite` write-then-flush order recorded by a fake device.
 
 ## Commands
 
@@ -254,31 +260,32 @@ py -I -c "import zlib; print(hex(zlib.crc32(b'123456789')))"
 
 Observed: QEMU and qemu-img `11.1.0 (v11.1.0-12130-ge470268ff4)`. `nvme` exposes `drive`, `serial`, `logical_block_size` and `physical_block_size` (powers of two from 512 B to 2 MiB, default 0), `write-cache` (on/off/auto, default auto), `mdts` (default 7) and `num_queues`. `ide-hd` exposes `drive`, `logical_block_size`, `physical_block_size` and `write-cache`. `ich9-ahci` (alias `ahci`) is a PCI device. `nvme-ns` and `nvme-subsys` exist. The CRC check printed `0xcbf43926`. What QEMU does with a block size of 0, and the AHCI bus names on `pc-q35-11.1`, were not established in this pass.
 
-**Known commands, not run in this pass** (the existing repository gates; this pass changes documentation only):
+**Host tests of this contract** (results in "Acceptance status"):
+
+```powershell
+cargo test -p klib --lib gpt:: -- --list
+cargo test -p klib --lib gpt::
+cargo test -p klib --lib blk::
+cargo test -p klib --test dsk
+```
+
+A filtered run counts as coverage only if `--list` shows every fixture ID of the table above as a test name, with `-` written as `_` and the ID in lower case. G-trunc is `g_trunc_k`, and G-redsea is `gpt_redsea_partition` in `klib/tests/dsk.rs`. Zero matched tests is a failure.
+
+**Repository gates**, which a change to `klib::dsk` or `kernel/src/ramdisk.rs` must pass. The kernel gates run one VM at a time under WHPX:
 
 ```powershell
 cargo test
 cargo fmt --check
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo build --target x86_64-unknown-uefi
-cargo clippy -p kernel --target x86_64-unknown-uefi
+cargo clippy -p kernel --target x86_64-unknown-uefi -- -D warnings
+$env:TOS_QEMU_ARGS = "-accel whpx"
 py -I tools/scripts/test_kernel.py
 py -I tools/scripts/test_kernel_ref.py
 py -I tools/scripts/test_kernel_diff.py
 ```
 
-**Valid now** (the modules are registered; see "Host slice status"):
-
-```powershell
-cargo test -p klib gpt:: -- --nocapture
-cargo test -p klib gpt:: -- --list
-cargo test -p klib --lib blk::
-cargo test -p klib --test dsk gpt_
-```
-
-**Proposed, not yet valid**: tests of the write and flush path, the error-to-`Throw` mapping and the `BlkWrite` write-then-flush order. These need the device enum that the hardware slice adds.
-
-A filtered run counts as coverage only if `--list` shows every fixture ID of the table above as a test name; zero matched tests is a failure.
+**Driver tests.** Each driver's host logic runs with `cargo test -p klib --lib nvme::` and `cargo test -p klib --lib ahci::`. The shared DMA and PCI helpers run with `cargo test -p klib --lib dma::` and `cargo test -p klib --lib pci::`. The write path, the flush path and the `BlkWrite` write-then-flush order need the hardware dispatch in `klib::dsk`. Their host tests are to be added with the first driver dispatch (#24 for NVMe, #23 for AHCI). They will use a fake device that records the commands it receives, and will also cover the error-to-`Throw` mapping of "Errors". None exists yet. Boot tests attach an image file under QEMU with the fixture below, or with the NVMe fixture of [P7-DMA-Integration.md](P7-DMA-Integration.md) ("NVMe QEMU fixture and oracles"). They never use a physical disk. [P7-Acceptance-Matrix.md](P7-Acceptance-Matrix.md) lists them by milestone.
 
 **Proposed virtual-disk integration fixture** (unrun; harness, run directories and VM serialisation belong to #32, as for USB). The run directory `target/p7-block/run-001/` holds a private ESP, a fresh `ovmf-vars.fd` and `disk.img`. The image is created with `qemu-img create -f raw target/p7-block/run-001/disk.img 64M` and then partitioned by the proposed generator. Validate backend roles separately after canonicalizing paths and resolving links: writable disk/variable-store backends must be regular files inside this private run directory; the `fat:rw:` backend must be this run's private ESP directory; external firmware is allowed only as an explicitly allowlisted regular firmware file with `readonly=on` and a recorded hash. Reject device/physical-drive paths, unexpected backend protocols and writable paths escaping the run directory. Never apply a regular-file check to the FAT directory itself or authorize arbitrary external files as firmware.
 
@@ -314,10 +321,58 @@ Acceptance oracle for each controller, each in a new run directory:
 
 Every run records the source SHA and dirty diff, the exact argv, firmware, ESP and disk-image hashes before and after, the fixture ID, the serial log and the verdict. A desktop prompt or a zero exit code is not the oracle. Repeat with `-accel tcg` and unchanged guest deadlines, comparing failures with clean `main`. Data written without a following flush is never asserted durable.
 
-## Remaining implementation gates
+## Acceptance status
 
-1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Decide whether the archived full text of chapter 5 (see "Specification evidence for the parser") satisfies the specification-text gate before the parser merges. Otherwise, check it again against a direct copy from uefi.org.
-2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
-3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
-4. `klib::gpt`, `klib::blk`, G-redsea and the GPT mount (`gpt_drvs_add`), with its Rust-owned drive bounds, pass on the host. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
-5. Implement NVMe, then AHCI, against this contract. Record the integration evidence above and the repository gates. Keep #22 open until then. Installation, partition writing and NVMe boot remain separate phase-7 work.
+Issue #22 asks for four things. This section maps each one to its evidence. The host results were recorded on branch `backlog/issue22-block-close-3` at `4bb6b85` (base `origin/main` `460b60e`), on 2026-12-09.
+
+1. **Read, write, flush and error semantics, with RAM and RedSea behaviour preserved.**
+   * The semantics are defined in "Block-device contract": operations, units, time bounds, errors and their `Throw` mapping, the compatibility `BlkWrite` with write-then-flush, and concurrency.
+   * The range and read-only checks are `blk::Dev::check` (`cargo test -p klib --lib blk::`, 9 tests).
+   * The GPT mount and its Rust-owned bounds are `klib::dsk::gpt_drvs_add` (`cargo test -p klib --test dsk`, 16 tests).
+   * The RAM disk and its RedSea path are unchanged:
+     * the RedSea and `.Z` tests of `klib/tests/dsk.rs` pass, including `reads_the_whole_tree`, `writes_what_the_extractor_reads` and `original_iso`;
+     * the boot drive has no bound;
+     * `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` pass under WHPX (results below).
+   * The write path, the flush path and the error mapping of a hardware device are not code yet. They arrive with the hardware dispatch and its fake-device tests ("Driver tests" under "Commands").
+2. **GPT header, range and checksum validation against malformed and truncated fixtures.** `cargo test -p klib --lib gpt::` passes 41 tests.
+   * `--list` names every fixture ID of "Fixtures". G-trunc is `g_trunc_k`, which covers every block-granular prefix of G-ok-512. G-redsea is `gpt_redsea_partition` in `klib/tests/dsk.rs`, which `redsea_extract.py` cross-checks.
+   * The parser was checked clause by clause against the archived chapter 5 text ("Specification evidence for the parser").
+   * The independent Python generator `mkgpt.py` is not written. The Rust fixtures do not depend on it.
+3. **DMA and MMIO ownership, and how driver tests are invoked, before the AHCI and NVMe consumers.**
+   * "DMA and MMIO ownership" above summarises the merged contracts of [P7-PCI-Host.md](P7-PCI-Host.md) and [P7-DMA-Integration.md](P7-DMA-Integration.md).
+   * "Commands" gives the host test commands of the drivers and of the shared helpers. In this run they passed 15 `nvme::`, 17 `ahci::`, 6 `dma::` and 19 `pci::` tests.
+   * The boot fixtures follow those commands, and every one uses an image file under QEMU.
+4. **Exact evidence and updated plan and phase documents.**
+   * This section records the evidence.
+   * [Implementation-Plan.md](Implementation-Plan.md) carries the P7-block entry.
+   * [P7-Acceptance-Matrix.md](P7-Acceptance-Matrix.md) carries the M3 status.
+
+Host gates at `4bb6b85`:
+* `cargo fmt --check`: clean.
+* `cargo clippy --all-targets -- -D warnings`: clean.
+* `cargo test`: every result line ok, including 254 `klib` unit tests and 16 `dsk` tests.
+* `cargo build --target x86_64-unknown-uefi`: builds.
+* `cargo clippy -p kernel --target x86_64-unknown-uefi -- -D warnings`: clean.
+
+Kernel gates under `TOS_QEMU_ARGS="-accel whpx"`, run one at a time on `4bb6b85`:
+* `test_kernel.py`: 15 of 15 set-ups ok, ending "kernel boot ok".
+* `test_kernel_ref.py`: "kernel matches the original: 52 facts". The only differences are the existing expected entries `cr4`, `adam.stk_size`, `task.stk_size` and `mp.count`.
+* `test_kernel_diff.py`: "kernel differential run ok: 45 programs".
+
+Mutation check of the drive bounds: each of six reverts makes the `gpt_` tests of `klib/tests/dsk.rs` fail. The reverts are:
+* the bound reset in `DrvMakeFreeSlot`;
+* the foreign-bound skip;
+* the skip loop itself;
+* the bound cleared after a refused mount;
+* the device's first letter;
+* the `BDF_INIT_IN_PROGRESS` clear.
+
+**Handed on.** These are integration work for the driver issues, not criteria of #22:
+* the hardware dispatch in `klib::dsk` behind the same checks, with the device side table of conflict 2 and `BDT_ATA` letters;
+* the narrow interrupt exclusion of conflict 1;
+* the `MemCpy`-style copy of pre-existing finding 5;
+* the write and flush fake-device tests;
+* a kernel call of `gpt_drvs_add`;
+* the virtual-disk fixture with its two-boot oracle.
+
+These belong to the first driver: NVMe (#24), then AHCI (#23). #32 provides the run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`. Installation, partition writing and NVMe boot remain separate phase-7 work. Whether the archived chapter 5 text satisfies the specification gate remains the reviewer's decision.

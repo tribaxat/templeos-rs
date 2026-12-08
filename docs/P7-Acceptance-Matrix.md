@@ -47,10 +47,10 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 |---|---|
 | Issue | [#22](https://github.com/AMisljenovic/templeos-rs/issues/22) |
 | Criteria | "Preserve existing RAM/RedSea behavior while defining read/write/flush/error semantics for disk drivers"; "Validate GPT headers, ranges and checksums against malformed and truncated image fixtures"; "Document DMA/MMIO ownership and driver test invocation before AHCI/NVMe consumers". |
-| Proof | Existing: `cargo test -p klib` (40 `gpt` fixture tests, `klib/tests/dsk.rs`), with `--list` showing every fixture ID of [P7-Block-Readiness.md](P7-Block-Readiness.md); RAM drive `B` unchanged under `test_kernel.py`. Proposed: the virtual-disk fixture of P7-Block-Readiness.md ("Proposed virtual-disk integration fixture"), which needs `mkgpt.py` (does not exist) and the hardware dispatch in `klib::dsk`. |
+| Proof | Existing: `cargo test -p klib --lib gpt::` (41 tests; `--list` shows every fixture ID of [P7-Block-Readiness.md](P7-Block-Readiness.md)), `cargo test -p klib --test dsk` (16 tests, including the GPT mount and its drive bounds), and RAM drive `B` unchanged under the three kernel gates; see "Acceptance status" in P7-Block-Readiness.md. Proposed, with the first driver: the virtual-disk fixture of P7-Block-Readiness.md ("Proposed virtual-disk integration fixture"), which needs `mkgpt.py` (does not exist) and the hardware dispatch in `klib::dsk`. |
 | QEMU devices | The M4 or M5 disk arguments with a GPT image; degraded images G-hdr-crc, G-both-crc, G-trunc, G-grown. |
 | Evidence | Serial GPT summary (disk GUID, `L`, `N`, partitions, degraded state); host comparison of `disk.img` against the independent generator; image hashes before and after. |
-| Status | Merged: readiness contract (#68), GPT parser (#71), read-only block layer and G-redsea (#72). PR open: [#81](https://github.com/AMisljenovic/templeos-rs/pull/81) at `9c6122c` (GPT RedSea mounts, never auto-format; partial, does not close #22). Not started: device side table, hardware dispatch, write/flush path. |
+| Status | Merged: readiness contract (#68), GPT parser (#71), read-only block layer and G-redsea (#72), GPT RedSea mounts with Rust-owned drive bounds that never auto-format (#81). The contract criteria of #22 are met on the host (P7-Block-Readiness.md, "Acceptance status"). Handed to the first driver (M4, then M5): device side table, hardware dispatch, write/flush path and the virtual-disk fixture. |
 
 ### M4 NVMe
 

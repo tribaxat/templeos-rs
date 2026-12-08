@@ -1414,6 +1414,32 @@ fn gpt_bound_survives_free_slot() {
         let dv = rebuild_whole(&m, bd);
         assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
         assert!(disk == before);
+        // PR81-F4: with another free slot, the mount skips the bound one and takes that.
+        (*dv).dv_signature = 0;
+        drv_make_free_slot(&m.cx, b'B').unwrap();
+        assert_eq!(gpt_drvs_add(&m.cx, bd2, &ds), Ok(1));
+        let dv2 = let2drv(&m.cx, b'B').unwrap();
+        assert_eq!(((*dv2).bd, (*dv2).drv_offset), (bd2, START as i64));
+        assert_eq!((*bd2).first_drv_let, b'B');
+        assert_eq!(((*m.cx.bounds)[0].bd, (*m.cx.bounds)[1].bd), (bd, bd2));
+        let dv = rebuild_whole(&m, bd);
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert!(disk == before);
+        // PR165-F1: with both RAM slots bound, a third RAM device does not spill into the
+        // ATA letters past B.
+        (*dv).dv_signature = 0;
+        drv_make_free_slot(&m.cx, b'B').unwrap();
+        let mut disk3 = before.clone();
+        let bd3 = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd3).RAM_dsk = disk3.as_mut_ptr();
+        (*bd3).max_blk = BLOCKS as i64 - 1;
+        (*bd3).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd3, &ds), Err(Throw::Drv));
+        assert_eq!((*bd3).first_drv_let, b'A');
+        assert!(
+            (&(*m.cx.bounds))[2..].iter().all(|b| *b == Bound::NONE),
+            "no bound past B"
+        );
     }
 
     // A degraded, read-only table: the rebuilt drive still cannot write.
