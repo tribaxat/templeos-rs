@@ -6,6 +6,7 @@
 use alloc::{vec, vec::Vec};
 
 pub mod admission;
+pub mod layout;
 
 pub const MAX_QUEUE_SIZE: usize = 256;
 /// Logical Ethernet frame bounds, excluding FCS. Short TX frames are padded to 60.
