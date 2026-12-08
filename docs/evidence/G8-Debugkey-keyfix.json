@@ -59,6 +59,34 @@
   "vm_results_sha256": "47cc9d2181e203c3280e8406b085a1110e6ac5084e54e814d6139e071725e748",
   "release_utc": "2026-12-08T18:15:57.2409834Z",
   "owned_processes_after": {"qemu": 0, "python": 0, "cargo": 0, "rustc": 0},
-  "pending": ["test_kernel.py under a separate all-lane grant", "independent exact-head review", "merge"],
-  "limits": "One canonical trial per machine before the fix, one port-only trial after it. No rate-equivalence, physical-keyboard or long-held-key claim. No new ordinary-queued-key VM fixture: preservation is established by the unchanged enqueue path and absence of FIFO/message flushes."
+  "repair1": {
+    "runtime_head": "dd22a6f42a53cbe193ba151473e41a63f0666538",
+    "source_dirty": false,
+    "gate_logs": "target/g8/repair1-99e5-1",
+    "results_sha256": "ca3478b27d9ad5d5a68eeebeba57ec1b33f6279773901b9ddf0a1a4b8e23b84d",
+    "gates": [
+      {"command": "cargo clippy --all-targets", "exit": 0},
+      {"command": "cargo clippy -p kernel --target x86_64-unknown-uefi", "exit": 0},
+      {"command": "cargo test", "exit": 0},
+      {"command": "canonical port-only trial", "exit": 0},
+      {"command": "test_kernel_ref.py", "exit": 0, "facts": 52, "port_run_id": "20261208-193025-25628-0"},
+      {"command": "test_kernel_diff.py", "exit": 0, "programs": 45, "run_id": "20261208-193043-40472-0", "qemu_exit": 1, "timed_out": false}
+    ],
+    "port": {
+      "run_id": "20261208-192939-38280-0",
+      "first_d": 0,
+      "next_calls": 1,
+      "returned": 1,
+      "preexisting_msgs": 1,
+      "command": "G8Next;",
+      "qemu_exit": 0,
+      "timed_out": false,
+      "kernel_sha256": "487125b358a2382c07617e544b84279e5f3ecc002cb16bc758b1922f74d2e813",
+      "serial_sha256": "d7baf74cabe30d0bc63c68e2766b3acc9d4a428a196c36753565acb695299a45"
+    },
+    "release_utc": "2026-12-08T18:31:26.7730702Z",
+    "owned_processes_after": {"qemu": 0, "python": 0, "cargo": 0, "rustc": 0}
+  },
+  "pending": ["test_kernel.py under a separate all-lane grant", "independent exact-head re-review", "merge"],
+  "limits": "One canonical trial per machine before the fix, one port-only trial on each tested fix head. No rate-equivalence, physical-keyboard or long-held-key claim. No new ordinary-queued-key VM fixture: preservation is established by the unchanged enqueue path and absence of FIFO/message flushes."
 }

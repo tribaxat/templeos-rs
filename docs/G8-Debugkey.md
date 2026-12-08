@@ -28,8 +28,9 @@ the reset share an interrupt-masked section, so an IRQ cannot enqueue a byte
 between those operations. The drain calls `hndlr` outside that section;
 HolyC callbacks and LED commands retain the caller's interrupt state. This
 means interrupts remain on for an IF=1 caller, but it does not enable them
-for an IF=0 caller. Debugger fault entry uses an interrupt gate and reaches
-`Dbg2` with IF cleared; callback progress in that context is not established
+for an IF=0 caller. **Known limitation L17-1:** task-level HolyC Ctrl-Alt
+callbacks run with IF=0 in debugger context, a pre-existing condition because
+debugger fault entry uses an interrupt gate. Their progress is not established
 by this scope change. The helper does not read the controller or flush the
 raw, decoded or message queues. Ordinary
 keys follow the existing `SCF_NEW_KEY` enqueue path into `scan_code_fifo`, with
@@ -50,9 +51,10 @@ BootRAM or KCfg work forms part of this fix.
 
 The fix starts at main `289f9a10b27c5ae1a32f0735aeeb0abfec73c034`, excluding the
 unpublished clock/cadence/trace work preserved on `backlog/g8-debugkey-phase-1`.
-The tested runtime head is `64e9dcd40752cb2db247433002bdd2437f1102f4`.
-The subsequent review repair narrows interrupt masking as described above;
-only formatting has run on that repair, and its runtime gates remain pending.
+The tested post-review runtime head is
+`dd22a6f42a53cbe193ba151473e41a63f0666538`. It narrows interrupt masking as
+described above. Formatting passed before that commit; the remaining granted
+checks below passed on that exact head, in order.
 All runtime records report a clean source tree and disabled trace overrides.
 
 | Granted check, in execution order | Result |
@@ -65,15 +67,20 @@ All runtime records report a clean source tree and disabled trace overrides.
 | `test_kernel_ref.py`, WHPX | Exit 0; 52 facts match |
 | `test_kernel_diff.py`, WHPX | Exit 0; 45 programs match; QEMU exit 1 is the guest halt, no timeout |
 
-The fixed port run is `20261208-191348-11728-0`; the reference gate's port run
-is `20261208-191446-3252-0`; the differential run is `20261208-191504-11152-0`.
-Raw logs and invocations remain under `target/g8/keyfix-99e5-1`, with full
+The post-review port run is `20261208-192939-38280-0`; the reference gate's port
+run is `20261208-193025-25628-0`; the differential run is
+`20261208-193043-40472-0`. The port probe reported `preexisting_msgs=1`, flushed
+before readiness by its existing `FlushMsgs`; it still recorded exactly one
+`G8Next` call and a return. Raw logs and invocations remain under
+`target/g8/repair1-99e5-1`, with full
 `run.json`, serial logs and images in each `target/runs/<id>` directory.
 The [machine-readable evidence](evidence/G8-Debugkey-keyfix.json) records the
 facts, source revisions and hashes. One own VM ran at a time with
 `CARGO_BUILD_JOBS=4`; lane 2 and CPU slot 1 were released at
-`2026-12-08T18:15:57.2409834Z`, after an audit found zero owned QEMU, Python,
+`2026-12-08T18:31:26.7730702Z`, after an audit found zero owned QEMU, Python,
 Cargo or rustc processes. The other worker's reference VM was left running.
+The earlier fix-head evidence at `64e9dcd` remains in
+`target/g8/keyfix-99e5-1` and the evidence JSON; it is separate from this repair.
 
 `test_kernel.py` is deliberately pending a separate all-lane grant. Independent
 exact-head re-review and merge are also pending. There is no fixture for the
