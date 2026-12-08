@@ -11,6 +11,7 @@ pub mod capability;
 pub mod descriptor;
 pub mod endpoint;
 pub mod extended;
+pub mod layout;
 pub mod ring;
 pub mod transfer;
 

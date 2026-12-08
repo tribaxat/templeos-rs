@@ -174,6 +174,7 @@ pub fn discover<'a>(
                 let first = data[8];
                 let count = data[9];
                 let end = u16::from(first) + u16::from(count);
+                // Name alphabet: xHCI 1.2 Table 7-7 (printed p522).
                 if !bcd(major)
                     || !bcd(minor)
                     || !name
@@ -218,7 +219,8 @@ pub fn discover<'a>(
     if protocol_count == 0 {
         return Err(Error::Unsupported);
     }
-    // Spec requires a protocol starting at port 1, but permits uncovered gaps.
+    // xHCI 1.2 section 7.2.2 notes (printed p526) require a protocol starting
+    // at port 1, while explicitly allowing uncovered gaps.
     if ports & 1 == 0 {
         return Err(Error::Invalid);
     }
