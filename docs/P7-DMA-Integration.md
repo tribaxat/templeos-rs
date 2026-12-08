@@ -88,7 +88,7 @@ Nothing after `bring_up` keeps a reference to `boot`.
 
   | Owner | Pages | What it holds |
   |---|---|---|
-  | NVMe | 72 | 70 needed: 6 queue/Identify/PRP-list pages plus 64 bounce pages, see "NVMe budget" |
+  | NVMe | 72 | 38 needed since the 128 KiB per-command limit (option A below): 6 queue/Identify/PRP-list pages plus 32 bounce pages, see "NVMe budget". The cap stays 72 until the caps change together |
   | AHCI | 72 | Proposed for #23 to confirm |
   | xHCI | 112 | Proposed for #25 to confirm. It covers rings, contexts, scratchpads and bounce buffers |
 
@@ -107,45 +107,39 @@ Nothing after `bring_up` keeps a reference to `boot`.
 * Dropping a region handle without calling `free` or `quarantine` quarantines it, so a Rust unwind or an early return cannot hand live DMA memory back. Region handles are never held across a call into HolyC, because a throw from HolyC drops Rust frames without running destructors (CLAUDE.md, "The HolyC boundary").
 * The caller's buffer is never handed to the controller. HolyC buffers may be NULL, unaligned or overlapping. The driver copies between them and its bounce pages with `MemCpy`'s `rep movsb`, after `blk::Dev::check` has validated the length.
 
-### Adding HDA and virtio-net: budget conflict (checkpoint, no cap change)
+### Adding HDA and virtio-net: the selected split (option A)
 
-Issues #27 (HDA) and #53 (virtio-net) need an `Owner` and a cap. The figures below are what each consumer needs at its largest merged profile; unmerged numbers are marked as such.
+Issues #27 (HDA) and #53 (virtio-net) need an `Owner` and a cap. With the merged per-command profiles, the needs exceeded the reservation:
 
-| Owner | Pages needed | Source | Coupling in merged code |
-|---|---|---|---|
-| NVMe | 70 | "NVMe budget" below: 6 queue/Identify/PRP-list pages plus 64 bounce pages for `klib::nvme::MAX_TRANSFER` = 256 KiB | Cap 72 |
-| AHCI | 65 | [P7-AHCI-Host.md](P7-AHCI-Host.md), "Copied DMA layout": 1 metadata page plus 64 bounce pages for the 256 KiB profile | `klib/src/ahci.rs` tests allocate a 72-page run (`PortDma::pages(71 * 4096)`, `PAGES - 72`) |
-| xHCI | ≤ 112 | [P7-USB-Capabilities.md](P7-USB-Capabilities.md): `admit` refuses peak plans above 112 pages. Unmerged PR145 measures 7–60 infrastructure pages, with payload pages separate | `klib::usb::capability::DMA_PAGE_CAP = 112`, tested at exactly 112 |
-| HDA | 48 | [P7-Audio-Integration.md](P7-Audio-Integration.md), "HDA-specific DMA accounting": 1 control page (CORB, RIRB, 64-entry BDL) plus 47 PCM pages for `MAX_TONE_MS` = 1000 at 48 kHz, 16-bit stereo (192,000 bytes) | None; no `Owner` |
-| virtio-net | 195 (256 entries) or 25 (32 entries, unmerged PR144 proposal) | [AD13-Net-Device.md](AD13-Net-Device.md): `Queue::new` accepts 1–256 entries. PR144 measures 195 pages at 256 entries and 25 at 32, and proposes a 32-page cap | None; no `Owner` |
-
-With virtio-net at its 32-entry proposal, the needs total 70 + 65 + 112 + 48 + 25 = **320 pages, 64 more than the 256-page reservation**. At 256 entries virtio-net alone needs 195. So no split of 256 pages keeps every merged profile:
-
-* Lowering NVMe below 70 or AHCI below 65 removes part of their 256 KiB bounce buffer.
-* Lowering xHCI below 112 refuses plans that `DMA_PAGE_CAP` admits today.
-* Lowering HDA below 48 refuses the merged 1 s tone.
-
-Each of these is a support reduction that only the owning issue may choose. This checkpoint therefore leaves `klib::dma` unchanged: three owners, caps 72/72/112.
-
-**Bounded choices that would close the gap** (arithmetic only, none chosen):
-
-| Choice | Owner decides | Pages saved |
+| Owner | Before | Source |
 |---|---|---|
-| A. NVMe `MAX_TRANSFER` 256 → 128 KiB: 6 + 32 = 38 pages, cap 38 | #24 | 34 from cap 72 |
-| A. AHCI transfer profile 256 → 128 KiB: 1 + 32 = 33 pages, cap 33 | #23 (`ahci.rs` tests change) | 39 from cap 72 |
-| B. xHCI ceiling lower than 112 | #25 (`DMA_PAGE_CAP` and its tests change) | 112 − new ceiling |
-| C. HDA `MAX_TONE_MS` 1000 → 500: 1 + 24 = 25 pages (96,000 PCM bytes) | #27 (decision 13 records the 1 s bound) | 23 |
-| D. virtio-net bounded to 32 entries, cap 25 rather than the proposed 32 | #53 | 7 against the 32-page proposal |
+| NVMe | 70 | 6 queue/Identify/PRP-list pages plus 64 bounce pages for a 256 KiB command |
+| AHCI | 65 | [P7-AHCI-Host.md](P7-AHCI-Host.md), "Copied DMA layout": 1 metadata page plus 64 bounce pages for the 256 KiB profile. `klib/src/ahci.rs` tests allocate a 72-page run |
+| xHCI | ≤ 112 | [P7-USB-Capabilities.md](P7-USB-Capabilities.md): `admit` refuses peak plans above `klib::usb::capability::DMA_PAGE_CAP` = 112 |
+| HDA | 48 | [P7-Audio-Integration.md](P7-Audio-Integration.md), "HDA-specific DMA accounting": 1 control page (CORB, RIRB, 64-entry BDL) plus 47 PCM pages for `MAX_TONE_MS` = 1000 at 48 kHz, 16-bit stereo (192,000 bytes) |
+| virtio-net | 25 at 32 entries | Unmerged PR144 measures 25 pages for two 32-entry queues (195 at 256 entries) |
+| **Total** | **320** | 64 pages over the 256-page reservation |
 
-Choice A alone gives 38 + 33 + 112 + 48 + 25 = 256 exactly: HDA keeps its 1 s tone, xHCI keeps 112, and virtio-net is bounded to 32 entries, with no spare page in any cap. A only lowers throughput, not function: the block contract already splits every request at the controller limit and bounces it through driver memory (P7-Block-Readiness.md, "Operations"). With caps equal to needs, an owner that quarantines pages cannot initialise again in the same boot. That fails closed, as "Allocation, ownership and budget" requires.
+The coordinator selected **option A** over the alternatives: a lower xHCI ceiling, a 500 ms HDA tone, or a smaller network cap.
 
-Once the owners agree on a set of choices, the change here is small. Add `Owner::Hda` and `Owner::Net`, set the five caps to the agreed figures with a total of 256, and extend the host tests:
+* NVMe and AHCI each move at most **128 KiB per command**, with a bounce buffer of that size. A larger logical request is still served in full: the block contract splits every request at the controller limit and copies it through driver memory (P7-Block-Readiness.md, "Operations"). Only the number of commands per request grows. Function is unchanged.
+* The future caps are **NVMe 38, AHCI 33, xHCI 112, HDA 48, network 25**: 256 pages, the fixed 1 MiB. Every owner's merged profile fits, with no spare page in any cap. An owner that quarantines pages therefore cannot initialise again in the same boot, which fails closed as "Allocation, ownership and budget" requires.
+* HDA keeps the 1 s tone and xHCI keeps 112 pages.
+* The network figure is provisional: the 32-entry, 25-page profile comes from PR144, which is not merged. Merged `klib::virtio_net::Queue::new` still accepts up to 256 entries, so a network driver must bound its queues to 32 entries before it can use this cap.
 
-* each owner's cap;
-* a full pool;
-* isolation between owners;
-* quarantine counted against the cap;
-* fragmentation.
+| Owner | Future cap | Status |
+|---|---|---|
+| NVMe | 38 | Implemented: `klib::nvme::MAX_TRANSFER` = 128 KiB (`MAX_MDTS` = 5) |
+| AHCI | 33 | Pending #23: its transfer profile and the `ahci.rs` cap-derived tests |
+| xHCI | 112 | Unchanged |
+| HDA | 48 | Needs `Owner::Hda` |
+| network | 25 | Needs `Owner::Net` and the merged 32-entry bound |
+
+**`klib::dma` is not changed yet:** it still has three owners with caps 72/72/112. Shrinking AHCI's cap now would break the AHCI tests that #23 is reworking, so the cap change follows the merge of #23's compatibility PR. That change then:
+
+* adds `Owner::Hda` and `Owner::Net`;
+* sets the five caps above;
+* extends the host tests for each cap, a full pool, isolation between owners, quarantine counted against the cap, and fragmentation.
 
 ### Coherence and ordering
 
@@ -339,7 +333,7 @@ The diffs below are the original proposal.
 7. **Enable.** Write `CC_ENABLE` and wait for `RDY`=1 within `ready_ms`. `CFS`, a deadline or a clock fault now leaves the controller in the `EN`=1, `RDY`=0 state, where clearing `EN` is undefined. So the driver does not write `EN`=0. It clears bus mastering, quarantines both pages, and marks the device `Offline`.
 8. **Identify.** `dma::alloc(Nvme, 1)` gives one page, used once for `Sqe::identify(.., CNS_CONTROLLER, ..)` and then for namespace 1 with `CNS_NAMESPACE`. Each command goes through `Queue::submit`, the publication order and the doorbell, then polls `Queue::complete` under "Waits". The pages are parsed with `identify_ctrl` and `identify_ns`.
 9. **I/O queues.** Two more pages. `Sqe::create_cq(.., qid 1, ..)` first, then `Sqe::create_sq(.., qid 1, .., cqid 1, ..)`.
-10. **Data path.** One PRP-list page and 64 bounce pages. Each request is checked with `Ns::dev(..).check`, split with `chunks(lba, count, ns.max_blocks(&ctrl))`, and turned into `prp(bounce, len, list_page)` and `Sqe::rw`. One command is outstanding at a time. `flush` sends `Sqe::flush` only when `ctrl.volatile_cache` is set.
+10. **Data path.** One PRP-list page and 32 bounce pages. Each request is checked with `Ns::dev(..).check`, split with `chunks(lba, count, ns.max_blocks(&ctrl))`, and turned into `prp(bounce, len, list_page)` and `Sqe::rw`. One command is outstanding at a time. `flush` sends `Sqe::flush` only when `ctrl.volatile_cache` is set.
 11. **Failure while running.** A command error, deadline or `Protocol` result with the controller at `EN`=1, `RDY`=1 leads to the stop transition: write `EN`=0, then observe `RDY`=0.
     * On success, the regions may be freed, and the driver may re-initialise once from step 5, reusing the same regions.
     * Any other ending clears bus mastering, quarantines every NVMe region, and marks the device `Offline`.
@@ -351,9 +345,9 @@ The diffs below are the original proposal.
 | Admin SQ (64 × 64 B) and admin CQ (64 × 16 B) | 2 |
 | Identify | 1 |
 | I/O SQ and I/O CQ | 2 |
-| PRP list (at most 63 entries for 256 KiB) | 1 |
-| Bounce buffer (`klib::nvme::MAX_TRANSFER`) | 64 |
-| **Total** | **70**, within the 72-page cap |
+| PRP list (at most 31 entries for 128 KiB) | 1 |
+| Bounce buffer (`klib::nvme::MAX_TRANSFER`, 128 KiB) | 32 |
+| **Total** | **38**, the future NVMe cap; within today's 72 |
 
 ## NVMe QEMU fixture and oracles (proposed, unrun)
 
@@ -405,9 +399,9 @@ TOS_QEMU_ARGS="-accel whpx -drive if=none,id=nvm0,format=raw,cache=writeback,fil
 | Step | Expected log and host check |
 |---|---|
 | No admission route | `nvme: refused, firmware quiescence unproven`. No `claim`, no BAR probe, no MMIO. The compatibility gates are unchanged. |
-| Init | `nvme: bdf=…` with the snapshot Command, BAR0 base and size; `cmd mse=1 bme=0` after `enable_decode`; the initial `CC.EN`/`CSTS` state and the action taken; `vs=1.4`; `mqes=2047 to=15 dstrd=0` and the raw `CAP`; `sn=p7nvme0`; `mdts=7 max=262144`; `nn=256 vwc=1`; `ns1 blocks=131072 blk=512`. No `Offline` line. |
-| Read | CRC32 of LBAs 0–1099, read as three commands (512, 512 and 76 blocks), equals the generator's value for A. A read at LBA 131071 with count 2 gives `OutOfRange` and no command is submitted. |
-| Write and flush | Pattern B(i), A with `"P7NW"`, is written to LBAs 4096–4695 (600 blocks, two commands). Then a Flush command is sent and completes: `flush ok (command)`. The run ends with `Reboot;`. |
+| Init | `nvme: bdf=…` with the snapshot Command, BAR0 base and size; `cmd mse=1 bme=0` after `enable_decode`; the initial `CC.EN`/`CSTS` state and the action taken; `vs=1.4`; `mqes=2047 to=15 dstrd=0` and the raw `CAP`; `sn=p7nvme0`; `mdts=7 max=131072`; `nn=256 vwc=1`; `ns1 blocks=131072 blk=512`. No `Offline` line. |
+| Read | CRC32 of LBAs 0–1099, read as five commands (4 × 256 and 76 blocks), equals the generator's value for A. A read at LBA 131071 with count 2 gives `OutOfRange` and no command is submitted. |
+| Write and flush | Pattern B(i), A with `"P7NW"`, is written to LBAs 4096–4695 (600 blocks, three commands: 256, 256 and 88). Then a Flush command is sent and completes: `flush ok (command)`. The run ends with `Reboot;`. |
 | Host check | In `disk.img`, LBAs 4096–4695 hold B. Every other byte equals the generator's A, checked by CRC32 of `[0, 4096)` and `[4696, N)`. |
 | Reboot | A second `run_kernel.py` run on the same `disk.img` reads LBAs 4096–4695, and their CRC32 equals B's. |
 | `write-cache=off` | Identify still reports `vwc=1`, so the Flush command is still sent: `flush ok (command)`. The persistence check still passes. This variant shows that flush is harmless with the backend cache disabled. It does not exercise a controller without `VWC`. |
