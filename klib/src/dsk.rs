@@ -210,8 +210,20 @@ pub unsafe fn drv_chk(dv: *mut CDrv) -> Result<*mut CDrv, Throw> {
     Ok(dv)
 }
 
-/// `BlkDevInit` (DskBlkDev.HC:34), the `BDT_RAM` case. False for the other types.
+/// `BlkDevInit` (DskBlkDev.HC:34), the `BDT_RAM` case. False for the other types. Not in
+/// the original: a failed init clears `BDF_INIT_IN_PROGRESS` too.
 pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
+    // SAFETY: see the module.
+    unsafe {
+        let r = blk_dev_init_ram(cx, bd);
+        if r.is_err() {
+            (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
+        }
+        r
+    }
+}
+
+unsafe fn blk_dev_init_ram(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
     // SAFETY: see the module.
     unsafe {
         let dv = let2drv(cx, (*bd).first_drv_let)?;
@@ -234,10 +246,7 @@ pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
                 None => (*dv).size = (*bd).max_blk + 1 - (*bd).drv_offset,
             }
             if red_sea_validate(cx, (*bd).first_drv_let)? {
-                if let Err(e) = red_sea_init(cx, dv) {
-                    (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
-                    return Err(e);
-                }
+                red_sea_init(cx, dv)?;
             } else if !fresh
                 && (*bd).max_blk >= 0
                 && crate::gpt::claimed(core::slice::from_raw_parts(
@@ -249,7 +258,6 @@ pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
                 // formatted as one drive here, even after HolyC code clears
                 // `BDF_INITIALIZED` (Adam/ABlkDev/DskPrt.HC:155).
                 ((*dv).drv_offset, (*dv).size) = (offset, size);
-                (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
                 return Err(Throw::BlkDev);
             } else {
                 red_sea_fmt(cx, (*bd).first_drv_let, true)?;
