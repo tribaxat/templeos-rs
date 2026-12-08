@@ -108,7 +108,7 @@ Our copies live in `patches/` and `tools/scripts/mkimage.py` lays them over the 
 
 | File | Change |
 |---|---|
-| `Kernel/KernelUEFI.HH` (new) | Declares `FBUpdate`, `FBPaletteSet` and `FBPaletteGet`, the kernel functions the patches below call, and `PowerOff` (decision I37). The kernel compiles it after the five headers |
+| `Kernel/KernelUEFI.HH` (new) | Declares `FBUpdate`, `FBPaletteSet` and `FBPaletteGet`, the kernel functions the patches below call, and `PowerOff` (decision I38). The kernel compiles it after the five headers |
 | `StartOS.HC` | Lines 1-12 removed: the kernel compiles `Option` and the five headers, and our header, before it runs this file |
 | `Adam/Gr/GrScrn.HC` | `GrUpdateVGAGraphics` calls `FBUpdate` with the planes (or the zoomed planes) instead of writing the VGA planes |
 | `Adam/Gr/GrPalette.HC` | `GrPaletteIndicesSet` does nothing; `GrPaletteColorSet` and `GrPaletteColorGet` call `FBPaletteSet` and `FBPaletteGet` instead of the DAC ports |

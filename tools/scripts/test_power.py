@@ -1,4 +1,4 @@
-"""Reset and power-off of the Rust kernel under QEMU (issue #28, decision I37).
+"""Reset and power-off of the Rust kernel under QEMU (issue #28, decision I38).
 
 Usage: py -I tools/scripts/test_power.py
 

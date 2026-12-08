@@ -40,7 +40,7 @@ TempleOS 5.03 is an x86-64 long-mode system that needs a BIOS-era PC around the 
 | 17 | i8042 PS/2 controller at ports 0x60/0x64 for keyboard and mouse. `KbdInit` never writes the controller's configuration byte: the interrupt enable and the translation to scan code set 1 are what the BIOS left | `Kernel/SerialDev/Keyboard.HC:372-387`, `Mouse.HC:294-311` | xHCI with USB HID; PS/2 kept as fallback. The Rust kernel writes the configuration byte itself and takes IRQ 1 through the IOAPIC |
 | 18 | PC speaker on PIT channel 2 and port 0x61 | `KMisc.HC:61-78`, `:179-204` | Square wave through Intel HD Audio |
 | 19 | CMOS clock at ports 0x70/0x71 | `Kernel/KDate.HC:145-170` | CMOS, with time read from UEFI as fallback |
-| 20 | Reset through port 0x92 and the CMOS shutdown byte | `KMain.HC:122-133` | ACPI reset register, then the i8042 reset command, then a triple fault; power-off through ACPI S5 (decision I37) |
+| 20 | Reset through port 0x92 and the CMOS shutdown byte | `KMain.HC:122-133` | ACPI reset register, then the i8042 reset command, then a triple fault; power-off through ACPI S5 (decision I38) |
 
 ## Storage
 
