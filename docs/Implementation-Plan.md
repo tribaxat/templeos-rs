@@ -140,6 +140,8 @@ P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has
 
 P7-usb ([issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25)) has a proposed [USB readiness contract and fixture](P7-USB-Readiness.md). The prerequisite review, harness coordination and implementation gates remain open; no driver or phase acceptance is complete.
 
+P7-nvme ([issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24)) has its [host-tested register, queue, Identify and PRP logic](P7-NVMe-Host-Logic.md) in `klib::nvme`. The kernel driver, QEMU initialization and the read, write, flush and persistence tests are not done.
+
 | Phase | Work | Done when |
 |---|---|---|
 | 6 Multicore | Start cores listed in the MADT, Seth tasks, multicore jobs, tick forwarding | `Demo/MultiCore/*` run |
