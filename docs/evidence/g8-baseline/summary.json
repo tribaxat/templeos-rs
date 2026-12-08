@@ -1,0 +1,380 @@
+{
+  "issue": "https://github.com/AMisljenovic/templeos-rs/issues/13",
+  "execution_model": "codex/gpt-6.1-sol high; earlier preparation was Astra medium, no VM results",
+  "runtime_head": "ec8b3f95d8046c36ab88478617146c0f01683eb1",
+  "publication_base": "8bee0e3f8f020e94b572f6ee6a939d98155c543c",
+  "runtime_change_since_tested_head": "None: klib/src/kbd.rs addition is cfg(test); remaining changes are docs/probes/test_debugkey.py",
+  "config": "debug/dev-guest-events, KERNEL_TRACE=1, WHPX1024MiB/smp1, CARGO_BUILD_JOBS=4, TOS_RUNS_KEEP=1000000",
+  "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+  "raw_counts": {
+    "ran": 141,
+    "stalled": 4,
+    "skipped on one core": 5,
+    "not reached": 21
+  },
+  "strict_counts": {
+    "ran": 133,
+    "failure: diagnostic": 9,
+    "skipped on one core": 5,
+    "stalled": 3,
+    "not reached": 21
+  },
+  "coverage": {
+    "primary_total": 171,
+    "primary_entries_reached": 150,
+    "union_entries_reached": 155,
+    "remaining_not_reached": [
+      "FileRead",
+      "MemBIOSRep",
+      "MemPageRep",
+      "MemRep",
+      "ZipRep",
+      "ProfRep",
+      "HeapLogSizeRep",
+      "CPURep",
+      "DskChk",
+      "DrvView",
+      "DskView",
+      "ATARep",
+      "HashDepthRep",
+      "Who",
+      "DrvRep",
+      "TaskRep"
+    ]
+  },
+  "chunks": [
+    {
+      "chunk": 0,
+      "run_id": "20261208-103030-30500-0",
+      "count": 26,
+      "raw": {
+        "ran": 26
+      },
+      "strict": {
+        "ran": 24,
+        "failure: diagnostic": 2
+      },
+      "timeout": 1980,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T10:33:13.686864",
+        "seconds": 163.2,
+        "serial_bytes": 62361,
+        "serial_sha256": "eb9d75c80fae0580b72b2e3bc00f4bff52cb186aee2eb29e49951fb2d9d18d5a"
+      }
+    },
+    {
+      "chunk": 1,
+      "run_id": "20261208-102708-30500-0",
+      "count": 26,
+      "raw": {
+        "ran": 21,
+        "skipped on one core": 5
+      },
+      "strict": {
+        "ran": 21,
+        "skipped on one core": 5
+      },
+      "timeout": 864,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T10:28:41.485919",
+        "seconds": 93.0,
+        "serial_bytes": 48966,
+        "serial_sha256": "1aadc1ce78a1e90768974c53c859d19c5abf296b48035b373f879f67b96e58e6"
+      }
+    },
+    {
+      "chunk": 2,
+      "run_id": "20261208-103313-30500-0",
+      "count": 26,
+      "raw": {
+        "ran": 25,
+        "stalled": 1
+      },
+      "strict": {
+        "ran": 24,
+        "failure: diagnostic": 1,
+        "stalled": 1
+      },
+      "timeout": 1422,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": true,
+        "keys_typed": true,
+        "ended": "2026-12-08T10:56:58.256530",
+        "seconds": 1424.5,
+        "serial_bytes": 51083,
+        "serial_sha256": "7704b34227ad9c44579f988de3fd5b50188fee239ec6286b3f0c27f9b86c5576"
+      }
+    },
+    {
+      "chunk": 3,
+      "run_id": "20261208-102841-30500-0",
+      "count": 26,
+      "raw": {
+        "ran": 26
+      },
+      "strict": {
+        "ran": 25,
+        "failure: diagnostic": 1
+      },
+      "timeout": 1074,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T10:30:30.493276",
+        "seconds": 109.0,
+        "serial_bytes": 50923,
+        "serial_sha256": "1c800f327043a426737a43c5ac27b4870ff6119248d78d1851fbeebaa638d901"
+      }
+    },
+    {
+      "chunk": 4,
+      "run_id": "20261208-105658-30500-0",
+      "count": 26,
+      "raw": {
+        "ran": 19,
+        "stalled": 1,
+        "not reached": 6
+      },
+      "strict": {
+        "ran": 17,
+        "failure: diagnostic": 2,
+        "stalled": 1,
+        "not reached": 6
+      },
+      "timeout": 1138,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": true,
+        "keys_typed": true,
+        "ended": "2026-12-08T11:15:58.695570",
+        "seconds": 1140.4,
+        "serial_bytes": 50148,
+        "serial_sha256": "a9ba0f4e001eeb4a9ae3ba20696878b4b37eda752cab483df09480814d40e7db"
+      }
+    },
+    {
+      "chunk": 5,
+      "run_id": "20261208-100358-30500-0",
+      "count": 40,
+      "raw": {
+        "ran": 24,
+        "stalled": 1,
+        "not reached": 15
+      },
+      "strict": {
+        "ran": 22,
+        "failure: diagnostic": 2,
+        "stalled": 1,
+        "not reached": 15
+      },
+      "timeout": 1374,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": true,
+        "keys_typed": true,
+        "ended": "2026-12-08T10:27:08.457887",
+        "seconds": 1390.3,
+        "serial_bytes": 49537,
+        "serial_sha256": "4340a234d72b006f489f4047add5bbfe4125c177067b04c7d5ee37b135387467"
+      }
+    },
+    {
+      "chunk": 6,
+      "run_id": "20261208-111558-30500-0",
+      "count": 1,
+      "raw": {
+        "stalled": 1
+      },
+      "strict": {
+        "failure: diagnostic": 1
+      },
+      "timeout": 914,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": true,
+        "keys_typed": true,
+        "ended": "2026-12-08T11:31:15.262934",
+        "seconds": 916.5,
+        "serial_bytes": 44413,
+        "serial_sha256": "a70aaa3ba40c39b984fa01e096611c76690031032576ed5411361183fb90b79b"
+      }
+    }
+  ],
+  "host_test_counts": {
+    "cargo-test": 307,
+    "cargo-test-rebased": 308
+  },
+  "integration": [
+    {
+      "command": "py -I tools/scripts/test_kernel_ref.py",
+      "started_utc": "2026-12-08T11:09:30.488116+00:00",
+      "ended_utc": "2026-12-08T11:10:00.707893+00:00",
+      "exit_code": 0,
+      "error": null,
+      "qemu_args": "-accel whpx -m 1024 -smp 1",
+      "runs": [
+        "20261208-120942-39792-0"
+      ]
+    },
+    {
+      "command": "py -I tools/scripts/test_kernel_diff.py",
+      "started_utc": "2026-12-08T11:10:00.708430+00:00",
+      "ended_utc": "2026-12-08T11:10:34.440545+00:00",
+      "exit_code": 0,
+      "error": null,
+      "qemu_args": "-accel whpx -m 1024 -smp 1",
+      "runs": [
+        "20261208-121000-39792-0"
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "name": "AsmHelloWorld",
+      "reference": "target/reference-suite/shots/chunk5/033-AsmHelloWorld.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/000-AsmHelloWorld.ppm",
+      "reference_sha256": "48112c7e1583b506c3c25ed0f37124f19d6a35d0b9f16e8ed910e460eb24658e",
+      "port_sha256": "83586f53425a6f0e3fcf71868c9768e6c7e3630d5afebf971a83ee5596b354a1",
+      "panel": "target/g8-baseline/comparison-panels/AsmHelloWorld.png",
+      "panel_sha256": "47ea62cefbea34dd3e4ae6cfdb103de4575176c3a13e7c20ddf8650b671a27da",
+      "reference_scope": "completed original suite chunk5",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible output matches: ten Hello World lines with0A down to01; no extra ans with exact suite command.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "AsmAndC1",
+      "reference": "target/g8-baseline/focused/reference/shots/001-AsmAndC1.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/001-AsmAndC1.ppm",
+      "reference_sha256": "e834579dd09988a94a2d0933842ed03e17fb9648673dc2ee8325cf6e16289bf7",
+      "port_sha256": "70ed9de8d118bf78d04a9a09c97d45ad57edd9c10ec4d18d7666d7aefea0ebd6",
+      "panel": "target/g8-baseline/comparison-panels/AsmAndC1.png",
+      "panel_sha256": "7117b3b6c4fb533644ae1804f7515ff41d814ab7d8a4eab9a9a13d9e45c21e38",
+      "reference_scope": "focused partial capture, same input,3-second pause",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible output matches: input2 and final Beeps:2.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "AsmAndC2",
+      "reference": "target/g8-baseline/focused/reference/shots/002-AsmAndC2.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/002-AsmAndC2.ppm",
+      "reference_sha256": "3ff3bc2665b2a2bcba78acf5eae4ffddb803bf192fe336000e0fa448d43129ea",
+      "port_sha256": "1ad06d381f484408ad08aa499203342b7dfcd94cd19628e6f79f602e1ec8b2bb",
+      "panel": "target/g8-baseline/comparison-panels/AsmAndC2.png",
+      "panel_sha256": "15e6809e377f48289be645162972c813c0fdd343ea7fd2daaaff839f403892a4",
+      "reference_scope": "focused partial capture, same input,3-second pause",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible difference: prompt/input2 and displayed Jiffies value match; original LIST assembler listing is absent from port. No visual-equivalence pass claimed.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "AsmAndC3",
+      "reference": "target/reference-suite/shots/chunk5/039-AsmAndC3.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/003-AsmAndC3.ppm",
+      "reference_sha256": "bc15f7d775d5b0f7946cee00f6172e740abc664eb3bdfd5df6dadd633e695ecb",
+      "port_sha256": "86333731ec6e5a30ad47beebae1f5a1cf74c527b07fb995ffcbaeec5480811af",
+      "panel": "target/g8-baseline/comparison-panels/AsmAndC3.png",
+      "panel_sha256": "c9d53c40617175abc3edcf662f5a5b589e8818bfb3825c0758b8bc06875dda0f",
+      "reference_scope": "completed original suite chunk5",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible output matches: three Meaning of life:42 lines.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "MulByHand",
+      "reference": "target/reference-suite/shots/chunk5/041-MulByHand.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/004-MulByHand.ppm",
+      "reference_sha256": "fdb3aeaef4564f1fe543dde1190111d927c7d2e6500f20dc71415ed026f0644d",
+      "port_sha256": "d6dd10f2368042d906612a5aa1f8f18149758c617fda69388825c348d192ebb1",
+      "panel": "target/g8-baseline/comparison-panels/MulByHand.png",
+      "panel_sha256": "9c2c39ef3c0e78772db3a404ca695a8869779c5c464538693759b1eaab3ed234",
+      "reference_scope": "completed original suite chunk5",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible output matches: small products E and3E8, displayed128-bit product and original source's printed input-label typo.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "DivByHand",
+      "reference": "target/reference-suite/shots/chunk5/043-DivByHand.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/005-DivByHand.ppm",
+      "reference_sha256": "53e17c94ed1049f877d56f5fb8f42402d1a17c5131d61fb69c27483caa79e518",
+      "port_sha256": "7c11269c451b2982b096f9f1f8c4821c4d78b280333baadf45f8bf3f885c2d53",
+      "panel": "target/g8-baseline/comparison-panels/DivByHand.png",
+      "panel_sha256": "2b6e8198d1dc98b94074cd4c9d2fc76eee6afb35807865dcd5368448d47de462",
+      "reference_scope": "completed original suite chunk5",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible output matches:123456/10=12345.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "BuzzFizz",
+      "reference": "target/reference-suite/shots/chunk5/045-BuzzFizz.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/006-BuzzFizz.ppm",
+      "reference_sha256": "f8cc0f98b8ca81678696d37f65d094260261596fa833c46de4048cec080fbdfa",
+      "port_sha256": "51344d7d199463040b5af89b05ac483a66be099f21adf529d347ea4b8ad5f131",
+      "panel": "target/g8-baseline/comparison-panels/BuzzFizz.png",
+      "panel_sha256": "aebbd292fdaca16043d27c95023f4451c81257cdd50a6454f1e7513ff8974cb9",
+      "reference_scope": "completed original suite chunk5",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible tail matches, including FIZZ/BUZZ placement and final64 hex. Entire100-row sequence not separately asserted.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    },
+    {
+      "name": "PutDec",
+      "reference": "target/reference-suite/shots/chunk5/047-PutDec.ppm",
+      "port": "target/g8-baseline/focused-suite-inputs/kernel/shots/007-PutDec.ppm",
+      "reference_sha256": "654854fdd9eed0db7ace9c54319d2f9b791e6d2e1cac36e300fa5abe993d4bd3",
+      "port_sha256": "9ba7dccc5b95462d85166d1146ba142320c43ff3e82348fb2e37e77d95d26271",
+      "panel": "target/g8-baseline/comparison-panels/PutDec.png",
+      "panel_sha256": "71ca8d917c48feb802ed2eb1d72ef88a72a7d4dc8a68b7e1e1471f7df33fb27f",
+      "reference_scope": "completed original suite chunk5",
+      "transform": "Original640x480 unchanged; port1280x800 cropped to its640x480 compatibility viewport at320,160; labels added separately",
+      "visual_verdict": "Visible output matches:122333221.",
+      "reviewed_utc": "2026-12-08T11:09:40Z"
+    }
+  ],
+  "visual_review": {
+    "reviewed_utc": "2026-12-08T11:09:40Z",
+    "reviewer": "Codex gpt-6.1-sol high; direct view_image review of all four final comparison pages",
+    "scope": "Visible program output in eight paired captures. Six noninteractive child commands include the stock Sleep(750); AsmAndC1/2 receive 2+Enter. Port adds a3000ms parent visibility pause. Original interactive frames are from the partial focused reference attempt; other six are from completed original chunk5.",
+    "limitations": "No pixel-equality claim or audio verification. Desktop borders, drive letters, addresses and elapsed-time displays differ. BuzzFizz comparison covers the visible tail, not an independent assertion of all100 rows. The full171-entry visual closure is not certified.",
+    "corrected_fixture_finding": "Initial focused wrapper omitted child Sleep(750) for six TSFile cases. Both OSes can then print ans= after Call-based demos. Initial captures retained as a different command variant; exact-suite-input port captures were retaken. No extra-ans port regression is claimed.",
+    "entries": {
+      "AsmHelloWorld": "Visible output matches: ten Hello World lines with0A down to01; no extra ans with exact suite command.",
+      "AsmAndC1": "Visible output matches: input2 and final Beeps:2.",
+      "AsmAndC2": "Visible difference: prompt/input2 and displayed Jiffies value match; original LIST assembler listing is absent from port. No visual-equivalence pass claimed.",
+      "AsmAndC3": "Visible output matches: three Meaning of life:42 lines.",
+      "MulByHand": "Visible output matches: small products E and3E8, displayed128-bit product and original source's printed input-label typo.",
+      "DivByHand": "Visible output matches:123456/10=12345.",
+      "BuzzFizz": "Visible tail matches, including FIZZ/BUZZ placement and final64 hex. Entire100-row sequence not separately asserted.",
+      "PutDec": "Visible output matches:122333221."
+    }
+  },
+  "fixture_snapshot": {
+    "scope": "Fresh focused boot after primary suite; not entry-time guard instrumentation",
+    "kernel": "mp=1 heap=0 bible=1 root_writable=1 home_writable=1",
+    "reference": "mp=1 heap=0 bible=1 root_writable=1005067940 home_writable=1005067940",
+    "writable_contract": "Original DrvIsWritable returns CBlkDev*; nonzero means writable (Kernel/BlkDev/DskDrv.HC:206; Kernel/KernelC.HH:297). Numeric pointer identity is not compared with port boolean1.",
+    "logs": [
+      "target/g8-baseline/focused-suite-inputs/kernel/serial.log",
+      "target/g8-baseline/focused/reference/shots/001-AsmAndC1.ppm"
+    ]
+  },
+  "lane_release": {
+    "utc": "2026-12-08T11:16:28.2985103Z",
+    "own_qemu": 0,
+    "global_qemu": 0,
+    "global_cargo_rustc": 0
+  },
+  "pending": "Full test_kernel.py requires explicit exclusive both-lane admission after #16 Bundle T; not run. Resolve diagnostics/stalls, exercise16 unreached entries and full visual/guard coverage before I31/G8 acceptance. No phase completion.",
+  "archive_contract": "Paths inside raw-evidence.zip preserve worktree-relative names. Retained raw logs/PPMs are byte-preserved; binary disks/ISO/firmware/kernel excluded. Kernel run images/variables, input ISO/tree and reference base remain local; stock tos_ref removed ephemeral process files. Chunk5 ISO/debugcon copied before deletion; focused reference ephemeral disk/debugcon not separately preserved. All included artifact hashes are in artifact-manifest.json inside ZIP. SHA256SUMS authenticates published files."
+}

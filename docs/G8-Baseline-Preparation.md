@@ -1,6 +1,8 @@
 # G8 baseline preparation
 
-Preparation for [issue #13](https://github.com/AMisljenovic/templeos-rs/issues/13), inspected 2026-12-08. **No VM was booted and no fresh suite, assembly, screenshot, or integration result is claimed here.** This document is an execution inventory and evidence checklist, not G8 completion.
+Preparation for [issue #13](https://github.com/AMisljenovic/templeos-rs/issues/13), inspected 2026-12-08. **This preparation ran no VM and claims no execution result.** The later [2026-12-08 baseline](G8-Baseline-Results.md) records actual execution after #32/#15 integration, failures and remaining acceptance. This document preserves the original inventory and historical dependency checkpoint, not G8 completion.
+
+Execution note: the old #32 hold and runner descriptions below describe the preparation revision. The merged isolation contract was subsequently used in a private worktree. While sharing two VM lanes, never run the reference CLI shown below: it starts all seven chunks concurrently. The baseline instead invokes unchanged `chunks()`/`with_shots()` and `tos_ref.run` sequentially through a task-local driver.
 
 ## Provenance and dependency checkpoint
 
