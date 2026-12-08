@@ -275,10 +275,19 @@ mod tests {
 
     #[test]
     fn control_golden_wire_bytes() {
-        let fields = Setup { request_type: 0x40, request: 0x12, value: 0x3456,
-            index: 0x789a, length: 0 };
-        assert_eq!(ControlTransfer::new(fields, None).unwrap().trbs()[0].encode(),
-            [0x40,0x12,0x56,0x34,0x9a,0x78,0,0, 8,0,0,0, 0x40,8,0,0]);
+        let fields = Setup {
+            request_type: 0x40,
+            request: 0x12,
+            value: 0x3456,
+            index: 0x789a,
+            length: 0,
+        };
+        assert_eq!(
+            ControlTransfer::new(fields, None).unwrap().trbs()[0].encode(),
+            [
+                0x40, 0x12, 0x56, 0x34, 0x9a, 0x78, 0, 0, 8, 0, 0, 0, 0x40, 8, 0, 0
+            ]
+        );
         let input = ControlTransfer::new(setup(18, true), Some(buffer(18, Direction::In))).unwrap();
         assert_eq!(
             input.trbs()[0].encode(),
@@ -373,9 +382,16 @@ mod tests {
         let mut ring = ProducerRing::new(1, 0x10000, 16, RingKind::Transfer).unwrap();
         let ep = Endpoint::control(1, 1);
         // Maximum supported payload may start at a byte boundary if it fits the window.
-        assert!(ControlTransfer::new(setup(4096, true), Some(DataBuffer {
-            address: 0x20001, ..buffer(4096, Direction::In)
-        })).is_ok());
+        assert!(
+            ControlTransfer::new(
+                setup(4096, true),
+                Some(DataBuffer {
+                    address: 0x20001,
+                    ..buffer(4096, Direction::In)
+                })
+            )
+            .is_ok()
+        );
         for (setup, data) in [
             (setup(8, true), None),
             (setup(0, true), Some(buffer(0, Direction::In))),
