@@ -209,4 +209,7 @@ fn every_source_file_parses() {
         "a class layout or constant is wrong"
     );
     assert_eq!(parsed + rejected.len(), 507);
+    assert_eq!((parsed, rejected.len()), (506, 1));
+    // Pins which file the 5.03 rule rejects, so a swap of failures cannot keep the counts.
+    assert!(rejected.contains_key("/Demo/GlblVars.HC"), "{rejected:?}");
 }

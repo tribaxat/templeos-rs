@@ -1,0 +1,1836 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Primary,Master,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Primary,Master,0x0)
+TempleOS kernel started
+serial log ready
+frame buffer: 1280x800 stride 1280 BGR at 0x80000000, 4096000 bytes
+memory map: 107 entries, 871 MB usable, RAM ends at 0x40000000
+mmap CONVENTIONAL 0x0 159 pages
+mmap LOADER_DATA 0x9f000 1 pages
+mmap CONVENTIONAL 0x100000 1792 pages
+mmap ACPI_NON_VOLATILE 0x800000 8 pages
+mmap CONVENTIONAL 0x808000 3 pages
+mmap ACPI_NON_VOLATILE 0x80b000 1 pages
+mmap CONVENTIONAL 0x80c000 5 pages
+mmap ACPI_NON_VOLATILE 0x811000 239 pages
+mmap BOOT_SERVICES_DATA 0x900000 3712 pages
+mmap CONVENTIONAL 0x1780000 59520 pages
+mmap LOADER_CODE 0x10000000 506 pages
+mmap CONVENTIONAL 0x101fa000 152664 pages
+mmap LOADER_DATA 0x35652000 25882 pages
+mmap BOOT_SERVICES_DATA 0x3bb6c000 32 pages
+mmap CONVENTIONAL 0x3bb8c000 8909 pages
+mmap BOOT_SERVICES_DATA 0x3de59000 1450 pages
+mmap BOOT_SERVICES_CODE 0x3e403000 168 pages
+mmap BOOT_SERVICES_DATA 0x3e4ab000 24 pages
+mmap CONVENTIONAL 0x3e4c3000 13 pages
+mmap LOADER_DATA 0x3e4d0000 2 pages
+mmap BOOT_SERVICES_CODE 0x3e4d2000 224 pages
+mmap BOOT_SERVICES_DATA 0x3e5b2000 101 pages
+mmap BOOT_SERVICES_CODE 0x3e617000 34 pages
+mmap BOOT_SERVICES_DATA 0x3e639000 1 pages
+mmap BOOT_SERVICES_CODE 0x3e63a000 22 pages
+mmap BOOT_SERVICES_DATA 0x3e650000 2 pages
+mmap BOOT_SERVICES_CODE 0x3e652000 14 pages
+mmap BOOT_SERVICES_DATA 0x3e660000 7 pages
+mmap BOOT_SERVICES_CODE 0x3e667000 6 pages
+mmap BOOT_SERVICES_DATA 0x3e66d000 37 pages
+mmap BOOT_SERVICES_CODE 0x3e692000 28 pages
+mmap BOOT_SERVICES_DATA 0x3e6ae000 1 pages
+mmap BOOT_SERVICES_CODE 0x3e6af000 5 pages
+mmap BOOT_SERVICES_DATA 0x3e6b4000 5 pages
+mmap BOOT_SERVICES_CODE 0x3e6b9000 42 pages
+mmap BOOT_SERVICES_DATA 0x3e6e3000 3 pages
+mmap BOOT_SERVICES_CODE 0x3e6e6000 13 pages
+mmap BOOT_SERVICES_DATA 0x3e6f3000 2 pages
+mmap BOOT_SERVICES_CODE 0x3e6f5000 28 pages
+mmap BOOT_SERVICES_DATA 0x3e711000 5 pages
+mmap BOOT_SERVICES_CODE 0x3e716000 17 pages
+mmap BOOT_SERVICES_DATA 0x3e727000 1 pages
+mmap BOOT_SERVICES_CODE 0x3e728000 5 pages
+mmap BOOT_SERVICES_DATA 0x3e72d000 2 pages
+mmap BOOT_SERVICES_CODE 0x3e72f000 25 pages
+mmap BOOT_SERVICES_DATA 0x3e748000 5 pages
+mmap BOOT_SERVICES_CODE 0x3e74d000 41 pages
+mmap BOOT_SERVICES_DATA 0x3e776000 1 pages
+mmap BOOT_SERVICES_CODE 0x3e777000 42 pages
+mmap BOOT_SERVICES_DATA 0x3e7a1000 2 pages
+mmap BOOT_SERVICES_CODE 0x3e7a3000 4 pages
+mmap BOOT_SERVICES_DATA 0x3e7a7000 4 pages
+mmap BOOT_SERVICES_CODE 0x3e7ab000 11 pages
+mmap BOOT_SERVICES_DATA 0x3e7b6000 3 pages
+mmap BOOT_SERVICES_CODE 0x3e7b9000 4 pages
+mmap BOOT_SERVICES_DATA 0x3e7bd000 4 pages
+mmap BOOT_SERVICES_CODE 0x3e7c1000 63 pages
+mmap BOOT_SERVICES_DATA 0x3e800000 512 pages
+mmap BOOT_SERVICES_CODE 0x3ea00000 9 pages
+mmap BOOT_SERVICES_DATA 0x3ea09000 9 pages
+mmap BOOT_SERVICES_CODE 0x3ea12000 9 pages
+mmap BOOT_SERVICES_DATA 0x3ea1b000 3 pages
+mmap BOOT_SERVICES_CODE 0x3ea1e000 24 pages
+mmap BOOT_SERVICES_DATA 0x3ea36000 1 pages
+mmap BOOT_SERVICES_CODE 0x3ea37000 5 pages
+mmap BOOT_SERVICES_DATA 0x3ea3c000 5 pages
+mmap RUNTIME_SERVICES_DATA 0x3ea41000 193 pages
+mmap BOOT_SERVICES_CODE 0x3eb02000 7 pages
+mmap BOOT_SERVICES_DATA 0x3eb09000 3 pages
+mmap BOOT_SERVICES_CODE 0x3eb0c000 33 pages
+mmap BOOT_SERVICES_DATA 0x3eb2d000 2 pages
+mmap BOOT_SERVICES_CODE 0x3eb2f000 19 pages
+mmap BOOT_SERVICES_DATA 0x3eb42000 5 pages
+mmap BOOT_SERVICES_CODE 0x3eb47000 9 pages
+mmap BOOT_SERVICES_DATA 0x3eb50000 3 pages
+mmap BOOT_SERVICES_CODE 0x3eb53000 32 pages
+mmap BOOT_SERVICES_DATA 0x3eb73000 4 pages
+mmap BOOT_SERVICES_CODE 0x3eb77000 3 pages
+mmap BOOT_SERVICES_DATA 0x3eb7a000 3 pages
+mmap BOOT_SERVICES_CODE 0x3eb7d000 1 pages
+mmap BOOT_SERVICES_DATA 0x3eb7e000 1042 pages
+mmap BOOT_SERVICES_CODE 0x3ef90000 7 pages
+mmap BOOT_SERVICES_DATA 0x3ef97000 1 pages
+mmap BOOT_SERVICES_CODE 0x3ef98000 7 pages
+mmap BOOT_SERVICES_DATA 0x3ef9f000 1 pages
+mmap BOOT_SERVICES_CODE 0x3efa0000 3 pages
+mmap BOOT_SERVICES_DATA 0x3efa3000 3 pages
+mmap BOOT_SERVICES_CODE 0x3efa6000 23 pages
+mmap BOOT_SERVICES_DATA 0x3efbd000 1328 pages
+mmap RUNTIME_SERVICES_DATA 0x3f4ed000 256 pages
+mmap RUNTIME_SERVICES_CODE 0x3f5ed000 256 pages
+mmap RESERVED 0x3f6ed000 128 pages
+mmap ACPI_RECLAIM 0x3f76d000 18 pages
+mmap ACPI_NON_VOLATILE 0x3f77f000 128 pages
+mmap BOOT_SERVICES_DATA 0x3f7ff000 1537 pages
+mmap CONVENTIONAL 0x3fe00000 70 pages
+mmap BOOT_SERVICES_DATA 0x3fe46000 32 pages
+mmap BOOT_SERVICES_CODE 0x3fe66000 74 pages
+mmap RESERVED 0x3feb0000 4 pages
+mmap ACPI_NON_VOLATILE 0x3feb4000 2 pages
+mmap BOOT_SERVICES_CODE 0x3feb6000 1 pages
+mmap BOOT_SERVICES_DATA 0x3feb7000 17 pages
+mmap BOOT_SERVICES_CODE 0x3fec8000 44 pages
+mmap RUNTIME_SERVICES_DATA 0x3fef4000 132 pages
+mmap ACPI_NON_VOLATILE 0x3ff78000 136 pages
+mmap MMIO 0xffc00000 1024 pages
+mmap RESERVED 0xfd00000000 3145728 pages
+ACPI root pointer: 0x3f77e014
+time: 2026-12-08 15:26:25.000000000 (local)
+low memory page: 0x9f000
+boot services exited
+GDT, TSS and IDT loaded
+DMA: 1 MiB reserved at 0x100000
+page tables active: identity map of 0x100000000 bytes in 2 MB pages at 0x200000
+ref sel.cs=40
+ref sel.ss=60
+ref sel.ds=60
+ref sel.es=60
+ref sel.tr=80
+ref gdt.cs32=CF9A000000FFFF
+ref gdt.cs64=209B0000000000
+ref gdt.cs64_ring3=20FA0000000000
+ref gdt.ds=CF93000000FFFF
+ref gdt.ds_ring3=CFF2000000FFFF
+ref gdt.tr.type=8B
+ref idt.3=8E000040
+ref idt.D=8E000040
+ref idt.E=8E000040
+ref idt.40=8E000040
+ref cr0=80000031
+ref cr3.flags=0
+ref cr4=6B0
+ref efer=500
+ref page_size=200000
+ref pml4.flags=7
+ref pml3.flags=7
+ref pte.0=87
+ref pte.200000=200087
+ref pte.7FE00000=7FE00087
+ref pte.FEE00000=FEE00087
+ref time=2026-12-08 15:26:25
+fault 0x03 err=0x0 rip=0x000000001006c441 rsp=0x000000003fe64fe8 cr2=0x0000000000000000 rflags=0x6 cs=0x40 ss=0x60
+ rax=0000000000000000 rbx=0000000000000000 rcx=0000000000000000 rdx=0000000000000000
+ rsi=0000000000000009 rdi=000000003e4ad018 rbp=000000003fe65a40  r8=0000000000000001
+  r9=000000001019b7b0 r10=00000000101ad567 r11=000000003fe64ce8 r12=0000000000000000
+ r13=0000000000000000 r14=000000003dc9c018 r15=000000003de67e18
+continued after breakpoint
+usable regions: 9 checked, 0 bad
+byte at top of RAM 0x3fe45fff: true
+byte in frame buffer 0x80000000: true
+TempleOS kernel
+heap: code pool 869 MB, data pool 0 MB
+heap: 100 bytes take 104; the freed block is used again: true
+ACPI: reset Err("FADT is older than ACPI 2.0 and has no reset register"), PM1 control Ok((b004, 0)), S5 Ok((0, 0))
+ACPI: 1 processors, local APIC 0xfee00000, 1 IOAPIC, HPET Ok(fed00000), PCI Express None
+ACPI: FADT Some(Fadt { i8042: true, reset: Err("FADT is older than ACPI 2.0 and has no reset register"), dsdt: 3f77a000, pm1_cnt: Ok((b004, 0)) })
+time stamp counter: 3391358924 Hz
+ref hpet.freq=100000000
+tick started
+MP: running=1 parked=0 selected=1 truncated=0 online_capable=0 excluded=0
+ref mp.count=1
+ref mp.cpu.0.num=0
+ref mp.cpu.0.self=1
+ref mp.cpu.0.tr=0
+ref mp.cpu.0.tss_tr=80
+ref mp.cpu.0.seth=1
+ref mp.cpu.0.idle=1
+ref mp.apic.0=1
+ref hwmp.count=1
+ref hwmp.cpu.0.num=0
+ref hwmp.cpu.0.self=1
+ref hwmp.cpu.0.tr=0
+ref hwmp.cpu.0.tss_tr=80
+ref hwmp.apic.0=1
+RAM disk mounted
+Adam task ready
+nvme: none
+tick: 100 jiffies in 100 ms
+ref adam.name=Adam Task CPU00
+ref adam.stk_size=40FE8
+ref task.name=Probe
+ref task.stk_size=40FE8
+ref task.win=1 78 13 58
+ref task.win_inhibit=52F3FF
+ref task.text_attr=F1
+ref task.title_src=2
+ref task.hash_mask=3FF
+ref task.parent=Adam Task CPU00
+ababab
+tasks: two tasks took turns
+sleep: 50 ms took 50 jiffies
+tasks: dead tasks freed: true
+throw TestExc in Adam Task CPU00
+except: caught true TestExc
+throw Inner in Adam Task CPU00
+throw Outer in Adam Task CPU00
+except: nested true Outer
+divide fault at 0x10068c3e in Adam Task CPU00
+throw DivZero in Adam Task CPU00
+except: divide true DivZero
+msg: code 1 with 1 and 2
+file /Compiler/OpCodes.DD
+fun 3dbe0488 Option
+file /Kernel/KernelA.HH
+file /Compiler/CompilerA.HH
+file /Kernel/KernelB.HH
+fun 3da71648 BEqu
+fun 3da71680 BFieldExtU32
+fun 3da71610 BFieldOrU32
+fun 3da8aba0 LBEqu
+fun 3da716b8 Call
+fun 3daa1158 CallExtStr
+fun 3da1b450 Arg
+fun 3da09f10 Ceil
+fun 3da09aa0 ClampI64
+fun 3da09610 ClampU64
+fun 3da09130 Exp
+fun 3da08bc0 Floor
+fun 3da082c8 Ln
+fun 3da07d28 Log10
+fun 3da077b8 Log2
+fun 3da07318 Pow
+fun 3da06e48 Pow10
+fun 3da06790 Round
+fun 3da062f0 Sign
+fun 3da05e50 Trunc
+fun 3da05af8 D3Add
+fun 3da05558 D3AddEqu
+fun 3da050b0 D3Copy
+fun 3da04bf8 D3Cross
+fun 3da04258 D3Dist
+fun 3da03d88 D3DistSqr
+fun 3da038f8 D3Div
+fun 3da03428 D3DivEqu
+fun 3da02e90 D3Dot
+fun 3da029d8 D3Equ
+fun 3da02348 D3Mul
+fun 3da01c48 D3MulEqu
+fun 3da016c8 D3Norm
+fun 3da01228 D3NormSqr
+fun 3da00d68 D3Sub
+fun 3da007c8 D3SubEqu
+fun 3da00300 D3Unit
+fun 3d9ffe60 D3Zero
+fun 3d9ff4f8 MemCmp
+fun 3d9ff010 MemCpy
+fun 3d9feb40 MemSet
+fun 3d9fe670 MemSetI64
+fun 3d9fe0c8 MemSetU16
+fun 3d9fdbd8 MemSetU32
+file /Kernel/KernelC.HH
+fun 3d9ec8c8 BCnt
+fun 3d9eb2f0 Reboot
+fun 3d9eb2b8 CallStkGrow
+fun 3d9c7d80 Char2KeyName
+fun 3d9c7d48 Char2ScanCode
+fun 3d9c7628 ScanCode2Char
+fun 3d9c7878 ScanCode2KeyName
+fun 3d9c6e50 Str2F64
+fun 3d9c6988 Str2I64
+fun 3d9c64a0 StrScan
+fun 3d9c5fb8 Str2Date
+fun 3d9c5670 ScanFlags
+fun 3d9c50d8 StrPrintFlags
+fun 3d9c4b20 LstMatch
+fun 3d9c4660 LstSub
+fun 3d9c4198 MStrPrint
+fun 3d9c3cd0 MStrUtil
+fun 3d9c37d8 StrCmp
+fun 3d9c2808 StrCpy
+fun 3d9c2380 StrFind
+fun 3d9c1ee0 StrFirstRem
+fun 3d9c1358 StrICmp
+fun 3d9c0ac8 StrIMatch
+fun 3d9c05c8 StrLastOcc
+fun 3d9c0078 StrLastRem
+fun 3d9bfb78 StrMatch
+fun 3d9bf688 StrNCmp
+fun 3d9bf1b8 StrNICmp
+fun 3d9beab0 StrOcc
+fun 3d9be3f8 StrPrint
+fun 3d9bdf10 StrPrintJoin
+fun 3d9bd950 StrUtil
+fun 3d9bd4b0 CatPrint
+fun 3d9bc8b0 AStrNew
+fun 3d9bc470 StrNew
+fun 3d9bbfb8 IsSilent
+fun 3d9bbc30 Print
+fun 3d9bb7a8 PrintErr
+fun 3d9bb2d8 PrintWarn
+fun 3d9bade8 PutChars
+fun 3d9ba6f8 PutKey
+fun 3d9b9b90 PutS
+fun 3d9b9708 Silent
+fun 3d9b9268 Load
+fun 3d9b7ea0 CompressBuf
+fun 3d9b77c0 ExpandBuf
+fun 3d9b5b80 QueCnt
+fun 3d9b57f8 QueDel
+fun 3d9b4e80 FifoI64Cnt
+fun 3d9b4440 FifoI64Del
+fun 3d9b40b8 FifoI64Flush
+fun 3d9b3c18 FifoI64Ins
+fun 3d9b3778 FifoI64New
+fun 3d9b2f68 FifoI64Peek
+fun 3d9b2ac8 FifoI64Rem
+fun 3d9b2610 FifoU8Cnt
+fun 3d9b1eb8 FifoU8Del
+fun 3d9b1a18 FifoU8Flush
+fun 3d9b1578 FifoU8Ins
+fun 3d9b10d8 FifoU8New
+fun 3d9b0b20 FifoU8Peek
+fun 3d9b0680 FifoU8Rem
+fun 3d9b01c8 LinkedLstCnt
+fun 3d9afcb8 LinkedLstDel
+fun 3d9af1f8 QueVectU8Del
+fun 3d9ae8f8 QueVectU8Get
+fun 3d9ae470 QueVectU8New
+fun 3d9adfb8 QueVectU8Put
+fun 3d9adac8 Caller
+fun 3d9ad640 ChkPtr
+fun 3d9ac9a8 IsSingleUser
+fun 3d9ac7f0 SingleUser
+fun 3d9ac2b8 TaskCaller
+fun 3d9ab760 UnusedStk
+fun 3d9ab2a8 B
+fun 3d9aa910 B2
+fun 3d9aa790 BptFind
+fun 3d9aa190 BptR
+fun 3d9a9c78 BptS
+fun 3d969280 DbgMode
+fun 3d968df8 EdLite
+fun 3d968338 G
+fun 3d966be8 G2
+fun 3d966740 IsDbgMode
+fun 3d966328 S
+fun 3d965d90 Man
+fun 3d9658d0 CallerRep
+fun 3d9652c8 D
+fun 3d964e90 Da
+fun 3d964518 Dm
+fun 3d964060 Dr
+fun 3d963bc0 StkRep
+fun 3d963520 TaskRegAddr
+fun 3d963050 SrcEdLink
+fun 3d962710 SrcLineNum
+fun 3d961e50 IsRaw
+fun 3d961798 Raw
+fun 3d961340 RawPrint
+fun 3d960118 VGAFlush
+fun 3d95fac0 Dbg
+fun 3d95f510 Panic
+fun 3d95eff0 Define
+fun 3d95e8e0 DefineLoad
+fun 3d95e448 DefinePrint
+fun 3d95df48 DefineCnt
+fun 3d95d860 DefineLstLoad
+fun 3d95d2f0 DefineMatch
+fun 3d95ce08 DefineSub
+fun 3d95c6b8 Break
+fun 3d95b018 BreakLock
+fun 3d95ab98 BreakUnlock
+fun 3d95a4a0 PutExcept
+fun 1006025c SysTry
+fun 100602c4 SysUntry
+fun 100602e7 throw
+fun 3d959980 FBlkRead
+fun 3d957ef8 FBlkWrite
+fun 3d9578e0 FClose
+fun 3d957470 FOpen
+fun 3d956fa0 Cd
+fun 3d956680 Del
+fun 3d955f30 Dir
+fun 3d955a18 DirMk
+fun 3d955348 Drv
+fun 3d954ec0 DskChg
+fun 3d954a20 Cd2DirEntry
+fun 3d953b88 DirCur
+fun 3d9536b8 DirFile
+fun 3d9530a0 DirNameAbs
+fun 3d9529b8 DrvIsWritable
+fun 3d9524d0 ExtChg
+fun 3d954228 ExtDft
+fun 3d952040 FileExtDot
+fun 3d951840 FileExtRem
+fun 3d951370 FileNameAbs
+fun 3d950e98 FileNameChk
+fun 3d9509f8 FilesFindMatch
+fun 3d9504f8 IsDir
+fun 3d94fe28 IsDotC
+fun 3d950088 IsDotZ
+fun 3d94f690 PutFileLink
+fun 3d94eba0 ToFileLine
+fun 3d94e6f0 ToggleZorNotZ
+fun 3d94e250 DirContextDel
+fun 3d94d8f8 DirContextNew
+fun 3d94d2c0 DirNew
+fun 3d94cde8 FileAttr
+fun 3d94c910 BlkDevChk
+fun 3d94c440 BlkDevDel
+fun 3d94bfa0 BlkDevLock
+fun 3d958628 BlkDevNextFreeSlot
+fun 3d94bb00 BlkDevUnlock
+fun 3d94b280 BlkRead
+fun 3d94aa80 BlkWrite
+fun 3d94a5e0 Clus2Blk
+fun 3d949d48 ClusAlloc
+fun 3d95a8b8 ClusBlkRead
+fun 3d949470 ClusBlkWrite
+fun 3d948d58 ClusNumNext
+fun 3d948870 ClusRead
+fun 3d9483b8 ClusWrite
+fun 3d947eb0 CopySingle
+fun 3d947a10 Drv2Let
+fun 3d9472c8 DrvChk
+fun 3d946e10 DrvLock
+fun 3d946610 DrvMakeFreeSlot
+fun 3d945f28 DrvNextFreeLet
+fun 3d945690 DrvTextAttrGet
+fun 3d944a60 DrvUnlock
+fun 3d9445c0 Let2BlkDev
+fun 3d943990 Let2BlkDevType
+fun 3d943520 Let2Drv
+fun 3d942eb0 Let2Let
+fun 3d941f40 RedSeaFreeClus
+fun 3d941b60 DirEntryDel
+fun 3d9416f0 DirTreeDel
+fun 3d940d28 FileFind
+fun 3d940168 FileRead
+fun 3d93fca8 FileWrite
+fun 3d93f758 FilesFind
+fun 3d9b8828 Color2Str
+fun 3d93c7f0 Str2ColorU32
+fun 3d93b1c8 HashAdd
+fun 3d93acf0 HashBucketFind
+fun 3d93a0d0 HashFind
+fun 3d939ac0 HashSingleTableFind
+fun 3d9395b8 HashStr
+fun 3d939108 HashTableNew
+fun 3d938c40 FramePtr
+fun 3d9387a0 FramePtrAdd
+fun 3d938280 FramePtrDel
+fun 3d937760 FramePtrSet
+fun 3d937278 HashDel
+fun 3d936de8 HashGenericAdd
+fun 3d936648 HashPublic
+fun 3d936410 HashRemDel
+fun 3d935da0 HashTableDel
+fun 3d9350f8 HashTablePurge
+fun 3d934a58 HashTypeNum
+fun 3d9345b8 HashVal
+fun 3d933c78 HashDefineLstAdd
+fun 3d9334d8 Help
+fun 3d933320 DrvRep
+fun 3d932170 AdamErr
+fun 3d931d78 AdamLog
+fun 3d9318d8 ExeCmdLine
+fun 3d930cb8 JobDel
+fun 3d930848 JobsHndlr
+fun 3d930358 SrvCmdLine
+fun 3d930168 SrvTaskCont
+fun 3d92ff90 TaskExe
+fun 3d92faf0 TaskRstAwaitingMsg
+fun 3d92f508 Adam
+fun 3d92e820 PopUp
+fun 3d92e368 PopUpPrint
+fun 3d92dea0 JobResGet
+fun 3d92d9d0 JobResScan
+fun 3d92d4e8 TaskText
+fun 3d92d010 In
+fun 3d92c898 InFile
+fun 3d92c410 InStr
+fun 3d92bd10 XTalk
+fun 3d92b5f8 XTalkStr
+fun 3d92b110 XTalkStrWait
+fun 3d92ac08 XTalkWait
+fun 3d92a670 Msg
+fun 3d92a0b8 PostMsg
+fun 3d929a90 PostMsgWait
+fun 3d929810 TaskMsg
+fun 3d9295b8 CtrlAltCBSet
+fun 3d929010 KeyDescSet
+fun 3d928df0 KeyDevAdd
+fun 3d9266a0 AreYouSure
+fun 3d925800 GetChar
+fun 3d925040 GetKey
+fun 3d924a78 GetS
+fun 3d924370 GetStr
+fun 3d923d48 KbdMsEvtTime
+fun 3d923890 KbdMsHndlr
+fun 3d9233f0 KbdMsgsQue
+fun 3d922c80 KbdTypeMatic
+fun 3d9228d8 PressAKey
+fun 3d9220a8 ScanChar
+fun 3d921e78 ScanKey
+fun 3d921738 YorN
+fun 3d921578 CeilI64
+fun 3d921030 CeilU64
+fun 3d9206e0 Clamp
+fun 3d920228 FloorI64
+fun 3d91fd88 FloorU64
+fun 3d91f830 Max
+fun 3d91f158 Min
+fun 3d91ecb8 Pow10I64
+fun 3d920c58 Rand
+fun 3d920ac0 RandI16
+fun 3d928838 RandI32
+fun 3d91e668 RandI64
+fun 3d91e3d8 RandU16
+fun 3d91e218 RandU32
+fun 3d91db98 RandU64
+fun 3d91d9d8 RoundI64
+fun 3d91d538 Seed
+fun 3d91d040 ACAlloc
+fun 3d91cbb8 AMAlloc
+fun 3d91c4f8 CAlloc
+fun 3d91ac70 Free
+fun 3d899f28 MAlloc
+fun 3d899a88 MAllocIdent
+fun 3d898ff0 MHeapCtrl
+fun 3d898b60 MSize
+fun 3d8986c0 MSize2
+fun 3d898130 HeapCtrlDel
+fun 3d897cf8 HeapCtrlInit
+fun 3d8975c8 FlushMsgs
+fun 3d896718 GetMsg
+fun 3d895eb0 ScanMsg
+fun 3d895e78 EndianI64
+fun 3d8959a8 QSort
+fun 3d894ab8 QSortI64
+fun 3d8942d8 ProgressBarsRst
+fun 3d8939e8 GridInit
+fun 3d893770 MsSet
+fun 3d893098 MsUpdate
+fun 3d88f848 JobQue
+fun 3d88f810 PCIClassFind
+fun 3d88f638 PCIReadU16
+fun 3d88f150 PCIReadU32
+fun 3d88de70 PCIReadU8
+fun 3d88d988 PCIWriteU16
+fun 3d88d488 PCIWriteU32
+fun 3d88d238 PCIWriteU8
+fun 3d88cfe8 IntEntrySet
+fun 3d88c208 ScrnCast
+fun 3d88a690 Beep
+fun 3d88a510 Freq2Ona
+fun 3d889e58 Ona2Freq
+fun 3d889528 Snd
+fun 3d888e88 SndRst
+fun 3d888470 BirthWait
+fun 3d888438 DeathWait
+fun 3d887f60 Exit
+fun 3d887db8 Kill
+fun 3d8874f0 Suspend
+fun 3d8867a8 TaskKillDying
+fun 3d8865a0 TaskQueIns
+fun 3d886118 TaskQueRem
+fun 3d885c78 TaskValidate
+fun 3d8857d8 TaskWait
+fun 3d885118 User
+fun 3d8849f8 UserCmdLine
+fun 3d886be8 Yield
+fun 3d886a28 Busy
+fun 3d884328 TimeCal
+fun 3d8840b8 Sleep
+fun 3d883b60 SleepUntil
+fun 3d8836a8 TaskDerivedValsUpdate
+fun 3d882740 WinDerivedValsUpdate
+fun 3d8819e8 Spawn
+fun 3d8819b0 Date2Struct
+fun 3d881510 Now
+fun 3d880a98 Struct2Date
+fun 3d893e58 DayOfWeek
+fun 3d87f910 FirstDayOfMon
+fun 3d87f458 FirstDayOfYear
+fun 3d87efb8 LastDayOfMon
+fun 3d87ea48 LastDayOfYear
+fun 3d87e378 YearStartDate
+fun 3d87ded8 Blink
+fun 3d87d410 tS
+file /Compiler/CompilerB.HH
+fun 3d87cad0 WinInside
+fun 3d87ca98 ExeFile
+fun 3d87c0f8 ExePrint
+fun 3d87b528 ExePrint2
+fun 3d87b080 ExePutS
+fun 3d87aa30 ExePutS2
+fun 3d87a468 LastFun
+fun 3d879f78 RunFile
+fun 3da45248 GetOption
+fun 3d8798b0 PassTrace
+fun 3d878ab8 StreamPrint
+fun 3d8785f8 CmpCtrlDel
+fun 3d876f88 CmpCtrlNew
+fun 3d8767e8 CmpCtrlSize
+fun 3d875c88 Lex
+fun 3d8758f8 LexAttachDoc
+fun 3d8752c8 LexD2I32
+fun 3d8750e8 LexD3I32
+fun 3d874c38 LexExcept
+fun 3d874740 LexExpression
+fun 3d873f98 LexExpression2Bin
+fun 3d873ad0 LexExpressionF64
+fun 3d873628 LexExpressionI64
+fun 3d872ce8 LexExtStr
+fun 3d8727d8 LexFirstRem
+fun 3d8722e8 LexGetChar
+fun 3d877b50 MemberMetaData
+fun 3d86e130 MemberMetaFind
+fun 3d8716f0 OptClassFwd
+fun 3d86d6e8 PrsKeyWord
+fun 3d86d240 Cmp
+fun 3d86cd10 U
+fun 3d86c6b0 Ui
+fun 3d86c050 Un
+fun 3d86be10 HashEntrySize
+file /Kernel/KernelUEFI.HH
+fun 3d86b8b0 HashTableSize2
+fun 3d869918 FBUpdate
+fun 3d8694f8 FBPaletteSet
+fun 3d869068 FBPaletteGet
+fun 3d8689a8 PowerOff
+compiler ready
+StartOS
+file /StartOS.HC.Z
+file /Adam/MakeAdam.HC.Z
+file /Adam/AExts.HC.Z
+file /Adam/AMath.HC.Z
+fun 3da01a28 R2P
+fun 3d852c28 P2R
+fun 3fe0aa28 Wrap
+fun 3d92aa28 DistSqrI64
+fun 3d845d88 ASin
+fun 3d844f10 ACos
+fun 3d844538 Sinh
+fun 3d8444c0 Cosh
+fun 3db4a170 CAdd
+fun 3d8432d0 CSub
+fun 3d847c78 CMul
+fun 3d867af0 CDiv
+fun 3d843be0 CScale
+fun 3d84a1e0 CCopy
+fun 3d844d00 CEqu
+file /Adam/Training.HC.Z
+fun 3dbe0ab8 CPoly
+fun 3d9e6838 KeyMapKeyMStrPrint
+fun 3d836070 KeyMapKeyPrint
+fun 3d8331f0 KeyMapCtrlAltFamily
+fun 3dc4fe08 KMComparePrepare
+fun 3d8470d8 KMCompare
+fun 3d843c58 KeyMapFamily2
+fun 3d829638 KeyMapFamily
+fun 3d86ca58 KeyMap
+file /Adam/AMem.HC.Z
+fun 3d931028 TipOfDay
+fun 3d849fc0 TaskMemAlloced
+fun 3d823698 TaskMemUsed
+fun 3d832e58 HeapRep
+fun 3d92ee28 IsInHeapCtrl
+fun 3d8101b0 HeapCtrlWalk
+fun 3d80feb0 IsInHeap
+file /Adam/TaskRep.HC.Z
+fun 3d80c2d0 HeapWalk
+fun 3d810328 TaskRepTask
+file /Adam/AMathODE.HC.Z
+fun 3d81d600 TaskRep
+fun 3d809890 LowPass1
+fun 3fe0c5b8 ODERstPtrs
+fun 3d7f5830 ODENew
+fun 3d836cc0 ODEPause
+fun 3d9ff828 ODEDel
+fun 3d7f0b90 ODESize
+fun 3d7ef558 ODESetMassesPtrs
+fun 3d7ecc78 ODEState2Internal
+fun 3d956428 ODEInternal2State
+fun 3d939e28 ODERenum
+fun 3d7e5880 MassFind
+fun 3d7e3000 SpringFind
+fun 3d7dd540 MassOrSpringFind
+fun 3d8422f0 MassFindNum
+fun 3d7da160 ODERstInactive
+fun 3d7d5780 ODECalcSprings
+fun 3d826ed8 ODECalcDrag
+fun 3d85f828 ODEApplyAccelerationLimit
+fun 3dc13560 ODEMPTask
+fun 3d7e5718 ODEMPWake
+fun 3d80a268 ODEMPSleep
+fun 3d848f20 ODECallMPDerivative
+fun 3d7c4860 ODECallDerivative
+fun 3d7c2208 ODEOneStep
+fun 3d7c3628 ODERK4OneStep
+fun 3d862c28 ODECashKarp
+fun 3d7c3c28 ODERK5OneStep
+file /Adam/Gr/MakeGr.HC.Z
+fun 3d799028 ODEsUpdate
+file /Adam/Gr/GrInitA.HC.Z
+fun 3d79ad90 GrInit1
+file /Adam/Gr/Gr.HH
+file /Adam/Gr/GrExt.HC.Z
+file /Adam/Gr/GrGlbls.HC.Z
+file /Adam/Gr/GrTextBase.HC.Z
+fun 3d77d388 TextChar
+fun 3d77d45f TextLenStr
+fun 3d77d525 TextLenAttrStr
+fun 3d77d5ee TextLenAttr
+fun 3d775478 TextPrint
+fun 3d770f80 TextBorder
+file /Adam/Gr/GrAsm.HC.Z
+fun 3d823238 TextRect
+fun 3d76af48 GrRopEquU8NoClipping
+fun 3d76af0c IsPixCovered0
+fun 3d76ac28 GrUpdateLine64
+fun 3d76acab GrUpdateLine64FlushCache
+file /Adam/Gr/GrPalette.HC.Z
+fun 3d76ad29 DCBlotColor4
+fun 3d769d70 GrPaletteIndicesSet
+fun 3d768ee0 GrPaletteColorSet
+fun 3d768e80 GrPaletteColorGet
+fun 3d769728 GrPaletteGet
+fun 3d766608 GrPaletteSet
+file /Adam/Gr/GrDC.HC.Z
+fun 3d7652c0 PaletteSetStd
+fun 3d759bf0 Mat4x4MulXYZ
+fun 3d7caae8 DCTransform
+fun 3d756e40 Mat4x4IdentEqu
+fun 3d7560b8 Mat4x4IdentNew
+fun 3d753fb8 Mat4x4NormSqr65536
+fun 3d757fb8 DCMat4x4Set
+fun 3d76f428 DCLighting
+fun 3d748c48 DCFill
+fun 3d756070 DCClear
+fun 3d744ed0 DCRst
+fun 3d7440c8 DCExtentsInit
+fun 3d740428 DCAlias
+fun 3d7cd3d0 DCNew
+fun 3d73cc30 DCDel
+fun 3d73c108 DCSize
+fun 3d765670 DCDepthBufRst
+fun 3d73c088 DCDepthBufAlloc
+fun 3d83d050 DCCopy
+fun 3d7381b8 DCMono
+fun 3d735600 DCColorChg
+fun 3d72f3a8 DCSave
+fun 3d8667e8 DCLoad
+fun 3d753178 GRWrite
+fun 3d724fa0 GRRead
+fun 3d73a570 DocGR
+file /Adam/Gr/GrInitB.HC.Z
+fun 3d767370 DCScrnCapture
+fun 3d70c228 GrSetUpTables
+fun 3d77d6c8 WinZBufFill
+fun 3d9c1028 WinZBufUpdate
+fun 3d6ffa88 GrInit2
+file /Adam/Gr/GrMath.HC.Z
+fun 3d3e0e28 Line
+fun 3d3e23f8 Mat4x4MulMat4x4Equ
+fun 3d767fa0 Mat4x4MulMat4x4New
+fun 3d3d8ca0 Mat4x4Equ
+fun 3d3d8c50 Mat4x4New
+fun 3d79bc98 Mat4x4RotX
+fun 3d3d65c8 Mat4x4RotY
+fun 3d3d5418 Mat4x4RotZ
+fun 3d7283b0 Mat4x4Scale
+fun 3d3cfb80 DCThickScale
+fun 3d721a20 Mat4x4TranslationEqu
+fun 3d7402f0 Mat4x4TranslationAdd
+fun 3d753d70 DCSymmetrySet
+fun 3d3bf228 DCSymmetry3Set
+fun 3d3b7a20 DCReflect
+fun 3d3b17b0 Circle
+fun 3d3a3228 Ellipse
+fun 3d3c7828 RegPoly
+fun 3d3d2598 D3I32Dist
+fun 3d3caa98 D3I32DistSqr
+fun 3dc51318 D3I32Norm
+fun 3d9b2228 D3I32NormSqr
+fun 3d3dbe28 Bezier2
+fun 3d70b628 Bezier3
+fun 3d36f628 BSpline2
+fun 3d356028 BSpline3
+file /Adam/Gr/GrScrn.HC.Z
+fun 3d398e28 ClipLine
+fun 3d7eaa50 GrUpdateTaskODEs
+fun 3d341cd8 GrUpdateTaskWin
+fun 3d6ff788 GrUpdateTasks
+fun 3d339b40 GrFixZoomScale
+fun 3d336940 GrScaleZoom
+fun 3d330660 GrZoomInScrn
+fun 3d322e28 GrUpdateTextBG
+fun 3d318a28 GrUpdateTextFG
+fun 3d38e3e0 DCBlotColor8
+fun 3d3b13d8 GrUpdateTextModeText
+fun 3d7712b8 GrUpdateVGAGraphics
+file /Adam/Gr/GrBitMap.HC.Z
+fun 3d346df8 GrUpdateScrn
+fun 3d2e01d0 GrPlot0
+fun 3d3d92d0 GrPeek0
+fun 3d280828 GrBlot
+fun 3d294e20 GrBitMap4ToBitMap8
+fun 3dbe0bd8 GrBitMap1ToBitMap8
+fun 3d78a5a8 DCExt
+fun 3d2df428 DCDiff
+fun 3d292428 GrPutChar
+fun 3d869950 GrPutS
+fun 3d341a00 GrVPutS
+fun 3d24cab8 GrPrint
+fun 3d24ca28 GrVPrint
+fun 3d34ca28 GrRect
+fun 3d250828 GrRayLenMinus
+fun 3dc41028 GrRayLen
+fun 3d1f3c28 GrHLine
+file /Adam/Gr/GrPrimatives.HC.Z
+fun 3d1c6028 GrVLine
+fun 3d1d53e8 GrClamp
+fun 3d18eb80 DCClipLine
+fun 3d18a870 GrPlot
+fun 3dc4e258 GrPlot1
+fun 3d79c1f8 GrPeek
+fun 3d178c28 GrFloodFillRay
+fun 3d174d18 GrFloodFill
+fun 3d251628 GrFillSemiCircle
+fun 3d814c78 GrFillCircle
+fun 3d78a770 GrPlot3B
+fun 3d141428 GrPlot3
+fun 3d317ac8 GrLinePlot0
+fun 3d278368 GrLinePlot
+fun 3d13d5d0 GrLine
+fun 3d13c7e0 GrCircle
+fun 3d857028 GrEllipse
+fun 3d13a110 GrRegPoly
+fun 3d17bdb0 Gr2Bezier
+fun 3d139c48 Gr3Bezier
+fun 3d3d8658 Gr2BSpline
+fun 3d136048 Gr3BSpline
+fun 3d11ae28 GrLineFat3
+fun 3d179828 GrLine3
+fun 3d4e9260 GrPutChar3
+fun 3d111030 GrPrint3
+fun 3d110f60 GrVPrint3
+fun 3d178628 GrEllipse3
+fun 3d735528 GrCircle3
+fun 3d11be28 GrRegPoly3
+fun 3d0f9550 GrFloodFill3
+fun 3d863e28 GrBlot3
+fun 3d0c4850 Gr2Bezier3
+fun 3d0c44d8 Gr3Bezier3
+fun 3d28ee80 Gr2BSpline3
+fun 3d0b6890 Gr3BSpline3
+file /Adam/Gr/GrComposites.HC.Z
+fun 3d1fc828 GrFillTri0
+fun 3d256c28 GrFillPoly3
+fun 3d04c088 GrRectB
+fun 3d0d21e8 GrRect3
+fun 3d738f88 GrBorder
+fun 3d047228 GrArrow3
+fun 3d3352e0 GrTextBox3
+fun 3d02c428 GrTextDiamond3
+fun 3d03e828 Gr3Mesh
+fun 3d026278 DrawStdMs
+fun 3d18e9e0 DrawWaitMs
+fun 3d39a3d0 GRScrnCaptureRead
+file /Adam/Gr/ScrnCast.HC.Z
+fun 3d398388 GRScrnCaptureWrite
+fun 3d026628 GR2MV
+fun 3d3464a8 SndShift
+file /Adam/Gr/SpriteNew.HC.Z
+fun 3d76e550 AUWrite
+fun 3d010310 SpriteElemQuedBaseSize
+fun 3d174ab0 SpriteElemSize
+fun 3d011ad0 SpriteSize
+fun 3d0083f0 SpriteTypeMask
+fun 3d007470 SpriteSelAll
+fun 3d3cd358 DC2Sprite
+file /Adam/Gr/GrSpritePlot.HC.Z
+fun 3cff2828 SpriteElem2Summary
+fun 3d0c8028 Sprite3
+fun 3cfd1218 Sprite3B
+fun 3d13a1e0 Sprite3Mat4x4B
+fun 3cfd7c00 Sprite3XB
+fun 3cfcd310 Sprite3YB
+fun 3cfccb98 Sprite3ZB
+fun 3cfc8fb0 SpriteExtents
+fun 3cfd3d78 Sprite2DC
+fun 3dc41e28 SpriteInterpolate
+fun 3d7abcc8 DocSprite
+file /Adam/Gr/SpriteMesh.HC.Z
+fun 3cfb0648 Sprite
+fun 3d022598 MeshVertexNew
+fun 3cf8c5c0 MeshTriNew
+fun 3d30e270 MeshVertexFindScrPt
+fun 3d02da08 MeshVertexFindNum
+fun 3d048818 MeshTriDel
+fun 3d010860 MeshVertexDel
+fun 3cf84d20 MeshFence
+fun 3d103a88 MeshPolygon
+fun 3cf7ebf0 MeshPrism
+fun 3cf8dd48 MeshVertexSelAll
+fun 3cf7ed90 MeshTriSelAll
+fun 3cf7ab58 MeshVertexIgnoreSet
+fun 3d010d38 MeshP0Capture
+fun 3ce76f40 MeshP0Offset
+fun 3d7f5698 MeshVertexSelRect
+fun 3ce6de28 MeshTriSelRect
+fun 3d339a48 MeshSelCnt
+fun 3d00ba00 MeshSwapAxes
+fun 3ce6c7d8 MeshInvertAxis
+fun 3d73d8a8 MeshTransformSel
+fun 3d014458 MeshColorTris
+fun 3d844e00 MeshRevTris
+fun 3ce5fef0 MeshRecalcCxCy
+fun 3cf81548 MeshCurSnap
+fun 3ce59ab0 MeshScaleZoom
+fun 3ce51828 MPDrawIt
+fun 3ce68848 MeshW2S
+fun 3ce48f78 MeshS2W
+fun 3ce471c0 MeshSetW2S
+fun 3ce40480 MeshCursorW
+fun 3ce3c3d0 MeshClipInit
+fun 3ce3b8f8 MeshClipRst
+fun 3ce37240 MeshClipCopy
+fun 3cfd7a48 MeshClipCut
+fun 3ce49eb0 MeshClipDel
+fun 3d294c68 MeshClipPaste
+fun 3ce1a428 DrawIt
+fun 3d756ce8 MeshInit
+fun 3ce13870 MeshLoad
+fun 3d7ec260 MeshSize
+fun 3d706240 MeshSave
+fun 3cfb5238 MeshCleanUp
+fun 3ce070b8 MeshUpdateMenu
+file /Adam/Gr/SpriteBitMap.HC.Z
+fun 3d05b628 SpriteMeshEd
+fun 3ce4ea68 GrInit4
+fun 3ce05828 PopUpSpriteBitMap
+fun 3ce34098 GrBitMapEdPrepPersistentDC
+fun 3ce36ee0 GrBitMapEdTrimToExtents
+fun 3d7e2dc0 GrBitMapEdAddOutline
+fun 3d3ca850 GrBitMapEdEtch
+file /Adam/Gr/SpriteCode.HC.Z
+fun 3cd59228 SpriteBitMapEd
+fun 3cd9e028 SpriteElem2Code
+fun 3cdc4bd0 Sprite2Code
+fun 3dc39428 Code2SpriteElem
+file /Adam/Gr/SpriteSideBar.HC.Z
+fun 3d728fe8 Code2Sprite
+fun 3cd34510 SpriteSideBar2SpriteQue
+fun 3cd09040 SpriteSideBarPickNew
+fun 3d7499b0 SpriteSideBarTask2
+file /Adam/Gr/SpriteEd.HC.Z
+fun 3cd06a50 SpriteSideBarTask
+fun 3d0daa98 SpriteSetSettings
+fun 3cf7dc38 SpritePolyPtPlot
+fun 3ce340f8 Sprite2SpriteQue
+fun 3d005610 SpriteQue2Sprite
+fun 3cf816c8 SpriteEdUpdate
+fun 3d3b7638 SpriteSetOrigin
+fun 3ccd84c8 SpriteTransformCircle
+fun 3ccd49b8 SpriteTransformEllipse
+fun 3d7dd198 SpriteTransformRect
+fun 3ccdf228 SpriteTransformBitMap
+fun 3cfb3e28 SpriteTransformQue
+fun 3cc9f7b0 SpriteQueSelCnt
+fun 3ce375a0 SpriteQueSelAll
+fun 3cc969d8 SpriteEdText
+fun 3cc95d48 GrInit3
+fun 3ccdbc28 PopUpSpriteEd
+fun 3cccd040 EdSpriteNew
+fun 3cc85428 SpritePtQueNew
+fun 3ce13648 SpriteCtrlPtsDraw
+fun 3ce63ca8 SpriteCtrlPtsMove
+fun 3cc9da28 SpriteSelUnselShiftPts
+fun 3cc7ee28 SpriteEd
+file /Adam/Gr/SpriteMain.HC.Z
+fun 3ce1e270 SpriteTransform
+fun 3ccba428 PopUpSpriteMain
+fun 3cd10550 PopUpExtents
+fun 3cc2f598 SpriteScrnInit
+fun 3cc96020 SMLine
+fun 3d3d2ec0 SMArrow
+fun 3cda1e70 SMPlanarSymmetry
+fun 3d00b798 SMRect
+fun 3cc07e28 SMScrnBitMap
+fun 3cc34f40 SMCircle
+fun 3cc1de28 SMEllipse
+fun 3cbfbc28 SMPolygon
+fun 3cbe2428 SMPolyLineFamily
+fun 3cbd8828 SMPolyPoint
+fun 3d7760d0 SMTextFamily
+fun 3cbbfc28 SMBitMap
+fun 3ccd4600 SMMesh
+fun 3cbaaa28 SMShiftableMesh
+fun 3ce1f0d0 SMTaskTitleSet
+fun 3cb78428 SpriteMainEd
+fun 3d24d5d0 EdSpriteIns
+file /Adam/Gr/GrEnd.HC.Z
+fun 3cb84b80 EdSpriteEd
+fun 3cc56a18 CtrlAltZ
+fun 3cb70fd0 Scrn2Clip
+fun 3cb6efd0 CtrlAltS
+file /Adam/ASnd.HC.Z
+fun 3cc5be28 SndTaskEndCB
+fun 3cbf4c58 Saw
+fun 3cdc61b0 FullSaw
+fun 3ce622c0 Caw
+fun 3cb6ec28 FullCaw
+fun 3cd6e8a8 Tri
+fun 3d11dfb8 FullTri
+fun 3d049b50 tM
+fun 3cb803a8 Beat
+fun 3cb7ca68 MusicSetOctave
+fun 3cb64d88 MusicSetMeter
+fun 3d190ef0 MusicSetNoteLen
+fun 3cb61b30 Note2Ona
+fun 3cb6ee98 Ona2Note
+fun 3cb5f148 Ona2Octave
+fun 3cb53a28 Play
+fun 3cb7eec0 MusicSettingsRst
+fun 3cc5a7d8 CurSongTask
+fun 3cdae968 SoundEffectEndTaskCB
+fun 3cb4dee8 SoundEffectTask
+fun 3cb64c58 Noise
+file /Adam/ABlkDev/MakeABlkDev.HC.Z
+fun 3cb4cee8 Sweep
+file /Adam/ABlkDev/ADskA.HC.Z
+fun 3cb4a2e0 DBlk
+fun 3dc4ff98 DClus
+fun 3cc95c40 Dump
+fun 3cc7fcf8 Copy
+fun 3cba5aa0 Move
+fun 3cb3d8f8 CopyTree2
+fun 3cfb0fc8 CopyTree
+fun 3cb6dce0 DelTreeDirs
+fun 3cb6bcd8 DelTreeFiles
+fun 3cb309f8 DelTree
+fun 3cc819e8 TouchFile
+file /Adam/ABlkDev/ADskB.HC.Z
+fun 3cb41678 Touch
+fun 3cb2f7b8 DirTreeSerializeSize
+fun 3cce5830 DirTreeSerializeFill
+fun 3cb22bf0 DirTreeSerialize
+fun 3cce8228 DirTreeUnserialize2
+fun 3cb1fd88 DirTreeUnserialize
+fun 3cb1d530 FOFlatten
+fun 3cb84900 Size1
+fun 3d810038 Size
+fun 3cb7c9d0 FileCnt
+fun 3cb15a88 FF
+fun 3cb3a840 Zip
+file /Adam/ABlkDev/DskPrt.HC.Z
+fun 3d13d460 Unzip
+file /Adam/ABlkDev/Mount.HC.Z
+fun 3caf4a28 DskPrt
+fun 3cc67e28 Mount2
+fun 3d856068 Mount
+fun 3cae5230 Unmount
+file /Adam/ABlkDev/DskChk.HC.Z
+fun 3cb118b0 MountFile
+fun 3caf2750 ChkDskConfirm
+fun 3cb778f0 RedSeaChkDskLst
+fun 3cb0b228 RedSeaChkDsk
+fun 3d0bcb10 FAT32ChkDskLst
+fun 3caf6028 FAT32ChkDsk
+fun 3ce0cc28 DskChk
+fun 3d15a890 RedSeaDrvView
+fun 3ce06cf0 FAT32DrvView
+fun 3ce31ff8 DrvView
+fun 3caa9a28 DskView
+fun 3cb19a68 RedSeaUnusedDrvSpace
+fun 3caa0458 FAT32UnusedDrvSpace
+file /Adam/ABlkDev/FileMgr.HC.Z
+fun 3ca9e190 DrvUnused
+fun 3cb0e6d0 DirFileDoc
+fun 3cba5b10 FMCollectUncollapsedLst
+fun 3d2dfe10 FMMarkUncollapsed
+fun 3cb51378 FMDelUncollapsedLst
+fun 3cade578 FMRebuildDocDrv
+fun 3ca77428 FMRebuildDoc
+fun 3ca72bd0 FMRename
+fun 3ce10ce0 FMMkDir
+fun 3ca6e140 FMDelete
+fun 3cb34420 FMChgDsk
+fun 3cb3cc70 FMMountISO
+fun 3ca92b60 FMUnmount
+fun 3cf8a0b0 FMFmtDrv
+fun 3cb26088 FMMakeISO
+fun 3cb67818 FMBurnISO
+fun 3d86a890 FMCopy
+fun 3ca59c28 PopUpFMRight
+fun 3cc0e5e0 FMRightClick
+fun 3ca51d98 FMFinalScrnUpdate
+fun 3ca41228 FileMgr
+file /Adam/Menu.HC.Z
+fun 3ca3bf40 MenuTask
+fun 3ca8aeb0 MenuSubEntryFind
+fun 3ca68708 MenuEntryFind
+fun 3d0af5e8 MenuNewSub
+fun 3ce5b170 MenuNew
+fun 3cc55a80 MenuFile
+fun 3cb0e5a0 MenuDelSub
+fun 3ca78838 MenuDel
+fun 3ca2b430 MenuEntryWidth
+fun 3ca2cb98 MenuPush
+fun 3ca29c10 MenuFilePush
+fun 3ca3b788 MenuPop
+file /Adam/Win.HC.Z
+fun 3ca13c28 DrawMenu
+fun 3ca729b0 ProgressBarsRegTf
+fun 3ca0d628 DrawProgressBars
+fun 3caa2e48 DrawWinGrid
+fun 3ce1deb0 WinGrid
+fun 3ca04030 CtrlAltG
+fun 3cd08d78 ExtendedASCII
+fun 3ca008d8 CtrlAltA
+fun 3ca72e30 WinScrollNull
+fun 3ca00870 WinScrollRestore
+fun 3c9faf30 DrawMs
+fun 3ca38298 WinFinalUpdate
+fun 3d72f100 WinMsUpdate
+fun 3c9f2cd8 WinRefocus
+fun 3cb6cbf0 WinOnTopWindows
+fun 3ca57c78 WinToTop
+fun 3c9e9608 WinFocus
+fun 3d0246c8 WinHorz
+fun 3c9e74a0 WinVert
+fun 3c9dcf98 WinTileHorz
+fun 3c9dcd08 WinTileVert
+fun 3cb335b8 WinMax
+file /Adam/WinMgr.HC.Z
+fun 3ca70028 WinBorder
+fun 3ca105f0 Refresh
+fun 3c9a6828 WinQueIPMsgs
+fun 3cad49a0 WinCalcIdles
+fun 3d347028 WinMgrSleep
+fun 3cb2da68 WinCursorPosSet
+fun 3c985a28 WinKeyNavMenu
+file /Adam/ADbg.HC.Z
+fun 3da45e28 WinMgrTask
+fun 3c983e28 ClassRep2
+fun 3c930220 ClassRep
+fun 3c943670 ClassRepD
+fun 3cab8290 UpdateRegVarImg
+fun 3caf3450 FunRep
+file /Adam/God/GodExt.HC.Z
+fun 3cc95168 Uf
+file /Adam/DolDoc/MakeDoc.HC.Z
+file /Adam/DolDoc/DocExt.HC.Z
+file /Adam/DolDoc/DocBin.HC.Z
+fun 3d1833e0 DocBinFindNum
+fun 3c91aed8 DocBinFindTag
+fun 3d0da638 DocBinsValidate
+fun 3ca6b570 DocBinDel
+file /Adam/DolDoc/DocNew.HC.Z
+fun 3cdc47b8 DocBinPtrRst
+fun 3ca1eab8 DocLock
+fun 3ca627b8 DocUnlock
+fun 3c9086a8 IsEditableText
+fun 3c9d5698 DocEntryNewBase
+fun 3d937c28 DocEntryNewTag
+fun 3c9918e0 DocEntryDel
+fun 3cb7a840 DocEntrySize
+fun 3c91d3e0 DocUndoDel
+fun 3c8fb940 DocUndoCntSet
+fun 3cce9cf0 DocEntryCopy
+fun 3c8f1360 DocRemSoftNewLines
+fun 3c9ea680 DocInsEntry
+fun 3c8e5fe0 DocRst
+fun 3c8e5118 DocDel
+fun 3cc266e8 DocSize
+file /Adam/DolDoc/DocForm.HC.Z
+fun 3c9d2538 DocNew
+fun 3ca12d98 DocFormFwd
+fun 3c9262c8 DocFormBwd
+fun 3c8c5828 DocDataFmt
+fun 3c8ba028 DocDataScan
+fun 3c8c6628 DocForm
+fun 3c8d8cc8 DocMenuEndTaskCB
+fun 3c9bde58 DocMenu
+fun 3c8b0150 PopUpMenu
+file /Adam/DolDoc/DocDblBuf.HC.Z
+fun 3c8b01d8 PopUpForm
+fun 3c8ab4e8 DocPut
+fun 3c8a7cc8 DocDisplay
+fun 3c8a71b0 DocBorder
+fun 3c922f28 DocDblBufStart
+fun 3c9f97e8 DocDblBufEnd
+file /Adam/DolDoc/DocPlain.HC.Z
+fun 3d7598d8 DocDblBufSwap
+fun 3c8c7ee8 PrsDocFlagSingle
+fun 3c913520 PrsDocFlags
+fun 3d205828 Doc2PlainText
+fun 3d293628 PrsDollarCmd
+fun 3c85b828 DocEntryToggle
+file /Adam/DolDoc/DocInit.HC.Z
+fun 3c9e1c40 DocFlagsToggle
+fun 3c846a28 DocInit
+file /Adam/DolDoc/DocHighlight.HC.Z
+file /Adam/DolDoc/DocRecalcLib.HC.Z
+fun 3c83c028 DocHighlight
+fun 3c8fe2d0 DocCharDist
+fun 3caaf018 DocDelToNum
+fun 3c8a0a10 DocDelToEntry
+fun 3c81b3a0 DocBorderLstDraw
+fun 3c81e468 DocTop
+fun 3c909080 DocCenter
+fun 3c908608 DocBottom
+fun 3c816ff8 DocClear
+fun 3c9fac80 DocCursor
+fun 3c813990 DocHighlightCursor
+fun 3c812f48 DocScroll
+fun 3c8140e8 DocCollapse
+fun 3c82bb90 DocMax
+file /Adam/DolDoc/DocRecalc.HC.Z
+fun 3cc95e50 DocUpdateTaskDocs
+fun 3c808500 DocWordWrapDel
+fun 3c87dc28 DocRecalcXY
+fun 3cbd1bf0 DocSplitTag
+fun 3cbbaf98 DocWordWrapAdd
+fun 3c806028 DocTmpAttr
+file /Adam/DolDoc/DocFile.HC.Z
+fun 3c735828 DocRecalc
+fun 3cc22820 DocLoad
+fun 3c9ef908 DocRead
+fun 3c71bc28 DocSave
+fun 3c9494f0 DocWrite
+fun 3d79bfa0 DocInsDoc
+fun 3c71aeb8 StreamDoc
+fun 3d829430 DocCaptureUndo
+fun 3ca94ff0 DocUndoRestore
+fun 3ca061b0 DocType
+fun 3c80e510 Type
+fun 3c92d5c0 DocLineRead
+file /Adam/DolDoc/DocClipBoard.HC.Z
+fun 3c905580 DocLineWrite
+fun 3c7a7428 ClipDel
+fun 3cb23590 ClipCopy
+fun 3c80e2e8 ClipCut
+fun 3c714bf0 ClipPaste
+fun 3c7026d8 DocCut
+file /Adam/DolDoc/DocRun.HC.Z
+fun 3cbac710 DocCopy
+file /Adam/DolDoc/DocGet.HC.Z
+fun 3c6f7828 DocEntryRun
+fun 3c6e9fd8 EdUndoFilter
+fun 3c70d830 DocGetKey
+fun 3c6f6628 DocScanLine
+fun 3c6d6a28 DocGetStr2
+fun 3cbaa0b8 GetI64
+fun 3c75efa0 GetF64
+file /Adam/DolDoc/DocChar.HC.Z
+fun 3c6cefe8 GetDate
+fun 3c7580e8 EdCurU8
+fun 3c6ba228 EdCursorLeft
+fun 3c6c1e28 EdCursorRight
+fun 3ce1b028 EdLineUp
+fun 3c8af628 EdLineDown
+fun 3d7c45f0 EdCharDel
+fun 3c892930 ChkDollarBufSize
+fun 3d0cd828 EdCharIns
+file /Adam/DolDoc/DocFind.HC.Z
+fun 3cd07940 EdLineDel
+fun 3c810d50 DocGoToLine
+fun 3c83ab90 DocFind
+fun 3c6f9580 DocAnchorFind
+fun 3c6cfe28 EdFindNext
+fun 3ca1ebc8 EdSelAll
+fun 3c63ca28 EdFindPaired
+fun 3c72e620 EdGoToFun
+fun 3c8edce8 EdSelFun
+fun 3c8d04c8 PopUpReplaceSkipAllCancel
+fun 3c631c28 EdFindReplace
+fun 3c6197e0 EdReplace
+file /Adam/DolDoc/DocLink.HC.Z
+fun 3c862068 EdGoToLine
+fun 3c7f9ab8 DocEntryLink
+fun 3c617028 DocFileEd
+fun 3c607828 EdLinkCvt
+fun 3cb72730 DocLinkChk
+file /Adam/DolDoc/DocEd.HC.Z
+fun 3c6cdd20 DocLinkFile
+fun 3c619ac0 View
+fun 3c5f3ce0 EdOverStrikeCB
+fun 3c5efff8 EdAutoSaveCB
+fun 3c5ef170 EdFilterCB
+fun 3c5ee8e8 EdDollarCB
+fun 3cce9048 EdMoreCB
+fun 3d13ff80 EdDollarTypeCB
+fun 3dbea628 DocEd
+fun 3cca0318 Ed
+fun 3c5d42b0 Plain
+file /Adam/DolDoc/DocPopUp.HC.Z
+fun 3c5d4330 PopUpEd
+fun 3c820258 PopUpViewDoc
+fun 3c6facd8 PopUpViewPrint
+fun 3c5cbc48 PopUpPickFile
+fun 3c5cbb18 PopUpPickDir
+fun 3c5cff80 FileNameForm
+fun 3c5c8f60 PopUpFileName
+fun 3c6a0078 PopUpCd
+fun 3c6392c0 PopUpPickLst
+fun 3c5c5730 PopUpPickDefineSub
+fun 3c5c3040 PopUp1
+fun 3c5bef60 PopUp2
+fun 3c6f9520 PopUpOk
+fun 3ca5b918 PopUpNoYes
+fun 3c5d59f0 PopUpCancelOk
+fun 3c6178b8 PopUpGetStr2
+fun 3c5bd518 PopUpGetStr
+fun 3c70a170 PopUpGetI64
+fun 3c5bb7a8 PopUpGetF64
+fun 3c6d24c0 PopUpRangeI64
+fun 3c70c4c8 PopUpRangeF64
+fun 3c5b7f78 PopUpRangeF64Exp
+fun 3c5b2e78 PopUpRangeF64Log
+fun 3c6d5930 AdamFile
+fun 3c8dcc38 PopUpFile
+file /Adam/DolDoc/DocGr.HC.Z
+fun 3c704cf8 PopUpRunFile
+fun 3cabccc8 PopUpColor
+fun 3c5a0628 PopUpColorLighting
+fun 3c5a4228 PopUpTransform
+fun 3c5bed20 DrawIt
+fun 3d770c48 DitherColor2
+file /Adam/DolDoc/DocMacro.HC.Z
+fun 3c592960 PopUpColorDither
+fun 3c653578 SysMacroStripKey
+fun 3c5cd990 Cmd2MT
+fun 3d28f2c0 SysMacro2Str
+fun 3c581848 PlaySysMacro
+fun 3c580918 EdInsCapturedMacro
+fun 3c57b2a0 PopUpMacroMenu
+fun 3c754dc8 MacroTask
+file /Adam/DolDoc/DocWidgetWiz.HC.Z
+fun 3c578e40 EdMacroUtil
+fun 3d33cf50 PopUpLinkType
+fun 3c539e28 GetLink
+fun 3d18a568 EdInsLink
+fun 3c5af450 PopUpColorType
+fun 3c5b9108 PopUpPageSettingType
+fun 3c53e3d8 EdInsColor
+fun 3c9a4be0 EdInsPageSetting
+fun 3c530b78 PopUpWidgetType
+fun 3c53d028 EdInsText
+fun 3c526958 EdInsSong
+fun 3c5ebe30 EdInsHtml
+fun 3c590a28 EdInsMacroMenu
+fun 3c524228 EdInsBttn
+fun 3c5033d0 EdInsCursorMovement
+fun 3c4f8c28 EdInsData
+fun 3c51a020 EdInsCheckBox
+fun 3ce59810 EdInsLst
+fun 3c53b9e0 EdInsHexEd
+fun 3c5374c0 EdInsBin
+fun 3c5ae430 EdInsTree
+fun 3c4ebe40 EdInsWidgetWiz
+fun 3c4e1e48 PopUpSpriteType
+fun 3c819d90 EdSpriteLink
+file /Adam/DolDoc/DocPutKey.HC.Z
+fun 3c4d5028 EdSprite
+fun 3da23a28 DocPutKey
+file /Adam/DolDoc/DocPutS.HC.Z
+fun 3c498ed0 KDDocPutKey
+fun 3c47ce28 DocPutS
+fun 3c488c50 DocPrint
+fun 3c471428 DocPrintPartial
+fun 3c5ae5e0 KDDocPutS
+fun 3ca63b78 DocPrintAtomic
+fun 3c4ddbe8 DocDump
+fun 3c8abfa0 DocPutLine
+fun 3c610de0 DocDm
+file /Adam/DolDoc/DocCodeTools.HC.Z
+fun 3c46a1e8 DocD
+fun 3c469680 EdReplaceTroubleOne
+fun 3c597118 EdReplaceTroubleAll
+fun 3c45ae88 PopUpEdFmt
+fun 3cdc6e28 EdRILex
+fun 3d78a938 EdRIExp
+fun 3c668c28 EdRIStmt
+fun 3c4e8860 EdRICode
+fun 3c4eb1c8 EdRemFunLeadingSpace
+fun 3c5211f8 EdRAGetU8
+fun 3cb9c400 EdRACollect
+fun 3d829840 EdRenumAsm
+fun 3c91bc28 EdCodeTools2
+fun 3c5aa0a8 EdPopUpChSC
+fun 3cb4daf0 EdChSC
+file /Adam/DolDoc/DocTree.HC.Z
+fun 3c437ef8 EdCodeTools
+fun 3fe0bf38 DocTreeFind
+fun 3c499a28 DocTreeFFind
+fun 3c8f6778 DocTreeMake
+fun 3c4e2f10 DocTreeWriteJoin
+fun 3c3faf48 DocTreeAppendJoin
+fun 3c40d800 DocTreeWrite
+fun 3c3fa7d0 DocTreeAppend
+fun 3c52ff90 DocTreeFWrite
+fun 3c3f7be0 DocTreeFAppend
+fun 3c45ac88 ExeDoc
+fun 3c5bbe98 DocTreeExe
+file /Adam/DolDoc/DocTerm.HC.Z
+fun 3c45ab30 DocTreeFExe
+fun 3cc2f1e8 DocBorderNew
+fun 3c6fdcf0 DocTermNew
+fun 3cfd7578 PopUpTermRight
+fun 3c3e3388 EdLeftClickLink
+fun 3c3e1828 TermRightClickLink
+file /Adam/Ctrls/MakeCtrls.HC.Z
+file /Adam/Ctrls/CtrlsA.HC.Z
+fun 3c5786f8 CtrlFindUnique
+fun 3d1830f8 CtrlsUpdate
+fun 3c40d858 CtrlInsideRect
+fun 3c3cfe88 CtrlInside
+fun 3cc1b950 DrawCtrls
+fun 3ce2f198 DrawWinScroll
+fun 3c3e40f8 WinDerivedScrollValsUpdate
+fun 3c6e7db8 LeftClickHWinScroll
+fun 3c3c04c0 LeftClickVWinScroll
+fun 3c6af4f8 WheelChangeWinScroll
+fun 3ca04910 WinScrollsInit
+fun 3c3ed428 DrawViewAnglesCtrl
+fun 3d03ae10 UpdateDerivedViewAnglesCtrl
+fun 3c5a9010 LeftClickViewAngles
+fun 3cb43c58 ViewAnglesNew
+file /Adam/Ctrls/CtrlsBttn.HC.Z
+fun 3c3a3998 ViewAnglesDel
+fun 3caf3790 DrawCtrlBttn
+fun 3c443aa8 LeftClickCtrlBttn
+fun 3c3adb10 CtrlBttnNew
+file /Adam/Ctrls/CtrlsSlider.HC.Z
+fun 3c39bf70 CtrlBttnDel
+fun 3c38bfa8 CtrlSliderGet
+fun 3c389628 TemplateCtrlSlider
+file /Adam/InFile.HC.Z
+fun 3c3fe108 InGetStr
+fun 3c3d7708 InPrint
+fun 3c451840 InGetKey
+fun 3cb62478 InGetChar
+fun 3c4eb9d8 InUntilKey
+fun 3c4882d8 InUntilChar
+fun 3c370b40 InView
+fun 3c3873d0 InSetMsPlot
+file /Adam/ARegistry.HC.Z
+fun 3c3c5a58 InSetMs
+fun 3c36c7a0 RegCache
+fun 3c3a4408 RegDft
+fun 3c369f30 RegExe
+fun 3c3697d8 RegWrite
+fun 3c371090 RegCnt
+fun 3c369770 RegAppend
+fun 3c36a150 OneTimePopUp
+fun 3c3686e0 RegOneTimePopUp
+fun 3c58ccb8 RegInit
+fun 3c360980 AOnceFlush
+fun 3c3601b0 OnceFlush
+fun 3c3d03a8 AOnce
+fun 3c35e5b8 Once
+fun 3c46f700 AOnceDrv
+fun 3c35b448 OnceDrv
+file /Adam/InsReg.HC.Z
+fun 3c84a900 OnceExe
+fun 3cab8350 InsReg
+fun 3c357480 InsRereg
+file /Adam/AutoComplete/MakeAC.HC.Z
+fun 3c34ff30 InsUnreg
+file /Adam/AutoComplete/ACFill.HC.Z
+fun 3d32f8c8 ACDDefGet
+fun 3ce3d0e8 ACDDefsGet
+fun 3c40ef80 ACDWordPtAt
+fun 3c65f660 ACDFillin
+fun 3c5d4d28 ACDDefsPut
+fun 3c36fd28 ACDPopUpDef
+fun 3c3386d8 ACDDef
+fun 3c5eb2f8 ACFillIn
+file /Adam/AutoComplete/ACTask.HC.Z
+fun 3c3360f8 ACMan
+fun 3c4ef8a0 ACDDictWordsAdd
+fun 3c353030 ACDocRst
+fun 3c330688 ACSkipCrap
+fun 3c3326d8 ACPriorWordInStr
+fun 3c9018d8 ACFillInAdd
+fun 3c321428 ACPutChoices
+fun 3c31e3f8 ACTaskNormal
+fun 3c9f4cf0 ACTaskCtrl
+fun 3c416980 ACTaskAlt
+fun 3c353350 ACTaskEndCB
+fun 3c3c1c58 ACTask
+file /Adam/AutoComplete/ACInit.HC.Z
+fun 3c3a6380 AutoComplete
+fun 3c308af0 ACDWordsLoad
+fun 3c35a7a8 ACHashAdd
+fun 3c43a988 ACSingleFileAdd
+fun 3c4705e8 ACMainFileLstTraverse
+fun 3c363d18 ACProgressTask
+fun 3c386e38 ACInit
+fun 3c34b908 AutoCompleteSize
+file /Adam/God/MakeGod.HC.Z
+file /Adam/God/GodBible.HC.Z
+fun 3c2f5228 BibleInit
+fun 3c2fd828 BibleLine2Verse
+fun 3c37e0c8 BookLines
+fun 3c2e46c0 BibleVerse
+fun 3c57aec8 BibleDoc
+fun 3c387358 BibleView
+fun 3c3533e8 CtrlAltB
+file /Adam/God/HolySpirit.HC.Z
+fun 3c2db710 TimeStampCB
+fun 3c2d9db0 KbdMsTimeCB
+fun 3c32e288 PopUpTimerOk
+fun 3c3027b0 GodPick
+fun 3c2d2fb8 GodBitsIns
+fun 3c578b38 GodHexIns
+fun 3c35dac8 GodBits
+fun 3c2e2628 GodInit
+fun 3c2e4990 GodWordStr
+fun 3c273388 GodWord
+file /Adam/God/GodSong.HC.Z
+fun 3c368968 GodBiblePassage
+fun 3c45b5b8 InsNote
+fun 3c669628 GodSongStr
+file /Adam/God/GodDoodle.HC.Z
+fun 3c25f0a8 GodSong
+fun 3c25afa0 GodDoodleDraw
+fun 3c33a640 GodDoodleSmooth
+fun 3c255e70 GodDoodleBitsIns
+fun 3c2d18e8 GodDoodleHexIns
+fun 3c8d3778 GodDoodleBits
+fun 3c243a28 GodDoodleSprite
+fun 3c2d3c80 GodDoodle
+file /Adam/AHash.HC.Z
+fun 3c2418c0 HashEntriesCompare
+fun 3c245970 HashEntriesCompare2
+fun 3c5d3248 HelpIndexCnt
+fun 3c3fadf0 HelpIndexStr
+fun 3c234028 HelpComment
+fun 3c2d3b78 HashEntriesCompare3
+fun 3c37e628 Who
+fun 3c3d1700 HashDepthRep
+fun 3c2404b8 DocHelpIdx
+fun 3c4eb710 PopUpHelpIndex
+file /Adam/TaskSettings.HC.Z
+fun 3c21a828 MapFileLoad
+fun 3ca8aaf0 SettingsPush
+fun 3c8fe4d0 SettingsPop2
+file /Adam/CPURep.HC.Z
+fun 3c3b8e08 SettingsPop
+fun 3c205380 MPCPURep
+file /Adam/DevInfo.HC.Z
+fun 3c1fbe28 CPURep
+fun 3c21a228 PCILookUpSingle
+fun 3c530010 PCILookUpDevs
+fun 3c251dc8 PCIRep
+fun 3c586ef0 MemBIOSRep
+file /Adam/ADefine.HC.Z
+fun 3c1dcf00 MemPageRep
+fun 3c1d5028 LoadDocDefines
+file /Adam/WallPaper.HC.Z
+fun 3c1d7628 WallPaper
+fun 3c2f7768 DrawTermBttn
+fun 3c1c40d0 LeftClickTermBttn
+fun 3c201c68 TermBttnNew
+file /Adam/AMouse.HC.Z
+fun 3c1c7a28 WallPaperInit
+fun 3cb6a088 DrawGrabMs
+file /Adam/Host.HC.Z
+fun 3c1ba828 HostChgDsk
+file /Doc/EdPullDown.DD
+mouse ready, 4-byte packets
+file /Home/MakeHome.HC.Z
+file /Home/HomeLocalize.HC.Z
+file /Adam/Opt/Boot/MakeBoot.HC.Z
+file /Adam/Opt/Boot/BootDVDIns.HC.Z
+file /Adam/Opt/Boot/BootDVD.HC.Z
+file /Adam/Opt/Boot/DskISORedSea.HC.Z
+fun 3c120c70 FillU16Palindrome
+fun 3c120c28 FillU32Palindrome
+fun 3c2180f8 RedSeaISO9660Stage1
+fun 3c119c28 RedSeaISO9660
+fun 3c1b99e0 RedSeaISOPass1
+fun 3c10ec28 RedSeaISO
+fun 3c272618 MakeAll
+file /Adam/Opt/Boot/BootHDIns.HC.Z
+file /Adam/Opt/Boot/BootHD.HC.Z
+fun 3c106000 BootDVDIns
+fun 3c103530 MakeAll
+file /Adam/Opt/Boot/BootMHDIns.HC.Z
+file /Adam/Opt/Boot/BootMHD.HC.Z
+fun 3c311a70 BootHDIns
+file /Adam/Opt/Boot/BootMHD2.HC.Z
+fun 3c3be128 BootMHDOldRead
+fun 3c3f14a0 BootMHDOldWrite
+fun 3c0fa728 BootMHDZero
+file /Adam/Opt/Boot/BootRAM.HC.Z
+fun 3c0ea428 BootMHDIns
+fun 3c0ec520 HiCall
+fun 3c0ec533 HiMemCpy
+fun 3c579640 BootRAM
+file /Adam/Opt/Utils/MakeUtils.HC.Z
+file /Adam/Opt/Utils/Diff.HC.Z
+fun 3c36dc38 PopUpDiffMenu
+fun 3c0e2d20 DiffEntriesCompare
+fun 3c0d8228 DiffSel
+fun 3c10e628 DiffSub
+fun 3c318ac0 DiffBins
+fun 3c0e9628 Diff
+fun 3c235bc8 ZRepCompare
+file /Adam/Opt/Utils/Find.HC.Z
+fun 3c577c70 ZipRep
+fun 3c2d44d0 PopUpFindMenu
+fun 3c10d628 FindFile
+fun 3c0b8768 Find
+fun 3c118d50 FileOcc
+file /Adam/Opt/Utils/HeapLog.HC.Z
+fun 3c089228 FindWiz
+fun 3c2ff350 HeapLogMAlloc
+fun 3c0e3718 HeapLogFree
+fun 3cac6d68 HeapLog
+fun 3c1a3030 HeapLogAddrRep
+file /Adam/Opt/Utils/LineRep.HC.Z
+fun 3c06d828 HeapLogSizeRep
+fun 3c23f0b0 LineRep1
+fun 3c06a8e8 LineRep2
+fun 3c0650e8 LineRep
+fun 3ca65c60 SizeRep1
+fun 3c360d88 SizeRep2
+file /Adam/Opt/Utils/LinkChk.HC.Z
+fun 3c400000 SizeRep
+fun 3c26d240 LinkChkDoc
+fun 3c085298 LinkChkFile
+file /Adam/Opt/Utils/MemRep.HC.Z
+fun 3c1ac900 LinkChk
+fun 3c39b5e8 TSSSize
+fun 3c306cf0 PenBrushesSize
+fun 3c374318 ScrnZoomTablesSize
+fun 3c050aa0 TaskStkSize
+fun 3c049ab0 TaskQueSize
+fun 3c049960 BlkDevsSize
+fun 3c0466c8 DrvsSize
+fun 3c06be28 MemRepTask
+file /Adam/Opt/Utils/Merge.HC.Z
+fun 3c055828 MemRep
+fun 3c02dee0 MGFind
+fun 3c3f4550 Merge2
+fun 3ca00fd0 Merge
+file /Adam/Opt/Utils/Profiler.HC.Z
+fun 3c1ac7c0 NewFiles
+fun 3c3e5460 ProfTimerInt
+fun 3c2e9188 Prof
+fun 3c0233d0 ProfCompare
+file /Adam/Opt/Utils/StrUtils.HC.Z
+fun 3c021228 ProfRep
+fun 3c01d008 DEPtrCompare
+fun 3c019628 Sort
+fun 3c441850 DocWordsFile
+fun 3c047578 Words
+fun 3c008b20 LongLinesFile
+fun 3c0077e0 LongLines
+fun 3c30f100 SUFile
+fun 3c232be8 SU
+file /Adam/Opt/Utils/DocUtils.HC.Z
+fun 3bfff4c8 S2T
+fun 3c008990 CursorRemFile
+fun 3c1c10a0 CursorRem
+fun 3c01d6b8 CollapseFile
+fun 3c028cd8 Collapse
+fun 3cab0278 DocOptEntry
+fun 3caa0280 DocOptDoc
+fun 3bfec8c0 DocOptFile
+fun 3c08ed30 DocOptLst
+file /Adam/Opt/Utils/ToDolDoc.HC.Z
+fun 3c0853f0 DocOpt
+file /Adam/Opt/Utils/ToTXT.HC.Z
+fun 3c061788 ToDolDoc
+fun 3bfe6e28 TXTPutS
+fun 3bfd5c28 Doc2TXT
+file /Adam/Opt/Utils/TOS.HC.Z
+fun 3bfe5bd0 ToTXT
+fun 3bfcfc28 TOSStaffIns
+fun 3bfd0228 TOSStdIns
+file /Home/HomeWrappers.HC.Z
+fun 3bfd33a0 F
+fun 3c0ecb38 R
+fun 3bfcb618 FD
+fun 3bfca728 RD
+file /Home/HomeKeyPlugIns.HC.Z
+fun 3bffba28 TimeIns
+fun 3bfc6628 MyPutKey
+fun 3beb8c30 MyPutS
+file /Home/HomeSys.HC.Z
+fun 3be65728 UserStartUp
+fun 3be93208 SrvStartUp
+fun 3be97140 StartUpTasks
+file /Doc/EdPullDown.DD
+heap use: image 0x10000000..0x101fa000, code pool 31282 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+file /Doc/EdPullDown.DD
+heap use: image 0x10000000..0x101fa000, code pool 31831 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+file /Doc/EdPullDown.DD
+file /Doc/EdPullDown.DD
+Adam serves
+file /Home/Once.HC.Z
+fun 3bdd4490 Tmp
+heap use: image 0x10000000..0x101fa000, code pool 45154 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+file /Tmp/G8Integrated.HC
+fun 346efd38 TsShot
+fun 346ef8b8 TS
+fun 34722788 TSFile
+fun 346ef4a8 TSFileChar
+fun 346ef2f0 DoRandDemo
+fun 346ef078 DoLowPassFilter
+fun 346eed60 DoMathAudioDemo
+fun 346eeb00 DoMsgLoop
+fun 346ee8a0 DoASCIIOrgan
+fun 346ee638 DoDoodle
+fun 346ee308 DoSpeedLine
+fun 346dd8c8 DoKeyBitMap
+fun 346dd620 DoDigits
+fun 346dd310 DoSymmetry
+fun 346dd050 DoBSpline
+fun 346dcd98 DoScrnCapture
+fun 346dcae0 DoStadium
+fun 346dc888 DoPalette
+fun 346dc620 DoElephantWalk
+fun 346dc370 DoHalogen
+fun 346dc058 DoTheDead
+fun 346dbcd8 DoBomberGolf
+fun 346f0068 DoZoneOut
+fun 346c8010 DoVaroom
+fun 346c7d68 DoFlatTops
+fun 346c79a8 DoWenceslas
+fun 346c76a8 DoTreeCheckers
+fun 346c7290 DoMorseCode
+fun 346c6f30 DoPixCollision
+fun 346c6c58 DoBlackDiamond
+fun 3c10c228 DoCtrlR1
+fun 346c64f0 DoF2Macro
+fun 3bd49628 DoLightTable
+fun 346a0668 DoPredatorPrey
+fun 346a0408 DoCharDemo
+fun 346a0030 DoLattice
+fun 3469fdc0 DoCartesian
+fun 3469fbc8 DoMPAdd
+fun 3469f8e8 DoFlapBat
+fun 3469f5c8 DoBattleLines
+fun 3469f218 DoBigGuns
+fun 3469eec8 DoDunGen
+fun 3469eb08 DoTitanium
+fun 3fe0e7d8 DoToTheFront
+fun 3fe0e3e0 DoPsalmody
+fun 3fe0e100 DoJukeBox
+fun 3fe0dea8 DoSpan
+fun 3c0a8228 DoStrut
+fun 3fe0da10 DoRawHide
+fun 3fe0d7b8 DoPoleZeros
+fun 3fe0d4f0 DoWhap
+fun 3bcab1f8 DoGrid
+fun 3fe0d0a0 DoPick
+fun 3fe0cda8 DoPick3D
+fun 3fe0ca48 DoGrModels
+fun 3469e890 DoKeepAway
+fun 34669328 DoRocket
+fun 34669058 DoRocketScience
+fun 34668c00 DoMassSpring
+fun 346688c0 DoSquirt
+fun 34668488 DoXCaliber
+fun 346680b8 DoFPS
+fun 34667db8 DoTalons
+fun 34667b88 DoPhoneNumWords
+fun 34667978 DoSuggestedSpelling
+fun 346676c8 DoFPrintF
+fun 3464bdc0 DoLastClass
+fun 3464bb80 DoMiniCompiler
+fun 3464b928 DoWebLog
+fun 3464b708 DoRevFile
+fun 3464b510 DoSortFile
+fun 3464b340 DoToHtmlToTXT
+fun 3464b138 DoLogic
+fun 3464aea8 DoPrompt
+fun 3464ac90 DoNumBible
+fun 3464a8f0 DoForm
+fun 3464a658 DoClickCallBack
+fun 3464a2f8 DoMenuBttn
+fun 34634c60 DoMenuSprite
+fun 34634a40 DoExceptions
+fun 346347d0 DoDemoDoc
+fun 34634590 DoFileRead
+fun 34634390 DoDefine
+fun 346effd8 DoAsmAndC1
+fun 34634078 DoAsmAndC2
+fun 3cadfc28 OSTestSuite
+shot Start
+suite 129. GlblVars
+file /Doc/EdPullDown.DD
+heap use: image 0x10000000..0x101fa000, code pool 46194 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+shot GlblVars
+file /Demo/GlblVars.HC.Z
+throw Compiler in Unnamed Task
+heap use: image 0x10000000..0x101fa000, code pool 46735 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+shot GlblVars
+suite 130. FileRead
+file /Doc/EdPullDown.DD
+heap use: image 0x10000000..0x101fa000, code pool 46194 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+file /Demo/DolDoc/FileRead.HC.Z
+fun 3462aa28 DocProfile
+heap use: image 0x10000000..0x101fa000, code pool 46392 of 890856 KB
+prompt
+
+@TOS-EVENT	1	ready	prompt
+shot FileRead
+shot FileRead
+suite end
+
+@TOS-EVENT	1	diagnostic	info	termination.reboot	reboot requested
+reset: no ACPI reset register: FADT is older than ACPI 2.0 and has no reset register
+reset: keyboard controller

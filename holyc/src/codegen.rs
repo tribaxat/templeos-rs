@@ -2099,11 +2099,13 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// Stores an initialiser into the object of type `ty` and dimensions `dims` at `at`.
     fn init(&mut self, at: Loc, ty: Ty, dims: &[i64], init: &Init) -> R<()> {
         match (dims.split_first(), init) {
-            // PrsVarInit2 copies zero bytes for a zero-sized byte-string array.
-            (Some((0, _)), Init::Expr(Expr::Str(_))) => {}
-            (Some(_), Init::Expr(Expr::Str(s))) => {
-                // A string into a byte array: the bytes and the terminating zero.
-                for (k, &byte) in s.iter().chain(&[0]).enumerate() {
+            (Some((&n, rest)), Init::Expr(Expr::Str(s))) => {
+                // A string into a byte array: the bytes and the terminating zero, cut to
+                // the first count `n` as PrsVarInit2 copies them (PrsVar.HC:148). 5.03 also
+                // copies `n` bytes into a zero-sized `[n][0]`; here nothing is written.
+                let n = if rest.contains(&0) { 0 } else { n };
+                let n = usize::try_from(n).unwrap_or(0);
+                for (k, &byte) in s.iter().chain(&[0]).take(n).enumerate() {
                     self.e.mov_ri(RAX, byte.into());
                     self.e.store(Self::rm(Self::shift(at, k as i64)), RAX, 1);
                 }

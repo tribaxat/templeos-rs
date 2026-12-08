@@ -1,0 +1,55 @@
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.33s
+run recorded in target/runs/20261208-154548-29284-0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.18s
+run recorded in target/runs/20261208-154559-29284-0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.24s
+run recorded in target/runs/20261208-154609-29284-0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.37s
+run recorded in target/runs/20261208-154619-29284-0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.19s
+run recorded in target/runs/20261208-154630-29284-0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.20s
+run recorded in target/runs/20261208-154640-29284-0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.22s
+run recorded in target/runs/20261208-154656-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s
+run recorded in target/runs/20261208-154740-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+run recorded in target/runs/20261208-154818-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+run recorded in target/runs/20261208-154858-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+run recorded in target/runs/20261208-154942-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+qemu\qemu-system-x86_64: warning: Ignoring request for interrupt vector 0
+run recorded in target/runs/20261208-155026-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+run recorded in target/runs/20261208-155057-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+run recorded in target/runs/20261208-155100-29284-0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+qemu\qemu-system-x86_64: warning: Ignoring request for interrupt vector 0
+run recorded in target/runs/20261208-155120-29284-0
+ok   fault de
+ok   fault df
+ok   fault gp
+ok   fault pf
+ok   fault ud
+ok   fault throw
+ok   -m 256
+ok   -m 5120
+ok   -machine q35
+ok   -smp 4
+ok   -cpu max
+ok   -accel whpx
+ok   -vga none
+ok   jobs
+ok   debugger
+kernel boot ok

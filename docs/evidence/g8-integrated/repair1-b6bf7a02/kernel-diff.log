@@ -1,0 +1,4 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+qemu\qemu-system-x86_64: warning: Ignoring request for interrupt vector 0
+run recorded in target/runs/20261208-162548-4764-0
+kernel differential run ok: 45 programs

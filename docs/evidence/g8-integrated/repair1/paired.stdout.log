@@ -1,0 +1,32 @@
+{
+  "mode": "GlblVarsFileRead",
+  "names": [
+    "GlblVars",
+    "FileRead"
+  ],
+  "started_utc": "2026-12-08T14:40:36.557364+00:00",
+  "source_head": "cd480b63dc4c1670cd30123bd20a212b9dee4d78",
+  "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+  "program_sha256": "d38f655edc501e48e3f5105f4162a4c30afc1c050fc91682dbeea6da887ebb1d",
+  "timeout": 1138,
+  "before_processes": [
+    "qemu-system-x86_64.exe"
+  ],
+  "run_id": "20261208-154036-26164-0",
+  "ended_utc": "2026-12-08T14:41:12.617771+00:00",
+  "raw_results": [
+    [
+      "GlblVars",
+      "ran",
+      "throw Compiler in Unnamed Task"
+    ],
+    [
+      "FileRead",
+      "ran",
+      ""
+    ]
+  ],
+  "after_processes": [
+    "qemu-system-x86_64.exe"
+  ]
+}

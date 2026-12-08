@@ -862,29 +862,18 @@ impl Prs<'_> {
             if self.is_op(b'{') {
                 self.advance()?;
             }
+            // A zero count (`[]`, `[0]`, or a size that evaluates to 0) reads no element, as
+            // `PrsArrayDims` never gives PrsVarInit2 the negative count that infers a length
+            // (PrsVar.HC:247-282, :159-189): only `{}` fits, anything else is "Missing ';'".
             let mut v = Vec::new();
-            if n == 0 {
-                // `[]`: as many as there are, up to the `}`.
-                while !self.is_op(b'}') {
-                    if self.tok == Tok::Eof {
-                        return self.err("Missing '}' at ");
-                    }
-                    v.push(self.init(ty, rest)?);
-                    if self.is_op(b',') {
-                        self.advance()?;
-                    }
-                }
-                self.advance()?;
-            } else {
-                for _ in 0..n {
-                    v.push(self.init(ty, rest)?);
-                    if n > 1 && self.is_op(b',') {
-                        self.advance()?;
-                    }
-                }
-                if self.is_op(b'}') {
+            for _ in 0..n {
+                v.push(self.init(ty, rest)?);
+                if n > 1 && self.is_op(b',') {
                     self.advance()?;
                 }
+            }
+            if self.is_op(b'}') {
+                self.advance()?;
             }
             return Ok(Init::List(v));
         }

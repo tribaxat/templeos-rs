@@ -46,6 +46,40 @@ fn unsized_initializers_cannot_allocate_or_execute() {
                 p.reset();
                 p.syms.pop_layer();
             }
+            // A zero count from `[0]`, an inner `[0]` or a size that evaluates to 0 reads no
+            // element: 5.03 stops at the first one with "Missing ';'" (probe of 2026-12-08).
+            back.host.alloc = alloc;
+            back.host.call = call;
+            p.text("/Zero.HC", b"I64 zn=0;").unwrap();
+            let counts = (back.glbls.len(), back.statics.len(), back.funs.len());
+            for source in [
+                "I64 g[0]={1,2,3,4,5,6,7,8,9,10};",
+                "I64 g[2][0]={{1,2},{3,4}};",
+                "I64 g[0][2]={{1,2}};",
+                "I64 g[zn]={1,2};",
+                "U0 F() {static I64 s[0]={1,2};}",
+                "U0 F() {I64 l[0]={1,2};}",
+                "U0 F() {I64 l[0]={};}",
+            ] {
+                // `[zn]` runs its size expression; only the published counts guard it.
+                (back.host.alloc, back.host.call) = (alloc, call);
+                if !source.contains("zn") {
+                    back.host.alloc = |_, _| panic!("allocated for rejected declaration");
+                    back.host.call = |_| panic!("executed rejected declaration");
+                }
+                p.syms.push_layer();
+                let error = p.text("/Reject.HC", source.as_bytes()).unwrap_err();
+                // The same diagnostics as 5.03: locals do not take a brace list at all.
+                let expected = if source.contains("{I64 l") {
+                    "Missing expression at "
+                } else {
+                    "Missing ';' at"
+                };
+                assert_eq!(error.msg, expected, "{source}");
+                assert_eq!((back.glbls.len(), back.statics.len(), back.funs.len()), counts);
+                p.reset();
+                p.syms.pop_layer();
+            }
             back.host.alloc = alloc;
             back.host.call = call;
             let (output, errors) = host::run(
@@ -77,6 +111,32 @@ fn unsized_initializers_cannot_allocate_or_execute() {
                 // reserves at least eight physical bytes even for logical size zero.
                 let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, 8) };
                 assert_eq!(bytes, &[0xa5; 8], "zero-sized initializer wrote storage");
+            }
+
+            // Explicit and computed zero counts accepted by 5.03: empty lists and byte
+            // strings, no stores. A sized byte string is cut to its array's size.
+            let globals = back.glbls.clone();
+            let statics = back.statics.clone();
+            let (output, errors) = host::run(
+                &mut p,
+                "/ZeroCounts.HC",
+                b"I64 z0[0]={}; I64 z1[2][0]={{},{}}; U8 z2[2][0]={\"longer than eight\",\"bytes\"}; U8 z3[0]=\"longer than eight bytes\"; I64 z4[zn]={}; U8 z5[100][0]=\"a string longer than the eight-byte minimum\"; U8 cut[2]=\"abcdefghijkl\"; I64 Zero() {static U8 s[0]=\"also longer than eight\"; static I64 e[0]={}; return sizeof(s)+sizeof(e);} \"%d %d %d %d %d %d %d %d\\n\",sizeof(z0),sizeof(z1),sizeof(z2),sizeof(z3),sizeof(z4),sizeof(z5),Zero,sizeof(cut);",
+            );
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(output, b"0 0 0 0 0 0 0 2\n");
+            let fresh: Vec<_> = back.glbls.iter()
+                .filter(|(id, _)| !globals.contains_key(id)).map(|(_, a)| *a)
+                .chain(back.statics.iter().filter(|(id, _)| !statics.contains_key(id)).map(|(_, a)| *a))
+                .collect();
+            assert_eq!(fresh.len(), 9);
+            for address in fresh {
+                // SAFETY: as above, every block has at least eight physical bytes.
+                let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, 8) };
+                if bytes[..2] == *b"ab" {
+                    assert_eq!(&bytes[2..], &[0xa5; 6], "sized string wrote past its array");
+                } else {
+                    assert_eq!(bytes, &[0xa5; 8], "zero-count initializer wrote storage");
+                }
             }
             back.host.alloc = alloc;
         })

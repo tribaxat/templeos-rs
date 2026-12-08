@@ -1,0 +1,58 @@
+qemu\qemu-system-x86_64: warning: Ignoring request for interrupt vector 0
+   Compiling kernel v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\kernel)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.16s
+qemu\qemu-system-x86_64: warning: Ignoring request for interrupt vector 0
+run recorded in target/runs/20261208-162530-35736-0
+ok   cr0                original=80000031           rust=80000031           
+ok   cr3.flags          original=0                  rust=0                  
+ok   cr4                original=B0                 rust=6B0                expected difference: OSFXSR and OSXMMEXCPT are set: the Rust kernel uses SSE2, the original x87 only (decision 3)
+ok   efer               original=500                rust=500                
+ok   sel.cs             original=40                 rust=40                 
+ok   sel.ss             original=60                 rust=60                 
+ok   sel.ds             original=60                 rust=60                 
+ok   sel.es             original=60                 rust=60                 
+ok   sel.tr             original=80                 rust=80                 
+ok   gdt.cs32           original=CF9B000000FFFF     rust=CF9A000000FFFF     
+ok   gdt.cs64           original=209B0000000000     rust=209B0000000000     
+ok   gdt.cs64_ring3     original=20FA0000000000     rust=20FA0000000000     
+ok   gdt.ds             original=CF93000000FFFF     rust=CF93000000FFFF     
+ok   gdt.ds_ring3       original=CFF2000000FFFF     rust=CFF2000000FFFF     
+ok   gdt.tr.type        original=8B                 rust=8B                 
+ok   idt.3              original=8E000040           rust=8E000040           
+ok   idt.D              original=8E000040           rust=8E000040           
+ok   idt.E              original=8E000040           rust=8E000040           
+ok   idt.40             original=8E000040           rust=8E000040           
+ok   page_size          original=200000             rust=200000             
+ok   pml4.flags         original=7                  rust=7                  
+ok   pml3.flags         original=7                  rust=7                  
+ok   pte.0              original=87                 rust=87                 
+ok   pte.200000         original=200087             rust=200087             
+ok   pte.7FE00000       original=7FE00087           rust=7FE00087           
+ok   pte.FEE00000       original=FEE00087           rust=FEE00087           
+ok   time               original=2026-12-08 15:25:28 rust=2026-12-08 15:25:33 within 10 minutes
+ok   hpet.freq          original=100000000          rust=100000000          
+ok   adam.name          original=Adam Task CPU00    rust=Adam Task CPU00    
+ok   adam.stk_size      original=403C0              rust=40FE8              expected difference: stacks page-isolated from JIT code; QEMU TCG self-modifying-code handling, issue #15
+ok   task.name          original=Probe              rust=Probe              
+ok   task.stk_size      original=403C0              rust=40FE8              expected difference: stacks page-isolated from JIT code; QEMU TCG self-modifying-code handling, issue #15
+ok   task.win           original=1 78 13 58         rust=1 78 13 58         
+ok   task.win_inhibit   original=52F3FF             rust=52F3FF             
+ok   task.text_attr     original=F1                 rust=F1                 
+ok   task.title_src     original=2                  rust=2                  
+ok   task.hash_mask     original=3FF                rust=3FF                
+ok   task.parent        original=Adam Task CPU00    rust=Adam Task CPU00    
+ok   mp.count           original=1                  rust=1                  expected difference: #20 has not supplied AP Seth tasks/jobs; parked hardware is compared separately through hwmp.*
+ok   mp.cpu.0.num       original=0                  rust=0                  
+ok   mp.cpu.0.self      original=1                  rust=1                  
+ok   mp.cpu.0.tr        original=0                  rust=0                  
+ok   mp.cpu.0.tss_tr    original=80                 rust=80                 
+ok   mp.cpu.0.seth      original=1                  rust=1                  
+ok   mp.cpu.0.idle      original=1                  rust=1                  
+ok   mp.apic.0          original=1                  rust=1                  
+ok   hwmp.count         original=1                  rust=1                  
+ok   hwmp.cpu.0.num     original=0                  rust=0                  
+ok   hwmp.cpu.0.self    original=1                  rust=1                  
+ok   hwmp.cpu.0.tr      original=0                  rust=0                  
+ok   hwmp.cpu.0.tss_tr  original=80                 rust=80                 
+ok   hwmp.apic.0        original=1                  rust=1                  
+kernel matches the original: 52 facts

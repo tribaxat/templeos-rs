@@ -36,31 +36,44 @@ The exact unmodified `Demo/GlblVars.HC` reproduction produced one original "Miss
 
 The port keeps its existing eight-byte minimum physical allocation for logical size zero. The host regression fills that storage with `0xA5` and verifies that all six accepted global/static empty-string/list objects remain untouched. Long strings exceed the physical minimum, so the test also exercises the previous overrun hazard. Uninitialized text is deliberately not compared byte for byte: neither implementation initializes it, and the reference printed arbitrary bytes. The test compares size and absence of stores instead.
 
-Rejected declarations trip panic callbacks if they reach host allocation or execution; the regression also checks that no backend global, static or function is published. Sized global/static controls still execute correctly. The corpus reports disjoint categories: **506 parsed, one rejected**, with the diagnostic and no filename exemption. A rejection is not a parsed success or an I31 suite pass.
+Rejected declarations trip panic callbacks if they reach host allocation or execution; the regression also checks that no backend global, static or function is published. Sized global/static controls still execute correctly. The corpus reports disjoint categories, and asserts **506 parsed and one rejected** with the diagnostic and no filename exemption. A rejection is not a parsed success or an I31 suite pass.
+
+## Repair cycle 1: zero counts and byte strings
+
+The review of `373e423` found that the same overflow remained for an explicit `[0]` and for a size that evaluates to zero: `I64 g[0]={1,...,10};` took the old "count the elements" branch and stored ten elements into the eight-byte minimum allocation. `PrsArrayDims` gives `[]`, `[0]` and a zero-valued expression the same count of 0 (`Compiler/PrsVar.HC:247-282`), and `PrsVarInit2` reads no element for it (`:191-197`). The repair removes that branch from `holyc/src/stmt.rs`, so a zero count reads only `{}` and anything else fails with "Missing ';'", as on 5.03. A byte string into a byte array now writes at most the array's count of bytes, as `MemCpy(*_dst,st,tmpad1->cnt)` does (`:148`). Before, a string longer than a sized array, such as `U8 s[2]="abcdef"`, was written in full past the array. When a later dimension is zero, as in `U8 z[100][0]="long"`, the object has size zero, but `:148` copies the first count, 100 bytes, into it; this is read from the source and was not run on 5.03. The port writes nothing there.
+
+A bounded probe on 5.03 settled 33 cases ([ZeroInit.HC](evidence/g8-integrated/repair1/ZeroInit.HC) and its [output](evidence/g8-integrated/repair1/ZeroInit.out), 2026-12-08, `tos_ref.py run` under WHPX, 13 seconds). They are listed in [04-Compiler.md](reverse-engineering/04-Compiler.md) under "Results that the optimiser changes". The host regression in `holyc/tests/unsized_init.rs` adds the rejected global, nested, computed-zero, static and local forms. It also adds the accepted `{}`, `{{},{}}`, computed-zero `{}`, byte-string, `U8 z5[100][0]` byte-string and static forms, each with `0xA5` sentinels that prove no store. A sized `U8 cut[2]` with a twelve-byte string keeps six sentinel bytes intact. A mutation that wrote 64 string bytes made the regression fail.
+
+### Deferred low findings
+
+These keep the core acceptance intact: every form is either rejected before storage or accepted with no store past the array. Owner: #13, through the coordinator's follow-up list.
+
+| ID | Evidence | Impact | Reason deferred |
+|---|---|---|---|
+| F4a | The port reports "Unspecified array size in initializer" for a `[]` whose initialiser list has elements. 5.03 reports "Missing ';'" for a global or static, and "No arrays in fun args" in a function's argument list (`PrsVar.HC:256-257`). An initialised `[]` class member also gets the port's text; the 5.03 text was not probed. | Only the diagnostic text differs; both reject the code. | Diagnostic wording only; no stored data or run-time behaviour depends on it. |
+| F4b | A local `I64 b[]={}` reports "Missing expression" at `]` and "Compiler Parse Error" on 5.03. The port rejects it with "Unspecified array size in initializer". The local `[0]` forms `{1,2}` and `{}` report "Missing expression" in both, as the regression asserts. | Only the diagnostic text differs; both reject the code. | Diagnostic wording only. |
+| F4c | A local `U8 l[0]="abc"` compiles on both. The probe did not run it on 5.03, so whether the original writes the stack there is unmeasured. The port writes nothing. | Unknown divergence in uninitialised stack bytes of a zero-sized local. | Running the original could corrupt the reference task's stack; no program in the tree uses the form. |
 
 ## Validation and retention
 
-The tested compiler source is committed as `9f9e78e4083dad58769fa7fb48abbd28a76a1ce0`. The run manifests retain their actual dirty-base identity at execution time; `validation-audit.json` binds the four final Rust source/test files by SHA-256. The evidence commit changes no runtime source.
+The gates below ran on 2026-12-08 against `cd480b6` (the branch with accepted main `916e65b` merged in) plus the repair cycle 1 code, which the repair commit holds unchanged. The diff of `holyc/` under test has SHA-256 `b6bf7a029b94ac4e6febc04bd408851dfdd88d4245dd40790655675b550a3f73`. Every later change is documentation or evidence. They supersede an earlier pass over this cycle's first draft (diff `387f52a8…`, before the `[n][0]` fix and the pinned corpus key) and the gates of `373e423`. The logs of that earlier pass stay unchanged in [repair1/](evidence/g8-integrated/repair1/) (runs `20261208-153907-28940-0`, `20261208-153931-37592-0`, `20261208-154036-26164-0` and `20261208-154548-29284-0` to `20261208-155120-29284-0`), beside the 5.03 probe. The gates of `373e423` stay in the archive.
 
-| Gate on repaired source | Result |
-|---|---|
-| `cargo test` | 310 passed, including the rejection/no-store regression |
-| `cargo fmt` and `cargo fmt --check` | Passed |
-| `cargo clippy --all-targets` | Passed |
-| `cargo clippy -p kernel --target x86_64-unknown-uefi` | Passed |
-| `cargo build --target x86_64-unknown-uefi` | Passed; kernel UEFI builds also pass in every stock boot |
-| `cargo test -p holyc --test diff` | Passed |
-| Stock `test_kernel_diff.py`, WHPX | 45 programs; `20261208-142125-37624-0` |
-| Stock `test_kernel_ref.py`, WHPX | 52 facts; `20261208-142223-28988-0` |
-| Stock `test_kernel.py`, TCG included | All 15 cases passed, 13:22:51–13:29:51 UTC; no retries |
+| Gate on the repaired source | Result | Log in [repair1-b6bf7a02/](evidence/g8-integrated/repair1-b6bf7a02/) |
+|---|---|---|
+| `cargo test` | 310 passed, 0 failed; the corpus asserts 506 parsed and 1 rejected, `/Demo/GlblVars.HC`; the host differential passes | `cargo-test.log` |
+| `cargo fmt --check` | Passed | `fmt-check.log` |
+| `cargo clippy --all-targets` | Passed, no warnings | `clippy-host.log` |
+| `cargo clippy -p kernel --target x86_64-unknown-uefi` | Passed, no warnings | `clippy-kernel.log` |
+| `cargo build --target x86_64-unknown-uefi` | Passed | `build-uefi.log` |
+| Stock `test_kernel_ref.py`, WHPX | 52 facts match; run `20261208-162530-35736-0` | `kernel-ref.log` |
+| Stock `test_kernel_diff.py`, WHPX | 45 programs; run `20261208-162548-4764-0` | `kernel-diff.log` |
+| Stock `test_kernel.py`, TCG included | All 15 cases passed, 15:29:41–15:36:16 UTC, once, no retries; runs `20261208-162941-41120-0` to `20261208-163512-41120-0` | `test-kernel.log` |
 
-The stock gate's 15 run IDs are retained in `checks/kernel-stock.json` in the archive, from `20261208-142253-17352-0` through `20261208-142844-17352-0`. The known `-m 256` case passed on its first run, so no clean-main or standalone failure reruns were needed. Gate scripts are byte-identical to the base; the task-local wrapper supplies leases, logs and process audits only. The historical `kernel-whpx.py` scratch adapter was not used as a gate.
+The host gates ran from 15:24:27 to 15:24:50 UTC. `test_kernel.py` ran unmodified, with no `TOS_QEMU_ARGS` override, while the task held all four VM lanes. The `-m 256` and `-cpu max` cases passed on the first run.
 
-The repaired paired trial `20261208-142959-17304-0` ran from 13:29:59 to 13:30:35 UTC with the unchanged 1138-second budget. GlblVars produced one compiler rejection, and FileRead then completed without entry-segment diagnostics. No fault or panic appeared. Direct review of all three contact pages confirms the unspecified-array diagnostic, subsequent FileRead document output and closing screen. The suite's raw result calls both entries "ran"; GlblVars remains a rejection and therefore is not an I31 pass. The final validation audit at 13:30:44 UTC found no QEMU, cargo or rustc processes.
+The paired trial `20261208-162622-31496-0` ran GlblVars and then FileRead from 15:26:22 to 15:26:58 UTC with the unchanged 1138-second budget, under WHPX with 1024 MiB, one core and `KERNEL_TRACE`. [paired.py](evidence/g8-integrated/repair1-b6bf7a02/paired.py) builds the program as the earlier task-local `run.py` did: the same suite selection, guards, timeout formula and QEMU arguments, without that run's lease helpers. It differs from the earlier pass's copy only in its output directory. GlblVars stopped with one compiler rejection at `/Demo/GlblVars.HC.Z:11`, and FileRead completed. The serial log has only the three boot self-test lines that the earlier run also had: the breakpoint and divide tests, and the address of `Panic`. [002-GlblVars](evidence/g8-integrated/repair1-b6bf7a02/002-GlblVars.png) shows the diagnostic and `Except:Compiler`, [003-FileRead](evidence/g8-integrated/repair1-b6bf7a02/003-FileRead.png) the document output, and [004-FileRead](evidence/g8-integrated/repair1-b6bf7a02/004-FileRead.png) the closing screen. The raw result calls both entries "ran". GlblVars remains a rejection and is therefore not an I31 pass.
 
-The repair updates CLAUDE's corpus testing rule, decision I9 in RustPort-Plan and the compiler findings in the same code commit. Direct code review, JIT boundary review and simplification cover the declaration callers, initializer emission and regression. No production unsafe code or allocator change is introduced. Independent exact-head review belongs to the coordinator; phase-end audit is not claimed.
-
-All task runs use `CARGO_BUILD_JOBS=4`, `TOS_RUNS_KEEP=1000000`, isolated worktree assets, CPU leases for cargo and process audits before/after execution. The successor's repair bundle holds both lanes exclusively; earlier integrated trials used lane 1. Stock kernel scripts are unchanged, including TCG scenarios. No timing bounds or test oracles are loosened.
+Every run used `CARGO_BUILD_JOBS=4` and `TOS_RUNS_KEEP=1000000`, one VM or heavy command at a time, with process audits before and after. `test_kernel.py` ran under the CPU slot 1 lease file. The host and WHPX gates before it ran under the coordinator's lane-1 grant without taking that file, which is recorded as a protocol deviation, not a test failure. No QEMU, cargo or rustc process of the task remained after 15:36:16 UTC. Stock kernel scripts are unchanged, and no timing bound or test oracle was loosened. No production unsafe code and no allocator change is introduced. Independent exact-head review belongs to the coordinator; a phase-end audit is not claimed.
 
 The [summary](evidence/g8-integrated/summary.json) and [raw archive](evidence/g8-integrated/raw-evidence.zip) retain commands, source snapshots, run IDs, serial logs, maps, reference output, screenshots, task-local scripts and process audits. [SHA256SUMS](evidence/g8-integrated/SHA256SUMS) covers published files; the archive contains an artifact hash manifest. VM images and firmware stay local. Earlier evidence bundles are untouched.
 

@@ -67,7 +67,7 @@ On the same head the fixture passed on the reference machine (4 cycles, and 4 wi
 
 ## Still open
 
-- **GlblVars**: the Rust compiler accepts an unsized initialised global that 5.03 refuses, and running it corrupts the heap; a compiler matter, see its section at the end.
+- **GlblVars** is no longer open here: the compiler now rejects the declaration that 5.03 refuses, and the heap stays intact. See the section at the end and [G8-Integrated-Results.md](G8-Integrated-Results.md).
 - Suite chunks 2 and 4 were not rerun after the `Mem32DevInit` repair, and chunks 1, 3 and 5 not after the `BEqu` repair.
 - The TCG set-ups of `test_kernel.py` and `test_kernel_diff.py` under TCG need a window in which both VM lanes are free.
 
@@ -122,7 +122,7 @@ On 2026-12-08 the suite chunks 0, 2 and 4 ran on the repaired kernel: chunk 0 ra
 
 `EdLineDown` marks the selection with `BEqu(&doc_ce2->type,DOCEt_SEL,sc&SCF_SHIFT)` (`Adam/DolDoc/DocChar.HC:348`). `SCF_SHIFT` is bit 9, so the value is 0x200. The original `_BEQU` tests the whole argument (`TEST RDX,RDX`, `Kernel/KUtils.HC:95`). The generated wrapper of the Rust `BEqu` read it as `a(2) as u8 != 0`, the low byte, which is 0. A probe showed that the compiler passes `sc.u32[0]` the same way on both machines, so the compiler is not involved.
 
-The repair is in `hcbindgen`: a `Bool` argument of an `_extern` assembler function is now tested in full, and one of a HolyC function keeps the low-byte read, as a HolyC callee reads it. Only `BEqu` and `LBEqu` are assembler functions with a `Bool` argument in the kernel headers; `kernel/src/exports.rs` changed in their two lines only. After the repair `--rev` on the Rust kernel logs the same counts as the reference and ends after 42 passes. Suite chunk 4 then ran 24 of 26 tests instead of 19: RevFile passed, and the chunk's time ran out in GlblVars, which is not yet examined.
+The repair is in `hcbindgen`: a `Bool` argument of an `_extern` assembler function is now tested in full, and one of a HolyC function keeps the low-byte read, as a HolyC callee reads it. Only `BEqu` and `LBEqu` are assembler functions with a `Bool` argument in the kernel headers; `kernel/src/exports.rs` changed in their two lines only. After the repair `--rev` on the Rust kernel logs the same counts as the reference and ends after 42 passes. Suite chunk 4 then ran 24 of 26 tests instead of 19: RevFile passed, and the chunk's time ran out in GlblVars, which the next sections explain.
 
 Validation of the repair, under `-accel whpx` on lane 1 while lane 2 ran #13: `cargo fmt --check`, both `cargo clippy` lines (no warnings), `cargo build --target x86_64-unknown-uefi`, `cargo test` (14 of 14 test binaries, with the new `bool_arguments_follow_the_callee` test and `kernel_exports_are_current`), `test_kernel_diff.py` (45 programs), `test_kernel_ref.py` (52 facts), the 40-cycle fixture and `--exe`. `test_kernel.py` ended with `kernel boot ok`. Its TCG set-ups overlapped with lane 2's VM, so they count as neither a pass nor a failure; they need a run while both lanes are free.
 
@@ -147,4 +147,4 @@ Runs of 2026-12-08 under `-accel whpx`, with `"glbl start\n";#include "::/Demo/G
 
 So the Rust compiler accepts a program the original refuses, and running it corrupts the heap. The window manager's fault and the debugger's are later victims of the same corruption. The likely writer is the initialiser of `g1[]`: an array without a size, filled with three entries, written past the block allocated for it. That is a compiler matter, outside the terminal work of #14.
 
-Next steps, for the owner of the compiler: a differential program with a sized and an unsized initialised global array of a class with a `U8 name[8]` member, compared on both machines; then make the unsized form either a compile error, as on 5.03, or size it from its initialiser without overflowing. Until then the suite's GlblVars test cannot pass on the Rust kernel.
+The compiler (issue #13) now makes the form a compile error, as on 5.03, and emits no store for a zero-count array. GlblVars therefore stops with a compile error on both machines, and the suite goes on to FileRead without a fault. A compile error is not a pass under decision I31. The probes and validation are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
