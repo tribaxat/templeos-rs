@@ -13,7 +13,6 @@ struct Function {
     after_effect: bool,
     change_id: Option<(usize, u32)>,
     unreadable_command: bool,
-    dma_in_flight: bool,
 }
 
 impl Function {
@@ -27,7 +26,6 @@ impl Function {
             after_effect: false,
             change_id: None,
             unreadable_command: false,
-            dma_in_flight: true,
         }
     }
 
@@ -73,20 +71,17 @@ fn command_modes_preserve_other_bits_and_status() {
     let mut f = Function::new(UNRELATED | 7);
     let mut offline = false;
     for (mode, bits) in [
-        (CommandMode::Memory, 0x402),
-        (CommandMode::Active, 0x406),
+        (CommandMode::EnableDecode, 0x402),
+        (CommandMode::EnableMaster, 0x406),
+        (CommandMode::DisableMaster, 0x402),
         (CommandMode::Disabled, 0x400),
     ] {
         let expected = UNRELATED | bits;
         assert_eq!(f.set(mode, &mut offline), Ok(expected));
         assert_eq!(f.word, STATUS | u32::from(expected));
         assert!(!offline);
-        assert!(
-            f.dma_in_flight,
-            "register disable must not invent a DMA-drained fact"
-        );
     }
-    assert_eq!(f.log.len(), 27);
+    assert_eq!(f.log.len(), 36);
     assert_eq!(
         &f.log[3..6],
         &[
@@ -100,13 +95,13 @@ fn command_modes_preserve_other_bits_and_status() {
             .iter()
             .filter(|op| matches!(op, ConfigOp::Command(_)))
             .count(),
-        3
+        4
     );
     // Even unusual/reserved input bits must be preserved, not reconstructed.
     for command in 0..=u16::MAX {
         let mut f = Function::new(command);
-        let wanted = command & !0x407 | 0x406;
-        assert_eq!(f.set(CommandMode::Active, &mut false), Ok(wanted));
+        let wanted = command & !0x407 | 0x402;
+        assert_eq!(f.set(CommandMode::EnableDecode, &mut false), Ok(wanted));
         assert_eq!(f.word >> 16, STATUS >> 16);
     }
 }
@@ -114,13 +109,19 @@ fn command_modes_preserve_other_bits_and_status() {
 #[test]
 fn every_primary_access_failure_contained_without_reenable() {
     for mode in [
-        CommandMode::Memory,
-        CommandMode::Active,
+        CommandMode::EnableDecode,
+        CommandMode::EnableMaster,
+        CommandMode::DisableMaster,
         CommandMode::Disabled,
     ] {
         for after_effect in [false, true] {
             for failure in 0..9 {
-                let mut f = Function::new(UNRELATED | 7);
+                let initial = if mode == CommandMode::EnableMaster {
+                    0x402
+                } else {
+                    7
+                };
+                let mut f = Function::new(UNRELATED | initial);
                 f.failures.push(failure);
                 f.after_effect = after_effect;
                 let mut offline = false;
@@ -130,7 +131,6 @@ fn every_primary_access_failure_contained_without_reenable() {
                 assert!(offline);
                 assert!(f.log.len() <= 18);
                 assert_eq!(f.word, STATUS | u32::from(UNRELATED | 0x400));
-                assert!(f.dma_in_flight);
                 let commands: Vec<_> = f
                     .log
                     .iter()
@@ -143,7 +143,7 @@ fn every_primary_access_failure_contained_without_reenable() {
                 assert_eq!(commands.last(), Some(&(UNRELATED | 0x400)));
                 let count = f.log.len();
                 assert_eq!(
-                    f.set(CommandMode::Active, &mut offline),
+                    f.set(CommandMode::EnableMaster, &mut offline),
                     Err(CommandFailure {
                         cause: Error::Offline,
                         containment: None
@@ -151,7 +151,9 @@ fn every_primary_access_failure_contained_without_reenable() {
                 );
                 assert_eq!(f.log.len(), count, "offline activation must do no I/O");
                 assert_eq!(
-                    f.set(CommandMode::Memory, &mut offline).unwrap_err().cause,
+                    f.set(CommandMode::EnableDecode, &mut offline)
+                        .unwrap_err()
+                        .cause,
                     Error::Offline
                 );
             }
@@ -165,11 +167,11 @@ fn every_cleanup_failure_is_explicit_and_bounded() {
     // that write reports failure, whether or not it reached the function.
     for after_effect in [false, true] {
         for second_failure in 5..14 {
-            let mut f = Function::new(UNRELATED | 7);
+            let mut f = Function::new(UNRELATED | 0x402);
             f.failures = alloc::vec![4, second_failure];
             f.after_effect = after_effect;
             let mut offline = false;
-            let err = f.set(CommandMode::Active, &mut offline).unwrap_err();
+            let err = f.set(CommandMode::EnableMaster, &mut offline).unwrap_err();
             assert_eq!(
                 err,
                 CommandFailure {
@@ -180,7 +182,6 @@ fn every_cleanup_failure_is_explicit_and_bounded() {
             assert!(offline);
             assert!(f.log.len() <= 18);
             assert_eq!(f.word >> 16, STATUS >> 16);
-            assert!(f.dma_in_flight);
             let commands: Vec<_> = f
                 .log
                 .iter()
@@ -198,13 +199,13 @@ fn every_cleanup_failure_is_explicit_and_bounded() {
 #[test]
 fn unsupported_required_bits_and_stuck_disable_are_errors() {
     for (mode, stuck, initial) in [
-        (CommandMode::Memory, 2, 0),
-        (CommandMode::Active, 4, 0),
-        (CommandMode::Active, 0x400, 0),
+        (CommandMode::EnableDecode, 2, 0),
+        (CommandMode::EnableMaster, 4, 0x402),
+        (CommandMode::EnableDecode, 0x400, 0),
+        (CommandMode::DisableMaster, 4, 0x406),
         (CommandMode::Disabled, 1, 1),
         (CommandMode::Disabled, 2, 2),
         (CommandMode::Disabled, 4, 4),
-        (CommandMode::Disabled, 0x400, 0),
     ] {
         let mut f = Function::new(UNRELATED | initial);
         f.writable &= !stuck;
@@ -215,8 +216,9 @@ fn unsupported_required_bits_and_stuck_disable_are_errors() {
         assert!(f.log.len() <= 18);
         assert_eq!(f.word as u16 & !0x407, UNRELATED);
         assert_eq!(f.word >> 16, STATUS >> 16);
-        if stuck == 2 && initial == 0 || stuck == 4 && initial == 0 {
-            assert_eq!(err.containment, Some(Ok(UNRELATED | 0x400)));
+        if initial & stuck == 0 {
+            let actual = UNRELATED | if stuck == 0x400 { 0 } else { 0x400 };
+            assert_eq!(err.containment, Some(Ok(actual)));
         } else {
             assert!(matches!(
                 err.containment,
@@ -229,10 +231,10 @@ fn unsupported_required_bits_and_stuck_disable_are_errors() {
 #[test]
 fn missing_replaced_invalid_and_offline_functions_cannot_be_activated() {
     for id in [u32::MAX, 0x1234_0001, 0x9999_8086] {
-        let mut f = Function::new(UNRELATED);
+        let mut f = Function::new(UNRELATED | 0x402);
         f.id = id;
         let mut offline = false;
-        let err = f.set(CommandMode::Active, &mut offline).unwrap_err();
+        let err = f.set(CommandMode::EnableMaster, &mut offline).unwrap_err();
         assert_eq!(err.cause, Error::Access);
         assert_eq!(err.containment, Some(Err(Error::Access)));
         assert!(offline);
@@ -240,14 +242,18 @@ fn missing_replaced_invalid_and_offline_functions_cannot_be_activated() {
     }
     for identity in [0x1234_0000, 0x1234_0001, u32::MAX] {
         let mut f = Function::new(UNRELATED);
-        assert!(set_command(CommandMode::Active, &mut false, identity, |op| f.access(op)).is_err());
+        assert!(
+            set_command(CommandMode::EnableMaster, &mut false, identity, |op| f
+                .access(op))
+            .is_err()
+        );
         assert!(f.log.is_empty());
     }
     for at in [2, 3, 5, 8] {
-        let mut f = Function::new(UNRELATED);
+        let mut f = Function::new(UNRELATED | 0x402);
         f.change_id = Some((at, 0x9999_8086));
         let mut offline = false;
-        let err = f.set(CommandMode::Active, &mut offline).unwrap_err();
+        let err = f.set(CommandMode::EnableMaster, &mut offline).unwrap_err();
         assert_eq!(err.cause, Error::Access);
         assert_eq!(err.containment, Some(Err(Error::Access)));
         assert!(offline);
@@ -262,7 +268,7 @@ fn missing_replaced_invalid_and_offline_functions_cannot_be_activated() {
     }
     let mut f = Function::new(UNRELATED);
     f.unreadable_command = true;
-    assert!(f.set(CommandMode::Active, &mut false).is_err());
+    assert!(f.set(CommandMode::EnableMaster, &mut false).is_err());
     assert!(!f.log.iter().any(|op| matches!(op, ConfigOp::Command(_))));
     let mut f = Function::new(UNRELATED | 7);
     let mut offline = true;
@@ -274,7 +280,85 @@ fn missing_replaced_invalid_and_offline_functions_cannot_be_activated() {
         offline,
         "successful offline disable cannot restore activation authority"
     );
-    assert!(f.dma_in_flight);
+}
+
+#[test]
+fn disable_master_preserves_memory_decode_and_every_other_bit() {
+    for command in 0..=u16::MAX {
+        let mut f = Function::new(command);
+        let mut offline = false;
+        assert_eq!(
+            f.set(CommandMode::DisableMaster, &mut offline),
+            Ok(command & !4)
+        );
+        assert_eq!(f.word, STATUS | u32::from(command & !4));
+        assert!(!offline);
+    }
+    let mut f = Function::new(UNRELATED | 0x406);
+    let mut offline = true;
+    assert_eq!(
+        f.set(CommandMode::DisableMaster, &mut offline),
+        Ok(UNRELATED | 0x402)
+    );
+    assert!(offline);
+}
+
+#[test]
+fn master_enable_requires_decode_stage_before_any_enabling_write() {
+    for bits in [0, 1, 2, 4, 0x400, 0x403, 0x404] {
+        let mut f = Function::new(UNRELATED | bits);
+        let mut offline = false;
+        let error = f.set(CommandMode::EnableMaster, &mut offline).unwrap_err();
+        assert!(matches!(error.cause, Error::CommandMismatch { .. }));
+        assert_eq!(error.containment, Some(Ok(UNRELATED | 0x400)));
+        assert!(offline);
+        assert!(
+            f.log
+                .iter()
+                .all(|op| !matches!(op, ConfigOp::Command(c) if c & 4 != 0))
+        );
+    }
+}
+
+#[test]
+fn full_disable_reports_missing_intx_support_without_false_failure() {
+    let mut f = Function::new(UNRELATED | 7);
+    f.writable &= !0x400;
+    let mut offline = false;
+    assert_eq!(f.set(CommandMode::Disabled, &mut offline), Ok(UNRELATED));
+    assert_eq!(f.word, STATUS | u32::from(UNRELATED));
+    assert!(!offline);
+    // Legacy disable_master also leaves MSE and INTx unchanged.
+    let mut f = Function::new(UNRELATED | 6);
+    f.writable &= !0x400;
+    assert_eq!(
+        f.set(CommandMode::DisableMaster, &mut offline),
+        Ok(UNRELATED | 2)
+    );
+    assert!(!offline);
+}
+
+#[test]
+fn common_header_dword_writes_are_rejected_before_io() {
+    for op in [
+        ConfigOp::Write(0, 0),
+        ConfigOp::Write(4, u32::MAX),
+        ConfigOp::Write(8, 0),
+        ConfigOp::Write(12, 0),
+        ConfigOp::Write(0x11, 0),
+        ConfigOp::Read(3),
+        ConfigOp::Read(0x100),
+    ] {
+        assert_eq!(op.validate(), Err(Error::InvalidRegister));
+        let mut f = Function::new(UNRELATED);
+        assert_eq!(
+            checked_access(ID, op, |request| f.access(request)),
+            Err(Error::InvalidRegister)
+        );
+        assert!(f.log.is_empty());
+    }
+    assert_eq!(ConfigOp::Command(0xffff).validate(), Ok(()));
+    assert_eq!(ConfigOp::Write(0x10, u32::MAX).validate(), Ok(()));
 }
 
 #[test]

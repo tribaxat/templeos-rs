@@ -46,6 +46,7 @@ fn with_config<T>(f: impl FnOnce(&mut Config) -> Result<T, Error>) -> Result<T, 
 
 impl Config {
     fn access(&mut self, bdf: Bdf, op: ConfigOp) -> Result<u32, pci::Error> {
+        op.validate()?;
         match op {
             ConfigOp::Read(offset) => Ok(self.read(bdf.config_address(offset)?)),
             ConfigOp::Write(offset, value) => {
@@ -145,6 +146,7 @@ pub struct Device {
     header: Header,
     offline: bool,
     bars: Vec<Bar>,
+    mapped_memory: bool,
 }
 
 #[allow(dead_code)]
@@ -175,6 +177,7 @@ impl Device {
                 header,
                 offline: false,
                 bars: Vec::new(),
+                mapped_memory: false,
             })
         })
     }
@@ -195,10 +198,13 @@ impl Device {
         match result {
             Ok(bars) => {
                 self.bars = bars;
+                self.mapped_memory = false;
                 Ok(&self.bars)
             }
+            Err(Error::Busy) => Err(Error::Busy),
             Err(e) => {
                 self.bars.clear();
+                self.mapped_memory = false;
                 if matches!(
                     e,
                     Error::Config(pci::Error::RestoreFailed | pci::Error::Access)
@@ -215,12 +221,15 @@ impl Device {
     }
 
     fn command_mode(&mut self, mode: CommandMode) -> Result<u16, Error> {
-        if mode != CommandMode::Disabled {
+        if matches!(mode, CommandMode::EnableDecode | CommandMode::EnableMaster) {
             if self.offline {
                 return Err(Error::Offline);
             }
             if self.header.layout != pci::Layout::Endpoint {
                 return Err(Error::Config(pci::Error::Unsupported));
+            }
+            if !self.mapped_memory {
+                return Err(Error::Config(pci::Error::InvalidBar));
             }
         }
         let identity = self.identity();
@@ -242,22 +251,32 @@ impl Device {
     /// and mapped this function's registers with the required cache attributes.
     /// Interrupt/service policy (including MSI/MSI-X masking) is established.
     /// This is not firmware takeover or a way to establish initial quiescence.
-    pub unsafe fn enable_memory(&mut self) -> Result<u16, Error> {
-        self.command_mode(CommandMode::Memory)
+    pub unsafe fn enable_decode(&mut self) -> Result<(), Error> {
+        self.command_mode(CommandMode::EnableDecode).map(|_| ())
     }
 
-    /// Enable memory decode and bus mastering, keeping I/O decode and INTx off.
+    /// Enable ONLY bus mastering after enable_decode; preserve all other bits.
     /// # Safety
-    /// All enable_memory preconditions still hold. DMA registers are correctly
+    /// All enable_decode preconditions still hold, including MSE=1, I/O=0 and
+    /// INTx disabled from that stage. DMA registers are correctly
     /// programmed with validated, pinned, controller-owned buffers obeying all
     /// alignment/address limits. Keep those allocations alive through completion
     /// or separately proven stop/reset, including every error/containment path.
     /// The interrupt/service policy is ready before hardware can initiate DMA.
-    pub unsafe fn activate(&mut self) -> Result<u16, Error> {
-        self.command_mode(CommandMode::Active)
+    pub unsafe fn enable_master(&mut self) -> Result<(), Error> {
+        self.command_mode(CommandMode::EnableMaster).map(|_| ())
     }
 
-    /// Clear decode/master bits and mask INTx; never proves DMA has drained and
+    /// Clear ONLY bus mastering, preserving memory decode for controller stop
+    /// registers and all other Command bits. Not proof of drained DMA; never
+    /// releases memory/claim or clears offline. Failure attempts full disable.
+    pub fn disable_master(&mut self) -> Result<(), Error> {
+        self.command_mode(CommandMode::DisableMaster).map(|_| ())
+    }
+
+    /// Clear I/O/memory decode and mastering and request INTx masking. The returned
+    /// word reports actual INTx-disable support (bit 10 may remain zero on legacy
+    /// functions). Never proves DMA has drained and
     /// never releases allocations or the claim. May run while offline; success
     /// does not bring the Device online. MSI/MSI-X masking is not performed here.
     pub fn disable(&mut self) -> Result<u16, Error> {
@@ -286,6 +305,9 @@ impl Device {
         }
         // SAFETY: the caller upholds the documented paging/ownership contract;
         // this BAR came from a successful probe of the exclusively claimed BDF.
-        unsafe { crate::paging::map_mmio(bar.base, bar.size, boot) }.map_err(Error::Mmio)
+        let address =
+            unsafe { crate::paging::map_mmio(bar.base, bar.size, boot) }.map_err(Error::Mmio)?;
+        self.mapped_memory = true;
+        Ok(address)
     }
 }

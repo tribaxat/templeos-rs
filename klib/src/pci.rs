@@ -313,6 +313,25 @@ pub enum ConfigOp {
     Command(u16),
 }
 
+impl ConfigOp {
+    /// DWORD requests must be aligned and within conventional configuration
+    /// space. Common-header writes are allowed only through Command(u16).
+    pub fn validate(self) -> Result<(), Error> {
+        match self {
+            Self::Read(offset) | Self::Write(offset, _) => {
+                if offset > 0xfc
+                    || !offset.is_multiple_of(4)
+                    || matches!(self, Self::Write(..)) && offset < 0x10
+                {
+                    return Err(Error::InvalidRegister);
+                }
+            }
+            Self::Command(_) => {}
+        }
+        Ok(())
+    }
+}
+
 /// One request to an already claimed function, with exact identity checks on
 /// both sides. `access` is the raw adapter, not another checked_access wrapper.
 pub fn checked_access(
@@ -320,6 +339,7 @@ pub fn checked_access(
     op: ConfigOp,
     mut access: impl FnMut(ConfigOp) -> Result<u32, Error>,
 ) -> Result<u32, Error> {
+    op.validate()?;
     if matches!(identity as u16, 0 | 1 | 0xffff) || access(ConfigOp::Read(0))? != identity {
         return Err(Error::Access);
     }
@@ -330,23 +350,14 @@ pub fn checked_access(
     Ok(value)
 }
 
-/// Fixed memory-controller policy. INTx is disabled in every mode; MSI/MSI-X
-/// configuration/masking remains the controller owner's separate responsibility.
+/// Staged memory-controller policy: enable decode before mastering, and retain
+/// MSE when disabling mastering. MSI/MSI-X masking stays controller-owned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandMode {
-    Memory,
-    Active,
+    EnableDecode,
+    EnableMaster,
+    DisableMaster,
     Disabled,
-}
-
-impl CommandMode {
-    fn bits(self) -> u16 {
-        match self {
-            Self::Memory => 0x402,
-            Self::Active => 0x406,
-            Self::Disabled => 0x400,
-        }
-    }
 }
 
 /// The primary failure and the result of ONE containment attempt. None means
@@ -362,11 +373,33 @@ fn command_once(
     mode: CommandMode,
     access: &mut impl FnMut(ConfigOp) -> Result<u32, Error>,
 ) -> Result<u16, Error> {
-    // Only I/O, memory, bus master and INTx-disable belong to this policy.
-    let desired = (access(ConfigOp::Read(4))? as u16 & !0x407) | mode.bits();
+    let previous = access(ConfigOp::Read(4))? as u16;
+    let desired = match mode {
+        CommandMode::EnableDecode => (previous & !0x407) | 0x402,
+        CommandMode::EnableMaster => {
+            // Stage 1 must already have established decode/interrupt policy.
+            // Do not turn MSE on implicitly while enabling bus mastering.
+            if previous & 0x403 != 0x402 {
+                return Err(Error::CommandMismatch {
+                    expected: (previous & !0x403) | 0x402,
+                    observed: previous,
+                });
+            }
+            previous | 4
+        }
+        CommandMode::DisableMaster => previous & !4,
+        CommandMode::Disabled => (previous & !0x407) | 0x400,
+    };
     access(ConfigOp::Command(desired))?;
     let observed = access(ConfigOp::Read(4))? as u16;
-    if observed != desired {
+    // Full disable requires all decode/master bits off, but older functions
+    // may not implement INTx-disable. Return the actual word to report that bit.
+    let required = if mode == CommandMode::Disabled {
+        !0x400
+    } else {
+        u16::MAX
+    };
+    if observed & required != desired & required {
         return Err(Error::CommandMismatch {
             expected: desired,
             observed,
@@ -386,7 +419,7 @@ pub fn set_command(
     identity: u32,
     mut access: impl FnMut(ConfigOp) -> Result<u32, Error>,
 ) -> Result<u16, CommandFailure> {
-    if *offline && mode != CommandMode::Disabled {
+    if *offline && matches!(mode, CommandMode::EnableDecode | CommandMode::EnableMaster) {
         return Err(CommandFailure {
             cause: Error::Offline,
             containment: None,
