@@ -22,6 +22,8 @@ pub enum ContextSize {
 }
 
 /// Full input context (control + slot + 31 endpoint contexts) in one 4 KiB page.
+/// Table 6-1 requires its initial Input Control Context to be 64-byte aligned;
+/// the command pointer field's weaker 16-byte description does not suffice.
 /// Address extent/alignment only: caller still owns memory and validates contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputContext(u64);
@@ -33,7 +35,7 @@ impl InputContext {
                 ContextSize::Bytes64 => 64,
             };
         if address == 0
-            || address & 15 != 0
+            || address & 63 != 0
             || address.checked_add(bytes).is_none()
             || (address & 4095) + bytes > 4096
         {
@@ -375,6 +377,35 @@ mod tests {
             assert_eq!(&wire[8..12], &[0; 4]);
             assert_eq!(&wire[12..], &control);
         }
+    }
+
+    #[test]
+    fn input_context_requires_structure_alignment_and_one_page() {
+        // xHCI 1.2b Table 6-1 aligns the Input Control Context at the base to 64,
+        // even though command pointer field descriptions reserve only bits 3:0.
+        for size in [ContextSize::Bytes32, ContextSize::Bytes64] {
+            for offset in [1, 15, 16, 31, 32, 48, 63] {
+                assert_eq!(
+                    InputContext::new(0x10000 + offset, size),
+                    Err(Error::Invalid)
+                );
+            }
+            assert!(InputContext::new(0x10000 + 64, size).is_ok());
+            assert_eq!(InputContext::new(0, size), Err(Error::Invalid));
+            assert_eq!(InputContext::new(u64::MAX - 63, size), Err(Error::Invalid));
+        }
+        // 33 * 32 bytes leaves 32 bytes at the last 64-aligned legal position.
+        assert!(InputContext::new(0x10bc0, ContextSize::Bytes32).is_ok());
+        assert_eq!(
+            InputContext::new(0x10c00, ContextSize::Bytes32),
+            Err(Error::Invalid)
+        );
+        // 33 * 64 bytes exactly reaches the page end at this position.
+        assert!(InputContext::new(0x107c0, ContextSize::Bytes64).is_ok());
+        assert_eq!(
+            InputContext::new(0x10800, ContextSize::Bytes64),
+            Err(Error::Invalid)
+        );
     }
 
     #[test]
