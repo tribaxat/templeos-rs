@@ -1341,6 +1341,7 @@ fn gpt_bound_holds() {
         disk[at..at + 8].copy_from_slice(&(END as i64 - START as i64 + 2).to_le_bytes());
         (*bd).flags &= !(BDF_INITIALIZED as u32);
         assert_eq!(blk_dev_init(&m.cx, bd), Err(Throw::Drv));
+        assert_eq!((*bd).flags as i64 & BDF_INIT_IN_PROGRESS, 0); // PR81-N1
         assert_eq!(((*dv).drv_offset, (*dv).size), (START as i64, 4096));
         assert_eq!(
             blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64 + 1, 1),
@@ -1358,8 +1359,85 @@ fn gpt_bound_holds() {
     }
 }
 
+/// HolyC code frees slot A with `DrvMakeFreeSlot` and rebuilds it on the GPT device over
+/// the whole disk, with `BDF_READ_ONLY_OVERRIDE` set.
+unsafe fn rebuild_whole(m: &Machine, bd: *mut CBlkDev) -> *mut CDrv {
+    // SAFETY: the machine is set up; slot A is a drive.
+    unsafe {
+        let dv = drv_make_free_slot(&m.cx, b'A').unwrap();
+        (*dv).bd = bd;
+        (*dv).drv_offset = 0;
+        (*dv).size = BLOCKS as i64;
+        (*dv).fs_type = FSt_REDSEA as u16;
+        (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+        (*bd).flags |= BDF_READ_ONLY_OVERRIDE as u32;
+        dv
+    }
+}
+
+/// PR81-F3: freeing a partition drive's slot does not free its bound. The rebuilt drive
+/// reaches neither block 0 nor the block past the partition, a read-only bound still
+/// refuses writes, a mount that refused its drive keeps the device bounded, and another
+/// device cannot take a slot that still holds a bound.
+#[test]
+fn gpt_bound_survives_free_slot() {
+    use klib::blk::{Dev, drives, read_mem};
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    let b = [0x5Au8; 512];
+    // SAFETY: the machine is set up; the buffer holds one block; `disk` outlives the device.
+    unsafe {
+        let before = disk.clone();
+        let dv = rebuild_whole(&m, bd);
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        assert!(disk == before);
+        // Another device cannot be mounted into the slot that still holds the bound.
+        let mut disk2 = before.clone();
+        let dev = Dev {
+            blk_size: 512,
+            blocks: BLOCKS,
+            read_only: false,
+        };
+        let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk2, lba, buf).is_ok()).unwrap();
+        (*dv).dv_signature = 0;
+        let bd2 = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd2).RAM_dsk = disk2.as_mut_ptr();
+        (*bd2).max_blk = BLOCKS as i64 - 1;
+        (*bd2).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd2, &ds), Err(Throw::Drv));
+        assert_eq!((*m.cx.bounds)[0].bd, bd);
+        let dv = rebuild_whole(&m, bd);
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert!(disk == before);
+    }
+
+    // A degraded, read-only table: the rebuilt drive still cannot write.
+    let (_, mut disk) = gpt_redsea_disk();
+    disk[512 + 16] ^= 1; // the primary header's CRC
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    // SAFETY: as above.
+    unsafe {
+        let before = disk.clone();
+        let dv = rebuild_whole(&m, bd);
+        (*dv).drv_offset = START as i64;
+        (*dv).size = (END - START + 1) as i64;
+        (*bd).flags &= !(BDF_READ_ONLY as u32);
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), START as i64, 1),
+            Err(Throw::BlkDev)
+        );
+        assert!(disk == before);
+    }
+}
+
 /// A boot block that grew past its partition between `blk::drives` and the mount is not
-/// mounted, and the drive slot stays free.
+/// mounted, the drive slot stays free, and the device stays bounded.
 #[test]
 fn gpt_mount_rechecks_size() {
     use klib::blk::{Dev, drives, read_mem};
@@ -1381,6 +1459,11 @@ fn gpt_mount_rechecks_size() {
         (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
         assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Ok(0));
         assert_eq!(let2drv(&m.cx, b'A'), Err(Throw::Drv));
+        let before = disk.clone();
+        let dv = rebuild_whole(&m, bd);
+        let b = [0u8; 512];
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert!(disk == before);
     }
 }
 

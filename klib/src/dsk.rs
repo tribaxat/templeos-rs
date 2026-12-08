@@ -234,7 +234,10 @@ pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
                 None => (*dv).size = (*bd).max_blk + 1 - (*bd).drv_offset,
             }
             if red_sea_validate(cx, (*bd).first_drv_let)? {
-                red_sea_init(cx, dv)?;
+                if let Err(e) = red_sea_init(cx, dv) {
+                    (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
+                    return Err(e);
+                }
             } else if !fresh
                 && (*bd).max_blk >= 0
                 && crate::gpt::claimed(core::slice::from_raw_parts(
@@ -361,13 +364,19 @@ pub unsafe fn gpt_drvs_add(
             }
             let dv =
                 drv_make_free_slot(cx, drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?)?;
+            let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;
+            // A freed slot may still hold another live device's bound; taking it would
+            // leave that device unbounded.
+            let old = (*cx.bounds)[i].bd;
+            if !old.is_null() && old != bd {
+                return Err(Throw::Drv);
+            }
             (*dv).bd = bd;
             (*dv).drv_offset = d.offset;
             (*dv).size = d.size;
             (*dv).prt_num = i64::from(d.index);
             (*dv).fs_type = FSt_REDSEA as u16;
             (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
-            let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;
             (*cx.bounds)[i] = Bound {
                 bd,
                 start: d.offset,
@@ -375,7 +384,7 @@ pub unsafe fn gpt_drvs_add(
                 read_only: d.read_only,
             };
             if red_sea_init(cx, dv).is_err() {
-                (*cx.bounds)[i] = Bound::NONE;
+                // The bound stays, so the device keeps refusing unbounded drives.
                 free((*dv).cur_fat_blk.cast());
                 (*dv).cur_fat_blk = null_mut();
                 (*dv).dv_signature = 0;
@@ -553,7 +562,8 @@ pub unsafe fn drv_make_free_slot(cx: &Ctx, drv_let: u8) -> Result<*mut CDrv, Thr
         }
         let res = (*cx.blkdev).drvs.add(i as usize);
         res.write_bytes(0, 1);
-        (*cx.bounds)[i as usize] = Bound::NONE;
+        // The slot's bound stays: only `blk_dev_del` ends it, so HolyC code cannot free a
+        // partition drive here and rebuild it unbounded on the same device.
         (*res).drv_let = b'A' + i;
         Ok(res)
     }
