@@ -1236,3 +1236,34 @@ fn gpt_redsea_partition() {
         .collect();
     assert!(got == expanded);
 }
+
+/// `ATARep` reports only registered ATA and ATAPI devices: signed slots of those types.
+#[test]
+fn counts_registered_ata_devices() {
+    let task = zeroed::<CTask>(1);
+    let cx = Ctx {
+        fs: task,
+        adam: task,
+        blkdev: zeroed::<CBlkDevGlbls>(1),
+        now: || 0,
+    };
+    // SAFETY: the globals have `BLKDEVS_NUM` zeroed slots, leaked for the test.
+    unsafe {
+        (*cx.blkdev).blkdevs = zeroed(BLKDEVS_NUM as usize);
+        let add = |drv_let: u8, r#type: i64, sign: bool| {
+            let bd = blk_dev_next_free_slot(&cx, drv_let, r#type).unwrap();
+            if sign {
+                (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+            }
+        };
+        assert_eq!(ata_blk_dev_cnt(&cx), 0);
+        add(b'B', BDT_RAM, true);
+        add(b'M', BDT_ISO_FILE_READ, true);
+        assert_eq!(ata_blk_dev_cnt(&cx), 0);
+        add(b'C', BDT_ATA, true);
+        add(b'T', BDT_ATAPI, true);
+        assert_eq!(ata_blk_dev_cnt(&cx), 2);
+        add(b'D', BDT_ATA, false); // a free slot that holds an old type
+        assert_eq!(ata_blk_dev_cnt(&cx), 2);
+    }
+}

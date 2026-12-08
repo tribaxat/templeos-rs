@@ -1266,6 +1266,11 @@ extern "C" fn BlkDevUnlock(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::BlkDevUnlock(a(0) as *mut CBlkDev, a(1) as u8 != 0) as i64
 }
+extern "C" fn ATARep(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::ATARep(a(0) as u8 != 0, a(1) as u8 != 0, a(2) as *mut *mut CATARep) as i64
+}
 extern "C" fn DrvChk(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -2400,6 +2405,7 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"DrvLock" => DrvLock,
         b"BlkDevLock" => BlkDevLock,
         b"BlkDevUnlock" => BlkDevUnlock,
+        b"ATARep" => ATARep,
         b"DrvChk" => DrvChk,
         b"BlkDevChk" => BlkDevChk,
         b"TaskExe" => TaskExe,
