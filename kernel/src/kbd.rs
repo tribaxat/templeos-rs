@@ -256,16 +256,23 @@ fn hndlr() {
 /// Otherwise Ctrl/Alt can be decoded before the reset and their queued d after it,
 /// bypassing KbdBuildSC's Ctrl-Alt-letter suppression (Keyboard.HC:359-378).
 pub fn debugger_reset() {
-    without_interrupts(|| {
-        // SAFETY: interrupts are off; hndlr owns task-level decoding. Preserve decoded
-        // events and messages, including ordinary keys queued before debugger entry.
-        unsafe {
-            while !KBD.0.fifo2.is_null() && fifo_u8::cnt(KBD.0.fifo2) != 0 {
-                hndlr();
+    loop {
+        // SAFETY: the null guard handles entry before FIFO initialization. With
+        // interrupts off, the empty check and scan-code reset cannot race an IRQ.
+        if without_interrupts(|| unsafe {
+            if KBD.0.fifo2.is_null() || fifo_u8::cnt(KBD.0.fifo2) == 0 {
+                KBD.0.scan_code = 0;
+                true
+            } else {
+                false
             }
-            KBD.0.scan_code = 0;
+        }) {
+            break;
         }
-    });
+        // hndlr can reach HolyC callbacks and LED commands. Leave them outside
+        // this helper's interrupt-masking scope, preserving the caller's IF.
+        hndlr();
+    }
 }
 
 /// `IRQMsHard` (`Mouse.HC:96`).

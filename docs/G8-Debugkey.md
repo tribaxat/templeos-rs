@@ -23,15 +23,23 @@ remained in `fifo2`. Decoding that byte after reset loses the modifiers and
 turns it into an ordinary character.
 
 `kbd::debugger_reset` now drains only the already-buffered `fifo2` through the
-existing `hndlr`, with interrupts masked, and then clears `scan_code`. It does
-not read the controller or flush the raw, decoded or message queues. Ordinary
+existing `hndlr`, and then clears `scan_code`. Only the FIFO-empty check and
+the reset share an interrupt-masked section, so an IRQ cannot enqueue a byte
+between those operations. The drain calls `hndlr` outside that section;
+HolyC callbacks and LED commands retain the caller's interrupt state. This
+means interrupts remain on for an IF=1 caller, but it does not enable them
+for an IF=0 caller. Debugger fault entry uses an interrupt gate and reaches
+`Dbg2` with IF cleared; callback progress in that context is not established
+by this scope change. The helper does not read the controller or flush the
+raw, decoded or message queues. Ordinary
 keys follow the existing `SCF_NEW_KEY` enqueue path into `scan_code_fifo`, with
 the same capacity rules; existing decoded keys and task messages stay queued.
 The pending chord's `d` follows the existing Ctrl-Alt-letter suppression rule.
 Task decoding calls `ctrl_alt_key(sc, false)`, so `ctrl_alt_cb` rejects the D
 hook registered with `in_irq=true` (`Kernel/KeyDev.HC:212`); the default D hook
 also refuses entry while `IsDbgMode` is set. This decoding cannot re-enter the
-default debug-key callback. The null-FIFO guard preserves early debugger entry.
+default D callback; this argument does not establish non-re-entry for other
+HolyC callbacks. The null-FIFO guard preserves early debugger entry.
 No owned Rust allocation is held by the new helper across a keyboard callback.
 
 Draining before reset is a port-side ordering adjustment, **not** an operation
@@ -43,6 +51,8 @@ BootRAM or KCfg work forms part of this fix.
 The fix starts at main `289f9a10b27c5ae1a32f0735aeeb0abfec73c034`, excluding the
 unpublished clock/cadence/trace work preserved on `backlog/g8-debugkey-phase-1`.
 The tested runtime head is `64e9dcd40752cb2db247433002bdd2437f1102f4`.
+The subsequent review repair narrows interrupt masking as described above;
+only formatting has run on that repair, and its runtime gates remain pending.
 All runtime records report a clean source tree and disabled trace overrides.
 
 | Granted check, in execution order | Result |
@@ -66,9 +76,10 @@ facts, source revisions and hashes. One own VM ran at a time with
 Cargo or rustc processes. The other worker's reference VM was left running.
 
 `test_kernel.py` is deliberately pending a separate all-lane grant. Independent
-exact-head review and merge are also pending. Direct source/security review
-covered callback dispatch, queue preservation and the interrupt boundary;
-there is no physical-keyboard or long-held-key validation in this bundle.
+exact-head re-review and merge are also pending. There is no fixture for the
+kernel helper. Queue preservation and default-D non-re-entry are source
+arguments, not a test of arbitrary HolyC callbacks, throws, or LED commands.
+There is no physical-keyboard or long-held-key validation in this bundle.
 
 ## Original input path
 
