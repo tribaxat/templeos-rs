@@ -31,10 +31,15 @@ extern "C" fn read_file(name: *const u8, len: usize, buf: *mut u8, cap: usize) -
         return -2;
     }
     let path = ROOT.get().unwrap().join(std::str::from_utf8(name).unwrap());
-    let Ok(data) = std::fs::read(path) else {
+    // Read at most `cap` bytes; the rest of a larger file is never read.
+    let mut data = Vec::new();
+    let Ok(file) = std::fs::File::open(path) else {
         return -1;
     };
-    let n = data.len().min(cap);
+    if file.take(cap as u64).read_to_end(&mut data).is_err() {
+        return -1;
+    }
+    let n = data.len();
     // SAFETY: `buf` is non-null and holds `cap` writable bytes; `n <= cap`.
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), buf, n) };
     n as i64

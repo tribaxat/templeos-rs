@@ -7,7 +7,7 @@
 2. Builds `app.rs` with `uefi.rs` into a PE32+ image for x86_64-unknown-uefi and reports its
    size, sections, imports, relocations and map entry. That image is never run or booted.
 Outputs go to target/ad5/. Needs rustc on PATH or in ~/.cargo/bin; dumpbin is optional.
-Exits 1 if any build or case fails.
+Exits 1 if any build, case, map check or dumpbin run fails; a missing dumpbin is a reported skip.
 """
 import glob
 import os
@@ -94,14 +94,21 @@ def main():
         if not ok:
             print("  got:", got, "\n  want:", lines)
     r = subprocess.run([exe], capture_output=True, timeout=10)
-    ok = r.returncode == 64
+    err = r.stderr.decode("utf-8", "replace").splitlines()
+    ok = r.returncode == 64 and r.stdout == b"" and err == [
+        "usage: proto_host <root-dir> [--version N]"]
     failed += not ok
     print(f"case no-args: exit {r.returncode} (want 64) {'ok' if ok else 'FAIL'}")
+    if not ok:
+        print("  stdout:", r.stdout, "\n  stderr:", err)
 
     for p in (exe, efi):
         print(f"size {os.path.basename(p)}: {os.path.getsize(p)} bytes")
     with open(mapf, encoding="utf-8", errors="replace") as f:
-        print("map:", [ln.strip() for ln in f if "proto_main" in ln or "entry point" in ln.lower()])
+        found = [ln.strip() for ln in f if "proto_main" in ln or "entry point" in ln.lower()]
+    ok = any("proto_main" in ln for ln in found) and any("entry point" in ln for ln in found)
+    failed += not ok
+    print("map:", found, "ok" if ok else "FAIL")
     db = dumpbin()
     if db:
         for flag in ("/headers", "/imports", "/relocations"):
@@ -109,10 +116,14 @@ def main():
             out = os.path.join(uefi, "dumpbin" + flag.replace("/", "_") + ".txt")
             with open(out, "w", newline="\n") as f:
                 f.write(r.stdout)
-            print(f"dumpbin {flag}: exit {r.returncode}, saved {os.path.relpath(out, ROOT)}")
+            failed += r.returncode != 0
+            print(f"dumpbin {flag}: exit {r.returncode}, saved {os.path.relpath(out, ROOT)}"
+                  + ("" if r.returncode == 0 else " FAIL"))
+            if r.returncode:
+                print(r.stdout[-2000:] + r.stderr[-2000:])
     else:
-        print("dumpbin: not found, image not inspected")
-    print("failed cases:", failed)
+        print("dumpbin: not found, image not inspected (skipped, not a failure)")
+    print("failed checks:", failed)
     sys.exit(1 if failed else 0)
 
 

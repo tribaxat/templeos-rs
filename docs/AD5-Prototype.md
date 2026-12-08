@@ -1,6 +1,6 @@
 # AD5 prototype: host control and candidate B build evidence
 
-Status: an independent preparation slice for issue #36 (AD5), run on 2026-12-08 against `main` at `14d1ea5`. It measures one already-installed route from the feasibility analysis in draft PR #84 (`docs/AD5-Application-Feasibility.md`, unreviewed). It selects no production language, executable format or ABI.
+Status: an independent preparation slice for issue #36 (AD5), run on 2026-12-08 against `main` at `3425bb1`. It measures one already-installed route from the feasibility analysis in [AD5-Application-Feasibility.md](AD5-Application-Feasibility.md), merged with PR #84. It selects no production language, executable format or ABI.
 
 What this evidence is and is not:
 
@@ -15,9 +15,9 @@ What this evidence is and is not:
 | File | Role |
 |---|---|
 | `tools/prototypes/ad5/app.rs` | The application, `#![no_std]`, no allocator, no dependencies. Reads `Proto.TXT` into a 256-byte stack buffer, draws its first line (at most 80 bytes, bytes outside 0x20 to 0x7E become `?`) and `press a key`, waits for one key, draws `key 0x....` and returns a status: 0 done, 1 no file, 2 rejected table, 3 no key |
-| `tools/prototypes/ad5/host.rs` | Host control: provides `Svc` with `std` on Windows. `write_text` prints `text x y: ...` and rejects cells outside 80x60. `read_file` accepts names of 1 to 37 bytes of letters, digits, `.` and `_` under the given root and copies at most `cap` bytes. `next_key` reads one byte of standard input, -1 at end of input. `exit` ends the process with the status |
+| `tools/prototypes/ad5/host.rs` | Host control: provides `Svc` with `std` on Windows. `write_text` prints `text x y: ...` and rejects cells outside 80x60. `read_file` accepts names of 1 to 37 bytes of letters, digits, `.` and `_` under the given root, reads at most `cap` bytes of the file and copies them. `next_key` reads one byte of standard input, -1 at end of input. `exit` ends the process with the status |
 | `tools/prototypes/ad5/uefi.rs` | Candidate B: `#![no_std]`, `#![no_main]`, a looping `#[panic_handler]`, and the entry `proto_main(svc)` that rejects NULL and calls `svc.exit(run(svc))` |
-| `tools/prototypes/ad5/run.py` | Builds both, runs the host cases, writes the map and `dumpbin` reports, exits 1 on any failure |
+| `tools/prototypes/ad5/run.py` | Builds both, runs the host cases, checks that the map names `proto_main` and the entry point, writes the `dumpbin` reports, and exits 1 if any build, case, map check or `dumpbin` run fails. A missing `dumpbin` is reported as a skip, not a failure |
 
 Outputs go to `target/ad5/` (ignored by git). Nothing in the Cargo workspace, kernel, exports or shared plans changed; the builds call `rustc` directly.
 
@@ -36,7 +36,7 @@ Run on the development host (Windows 11, `rustc 1.100.1 (20ddd0171 2026-11-25)`,
 | app (UEFI) | `--target x86_64-unknown-uefi --crate-type rlib --crate-name app` | exit 0, 122 ms |
 | UEFI image | `--target x86_64-unknown-uefi --extern app=... -C link-arg=/entry:proto_main -C link-arg=/MAP:target/ad5/uefi/proto.map -o target/ad5/uefi/proto.efi uefi.rs` | exit 0, 165 ms |
 
-Host cases, all passed (output lines and exit status compared exactly):
+Host cases, all passed. Standard output lines and exit status are compared exactly; for no-args, standard output must also be empty and standard error exactly the usage line:
 
 | Case | Input | Exit | Shown |
 |---|---|---|---|
@@ -46,7 +46,7 @@ Host cases, all passed (output lines and exit status compared exactly):
 | bad-version | table version 2 | 2 | nothing |
 | long-line | 200 `x`, no newline | 0 | first 80 `x` |
 | non-ascii | UTF-8 `café`, a tab, `ok` | 0 | `caf???ok` (two bytes of `é` and the tab) |
-| over-buffer | `big\n` plus 1,000 bytes | 0 | `big`; the read stops at the 256-byte buffer |
+| over-buffer | `big\n` plus 1,000 bytes | 0 | `big`; the host adapter reads only the first 256 bytes, the application's buffer size |
 | empty-file | 0 bytes, key CR | 0 | an empty line, `key 0x000d` |
 | no-args | no root argument | 64 | usage on standard error |
 
@@ -62,14 +62,14 @@ From `dumpbin /headers`, `/imports` and `/relocations` (MSVC Build Tools) and th
 - Sections: `.text` 0xCBD bytes, `.rdata` 0x26A, `.eh_fram` 0x40, `.reloc` 0x18. The image keeps unwind data although the panic strategy is `abort`.
 - Imports: none. Relocations: two `DIR64` entries, one in `.rdata` and one in `.eh_fram` whose target is 0. A loader must apply `DIR64` and accept or reject that null-target entry deliberately.
 
-The host control, by contrast, depends on `KERNEL32.dll`, `ntdll.dll`, `VCRUNTIME140.dll` and seven `api-ms-win-*` DLLs (`dumpbin /dependents`), is 169,472 bytes with a 1,601,536-byte PDB, and says nothing about guest size.
+The host control, by contrast, depends on `KERNEL32.dll`, `ntdll.dll`, `VCRUNTIME140.dll` and seven `api-ms-win-*` DLLs (`dumpbin /dependents`), is 169,984 bytes with a PDB of about 1.6 MB, and says nothing about guest size.
 
 ## What this tells the candidate evaluation
 
 - Runtime: the application needs only `core`; no `alloc`, no `std`, no allocator and no unwinding. A no_std application with a 256-byte buffer is enough for this behaviour; real applications will need an allocator, which this did not measure.
 - Panic: candidate B uses the target's `abort` strategy and an application-supplied handler; the host control uses `std`'s. The same `app.rs` built for both without change.
 - Calling convention: on both Windows and UEFI targets `extern "C"` is Microsoft x64, so the table worked unchanged on the host. Candidate A's `extern "C"` would be System V; this run gives no evidence for it.
-- Licensing: only the Rust toolchain's `core` and `compiler_builtins` (MIT OR Apache-2.0) and LLD (Apache-2.0 WITH LLVM-exception) are in the UEFI image; no crate was added.
+- Licensing: no crate was added. Runtime code in the UEFI image comes from the Rust toolchain's `core` (MIT OR Apache-2.0) and `compiler_builtins`, whose manifest states `MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)` because it includes code derived from LLVM's compiler-rt ([its Cargo.toml](https://github.com/rust-lang/compiler-builtins/blob/main/compiler-builtins/Cargo.toml), read on 2026-12-08 at the current `main`, version 0.1.160; the version in this toolchain was not checked, since its source is not installed). The build tools, `rustc`/LLVM and LLD (Apache-2.0 WITH LLVM-exception), produce the image but are not part of it.
 - Debugging: map and PDB give symbol and source mapping on the host. No guest debugger or fault-dump path was tried.
 - Unicode: none; the shortcut in `app.rs` turns non-ASCII bytes into `?`.
 - Native compiler later: unchanged from the feasibility analysis; this build used the host's `rustc`, LLVM and LLD.
@@ -77,11 +77,11 @@ The host control, by contrast, depends on `KERNEL32.dll`, `ntdll.dll`, `VCRUNTIM
 ## Remaining before AD5 can complete
 
 1. #35 accepted and merged; then the base is updated.
-2. Review of the feasibility analysis (PR #84) and of this evidence.
+2. Review of this evidence. The feasibility analysis is merged (PR #84, `3425bb1`); its deferred low findings F1 to F3 remain with the #36 owner.
 3. A decision on adding `x86_64-unknown-none` (candidate A), or on another route, before a production target is chosen.
 4. A kernel loader and the four services in a development ring-0 build, the prototype run in QEMU with its serial log and screenshot, the loader's rejection cases, and a fault resolved from the map. None of this exists.
 5. The selection recorded in section 10 of `RustPort-Plan.md`.
 
 ## Validation of this slice
 
-Run: the command above (all builds and cases passed, `failed cases: 0`), `dumpbin /dependents` on the host binary, and `git diff --check`. Files are LF. Not run: `cargo` gates (no workspace crate changed), any kernel gate, any VM.
+Run: the command above (all builds, cases, the map check and three `dumpbin` runs passed, `failed checks: 0`); the same script with `dumpbin` pointed at a missing input file by a temporary, uncommitted edit, which reported `LNK1181` and exit 1181 for each of the three runs and exited 1 (an unknown `dumpbin` option is not a usable failure test: `dumpbin` ignores it and exits 0); `dumpbin /dependents` on the host binary; `rustfmt --edition 2024 --check`; and `git diff --check`. Files are LF. Not run: `cargo` gates (no workspace crate changed), any kernel gate, any VM.
