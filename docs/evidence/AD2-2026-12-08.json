@@ -1,0 +1,2372 @@
+{
+  "schema": 1,
+  "tested_head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+  "base": "639db762ccd594e5c02309b2a6ebea883b4a0aa9",
+  "prepared_fixture": {
+    "path": "target/ad2-validation/acceptance.py",
+    "sha256": "4aeb1e48a0dcf440264bc1c4299ab8b7d7176827efa833c6d8ef337de385fc46",
+    "source": "\"\"\"Task fixture: actual AD2 lifecycle, deadline/screenshot and feature-off evidence through AD1.\"\"\"\nimport json\nimport os\nfrom pathlib import Path\nimport shutil\nimport subprocess\nimport sys\n\nROOT = Path(__file__).resolve().parents[2]\nsys.path.insert(0, str(ROOT / 'tools/scripts'))\nimport run_kernel\n\nOUT = ROOT / 'target/ad2-validation'\nRUNS = ROOT / run_kernel.RUNS\nos.environ['TOS_RUNS_KEEP'] = '100'\nos.environ['TOS_QEMU_ARGS'] = '-accel whpx'\nfor key in ('KERNEL_FAULT', 'KERNEL_TRACE', 'TOS_TEST_HC'):\n    os.environ.pop(key, None)\nsummary = {}\n\n\ndef capture(label, **kwargs):\n    before = set(RUNS.iterdir())\n    run_kernel.run(**kwargs)\n    created = [p for p in set(RUNS.iterdir()) - before if p.is_dir()]\n    assert len(created) == 1, created\n    path = created[0] / 'run.json'\n    manifest = json.loads(path.read_text())\n    summary[label] = {'run': manifest['id'], 'manifest': str(path),\n                      'source': manifest['source'], 'result': manifest['result'],\n                      'guest_events': manifest['guest_events']}\n    (OUT / 'acceptance-summary.json').write_text(json.dumps(summary, indent=2) + '\\n', newline='\\n')\n    return manifest\n\n\nbundle = OUT / 'Lifecycle.HC'\nbundle.write_bytes(b'\\x01ReturnOK\\nRawPrint(0,\"event-ok\\\\n\");\\n'\n                   b'\\x01CompileFail\\nI64 Bad( {\\n'\n                   b'\\x01ThrowFail\\nthrow(\\'EvtFail\\');\\n')\nlifecycle = capture('lifecycle', timeout=60, test=str(bundle), keys=None)\nevents = lifecycle['guest_events']['events']\nassert [(e['name'], e['outcome']) for e in events if e['kind'] == 'test'] == [\n    ('ReturnOK', 'pass'), ('CompileFail', 'fail'), ('ThrowFail', 'fail')], events\ncodes = [e.get('code') for e in events]\nassert codes.count('test.start') == 3 and 'test.compile' in codes and 'termination.halt' in codes, events\nassert not lifecycle['result']['timed_out']\nassert lifecycle['guest_events']['limit'] is None and lifecycle['guest_events']['error'] is None\n\ndeadline = capture('deadline_screenshot', timeout=30, shot=str(OUT / 'deadline.ppm'), keys=None)\nassert deadline['result']['timed_out'] and not deadline['result']['keys_typed']\nassert sum(e['kind'] == 'ready' for e in deadline['guest_events']['events']) >= 2\nassert (OUT / 'deadline.ppm').read_bytes().startswith(b'P6\\n')\n\n# A real feature-off build is replayed through AD1, whose normal build opts into the feature.\ncmd = [run_kernel.cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi']\nsubprocess.run(cmd, cwd=ROOT, check=True)\nkernel = ROOT / 'target/x86_64-unknown-uefi/debug/kernel.efi'\nassert b'@TOS-EVENT' not in kernel.read_bytes()\non_source = ROOT / 'target/runs/20261208-083230-33488-0'\noff_source = OUT / f'off-source-{os.getpid()}'\nshutil.copytree(on_source / 'esp', off_source / 'esp')\noff_kernel = off_source / 'esp/EFI/BOOT/BOOTX64.EFI'\nshutil.copyfile(kernel, off_kernel)\nold = json.loads((on_source / 'run.json').read_text())\nold['id'] = off_source.name\nold['dir'] = str(off_source.relative_to(ROOT))\nold['build']['command'] = cmd[1:]\nold['build']['kernel_sha256'] = run_kernel.sha256(off_kernel)\n(off_source / 'source.diff').write_text('', newline='\\n')\n(off_source / 'run.json').write_text(json.dumps(old, indent=1) + '\\n', newline='\\n')\noff = capture('feature_off', replay=str(off_source))\nassert not off['guest_events']['events'] and not off['result']['timed_out']\nassert off['result']['keys_typed']\nprint(json.dumps(summary, indent=2))\n"
+  },
+  "reference_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+  "lease_released": {
+    "local_time": "2026-12-08T08:43:14.8822195+01:00",
+    "qemu_count": 0
+  },
+  "screenshot": {
+    "ppm_sha256": "4af287451c54f4906c6c7cd6346d68ce192a0a016aef7b0a2469c65bb46b4e43",
+    "png_sha256": "5769808a100b4c40bc9d612db2f2b14c7ca5a2914f9fcf65241dad7e48092cef"
+  },
+  "runs": [
+    {
+      "id": "20261208-083230-33488-0",
+      "case": "runner-smoke",
+      "manifest": "target/runs/20261208-083230-33488-0/run.json",
+      "manifest_sha256": "72b75bb9aab374c6883384633afe52671285d12475007723a8107252aba163f2",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "5476eee2df10c48d85614befa52d184809ab29cdff72ad5a3e9f9435d81e8b7e"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 60,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:32:59.200333",
+        "seconds": 28.9,
+        "serial_bytes": 7981,
+        "serial_sha256": "a7210397bef7c98a9924bfc72b703c3bb31b1debb4a0401310b0b0398a34a843"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 7981,
+          "lines_seen": 253,
+          "events_seen": 4,
+          "ignored_lines": 249,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083322-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083322-34976-0/run.json",
+      "manifest_sha256": "e8d89c5831fc3c0c91b789f458a5b31e8713eee2d42b00812d01875db3e08c76",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "de",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "39d43851c9a79be93617d3c0b1ebe53ca44044f74b8da9abf602cab861142419"
+      },
+      "qemu_extra": [],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:33:32.821864",
+        "seconds": 10.6,
+        "serial_bytes": 2961,
+        "serial_sha256": "e46aea0b21ca4f911a1cae699e7d3dde81c16c7ffb5c0e2f4f9d6c7af1593791"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2961,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083332-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083332-34976-0/run.json",
+      "manifest_sha256": "95aca0782144ab9fa58d7790c41807109d4b7d7a9ad61c0ba6bcaffc753b64eb",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "df",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "d62f347249fffb5794e525e16f021df7914ec92c0434f75130612d750c3a2f8a"
+      },
+      "qemu_extra": [],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:33:43.535160",
+        "seconds": 10.7,
+        "serial_bytes": 2957,
+        "serial_sha256": "2939c6d23ca0a0a2685f3fa763b109f7cc43f05c666602dd51f161d2c66acf59"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2957,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083343-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083343-34976-0/run.json",
+      "manifest_sha256": "746816da4aebe6da2fdd555ffeb45056c8aa9a19c0215a7c419db9b33d226641",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "gp",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "b38308057fa3d1d8402674b480d78828e2be841a21270254690381ff17400b6c"
+      },
+      "qemu_extra": [],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:33:54.156835",
+        "seconds": 10.6,
+        "serial_bytes": 2961,
+        "serial_sha256": "09e26ee2bda74e7c808933d6bf71ab1b015f1a4e5486d3644477504d305f42b3"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2961,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083354-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083354-34976-0/run.json",
+      "manifest_sha256": "7234c6d32305a0d3c81d216ae270b8877a2de658ee8f7873d39b991475639cee",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "pf",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "7a41a8d2c2cf350205ec7112acfcd8c32effacaddd0c9a04b2f96f4f271c2160"
+      },
+      "qemu_extra": [],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:34:04.741376",
+        "seconds": 10.6,
+        "serial_bytes": 3002,
+        "serial_sha256": "b65d92a1cf955de189ef84ae0e66b55a8fb065902d832acf99309296a0c5d72d"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 3002,
+          "lines_seen": 67,
+          "events_seen": 1,
+          "ignored_lines": 66,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083404-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083404-34976-0/run.json",
+      "manifest_sha256": "c921248414a575281d88bdeb54e46dd757c4a49d814af3b1f596afd8ee51c019",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "ud",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "f08f0f8dbb9058afe866349053be2ee542264bf0edaae0519ddcd04e6b33e2ef"
+      },
+      "qemu_extra": [],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:34:15.418877",
+        "seconds": 10.7,
+        "serial_bytes": 2961,
+        "serial_sha256": "11bd0e4b1b9b6fca766a59d1d7bc3bc1126281fda454a55724417699b6866765"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2961,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083415-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083415-34976-0/run.json",
+      "manifest_sha256": "3e360a6d8d7694548b639421bb6810a4d3748b38d6dac41a8dd6bc4bb46d85c1",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "throw",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "33feb4102415a6e7674806daeeb1fc8c65129b32d71e72c85b48b5a47d6524fa"
+      },
+      "qemu_extra": [],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:34:30.647212",
+        "seconds": 15.2,
+        "serial_bytes": 3506,
+        "serial_sha256": "78a8bc498a9cc15de7681f66fab63850991813589a076e751ed700ab35cd8c70"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 3506,
+          "lines_seen": 101,
+          "events_seen": 1,
+          "ignored_lines": 100,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083430-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083430-34976-0/run.json",
+      "manifest_sha256": "1480377f02d5de1be76bd1acc34a1ef0019bc4a6d83c3a4a2cc00b1a1ef7a4ef",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-m",
+        "256"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:35:19.141721",
+        "seconds": 48.5,
+        "serial_bytes": 8093,
+        "serial_sha256": "bde699d12d6fbb68ed2849ed33c1a494801644db5149c3c17c041503c0361238"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8093,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083519-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083519-34976-0/run.json",
+      "manifest_sha256": "1f3eac1430b8c5636bc95748c523cc703c6644003355f1dc7eeb8c69b1ee9543",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-m",
+        "5120"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:35:59.637575",
+        "seconds": 40.5,
+        "serial_bytes": 8105,
+        "serial_sha256": "13b36282a8bf9be3830a2687f0ef6b0fb1bc288b7f356b94211d3d0a5a7cecac"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8105,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083559-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083559-34976-0/run.json",
+      "manifest_sha256": "a685d37b33c031b13b3c4d5cf16ab7692a9434522ea3041707cdaacbf8740e6f",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-machine",
+        "q35"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:36:38.252658",
+        "seconds": 38.6,
+        "serial_bytes": 7991,
+        "serial_sha256": "504952da57bcd81141eca20615088c23c29eba701799d8fc8bcb04f64a977387"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 7991,
+          "lines_seen": 263,
+          "events_seen": 7,
+          "ignored_lines": 256,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083638-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083638-34976-0/run.json",
+      "manifest_sha256": "eb67aaa1e66890e064f984bb180fe143019e2d67ee65b1123dc4342d855ff77a",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-smp",
+        "4"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:37:22.542165",
+        "seconds": 44.3,
+        "serial_bytes": 8553,
+        "serial_sha256": "a8481eca941699287115cad933236c9cbbbf15f0a1b3e38586c7021404a5e076"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8553,
+          "lines_seen": 282,
+          "events_seen": 7,
+          "ignored_lines": 275,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083722-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083722-34976-0/run.json",
+      "manifest_sha256": "788cbb2f4987ccf1b9bf2eb5660302c378c6e5038567041e48907c91814a7426",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-cpu",
+        "max"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:38:07.381987",
+        "seconds": 44.8,
+        "serial_bytes": 8099,
+        "serial_sha256": "33b717abc833bedc9b4638cbdd0ed920894d3da583aa31f4f838ac5197741592"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8099,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083807-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083807-34976-0/run.json",
+      "manifest_sha256": "d4c340d5065f7f040285effbd7ba29eeb231cada10b3e6a3066f58aed99e7aff",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:38:38.253003",
+        "seconds": 30.9,
+        "serial_bytes": 8101,
+        "serial_sha256": "0ddea03522dacd7ad8b1f066e747fa83167f1c4efb9e80cb84f6fb5032ce991d"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8101,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083838-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083838-34976-0/run.json",
+      "manifest_sha256": "9af325aea46a6bd48c401b7adee0497be5a3f7a67ec3983812477079e2087bb5",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-vga",
+        "none"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:38:41.603860",
+        "seconds": 3.3,
+        "serial_bytes": 437,
+        "serial_sha256": "8d06d08f85175f4a0f6ee5a92618838a5667af55a9eec10802be6de4f73f5fd1"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 437,
+          "lines_seen": 8,
+          "events_seen": 1,
+          "ignored_lines": 7,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083841-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083841-34976-0/run.json",
+      "manifest_sha256": "0796be101408cbd9b96cd8e481e5b5dbeb2af8a9d46ef8ce5bfefea6369ca1fb",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [],
+      "timeout": 120,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:39:01.369758",
+        "seconds": 19.8,
+        "serial_bytes": 4419,
+        "serial_sha256": "ae038b8a9aa25b12dc01a461333005097ff31d520140e66b07107beda736227b"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Test"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Test",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 4419,
+          "lines_seen": 152,
+          "events_seen": 3,
+          "ignored_lines": 149,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-083901-34976-0",
+      "case": "kernel-matrix",
+      "manifest": "target/runs/20261208-083901-34976-0/run.json",
+      "manifest_sha256": "eb1dde71de7e22fdd397aa1375015e74a46a7226fcabf2bb3f667bbdc30e2755",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 150,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:40:06.324018",
+        "seconds": 64.9,
+        "serial_bytes": 9392,
+        "serial_sha256": "89af5ca1e83902dfddd4234e31b4904ca65c06968f7099eaf6e2d8b1cce50690"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 9392,
+          "lines_seen": 335,
+          "events_seen": 12,
+          "ignored_lines": 323,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-084031-29736-0",
+      "case": "reference",
+      "manifest": "target/runs/20261208-084031-29736-0/run.json",
+      "manifest_sha256": "3ed5e0734dd030c84c91e14122f5a168275a572e1b8963f638e35865089f42bb",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 60,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:40:48.977282",
+        "seconds": 17.5,
+        "serial_bytes": 7981,
+        "serial_sha256": "469dcf606482663d2dc064a7d18fbbbf105da309ae6a753618d6df760b3c1776"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 7981,
+          "lines_seen": 253,
+          "events_seen": 4,
+          "ignored_lines": 249,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-084049-37504-0",
+      "case": "differential",
+      "manifest": "target/runs/20261208-084049-37504-0/run.json",
+      "manifest_sha256": "2f90cf4693bcb824d32b50c1d5065cf8c7aac21d88c8fc178e6ccd7f226d8827",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 300,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:41:26.096503",
+        "seconds": 36.7,
+        "serial_bytes": 53372,
+        "serial_sha256": "8cf894568e54689eec2f505f85ebecb32ede2d4c1afd56da70284c1498b731db"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "AdamQuirks"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "AdamQuirks",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Arrays"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Arrays",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "AsmCall"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "AsmCall",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "AsmExtern"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "AsmExtern",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "AsmInFun"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "AsmInFun",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Bits"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Bits",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Calls"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Calls",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Carry"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Carry",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Chars"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Chars",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Class"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Class",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "ClassMeta"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "ClassMeta",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "CondOrder"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "CondOrder",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Define"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Define",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Exceptions"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Exceptions",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Exe"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Exe",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "ExtChars"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "ExtChars",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "FixedPoint"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "FixedPoint",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Float"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Float",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "FloatQuirks"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "FloatQuirks",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Flow"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Flow",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "FunPtr"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "FunPtr",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "GlblVars"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "GlblVars",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Heap"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Heap",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Init"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Init",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "IntOps"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "IntOps",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "IntQuirks"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "IntQuirks",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "IntTypes"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "IntTypes",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "LastClass"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "LastClass",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "NullCase"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "NullCase",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Print"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Print",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "PrintFloat"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "PrintFloat",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "PrintInt"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "PrintInt",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "PrintStr"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "PrintStr",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Ptr"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Ptr",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Queue"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Queue",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "RadixSort"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "RadixSort",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Recurse"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Recurse",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Redefine"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Redefine",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Str"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Str",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "SubIntAccess"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "SubIntAccess",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "SubSwitch"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "SubSwitch",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Switch"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Switch",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "TextBG"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "TextBG",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Try"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Try",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "VarArgs"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "VarArgs",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 53372,
+          "lines_seen": 1913,
+          "events_seen": 91,
+          "ignored_lines": 1822,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-084206-26008-0",
+      "case": "lifecycle",
+      "manifest": "target/runs/20261208-084206-26008-0/run.json",
+      "manifest_sha256": "f6df5090ef4fe5c68dbfb0c083c7aa7de002554104c82c3cf6335d8985d97d99",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 60,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:42:19.547482",
+        "seconds": 13.3,
+        "serial_bytes": 4183,
+        "serial_sha256": "e239872aca6c18162fde9155868e5ff774674017ed73d5b726e91d47e8577211"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "ReturnOK"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "ReturnOK",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "CompileFail"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "error",
+            "code": "test.compile",
+            "message": "compilation failed"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "CompileFail",
+            "outcome": "fail"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "ThrowFail"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "ThrowFail",
+            "outcome": "fail"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 4183,
+          "lines_seen": 133,
+          "events_seen": 8,
+          "ignored_lines": 125,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-084219-26008-0",
+      "case": "deadline_screenshot",
+      "manifest": "target/runs/20261208-084219-26008-0/run.json",
+      "manifest_sha256": "32cf9440005353880a59dcb51e50d65a7ac8203ecbb3d2419d3f0eba0d415f80",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "56f91160dc8614c1406b62dd5f2e07fad02d611fd1f1b303768273f904be45d7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 30,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": true,
+        "keys_typed": false,
+        "ended": "2026-12-08T08:42:52.565623",
+        "seconds": 33.0,
+        "serial_bytes": 7737,
+        "serial_sha256": "63e9f567a890a8f196222ea2f2d51f6d35e50eef14f3debf3250452bd27c7dbe"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 7737,
+          "lines_seen": 245,
+          "events_seen": 2,
+          "ignored_lines": 243,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-084255-26008-0",
+      "case": "feature_off",
+      "manifest": "target/runs/20261208-084255-26008-0/run.json",
+      "manifest_sha256": "39773ae44c169127a37122903cf0b7263dfa3704cf8ab6bb63debf13390df9a2",
+      "source": {
+        "head": "4db1046046a7d1930f2cb24f5f7a05e27bb354a4",
+        "branch": "backlog/ad2-guest-emit-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "1a35ff021deb5f8dd8ce8c7627dc8586ec8cf24ff05d5fd383c027be933190ab"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "timeout": 60,
+      "image_sha256": "53bb4d9d30cd71b3e5e42d9e08d957d787100c893871fd100e2af9fc7bb023cc",
+      "firmware_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T08:43:13.352636",
+        "seconds": 17.4,
+        "serial_bytes": 7826,
+        "serial_sha256": "5b4f9c9820fdae09749c9fb67c255644b9f28ce432101fa82591fa3788ea2796"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [],
+        "counters": {
+          "bytes_seen": 7826,
+          "lines_seen": 245,
+          "events_seen": 0,
+          "ignored_lines": 245,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    }
+  ]
+}

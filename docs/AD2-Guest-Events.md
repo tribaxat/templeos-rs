@@ -1,18 +1,20 @@
 # AD2 serial events: development emission and host recording
 
-This is a host-only preparatory slice of [issue #33](https://github.com/AMisljenovic/templeos-rs/issues/33)
+This is the bounded development-event implementation for [issue #33](https://github.com/AMisljenovic/templeos-rs/issues/33)
 and AD2 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). `tools/scripts/guest_events.py`
 implements and tests the proposed wire format below. `run_kernel.py` records decoded evidence in
-its existing run manifest. Opt-in development builds emit the events listed below. AD2 remains
-in validation-wait: host fixtures and compiled images are not VM or compatibility evidence.
+its existing run manifest. Opt-in development builds emit the events listed below. The kernel,
+reference, differential and focused VM gates passed on the pinned source in
+[the validation report](evidence/AD2-2026-12-08.md). Fresh exact-head review and coordinator
+completion remain pending; AD2 stays unchecked and issue #33 stays open.
 
 ## Existing mechanism and planned boundary
 
 `run_kernel.run` already gives each VM its own `serial.log` using QEMU `-serial file:...`.
 It counts readiness text (`prompt` by default), injects keys with monitor `sendkey`, requests
 monitor `screendump`, applies a host monotonic timeout and terminates QEMU. The kernel's
-`serial::put_char` inserts CR before LF, so the decoder accepts LF and CRLF. None of those
-paths change here. `test_kernel_suite.results` currently infers outcomes from textual starts,
+`serial::put_char` inserts CR before LF, so the decoder accepts LF and CRLF. The serial transport,
+QEMU controls and deadline path are reused. `test_kernel_suite.results` currently infers outcomes from textual starts,
 faults and subsequent progress; this proposal does not reinterpret that existing evidence as
 assertion-based test results. The original suite has no assertions (Track G, section 1).
 
@@ -196,7 +198,7 @@ The original 23 decoder tests remain, with lifecycle and comparison fixtures add
 has pure Rust tests runnable without a VM. Runner fixtures exercise actual key injection with
 legacy, structured and incomplete readiness. Exact gate results are recorded in the PR and issue #33.
 The extra release-image link check fails with unresolved `hc_put_hex_u64/u32/u16/u8`, `hc_put_chars`
-and `hc_put_str`; an archived clean-main release build reproduces the same failure (exit 101).
+and `hc_put_str`; an archived clean build of the pinned main base reproduces the same failure (exit 101).
 The build-script guard was separately executed with debug+feature, release+feature and debug
 without feature, enabling emission only in the first case. No working release image is claimed.
 Host gates run only outside an active TCG timing reservation. Self-review
@@ -204,10 +206,13 @@ covers bounds, framing, data-only handling, original outcome preservation and co
 code; independent opposite-profile review is required on the integration PR's exact head.
 
 AD1 prerequisite PR #69 is merged (merge commit `424c4f82c2e2acbe792ef2b53544de321307f291`).
-The host decoder PR #82 and recording PR #88 are merged. This slice starts from `origin/main`
-at `d61be663a70d2cb1ab27822dad25ce9fe15d4b6c`. No VM runs are authorized while #23 holds the lease.
-After exact-head review and VM clearance, run these gates from this checkout and record each
-per-run evidence directory (the final command must demonstrate events retained in `run.json`):
+The host decoder PR #82 and recording PR #88 are merged. The VM-tested source is
+`4db1046046a7d1930f2cb24f5f7a05e27bb354a4`, rebased onto main
+`639db762ccd594e5c02309b2a6ebea883b4a0aa9`. All four required commands below passed; the reference,
+differential and smoke commands used the supported `TOS_QEMU_ARGS='-accel whpx'` setup.
+The matrix kept its own TCG/WHPX options and unchanged deadlines. Exact run IDs, source/build
+hashes, profile on/off proof, input/screenshot/deadline evidence and limitations are retained in
+[the report](evidence/AD2-2026-12-08.md) and [JSON evidence](evidence/AD2-2026-12-08.json).
 
 ```powershell
 py -I tools/scripts/test_kernel.py
@@ -216,4 +221,5 @@ py -I tools/scripts/test_kernel_diff.py
 py -I tools/scripts/run_kernel.py
 ```
 
-Until that evidence exists, this PR is in validation-wait. AD2 stays unchecked and issue #33 open.
+The VM lease was released with QEMU count zero after the runs. Fresh coordinator-owned review
+of the pushed head remains required; AD2 stays unchecked and issue #33 remains open.
