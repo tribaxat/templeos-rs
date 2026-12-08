@@ -18,6 +18,7 @@ pub mod hc;
 pub mod kbd;
 pub mod math;
 pub mod mem;
+pub mod nvme;
 pub mod qsort;
 pub mod que;
 pub mod scan;
