@@ -145,6 +145,8 @@ P7-nvme ([issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24)) has
 
 P7-hid ([issue #26](https://github.com/AMisljenovic/templeos-rs/issues/26)) has host-tested boot-report decoding in `klib::hid` ([P7-HID-Host-Logic.md](P7-HID-Host-Logic.md)). Kernel transport, key repeat, LEDs and the USB-only desktop gate wait for the xHCI driver of issue #25; the task stays open.
 
+P7-power ([issue #28](https://github.com/AMisljenovic/templeos-rs/issues/28)): ACPI reset and power-off are implemented from the tables alone, without AML (decision I38). `Reboot` tries the FADT reset register, the i8042 and a triple fault in that order; `PowerOff` enters S5 or returns FALSE with the reason. `klib::acpi` host tests cover QEMU-shaped FADTs, conflicting 32-bit and extended PM1 fields, `_S5_` bytes inside buffers, strings, methods and other scopes, and broken or unsupported tables (no reset register, no `_S5_`, hardware-reduced ACPI), for which QEMU has no machine. `tools/scripts/test_power.py` boots QEMU 11.1 under WHPX five times: `Reboot` on `-M pc` (i8042 fallback, revision 1 FADT) and `-M q35` (reset register 0xCF9), `PowerOff` on both through S5, and `PowerOff` on q35 after SCI_EN is cleared, which must refuse. It checks the logged path, no panic, and QEMU's exit code without a timeout. Not run under QEMU: the triple-fault and PCI-configuration reset paths. Phase 7 acceptance as a whole is not complete.
+
 | Phase | Work | Done when |
 |---|---|---|
 | 6 Multicore | Start cores listed in the MADT, Seth tasks, multicore jobs, tick forwarding | `Demo/MultiCore/*` run |

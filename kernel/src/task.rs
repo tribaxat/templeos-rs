@@ -1068,7 +1068,7 @@ extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
     // SAFETY: the flags, and tasks of the run ring.
     unsafe {
         if lbtr(flags, CTRL_ALT_DEL) {
-            crate::kbd::reset();
+            crate::acpi::reset();
         }
         if rsi == (*cpu::gs()).idle_task {
             return (*cpu::gs()).seth_task;

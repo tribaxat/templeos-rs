@@ -538,3 +538,4 @@ sys_ctrl_alt_flags
 FBUpdate
 FBPaletteSet
 FBPaletteGet
+PowerOff

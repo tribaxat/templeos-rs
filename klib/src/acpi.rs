@@ -179,28 +179,278 @@ pub fn mcfg(t: &[u8]) -> Option<Mcfg> {
     })
 }
 
+/// The FADT's reset register (ACPI 6.5 5.2.9, table 5.6): one byte written to memory, an
+/// I/O port or a register of a PCI function on bus 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResetReg {
+    /// The generic address structure's space: 0 memory, 1 I/O, 2 PCI configuration.
+    pub space: u8,
+    /// For PCI configuration: device in bits 32-47, function in 16-31, register in 0-15.
+    pub addr: u64,
+    pub value: u8,
+}
+
 /// What the kernel takes from the FADT (signature `FACP`).
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fadt {
     /// False when the table says there is no keyboard controller at ports 0x60 and 0x64.
     /// A table older than ACPI 2.0 cannot say, so it counts as present.
     pub i8042: bool,
-    /// The reset register: address space (0 memory, 1 port), address, and the value to write.
-    pub reset: Option<(u8, u64, u8)>,
+    pub reset: Result<ResetReg, &'static str>,
+    /// The DSDT's address; 0 if the table names none.
+    pub dsdt: u64,
+    /// The I/O ports of the PM1a and PM1b control registers; PM1b is 0 when absent.
+    pub pm1_cnt: Result<(u16, u16), &'static str>,
+}
+
+/// FADT flags (offset 112): RESET_REG_SUP and HW_REDUCED_ACPI.
+const RESET_REG_SUP: u32 = 1 << 10;
+const HW_REDUCED_ACPI: u32 = 1 << 20;
+
+fn reset_reg(t: &[u8], flags: u32) -> Result<ResetReg, &'static str> {
+    // The reset register came with ACPI 2.0; some 1.0b tables (revision 2) carry it too.
+    if t.get(8).is_none_or(|&revision| revision < 2) || t.len() < 129 {
+        return Err("FADT is older than ACPI 2.0 and has no reset register");
+    }
+    if flags & RESET_REG_SUP == 0 {
+        return Err("FADT does not claim a reset register");
+    }
+    let (space, width, offset, addr, value) = (t[116], t[117], t[118], u64_at(t, 120), t[128]);
+    let addr = addr
+        .filter(|&a| a != 0)
+        .ok_or("reset register has no address")?;
+    if width != 8 || offset != 0 {
+        return Err("reset register is not one whole byte");
+    }
+    let ok = match space {
+        0 => true,
+        1 => addr <= 0xFFFF,
+        // Bus 0 and segment 0 only: bits 48-63 must be clear.
+        2 => {
+            addr >> 48 == 0
+                && addr >> 32 & 0xFFFF < 32
+                && addr >> 16 & 0xFFFF < 8
+                && addr & 0xFFFF < 256
+        }
+        _ => return Err("reset register is in an unsupported address space"),
+    };
+    match ok {
+        true => Ok(ResetReg { space, addr, value }),
+        false => Err("reset register address is out of range"),
+    }
+}
+
+/// The PM1 control ports. A nonzero extended field (offsets 172 and 184, ACPI 2.0 on) in I/O
+/// space takes precedence over the 32-bit one (offsets 64 and 68), as ACPI 6.5 5.2.9 requires;
+/// an extended field in another space can only be used through the 32-bit one.
+fn pm1_cnt(t: &[u8], new: bool, flags: u32) -> Result<(u16, u16), &'static str> {
+    if flags & HW_REDUCED_ACPI != 0 {
+        return Err("hardware-reduced ACPI has no PM1 control register");
+    }
+    let to16 = |p: u64| u16::try_from(p).map_err(|_| "PM1 control port out of range");
+    let port = |legacy: usize, gas: usize| {
+        let legacy = u32_at(t, legacy).map_or(0, u64::from);
+        match (u64_at(t, gas + 4).filter(|&p| new && p != 0), t.get(gas)) {
+            (Some(p), Some(1)) => to16(p),
+            (Some(_), _) if legacy == 0 => Err("PM1 control register is not an I/O port"),
+            _ => to16(legacy),
+        }
+    };
+    let (a, b) = (port(64, 172)?, port(68, 184)?);
+    if a == 0 {
+        return Err("FADT names no PM1a control register");
+    }
+    if t.get(89).is_none_or(|&len| len < 2) {
+        return Err("PM1 control register is shorter than 2 bytes");
+    }
+    Ok((a, b))
 }
 
 pub fn fadt(t: &[u8]) -> Fadt {
     let new = t.get(8).is_some_and(|&revision| revision >= 3);
-    let reset = match (u32_at(t, 112), t.get(116), u64_at(t, 120), t.get(128)) {
-        (Some(flags), Some(&space), Some(addr), Some(&value)) if flags & 1 << 10 != 0 => {
-            Some((space, addr, value))
-        }
-        _ => None,
-    };
+    let flags = u32_at(t, 112).unwrap_or(0);
+    let dsdt = u64_at(t, 140)
+        .filter(|&a| new && a != 0)
+        .or(u32_at(t, 40).map(u64::from))
+        .unwrap_or(0);
     Fadt {
         i8042: !new || u16_at(t, 109).is_none_or(|arch| arch & 2 != 0),
-        reset,
+        reset: reset_reg(t, flags),
+        dsdt,
+        pm1_cnt: pm1_cnt(t, new, flags),
     }
+}
+
+/// The sleep type values of S5, soft off: SLP_TYPa and SLP_TYPb.
+pub type SlpTyp = (u8, u8);
+
+/// Finds `Name (\_S5_, Package () {a, b, ...})` in the AML of a DSDT or SSDT `t` without
+/// running it. The walk follows definitions only: `Name` objects and `Scope` bodies are read,
+/// and methods, devices, conditionals, buffers, strings and packages are skipped whole by
+/// their lengths, so bytes inside them are never taken for a definition. An `_S5_` that a
+/// method computes or that sits behind an `If` is not found. `Ok(None)` when the table
+/// defines no `\_S5_`; an error when the AML has a construct the walk does not know before
+/// one is found, or when the definition is malformed.
+pub fn s5(t: &[u8]) -> Result<Option<SlpTyp>, &'static str> {
+    let body = t.get(HEADER..).unwrap_or(&[]);
+    s5_walk(body, 0, body.len(), true, 0)
+}
+
+const CUT: &str = "AML is cut off";
+
+/// The end of the object whose PkgLength starts at `at`, and where its contents start.
+fn pkg_len(b: &[u8], at: usize, limit: usize) -> Result<(usize, usize), &'static str> {
+    let lead = *b.get(at).ok_or(CUT)?;
+    let extra = (lead >> 6) as usize;
+    let len = match extra {
+        0 => (lead & 0x3F) as usize,
+        _ => (1..=extra)
+            .try_fold((lead & 0x0F) as usize, |len, i| {
+                Some(len | (*b.get(at + i)? as usize) << (8 * i - 4))
+            })
+            .ok_or(CUT)?,
+    };
+    match at + len {
+        end if end <= limit && end > at + extra => Ok((end, at + 1 + extra)),
+        _ => Err("AML object overruns its parent"),
+    }
+}
+
+/// A NameString at `at`: where it ends, whether it starts at the root, its number of
+/// segments, and its last segment. A parent prefix (`^`) makes the segment count 0xFF.
+fn name_string(b: &[u8], mut at: usize) -> Result<(usize, bool, usize, [u8; 4]), &'static str> {
+    let root = b.get(at) == Some(&b'\\');
+    let mut up = false;
+    if root {
+        at += 1;
+    }
+    while b.get(at) == Some(&b'^') {
+        (up, at) = (true, at + 1);
+    }
+    let (segs, at) = match *b.get(at).ok_or(CUT)? {
+        0x00 => (0, at + 1),
+        0x2E => (2, at + 1),
+        0x2F => (*b.get(at + 1).ok_or(CUT)? as usize, at + 2),
+        _ => (1, at),
+    };
+    let end = at + 4 * segs;
+    let last = match segs {
+        0 => [0; 4],
+        _ => bytes(b, end - 4).ok_or(CUT)?,
+    };
+    Ok((end, root, if up { 0xFF } else { segs }, last))
+}
+
+/// The end of a constant data object at `at`: an integer, a string, a buffer or a package.
+fn skip_data(b: &[u8], at: usize, limit: usize) -> Result<usize, &'static str> {
+    Ok(match *b.get(at).ok_or(CUT)? {
+        0x00 | 0x01 | 0xFF => at + 1,
+        0x0A => at + 2,
+        0x0B => at + 3,
+        0x0C => at + 5,
+        0x0E => at + 9,
+        0x0D => {
+            at + 2
+                + b.get(at + 1..limit)
+                    .ok_or(CUT)?
+                    .iter()
+                    .position(|&c| c == 0)
+                    .ok_or(CUT)?
+        }
+        0x11..=0x13 => pkg_len(b, at + 1, limit)?.0,
+        _ => return Err("AML object is not a constant the walk knows"),
+    })
+}
+
+/// Walks the term list `b[at..end]`, a scope that is the root when `root` is set.
+fn s5_walk(
+    b: &[u8],
+    mut at: usize,
+    end: usize,
+    root: bool,
+    depth: u32,
+) -> Result<Option<SlpTyp>, &'static str> {
+    while at < end {
+        at = match (b[at], b.get(at + 1)) {
+            (0x10, _) => {
+                // Scope: an error inside one is kept to itself; the walk goes on after it.
+                let (next, body) = pkg_len(b, at + 1, end)?;
+                let (names, abs, segs, _) = name_string(b, body)?;
+                if depth < 8
+                    && let Ok(Some(s)) =
+                        s5_walk(b, names, next, (abs || root) && segs == 0, depth + 1)
+                {
+                    return Ok(Some(s));
+                }
+                next
+            }
+            (0x08, _) => {
+                let (data, abs, segs, last) = name_string(b, at + 1)?;
+                if segs == 1 && (abs || root) && last == *b"_S5_" {
+                    return match b.get(data) {
+                        Some(0x12) => s5_package(b, data + 1, end).map(Some),
+                        _ => Err("_S5_ is not a package"),
+                    };
+                }
+                skip_data(b, data, end)?
+            }
+            // Method, If, Else, While, Buffer, Package, VarPackage: skipped by their length.
+            (0x14 | 0xA0..=0xA2 | 0x11..=0x13, _) => pkg_len(b, at + 1, end)?.0,
+            // External: a name, an object type and an argument count.
+            (0x15, _) => name_string(b, at + 1)?.0 + 2,
+            // Field, Device, Processor, PowerResource, ThermalZone, IndexField, BankField.
+            (0x5B, Some(0x81..=0x87)) => pkg_len(b, at + 2, end)?.0,
+            // OperationRegion with constant offset and length; Mutex; Event.
+            (0x5B, Some(0x80)) => {
+                let space = name_string(b, at + 2)?.0 + 1;
+                skip_data(b, skip_data(b, space, end)?, end)?
+            }
+            (0x5B, Some(0x01)) => name_string(b, at + 2)?.0 + 1,
+            (0x5B, Some(0x02)) => name_string(b, at + 2)?.0,
+            _ => return Err("AML has a definition the _S5_ walk does not know"),
+        };
+    }
+    match at {
+        at if at == end => Ok(None),
+        _ => Err(CUT),
+    }
+}
+
+/// The package whose PkgLength starts at `at`.
+fn s5_package(b: &[u8], at: usize, limit: usize) -> Result<SlpTyp, &'static str> {
+    const CUT: &str = "_S5_ package is cut off";
+    let (end, body) = pkg_len(b, at, limit).map_err(|_| CUT)?;
+    let pkg = &b[..end];
+    let count = *pkg.get(body).ok_or(CUT)?;
+    let mut p = body + 1;
+    let mut int = || -> Result<u32, &'static str> {
+        let (v, n) = match *pkg.get(p).ok_or(CUT)? {
+            0x00 => (0, 1),
+            0x01 => (1, 1),
+            0x0A => (*pkg.get(p + 1).ok_or(CUT)? as u32, 2),
+            0x0B => (u16_at(pkg, p + 1).ok_or(CUT)? as u32, 3),
+            0x0C => (u32_at(pkg, p + 1).ok_or(CUT)?, 5),
+            _ => return Err("_S5_ element is not a constant integer"),
+        };
+        p += n;
+        Ok(v)
+    };
+    let (a, b) = match count {
+        0 => return Err("_S5_ package is empty"),
+        // One element holds both: SLP_TYPa in bits 0-7, SLP_TYPb in 8-15 (as ACPICA reads it).
+        1 => int().map(|v| (v & 0xFF, v >> 8 & 0xFF))?,
+        _ => (int()?, int()?),
+    };
+    match (u8::try_from(a), u8::try_from(b)) {
+        (Ok(a), Ok(b)) if a < 8 && b < 8 => Ok((a, b)),
+        _ => Err("_S5_ value does not fit the 3-bit SLP_TYP field"),
+    }
+}
+
+/// The PM1 control value that enters a sleep state of type `typ`, from the register's
+/// current value `cur`: SLP_TYP in bits 10-12, SLP_EN in bit 13.
+pub fn pm1_sleep(cur: u16, typ: u8) -> u16 {
+    cur & !(7 << 10) | (typ as u16 & 7) << 10 | 1 << 13
 }
 
 #[cfg(test)]
@@ -355,39 +605,200 @@ mod tests {
         assert_eq!(mcfg(&sdt(b"MCFG", 1, &body)), Some(want));
         assert_eq!(mcfg(&sdt(b"MCFG", 1, &[0; 8])), None);
 
-        let mut t = sdt(b"FACP", 6, &[0; 240]);
+        let f = fadt(&sdt(b"FACP", 6, &[0; 240]));
+        assert!(!f.i8042 && f.reset.is_err() && f.pm1_cnt.is_err() && f.dsdt == 0);
+        let f = fadt(&sdt(b"FACP", 1, &[0; 80]));
+        assert!(f.i8042 && f.reset.is_err() && f.pm1_cnt.is_err());
+        let f = fadt(&[]);
+        assert!(f.i8042 && f.reset.is_err() && f.pm1_cnt.is_err() && f.dsdt == 0);
+    }
+
+    /// A FADT shaped as QEMU 11.1's q35 machine builds it (read from the kernel's boot log):
+    /// PM1a control at port 0x604 and the reset register at port 0xCF9 with value 0x0F.
+    fn qemu_fadt(revision: u8, len: usize, value: u8) -> Vec<u8> {
+        let mut t = sdt(b"FACP", revision, &vec![0; len.max(129) - HEADER]);
+        let mut put = |at: usize, b: &[u8]| t[at..at + b.len()].copy_from_slice(b);
+        put(40, &0x7FE0_0000u32.to_le_bytes()); // DSDT
+        put(64, &0x604u32.to_le_bytes()); // PM1a_CNT_BLK
+        put(89, &[2]); // PM1_CNT_LEN
+        put(109, &[2]); // IAPC_BOOT_ARCH: 8042
+        put(112, &(RESET_REG_SUP | 1 << 4).to_le_bytes());
+        put(116, &[1, 8, 0, 1]); // system I/O, 8 bits
+        put(120, &0xCF9u64.to_le_bytes());
+        put(128, &[value]);
+        t.truncate(len);
+        t
+    }
+
+    #[test]
+    fn fadt_reset_register() {
+        let reset = |space, addr, value| Ok(ResetReg { space, addr, value });
+        for (revision, len) in [(3, 244), (2, 129), (6, 276)] {
+            let f = fadt(&qemu_fadt(revision, len, 6));
+            assert_eq!(f.reset, reset(1, 0xCF9, 6), "revision {revision}");
+            assert_eq!(
+                (f.i8042, f.dsdt, f.pm1_cnt),
+                (true, 0x7FE0_0000, Ok((0x604, 0)))
+            );
+        }
+        assert_eq!(fadt(&qemu_fadt(3, 244, 0x0F)).reset, reset(1, 0xCF9, 0x0F)); // q35
+        // QEMU 11.1's i440fx: an ACPI 1.0 FADT of 116 bytes, PM1a control at 0xB004.
+        let mut t = qemu_fadt(1, 116, 0);
+        t[64..66].copy_from_slice(&0xB004u16.to_le_bytes());
+        let f = fadt(&t);
+        assert!(f.reset.is_err());
+        assert_eq!((f.i8042, f.pm1_cnt), (true, Ok((0xB004, 0))));
+        assert!(fadt(&qemu_fadt(1, 129, 6)).reset.is_err()); // ACPI 1.0
+        assert!(fadt(&qemu_fadt(3, 128, 6)).reset.is_err()); // cut before the value
+        let edit = |at: usize, b: &[u8]| {
+            let mut t = qemu_fadt(3, 244, 6);
+            t[at..at + b.len()].copy_from_slice(b);
+            fadt(&t).reset
+        };
+        assert!(edit(113, &[0]).is_err()); // RESET_REG_SUP clear
+        assert!(edit(117, &[16]).is_err()); // 16 bits wide
+        assert!(edit(118, &[1]).is_err()); // bit offset 1
+        assert!(edit(116, &[3]).is_err()); // embedded controller space
+        assert!(edit(120, &[0, 0]).is_err()); // no address
+        assert!(edit(122, &[1]).is_err()); // port above 0xFFFF
+        assert_eq!(edit(116, &[0]), reset(0, 0xCF9, 6)); // memory
+        // PCI configuration: device 31, function 0, register 0xAC (an ICH-style reset).
+        let pci = (31u64 << 32 | 0xAC).to_le_bytes();
+        let mut t = qemu_fadt(3, 244, 6);
+        t[116] = 2;
+        t[120..128].copy_from_slice(&pci);
+        assert_eq!(fadt(&t).reset, reset(2, 31 << 32 | 0xAC, 6));
+        t[124] = 32; // device 32
+        assert!(fadt(&t).reset.is_err());
+        t[124] = 31;
+        t[121] = 1; // register 0x1AC
+        assert!(fadt(&t).reset.is_err());
+    }
+
+    #[test]
+    fn fadt_pm1_control() {
+        let mut t = qemu_fadt(3, 244, 6);
+        t[68..70].copy_from_slice(&0x808u16.to_le_bytes());
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0x604, 0x808)));
+        t[89] = 1;
+        assert!(fadt(&t).pm1_cnt.is_err());
+        // Only the extended field: used when it is an I/O port.
+        let mut t = qemu_fadt(5, 268, 6);
+        t[64..68].fill(0);
+        assert!(fadt(&t).pm1_cnt.is_err());
+        t[172] = 1;
+        t[176..184].copy_from_slice(&0xB004u64.to_le_bytes());
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0xB004, 0)));
+        t[172] = 0; // memory
+        assert!(fadt(&t).pm1_cnt.is_err());
+        t[172] = 1;
+        t[178] = 1; // above 0xFFFF
+        assert!(fadt(&t).pm1_cnt.is_err());
+        // Both fields set and in conflict: the extended I/O ones win, for PM1a and PM1b.
+        let mut t = qemu_fadt(6, 276, 6);
+        t[68..70].copy_from_slice(&0x808u16.to_le_bytes());
+        t[172] = 1;
+        t[176..178].copy_from_slice(&0xB004u16.to_le_bytes());
+        t[184] = 1;
+        t[188..190].copy_from_slice(&0xB008u16.to_le_bytes());
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0xB004, 0xB008)));
+        // An extended field in memory space falls back to the 32-bit one.
+        t[172] = 0;
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0x604, 0xB008)));
+        // Before ACPI 2.0 (revision 2) the extended fields are not read.
+        t[8] = 2;
+        t[172] = 1;
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0x604, 0x808)));
+        // Hardware-reduced ACPI.
+        let mut t = qemu_fadt(6, 276, 6);
+        t[114] |= 0x10;
+        assert!(fadt(&t).pm1_cnt.is_err());
+        // X_DSDT wins over DSDT from revision 3 on.
+        let mut t = qemu_fadt(3, 244, 6);
+        t[140..148].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
+        assert_eq!(fadt(&t).dsdt, 0x1_0000_0000);
+    }
+
+    #[test]
+    fn s5_sleep_types() {
+        let aml = |a: &[u8]| s5(&sdt(b"DSDT", 2, a));
+        // QEMU i440fx and q35: Name (_S5, Package (0x04) { Zero, Zero, Zero, Zero }).
+        let qemu = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x04, 0, 0, 0, 0];
+        assert_eq!(aml(&qemu), Ok(Some((0, 0))));
+        // Name (_S5_, Package () {One, One}), the bytes of a definition that is not the root's.
+        let fake = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x02, 0x01, 0x01];
+        // Scope (\_SB) { fake }: \_SB._S5_, not \_S5_.
+        let mut t = vec![0x10, 0x10, b'\\', b'_', b'S', b'B', b'_'];
+        t.extend(fake);
+        // Method (MTH0, 0) { fake }: method bodies are skipped.
+        t.extend([0x14, 0x10, b'M', b'T', b'H', b'0', 0x00]);
+        t.extend(fake);
+        // Name (STR0, "_S5_"), Name (INT0, 0x1234), External (EXT0, MethodObj, 0).
+        t.extend([
+            0x08, b'S', b'T', b'R', b'0', 0x0D, b'_', b'S', b'5', b'_', 0x00,
+        ]);
+        t.extend([0x08, b'I', b'N', b'T', b'0', 0x0B, 0x34, 0x12]);
+        t.extend([0x15, b'E', b'X', b'T', b'0', 0x08, 0x00]);
+        // OperationRegion (DBG_, SystemIO, 0x0402, One), Field (DBG_, ...) { DBGB, 8 }.
+        t.extend([
+            0x5B, 0x80, b'D', b'B', b'G', b'_', 0x01, 0x0B, 0x02, 0x04, 0x01,
+        ]);
+        t.extend([
+            0x5B, 0x81, 0x0B, b'D', b'B', b'G', b'_', 0x01, b'D', b'B', b'G', b'B', 0x08,
+        ]);
+        // Scope (\) { Name (_S5_, Package () {5, 7}) } with a 2-byte PkgLength.
+        t.extend([
+            0x10, 0x11, b'\\', 0x00, 0x08, b'_', b'S', b'5', b'_', 0x12, 0x48, 0x00,
+        ]);
+        t.extend([0x02, 0x0A, 0x05, 0x0A, 0x07, 0xA3]);
+        assert_eq!(aml(&t), Ok(Some((5, 7))));
+        // Without the root's definition: none, and the Scope (\_SB) one is not taken.
+        assert_eq!(aml(&t[..t.len() - 18]), Ok(None));
+        // Name (BUF0, Buffer () { fake }) before the real definition: the buffer is skipped.
+        let mut t = vec![0x08, b'B', b'U', b'F', b'0', 0x11, 0x0D, 0x0A, 0x0A];
+        t.extend(fake);
+        t.extend(qemu);
+        assert_eq!(aml(&t), Ok(Some((0, 0))));
+        // Word and dword prefixes, One, and a single element holding both.
         assert_eq!(
-            fadt(&t),
-            Fadt {
-                i8042: false,
-                reset: None
-            }
-        );
-        t[109] = 2;
-        t[113] = 4; // flags bit 10: the reset register is supported
-        t[116] = 1;
-        t[120..122].copy_from_slice(&0xCF9u16.to_le_bytes());
-        t[128] = 6;
-        assert_eq!(
-            fadt(&t),
-            Fadt {
-                i8042: true,
-                reset: Some((1, 0xCF9, 6))
-            }
+            aml(&[
+                0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x0B, 6, 0, 0x01
+            ]),
+            Ok(Some((6, 1)))
         );
         assert_eq!(
-            fadt(&sdt(b"FACP", 1, &[0; 80])),
-            Fadt {
-                i8042: true,
-                reset: None
-            }
+            aml(&[
+                0x08, b'_', b'S', b'5', b'_', 0x12, 0x07, 0x01, 0x0C, 5, 3, 0, 0
+            ]),
+            Ok(Some((5, 3)))
         );
-        assert_eq!(
-            fadt(&[]),
-            Fadt {
-                i8042: true,
-                reset: None
-            }
-        );
+        // A statement the walk does not know (Store) stops it; an error inside a Scope
+        // stays inside it.
+        assert!(aml(&[0x70, b'\\', b'_', b'S', b'5', b'_', 0x60]).is_err());
+        let mut t = vec![0x10, 0x09, b'_', b'S', b'B', b'_', 0x70, 0x00, 0x60, 0x00];
+        t.extend(qemu);
+        assert_eq!(aml(&t), Ok(Some((0, 0))));
+        assert_eq!(aml(&[]), Ok(None));
+        assert_eq!(s5(&[]), Ok(None));
+        // Unsupported or broken definitions fail.
+        for bad in [
+            &qemu[..7],                                                        // cut in the length
+            &qemu[..9],                                            // cut in the elements
+            &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x02, 0x00][..], // no elements
+            &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x02, 0x60, 0][..], // Local0
+            &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x05, 0x02, 0x0A, 8, 0][..], // 8 > 7
+            &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x45, 0xFF, 0x02, 0, 0][..], // overruns
+            &[0x08, b'_', b'S', b'5', b'_', 0x0A, 0x05][..],       // not a package
+            &[0x10, 0x09, b'\\', 0x00, 0x08, b'_', b'S'][..],      // scope overruns
+        ] {
+            assert!(aml(bad).is_err(), "{bad:x?}");
+        }
+    }
+
+    #[test]
+    fn pm1_sleep_value() {
+        assert_eq!(pm1_sleep(0x0001, 0), 0x2001);
+        assert_eq!(pm1_sleep(0x1C01, 5), 0x3401);
+        assert_eq!(pm1_sleep(0, 0xFF), 0x3C00);
     }
 }
