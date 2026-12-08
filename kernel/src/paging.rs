@@ -5,7 +5,7 @@ use crate::log;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use uefi::boot::MemoryType;
-use uefi::mem::memory_map::{MemoryMap, MemoryMapMut};
+use uefi::mem::memory_map::MemoryMap;
 use x86_64::PhysAddr;
 use x86_64::VirtAddr;
 use x86_64::instructions::{interrupts::without_interrupts, tlb};
@@ -164,20 +164,8 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
         return Err("the firmware runs with 5-level paging");
     }
 
-    let mut base = None;
-    for i in 0..boot.map.len() {
-        if let Some(d) = boot.map.get_mut(i)
-            && d.ty == MemoryType::CONVENTIONAL
-            && d.phys_start >= 1 << 20
-            && d.page_count >= pages
-        {
-            base = Some(d.phys_start);
-            d.phys_start += pages * PAGE;
-            d.page_count -= pages;
-            break;
-        }
-    }
-    let base = base.ok_or("no free memory for the page tables")?;
+    let base =
+        crate::dma::carve(boot, pages, u64::MAX).ok_or("no free memory for the page tables")?;
 
     // SAFETY: the pages are conventional memory just removed from the map, so nothing else owns
     // them, and the firmware's tables, still active, identity-map them. Page aligned, so aligned for u64.
@@ -247,8 +235,9 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
     let root = ROOT.load(Ordering::Relaxed);
     if overlaps(root, TABLE_END.load(Ordering::Relaxed))
         || overlaps(boot.fb.base, boot.fb.base + boot.fb.size)
+        || overlaps(crate::dma::range().0, crate::dma::range().1)
     {
-        return Err("MMIO page shares page tables or framebuffer");
+        return Err("MMIO page shares page tables, framebuffer or DMA pages");
     }
     let image = crate::mem::image();
     if overlaps(image.0, image.1) {

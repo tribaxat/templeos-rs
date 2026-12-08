@@ -14,6 +14,7 @@ mod apic;
 mod boot;
 mod console;
 mod cpu;
+mod dma;
 #[rustfmt::skip]
 mod exports;
 mod font;
@@ -23,6 +24,7 @@ mod kbd;
 mod mem;
 mod mp;
 mod ms;
+mod nvme;
 mod paging;
 mod pci;
 mod ramdisk;
@@ -76,6 +78,11 @@ fn main() -> Status {
     cpu::init();
     log!("GDT, TSS and IDT loaded");
 
+    // Before paging::init and mem::init: see dma.rs.
+    match dma::init(&mut boot) {
+        Ok(()) => log!("DMA: 1 MiB reserved at {:#x}", dma::range().0),
+        Err(e) => log!("DMA: {e}; no controller will be started"),
+    }
     let top = match paging::init(&mut boot) {
         Ok(top) => top,
         Err(e) => {
@@ -369,6 +376,7 @@ fn start_os() {
 /// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
+    nvme::start(); // on Adam, after task::init and with interrupts on (P7-DMA-Integration.md)
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     let start = timer::jiffies();
     timer::busy(100_000);
