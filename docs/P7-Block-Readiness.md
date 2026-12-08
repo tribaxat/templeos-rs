@@ -212,7 +212,7 @@ Host fixtures in `klib/tests/dsk.rs` run the production code on a second RAM dev
 What is still open:
 * **Device types.** Only `BDT_RAM` has storage today. That gives letters A and B only, and the boot drive is B. Hardware disks on `BDT_ATA` letters C to L need the dispatch of conflict 2. Nothing in the kernel calls `gpt_drvs_add` yet, and the kernel's boot RAM disk has no bounds, so it takes the unchanged path.
 * **Devices without a RedSea partition.** A bound exists only for a RedSea drive that `gpt_drvs_add` tried to mount. A GPT device with no such partition has no bound, so a drive that HolyC code builds on it is checked only by the original's flags, as in the original.
-* **Memory writes.** HolyC code runs in ring 0 and can write any memory, the bound table included. The bound holds against every disk path the kernel offers, not against direct memory writes.
+* **Memory writes.** HolyC code runs in ring 0 and can write any memory, the bound table included. That covers a RAM disk's storage too, which HolyC code can reach directly or through a second, unbounded `CBlkDev` whose `RAM_dsk` points at the same memory. Bounds are keyed by the device, not by its storage. A hardware device needs its storage identity in the Rust side table of conflict 2. The bound holds against every disk path the kernel offers, not against direct memory writes.
 
 ## Fixtures
 
