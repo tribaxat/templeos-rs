@@ -35,6 +35,8 @@ def main():
     exe = '--exe' in args
     args = [a for a in args if a not in ('--ref', '--exe')]
     cycles = int(args[0]) if args else 4 if exe else 40
+    if cycles <= 0:
+        sys.exit('cycles must be at least 1')   # no cycle would end in "fails=0" and pass
     timeout = 120 + 30 * cycles   # a cycle that stalls at every stage waits five deadlines
     with open(os.path.join(HERE, 'test_terminal_stall.HC'), 'rb') as f:
         text = f.read() + f'TermStall{"Exe" if exe else ""}({cycles});\n'.encode()

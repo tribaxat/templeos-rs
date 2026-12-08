@@ -2,7 +2,9 @@
 //test_terminal_stall.py lays it into the RAM disk as /Tmp/TermStall.HC and types
 //#include "::/Tmp/TermStall.HC";TermStall(n); on the desktop. It runs the same calls
 //the OS test suite makes around a new terminal (User with text, XTalk, PostMsg, then
-//DeathWait's TaskWait and "Exit;"), but every wait has a deadline. A missed deadline
+//DeathWait's TaskWait and "Exit;"), but every wait has a deadline: User is spawned
+//directly and its TaskWait bounded, and a terminal that will not exit is killed
+//without waiting. A missed deadline
 //prints the terminal's input filter ring and the jobs queued for each task of it, so a
 //stall shows where the text or the keys stopped. Each line starts with "ts " and goes
 //to the serial log through RawPrint and to the document.
@@ -107,28 +109,37 @@ U0 TsEnd(I64 cycle,CTask *t)
   }
   if (TaskValidate(t)) {
     TsDiag("exit",cycle,t);
-    Kill(t);
+    Kill(t,FALSE);
   }
+}
+
+CTask *TsUser(I64 cycle)
+{//User without its text, with a deadline on its TaskWait (KTask.HC:424): the
+//fixture holds the terminal before the wait, so a stall there is dumped too.
+  CTask *t=Spawn(&UserCmdLine);
+  if (!TsIdle(t,FALSE,5000))
+    TsDiag("spawn",cycle,t);
+  return t;
 }
 
 U0 TsCycle(I64 cycle)
 {//Shape 0 is TSFile, 1 TSFileChar, 2 DoLightTable, 3 TSFileChar with a demo.
-  CTask *t;
+//User(text) is TsUser then XTalk(text), as the original User does.
+  CTask *t=TsUser(cycle);
   I64 shape=cycle&3;
   U8 *st=MStrPrint("*(%d)(I64 *)=%d;",ts_got,cycle);
   switch (shape) {
     case 0:
-      t=User("%s\n",st);
+      XTalk(t,"%s\n",st);
       break;
     case 1:
     case 3:
-      t=User;
       XTalk(t,"%s\n",st);
       if (!TsIdle(t,FALSE,5000))
 	TsDiag("xtalk",cycle,t);
       break;
     case 2:
-      t=User("%s\n\n",st);
+      XTalk(t,"%s\n\n",st);
       if (!TsIdle(t,FALSE,5000))
 	TsDiag("user",cycle,t);
       break;
@@ -154,7 +165,7 @@ U0 TsExeCycle(I64 cycle)
 {//H2: a TaskExe job queued for a terminal at its prompt, then text behind it. The
 //original ScanMsg runs the task's jobs before its messages (Message.HC:51), so the
 //job stores -cycle and the text then stores cycle.
-  CTask *t=User;
+  CTask *t=TsUser(cycle);
   U8 *st=MStrPrint("*(%d)(I64 *)=%d;",ts_got,-cycle);
   if (!TsIdle(t,TRUE,5000))
     TsDiag("pmt",cycle,t);
