@@ -1,6 +1,11 @@
-// Controlled task-level FIFO orderings, not physical IRQ delivery. See docs/G8-Debugkey.md.
-// Run only after the VM lease is free. Dbg uses the real Dbg2/GetS/GetKey path.
+// One controlled FIFO ordering per fresh VM. See test_debugkey.py --fifo.
+// Dbg uses the real Dbg2/GetS/GetKey path; real IRQ delivery is tested separately.
 extern U0 KbdHndlr();
+#ifndef DBGKEY_NAME
+#define DBGKEY_NAME "pending"
+#define DBGKEY_DECODED 0
+#define DBGKEY_REPEAT FALSE
+#endif
 
 I64 g8_first_d=-1,g8_next_calls=0;
 U8 g8_chord[3]={0x1D,0x38,0x20}; // Ctrl down, Alt down, d down.
@@ -32,7 +37,7 @@ U0 G8Case(U8 *name,I64 decoded,Bool repeat=FALSE)
   CKbdStateGlbls saved;
   CFifoU8 *prefix=FifoU8New(8),*raw=FifoU8New(0x1000);
   CFifoI64 *sc_fifo=FifoI64New(0x1000);
-  I64 i,before_sc,after_sc;
+  I64 i,before_sc,after_sc,preexisting,remaining;
   CTask *old_focus=sys_focus_task;
 
   PUSHFD
@@ -43,6 +48,12 @@ U0 G8Case(U8 *name,I64 decoded,Bool repeat=FALSE)
   kbd.scan_code_fifo=sc_fifo;
   kbd.scan_code=0;
   kbd.rst=FALSE;
+  // KbdHndlr's private last_raw_byte is not in saved: force a known non-E0 state.
+  G8Byte(0x9D);
+  KbdHndlr;
+  FifoI64Flush(sc_fifo);
+  kbd.scan_code=0;
+  preexisting=FlushMsgs;
   // Task-level decoding suppresses Ctrl-Alt-d without calling its IRQ-only hook.
   for (i=0;i<3;i++) {
     G8Byte(g8_chord[i]);
@@ -59,6 +70,7 @@ U0 G8Case(U8 *name,I64 decoded,Bool repeat=FALSE)
   g8_next_calls=0;
   Dbg;
   after_sc=kbd.scan_code;
+  remaining=FlushMsgs; // Do not let synthetic key-up messages survive the fixture.
   MemCpy(&kbd,&saved,sizeof(CKbdStateGlbls));
   sys_focus_task=old_focus;
   POPFD
@@ -68,6 +80,8 @@ U0 G8Case(U8 *name,I64 decoded,Bool repeat=FALSE)
   FifoI64Del(sc_fifo);
   "ref dbgkey.%s.before_sc=%X\n",name,before_sc;
   "ref dbgkey.%s.after_sc=%X\n",name,after_sc;
+  "ref dbgkey.%s.preexisting_msgs=%d\n",name,preexisting;
+  "ref dbgkey.%s.remaining_msgs=%d\n",name,remaining;
   "ref dbgkey.%s.first_d=%d\n",name,g8_first_d;
   "ref dbgkey.%s.next_calls=%d\n",name,g8_next_calls;
   "ref dbgkey.%s.returned=1\n",name;
@@ -78,8 +92,5 @@ U0 G8Case(U8 *name,I64 decoded,Bool repeat=FALSE)
 // Avoid Dbg2's mouse-install Yield loop while our FIFO fixture is installed.
 while (!ms_hard.install_attempts) Sleep(10);
 "ref dbgkey.entry=explicit-dbg-with-queued-scancodes\n";
-G8Case("pending",0);
-G8Case("modifiers_decoded",2);
-G8Case("letter_decoded",3);
-G8Case("held_repeat",3,TRUE);
+G8Case(DBGKEY_NAME,DBGKEY_DECODED,DBGKEY_REPEAT);
 "ref dbgkey.complete=1\n";
