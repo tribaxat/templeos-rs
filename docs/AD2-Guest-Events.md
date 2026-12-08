@@ -1,9 +1,10 @@
-# AD2 proposed serial events: host preparation
+# AD2 proposed serial events: host recording
 
 This is a host-only preparatory slice of [issue #33](https://github.com/AMisljenovic/templeos-rs/issues/33)
 and AD2 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). `tools/scripts/guest_events.py`
-implements and tests the proposed wire format below. No guest emits these events yet, and no runner
-imports the decoder. AD2 remains incomplete. These are fixtures, not boot or compatibility evidence.
+implements and tests the proposed wire format below. `run_kernel.py` records decoded evidence in
+its existing run manifest. No guest emits these events yet. AD2 remains incomplete. The host
+fixtures are not boot or compatibility evidence.
 
 ## Existing mechanism and planned boundary
 
@@ -17,15 +18,14 @@ assertion-based test results. The original suite has no assertions (Track G, sec
 
 After protocol review and resource clearance, guest emission must define exact milestones and
 test outcome semantics, serialize whole records against concurrent serial writers, and preserve
-existing compatibility logs. A runner integration would read new bytes from the existing per-run
-serial file in bounded chunks, feed one fresh decoder from byte offset zero per VM, and match
-an explicit readiness stage. It must record malformed, oversized, truncated and budget-limited
-evidence, and must not claim successful completion from such a stream or from a missing expected
-event. An ordinary polling read with no new bytes is not EOF; call `finish()` only when serial
-capture has ended. Host deadlines, process exit and cancellation remain independent of guest events.
-The runner must still enforce its deadline and termination when decoding stops at a budget.
-Bounding this decoder does not bound QEMU's serial file on disk; file/output handling belongs to
-the later runner integration. No live event CLI or guest entry point is provided here.
+existing compatibility logs. Any later live readiness integration must match an explicit stage
+and must not claim successful completion from malformed, oversized, truncated or budget-limited
+evidence, or from a missing expected event. An ordinary polling read with no new bytes is not EOF;
+call `finish()` only when serial capture has ended. Host deadlines, process exit and cancellation
+remain independent of guest events. The runner must still enforce termination when decoding stops
+at a budget. Current integration only records evidence after termination, as described below.
+Bounding this decoder does not bound QEMU's serial file on disk or the existing full-log reads
+for readiness, screenshots and the return value. No live event CLI or guest entry point exists.
 
 This decoder is a data parser, not an authenticity or process-isolation boundary. Guest code can
 write or forge serial events. Returned messages need escaping appropriate to any later display.
@@ -96,12 +96,47 @@ It never promotes an EOF fragment to readiness or a result. An oversized EOF fra
 both oversized and truncated. A resource limit already reports discarded pending input through
 `limit`. Repeated finish calls are harmless; feeds after finish raise `ValueError`.
 
+## Additive run manifest record
+
+`run_kernel.record_guest_events` records evidence in `run.json` under `guest_events`, immediately
+before the existing final manifest write. It runs after QEMU has exited or has been stopped, on
+both the normal and exception paths, including failures before launch. It opens this run's
+`serial.log` at offset zero, reads blocks of at most 4,096 bytes and feeds the actual decoder.
+It stops at EOF or a decoder budget, then calls `finish()`. Bytes read by this new path never
+exceed 1,048,576. No second serial channel, live polling state or artifact directory is introduced.
+Replays decode their own newly captured serial file; prior decoded evidence is not copied.
+
+| Field under `guest_events` | Recorded value |
+| --- | --- |
+| `schema` | Integer `1`, the host record schema (separate from each wire event's version). |
+| `serial_present` | `true` once opened, `false` if absent, `null` if recording failed before presence was determined. |
+| `events` | Validated event dictionaries in wire order, at most 4,096; possibly partial on recording failure. |
+| `counters` | Decoder `bytes_seen`, `lines_seen`, `events_seen`, `ignored_lines`, `malformed_lines`, `oversized_lines`, `truncated_lines`; `null` if decoder initialization or finalization failed. |
+| `limit` | `null`, `bytes`, `lines` or `events`, as defined above. |
+| `error` | `null` or a recording exception description limited to 512 characters. |
+
+Missing serial and empty/no-event legacy serial are different records. Neither implies readiness
+or test acceptance. There is no `accepted`, `done` or derived suite outcome. A guest `test pass`,
+QEMU exit code zero, absent events or clean parser counters alone do not establish acceptance.
+The existing `result`, return text, raw serial bytes/hash, timeout/control behavior and original
+raised exception remain independent of this metadata. Malformed/oversized/truncated input and
+budget exhaustion remain visible even when the existing runner returns normally.
+
+Ordinary recording exceptions from opening/reading serial, constructing/feeding the decoder or
+finalizing counters are retained as `error` without replacing the primary run outcome. Partial
+events/counters are diagnostic only when `error` is present. A read error can leave an incomplete
+line counted as truncated at finalization. Existing manifest-write failures still follow the
+existing runner behavior; this change does not add a second persistence path or suppress failure
+to write `run.json`. Host interruption remains an interruption rather than a recording diagnostic.
+
 ## Validation and dependency checkpoint
 
 Exact runnable host gate from repository root:
 
 ```powershell
 py -I tools/scripts/test_guest_events.py
+py -I tools/scripts/test_run_kernel.py
+py -I -m py_compile tools/scripts/guest_events.py tools/scripts/test_guest_events.py tools/scripts/run_kernel.py tools/scripts/test_run_kernel.py
 ```
 
 The standard-library tests use literal wire fixtures against the actual parser, every two-chunk
@@ -110,18 +145,23 @@ schemas and bytes, field boundaries, oversized-line recovery, spoof-like ordinar
 and byte/line/event saturation across calls. A traced-memory check supplies an already allocated
 8 MiB chunk and requires decoder peak allocations below 256 KiB when dropping noise. A separate
 event-flood test checks the single-call output count. These are bounded host tests without QEMU,
-Rust builds, original assets, external services or dependencies.
+Rust builds, original assets, external services or dependencies. The runner suite exercises the
+actual `run()`/final manifest path with fake QEMU processes and disposable replay inputs, including
+fragmented events across file reads, all parser limits, legacy serial, failed launch, timeout,
+control errors, nonzero exits, missing logs and recording failures. Instrumented serial reads
+verify the chunk and total-byte bounds and partial evidence retention after a read error.
 
-Host validation on 2026-12-08: the command above passed all 23 tests (0.240 seconds).
-`py -I -m py_compile tools/scripts/guest_events.py tools/scripts/test_guest_events.py` and
-`git diff --cached --check` passed; `git ls-files --eol` reported LF in the index and worktree
-for all three task files. The TCG timing marker was absent at the start of the final host gate.
-Self-review covered parser bounds, framing, data-only handling and the connected serial/control
-code. Independent opposite-profile review remains pending. GitHub reported `main` as unprotected
-(protection API 404) and zero check runs on the base commit at inspection time.
+Host validation on 2026-12-08 passed all 23 unchanged parser tests and 24 runner tests (25
+discovered, one extracted-tree test skipped because local source assets are absent). Syntax
+compilation and whitespace checks passed. Exact evidence is recorded in the PR and issue #33.
+Host gates run only outside an active TCG timing reservation. Self-review
+covers bounds, framing, data-only handling, original outcome preservation and connected control
+code; independent opposite-profile review is required on the integration PR's exact head.
 
 AD1 prerequisite PR #69 is merged (merge commit `424c4f82c2e2acbe792ef2b53544de321307f291`).
-This slice starts from `origin/main` at `1881cdb975b3f11f62c2dab444afa85dfd4fd535`.
-The remaining checkpoint is opposite-profile review of this exact PR head, protocol agreement,
-and resource/shared-file ownership clearance before guest emission or runner integration.
+The host decoder PR #82 is merged and approved. This recording slice starts from `origin/main`
+at `2595045787d30684afa2b50486089cb03aa45177`. The remaining checkpoint is opposite-profile review
+of the recording integration's exact head, guest milestone/result semantics and resource/shared-file
+ownership clearance before guest emission or live event-driven runner behavior. Shared roadmap
+links and decision updates are deferred to their coordinated documentation owner.
 No full AD2 acceptance, guest behavior, QEMU compatibility gate or Rust gate is claimed.

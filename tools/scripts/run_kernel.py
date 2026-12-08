@@ -18,6 +18,8 @@ image, Test.HC and the firmware variable store, so a concurrent build or run can
 of a running VM. It also holds serial.log, kernel.map, source.diff (the uncommitted changes against
 HEAD) and run.json: the source revision, toolchain versions, build settings, the QEMU command line,
 the firmware and image hashes, the typed keys and the result, or the stage that failed and why.
+An additive guest_events section records bounded structured serial evidence after the VM stops;
+it does not classify the run as accepted. No guest emits the proposed format yet.
 --replay boots a recorded run's own kernel and image again with its recorded firmware, QEMU arguments
 and keys, without building, into a new run directory; it refuses to start when a boot file or the
 firmware no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (20 if not set) that
@@ -39,6 +41,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 from tos_ref import QEMU_DIR, ROOT, screendumps   # noqa: E402
+import guest_events   # noqa: E402
 
 RUNS = 'target/runs'
 IMAGE = os.path.join(ROOT, 'target/esp/TempleOS.IMG')
@@ -203,6 +206,40 @@ def write_manifest(run_dir, manifest):
         f.write('\n')
 
 
+def record_guest_events(run_dir, manifest):
+    """Read stopped-VM serial evidence incrementally; never replace the runner's result/error."""
+    record = {'schema': 1, 'serial_present': None, 'events': [],
+              'counters': None, 'limit': None, 'error': None}
+    manifest['guest_events'] = record
+    decoder = None
+    try:
+        decoder = guest_events.Decoder()
+        try:
+            serial = open(os.path.join(ROOT, run_dir, 'serial.log'), 'rb')
+        except FileNotFoundError:
+            record['serial_present'] = False
+        else:
+            record['serial_present'] = True
+            with serial as stream:
+                while not decoder.limit:
+                    chunk = stream.read(min(4096, guest_events.MAX_SERIAL_BYTES - decoder.bytes_seen))
+                    if not chunk:
+                        break
+                    record['events'].extend(decoder.feed(chunk))
+    except Exception as e:
+        record['error'] = f'{type(e).__name__}: {e}'[:512]
+    finally:
+        if decoder is not None:
+            try:
+                decoder.finish()
+                record['counters'] = {key: getattr(decoder, key) for key in (
+                    'bytes_seen', 'lines_seen', 'events_seen', 'ignored_lines',
+                    'malformed_lines', 'oversized_lines', 'truncated_lines')}
+                record['limit'] = decoder.limit
+            except Exception as e:
+                record['error'] = record['error'] or f'{type(e).__name__}: {e}'[:512]
+
+
 def replay_inputs(replay, abs_dir, manifest):
     """Copies a recorded run's boot files into this run and checks them and the firmware against the
     recorded hashes; returns the recorded manifest. The copy runs under the lock, so pruning cannot
@@ -339,6 +376,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         manifest['result'] = {'failed_stage': stage, 'error': f'{type(e).__name__}: {e}',
                               'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
                               'seconds': round(time.time() - started, 1)}
+        record_guest_events(run_dir, manifest)
         write_manifest(run_dir, manifest)
         print(f'run failed at {stage}; recorded in {run_dir}', file=sys.stderr)
         retain(run_dir)
@@ -348,6 +386,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                           'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
                           'seconds': round(time.time() - started, 1),
                           'serial_bytes': os.path.getsize(log), 'serial_sha256': sha256(log)}
+    record_guest_events(run_dir, manifest)
     write_manifest(run_dir, manifest)
     print(f'run recorded in {run_dir}', file=sys.stderr)
     retain(run_dir)
