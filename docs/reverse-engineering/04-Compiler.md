@@ -176,9 +176,11 @@ Printed on the reference machine on 2026-12-06 unless a citation says otherwise.
 - `!`, `&&`, `||` and chained comparisons in a condition short-circuit through `OptBrZero`/`OptBrNotZero`; `^^` and bitwise `&` do not (`OptLib.HC:230-482`, reference).
 - Float literals are `i*Pow10I64(n)` (`Lex.HC:579-600`), and `Pow10I64` reads a table filled by the x87 `_POW10`, which is not exact: `2e3` is 1999.9999999999998 and `%f` of `1e18` prints 999999999999997280 (reference).
 - `F64` `d<0` against a literal zero compares the bits as integers, so `-0.0` is negative to `Print` (`OptLib.HC:141-157`).
-- An initialised `[]` array fails with "Missing ';'", global or static; `Demo/GlblVars.HC` fails as shipped. Array parameters are an error, "No arrays in fun args" (reference).
+- On 5.03, nonempty class and scalar list initializers for global/static `[]` arrays fail with "Missing ';'"; `Demo/GlblVars.HC` fails as shipped. Local initialized `[]` forms, including byte strings, report "Missing expression" and "Compiler Parse Error". Global/static byte-string `[]` forms are accepted with size zero and no initialized bytes: the reference prints uninitialized storage if it is read as a string. `PrsArrayDims` (`PrsVar.HC:247-282`) sets the missing dimension to zero, so the negative-count inference paths in `PrsVarInit2` (`:123-204`) do not apply. The port rejects the unsupported declarations before guest storage or code emission and emits no stores for accepted zero-sized byte strings; it retains its minimum physical allocation without inferring a length. Fresh minimal probes on 2026-12-08 verified these forms and a sized class control. Array parameters are an error, "No arrays in fun args" (reference).
 - `throw` with a code of byte 1 hangs: the log line cannot print it (reference).
 - The `start:` code of a `switch` group is a subroutine every case entered from the table calls; falling into a case from above skips it (`PrsStmt.HC:621-662`).
+
+The same 2026-12-08 reference check accepts empty class/scalar list initializers (`[] = {}`) globally and statically with size zero. The port preserves these no-store forms too; the rejection applies to nonempty lists. Reading the accepted zero-sized objects is not a deterministic output comparison: neither compiler initializes their storage.
 
 ## What the compiler needs from the kernel
 

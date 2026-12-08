@@ -113,7 +113,7 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 ### Testing
 
 - Everything that does not touch hardware gets host unit tests: RedSea, FAT32, the `.Z` codec, heap, hash tables, print formats, lexer, parser, code generation.
-- The 500 `.HC` and 7 `.HH` files from the ISO are the parser's corpus. A parser change is not done until the whole corpus still parses.
+- The 500 `.HC` and 7 `.HH` files from the ISO are the parser's corpus. Account for every file as parsed or rejected by a declaration rule verified on 5.03, with disjoint counts and the rejection diagnostic reported. Rejected files are not parsed successes; do not exempt files by name.
 - Compiler correctness is checked by comparing program output against the reference machine, not by comparing machine code.
 - `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
 - Kernel state that the original also has (control registers, descriptor tables, page table entries) is compared with the reference machine: print it there from a HolyC probe in `tools/scripts/probes/` as `ref key=value` lines, log the same lines in the kernel, and let `test_kernel_ref.py` compare. An intended difference goes into that script's `EXPECTED` table with its reason.
