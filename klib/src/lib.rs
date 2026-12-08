@@ -7,6 +7,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub mod acpi;
+pub mod blk;
 pub mod compress;
 pub mod date;
 pub mod dsk;
