@@ -4,6 +4,10 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+#[cfg(test)]
+#[path = "pci/command_tests.rs"]
+mod command_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidBdf,
@@ -19,6 +23,11 @@ pub enum Error {
     Access,
     RestoreFailed,
     TooManyFunctions,
+    Offline,
+    CommandMismatch {
+        expected: u16,
+        observed: u16,
+    },
 }
 
 /// Segment zero, conventional 8-bit bus / 5-bit device / 3-bit function address.
@@ -302,6 +311,99 @@ pub enum ConfigOp {
     Read(u16),
     Write(u16, u32),
     Command(u16),
+}
+
+/// One request to an already claimed function, with exact identity checks on
+/// both sides. `access` is the raw adapter, not another checked_access wrapper.
+pub fn checked_access(
+    identity: u32,
+    op: ConfigOp,
+    mut access: impl FnMut(ConfigOp) -> Result<u32, Error>,
+) -> Result<u32, Error> {
+    if matches!(identity as u16, 0 | 1 | 0xffff) || access(ConfigOp::Read(0))? != identity {
+        return Err(Error::Access);
+    }
+    let value = access(op)?;
+    if access(ConfigOp::Read(0))? != identity || (op == ConfigOp::Read(4) && value == u32::MAX) {
+        return Err(Error::Access);
+    }
+    Ok(value)
+}
+
+/// Fixed memory-controller policy. INTx is disabled in every mode; MSI/MSI-X
+/// configuration/masking remains the controller owner's separate responsibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandMode {
+    Memory,
+    Active,
+    Disabled,
+}
+
+impl CommandMode {
+    fn bits(self) -> u16 {
+        match self {
+            Self::Memory => 0x402,
+            Self::Active => 0x406,
+            Self::Disabled => 0x400,
+        }
+    }
+}
+
+/// The primary failure and the result of ONE containment attempt. None means
+/// offline activation was rejected without accessing configuration space.
+/// Even Some(Ok(command)) only verifies register bits, NEVER drained/stopped DMA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandFailure {
+    pub cause: Error,
+    pub containment: Option<Result<u16, Error>>,
+}
+
+fn command_once(
+    mode: CommandMode,
+    access: &mut impl FnMut(ConfigOp) -> Result<u32, Error>,
+) -> Result<u16, Error> {
+    // Only I/O, memory, bus master and INTx-disable belong to this policy.
+    let desired = (access(ConfigOp::Read(4))? as u16 & !0x407) | mode.bits();
+    access(ConfigOp::Command(desired))?;
+    let observed = access(ConfigOp::Read(4))? as u16;
+    if observed != desired {
+        return Err(Error::CommandMismatch {
+            expected: desired,
+            observed,
+        });
+    }
+    Ok(observed)
+}
+
+/// Production Command transaction, run only under the kernel's configuration
+/// lock/claim authority. Caller establishes all activation safety preconditions.
+/// At most 18 raw requests: 9 normal + 9 containment, no retries/allocations.
+/// Any access/readback failure makes offline sticky; never roll back by restoring
+/// enabled bits. Offline disable may attempt containment but cannot clear offline.
+pub fn set_command(
+    mode: CommandMode,
+    offline: &mut bool,
+    identity: u32,
+    mut access: impl FnMut(ConfigOp) -> Result<u32, Error>,
+) -> Result<u16, CommandFailure> {
+    if *offline && mode != CommandMode::Disabled {
+        return Err(CommandFailure {
+            cause: Error::Offline,
+            containment: None,
+        });
+    }
+    let mut checked = |op| checked_access(identity, op, &mut access);
+    match command_once(mode, &mut checked) {
+        Ok(command) => Ok(command),
+        Err(cause) => {
+            *offline = true;
+            let containment = command_once(CommandMode::Disabled, &mut checked);
+            Err(CommandFailure {
+                cause,
+                containment: Some(containment),
+            })
+        }
+    }
 }
 
 /// Bounded production probe sequence, also run against a scripted host adapter.

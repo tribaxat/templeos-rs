@@ -5,7 +5,7 @@
 // reads none. Use ECAM from the MCFG table if a driver needs them.
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use klib::pci::{self, Bar, Bdf, ConfigOp, Function, Header};
+use klib::pci::{self, Bar, Bdf, CommandMode, ConfigOp, Function, Header};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::instructions::port::Port;
 
@@ -23,6 +23,7 @@ pub enum Error {
     NoSlots,
     Offline,
     Mmio(&'static str),
+    Command(pci::CommandFailure),
 }
 
 struct Config;
@@ -44,6 +45,20 @@ fn with_config<T>(f: impl FnOnce(&mut Config) -> Result<T, Error>) -> Result<T, 
 }
 
 impl Config {
+    fn access(&mut self, bdf: Bdf, op: ConfigOp) -> Result<u32, pci::Error> {
+        match op {
+            ConfigOp::Read(offset) => Ok(self.read(bdf.config_address(offset)?)),
+            ConfigOp::Write(offset, value) => {
+                self.write(bdf.config_address(offset)?, offset, value, 4);
+                Ok(0)
+            }
+            ConfigOp::Command(value) => {
+                self.write(bdf.config_address(4)?, 4, u32::from(value), 2);
+                Ok(0)
+            }
+        }
+    }
+
     fn read(&mut self, selector: u32) -> u32 {
         // SAFETY: Config is private and constructed only while CONFIG_LOCK is
         // held with interrupts off; every CF8/CFC access uses this same lock.
@@ -173,27 +188,7 @@ impl Device {
         }
         let result = with_config(|cfg| {
             pci::probe_bars(self.header.layout, |op| {
-                let key = self.bdf.config_address(0)?;
-                if cfg.read(key)
-                    != u32::from(self.header.vendor) | (u32::from(self.header.device) << 16)
-                {
-                    return Err(pci::Error::Access);
-                }
-                let value = match op {
-                    ConfigOp::Read(offset) => cfg.read(self.bdf.config_address(offset)?),
-                    ConfigOp::Write(offset, value) => {
-                        cfg.write(self.bdf.config_address(offset)?, offset, value, 4);
-                        0
-                    }
-                    ConfigOp::Command(value) => {
-                        cfg.write(self.bdf.config_address(4)?, 4, u32::from(value), 2);
-                        0
-                    }
-                };
-                if cfg.read(key) == u32::MAX {
-                    return Err(pci::Error::Access);
-                }
-                Ok(value)
+                pci::checked_access(self.identity(), op, |request| cfg.access(self.bdf, request))
             })
             .map_err(Error::Config)
         });
@@ -213,6 +208,60 @@ impl Device {
                 Err(e)
             }
         }
+    }
+
+    fn identity(&self) -> u32 {
+        u32::from(self.header.vendor) | (u32::from(self.header.device) << 16)
+    }
+
+    fn command_mode(&mut self, mode: CommandMode) -> Result<u16, Error> {
+        if mode != CommandMode::Disabled {
+            if self.offline {
+                return Err(Error::Offline);
+            }
+            if self.header.layout != pci::Layout::Endpoint {
+                return Err(Error::Config(pci::Error::Unsupported));
+            }
+        }
+        let identity = self.identity();
+        // Busy is returned BEFORE this closure runs: no register or offline
+        // state changes on transient contention. All hardware failures below
+        // retain the claim and make offline sticky in the production policy.
+        with_config(|cfg| {
+            pci::set_command(mode, &mut self.offline, identity, |op| {
+                cfg.access(self.bdf, op)
+            })
+            .map_err(Error::Command)
+        })
+    }
+
+    /// Enable memory decode with bus mastering and legacy INTx disabled.
+    /// # Safety
+    /// Before EACH call the caller has independently established firmware/device
+    /// quiescence, exclusive ownership and drained prior DMA, and has validated
+    /// and mapped this function's registers with the required cache attributes.
+    /// Interrupt/service policy (including MSI/MSI-X masking) is established.
+    /// This is not firmware takeover or a way to establish initial quiescence.
+    pub unsafe fn enable_memory(&mut self) -> Result<u16, Error> {
+        self.command_mode(CommandMode::Memory)
+    }
+
+    /// Enable memory decode and bus mastering, keeping I/O decode and INTx off.
+    /// # Safety
+    /// All enable_memory preconditions still hold. DMA registers are correctly
+    /// programmed with validated, pinned, controller-owned buffers obeying all
+    /// alignment/address limits. Keep those allocations alive through completion
+    /// or separately proven stop/reset, including every error/containment path.
+    /// The interrupt/service policy is ready before hardware can initiate DMA.
+    pub unsafe fn activate(&mut self) -> Result<u16, Error> {
+        self.command_mode(CommandMode::Active)
+    }
+
+    /// Clear decode/master bits and mask INTx; never proves DMA has drained and
+    /// never releases allocations or the claim. May run while offline; success
+    /// does not bring the Device online. MSI/MSI-X masking is not performed here.
+    pub fn disable(&mut self) -> Result<u16, Error> {
+        self.command_mode(CommandMode::Disabled)
     }
 
     /// # Safety
