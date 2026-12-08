@@ -24,16 +24,18 @@ U0 dG8Next()
 }
 U0 G8IRQ()
 {
-  I64 stale=FlushMsgs;
+  I64 i=0,stale=FlushMsgs;
   G8Mark("g8 ready\n");
-  while (!g8_stop) {}
+  // Match Demo/DbgDemo.HC's printing loop, retaining a finite return condition.
+  while (!g8_stop)
+    if (!(i++%2000000)) ".";
 #ifdef DBGKEY_PORT
-  RawPrint(0,"ref dbgkey.irq.preexisting_msgs=%d\n",stale);
+  RawPrint(0,"\nref dbgkey.irq.preexisting_msgs=%d\n",stale);
   RawPrint(0,"ref dbgkey.irq.first_d=%d\n",g8_first_d);
   RawPrint(0,"ref dbgkey.irq.next_calls=%d\n",g8_next_calls);
   RawPrint(0,"ref dbgkey.irq.returned=1\n");
 #else
-  "ref dbgkey.irq.preexisting_msgs=%d\n",stale;
+  "\nref dbgkey.irq.preexisting_msgs=%d\n",stale;
   "ref dbgkey.irq.first_d=%d\n",g8_first_d;
   "ref dbgkey.irq.next_calls=%d\n",g8_next_calls;
   "ref dbgkey.irq.returned=1\n";
