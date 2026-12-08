@@ -1,6 +1,6 @@
 # P7-block: block-device and GPT readiness contract
 
-This is the proposed implementation contract for [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22), based on `782c9b4` (`origin/main` when this pass started). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that AHCI and NVMe consumers will need. It does not implement a driver or a parser, change the HolyC boundary, or complete phase 7. Nothing below has been built or booted.
+This is the proposed implementation contract for [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22), based on `782c9b4` (`origin/main` when this pass started). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that AHCI and NVMe consumers will need. It does not implement a driver, change the HolyC boundary, or complete phase 7. The GPT parser exists as an unregistered host module; nothing has been booted.
 
 ## Evidence and scope
 
@@ -85,7 +85,7 @@ These match [P7-USB-Readiness.md](P7-USB-Readiness.md) and add no incompatible i
 
 ## Bounded GPT validation
 
-`klib/src/gpt.rs` (proposed) receives `L`, the device's last LBA `N` and block buffers read by the caller. It returns a bounded table of at most 128 used partitions, or an error. Validation never panics, never reads outside the given slices and uses checked arithmetic throughout. CRC-32 is the IEEE polynomial with reflected input and output, initial value and final XOR `0xFFFFFFFF`. Its check value for `"123456789"` is `0xCBF43926`, confirmed in this pass with Python 3.14.6 `zlib.crc32`.
+`klib/src/gpt.rs` (implemented, not yet registered; see "Host slice status") receives `L`, the device's last LBA `N` and block buffers read by the caller. It returns a bounded table of at most 128 used partitions, or an error. Validation never panics, never reads outside the given slices and uses checked arithmetic throughout. CRC-32 is the IEEE polynomial with reflected input and output, initial value and final XOR `0xFFFFFFFF`. Its check value for `"123456789"` is `0xCBF43926`, confirmed in this pass with Python 3.14.6 `zlib.crc32`.
 
 Order of checks:
 
@@ -111,6 +111,38 @@ Order of checks:
 | invalid | invalid | `Corrupt`. Nothing is mounted. The MBR path is not tried, because the protective MBR claimed the disk. |
 
 "Read-only" means no partition-table writes and write rejection in the Rust device/partition authority below mutable HolyC flags. Also expose `BDF_READ_ONLY` on each resulting drive, but `BDF_READ_ONLY_OVERRIDE` must not bypass degraded-state enforcement. No explicit repair tool exists in this slice.
+
+### Specification evidence for the parser
+
+On 2026-12-08, every direct download of the specification returned an HTTP 403 browser challenge. The URLs tried were the 2.10, 2.10 Errata A and 2.11 HTML chapter 5 pages, the 2.10, 2.10 A and 2.11 PDFs on uefi.org, and a web.archive.org copy. The clauses below were read only as search-index excerpts of the official 2.10 chapter 5 page (`uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html`). They support only the text those excerpts showed. Full verification of the specification is **not** complete.
+
+Seen in excerpts, with the parser matching them:
+* Protective MBR record: OSType `0xEE`; StartingLBA 1; SizeInLBA "set to the size of the disk minus one", or `0xFFFFFFFF` if that does not fit; the remaining records "shall each be set to zeros"; signature `0xAA55` at offset 510.
+* Header: signature `EFI PART`; revision `0x00010000`; `92 <= HeaderSize <=` the logical block size; the CRC is taken over HeaderSize bytes with its own field zeroed; the reserved field at offset 20 must be zero; field offsets 24 to 88.
+* `SizeOfPartitionEntry` is 128 × 2^n. The array CRC covers `NumberOfPartitionEntries × SizeOfPartitionEntry` bytes; slack in the last block is not covered.
+* At least 16,384 bytes are reserved for the array. The primary array lies after the primary header and ends before FirstUsableLBA. The backup array lies after LastUsableLBA and ends before the backup header. FirstUsableLBA is at least 34 at 512 bytes and at least 6 at 4096.
+* Validity test: signature, header CRC, MyLBA, array CRC, then AlternateLBA for the primary. If the primary is corrupt, check the last LBA. If both are corrupt, the device has no valid GPT.
+* Entries: a zero PartitionTypeGUID means unused. UniquePartitionGUID is unique for each entry. Each partition lies inside the usable range and does not overlap any other.
+
+Project policy, not specification text:
+* Hybrid MBR rejection.
+* Stale protective size accepted as degraded.
+* Arrays declared under 16,384 bytes rejected. The excerpt says that space must be *reserved*, not that the declared array must be that large.
+* The entry-size, entry-count and array limits, and the 128-used-entry limit.
+* The required equality of fields between the two copies.
+* Accepting a partition name with no terminator. The excerpt calls the name null-terminated.
+* Not checking that header bytes from 92 up to the block size are zero. The excerpt says "must be zero", but its validity test does not list that check.
+
+Unresolved conflict: one excerpt also says an entry is unused "if all the fields … are zero". The parser follows the PartitionTypeGUID wording. Its excerpt and EDK2 `UefiGpt.h` agree. Not verified in any form: whether the spec allows a backup array that does not end exactly at the block before the backup header. The parser allows any placement between LastUsableLBA and the header.
+
+### Host slice status
+
+`klib/src/gpt.rs` implements this section as `gpt::parse(l, last, read)` together with `gpt::crc32`. It has 38 in-module tests, named after the fixture IDs with `-` written as `_`. G-redsea is not among them: it needs the `klib::dsk` drive integration. The module is not yet registered in `klib/src/lib.rs`, which the coordinator owns. Until it is, the evidence comes from a scratch crate that includes the unchanged file:
+* `cargo test`: 38 passed.
+* `cargo clippy --all-targets -- -D warnings`: clean.
+* `cargo build --target x86_64-unknown-uefi`: built.
+* `rustfmt --edition 2024 --check`: clean.
+* A mutation pass that disabled 22 checks one at a time: the targeted test failed for every one.
 
 ## Fixtures
 
@@ -165,12 +197,17 @@ py -I tools/scripts/test_kernel_ref.py
 py -I tools/scripts/test_kernel_diff.py
 ```
 
-**Proposed, not yet valid** (the modules and tests do not exist):
+**Valid once `pub mod gpt;` is registered in `klib/src/lib.rs`** (the tests exist; see "Host slice status"):
 
 ```powershell
 cargo test -p klib gpt:: -- --nocapture
-cargo test -p klib dsk:: -- --nocapture
 cargo test -p klib gpt:: -- --list
+```
+
+**Proposed, not yet valid** (the block-layer tests do not exist):
+
+```powershell
+cargo test -p klib dsk:: -- --nocapture
 ```
 
 A filtered run counts as coverage only if `--list` shows every fixture ID of the table above as a test name; zero matched tests is a failure.
@@ -214,5 +251,5 @@ Every run records the source SHA and dirty diff, the exact argv, firmware, ESP a
 1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Confirm the GPT rules marked "spec" against the UEFI 2.10 text.
 2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
 3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
-4. Implement `klib/src/gpt.rs`, CRC-32 and the memory-backed block-layer tests first, and pass every host fixture. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
+4. Register `klib/src/gpt.rs` (implemented with CRC-32 and its host fixtures) and run it under the workspace gates. Add the memory-backed block-layer tests and G-redsea. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
 5. Implement NVMe, then AHCI, against this contract. Record the integration evidence above and the repository gates. Keep #22 open until then. Installation, partition writing and NVMe boot remain separate phase-7 work.
