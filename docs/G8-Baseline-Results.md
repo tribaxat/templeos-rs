@@ -1,5 +1,7 @@
 # G8 baseline results, 2026-12-08
 
+Later evidence: [exclusive integration follow-up](G8-Baseline-Followup.md) records the full gate pass and explicitly interrupted post-PCIRep supplement at `75ecd65`. The counts and runtime observations below remain the original dated baseline.
+
 Fresh diagnostic baseline for [issue #13](https://github.com/AMisljenovic/templeos-rs/issues/13). **G8 and phase 5 remain incomplete.** All 171 entries are inventoried, but the primary suite reached 150, including five one-core skips. Its strict log classification is 133 diagnostic-free advances, nine diagnostic failures, three other stalls and 21 not reached. Supplementary attempts reached five additional entries; 16 remain unreached. A diagnostic-free advance is not an I31 acceptance claim: full screen and guard coverage is still incomplete.
 
 The eight Demo/Asm programs have paired original/port captures. Seven visible outputs match; `AsmAndC2` lacks the original LIST output. Titanium logged a Graphics throw, so its historical stall exception does **not** apply. No kernel repairs, runner changes or relaxed deadlines/oracles accompany this baseline.
@@ -55,9 +57,9 @@ Raw runner counts are 141 ran, five skipped, four stalled and 21 not reached (14
 | 143 | StkGrow | `OutMem` throw |
 | 154 | Prof | `OutMem` throw |
 
-These are entry-segment associations, not proved root causes. Titanium's I31 exception permits a stall while the reference also stalls; it never permits a throw, fault or compile error. This fresh throw is therefore not waived, and a fresh 40-minute reference Titanium run was unnecessary to decide its ineligibility.
+These are entry-segment associations, not proved root causes. Nine is a strict log-rule count, not nine proved regressions: ToTheFront's PhaseOvr/ExitGame and Exceptions' Point1/Point3 are likely intentional throws; their corresponding reference behavior remains unchecked. A serial-only scan also cannot detect desktop compile errors displayed only on screen. Titanium's I31 exception permits a stall while the reference also stalls; it never permits a throw, fault or compile error. This fresh throw is therefore not waived, and a fresh 40-minute reference Titanium run was unnecessary to decide its ineligibility.
 
-The other primary stalls are `LightTable` (ID 78, 1422 seconds), `RevFile` (124, 1138 seconds) and `PCIRep` (155, chunk 5 budget 1374 seconds). LightTable reached compilation including `fun LightTable`; RevFile compiled `/Demo/RevFileDemo/Rev.HC.Z` and `fun Rev`. This differs from historical descriptions of includes that never compiled, but does not establish a cause. First diagnostics, last markers and log-line links are retained in `coverage.json` inside the archive.
+The other primary stalls are `LightTable` (ID 78), `RevFile` (124) and `PCIRep` (155): their chunk budgets of 1422, 1138 and 1374 seconds expired with those entries current. These are not measured per-entry stall durations. Independent screenshot guest-clock review found about 21 minutes of PCIRep dwell and 17.6 minutes of RevFile dwell. The concurrent-QEMU load caveat below applies to these budget-based observations; no performance attribution is made. LightTable reached compilation including `fun LightTable`; RevFile compiled `/Demo/RevFileDemo/Rev.HC.Z` and `fun Rev`. This differs from historical descriptions of includes that never compiled, but does not establish a cause. First diagnostics, last markers and log-line links are retained in `coverage.json` inside the archive.
 
 Six source branches are expected one-core skips: MPRadix 29, LoadTest 30, MPPrint 31, Lock 32, Interrupts 33 and CPURep 162. Only the first five were reached in the port. CPURep remains not reached and is **not** a sixth observed skip. Span's heap guard, Palindrome's Bible guard and writable-drive guards are separate from these CPU skips. Primes, MPAdd and source-spelled RadixDort still run on one core.
 
@@ -92,7 +94,7 @@ All four final comparison pages (eight programs) were directly reviewed at 11:09
 | [BuzzFizz](evidence/g8-baseline/BuzzFizz.png) | Visible tail matches, including FIZZ/BUZZ placement and final 64 hex; all 100 rows were not separately asserted |
 | [PutDec](evidence/g8-baseline/PutDec.png) | Match: 122333221 |
 
-Six comparison originals come from completed stock chunk 5; AsmAndC1/2 use the partial focused original attempt for the settled interactive output. The other focused original captures and the first port variant are retained without substituting them for the corrected comparisons. Original source wrappers are `Misc/OSTestSuite.HC:1508-1520,1679-1686`.
+Six comparison originals come from completed stock chunk 5; AsmAndC1/2 use the partial focused original attempt for the settled interactive output. All eight port captures show `0.000000s` on the elapsed line, while the original shows roughly 11–22 seconds; the cause was not investigated. Visible program-output matches do not certify this timing display. The other focused original captures and the first port variant are retained without substituting them for the corrected comparisons. Original source wrappers are `Misc/OSTestSuite.HC:1508-1520,1679-1686`.
 
 ## Validation, concurrency and remaining gate
 
@@ -103,8 +105,8 @@ Six comparison originals come from completed stock chunk 5; AsmAndC1/2 use the p
 | `cargo test` at ec8b3f9 | 307 passed, including host differential tests |
 | `cargo clippy --all-targets` at ec8b3f9 | Exit 0 |
 | `cargo clippy -p kernel --target x86_64-unknown-uefi` at ec8b3f9 | Exit 0 |
-| `py -I tools/scripts/test_kernel_ref.py`, WHPX | Exit 0, 52 facts; `20261208-120942-39792-0`, 11:09:30–11:10:00 UTC |
-| `py -I tools/scripts/test_kernel_diff.py`, WHPX | Exit 0, 45 programs; `20261208-121000-39792-0`, 11:10:00–11:10:34 UTC |
+| `py -I tools/scripts/test_kernel_ref.py`, WHPX at ec8b3f9 | Exit 0, 52 facts; `20261208-120942-39792-0`, 11:09:30–11:10:00 UTC |
+| `py -I tools/scripts/test_kernel_diff.py`, WHPX at ec8b3f9 | Exit 0, 45 programs; `20261208-121000-39792-0`, 11:10:00–11:10:34 UTC |
 | `cargo test` after rebase to 8bee0e3 | 308 passed; added keyboard test included |
 | `py -I -B target/g8-baseline/verify-package.py` | All 171 rows, eight paired-screen hashes, 557 archived artifacts, published hashes, LF and Markdown links verified |
 | `py -I tools/scripts/test_kernel.py` | **Not run here**: includes TCG scenarios requiring explicit exclusive access to both lanes |
@@ -122,7 +124,7 @@ Historical 2026-12-06 original 170/171 and 2026-12-07 Rust 121/171 or later 110/
 - [summary.json](evidence/g8-baseline/summary.json): run IDs/results, configuration, strict/raw counts, guard scope, paired-screen provenance and verdicts.
 - [entries.csv](evidence/g8-baseline/entries.csv): all 171 rows; supplementary observations do not replace primary statuses.
 - [raw-evidence.zip](evidence/g8-baseline/raw-evidence.zip): byte-preserved retained serial/stdout/stderr, source chunks, all captured primary/reference/supplementary screenshots, run manifests/maps, asset hashes and task-local reproduction/adjudication scripts under original worktree-relative paths. Its `artifact-manifest.json` gives size/hash for every included artifact. Scratch checkpoints retain chronological observations; this document and summary.json give final adjudication.
-- [SHA256SUMS](evidence/g8-baseline/SHA256SUMS): published-file integrity. VM disks, ISO, firmware and kernel binaries are excluded from git. Kernel run images/variables, private reference base, input ISO/tree and the archived chunk-5 reference ISO/debugcon remain local in the same worktree. Stock `tos_ref.run` deleted its ephemeral process disks and temporary files; the task-local wrapper copied chunk-5 ISO/debugcon before that deletion. Focused reference stdout or timeout screens are retained, but their ephemeral disk/debugcon was not separately preserved. No worktree or retained evidence was manually removed.
+- [SHA256SUMS](evidence/g8-baseline/SHA256SUMS): published-file integrity. VM disks, ISO, firmware and kernel binaries are excluded from git. Kernel run images/variables, private reference base, input ISO/tree and the chunk-5 reference ISO remain local in the same worktree; the chunk-5 debugcon log is included in the archive. Stock `tos_ref.run` deleted its ephemeral process disks and temporary files; the task-local wrapper copied chunk-5 ISO/debugcon before that deletion. Focused reference stdout or timeout screens are retained, but their ephemeral disk/debugcon was not separately preserved. No worktree or retained evidence was manually removed.
 
 For reproduction, extract the archive into a separate evidence directory and copy only its task-local Python drivers into `target/g8-baseline` in a fresh isolated checkout at the recorded runtime head. Keep the extracted results untouched. Provision matching read-only assets using `execute.py prepare`, then use `py -I -B target/g8-baseline/execute.py kernel` or `reference 5` only after current lane/CPU admission. Focused scripts are run through `execute.py gate` (for example, `py -I -B target/g8-baseline/execute.py gate target/g8-baseline/focused-suite-inputs.py kernel`); their input HC and hashes are archived, including both wrapper variants. Scripts intentionally refuse to overwrite focused attempts. Reuse the unchanged stock chunk budgets and inspect raw logs/screens as well as summaries. Do not run the parallel reference CLI while sharing lanes. Never rerun onto retained attempt destinations or treat this historical admission as permission to boot now.
 
