@@ -136,6 +136,8 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 ## Phases 6 to 8: outline
 
+P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has a [host-only command and polling model](P7-AHCI-Host.md) in `klib::ahci`, using the merged block range/read-only contract. PCI/MMIO/DMA integration, controller discovery, durable disk I/O and disposable-image reboot validation remain unimplemented; this preparation does not complete the AHCI driver or phase 7.
+
 P7-usb ([issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25)) has a proposed [USB readiness contract and fixture](P7-USB-Readiness.md). The prerequisite review, harness coordination and implementation gates remain open; no driver or phase acceptance is complete.
 
 | Phase | Work | Done when |

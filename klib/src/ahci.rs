@@ -1,0 +1,793 @@
+//! Pure AHCI 1.3.1 wire formats and bounded polling policy. No MMIO or DMA ownership.
+use crate::blk;
+
+pub const MAX_PRD_BYTES: usize = 4 * 1024 * 1024;
+const LBA_LIMIT: u64 = 1 << 48;
+const ST: u32 = 1;
+const FRE: u32 = 1 << 4;
+const FR: u32 = 1 << 14;
+const CR: u32 = 1 << 15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Block(blk::Error),
+    Unsupported,
+    Invalid,
+    Address,
+    Offline,
+    Busy,
+    TaskFile { status: u8, error: u8 },
+    Timeout,
+}
+
+/// Decoded generic registers; reserved capability bits are deliberately ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hba {
+    pub ports: u32,
+    pub slots: u8,
+    pub address64: bool,
+    pub enabled: bool,
+    pub resetting: bool,
+    pub interrupts: bool,
+    pub version: u32,
+}
+
+impl Hba {
+    pub fn decode(cap: u32, ghc: u32, pi: u32, vs: u32) -> Result<Self, Error> {
+        if !matches!(vs, 0x10000 | 0x10100 | 0x10200 | 0x10300 | 0x10301) {
+            return Err(Error::Unsupported);
+        }
+        // PI can be sparse; NP describes the number, not the highest port index.
+        if pi == 0 || pi.count_ones() > (cap & 31) + 1 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            ports: pi,
+            slots: ((cap >> 8) & 31) as u8 + 1,
+            address64: cap & (1 << 31) != 0,
+            enabled: ghc & (1 << 31) != 0,
+            resetting: ghc & 1 != 0,
+            interrupts: ghc & 2 != 0,
+            version: vs,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskFile {
+    Ready,
+    Busy,
+    Failed { status: u8, error: u8 },
+}
+
+impl TaskFile {
+    pub fn decode(tfd: u32) -> Self {
+        let status = tfd as u8;
+        // Other status bits are not valid while BSY is set.
+        if status & 0x80 != 0 {
+            Self::Busy
+        } else if status & 0x21 != 0 {
+            Self::Failed {
+                status,
+                error: (tfd >> 8) as u8,
+            }
+        } else if status & 8 != 0 {
+            Self::Busy
+        } else {
+            Self::Ready
+        }
+    }
+
+    /// Register D2H FIS, port multiplier zero only. Accept a larger receive area.
+    pub fn d2h(fis: &[u8]) -> Result<Self, Error> {
+        if fis.len() < 20 || fis[0] != 0x34 || fis[1] & 0x0f != 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self::decode(u32::from(fis[2]) | (u32::from(fis[3]) << 8)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port {
+    pub cmd: u32,
+    pub task: TaskFile,
+    pub detection: u8,
+    pub speed: u8,
+    pub power: u8,
+    pub signature: u32,
+}
+
+impl Port {
+    pub fn decode(cmd: u32, tfd: u32, ssts: u32, sig: u32) -> Result<Self, Error> {
+        let detection = (ssts & 15) as u8;
+        let speed = ((ssts >> 4) & 15) as u8;
+        let power = ((ssts >> 8) & 15) as u8;
+        if !matches!(detection, 0 | 1 | 3 | 4) || speed > 3 || !matches!(power, 0 | 1 | 2 | 6 | 8) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            cmd,
+            task: TaskFile::decode(tfd),
+            detection,
+            speed,
+            power,
+            signature: sig,
+        })
+    }
+
+    pub fn sata_ready(&self) -> Result<(), Error> {
+        if self.detection != 3 || self.power != 1 || self.speed == 0 {
+            return Err(Error::Offline);
+        }
+        if self.signature != 0x0000_0101 || self.cmd & (1 << 24) != 0 {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Read,
+    Write,
+    Flush,
+}
+
+/// One contiguous, driver-owned DMA region. This is an address description, not a lease.
+#[derive(Debug, Clone, Copy)]
+pub struct Region {
+    pub address: u64,
+    pub bytes: usize,
+}
+
+fn address_range(address: u64, bytes: usize, address64: bool) -> Result<(), Error> {
+    let last = address
+        .checked_add(bytes.checked_sub(1).ok_or(Error::Address)? as u64)
+        .ok_or(Error::Address)?;
+    if !address64 && last > u32::MAX as u64 {
+        return Err(Error::Address);
+    }
+    Ok(())
+}
+
+/// Serialized little-endian PRD, with interrupt-on-completion unset.
+pub fn prd(region: Region, address64: bool) -> Result<[u8; 16], Error> {
+    if region.bytes == 0
+        || region.bytes > MAX_PRD_BYTES
+        || !region.bytes.is_multiple_of(2)
+        || !region.address.is_multiple_of(2)
+    {
+        return Err(Error::Invalid);
+    }
+    address_range(region.address, region.bytes, address64)?;
+    let mut out = [0; 16];
+    out[..8].copy_from_slice(&region.address.to_le_bytes());
+    out[12..].copy_from_slice(&((region.bytes - 1) as u32).to_le_bytes());
+    Ok(out)
+}
+
+/// Ordinary bytes, NOT aligned or pinned DMA storage. Copy into driver-owned memory.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Command {
+    pub header: [u8; 32],
+    pub table: alloc::vec::Vec<u8>,
+    pub bytes: usize,
+}
+
+/// Build one command (at most 65536 sectors), or None for a checked zero-count request.
+/// Flush requires lba=count=len=0 and no regions. Data regions must cover exactly the
+/// requested bytes, even when the caller's buffer is larger. Region count is bounded
+/// before iteration/allocation. The kernel must enforce its smaller pinned-DMA budget.
+#[allow(clippy::too_many_arguments)]
+pub fn command(
+    dev: &blk::Dev,
+    op: Operation,
+    lba: u64,
+    count: u64,
+    len: usize,
+    table_address: u64,
+    regions: &[Region],
+    address64: bool,
+) -> Result<Option<Command>, Error> {
+    if dev.blk_size != 512 {
+        return Err(Error::Unsupported);
+    }
+    let bytes = dev
+        .check(lba, count, len, op == Operation::Write)
+        .map_err(Error::Block)?;
+    if op == Operation::Flush {
+        if lba != 0 || count != 0 || len != 0 || !regions.is_empty() {
+            return Err(Error::Invalid);
+        }
+    } else {
+        if count == 0 {
+            return Ok(None);
+        }
+        if count > 65536 || lba >= LBA_LIMIT || count > LBA_LIMIT - lba {
+            return Err(Error::Invalid);
+        }
+    }
+    if regions.len() > u16::MAX as usize || !table_address.is_multiple_of(128) {
+        return Err(Error::Invalid);
+    }
+    let table_len = 128 + regions.len() * 16;
+    address_range(table_address, table_len, address64)?;
+    let mut total = 0usize;
+    for &region in regions {
+        prd(region, address64)?;
+        total = total.checked_add(region.bytes).ok_or(Error::Invalid)?;
+    }
+    if total != bytes {
+        return Err(Error::Invalid);
+    }
+    let mut table = alloc::vec::Vec::new();
+    table
+        .try_reserve_exact(table_len)
+        .map_err(|_| Error::Block(blk::Error::NoMemory))?;
+    table.resize(table_len, 0);
+    table[0] = 0x27;
+    table[1] = 0x80;
+    table[2] = match op {
+        Operation::Read => 0x25,
+        Operation::Write => 0x35,
+        Operation::Flush => 0xea,
+    };
+    if op != Operation::Flush {
+        let lba = lba.to_le_bytes();
+        table[4..7].copy_from_slice(&lba[..3]);
+        table[7] = 0x40;
+        table[8..11].copy_from_slice(&lba[3..6]);
+        // ATA encodes 65536 sectors as zero, never a zero-length DMA command.
+        table[12..14].copy_from_slice(&(count as u16).to_le_bytes());
+    }
+    for (dst, &region) in table[128..].as_chunks_mut::<16>().0.iter_mut().zip(regions) {
+        dst.copy_from_slice(&prd(region, address64)?);
+    }
+    let mut header = [0; 32];
+    header[0] = 5 | if op == Operation::Write { 1 << 6 } else { 0 };
+    header[2..4].copy_from_slice(&(regions.len() as u16).to_le_bytes());
+    header[8..16].copy_from_slice(&table_address.to_le_bytes());
+    Ok(Some(Command {
+        header,
+        table,
+        bytes,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn dev() -> blk::Dev {
+        blk::Dev {
+            blk_size: 512,
+            blocks: LBA_LIMIT,
+            read_only: false,
+        }
+    }
+    fn port(cmd: u32, tfd: u32) -> Port {
+        Port::decode(cmd, tfd, 0x133, 0x101).unwrap()
+    }
+    fn build(
+        op: Operation,
+        lba: u64,
+        count: u64,
+        regions: &[Region],
+    ) -> Result<Option<Command>, Error> {
+        command(
+            &dev(),
+            op,
+            lba,
+            count,
+            count.saturating_mul(512) as usize,
+            0x1000,
+            regions,
+            true,
+        )
+    }
+    #[test]
+    fn register_validation() {
+        let h = Hba::decode(0x8000_1f00, 0x8000_0002, 1 << 31, 0x10301).unwrap();
+        assert_eq!(
+            (h.slots, h.address64, h.enabled, h.interrupts, h.resetting),
+            (32, true, true, true, false)
+        );
+        assert_eq!(Hba::decode(0, 0, 3, 0x10000), Err(Error::Invalid));
+        assert_eq!(Hba::decode(0, 0, 0, 0x10000), Err(Error::Invalid));
+        assert_eq!(Hba::decode(0, 0, 1, u32::MAX), Err(Error::Unsupported));
+        assert_eq!(port(0, 0).sata_ready(), Ok(()));
+        assert_eq!(Port::decode(0, 0, 0x135, 0x101), Err(Error::Invalid));
+        assert_eq!(
+            Port::decode(0, 0, 0, 0).unwrap().sata_ready(),
+            Err(Error::Offline)
+        );
+        assert_eq!(
+            Port::decode(0, 0, 0x133, 0xeb14_0101).unwrap().sata_ready(),
+            Err(Error::Unsupported)
+        );
+    }
+    #[test]
+    fn golden_wire_command() {
+        let c = build(
+            Operation::Write,
+            0x0605_0403_0201,
+            2,
+            &[Region {
+                address: 0x1234_5678_9000,
+                bytes: 1024,
+            }],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            &c.header[..16],
+            &[0x45, 0, 1, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            &c.table[..20],
+            &[
+                0x27, 0x80, 0x35, 0, 1, 2, 3, 0x40, 4, 5, 6, 0, 2, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+        assert_eq!(
+            &c.table[128..],
+            &[
+                0, 0x90, 0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0, 0, 0, 0xff, 3, 0, 0
+            ]
+        );
+        assert!(c.table[20..128].iter().all(|&v| v == 0));
+        let c = build(
+            Operation::Read,
+            0,
+            1,
+            &[Region {
+                address: 0x2000,
+                bytes: 512,
+            }],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((c.header[0], c.table[2]), (5, 0x25));
+        let c = build(Operation::Flush, 0, 0, &[]).unwrap().unwrap();
+        assert_eq!((c.table.len(), c.table[2], c.bytes), (128, 0xea, 0));
+        assert!(c.table[3..].iter().all(|&v| v == 0));
+    }
+    #[test]
+    fn transfer_bounds() {
+        let regions = [Region {
+            address: 0x2000,
+            bytes: MAX_PRD_BYTES,
+        }; 8];
+        let c = build(Operation::Read, LBA_LIMIT - 65536, 65536, &regions)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&c.table[12..14], &[0, 0]);
+        assert_eq!(c.bytes, 32 * 1024 * 1024);
+        assert_eq!(build(Operation::Read, 0, 0, &[]), Ok(None));
+        for (lba, count) in [
+            (LBA_LIMIT, 1),
+            (LBA_LIMIT - 1, 2),
+            (u64::MAX, 2),
+            (0, 65537),
+        ] {
+            assert!(build(Operation::Read, lba, count, &regions).is_err());
+        }
+        assert!(build(Operation::Read, 0, 1, &[]).is_err());
+        assert!(build(Operation::Flush, 0, 1, &[]).is_err());
+        let r = [Region {
+            address: 0x2000,
+            bytes: 512,
+        }];
+        let ro = blk::Dev {
+            read_only: true,
+            ..dev()
+        };
+        assert_eq!(
+            command(&ro, Operation::Write, 0, 1, 512, 0x1000, &r, true),
+            Err(Error::Block(blk::Error::ReadOnly))
+        );
+        assert!(command(&dev(), Operation::Read, 0, 1, 511, 0x1000, &r, true).is_err());
+        assert!(command(&dev(), Operation::Read, 0, 1, 512, 0x1001, &r, true).is_err());
+        assert!(command(&dev(), Operation::Read, 0, 1, 512, 0xffff_ff80, &r, false).is_err());
+        assert!(
+            command(
+                &blk::Dev {
+                    blk_size: 4096,
+                    ..dev()
+                },
+                Operation::Read,
+                0,
+                1,
+                4096,
+                0x1000,
+                &r,
+                true
+            )
+            .is_err()
+        );
+        let too_many = alloc::vec![r[0]; 65536];
+        assert!(build(Operation::Read, 0, 1, &too_many).is_err());
+    }
+    #[test]
+    fn prd_bounds() {
+        for bytes in [0, 1, 3, MAX_PRD_BYTES + 2, usize::MAX] {
+            assert!(prd(Region { address: 0, bytes }, true).is_err());
+        }
+        let p = prd(
+            Region {
+                address: 0,
+                bytes: MAX_PRD_BYTES,
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(&p[12..], &[0xff, 0xff, 0x3f, 0]);
+        assert!(
+            prd(
+                Region {
+                    address: 1,
+                    bytes: 2
+                },
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            prd(
+                Region {
+                    address: u64::MAX - 1,
+                    bytes: 4
+                },
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            prd(
+                Region {
+                    address: u32::MAX as u64 - 1,
+                    bytes: 4
+                },
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            prd(
+                Region {
+                    address: u32::MAX as u64 - 1,
+                    bytes: 2
+                },
+                false
+            )
+            .is_ok()
+        );
+    }
+    #[test]
+    fn task_file_and_truncated_fis() {
+        assert_eq!(TaskFile::decode(0x4181), TaskFile::Busy);
+        assert_eq!(TaskFile::decode(8), TaskFile::Busy);
+        assert_eq!(
+            TaskFile::decode(0x4121),
+            TaskFile::Failed {
+                status: 0x21,
+                error: 0x41
+            }
+        );
+        let mut fis = [0; 20];
+        fis[0] = 0x34;
+        fis[1] = 0x40;
+        fis[2] = 0x50;
+        for n in 0..20 {
+            assert!(TaskFile::d2h(&fis[..n]).is_err());
+        }
+        assert_eq!(TaskFile::d2h(&fis), Ok(TaskFile::Ready));
+        fis[2] = 0x51;
+        fis[3] = 0x40;
+        assert_eq!(
+            TaskFile::d2h(&fis),
+            Ok(TaskFile::Failed {
+                status: 0x51,
+                error: 0x40
+            })
+        );
+        fis[1] = 1;
+        assert!(TaskFile::d2h(&fis).is_err());
+    }
+    #[test]
+    fn ordered_start_stop() {
+        let mut s = Machine::start(5);
+        assert_eq!(
+            s.step(port(0, 0), 0, 0),
+            Ok(Action::Cmd { set: FRE, clear: 0 })
+        );
+        assert_eq!(s.step(port(FRE, 0), 0, 0), Ok(Action::Wait));
+        assert_eq!(
+            s.step(port(FRE | FR, 0), 0, 0),
+            Ok(Action::Cmd { set: ST, clear: 0 })
+        );
+        assert_eq!(s.step(port(FRE | FR | ST | CR, 0), 0, 0), Ok(Action::Done));
+        let mut s = Machine::stop(5);
+        assert_eq!(
+            s.step(port(ST | CR | FRE | FR, 0), 1, 0),
+            Ok(Action::Cmd { set: 0, clear: ST })
+        );
+        assert_eq!(s.step(port(CR | FRE | FR, 0), 1, 0), Ok(Action::Wait));
+        assert_eq!(
+            s.step(port(FRE | FR, 0), 0, 0),
+            Ok(Action::Cmd { set: 0, clear: FRE })
+        );
+        assert_eq!(s.step(port(FR, 0), 0, 0), Ok(Action::Wait));
+        assert_eq!(s.step(port(0, 0), 0, 0), Ok(Action::Done));
+        assert_eq!(s.step(port(0, 0), 0, 0), Ok(Action::Done));
+    }
+    #[test]
+    fn issue_error_timeout_and_no_reissue() {
+        let running = ST | CR | FRE | FR;
+        let mut s = Machine::issue(4);
+        assert_eq!(s.step(port(running, 0x80), 0, 0), Ok(Action::Wait));
+        assert_eq!(s.step(port(running, 0x50), 0, 0), Ok(Action::Issue(1)));
+        assert_eq!(s.step(port(running, 0x50), 1, 0), Ok(Action::Wait));
+        assert_eq!(s.step(port(running, 0x50), 0, 0), Ok(Action::Done));
+        assert_eq!(s.step(port(running, 0x50), 0, 0), Ok(Action::Done));
+        let mut s = Machine::issue(2);
+        s.step(port(running, 0), 0, 0).unwrap();
+        assert_eq!(
+            s.step(port(running, 0x401), 1, 0),
+            Err(Error::TaskFile {
+                status: 1,
+                error: 4
+            })
+        );
+        assert!(s.step(port(running, 0), 0, 0).is_err());
+        for mut s in [Machine::start(0), Machine::stop(0), Machine::issue(0)] {
+            assert_eq!(s.step(port(0, 0), 0, 0), Err(Error::Timeout));
+        }
+        let mut s = Machine::stop(2);
+        s.step(port(running, 0), 0, 0).unwrap();
+        assert_eq!(s.step(port(running, 0), 0, 0), Ok(Action::Wait));
+        assert_eq!(s.step(port(0, 0), 0, 0), Err(Error::Timeout));
+        assert_eq!(
+            Machine::issue(1).step(port(running, 0), 2, 0),
+            Err(Error::Busy)
+        );
+        assert_eq!(
+            Machine::issue(1).step(port(running, 0), 0, 1),
+            Err(Error::Busy)
+        );
+    }
+
+    #[test]
+    fn start_requires_ready_task_file() {
+        for tfd in [0x80, 0x88, 0x08, 0x81] {
+            let mut s = Machine::start(5);
+            assert_eq!(
+                s.step(port(0, 0), 0, 0),
+                Ok(Action::Cmd { set: FRE, clear: 0 })
+            );
+            assert_eq!(s.step(port(FRE | FR, tfd), 0, 0), Ok(Action::Wait));
+            assert_eq!(
+                s.step(port(FRE | FR, 0x50), 0, 0),
+                Ok(Action::Cmd { set: ST, clear: 0 })
+            );
+            assert_eq!(
+                s.step(port(FRE | FR | ST | CR, 0x50), 0, 0),
+                Ok(Action::Done)
+            );
+        }
+        for tfd in [0x01, 0x20, 0x4121, 0x4109] {
+            let mut s = Machine::start(5);
+            s.step(port(0, 0), 0, 0).unwrap();
+            let error = Error::TaskFile {
+                status: tfd as u8,
+                error: (tfd >> 8) as u8,
+            };
+            assert_eq!(s.step(port(FRE | FR, tfd), 0, 0), Err(error));
+            assert_eq!(s.step(port(FRE | FR, 0x50), 0, 0), Err(error));
+        }
+        let mut s = Machine::start(2);
+        s.step(port(0, 0), 0, 0).unwrap();
+        assert_eq!(s.step(port(FRE | FR, 0x08), 0, 0), Ok(Action::Wait));
+        assert_eq!(s.step(port(FRE | FR, 0x50), 0, 0), Err(Error::Timeout));
+    }
+
+    #[test]
+    fn every_wait_is_bounded() {
+        let running = ST | CR | FRE | FR;
+        for (phase, cmd, tfd, ci) in [
+            (Phase::StopCr, CR, 0, 0),
+            (Phase::StopFr, FR, 0, 0),
+            (Phase::StartFr, FRE, 0, 0),
+            (Phase::StartCr, FRE | FR | ST, 0, 0),
+            (Phase::Issue, running, 0x80, 0),
+            (Phase::Complete, running, 0, 1),
+        ] {
+            let mut s = Machine {
+                phase,
+                remaining: 1,
+            };
+            assert_eq!(s.step(port(cmd, tfd), ci, 0), Ok(Action::Wait));
+            assert_eq!(s.step(port(running, 0), 0, 0), Err(Error::Timeout));
+            assert_eq!(s.step(port(running, 0), 0, 0), Err(Error::Timeout));
+        }
+    }
+
+    #[test]
+    fn arbitrary_registers_and_lengths_do_not_panic() {
+        let mut x = 0x1234_5678u32;
+        for _ in 0..4096 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let _ = Hba::decode(x, x.rotate_left(7), x.rotate_left(11), x);
+            let _ = Port::decode(x, x.rotate_left(3), x.rotate_left(17), x);
+            let _ = prd(
+                Region {
+                    address: u64::from(x) << 32,
+                    bytes: x as usize,
+                },
+                x & 1 != 0,
+            );
+            let _ = build(Operation::Read, u64::from(x) << 32, u64::from(x), &[]);
+            let fis = [x as u8; 32];
+            let _ = TaskFile::d2h(&fis[..(x as usize % 33)]);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Modify only these writable PxCMD bits; never replay a whole register snapshot.
+    Cmd {
+        set: u32,
+        clear: u32,
+    },
+    /// Write this mask to PxCI after publishing descriptors and clearing stale status.
+    Issue(u32),
+    Wait,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    StopSt,
+    StopCr,
+    StopFr,
+    StartFre,
+    StartFr,
+    StartCr,
+    Issue,
+    Complete,
+    Done,
+    Failed(Error),
+}
+
+/// Each step consumes one poll from a total budget (including actions). The caller
+/// applies actions before providing a fresh snapshot. No retries or clocks here.
+/// Timeout/error is sticky and NEVER means DMA memory can be released.
+pub struct Machine {
+    phase: Phase,
+    remaining: u32,
+}
+
+impl Machine {
+    pub fn stop(polls: u32) -> Self {
+        Self {
+            phase: Phase::StopSt,
+            remaining: polls,
+        }
+    }
+    /// Start requires a stopped engine with command/FIS buffers already installed.
+    pub fn start(polls: u32) -> Self {
+        Self {
+            phase: Phase::StartFre,
+            remaining: polls,
+        }
+    }
+    /// One non-NCQ command in slot zero; caller owns the port exclusively.
+    pub fn issue(polls: u32) -> Self {
+        Self {
+            phase: Phase::Issue,
+            remaining: polls,
+        }
+    }
+
+    pub fn step(&mut self, port: Port, ci: u32, sact: u32) -> Result<Action, Error> {
+        if let Phase::Failed(e) = self.phase {
+            return Err(e);
+        }
+        if self.phase == Phase::Done {
+            return Ok(Action::Done);
+        }
+        let result = if self.remaining == 0 {
+            Err(Error::Timeout)
+        } else {
+            self.remaining -= 1;
+            self.advance(port, ci, sact)
+        };
+        if let Err(e) = result {
+            self.phase = Phase::Failed(e);
+        }
+        result
+    }
+
+    fn advance(&mut self, p: Port, ci: u32, sact: u32) -> Result<Action, Error> {
+        match self.phase {
+            Phase::StopSt => {
+                self.phase = Phase::StopCr;
+                Ok(Action::Cmd { set: 0, clear: ST })
+            }
+            Phase::StopCr => {
+                if p.cmd & (ST | CR) != 0 {
+                    return Ok(Action::Wait);
+                }
+                self.phase = Phase::StopFr;
+                Ok(Action::Cmd { set: 0, clear: FRE })
+            }
+            Phase::StopFr => {
+                if p.cmd & (ST | CR | FRE | FR) != 0 {
+                    return Ok(Action::Wait);
+                }
+                self.phase = Phase::Done;
+                Ok(Action::Done)
+            }
+            Phase::StartFre => {
+                p.sata_ready()?;
+                if p.cmd & (ST | CR | FRE | FR) != 0 || ci != 0 || sact != 0 {
+                    return Err(Error::Busy);
+                }
+                self.phase = Phase::StartFr;
+                Ok(Action::Cmd { set: FRE, clear: 0 })
+            }
+            Phase::StartFr => {
+                p.sata_ready()?;
+                if p.cmd & (FRE | FR) != FRE | FR {
+                    return Ok(Action::Wait);
+                }
+                // AHCI 10.3.1: do not start the command engine with BSY/DRQ set.
+                match p.task {
+                    TaskFile::Busy => return Ok(Action::Wait),
+                    TaskFile::Failed { status, error } => {
+                        return Err(Error::TaskFile { status, error });
+                    }
+                    TaskFile::Ready => {}
+                }
+                self.phase = Phase::StartCr;
+                Ok(Action::Cmd { set: ST, clear: 0 })
+            }
+            Phase::StartCr => {
+                p.sata_ready()?;
+                if p.cmd & (ST | CR | FRE | FR) != ST | CR | FRE | FR {
+                    return Ok(Action::Wait);
+                }
+                self.phase = Phase::Done;
+                Ok(Action::Done)
+            }
+            Phase::Issue | Phase::Complete => {
+                p.sata_ready()?;
+                if p.cmd & (ST | CR | FRE | FR) != ST | CR | FRE | FR {
+                    return Err(Error::Offline);
+                }
+                match p.task {
+                    TaskFile::Failed { status, error } => {
+                        return Err(Error::TaskFile { status, error });
+                    }
+                    TaskFile::Busy => return Ok(Action::Wait),
+                    TaskFile::Ready => {}
+                }
+                if sact != 0 || ci & !1 != 0 {
+                    return Err(Error::Busy);
+                }
+                if ci != 0 {
+                    return Ok(Action::Wait);
+                }
+                if self.phase == Phase::Issue {
+                    self.phase = Phase::Complete;
+                    Ok(Action::Issue(1))
+                } else {
+                    self.phase = Phase::Done;
+                    Ok(Action::Done)
+                }
+            }
+            Phase::Done => Ok(Action::Done),
+            Phase::Failed(e) => Err(e),
+        }
+    }
+}
