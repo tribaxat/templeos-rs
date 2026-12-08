@@ -95,7 +95,7 @@ pub fn hid(bytes: &[u8]) -> Result<Hid<'_>, Error> {
     if report_length > 4096 {
         return Err(Error::Unsupported);
     }
-    for entry in bytes[9..].chunks_exact(3) {
+    for entry in bytes[9..].as_chunks::<3>().0 {
         if entry[0] != 0x23 || word(entry, 1) == 0 {
             return Err(Error::Invalid);
         }

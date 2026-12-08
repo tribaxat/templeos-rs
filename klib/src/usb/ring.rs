@@ -60,6 +60,15 @@ impl Trb {
     /// Raw event decoding preserves unknown completion codes for fail-closed handling.
     pub fn event(self) -> Result<Event, Error> {
         let code = (self.status >> 24) as u8;
+        if matches!(self.kind(), 32 | 33) && self.parameter & 15 != 0 {
+            return Err(Error::Invalid);
+        }
+        if self.kind() == 32 && (self.control >> 24 == 0 || (self.control >> 16) & 31 == 0) {
+            return Err(Error::Invalid);
+        }
+        if self.kind() == 34 && (self.parameter >> 24) as u8 == 0 {
+            return Err(Error::Invalid);
+        }
         match self.kind() {
             32 if self.control & (1 << 2) == 0 => Ok(Event::Transfer {
                 pointer: self.parameter,
@@ -366,5 +375,46 @@ mod tests {
                 Ok(Some(Event::Port { port: 1, code: 1 }))
             );
         }
+    }
+
+    #[test]
+    fn invalid_events_and_foreign_retirement_leave_state_unchanged() {
+        let mut c = EventConsumer::new(16).unwrap();
+        for trb in [
+            Trb {
+                parameter: 3,
+                status: 1 << 24,
+                control: (33 << 10) | 1,
+            },
+            Trb {
+                parameter: 0x1000,
+                status: 1 << 24,
+                control: (32 << 10) | 1,
+            },
+            Trb {
+                parameter: 0,
+                status: 1 << 24,
+                control: (34 << 10) | 1,
+            },
+            Trb {
+                parameter: 0,
+                status: 0,
+                control: (6 << 10) | 1,
+            },
+        ] {
+            assert!(c.consume(trb).is_err());
+            assert_eq!(c.index(), 0);
+            assert!(c.cycle());
+        }
+        let mut a = ProducerRing::new(1, 0x10000, 16, RingKind::Transfer).unwrap();
+        let mut b = ProducerRing::new(2, 0x10000, 16, RingKind::Transfer).unwrap();
+        let trb = Trb::normal(0x20000, 8).unwrap();
+        let t = a.push(&[trb]).unwrap();
+        b.push(&[trb]).unwrap();
+        assert_eq!(b.retire(t, 0x10000), Err(Error::Stale));
+        assert_eq!(b.used(), 1);
+        let second = a.push(&[trb]).unwrap();
+        assert_eq!(a.retire(second, 0x10010), Err(Error::Stale));
+        assert_eq!(a.used(), 2);
     }
 }
