@@ -70,6 +70,8 @@ pub fn desk_init() {
         .fold(0, |m, &b| m | 1 << b);
         que_init(addr_of_mut!(sys_macro_head).cast::<CQue>());
         que_init(addr_of_mut!(scrncast.snd_head).cast::<CQue>());
+        // KMain.HC:58. PCIRep walks this list until it returns to the head (DevInfo.HC:161).
+        que_init(addr_of_mut!(crate::cpu::DEV.pci_head).cast::<CQue>());
         let kd = addr_of_mut!(keydev);
         (*kd).fp_ctrl_alt_cbs = super::ACAlloc(26 * 8) as usize;
         (*kd).ctrl_alt_no_shift_descs = super::ACAlloc(26 * 8).cast();
