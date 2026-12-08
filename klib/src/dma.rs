@@ -105,9 +105,90 @@ impl Pool {
     }
 }
 
+/// A memory-map descriptor as [`carve`] sees it: start, length in 4 KiB pages, and
+/// whether it is conventional memory.
+pub type Desc = (u64, u64, bool);
+
+/// Chooses where to take `pages` pages from the front of a descriptor: the index of the
+/// first conventional descriptor whose first `pages` pages lie in `[lo, hi)` and which
+/// overlaps no other non-empty descriptor of any type, so neither the taken pages nor
+/// the rest left to the heaps can alias other memory. `at(i)` describes descriptor `i`
+/// of `n`. `None` when nothing qualifies, `pages` is 0, or any descriptor's end
+/// overflows. Read-only: the caller shrinks the chosen descriptor.
+pub fn carve(n: usize, at: impl Fn(usize) -> Desc, pages: u64, lo: u64, hi: u64) -> Option<usize> {
+    let end = |(s, p, _): Desc| p.checked_mul(4096).and_then(|b| s.checked_add(b));
+    let want = pages.checked_mul(4096).filter(|_| pages != 0)?;
+    for i in 0..n {
+        end(at(i))?;
+    }
+    // Every end was checked above.
+    let end = |d: Desc| end(d).unwrap_or(u64::MAX);
+    (0..n).find(|&i| {
+        let d = at(i);
+        let (s, e) = (d.0, end(d));
+        d.2 && d.1 >= pages
+            && s >= lo
+            && s.checked_add(want).is_some_and(|w| w <= hi)
+            && (0..n).all(|j| {
+                let o = at(j);
+                j == i || o.1 == 0 || !(o.0 < e && s < end(o))
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MB: u64 = 1 << 20;
+    const P: u64 = 256; // 1 MiB in pages
+
+    fn pick(map: &[Desc], hi: u64) -> Option<usize> {
+        carve(map.len(), |i| map[i], P, MB, hi)
+    }
+
+    #[test]
+    fn carve_exact_and_bounds() {
+        // Exactly 256 pages qualifies; the caller then empties the descriptor.
+        assert_eq!(pick(&[(MB, P, true)], 4 << 30), Some(0));
+        assert_eq!(pick(&[(MB, P - 1, true)], 4 << 30), None);
+        // Below 1 MiB, not conventional, or ending past the limit: skipped.
+        assert_eq!(
+            pick(&[(0, P, true), (MB, P, false), (2 * MB, P, true)], 4 << 30),
+            Some(2)
+        );
+        assert_eq!(pick(&[((4 << 30) - MB + 4096, P, true)], 4 << 30), None);
+        assert_eq!(pick(&[((4 << 30) - MB, P, true)], 4 << 30), Some(0));
+        // Only the carved prefix must lie below the limit, not the whole descriptor.
+        assert_eq!(pick(&[((4 << 30) - MB, 4 * P, true)], 4 << 30), Some(0));
+        assert_eq!(carve(1, |_| (MB, P, true), 0, MB, u64::MAX), None);
+        assert_eq!(carve(1, |_| (MB, P, true), u64::MAX, MB, u64::MAX), None);
+        assert_eq!(pick(&[], u64::MAX), None);
+    }
+
+    #[test]
+    fn carve_refuses_overlaps() {
+        let hi = 4 << 30;
+        // The PR111 case: [1, 5) MiB and [1, 2) MiB, in both orders, refuse the overlap
+        // and fall through to a clean descriptor.
+        let a = (MB, 4 * P, true);
+        let b = (MB, P, true);
+        let c = (8 * MB, P, true);
+        assert_eq!(pick(&[a, b, c], hi), Some(2));
+        assert_eq!(pick(&[b, a, c], hi), Some(2));
+        assert_eq!(pick(&[a, b], hi), None);
+        // A non-conventional descriptor inside the prefix also blocks it.
+        assert_eq!(pick(&[a, (2 * MB - 4096, 1, false)], hi), None);
+        // Touching ends and empty descriptors do not count as overlaps.
+        assert_eq!(pick(&[(MB, P, true), (2 * MB, P, false)], hi), Some(0));
+        assert_eq!(pick(&[(MB, P, true), (MB + 4096, 0, true)], hi), Some(0));
+        // An overlap past the carved prefix still refuses: the rest of that descriptor is
+        // offered to the heaps and would alias.
+        assert_eq!(pick(&[(MB, 4 * P, true), (3 * MB, P, false)], hi), None);
+        // A descriptor whose end overflows refuses the whole map.
+        assert_eq!(pick(&[c, (u64::MAX - 4095, 2, false)], hi), None);
+        assert_eq!(pick(&[c, (0, u64::MAX, false)], hi), None);
+    }
 
     #[test]
     fn caps_fill_the_reservation() {

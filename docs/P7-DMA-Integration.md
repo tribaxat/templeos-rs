@@ -68,7 +68,13 @@ Nothing after `bring_up` keeps a reference to `boot`.
 
 ### One boot-time reservation
 
-* `kernel/src/dma.rs` (`dma::init`, called from `main` just before `paging::init`) takes **256 contiguous 4 KiB pages (1 MiB)** from one `CONVENTIONAL` descriptor that starts at or above 1 MiB and ends at or below 4 GiB. It removes them from the map the way `paging::init` removes its tables. It runs **before `paging::init`**, so that the map is unchanged after `paging::init`, as `map_mmio`'s safety contract requires. It is then necessarily also before `mem::init`, so the heaps never see these pages. The firmware's own identity map is still active at that point, which is how `paging::init` itself reads the map.
+* `kernel/src/dma.rs` (`dma::init`, called from `main` just before `paging::init`) takes **256 contiguous 4 KiB pages (1 MiB)** from the front of one `CONVENTIONAL` descriptor that starts at or above 1 MiB. The reservation itself ends at or below 4 GiB; the rest of the descriptor may extend past 4 GiB.
+* `paging::init` takes its tables through the same `dma::carve`, with no upper bound. The choice is the pure function `klib::dma::carve`, which is host-tested. Its rules:
+  * A descriptor is refused when it overlaps any other non-empty descriptor of any type. Taking memory from an overlapping descriptor could hand the same pages to the heaps or the firmware as well.
+  * The whole map is refused when any descriptor's end overflows.
+  * A descriptor left with no pages becomes `RESERVED`. A zero-length `CONVENTIONAL` descriptor overlaps nothing, not even itself, so `mem::init`'s overlap check would halt the boot on it.
+  * Nothing in the map changes when no descriptor qualifies.
+* `dma::init` runs **before `paging::init`**, so that the map is unchanged after `paging::init`, as `map_mmio`'s safety contract requires. It is then necessarily also before `mem::init`, so the heaps never see these pages. The firmware's own identity map is still active at that point, which is how `paging::init` itself reads the map.
 * "Below 4 GiB" serves every consumer, including AHCI without `CAP.S64A` and xHCI without `HCCPARAMS1.AC64`. NVMe accepts any 64-bit address.
 * The region is page-aligned and physically contiguous, because physical address equals virtual address in the identity map. `paging::init` always maps at least 4 GiB, so the region is inside the map.
 * If no descriptor fits, boot continues with no DMA memory. Every driver then fails its initialisation with `NoMemory`, before it sets Bus Master Enable. The desktop, the RAM disk and the compatibility gates do not depend on DMA.

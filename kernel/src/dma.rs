@@ -15,25 +15,44 @@ static LOCK: AtomicBool = AtomicBool::new(false);
 // SAFETY: only `with_pool` touches it, under LOCK with interrupts off.
 static mut POOL: Pool = Pool::new();
 
-/// Takes the reservation from the first conventional descriptor that holds it between
-/// 1 MiB and 4 GiB. Runs before `paging::init`, while the firmware's identity map is
-/// active, so the map is unchanged after `paging::init` (`paging::map_mmio`).
-pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
-    for i in 0..boot.map.len() {
-        if let Some(d) = boot.map.get_mut(i)
-            && d.ty == MemoryType::CONVENTIONAL
-            && d.phys_start >= 1 << 20
-            && d.page_count >= PAGES as u64
-            // `boot` checked that phys_start + page_count * 4096 does not wrap.
-            && d.phys_start + BYTES <= 1 << 32
-        {
-            BASE.store(d.phys_start, Ordering::Release);
-            d.phys_start += BYTES;
-            d.page_count -= PAGES as u64;
-            return Ok(());
-        }
+/// Takes `pages` pages from the front of the conventional descriptor that
+/// `klib::dma::carve` chooses between 1 MiB and `hi`, and returns their start. The
+/// chosen descriptor overlaps no other, so the pages are offered to nobody else. A
+/// descriptor left empty becomes `RESERVED`: `mem::init` halts on a conventional
+/// descriptor that does not overlap itself, which an empty one does not. Used for the
+/// page tables and for this reservation.
+pub fn carve(boot: &mut BootInfo, pages: u64, hi: u64) -> Option<u64> {
+    let map = &mut boot.map;
+    let i = klib::dma::carve(
+        map.len(),
+        |i| {
+            map.get(i).map_or((0, 0, false), |d| {
+                (d.phys_start, d.page_count, d.ty == MemoryType::CONVENTIONAL)
+            })
+        },
+        pages,
+        1 << 20,
+        hi,
+    )?;
+    let d = map.get_mut(i)?;
+    let base = d.phys_start;
+    // `carve` checked that these pages lie inside the descriptor without overflow.
+    d.phys_start += pages * PAGE;
+    d.page_count -= pages;
+    if d.page_count == 0 {
+        d.ty = MemoryType::RESERVED;
     }
-    Err("no 1 MiB of conventional memory below 4 GiB")
+    Some(base)
+}
+
+/// Takes the reservation, which must end at or below 4 GiB. Runs before `paging::init`,
+/// while the firmware's identity map is active, so the map is unchanged after
+/// `paging::init` (`paging::map_mmio`).
+pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
+    let base = carve(boot, PAGES as u64, 1 << 32)
+        .ok_or("no 1 MiB of conventional memory below 4 GiB that overlaps no other descriptor")?;
+    BASE.store(base, Ordering::Release);
+    Ok(())
 }
 
 /// The reservation's start and exclusive end; both 0 when there is none.
@@ -71,8 +90,10 @@ pub struct Region {
 /// Zero-filled, physically contiguous, 4 KiB-aligned pages for `owner`.
 #[allow(dead_code)] // The controller drivers allocate once admission is accepted.
 pub fn alloc(owner: Owner, pages: usize) -> Result<Region, Error> {
-    let base = BASE.load(Ordering::Acquire);
-    if base == 0 {
+    if pages == 0 {
+        return Err(Error::Invalid);
+    }
+    if BASE.load(Ordering::Acquire) == 0 {
         return Err(Error::NoMemory);
     }
     let first = with_pool(|p| p.alloc(owner, pages))?;
