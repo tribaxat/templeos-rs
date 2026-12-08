@@ -1,14 +1,20 @@
-# G8-debugkey: source slice for issue #17
+# G8-debugkey: Ctrl-Alt-D debugger input
 
-State: **validation-wait**. This slice adds a reference probe and source evidence;
-it does not resolve #17. No QEMU boots, reference runs or production changes were
-made. Another task owns the VM lease. The source does not prove a port-only
-discrepancy, so the compatible choice is to preserve input handling until measured.
+The leading `d` is reference behavior at the tested input ordering. Both the
+original and port leave it when Ctrl/Alt are decoded before Dbg clears the scan
+flags. The real keyboard comparison reproduced this with the original DbgDemo
+printing loop. Both execute the following debugger command once and return with
+G2. No production change is needed. Local validation is recorded below; the
+coordinator owns the fresh Opus review and merge decision for PR #93 / issue #17.
+An uncontrolled simultaneous chord also produced reference=0/port=1 in one
+trial. This is retained as a timing limitation, not presented as exact parity:
+wall-clock injection does not control when the two task decoders reach Dbg2.
 
 ## Original input path
 
 Paths below are relative to the read-only reference tree at
-`C:/Projects/TempleOS/extracted/TempleOS` (this worktree has no `extracted/`).
+`C:/Projects/TempleOS/extracted/TempleOS`. Its source tree, ISO and reference base
+were copied into the worktree for validation; the root copies were only read.
 
 - `Kernel/KeyDev.HC:178-198,211-212`: `CtrlAltCBSet` registers D with a
   non-shift description and `in_irq=TRUE`. `CtrlAltD` at `:138-145` sets a live
@@ -62,34 +68,40 @@ Paths below are relative to the read-only reference tree at
   the callback sets `BptS(cpu::irq_rip(),...)` or the idle case's window-manager
   breakpoint. `kernel/src/cpu.rs:134-154,264-275` saves the interrupted RIP,
   routes breakpoints into `debug`, and implements explicit `INT I_DBG`.
-- `kernel/src/task.rs:200-207,1063-1109` handles Del/Tab/X/C events, matching the
+- `kernel/src/task.rs:200-207,1067-1113` handles Del/Tab/X/C events, matching the
   original scheduler; D does not travel through that flag handler.
 - `kernel/src/api/dbg.rs:383-402,728-770` installs the breakpoint and enters
   `fault2`/`fault3`. `dbg2` (`:659-680`) resets only `KBD.scan_code`, then runs
   the command loop. NULL `fp_getstr2` selects raw input via
   `kernel/src/api/jobs.rs:280-292`, instead of the original's SysGetStr2 pointer.
-- `kernel/src/kbd.rs:254-340,405-435,458-520`: the polling path drains FIFO bytes,
+- `kernel/src/kbd.rs:254-340,405-435,465-529`: the polling path drains FIFO bytes,
   queues key-down/up messages, discards up messages when `get_key` asks for down,
   and reads nonzero characters into a line. The original uses a 512-byte raw
   line buffer and the port uses 255 bytes; that does not explain a leading d.
 
-**Inference, not a reference result:** resetting the task scan code loses modifier
+Resetting the task scan code loses modifier
 history only for bytes already decoded at task level. If Ctrl/Alt/d are all still
 pending, replay restores the modifiers and suppresses d. If just Ctrl/Alt have
 been decoded, the pending d can become a plain character after the reset. A d
 already decoded as a shortcut is suppressed; a later typematic d make can become
 a plain character. A d release alone remains KEY_UP and cannot supply the letter.
-Both implementations expose these orderings. IRQ timing, scheduler timing,
-preexisting messages and repeat delivery still require reference/port measurement.
+The reference FIFO runs measured all four outcomes below. The real IRQ trials
+measured equivalence on both machines, including the leading-d case. These are
+bounded QEMU keyboard trials, not a claim about every physical keyboard or repeat
+rate.
 
-## Probe and deferred commands
+## Probes and injection commands
 
-`tools/scripts/probes/DbgKeyRef.HC` gives Dbg fresh private FIFOs, seeds set-1 bytes
-at four task-decoding boundaries, and calls the **real** Dbg/GetKey/GetS path. It
-restores the keyboard record and focus afterward. It waits for mouse installation
-before disabling interrupts. No external keys should be sent during the fixture.
-This is an explicit-Dbg fixture: it does not simulate hardware IRQ delivery or
-claim to measure the timing of the physical Ctrl-Alt-D shortcut.
+`tools/scripts/probes/DbgKeyRef.HC` gives Dbg private FIFOs and seeds set-1 bytes
+at four task-decoding boundaries. Each case runs in a **fresh reference VM**.
+Before seeding, a neutral Ctrl-up byte primes KbdHndlr's private last_raw_byte to
+a known non-E0 state; its generated scan event is flushed. `FlushMsgs` removes
+and counts preexisting task messages. After Dbg, synthetic messages are drained
+and counted before restoring the keyboard record and focus. The private static
+decoder byte is not claimed to be restored: no second case or keyboard test runs
+in that VM. This resolves the earlier PR93-F2 isolation limitation. All four
+runs reported zero preexisting messages and one remaining message, drained before
+return. The fixture waits for mouse installation before disabling interrupts.
 
 The chord bytes are Ctrl down `1D`, Alt down `38`, d down `20`, followed by d up
 `A0`, Alt up `B8`, Ctrl up `9D`. The held-repeat case adds another `20` before
@@ -99,7 +111,7 @@ Shift make/up events are included for capitals. All cases must record
 `next_calls=1`, `returned=1`, and the final `ref dbgkey.complete=1` must exist;
 missing output, exceptions or timeout are failures, not an empty-input result.
 
-Expected source prediction for `ref dbgkey.<case>.first_d` (unmeasured):
+Measured `ref dbgkey.<case>.first_d` on the original:
 
 | Case | Bytes decoded before Dbg | first_d |
 |---|---|---|
@@ -108,57 +120,106 @@ Expected source prediction for `ref dbgkey.<case>.first_d` (unmeasured):
 | letter_decoded | Ctrl, Alt, d | 0 |
 | held_repeat | Ctrl, Alt, d; repeat queued | 1 |
 
-After the lease is free, run from the main checkout with `vm/ref-base.img`:
+`tools/scripts/probes/DbgKeyIRQ.HC` exercises the real IRQ/hook/breakpoint path.
+Its finite loop matches `Demo/DbgDemo.HC:20-26`, printing a dot every 2,000,000
+iterations. `test_debugkey.py` drives both machines, checks complete result
+fields, and preserves monitor commands, screenshots and source/asset metadata
+under `target/g8/<UTC>/`. The guest drains stale messages before signaling ready;
+the host sends the next command only after the chord has been released.
+The recording commands also live in Adam, pointing at the fixture's live globals,
+so they work when the original's documented idle-task path stops Window Mgr.
+A reference trial before this repair stopped Window Mgr and could not resolve
+the child-only recording command; its failed result and screenshot are retained.
+
+Reproduce from this worktree, with a local copy of `vm/ref-base.img`:
 
 ```powershell
 $env:TOS_QEMU_ARGS='-accel whpx'
-py -I tools/scripts/tos_ref.py run C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/tools/scripts/probes/DbgKeyRef.HC 120
-```
-
-Save the exact command, raw output and source revision. The probe is uncompiled
-and unrun in this slice; do not create a reference fixture from the predictions.
-Compare the measured fields to the table and investigate any mismatch first.
-The port does not export KbdHndlr, so this reference-only fixture is not directly
-runnable there; no exports are added in this slice.
-
-The next checkpoint is a real IRQ Ctrl-Alt-D comparison on both machines: use
-`Demo/DbgDemo.HC`, press and release Ctrl-Alt-D once, record the first debugger
-line before correcting it, then type `G2;` and record successful return. Record
-hold/release timing and any repeat. Once this establishes whether behavior differs,
-make only the proven fix and add a host regression if the fix belongs in klib.
-Then run the existing kernel gates from the port worktree (with the reference
-assets available for the reference gate):
-
-```powershell
 $env:TOS_TREE='C:/Projects/TempleOS/extracted/TempleOS'
-py -I tools/scripts/test_kernel.py
-py -I tools/scripts/test_kernel_ref.py
-py -I tools/scripts/test_kernel_diff.py
+$env:TOS_RUNS_KEEP='1000'
+py -I tools/scripts/tos_ref.py run tools/scripts/probes/DbgKeyRef.HC 90
+py -I tools/scripts/test_debugkey.py --self-test
+py -I tools/scripts/test_debugkey.py --fifo
+py -I tools/scripts/test_debugkey.py --irq
+py -I tools/scripts/test_debugkey.py --irq --staggered
+py -I tools/scripts/test_debugkey.py --irq --ref-only
 ```
 
-`test_kernel.py` includes Dbg/G, a breakpoint, S single-step, G2 and successful
-return (`sq=9`). Those runs and the real shortcut comparison remain required for
-#17. No acceptance box is checked and no merge/issue closure is authorized here.
+`--fifo` uses `tos_ref.run` with a generated, single-case prefix for each fresh VM.
+The direct tos_ref command runs the default pending case. No KbdHndlr export is
+added to the port. `--irq` calls the existing APIs and sends the reference HMP
+command **`sendkey ctrl-alt-d 100`**. The port's existing byte-04 mapping sends
+`sendkey ctrl-alt-d` (the same 100 ms default). Then the driver types `G8Next;`
+and `G2;`, with Enter. This is a usable automated reference injection method,
+resolving PR93-F1 without editing tos_ref.py, run_kernel.py or their shared tests.
 
-## Checks for this slice
+`--staggered` instead opens a loopback-only QMP connection on a fresh port and
+sends `input-send-event` requests with this event shape:
+
+```json
+{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"ctrl"}}}]}}
+```
+
+The exact sequence is Ctrl down, wait 250 ms, Alt down, wait 250 ms, D down,
+wait 100 ms, then D/Alt/Ctrl up (`down=false`). It waits another 500 ms before
+typing the next command. On the port a task-owned host thread observes this
+run's serial readiness/result markers and drives QMP alongside `run_kernel.run`.
+The command log contains each request and its monotonic timestamp. Both VMs
+must report first_d in {0,1}, next_calls=1 and returned=1. The comparison JSON
+records whether first_d matched, without requiring identical scheduling phases.
+Missing markers, compiler errors, driver failures or missing results fail the run.
+
+## Results and validation
+
+The Demo-style staggered trial measured `first_d=1` on both machines. The earlier
+tight-loop trials (without dot printing) measured `first_d=0` on both, with both
+simultaneous and staggered modifier arrival. Thus the source's conditional
+explanation and the originally reported leading d are both observed. No blanket
+key flushing or modifier change is justified by these results.
+The Demo-style simultaneous trial measured reference=0/port=1 and failed the
+driver's original per-trial equality assertion. Three additional fresh reference
+simultaneous trials measured 0. The original's staggered real-IRQ trial and its
+controlled FIFO cases independently establish that 1 is also compatible behavior.
+The driver now records this distinction instead of treating a wall-clock chord
+as a guarantee of equal task-decoder phase. This does not prove identical outcome
+frequencies or wall-clock timing, and the failed comparison remains in the
+evidence. A kernel change forcing either outcome would contradict one of the
+measured original FIFO cases; no such behavior change is made.
+
+The host regression `debugger_reset_preserves_reference_input_orderings` in
+`klib/src/kbd.rs` checks all four measured decoder phases and rejects character
+input from the release events. The next ordinary key is preserved in each case.
 
 Passed: `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets`,
 `cargo clippy -p kernel --target x86_64-unknown-uefi`,
 `cargo build --target x86_64-unknown-uefi`, and
 `cargo build -p kernel --target x86_64-unknown-uefi`. Cargo was invoked from
-`%USERPROFILE%/.cargo/bin`. Source/ISO-dependent host tests can return early
-because the local assets are absent; these passes do not establish corpus or
-differential coverage. The changed files pass the LF byte check and
-`git diff --check`.
+`%USERPROFILE%/.cargo/bin`. Unlike the early slice, local assets were available:
+the corpus and host differential tests ran. `test_kernel.py` passed all 15 cases,
+including Dbg/G, a breakpoint, S single-step, G2 and return (`sq=9`).
+The final-build 15-case rerun also passed. `test_kernel_ref.py` passed all 52
+facts and `test_kernel_diff.py` passed all 45 programs. VM lease released at
+2026-12-08 08:36:06 UTC with QEMU process count 0; no further VM calls are made
+after release.
 
-An additional host syntax attempt used `cargo run -p hcbindgen --` with the
-read-only tree, `/Kernel/KernelA.HH`, `/Kernel/KernelB.HH`, `/Kernel/KernelC.HH`,
-and the absolute probe path (output in ignored `target/g8-probe-host-parse.rs`).
-It failed at `/Kernel/KernelB.HH:9: Invalid lval`, before reading the probe. This
-is not evidence that the probe compiles. No compiler or header changes were made
-to work around it. The required original-machine compile/run is still pending.
+Full gate commands, run serially with TOS_TREE set and TOS_RUNS_KEEP=1000:
 
-The diff was reviewed locally for fixture isolation, valid make/up sequences and
-source citations. The coordinator's Opus review of the exact PR head remains
-pending. Shared-document edits are reserved for the coordinator and listed in the
-PR body; this slice changes only this task document and its probe.
+```powershell
+py -I tools/scripts/test_kernel.py
+$env:TOS_QEMU_ARGS='-accel whpx'
+py -I tools/scripts/test_kernel_ref.py
+py -I tools/scripts/test_kernel_diff.py
+```
+
+Raw results, source SHAs, QEMU arguments, asset hashes and run IDs are collected
+in `docs/evidence/G8-Debugkey.json`; full local logs and screenshots remain in
+the referenced target directories. The production source was rebased onto
+`e76282a18db62e79642e67fe6e2b01e433106e0a`; later commits on this branch change
+only the task probes, driver, a host-only regression and evidence/docs. No unmerged #33 changes were
+consumed. The earlier hcbindgen attempt failed before the probe; actual reference
+compilation/execution now supersedes that limitation.
+
+The coordinator owns the fresh Opus review and shared-plan updates. No agents,
+review requests, watches or merges were started. Physical-keyboard testing and
+real long-held typematic streams remain outside these bounded trials; one repeat
+make is covered by the reference FIFO fixture.
