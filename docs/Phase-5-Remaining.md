@@ -30,4 +30,5 @@ Then work through what that run still reports, until every test runs or is skipp
 - 16- and 32-bit unassembly is ported but unchecked.
 - HeapLog's caller columns name kernel code, such as `&throw+0x0D22`, instead of the HolyC caller, because the hooks run beneath Rust frames and `Caller(i+2)` counts them. Sizes, counts and totals are correct (#13, I13-HL3).
 - The Rust allocator's own blocks skip the HeapLog hooks, so HeapLog does not list them.
+- HeapLog does not list blocks allocated inside `klib` (hash tables, FIFOs, compression and disk functions); see #163.
 - Ten kernel functions keep an owned `Vec` alive across an allocation through `api/strs.rs` `new`. An `OutMem` thrown there leaks that `Vec` instead of running its destructor (#13, I13-BND1).
