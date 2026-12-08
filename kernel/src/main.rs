@@ -14,6 +14,8 @@ mod apic;
 mod boot;
 mod console;
 mod cpu;
+#[cfg(dev_debugkey_trace)]
+mod debugkey_trace;
 mod dma;
 #[rustfmt::skip]
 mod exports;

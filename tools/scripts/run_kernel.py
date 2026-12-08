@@ -12,6 +12,7 @@ not typed, so the machine keeps running or stays halted; the screen is saved whe
 expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS, for example
 "-d int,cpu_reset" when the machine resets without a message. The environment variable
 TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of StartOS.HC.
+TOS_DEBUGKEY_TRACE=1 adds the development Ctrl-Alt-D trace to the kernel build.
 
 Each run gets its own directory target/runs/<id>/ with its own copies of the kernel, the RAM disk
 image, Test.HC and the firmware variable store, so a concurrent build or run cannot replace the files
@@ -308,9 +309,12 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE')}
+            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'TOS_DEBUGKEY_TRACE')}
+            features = 'dev-guest-events'
+            if env['TOS_DEBUGKEY_TRACE'] == '1':
+                features += ',dev-debugkey-trace'
             cmd = [cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
-                   '--features', 'dev-guest-events']
+                   '--features', features]
             manifest['build'] = {'command': cmd[1:], 'profile': 'debug', 'env': env}
             write_manifest(run_dir, manifest)
             built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)

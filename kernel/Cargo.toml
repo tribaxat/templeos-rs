@@ -6,6 +6,8 @@ edition = "2024"
 [features]
 # Host-assisted debug instrumentation; compiled out of release builds even if requested.
 dev-guest-events = []
+# One-shot keyboard/debugger evidence; no default or release instrumentation.
+dev-debugkey-trace = []
 
 [dependencies]
 uefi = { version = "0.41.0", default-features = false }

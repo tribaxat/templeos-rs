@@ -141,9 +141,23 @@ pub fn ctrl_alt_cb(i: usize, sc: i64, in_irq: bool) {
                 if fs == (*cpu::gs()).idle_task {
                     let wm = super::sys_winmgr_task;
                     if !wm.is_null() {
+                        #[cfg(dev_debugkey_trace)]
+                        crate::debugkey_trace::record(
+                            crate::debugkey_trace::Site::Target,
+                            sc,
+                            (*wm).rip,
+                            wm as u64,
+                        );
                         super::BptS((*wm).rip as *mut u8, wm, true);
                     }
                 } else {
+                    #[cfg(dev_debugkey_trace)]
+                    crate::debugkey_trace::record(
+                        crate::debugkey_trace::Site::Target,
+                        sc,
+                        cpu::irq_rip() as i64,
+                        fs as u64,
+                    );
                     super::BptS(cpu::irq_rip() as *mut u8, fs, true);
                 }
             }
