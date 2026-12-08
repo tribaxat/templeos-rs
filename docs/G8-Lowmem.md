@@ -68,7 +68,9 @@ What these records show on 01cbf21:
 - `sleep: 50 ms took N jiffies` with N from 50 to 52;
 - no `panic`, and no `halted` after the last step.
 
-## Memory budget
+## Historical memory budget and integrated measurement
+
+The table retains the earlier budget estimates and labeled image measurements. The integrated W/T runs below measure a 153,632 KiB code-pool capacity at 256 MiB, versus 154,676 KiB at 01cbf21: a total reduction of 1,044 KiB that includes the 1 MiB DMA reservation. The integrated gate still passes; the capacity change is measured, not a pending hypothesis.
 
 Sources: `kernel/src/boot.rs`, `kernel/src/mem.rs`, `kernel/src/paging.rs`, `kernel/build.rs`, `kernel/src/task.rs`, the PE header of a debug kernel built in this worktree, `target/esp/TempleOS.IMG` of the main checkout, and the serial logs of recorded runs in sibling worktrees (`target/runs/*/serial.log`, read only).
 
@@ -81,7 +83,7 @@ Sources: `kernel/src/boot.rs`, `kernel/src/mem.rs`, `kernel/src/paging.rs`, `ker
 | Kernel image | PE `SizeOfImage`: 0x1D8000 (1.8 MiB) for the plain debug build at 3312343, and 0x1F4000 (2.0 MiB) measured from the `heap use: image` span of the `KERNEL_TRACE` build at 01cbf21. The plain build of current main has not been measured. `DYNAMIC_BASE`, with 0x20B8 bytes of relocations at 3312343 | measured at its preferred base `0x10000000` (run `20261208-075734-38708-0`) | measured relocated to `0xdaae000` (run `20261208-075647-28436-0`) | no |
 | Firmware, boot-services code and data, ACPI, below 1 MB | Not `CONVENTIONAL`, so `mem::init` never reclaims them | the rest of the 105 MB, about 50 MB | same | no |
 | Page tables | `paging::init`: 1 PML4, 1 PDPT, 4 directories (the map always covers 4 GB); on d80d47f carved with `dma::carve` | 24 KiB | 24 KiB | no |
-| DMA reservation (d80d47f, not in the 01cbf21 runs) | `dma::init`: 1 MiB of conventional memory below 4 GiB, carved before `paging::init` and `mem::init` (dc3b7c5, c4d8896) | 1 MiB | 1 MiB; the code pool is expected about 1 MiB smaller, not measured | no |
+| DMA reservation (d80d47f, not in the 01cbf21 runs) | `dma::init`: 1 MiB of conventional memory below 4 GiB, carved before `paging::init` and `mem::init` (dc3b7c5, c4d8896) | 1 MiB | 1 MiB; integrated W/T measurements include this reservation | no |
 | Low page for other cores | `boot.rs`, below 1 MB | 4 KiB at `0x9f000` | same | no |
 | Code pool limit | `mem::init`, `BlkPool.HC:37-42`: all RAM when `ram_top` is at most 2 GB | all conventional memory above 1 MB | same rule | yes |
 | Code floor | Image end minus (2 GB - 16 MB), at least 1 MB | 1 MB | 1 MB | no |
@@ -122,7 +124,7 @@ The 2026-12-07 failures named in the memory note and in `docs/Phase-5-Remaining.
 
 ## Hypotheses, ranked
 
-Ranked before the reproduction. The retained records of "Evidence inventory" support hypothesis 1 and show no evidence for 2 to 5. On current origin/main this is still to be confirmed (see "Checkpoint"). None of them explains the unrecorded WHPX failure of 2026-12-07.
+Ranked before the reproduction. The retained historical records support hypothesis 1 and show no evidence for 2 to 5. The completed integrated W/T bundles confirm passing current-target gates without a memory fix (see "Status"). None of them explains the unrecorded WHPX failure of 2026-12-07.
 
 1. **Test-harness timing under TCG (most likely).** The set-up runs without WHPX and inherits the 150-second bound. Between 7b8cfd9 and 9dfc812 every TCG boot slowed by tens of seconds ([TCG-Boot-Investigation.md](TCG-Boot-Investigation.md)); eefab1f fixed it. The one failing log stops in the middle of Adam's compilation with no error, which is what a slow run looks like, and runs with the fix finish in about 50 seconds.
    Confirms it: on 40e5748, `-m 256` under TCG times out at a different file each run, without `throw` lines in a `KERNEL_TRACE` build, while `-m 256 -accel whpx` on the same revision reaches the prompts; on current main, the unchanged gate passes.
@@ -250,9 +252,9 @@ The unchanged gates passed:
 
 All three ran with `KERNEL_TRACE`, `KERNEL_FAULT`, `TOS_TEST_HC`, `TOS_IMAGE` and `TOS_QEMU_ARGS` unset except where shown. These results belong to 01cbf21 only. They do not stand for the rebased branch, because d80d47f changed `dma.rs`, `paging.rs`, `main.rs`, `serial.rs`, `serial_events.rs`, `api/jobs.rs`, `api/desk.rs`, `run_kernel.py` and `test_kernel.py`.
 
-### Pending: VM bundles for the rebased head
+### Completed: VM bundles for the integrated head
 
-These need a VM lease from the coordinator. Run them in this worktree, at the pushed head, from the repository root, in Git Bash. The common set-up:
+Bundles W and T are complete; the retained run identities and results are recorded below. These commands document their reproduction and do not request another run. Any future reproduction needs a coordinator VM grant and runs in the admitted worktree, at its recorded head, from the repository root in Git Bash. The common set-up:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH" TOS_TREE=C:/Projects/TempleOS/extracted/TempleOS TOS_RUNS_KEEP=1000000 CARGO_BUILD_JOBS=4

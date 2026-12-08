@@ -132,6 +132,7 @@ The working order, the design and the open questions are in [Track-G-Tools.md](T
 - [x] 5.7 `Cmp` as a compile check without `.BIN` files, and `Load` with `LDF_JUST_LOAD` returning NULL (decision I30, G7). `test_jobs.HC` checks the error counts against the reference machine.
 - [ ] 5.8 The profiler call in the timer interrupt (done), and the rest of the suite until every test runs to its end (G8). What is left is in [Phase-5-Remaining.md](Phase-5-Remaining.md).
 - [x] G8-tcg (#15): isolate initial and grown task stacks from JIT code pages; restore the unchanged q35 boot gate and retain debugger/profiler checks. [Measurements and validation limits](TCG-Boot-Investigation.md). The full-suite work in 5.8 remains open.
+- [x] G8-lowmem (#16): retained historical controls attribute the measured failure to the #15 TCG regression; integrated 256 MiB TCG/WHPX runs and unchanged kernel/reference/differential gates pass, with independent artifact and assertion verification. No separate memory fix or timing-bound change was needed. The unrecorded December 7 WHPX failure remains unexplained. [Evidence and limits](G8-Lowmem.md). This does not complete 5.8 or phase 5.
 
 Done when: `test_kernel_suite.py` reports every test as run or skipped on one core, Titanium aside, and `Demo/Asm/*` run.
 
