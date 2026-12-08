@@ -243,6 +243,9 @@ py -I tools/scripts/run_kernel.py --replay target/runs/<id>
 py -I tools/scripts/test_run_kernel.py
 py -I tools/scripts/test_kernel.py
 py -I tools/scripts/test_kernel_ref.py
+# Reset and power-off under -accel whpx: Reboot on -M pc and -M q35, PowerOff on both, and PowerOff refused
+# with SCI_EN clear; checks the logged path and QEMU's exit code (five boots, about 2 minutes).
+py -I tools/scripts/test_power.py
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
