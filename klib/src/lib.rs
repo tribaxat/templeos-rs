@@ -19,6 +19,7 @@ pub mod hid;
 pub mod hc;
 pub mod hda;
 pub mod kbd;
+pub mod madt;
 pub mod math;
 pub mod mem;
 pub mod nvme;
