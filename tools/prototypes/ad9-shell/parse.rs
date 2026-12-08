@@ -1,0 +1,853 @@
+//! AD9 shell parser prototype, phases 2 and 3 of docs/AD9-Shell-Contract.md: tokenize and
+//! classify one command line. Host only: `rustc --edition 2021 --test` this file.
+//! No expansion, globbing, command lookup, environment or execution; words keep their
+//! quoted and unquoted parts and their source span for those later phases.
+//! See docs/AD9-Shell-Parser-Prototype.md.
+
+#![allow(dead_code)] // The parser is used only by its tests until a shell exists.
+
+/// Contract "Limits": line length in bytes, without the newline.
+pub const MAX_LINE: usize = 4096;
+/// Contract "Limits": pipeline stages.
+pub const MAX_STAGES: usize = 8;
+/// Contract "Limits": arguments per command, name included. Checked here on words, which
+/// is exact as a lower bound: expansion never turns one word into fewer than one argument.
+pub const MAX_ARGS: usize = 256;
+
+/// A piece of a word. Adjacent literal bytes with the same quoting are merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Literal bytes; `quoted` when they came from quotes or a backslash escape.
+    Lit { bytes: Vec<u8>, quoted: bool },
+    /// `$NAME` or `${NAME}`, quoted or not; the value is literal either way.
+    Var(Vec<u8>),
+    /// `$?`.
+    Status,
+}
+
+/// A word with its byte span in the line. No parts means an empty word (`''`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub start: usize,
+    pub end: usize,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    In,        // <
+    Out,       // >
+    Append,    // >>
+    Err,       // 2>
+    ErrAppend, // 2>>
+    ErrToOut,  // 2>&1, no target
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redir {
+    pub op: Op,
+    pub at: usize,
+    /// `None` only for `Op::ErrToOut`.
+    pub target: Option<Word>,
+}
+
+/// `NAME=value`. The value keeps its parts; it is expanded without globbing later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assign {
+    pub name: Vec<u8>,
+    pub value: Vec<Part>,
+    pub start: usize,
+}
+
+/// One pipeline stage. `words[0]` is the command name. Redirections stay in line order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stage {
+    pub assigns: Vec<Assign>,
+    pub words: Vec<Word>,
+    pub redirs: Vec<Redir>,
+}
+
+/// Every parser error is a shell error with status 2 (contract "Exit status").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    LineTooLong,
+    Nul,
+    ControlByte,
+    UnterminatedQuote,
+    TrailingBackslash,
+    Reserved,
+    FdNumber,
+    BadDup,
+    MissingTarget,
+    EmptyStage,
+    MissingCommand,
+    DuplicateStream,
+    PipeRedirect,
+    TooManyStages,
+    TooManyArgs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub at: usize,
+}
+
+fn err<T>(kind: ErrorKind, at: usize) -> Result<T, Error> {
+    Err(Error { kind, at })
+}
+
+enum Tok {
+    Word(Word),
+    Pipe(usize),
+    Redir(Op, usize),
+}
+
+fn is_name_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_'
+}
+
+fn is_name(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn is_ctrl(c: u8) -> bool {
+    c < 0x20 || c == 0x7f
+}
+
+fn push_lit(parts: &mut Vec<Part>, c: u8, quoted: bool) {
+    if let Some(Part::Lit { bytes, quoted: q }) = parts.last_mut() {
+        if *q == quoted {
+            bytes.push(c);
+            return;
+        }
+    }
+    parts.push(Part::Lit {
+        bytes: vec![c],
+        quoted,
+    });
+}
+
+/// Parses one line. `Ok` with no stages is a blank line: nothing runs.
+pub fn parse(line: &[u8]) -> Result<Vec<Stage>, Error> {
+    if line.len() > MAX_LINE {
+        return err(ErrorKind::LineTooLong, MAX_LINE);
+    }
+    if let Some(at) = line.iter().position(|&c| c == 0) {
+        return err(ErrorKind::Nul, at);
+    }
+    let toks = lex(line)?;
+    if toks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut groups = Vec::new();
+    let mut cur = Vec::new();
+    for t in toks {
+        match t {
+            Tok::Pipe(at) if cur.is_empty() => return err(ErrorKind::EmptyStage, at),
+            Tok::Pipe(_) => groups.push(std::mem::take(&mut cur)),
+            t => cur.push(t),
+        }
+    }
+    if cur.is_empty() {
+        return err(ErrorKind::EmptyStage, line.len());
+    }
+    groups.push(cur);
+    if groups.len() > MAX_STAGES {
+        return err(ErrorKind::TooManyStages, 0);
+    }
+    let n = groups.len();
+    let mut stages = Vec::with_capacity(n);
+    for (k, g) in groups.into_iter().enumerate() {
+        stages.push(stage(g, k, n, line.len())?);
+    }
+    Ok(stages)
+}
+
+fn stage(toks: Vec<Tok>, k: usize, n: usize, end: usize) -> Result<Stage, Error> {
+    let mut st = Stage::default();
+    let mut first = 0;
+    let mut streams = [false; 3];
+    let mut it = toks.into_iter();
+    while let Some(t) = it.next() {
+        match t {
+            Tok::Pipe(_) => unreachable!(),
+            Tok::Redir(op, at) => {
+                let target = match op {
+                    Op::ErrToOut => None,
+                    _ => match it.next() {
+                        Some(Tok::Word(w)) => Some(w),
+                        _ => return err(ErrorKind::MissingTarget, at),
+                    },
+                };
+                let fd = match op {
+                    Op::In => 0,
+                    Op::Out | Op::Append => 1,
+                    _ => 2,
+                };
+                if std::mem::replace(&mut streams[fd], true) {
+                    return err(ErrorKind::DuplicateStream, at);
+                }
+                if (fd == 0 && k > 0) || (fd == 1 && k + 1 < n) {
+                    return err(ErrorKind::PipeRedirect, at);
+                }
+                st.redirs.push(Redir { op, at, target });
+            }
+            Tok::Word(w) => {
+                if st.words.is_empty() {
+                    if let Some(a) = assignment(&w) {
+                        st.assigns.push(a);
+                        continue;
+                    }
+                    first = w.start;
+                }
+                st.words.push(w);
+            }
+        }
+    }
+    if st.words.is_empty() && (n > 1 || !st.redirs.is_empty()) {
+        return err(ErrorKind::MissingCommand, end);
+    }
+    if st.words.len() > MAX_ARGS {
+        return err(ErrorKind::TooManyArgs, first);
+    }
+    Ok(st)
+}
+
+/// `NAME=` must be unquoted and lead the word (contract "Assignments").
+fn assignment(w: &Word) -> Option<Assign> {
+    let Some(Part::Lit {
+        bytes,
+        quoted: false,
+    }) = w.parts.first()
+    else {
+        return None;
+    };
+    let eq = bytes.iter().position(|&c| c == b'=')?;
+    if eq == 0 || !is_name_start(bytes[0]) || !bytes[..eq].iter().all(|&c| is_name(c)) {
+        return None;
+    }
+    let mut value = Vec::new();
+    if eq + 1 < bytes.len() {
+        value.push(Part::Lit {
+            bytes: bytes[eq + 1..].to_vec(),
+            quoted: false,
+        });
+    }
+    value.extend(w.parts[1..].iter().cloned());
+    Some(Assign {
+        name: bytes[..eq].to_vec(),
+        value,
+        start: w.start,
+    })
+}
+
+fn lex(s: &[u8]) -> Result<Vec<Tok>, Error> {
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        match s[i] {
+            b' ' | b'\t' => i += 1,
+            b'|' => {
+                toks.push(Tok::Pipe(i));
+                i += 1;
+            }
+            b'<' | b'>' => {
+                let (op, len) = redir_op(s, i, false)?;
+                toks.push(Tok::Redir(op, i));
+                i += len;
+            }
+            c if c.is_ascii_digit() => {
+                let digits = s[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                match s.get(i + digits) {
+                    Some(b'>') if digits == 1 && c == b'2' => {
+                        let (op, len) = redir_op(s, i + 1, true)?;
+                        toks.push(Tok::Redir(op, i));
+                        i += 1 + len;
+                    }
+                    Some(b'<' | b'>') => return err(ErrorKind::FdNumber, i),
+                    _ => i = word(s, i, &mut toks)?,
+                }
+            }
+            _ => i = word(s, i, &mut toks)?,
+        }
+    }
+    Ok(toks)
+}
+
+/// The operator at `s[j]`, which is `<` or `>`; `fd2` when a leading `2` was consumed.
+/// Returns the operator and its length from `j`.
+fn redir_op(s: &[u8], j: usize, fd2: bool) -> Result<(Op, usize), Error> {
+    let next = s.get(j + 1).copied();
+    if s[j] == b'<' {
+        return match next {
+            Some(b'<' | b'>' | b'&') => err(ErrorKind::Reserved, j),
+            _ => Ok((Op::In, 1)),
+        };
+    }
+    match next {
+        Some(b'>') => Ok((if fd2 { Op::ErrAppend } else { Op::Append }, 2)),
+        Some(b'&') if fd2 && s.get(j + 2) == Some(&b'1') => match s.get(j + 3) {
+            None | Some(b' ' | b'\t' | b'|' | b'<' | b'>') => Ok((Op::ErrToOut, 3)),
+            Some(_) => err(ErrorKind::BadDup, j + 3),
+        },
+        Some(b'&' | b'|') => err(ErrorKind::Reserved, j),
+        _ => Ok((if fd2 { Op::Err } else { Op::Out }, 1)),
+    }
+}
+
+/// Lexes the word that starts at `start` and returns the index after it.
+fn word(s: &[u8], start: usize, toks: &mut Vec<Tok>) -> Result<usize, Error> {
+    let mut parts = Vec::new();
+    let mut i = start;
+    let mut star = false; // the previous byte was an unquoted `*`
+    while i < s.len() {
+        let c = s[i];
+        let was_star = std::mem::replace(&mut star, false);
+        match c {
+            b' ' | b'\t' | b'|' | b'<' | b'>' => break,
+            b'\'' => {
+                let Some(len) = s[i + 1..].iter().position(|&c| c == b'\'') else {
+                    return err(ErrorKind::UnterminatedQuote, i);
+                };
+                for &q in &s[i + 1..i + 1 + len] {
+                    push_lit(&mut parts, q, true);
+                }
+                i += len + 2;
+            }
+            b'"' => i = double(s, i, &mut parts)?,
+            b'\\' => {
+                let Some(&e) = s.get(i + 1) else {
+                    return err(ErrorKind::TrailingBackslash, i);
+                };
+                push_lit(&mut parts, e, true);
+                i += 2;
+            }
+            b'$' => i = var(s, i, &mut parts)?,
+            b'`' | b';' | b'&' | b'(' | b')' | b'[' => return err(ErrorKind::Reserved, i),
+            b'#' | b'~' if i == start => return err(ErrorKind::Reserved, i),
+            b'*' if was_star => return err(ErrorKind::Reserved, i - 1),
+            c if is_ctrl(c) => return err(ErrorKind::ControlByte, i),
+            c => {
+                star = c == b'*';
+                push_lit(&mut parts, c, false);
+                i += 1;
+            }
+        }
+    }
+    toks.push(Tok::Word(Word {
+        start,
+        end: i,
+        parts,
+    }));
+    Ok(i)
+}
+
+/// The double-quoted part opened at `s[open]`; returns the index after its closing quote.
+fn double(s: &[u8], open: usize, parts: &mut Vec<Part>) -> Result<usize, Error> {
+    let mut i = open + 1;
+    loop {
+        match s.get(i).copied() {
+            None => return err(ErrorKind::UnterminatedQuote, open),
+            Some(b'"') => return Ok(i + 1),
+            Some(b'\\') => match s.get(i + 1).copied() {
+                Some(e @ (b'"' | b'\\' | b'$' | b'`')) => {
+                    push_lit(parts, e, true);
+                    i += 2;
+                }
+                _ => {
+                    push_lit(parts, b'\\', true);
+                    i += 1;
+                }
+            },
+            Some(b'$') => i = var(s, i, parts)?,
+            Some(b'`') => return err(ErrorKind::Reserved, i),
+            Some(c) => {
+                push_lit(parts, c, true);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// The reference at `s[i]`, which is `$`; returns the index after it.
+fn var(s: &[u8], i: usize, parts: &mut Vec<Part>) -> Result<usize, Error> {
+    let name_len = |from: usize| s[from..].iter().take_while(|&&c| is_name(c)).count();
+    match s.get(i + 1).copied() {
+        Some(b'?') => {
+            parts.push(Part::Status);
+            Ok(i + 2)
+        }
+        Some(c) if is_name_start(c) => {
+            let n = name_len(i + 1);
+            parts.push(Part::Var(s[i + 1..i + 1 + n].to_vec()));
+            Ok(i + 1 + n)
+        }
+        Some(b'{') if s.get(i + 2).is_some_and(|&c| is_name_start(c)) => {
+            let n = name_len(i + 2);
+            if s.get(i + 2 + n) != Some(&b'}') {
+                return err(ErrorKind::Reserved, i);
+            }
+            parts.push(Part::Var(s[i + 2..i + 2 + n].to_vec()));
+            Ok(i + 3 + n)
+        }
+        _ => err(ErrorKind::Reserved, i),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ErrorKind::*;
+    use super::*;
+
+    fn lit(s: &str) -> Part {
+        Part::Lit {
+            bytes: s.as_bytes().to_vec(),
+            quoted: false,
+        }
+    }
+
+    fn q(s: &str) -> Part {
+        Part::Lit {
+            bytes: s.as_bytes().to_vec(),
+            quoted: true,
+        }
+    }
+
+    fn var(s: &str) -> Part {
+        Part::Var(s.as_bytes().to_vec())
+    }
+
+    fn one(line: &[u8]) -> Stage {
+        let mut st = parse(line).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(st.len(), 1);
+        st.remove(0)
+    }
+
+    /// The argument list after quote removal, for lines without variable references.
+    fn args(line: &str) -> Vec<String> {
+        one(line.as_bytes()).words.iter().map(text).collect()
+    }
+
+    fn text(w: &Word) -> String {
+        let mut out = Vec::new();
+        for p in &w.parts {
+            match p {
+                Part::Lit { bytes, .. } => out.extend_from_slice(bytes),
+                _ => panic!("variable in {w:?}"),
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    fn parts(line: &str) -> Vec<Vec<Part>> {
+        one(line.as_bytes())
+            .words
+            .into_iter()
+            .map(|w| w.parts)
+            .collect()
+    }
+
+    fn fails(line: &[u8]) -> ErrorKind {
+        match parse(line) {
+            Ok(st) => panic!("{:?} parsed: {st:?}", String::from_utf8_lossy(line)),
+            Err(e) => e.kind,
+        }
+    }
+
+    /// Each redirection's operator and target text, in line order.
+    type Redirs = Vec<(Op, Option<String>)>;
+
+    fn redirs(line: &str) -> Redirs {
+        one(line.as_bytes())
+            .redirs
+            .iter()
+            .map(|r| (r.op, r.target.as_ref().map(text)))
+            .collect()
+    }
+
+    #[test]
+    fn words_quotes_escapes() {
+        let cases: &[(&str, &[&str])] = &[
+            ("p a b", &["p", "a", "b"]),
+            (" \tp   a\tb  ", &["p", "a", "b"]),
+            ("p a\\ b", &["p", "a b"]),
+            ("p 'a b' \"c d\"", &["p", "a b", "c d"]),
+            ("p a'b'\"c\"d", &["p", "abcd"]),
+            ("p ''", &["p", ""]),
+            ("p \"\" ''", &["p", "", ""]),
+            ("p a''", &["p", "a"]),
+            ("p 'it'\\''s'", &["p", "it's"]),
+            ("p \"a\\\"b\"", &["p", "a\"b"]),
+            ("p \"a\\nb\"", &["p", "a\\nb"]),
+            ("p 'a\\nb'", &["p", "a\\nb"]),
+            ("p a\\nb", &["p", "anb"]),
+            ("p \"a\\\\b\"", &["p", "a\\b"]),
+            (
+                "p '$HOME' \\$HOME \"\\$HOME\"",
+                &["p", "$HOME", "$HOME", "$HOME"],
+            ),
+            ("p {a,b} a#b a~ ]", &["p", "{a,b}", "a#b", "a~", "]"]),
+            ("p '#' \\~ '['", &["p", "#", "~", "["]),
+            (
+                "p 'a;b' a\\&b \"(x)\" '`'",
+                &["p", "a;b", "a&b", "(x)", "`"],
+            ),
+            ("p \"\\`\"", &["p", "`"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(args(line), *want, "{line}");
+        }
+    }
+
+    #[test]
+    fn blank_lines_run_nothing() {
+        for line in ["", " ", "\t \t"] {
+            assert_eq!(parse(line.as_bytes()), Ok(Vec::new()), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn empty_word_has_no_parts_but_exists() {
+        let st = one(b"p '' \"\"");
+        assert_eq!(st.words.len(), 3);
+        assert!(st.words[1].parts.is_empty() && st.words[2].parts.is_empty());
+        assert_eq!((st.words[1].start, st.words[1].end), (2, 4));
+    }
+
+    #[test]
+    fn truncated_and_bad_bytes() {
+        assert_eq!(fails(b"p \"abc"), UnterminatedQuote);
+        assert_eq!(fails(b"p 'abc"), UnterminatedQuote);
+        assert_eq!(fails(b"p \"abc\\\""), UnterminatedQuote);
+        assert_eq!(fails(b"p abc\\"), TrailingBackslash);
+        assert_eq!(fails(b"p a\x01b"), ControlByte);
+        assert_eq!(fails(b"p a\x7fb"), ControlByte);
+        assert_eq!(fails(b"p a\nb"), ControlByte);
+        assert_eq!(fails(b"p a\x00b"), Nul);
+        assert_eq!(fails(b"p 'a\x00b'"), Nul);
+        assert_eq!(parse(b"p 'abc").unwrap_err().at, 2);
+        let st = one(b"p 'a\x01b' \"\x1f\" \\\x02");
+        assert_eq!(st.words[1].parts, vec![q("a\x01b")]);
+        assert_eq!(st.words[2].parts, vec![q("\x1f")]);
+        assert_eq!(st.words[3].parts, vec![q("\x02")]);
+    }
+
+    #[test]
+    fn invalid_utf8_is_ordinary_bytes() {
+        let st = one(b"p \xff\xfe '\xc3' \"\x80\"");
+        let want = vec![
+            vec![lit("p")],
+            vec![Part::Lit {
+                bytes: vec![0xff, 0xfe],
+                quoted: false,
+            }],
+            vec![Part::Lit {
+                bytes: vec![0xc3],
+                quoted: true,
+            }],
+            vec![Part::Lit {
+                bytes: vec![0x80],
+                quoted: true,
+            }],
+        ];
+        let got: Vec<_> = st.words.into_iter().map(|w| w.parts).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn quoting_is_kept_for_globs() {
+        assert_eq!(parts("p *.txt")[1], vec![lit("*.txt")]);
+        assert_eq!(
+            parts("p star\\*.txt")[1],
+            vec![lit("star"), q("*"), lit(".txt")]
+        );
+        assert_eq!(parts("p 'star*'.txt")[1], vec![q("star*"), lit(".txt")]);
+        assert_eq!(parts("p \"a*\"*")[1], vec![q("a*"), lit("*")]);
+        assert_eq!(parts("p '.'*")[1], vec![q("."), lit("*")]);
+        assert_eq!(parts("p \"sp \"*")[1], vec![q("sp "), lit("*")]);
+        // `**` is reserved only as two adjacent unquoted stars.
+        assert_eq!(parts("p *\\*")[1], vec![lit("*"), q("*")]);
+        assert_eq!(parts("p *'*'")[1], vec![lit("*"), q("*")]);
+        assert_eq!(parts("p *$X*")[1], vec![lit("*"), var("X"), lit("*")]);
+    }
+
+    #[test]
+    fn variable_references() {
+        assert_eq!(
+            parts("p \"$HOME/x\" $HOME/x ${HOME}x $?"),
+            vec![
+                vec![lit("p")],
+                vec![var("HOME"), q("/x")],
+                vec![var("HOME"), lit("/x")],
+                vec![var("HOME"), lit("x")],
+                vec![Part::Status],
+            ]
+        );
+        assert_eq!(
+            parts("p $HOMEx $_a1")[1..],
+            [vec![var("HOMEx")], vec![var("_a1")]]
+        );
+        assert_eq!(parts("p \"$E\" $E")[1..], [vec![var("E")], vec![var("E")]]);
+        assert_eq!(parts("p a$?b")[1], vec![lit("a"), Part::Status, lit("b")]);
+    }
+
+    #[test]
+    fn reserved_syntax() {
+        for line in [
+            "p $1",
+            "p $$",
+            "p $",
+            "p $(x)",
+            "p `x`",
+            "p \"`x`\"",
+            "p ${HOME:-x}",
+            "p ${HOME",
+            "p ${}",
+            "p ${1}",
+            "p \"$\"",
+            "p $@",
+            "p $'x'",
+            "p ; q",
+            "p & q",
+            "p && q",
+            "(p)",
+            "p a;b",
+            "#c",
+            "p #c",
+            "p ~",
+            "p ~/x",
+            "p >#f",
+            "p **",
+            "p a**b",
+            "p [ab].txt",
+            "p a]b[",
+            "p >&2",
+            "p <&0",
+            "p <<x",
+            "p <>f",
+            "p >|f",
+            "p 2>|f",
+            "p 2>&2",
+            "p &>f",
+        ] {
+            assert_eq!(fails(line.as_bytes()), Reserved, "{line}");
+        }
+    }
+
+    #[test]
+    fn assignments() {
+        let st = one(b"X=1 Y=$X p a");
+        assert_eq!(st.assigns.len(), 2);
+        assert_eq!(st.assigns[0].name, b"X");
+        assert_eq!(st.assigns[0].value, vec![lit("1")]);
+        assert_eq!(st.assigns[1].name, b"Y");
+        assert_eq!(st.assigns[1].value, vec![var("X")]);
+        assert_eq!(st.words.iter().map(text).collect::<Vec<_>>(), ["p", "a"]);
+
+        let st = one(b"X=1 Y=2");
+        assert_eq!((st.assigns.len(), st.words.len()), (2, 0));
+        let st = one(b"X= Y='' Z=\"a b\"*");
+        assert!(st.assigns[0].value.is_empty() && st.assigns[1].value.is_empty());
+        assert_eq!(st.assigns[2].value, vec![q("a b"), lit("*")]);
+        assert_eq!(one(b"X=*.txt p").assigns[0].value, vec![lit("*.txt")]);
+        assert_eq!(one(b"X=a=b p").assigns[0].value, vec![lit("a=b")]);
+
+        // Not assignments: quoted or escaped name, digit start, after the command.
+        for (line, want) in [
+            ("'X=1' p", vec!["X=1", "p"]),
+            ("\\X=1 p", vec!["X=1", "p"]),
+            ("X\\=1 p", vec!["X=1", "p"]),
+            ("\"X\"=1 p", vec!["X=1", "p"]),
+            ("1X=2 p", vec!["1X=2", "p"]),
+            ("=1 p", vec!["=1", "p"]),
+            ("p X=1", vec!["p", "X=1"]),
+            ("p a X=1", vec!["p", "a", "X=1"]),
+        ] {
+            let st = one(line.as_bytes());
+            assert!(st.assigns.is_empty(), "{line}");
+            assert_eq!(
+                st.words.iter().map(text).collect::<Vec<_>>(),
+                want,
+                "{line}"
+            );
+        }
+        let st = one(b"$X=1 p");
+        assert!(st.assigns.is_empty());
+        assert_eq!(st.words[0].parts, vec![var("X"), lit("=1")]);
+
+        // Redirections may sit between assignments; each stage has its own.
+        let st = one(b"X=1 >f Y=2 p");
+        assert_eq!(
+            (st.assigns.len(), st.words.len(), st.redirs.len()),
+            (2, 1, 1)
+        );
+        let st = parse(b"X=1 p | Y=2 q").unwrap();
+        assert_eq!(st[0].assigns[0].name, b"X");
+        assert_eq!(st[1].assigns[0].name, b"Y");
+
+        assert_eq!(fails(b"X=1 | p"), MissingCommand);
+        assert_eq!(fails(b"p | X=1"), MissingCommand);
+        assert_eq!(fails(b"X=1 >f"), MissingCommand);
+    }
+
+    #[test]
+    fn redirection_targets() {
+        use Op::*;
+        let f = |s: &str| Some(s.to_string());
+        let cases: &[(&str, &[&str], Redirs)] = &[
+            ("p >f a", &["p", "a"], vec![(Out, f("f"))]),
+            ("p a > f", &["p", "a"], vec![(Out, f("f"))]),
+            ("p a2>f", &["p", "a2"], vec![(Out, f("f"))]),
+            ("p 2 >f", &["p", "2"], vec![(Out, f("f"))]),
+            ("p 2>f", &["p"], vec![(Err, f("f"))]),
+            (
+                "p >>f 2>>g",
+                &["p"],
+                vec![(Append, f("f")), (ErrAppend, f("g"))],
+            ),
+            ("p >f 2>&1", &["p"], vec![(Out, f("f")), (ErrToOut, None)]),
+            ("p 2>&1 >f", &["p"], vec![(ErrToOut, None), (Out, f("f"))]),
+            ("p 2>&1 a", &["p", "a"], vec![(ErrToOut, None)]),
+            (
+                "p >f 2>&1 a b",
+                &["p", "a", "b"],
+                vec![(Out, f("f")), (ErrToOut, None)],
+            ),
+            ("p 2>&1>f", &["p"], vec![(ErrToOut, None), (Out, f("f"))]),
+            ("p 2>&1<f", &["p"], vec![(ErrToOut, None), (In, f("f"))]),
+            ("p < a b", &["p", "b"], vec![(In, f("a"))]),
+            ("p <in.txt", &["p"], vec![(In, f("in.txt"))]),
+            ("p >2", &["p"], vec![(Out, f("2"))]),
+            ("p >'2>&1'", &["p"], vec![(Out, f("2>&1"))]),
+            ("p '2>&1' 2\\>f", &["p", "2>&1", "2>f"], vec![]),
+            ("p a>f", &["p", "a"], vec![(Out, f("f"))]),
+            ("p >'' ", &["p"], vec![(Out, f(""))]),
+            ("p >*.txt", &["p"], vec![(Out, f("*.txt"))]),
+            ("p 2>\"e f\"", &["p"], vec![(Err, f("e f"))]),
+            ("p 12 a", &["p", "12", "a"], vec![]),
+            ("p '1'>f", &["p", "1"], vec![(Out, f("f"))]),
+        ];
+        for (line, want_args, want_redirs) in cases {
+            assert_eq!(args(line), *want_args, "{line}");
+            assert_eq!(redirs(line), *want_redirs, "{line}");
+        }
+        // An empty or variable target stays a word; expansion rejects it if empty.
+        assert_eq!(
+            one(b"p >$E").redirs[0].target.as_ref().unwrap().parts,
+            vec![var("E")]
+        );
+    }
+
+    #[test]
+    fn redirection_errors() {
+        for (line, kind) in [
+            ("p >", MissingTarget),
+            ("p <", MissingTarget),
+            ("p 2>", MissingTarget),
+            ("p 2>>", MissingTarget),
+            ("p >>", MissingTarget),
+            ("p > 2>f", MissingTarget),
+            ("p >2>&1", MissingTarget),
+            ("p >2>f", MissingTarget),
+            ("p > | q", MissingTarget),
+            ("p >> >f", MissingTarget),
+            ("p >>|f", MissingTarget),
+            ("p >>>f", MissingTarget),
+            ("p 2>&1x", BadDup),
+            ("p 2>&12", BadDup),
+            ("p 2>&1'x'", BadDup),
+            ("p 1>f", FdNumber),
+            ("p 0<f", FdNumber),
+            ("p 3>f", FdNumber),
+            ("p 22>f", FdNumber),
+            ("p 2<f", FdNumber),
+            (">f", MissingCommand),
+            ("2>&1", MissingCommand),
+            ("p >f >g", DuplicateStream),
+            ("p >f >>g", DuplicateStream),
+            ("p <a <b", DuplicateStream),
+            ("p 2>&1 2>f", DuplicateStream),
+            ("p 2>f 2>&1", DuplicateStream),
+            ("p | q <f", PipeRedirect),
+            ("p >f | q", PipeRedirect),
+            ("p >>f | q", PipeRedirect),
+            ("p | q <f | r", PipeRedirect),
+        ] {
+            assert_eq!(fails(line.as_bytes()), kind, "{line}");
+        }
+        assert_eq!(parse(b"p >f >g").unwrap_err().at, 5);
+    }
+
+    #[test]
+    fn pipelines() {
+        let st = parse(b"cat notes.txt | grep error | sort | uniq").unwrap();
+        let got: Vec<Vec<String>> = st
+            .iter()
+            .map(|s| s.words.iter().map(text).collect())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                vec!["cat", "notes.txt"],
+                vec!["grep", "error"],
+                vec!["sort"],
+                vec!["uniq"]
+            ]
+        );
+        assert!(st
+            .iter()
+            .all(|s| s.redirs.is_empty() && s.assigns.is_empty()));
+
+        let st = parse(b"p 2>&1 | q 2>e >f").unwrap();
+        assert_eq!(st[0].redirs[0].op, Op::ErrToOut);
+        assert_eq!(st[1].redirs.len(), 2);
+        let st = parse(b"p <in | q|r").unwrap();
+        assert_eq!(st.len(), 3);
+        assert_eq!(st[0].redirs[0].op, Op::In);
+        assert_eq!(parse(b"p '|' \\| q").unwrap().len(), 1);
+
+        for (line, at) in [
+            ("p |", 3),
+            ("| p", 0),
+            ("p | | q", 4),
+            ("p || q", 3),
+            ("|", 0),
+        ] {
+            assert_eq!(
+                parse(line.as_bytes()),
+                Err(Error {
+                    kind: EmptyStage,
+                    at
+                }),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn limits() {
+        let mut line = vec![b'p', b' '];
+        line.resize(MAX_LINE, b'a');
+        assert_eq!(one(&line).words[1].end, MAX_LINE);
+        line.push(b'a');
+        assert_eq!(fails(&line), LineTooLong);
+        // The length check comes first: a NUL beyond the limit is not reported.
+        line.push(0);
+        assert_eq!(fails(&line), LineTooLong);
+
+        let stages = |n: usize| vec!["p"; n].join(" | ");
+        assert_eq!(parse(stages(MAX_STAGES).as_bytes()).unwrap().len(), 8);
+        assert_eq!(fails(stages(MAX_STAGES + 1).as_bytes()), TooManyStages);
+
+        let words = |n: usize| vec!["a"; n].join(" ");
+        assert_eq!(one(words(MAX_ARGS).as_bytes()).words.len(), 256);
+        assert_eq!(fails(words(MAX_ARGS + 1).as_bytes()), TooManyArgs);
+        // Assignments and redirections do not count as arguments.
+        let line = format!("X=1 {} >f", words(MAX_ARGS));
+        assert_eq!(one(line.as_bytes()).words.len(), 256);
+        // Each stage has its own count.
+        let line = format!("{} | {}", words(MAX_ARGS), words(MAX_ARGS));
+        assert_eq!(parse(line.as_bytes()).unwrap().len(), 2);
+    }
+}
