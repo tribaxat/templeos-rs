@@ -557,6 +557,40 @@ mod tests {
     }
 
     #[test]
+    fn start_requires_ready_task_file() {
+        for tfd in [0x80, 0x88, 0x08, 0x81] {
+            let mut s = Machine::start(5);
+            assert_eq!(
+                s.step(port(0, 0), 0, 0),
+                Ok(Action::Cmd { set: FRE, clear: 0 })
+            );
+            assert_eq!(s.step(port(FRE | FR, tfd), 0, 0), Ok(Action::Wait));
+            assert_eq!(
+                s.step(port(FRE | FR, 0x50), 0, 0),
+                Ok(Action::Cmd { set: ST, clear: 0 })
+            );
+            assert_eq!(
+                s.step(port(FRE | FR | ST | CR, 0x50), 0, 0),
+                Ok(Action::Done)
+            );
+        }
+        for tfd in [0x01, 0x20, 0x4121, 0x4109] {
+            let mut s = Machine::start(5);
+            s.step(port(0, 0), 0, 0).unwrap();
+            let error = Error::TaskFile {
+                status: tfd as u8,
+                error: (tfd >> 8) as u8,
+            };
+            assert_eq!(s.step(port(FRE | FR, tfd), 0, 0), Err(error));
+            assert_eq!(s.step(port(FRE | FR, 0x50), 0, 0), Err(error));
+        }
+        let mut s = Machine::start(2);
+        s.step(port(0, 0), 0, 0).unwrap();
+        assert_eq!(s.step(port(FRE | FR, 0x08), 0, 0), Ok(Action::Wait));
+        assert_eq!(s.step(port(FRE | FR, 0x50), 0, 0), Err(Error::Timeout));
+    }
+
+    #[test]
     fn every_wait_is_bounded() {
         let running = ST | CR | FRE | FR;
         for (phase, cmd, tfd, ci) in [
@@ -706,6 +740,14 @@ impl Machine {
                 p.sata_ready()?;
                 if p.cmd & (FRE | FR) != FRE | FR {
                     return Ok(Action::Wait);
+                }
+                // AHCI 10.3.1: do not start the command engine with BSY/DRQ set.
+                match p.task {
+                    TaskFile::Busy => return Ok(Action::Wait),
+                    TaskFile::Failed { status, error } => {
+                        return Err(Error::TaskFile { status, error });
+                    }
+                    TaskFile::Ready => {}
                 }
                 self.phase = Phase::StartCr;
                 Ok(Action::Cmd { set: ST, clear: 0 })

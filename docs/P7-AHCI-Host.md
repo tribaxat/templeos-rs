@@ -25,6 +25,18 @@ Use an elapsed HPET deadline in addition to the finite poll budget, yield with i
 
 ## Validation
 
+### PR75 repair cycle 1
+
+F1 (medium) is repaired: after FRE/FR are observed, start waits for task-file BSY/DRQ to clear and fails on ERR/DF before emitting ST. The regression test failed on the reviewed head `cf3a50a072765af05b550f1a2e4fc1187d7dc8c5` (ST emitted instead of Wait), then passed with the fix. It covers BSY, BSY+DRQ, DRQ alone, BSY with invalid ERR, ERR/DF with retained error bytes, sticky failure, readiness after busy, successful start and budget exhaustion before readiness.
+
+Repair validation: `cargo test -p klib` passed 105 unit tests (10 AHCI) and 9 integration tests; `cargo fmt --check`, `cargo clippy --all-targets` (no warnings), `cargo build --target x86_64-unknown-uefi` and `git diff --check` passed. The timing marker was absent before each heavy command. No kernel/VM work ran. Fresh coordinator-owned Opus recheck is pending.
+
+Low findings deferred by this bounded repair (owner: #23 AHCI implementation owner, coordinated by the roadmap coordinator):
+
+- **F2:** The builder currently accepts final LBA `2^48-1`; the reviewer identified ATA's maximum as `2^48-2`. A supplied device count of `2^48` permits the extra sector. No hardware consumes this model yet. Tighten the bound and update boundary fixtures against the ATA reference before kernel integration; this cycle is limited to F1.
+- **F3:** `command` validates each PRD and serializes it again after allocation; tests precede the state-machine definitions. This adds bounded duplicate computation and makes navigation less direct, but does not alter command bytes or validation. Defer cleanup to the next edit of these sections to avoid unrelated structural churn in the F1 recheck.
+- **F4:** Flush construction accepts read-only devices because `Dev::check` applies read-only policy only to writes. Flush has no payload and may make previous writes durable, but the intended read-only flush policy is not explicit in the merged contract. Resolve/document that policy with the block owner before hardware dispatch; changing it here could reject a legitimate durability operation.
+
 Host tests cover golden command/header/PRD bytes, max/zero/overflow transfers, device and buffer bounds, read-only writes, address width/alignment, malformed registers, truncated D2H FIS and ordered/bounded lifecycle transitions, including every wait phase and a 4096-input mutation sweep.
 
 Validated on 2026-12-08: `cargo test -p klib` (104 unit tests, including 9 AHCI tests, and 9 integration tests), `cargo fmt --check`, `cargo clippy --all-targets` (no warnings), and `cargo build --target x86_64-unknown-uefi` passed. The coordinator's TCG timing marker was absent before each heavy host command. No QEMU/VM, kernel gates or physical disk access ran, as required for this host-only slice. Coordinator-owned opposite-provider review remains pending; no driver or durability acceptance is claimed.
