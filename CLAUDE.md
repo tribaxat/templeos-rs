@@ -178,7 +178,7 @@ The report names which of these ran and which were skipped.
 
 ### Parallel work and delegation
 
-- Two sessions in one checkout share `target/esp`: one replaced `BOOTX64.EFI` under the other's running suite. A second session works in its own worktree, or boots from its own copy of `target/esp`.
+- Each `run_kernel.py` boot has its own directory under `target/runs/` with its own kernel, RAM disk image and `Test.HC`, so concurrent runs in one checkout no longer replace each other's boot files. Concurrent builds still share `target/x86_64-unknown-uefi`, and different `KERNEL_FAULT` or `KERNEL_TRACE` settings rebuild it; a session that builds other settings works in its own worktree.
 - At most two delegated tasks run at once. Every delegate that failed so far died on the account's usage limit, not on its task, and several at once reach the limit sooner.
 - Each delegate owns disjoint files; the parent alone edits shared files such as `klib/src/lib.rs` and `kernel/exports.txt`, and makes reference outputs the delegates need.
 - A delegate commits work in progress early in its worktree. After a delegate fails, check which of its files landed before redoing it.
@@ -229,16 +229,26 @@ cargo build --target x86_64-unknown-uefi
 # with the kernel's (about 40 seconds). Needs vm/ref-base.img.
 # Built with KERNEL_TRACE set, the kernel logs each HolyC function's address and every throw; the linker
 # writes target/kernel.map, which names the Rust function a fault dump's rip lies in.
+# Every boot is recorded in target/runs/<id>/: its own esp/ (kernel, RAM disk image, Test.HC), ovmf-vars.fd,
+# serial.log, kernel.map, source.diff and run.json (source revision and dirty state, toolchain versions, build
+# settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
+# --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
+# refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
+# that ended last are kept, failed runs included; a run without a result is never removed.
+# In a worktree without extracted/, TOS_TREE names a read-only extracted tree, for example the main checkout's
+# (run_kernel.py and test_kernel_suite.py). test_run_kernel.py tests the run records without booting.
 cargo clippy -p kernel --target x86_64-unknown-uefi
 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+py -I tools/scripts/run_kernel.py --replay target/runs/<id>
+py -I tools/scripts/test_run_kernel.py
 py -I tools/scripts/test_kernel.py
 py -I tools/scripts/test_kernel_ref.py
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
 py -I tools/scripts/gap.py [-v]
-# The RAM disk image: the original tree with overlay directories laid over it. run_kernel.py builds
-# target/esp/TempleOS.IMG when it is missing; TOS_IMAGE=new rebuilds it.
+# The RAM disk image: the original tree with overlay directories laid over it. run_kernel.py builds the cache
+# target/esp/TempleOS.IMG when it is missing and copies it into each run; TOS_IMAGE=new rebuilds it.
 py -I tools/scripts/mkimage.py [--free MB] <out.img> <tree> [overlay ...]
 # HolyC inside the kernel: TOS_TEST_HC names a file the kernel compiles and runs instead of StartOS.HC.
 # test_kernel_diff.py runs the differential programs that way and compares (one boot, about 40 seconds).

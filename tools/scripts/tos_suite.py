@@ -15,9 +15,11 @@ import sys
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def chunks(count=6):
-    """The suite as count chunks and Titanium alone: a list of (label, test names, HolyC text)."""
-    lines = open(os.path.join(root, 'extracted/TempleOS/Misc/OSTestSuite.HC'), 'rb').read().split(b'\n')
+def chunks(count=6, tree=None):
+    """The suite of `tree` (default extracted/TempleOS) as count chunks and Titanium alone: a list of
+    (label, test names, HolyC text)."""
+    tree = tree or os.path.join(root, 'extracted/TempleOS')
+    lines = open(os.path.join(tree, 'Misc/OSTestSuite.HC'), 'rb').read().split(b'\n')
     start = lines.index(b'  ts_i=0;') + 1
     tail = lines.index(b'  task=User;')          # Prof ... TaskRep share one task: kept together
     end = next(i for i in range(tail, len(lines)) if lines[i].startswith(b'  DeathWait(&task,TRUE);')) + 1

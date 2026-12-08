@@ -20,12 +20,16 @@ DIFF = os.path.join(ROOT, 'holyc/tests/diff')
 
 def main():
     names = sys.argv[1:] or sorted(f[:-3] for f in os.listdir(DIFF) if f.endswith('.HC'))
-    bundle = os.path.join(ROOT, 'target/TestDiff.HC')
+    bundle = os.path.join(ROOT, f'target/TestDiff-{os.getpid()}.HC')   # run_kernel copies it into the run
     with open(bundle, 'wb') as out:
         for name in names:
             with open(os.path.join(DIFF, name + '.HC'), 'rb') as f:
                 out.write(b'\x01' + name.encode() + b'\n' + f.read().split(b'\0')[0])
-    log = run_kernel.run(timeout=300, test=bundle, keys=None).replace('\r\n', '\n')   # the serial log ends lines so
+    try:
+        log = run_kernel.run(timeout=300, test=bundle, keys=None)
+    finally:
+        os.remove(bundle)
+    log = log.replace('\r\n', '\n')   # the serial log ends lines so
     parts = re.split(r'\n=== (\w+)\n', log)   # the kernel starts a new line for each marker
     got = dict(zip(parts[1::2], parts[2::2]))
     failed = []

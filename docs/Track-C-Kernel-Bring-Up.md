@@ -34,7 +34,7 @@ Read first: section 5.2 of [RustPort-Plan.md](RustPort-Plan.md), and the start-u
 
 - Add crate `kernel` to the workspace: a binary for `x86_64-unknown-uefi`, `no_std`, `no_main`, with the `uefi` crate's entry point. It prints one line through the firmware console and returns.
 - Keep `cargo test` working at the workspace root. The kernel crate cannot build for the host, so either exclude it from the default members or gate it; choose the one that keeps both commands short and record the choice.
-- Run script `tools/scripts/run_kernel.py`: build, copy the `.efi` file to `target/esp/EFI/BOOT/BOOTX64.EFI`, start QEMU. A starting point for the command, not yet run on this machine:
+- Run script `tools/scripts/run_kernel.py`: build, copy the `.efi` file to `target/esp/EFI/BOOT/BOOTX64.EFI`, start QEMU. (AD1 later moved each run's boot files into its own `target/runs/<id>/esp`.) A starting point for the command, not yet run on this machine:
 
   ```sh
   qemu-system-x86_64 -m 2048 \

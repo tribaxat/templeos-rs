@@ -15,6 +15,8 @@ or "not reached"; then the throws and unbound kernel functions logged during the
 target/suite/, and target/suite/result.md holds the table. TOS_QEMU_ARGS defaults to "-accel whpx".
 target/suite/shots/chunk<k>/ holds a screen per closing point of each test (tos_suite.with_shots), to compare
 by eye with the reference run's shots when a phase closes.
+TOS_TREE names a read-only extracted tree, as for run_kernel.py. Run one suite at a time per checkout:
+target/suite/ (logs, image, shots) is shared, unlike the run directories of run_kernel.py.
 """
 import os
 import re
@@ -67,7 +69,8 @@ def results(names, log):
 
 
 def main():
-    parts = tos_suite.chunks()
+    tree = os.environ.get('TOS_TREE') or os.path.join(run_kernel.ROOT, 'extracted/TempleOS')
+    parts = tos_suite.chunks(tree=tree)
     picked = [int(a) for a in sys.argv[1:]] or range(len(parts))
     overlay = os.path.join(OUT, 'tree')
     os.makedirs(os.path.join(overlay, 'Tmp'), exist_ok=True)
@@ -77,9 +80,8 @@ def main():
         pauses.append(2 * text.count(b'TsShot;'))
         with open(os.path.join(overlay, f'Tmp/Suite{k}.HC'), 'wb') as f:
             f.write(text)
-    image = os.path.join(run_kernel.ROOT, 'target/esp/TempleOS.IMG')
-    os.makedirs(os.path.dirname(image), exist_ok=True)
-    dirs = [os.path.join(run_kernel.ROOT, d) for d in ('extracted/TempleOS', 'patches')] + [overlay]
+    image = os.path.join(OUT, 'TempleOS.IMG')   # its own image: the shared cache stays the plain one
+    dirs = [tree, os.path.join(run_kernel.ROOT, 'patches'), overlay]
     with open(image, 'wb') as f:   # 64 MB free: the disk tests of the suite write files
         f.write(mkimage.build_image([d for d in dirs if os.path.isdir(d)], 64))
     os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx')
@@ -91,7 +93,7 @@ def main():
             keys = f'\x14\x01#include "::/Tmp/Suite{k}.HC";\n'
             shots = os.path.join(OUT, f'shots/chunk{k}')
             os.makedirs(shots, exist_ok=True)
-            log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots)
+            log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots, image=image)
             with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
                 f.write(log)
             chunk_rows = results(names, log)
@@ -102,7 +104,7 @@ def main():
                     print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
             rows += chunk_rows
     finally:
-        os.remove(image)   # run_kernel.py rebuilds the plain image without the chunks
+        os.remove(image)   # each run keeps its own copy
     with open(os.path.join(OUT, 'result.md'), 'w') as f:
         f.write('| Test | Rust kernel | Notes |\n|---|---|---|\n')
         f.writelines(f'| {n} | {o} | {x} |\n' for n, o, x in rows)
