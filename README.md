@@ -14,7 +14,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - [docs/RustPort-Plan.md](docs/RustPort-Plan.md): plan to run TempleOS on UEFI-era x86-64 hardware with the kernel and compiler rewritten in Rust.
 - [docs/Implementation-Plan.md](docs/Implementation-Plan.md): the same plan broken into tasks with checkboxes.
 - [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md): planned modern desktop and UNIX-style tools, expanded host-assisted workflow, native agent integration, local application builds and recovery. Includes phases 9 to 13 and detailed tasks AD1 to AD21; these features are not yet implemented.
-- [docs/AD2-Guest-Events.md](docs/AD2-Guest-Events.md): bounded development serial events, structured readiness and host run-record schema, with linked VM validation evidence; final review and AD2 completion remain pending.
+- [docs/AD2-Guest-Events.md](docs/AD2-Guest-Events.md): bounded development serial events, structured readiness and host run-record schema, with linked VM validation evidence. AD2 is complete.
 - [docs/Track-D-Back-End.md](docs/Track-D-Back-End.md): detailed work plan for phase 2, the HolyC back end.
 - [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md): detailed work plan for phase 4, the original desktop under UEFI.
 - [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md): what is left of phase 4, in the order it should be done.
