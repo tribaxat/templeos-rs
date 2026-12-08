@@ -291,6 +291,10 @@ TOS_QEMU_ARGS="-accel whpx -m 1024" py -I tools/scripts/tos_suite.py <workdir>
 # logs, result.md, the table, and shots/chunk<k>/, a screen at each closing point of each test (tos_suite.py saves the
 # same under <workdir>/shots/ for comparison by eye, about 2 MB a screen). Up to about two hours; chunk numbers pick chunks (0-5, 6 is Titanium).
 py -I tools/scripts/test_kernel_suite.py [chunk ...]
+# New terminals spawned, sent text and keys, and ended in a loop, each wait with a deadline; a missed one logs the
+# terminal's flags and job queues (docs/G8-Terminal-Stall.md). --ref runs it on the reference machine, --exe the
+# TaskExe-before-keys case.
+py -I tools/scripts/test_terminal_stall.py [--ref] [--exe] [cycles]
 # The original ISO as a live CD, BIOS mode, with a window. It stops at "Install onto hard drive (y or n)?"
 "C:/Program Files/qemu/qemu-system-x86_64.exe" -m 2048 -cdrom TempleOS_v5-03.ISO -boot d
 ```
