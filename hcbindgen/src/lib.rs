@@ -3,7 +3,7 @@
 //! member offsets as the HolyC compiler lays them out (Compiler/PrsVar.HC:660-673).
 use holyc::exp::Val;
 use holyc::prs::Prs;
-use holyc::sym::{ClassId, Member, Sym, Syms, Ty};
+use holyc::sym::{ClassId, Link, Member, Sym, Syms, Ty};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -344,6 +344,13 @@ pub fn exports(root: &Path, names: &[&str]) -> Result<String, String> {
                 for (i, m) in f.members[..f.arg_cnt].iter().enumerate() {
                     let t = g.arg_ty(m);
                     args.push(match t.as_str() {
+                        // An `_extern` assembler function tests the whole slot (`_BEQU`,
+                        // KUtils.HC:95); a HolyC one reads its low byte. Without the
+                        // assembler's labels the parser records `_extern` as `UImport`, and
+                        // the kernel headers have no `_import` of their own.
+                        "bool" if matches!(f.link, Link::UExtern(_) | Link::UImport(_)) => {
+                            format!("a({i}) != 0")
+                        }
                         "bool" => format!("a({i}) as u8 != 0"),
                         "f64" => format!("f64::from_bits(a({i}) as u64)"),
                         _ if t.starts_with('[') => {

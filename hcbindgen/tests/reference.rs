@@ -90,3 +90,13 @@ fn kernel_exports_are_current() {
     let file = include_str!("../../kernel/src/exports.rs").replace("\r\n", "\n");
     assert!(code == file, "kernel/src/exports.rs is stale");
 }
+
+/// A `Bool` argument of an assembler function is tested in full, as `_BEQU` does
+/// (`Kernel/KUtils.HC:95`); one of a HolyC function by its low byte.
+#[test]
+fn bool_arguments_follow_the_callee() {
+    let Some(root) = root() else { return };
+    let code = hcbindgen::exports(&root, &["BEqu", "Kill"]).unwrap();
+    assert!(code.contains("a(1) as i64, a(2) != 0)"), "{code}");
+    assert!(code.contains("a(1) as u8 != 0"), "{code}");
+}

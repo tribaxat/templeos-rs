@@ -190,6 +190,172 @@ U0 TermStallExe(I64 cycles=4)
   TsLog("ts end cycles=%d fails=%d\n",cycles,ts_fail);
 }
 
+U0 TsText(U8 *who,U8 *src,I64 max)
+{//The last max bytes of src on one line: dollar signs as #, control bytes as |, so
+//the doc prints them as text.
+  U8 *st,*q;
+  I64 n=StrLen(src);
+  if (n>max) src+=n-max;
+  st=StrNew(src);
+  for (q=st;*q;q++)
+    if (*q==36) //the dollar sign; written as a literal it starts a DolDoc command
+      *q='#';
+    else if (*q<CH_SPACE)
+      *q='|';
+  TsLog("ts  %s %s\n",who,st);
+  Free(st);
+}
+
+U0 TsDoc(U8 *who,CTask *t)
+{//The terminal's document: its cursor and the text at its end.
+  CDoc *doc;
+  CDocEntry *e;
+  U8 *st;
+  if (!TaskValidate(t) || !(doc=t->put_doc)) {
+    TsLog("ts doc %s none\n",who);
+    return;
+  }
+  e=doc->cur_entry;
+  TsLog("ts doc %s flags=%X cur_col=%d cur_at_end=%d type=%d\n",who,
+	doc->flags,doc->cur_col,e==doc,e->type_u8);
+  if (e!=doc && e->de_flags&DOCEF_TAG && e->tag)
+    TsText("cur",e->tag,80);
+  st=DocSave(doc);
+  TsText("end",st,1200);
+  Free(st);
+}
+
+U0 TermBattle()
+{//DoBattleLines of Misc/OSTestSuite.HC with deadlines, and the terminal's
+//document dumped before and after DeathWait's Exit (issue #14).
+  CTask *t=TsUser(1);
+  I64 ms=5000;
+  TsLog("ts start battle\n");
+  XTalk(t,"#include \"::/Demo/Games/BattleLines\";\n");
+  while (!TaskValidate(t->popup_task) && ms>0) {
+    Sleep(10);
+    ms-=10;
+  }
+  if (!TaskValidate(t->popup_task))
+    TsDiag("popup",1,t);
+  else {
+    if (!TsIdle(t->popup_task,FALSE,5000))
+      TsDiag("popupidle",1,t);
+    PostMsg(t->popup_task,MSG_KEY_DOWN_UP,CH_SPACE,0);
+    ms=5000;
+    while (TaskValidate(t->popup_task) && ms>0) {
+      Sleep(10);
+      ms-=10;
+    }
+    if (TaskValidate(t->popup_task))
+      TsDiag("popupend",1,t);
+  }
+  MsSet(430,300,,TRUE);
+  InSetMs(10,530,400);
+  MsSet(,,,FALSE);
+  PostMsg(t,MSG_KEY_DOWN_UP,CH_SHIFT_ESC,0);
+  if (!TsIdle(t,TRUE,5000))
+    TsDiag("game",1,t);
+  TsDoc("before",t);
+  XTalk(t,"Exit;\n");
+  ms=5000;
+  while (TaskValidate(t) && ms>0) {
+    Sleep(10);
+    ms-=10;
+  }
+  if (TaskValidate(t)) {
+    TsDoc("after",t);
+    TsDiag("exit",1,t);
+    Kill(t,FALSE);
+  }
+  TsLog("ts end cycles=1 fails=%d\n",ts_fail);
+}
+
+Bool TsPost(CTask *t,I64 code,I64 a1,I64 a2,U8 *stage)
+{//PostMsgWait with a deadline.
+  PostMsg(t,code,a1,a2);
+  if (TsIdle(t,FALSE,5000))
+    return TRUE;
+  TsDiag(stage,1,t);
+  return FALSE;
+}
+
+//The clicks of DoLightTable; 5.03 refuses initialised local arrays.
+I64 ts_xs[11]={100,100,100,120,160,320,480,520,540,540,540},
+    ts_ys[11]={200,200,200,180,120,10,120,180,200,200,200};
+
+U0 TermLight()
+{//DoLightTable of Misc/OSTestSuite.HC:658 with deadlines and a mark per step.
+  CTask *t=TsUser(1);
+  I64 i;
+  TsLog("ts start light\n");
+  XTalk(t,"#include \"::/Demo/Graphics/LightTable\";\n\n");
+  if (!TsIdle(t,FALSE,10000))
+    TsDiag("light",1,t);
+  TsLog("ts mark started\n");
+  if (TsPost(t,MSG_KEY_DOWN_UP,'2',0,"key2") &&
+	TsPost(t,MSG_MS_L_DOWN,100,200,"ldown") &&
+	TsPost(t,MSG_MS_L_UP,640-100,200,"lup")) {
+    TsLog("ts mark line\n");
+    TsPost(t,MSG_KEY_DOWN_UP,'3',0,"key3");
+    for (i=0;i<11;i++)
+      if (!TsPost(t,MSG_MS_L_DOWN_UP,ts_xs[i],ts_ys[i],"click"))
+	break;
+    TsPost(t,MSG_MS_R_DOWN_UP,0,0,"rclick");
+    TsLog("ts mark spline\n");
+    TsPost(t,MSG_KEY_DOWN_UP,'4',0,"key4"); //OSTestSuite.HC:680-688
+    TsPost(t,MSG_MS_L_DOWN_UP,320,190,"fill");
+    TsLog("ts mark fill\n");
+    TsPost(t,MSG_KEY_DOWN_UP,'5',0,"key5");
+    TsPost(t,MSG_MS_L_DOWN,460,280,"raydown");
+    TsPost(t,MSG_MS_L_UP,500,220,"rayup");
+    TsLog("ts mark ray\n");
+    Sleep(1500);
+    TsPost(t,MSG_KEY_DOWN_UP,CH_ESC,0,"esc");
+    TsLog("ts mark esc\n");
+  }
+  TsEnd(1,t);
+  TsLog("ts end cycles=1 fails=%d\n",ts_fail);
+}
+
+U0 TermRev()
+{//The loop of Demo/RevFileDemo/Rev.HC with a cap, run in this task: the
+//line count must fall by one per pass. Then the suite's DoRevFile.
+  CDoc *doc_in=DocRead("::/Demo/RevFileDemo/DemoPoemBwd.DD.Z"),
+	*doc_out=DocNew("~/TsRev.DD.Z");
+  CDocEntry *e;
+  CTask *t;
+  I64 i=0,n0=QueCnt(doc_in),sel,cur_y;
+  TsLog("ts start rev entries=%d\n",n0);
+  DocTop(doc_in);
+  while (doc_in->head.next!=doc_in && i<1000) {
+    EdLineDown(doc_in,SC_CURSOR_DOWN|SCF_SHIFT);
+    sel=0; //entries EdLineDown selected, which ClipCut moves to the clip
+    for (e=doc_in->head.next;e!=doc_in;e=e->next)
+      if (e->type&DOCET_SEL) sel++;
+    cur_y=doc_in->cur_entry->y;
+    ClipCut(doc_in);
+    DocTop(doc_out);
+    ClipPaste(doc_out);
+    if (i<5 || !(i%50))
+      TsLog("ts mark pass=%d in=%d out=%d sel=%d clip=%d cur_y=%d\n",i,
+	    QueCnt(doc_in),QueCnt(doc_out),sel,QueCnt(sys_clip_doc),cur_y);
+    i++;
+  }
+  if (doc_in->head.next!=doc_in)
+    TsDiag("revloop",i,Fs);
+  TsLog("ts mark loop passes=%d\n",i);
+  DocDel(doc_in);
+  DocDel(doc_out);
+  //Then DoRevFile itself (Misc/OSTestSuite.HC:1336), with deadlines.
+  Del("~/DemoPoemFwd.DD*");
+  t=TsUser(1);
+  XTalk(t,"#include \"::/Demo/RevFileDemo/Rev\";"
+	"Type(\"~/DemoPoemFwd.DD.Z\");Sleep(750);\n");
+  TsEnd(1,t);
+  TsLog("ts end cycles=1 fails=%d\n",ts_fail);
+}
+
 U0 TermStall(I64 cycles=40)
 {
   I64 i;
