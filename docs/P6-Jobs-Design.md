@@ -95,7 +95,9 @@ The original compiler has no lock. Each task defines symbols in its own `Fs->has
 | `task_num` | `NUM_SPAWNED` is incremented without `lock` (`task.rs:29`, `:614-616`) | `lock xadd`. The original's `sys_num_spawned_tasks++` (`KTask.HC:197`) is not locked; this is a deliberate improvement with no visible difference |
 | Dying queue | Per core through `Gs` (`task.rs:1114-1145`). Its comment assumes one core | Already per core in the original. Only the comment's reasoning changes |
 | Heap | `klib::mem` takes the pool and heap lock bits. The kernel turns interrupts off around every call (`kernel/src/mem.rs:162-224`) | None. The same bits protect it across cores |
-| Compiler | `hc::STATE` is `Rc<UnsafeCell<..>>`, shared by every compilation (`kernel/src/hc.rs:12-28`, `:85-92`; `holyc/src/prs.rs:30`). It is safe now only because tasks switch inside generated code | A compiler lock (section 3.4) |
+| Compiler | `hc::STATE` is `Rc<UnsafeCell<..>>`, shared by every compilation (`kernel/src/hc.rs:12-28`, `:85-92`; `holyc/src/prs.rs:30`). `CmpCtrlNew` keeps a `Prs`, holding clones of those `Rc`s, in the `CCS` map after it returns to HolyC; `CmpCtrlDel` drops it later (`kernel/src/api/cmp.rs:30-35`, `:83-104`). It is safe now only because tasks switch inside generated code | A compiler lock taken per operation (section 3.4), plus the prerequisites of section 3.5 |
+| Compiler services | The back end owns one `Svc` (`holyc/src/run.rs:74`, `:123`). Service thunks for names the kernel does not export (`StreamPrint`, `Option`, `GetOption`, `MemberMetaData`, `MemberMetaFind`) get its address baked in (`run.rs:201-218`, `:268-300`). They mutate it from generated code, which runs outside any compiler operation: `streams` (`holyc/src/svc.rs:15-16`, `:537-547`), `opts`, `copies`, `lists`, `recs`, `published` and the `throw` hand-off that the thunk reads after the service returns (`svc.rs:12-30`, `run.rs:287-299`). `#exe{}` pushes and pops `svc.streams`, one stack shared by every task (`run.rs:489-505`). The original keeps the stream per task in `Fs->last_cc` (`Compiler/CMisc.HC:68-80`) | Unresolved prerequisite (section 3.5) |
+| `sys_focus_task` | Written from any core: `job_run_one` for `JOBf_FOCUS_MASTER` (`kernel/src/job.rs:353-358`, original `Job.HC:328-330`), `task_end` (`kernel/src/task.rs:998-1000`, original `KTask.HC:492-498`) and the debugger (`kernel/src/api/dbg.rs:663`, `:735-737`, original `KDbg.HC:550`, `:604`). Read by `Exit` (`kernel/src/api.rs:400`), key delivery (`kernel/src/kbd.rs:321`), `<CTRL-ALT>` handling (`task.rs:1039`, `:1080`) and `PutKey` (original `KeyDev.HC:7`, `:38`) | The protocol of section 3.6 |
 | `lock{}` | No `LOCK` prefix is emitted (`holyc/src/codegen.rs:1866-1869`, marked as a shortcut for phase 6) | Emit `LOCK` on the read-modify-write instructions of the body, as `ICf_LOCK` does. This is a change to the compiler back end and needs the `diff` gate |
 | Serial log | `serial.rs` has no lock (`kernel/src/serial.rs:45`), so lines from two cores interleave | A spin lock for each line. Fault handlers keep the lock-free path |
 | Task stacks (I37) | Page-aligned heap blocks. The page tables do not change | None. No TLB shootdown is needed while the page tables stay fixed after boot |
@@ -123,21 +125,50 @@ A Rust function that follows `CoreAPSethTask` line by line and reuses `job::job_
 
 ### 3.4 The compiler lock
 
-Two cores must not use `hc::STATE` at the same time. That would race on the non-atomic `Rc` counts and on the `UnsafeCell` contents. The lock restores the guarantee that one core already gives: between two calls into generated code, only one flow of control touches the compiler state.
+Two cores must not use the shared compiler state at the same time. That state is `hc::STATE`, the `CCS` map, and the `Rc` counts of every `Prs`. Sharing it would race on the non-atomic `Rc` counts and on the `UnsafeCell` contents. A lock is necessary, but it is **not sufficient** on its own. Generated code also mutates shared compiler state through the service thunks. Section 3.5 lists what must be settled before a second core compiles.
 
-- A lock with an owner (`*mut CTask`) and a depth, in `kernel/src/hc.rs`. If the owner is `Fs`, the call only increments the depth, because compilation nests through `#exe`, `ExePutS` and `Cmp`. Any other caller waits with `Yield`, never with interrupts off, because the owner may be a task on the same core.
-- `hc.rs` acquires it before `prs()` clones the `Rc`s and holds it until the `Prs` is dropped.
-- It is released around every call into generated code: `hc::call` and the callers of `task::call` that run compiled code, such as `#exe` blocks and statement execution. The depth is saved and restored around the call, so code that compiles while it runs (`ExePrint` inside `#exe`) takes the lock afresh.
-- It must be released before any throw raised while it is held, such as `compile_error` or `unbound`. A throw drops Rust frames without running destructors (I15), so a guard type cannot do this. Every `Err` path calls `release` before it throws. A `Prs` that a throw leaks while the lock is released only leaks memory, as it does today.
-- Every user of `hc::state()`, `hc::prs()` and `hc::uasm()` (only reads after `init`) is audited, together with the HolyC-callable lexer in `kernel/src/api/cmp.rs`.
+**Lock lifetime is one compiler operation, not the life of a parser.** A `Prs` can outlive any single kernel call. `CmpCtrlNew` keeps it in `CCS` and returns a `CCmpCtrl` to HolyC. The task may then yield, run for a long time or die before `CmpCtrlDel` drops the parser. The lock is therefore never held between kernel calls.
 
-The holyc crate is not changed: the lock is the kernel's host interface. A rejected alternative is to compile only on core 0. It would run `Cmp("Compiler")` from `LoadTest` in another task's context and change `Fs`-dependent behaviour.
+- **The lock.** It lives in `kernel/src/hc.rs` and has an owner (`*mut CTask`) and a depth. If the owner is `Fs`, acquiring only increments the depth. Any other caller waits with `Yield`, never with interrupts off, because the owner may be a task on the same core.
+- **What counts as an operation.** One entry from HolyC or from the kernel into the compiler, from its start to its return: an `ExePutS`, `ExePrint` or `#include` step, `CmpCtrlNew`, `CmpCtrlDel`, each `Lex*` and `LexExpression*` call of `kernel/src/api/cmp.rs`, `Cmp`, a `JOBT_EXE_STR` job, and each compiler service a thunk enters (section 3.5). Every clone and drop of the `Rc`s happens inside an operation. This covers `prs()`, `drop(p)` in `CmpCtrlNew`'s error path and the `CCS` remove in `CmpCtrlDel`. So does every lookup, insert and remove in the `CCS` map. A `Prs` stored in `CCS` holds `Rc` clones but no lock.
+- **Release points inside an operation.** The lock is released around every call into generated code (`hc::call`, the `task::call` uses that run compiled code, `#exe` statements, `run_expr`). It is also released around every host callback that can yield or run HolyC: the `more` callback that `CCF_PMT` installs (`cmp.rs:98-99`, which reaches `cmd_line_pmt` and `GetStr`), and any later callback of the same kind. The depth is saved before the release and restored after it, so nested compilation (`ExePrint` inside `#exe`, `Cmp` inside a job) acquires the lock again. Invariant: **while generated code or a yielding callback runs, its task owns no compiler lock.**
+- **Leaving without a return.** A throw drops the Rust frames between it and the catch without running destructors (I15). No guard type or destructor releases the lock on that path, and this design relies on none. Instead, three rules apply:
+  1. A throw raised by Rust code inside an operation (`compile_error`, `unbound`, a `'Compiler'` throw in `cmp.rs`) calls `release_all` first. This drops the owner and the depth.
+  2. As a backstop, `task::throw` releases a lock that `Fs` owns, and logs it as a missed release, before it walks the `CExcept` chain.
+  3. A catch inside an operation, such as a Rust `tried` around generated code, re-acquires the lock with the saved depth before it touches compiler state again.
 
-### 3.5 Cancellation
+  By the invariant, a throw from generated code is raised while the task owns no lock. So a catch anywhere outside an operation finds the lock free.
+- **Cancellation.** A task can be ended while it owns the lock. A timer tick lands on `restore_rsi_task`, which ends a task flagged `TASKf_KILL_TASK` (`task.rs:165-167`). `<CTRL-ALT-C>` redirects a task to `Break`. In both cases the task may be inside Rust compiler code with interrupts on. `task_end` therefore releases a lock the dying task owns and logs it. Ending a task in the middle of an operation can leave the shared compiler state half-updated. That is already possible on one core today. Whether such a state is safe to compile on afterwards is unsettled (section 3.5, item 4). A `Prs` left in `CCS` by a dead task holds `Rc` clones and memory, which leak. They hold no lock.
+
+The rejected alternative is to compile only on core 0. It would run `Cmp("Compiler")` from `LoadTest` in another task's context and change `Fs`-dependent behaviour.
+
+### 3.5 Unresolved prerequisites for compiling on a second core
+
+The following must be designed, implemented and tested before step 3 lets an AP compile or run code that calls a compiler service. Each changes the holyc crate or its `Host` interface, so this document does not claim the holyc crate stays unchanged.
+
+1. **Shared service state.** The `Svc` services mutate one shared `Svc` from generated code, outside any operation (section 2). Every `FUNS` service the kernel does not shadow must run as a compiler operation: it takes the lock on entry and releases it before it returns or throws. This needs a hook from `Svc` or the thunk into the kernel's lock, through `Host` or a service wrapper in `kernel/src/hc.rs`. Undecided.
+2. **The `throw` hand-off.** A service stores an exception in `Svc::throw`, and the thunk reads and clears it after the service returns (`run.rs:287-299`). Under the lock alone, another core's service can overwrite it in between. The hand-off must happen inside the operation or move to per-task storage. Undecided.
+3. **The `#exe{}` stream context.** `svc.streams` is one stack for every task. Two overlapping `#exe{}` blocks, in tasks on two cores or in two tasks on one core whose `#exe` code yields, put `StreamPrint` text into each other's blocks. They can also pop each other's buffers. The original keeps the stream per compilation in `Fs->last_cc` (`Compiler/CMisc.HC:68-80`). The stream stack must become per task or per `Prs`, and be found from `Fs` when the service runs. This is a behaviour fix and needs reference evidence (probe P7).
+4. **Generated-code thunks.** Every thunk the back end makes must be audited: service thunks, kernel thunks whose kernel function reaches `hc::state()`, `hc::prs()`, `CCS` or the symbol mirror (`HashFind`, `Define*`, `ExePrint`, the `Lex*` family), late binding through `bind` and `slot` (`run.rs:201-266`), and the mirrored hash tables. Each one is classified as an operation, a lock-free read, or a single aligned store that is safe across cores. The audit also decides whether a compile that follows a task killed mid-operation is accepted, or whether the kill must be deferred until the operation ends.
+
+### 3.6 `sys_focus_task` across cores
+
+`sys_focus_task` is not a core-0-only variable. A Seth or servant task on an AP writes it when it finishes a `JOBf_FOCUS_MASTER` job (`Job.HC:328-330`). `TaskEnd` on the dying task's own core reads it and clears it (`KTask.HC:492-498`). The debugger writes it (`KDbg.HC:550`, `:604`). Readers include `PutKey` on any core (`KeyDev.HC:7`, `:38`) and `Exit` (`KTask.HC:3`). Core 0 reads it for key delivery and `<CTRL-ALT>` handling. This is supported compatibility behaviour and stays.
+
+The protocol:
+
+- Every write is one aligned 8-byte store. On x86-64 that is atomic, so a reader sees either the old pointer or the new one.
+- Every reader loads it once into a local and calls `TaskValidate` on the local before it dereferences it. Readers on core 0 already do so in the original's paths that dereference it.
+- `TaskEnd`'s clear becomes a compare-and-exchange from the dying task to NULL. The original's plain read and write (`KTask.HC:492-495`) can wipe out a focus change that another core made in between. Using a compare-and-exchange removes only that lost update.
+- Pointer lifetime: `TaskEnd` zeroes `task_signature` (`KTask.HC:501`), and the record is freed only after `DYING_JIFFIES` (`KTask.HC:519`, `:528-545`). So a stale pointer fails `TaskValidate` until the memory is reused. After reuse it may validate as a different task, as it can in the original.
+
+Whether the compare-and-exchange and the read-once rule change anything visible to HolyC code is unsettled. It is a compatibility prerequisite for step 5 and is checked by probe P8 before the step is accepted.
+
+### 3.7 Cancellation
 
 `Kill` follows `KTask.HC:61-70` for every core. Ending a task stays on its own core. `JobQue` and `TaskExe` revalidate their target under its lock, as the original does. Jobs still waiting when their Seth or servant task ends are deleted by `TaskEnd` (already in `job.rs` and `task.rs`). A job that is running cannot be cancelled, in the original or here.
 
-### 3.6 Crashes and halts
+### 3.8 Crashes and halts
 
 A fault or debugger entry on an AP goes through the `mp_crash` path. Core 0's `I_MP_CRASH` handler prints the CPU, task and RIP and panics. `Reboot` and a panic on core 0 call `MPHalt` (an NMI to every other core, with the NMI gate halting) before they reset or stop.
 
@@ -146,10 +177,10 @@ A fault or debugger entry on an AP goes through the `mp_crash` path. Core 0's `I
 Each step boots and passes the existing gates before the next one starts. Steps 1 and 2 still behave the same with one core.
 
 1. `CCPU` array, `cpu_structs` pointing at element 0, `Kill` looping over the Seth tasks, `task_num` with `lock`, a serial lock, `<CTRL-ALT>` keys on core 0 only. These change nothing when `mp_cnt==1`.
-2. The compiler lock (section 3.4), and `LOCK` prefixes for `lock{}` with a differential program. Both are needed before any second core compiles or runs `lock{}`.
+2. Settle and implement the prerequisites of section 3.5. Then add the per-operation compiler lock of section 3.4, and `LOCK` prefixes for `lock{}` with a differential program. All of these are needed before any second core compiles, calls a compiler service or runs `lock{}`. Prerequisite 3, the per-task `#exe{}` stream, also fixes the one-core overlap and is accepted on one core first, against probe P7. Until all of step 2 is accepted, step 3 starts the Seth tasks but runs no compiler operation on an AP.
 3. *(Needs #19 merged.)* The handover from #19: Seth and idle tasks for each AP, the Seth loop, `mp_cnt` and `RLf_MP`.
 4. ICR functions, the `I_WAKE` gate, `MPInt`, `MPIntAll`, `MPNMInt` and `MPHalt`, tick forwarding with `SEMA_SYS_TIMER`.
-5. `JobQue` targeting other cores, `SpawnQue` and `Spawn(target_cpu)`.
+5. `JobQue` targeting other cores, `SpawnQue` and `Spawn(target_cpu)`, and the `sys_focus_task` protocol of section 3.6 once probe P8 has settled it.
 6. The AP crash path, `MPHalt` in `Reboot` and `Panic`.
 7. Demos and suite entries (section 6), then documentation.
 
@@ -173,21 +204,29 @@ Multicore evidence. Each item is recorded as a `target/runs/<id>/run.json` entry
 
 1. Boot with `-smp 2` and `-smp 4` (WHPX). The log shows one `Seth Task CPU0n` for each AP, `mp_cnt` equal to the `-smp` count, and `TASKf_AWAITING_MSG` on each Seth task before the desktop appears.
 2. A `TOS_TEST_HC` program (to be added under `tools/scripts/`) prints `JobQue(&F,i,i,0)` results with `Gs->num` for every core, the `'MultCore'` throw for `target_cpu=mp_cnt`, the result 0 and `catch_except` for a job that throws, `Kill` returning FALSE for each Seth task, a task spawned on core 1 being killed from core 0 with `wait` (and freed later), `Sleep(100)` completing on core 1 (tick forwarding), and `cpu_structs[i].total_jiffies` increasing on each core. Its expected lines come from the same program on the reference machine (`tos_ref.py run`, with `TOS_QEMU_ARGS="-accel whpx -smp 4"`), except for lines that depend on time.
-3. `Demo/MultiCore/Lock.HC`: the locked count equals `CNT*2`, and the unlocked count is smaller (on the reference as well). `MPAdd`, `Primes`, `Palindrome`, `MPRadix`, `MPPrint`, `Interrupts` (sound on and off through `MPInt(I_USER,1)`; the log shows the speaker calls) and `CPURep` run without throws.
+3. `Demo/MultiCore/Lock.HC`: the locked count equals `CNT*2`. The unlocked count depends on timing; it is usually smaller, but it is recorded rather than used as an oracle. `MPAdd`, `Primes`, `Palindrome`, `MPRadix`, `MPPrint`, `Interrupts` (sound on and off through `MPInt(I_USER,1)`; the log shows the speaker calls) and `CPURep` run without throws.
 4. `LoadTest.HC` for at least 60 seconds with `Cmp("Compiler")` on core 1 while Adam logs, followed by a clean shutdown (`app_done_ack` reaches 0). After it, `HeapChk` and a compile on core 0 still pass. This is the stress test for the compiler lock and heap locks.
 5. `test_kernel_suite.py` on chunk 6 and the chunk that holds IDs 29 to 33 and 162, under `-smp 4`. These entries move from "Skipped on one core" to "Ran" by the classification contract of `docs/G8-Baseline-Preparation.md`, with screens compared against `tos_suite.py` run with the same `-smp`.
 6. The crash path: a `TOS_TEST_HC` program that divides by zero in a job on core 1. The log shows `MP Crash CPU01` and a panic on core 0.
 7. `Reboot` from the desktop with `-smp 4` resets cleanly, which shows that `MPHalt` worked.
+8. Compiler lifetime cases, in a `TOS_TEST_HC` program on core 0 and in jobs on core 1. Each case ends by compiling and running a fresh statement on **both** cores, which must succeed and print its sentinel. This shows that no lock or shared state was left behind.
+   - `CmpCtrlNew` in a task, then `Yield` and `Sleep(100)` while another core compiles, then `Lex` and `CmpCtrlDel`.
+   - `CmpCtrlNew` in a task on core 1 that is then killed from core 0 before `CmpCtrlDel`.
+   - A compile error caught with `try`/`catch` (an `ExePrint` of bad text), followed by a good compile in the same task and on the other core.
+   - A throw from generated code inside `#exe{}`, caught outside, followed by a compile.
+   - A task killed while it runs a long compile (`Cmp` of a large file), with the outcome recorded as section 3.5 item 4 decides.
+9. Overlapping `#exe{}` and `StreamPrint`. Two tasks, on two cores and also on one core, each compile a `#exe{}` block that calls `StreamPrint` with its own sentinel. The block yields (`Sleep`) between two `StreamPrint` calls, while the other task compiles its own block. Each compiled result must contain only its own sentinels, in order. This runs alongside a concurrent `Cmp` on a third task. It also covers `Option` and `GetOption` set in one task and read in the other, whose expected values come from probe P7.
+10. `JOBf_FOCUS_MASTER` jobs run on core 1 while core 0 changes focus and the master task is killed. `sys_focus_task` ends as a valid task or NULL, never a freed record, with values compared against probe P8.
 
 ## 7. Risks
 
-- **R1 Compiler state.** Concurrent compiles corrupt the symbol table or the code heap's slots. Section 3.4. Every path that leaves while the lock is held must release it; an overlooked throw causes a deadlock that shows as a hung compile. Test: LoadTest (item 4), and a debug assertion that the owner is `Fs` in `state()`.
+- **R1 Compiler state.** Concurrent compiles corrupt the symbol table, the code heap's slots, the `CCS` map or the `Svc` state. The per-operation lock (section 3.4) covers only kernel entries. The service thunks, the `throw` hand-off and the `#exe{}` streams stay unsafe until the prerequisites of section 3.5 are settled. A missed release on a throw or kill shows as a hung compile; `task::throw` and `task_end` release and log it as a backstop. Tests: validation items 4, 8 and 9, and a debug assertion in `state()` and `ccs()` that the owner is `Fs`.
 - **R2 Code patched at run time.** If the back end patches thunks or slots after placing them (late binding, I17 and I18), a core running through a slot while another writes it needs the write to be one aligned 8-byte store. This must be checked in `holyc/src/run.rs` before step 3.
 - **R3 Heap.** The heap is already locked by its bits. However, `mem::must` and the Rust allocator run with interrupts off while spinning, so a core that holds a heap lock for a long time stalls the others. This is acceptable; it is the original's behaviour.
-- **R4 Task state.** `TaskEnd`, `Kill` and the scheduler read and write `task_flags` across cores only with `LBts` and `LBtr` (atomic). Plain writes of other `CTask` fields from another core (`wake_jiffy` in `ctrl_alt`, `sys_focus_task`) stay on core 0 because the `<CTRL-ALT>` keys run only there.
+- **R4 Task state.** `TaskEnd`, `Kill` and the scheduler read and write `task_flags` across cores only with `LBts` and `LBtr` (atomic). `wake_jiffy` and `rip` writes in `ctrl_alt` stay on core 0 because the `<CTRL-ALT>` keys run only there. `sys_focus_task`, by contrast, is written and read on every core (`Job.HC:328-330`, `KTask.HC:492-498`, `KeyDev.HC:7`). It follows the protocol of section 3.6, and whether that protocol is invisible to HolyC code is unsettled until probe P8.
 - **R5 Lost wake-ups.** The Seth loop must set `TASKf_AWAITING_MSG` while the lock is held. The tick forwarded every millisecond is the backstop for any missed `I_WAKE`.
 - **R6 The original's servant window.** `SrvTaskCont` sets `TASKf_AWAITING_MSG` after it releases the lock (`KTask.HC:374-378`). A servant on an AP can miss a job until the next message. Keep the original's order unless the reference machine shows a difference (probe P5).
-- **R7 Debugger and profiler.** I34 runs the debugger on the faulting task's stack. On an AP, the original goes to the crash path instead (section 3.6). Profiler hooks (`profiler_timer_irq`) are per core and keep working.
+- **R7 Debugger and profiler.** I34 runs the debugger on the faulting task's stack. On an AP, the original goes to the crash path instead (section 3.8). Profiler hooks (`profiler_timer_irq`) are per core and keep working.
 - **R8 TCG.** The TCG gates already fail on `main` (memory note `tcg-gates-time-out`). The multicore gates run under WHPX only, and a TCG failure is not blamed on this work without a rerun on clean `main`.
 - **R9 The original's own races.** The reference itself can produce lost updates (`Lock.HC`'s unlocked count) and output that depends on timing (`MPPrint`). The expected outputs keep only facts that do not depend on timing.
 
@@ -201,13 +240,15 @@ These are to be added under `tools/scripts/probes/` and run with `tos_ref.py run
 - **P4 `TickRef.HC`**: `Sleep(100)` measured on core 1 in jiffies and HPET ticks, and the growth of `total_jiffies` on each core over one second.
 - **P5 `SrvRef.HC`**: a `SrvCmdLine` task spawned on core 1 and fed with `TaskExe` in a tight loop, counting jobs that are delayed beyond one tick (R6).
 - **P6 `MPIntRef.HC`**: `MPInt` to `cpu>=mp_cnt` before and after `RLf_MP` (before is only reachable at boot, so this records only the after case), and `MPIntAll` with a counting `I_USER` handler.
+- **P7 `ExeStreamRef.HC`**: two tasks, on one core and on two cores, each compile a `#exe{}` block that calls `StreamPrint` with its own sentinel and `Sleep`s in between. Records where each sentinel lands. Also records `Option` and `GetOption` values set in one task and read in the other. This settles section 3.5 item 3 and the expected output of validation item 9.
+- **P8 `FocusRef.HC`**: `JOBf_FOCUS_MASTER` jobs on core 1 against focus changes on core 0, and a master killed while its job runs. Records `sys_focus_task` and `TaskValidate` on it after each step. This settles section 3.6.
 
 ## 9. Shared documents to update at integration
 
 These files are not changed in this slice:
 
 - `docs/Implementation-Plan.md`, phase 6: split it into the steps of section 4 and link this document.
-- `docs/RustPort-Plan.md`: phase 6's done-when condition (`Demo/MultiCore/*` run, plus suite IDs 29 to 33 and 162). Section 10 gets new choices: tick forwarding by IPI rather than a timer on each core, the compiler lock, and a locked `task_num`.
+- `docs/RustPort-Plan.md`: phase 6's done-when condition (`Demo/MultiCore/*` run, plus suite IDs 29 to 33 and 162). Section 10 gets new choices: tick forwarding by IPI rather than a timer on each core, the per-operation compiler lock with the settled answers to section 3.5, the `sys_focus_task` protocol, and a locked `task_num`.
 - `CLAUDE.md`: Status and Commands (the `-smp` gate runs and the new test program), and `Layout` if a script is added.
 - `docs/reverse-engineering/03-Kernel.md:125-128`: the `Kill` and `TaskEnd` rules for each core, the servant window and the crash path from section 1.
 - `docs/Track-F-TempleOS-On-UEFI.md:95` and `docs/Track-G-Tools.md:35`: the one-core notes, once they are no longer true.
