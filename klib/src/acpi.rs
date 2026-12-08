@@ -285,9 +285,11 @@ pub type SlpTyp = (u8, u8);
 
 /// Finds `Name (_S5_, Package () {a, b, ...})` in the AML of a DSDT or SSDT `t` by a
 /// bounded scan of its bytes, not by running the AML: an `_S5_` that a method computes or
-/// that sits behind an `If` is taken as written. `Ok(None)` when the table has no `_S5_`.
+/// that sits behind an `If` is taken as written. `Ok(None)` when the table has no `_S5_`;
+/// a malformed candidate is an error only if no later one is well formed.
 pub fn s5(t: &[u8]) -> Result<Option<SlpTyp>, &'static str> {
     let body = t.get(HEADER..).unwrap_or(&[]);
+    let mut res = Ok(None);
     for at in 0..body.len().saturating_sub(4) {
         if body[at..at + 4] != *b"_S5_" {
             continue;
@@ -296,10 +298,13 @@ pub fn s5(t: &[u8]) -> Result<Option<SlpTyp>, &'static str> {
         let named = body.get(at.wrapping_sub(1)) == Some(&0x08)
             || body.get(at.wrapping_sub(2)..at) == Some(&[0x08, b'\\']);
         if named && body.get(at + 4) == Some(&0x12) {
-            return s5_package(body, at + 5).map(Some);
+            match s5_package(body, at + 5) {
+                Ok(s) => return Ok(Some(s)),
+                Err(why) => res = Err(why),
+            }
         }
     }
-    Ok(None)
+    res
 }
 
 /// The package whose PkgLength starts at `at`.
@@ -627,6 +632,10 @@ mod tests {
         // A reference to \_S5_ that is not its definition, then no definition.
         assert_eq!(aml(&[0x70, b'\\', b'_', b'S', b'5', b'_', 0x60]), Ok(None));
         assert_eq!(aml(&[]), Ok(None));
+        // A false match in data before the real definition is skipped.
+        let mut t = vec![0x08, b'_', b'S', b'5', b'_', 0x12, 0x03, 0x01, 0x60];
+        t.extend(qemu);
+        assert_eq!(aml(&t), Ok(Some((0, 0))));
         assert_eq!(s5(&[]), Ok(None));
         // Unsupported or broken definitions fail.
         for bad in [

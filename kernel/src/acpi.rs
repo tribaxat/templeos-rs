@@ -36,7 +36,7 @@ fn table(addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
 pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
     let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;
     let (mut madt, mut hpet, mut mcfg, mut fadt) = (None, Err("no HPET table"), None, None);
-    let mut ssdt_s5 = Ok(None);
+    let mut ssdt_s5 = Err("no _S5_ in the DSDT or an SSDT");
     let root_table = table(root.addr, top)?;
     if root_table[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" }) {
         return Err("ACPI root table has the wrong signature");
@@ -49,7 +49,11 @@ pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
             b"HPET" => hpet = acpi::hpet(t),
             b"MCFG" => mcfg = acpi::mcfg(t),
             b"FACP" => fadt = Some(acpi::fadt(t)),
-            b"SSDT" if matches!(ssdt_s5, Ok(None)) => ssdt_s5 = acpi::s5(t),
+            b"SSDT" if ssdt_s5.is_err() => {
+                if let Some(s) = acpi::s5(t).transpose() {
+                    ssdt_s5 = s;
+                }
+            }
             _ => {}
         }
     }
@@ -77,8 +81,8 @@ static mut POWER: Power = Power {
     s5: Err(NO_FADT),
 };
 
-/// The S5 sleep types come from the DSDT, else from the first SSDT that defines `_S5_`.
-fn power_init(fadt: Option<Fadt>, ssdt_s5: Result<Option<SlpTyp>, &'static str>, top: u64) {
+/// The S5 sleep types come from the DSDT, else from the first SSDT with a usable `_S5_`.
+fn power_init(fadt: Option<Fadt>, ssdt_s5: Result<SlpTyp, &'static str>, top: u64) {
     let Some(f) = fadt else { return };
     let dsdt_s5 = match f.dsdt {
         0 => Ok(None),
@@ -89,8 +93,8 @@ fn power_init(fadt: Option<Fadt>, ssdt_s5: Result<Option<SlpTyp>, &'static str>,
     };
     let s5 = match dsdt_s5 {
         Ok(Some(s)) => Ok(s),
-        Ok(None) => ssdt_s5.and_then(|s| s.ok_or("no _S5_ in the DSDT or an SSDT")),
-        Err(why) => Err(why),
+        Ok(None) => ssdt_s5,
+        Err(why) => ssdt_s5.map_err(|_| why),
     };
     let reset = f.reset.and_then(|r| match r.space {
         0 if r.addr >= top => Err("reset register lies outside the mapped memory"),
@@ -158,6 +162,10 @@ pub fn power_off() -> Result<core::convert::Infallible, &'static str> {
     let p = power();
     let (a, b) = p.pm1_cnt?;
     let (typ_a, typ_b) = p.s5?;
+    // SAFETY: reading the PM1a control register the FADT names has no side effects.
+    if unsafe { Port::<u16>::new(a).read() } & 1 == 0 {
+        return Err("ACPI mode is off: SCI_EN is clear in PM1a control");
+    }
     log!("power off: S5 through PM1 control {a:#x} {b:#x}, SLP_TYP {typ_a} {typ_b}");
     interrupts::without_interrupts(|| {
         for (port, typ) in [(a, typ_a), (b, typ_b)] {
