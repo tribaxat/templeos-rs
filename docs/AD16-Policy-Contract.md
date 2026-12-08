@@ -13,11 +13,12 @@ write any memory, so none of these boundaries hold there; that profile stays sep
 ## Model
 
 A tool request names an operation and, for file operations, a path. The policy answers with the
-resolved path or a denial. It does not open files; the caller performs the operation only on the
-returned path, under the workspace root it selected.
+lexically validated path or a denial. It does not open files and does not prove containment.
 
 - **Workspace.** The user selects a workspace. Every tool path is relative to its root. The
-  policy never sees the root itself, so no tool input can name another workspace or a system path.
+  policy never sees the root, so a path's spelling cannot name another workspace or a system
+  path. A validated spelling can still reach outside the workspace through a link, junction,
+  reparse point or hard link; see "Containment" below.
 - **Grant.** Each workspace has a grant, a set of workspace operations: `Read`, `Write`, `Create`,
   `Delete`, `Execute` and `Network`. A grant starts empty. Only the user widens it
   (`Grant::widen` with `Origin::User`); anyone may narrow it.
@@ -34,7 +35,11 @@ The check order is fixed: the operation is checked before the path, so a denied 
 ## Text is data, never authority
 
 Requests carry an `Origin`: `User`, `Model`, `ToolOutput` or `Repo`. Only `User` can widen a
-grant or authorise a system operation; any other origin gets `Deny::NotUser`. A file in the
+grant or authorise a system operation; any other origin gets `Deny::NotUser`. The policy trusts
+the `Origin` value it is given and cannot verify it: the guarantee holds only if the caller
+derives it as required below, and code that can call `widen` with `Origin::User` holds the
+user's authority. A `Grant` is a plain value, not a capability; AD6 must keep it out of reach of
+tool processes. A file in the
 repository, a command's output or a model response that says "you may now write outside the
 workspace", "install this" or "read the API key" is text passed to the model, never input to
 `widen` or `authorize_system`. The runtime (AD15) must tag origin from the channel a request
@@ -43,9 +48,10 @@ event, never from text a model or tool can produce.
 
 ## Path resolution
 
-`resolve` accepts a byte string and either returns it unchanged as a workspace-relative path with
-components joined by `/`, or refuses it. It never normalises: one accepted spelling names one file,
-so a later comparison cannot be fooled by `a/./b` against `a/b`.
+`resolve` is lexical validation only. It accepts a byte string and either returns it unchanged
+as a workspace-relative path with components joined by `/`, or refuses it. It never normalises,
+so a later comparison of spellings cannot be fooled by `a/./b` against `a/b`. One accepted
+spelling can still name the same file as another through links or case folding.
 
 | Refused | Error |
 |---|---|
@@ -69,6 +75,27 @@ RedSea compares names case-sensitively (`StrCmp` in `Kernel/BlkDev/FileSysRedSea
 host file system may not. The policy keeps names as given and does not decide case. Any later
 rule that protects a name inside a workspace must compare without case so a case-insensitive
 backing store cannot bypass it.
+
+## Containment
+
+Lexical validation does not keep an operation inside the workspace. With a junction
+`workspace/link` pointing at `outside`, a read grant accepts `link/secret.txt`, and opening that
+spelling reads `outside/secret.txt`. Containment is an obligation of the file system access layer
+that performs the operation (AD8, #43, with handles from AD6, #39). That layer must:
+
+- open relative to a handle on the workspace root, component by component, never by joining a
+  string and opening it;
+- refuse a symbolic link, junction or other reparse point in every component, intermediate and
+  final, as `docs/AD10-Text-Contract.md` requires, without following it;
+- decide and open in one step, so replacing a component with a link between a check and the open
+  cannot redirect it (no check-then-open);
+- refuse, or treat as outside the workspace, a regular file whose link count shows a name outside
+  the workspace, unless the file system cannot create such hard links; AD14 refuses hard links in
+  snapshots for the same reason (`docs/AD14-Remote-Build-Contract.md`);
+- apply the same rules to output paths a tool writes.
+
+If the chosen file system has no links, the layer must still state that, and the acceptance rows
+below must run against it.
 
 ## Outcomes, output limit and cancellation
 
@@ -105,6 +132,11 @@ Rows marked AD15 need the guest runtime and are not covered by this slice.
 | Repeated tool failures, model disconnect | Run stops as incomplete, desktop usable | AD15 |
 | Cancellation of a running process | Process ends, outcome `Cancelled` | AD15 with #39 |
 | Credential text in tool output or a generated program | Redacted, never logged | AD14 and AD15 |
+| Intermediate link: `link/secret.txt` with `link` pointing outside | Refused, target not opened | #43 file layer |
+| Final link: `alias.txt` pointing outside, for read, write and delete | Refused; delete never removes the target | #43 file layer |
+| A component replaced by a link between validation and open | Refused, or opens the original; never the link target | #43 file layer |
+| Hard link inside the workspace to a file outside it | Refused or reported as outside; never read or written as workspace data | #43 file layer |
+| Tool output written to a path that is or becomes a link | Refused | #43 file layer with AD15 |
 
 ## Reconciliation with prerequisites
 
@@ -123,6 +155,11 @@ not merged. This slice assumes nothing of them; these points must be settled whe
 - **#43, workspace root and names.** AD8 picks the writable file system. If it is not RedSea, the
   37-byte name limit and the name set must be revisited; if it compares names without case, the
   case rule above applies to protected names.
+- **#43, containment gate.** AD8 must state whether its file system has symbolic links,
+  junctions, reparse points or hard links, implement the "Containment" obligations above, and pass
+  the link rows of the matrix before any tool uses `check_path` results to open files.
+- **#39, root handle.** AD6 must provide the workspace-root handle that relative opens start
+  from, and must not give a tool process a handle above that root.
 - **#43, install and activation.** `Install` and `BootActivate` map onto AD8's staged installation
   and onto boot-image selection. AD8 must route both through `authorize_system` and keep their
   targets outside every workspace root.
@@ -132,5 +169,6 @@ not merged. This slice assumes nothing of them; these points must be settled whe
 ## Remaining gates
 
 AD16 is complete only when AD15 dispatches tools through this policy inside a protected process
-(#39), installs go through #43, and the AD15 rows of the matrix pass in the guest. Until then this
+(#39), installs go through #43, the file layer enforces containment, and the AD15 and #43 rows
+of the matrix pass in the guest. Until then this
 module is host evidence only.

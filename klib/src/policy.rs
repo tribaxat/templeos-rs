@@ -32,9 +32,9 @@ pub enum PathError {
     BadName,
 }
 
-/// Resolve a path the tool names inside its workspace. The result is the same path with
-/// components joined by `/`, relative to the workspace root. Nothing is normalised: an
-/// input that needs normalising is refused, so one accepted spelling names one file.
+/// Validate the spelling of a workspace-relative path; lexical only. The result is the same
+/// path. Nothing is normalised: an input that needs normalising is refused. It does not
+/// prove containment: links, reparse points and hard links are the file system layer's job.
 pub fn resolve(path: &[u8]) -> Result<String, PathError> {
     if path.is_empty() {
         return Err(PathError::Empty);
@@ -177,7 +177,7 @@ impl Grant {
         }
     }
 
-    /// Check an operation on a path inside the workspace and return the resolved path.
+    /// Check an operation and the spelling of its path; containment stays with the caller.
     pub fn check_path(self, op: Op, path: &[u8]) -> Result<String, Deny> {
         self.check(op)?;
         resolve(path).map_err(Deny::Path)
