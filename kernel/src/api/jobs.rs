@@ -344,6 +344,7 @@ pub fn cmd_line_pmt() -> Vec<u8> {
         // On the desktop the prompt is in a document; tests wait for this line instead.
         if !super::IsRaw() {
             crate::log!("prompt");
+            crate::serial::event("ready", &["prompt"]);
         } else if super::IsDbgMode() {
             crate::log!("dbg prompt");
         }

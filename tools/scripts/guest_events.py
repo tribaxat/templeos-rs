@@ -1,4 +1,4 @@
-"""Bounded host decoder for the proposed AD2 serial protocol, not yet emitted by the guest.
+"""Bounded host decoder for the AD2 development guest serial protocol.
 
 See docs/AD2-Guest-Events.md. Feed raw serial bytes incrementally and call finish() at EOF.
 This module does no I/O and never interprets an event as a command or a successful run.
@@ -15,6 +15,14 @@ MAX_LINES = 16384
 MAX_EVENTS = 4096
 
 TOKEN = re.compile(r'[A-Za-z0-9_.:-]{1,64}', re.ASCII)
+
+
+def legacy_text(text):
+    """Remove validated event frames and their isolating LF for exact legacy-output comparisons."""
+    def strip(match):
+        decoder = Decoder()
+        return '' if decoder.feed(match[1].encode('latin-1')) else match[0]
+    return re.sub(r'\r?\n(@TOS-EVENT[^\n]*\n)', strip, text)
 
 
 def _event(line):

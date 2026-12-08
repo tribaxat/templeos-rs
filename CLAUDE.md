@@ -76,6 +76,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 12. Networking and protected processes are in scope for the modern profile. Unrestricted legacy HolyC stays in a separate compatibility boot profile until an explicit isolation design exists. See D10 to D14 in the main plan and AD1 to AD21 in the desktop plan.
 13. P7-audio preparation lives in the hardware-free `klib::hda` module. Its one-second, 48 kHz stereo PCM limit is a host fixture bound, not a change to the HolyC `Snd` interface or a claim of working HD Audio playback. See `docs/P7-Audio-Host.md` and decision I39.
 14. The first kernel AP slice stops at checked-in, parked CPUs. `mp` owns startup orchestration; `apic`, `cpu` and `paging` own their hardware operations and the low-page transition. Per-core CCPU/CTSS layouts stay generated, stacks obey I37, and a timed-out AP's resources are never reused. HolyC's `mp_cnt` stays one; checked-in hardware is separate serial/`hwmp.*` evidence until #20 supplies usable tasks/jobs. No AP task/job scheduling or interrupts are enabled until then. This code awaits VM validation; see `docs/P6-AP-Startup.md` and decision I40.
+15. AD2 serial events are opt-in development instrumentation (`dev-guest-events` in Cargo's debug profile); release profiles compile emission out. The runner records them and prefers structured prompt readiness, with legacy text fallback for older kernels. See `docs/AD2-Guest-Events.md` and I41 in the main plan.
 
 Section 10 of the plan also lists choices made during implementation (I1 to I40: GDT selector values, no uncached alias, control register values, checked-in generated structs, pool split, tick source, interrupt routing, exceptions in Rust code, keyboard polling, generated export wrappers, cells for kernel globals, one shared compiler, the optimised `holyc` crate, symbols mirrored into hash tables, the RAM disk image, the kernel's load address, the lexer for HolyC code, Rust key devices, the display call, booting to the desktop, kernel labels, `Caller`, `Cmp` as a compile check, what passes in the suite, files lost at power-off, line tables per statement, the debugger on the faulting task's stack, caller-popped variadic `argpop`, `%p` through a callback, page-isolated task stacks, table-only ACPI reset and power-off, the P7-audio host preparation boundary, and the parked-AP startup boundary). Those are open to review.
 
@@ -220,6 +221,9 @@ py -I tools/scripts/test_guest_events.py
 # AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows and x86_64-unknown-uefi with rustc,
 # runs the Windows control's cases, checks the map and inspects the PE32+ image with dumpbin (output in target/ad5/)
 py -I tools/prototypes/ad5/run.py
+# Pure guest event formatter tests (after cargo creates target/; no VM).
+rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
+./target/test-serial-events.exe
 # Rust: tests (the corpus test needs extracted/TempleOS), lint, no_std build
 cargo test
 # Host-only production AP mailbox and deadline tests; no VM.
@@ -246,7 +250,8 @@ cargo build --target x86_64-unknown-uefi
 # serial.log, kernel.map, source.diff and run.json (source revision and dirty state, toolchain versions, build
 # settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
 # run.json also holds guest_events: bounded decoded serial events, counters, limits and recording errors,
-# recorded after the VM stops. These are evidence only; no guest emits the proposed format yet.
+# recorded after the VM stops. The runner's dev-guest-events build emits bounded events; release does not.
+# Once a protocol marker appears, key injection waits for validated ready/prompt counts instead of text.
 # --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
 # refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
 # that ended last are kept, failed runs included; a run without a result is never removed.

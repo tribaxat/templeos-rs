@@ -624,6 +624,10 @@ pub fn Blink(hz: f64) -> bool {
 }
 
 pub fn Reboot() {
+    crate::serial::event(
+        "diagnostic",
+        &["info", "termination.reboot", "reboot requested"],
+    );
     crate::acpi::reset()
 }
 

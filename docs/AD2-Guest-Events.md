@@ -1,10 +1,10 @@
-# AD2 proposed serial events: host recording
+# AD2 serial events: development emission and host recording
 
 This is a host-only preparatory slice of [issue #33](https://github.com/AMisljenovic/templeos-rs/issues/33)
 and AD2 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). `tools/scripts/guest_events.py`
 implements and tests the proposed wire format below. `run_kernel.py` records decoded evidence in
-its existing run manifest. No guest emits these events yet. AD2 remains incomplete. The host
-fixtures are not boot or compatibility evidence.
+its existing run manifest. Opt-in development builds emit the events listed below. AD2 remains
+in validation-wait: host fixtures and compiled images are not VM or compatibility evidence.
 
 ## Existing mechanism and planned boundary
 
@@ -16,14 +16,14 @@ paths change here. `test_kernel_suite.results` currently infers outcomes from te
 faults and subsequent progress; this proposal does not reinterpret that existing evidence as
 assertion-based test results. The original suite has no assertions (Track G, section 1).
 
-After protocol review and resource clearance, guest emission must define exact milestones and
-test outcome semantics, serialize whole records against concurrent serial writers, and preserve
-existing compatibility logs. Any later live readiness integration must match an explicit stage
-and must not claim successful completion from malformed, oversized, truncated or budget-limited
-evidence, or from a missing expected event. An ordinary polling read with no new bytes is not EOF;
-call `finish()` only when serial capture has ended. Host deadlines, process exit and cancellation
-remain independent of guest events. The runner must still enforce termination when decoding stops
-at a budget. Current integration only records evidence after termination, as described below.
+Live readiness now counts validated `ready` events matching the requested stage (`prompt` by
+default). Once a line begins with `@TOS-EVENT`, text counts cannot satisfy readiness; malformed,
+oversized or budget-limited snapshots fail closed. A partial final frame supplies no event.
+Logs with no protocol marker retain the existing text matching, including replayed older kernels.
+The readiness check decodes a bounded prefix of the existing log snapshot; it does not finalize
+the decoder while the VM is live. Final recording remains incremental after termination below.
+Host deadlines, process exit and cancellation remain independent of guest events. No guest clock
+or deadline event is invented: the existing host monotonic deadline still stops an unready guest.
 Bounding this decoder does not bound QEMU's serial file on disk or the existing full-log reads
 for readiness, screenshots and the return value. No live event CLI or guest entry point exists.
 
@@ -31,6 +31,43 @@ This decoder is a data parser, not an authenticity or process-isolation boundary
 write or forge serial events. Returned messages need escaping appropriate to any later display.
 No input, command, transfer, shell, networking or execution interface is introduced. An eventual
 command/transfer channel requires a separate, explicit development-profile design.
+
+## Development emission
+
+`run_kernel.py` builds with `--features dev-guest-events`. The kernel build script enables the
+formatter only when that feature is selected and Cargo's `PROFILE` is `debug`. Release-profile
+builds compile emission out even if the feature is requested; overriding debug assertions cannot
+enable it. A plain kernel build without the feature retains legacy serial output. The recorded
+build command includes the feature; replay retains the recorded kernel bytes.
+
+All port access remains in `serial.rs`. Its event wrapper uses a pure allocation-free formatter,
+validates fields before writing, and masks local interrupts across the whole frame. Every frame
+starts with an isolating LF and ends with LF (COM1 converts both to CRLF). This prevents local
+interrupt/task writers from splitting a frame on the current single active core. Multicore serial
+writers will require cross-core serialization before claiming the same guarantee. Invalid fields
+produce a fixed `diagnostic/error/event.invalid` record instead of an unbounded or escaped payload.
+No exported HolyC ABI, generated bindings or reference sources change.
+
+| Hook | Version-1 record | Meaning and limit |
+| --- | --- | --- |
+| Non-raw `cmd_line_pmt`, beside the existing `prompt` line | `ready`, stage `prompt` | One terminal input prompt, not full boot or test acceptance. Debugger raw prompts are excluded. |
+| Before each Test.HC bundle program | `diagnostic`, `info`, `test.start`, program name | Execution is about to enter that program. |
+| Bundle program returns | `test`, program name, `pass` or `fail` | `pass` means no compilation error or uncaught throw; program assertions/output remain a separate oracle. |
+| Compilation error / uncaught throw | `diagnostic/error/test.compile` and/or `test ... fail` | A throw emits failure after the existing guarded call returns. A hang or terminal fault supplies no fabricated test end. |
+| Rust panic handler | `diagnostic/error/kernel.panic` | Fixed bounded message alongside the existing full legacy panic text. |
+| `qemu_exit` / HolyC `Reboot` | `diagnostic/info/termination.halt` or `termination.reboot` | Intent only, not proof that QEMU exited or reset succeeded. Host termination can have no guest event. |
+
+Bundle names keep their existing source identity; result tokens must satisfy the 64-byte wire
+grammar. Invalid or long names cannot supply a valid result and are not silently truncated into
+colliding identities. No new owned values are held across HolyC callbacks/throws. Prompt and reboot
+compatibility behavior follows `Compiler/CMisc.HC:127` and `Kernel/KMain.HC:122`; events are new
+development evidence, not original-TempleOS behavior.
+
+The exact-output comparator `test_kernel_diff.py` removes only parser-validated complete event
+frames plus their isolating newline from its comparison view. This restores even output without
+a final newline. Invalid/truncated frames stay visible as differences. Raw serial, hashes and
+`run_kernel.run()` return text keep every byte. Reserved protocol-looking program output is guest
+data on this unauthenticated development channel, not a security boundary.
 
 ## Proposed version 1 wire format
 
@@ -51,7 +88,7 @@ message text. An emitter must reject or sanitize delimiters before writing a mes
 
 | Kind | Remaining fields | Meaning |
 | --- | --- | --- |
-| `ready` | `stage` | Guest-reported milestone; `desktop` in fixtures is a proposed stage, not an implemented hook. |
+| `ready` | `stage` | Guest-reported milestone; `prompt` is implemented, while `desktop` remains only a parser fixture. |
 | `diagnostic` | `level`, `code`, `message` | `level` is `info`, `warning` or `error`; code identifies a diagnostic. |
 | `test` | `name`, `outcome` | Explicit guest-reported result: `pass`, `fail` or `skip`. No suite completion is implied. |
 
@@ -139,6 +176,8 @@ Exact runnable host gate from repository root:
 py -I tools/scripts/test_guest_events.py
 py -I tools/scripts/test_run_kernel.py
 py -I -m py_compile tools/scripts/guest_events.py tools/scripts/test_guest_events.py tools/scripts/run_kernel.py tools/scripts/test_run_kernel.py
+rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
+./target/test-serial-events.exe
 ```
 
 The standard-library tests use literal wire fixtures against the actual parser, every two-chunk
@@ -153,16 +192,28 @@ fragmented events across file reads, all parser limits, legacy serial, failed la
 control errors, nonzero exits, missing logs and recording failures. Instrumented serial reads
 verify the chunk and total-byte bounds and partial evidence retention after a read error.
 
-Host validation on 2026-12-08 passed all 23 unchanged parser tests and 25 runner tests (26
-discovered, one extracted-tree test skipped because local source assets are absent). Syntax
-compilation and whitespace checks passed. Exact evidence is recorded in the PR and issue #33.
+The original 23 decoder tests remain, with lifecycle and comparison fixtures added. The formatter
+has pure Rust tests runnable without a VM. Runner fixtures exercise actual key injection with
+legacy, structured and incomplete readiness. Exact gate results are recorded in the PR and issue #33.
+The extra release-image link check fails with unresolved `hc_put_hex_u64/u32/u16/u8`, `hc_put_chars`
+and `hc_put_str`; an archived clean-main release build reproduces the same failure (exit 101).
+The build-script guard was separately executed with debug+feature, release+feature and debug
+without feature, enabling emission only in the first case. No working release image is claimed.
 Host gates run only outside an active TCG timing reservation. Self-review
 covers bounds, framing, data-only handling, original outcome preservation and connected control
 code; independent opposite-profile review is required on the integration PR's exact head.
 
 AD1 prerequisite PR #69 is merged (merge commit `424c4f82c2e2acbe792ef2b53544de321307f291`).
-The host decoder PR #82 is merged and approved. This recording slice starts from `origin/main`
-at `2595045787d30684afa2b50486089cb03aa45177`. The remaining checkpoint is opposite-profile review
-of the recording integration's exact head, guest milestone/result semantics and resource/shared-file
-ownership clearance before guest emission or live event-driven runner behavior.
-No full AD2 acceptance, guest behavior, QEMU compatibility gate or Rust gate is claimed.
+The host decoder PR #82 and recording PR #88 are merged. This slice starts from `origin/main`
+at `d61be663a70d2cb1ab27822dad25ce9fe15d4b6c`. No VM runs are authorized while #23 holds the lease.
+After exact-head review and VM clearance, run these gates from this checkout and record each
+per-run evidence directory (the final command must demonstrate events retained in `run.json`):
+
+```powershell
+py -I tools/scripts/test_kernel.py
+py -I tools/scripts/test_kernel_ref.py
+py -I tools/scripts/test_kernel_diff.py
+py -I tools/scripts/run_kernel.py
+```
+
+Until that evidence exists, this PR is in validation-wait. AD2 stays unchecked and issue #33 open.
