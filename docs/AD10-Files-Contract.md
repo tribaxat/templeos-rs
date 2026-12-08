@@ -31,7 +31,7 @@ The original has no UNIX command set. Its file commands are HolyC functions call
 | `FilesFind(mask, flags)` | `Kernel/BlkDev/DskFind.HC:27` | Builds the whole matching tree in memory before returning. With `FUF_RECURSE` it does not descend into directories whose name starts with `.` (`Kernel/BlkDev/FileSysRedSea.HC:569-570`); without it, `.` and `..` are returned when the mask matches them. |
 | `FilesFindMatch(name, mask)` | `Kernel/BlkDev/DskStrA.HC:40` | A mask is a list of `;`-separated parts; a part beginning `!` excludes. A part without `/` is matched against the last component only. |
 | `WildMatch(test, wild)` | `Kernel/StrA.HC:651` | `*` and `?` only, case-sensitive. The character after a `*` is compared literally (lines 670-672), so `*?` does not match `?` as a wildcard. |
-| `FileNameChk(name)` | `Kernel/BlkDev/DskStrA.HC:249` | `.` and `..` are valid. Otherwise a name is at most 37 bytes (`CDIR_FILENAME_LEN` 38 with the terminator, `Kernel/KernelA.HH:2519`) of the set `char_bmp_filename` (`Kernel/StrA.HC:345`): bytes 0x20-0x7E except `"`, `*`, `+`, `/`, `:`, `;`, `<`, `=`, `>`, `?`, `\` and `|`, plus bytes 0x80-0xFF. Space is allowed. |
+| `FileNameChk(name)` | `Kernel/BlkDev/DskStrA.HC:249` | `.` and `..` are valid. Otherwise a name is at most 37 bytes (`CDIR_FILENAME_LEN` 38 with the terminator, `Kernel/KernelA.HH:2519`) of the set `char_bmp_filename` (`Kernel/StrA.HC:345`): bytes 0x20-0x7E except `"`, `*`, `+`, `/`, `:`, `;`, `<`, `=`, `>`, `?`, `\` and `\|`, plus bytes 0x80-0xFF. Space is allowed. |
 | `CopySingle(f1, f2)` | `Kernel/BlkDev/DskCopy.HC:23` | Refuses to copy a file onto itself (line 28). Compresses or expands the content when only one name ends in `.Z` (line 35, `CopySingleZ` at line 1). Keeps the source's time stamp (lines 65-66). |
 | `RedSeaFileWrite` | `Kernel/BlkDev/FileSysRedSea.HC:509` | Overwrites an existing file of the same name without asking, by deleting it before the new data is written (line 521). A failure between the two loses the old file. |
 | `Copy(src, dst)` | `Adam/ABlkDev/ADskA.HC:61` | Copies every file of a mask into a directory, or one file to a name. Skips directories silently (line 76). |
@@ -121,7 +121,7 @@ Cancellation reaches the command through the process service, and the shell repo
 - A command that is terminated by force after the grace period cannot clean up. The guarantees below therefore rest on the order of its writes, not on the cleanup step.
 - `cp` never leaves a partly written file under the destination name. A file is written to a temporary name in its destination directory and renamed when complete; a cancelled copy removes its temporary file. A replaced file keeps its old content until the rename. After forced termination, the temporary file can remain; its name starts with `.` so that the shell's globs skip it, and its recovery belongs to AD8.
 - `cp -r` cancelled part of the way through keeps the entries it has completed, each of them whole, and its directories created so far. It does not roll back.
-- `mv` across filesystems follows the two phases under `mv`: a cancellation in the copy phase leaves the source whole and no destination; a cancellation in the removal phase leaves the destination whole and part of the source.
+- `mv` across filesystems follows the two phases under `mv`: a cancellation in the copy phase leaves the source whole and the destination as it was before the command (absent if it was absent, the replaced file or empty directory unchanged if one existed); a cancellation in the removal phase leaves the destination whole and part of the source.
 - `rm -r` may have removed part of a tree when cancelled. What remains is consistent: no directory is removed before its entries, and nothing is left allocated without an entry.
 
 ### Durability
@@ -185,7 +185,7 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 - A file replaces an existing destination file. A directory replaces an existing destination directory only when that directory is empty; otherwise the result is `not-empty` and nothing changes. `mv` never merges. A file onto a directory gives `is-a-directory`, and a directory onto a file gives `not-a-directory`.
 - Within one filesystem, `mv` renames, atomically by Durability rule 1.
 - Across filesystems, `mv` works in two phases:
-  1. **Copy.** The source is copied, under the rules of `cp -r`, to a temporary name that starts with `.` in the destination directory. The temporary name is then renamed to the final name. If any entry fails, or the command is cancelled, `mv` removes the temporary copy and the source stays whole. There is no destination, and the status is 1 (or 130 when cancelled). After forced termination, the temporary copy can remain, as for `cp`.
+  1. **Copy.** The source is copied, under the rules of `cp -r`, to a temporary name that starts with `.` in the destination directory. The temporary name is then renamed to the final name; that rename, atomic by Durability rule 1, is the only step that touches an existing destination. If any entry fails, or the command is cancelled, before the rename, `mv` removes the temporary copy. The source stays whole, and the destination stays as it was: absent if it was absent, and an existing file or empty directory unchanged. The status is 1 (or 130 when cancelled). After forced termination, the temporary copy can remain, as for `cp`, and the destination is still unchanged.
   2. **Removal.** After the rename, the source is removed under the rules of `rm -r`. If an entry cannot be removed, the destination stays whole, and the source keeps that entry and its ancestors; the error names the entry and the status is 1. A cancellation in this phase gives the same two trees with status 130. `mv` never removes the destination to undo a partial removal.
 
 ### `rm [-r] [-f] PATH...`
@@ -203,7 +203,7 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 ## Fixtures
 
-These rows are acceptance tests to automate once the commands exist. Every row starts from the tree F0, with the current directory `/w`. Each command is one shell command line, written as the shell contract's syntax requires. Where a row has several lines, they are separated by `/` in the table and run in order. The status is the shell's `$?`. `<t>` stands for a modification time. The trees `/g` (F43, F44) and `/t` (F44a to F44c) are generated for their rows. `big` (F41, F42) is a generated 64 MiB file in `/w`. `/m` (F27b to F27d) is a second, separately mounted filesystem, so those rows wait for AD8 to provide one. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
+These rows are acceptance tests to automate once the commands exist. Every row starts from the tree F0, with the current directory `/w`. Each command is one shell command line, written as the shell contract's syntax requires. Where a row has several lines, they are separated by `/` in the table and run in order. The status is the shell's `$?`. `<t>` stands for a modification time. The trees `/g` (F43, F44) and `/t` (F44a to F44c) are generated for their rows. `big` (F27b2, F41, F42) is a generated 64 MiB file in `/w`. `/m` (F27b to F27d, including F27b1 to F27b3) is a second, separately mounted filesystem, so those rows wait for AD8 to provide one. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
 
 Tree F0 (contents in C-string notation):
 
@@ -252,6 +252,9 @@ Tree F0 (contents in C-string notation):
 | F27 | `mv a.txt empty` | none | none | 0 | `/w/empty/a.txt`; no `/w/a.txt` |
 | F27a | `mkdir -p x/sub` / `cp a.txt x/sub/z` / `mv sub x` | none | `not-empty` for `x/sub` | 0, 0, then 1 | unchanged: `sub` whole, `x/sub/z` kept |
 | F27b | `mv sub /m/sub`, `/m` on a second filesystem with too little room for `sub` | none | `no-space` | 1 | `sub` whole; no `/m/sub` and no temporary entry in `/m` |
+| F27b1 | `mv a.txt /m/t.txt`, `/m/t.txt` holding `"old\n"`, `/m` with too little room for the copy | none | `no-space` | 1 | `/w/a.txt` whole; `/m/t.txt` still holds `"old\n"`; no temporary entry in `/m` |
+| F27b2 | `mv big /m/t.txt`, `/m/t.txt` holding `"old\n"`, cancelled after the first chunk | none | `cancelled` | 130 | `/w/big` whole; `/m/t.txt` still holds `"old\n"`; no temporary entry in `/m` |
+| F27b3 | `mv sub /m/e`, `/m/e` an existing empty directory, cancelled during the copy phase | none | `cancelled` | 130 | `/w/sub` whole; `/m/e` still exists and is empty |
 | F27c | `mv sub /m/sub`, `/m` on a second filesystem, `sub/deep/d.txt` cannot be removed | none | `permission-denied` for `sub/deep/d.txt` | 1 | `/m/sub` whole; `/w/sub/deep/d.txt` with its parents `sub/deep` and `sub` remains; `sub/c.txt` removed |
 | F27d | `mv sub /m/sub`, `/m` on a second filesystem, cancelled after the rename and before the removal finishes | none | `cancelled` | 130 | `/m/sub` whole; part of `/w/sub` remains, consistent as for `rm -r` |
 | F28 | `rm empty` | none | `is-a-directory` | 1 | unchanged |
