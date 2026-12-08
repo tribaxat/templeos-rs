@@ -4,8 +4,8 @@ This document belongs to issue #16. It holds the memory budget of a 256 MiB gues
 
 ## Status
 
-- **Attribution so far.** On 01cbf21 (origin/main 0aa8f14 plus this branch's trace diagnostics), the `-m 256` set-up passes and shows no memory shortage. The retained 40e5748 records below show the same TCG stall at 2048 MiB as at 256 MiB, and WHPX passes. Both facts agree with the TCG slowdown that 9dfc812 introduced and eefab1f (#15) fixed.
-- **Not yet shown on the current target.** origin/main has moved to d80d47f. That revision carves a 1 MiB DMA reservation and the page tables out of the firmware map through `dma::carve` before `paging::init` (dc3b7c5, c4d8896). It also emits guest lifecycle events (4db1046), and `test_kernel.py` now checks `guest_events.legacy_text(log)`. No boot has run on this branch rebased onto d80d47f. The pending VM bundles are listed under "Checkpoint".
+- **Attribution.** On 01cbf21 (origin/main 0aa8f14 plus this branch's trace diagnostics), the `-m 256` set-up passes and shows no memory shortage. The retained 40e5748 records below show the same TCG stall at 2048 MiB as at 256 MiB, and WHPX passes. Both facts agree with the TCG slowdown that 9dfc812 introduced and eefab1f (#15) fixed.
+- **Shown on the current target.** On 79ebc63 (integrated d80d47f, with the DMA and page-table carve and guest events), bundles W and T pass. That covers `-m 256` three times under TCG and twice under WHPX, both 2048 MiB controls, the trace runs, `test_kernel.py`, `test_kernel_ref.py` and the WHPX `test_kernel_diff.py`. No `OutMem` occurred, and the 256 MiB peak code-pool use at a prompt (45,160 of 153,632 KiB) equals the 2048 MiB value. The runs are listed under "Checkpoint". No kernel fix is needed for this issue.
 - **Not diagnosed.** The `-m 256` failure under WHPX reported on 2026-12-07 left no record. Nothing here explains it, and the TCG attribution does not cover it.
 
 ## Evidence inventory
@@ -301,7 +301,26 @@ Run with `py -I target/g8/bundle_w.py` (kept in `target/g8/`). The script runs t
 | `-accel whpx` (2048 MiB), `KERNEL_TRACE=1` | `20261208-113021-37264-0` | `ok` (evidence), 32.8 s | peak `heap use: image 0x10000000..0x101f9000, code pool 45153 of 1988640 KB`; same throws, no `OutMem` |
 | `TOS_QEMU_ARGS="-accel whpx" test_kernel_diff.py` | `20261208-113054-35580-0` | `kernel differential run ok: 45 programs`, 35.8 s | |
 
-At d80d47f the code pool at 256 MiB is 1,044 KiB smaller than at 01cbf21, because of the 1 MiB DMA reservation. The kernel is still relocated at 256 MiB, and its trace image span is 0x1F9000 bytes. The word "Panic" appears in the trace logs only as a HolyC function name (`fun ... Panic`); no log contains `panic`. Bundle T is still to run: `-m 256` under TCG, the TCG control, the TCG trace runs, `test_kernel.py` and `test_kernel_ref.py`.
+At d80d47f the code pool at 256 MiB is 1,044 KiB smaller than at 01cbf21, because of the 1 MiB DMA reservation. The kernel is still relocated at 256 MiB, and its trace image span is 0x1F9000 bytes. The word "Panic" appears in the trace logs only as a HolyC function name (`fun ... Panic`); no log contains `panic`. Bundle T's results follow.
+
+### Bundle T result (head 79ebc63 on d80d47f, 2026-12-08, both lanes exclusive)
+
+Run with `py -I target/g8/bundle_t.py`, kept in `target/g8/`, from 11:17:42Z to 11:29:39Z. The script runs the commands above one at a time and stops at the first failure. Before each boot it checks that no other QEMU is running. Settings were `TOS_RUNS_KEEP=1000000` and `CARGO_BUILD_JOBS=4`. Before the reference run, `vm/ref-base.img` was copied from the main checkout and checked against SHA-256 `2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650`.
+
+The tree was clean at 79ebc63. origin/main 8bee0e3 differs from d80d47f only in `docs/G9-Close-Readiness.md`. Every boot used the runner's `dev-guest-events` debug build and image `415d63ee36d9b20c...`. Outputs are in `target/g8/79ebc63/` (one `.out` and `.log` per step, plus `results-t.json`) and `target/g8/79ebc63-summary.txt`. Every step passed under the unchanged bounds:
+
+| Step | Run | Result | Decisive lines |
+|---|---|---|---|
+| `-m 256`, TCG, plain | `20261208-121742-41456-0` | `ok`, 46.4 s | `151 MB usable, RAM ends at 0x10000000`, `heap: code pool 150 MB`, `tick: 6`, six prompts |
+| `-m 256`, TCG, plain | `20261208-121829-23236-0` | `ok`, 44.1 s | same, `tick: 7` |
+| `-m 256`, TCG, plain | `20261208-121913-41664-0` | `ok`, 44.5 s | same, `tick: 6` |
+| 2048 MiB, TCG, plain | `20261208-121958-41628-0` | `ok`, 45.1 s | `1943 MB usable`, `heap: code pool 1942 MB` |
+| `-m 256`, TCG, `KERNEL_TRACE=1` | `20261208-122043-32052-0` | `ok` (evidence), 45.2 s | peak `heap use: image 0xdaa3000..0xdc9c000, code pool 45160 of 153632 KB`; throws only the four bring-up checks; no `OutMem` |
+| 2048 MiB, TCG, `KERNEL_TRACE=1` | `20261208-122128-31836-0` | `ok` (evidence), 44.7 s | peak `heap use: image 0x10000000..0x101f9000, code pool 45177 of 1988640 KB`; same throws |
+| `py -I tools/scripts/test_kernel.py` | `20261208-122213-4800-0` to `20261208-122746-4800-0` (15 boots) | `kernel boot ok`, 398 s | `ok   -m 256` in `20261208-122319-4800-0`, 45.9 s |
+| `py -I tools/scripts/test_kernel_ref.py` | `20261208-122905-32340-0` | `kernel matches the original: 52 facts`, 47.5 s | |
+
+Bundles W and T together give integrated current-head evidence for every gate this issue requires, at both memory sizes and under both accelerators. Kernel clippy and the UEFI build came from bundle W, on the same source. No run contains `panic` or `OutMem`. The only "Panic" in the trace logs is the HolyC function name in a `fun ... Panic` line.
 
 ### What decides the outcome
 
