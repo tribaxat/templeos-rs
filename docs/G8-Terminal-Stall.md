@@ -129,4 +129,29 @@ Validation of the repair, under `-accel whpx` on lane 1 while lane 2 ran #13: `c
 
 `--light` runs `DoLightTable` (`Misc/OSTestSuite.HC:658`) with a deadline on every wait and a mark per step. It passes on the reference machine. On the Rust kernel, before and after the `BEqu` repair, the terminal compiles the game and then stays busy: `flags=400` (`TASKf_BREAK_LOCKED`, neither idle nor waiting), with the second line end of the text, meant for the `GetI64` question of the game, still queued. `TASKf_BREAK_LOCKED` is set by `BreakLock`, which `DocLock` calls (`Adam/DolDoc/DocNew.HC:9`), so the terminal is inside a document lock or waiting for one.
 
-Next trace: build with `KERNEL_TRACE` and run `--light` once, to see the last HolyC function entered; if that is not enough, sample the terminal's `rip` through the QEMU monitor as the memory note `debugging-hung-kernel` describes. Compare with the reference before changing anything.
+Source analysis, not yet checked on a machine:
+
+- **L1, `MemBIOSRep` walks an uninitialised list.** Before its `GetI64`, LightTable calls `MemBIOSRep` (`Adam/DevInfo.HC:172`). It walks `dev.mem32_head` from `dev.mem32_head.next` until it is back at the head. The original sets that list up in `Mem32DevInit` (`Kernel/Mem/MemPhysical.HC:31`): `QueInit` and one unused range at 0xE0000000, plus the E820 ranges. No Rust code initialises `dev.mem32_head` (no match for `mem32_head` under `kernel/src`), so its `next` is 0. The walk then starts at address 0, which is mapped, and follows whatever links lie there; with zeros it prints the same line for ever. That fits the evidence: the terminal is busy, `TASKf_BREAK_LOCKED` is set while it prints into its document, and the line end for `GetI64` is never read. The suite's own `MemBIOSRep` test (`Misc/OSTestSuite.HC:1691`) would stop the same way.
+- **L2, a document lock held by another task.** If L1 is wrong, the terminal waits in `DocLock` for a lock another task holds.
+
+Runs to decide, on one lane under `-accel whpx`:
+
+1. A two-line program `MemBIOSRep;"done\n";` with `TOS_TEST_HC` on the Rust kernel, timeout 60 s. L1 predicts no `done`; on the reference machine (`tos_ref.py run`) `done` follows the report.
+2. If L1 holds, port `Mem32DevInit` without its E820 part (the Rust kernel has no E820 table, and `MEM_E820` reads as empty), run `--light` and `--ref --light`, and the suite chunk that holds `MemBIOSRep`.
+3. If not, build with `KERNEL_TRACE`, run `--light`, and sample the terminal's `rip` through the QEMU monitor (memory note `debugging-hung-kernel`).
+
+## GlblVars: a fault in the window manager
+
+After the `BEqu` repair, suite chunk 4 reached GlblVars (`Demo/GlblVars.HC`). The log shows `Task "Window Mgr"`, `Fault:0x0D General Protection`, `RIP:&DocWordWrapDel+0x00A5`, and the debugger's prompt. The window manager stopped in the debugger, so the chunk's time ran out. No earlier run reached this test, so there is no baseline.
+
+`DocWordWrapDel` (`Adam/DolDoc/DocRecalc.HC:3`) joins neighbouring text entries of a document while the window manager redraws it, following `doc_e->next` and reading `tag` strings. A general protection fault there means a non-canonical pointer: an entry or a tag pointer that is corrupt, or an entry freed while the window manager walked the list.
+
+Hypotheses:
+
+- **G1, the program prints what the reference never prints.** On 5.03 the global `Test g1[]={...}` with no size fails to compile (CLAUDE.md lists it among the original's own behaviour), so the reference prints an error and goes on. If the Rust compiler accepts it, the program runs `D(g1,sizeof(g1))`, a hex dump with arbitrary bytes, and the document entries it makes may be what `DocWordWrapDel` trips on.
+- **G2, the `BEqu` repair changed document flags.** `LBEqu` is used on document flags (`DocLock`, `Refresh`). The values passed there are 0 or 1, which both wrappers read alike, so this is unlikely, but the run below rules it out.
+
+Runs to decide:
+
+1. `tos_ref.py run` with `#include "::/Demo/GlblVars";` on the reference machine: does it compile there?
+2. The same program on the Rust kernel with `TOS_TEST_HC` (raw mode, no window manager), and in a terminal on the desktop with `KERNEL_TRACE`, once on this branch and once on `main` without the `BEqu` repair. At the debugger prompt, `U(rip)` and the registers give the bad pointer.
