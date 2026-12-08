@@ -77,7 +77,7 @@ pub struct Endpoint {
 
 impl Endpoint {
     /// Identity includes controller/slot/endpoint; generation changes on reconnect.
-    pub fn new(identity: u64, generation: u64, ep0: bool) -> Self {
+    fn new(identity: u64, generation: u64, ep0: bool) -> Self {
         Self {
             identity,
             generation,
@@ -90,6 +90,15 @@ impl Endpoint {
             backlog_start: 0,
             backlog_calls: 0,
         }
+    }
+    pub fn control(identity: u64, generation: u64) -> Self {
+        Self::new(identity, generation, true)
+    }
+
+    /// Reject EP0, reserved address bits and OUT endpoints before making state.
+    pub fn interrupt_in(identity: u64, generation: u64, address: u8) -> Result<Self, Error> {
+        super::transfer::interrupt_dci(address)?;
+        Ok(Self::new(identity, generation, false))
     }
     pub fn state(&self) -> State {
         self.state
