@@ -1,0 +1,4813 @@
+{
+  "fifo": [
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--fifo"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "da42ecf609c42464f0b9e421bf32318b19399acb29bf06a332a6321399537179"
+      },
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "status": "M tools/scripts/probes/DbgKeyRef.HC\n?? tools/scripts/probes/DbgKeyIRQ.HC\n?? tools/scripts/test_debugkey.py"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T075758545353Z",
+      "reference": {
+        "held_repeat": [
+          "ref dbgkey.entry=explicit-dbg-with-queued-scancodes",
+          "ref dbgkey.held_repeat.before_sc=C2000000C20",
+          "ref dbgkey.held_repeat.after_sc=11C0000011C",
+          "ref dbgkey.held_repeat.preexisting_msgs=0",
+          "ref dbgkey.held_repeat.remaining_msgs=1",
+          "ref dbgkey.held_repeat.first_d=1",
+          "ref dbgkey.held_repeat.next_calls=1",
+          "ref dbgkey.held_repeat.returned=1",
+          "ref dbgkey.complete=1"
+        ],
+        "letter_decoded": [
+          "ref dbgkey.entry=explicit-dbg-with-queued-scancodes",
+          "ref dbgkey.letter_decoded.before_sc=C2000000C20",
+          "ref dbgkey.letter_decoded.after_sc=11C0000011C",
+          "ref dbgkey.letter_decoded.preexisting_msgs=0",
+          "ref dbgkey.letter_decoded.remaining_msgs=1",
+          "ref dbgkey.letter_decoded.first_d=0",
+          "ref dbgkey.letter_decoded.next_calls=1",
+          "ref dbgkey.letter_decoded.returned=1",
+          "ref dbgkey.complete=1"
+        ],
+        "modifiers_decoded": [
+          "ref dbgkey.entry=explicit-dbg-with-queued-scancodes",
+          "ref dbgkey.modifiers_decoded.before_sc=C3800000C38",
+          "ref dbgkey.modifiers_decoded.after_sc=11C0000011C",
+          "ref dbgkey.modifiers_decoded.preexisting_msgs=0",
+          "ref dbgkey.modifiers_decoded.remaining_msgs=1",
+          "ref dbgkey.modifiers_decoded.first_d=1",
+          "ref dbgkey.modifiers_decoded.next_calls=1",
+          "ref dbgkey.modifiers_decoded.returned=1",
+          "ref dbgkey.complete=1"
+        ],
+        "pending": [
+          "ref dbgkey.entry=explicit-dbg-with-queued-scancodes",
+          "ref dbgkey.pending.before_sc=0",
+          "ref dbgkey.pending.after_sc=11C0000011C",
+          "ref dbgkey.pending.preexisting_msgs=0",
+          "ref dbgkey.pending.remaining_msgs=1",
+          "ref dbgkey.pending.first_d=0",
+          "ref dbgkey.pending.next_calls=1",
+          "ref dbgkey.pending.returned=1",
+          "ref dbgkey.complete=1"
+        ]
+      },
+      "commands": {
+        "held_repeat\\commands.json": [
+          {
+            "at": 227415.7031906,
+            "command": "sendkey 1"
+          }
+        ],
+        "letter_decoded\\commands.json": [
+          {
+            "at": 227401.6033223,
+            "command": "sendkey 1"
+          }
+        ],
+        "modifiers_decoded\\commands.json": [
+          {
+            "at": 227389.0421695,
+            "command": "sendkey 1"
+          }
+        ],
+        "pending\\commands.json": [
+          {
+            "at": 227376.5006047,
+            "command": "sendkey 1"
+          }
+        ]
+      },
+      "reference_vms": {}
+    }
+  ],
+  "irq": [
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "da42ecf609c42464f0b9e421bf32318b19399acb29bf06a332a6321399537179"
+      },
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "status": "M tools/scripts/probes/DbgKeyRef.HC\n?? tools/scripts/probes/DbgKeyIRQ.HC\n?? tools/scripts/test_debugkey.py"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T075902871617Z",
+      "reference": {
+        "reference": [
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 227440.9909158,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 227446.1466783,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 227446.6468374,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T075902871617Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 227446.8480133,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 227446.9683989,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 227447.08894,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 227447.2090541,
+            "command": "sendkey e"
+          },
+          {
+            "at": 227447.3293084,
+            "command": "sendkey x"
+          },
+          {
+            "at": 227447.4496931,
+            "command": "sendkey t"
+          },
+          {
+            "at": 227447.5701011,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 227447.6905563,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 227447.8172177,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T075902871617Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 227448.0186686,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 227448.1390312,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 227448.259486,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 227448.3797393,
+            "command": "sendkey ret"
+          }
+        ]
+      },
+      "reference_vms": {},
+      "kernel": [
+        "ref dbgkey.irq.preexisting_msgs=1",
+        "ref dbgkey.irq.first_d=0",
+        "ref dbgkey.irq.next_calls=1",
+        "ref dbgkey.irq.returned=1"
+      ],
+      "kernel_log_sha256": "c8b1a6900c6669765c44b0e721b5bbda4c00ca5b3d813db81df537a1ee819409",
+      "kernel_run": {
+        "gate": "irq",
+        "id": "20261208-085918-40052-0",
+        "source": {
+          "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+          "branch": "backlog/g8-debugkey-attempt-1",
+          "dirty": true,
+          "status": [
+            " M tools/scripts/probes/DbgKeyRef.HC",
+            "?? tools/scripts/probes/DbgKeyIRQ.HC",
+            "?? tools/scripts/test_debugkey.py"
+          ],
+          "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": null
+          },
+          "kernel_sha256": "fec0322d0236bd16b6a77aa3738583dd6fe25da140c1a7f148405b81f89bb28f"
+        },
+        "qemu_extra": [
+          "-accel",
+          "whpx"
+        ],
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\target\\g8\\20261208T075902871617Z\\TempleOS.IMG",
+          "sha256": "0798707af8317d35a4533d367bb52c4a22493786b6b10bc2f15b97f1e519af2f"
+        },
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T08:59:49.916451",
+          "seconds": 31.4,
+          "serial_bytes": 8207,
+          "serial_sha256": "c8b1a6900c6669765c44b0e721b5bbda4c00ca5b3d813db81df537a1ee819409"
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--staggered"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "ebf7f572d114da31cb395993b1423ae36b7b8b104fd1bece4be73517459b4a5a",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "003a9b0b707e145b2c45edca5cf1f604c8837806635c18796980e7eba6093a8f"
+      },
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "status": ""
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T080751929099Z",
+      "reference": {
+        "reference": [
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 227969.8886018,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 227974.9453385,
+            "qmp": {
+              "execute": "qmp_capabilities",
+              "id": 1
+            }
+          },
+          {
+            "at": 227974.9457637,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 2,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 227975.1969245,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 3,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 227975.4482836,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 4,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 227975.5498384,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 5,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 227975.5511073,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 6,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 227975.5532185,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 7,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 227976.0542927,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080751929099Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 227976.2557269,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 227976.3762541,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 227976.4968099,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 227976.6173471,
+            "command": "sendkey e"
+          },
+          {
+            "at": 227976.7374576,
+            "command": "sendkey x"
+          },
+          {
+            "at": 227976.8576729,
+            "command": "sendkey t"
+          },
+          {
+            "at": 227976.9781807,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 227977.0985695,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 227977.2201836,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080751929099Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 227977.4214685,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 227977.5420311,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 227977.6623971,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 227977.7830113,
+            "command": "sendkey ret"
+          }
+        ],
+        "kernel-commands.json": [
+          {
+            "at": 228000.0713298,
+            "qmp": {
+              "execute": "qmp_capabilities",
+              "id": 1
+            }
+          },
+          {
+            "at": 228000.0717146,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 2,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228000.3227562,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 3,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228000.5739036,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 4,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228000.6752661,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 5,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228000.6767564,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 6,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228000.6776524,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 7,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228001.1793087,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 8,
+              "arguments": {
+                "command-line": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080751929099Z/kernel-before-next-input.ppm"
+              }
+            }
+          },
+          {
+            "at": 228001.1913832,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 9,
+              "arguments": {
+                "command-line": "sendkey shift-g"
+              }
+            }
+          },
+          {
+            "at": 228001.342748,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 10,
+              "arguments": {
+                "command-line": "sendkey 8"
+              }
+            }
+          },
+          {
+            "at": 228001.4939153,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 11,
+              "arguments": {
+                "command-line": "sendkey shift-n"
+              }
+            }
+          },
+          {
+            "at": 228001.6452979,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 12,
+              "arguments": {
+                "command-line": "sendkey e"
+              }
+            }
+          },
+          {
+            "at": 228001.7966304,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 13,
+              "arguments": {
+                "command-line": "sendkey x"
+              }
+            }
+          },
+          {
+            "at": 228001.9480408,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 14,
+              "arguments": {
+                "command-line": "sendkey t"
+              }
+            }
+          },
+          {
+            "at": 228002.0993142,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 15,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 228002.250296,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 16,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          },
+          {
+            "at": 228002.4087604,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 17,
+              "arguments": {
+                "command-line": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080751929099Z/kernel-after-next-input.ppm"
+              }
+            }
+          },
+          {
+            "at": 228002.4194806,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 18,
+              "arguments": {
+                "command-line": "sendkey shift-g"
+              }
+            }
+          },
+          {
+            "at": 228002.5715071,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 19,
+              "arguments": {
+                "command-line": "sendkey 2"
+              }
+            }
+          },
+          {
+            "at": 228002.7224427,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 20,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 228002.8746112,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 21,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          },
+          {
+            "at": 228003.0330108,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 22,
+              "arguments": {
+                "command-line": "sendkey shift-r"
+              }
+            }
+          },
+          {
+            "at": 228003.1838623,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 23,
+              "arguments": {
+                "command-line": "sendkey e"
+              }
+            }
+          },
+          {
+            "at": 228003.3351428,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 24,
+              "arguments": {
+                "command-line": "sendkey b"
+              }
+            }
+          },
+          {
+            "at": 228003.4861795,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 25,
+              "arguments": {
+                "command-line": "sendkey o"
+              }
+            }
+          },
+          {
+            "at": 228003.6373744,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 26,
+              "arguments": {
+                "command-line": "sendkey o"
+              }
+            }
+          },
+          {
+            "at": 228003.7887584,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 27,
+              "arguments": {
+                "command-line": "sendkey t"
+              }
+            }
+          },
+          {
+            "at": 228003.9399943,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 28,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 228004.0910871,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 29,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-qmp",
+            "tcp:127.0.0.1:64308,server=on,wait=off",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-32812.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-32812.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-32812.con"
+          ],
+          "pid": 40656
+        }
+      },
+      "kernel": [
+        "ref dbgkey.irq.preexisting_msgs=1",
+        "ref dbgkey.irq.first_d=0",
+        "ref dbgkey.irq.next_calls=1",
+        "ref dbgkey.irq.returned=1"
+      ],
+      "kernel_log_sha256": "90b8ebe3232ceb144b09c3115860ee1bb0dc00256c8acef1b8266244aef96ce7",
+      "kernel_run": {
+        "gate": "irq",
+        "id": "20261208-090807-32812-0",
+        "source": {
+          "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+          "branch": "backlog/g8-debugkey-attempt-1",
+          "dirty": false,
+          "status": [],
+          "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": null
+          },
+          "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+        },
+        "qemu_extra": [
+          "-accel",
+          "whpx",
+          "-qmp",
+          "tcp:127.0.0.1:64319,server=on,wait=off"
+        ],
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\target\\g8\\20261208T080751929099Z\\TempleOS.IMG",
+          "sha256": "16332092baecadc216ca9d2189921c8fbb8e53260725f4c0b48aabc62bcd7765"
+        },
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T09:08:33.012427",
+          "seconds": 25.1,
+          "serial_bytes": 8226,
+          "serial_sha256": "90b8ebe3232ceb144b09c3115860ee1bb0dc00256c8acef1b8266244aef96ce7"
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--staggered"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "ebf7f572d114da31cb395993b1423ae36b7b8b104fd1bece4be73517459b4a5a",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "2fe66f679e5edd1780435acd64d0d26d93e6149d0978da2ed138560106cc1cf0"
+      },
+      "source": {
+        "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+        "status": ""
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T080920709988Z",
+      "reference": {
+        "reference": [
+          ".................................................................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=1",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 228058.6599933,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 228063.7167492,
+            "qmp": {
+              "execute": "qmp_capabilities",
+              "id": 1
+            }
+          },
+          {
+            "at": 228063.7174571,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 2,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228063.9688406,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 3,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228064.2201391,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 4,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228064.321747,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 5,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228064.3227615,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 6,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228064.3242264,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 7,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228064.8269142,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080920709988Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 228065.0284129,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228065.1488423,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 228065.269389,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 228065.3897331,
+            "command": "sendkey e"
+          },
+          {
+            "at": 228065.5102801,
+            "command": "sendkey x"
+          },
+          {
+            "at": 228065.6308228,
+            "command": "sendkey t"
+          },
+          {
+            "at": 228065.7510273,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228065.8716023,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 228065.993572,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080920709988Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 228066.1947931,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228066.3152745,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 228066.4354107,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228066.555554,
+            "command": "sendkey ret"
+          }
+        ],
+        "kernel-commands.json": [
+          {
+            "at": 228088.8521197,
+            "qmp": {
+              "execute": "qmp_capabilities",
+              "id": 1
+            }
+          },
+          {
+            "at": 228088.8525959,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 2,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228089.1042215,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 3,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228089.3557275,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 4,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228089.4571116,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 5,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228089.4581459,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 6,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228089.4590549,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 7,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 228089.9603944,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 8,
+              "arguments": {
+                "command-line": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080920709988Z/kernel-before-next-input.ppm"
+              }
+            }
+          },
+          {
+            "at": 228089.9691591,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 9,
+              "arguments": {
+                "command-line": "sendkey shift-g"
+              }
+            }
+          },
+          {
+            "at": 228090.1204534,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 10,
+              "arguments": {
+                "command-line": "sendkey 8"
+              }
+            }
+          },
+          {
+            "at": 228090.2715275,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 11,
+              "arguments": {
+                "command-line": "sendkey shift-n"
+              }
+            }
+          },
+          {
+            "at": 228090.4231448,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 12,
+              "arguments": {
+                "command-line": "sendkey e"
+              }
+            }
+          },
+          {
+            "at": 228090.5743374,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 13,
+              "arguments": {
+                "command-line": "sendkey x"
+              }
+            }
+          },
+          {
+            "at": 228090.7263031,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 14,
+              "arguments": {
+                "command-line": "sendkey t"
+              }
+            }
+          },
+          {
+            "at": 228090.8773116,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 15,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 228091.0283073,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 16,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          },
+          {
+            "at": 228091.1863618,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 17,
+              "arguments": {
+                "command-line": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T080920709988Z/kernel-after-next-input.ppm"
+              }
+            }
+          },
+          {
+            "at": 228091.1934656,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 18,
+              "arguments": {
+                "command-line": "sendkey shift-g"
+              }
+            }
+          },
+          {
+            "at": 228091.3454738,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 19,
+              "arguments": {
+                "command-line": "sendkey 2"
+              }
+            }
+          },
+          {
+            "at": 228091.496973,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 20,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 228091.6478627,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 21,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          },
+          {
+            "at": 228091.8079664,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 22,
+              "arguments": {
+                "command-line": "sendkey shift-r"
+              }
+            }
+          },
+          {
+            "at": 228091.9593502,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 23,
+              "arguments": {
+                "command-line": "sendkey e"
+              }
+            }
+          },
+          {
+            "at": 228092.1102293,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 24,
+              "arguments": {
+                "command-line": "sendkey b"
+              }
+            }
+          },
+          {
+            "at": 228092.261298,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 25,
+              "arguments": {
+                "command-line": "sendkey o"
+              }
+            }
+          },
+          {
+            "at": 228092.4126409,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 26,
+              "arguments": {
+                "command-line": "sendkey o"
+              }
+            }
+          },
+          {
+            "at": 228092.5637086,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 27,
+              "arguments": {
+                "command-line": "sendkey t"
+              }
+            }
+          },
+          {
+            "at": 228092.7148979,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 28,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 228092.8658665,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 29,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-qmp",
+            "tcp:127.0.0.1:54290,server=on,wait=off",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-18276.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-18276.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-18276.con"
+          ],
+          "pid": 34460
+        }
+      },
+      "kernel": [
+        "ref dbgkey.irq.preexisting_msgs=0",
+        "ref dbgkey.irq.first_d=1",
+        "ref dbgkey.irq.next_calls=1",
+        "ref dbgkey.irq.returned=1"
+      ],
+      "kernel_log_sha256": "23ef4714ccab25ca32cdef2e8b086d1e3514479a10f9bc9fa29ff95e7eaf3b34",
+      "kernel_run": {
+        "gate": "irq",
+        "id": "20261208-090936-18276-0",
+        "source": {
+          "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+          "branch": "backlog/g8-debugkey-attempt-1",
+          "dirty": false,
+          "status": [],
+          "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": null
+          },
+          "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+        },
+        "qemu_extra": [
+          "-accel",
+          "whpx",
+          "-qmp",
+          "tcp:127.0.0.1:51819,server=on,wait=off"
+        ],
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\target\\g8\\20261208T080920709988Z\\TempleOS.IMG",
+          "sha256": "114c7509c1dbcb87d67e31046d46f5b53f43c7f3bf7e2c723fb649c45c1eccff"
+        },
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T09:10:01.825851",
+          "seconds": 25.2,
+          "serial_bytes": 8229,
+          "serial_sha256": "23ef4714ccab25ca32cdef2e8b086d1e3514479a10f9bc9fa29ff95e7eaf3b34"
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "ebf7f572d114da31cb395993b1423ae36b7b8b104fd1bece4be73517459b4a5a",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "2fe66f679e5edd1780435acd64d0d26d93e6149d0978da2ed138560106cc1cf0"
+      },
+      "source": {
+        "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+        "status": ""
+      },
+      "passed": false,
+      "evidence_dir": "target/g8/20261208T081002095952Z",
+      "reference": {
+        "reference": [
+          ".......................................................................................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 228100.057969,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 228105.1119848,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 228105.6124506,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T081002095952Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 228105.8135146,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228105.9339452,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 228106.0543108,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 228106.1748401,
+            "command": "sendkey e"
+          },
+          {
+            "at": 228106.2953359,
+            "command": "sendkey x"
+          },
+          {
+            "at": 228106.4156846,
+            "command": "sendkey t"
+          },
+          {
+            "at": 228106.5364075,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228106.6566743,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 228106.7784299,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T081002095952Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 228106.9797085,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228107.1000155,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 228107.2203878,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228107.3406325,
+            "command": "sendkey ret"
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-3276.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-3276.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-3276.con"
+          ],
+          "pid": 3656
+        }
+      },
+      "kernel": [
+        "ref dbgkey.irq.preexisting_msgs=1",
+        "ref dbgkey.irq.first_d=1",
+        "ref dbgkey.irq.next_calls=1",
+        "ref dbgkey.irq.returned=1"
+      ],
+      "kernel_log_sha256": "95cc005a198f33acf9813b354e8a34c6090e29705584dff98fbec8d22c499121",
+      "kernel_run": {
+        "gate": "irq",
+        "id": "20261208-091017-3276-0",
+        "source": {
+          "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+          "branch": "backlog/g8-debugkey-attempt-1",
+          "dirty": false,
+          "status": [],
+          "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": null
+          },
+          "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+        },
+        "qemu_extra": [
+          "-accel",
+          "whpx"
+        ],
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\target\\g8\\20261208T081002095952Z\\TempleOS.IMG",
+          "sha256": "e3c1fa977bec3ffdece9632f80330c0d58b3256ef92d3a3e73dca6e5181caf6f"
+        },
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T09:10:50.403159",
+          "seconds": 32.9,
+          "serial_bytes": 8229,
+          "serial_sha256": "95cc005a198f33acf9813b354e8a34c6090e29705584dff98fbec8d22c499121"
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--ref-only"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "f2b83d48578427b167c0f50990e6432429e413cf20c036510ae85a77366e3ead",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "2fe66f679e5edd1780435acd64d0d26d93e6149d0978da2ed138560106cc1cf0"
+      },
+      "source": {
+        "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+        "status": "M docs/G8-Debugkey.md\n M tools/scripts/test_debugkey.py"
+      },
+      "passed": false,
+      "evidence_dir": "target/g8/20261208T081956508038Z",
+      "reference": {},
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 228694.4186804,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 228698.967826,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 228699.4684471,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T081956508038Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 228699.6698993,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228699.7899935,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 228699.9101033,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 228700.030593,
+            "command": "sendkey e"
+          },
+          {
+            "at": 228700.1506717,
+            "command": "sendkey x"
+          },
+          {
+            "at": 228700.270903,
+            "command": "sendkey t"
+          },
+          {
+            "at": 228700.3910868,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228700.5113464,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 228790.635217,
+            "command": "quit"
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-40580.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-40580.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-40580.con"
+          ],
+          "pid": 5684
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--ref-only"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "f2b83d48578427b167c0f50990e6432429e413cf20c036510ae85a77366e3ead",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "61515af56ca3f450b7867646d15a24f506b4a366ff40a88f92fa7c8d94b62c9e"
+      },
+      "source": {
+        "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+        "status": "M docs/G8-Debugkey.md\n M klib/src/kbd.rs\n M tools/scripts/probes/DbgKeyIRQ.HC\n M tools/scripts/test_debugkey.py"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T082247331765Z",
+      "reference": {
+        "reference": [
+          "....................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 228865.3948482,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 228870.3497155,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 228870.8502496,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082247331765Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 228871.0513901,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228871.1716684,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 228871.2920857,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 228871.4121833,
+            "command": "sendkey e"
+          },
+          {
+            "at": 228871.5327204,
+            "command": "sendkey x"
+          },
+          {
+            "at": 228871.6532705,
+            "command": "sendkey t"
+          },
+          {
+            "at": 228871.7734023,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228871.8939432,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 228872.0154411,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082247331765Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 228872.2164602,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228872.3367659,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 228872.4570864,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228872.5776848,
+            "command": "sendkey ret"
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-8340.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-8340.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-8340.con"
+          ],
+          "pid": 34528
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--ref-only"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "f2b83d48578427b167c0f50990e6432429e413cf20c036510ae85a77366e3ead",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "61515af56ca3f450b7867646d15a24f506b4a366ff40a88f92fa7c8d94b62c9e"
+      },
+      "source": {
+        "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+        "status": "M docs/G8-Debugkey.md\n M klib/src/kbd.rs\n M tools/scripts/probes/DbgKeyIRQ.HC\n M tools/scripts/test_debugkey.py"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T082302715097Z",
+      "reference": {
+        "reference": [
+          "...........................................................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 228880.6581709,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 228885.6084846,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 228886.1088239,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082302715097Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 228886.3107318,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228886.4312052,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 228886.5517464,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 228886.672318,
+            "command": "sendkey e"
+          },
+          {
+            "at": 228886.7924652,
+            "command": "sendkey x"
+          },
+          {
+            "at": 228886.9127876,
+            "command": "sendkey t"
+          },
+          {
+            "at": 228887.0329049,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228887.1530971,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 228887.2747428,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082302715097Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 228887.4762929,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228887.5967012,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 228887.7170953,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228887.8373796,
+            "command": "sendkey ret"
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-20172.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-20172.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-20172.con"
+          ],
+          "pid": 32812
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--ref-only"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "f2b83d48578427b167c0f50990e6432429e413cf20c036510ae85a77366e3ead",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "61515af56ca3f450b7867646d15a24f506b4a366ff40a88f92fa7c8d94b62c9e"
+      },
+      "source": {
+        "head": "e58cbe184bd3741088d0458b9d9e27e15f5693a1",
+        "status": "M docs/G8-Debugkey.md\n M klib/src/kbd.rs\n M tools/scripts/probes/DbgKeyIRQ.HC\n M tools/scripts/test_debugkey.py"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T082318698830Z",
+      "reference": {
+        "reference": [
+          ".....................................................................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 228896.6495297,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 228901.6017493,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 228902.102367,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082318698830Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 228902.303562,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228902.4237968,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 228902.5443666,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 228902.6645232,
+            "command": "sendkey e"
+          },
+          {
+            "at": 228902.7850866,
+            "command": "sendkey x"
+          },
+          {
+            "at": 228902.9056338,
+            "command": "sendkey t"
+          },
+          {
+            "at": 228903.0258252,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228903.1463582,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 228903.2683116,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082318698830Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 228903.4695401,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 228903.5900653,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 228903.7101813,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 228903.8307147,
+            "command": "sendkey ret"
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-22176.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-22176.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-22176.con"
+          ],
+          "pid": 40988
+        }
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "810ec0e475ac51aefa5daad596d7651ef03a31dadee42c2818d0b74281d81370",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "61515af56ca3f450b7867646d15a24f506b4a366ff40a88f92fa7c8d94b62c9e"
+      },
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "status": "M docs/G8-Debugkey.md"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T082708568108Z",
+      "reference": {
+        "reference": [
+          "...................................................................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=0",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 229126.5062683,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 229131.5575493,
+            "command": "sendkey ctrl-alt-d 100"
+          },
+          {
+            "at": 229132.0580817,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082708568108Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 229132.2590251,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 229132.3791075,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 229132.4996023,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 229132.6197689,
+            "command": "sendkey e"
+          },
+          {
+            "at": 229132.7401743,
+            "command": "sendkey x"
+          },
+          {
+            "at": 229132.8606849,
+            "command": "sendkey t"
+          },
+          {
+            "at": 229132.9812214,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 229133.1017393,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 229133.2233105,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082708568108Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 229133.4246282,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 229133.5449204,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 229133.6651928,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 229133.7853139,
+            "command": "sendkey ret"
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-27388.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-27388.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-27388.con"
+          ],
+          "pid": 37220
+        }
+      },
+      "kernel": [
+        "ref dbgkey.irq.preexisting_msgs=1",
+        "ref dbgkey.irq.first_d=1",
+        "ref dbgkey.irq.next_calls=1",
+        "ref dbgkey.irq.returned=1"
+      ],
+      "kernel_log_sha256": "6ba497b25b3b343ee6bba489946faac28a6cf0e3bfc03e34a44f84c1a3a3a73c",
+      "kernel_run": {
+        "gate": "irq",
+        "id": "20261208-092723-27388-0",
+        "source": {
+          "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+          "branch": "backlog/g8-debugkey-attempt-1",
+          "dirty": true,
+          "status": [
+            " M docs/G8-Debugkey.md"
+          ],
+          "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": null
+          },
+          "kernel_sha256": "c86599cb744ccf04f83558ebfcd3f3a367b3139ab0436dcaad6066a4b73fe4b7"
+        },
+        "qemu_extra": [
+          "-accel",
+          "whpx"
+        ],
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\target\\g8\\20261208T082708568108Z\\TempleOS.IMG",
+          "sha256": "0d090db3bcad0260cb3684518a986b08f0e922ad9a0647e5803af28fddd069f9"
+        },
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T09:27:56.057247",
+          "seconds": 32.1,
+          "serial_bytes": 8229,
+          "serial_sha256": "6ba497b25b3b343ee6bba489946faac28a6cf0e3bfc03e34a44f84c1a3a3a73c"
+        }
+      },
+      "comparison": {
+        "reference_first_d": "0",
+        "kernel_first_d": "1",
+        "same_first_d": false,
+        "rule": "both must match a measured reference FIFO ordering"
+      }
+    },
+    {
+      "argv": [
+        "tools/scripts/test_debugkey.py",
+        "--irq",
+        "--staggered"
+      ],
+      "qemu_args": "-accel whpx",
+      "ref_base_sha256": "2027d67af886a6b85b435a8510e82462cca360e8ef0ede3cac9a2fba832a0650",
+      "iso_sha256": "3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b",
+      "driver_sha256": "810ec0e475ac51aefa5daad596d7651ef03a31dadee42c2818d0b74281d81370",
+      "probes": {
+        "tools\\scripts\\probes\\DbgKeyRef.HC": "c9347a5ba28de7c3f73201866ba819b28f7f6cb9e54a27ef7798431cdd97174b",
+        "tools\\scripts\\probes\\DbgKeyIRQ.HC": "61515af56ca3f450b7867646d15a24f506b4a366ff40a88f92fa7c8d94b62c9e"
+      },
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "status": "M docs/G8-Debugkey.md"
+      },
+      "passed": true,
+      "evidence_dir": "target/g8/20261208T082756324376Z",
+      "reference": {
+        "reference": [
+          ".....................................................................",
+          "ref dbgkey.irq.preexisting_msgs=0",
+          "ref dbgkey.irq.first_d=1",
+          "ref dbgkey.irq.next_calls=1",
+          "ref dbgkey.irq.returned=1"
+        ]
+      },
+      "commands": {
+        "reference\\commands.json": [
+          {
+            "at": 229174.2453854,
+            "command": "sendkey 1"
+          },
+          {
+            "at": 229179.2014738,
+            "qmp": {
+              "execute": "qmp_capabilities",
+              "id": 1
+            }
+          },
+          {
+            "at": 229179.2020968,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 2,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229179.4539367,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 3,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229179.7062252,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 4,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229179.8072718,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 5,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229179.8085185,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 6,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229179.8097249,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 7,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229180.312421,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082756324376Z/reference/before-next-input.ppm"
+          },
+          {
+            "at": 229180.5140026,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 229180.6342366,
+            "command": "sendkey 8"
+          },
+          {
+            "at": 229180.7547089,
+            "command": "sendkey shift-n"
+          },
+          {
+            "at": 229180.8752126,
+            "command": "sendkey e"
+          },
+          {
+            "at": 229180.995559,
+            "command": "sendkey x"
+          },
+          {
+            "at": 229181.1160308,
+            "command": "sendkey t"
+          },
+          {
+            "at": 229181.2362283,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 229181.3566106,
+            "command": "sendkey ret"
+          },
+          {
+            "at": 229181.4785642,
+            "command": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082756324376Z/reference/after-next-input.ppm"
+          },
+          {
+            "at": 229181.6798476,
+            "command": "sendkey shift-g"
+          },
+          {
+            "at": 229181.8002038,
+            "command": "sendkey 2"
+          },
+          {
+            "at": 229181.9207416,
+            "command": "sendkey semicolon"
+          },
+          {
+            "at": 229182.0412127,
+            "command": "sendkey ret"
+          }
+        ],
+        "kernel-commands.json": [
+          {
+            "at": 229204.1137025,
+            "qmp": {
+              "execute": "qmp_capabilities",
+              "id": 1
+            }
+          },
+          {
+            "at": 229204.1141288,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 2,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229204.3652161,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 3,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229204.6165594,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 4,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": true,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229204.7176913,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 5,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "d"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229204.7188336,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 6,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "alt"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229204.7198171,
+            "qmp": {
+              "execute": "input-send-event",
+              "id": 7,
+              "arguments": {
+                "events": [
+                  {
+                    "type": "key",
+                    "data": {
+                      "down": false,
+                      "key": {
+                        "type": "qcode",
+                        "data": "ctrl"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "at": 229205.2213349,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 8,
+              "arguments": {
+                "command-line": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082756324376Z/kernel-before-next-input.ppm"
+              }
+            }
+          },
+          {
+            "at": 229205.2332376,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 9,
+              "arguments": {
+                "command-line": "sendkey shift-g"
+              }
+            }
+          },
+          {
+            "at": 229205.3844734,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 10,
+              "arguments": {
+                "command-line": "sendkey 8"
+              }
+            }
+          },
+          {
+            "at": 229205.5354985,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 11,
+              "arguments": {
+                "command-line": "sendkey shift-n"
+              }
+            }
+          },
+          {
+            "at": 229205.6866026,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 12,
+              "arguments": {
+                "command-line": "sendkey e"
+              }
+            }
+          },
+          {
+            "at": 229205.8381324,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 13,
+              "arguments": {
+                "command-line": "sendkey x"
+              }
+            }
+          },
+          {
+            "at": 229205.9898194,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 14,
+              "arguments": {
+                "command-line": "sendkey t"
+              }
+            }
+          },
+          {
+            "at": 229206.1407329,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 15,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 229206.2919194,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 16,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          },
+          {
+            "at": 229206.4497089,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 17,
+              "arguments": {
+                "command-line": "screendump C:/Users/AIITACO/.t3/worktrees/TempleOS/backlog-g8-debugkey-att-fd2aef5b5425a9ba/target/g8/20261208T082756324376Z/kernel-after-next-input.ppm"
+              }
+            }
+          },
+          {
+            "at": 229206.4583286,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 18,
+              "arguments": {
+                "command-line": "sendkey shift-g"
+              }
+            }
+          },
+          {
+            "at": 229206.6105788,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 19,
+              "arguments": {
+                "command-line": "sendkey 2"
+              }
+            }
+          },
+          {
+            "at": 229206.7625271,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 20,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 229206.9137181,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 21,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          },
+          {
+            "at": 229207.0733564,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 22,
+              "arguments": {
+                "command-line": "sendkey shift-r"
+              }
+            }
+          },
+          {
+            "at": 229207.2242702,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 23,
+              "arguments": {
+                "command-line": "sendkey e"
+              }
+            }
+          },
+          {
+            "at": 229207.3751062,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 24,
+              "arguments": {
+                "command-line": "sendkey b"
+              }
+            }
+          },
+          {
+            "at": 229207.5266537,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 25,
+              "arguments": {
+                "command-line": "sendkey o"
+              }
+            }
+          },
+          {
+            "at": 229207.6778699,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 26,
+              "arguments": {
+                "command-line": "sendkey o"
+              }
+            }
+          },
+          {
+            "at": 229207.8289614,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 27,
+              "arguments": {
+                "command-line": "sendkey t"
+              }
+            }
+          },
+          {
+            "at": 229207.9799794,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 28,
+              "arguments": {
+                "command-line": "sendkey semicolon"
+              }
+            }
+          },
+          {
+            "at": 229208.1310493,
+            "qmp": {
+              "execute": "human-monitor-command",
+              "id": 29,
+              "arguments": {
+                "command-line": "sendkey ret"
+              }
+            }
+          }
+        ]
+      },
+      "reference_vms": {
+        "reference\\vm.json": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-qmp",
+            "tcp:127.0.0.1:55193,server=on,wait=off",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-drive",
+            "file=C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-7544.img,format=raw,if=ide",
+            "-cdrom",
+            "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-7544.iso",
+            "-boot",
+            "c",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-debugcon",
+            "file:C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\vm\\run-7544.con"
+          ],
+          "pid": 5700
+        }
+      },
+      "kernel": [
+        "ref dbgkey.irq.preexisting_msgs=0",
+        "ref dbgkey.irq.first_d=1",
+        "ref dbgkey.irq.next_calls=1",
+        "ref dbgkey.irq.returned=1"
+      ],
+      "kernel_log_sha256": "5a213151013773ed92c12ee42991854f46c40979aca92adab9e599c4b5536161",
+      "kernel_run": {
+        "gate": "irq",
+        "id": "20261208-092812-7544-0",
+        "source": {
+          "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+          "branch": "backlog/g8-debugkey-attempt-1",
+          "dirty": true,
+          "status": [
+            " M docs/G8-Debugkey.md"
+          ],
+          "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": null
+          },
+          "kernel_sha256": "c86599cb744ccf04f83558ebfcd3f3a367b3139ab0436dcaad6066a4b73fe4b7"
+        },
+        "qemu_extra": [
+          "-accel",
+          "whpx",
+          "-qmp",
+          "tcp:127.0.0.1:64588,server=on,wait=off"
+        ],
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-debugkey-att-fd2aef5b5425a9ba\\target\\g8\\20261208T082756324376Z\\TempleOS.IMG",
+          "sha256": "9b58c269322455e0a3867305ba90535a9b89915674ca9e3a3ccc719de6385310"
+        },
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T09:28:37.065321",
+          "seconds": 24.9,
+          "serial_bytes": 8229,
+          "serial_sha256": "5a213151013773ed92c12ee42991854f46c40979aca92adab9e599c4b5536161"
+        }
+      },
+      "comparison": {
+        "reference_first_d": "1",
+        "kernel_first_d": "1",
+        "same_first_d": true,
+        "rule": "both must match a measured reference FIFO ordering"
+      }
+    }
+  ],
+  "kernel_runs": [
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090107-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "de",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "33948ad01a1d06a55ce4adbd740bccd40f7490faf62d53d88cea1c7178659dbc"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "built",
+        "tree": "C:/Projects/TempleOS/extracted/TempleOS",
+        "overlay": "patches",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:01:18.392674",
+        "seconds": 11.0,
+        "serial_bytes": 2897,
+        "serial_sha256": "31a1a0a79ff6f23800538c2012fb973c92680bfffce63c1253f914f1a4ca62c2"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090118-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "df",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "550ebc7e2e8348f89a9e4d2903dfc8e7344783ae876aca263c0addde09ded1c6"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:01:28.479126",
+        "seconds": 10.1,
+        "serial_bytes": 2893,
+        "serial_sha256": "6abcb841b73789cf19ce807e4858323e49ba1ab9c94d349c383ed8739a0f767a"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090128-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "gp",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "4d943c48d7c9dcfd8de42b81b0b78db7204ffdbe95e1106fc352ea2600e4d64e"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:01:38.537486",
+        "seconds": 10.0,
+        "serial_bytes": 2897,
+        "serial_sha256": "34b5921c2504088215b549954e48be4e8c7bf9a68bca0bd6d698b27267640864"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090138-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "pf",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "ff76a6822513e044737de12c8621c28e763c290ca6bba6fca500e5721e881a7d"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:01:48.591114",
+        "seconds": 10.0,
+        "serial_bytes": 2938,
+        "serial_sha256": "a1b68157d0d4efba9567f094c042bcfa4cc8a3e00081662b7623c24060ce7edd"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090148-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "ud",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "b92e167bfd9e6f3c6e1da08f865ba2d8983afd562cb5d5b53c1f17e8e437000f"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:01:58.474509",
+        "seconds": 9.9,
+        "serial_bytes": 2897,
+        "serial_sha256": "2c462aa0ef8564ca197755008d29d132a07d9579d7194858091a824c016f366a"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090158-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "throw",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "9b8bcb4dd0c21969e75b88683ba9847b267a009e5d61db5f7ee7a28f6223da4b"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:02:13.314770",
+        "seconds": 14.8,
+        "serial_bytes": 3442,
+        "serial_sha256": "136bca11ed32c30f1a0e4c83994add9691aad326589f25367d53e5376ed5adbf"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090213-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-m",
+        "256"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:02:58.859791",
+        "seconds": 45.5,
+        "serial_bytes": 7851,
+        "serial_sha256": "fc1f518148593f26b40f232f93a6aafcebdee0409c70db0278fdea332d2d9453"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090258-40780-0",
+      "source": {
+        "head": "027d6d335b2b712659f200896eb5baa6d3e9cb7e",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M tools/scripts/probes/DbgKeyRef.HC",
+          "?? tools/scripts/probes/DbgKeyIRQ.HC",
+          "?? tools/scripts/test_debugkey.py"
+        ],
+        "diff_sha256": "5406a761e73297765aaf5e926845af38e48fd1e2fa852c4a05fc33d667c365eb"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-m",
+        "5120"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:03:37.472358",
+        "seconds": 38.6,
+        "serial_bytes": 7863,
+        "serial_sha256": "a97cff87ba262ad8458cfa7a0f77afe101b08d28df5fdd1c77c2c67b2db10215"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090337-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-machine",
+        "q35"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:04:14.912757",
+        "seconds": 37.4,
+        "serial_bytes": 7749,
+        "serial_sha256": "5b04dc8bb63153cf1f4223beb05e6f9d45762a51f77c8252b9d7f36e686ecde3"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090414-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-smp",
+        "4"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:04:59.355008",
+        "seconds": 44.4,
+        "serial_bytes": 8311,
+        "serial_sha256": "ad7f60e25c716a7b0c1d299cbeaeb508eda539d3b6a69fe9aa29511405aef1c4"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090459-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-cpu",
+        "max"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:05:43.198958",
+        "seconds": 43.8,
+        "serial_bytes": 7857,
+        "serial_sha256": "6eb9e4815594a86d666e6f071b0ff0b2fe2b9b98984eab6f0b1e5fc98375c1c6"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090543-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:06:14.271571",
+        "seconds": 31.1,
+        "serial_bytes": 7859,
+        "serial_sha256": "d74d52688b84aeaa41db674bd7249dfdb3902e1523f68f5772e9a6417e562fcf"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090614-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-vga",
+        "none"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:06:17.643751",
+        "seconds": 3.4,
+        "serial_bytes": 373,
+        "serial_sha256": "ef3a536122aee938b8993733236f79e4ca5c854a4abfcb717ea3f3c38fd27932"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090617-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:06:37.470620",
+        "seconds": 19.8,
+        "serial_bytes": 4276,
+        "serial_sha256": "0043961caeb6ab1cdfe6d226ab22ea86cc7b132cafe48520b2eaca7fa21859d9"
+      }
+    },
+    {
+      "gate": "test-kernel-first",
+      "id": "20261208-090637-40780-0",
+      "source": {
+        "head": "3b9913060f3ebffc7a776d570da83636ae746399",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "752c71ba55208e2decbd85ff9d6f7696a8cec3a7b0e4b84a7cf7b5190f8a7c7d"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:07:42.223702",
+        "seconds": 64.7,
+        "serial_bytes": 9005,
+        "serial_sha256": "88bad5d87691f48f72f4cf38db2d12ee3c8c13e3c6119ecd2a7e72adb4cbc3ed"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092837-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "de",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "7a94942927e9f4e56f4e1cb7bd9d7687803b0145a9492950d378bb9fb620fb1c"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:28:47.601603",
+        "seconds": 10.2,
+        "serial_bytes": 2897,
+        "serial_sha256": "c9b5757de2f8853c78dbc3d1dc05a5ce3aaa728d794563e71274d9fcd73b040c"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092847-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "df",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "ec63ac21471d8b193e40f773fb3fcaa4c539b18553dce6333005851d09c40cfd"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:28:57.758317",
+        "seconds": 10.1,
+        "serial_bytes": 2893,
+        "serial_sha256": "c92500a1599221bbabd21a1b53cd9c3e6120eb613908d51ceed6f71b7a8623f8"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092857-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "gp",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "dbeddbd7f7c0889c9443f4fa274de5383a4957be9cdcb6f9e1745893e12a7443"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:29:08.693180",
+        "seconds": 10.9,
+        "serial_bytes": 2897,
+        "serial_sha256": "e699d47edd79adb6972ffb92b5d72cad4bfd47d3d76c81b132d62e238eed2825"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092908-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "pf",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "0a8e0ae172425e29d40c417e6e09f618e0f1a4046b160c120c7788c621dd6e04"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:29:19.054140",
+        "seconds": 10.3,
+        "serial_bytes": 2938,
+        "serial_sha256": "16d498f6aa79b8d127ccf38e22dbab022ed14cf7cbe355472eac554cd762e102"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092919-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "ud",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "37f334a34233f7ed6e18329e71242743c7ef65e977dd08cb13a02b3e3c832919"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:29:29.241766",
+        "seconds": 10.2,
+        "serial_bytes": 2897,
+        "serial_sha256": "5c982f5bb91e46fa41084c937a2b2ae8a3314625b14dafddadd63ec317de1eb2"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092929-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "throw",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "e96a5e64b5d9a1f1770ae5606ed62c327ec3ee12a5c3a368967e9f86f3d19829"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:29:44.429985",
+        "seconds": 15.2,
+        "serial_bytes": 3442,
+        "serial_sha256": "88cc58723ced3b05debdbbefa7908205e7d2b29b9a2cd411630bfb8accfc84ae"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-092944-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-m",
+        "256"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:30:33.781382",
+        "seconds": 49.3,
+        "serial_bytes": 7851,
+        "serial_sha256": "b3d2d274ccdd267d4fd89ac133abaea7670e08cb9671d25167c597fdf6f60546"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093033-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-m",
+        "5120"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:31:13.999179",
+        "seconds": 40.2,
+        "serial_bytes": 7863,
+        "serial_sha256": "44aebdcd26db25cc1a9e80429b5f05f26cb9787a3d4404668a66d33b5f163ca6"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093114-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-machine",
+        "q35"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:31:55.321966",
+        "seconds": 41.3,
+        "serial_bytes": 7749,
+        "serial_sha256": "a65ff293512ac06cea5a0cc8f83a9245f191d15e6eb9a5b869bfdae478c8a147"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093155-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-smp",
+        "4"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:32:44.919025",
+        "seconds": 49.6,
+        "serial_bytes": 8311,
+        "serial_sha256": "1da8e04bfc45f68c617ac76804e2c7ff7f1a7a711bd7e046f518bd589c492fd6"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093244-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-cpu",
+        "max"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:33:34.367421",
+        "seconds": 49.4,
+        "serial_bytes": 7858,
+        "serial_sha256": "6203a3b49f34c3d45cfeab9937786e084819dd8e459de971d3d611e5c146b0d4"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093334-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:34:06.168617",
+        "seconds": 31.8,
+        "serial_bytes": 7859,
+        "serial_sha256": "3783320718619704b9ded5f6bb97e733365a0e0e1adf4f317ebfbda2f3015ed3"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093406-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-vga",
+        "none"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:34:09.632097",
+        "seconds": 3.4,
+        "serial_bytes": 373,
+        "serial_sha256": "ef3a536122aee938b8993733236f79e4ca5c854a4abfcb717ea3f3c38fd27932"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093409-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:34:29.833302",
+        "seconds": 20.2,
+        "serial_bytes": 4276,
+        "serial_sha256": "951baab7a0e9337dbfb76af8d091e4252c88840a42b20ddcf2b836d398f77bbc"
+      }
+    },
+    {
+      "gate": "test-kernel",
+      "id": "20261208-093429-23984-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "41ddaa99a9c799c33021c699bbb55266203db80b9458357845c9776fd494151f"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "080c5d0773d24ee89f4387b6e30149812f05292dbc435171fe3bcfc224a6db55"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:35:35.239625",
+        "seconds": 65.4,
+        "serial_bytes": 9005,
+        "serial_sha256": "458f02e97c33e7a7781a204e2ea1b3dd390f66aeddc54da0bf6f4510cbebebb6"
+      }
+    },
+    {
+      "gate": "test-kernel-ref",
+      "id": "20261208-092547-39076-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "d3b82741d471bd992ac32a2eea61e4bc894aef7f222a245a55250554dc5354b0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "c86599cb744ccf04f83558ebfcd3f3a367b3139ab0436dcaad6066a4b73fe4b7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T09:26:04.466074",
+        "seconds": 17.1,
+        "serial_bytes": 7826,
+        "serial_sha256": "f604a9800bdea7e4176101a26d1a9f1eaafaa18e5a101a7956c6dbc9671144c5"
+      }
+    },
+    {
+      "gate": "test-kernel-diff",
+      "id": "20261208-092604-26676-0",
+      "source": {
+        "head": "ac3fe3cddf3febbc26db91d41fbc208c9e406f24",
+        "branch": "backlog/g8-debugkey-attempt-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Debugkey.md"
+        ],
+        "diff_sha256": "d3b82741d471bd992ac32a2eea61e4bc894aef7f222a245a55250554dc5354b0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "c86599cb744ccf04f83558ebfcd3f3a367b3139ab0436dcaad6066a4b73fe4b7"
+      },
+      "qemu_extra": [
+        "-accel",
+        "whpx"
+      ],
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "88973af620738d0c00ca359ad01068b8787d20f9380f21d0a6fbd8a494388129"
+      },
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T09:26:41.281348",
+        "seconds": 36.5,
+        "serial_bytes": 49493,
+        "serial_sha256": "687d525f4491cc5bf302f93bbef65388dad2eb727832177a356b3b0648ac316e"
+      }
+    }
+  ],
+  "gates": {
+    "test-kernel-first": {
+      "log": "target/g8/test-kernel-first.log",
+      "sha256": "f18ff861f42a172438bd3cb73abe17315075a65dca790ed4cf16dc9fe6713f13",
+      "outcomes": [
+        "ok   fault de",
+        "ok   fault df",
+        "ok   fault gp",
+        "ok   fault pf",
+        "ok   fault ud",
+        "ok   fault throw",
+        "ok   -m 256",
+        "ok   -m 5120",
+        "ok   -machine q35",
+        "ok   -smp 4",
+        "ok   -cpu max",
+        "ok   -accel whpx",
+        "ok   -vga none",
+        "ok   jobs",
+        "ok   debugger",
+        "kernel boot ok"
+      ]
+    },
+    "test-kernel": {
+      "log": "target/g8/test-kernel.log",
+      "sha256": "01f9bc2ba7ef584750c9812eaa62f0646142b4f315207a3fefc45494f9426d79",
+      "outcomes": [
+        "ok   fault de",
+        "ok   fault df",
+        "ok   fault gp",
+        "ok   fault pf",
+        "ok   fault ud",
+        "ok   fault throw",
+        "ok   -m 256",
+        "ok   -m 5120",
+        "ok   -machine q35",
+        "ok   -smp 4",
+        "ok   -cpu max",
+        "ok   -accel whpx",
+        "ok   -vga none",
+        "ok   jobs",
+        "ok   debugger",
+        "kernel boot ok"
+      ]
+    },
+    "test-kernel-ref": {
+      "log": "target/g8/test-kernel-ref.log",
+      "sha256": "55ac41686682d6f08f3fc7b95c45335c226fcef089da5db545f3e03733a290ae",
+      "outcomes": [
+        "ok   cr0                original=80000031           rust=80000031           ",
+        "ok   cr3.flags          original=0                  rust=0                  ",
+        "ok   cr4                original=B0                 rust=6B0                expected difference: OSFXSR and OSXMMEXCPT are set: the Rust kernel uses SSE2, the original x87 only (decision 3)",
+        "ok   efer               original=500                rust=500                ",
+        "ok   sel.cs             original=40                 rust=40                 ",
+        "ok   sel.ss             original=60                 rust=60                 ",
+        "ok   sel.ds             original=60                 rust=60                 ",
+        "ok   sel.es             original=60                 rust=60                 ",
+        "ok   sel.tr             original=80                 rust=80                 ",
+        "ok   gdt.cs32           original=CF9B000000FFFF     rust=CF9A000000FFFF     ",
+        "ok   gdt.cs64           original=209B0000000000     rust=209B0000000000     ",
+        "ok   gdt.cs64_ring3     original=20FA0000000000     rust=20FA0000000000     ",
+        "ok   gdt.ds             original=CF93000000FFFF     rust=CF93000000FFFF     ",
+        "ok   gdt.ds_ring3       original=CFF2000000FFFF     rust=CFF2000000FFFF     ",
+        "ok   gdt.tr.type        original=8B                 rust=8B                 ",
+        "ok   idt.3              original=8E000040           rust=8E000040           ",
+        "ok   idt.D              original=8E000040           rust=8E000040           ",
+        "ok   idt.E              original=8E000040           rust=8E000040           ",
+        "ok   idt.40             original=8E000040           rust=8E000040           ",
+        "ok   page_size          original=200000             rust=200000             ",
+        "ok   pml4.flags         original=7                  rust=7                  ",
+        "ok   pml3.flags         original=7                  rust=7                  ",
+        "ok   pte.0              original=87                 rust=87                 ",
+        "ok   pte.200000         original=200087             rust=200087             ",
+        "ok   pte.7FE00000       original=7FE00087           rust=7FE00087           ",
+        "ok   pte.FEE00000       original=FEE00087           rust=FEE00087           ",
+        "ok   time               original=2026-12-08 08:25:45 rust=2026-12-08 08:25:49 within 10 minutes",
+        "ok   hpet.freq          original=100000000          rust=100000000          ",
+        "ok   adam.name          original=Adam Task CPU00    rust=Adam Task CPU00    ",
+        "ok   adam.stk_size      original=403C0              rust=40FE8              expected difference: stacks page-isolated from JIT code; QEMU TCG self-modifying-code handling, issue #15",
+        "ok   task.name          original=Probe              rust=Probe              ",
+        "ok   task.stk_size      original=403C0              rust=40FE8              expected difference: stacks page-isolated from JIT code; QEMU TCG self-modifying-code handling, issue #15",
+        "ok   task.win           original=1 78 13 58         rust=1 78 13 58         ",
+        "ok   task.win_inhibit   original=52F3FF             rust=52F3FF             ",
+        "ok   task.text_attr     original=F1                 rust=F1                 ",
+        "ok   task.title_src     original=2                  rust=2                  ",
+        "ok   task.hash_mask     original=3FF                rust=3FF                ",
+        "ok   task.parent        original=Adam Task CPU00    rust=Adam Task CPU00    ",
+        "ok   mp.count           original=1                  rust=1                  expected difference: #20 has not supplied AP Seth tasks/jobs; parked hardware is compared separately through hwmp.*",
+        "ok   mp.cpu.0.num       original=0                  rust=0                  ",
+        "ok   mp.cpu.0.self      original=1                  rust=1                  ",
+        "ok   mp.cpu.0.tr        original=0                  rust=0                  ",
+        "ok   mp.cpu.0.tss_tr    original=80                 rust=80                 ",
+        "ok   mp.cpu.0.seth      original=1                  rust=1                  ",
+        "ok   mp.cpu.0.idle      original=1                  rust=1                  ",
+        "ok   mp.apic.0          original=1                  rust=1                  ",
+        "ok   hwmp.count         original=1                  rust=1                  ",
+        "ok   hwmp.cpu.0.num     original=0                  rust=0                  ",
+        "ok   hwmp.cpu.0.self    original=1                  rust=1                  ",
+        "ok   hwmp.cpu.0.tr      original=0                  rust=0                  ",
+        "ok   hwmp.cpu.0.tss_tr  original=80                 rust=80                 ",
+        "ok   hwmp.apic.0        original=1                  rust=1                  ",
+        "kernel matches the original: 52 facts"
+      ]
+    },
+    "test-kernel-diff": {
+      "log": "target/g8/test-kernel-diff.log",
+      "sha256": "ab11b669546293c40bb64d7f09a5164d6e97e1ea29ecded35484e7f2b0d7e322",
+      "outcomes": [
+        "kernel differential run ok: 45 programs"
+      ]
+    }
+  },
+  "vm_release": {
+    "utc": "2026-12-08T08:36:06.204743+00:00",
+    "qemu_count": 0
+  }
+}

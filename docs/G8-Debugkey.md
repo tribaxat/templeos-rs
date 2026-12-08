@@ -1,0 +1,225 @@
+# G8-debugkey: Ctrl-Alt-D debugger input
+
+The leading `d` is reference behavior at the tested input ordering. Both the
+original and port leave it when Ctrl/Alt are decoded before Dbg clears the scan
+flags. The real keyboard comparison reproduced this with the original DbgDemo
+printing loop. Both execute the following debugger command once and return with
+G2. No production change is needed. Local validation is recorded below; the
+coordinator owns the fresh Opus review and merge decision for PR #93 / issue #17.
+An uncontrolled simultaneous chord also produced reference=0/port=1 in one
+trial. This is retained as a timing limitation, not presented as exact parity:
+wall-clock injection does not control when the two task decoders reach Dbg2.
+
+## Original input path
+
+Paths below are relative to the read-only reference tree at
+`C:/Projects/TempleOS/extracted/TempleOS`. Its source tree, ISO and reference base
+were copied into the worktree for validation; the root copies were only read.
+
+- `Kernel/KeyDev.HC:178-198,211-212`: `CtrlAltCBSet` registers D with a
+  non-shift description and `in_irq=TRUE`. `CtrlAltD` at `:138-145` sets a live
+  breakpoint at the interrupted return address, or the window manager's saved
+  RIP if the idle task was interrupted. It does not call `Dbg` directly.
+- `Kernel/SerialDev/Keyboard.HC:411-421`: IRQKbd saves the return-address pointer
+  in `keydev.ctrl_alt_ret_addr` and calls `KbdPktRead`. At `:388-408`, that routine
+  decodes with private IRQ state, then forwards the raw byte through `kbd.fifo`
+  to `kbd.fifo2`; an E0 prefix waits for its following byte. Calling the shortcut
+  does **not** remove its raw byte from the FIFO.
+- `Kernel/SerialDev/Keyboard.HC:301-385`: `KbdBuildSC` carries Ctrl/Alt in its
+  scan flags, mirrors mapped/raw codes into the two 32-bit halves, and sets
+  `SCF_KEY_UP` for a break byte. Modifier releases clear their flags (`:327-336`).
+  Ctrl-Alt-letter **make** events clear `SCF_NEW_KEY` in both halves, update
+  `last_down_scan_code`, and dispatch the hook at its registered level
+  (`:359-378`). The suppression also applies during task-level decoding even
+  though the D callback is IRQ-only. Releases do not invoke the shortcut.
+- `Kernel/SerialDev/Keyboard.HC:441-464`: `KbdHndlr` decodes `fifo2` again using
+  `kbd.scan_code`. Only NEW_KEY events enter `scan_code_fifo`. Down events set
+  the down bitmaps; up events clear them. `KbdMsgsQue` (`:467-483`) converts the
+  FIFO entries to `MSG_KEY_DOWN` or `MSG_KEY_UP` using `ScanCode2Char` (`:136-155`).
+- `Kernel/KDbg.HC:368-385,596-633`: the live breakpoint causes fault entry;
+  `Fault2` backs RIP up for I_BPT, enables raw/debug mode and calls `Fault3`.
+  `Fault3` (`:564-593`) calls `Dbg2`. Explicit `Dbg` instead calls `Panic` and
+  `INT I_DBG` (`:638-651`).
+- `Kernel/KDbg.HC:547-558`: `Dbg2` focuses the current task, clears only
+  `kbd.scan_code`, installs `SysGetStr2` and enters `UserTaskCont`. It does not
+  flush either FIFO or the task's queued messages, reset the private IRQ decoder,
+  or clear the down bitmaps. `SysGetStr2` (`:337-341`) calls raw `GetS`.
+- `Kernel/SerialDev/Message.HC:123-179,182-190,209-243`: `GetKey` accepts only
+  KEY_DOWN messages; key-up messages are discarded by the scan. In debug mode
+  it polls `KbdMsHndlr(TRUE,FALSE)` and `KbdMsgsQue`. `GetChar` ignores zero
+  characters; `GetS` appends nonzero characters until newline. The mouse/keyboard
+  handler drains raw `fifo2` at `Kernel/SerialDev/Mouse.HC:330-338`.
+- `Kernel/Sched.HC:211-238` handles Ctrl-Alt-Del/Tab/X/C flags. D uses the live
+  breakpoint path, not a scheduler D flag.
+
+## Port input path and possible differences
+
+- `kernel/src/kbd.rs:126-168`: `pkt_read` has private `IRQ_LAST` state, dispatches
+  the shortcut, then queues the raw bytes. `ctrl_alt_key` (`:152-168`) excludes
+  KEY_UP; `build` and `hndlr` (`:173-224`) decode again using `KBD.scan_code`,
+  suppress NEW_KEY events and maintain the down bitmaps.
+- `klib/src/kbd.rs:128-208`: `kbd_build_sc` implements the same modifier release,
+  NEW_KEY suppression and two-half encoding. The raw break bit is converted to
+  SCF_KEY_UP explicitly; the original's `BEqu` overwrites bit 7 with the E0
+  prefix flag (`Keyboard.HC:310-312`), producing the same representation.
+  The existing `ctrl_alt_letter_is_not_a_new_key` test at `:242-254` checks
+  suppression, but does not prove debugger-entry ordering or the following line.
+- `kernel/src/api/desk.rs:83-99,108-149,325-355`: D is registered IRQ-only;
+  the callback sets `BptS(cpu::irq_rip(),...)` or the idle case's window-manager
+  breakpoint. `kernel/src/cpu.rs:134-154,264-275` saves the interrupted RIP,
+  routes breakpoints into `debug`, and implements explicit `INT I_DBG`.
+- `kernel/src/task.rs:200-207,1067-1113` handles Del/Tab/X/C events, matching the
+  original scheduler; D does not travel through that flag handler.
+- `kernel/src/api/dbg.rs:383-402,728-770` installs the breakpoint and enters
+  `fault2`/`fault3`. `dbg2` (`:659-680`) resets only `KBD.scan_code`, then runs
+  the command loop. NULL `fp_getstr2` selects raw input via
+  `kernel/src/api/jobs.rs:280-292`, instead of the original's SysGetStr2 pointer.
+- `kernel/src/kbd.rs:254-340,405-435,465-529`: the polling path drains FIFO bytes,
+  queues key-down/up messages, discards up messages when `get_key` asks for down,
+  and reads nonzero characters into a line. The original uses a 512-byte raw
+  line buffer and the port uses 255 bytes; that does not explain a leading d.
+
+Resetting the task scan code loses modifier
+history only for bytes already decoded at task level. If Ctrl/Alt/d are all still
+pending, replay restores the modifiers and suppresses d. If just Ctrl/Alt have
+been decoded, the pending d can become a plain character after the reset. A d
+already decoded as a shortcut is suppressed; a later typematic d make can become
+a plain character. A d release alone remains KEY_UP and cannot supply the letter.
+The reference FIFO runs measured all four outcomes below. The real IRQ trials
+measured equivalence on both machines, including the leading-d case. These are
+bounded QEMU keyboard trials, not a claim about every physical keyboard or repeat
+rate.
+
+## Probes and injection commands
+
+`tools/scripts/probes/DbgKeyRef.HC` gives Dbg private FIFOs and seeds set-1 bytes
+at four task-decoding boundaries. Each case runs in a **fresh reference VM**.
+Before seeding, a neutral Ctrl-up byte primes KbdHndlr's private last_raw_byte to
+a known non-E0 state; its generated scan event is flushed. `FlushMsgs` removes
+and counts preexisting task messages. After Dbg, synthetic messages are drained
+and counted before restoring the keyboard record and focus. The private static
+decoder byte is not claimed to be restored: no second case or keyboard test runs
+in that VM. This resolves the earlier PR93-F2 isolation limitation. All four
+runs reported zero preexisting messages and one remaining message, drained before
+return. The fixture waits for mouse installation before disabling interrupts.
+
+The chord bytes are Ctrl down `1D`, Alt down `38`, d down `20`, followed by d up
+`A0`, Alt up `B8`, Ctrl up `9D`. The held-repeat case adds another `20` before
+releases. The next typed text is `G8Next;` then `G2;`, each with Enter. A leftover
+d turns the first command into the valid `dG8Next;`, which records its presence.
+Shift make/up events are included for capitals. All cases must record
+`next_calls=1`, `returned=1`, and the final `ref dbgkey.complete=1` must exist;
+missing output, exceptions or timeout are failures, not an empty-input result.
+
+Measured `ref dbgkey.<case>.first_d` on the original:
+
+| Case | Bytes decoded before Dbg | first_d |
+|---|---|---|
+| pending | none | 0 |
+| modifiers_decoded | Ctrl, Alt | 1 |
+| letter_decoded | Ctrl, Alt, d | 0 |
+| held_repeat | Ctrl, Alt, d; repeat queued | 1 |
+
+`tools/scripts/probes/DbgKeyIRQ.HC` exercises the real IRQ/hook/breakpoint path.
+Its finite loop matches `Demo/DbgDemo.HC:20-26`, printing a dot every 2,000,000
+iterations. `test_debugkey.py` drives both machines, checks complete result
+fields, and preserves monitor commands, screenshots and source/asset metadata
+under `target/g8/<UTC>/`. The guest drains stale messages before signaling ready;
+the host sends the next command only after the chord has been released.
+The recording commands also live in Adam, pointing at the fixture's live globals,
+so they work when the original's documented idle-task path stops Window Mgr.
+A reference trial before this repair stopped Window Mgr and could not resolve
+the child-only recording command; its failed result and screenshot are retained.
+
+Reproduce from this worktree, with a local copy of `vm/ref-base.img`:
+
+```powershell
+$env:TOS_QEMU_ARGS='-accel whpx'
+$env:TOS_TREE='C:/Projects/TempleOS/extracted/TempleOS'
+$env:TOS_RUNS_KEEP='1000'
+py -I tools/scripts/tos_ref.py run tools/scripts/probes/DbgKeyRef.HC 90
+py -I tools/scripts/test_debugkey.py --self-test
+py -I tools/scripts/test_debugkey.py --fifo
+py -I tools/scripts/test_debugkey.py --irq
+py -I tools/scripts/test_debugkey.py --irq --staggered
+py -I tools/scripts/test_debugkey.py --irq --ref-only
+```
+
+`--fifo` uses `tos_ref.run` with a generated, single-case prefix for each fresh VM.
+The direct tos_ref command runs the default pending case. No KbdHndlr export is
+added to the port. `--irq` calls the existing APIs and sends the reference HMP
+command **`sendkey ctrl-alt-d 100`**. The port's existing byte-04 mapping sends
+`sendkey ctrl-alt-d` (the same 100 ms default). Then the driver types `G8Next;`
+and `G2;`, with Enter. This is a usable automated reference injection method,
+resolving PR93-F1 without editing tos_ref.py, run_kernel.py or their shared tests.
+
+`--staggered` instead opens a loopback-only QMP connection on a fresh port and
+sends `input-send-event` requests with this event shape:
+
+```json
+{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"ctrl"}}}]}}
+```
+
+The exact sequence is Ctrl down, wait 250 ms, Alt down, wait 250 ms, D down,
+wait 100 ms, then D/Alt/Ctrl up (`down=false`). It waits another 500 ms before
+typing the next command. On the port a task-owned host thread observes this
+run's serial readiness/result markers and drives QMP alongside `run_kernel.run`.
+The command log contains each request and its monotonic timestamp. Both VMs
+must report first_d in {0,1}, next_calls=1 and returned=1. The comparison JSON
+records whether first_d matched, without requiring identical scheduling phases.
+Missing markers, compiler errors, driver failures or missing results fail the run.
+
+## Results and validation
+
+The Demo-style staggered trial measured `first_d=1` on both machines. The earlier
+tight-loop trials (without dot printing) measured `first_d=0` on both, with both
+simultaneous and staggered modifier arrival. Thus the source's conditional
+explanation and the originally reported leading d are both observed. No blanket
+key flushing or modifier change is justified by these results.
+The Demo-style simultaneous trial measured reference=0/port=1 and failed the
+driver's original per-trial equality assertion. Three additional fresh reference
+simultaneous trials measured 0. The original's staggered real-IRQ trial and its
+controlled FIFO cases independently establish that 1 is also compatible behavior.
+The driver now records this distinction instead of treating a wall-clock chord
+as a guarantee of equal task-decoder phase. This does not prove identical outcome
+frequencies or wall-clock timing, and the failed comparison remains in the
+evidence. A kernel change forcing either outcome would contradict one of the
+measured original FIFO cases; no such behavior change is made.
+
+The host regression `debugger_reset_preserves_reference_input_orderings` in
+`klib/src/kbd.rs` checks all four measured decoder phases and rejects character
+input from the release events. The next ordinary key is preserved in each case.
+
+Passed: `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets`,
+`cargo clippy -p kernel --target x86_64-unknown-uefi`,
+`cargo build --target x86_64-unknown-uefi`, and
+`cargo build -p kernel --target x86_64-unknown-uefi`. Cargo was invoked from
+`%USERPROFILE%/.cargo/bin`. Unlike the early slice, local assets were available:
+the corpus and host differential tests ran. `test_kernel.py` passed all 15 cases,
+including Dbg/G, a breakpoint, S single-step, G2 and return (`sq=9`).
+The final-build 15-case rerun also passed. `test_kernel_ref.py` passed all 52
+facts and `test_kernel_diff.py` passed all 45 programs. VM lease released at
+2026-12-08 08:36:06 UTC with QEMU process count 0; no further VM calls are made
+after release.
+
+Full gate commands, run serially with TOS_TREE set and TOS_RUNS_KEEP=1000:
+
+```powershell
+py -I tools/scripts/test_kernel.py
+$env:TOS_QEMU_ARGS='-accel whpx'
+py -I tools/scripts/test_kernel_ref.py
+py -I tools/scripts/test_kernel_diff.py
+```
+
+Raw results, source SHAs, QEMU arguments, asset hashes and run IDs are collected
+in `docs/evidence/G8-Debugkey.json`; full local logs and screenshots remain in
+the referenced target directories. The production source was rebased onto
+`e76282a18db62e79642e67fe6e2b01e433106e0a`; later commits on this branch change
+only the task probes, driver, a host-only regression and evidence/docs. No unmerged #33 changes were
+consumed. The earlier hcbindgen attempt failed before the probe; actual reference
+compilation/execution now supersedes that limitation.
+
+The coordinator owns the fresh Opus review and shared-plan updates. No agents,
+review requests, watches or merges were started. Physical-keyboard testing and
+real long-held typematic streams remain outside these bounded trials; one repeat
+make is covered by the reference FIFO fixture.
