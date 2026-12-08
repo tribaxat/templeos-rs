@@ -338,16 +338,22 @@ mod tests {
         for wide in [false, true] {
             let caps = caps(31, true, wide, 8);
             let mut pool = Pool::new();
-            pool.alloc(Owner::Nvme, 72).unwrap();
-            pool.alloc(Owner::Ahci, 72).unwrap();
-            pool.alloc(Owner::Xhci, 52).unwrap();
+            pool.alloc(Owner::Nvme, Owner::Nvme.cap()).unwrap();
+            pool.alloc(Owner::Ahci, Owner::Ahci.cap()).unwrap();
+            let prior = Owner::Xhci.cap() - 60;
+            let first = pool.alloc(Owner::Xhci, prior).unwrap();
             let base = (1u64 << 32) - dma::PAGES as u64 * PAGE;
             let layout = Layout::reserve(&mut pool, base, &caps, 1, 8).unwrap();
-            assert_eq!(layout.first_page(), 196);
+            assert_eq!(layout.first_page(), first + prior);
             assert_eq!(layout.pages(), 60);
             assert_eq!(pool.used(Owner::Xhci), Owner::Xhci.cap());
             let last = areas(&layout).last().copied().unwrap();
-            assert_eq!(last.address + PAGE, 1u64 << 32);
+            assert_eq!(base + dma::PAGES as u64 * PAGE, 1u64 << 32);
+            assert_eq!(
+                last.address + PAGE,
+                base + (layout.first_page() + layout.pages()) as u64 * PAGE
+            );
+            assert!(last.address + PAGE <= 1u64 << 32);
             for bad in [
                 0,
                 0xff000,
@@ -400,19 +406,49 @@ mod tests {
     #[test]
     fn fragmented_run_failure_is_atomic() {
         let mut pool = Pool::new();
-        pool.alloc(Owner::Xhci, 112).unwrap();
-        pool.alloc(Owner::Nvme, 72).unwrap();
-        pool.alloc(Owner::Ahci, 72).unwrap();
-        for first in (0..112).step_by(2) {
+        let xhci_cap = Owner::Xhci.cap();
+        let layout_pages = 60;
+        pool.alloc(Owner::Xhci, xhci_cap).unwrap();
+        pool.alloc(Owner::Nvme, Owner::Nvme.cap()).unwrap();
+        pool.alloc(Owner::Ahci, Owner::Ahci.cap()).unwrap();
+
+        // Other classes may leave an unassigned/free tail (including pages for
+        // future owners). Move xHCI pages from isolated holes into that tail
+        // until it cannot satisfy this layout, without naming any new owner.
+        let tail = dma::PAGES - xhci_cap - Owner::Nvme.cap() - Owner::Ahci.cap();
+        let moved = if tail >= layout_pages {
+            (tail - layout_pages + 1).max(2)
+        } else {
+            0
+        };
+        assert!(moved <= xhci_cap.div_ceil(2));
+        for first in (0..xhci_cap).step_by(2).take(moved) {
             pool.free(Owner::Xhci, first, 1).unwrap();
         }
+        if moved != 0 {
+            assert_eq!(pool.alloc(Owner::Xhci, moved), Ok(dma::PAGES - tail));
+        }
+        // Release exactly the requested page count in the prefix, preserving
+        // barriers between free runs. Owner quota permits the request, but no
+        // contiguous run does; even the largest remaining tail is too short.
+        let even_pages = xhci_cap.div_ceil(2) - moved;
+        let odd_pages = layout_pages - even_pages;
+        for first in (0..xhci_cap)
+            .step_by(2)
+            .skip(moved)
+            .chain((1..xhci_cap).step_by(2).take(odd_pages))
+        {
+            pool.free(Owner::Xhci, first, 1).unwrap();
+        }
+        let used_before = pool.used(Owner::Xhci);
+        assert_eq!(used_before, xhci_cap - layout_pages);
         assert!(matches!(
-            Layout::reserve(&mut pool, 0x100000, &caps(0, false, false, 1), 1, 1),
+            Layout::reserve(&mut pool, 0x100000, &caps(31, true, true, 8), 1, 8),
             Err(Error::Full)
         ));
-        assert_eq!(pool.used(Owner::Xhci), 56);
-        assert_eq!(pool.used(Owner::Nvme), 72);
-        assert_eq!(pool.used(Owner::Ahci), 72);
+        assert_eq!(pool.used(Owner::Xhci), used_before);
+        assert_eq!(pool.used(Owner::Nvme), Owner::Nvme.cap());
+        assert_eq!(pool.used(Owner::Ahci), Owner::Ahci.cap());
         assert_eq!(pool.alloc(Owner::Xhci, 1), Ok(0));
     }
 }
