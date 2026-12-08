@@ -2,8 +2,10 @@
 //!
 //! Ordinary Rust values, NOT DMA storage. The kernel must validate DMA mappings,
 //! negotiate exactly this feature subset, publish with barriers, and serialize
-//! access. No PCI, MMIO, interrupt, scheduler, or memory-ownership contract here.
+//! access. No PCI access, MMIO, interrupt, scheduler, or memory-ownership contract here.
 use alloc::{vec, vec::Vec};
+
+pub mod admission;
 
 pub const MAX_QUEUE_SIZE: usize = 256;
 /// Logical Ethernet frame bounds, excluding FCS. Short TX frames are padded to 60.
@@ -16,6 +18,7 @@ pub const MAC: u64 = 1 << 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    Pci(crate::pci::Error),
     Invalid,
     Unsupported,
     Full,
