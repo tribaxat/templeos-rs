@@ -16,6 +16,9 @@ pub enum Error {
     Unassigned,
     AddressOverflow,
     NoMemory,
+    Access,
+    RestoreFailed,
+    TooManyFunctions,
 }
 
 /// Segment zero, conventional 8-bit bus / 5-bit device / 3-bit function address.
@@ -55,6 +58,7 @@ impl Bdf {
 pub enum Layout {
     Endpoint,
     Bridge,
+    Other(u8),
 }
 
 impl Layout {
@@ -62,6 +66,7 @@ impl Layout {
         match self {
             Self::Endpoint => 6,
             Self::Bridge => 2,
+            Self::Other(_) => 0,
         }
     }
 }
@@ -102,7 +107,7 @@ impl Header {
         let layout = match bytes[14] & 0x7f {
             0 => Layout::Endpoint,
             1 => Layout::Bridge,
-            _ => return Err(Error::Unsupported),
+            other => Layout::Other(other),
         };
         Ok(Some(Self {
             vendor,
@@ -164,6 +169,9 @@ impl Bar {
 /// unassigned by project policy; no resources are assigned or reprogrammed here.
 pub fn decode_bars(layout: Layout, original: &[u32], probe: &[u32]) -> Result<Vec<Bar>, Error> {
     let count = layout.bar_count();
+    if count == 0 {
+        return Err(Error::Unsupported);
+    }
     if original.len() < count || probe.len() < count {
         return Err(Error::Truncated);
     }
@@ -252,9 +260,317 @@ pub fn decode_bars(layout: Layout, original: &[u32], probe: &[u32]) -> Result<Ve
     Ok(bars)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Function {
+    pub bdf: Bdf,
+    pub header: Header,
+}
+
+/// Read-only conventional scan, with no CRS retries or live BAR probes. Keep at
+/// most 256 functions; reject excess metadata rather than silently dropping it.
+pub fn scan(mut read: impl FnMut(Bdf) -> Result<[u8; 64], Error>) -> Result<Vec<Function>, Error> {
+    let mut found = Vec::new();
+    for bus in 0..256 {
+        for device in 0..32 {
+            let mut functions = 1;
+            for function in 0..8 {
+                if function >= functions {
+                    break;
+                }
+                let bdf = Bdf::new(bus, device, function)?;
+                let Some(header) = Header::decode(&read(bdf)?)? else {
+                    continue;
+                };
+                if function == 0 && header.multifunction {
+                    functions = 8;
+                }
+                if found.len() == 256 {
+                    return Err(Error::TooManyFunctions);
+                }
+                found.try_reserve(1).map_err(|_| Error::NoMemory)?;
+                found.push(Function { bdf, header });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Access requests for one exclusively owned probe transaction. The adapter
+/// must report inaccessible functions as Access, including after writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigOp {
+    Read(u16),
+    Write(u16, u32),
+    Command(u16),
+}
+
+/// Bounded production probe sequence, also run against a scripted host adapter.
+/// The caller must establish exclusive ownership/quiescence BEFORE invoking it.
+/// Decode and bus mastering are disabled while sizing. Only Command gets a
+/// 16-bit write; Status is never replayed. No allocation occurs before restore.
+pub fn probe_bars(
+    layout: Layout,
+    mut access: impl FnMut(ConfigOp) -> Result<u32, Error>,
+) -> Result<Vec<Bar>, Error> {
+    let count = layout.bar_count();
+    if count == 0 {
+        return Err(Error::Unsupported);
+    }
+    let command = access(ConfigOp::Read(4))? as u16;
+    let disabled = command & !7;
+    let mut original = [0; 6];
+    let mut masks = [0; 6];
+    for (i, value) in original[..count].iter_mut().enumerate() {
+        *value = access(ConfigOp::Read(0x10 + i as u16 * 4))?;
+    }
+    // Validate pair boundaries before any writes.
+    let mut i = 0;
+    while i < count {
+        let raw = original[i];
+        if raw & 1 == 0 {
+            match raw & 6 {
+                0 => {}
+                4 if i + 1 < count => {
+                    i += 1;
+                }
+                4 => return Err(Error::Truncated),
+                _ => return Err(Error::Unsupported),
+            }
+        } else if raw & 2 != 0 {
+            return Err(Error::InvalidBar);
+        }
+        i += 1;
+    }
+    let result = (|| {
+        access(ConfigOp::Command(disabled))?;
+        if access(ConfigOp::Read(4))? as u16 != disabled {
+            return Err(Error::Access);
+        }
+        let mut i = 0;
+        while i < count {
+            let pair = original[i] & 7 == 4;
+            let next = i + if pair { 2 } else { 1 };
+            for slot in i..next {
+                access(ConfigOp::Write(0x10 + slot as u16 * 4, u32::MAX))?;
+            }
+            for (slot, mask) in masks.iter_mut().enumerate().take(next).skip(i) {
+                *mask = access(ConfigOp::Read(0x10 + slot as u16 * 4))?;
+            }
+            for (slot, &value) in original.iter().enumerate().take(next).skip(i) {
+                access(ConfigOp::Write(0x10 + slot as u16 * 4, value))?;
+            }
+            for (slot, &value) in original.iter().enumerate().take(next).skip(i) {
+                if access(ConfigOp::Read(0x10 + slot as u16 * 4))? != value {
+                    return Err(Error::Access);
+                }
+            }
+            i = next;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // A failed write may still have taken effect. First prove decode off;
+        // otherwise never risk changing addresses on a decoding function.
+        let off = access(ConfigOp::Command(disabled)).is_ok()
+            && access(ConfigOp::Read(4)).is_ok_and(|v| v as u16 == disabled);
+        let mut restored = off;
+        if off {
+            for (i, &value) in original[..count].iter().enumerate() {
+                if access(ConfigOp::Write(0x10 + i as u16 * 4, value)).is_err() {
+                    restored = false;
+                }
+            }
+            for (i, &value) in original[..count].iter().enumerate() {
+                if !access(ConfigOp::Read(0x10 + i as u16 * 4)).is_ok_and(|v| v == value) {
+                    restored = false;
+                }
+            }
+        }
+        if !restored {
+            return Err(Error::RestoreFailed);
+        }
+    }
+    if access(ConfigOp::Command(command)).is_err()
+        || !access(ConfigOp::Read(4)).is_ok_and(|v| v as u16 == command)
+    {
+        // Never retry enabling decoding/mastering after a failed restoration.
+        let _ = access(ConfigOp::Command(disabled));
+        return Err(Error::RestoreFailed);
+    }
+    result?;
+    decode_bars(layout, &original[..count], &masks[..count])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone)]
+    struct ConfigFixture {
+        original: [u32; 6],
+        values: [u32; 6],
+        masks: [u32; 6],
+        command: u32,
+        log: Vec<ConfigOp>,
+        fail_at: Option<usize>,
+        stuck_restore: bool,
+        stuck_disable: bool,
+    }
+
+    impl ConfigFixture {
+        fn new() -> Self {
+            let original = [0x8000_0004, 1, 0xc001, 0, 0xfebf_0000, 0];
+            Self {
+                original,
+                values: original,
+                masks: [0xffff_c004, 0xffff_ffff, 0xff01, 0, 0xffff_f000, 0],
+                command: 0xabcd_0007,
+                log: Vec::new(),
+                fail_at: None,
+                stuck_restore: false,
+                stuck_disable: false,
+            }
+        }
+
+        fn access(&mut self, op: ConfigOp) -> Result<u32, Error> {
+            self.log.push(op);
+            let value = match op {
+                ConfigOp::Read(4) => self.command,
+                ConfigOp::Read(offset) => {
+                    let slot = (offset as usize - 0x10) / 4;
+                    if self.values[slot] == u32::MAX {
+                        self.masks[slot]
+                    } else {
+                        self.values[slot]
+                    }
+                }
+                ConfigOp::Command(value) => {
+                    if !(self.stuck_disable && value & 7 == 0) {
+                        self.command = self.command & 0xffff_0000 | u32::from(value);
+                    }
+                    0
+                }
+                ConfigOp::Write(offset, value) => {
+                    assert_eq!(
+                        self.command & 7,
+                        0,
+                        "BAR write with decode/mastering enabled"
+                    );
+                    let slot = (offset as usize - 0x10) / 4;
+                    if !(self.stuck_restore && slot == 0 && value == self.original[0]) {
+                        self.values[slot] = value;
+                    }
+                    0
+                }
+            };
+            // The failing operation can have taken effect before access fails.
+            if self.fail_at == Some(self.log.len() - 1) {
+                Err(Error::Access)
+            } else {
+                Ok(value)
+            }
+        }
+    }
+
+    #[test]
+    fn multifunction_scan_includes_unsupported_function_zero() {
+        let b0 = Bdf::new(0, 5, 0).unwrap();
+        let b7 = Bdf::new(0, 5, 7).unwrap();
+        let mut visits = Vec::new();
+        let functions = scan(|bdf| {
+            visits.push(bdf);
+            Ok(if bdf == b0 {
+                header([0; 3], 0x82)
+            } else if bdf == b7 {
+                header([1, 6, 1], 0)
+            } else {
+                [0xff; 64]
+            })
+        })
+        .unwrap();
+        assert_eq!(visits.len(), 256 * 32 + 7);
+        assert_eq!(functions.len(), 2);
+        assert_eq!(functions[0].header.layout, Layout::Other(2));
+        assert_eq!(functions[1].bdf, b7);
+        assert_eq!(functions[1].header.controller(), Some(Controller::Ahci));
+        assert!(!visits.contains(&Bdf::new(0, 6, 1).unwrap()));
+        assert!(matches!(
+            scan(|_| Ok(header([0; 3], 0))),
+            Err(Error::TooManyFunctions)
+        ));
+        assert!(matches!(scan(|_| Err(Error::Access)), Err(Error::Access)));
+        let mut retry = header([0; 3], 0);
+        retry[..2].copy_from_slice(&1u16.to_le_bytes());
+        assert!(matches!(scan(|_| Ok(retry)), Err(Error::Retry)));
+    }
+
+    #[test]
+    fn probe_sequence_pairs_restores_and_preserves_status() {
+        let mut f = ConfigFixture::new();
+        let bars = probe_bars(Layout::Endpoint, |op| f.access(op)).unwrap();
+        assert_eq!(bars.len(), 3);
+        assert_eq!(
+            (bars[0].index, bars[0].base, bars[0].size),
+            (0, 0x1_8000_0000, 0x4000)
+        );
+        assert_eq!(f.command, 0xabcd_0007);
+        assert_eq!(f.values, f.original);
+        assert!(f.log.windows(4).any(|ops| ops
+            == [
+                ConfigOp::Write(0x10, u32::MAX),
+                ConfigOp::Write(0x14, u32::MAX),
+                ConfigOp::Read(0x10),
+                ConfigOp::Read(0x14),
+            ]));
+        assert!(!f.log.iter().any(|op| matches!(op, ConfigOp::Write(4, _))));
+        assert_eq!(f.log.last(), Some(&ConfigOp::Read(4)));
+    }
+
+    #[test]
+    fn every_failed_probe_access_restores_or_fails_closed() {
+        let mut success = ConfigFixture::new();
+        probe_bars(Layout::Endpoint, |op| success.access(op)).unwrap();
+        for i in 0..success.log.len() {
+            let mut f = ConfigFixture::new();
+            f.fail_at = Some(i);
+            let result = probe_bars(Layout::Endpoint, |op| f.access(op));
+            assert!(result.is_err(), "injected request {i}");
+            assert_eq!(f.values, f.original, "request {i} left a probe address");
+            assert_eq!(f.command >> 16, 0xabcd, "request {i} changed W1C Status");
+            if result == Err(Error::RestoreFailed) {
+                assert_eq!(f.command & 7, 0);
+            } else {
+                assert_eq!(f.command & 7, 7);
+            }
+        }
+        let mut f = ConfigFixture::new();
+        f.stuck_restore = true;
+        assert_eq!(
+            probe_bars(Layout::Endpoint, |op| f.access(op)),
+            Err(Error::RestoreFailed)
+        );
+        assert_eq!(f.command & 7, 0);
+        assert!(!f.log.contains(&ConfigOp::Command(7)));
+        let mut f = ConfigFixture::new();
+        f.stuck_disable = true;
+        assert_eq!(
+            probe_bars(Layout::Endpoint, |op| f.access(op)),
+            Err(Error::RestoreFailed)
+        );
+        assert!(!f.log.iter().any(|op| matches!(op, ConfigOp::Write(_, _))));
+        let mut f = ConfigFixture::new();
+        f.original[5] = 4;
+        f.values[5] = 4;
+        assert_eq!(
+            probe_bars(Layout::Endpoint, |op| f.access(op)),
+            Err(Error::Truncated)
+        );
+        assert!(
+            !f.log
+                .iter()
+                .any(|op| matches!(op, ConfigOp::Command(_) | ConfigOp::Write(_, _)))
+        );
+    }
 
     fn header(class: [u8; 3], layout: u8) -> [u8; 64] {
         let mut b = [0; 64];
@@ -313,11 +629,12 @@ mod tests {
         assert_eq!(Header::decode(&b).unwrap().unwrap().controller(), None);
         b[..2].copy_from_slice(&1u16.to_le_bytes());
         assert_eq!(Header::decode(&b), Err(Error::Retry));
-        for layout in [2, 3, 0x7f, 0xff] {
-            assert_eq!(
-                Header::decode(&header([0; 3], layout)),
-                Err(Error::Unsupported)
-            );
+        for layout in [2, 3, 0x7f, 0x82, 0xff] {
+            let h = Header::decode(&header([0; 3], layout)).unwrap().unwrap();
+            assert_eq!(h.layout, Layout::Other(layout & 0x7f));
+            assert_eq!(h.multifunction, layout & 0x80 != 0);
+            assert_eq!(h.controller(), None);
+            assert_eq!(decode_bars(h.layout, &[], &[]), Err(Error::Unsupported));
         }
     }
 

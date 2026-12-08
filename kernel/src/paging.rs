@@ -2,16 +2,25 @@
 //! Original: `Kernel/Mem/PageTables.HC`.
 use crate::boot::BootInfo;
 use crate::log;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use uefi::boot::MemoryType;
 use uefi::mem::memory_map::{MemoryMap, MemoryMapMut};
 use x86_64::PhysAddr;
+use x86_64::VirtAddr;
+use x86_64::instructions::{interrupts::without_interrupts, tlb};
 use x86_64::registers::control::{Cr0, Cr3, Cr3Flags, Cr4};
 use x86_64::registers::model_specific::Efer;
+use x86_64::registers::model_specific::Msr;
 use x86_64::structures::paging::PhysFrame;
 
 const PAGE: u64 = 4096;
 const MB2: u64 = 2 << 20;
 const GB: u64 = 1 << 30;
+static ROOT: AtomicU64 = AtomicU64::new(0);
+static DIRECTORIES: AtomicU64 = AtomicU64::new(0);
+static TABLE_END: AtomicU64 = AtomicU64::new(0);
+static MAPPED_TOP: AtomicU64 = AtomicU64::new(0);
+static MMIO_LOCK: AtomicBool = AtomicBool::new(false);
 
 /// Builds the tables and switches to them. Returns the end of the mapped space.
 ///
@@ -84,7 +93,123 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
         // LME only, as `Kernel/KStart64.HC:50-54` writes it; the CPU keeps the read-only LMA set, so it reads 0x500.
         Efer::write_raw(0x100);
     }
+    ROOT.store(base, Ordering::Relaxed);
+    DIRECTORIES.store(base + PAGE * (1 + pdpts), Ordering::Relaxed);
+    TABLE_END.store(base + pages * PAGE, Ordering::Relaxed);
+    MAPPED_TOP.store(top, Ordering::Release);
     Ok(top)
+}
+
+/// Changes only existing 2-MiB identity leaves, never adds an alias or a mapping.
+/// Coarse pages sharing RAM, firmware data/code or the framebuffer are refused;
+/// page splitting needs a separately owned fallible page-table allocator.
+///
+/// # Safety
+/// CPU0 is the sole active CPU using these tables, with no other virtual aliases
+/// of the physical region. The caller owns/quiesced the device and has established
+/// that the supplied BAR bus address is a physical address on this platform.
+/// `boot` is the unchanged memory map from this boot after paging::init. No other
+/// device/user may access the affected region during the cache transition.
+#[allow(dead_code)] // Called by the PCI owner when controller integration lands.
+pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8, &'static str> {
+    let top = MAPPED_TOP.load(Ordering::Acquire);
+    let end = base.checked_add(size).ok_or("MMIO extent wraps")?;
+    let lo = base & !(MB2 - 1);
+    let hi = end.checked_add(MB2 - 1).ok_or("MMIO extent wraps")? & !(MB2 - 1);
+    if base == 0 || size == 0 || hi > top || hi > 1 << 47 || hi - lo > GB {
+        return Err("MMIO extent is empty, unmapped or exceeds the 1 GiB bound");
+    }
+    let overlaps = |start: u64, end: u64| start < hi && lo < end;
+    let root = ROOT.load(Ordering::Relaxed);
+    if overlaps(root, TABLE_END.load(Ordering::Relaxed))
+        || overlaps(boot.fb.base, boot.fb.base + boot.fb.size)
+    {
+        return Err("MMIO page shares page tables or framebuffer");
+    }
+    let image = crate::mem::image();
+    if overlaps(image.0, image.1) {
+        return Err("MMIO page shares the kernel image");
+    }
+    for d in boot.map.entries() {
+        if overlaps(d.phys_start, d.phys_start + d.page_count * PAGE)
+            && !matches!(d.ty, MemoryType::MMIO | MemoryType::RESERVED)
+        {
+            return Err("MMIO page shares RAM or firmware-owned memory");
+        }
+    }
+    // CPUID leaf 1 is available on x86-64; it gates the PAT MSR read.
+    if core::arch::x86_64::__cpuid(1).edx & (1 << 16) == 0 {
+        return Err("PAT is unavailable");
+    }
+    without_interrupts(|| {
+        if MMIO_LOCK
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err("MMIO mapping is busy");
+        }
+        struct Unlock;
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                MMIO_LOCK.store(false, Ordering::Release);
+            }
+        }
+        let _unlock = Unlock;
+        if Cr3::read_raw().0.start_address().as_u64() != root {
+            return Err("page tables have changed");
+        }
+        // SAFETY: PAT support was checked above. Do not reprogram firmware PAT:
+        // require index 3 (PAT=0, PCD=PWT=1) to already be strong UC, not UC-.
+        if unsafe { Msr::new(0x277).read() } >> 24 & 0xff != 0 {
+            return Err("PAT index 3 is not UC");
+        }
+        let directories = DIRECTORIES.load(Ordering::Relaxed) as *mut u64;
+        // Validate every leaf before changing any. init allocated contiguous
+        // directories covering exactly MAPPED_TOP; no allocations/callbacks here.
+        for address in (lo..hi).step_by(MB2 as usize) {
+            let pdpt = root + PAGE * (1 + (address >> 39));
+            let directory = DIRECTORIES.load(Ordering::Relaxed) + PAGE * (address >> 30);
+            // SAFETY: these expected table addresses/indexes are inside init's
+            // retained allocation; no pointer is followed from untrusted entries.
+            let (l4, l3) = unsafe {
+                (
+                    (root as *const u64)
+                        .add((address >> 39) as usize)
+                        .read_volatile(),
+                    (pdpt as *const u64)
+                        .add(((address >> 30) & 511) as usize)
+                        .read_volatile(),
+                )
+            };
+            if l4 & 0x81 != 1
+                || l4 & 0x000f_ffff_ffff_f000 != pdpt
+                || l3 & 0x81 != 1
+                || l3 & 0x000f_ffff_ffff_f000 != directory
+            {
+                return Err("MMIO hierarchy is not the expected identity map");
+            }
+            // SAFETY: address is in the unchanged init identity map and indexes
+            // a directory entry inside its retained page-table allocation.
+            let entry = unsafe { directories.add((address / MB2) as usize).read_volatile() };
+            if entry & 0x81 != 0x81 || entry & 0x000f_ffff_ffe0_0000 != address {
+                return Err("MMIO leaf is not the expected identity large page");
+            }
+        }
+        // SAFETY: privileged CPU0, sole active user, no aliases; cache writeback
+        // precedes the WB->UC transition. No access to the target region occurs
+        // here. Preserve permissions/address, select PAT index 3, then invalidate
+        // each changed translation before exposing the pointer.
+        unsafe {
+            core::arch::asm!("wbinvd", options(nostack, preserves_flags));
+            for address in (lo..hi).step_by(MB2 as usize) {
+                let entry = directories.add((address / MB2) as usize);
+                entry.write_volatile((entry.read_volatile() & !(1 << 12)) | 0x18);
+                tlb::flush(VirtAddr::new(address));
+            }
+            core::arch::asm!("wbinvd", options(nostack, preserves_flags));
+        }
+        Ok(base as *mut u8)
+    })
 }
 
 /// Logs the paging state as `ref key=value` lines, the format of `tools/scripts/probes/CpuState.HC`.

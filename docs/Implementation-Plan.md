@@ -137,6 +137,8 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 ## Phases 6 to 8: outline
 
+P7-pci ([shared #23 prerequisite](https://github.com/AMisljenovic/templeos-rs/issues/23)) has merged host decoders and a [shared PCI contract](P7-PCI-Host.md). The runtime slice adds serialized scan/probe ownership and restricted identity-MMIO cache handling; its reviewed merge and kernel VM gates remain pending. AHCI/NVMe/xHCI drivers, DMA allocation and durable storage acceptance remain unfinished.
+
 P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has a [host-only command and polling model](P7-AHCI-Host.md) in `klib::ahci`, using the merged block range/read-only contract. PCI/MMIO/DMA integration, controller discovery, durable disk I/O and disposable-image reboot validation remain unimplemented; this preparation does not complete the AHCI driver or phase 7.
 
 P7-audio ([issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27)) has host-tested protocol and bounded PCM helpers in `klib::hda` (decision I39). The [host slice and integration checkpoint](P7-Audio-Host.md) separate this preparation from controller/codec initialization, DMA playback, clean stop and audio capture acceptance, which remain unimplemented.
