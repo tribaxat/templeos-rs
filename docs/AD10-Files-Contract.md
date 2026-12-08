@@ -6,16 +6,17 @@ The text commands of AD10 (`cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq`, 
 
 ## Status and gates
 
+The commands run under the shell of [AD9-Shell-Contract.md](AD9-Shell-Contract.md) (issue #44), which is merged. That contract owns the command line, and this document does not restate it. Section "Relation to the shell contract" lists the shell rules the commands depend on.
+
 The contract may be refined, but implementation, integrated validation and completion of #46 wait for these gates:
 
 | Gate | What it settles for this contract |
 |---|---|
-| #44 (AD9-shell) merged | Argument quoting, glob expansion (unmatched, hidden and escaped patterns), `~` expansion, who owns the current directory, the stream model, the exit status of a cancelled command, and the option convention. Section "Reconciliation with the shell contract" lists each point. |
-| #41 (AD7-services) merged | The file service a command calls, standard streams, exit status delivery and source-linked diagnostics. |
-| #43 (AD8-install) merged | The writable filesystem, its name rules, rename atomicity, flush semantics and crash recovery. Section "Durability" lists what this contract assumes from it. |
-| Runtime selection (AD5, AD6) | The application language, executable format and cancellation delivery. The commands need not be HolyC. |
+| #41 (AD7-services) merged | The file service a command calls, the delivery of standard streams, arguments, current directory and cancellation, and the termination report the shell turns into a status. |
+| #43 (AD8-install) merged | The writable filesystem, its name rules, rename atomicity, file identity, flush semantics and crash recovery. Section "Durability" lists what this contract assumes from it. |
+| Runtime selection (AD5, AD6) | The application language, the executable format and the capability model behind `permission-denied`. The commands need not be HolyC. |
 
-Only the published wording of issue #44 is used here. No text from an unmerged pull request of #44 or #47 is relied on.
+No text from an unmerged pull request of #47 (the text commands) is relied on.
 
 ## Evidence: the original commands and the current port
 
@@ -54,14 +55,14 @@ Reuse: the matcher and the name check can serve the RedSea profile of the modern
 
 ### Arguments and options
 
-- Options are single letters after one `-`, and may be combined (`-rf`). `--` ends the options. An operand that starts with `-` follows `--`.
-- An unknown option, a missing required operand or a malformed option value is a usage error: one line on standard error, nothing done, exit status 2.
-- Operands are byte strings delivered by the shell after its expansion. The commands do not expand globs, `~` or variables themselves. `find -name` is the one place a command interprets a pattern.
+- Operands are byte strings as the shell delivers them, after variable substitution, glob expansion and quote removal. The commands do not expand globs or variables themselves. The shell has no tilde expansion (an unquoted leading `~` is reserved syntax), so `~` in an operand is an ordinary name byte. `find -name` is the only place where a command interprets a pattern.
+- Options are single letters after one `-`, and may be combined (`-rf`). `--` ends the options. An operand that starts with `-` follows `--`. The shell contract sets no option convention, so this one is AD10's.
+- An unknown option, a missing required operand or a malformed option value is a usage error: one line on standard error, nothing done, exit status 2. The shell's own errors also use status 2, but they carry the `shell: ` prefix and no command starts, as the shell contract's "Exit status" section describes.
 
 ### Paths
 
-- `/` separates components. A path that starts with `/` is absolute; any other path is resolved against the process's current directory.
-- Resolution is lexical, as in `DirNameAbs`: empty components and `.` are dropped, `..` removes the previous component, and `..` at the root stays at the root. The modern filesystem has no symbolic links until AD8 says otherwise; if it adds them, this rule must be revisited.
+- `/` separates components. A path that starts with `/` is absolute; any other path is resolved against the current directory the command received from the shell when it started (shell contract, "Current directory").
+- Resolution is lexical, with the same normalisation as the shell's `cd` (and the original `DirNameAbs`): empty components and `.` are dropped, `..` removes the previous component, and `..` at the root stays at the root. This is correct only while the filesystem has no symbolic links; #43 decides that (shell contract, "Required services", #43 item 4).
 - Paths are not trimmed. Leading and trailing spaces are part of a name, unlike `DirNameAbs` and `Cd`, which strip them.
 - Drive letters (`B:`) are a compatibility-profile feature. Modern paths have one root; the mount layout belongs to AD8.
 - A resolved path longer than 4096 bytes is rejected with `name-too-long`. A component is checked against the filesystem's name rules: on RedSea those of `FileNameChk` above, on the AD8 filesystem whatever it records. A rejected name gives `invalid-name`.
@@ -77,7 +78,7 @@ Reuse: the matcher and the name check can serve the RedSea profile of the modern
 
 - Standard output carries ordinary text records, one per line, terminated by a line feed (0x0A), with no DolDoc markup, colour or links. A command with nothing to report prints nothing.
 - Standard error carries one line per error: `<command>: <path>: <class>`, where `<class>` is a token from the table below, optionally followed by `: ` and a free-text detail. Agents parse the class; the detail is for people.
-- Commands write as they go. They do not collect a directory tree before printing (unlike `FilesFind`). A command keeps no output limit of its own; the caller (the shell, or the agent tools of AD15/AD16) bounds what it reads.
+- Commands write as they go. They do not collect a directory tree before printing (unlike `FilesFind`). A command keeps no output limit of its own. The caller bounds what it reads: in a sequential pipeline the shell stops a stage at 1 MiB of output with status 132 (shell contract, "Limits"), and the agent tools of AD15 and AD16 set their own limits.
 - Directory entries are printed in byte order of their names (memcmp order). Directories are not grouped first, unlike `DirEntryCompareName`.
 
 ### Errors and exit status
@@ -99,13 +100,16 @@ Reuse: the matcher and the name check can serve the RedSea profile of the modern
 | `io-error` | The filesystem or device reported a failure. |
 | `cancelled` | The command was cancelled. |
 
-Exit status: 0 when every operand succeeded; 1 when at least one operand failed and the command went on with the others; 2 for a usage error. A cancelled command stops at once and reports the status #44 defines for cancellation. An error on one operand never stops the processing of the remaining operands, except a cancellation.
+Exit status: a command exits with 0 when every operand succeeded, 1 when at least one operand failed and the command went on with the others, and 2 for a usage error. It never exits with any other value. The shell maps these values, and its own outcomes (126, 127, 130, 131, 132), as its "Exit status" table defines. An error on one operand never stops the processing of the remaining operands.
 
 ### Cancellation
 
+Cancellation reaches the command through the process service, and the shell reports status 130 whatever the command exits with (shell contract, "Cancellation" and "Exit status"). The shell contract's grace period and forced termination apply. These are the command's own obligations within that period:
+
 - A command checks for cancellation before each directory entry it visits, and between chunks of at most 64 KiB when copying.
-- On cancellation it stops, writes nothing further to standard output, writes `cancelled` for the operand in progress to standard error, and exits with the cancellation status.
-- `cp` and the copying form of `mv` never leave a partly written file under the destination name. A copy is written to a temporary name in the destination directory and renamed when complete; a cancelled copy removes its temporary file. A replaced file keeps its old content until the rename.
+- On cancellation it stops and writes nothing further to standard output. It writes `cancelled` for the operand in progress to standard error, cleans up as below, and exits. Its exit value is not used.
+- A command that is terminated by force after the grace period cannot clean up. The guarantees below therefore rest on the order of its writes, not on the cleanup step.
+- `cp` and the copying form of `mv` never leave a partly written file under the destination name. A copy is written to a temporary name in the destination directory and renamed when complete; a cancelled copy removes its temporary file. A replaced file keeps its old content until the rename. After forced termination, the temporary file can remain; its name starts with `.` so that the shell's globs skip it, and its recovery belongs to AD8.
 - `rm -r` may have removed part of a tree when cancelled. What remains is consistent: no directory is removed before its entries, and nothing is left allocated without an entry.
 
 ### Durability
@@ -124,15 +128,15 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 `pwd` takes no operands. It prints the absolute, resolved current directory and a line feed. Example: `/w`.
 
-### `cd [DIR]`
+### `cd`
 
-`cd` changes the current directory of the shell, so it must be a shell built-in (see reconciliation). Without an operand it goes to the home directory. The operand is resolved as above and must name an existing directory; otherwise the error is `not-found` or `not-a-directory`, and the current directory does not change. Unlike `Cd`, a failure never leaves a partial path, and `cd` never creates directories. `cd ""` is a usage error.
+`cd` is a shell built-in, defined in the shell contract ("Current directory", "Built-ins"), and this document does not specify it. Unlike the original `Cd`, the built-in never leaves a partial path after a failure and never creates directories. Fixtures F2 to F5 check it together with `pwd`.
 
 ### `ls [-a] [-l] [-d] [PATH...]`
 
 - Without an operand, `ls` lists `.`.
 - A directory operand prints its entries' names, in byte order. A file operand, or any operand with `-d`, prints the operand itself as given.
-- Names that begin with `.` are left out unless `-a` is given. The entries `.` and `..` are never printed.
+- Names that begin with `.` are left out unless `-a` is given, which matches the shell's hidden-name glob rule. The entries `.` and `..` are never printed.
 - With more than one operand, files are printed first, as one group; each directory then follows as a line `<path>:`, its entries, and an empty line between groups.
 - `-l` prints, per record, the type (`d` for a directory, `-` for a file), a space, the size in bytes in decimal, a space, the modification time as `YYYY-MM-DD HH:MM:SS` in UTC, a space and the name. A directory's size is 0. A filesystem without time stamps prints `-` for the time.
 - `ls -ld PATH` is the file information command: there is no separate `stat`.
@@ -142,7 +146,8 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 - Without a path, `find` starts at `.`. Each starting path is printed as given, then the entries below it in pre-order, each directory's entries in byte order, each line prefixed with the starting path and `/`.
 - Unlike `FilesFind`, entries whose names begin with `.` are printed and descended into. `.` and `..` entries are never visited.
-- `-name PATTERN` matches the last component against PATTERN: `*` matches any run of bytes, `?` one byte, and a backslash makes the next byte literal. Matching is case-sensitive and uses full backtracking, so `*?t` matches `a.txt` (the original `WildMatch` does not). `;` lists and `!` exclusions of `FilesFindMatch` are not supported.
+- `-name PATTERN` matches the last component against PATTERN with the shell's glob rules 2 and 3: `*` matches any run of bytes, `?` matches one byte, matching is complete, and comparison is byte for byte and case sensitive. So `*?t` matches `a.txt`, which the original `WildMatch` does not. A backslash in PATTERN makes the next byte literal. PATTERN reaches `find` after the shell's quote removal, so it must be quoted (`find . -name '*.txt'`); otherwise the shell expands it or rejects it as unmatched.
+- Differs from the shell's globs: the hidden-name rule (rule 4) does not apply, so `*` matches `.hidden`. `find` lists everything, as POSIX `find -name` does. A `[` in PATTERN is a usage error, status 2, so that bracket expressions stay reserved in both places. The `;` lists and `!` exclusions of `FilesFindMatch` are not supported.
 - `-type f` keeps files, `-type d` keeps directories. `-maxdepth N` (N ≥ 0) does not descend below depth N; the starting path is depth 0.
 - Tests filter what is printed but not what is visited, except `-maxdepth`.
 - Memory use is bounded by the depth of the tree and the width of one directory, not by its total size. A tree deeper than 256 levels gives `name-too-long` or a depth error on that branch and `find` continues with the rest.
@@ -152,7 +157,7 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 - With one source, if DEST is an existing directory the copy is `DEST/<last component of SOURCE>`; otherwise DEST is the new name. With several sources, DEST must be an existing directory, else `not-a-directory` and nothing is copied.
 - A directory source without `-r` gives `is-a-directory` for that source. With `-r` the tree is copied in pre-order; directories are created before their contents.
-- A source that resolves to the destination gives `same-file`. A destination inside a directory source gives `into-self`. Both are checked before anything is written.
+- A source that resolves to the destination gives `same-file`. Lexical comparison of resolved paths suffices while there are no links; otherwise the check needs file identity from #43 (shell contract, #43 item 6). A destination inside a directory source gives `into-self`. Both are checked before anything is written.
 - An existing destination file is replaced as described under "Cancellation". With `-n`, an existing destination is skipped without an error. A file never replaces a directory (`is-a-directory`), and a directory never replaces a file (`not-a-directory`).
 - Content is copied byte for byte. The new file's modification time is the time of the copy. Other attributes are not copied.
 
@@ -167,7 +172,7 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 - A file operand is removed. A directory operand without `-r` gives `is-a-directory`. With `-r` the tree is removed bottom up, and an entry that cannot be removed leaves its parent in place.
 - The operands `/`, `.` and `..`, and any operand resolving to `/` or to an ancestor of the current directory, are `refused`.
-- `-f` suppresses `not-found` and its status; every other error is still reported.
+- `-f` suppresses `not-found` and its status; every other error is still reported. `-f` cannot silence an unmatched glob: in `rm -f *.bak` with no backups, the shell fails with status 2 before `rm` starts (shell contract, glob rule 9). To remove such files when present, use `find . -maxdepth 1 -name '*.bak'` and pass its result on.
 - Unlike `Del` with `del_dir`, removing a directory never leaves its contents allocated.
 
 ### `mkdir [-p] DIR...`
@@ -178,7 +183,7 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 ## Fixtures
 
-These rows are acceptance tests to automate once the commands exist. Every row starts from the tree F0, with the current directory `/w`. `<t>` stands for a modification time and `<cancel>` for the cancellation status of #44. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
+These rows are acceptance tests to automate once the commands exist. Every row starts from the tree F0, with the current directory `/w`. Each command is one shell command line, written as the shell contract's syntax requires. Where a row has several lines, they are separated by `/` in the table and run in order. The status is the shell's `$?`. `<t>` stands for a modification time. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
 
 Tree F0 (contents in C-string notation):
 
@@ -195,18 +200,18 @@ Tree F0 (contents in C-string notation):
 | ID | Command | Standard output | Standard error class | Status | State afterwards |
 |---|---|---|---|---|---|
 | F1 | `pwd` | `/w` | none | 0 | unchanged |
-| F2 | `cd sub/deep; pwd` | `/w/sub/deep` | none | 0 | cwd `/w/sub/deep` |
-| F3 | `cd ../../..; pwd` | `/` | none | 0 | `..` at the root stays at the root |
-| F4 | `cd missing; pwd` | `/w` | `not-found` from `cd` | 1, then 0 | cwd unchanged |
-| F5 | `cd a.txt` | none | `not-a-directory` | 1 | cwd unchanged |
+| F2 | `cd sub/deep` / `pwd` | `/w/sub/deep` | none | 0, then 0 | cwd `/w/sub/deep` |
+| F3 | `cd ../../..` / `pwd` | `/` | none | 0, then 0 | `..` at the root stays at the root |
+| F4 | `cd missing` / `pwd` | `/w` | shell built-in diagnostic | 1, then 0 | cwd unchanged |
+| F5 | `cd a.txt` / `pwd` | `/w` | shell built-in diagnostic | 1, then 0 | cwd unchanged |
 | F6 | `ls` | `a.txt`, `b.bin`, `empty`, `sub`, `with space.txt` | none | 0 | |
 | F7 | `ls -a` | `.hidden`, then the lines of F6 | none | 0 | |
 | F8 | `ls empty` | none | none | 0 | |
 | F9 | `ls missing a.txt` | `a.txt` | `not-found` for `missing` | 1 | |
 | F10 | `ls -ld "with space.txt" empty` | `- 2 <t> with space.txt`, `d 0 <t> empty` | none | 0 | |
 | F11 | `find . -type f` | `./.hidden`, `./a.txt`, `./b.bin`, `./sub/c.txt`, `./sub/deep/d.txt`, `./with space.txt` | none | 0 | |
-| F12 | `find sub -name "*.txt"` | `sub/c.txt`, `sub/deep/d.txt` | none | 0 | |
-| F13 | `find . -maxdepth 1 -name "*?t"` | `./a.txt`, `./with space.txt` | none | 0 | backtracking match; the original `WildMatch` finds neither |
+| F12 | `find sub -name '*.txt'` | `sub/c.txt`, `sub/deep/d.txt` | none | 0 | |
+| F13 | `find . -maxdepth 1 -name '*?t'` | `./a.txt`, `./with space.txt` | none | 0 | backtracking match; the original `WildMatch` finds neither |
 | F14 | `find empty` | `empty` | none | 0 | |
 | F15 | `find missing .` | the lines of `find .` | `not-found` for `missing` | 1 | |
 | F16 | `cp a.txt new.txt` | none | none | 0 | `/w/new.txt` holds `"alpha\n"` |
@@ -225,7 +230,7 @@ Tree F0 (contents in C-string notation):
 | F29 | `rm -r empty sub` | none | none | 0 | no `/w/empty`, no `/w/sub` |
 | F30 | `rm missing` | none | `not-found` | 1 | unchanged |
 | F31 | `rm -f missing a.txt` | none | none | 0 | no `/w/a.txt` |
-| F32 | `rm -r /` and `rm -r ..` | none | `refused` for each | 1 | unchanged |
+| F32 | `rm -r /` / `rm -r ..` | none | `refused` for each | 1, then 1 | unchanged |
 | F33 | `mkdir empty` | none | `exists` | 1 | unchanged |
 | F34 | `mkdir -p empty x/y` | none | none | 0 | `/w/x/y/` exists |
 | F35 | `mkdir x/y` | none | `not-found` | 1 | no `/w/x` |
@@ -234,22 +239,29 @@ Tree F0 (contents in C-string notation):
 | F38 | `ls -x` | none | usage line | 2 | unchanged |
 | F39 | `cp a.txt /denied/x`, where `/denied` lies outside the granted capability | none | `permission-denied` | 1 | nothing written; needs AD6/AD16 |
 | F40 | `rm -r sub` where `sub/deep/d.txt` is denied | none | `permission-denied` for `sub/deep/d.txt` | 1 | `sub/c.txt` removed; `sub`, `sub/deep` and `d.txt` remain |
-| F41 | `cp big dst`, `big` 64 MiB, cancelled after the first chunk | none | `cancelled` | `<cancel>` | no `/w/dst`, no temporary file |
-| F42 | `cp big a.txt`, cancelled after the first chunk | none | `cancelled` | `<cancel>` | `/w/a.txt` still holds `"alpha\n"` |
-| F43 | `find . -type f` over a generated tree of 10,000 files at depths up to 8 | 10,000 lines, in the order of the `find` rule | none | 0 | memory stays within the bound of the `find` rule |
-| F44 | `find .` over a 10,000-entry tree, cancelled after 100 lines | at most the lines printed before the cancellation | `cancelled` | `<cancel>` | |
+| F41 | `cp big dst`, `big` 64 MiB, cancelled after the first chunk | none | `cancelled` | 130 | no `/w/dst`, no temporary file |
+| F42 | `cp big a.txt`, cancelled after the first chunk | none | `cancelled` | 130 | `/w/a.txt` still holds `"alpha\n"` |
+| F43 | `find . -type f >list` over a generated tree of 10,000 files at depths up to 8 | none; `list` holds 10,000 lines in the order of the `find` rule | none | 0 | memory stays within the bound of the `find` rule; the redirection avoids the 1 MiB stage limit of sequential pipelines |
+| F44 | `find .` over a 10,000-entry tree, cancelled after 100 lines | at most the lines printed before the cancellation | `cancelled` | 130 | |
 | F45 | `ls` in a directory holding a name with bytes `61 FF 62` (RedSea) | `a\xffb` (backslash, `x`, `ff`) | none | 0 | |
 
-## Reconciliation with the shell contract
+## Relation to the shell contract
 
-When #44 is merged, each of these points is checked against its accepted contract, and this document is changed where the two disagree:
+The following rules of [AD9-Shell-Contract.md](AD9-Shell-Contract.md) apply to these commands. They are referenced here, not restated:
 
-1. Glob expansion of operands, including unmatched patterns, hidden names and escaping, is the shell's. This contract assumes commands receive expanded operands. The `find -name` pattern syntax should match the shell's glob syntax.
-2. Quoting delivers names with spaces as single operands (fixtures F10, F25).
-3. `cd` is a shell built-in and the current directory belongs to the shell process; how a child inherits it is the shell's.
-4. `~` expansion and the home directory are the shell's.
-5. The stream model (standard input, output and error) and the exit status of a cancelled command (`<cancel>`) come from #44, as does how cancellation reaches a command.
-6. If #44 sets a common option or usage-error convention, this contract adopts it instead of the one in "Arguments and options".
+| Topic | Shell contract section | Consequence for the file commands |
+|---|---|---|
+| Quoting and words | "Lexical grammar" | Names with spaces arrive as one operand when quoted or escaped (F10, F25). |
+| Globs | "Globs" | Operands arrive expanded, sorted and literal. An unmatched pattern stops the line with status 2 before any command runs, so commands never see one. Hidden names follow rule 4. `find -name` follows rules 2 and 3 but not rule 4, as described under `find`. |
+| Tilde | "Reserved syntax" | There is no tilde expansion. The home directory reaches commands only through `HOME`. |
+| Current directory, `cd` | "Current directory", "Built-ins" | Commands receive a copy of the directory and cannot change it. `cd` is the built-in. |
+| Environment | "Variables" | Commands read `HOME` and others from their environment; they define no variables of their own. |
+| Streams and redirection | "Standard streams", "Redirection" | Commands use standard output for records and standard error for diagnostics. The shell opens redirections before a command starts, so `ls >f` lists `f`, as in POSIX. |
+| Launch failures | "Launch failures" | A command that cannot be started never runs; statuses 126 and 127 are the shell's. |
+| Exit status | "Exit status" | Commands exit 0, 1 or 2. The shell owns 125 to 132. |
+| Cancellation | "Cancellation" | The shell reports 130; the command's duties are in "Cancellation" above. |
+| Diagnostics | "Standard streams" | Shell diagnostics start with `shell: `; command diagnostics start with the command name. |
+| Limits | "Limits" | 256 arguments and 1024 results per glob bound what one command line can pass; larger sets go through `find`. A stage's output in a sequential pipeline is limited to 1 MiB. |
 
 ## Not covered
 
