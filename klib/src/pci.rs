@@ -438,6 +438,7 @@ mod tests {
             ([0xfffd, 0], [0xfffd, 0], 0xfffc, 4, 1 << 16),
             ([0xffff_fffd, 0], [0xffff_fffd, 0], 0xffff_fffc, 4, 1 << 32),
             ([4, 2], [4, 0xffff_ffff], 2 << 32, 1 << 32, 3 << 32),
+            ([4, 4], [4, 0xffff_fffe], 4 << 32, 2 << 32, 6 << 32),
             ([0x14, 0], [0xffff_fff4, 0xffff_ffff], 16, 16, 32),
         ] {
             let b = decode_bars(Layout::Bridge, &raw, &probe).unwrap();
