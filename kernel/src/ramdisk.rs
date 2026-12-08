@@ -11,6 +11,9 @@ use klib::hc::*;
 /// `blkdev`: the devices, the drives and the drive letters.
 // SAFETY: all-zero bytes are a valid `CBlkDevGlbls`; `init` fills it.
 pub static mut BLKDEV: CBlkDevGlbls = unsafe { zeroed() };
+/// The Rust-owned windows of drives mounted from a partition table (`klib::dsk::Bound`).
+// SAFETY: written only through `klib::dsk` with interrupts off; no HolyC structure points here.
+static mut BOUNDS: dsk::Bounds = [dsk::Bound::NONE; DRVS_NUM as usize];
 /// The letter of a RAM drive (`DskDrv.HC:172`).
 const LET: u8 = b'B';
 
@@ -25,6 +28,7 @@ pub fn cx() -> Ctx {
         adam: task::adam(),
         blkdev: &raw mut BLKDEV,
         now,
+        bounds: &raw mut BOUNDS,
     }
 }
 

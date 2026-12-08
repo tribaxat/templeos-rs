@@ -243,6 +243,13 @@ pub unsafe fn red_sea_init(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
         if !boot_ok(&br) || br.sects > room || br.bitmap_sects < 1 || br.bitmap_sects >= br.sects {
             return Err(Throw::Drv);
         }
+        // Not in the original: a partition drive's file system stays inside its bound,
+        // checked before any drive state changes.
+        if let Some(b) = bound(cx, dv, (*dv).bd)?
+            && ((*dv).drv_offset != b.start || br.sects > b.end - b.start)
+        {
+            return Err(Throw::Drv);
+        }
         (*dv).fs_type = FSt_REDSEA as u16;
         red_sea_free_free_lst(dv);
         (*dv).spc = 1;

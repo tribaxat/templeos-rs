@@ -363,11 +363,13 @@ mod tests {
         task.cur_dir = c"/Kernel/BlkDev".as_ptr() as *mut u8;
         glbls.boot_drv_let = b'C';
         glbls.home_dir = c"C:/Home".as_ptr() as *mut u8;
+        let mut bounds = [super::Bound::NONE; DRVS_NUM as usize];
         let cx = Ctx {
             fs: &mut task,
             adam: null_mut(),
             blkdev: &mut glbls,
             now: || 0,
+            bounds: &mut bounds,
         };
         let text = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
         // SAFETY: the string is a live allocation of the heap.

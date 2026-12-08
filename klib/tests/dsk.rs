@@ -48,6 +48,7 @@ fn machine_with(mut disk: Vec<u8>, drv_offset: i64, pags: usize) -> Result<Machi
         adam: task,
         blkdev,
         now: || 737_017 << 32,
+        bounds: zeroed::<Bounds>(1),
     };
     // SAFETY: every structure is zeroed, lives as long as the machine and is set up as
     // the module asks: slots for 26 devices and drives, a disk of `max_blk+1` blocks.
@@ -1298,10 +1299,62 @@ fn gpt_degraded_read_only() {
             Err(Throw::BlkDev)
         );
         assert!(file_write(&m.cx, b"/New.TXT", b"x", 0, 0).is_err());
-        // shortcut boundary (docs/P7-Block-Readiness.md): the HolyC-writable override still
-        // lifts the protection until the Rust device table holds the degraded state.
+        // PR81-F1: the degraded state is Rust-owned; HolyC flags cannot lift it.
         (*bd).flags |= BDF_READ_ONLY_OVERRIDE as u32;
-        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), END as i64, 1), Ok(true));
+        (*bd).flags &= !(BDF_READ_ONLY as u32);
+        let before = disk.clone();
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), END as i64, 1),
+            Err(Throw::BlkDev)
+        );
+        assert!(file_write(&m.cx, b"/New.TXT", b"x", 0, 0).is_err());
+        assert!(disk == before);
+    }
+}
+
+/// PR81-F2: a drive mounted from a partition never reaches past it, whatever its HolyC
+/// fields or its boot block say, and even after `BDF_INITIALIZED` is cleared.
+#[test]
+fn gpt_bound_holds() {
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    // SAFETY: the machine is set up; the buffers hold one block; `disk` outlives the device.
+    unsafe {
+        let dv = let2drv(&m.cx, b'A').unwrap();
+        let mut b = [0u8; 512];
+        // HolyC code widens the drive: the first sector past the partition stays out of reach.
+        (*dv).size = BLOCKS as i64 - START as i64;
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        (*dv).drv_offset = 0;
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), 0, 1), Err(Throw::Drv));
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64, 1), Ok(true));
+        // The boot block claims one sector more; re-initialising refuses it and keeps the window.
+        let at = START as usize * 512 + 16; // `CRedSeaBoot.sects`
+        disk[at..at + 8].copy_from_slice(&(END as i64 - START as i64 + 2).to_le_bytes());
+        (*bd).flags &= !(BDF_INITIALIZED as u32);
+        assert_eq!(blk_dev_init(&m.cx, bd), Err(Throw::Drv));
+        assert_eq!(((*dv).drv_offset, (*dv).size), (START as i64, 4096));
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        // A copy of the drive outside the slots has no bound and gets nothing from the device.
+        let mut copy = *dv;
+        assert_eq!(
+            blk_read(&m.cx, &mut copy, b.as_mut_ptr(), START as i64, 1),
+            Err(Throw::Drv)
+        );
+        // Deleting the device drops its bounds.
+        blk_dev_del(&m.cx, bd).unwrap();
+        assert!((*m.cx.bounds).iter().all(|b| *b == Bound::NONE));
     }
 }
 
