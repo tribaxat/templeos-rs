@@ -36,7 +36,7 @@ A command line is processed in these phases, in this order. A failure in a phase
 1. **Read.** One line, ended by a newline or by the end of input. It is a byte string; the newline is not part of it.
 2. **Tokenize.** Split the line into words and operators, recording which bytes of each word are quoted or escaped. Detect syntax errors and reserved syntax.
 3. **Classify.** Split into pipeline stages at `|`. In each stage, separate leading assignments, redirections and the remaining words. Check structural rules (empty stages, redirection conflicts, built-ins in pipelines).
-4. **Expand.** For every stage, in stage order and word order: substitute variable references, then expand globs, then remove quotes. Redirection targets are expanded the same way and must produce exactly one word.
+4. **Expand.** For every stage, in stage order and word order: substitute variable references, then expand globs, then remove quotes. Redirection targets are expanded the same way and must produce exactly one non-empty word.
 5. **Check limits.** Apply the argument and environment limits to the expanded result.
 6. **Resolve.** Resolve every stage's command name to a built-in or an executable. No stage starts until every stage resolves.
 7. **Open redirections.** Stage by stage, and within a stage from left to right.
@@ -65,7 +65,7 @@ Bytes are interpreted as follows. "Unquoted" means not inside quotes and not esc
 
 A word is a maximal run of adjacent unquoted bytes, quoted parts and escaped bytes. `a'b'"c"` is one word, `abc`. A quoted part with nothing in it still makes a word exist: `''` is one empty word.
 
-`2>`, `2>>` and `2>&1` are operators only when `2` starts a word; `a2>f` is the word `a2` followed by `>`. A word made only of digits immediately followed by `<` or `>`, other than the three `2` forms, is a syntax error (`1>f`, `0<f`, `3>f`). In POSIX such digits name a file descriptor; rejecting them keeps a later addition from changing the meaning of a line that works today.
+Operators are recognized without regard to what precedes them: an operator in the position of a redirection target is not read as a word. `2>`, `2>>` and `2>&1` are operators only when `2` starts a word; `a2>f` is the word `a2` followed by `>`. `2>&1` ends after the `1`; the next byte must be a space, a tab, the start of another operator or the end of the line, so `2>&1x` and `2>&12` are syntax errors and `2>&1>f` is `2>&1` followed by `>f`. A word made only of digits immediately followed by `<` or `>`, other than the three `2` forms, is a syntax error (`1>f`, `0<f`, `3>f`). In POSIX such digits name a file descriptor; rejecting them keeps a later addition from changing the meaning of a line that works today.
 
 Bytes 0x80 to 0xFF are ordinary word bytes. The shell does not validate UTF-8; text encoding is defined for commands in AD10.
 
@@ -103,9 +103,13 @@ Differs from POSIX: POSIX substitutes an empty string for an unset variable, spl
 
 A word of the form `NAME=value`, where `NAME=` is unquoted and the word is at the start of a stage, is an assignment. The value is expanded like a double-quoted word: variables are substituted, globs are not expanded.
 
-- A command line that consists only of assignments sets them in the shell, in left-to-right order, and its status is 0.
-- Assignments followed by a command set them only in that command's environment. They do not change the shell's variables.
-- A stage of a multi-stage pipeline that has assignments but no command is a syntax error, status 2.
+- The assignments of one stage are expanded left to right. Each value sees the shell's variables with the stage's earlier assignments applied, so after `unset X`, `X=1 Y=$X` gives `Y` the value `1`, with or without a command after it.
+- A command line that consists only of assignments applies them to the shell after all of them have expanded, and its status is 0. If any value fails to expand (an unset variable, a limit), none is applied and the status is 2.
+- Assignments followed by a command set them only in that command's environment. They do not change the shell's variables. Phase 5 checks that environment, the shell's variables with the assignments applied, against the variable limits.
+- The command's arguments and redirection targets see the shell's variables only, not the stage's assignments: with `X` set to `old`, `X=new p $X` passes the argument `old` and gives `p` the environment value `new`. POSIX expands those words in the same order.
+- Command lookup uses the stage's `PATH` after its assignments: `PATH=/new p` looks for `p` in `/new` only, and the shell's `PATH` stays unchanged. The command receives the same `PATH` that found it.
+- Assignments before a built-in are a syntax error, status 2 (`HOME=/x cd`, `X=1 unset Y`). A built-in runs inside the shell, so a temporary assignment would have to be undone afterwards; rejecting it avoids defining that.
+- A stage of a multi-stage pipeline that has assignments but no command is a syntax error, status 2. In `X=1 p | q`, only `p` receives `X=1`.
 - `'X=1' p` and `\X=1 p` run a command named `X=1`. `p X=1` passes the argument `X=1`. `1X=2 p` runs a command named `1X=2`.
 - The built-in `unset NAME ...` removes variables; unsetting an unset name is not an error.
 
@@ -129,7 +133,8 @@ The first word after the assignments of a stage is the command name.
 
 - A name containing `/` is a path, resolved against the current directory.
 - Otherwise the built-ins are checked first, then each entry of `PATH`, split at `:`, in order. Empty entries are skipped; a relative entry is resolved against the current directory.
-- No match gives status 127. A match that the program loader rejects (not a supported executable, invalid manifest, unsupported ABI) gives status 126. An empty command name, from `''` or an empty variable, is not found: 127.
+- No match gives status 127, in phase 6, before anything runs. An empty command name, from `''` or an empty variable, is not found: 127.
+- Phase 6 checks only that a file exists at the resolved path. Whether it can run is known only when it is launched (section "Launch failures").
 
 What counts as an executable and where installed commands live are defined by AD7 and AD8.
 
@@ -166,9 +171,11 @@ Glob expansion reads directories but never creates, opens for writing or changes
 
 Rules:
 
-- The operator is followed by one word, its target, with or without spaces between. A missing target is a syntax error. The target is expanded (variables, then globs); a pattern that matches more than one name is an "ambiguous redirect" error and one that matches none is the unmatched-pattern error, both status 2 in phase 4, before any file is opened.
+- `<`, `>`, `>>`, `2>` and `2>>` take a target: the next word, with or without spaces between. When the operator is followed by another operator, `|` or the end of the line instead of a word, the target is missing, which is a syntax error.
+- `2>&1` takes no target. The word after it is an ordinary argument or the target of a following operator: in `p 2>&1 a` the argument list is `["p","a"]`.
+- A target is expanded in phase 4 like an argument (variables, then globs) and must give exactly one non-empty word. A pattern that matches more than one name is an "ambiguous redirect" error, one that matches none is the unmatched-pattern error, and an empty result (`>''`, `>$E`) is an "empty redirection target" error, all status 2, before any file is opened.
 - A redirection may appear anywhere among a stage's words: `p >f a` and `p a >f` are the same.
-- A stage may redirect each stream at most once. `p >f >g` is an error, status 2. `>f 2>&1` and `2>&1 >f` are both allowed, and differ: the first sends both streams to `f`, the second sends standard error to the previous standard output and standard output to `f`, as in POSIX 2.7.
+- A stage may redirect each stream at most once; `2>&1` counts as a redirection of standard error. `p >f >g` and `p 2>&1 2>f` are errors, status 2. `>f 2>&1` and `2>&1 >f` are both allowed, and differ: the first sends both streams to `f`, the second sends standard error to the previous standard output and standard output to `f`, as in POSIX 2.7.
 - In a pipeline, a stage's standard input from the previous stage and its standard output to the next stage are fixed before its redirections are applied (POSIX 2.9.2). Redirecting standard input of any stage but the first, or standard output of any stage but the last, is an error, status 2, because the pipe would silently receive or deliver nothing. `2>` and `2>&1` are allowed in every stage; in a stage other than the last, `2>&1` sends standard error into the pipe.
 - A command line of redirections without a command (`> f`) is a syntax error, status 2.
 
@@ -197,6 +204,18 @@ A stage that exits with a nonzero status does not stop the pipeline; later stage
 
 Observable differences from streaming, accepted for this mode: a stage does not start until the previous one exits; standard error of different stages is never interleaved; a command that produces output for ever (a generator piped into `head`) ends with status 132 instead of stopping when `head` is satisfied; and the reference pipeline below works only while `notes.txt` stays within the buffer limit.
 
+### Launch failures
+
+A stage fails to launch when the process service refuses to start it after phase 6 resolved it: the loader rejects the file (not a supported executable, an invalid manifest, an unsupported ABI version), the service lacks resources (a process slot, memory, a stream endpoint), the shell cannot allocate the stage's pipe buffer, or the file disappeared after phase 6. The rules are the same for every stage and both pipeline modes:
+
+1. The shell prints one diagnostic, `shell: <name>: <reason>`, naming the command, its stage number in a pipeline, and the reason the service reported.
+2. No further stage is started. In streaming mode, stages already started are cancelled as in "Cancellation", steps 3 and 4, and the shell waits for them to end.
+3. Stages that already ran keep their effects: files they wrote stay written and their standard error output stays shown. The collected output waiting for the failed stage is discarded, not shown.
+4. Every redirection handle of the command line is closed. Files created or truncated in phase 7 stay so, including those of the failed stage and of stages that never started.
+5. The status is 126 for a loader rejection or lack of resources and 127 for a file that disappeared, whatever earlier stages returned. If a cancellation request arrived before the failure, the status is 130 instead.
+
+Example: in `p | q | r`, when `p` exits 0 and `q` is rejected by the loader, `p`'s output is discarded, `r` never starts and the status is 126.
+
 ### Later: streaming pipelines
 
 Unbounded pipelines are not allowed until all of the following hold, with tests: all stages run concurrently; a pipe has a fixed capacity; a writer to a full pipe waits until the reader consumes data (backpressure) or is cancelled; a reader of an empty pipe waits until data arrives or every writer has closed, which gives end of file; a writer whose reader has closed or exited receives an error and the shell reports that stage as stopped by a closed pipe, not as a fault. The exit status rule and the error rules of this document stay the same in both modes, except that status 132 for buffer overflow no longer occurs.
@@ -213,19 +232,19 @@ The status of a command line is a number from 0 to 255, available as `$?` and in
 |---|---|
 | 0 | Success, or a command's own exit value 0 |
 | 1 to 125 | The last stage's own exit value; or 1 for a redirection that could not be opened, or for a failed built-in |
-| 2 | Also a shell error before anything ran: syntax, reserved syntax, unset variable, unmatched or ambiguous glob, a limit of "Limits", a built-in in a pipeline, a redirection conflict |
+| 2 | Also a shell error before anything ran: syntax, reserved syntax, unset variable, unmatched or ambiguous glob, an empty redirection target, a limit of "Limits", a built-in in a pipeline, an assignment before a built-in, a redirection conflict |
 | 125 | A command exited normally with a value outside 0 to 125; the shell also prints the actual value |
-| 126 | The command was found but the loader rejected it |
-| 127 | The command was not found |
+| 126 | A stage was found but could not be started: the loader rejected it or resources were lacking (section "Launch failures") |
+| 127 | The command was not found, in phase 6 or at launch |
 | 130 | The command line was cancelled |
 | 131 | The last stage ended abnormally (a fault or forced termination other than cancellation) |
 | 132 | A pipeline stage exceeded the sequential buffer limit |
 
 Rules:
 
-- A pipeline's status is that of its last stage, as in POSIX, except that a cancelled command line is 130 and a buffer overflow is 132 whatever the last stage did. The shell records every stage's status and termination kind for diagnostics and for the agent's structured result; this does not change `$?`. Reporting earlier failures through `$?` (`pipefail`) is not part of this contract.
+- A pipeline's status is that of its last stage, as in POSIX, except that a cancelled command line is 130, a launch failure is 126 or 127 and a buffer overflow is 132 whatever the last stage did. The shell records every stage's status and termination kind for diagnostics and for the agent's structured result; this does not change `$?`. Reporting earlier failures through `$?` (`pipefail`) is not part of this contract.
 - An empty or blank line runs nothing and leaves `$?` unchanged.
-- Statuses 126 to 132 come from the termination kinds that the process service reports, not from interpreting a command's exit value. A command cannot report "cancelled" by exiting with 130; that becomes 125.
+- Statuses 126 to 132 come from the launch results and termination kinds that the process service reports, not from interpreting a command's exit value. A command cannot report "cancelled" by exiting with 130; that becomes 125.
 
 Status 2 is shared with commands that use 2 for their own usage errors. A shell error is distinguished by its `shell: ` diagnostic and by the fact that no stage started, which the structured result records.
 
@@ -317,6 +336,16 @@ These vectors are the acceptance oracle for the parser and expander, and they ha
 | `'X=1' p` | Command `X=1` not found, status 127 |
 | `1X=2 p` | Command `1X=2` not found, status 127 |
 | `X=1 \| p` | Syntax error, status 2 |
+| `X=1 Y=$X` with `X` unset before | Sets `X` and `Y` to `1`; status 0 |
+| `X=1 Y=$X p` with `X` unset before | `["p"]`; `p`'s environment has `X=1` and `Y=1`; the shell's `X` stays unset |
+| `X=1 p $X` with `X` unset before | Error, unset variable `X`, status 2; arguments do not see the stage's assignments |
+| `X=new p $X` with `X=old` | `["p","old"]`; `p`'s environment has `X=new`; the shell's `X` stays `old` |
+| `X=f p >$X` with `X` unset before | Error, unset variable `X`, status 2 |
+| `X=1 Y=$UNSET` | Error, unset variable `UNSET`, status 2; `X` is not set |
+| `PATH=/new p`, `p` only in `/new` | `p` runs with `PATH=/new`; the shell's `PATH` is unchanged |
+| `PATH=/new p`, `p` only in the shell's `PATH` | Command `p` not found, status 127 |
+| `X=1 p \| q` | Only `p`'s environment has `X=1` |
+| `HOME=/x cd`, `X=1 unset Y` | Error, assignment before a built-in, status 2 |
 | `'' a` | A command with an empty name is not found, status 127 |
 | `$E a` | A command with an empty name is not found, status 127 |
 
@@ -364,6 +393,17 @@ Fixture: the current directory `/w` holds the files `a.txt`, `b.txt`, `.hidden.t
 | `p >>f 2>>g` | Appends standard output to `f` and standard error to `g` |
 | `p >f 2>&1` | Both streams to `f` |
 | `p 2>&1 >f` | Standard error to the terminal, standard output to `f` |
+| `p 2>&1 a` | `["p","a"]`; `a` stays an argument |
+| `p >f 2>&1 a b` | `["p","a","b"]`, both streams to `f` |
+| `p 2>&1>f` | Same as `p 2>&1 >f` |
+| `p 2>&1x`, `p 2>&12` | Syntax error, status 2 |
+| `p 2>&1 2>f` | Error, standard error redirected twice, status 2 |
+| `p < a b` | `["p","b"]`, standard input from `a` |
+| `p >2` | `["p"]`, standard output to the file `2` |
+| `p > 2>f`, `p >2>&1`, `p > \| q`, `p 2>`, `p <` | Syntax error, missing target, status 2 |
+| `p >''`, `p >$E` | Error, empty redirection target, status 2; no file is touched |
+| `p >'2>&1'` | `["p"]`, standard output to the file named `2>&1` |
+| `p '2>&1' 2\>f` | `["p","2>&1","2>f"]`, no redirection |
 | `p <in.txt` | Standard input from `in.txt` |
 | `p >*.txt` in the glob fixture | Error, ambiguous redirect, status 2; no file is touched |
 | `p >*.md` in the glob fixture | Error, unmatched pattern, status 2 |
@@ -393,7 +433,13 @@ Fixture: the current directory `/w` holds the files `a.txt`, `b.txt`, `.hidden.t
 | `p \| q`, `p` exits 0, `q` exits 4 | 4 |
 | `p \| q`, `p` faults | `q` runs; diagnostic for `p`; the status is `q`'s |
 | `p` faults | 131 |
-| Loader rejects `p` | 126 |
+| Loader rejects `p` | 126, with a `shell: ` diagnostic naming `p` and the reason |
+| `p 2>e \| q`, loader rejects `p` (first stage) | 126; `q` never starts; `e` exists, created by phase 7, and is empty |
+| `p \| q \| r`, `p` exits 0, loader rejects `q` | 126; `p`'s collected output is discarded; `r` never starts |
+| `p \| q \| r`, `p` exits 5, service out of resources for `q` | 126; diagnostic names stage 2 and the reason; `r` never starts |
+| `p \| q >f`, `p` exits 0, loader rejects `q` | 126; `f` was created or truncated in phase 7 and stays empty |
+| `p \| q`, `q` deleted after phase 6, `p` exits 0 | 127 at launch of `q`; `p`'s output is discarded |
+| `p \| q`, streaming mode, `p` started and `q` rejected | 126 after `p` is cancelled and has ended |
 | `cd /missing`, `cd a.txt` | 1, directory unchanged |
 | `cd a b` | 2 |
 | `cd` with `HOME` unset | 1 |
@@ -415,7 +461,7 @@ The shell needs the following from AD7 (issue #41, process streams and files) an
 
 From #41:
 
-1. **Launch** an executable with an argument list of byte strings, an environment of name and value pairs, a current directory, and three stream endpoints, within the limits above. Report distinctly: not found, rejected by the loader (status 126), and out of resources.
+1. **Launch** an executable with an argument list of byte strings, an environment of name and value pairs, a current directory, and three stream endpoints, within the limits above. Report distinctly, with a reason the shell can print: not found (status 127), rejected by the loader (126), and out of resources (126). A refused launch leaves no process behind and takes no ownership of the endpoints passed to it, so the shell closes them as in "Launch failures".
 2. **Stream endpoints** of four kinds: a file opened for reading, for writing with create and truncate, or for appending with create; the terminal; a shell-owned buffer of bounded size (sequential pipelines); later, a pipe between two processes with the backpressure and end-of-file rules of "Later: streaming pipelines". A write that would exceed a bounded buffer fails with a distinct error and does not block.
 3. **Termination report** that distinguishes a normal exit with its value from a fault, a cancellation and forced termination.
 4. **Cancellation** of a process: a request the program can observe, then forced termination after a grace period without its cooperation, then a completion report. All of a process's handles are closed and its memory is released however it ended.
