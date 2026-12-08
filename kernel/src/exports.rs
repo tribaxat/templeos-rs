@@ -803,12 +803,12 @@ extern "C" fn D3Unit(p: *const i64) -> i64 {
 extern "C" fn BEqu(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
-    api::BEqu(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0) as i64
+    api::BEqu(a(0) as *mut u8, a(1) as i64, a(2) != 0) as i64
 }
 extern "C" fn LBEqu(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
-    api::LBEqu(a(0) as *mut u8, a(1) as i64, a(2) as u8 != 0) as i64
+    api::LBEqu(a(0) as *mut u8, a(1) as i64, a(2) != 0) as i64
 }
 extern "C" fn BFieldExtU32(p: *const i64) -> i64 {
     crate::api::frame(p);

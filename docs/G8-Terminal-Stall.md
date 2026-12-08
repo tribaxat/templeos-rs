@@ -85,27 +85,48 @@ The suite run of 2026-12-08 on the repaired kernel (`target/suite/chunk0.log` an
 
 The text of the compile error was not saved: on the desktop, errors go only to the terminal's document, and no screen was taken after it. Screen 021 does not settle where the terminal's document cursor was. The reference machine's screens of this test were not kept.
 
-Hypotheses, in order of likelihood:
+Three hypotheses were tested: B1, the document cursor is not at the prompt when `Exit;` arrives; B2, a stray key message is read with `Exit;`; B3, the original fails the same way.
 
-- **B1, the line is read from the wrong place in the document.** The game calls `DocClear`, `DocCursor` and `WinMax` on the terminal's document. If the document cursor is not at the end of the prompt when `Exit;` arrives, the keys are inserted elsewhere and the line the command line reads holds other text as well. The dump shows the cursor (`cur_at_end`, `cur_col`, the text at the cursor) and the document's end.
-- **B2, extra keys reach the command line.** A key from the test (`<SHIFT-ESC>`, the mouse drag of `MsSet` and `InSetMs`) or from the restarted AutoComplete is left in the terminal's queue and is read with `Exit;`. The `ts stall` dump lists the terminal's queued messages.
-- **B3, the original fails the same way.** If the reference machine's dump shows the same error, the suite's own sequence fails there too and the run must explain why the reference passed.
+## The BattleLines fixture and its result
 
-## The BattleLines fixture
+`py -I tools/scripts/test_terminal_stall.py [--ref] --battle` runs `DoBattleLines` with a deadline on every wait. It starts the terminal with `TsUser`, waits for the `PopUpOk` window, closes it, and drags the mouse as the test does. It sends `<SHIFT-ESC>` and waits for the terminal's prompt. Then it logs `ts doc before`: the document flags, `cur_col`, whether the cursor is at the end, the type of the entry at the cursor, and the last 1200 bytes of `DocSave` of the document (dollar signs shown as `#`, control bytes as `|`). It sends `Exit;` and waits five seconds. If the terminal is still there, it logs `ts doc after`, which holds the compile error, and the `ts stall exit` queue dump, and kills the terminal without waiting. The run passes with `ts end cycles=1 fails=0`. The fixture contains no dollar sign: the reference machine reads its source as DolDoc, where a dollar sign starts a command.
 
-`py -I tools/scripts/test_terminal_stall.py [--ref] --battle` runs `DoBattleLines` with a deadline on every wait. It starts the terminal with `TsUser` and waits for the `PopUpOk` window, closes it, and drags the mouse as the test does. It sends `<SHIFT-ESC>` and waits for the terminal's prompt. Then it logs `ts doc before`: the document flags, `cur_col`, whether the cursor is at the end, the text at the cursor and the last 300 bytes of `DocSave` of the document (`$` shown as `#`, control bytes as `|`). It sends `Exit;` and waits five seconds. If the terminal is still there, it logs `ts doc after`, which holds the compile error, and the `ts stall exit` queue dump, and kills the terminal without waiting. The run passes with `ts end cycles=1 fails=0`.
+Runs of 2026-12-08 under `-accel whpx`, on `main` at c0328d1 with the `GetKey` repair:
 
-Run it in this order, once the VM lease is held:
+| Machine | Runs | Failed |
+|---|---|---|
+| Reference | 5 | 1: `Exit;` threw `Compiler` |
+| Rust kernel | 3 | 0 |
 
-1. `py -I tools/scripts/test_terminal_stall.py --ref --battle`. Expected: `fails=0`. A failure shows B3; stop and compare the two `after` dumps.
-2. `py -I tools/scripts/test_terminal_stall.py --battle`, three times. Expected on the Rust kernel: `ts stall exit`, with the error in `ts doc after`. If every run passes, the failure depends on timing or on the tests before it in chunk 0. Then rerun chunk 0 with `py -I tools/scripts/test_kernel_suite.py 0` and keep `target/suite/shots/chunk0/`.
-3. Compare the `before` dumps of both machines. A cursor that is not at the end on the Rust kernel only supports B1; queued key messages in the `exit` dump support B2. Only the evidenced difference is then traced into the kernel.
+The failed reference run logged this (`$LK` links removed; the dump then held the last 300 bytes):
 
-## LightTable and RevFile: comparison checklist
+```
+ts doc before flags=1008600000 cur_col=0 cur_at_end=0 type=1
+ts  end #WW+H,1#17.151236s||C:/Home>#PT#
+ts doc after flags=1008600000 cur_col=0 cur_at_end=0 type=1
+ts  end t;;|Except:Compiler:&LexExcept+0x00A6:PrsStmt+0x09B3:&LexStmt2Bin+0x005F:&ExeCmdLine+0x016A:&UserTaskCont+0x005B:&UserCmdLine+0x0044|C:/Home>#PT#||C:/Home>#PT#
+ts stall exit cycle=1 got=0 focus=73C8C828
+ts  term 73C8C828 Unnamed Task flags=218 next=73C8C828 last=73C8C828 popup=0 jobs=0
+```
 
-Both tests stalled on 2026-12-07, after their text compiled. They were not rerun after the `GetKey` repair.
+So **B3 holds: the original fails the same way, intermittently.** The terminal's queue was empty, which rules out B2 in that run. On both machines the cursor is not at the end of the document after the game (`cur_at_end=0` in every reference run and in two of the three Rust runs), so the cursor position alone does not cause the failure. The suite's reference run of 2026-12-06 passed BattleLines by chance. The Rust kernel's stop in chunk 0 is therefore not evidence of a divergence. Nothing in the kernel was changed for it.
 
-1. `py -I tools/scripts/test_kernel_suite.py 2 4` under `-accel whpx`. Record each test's outcome and its notes.
-2. If either still stalls, read the log section from `suite <n>. LightTable` or `RevFile` to the end, and convert the last shots with any PPM to PNG converter for viewing.
-3. Run the same chunks on the reference machine with `tos_suite.py` and compare the screens at the same shot points.
-4. Only then write a bounded fixture case for the step that stops, as `--battle` does for BattleLines.
+One difference between the machines is recorded but not explained: the document flags after the game are `0x1008600000` on the reference and `0x1008400000` on the Rust kernel (bit 21, `DOCF_DO_FULL_REFRESH`, which `Refresh` sets and restores around a redraw, `Adam/WinMgr.HC:22,30`; whether the difference matters is not checked).
+
+## RevFile: `BEqu` read its `Bool` argument by the low byte
+
+On 2026-12-08 the suite chunks 0, 2 and 4 ran on the repaired kernel: chunk 0 ran 26 of 26 (BattleLines passed), chunk 2 stopped at LightTable and chunk 4 at RevFile.
+
+`--rev` runs the loop of `Demo/RevFileDemo/Rev.HC` in the fixture's own task with a cap of 1000 passes. Each pass logs the entries left in the input document and in the output, the entries `EdLineDown` selected, the clipboard's size and the cursor line. On the reference machine the input shrinks by two entries a pass and the loop ends after 42 passes. On the Rust kernel the cursor moved down as on the reference, but nothing was selected (`sel=0 clip=0`), so `ClipCut` cut nothing and the loop never ended.
+
+`EdLineDown` marks the selection with `BEqu(&doc_ce2->type,DOCEt_SEL,sc&SCF_SHIFT)` (`Adam/DolDoc/DocChar.HC:348`). `SCF_SHIFT` is bit 9, so the value is 0x200. The original `_BEQU` tests the whole argument (`TEST RDX,RDX`, `Kernel/KUtils.HC:95`). The generated wrapper of the Rust `BEqu` read it as `a(2) as u8 != 0`, the low byte, which is 0. A probe showed that the compiler passes `sc.u32[0]` the same way on both machines, so the compiler is not involved.
+
+The repair is in `hcbindgen`: a `Bool` argument of an `_extern` assembler function is now tested in full, and one of a HolyC function keeps the low-byte read, as a HolyC callee reads it. Only `BEqu` and `LBEqu` are assembler functions with a `Bool` argument in the kernel headers; `kernel/src/exports.rs` changed in their two lines only. After the repair `--rev` on the Rust kernel logs the same counts as the reference and ends after 42 passes. Suite chunk 4 then ran 24 of 26 tests instead of 19: RevFile passed, and the chunk's time ran out in GlblVars, which is not yet examined.
+
+Validation of the repair, under `-accel whpx` on lane 1 while lane 2 ran #13: `cargo fmt --check`, both `cargo clippy` lines (no warnings), `cargo build --target x86_64-unknown-uefi`, `cargo test` (14 of 14 test binaries, with the new `bool_arguments_follow_the_callee` test and `kernel_exports_are_current`), `test_kernel_diff.py` (45 programs), `test_kernel_ref.py` (52 facts), the 40-cycle fixture and `--exe`. `test_kernel.py` ended with `kernel boot ok`. Its TCG set-ups overlapped with lane 2's VM, so they count as neither a pass nor a failure; they need a run while both lanes are free.
+
+## LightTable: still open
+
+`--light` runs `DoLightTable` (`Misc/OSTestSuite.HC:658`) with a deadline on every wait and a mark per step. It passes on the reference machine. On the Rust kernel, before and after the `BEqu` repair, the terminal compiles the game and then stays busy: `flags=400` (`TASKf_BREAK_LOCKED`, neither idle nor waiting), with the second line end of the text, meant for the `GetI64` question of the game, still queued. `TASKf_BREAK_LOCKED` is set by `BreakLock`, which `DocLock` calls (`Adam/DolDoc/DocNew.HC:9`), so the terminal is inside a document lock or waiting for one.
+
+Next trace: build with `KERNEL_TRACE` and run `--light` once, to see the last HolyC function entered; if that is not enough, sample the terminal's `rip` through the QEMU monitor as the memory note `debugging-hung-kernel` describes. Compare with the reference before changing anything.
