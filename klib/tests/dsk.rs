@@ -1530,6 +1530,7 @@ fn counts_registered_ata_devices() {
         adam: task,
         blkdev: zeroed::<CBlkDevGlbls>(1),
         now: || 0,
+        bounds: zeroed::<Bounds>(1),
     };
     // SAFETY: the globals have `BLKDEVS_NUM` zeroed slots, leaked for the test.
     unsafe {
