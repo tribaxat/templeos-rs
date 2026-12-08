@@ -116,6 +116,15 @@ I64 Rec(I64 n)
   return 0;
 }
 "grow:%d\n",Rec(100000);
+//UEFI port: with a tiny threshold each grow starts with little stack left, and must leave
+//the stack record below it as it was. 5.03 itself faults here: its grow needs more.
+I64 Rec0(I64 n)
+{
+  if (n) return 1+CallStkGrow(0x100,0x100000,&Rec0,n-1);
+  return 0;
+}
+I64 grow0_size=Fs->stk->stk_size;
+"grow0:%d %d\n",Rec0(100000),Fs->stk->stk_size==grow0_size;
 I64 R3(I64 n,I64 lo,I64 hi)
 {
   if (lo<=n<hi) return 1+R3(n-1,lo,hi);
@@ -123,6 +132,38 @@ I64 R3(I64 n,I64 lo,I64 hi)
   return 0;
 }
 "grow3:%d\n",CallStkGrow(0x100000,0x200000,&R3,20000,1000,2000);
+//CallStkGrow's calling convention: 0 to 3 arguments with and without a grow (threshold 0
+//never grows, 0x7FFFFFFF always does), the stack pointer after each call, a register
+//variable across it, HashFind's address and a throw out of fp. Not through a function
+//pointer: the pointer's type has no argpop, so 5.03 removes the arguments twice and faults.
+I64 Sg0() {return 7;}
+I64 Sg1(I64 a) {return a;}
+I64 Sg2(I64 a,I64 b) {return a*10+b;}
+I64 Sg3(I64 a,I64 b,I64 c) {return a*100+b*10+c;}
+I64 SgThrow(I64 a) {throw('StkAbi');return a;}
+I64 SgSum(I64 thr)
+{
+  I64 s=0,bad=0,rsp=GetRSP;
+  s+=CallStkGrow(thr,0x10000,&Sg0);bad+=GetRSP!=rsp;
+  s+=CallStkGrow(thr,0x10000,&Sg1,4);bad+=GetRSP!=rsp;
+  s+=CallStkGrow(thr,0x10000,&Sg2,5,6);bad+=GetRSP!=rsp;
+  s+=CallStkGrow(thr,0x10000,&Sg3,1,2,3);bad+=GetRSP!=rsp;
+  return s*10+bad;
+}
+U0 SgAbi()
+{
+  I64 reg RSI k=12345;
+  I64 caught=0,rsp=GetRSP;
+  try CallStkGrow(0,0x10000,&SgThrow,1);
+  catch {caught++;Fs->catch_except=TRUE;}
+  "stkabi:%d %d %d %d %d %d\n",SgSum(0),SgSum(0x7FFFFFFF),k,caught,GetRSP==rsp,
+	HashFind("CallStkGrow",Fs->hash_table,HTT_FUN)(CHashFun *)->exe_addr==&CallStkGrow;
+}
+SgAbi;
+//A grown stack is at least the original's: the whole block TaskStkNew got, 33555392
+//bytes for this request on 5.03 (KTask.HC:104).
+I64 SgSpan(I64 n) {return n+(Fs->stk->stk_size>=33555392);}
+"stkspan:%d\n",CallStkGrow(0x1000800,0x1000800,&SgSpan,0);
 "silent:%d ",IsSilent;
 Bool old_s=Silent(ON);
 "hidden";

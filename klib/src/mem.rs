@@ -473,6 +473,28 @@ pub unsafe fn msize(addr: *mut u8) -> i64 {
     unsafe { msize2(addr) - USED }
 }
 
+/// The `MSize` of a fresh `malloc(size)` that gets the block its size asks for: the
+/// rounding of `malloc` and `mem_pag_alloc` without an allocation. A larger freed block
+/// found instead only gives more. `None` for a negative size or one no block can hold.
+pub fn msize_for(size: i64) -> Option<i64> {
+    if size < 0 {
+        return None;
+    }
+    let size = (size.checked_add(USED + 7)? & !7).max(USED);
+    if size < MEM_HEAP_HASH_SIZE {
+        return Some(size - USED);
+    }
+    let mut pags = size.checked_add(BLK + MEM_PAG_SIZE - 1)? >> PAG_BITS;
+    if pags >= MEM_FREE_PAG_HASH_SIZE {
+        let i = ((pags - MEM_EXTRA_HASH2_PAGS) as u64).ilog2() as usize + 1;
+        if i > LAST_HASH2 {
+            return None;
+        }
+        pags = (1 << i) + MEM_EXTRA_HASH2_PAGS;
+    }
+    pags.checked_mul(MEM_PAG_SIZE)?.checked_sub(BLK + USED)
+}
+
 /// `MHeapCtrl` (MAllocFree.HC:367): the heap control an allocation came from.
 ///
 /// # Safety
@@ -571,6 +593,7 @@ pub(crate) mod tests {
                         0
                     };
                     assert_eq!([msize(p), msize2(p), pags], f[1..], "{line}");
+                    assert_eq!(msize_for(f[0]), Some(msize(p)), "{line}");
                     assert!(mheap_ctrl(p) == hc);
                     assert!(free(p));
                     assert!(malloc(f[0], hc) == p, "a freed chunk is reused: {line}");
@@ -588,6 +611,20 @@ pub(crate) mod tests {
             lines += 1;
         }
         assert_eq!(lines, 31);
+    }
+
+    /// `Demo/StkGrow.HC`'s two exact grows: the `stk_size` that `TaskStkNew` gave them on
+    /// the reference machine (`target/issue13-stkgrow-unmodified-code-span`).
+    #[test]
+    fn msize_for_matches_stkgrow_spans() {
+        let base = offset_of!(CTaskStk, stk_base) as i64;
+        for (req, span) in [(33_556_480, 67_109_824), (67_110_912, 134_218_688)] {
+            assert_eq!(msize_for(req + base).map(|m| m - base), Some(span));
+        }
+        assert_eq!(msize_for(-1), None);
+        assert_eq!(msize_for(i64::MAX), None);
+        // The last bucket's bytes do not fit in an i64.
+        assert_eq!(msize_for((1 << 62) + 1024), None);
     }
 
     #[test]

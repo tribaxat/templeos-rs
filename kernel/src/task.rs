@@ -430,7 +430,48 @@ hc_call_on:
     push r15
     mov rsp, rcx
     jmp 3b
+
+// CallStkGrow (KTask.HC:110) as HolyC code calls it: threshold, size, fp, argc and the
+// arguments on the stack, which the caller removes (decision I35). With enough stack left
+// it calls fp with a copy of the arguments, so no Rust frame stays under each level, as
+// the original's jump does not. Otherwise the export's thunk grows the stack.
+    .global call_stk_grow_fast
+call_stk_grow_fast:
+    mov rax, fs:[{addr}]
+    mov rax, [rax + {stk}]
+    lea rax, [rax + {stk_base}]
+    mov rcx, rsp
+    sub rcx, rax                    // UnusedStk (KDbg.HC:53)
+    xor edx, edx
+    mov rax, [rsp + 32]             // argc
+    test rax, rax
+    cmovg rdx, rax
+    shl rdx, 3
+    add rdx, {grow_need}            // this frame, the copied arguments and the grow's frames
+    sub rcx, rdx
+    cmp rcx, [rsp + 8]
+    jl 7f
+    push rbp
+    mov rbp, rsp
+    mov rcx, [rbp + 40]
+    test rcx, rcx
+    jle 6f
+5:
+    push qword ptr [rbp + 8*rcx + 40]
+    dec rcx
+    jnz 5b
+6:
+    call qword ptr [rbp + 32]
+    leave
+    ret
+7:
+    mov rax, 0x7FFFFFFFFFFFFFFF     // a threshold the thunk's own check cannot meet
+    mov [rsp + 8], rax
+    jmp qword ptr [rip + {stk_grow_slow}]
 "#,
+    stk_base = const offset_of!(CTaskStk, stk_base),
+    grow_need = const 16 + GROW_FRAMES,
+    stk_grow_slow = sym STK_GROW_SLOW,
     FS_BASE_MSR = const FS_BASE_MSR,
     bpt_lst = const offset_of!(CTask, bpt_lst),
     profiler_timer_irq = const offset_of!(CCPU, profiler_timer_irq),
@@ -506,6 +547,26 @@ unsafe extern "sysv64" {
     fn hc_throw();
     fn hc_call(addr: u64, argc: usize, argv: *const i64) -> i64;
     fn hc_call_on(addr: u64, argc: usize, argv: *const i64, top: u64) -> i64;
+    fn call_stk_grow_fast();
+}
+
+/// Where `call_stk_grow_fast` goes to grow the stack: the compiler's thunk to the export.
+static mut STK_GROW_SLOW: u64 = 0;
+
+/// Stack that `call_stk_grow_fast` keeps for the Rust frames of a grow (thunk, export,
+/// `call_stk_grow`, `stk_new`, `malloc`, HeapLog's hook, an `OutMem` throw) on top of the
+/// caller's threshold; the original grows in assembly and needs none. Painted stacks
+/// under the debug kernel with `KERNEL_TRACE` used at most 2441 bytes for a grow, 2601
+/// with HeapLog on and 4745 for an `OutMem` throw (#13, PR #164). Too little overwrites
+/// the stack record below `stk_base`.
+const GROW_FRAMES: usize = 0x2000;
+
+/// `CallStkGrow` as HolyC code calls it, growing through `slow`, the address HolyC code
+/// called before: the compiler's thunk to the `CallStkGrow` export.
+pub fn stk_grow_entry(slow: u64) -> u64 {
+    // SAFETY: written once in Adam, before the entry is bound and any HolyC code calls it.
+    unsafe { (&raw mut STK_GROW_SLOW).write(slow) };
+    call_stk_grow_fast as unsafe extern "sysv64" fn() as usize as u64
 }
 
 extern "sysv64" fn throw_sysv(ch: u64) -> ! {
@@ -531,8 +592,10 @@ pub unsafe fn call(addr: u64, args: &[i64]) -> i64 {
     unsafe { hc_call(addr, args.len(), args.as_ptr()) }
 }
 
-/// `TaskStkNew` (`KTask.HC:100`): a stack record of at least `size` bytes in `heap`.
-fn stk_new(size: i64, heap: *mut CHeapCtrl) -> *mut CTaskStk {
+/// `TaskStkNew` (`KTask.HC:100`): a stack record of at least `size` bytes in `heap`. With
+/// `whole`, the stack is every whole page of the block the heap gave, as the original's
+/// `MSize` is (`KTask.HC:104`); otherwise it is `size` rounded up to pages (decision I37).
+fn stk_new(size: i64, heap: *mut CHeapCtrl, whole: bool) -> *mut CTaskStk {
     let base = offset_of!(CTaskStk, stk_base) as i64;
     // The heap uses 512-byte blocks. Neither stack edge may share a 4 KiB page
     // with JIT code: TCG treats stack writes there as self-modifying code.
@@ -547,14 +610,20 @@ fn stk_new(size: i64, heap: *mut CHeapCtrl) -> *mut CTaskStk {
     let stk = ((raw as usize + PAGE as usize + 7) & !(PAGE as usize - 1)) as *mut CTaskStk;
     // SAFETY: [stk-8, stk+reserved) lies in the allocation. The negative offset
     // lets Free recover `raw`; the stack itself owns whole hardware pages. MSize
-    // counts from `raw`, so it cannot size the aligned span.
+    // counts from `raw`, the live allocation, so `raw + msize` ends the block, and its
+    // last whole page is at or above `stk + reserved`.
     unsafe {
+        let top = if whole {
+            (raw as i64 + klib::mem::msize(raw)) & !(PAGE - 1)
+        } else {
+            stk as i64 + reserved
+        };
         stk.cast::<i64>()
             .sub(1)
             .write_unaligned(raw as i64 - stk as i64);
         (*stk).next_stk = null_mut();
         (*stk).stk_ptr = 0;
-        (*stk).stk_size = reserved - base;
+        (*stk).stk_size = top - stk as i64 - base;
     }
     stk
 }
@@ -577,10 +646,18 @@ pub unsafe fn call_stk_grow(threshold: i64, size: i64, addr: u64, args: &[i64]) 
         return unsafe { call(addr, args) };
     }
     let task = cpu::fs();
+    // The original's grown stack is the whole block `TaskStkNew` got, its `MSize`
+    // (KTask.HC:101-105): about twice a big request. StkGrow's exact grows rely on it.
+    // A negative or unallocatable size stays as it is, for `stk_new` to refuse.
+    let base = offset_of!(CTaskStk, stk_base) as i64;
+    let size = match size.checked_add(base).and_then(klib::mem::msize_for) {
+        Some(m) if size >= 0 => m - base,
+        _ => size,
+    };
     // SAFETY: `Fs` is the running task; the new record goes on its list of stacks while
     // the call runs on it, so `UnusedStk` measures the right one.
     unsafe {
-        let stk = stk_new(size, (*task).data_heap);
+        let stk = stk_new(size, (*task).data_heap, true);
         (*stk).next_stk = (*task).stk;
         (*task).stk = stk;
         let res = hc_call_on(addr, args.len(), args.as_ptr(), stk_top(stk) & !15);
@@ -636,7 +713,11 @@ fn task_init(task: *mut CTask, stk_size: i64) {
         let table = without_interrupts(|| klib::hash::hash_table_new(TASK_HASH_TABLE_SIZE, heap));
         (*task).hash_table = mem::must(table);
 
-        let stk = stk_new(if stk_size == 0 { MEM_DFT_STK } else { stk_size }, heap);
+        let stk = stk_new(
+            if stk_size == 0 { MEM_DFT_STK } else { stk_size },
+            heap,
+            false,
+        );
         (*task).stk = stk;
         (*task).rsp = stk_top(stk) as i64;
 

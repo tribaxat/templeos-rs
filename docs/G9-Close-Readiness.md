@@ -69,7 +69,7 @@ Each row is a mechanism that phase 5 added or changed, with the smallest check t
 | Profiler call from the timer interrupt, with interrupts off; a fault in it enters the debugger from interrupt context (Track G section 8) | `kernel/src/task.rs:233-236`; original `Kernel/KInts.HC:37-41` | `profiler:1` in the jobs boot. The suite's Prof entry, which runs `Adam/Opt/Utils/Profiler.HC` |
 | Debugger input: `kbd.scan_code` cleared on entry, `fp_getstr2` NULL for the raw line | `kernel/src/api/dbg.rs:660-666`; original `Kernel/KDbg.HC:551` | Owned by #17. Do not duplicate it here |
 | Text sent to a new terminal | `kernel/src/job.rs:117` (`task_text`) | Owned by #14. Do not duplicate it here |
-| `CallStkGrow` on a second stack; a throw leaves that stack in `Fs->stk`, as in the original | `kernel/src/task.rs:568-591` | `grow` and `grow3` in the jobs boot; the suite's StkGrow entry |
+| `CallStkGrow` on a second stack; a throw leaves that stack in `Fs->stk`, as in the original | `kernel/src/task.rs` `call_stk_grow`, `call_stk_grow_fast` | `grow`, `grow3`, `stkabi` and `stkspan` in the jobs boot; the suite's StkGrow entry |
 | `Cmp` compiles with `just_load`, so no `#exe{}` block runs; `text` is dropped before the print | `kernel/src/api/cmp.rs:481-499`; `kernel/src/hc.rs:110-117`; `holyc/src/prs.rs:96-98` | `cmp:0 1` in the jobs boot |
 | Stack pages apart from JIT code (I37) | `kernel/src/task.rs` stack allocation, PR #86 | `stackpages:1 1` and `stackbounds:2`; the q35 TCG set-up of `test_kernel.py` |
 
