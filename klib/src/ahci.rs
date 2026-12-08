@@ -555,6 +555,47 @@ mod tests {
             Err(Error::Busy)
         );
     }
+
+    #[test]
+    fn every_wait_is_bounded() {
+        let running = ST | CR | FRE | FR;
+        for (phase, cmd, tfd, ci) in [
+            (Phase::StopCr, CR, 0, 0),
+            (Phase::StopFr, FR, 0, 0),
+            (Phase::StartFr, FRE, 0, 0),
+            (Phase::StartCr, FRE | FR | ST, 0, 0),
+            (Phase::Issue, running, 0x80, 0),
+            (Phase::Complete, running, 0, 1),
+        ] {
+            let mut s = Machine {
+                phase,
+                remaining: 1,
+            };
+            assert_eq!(s.step(port(cmd, tfd), ci, 0), Ok(Action::Wait));
+            assert_eq!(s.step(port(running, 0), 0, 0), Err(Error::Timeout));
+            assert_eq!(s.step(port(running, 0), 0, 0), Err(Error::Timeout));
+        }
+    }
+
+    #[test]
+    fn arbitrary_registers_and_lengths_do_not_panic() {
+        let mut x = 0x1234_5678u32;
+        for _ in 0..4096 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let _ = Hba::decode(x, x.rotate_left(7), x.rotate_left(11), x);
+            let _ = Port::decode(x, x.rotate_left(3), x.rotate_left(17), x);
+            let _ = prd(
+                Region {
+                    address: u64::from(x) << 32,
+                    bytes: x as usize,
+                },
+                x & 1 != 0,
+            );
+            let _ = build(Operation::Read, u64::from(x) << 32, u64::from(x), &[]);
+            let fis = [x as u8; 32];
+            let _ = TaskFile::d2h(&fis[..(x as usize % 33)]);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

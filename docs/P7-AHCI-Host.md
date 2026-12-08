@@ -25,4 +25,6 @@ Use an elapsed HPET deadline in addition to the finite poll budget, yield with i
 
 ## Validation
 
-Host tests cover golden command/header/PRD bytes, max/zero/overflow transfers, device and buffer bounds, read-only writes, address width/alignment, malformed registers, truncated D2H FIS and ordered/bounded lifecycle transitions. No QEMU/VM or physical disk access is part of this slice. Exact host gate results are recorded in the PR.
+Host tests cover golden command/header/PRD bytes, max/zero/overflow transfers, device and buffer bounds, read-only writes, address width/alignment, malformed registers, truncated D2H FIS and ordered/bounded lifecycle transitions, including every wait phase and a 4096-input mutation sweep.
+
+Validated on 2026-12-08: `cargo test -p klib` (104 unit tests, including 9 AHCI tests, and 9 integration tests), `cargo fmt --check`, `cargo clippy --all-targets` (no warnings), and `cargo build --target x86_64-unknown-uefi` passed. The coordinator's TCG timing marker was absent before each heavy host command. No QEMU/VM, kernel gates or physical disk access ran, as required for this host-only slice. Coordinator-owned opposite-provider review remains pending; no driver or durability acceptance is claimed.
