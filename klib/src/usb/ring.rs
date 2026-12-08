@@ -131,6 +131,23 @@ pub struct Ticket {
     last: usize,
 }
 
+/// A checked post-ticket position, never a Link TRB. This is not proof that DMA
+/// has stopped. Use only while the endpoint is stopped and the ticket still live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DequeueTarget {
+    address: u64,
+    cycle: bool,
+}
+
+impl DequeueTarget {
+    pub fn address(self) -> u64 {
+        self.address
+    }
+    pub fn cycle(self) -> bool {
+        self.cycle
+    }
+}
+
 pub struct ProducerRing {
     entries: [Trb; MAX_TRBS],
     base: u64,
@@ -241,6 +258,25 @@ impl ProducerRing {
             return Err(Error::Stale);
         }
         Ok(self.base + (ticket.last * 16) as u64)
+    }
+
+    /// Compute the position after the oldest live transfer without retiring it.
+    /// Capture before Set TR Dequeue Pointer, and retire only after successful
+    /// command completion/event drainage. Do not cache across ring reconstruction.
+    pub fn dequeue_after(&self, ticket: Ticket) -> Result<DequeueTarget, Error> {
+        if self.kind != RingKind::Transfer {
+            return Err(Error::Invalid);
+        }
+        self.completion_pointer(ticket)?;
+        if ticket.sequence != self.retired {
+            return Err(Error::Stale);
+        }
+        let sequence = ticket.sequence + ticket.count as u64;
+        let usable = (self.size - 1) as u64;
+        Ok(DequeueTarget {
+            address: self.base + (sequence % usable) * 16,
+            cycle: (sequence / usable) & 1 == 0,
+        })
     }
 
     /// Caller must establish TD completion/quiescence, including short-packet/error

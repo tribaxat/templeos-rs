@@ -10,6 +10,7 @@
 pub mod descriptor;
 pub mod endpoint;
 pub mod ring;
+pub mod transfer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
