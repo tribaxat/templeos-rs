@@ -657,7 +657,7 @@ fn task_init(task: *mut CTask, stk_size: i64) {
             (*task).cur_dv = drv[usize::from(*home - b'A') & 31];
             &klib::cstr(home)[2..]
         };
-        (*task).cur_dir = mem::must(without_interrupts(|| klib::mem::str_new(dir, heap)));
+        (*task).cur_dir = mem::str_new(dir, heap);
         // Seed(,task) (KMathB.HC:147)
         let (mut seed, mut flags) = ((*task).rand_seed, (*task).task_flags);
         klib::math::seed(

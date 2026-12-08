@@ -6,7 +6,10 @@ use crate::{log, task};
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::{size_of, zeroed};
 use core::ptr::null_mut;
-use klib::hc::{CBlkPool, CHeapCtrl, CMemBlk, CMemRange, MEM_PAG_BITS, MRT_UNUSED};
+use klib::hc::{
+    CBlkPool, CHeapCtrl, CMemBlk, CMemRange, EXT_HEAPLOG_FREE, EXT_HEAPLOG_MALLOC, MEM_PAG_BITS,
+    MRT_UNUSED, SEMA_HEAPLOG_ACTIVE,
+};
 use klib::mem as heap;
 use klib::que::{que_init, que_ins};
 use uefi::boot::MemoryType;
@@ -78,6 +81,10 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     }
     let pags = |lo: u64, hi: u64| ((hi - lo) >> MEM_PAG_BITS) as i64;
     let (code, hc) = (&raw mut CODE_BP, &raw mut ADAM_HC);
+    // A heap control with a null pool (HeapLog's `HeapCtrlInit(,,sys_data_bp)` when there is
+    // no data pool) takes pages from the code pool, the initial `sys_code_bp`. `CODE_BP` is a
+    // static that is never moved, and this runs before any heap exists.
+    heap::set_sys_code_bp(code);
     let mut data: *mut CBlkPool = null_mut();
     for d in boot
         .map
@@ -191,11 +198,63 @@ pub fn must<T>(p: *mut T) -> *mut T {
     p
 }
 
+/// While `SEMA_HEAPLOG_ACTIVE` is set, calls the HeapLog hook in `ext[slot]`, if any, with
+/// the `MAlloc` block under `addr` (`MAllocFree.HC:193-204,230-246`). The hook can throw;
+/// the callers hold no owned values.
+// Out of line and cold: `CallStkGrow` allocates with under 0x800 bytes of stack left, so the
+// frames of `malloc` and `free` must not grow (test_jobs.HC `grow:`).
+#[cold]
+#[inline(never)]
+fn heaplog(slot: i64, addr: *mut u8) {
+    // SAFETY: `SYS_SEMAS` and `ext` are kernel statics; HolyC may rewrite them at any time,
+    // so both are read once, volatile. `ext` points at `EXT_EXTS_NUM` slots unless HolyC
+    // repoints it, as the original reads `[SYS_EXTERN_TABLE]`. Adam installs `HeapLogMAlloc`
+    // and `HeapLogFree`, each `U0 f(U8 *addr)`.
+    unsafe {
+        let semas = &raw const task::SYS_SEMAS[SEMA_HEAPLOG_ACTIVE as usize][0];
+        if semas.read_volatile() & 1 == 0 {
+            return;
+        }
+        let fp = crate::api::ext.add(slot as usize).read_volatile() as u64;
+        if fp != 0 {
+            task::call(fp, &[aligned_base(addr) as i64]);
+        }
+    }
+}
+
+/// `res` after the HeapLog allocation hook has seen it.
+#[cold]
+#[inline(never)]
+fn heaplog_after_malloc(res: *mut u8) -> *mut u8 {
+    heaplog(EXT_HEAPLOG_MALLOC, res);
+    res
+}
+
+/// Lets the HeapLog free hook see `addr` before it is freed.
+#[cold]
+#[inline(never)]
+fn heaplog_before_free(addr: *mut u8) {
+    heaplog(EXT_HEAPLOG_FREE, addr);
+}
+
 /// `MAlloc`: never null. Out of memory throws `'OutMem'` (`MAllocFree.HC:19`).
 pub fn malloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     // SAFETY: the callers pass a heap control of a live task. Interrupts are off while the
     // heap is locked, as in the original.
-    must(without_interrupts(|| unsafe { heap::malloc(size, hc) }))
+    heaplog_after_malloc(must(without_interrupts(|| unsafe {
+        heap::malloc(size, hc)
+    })))
+}
+
+/// `StrNew` (`MAllocFree.HC:446`): a copy of `st` and a NUL, from the hooked [`malloc`].
+pub fn str_new(st: &[u8], hc: *mut CHeapCtrl) -> *mut u8 {
+    let res = malloc(st.len() as i64 + 1, hc);
+    // SAFETY: `malloc` returned `st.len() + 1` writable bytes in a new block, apart from `st`.
+    unsafe {
+        res.copy_from_nonoverlapping(st.as_ptr(), st.len());
+        res.add(st.len()).write(0);
+    }
+    res
 }
 
 /// `CAlloc`: as [`malloc`], zeroed.
@@ -223,13 +282,32 @@ pub fn try_calloc(size: usize, alignment: usize) -> *mut u8 {
 /// `MAllocAligned` (`MAllocFree.HC:466`).
 pub fn malloc_aligned(size: i64, alignment: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     // SAFETY: as in `malloc`.
-    must(without_interrupts(|| unsafe {
+    // The original's `MAllocAligned` logs the block `MAlloc` returned (`MAllocFree.HC:427`),
+    // which `heaplog` finds through the negative offset.
+    heaplog_after_malloc(must(without_interrupts(|| unsafe {
         heap::malloc_aligned(size, alignment, hc, 0)
-    }))
+    })))
+}
+
+/// The start of the `MAlloc` block under `addr`: an aligned block holds the negative offset
+/// to it just below (`MAllocFree.HC:235-238`); a plain block holds its positive size there.
+fn aligned_base(addr: *mut u8) -> *mut u8 {
+    if addr.is_null() {
+        return addr;
+    }
+    // SAFETY: a non-null pointer given to `Free` starts an allocation, so the 8 bytes below
+    // are its size word or the aligned offset; the original reads them the same way.
+    let off = unsafe { addr.cast::<i64>().sub(1).read_unaligned() };
+    if off < 0 {
+        addr.wrapping_offset(off as isize)
+    } else {
+        addr
+    }
 }
 
 /// `Free`. A pointer that no heap gave out is a kernel bug (`MAllocFree.HC:245`).
 pub fn free(addr: *mut u8) {
+    heaplog_before_free(addr);
     // SAFETY: the callers pass null or a live allocation.
     if !without_interrupts(|| unsafe { heap::free(addr) }) {
         task::panic("Bad Free", addr as u64);
@@ -244,6 +322,11 @@ pub fn msize(addr: *mut u8) -> i64 {
 
 /// `HeapCtrlDel`.
 pub fn heap_ctrl_del(hc: *mut CHeapCtrl) {
+    // The original ends with a hooked `Free(hc)` (`HeapCtrl.HC:32`). The hook runs first
+    // here, outside the heap lock; it reads only `hc`'s own header, which is unchanged.
+    if !hc.is_null() {
+        heaplog_before_free(hc.cast());
+    }
     // SAFETY: the callers pass a heap control of a task that is gone.
     without_interrupts(|| unsafe { heap::heap_ctrl_del(hc) })
 }
@@ -253,6 +336,8 @@ struct AdamHeap;
 
 // SAFETY: `klib::mem` returns blocks that do not overlap and stay valid until freed;
 // interrupts are off around each call, so a handler cannot meet a locked heap.
+// shortcut: Rust's own allocations skip the HeapLog hooks, so `HeapLog` never lists them;
+// add the hooks here only if a report needs them, and never across a held `Vec`.
 unsafe impl GlobalAlloc for AdamHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let (size, hc) = (layout.size() as i64, adam_heaps().1);

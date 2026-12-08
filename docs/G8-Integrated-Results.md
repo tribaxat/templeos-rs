@@ -77,4 +77,23 @@ Every run used `CARGO_BUILD_JOBS=4` and `TOS_RUNS_KEEP=1000000`, one VM or heavy
 
 The [summary](evidence/g8-integrated/summary.json) and [raw archive](evidence/g8-integrated/raw-evidence.zip) retain commands, source snapshots, run IDs, serial logs, maps, reference output, screenshots, task-local scripts and process audits. [SHA256SUMS](evidence/g8-integrated/SHA256SUMS) covers published files; the archive contains an artifact hash manifest. VM images and firmware stay local. Earlier evidence bundles are untouched.
 
-PCIRep, ATARep, strict-I31 diagnostics including Titanium Graphics and Prof/StkGrow OutMem, complete visual/conditional-body coverage, AsmAndC2 LIST output and the original GlblVars compile-error disposition remain phase-closure matters. Announcing all 171 IDs across different dated runs is not integrated full-suite acceptance.
+## Full suite on main 7867e7e
+
+All 171 entries ran on main `7867e7e` on 2026-12-08, under WHPX with 1024 MiB, one core, `KERNEL_TRACE` and the stock budgets. Chunks 0 to 2 ran from 19:29:50 to 20:06:22 UTC, and chunks 3 to 6 from 20:06:40 to 20:12:29 UTC.
+
+| Outcome | Entries |
+|---|---|
+| Ran | 148, Titanium among them |
+| Skipped on one core | 6: MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep |
+| Stalled | 1: BattleLines, after `throw Compiler` on `Exit;`, which 5.03 also shows at times |
+| Not reached | 16, BigGuns to MPAdd |
+
+Four entries that ran logged throws. GlblVars threw `Compiler`, the same rejection as 5.03, so it is not a pass. StkGrow and Prof threw `OutMem`. Exceptions threw `Point1` and `Point3`, which the test catches and continues after. ATARep printed the I42 text and returned 0, ProfRep printed data, and HeapLogSizeRep printed "HeapLog Not Active".
+
+A supplemental run (`20261208-211404-38308-0`) ran the 16 unreached entries on a fresh desktop; all 16 ran. ToTheFront logged throws `PhaseOvr` and `ExitGame`, not yet classified against its source. On MorseCode the reference screen shows an `Except:` line where the port logs no throw; this is unresolved. AsmAndC2's `LIST` output is not compared yet.
+
+The screens were reviewed by eye for chunks 0 to 2, two sheets of chunk 3, the key screens of chunk 5 and two sheets of the supplemental run. The rest of chunks 3 to 6 and of the supplemental run have not been viewed. The port runs about 4.5 times faster than the reference, so many of its screens fall after the program has ended.
+
+Prof's `OutMem` and HeapLog's empty report have since been fixed on the branch for #13: a NULL heap pool now means the code pool, and `MAlloc` and `Free` call HeapLog's hooks ([Phase-5-Remaining.md](Phase-5-Remaining.md)). The suite has not been rerun with that change. The logs, tables and screens of this run are kept locally, outside git.
+
+PCIRep, ATARep, strict-I31 diagnostics including Titanium Graphics and StkGrow OutMem, complete visual/conditional-body coverage, AsmAndC2 LIST output and the original GlblVars compile-error disposition remain phase-closure matters. Announcing all 171 IDs across different dated runs is not integrated full-suite acceptance.
