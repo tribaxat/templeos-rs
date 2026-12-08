@@ -61,7 +61,9 @@ On 2026-12-08, under `-accel whpx`:
 
 The stall is intermittent, so a run without it does not prove the repair on its own; the evidence is the captured state, the source comparison and repeated runs together.
 
-Kernel gates on the final code: `test_kernel.py` passed 15 of 15 (a first run lost the first typed line of the `-m 5120` set-up under TCG; the rerun on this code and a run on clean `main` at 14d1ea5 both passed). `test_kernel_ref.py` matched 38 facts. `test_kernel_diff.py` passed 45 programs under `-accel whpx`; under plain TCG it ends with `no exit after 300 s`, as clean `main` at 14d1ea5 does.
+Kernel gates on the final code, rebased on `main` at d866c66: `test_kernel.py` passed, `test_kernel_ref.py` matched 52 facts, and `test_kernel_diff.py` passed 45 programs both under `-accel whpx` and under plain TCG. On the earlier base 14d1ea5 the TCG differential run ended with `no exit after 300 s` on clean `main` too, and one `test_kernel.py` run lost the first typed line of the `-m 5120` set-up; its rerun passed.
+
+On the same head the fixture passed on the reference machine (4 cycles, and 4 with `--exe`) and on the Rust kernel (40 cycles, and 4 with `--exe`). A temporary edit set the start deadline to zero and replaced the `Exit;` with a long `Sleep`. Both deadlines fired with their dumps (`ts stall spawn` and `ts stall exit`), and the terminals were killed without waiting. The two-cycle run ended in 29 seconds instead of at the host timeout.
 
 ## Still open
 
