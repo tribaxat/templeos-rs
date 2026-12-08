@@ -172,11 +172,20 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
             // SAFETY: these expected table addresses/indexes are inside init's
             // retained allocation; no pointer is followed from untrusted entries.
             let (l4, l3) = unsafe {
-                ((root as *const u64).add((address >> 39) as usize).read_volatile(),
-                 (pdpt as *const u64).add(((address >> 30) & 511) as usize).read_volatile())
+                (
+                    (root as *const u64)
+                        .add((address >> 39) as usize)
+                        .read_volatile(),
+                    (pdpt as *const u64)
+                        .add(((address >> 30) & 511) as usize)
+                        .read_volatile(),
+                )
             };
-            if l4 & 0x81 != 1 || l4 & 0x000f_ffff_ffff_f000 != pdpt
-                || l3 & 0x81 != 1 || l3 & 0x000f_ffff_ffff_f000 != directory {
+            if l4 & 0x81 != 1
+                || l4 & 0x000f_ffff_ffff_f000 != pdpt
+                || l3 & 0x81 != 1
+                || l3 & 0x000f_ffff_ffff_f000 != directory
+            {
                 return Err("MMIO hierarchy is not the expected identity map");
             }
             // SAFETY: address is in the unchanged init identity map and indexes
