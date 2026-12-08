@@ -22,6 +22,7 @@ pub mod qsort;
 pub mod que;
 pub mod scan;
 pub mod str;
+pub mod usb;
 
 const PAD_ZERO: u32 = 0x001;
 const LEFT_JUSTIFY: u32 = 0x002;
