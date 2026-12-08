@@ -893,6 +893,9 @@ mod tests {
         assert_eq!(c.max_transfer, MAX_TRANSFER);
         assert_eq!((c.namespaces, c.volatile_cache), (1, true));
         let mut b = ctrl_page();
+        // VWC bit 0 clear: no volatile cache; the upper VWC bits do not count.
+        b[525] = 0b110;
+        assert!(!identify_ctrl(&b).unwrap().volatile_cache);
         b[77] = 2;
         assert_eq!(identify_ctrl(&b).unwrap().max_transfer, 16384);
         for mdts in [0, 63, 64, 255] {

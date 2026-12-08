@@ -149,10 +149,21 @@ The driver reads `CC.EN`, `CSTS.RDY`, `CSTS.CFS` and `CSTS.SHST`/`CSTS.ST`. It w
 * `CAP.TO`: the worst-case time for `RDY` to follow either transition of `EN`.
 * Section 9.5: on `CFS` the host "should issue a Controller Reset"; if that does not clear it, an NVM Subsystem Reset follows. This driver never uses NVM Subsystem Reset.
 
+Several `CSTS` fields mean something only together with another field (Figure 47). The driver reads each one only where it is defined:
+
+| Field | When it is meaningful | How the driver uses it |
+|---|---|---|
+| `RDY` (bit 0) | Always, but only relative to `CC.EN` | Read together with `EN`, as in the table below |
+| `CFS` (bit 1) | Always | Fatal whenever it is set |
+| `SHST` (bits 3:2) | Always; 00b means normal operation | The shutdown predicate: any nonzero value |
+| `ST` (bit 6) | Only when `SHST` ≠ 00b. "If CSTS.SHST is cleared to 00b, then this bit is ignored", and its reset value is implementation specific | Read only to log which shutdown applies. `ST`=1 with `SHST`=00b is normal operation and is ignored |
+| `NSSRO` (bit 4) | Only when `CAP.NSSRS` = 1 | Neither read nor written. It is RW1C, and the driver never writes `CSTS` |
+| `PP` (bit 5) | Only when `CC.EN` = 1 | Not used as a state. With `EN`=1 and `PP`=1 the controller has paused command processing, for example for firmware activation. Waits cover that with their normal deadlines |
+
 | Observed `EN`/`RDY` | Meaning | Allowed action |
 |---|---|---|
 | Any register reads `FFFFFFFFh` | Function gone or not decoding | None. `Offline`. |
-| `CSTS.ST` = 1, or `SHST` ≠ 00b | Shutdown in progress or complete | None. Refused as unsupported: `CC.SHN` is never used, and a completed subsystem shutdown needs an NVM Subsystem Reset. |
+| `SHST` ≠ 00b (01b in progress, 10b complete, 11b reserved) | A controller shutdown (`ST`=0) or an NVM subsystem shutdown (`ST`=1) | None. Refused as unsupported, because `CC.SHN` is never used. Figure 47 does allow a recovery: after a controller shutdown (`ST`=0, `SHST`=10b), a Controller Reset or a combined `EN`/`SHN` write restarts the controller. A completed subsystem shutdown needs an NVM Subsystem Reset. |
 | `EN`=0, `RDY`=0 | Disabled and ready to be enabled (stable) | Program `AQA`, `ASQ` and `ACQ`, then set `EN`=1. This is the state section 3.5.1, step 1, waits for. It shows the controller processes no commands now. It is **not** a stop proof for memory the controller held before, because no transition was observed. |
 | `EN`=0, `RDY`=1 | Reset in progress (transitional) | Wait for `RDY`=0 within `ready_ms`. Then the reset completed and the transition was observed. |
 | `EN`=1, `RDY`=0 | Enable in progress, or an enable that failed (transitional) | Writing `EN`=0 now is undefined. Wait for `RDY`=1 within `ready_ms`, then continue from `EN`=1, `RDY`=1. If the wait ends without `RDY`=1, no legal stop exists: the state is undefined. |
@@ -349,7 +360,7 @@ TOS_QEMU_ARGS="-accel whpx -drive if=none,id=nvm0,format=raw,cache=writeback,fil
 | `logical_block_size=4096,physical_block_size=4096` | `blk=4096 blocks=16384`. The namespace is enumerated with no compatibility drive (`Unsupported`, block contract). The image size, 64 MiB, is a multiple of 4096. |
 | No NVMe device | `nvme: none`. The compatibility gates are unchanged. |
 
-**A controller without `VWC` cannot come from QEMU's NVMe model,** which always sets `VWC` present. The "no Flush command" path (`flush ok (no command)`) is covered by the host test of `identify_ctrl` with bit 0 of byte 525 clear (`klib::nvme`, `identify_controller`). Its runtime check needs a separately defined fixture or physical hardware under #31.
+**A controller without `VWC` cannot come from QEMU's NVMe model,** which always sets `VWC` present. Only the parser side is tested. The `klib::nvme` host test `identify_controller` checks that VWC byte 525 with bit 0 clear (upper bits set) gives `volatile_cache` = false. The runtime behaviour, that `flush` then sends no command (`flush ok (no command)`), is **pending**. No kernel driver exists yet, and it needs a separately defined fixture or physical hardware under #31.
 
 After the NVMe runs, the compatibility gates (`test_kernel.py`, `test_kernel_ref.py`, `test_kernel_diff.py`) must still pass with no NVMe device attached. Every run keeps its `target/runs/<id>/run.json` and the image hashes before and after. Repeating a run under TCG uses the same guest deadlines and compares any failure with clean `main`.
 
