@@ -11,7 +11,43 @@ const HEAP_BYTES: usize = 32;
 enum Stage {
     Copy,
     Repeat(usize),
-    FailAfter { prefix: usize, code: u8 },
+    ExitAfter { prefix: usize, code: i32 },
+    FaultAfter(usize),
+    RefuseLaunch(LaunchFailure),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchFailure {
+    Rejected,
+    Resources,
+    Disappeared,
+}
+
+impl LaunchFailure {
+    fn status(self) -> u8 {
+        match self {
+            Self::Rejected | Self::Resources => 126,
+            Self::Disappeared => 127,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Termination {
+    Exited(i32),
+    Faulted,
+    Cancelled,
+}
+
+impl Termination {
+    fn status(self) -> u8 {
+        match self {
+            Self::Exited(code @ 0..=125) => code as u8,
+            Self::Exited(_) => 125,
+            Self::Faulted => 131,
+            Self::Cancelled => 130,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,21 +67,23 @@ enum Error {
     TooManyStages(usize),
     InputTooLarge(usize),
     HeapLimitTooLarge(usize),
-    HeapBudget {
-        needed: usize,
-        limit: usize,
-    },
+    HeapBudget { needed: usize, limit: usize },
     OutputOverflow(usize),
-    OutputTooLarge {
-        stage: usize,
-        attempted: usize,
-    },
-    StageFailed {
-        stage: usize,
-        code: u8,
-        partial: usize,
-    },
+    OutputTooLarge { stage: usize, attempted: usize },
+    Launch { stage: usize, reason: LaunchFailure },
     Cancelled(Boundary),
+}
+
+impl Error {
+    fn status(&self) -> u8 {
+        match self {
+            Self::TooManyStages(_) | Self::InputTooLarge(_) | Self::HeapLimitTooLarge(_) => 2,
+            Self::HeapBudget { .. } => 126,
+            Self::OutputOverflow(_) | Self::OutputTooLarge { .. } => 132,
+            Self::Launch { reason, .. } => reason.status(),
+            Self::Cancelled(_) => 130,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,6 +94,7 @@ struct Stats {
     released: usize,
     started: usize,
     published: usize,
+    terminations: [Option<Termination>; STAGES],
 }
 
 struct Budget {
@@ -123,6 +162,7 @@ impl Drop for Buffer<'_> {
 struct Output {
     bytes: [u8; BYTES],
     len: usize,
+    status: u8,
 }
 
 impl Output {
@@ -145,6 +185,7 @@ fn execute(
     budget: &Budget,
     cancel_at: Option<Boundary>,
 ) -> Result<Output, Error> {
+    check(cancel_at, Boundary::BeforeInput)?;
     if stages.len() > STAGES {
         return Err(Error::TooManyStages(stages.len()));
     }
@@ -154,8 +195,8 @@ fn execute(
     if budget.limit > HEAP_BYTES {
         return Err(Error::HeapLimitTooLarge(budget.limit));
     }
-    check(cancel_at, Boundary::BeforeInput)?;
     let mut current = Buffer::new(budget)?;
+    let mut status = 0;
     for (offset, &byte) in input.iter().enumerate() {
         check(cancel_at, Boundary::InputByte(offset))?;
         current.push(byte, 0)?;
@@ -163,13 +204,18 @@ fn execute(
     check(cancel_at, Boundary::AfterInput)?;
     for (index, stage) in stages.iter().enumerate() {
         check(cancel_at, Boundary::BeforeStage(index))?;
-        let mut stats = budget.stats.get();
-        stats.started = stats.started.checked_add(1).expect("four stages");
-        budget.stats.set(stats);
         let (take, repeat) = match *stage {
             Stage::Copy => (current.len, 1),
             Stage::Repeat(times) => (current.len, times),
-            Stage::FailAfter { prefix, .. } => (current.len.min(prefix), 1),
+            Stage::ExitAfter { prefix, .. } | Stage::FaultAfter(prefix) => {
+                (current.len.min(prefix), 1)
+            }
+            Stage::RefuseLaunch(reason) => {
+                return Err(Error::Launch {
+                    stage: index,
+                    reason,
+                })
+            }
         };
         let attempted = take
             .checked_mul(repeat)
@@ -180,7 +226,13 @@ fn execute(
                 attempted,
             });
         }
-        let mut next = Buffer::new(budget)?;
+        let mut next = Buffer::new(budget).map_err(|_| Error::Launch {
+            stage: index,
+            reason: LaunchFailure::Resources,
+        })?;
+        let mut stats = budget.stats.get();
+        stats.started = stats.started.checked_add(1).expect("four stages");
+        budget.stats.set(stats);
         for &byte in current.bytes[..take].iter() {
             for _ in 0..repeat {
                 check(
@@ -193,13 +245,15 @@ fn execute(
                 next.push(byte, index)?;
             }
         }
-        if let Stage::FailAfter { code, .. } = *stage {
-            return Err(Error::StageFailed {
-                stage: index,
-                code,
-                partial: next.len,
-            });
-        }
+        let termination = match *stage {
+            Stage::ExitAfter { code, .. } => Termination::Exited(code),
+            Stage::FaultAfter(_) => Termination::Faulted,
+            _ => Termination::Exited(0),
+        };
+        status = termination.status();
+        let mut stats = budget.stats.get();
+        stats.terminations[index] = Some(termination);
+        budget.stats.set(stats);
         check(cancel_at, Boundary::BeforePublish(index))?;
         // Ownership replacement releases the previous buffer before the next stage.
         current = next;
@@ -212,6 +266,7 @@ fn execute(
     Ok(Output {
         bytes: *current.bytes,
         len: current.len,
+        status,
     })
 }
 
@@ -226,6 +281,11 @@ fn run(
         stats: Cell::new(Stats::default()),
     };
     let result = execute(input, stages, &budget, cancel_at);
+    if let Err(Error::Cancelled(Boundary::OutputByte { stage, .. })) = result {
+        let mut stats = budget.stats.get();
+        stats.terminations[stage] = Some(Termination::Cancelled);
+        budget.stats.set(stats);
+    }
     (result, budget.stats.get())
 }
 
@@ -281,6 +341,7 @@ mod tests {
             (&b"x"[..], &[][..], 33, Error::HeapLimitTooLarge(33)),
         ] {
             let (result, stats) = run(input, stages, limit, None);
+            assert_eq!(result.as_ref().unwrap_err().status(), 2);
             assert_eq!(result, Err(expected));
             assert_eq!(stats, Stats::default());
         }
@@ -291,10 +352,19 @@ mod tests {
         for limit in 0..=32 {
             let (result, stats) = run(b"x", &[Stage::Copy], limit, None);
             if limit < 16 {
+                assert_eq!(result.as_ref().unwrap_err().status(), 126);
                 assert_eq!(result, Err(Error::HeapBudget { needed: 16, limit }));
                 assert_eq!(stats.allocated, 0);
             } else if limit < 32 {
-                assert_eq!(result, Err(Error::HeapBudget { needed: 32, limit }));
+                assert_eq!(
+                    result,
+                    Err(Error::Launch {
+                        stage: 0,
+                        reason: LaunchFailure::Resources
+                    })
+                );
+                assert_eq!(result.as_ref().unwrap_err().status(), 126);
+                assert_eq!(stats.started, 0);
                 assert_eq!((stats.allocated, stats.peak), (1, 16));
             } else {
                 assert_eq!(result.unwrap().as_slice(), b"x");
@@ -323,10 +393,11 @@ mod tests {
             (&b"ab"[..], usize::MAX, Error::OutputOverflow(0)),
         ] {
             let (result, stats) = run(input, &[Stage::Repeat(times), Stage::Copy], 32, None);
+            assert_eq!(result.as_ref().unwrap_err().status(), 132);
             assert_eq!(result, Err(expected));
             assert_eq!(
                 (stats.allocated, stats.peak, stats.started, stats.published),
-                (1, 16, 1, 0)
+                (1, 16, 0, 0)
             );
             clean(stats);
         }
@@ -353,6 +424,7 @@ mod tests {
         for boundary in boundaries {
             let (result, stats) = run(&sentinel, &[Stage::Copy; 2], 32, Some(boundary));
             assert_eq!(result, Err(Error::Cancelled(boundary)));
+            assert_eq!(result.as_ref().unwrap_err().status(), 130);
             assert_eq!(sentinel, *b"Az");
             match boundary {
                 Boundary::BeforePublish(stage) => assert_eq!(stats.published, stage),
@@ -367,58 +439,165 @@ mod tests {
     }
 
     #[test]
-    fn terminal_failure_discards_partial_bytes_and_never_starts_the_next_stage() {
+    fn nonzero_exits_publish_partial_output_and_continue() {
         let sentinel = *b"safe";
         for prefix in [0, 2, 4, usize::MAX] {
             let (result, stats) = run(
                 &sentinel,
                 &[
                     Stage::Copy,
-                    Stage::FailAfter { prefix, code: 7 },
+                    Stage::ExitAfter { prefix, code: 7 },
                     Stage::Repeat(2),
                 ],
                 32,
                 None,
             );
-            assert_eq!(
-                result,
-                Err(Error::StageFailed {
-                    stage: 1,
-                    code: 7,
-                    partial: prefix.min(4)
-                })
-            );
-            assert_eq!((stats.started, stats.published, stats.allocated), (2, 1, 3));
+            let output = result.unwrap();
+            let expected: &[u8] = match prefix {
+                0 => b"",
+                2 => b"ssaa",
+                _ => b"ssaaffee",
+            };
+            assert_eq!(output.as_slice(), expected);
+            assert_eq!(output.status, 0);
+            assert_eq!(stats.terminations[1], Some(Termination::Exited(7)));
+            assert_eq!((stats.started, stats.published, stats.allocated), (3, 3, 4));
             assert_eq!(sentinel, *b"safe");
             clean(stats);
         }
-        // Cancellation at an output boundary wins over the later mock failure.
+    }
+
+    #[test]
+    fn last_stage_status_preserves_termination_kind_without_pipefail() {
+        for (code, expected) in [
+            (0, 0),
+            (4, 4),
+            (125, 125),
+            (126, 125),
+            (127, 125),
+            (130, 125),
+            (300, 125),
+            (-1, 125),
+        ] {
+            let (result, stats) = run(b"safe", &[Stage::ExitAfter { prefix: 2, code }], 32, None);
+            let output = result.unwrap();
+            assert_eq!(output.status, expected);
+            assert_eq!(output.as_slice(), b"sa");
+            assert_eq!(stats.terminations[0], Some(Termination::Exited(code)));
+            clean(stats);
+        }
+        for (stages, expected) in [
+            (&[Stage::FaultAfter(2)][..], 131),
+            (&[Stage::FaultAfter(2), Stage::Copy][..], 0),
+        ] {
+            let (result, stats) = run(b"safe", stages, 32, None);
+            let output = result.unwrap();
+            assert_eq!((output.as_slice(), output.status), (&b"sa"[..], expected));
+            assert_eq!(stats.terminations[0], Some(Termination::Faulted));
+            clean(stats);
+        }
+    }
+
+    #[test]
+    fn launch_failure_overrides_earlier_status_and_discards_waiting_output() {
+        let sentinel = *b"safe";
+        for reason in [
+            LaunchFailure::Rejected,
+            LaunchFailure::Resources,
+            LaunchFailure::Disappeared,
+        ] {
+            let expected_status = if reason == LaunchFailure::Disappeared {
+                127
+            } else {
+                126
+            };
+            for earlier in [
+                None,
+                Some(Stage::Copy),
+                Some(Stage::ExitAfter { prefix: 2, code: 5 }),
+                Some(Stage::FaultAfter(2)),
+            ] {
+                let mut stages = vec![];
+                stages.extend(earlier);
+                let failed_stage = stages.len();
+                stages.extend([Stage::RefuseLaunch(reason), Stage::Copy]);
+                let (result, stats) = run(&sentinel, &stages, 32, None);
+                assert_eq!(
+                    result,
+                    Err(Error::Launch {
+                        stage: failed_stage,
+                        reason
+                    })
+                );
+                assert_eq!(result.as_ref().unwrap_err().status(), expected_status);
+                assert_eq!(
+                    (stats.started, stats.published),
+                    (failed_stage, failed_stage)
+                );
+                assert_eq!(stats.allocated, failed_stage.checked_add(1).unwrap());
+                assert_eq!(stats.terminations[failed_stage], None);
+                assert_eq!(sentinel, *b"safe");
+                clean(stats);
+
+                // An earlier observed cancel wins; a later scheduled cancel cannot mask launch failure.
+                for boundary in [
+                    Boundary::BeforeStage(failed_stage),
+                    Boundary::AfterPublish(failed_stage),
+                ] {
+                    let (result, stats) = run(&sentinel, &stages, 32, Some(boundary));
+                    if boundary == Boundary::BeforeStage(failed_stage) {
+                        assert_eq!(result, Err(Error::Cancelled(boundary)));
+                        assert_eq!(result.as_ref().unwrap_err().status(), 130);
+                    } else {
+                        assert_eq!(
+                            result,
+                            Err(Error::Launch {
+                                stage: failed_stage,
+                                reason
+                            })
+                        );
+                        assert_eq!(result.as_ref().unwrap_err().status(), expected_status);
+                    }
+                    assert_eq!(stats.started, failed_stage);
+                    clean(stats);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_later_stages_and_discards_exited_or_partial_output() {
+        let sentinel = *b"safe";
         let boundary = Boundary::OutputByte {
             stage: 0,
             offset: 1,
         };
         let (result, stats) = run(
             &sentinel,
-            &[Stage::FailAfter { prefix: 2, code: 7 }],
+            &[Stage::ExitAfter { prefix: 2, code: 7 }, Stage::Copy],
             32,
             Some(boundary),
         );
         assert_eq!(result, Err(Error::Cancelled(boundary)));
+        assert_eq!(result.as_ref().unwrap_err().status(), 130);
+        assert_eq!(stats.terminations[0], Some(Termination::Cancelled));
+        assert_eq!(stats.started, 1);
         clean(stats);
         let (result, stats) = run(
             &sentinel,
-            &[Stage::FailAfter { prefix: 2, code: 7 }],
+            &[Stage::ExitAfter { prefix: 2, code: 7 }, Stage::Copy],
             32,
             Some(Boundary::BeforePublish(0)),
         );
-        assert_eq!(
-            result,
-            Err(Error::StageFailed {
-                stage: 0,
-                code: 7,
-                partial: 2
-            })
-        );
+        assert_eq!(result, Err(Error::Cancelled(Boundary::BeforePublish(0))));
+        assert_eq!(result.as_ref().unwrap_err().status(), 130);
+        assert_eq!(stats.terminations[0], Some(Termination::Exited(7)));
+        assert_eq!((stats.started, stats.published), (1, 0));
         clean(stats);
+
+        let (result, stats) = run(&[0; 17], &[Stage::Copy; 5], 33, Some(Boundary::BeforeInput));
+        assert_eq!(result, Err(Error::Cancelled(Boundary::BeforeInput)));
+        assert_eq!(result.as_ref().unwrap_err().status(), 130);
+        assert_eq!(stats, Stats::default());
     }
 }
