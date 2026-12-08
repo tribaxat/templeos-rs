@@ -183,12 +183,7 @@ pub fn ACAlloc(size: i64) -> *mut u8 {
 }
 
 pub fn StrNew(buf: *mut u8, mem_task: *mut CTask) -> *mut u8 {
-    let hc = heap(mem_task);
-    // SAFETY: a heap control of a live task.
-    let p = x86_64::instructions::interrupts::without_interrupts(|| unsafe {
-        klib::mem::str_new(s(buf), hc)
-    });
-    mem::must(p)
+    mem::str_new(s(buf), heap(mem_task))
 }
 
 pub fn AStrNew(buf: *mut u8) -> *mut u8 {

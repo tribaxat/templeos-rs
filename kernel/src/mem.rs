@@ -246,6 +246,17 @@ pub fn malloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     })))
 }
 
+/// `StrNew` (`MAllocFree.HC:446`): a copy of `st` and a NUL, from the hooked [`malloc`].
+pub fn str_new(st: &[u8], hc: *mut CHeapCtrl) -> *mut u8 {
+    let res = malloc(st.len() as i64 + 1, hc);
+    // SAFETY: `malloc` returned `st.len() + 1` writable bytes in a new block, apart from `st`.
+    unsafe {
+        res.copy_from_nonoverlapping(st.as_ptr(), st.len());
+        res.add(st.len()).write(0);
+    }
+    res
+}
+
 /// `CAlloc`: as [`malloc`], zeroed.
 pub fn calloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     let res = malloc(size, hc);
@@ -311,6 +322,11 @@ pub fn msize(addr: *mut u8) -> i64 {
 
 /// `HeapCtrlDel`.
 pub fn heap_ctrl_del(hc: *mut CHeapCtrl) {
+    // The original ends with a hooked `Free(hc)` (`HeapCtrl.HC:32`). The hook runs first
+    // here, outside the heap lock; it reads only `hc`'s own header, which is unchanged.
+    if !hc.is_null() {
+        heaplog_before_free(hc.cast());
+    }
     // SAFETY: the callers pass a heap control of a task that is gone.
     without_interrupts(|| unsafe { heap::heap_ctrl_del(hc) })
 }
