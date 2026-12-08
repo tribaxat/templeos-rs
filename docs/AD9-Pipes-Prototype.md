@@ -19,7 +19,8 @@ is reimplemented; compatibility behavior and the HolyC REPL are unchanged.
 
 The private `run` function takes borrowed bytes, a borrowed list of mock stages,
 a retained heap payload budget, and an optional simulated cancellation boundary.
-It returns either a fixed-size result or a typed error, together with counters.
+It returns a status or typed error, resource counters, and a separate fixed-size
+sink containing every final-stage byte successfully written, including on error.
 The stages are byte copy, repeat each input byte a specified number of times,
 emit a bounded prefix followed by a normal exit or fault, and refuse launch
 with a typed reason. No command string, subprocess, filesystem, network, guest
@@ -32,36 +33,50 @@ limits**:
 | Resource | Limit and charging rule |
 |---|---|
 | Initial input | 16 bytes; larger input is rejected before any allocation |
-| Each stage's output | 16 bytes; size and multiplication overflow are checked before allocating the destination |
+| Output collected for a following stage | 16 bytes; pipe allocation is checked before size and multiplication overflow; rejected before any collected bytes are produced |
 | Stages | 4; a fifth stage is rejected before input is copied |
 | Retained heap payload | At most 32 bytes, two `Box<[u8; 16]>` buffers; each allocation charges all 16 bytes, even for empty output |
-| Result | One inline 16-byte array with a length; present only on success |
+| Final-stage sink | An inline 32-byte fixture sink, separate from pipe storage; bytes already written survive an error or cancellation |
 
 The supplied heap budget may be 0 through 32; a larger budget is rejected. The
 payload count excludes allocator metadata, caller-owned input and descriptors,
-test harness allocations, and fixed stack/result storage. It is not a measurement
+test harness allocations, and fixed stack/sink storage. It is not a measurement
 of process RSS or allocator overhead. Actual host allocator exhaustion can still
 abort through `Box::new`; this model proves budget rejection, not OOM recovery.
 Production allocation policy remains unsettled. All size and counter arithmetic
 is checked; internal counter assertions rely on the four-stage/two-buffer bounds.
+The sink is a separate test double for a terminal or redirection, not a pipe.
+At its own 32-byte capacity a further write fails with `SinkFull` (fixture write
+error status 1, never pipeline status 132), preserving all 32 written bytes.
+Even a final-stage `usize::MAX` repetition therefore stops within 33 write
+attempts. This fixture capacity/status does not select a guest sink policy;
+real commands and stream services must define and test actual write failures.
 
 ## Sequential execution, publication and cleanup
 
 An already requested cancellation precedes metadata validation. The input is
-copied once into a charged buffer. Each stage preflights its output length,
-allocates one charged destination, and produces bytes while retaining its input.
-A completed stage replaces the current buffer, dropping its predecessor before
-the next stage begins. There is no queue of prior outputs or stage results.
+copied once into a charged buffer. Each intermediate stage allocates one charged
+pipe destination before preflighting its output length, then produces bytes
+while retaining its input. A completed intermediate stage replaces the current
+buffer, dropping its predecessor before the next stage begins. The last stage
+writes directly to the sink; it allocates no pipe output buffer and is exempt
+from the 16-byte collected-output limit. There is no queue of prior outputs.
 Zero stages return the input; zero repetitions produce empty output. Empty input
 with even `usize::MAX` repetitions performs no repetition loop.
 
 Cancellation is simulated before input allocation, before each input byte, after
 input copying, before each stage, before each output byte, immediately before
-and after stage publication, and before returning the final result. Publication
-here means only an internal ownership replacement; it has no external side
-effect. A cancellation after publication still discards the pipeline result.
+and after intermediate-stage publication, and before returning status. Publication
+here means only an internal pipe-buffer ownership replacement. A cancellation
+discards retained pipe data, while final bytes already written to the sink stay.
 This is synchronous polling at finite mock operations, not asynchronous process
 interruption or a real cancellation token.
+
+The contract does not specify the race between cancellation arriving after every
+stage has exited and the shell reporting completion. `BeforeReturn` is an
+explicit fixture boundary for that unspecified case: this model reports 130,
+keeps the stages' exit records, and preserves the complete sink output. It is
+not a claimed shell policy or an accepted resolution of that race.
 
 Normal exits, including nonzero exits, and faults publish the bytes produced
 before termination and let later stages run. The last stage determines the
@@ -80,17 +95,20 @@ all intermediate scratch data. A scratch destination budget refusal is a launch
 resource refusal, not an output overflow. Failure to allocate the initial input
 copy is also a resource error (126), but is fixture setup rather than a guest
 stage launch. An earlier stage's normal exit or fault cannot override a launch
-failure. Cancellation observed before the refusal wins with 130; a cancellation
-scheduled after the refusal cannot mask 126 or 127.
+failure. Cancellation observed at the reachable boundary before a launch
+attempt wins with 130. Requests arriving after a refusal are not simulated;
+no test claims to establish their ordering using an unreachable boundary.
 
-Oversize mock metadata maps to 2. Mock output length and multiplication overflow
-map to 132 and prevent later stages. Since these mock stages have known output
-lengths, they are rejected before destination allocation or simulated start,
+Oversize mock metadata maps to 2. Only intermediate-stage output length and
+multiplication overflow map to 132 and prevent later stages. Pipe resource
+refusal wins with 126 when both allocation and output size would fail. Since
+these mock stages have known output lengths, oversize output is rejected after
+destination allocation but before simulated start or collected-byte production,
 rather than running and then cancelling a real producer. This is early host
 rejection evidence, not proof of runtime write rejection or process cancellation.
-No collected bytes are returned on any pipeline error. Borrowed caller data is
-never mutated. The inline final output is a host result, not a terminal or file
-sink; all-or-nothing publication here does not specify rollback of external data.
+Retained pipe bytes are never exposed as sink output on error. Final-stage
+bytes are written incrementally and remain in the returned sink even if a later
+write fails or cancellation occurs. Borrowed caller data is never mutated.
 
 RAII drops both scratch buffers on every normal return/error path. Counters are
 sampled after those drops, including allocation/release counts and peak/live
@@ -137,36 +155,49 @@ rustc --edition 2021 --test tools/experiments/ad9_pipeline.rs -D warnings -o tar
 rustfmt --edition 2021 --check tools/experiments/ad9_pipeline.rs
 clippy-driver --edition 2021 --test tools/experiments/ad9_pipeline.rs --emit=metadata -D warnings -o target/ad9-pipeline-clippy.rmeta
 cargo fmt --all -- --check
-cargo clippy --offline --all-targets
-cargo test --offline -- --nocapture
 git diff --check
 ```
 
-All ten host tests passed. Assertions observed these exact resource results:
+All fourteen host tests passed after the final-sink repair. Assertions observed
+these exact resource results:
 
 - A 16-byte input through four copy stages returned identical bytes, published
-  four stages, allocated/released five buffers, and peaked at 32 payload bytes.
-- Eight bytes expanded twofold produced exactly 16 bytes. Nine expanded twofold
-  were rejected with attempted length 18; only the 16-byte input buffer was
-  allocated. Multiplication by `usize::MAX` on two bytes returned overflow.
+  three intermediate stages, allocated/released four buffers, and peaked at
+  32 heap payload bytes. The final stage wrote directly to the sink.
+- Nine bytes expanded twofold as a single or final stage produced 18 sink bytes
+  with status 0. The same expansion in a middle stage returned 132, started no
+  subsequent stage, and left the sink empty. A single final stage needed only
+  the 16-byte input allocation, even with 18 bytes of output.
+- An intermediate-stage 18-byte result or multiplication overflow with only a
+  16-byte heap budget returned launch refusal 126. With a 32-byte budget, pipe
+  allocation succeeded before the size/overflow check returned 132. No bytes
+  were produced and all allocations were released.
+- Exactly 32 final bytes fit the sink. A 33rd write or `usize::MAX` final
+  repetition returned `SinkFull`/1 with all 32 earlier bytes retained. A cancel
+  before final byte 18 retained the 17 bytes already written and returned 130.
 - All 33 budgets from 0 through 32 were exercised: below 16 no allocation was
   admitted; 16 through 31 admitted only input and rejected the destination;
-  exactly 32 completed a copy stage. A zero-stage result required only 16.
-- All 15 reachable cancellation boundaries in a two-byte/two-copy-stage fixture
-  returned the exact cancellation location, including both sides of publication.
+  exactly 32 completed the two-copy-stage pipeline. A zero-stage identity and
+  a single final-stage copy required only 16.
+- All 13 reachable cancellation boundaries in a two-byte/two-copy-stage fixture
+  returned the exact cancellation location, including both sides of intermediate
+  publication. Final publication boundaries do not exist. Sink prefixes survived
+  cancellation, and retained pipe buffers were released.
 - Nonzero exits after 0, 2, 4, or `usize::MAX` requested prefix bytes passed
   actual lengths 0, 2, 4, and 4 to a later stage; its status 0 won. A fault's
   bytes also reached the next stage. Last-stage faults returned 131; normal exit
   codes 126, 127, 130, 300 and -1 returned 125 without losing their raw codes.
 - All three launch refusals were tested at the first stage and after success,
   nonzero exit and fault. Status 126/127 won over earlier statuses; no refused or
-  subsequent stage started. Earlier cancellation returned 130, while a later
-  scheduled cancel could not overwrite the refusal. All waiting bytes were
-  released, with no result output. Sentinel inputs stayed unchanged.
+  subsequent stage started. Cancellation observed immediately before the launch
+  attempt returned 130. All waiting pipe bytes were released, with no sink
+  output. Sentinel inputs stayed unchanged.
 - Cancellation while producing partial output recorded a cancelled stage and
   stopped later launches. Cancellation after a stage exited but before buffer
   publication kept its exit record and returned 130 with no output. An already
   requested cancellation also won over invalid metadata without allocating.
+  At the unspecified late `BeforeReturn` boundary, both stages retained their
+  normal exit records, status was 130, and the complete sink output stayed.
 - All success/error paths checked by the tests ended with zero live scratch
   payload and matching allocation/release counts. Oversize input/stage metadata
   allocated nothing. Empty-input and zero-stage cases also passed.
@@ -174,10 +205,17 @@ All ten host tests passed. Assertions observed these exact resource results:
 Formatting, diff whitespace, and byte-level LF/no-CR checks passed for the two
 owned files. Direct code review and simplification checked ownership transitions,
 checked arithmetic, bounded loops, error precedence, and publication boundaries.
-An independent opposite-profile review is coordinator-owned and remains pending.
+Review findings PR115-F1 (final output), PR115-F4 (check order), PR115-F3
+(unreachable cancellation test), and PR115-F5 (late cancellation documentation)
+are addressed in this slice; the fresh recheck is coordinator-owned. PR115-F2
+(shared Layout/Commands/README) remains coordinator-owned, with no shared-file
+edits in this repair.
 No unsafe code, firmware/disk parser, or JIT was changed, so no security-review
-gate applies. Workspace formatting, Clippy and default-member tests passed on
-the updated base. The Cargo run's existing original-dependent tests self-skipped
+gate applies. The requested repair gates (direct tests, rustfmt, direct Clippy,
+and workspace formatting) passed. Workspace Clippy and default-member tests also
+passed before this repair on head `26f2a53`; they were not rerun because the
+unregistered experiment changes no crate code. That Cargo run's existing
+original-dependent tests self-skipped
 because this worktree has no extracted tree/ISO; corpus, differential and original
 layout/reference equivalence are therefore not established by that run. Its
 output is in the ignored local `target/ad9-workspace-tests.log`. No reference
