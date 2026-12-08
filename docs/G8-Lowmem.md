@@ -286,6 +286,23 @@ mkdir -p vm && cp -n C:/Projects/TempleOS/vm/ref-base.img vm/    # read-only cop
 $PLAIN py -I tools/scripts/test_kernel_ref.py > target/g8/$H/gate-test_kernel_ref.out 2>&1
 ```
 
+### Bundle W result (head 3a731da on d80d47f, 2026-12-08, lane 1)
+
+Run with `py -I target/g8/bundle_w.py` (kept in `target/g8/`). The script runs the commands above one at a time, with `TOS_RUNS_KEEP=1000000` and `CARGO_BUILD_JOBS=4`, at most one QEMU of its own, and a QEMU process count checked before each boot. The runs were not dirty. Every boot used the runner's default `dev-guest-events` debug build and image `415d63ee36d9b20c...`. Outputs are in `target/g8/3a731da/`, with `results.json` and `summary.txt`.
+
+| Step | Run | Result | Decisive lines |
+|---|---|---|---|
+| `cargo clippy -p kernel --target x86_64-unknown-uefi` | none | exit 0 | |
+| `cargo build --target x86_64-unknown-uefi` | none | exit 0 | |
+| `-m 256 -accel whpx`, plain | `20261208-112808-37052-0` | `ok`, 34.3 s | `memory map: 107 entries, 151 MB usable, RAM ends at 0x10000000`, `heap: code pool 150 MB, data pool 0 MB`, `tick: 100 jiffies in 100 ms`, `sleep: 50 ms took 50 jiffies` |
+| `-m 256 -accel whpx`, plain | `20261208-112843-40172-0` | `ok`, 31.5 s | same |
+| `-accel whpx` (2048 MiB), plain | `20261208-112915-37556-0` | `ok`, 31.8 s | `1943 MB usable`, `heap: code pool 1942 MB` |
+| `-m 256 -accel whpx`, `KERNEL_TRACE=1` | `20261208-112947-40684-0` | `ok` (evidence), 33.7 s | peak `heap use: image 0xdaa3000..0xdc9c000, code pool 45168 of 153632 KB`; 107 `mmap` lines; throws only `TestExc`, `Inner`, `Outer`, `DivZero`; no `OutMem` |
+| `-accel whpx` (2048 MiB), `KERNEL_TRACE=1` | `20261208-113021-37264-0` | `ok` (evidence), 32.8 s | peak `heap use: image 0x10000000..0x101f9000, code pool 45153 of 1988640 KB`; same throws, no `OutMem` |
+| `TOS_QEMU_ARGS="-accel whpx" test_kernel_diff.py` | `20261208-113054-35580-0` | `kernel differential run ok: 45 programs`, 35.8 s | |
+
+At d80d47f the code pool at 256 MiB is 1,044 KiB smaller than at 01cbf21, because of the 1 MiB DMA reservation. The kernel is still relocated at 256 MiB, and its trace image span is 0x1F9000 bytes. The word "Panic" appears in the trace logs only as a HolyC function name (`fun ... Panic`); no log contains `panic`. Bundle T is still to run: `-m 256` under TCG, the TCG control, the TCG trace runs, `test_kernel.py` and `test_kernel_ref.py`.
+
 ### What decides the outcome
 
 - **Fixed (no code change).** Bundles W and T pass on the rebased head, with no `OutMem` and with the code pool use at 256 MiB like that at 2048 MiB. Together with the retained 40e5748 records of "Evidence inventory" A, which are the historical baseline, the TCG attribution then holds at the current target. No historical rerun is part of acceptance.
