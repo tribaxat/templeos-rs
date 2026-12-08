@@ -29,6 +29,20 @@ pub static mut SYS_FOCUS_TASK: *mut CTask = null_mut();
 static mut IRQ_LAST: (u8, i64) = (0, 0);
 static mut TASK_LAST_RAW: u8 = 0;
 
+#[cfg(dev_debugkey_trace)]
+pub(crate) unsafe fn trace_state() -> [i64; 5] {
+    // SAFETY: trace caller masks IRQs; these are initialized keyboard records.
+    unsafe {
+        [
+            KBD.0.scan_code,
+            IRQ_LAST.1,
+            TASK_LAST_RAW as i64,
+            fifo_u8::cnt(KBD.0.fifo2),
+            fifo_i64::cnt(KBD.0.scan_code_fifo),
+        ]
+    }
+}
+
 fn status() -> u8 {
     // SAFETY: reading the controller's status register changes nothing.
     unsafe { Port::new(KBD_CTRL as u16).read() }
@@ -117,13 +131,13 @@ pub fn init() {
 fn irq_kbd() {
     // SAFETY: only this handler and `init` write the flag.
     unsafe { (&raw mut KBD.0.irqs_working).write(1) };
-    pkt_read();
+    pkt_read(true);
 }
 
 /// `KbdPktRead` (`Keyboard.HC:339`): takes one byte from the controller. A byte goes on to
 /// the task level at once, except the prefix 0xE0, which waits for the byte it belongs to.
 /// Called with interrupts off.
-fn pkt_read() {
+fn pkt_read(_in_irq: bool) {
     // SAFETY: interrupts are off, so nothing else uses the keyboard state or the FIFOs.
     unsafe {
         let kbd = &raw mut KBD.0;
@@ -133,6 +147,17 @@ fn pkt_read() {
         }
         (*kbd).timestamp = tsc;
         let raw = data();
+        #[cfg(dev_debugkey_trace)]
+        crate::debugkey_trace::record(
+            if _in_irq {
+                crate::debugkey_trace::Site::RawIrq
+            } else {
+                crate::debugkey_trace::Site::RawPoll
+            },
+            raw as i64,
+            0,
+            0,
+        );
         let (last, mut down) = (&raw mut IRQ_LAST, (*kbd).last_down_scan_code);
         kbd_build_sc(raw, &mut (*last).0, &mut (*last).1, &mut down);
         (*kbd).last_down_scan_code = down;
@@ -171,6 +196,8 @@ fn ctrl_alt_key(sc: i64, in_irq: bool) {
 
 /// One step of `KbdHndlr` (`Keyboard.HC:389`): decodes a byte at task level.
 fn build(raw: u8) {
+    #[cfg(dev_debugkey_trace)]
+    crate::debugkey_trace::record(crate::debugkey_trace::Site::BuildBefore, raw as i64, 0, 0);
     // SAFETY: the task-level state is used only by the task that polls the keyboard;
     // interrupts are off while the key that both levels write is copied in and out.
     let (set_leds, sc) = without_interrupts(|| unsafe {
@@ -182,6 +209,8 @@ fn build(raw: u8) {
         ((*kbd).scan_code, (*kbd).last_down_scan_code) = (sc, down);
         (set_leds, sc)
     });
+    #[cfg(dev_debugkey_trace)]
+    crate::debugkey_trace::record(crate::debugkey_trace::Site::BuildAfter, raw as i64, sc, 0);
     ctrl_alt_key(sc, false);
     if set_leds {
         leds_set(sc);
@@ -268,7 +297,7 @@ fn read_pending(kbd_too: bool, ms_too: bool) {
             if aux {
                 ms::pkt_read(data())
             } else {
-                pkt_read()
+                pkt_read(false)
             }
         }
     });
@@ -327,6 +356,13 @@ pub fn msgs_que() -> i64 {
             } else {
                 MSG_KEY_DOWN
             };
+            #[cfg(dev_debugkey_trace)]
+            crate::debugkey_trace::record(
+                crate::debugkey_trace::Site::Message,
+                i64::from(scan_code2char(sc)),
+                sc,
+                focus as u64,
+            );
             task_msg(
                 focus,
                 null_mut(),
@@ -432,6 +468,16 @@ pub fn scan_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
                 && res.2 & SCF_KEY_DESC != 0
                 && bt(&raw const (*task).win_inhibit, WIf_SELF_KEY_DESC);
             if !described && (0..64).contains(&res.0) && mask >> res.0 & 1 != 0 {
+                #[cfg(dev_debugkey_trace)]
+                if crate::api::IsDbgMode() {
+                    // The actual queue owner, including a popup's parent fallback.
+                    crate::debugkey_trace::record(
+                        crate::debugkey_trace::Site::MessageRead,
+                        res.1,
+                        res.2,
+                        task as u64,
+                    );
+                }
                 return res;
             }
         }
@@ -464,6 +510,8 @@ pub fn get_msg(mask: i64, task: *mut CTask) -> (i64, i64, i64) {
 /// down and returns its character, 0 for a key without one, and its scan code.
 pub fn get_key() -> (i64, i64) {
     let fs = cpu::fs();
+    #[cfg(dev_debugkey_trace)]
+    let (mut trace_scan, mut trace_poll) = (false, false);
     loop {
         // SAFETY: `Fs` is the running task. `TASKf_AWAITING_MSG` is set after `TASKf_IDLE`
         // and only just before the yield, as in the original: a timer tick skips a task
@@ -472,12 +520,33 @@ pub fn get_key() -> (i64, i64) {
         // level only, so none can arrive between the scan and the yield.
         unsafe {
             // `ScanKey` (`Message.HC:127`)
+            #[cfg(dev_debugkey_trace)]
+            if crate::api::IsDbgMode() && !trace_scan {
+                trace_scan = true;
+                crate::debugkey_trace::record(crate::debugkey_trace::Site::KeyScan, 0, 0, 0);
+            }
             let (code, ch, sc) = scan_msg(1 << MSG_KEY_DOWN, fs);
             if code != MSG_NULL {
+                #[cfg(dev_debugkey_trace)]
+                if crate::api::IsDbgMode() {
+                    // target=0: first scan returned a queued message; 1: polling preceded it.
+                    crate::debugkey_trace::record(
+                        crate::debugkey_trace::Site::KeyReturn,
+                        ch,
+                        sc,
+                        u64::from(trace_poll),
+                    );
+                    crate::debugkey_trace::dump();
+                }
                 return (ch, sc);
             }
             lbts(&raw mut (*fs).task_flags, TASKf_IDLE);
             if crate::api::IsDbgMode() {
+                #[cfg(dev_debugkey_trace)]
+                if !trace_poll {
+                    trace_poll = true;
+                    crate::debugkey_trace::record(crate::debugkey_trace::Site::KeyPoll, 0, 0, 0);
+                }
                 // The debugger runs with interrupts off and reads the keyboard by polling
                 // (`Message.HC:159`).
                 without_interrupts(|| {

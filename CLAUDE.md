@@ -259,6 +259,9 @@ cargo build --target x86_64-unknown-uefi
 # (run_kernel.py and test_kernel_suite.py). test_run_kernel.py tests the run records without booting.
 cargo clippy -p kernel --target x86_64-unknown-uefi
 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+# Optional Ctrl-Alt-D development trace; adds dev-debugkey-trace to dev-guest-events and records the
+# environment value and build command in run.json. Only the exact value 1 enables it; default unchanged.
+TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 py -I tools/scripts/run_kernel.py --replay target/runs/<id>
 py -I tools/scripts/test_run_kernel.py
 py -I tools/scripts/test_kernel.py

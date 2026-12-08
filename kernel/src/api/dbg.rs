@@ -661,7 +661,11 @@ fn dbg2() {
         let i = (*fs).win_inhibit;
         (*fs).win_inhibit = WIG_USER_TASK_DFT as u32;
         crate::kbd::SYS_FOCUS_TASK = fs;
+        #[cfg(dev_debugkey_trace)]
+        crate::debugkey_trace::record(crate::debugkey_trace::Site::ResetBefore, 0, 0, 0);
         crate::kbd::KBD.0.scan_code = 0;
+        #[cfg(dev_debugkey_trace)]
+        crate::debugkey_trace::record(crate::debugkey_trace::Site::ResetAfter, 0, 0, 0);
         // NULL makes `GetStr` read a raw line, which is `SysGetStr2` (KDbg.HC:337).
         let g = (&raw mut super::fp_getstr2).replace(0);
         (w, i, g)
