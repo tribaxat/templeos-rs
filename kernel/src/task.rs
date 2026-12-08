@@ -785,7 +785,6 @@ pub fn init() {
         que_init(&raw mut (*c).next_dying);
         (*c).seth_task = task;
         cpu::set_gs_base(c);
-        cpu::attach_bsp(c);
 
         (*code_heap).mem_task = task;
         (*data_heap).mem_task = task;
@@ -794,6 +793,7 @@ pub fn init() {
         (*task).gs = c;
         task_init(task, MEM_ADAM_STK);
         cpu::set_fs_base(task);
+        cpu::attach_bsp(c);
         let name = b"Adam Task CPU00";
         (&raw mut (*task).task_name)
             .cast::<u8>()

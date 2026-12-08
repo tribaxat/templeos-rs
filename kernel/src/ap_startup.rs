@@ -2,6 +2,17 @@
 //! storage are never reused: a late AP may park, but cannot join the running count.
 use core::sync::atomic::{AtomicU32, Ordering};
 
+/// Original TSS access bytes: present/available, DPL 0 for TR and DPL 3 for
+/// tr_ring3 (`Kernel/MultiProc.HC:93-111`). Both reference the same generated TSS.
+pub fn tss_descriptor(base: u64, ring3: bool) -> [u64; 2] {
+    let limit = size_of::<klib::hc::CTSS>() as u64 - 1;
+    let access = if ring3 { 0xE9u64 } else { 0x89u64 };
+    [
+        limit | (base & 0xFF_FFFF) << 16 | access << 40 | (base >> 24 & 0xFF) << 56,
+        base >> 32,
+    ]
+}
+
 pub const PENDING: u32 = 1;
 pub const STARTING: u32 = 2;
 const PARKED: u32 = 3;
@@ -116,6 +127,19 @@ impl Wait {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tss_descriptors_preserve_base_limit_and_original_dpl() {
+        for base in [0x1234_5678u64, 0x1234_5678_9ABC] {
+            for ring3 in [false, true] {
+                let [low, high] = tss_descriptor(base, ring3);
+                let decoded = (low >> 16 & 0xFF_FFFF) | (low >> 56) << 24 | high << 32;
+                assert_eq!(decoded, base);
+                assert_eq!(low & 0xFFFF, size_of::<klib::hc::CTSS>() as u64 - 1);
+                assert_eq!(low >> 40 & 0xFF, if ring3 { 0xE9 } else { 0x89 });
+            }
+        }
+    }
 
     #[test]
     fn layout_and_low_page_bounds() {

@@ -33,7 +33,7 @@ ap_trampoline_32:
     mov eax, 1
     cpuid
     test edx, 0x10000
-    jz 5f
+    jz ap_park32
     mov eax, 0x40000031
     mov cr0, eax
     wbinvd
@@ -59,6 +59,11 @@ ap_trampoline_32:
 ap_trampoline_jump64:
     .long 0
     .word 16
+ap_park32:
+    cli
+7:
+    hlt
+    jmp 7b
 .code64
 ap_trampoline_64:
     mov ax, 24

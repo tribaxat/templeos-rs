@@ -74,7 +74,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 11. Modern tools and desktop languages remain open, selected by a working target prototype. Existing dependency approval rules remain in force. KDE and the user's Omarchy reference are interaction/workflow inspiration, not compatibility requirements.
 12. Networking and protected processes are in scope for the modern profile. Unrestricted legacy HolyC stays in a separate compatibility boot profile until an explicit isolation design exists. See D10 to D14 in the main plan and AD1 to AD21 in the desktop plan.
 13. P7-audio preparation lives in the hardware-free `klib::hda` module. Its one-second, 48 kHz stereo PCM limit is a host fixture bound, not a change to the HolyC `Snd` interface or a claim of working HD Audio playback. See `docs/P7-Audio-Host.md` and decision I39.
-14. The first kernel AP slice stops at checked-in, parked CPUs. `mp` owns startup orchestration; `apic`, `cpu` and `paging` own their hardware operations and the low-page transition. Per-core CCPU/CTSS layouts stay generated, stacks obey I37, and a timed-out AP's resources are never reused. No AP task/job scheduling or interrupts are enabled until #20. This code awaits VM validation; see `docs/P6-AP-Startup.md` and decision I40.
+14. The first kernel AP slice stops at checked-in, parked CPUs. `mp` owns startup orchestration; `apic`, `cpu` and `paging` own their hardware operations and the low-page transition. Per-core CCPU/CTSS layouts stay generated, stacks obey I37, and a timed-out AP's resources are never reused. HolyC's `mp_cnt` stays one; checked-in hardware is separate serial/`hwmp.*` evidence until #20 supplies usable tasks/jobs. No AP task/job scheduling or interrupts are enabled until then. This code awaits VM validation; see `docs/P6-AP-Startup.md` and decision I40.
 
 Section 10 of the plan also lists choices made during implementation (I1 to I40: GDT selector values, no uncached alias, control register values, checked-in generated structs, pool split, tick source, interrupt routing, exceptions in Rust code, keyboard polling, generated export wrappers, cells for kernel globals, one shared compiler, the optimised `holyc` crate, symbols mirrored into hash tables, the RAM disk image, the kernel's load address, the lexer for HolyC code, Rust key devices, the display call, booting to the desktop, kernel labels, `Caller`, `Cmp` as a compile check, what passes in the suite, files lost at power-off, line tables per statement, the debugger on the faulting task's stack, caller-popped variadic `argpop`, `%p` through a callback, page-isolated task stacks, table-only ACPI reset and power-off, the P7-audio host preparation boundary, and the parked-AP startup boundary). Those are open to review.
 
@@ -222,6 +222,8 @@ cargo test
 cargo test -p klib --test ap_startup
 # Static check of the copied AP bytes after building the kernel; no VM.
 py -I tools/scripts/test_ap_trampoline.py
+# Reference-comparator boundary fixtures only; no VM.
+py -I tools/scripts/test_kernel_ref_host.py
 cargo fmt && cargo clippy --all-targets
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.

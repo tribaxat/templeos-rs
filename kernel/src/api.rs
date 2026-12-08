@@ -28,7 +28,7 @@ use klib::hc::*;
 // Global variables that have no home in a device module (Kernel/KGlbls.HC, KernelB.HH).
 // HolyC code reads and writes them; the kernel reads them by value.
 pub static mut local_time_offset: i64 = 0;
-/// Checked-in CPUs, including parked APs; RLf_MP stays clear until Seth/jobs (#20).
+/// Usable HolyC CPUs: one until #20 supplies AP Seth tasks and remote jobs.
 pub static mut mp_cnt: i64 = 1;
 pub static mut sys_run_level: u32 = 0;
 pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;

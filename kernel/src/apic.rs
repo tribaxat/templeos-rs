@@ -42,6 +42,7 @@ fn startup_ipi(id: u8, command: u32) -> Result<(), &'static str> {
     if !crate::timer::wait_until(1_000, || read(ICR_LOW) & 0x1000 == 0) {
         return Err("APIC startup delivery timed out");
     }
+    write(ESR, 0); // latch errors accumulated during delivery before reading them
     if read(ESR) != 0 {
         return Err("APIC startup delivery error");
     }

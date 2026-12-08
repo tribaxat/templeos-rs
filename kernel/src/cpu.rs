@@ -418,12 +418,9 @@ pub fn init() {
             .write_bytes(0xFF, 8192);
         (*tss).tr = TR;
         (*tss).tr_ring3 = TR + CPU_LIMIT as u16 * 16;
-        let (base, limit) = (tss as u64, size_of::<CTSS>() as u64 - 1);
         let gdt = &raw mut GDT;
-        (*gdt)[TR as usize / 16] = [
-            limit | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56,
-            base >> 32,
-        ];
+        (*gdt)[TR as usize / 16] = crate::ap_startup::tss_descriptor(tss as u64, false);
+        (*gdt)[(*tss).tr_ring3 as usize / 16] = crate::ap_startup::tss_descriptor(tss as u64, true);
         lgdt(&table_pointer(gdt));
         CS::set_reg(SegmentSelector(CS64));
         SS::set_reg(SegmentSelector(DS64));
@@ -449,9 +446,26 @@ pub fn init() {
 
 /// Attach the generated TSS to core zero's HolyC-visible generated CCPU.
 pub fn attach_bsp(c: *mut CCPU) {
-    // SAFETY: `task::init` calls once on its freshly allocated CCPU array.
+    let heap = crate::mem::adam_heaps().1;
+    let tss = crate::mem::calloc(size_of::<CTSS>() as i64, heap).cast::<CTSS>();
+    // SAFETY: task::init calls once with interrupts off, a live Adam FS/GS and
+    // fresh allocations. Replace the early static TSS before publishing it to
+    // HolyC: MemRep's TSSSize calls MSize2 on the TSS and each privilege stack.
     unsafe {
-        (*c).tss = &raw mut TSS;
+        tss.write((&raw const TSS).read_unaligned());
+        (*tss).st0 = crate::mem::malloc_aligned(DF_STACK_SIZE as i64, 4096, heap).cast();
+        (*tss).st1 = crate::mem::malloc_aligned(DF_STACK_SIZE as i64, 4096, heap).cast();
+        (*tss).st2 = crate::mem::malloc_aligned(DF_STACK_SIZE as i64, 4096, heap).cast();
+        (*tss).rsp0 = (*tss).st0 as i64 + DF_STACK_SIZE as i64;
+        (*tss).rsp1 = (*tss).st1 as i64 + DF_STACK_SIZE as i64;
+        (*tss).rsp2 = (*tss).st2 as i64 + DF_STACK_SIZE as i64;
+        let gdt = (&raw mut GDT).cast::<[u64; 2]>();
+        gdt.add(TR as usize / 16)
+            .write(crate::ap_startup::tss_descriptor(tss as u64, false));
+        gdt.add((*tss).tr_ring3 as usize / 16)
+            .write(crate::ap_startup::tss_descriptor(tss as u64, true));
+        load_tss(SegmentSelector(TR));
+        (*c).tss = tss;
         (&raw mut DEV.mp_apic_ids)
             .cast::<u8>()
             .write(apic::id() as u8);
@@ -499,14 +513,11 @@ pub fn prepare_ap(c: *mut CCPU, num: usize) -> Result<(u64, u64), &'static str> 
             .write_bytes(0xFF, 8192);
         (*tss).tr = tr;
         (*tss).tr_ring3 = ring3;
-        let (base, limit) = (tss as u64, size_of::<CTSS>() as u64 - 1);
-        let desc = [
-            limit | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56,
-            base >> 32,
-        ];
         let gdt = (&raw mut GDT).cast::<[u64; 2]>();
-        gdt.add(tr as usize / 16).write(desc);
-        gdt.add(ring3 as usize / 16).write(desc);
+        gdt.add(tr as usize / 16)
+            .write(crate::ap_startup::tss_descriptor(tss as u64, false));
+        gdt.add(ring3 as usize / 16)
+            .write(crate::ap_startup::tss_descriptor(tss as u64, true));
         (*c).addr = c;
         (*c).num = num as i64;
         (*c).idle_factor = 0.01;
@@ -555,6 +566,8 @@ pub fn init_secondary(c: *mut CCPU, idt: u64) {
 /// Park this AP permanently, without serial I/O or the machine-wide halt path.
 #[unsafe(naked)]
 pub extern "sysv64" fn ap_park() -> ! {
+    // SAFETY: ring-0 AP entry/IDT paths only; never returns, uses no stack or
+    // task state, and cannot touch the BSP's serial/QEMU exit path.
     naked_asm!("cli", "2:", "hlt", "jmp 2b")
 }
 

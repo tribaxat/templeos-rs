@@ -147,11 +147,8 @@ pub fn start(boot: &BootInfo, top: u64, madt: &[u8]) {
     if let Err(why) = result {
         log!("MP: {why}");
     }
-    // SAFETY: only the BSP writes mp_cnt, before any HolyC executes. Parked APs
-    // never read it or touch the scheduler; RLf_MP deliberately remains clear.
-    unsafe {
-        (&raw mut crate::api::mp_cnt).write(running as i64);
-    }
+    // mp_cnt stays at one: HolyC iterates it expecting live Seth/idle tasks and
+    // working remote Spawn/JobQue. Parked hardware becomes usable only in #20.
     log!(
         "MP: running={running} parked={} selected={selected} truncated={truncated} online_capable={online_capable} excluded={}",
         running - 1,
@@ -161,18 +158,32 @@ pub fn start(boot: &BootInfo, top: u64, madt: &[u8]) {
 }
 
 fn log_state(running: usize) {
-    log!("ref mp.count={running}");
+    // SAFETY: the BSP reads its initialized HolyC-visible scheduling count.
+    let visible = unsafe { (&raw const crate::api::mp_cnt).read() };
+    log!("ref mp.count={visible}");
+    log_cpu("mp", 0);
+    // Hardware evidence must still match the original CPU count and ID set;
+    // it is separate from the intentionally single-core compatibility view.
+    log!("ref hwmp.count={running}");
     for i in 0..running {
-        // SAFETY: only checked-in entries of the permanent generated array are
-        // read. APs are parked; these CCPU fields have no later writers here.
-        unsafe {
-            let c = task::CPU0.add(i);
-            log!("ref mp.cpu.{i}.num={}", { (*c).num });
-            log!("ref mp.cpu.{i}.self={}", ((*c).addr == c) as u8);
-            log!("ref mp.cpu.{i}.tr={:X}", { (*c).tr });
-            log!("ref mp.cpu.{i}.tss_tr={:X}", { (*(*c).tss).tr });
-            let id = (&raw const cpu::DEV.mp_apic_ids).cast::<u8>().add(i).read();
-            log!("ref mp.apic.{id}=1");
+        log_cpu("hwmp", i);
+    }
+}
+
+fn log_cpu(prefix: &str, i: usize) {
+    // SAFETY: only checked-in entries of the permanent generated array are
+    // read. APs are parked; these CCPU fields have no later writers here.
+    unsafe {
+        let c = task::CPU0.add(i);
+        log!("ref {prefix}.cpu.{i}.num={}", { (*c).num });
+        log!("ref {prefix}.cpu.{i}.self={}", ((*c).addr == c) as u8);
+        log!("ref {prefix}.cpu.{i}.tr={:X}", { (*c).tr });
+        log!("ref {prefix}.cpu.{i}.tss_tr={:X}", { (*(*c).tss).tr });
+        if prefix == "mp" {
+            log!("ref mp.cpu.0.seth={}", (!(*c).seth_task.is_null()) as u8);
+            log!("ref mp.cpu.0.idle={}", (!(*c).idle_task.is_null()) as u8);
         }
+        let id = (&raw const cpu::DEV.mp_apic_ids).cast::<u8>().add(i).read();
+        log!("ref {prefix}.apic.{id}=1");
     }
 }
