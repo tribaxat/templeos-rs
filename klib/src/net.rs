@@ -407,10 +407,11 @@ pub fn dhcp_parse(p: &[u8], xid: u32, mac: Mac) -> Result<Lease, Error> {
         let v = &p[i + 2..i + 2 + p[i + 1] as usize];
         match (code, v.len()) {
             (53, 1) => l.kind = v[0],
-            (54, 4..) => l.server = arr(v, 0),
-            (1, 4..) => l.mask = arr(v, 0),
-            (3, 4..) => l.router = arr(v, 0),
-            (6, 4..) => l.dns = arr(v, 0),
+            (54, 4) => l.server = arr(v, 0),
+            (1, 4) => l.mask = arr(v, 0),
+            // Address lists (RFC 2132 3.5, 3.8): the first entry is kept.
+            (3, n) if n > 0 && n % 4 == 0 => l.router = arr(v, 0),
+            (6, n) if n > 0 && n % 4 == 0 => l.dns = arr(v, 0),
             (51, 4) => l.secs = be32(v, 0),
             (53 | 54 | 1 | 3 | 6 | 51, _) => return Err(Error::Invalid),
             _ => {}
@@ -502,14 +503,7 @@ pub fn dns_parse(m: &[u8], id: u16, name: &[u8]) -> Result<Vec<Ip>, Error> {
     if be16(m, 0) != id || flags & 0x8000 == 0 || be16(m, 4) != 1 {
         return Err(Error::Invalid);
     }
-    if flags & 0x0200 != 0 {
-        return Err(Error::Unsupported);
-    }
-    match flags & 15 {
-        0 => {}
-        3 => return Err(Error::NotFound),
-        _ => return Err(Error::Invalid),
-    }
+    // The question is matched before TC or RCODE count (RFC 5452 9.1).
     let mut buf = Vec::new();
     let mut i = dns_name(m, 12, &mut buf)?;
     let want = name.strip_suffix(b".").unwrap_or(name);
@@ -524,6 +518,14 @@ pub fn dns_parse(m: &[u8], id: u16, name: &[u8]) -> Result<Vec<Ip>, Error> {
         });
     }
     i += 4;
+    if flags & 0x0200 != 0 {
+        return Err(Error::Unsupported);
+    }
+    match flags & 15 {
+        0 => {}
+        3 => return Err(Error::NotFound),
+        _ => return Err(Error::Invalid),
+    }
     let mut addrs = Vec::new();
     for _ in 0..be16(m, 6) {
         i = dns_name(m, i, &mut buf)?;
@@ -821,12 +823,28 @@ impl Tcp {
             }
             return Ok(());
         }
-        if h.flags & SYN != 0 || h.seq != self.rcv_nxt {
-            // Retransmitted SYN-ACK, duplicate or out of order: drop and re-ACK.
-            self.ack_now |= h.flags & SYN != 0 || !data.is_empty() || h.flags & FIN != 0;
+        if h.flags & SYN != 0 {
+            // A retransmitted SYN-ACK: our ACK was lost.
+            self.ack_now = true;
             return Ok(());
         }
+        // RFC 9293 3.10.7.4: the part before `rcv_nxt` is a duplicate and is trimmed;
+        // a segment starting after it is out of order and dropped (no reassembly).
+        let len = data.len() + (h.flags & FIN != 0) as usize;
+        let skip = self.rcv_nxt.wrapping_sub(h.seq) as usize;
+        if seq_lt(self.rcv_nxt, h.seq) || (skip > 0 && skip >= len) {
+            self.ack_now |= len > 0;
+            return Ok(());
+        }
+        let data = &data[skip.min(data.len())..];
         if h.flags & ACK == 0 {
+            return Ok(());
+        }
+        // An ACK of data never sent, or older than any window could hold (RFC 5961 5.2),
+        // drops the whole segment.
+        if seq_lt(self.snd_max, h.ack) || seq_lt(h.ack, self.snd_una.wrapping_sub(u16::MAX as u32))
+        {
+            self.ack_now = true;
             return Ok(());
         }
         if seq_lt(self.snd_una, h.ack) && !seq_lt(self.snd_max, h.ack) {
@@ -856,6 +874,9 @@ impl Tcp {
         }
         if h.ack == self.snd_una {
             self.snd_wnd = h.window;
+            if h.window > 0 && self.snd_max == self.snd_una {
+                self.progress(now); // stop the persist timer
+            }
         }
         if !matches!(
             self.state,
@@ -930,12 +951,12 @@ impl Tcp {
             return Some(self.seg(self.iss, SYN, &[], Some(TCP_MSS)));
         }
         let sent = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
+        let wnd = (if self.probe {
+            self.snd_wnd.max(1)
+        } else {
+            self.snd_wnd
+        }) as usize;
         if sent < self.tx.len() {
-            let wnd = (if self.probe {
-                self.snd_wnd.max(1)
-            } else {
-                self.snd_wnd
-            }) as usize;
             let n = (self.tx.len() - sent)
                 .min(self.mss as usize)
                 .min(wnd.saturating_sub(sent));
@@ -954,6 +975,15 @@ impl Tcp {
                 State::FinWait1 | State::Closing | State::LastAck
             )
         {
+            if sent >= wnd {
+                // FIN takes a sequence number, so it waits for window like data.
+                self.arm(now);
+                return self.ack_now.then(|| {
+                    self.ack_now = false;
+                    self.seg(self.snd_nxt, ACK, &[], None)
+                });
+            }
+            self.probe = false;
             let seq = self.snd_nxt;
             self.advance(1, now);
             self.ack_now = false;
@@ -1179,6 +1209,30 @@ mod tests {
             dhcp_parse(&dhcp_reply(DHCP_OFFER, &[54, 2, 1, 2]), 0x1234, MAC_A),
             Err(Error::Invalid)
         );
+        // Fixed four-byte addresses, and address lists of whole entries.
+        for bad in [
+            &[54, 5, 10, 0, 2, 2, 9][..],
+            &[1, 8, 255, 255, 255, 0, 255, 255, 255, 0],
+            &[3, 0],
+            &[6, 6, 1, 2, 3, 4, 5, 6],
+            &[6, 3, 1, 2, 3],
+        ] {
+            let mut o = vec![54, 4, 10, 0, 2, 2];
+            if bad[0] == 54 {
+                o.clear();
+            }
+            o.extend_from_slice(bad);
+            assert_eq!(
+                dhcp_parse(&dhcp_reply(DHCP_OFFER, &o), 0x1234, MAC_A),
+                Err(Error::Invalid),
+                "{bad:?}"
+            );
+        }
+        let lists = [
+            54, 4, 10, 0, 2, 2, 3, 8, 10, 0, 2, 1, 10, 0, 2, 9, 6, 4, 10, 0, 2, 3,
+        ];
+        let l = dhcp_parse(&dhcp_reply(DHCP_OFFER, &lists), 0x1234, MAC_A).unwrap();
+        assert_eq!((l.router, l.dns), ([10, 0, 2, 1], [10, 0, 2, 3]));
         assert_eq!(
             dhcp_parse(&dhcp_reply(DHCP_REQUEST, &opts), 0x1234, MAC_A),
             Err(Error::Invalid)
@@ -1237,6 +1291,40 @@ mod tests {
                 .len(),
             DNS_MAX_ADDRS
         );
+    }
+
+    #[test]
+    fn dns_question_checked_before_rcode() {
+        let parse = |m: &[u8]| dns_parse(m, 7, b"example.com");
+        let nx = |q: &[u8]| {
+            let mut m = dns_reply(0x8183, 0, &[]);
+            m.truncate(12);
+            m.extend_from_slice(q);
+            m
+        };
+        // Same id, other name: a literal, a compressed and a looping question.
+        let mut org = dns_query(7, b"example.org").unwrap();
+        org[2..4].copy_from_slice(&0x8183u16.to_be_bytes());
+        assert_eq!(parse(&org), Err(Error::Invalid));
+        assert_eq!(parse(&nx(&[0xc0, 0, 0, 1, 0, 1])), Err(Error::Invalid));
+        assert_eq!(parse(&nx(&[0xc0, 12, 0, 1, 0, 1])), Err(Error::Loop));
+        // Right name, wrong type or class, or cut short.
+        let q = &dns_query(7, b"example.com").unwrap()[12..];
+        let mut aaaa = q.to_vec();
+        aaaa[14] = 28;
+        assert_eq!(parse(&nx(&aaaa)), Err(Error::Invalid));
+        let mut chaos = q.to_vec();
+        chaos[16] = 3;
+        assert_eq!(parse(&nx(&chaos)), Err(Error::Invalid));
+        assert_eq!(parse(&nx(&q[..15])), Err(Error::Truncated));
+        assert_eq!(parse(&nx(&q[..5])), Err(Error::Truncated));
+        // The same checks apply to truncated (TC) and failed responses.
+        org[2..4].copy_from_slice(&0x8380u16.to_be_bytes());
+        assert_eq!(parse(&org), Err(Error::Invalid));
+        // Controls: the matching question gives NXDOMAIN, TC and SERVFAIL their meaning.
+        assert_eq!(parse(&nx(q)), Err(Error::NotFound));
+        assert_eq!(parse(&dns_reply(0x8380, 0, &[])), Err(Error::Unsupported));
+        assert_eq!(parse(&dns_reply(0x8182, 0, &[])), Err(Error::Invalid));
     }
 
     #[test]
@@ -1366,16 +1454,137 @@ mod tests {
 
     /// Handshake with iss 1000 against a peer with iss 5000 and a 4096-byte window.
     fn open() -> Tcp {
-        let mut t = Tcp::connect(L, R, 1000);
+        open_at(1000, 5000)
+    }
+
+    fn open_at(iss: u32, peer_iss: u32) -> Tcp {
+        let mut t = Tcp::connect(L, R, iss);
         let (h, _) = out(&mut t, 0).unwrap();
-        assert_eq!((h.flags, h.seq, h.mss), (SYN, 1000, Some(TCP_MSS)));
+        assert_eq!((h.flags, h.seq, h.mss), (SYN, iss, Some(TCP_MSS)));
         assert!(out(&mut t, 0).is_none());
-        send(&mut t, peer(5000, 1001, SYN | ACK, 4096, &[]), 10);
+        send(
+            &mut t,
+            peer(peer_iss, iss.wrapping_add(1), SYN | ACK, 4096, &[]),
+            10,
+        );
         assert_eq!(t.state, State::Established);
         let (h, _) = out(&mut t, 10).unwrap();
-        assert_eq!((h.flags, h.seq, h.ack), (ACK, 1001, 5001));
+        let want = (ACK, iss.wrapping_add(1), peer_iss.wrapping_add(1));
+        assert_eq!((h.flags, h.seq, h.ack), want);
         assert!(out(&mut t, 10).is_none());
         t
+    }
+
+    #[test]
+    fn tcp_ack_of_unsent_data_drops_segment() {
+        for (iss, peer_iss) in [(1000u32, 5000u32), (u32::MAX - 1, u32::MAX)] {
+            let (una, rcv) = (iss.wrapping_add(1), peer_iss.wrapping_add(1));
+            let mut t = open_at(iss, peer_iss);
+            // ACK beyond anything sent: payload and FIN are discarded, the current ACK goes back.
+            send(
+                &mut t,
+                peer(rcv, una.wrapping_add(8000), FIN | ACK, 4096, b"injected"),
+                20,
+            );
+            assert_eq!((t.state, t.read(&mut [0; 16])), (State::Established, 0));
+            let (h, _) = out(&mut t, 20).unwrap();
+            assert_eq!((h.flags, h.seq, h.ack), (ACK, una, rcv));
+            t.write(b"abcd").unwrap();
+            out(&mut t, 20).unwrap();
+            send(&mut t, peer(rcv, una.wrapping_add(5), ACK, 4096, b"x"), 30);
+            assert_eq!(t.read(&mut [0; 16]), 0);
+            assert_eq!(out(&mut t, 30).unwrap().0.ack, rcv);
+            // Far older than any window: dropped too.
+            send(
+                &mut t,
+                peer(rcv, una.wrapping_sub(70_000), ACK, 4096, b"x"),
+                30,
+            );
+            assert_eq!(t.read(&mut [0; 16]), 0);
+            out(&mut t, 30).unwrap();
+            // An old duplicate ACK is ignored but its data is taken.
+            send(&mut t, peer(rcv, una.wrapping_sub(1), ACK, 4096, b"x"), 40);
+            assert_eq!(t.read(&mut [0; 16]), 1);
+            // The exact ACK of everything sent is accepted with its data and FIN.
+            let rcv = rcv.wrapping_add(1);
+            send(
+                &mut t,
+                peer(rcv, una.wrapping_add(4), FIN | ACK, 4096, b"ok"),
+                50,
+            );
+            assert_eq!((t.state, t.read(&mut [0; 16])), (State::CloseWait, 2));
+            let (h, _) = out(&mut t, 50).unwrap();
+            assert_eq!((h.seq, h.ack), (una.wrapping_add(4), rcv.wrapping_add(3)));
+            assert!(out(&mut t, 50 + RTO_INIT).is_none());
+        }
+    }
+
+    #[test]
+    fn tcp_overlapping_retransmission() {
+        for peer_iss in [5000u32, u32::MAX - 2] {
+            let s = peer_iss.wrapping_add(1);
+            let at = |k: u32| s.wrapping_add(k);
+            let mut t = open_at(1000, peer_iss);
+            let mut buf = [0; 16];
+            send(&mut t, peer(at(0), 1001, ACK, 4096, b"abc"), 20);
+            // The ACK was lost; the peer repackages: only "def" is new.
+            send(&mut t, peer(at(0), 1001, ACK, 4096, b"abcdef"), 30);
+            assert_eq!(t.read(&mut buf), 6);
+            assert_eq!(&buf[..6], b"abcdef");
+            assert_eq!(out(&mut t, 30).unwrap().0.ack, at(6));
+            // A full duplicate delivers nothing and is re-ACKed.
+            send(&mut t, peer(at(2), 1001, ACK, 4096, b"cdef"), 40);
+            assert_eq!(t.read(&mut buf), 0);
+            assert_eq!(out(&mut t, 40).unwrap().0.ack, at(6));
+            // Overlap with FIN: "g" and the FIN are new.
+            send(&mut t, peer(at(3), 1001, FIN | ACK, 4096, b"defg"), 50);
+            assert_eq!(t.read(&mut buf), 1);
+            assert_eq!((buf[0], t.state), (b'g', State::CloseWait));
+            assert_eq!(out(&mut t, 50).unwrap().0.ack, at(8));
+            // A duplicate FIN changes nothing.
+            send(&mut t, peer(at(7), 1001, FIN | ACK, 4096, &[]), 60);
+            assert_eq!(
+                (t.state, out(&mut t, 60).unwrap().0.ack),
+                (State::CloseWait, at(8))
+            );
+        }
+        // At the window edge only what fits is taken, and the FIN behind it waits.
+        let mut t = open();
+        let mut seq = 5001;
+        for _ in 0..7 {
+            send(&mut t, peer(seq, 1001, ACK, 4096, &[1; 1024]), 20);
+            seq += 1024;
+        }
+        send(&mut t, peer(seq, 1001, ACK, 4096, &[2; 1022]), 20);
+        seq += 1022;
+        send(
+            &mut t,
+            peer(seq - 1, 1001, FIN | ACK, 4096, &[2, 3, 3, 3, 3]),
+            30,
+        );
+        assert_eq!(t.state, State::Established);
+        let (h, _) = out(&mut t, 30).unwrap();
+        assert_eq!((h.ack, h.window), (seq + 2, 0));
+    }
+
+    #[test]
+    fn tcp_fin_waits_for_window() {
+        let mut t = open();
+        send(&mut t, peer(5001, 1001, ACK, 0, &[]), 20);
+        t.close();
+        assert!(out(&mut t, 20).is_none());
+        // The persist timer lets the FIN through as a probe.
+        let (h, _) = out(&mut t, 20 + RTO_INIT).unwrap();
+        assert_eq!((h.flags, h.seq), (FIN | ACK, 1001));
+        let mut t = open();
+        send(&mut t, peer(5001, 1001, ACK, 0, &[]), 20);
+        t.close();
+        assert!(out(&mut t, 20).is_none());
+        // A window update sends it at once and stops the persist timer.
+        send(&mut t, peer(5001, 1001, ACK, 10, &[]), 30);
+        assert_eq!(out(&mut t, 30).unwrap().0.flags, FIN | ACK);
+        send(&mut t, peer(5001, 1002, ACK, 10, &[]), 40);
+        assert_eq!(t.state, State::FinWait2);
     }
 
     #[test]
@@ -1485,6 +1694,13 @@ mod tests {
         // Stale ACKs and ACKs of data never sent change nothing.
         send(&mut t, peer(5001, 1001, ACK, 4096, &[]), 1200);
         send(&mut t, peer(5001, 2610, ACK, 4096, &[]), 1200);
+        // The second is answered with the current ACK, here riding on resent data.
+        let (h, d) = out(&mut t, 1200).unwrap();
+        assert_eq!(
+            (h.flags, h.seq, h.ack, d.len()),
+            (PSH | ACK, 2073, 5001, 536)
+        );
+        assert!(out(&mut t, 1200).is_none());
         // A late ACK of everything sent before the timeout counts.
         send(&mut t, peer(5001, 2609, ACK, 4096, &[]), 1300);
         assert!(out(&mut t, 100_000).is_none());
