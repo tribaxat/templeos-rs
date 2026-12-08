@@ -43,7 +43,7 @@ fn measured_32_and_256_entry_footprints() {
     assert_eq!(full.buffers[1].address, BASE + 404000);
     assert_eq!(layout(32, 24), Err(Error::Full));
     assert_eq!(layout(256, 194), Err(Error::Full));
-    // Proposed policy is unmeasured: 32 pages permits 32 entries, not 64.
+    // General planning has no candidate cap; 64 entries exceed even 32 pages.
     assert!(layout(32, 32).is_ok());
     assert_eq!(layout(64, 32), Err(Error::Full));
 }

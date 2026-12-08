@@ -1,10 +1,15 @@
 //! Pure layout of a proposed contiguous run in the merged DMA reservation.
 //! No Pool allocation, owner invention, memory access, or activation authority.
-use super::{Error, MAX_PACKET, MAX_QUEUE_SIZE};
+use super::{Error, MAX_PACKET, MAX_QUEUE_SIZE, admission::Admission, features};
 use crate::dma;
 
 /// The merged reservation uses 4 KiB pages; klib::dma exposes its page count only.
 pub const PAGE_BYTES: usize = 4096;
+
+/// Explicit future runtime policy; the general wire/queue/layout bound stays 256.
+pub const RUNTIME_QUEUE_LIMIT: usize = 32;
+/// Coordinator-selected future Net share. No corresponding DMA Owner exists yet.
+pub const RUNTIME_PAGE_LIMIT: usize = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
@@ -112,6 +117,42 @@ pub fn plan(
         bytes,
         pages,
     })
+}
+
+/// Admit a host-only runtime candidate under the future 25-page Net policy.
+/// Select the largest common supported size at/below 32 from copied admission
+/// metadata. Split-queue maxima must be powers of two (Virtio 1.2 4.1.4.3.1), so
+/// no rounding of invalid device maxima or requirement for exactly 32 is needed.
+///
+/// `admitted.features` is the existing VERSION_1/optional MAC subset, not raw
+/// offered bits. plan() revalidates the public queue-size metadata and page/run
+/// bounds. Insufficient pages fail; this does not retry with a smaller queue.
+/// No features, queue sizes or device state are written. The metadata is not DMA
+/// ownership, and the future Net cap must be reviewed/merged before allocation.
+pub fn runtime_candidate(
+    reservation_base: u64,
+    first_page: usize,
+    run_pages: usize,
+    address_limit: u64,
+    admitted: &Admission,
+) -> Result<Layout, Error> {
+    if features(admitted.features)? != admitted.features {
+        return Err(Error::Unsupported);
+    }
+    if run_pages > RUNTIME_PAGE_LIMIT {
+        return Err(Error::Full);
+    }
+    let size = RUNTIME_QUEUE_LIMIT
+        .min(admitted.queue_sizes[0] as usize)
+        .min(admitted.queue_sizes[1] as usize);
+    plan(
+        reservation_base,
+        first_page,
+        run_pages,
+        address_limit,
+        size,
+        admitted.queue_sizes,
+    )
 }
 
 #[cfg(test)]

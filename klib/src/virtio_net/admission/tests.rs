@@ -389,3 +389,135 @@ fn deterministic_copied_data_mutations_remain_bounded() {
         }
     }
 }
+
+#[test]
+fn runtime_candidate_uses_copied_maxima_and_measured_page_counts() {
+    use crate::virtio_net::layout::runtime_candidate;
+
+    // Expected footprint table is independent of the selection/layout calculation.
+    let expected = [
+        (1, 3158, 1),
+        (2, 6268, 2),
+        (4, 12472, 4),
+        (8, 24864, 7),
+        (16, 49696, 13),
+        (32, 99360, 25),
+    ];
+    for rx in [1u16, 2, 4, 8, 16, 32, 64, 128, 256, 512, 32768] {
+        for tx in [1u16, 2, 4, 8, 16, 32, 64, 128, 256, 512, 32768] {
+            let mut f = Fixture::new();
+            put16(&mut f.queues[0], 24, rx);
+            put16(&mut f.queues[1], 24, tx);
+            let admitted = f.admit().unwrap();
+            let before = admitted;
+            let candidate = runtime_candidate(1 << 20, 0, 25, 1 << 32, &admitted).unwrap();
+            let selected = if rx < 32 || tx < 32 { rx.min(tx) } else { 32 };
+            let (_, bytes, pages) = expected.iter().find(|&&(n, _, _)| n == selected).unwrap();
+            assert_eq!(
+                (candidate.queue_size, candidate.bytes, candidate.pages),
+                (selected, *bytes, *pages)
+            );
+            assert!(candidate.pages <= 25);
+            assert_eq!(admitted, before);
+        }
+    }
+}
+
+#[test]
+fn runtime_candidate_rejects_bad_metadata_or_budget_without_fallback() {
+    use crate::virtio_net::layout::runtime_candidate;
+
+    for size in [0, 3, 31, 33, 65535] {
+        let mut f = Fixture::new();
+        put16(&mut f.queues[0], 24, size);
+        assert!(f.admit().is_err()); // Split maxima are not rounded into valid ones.
+    }
+    let mut admitted = Fixture::new().admit().unwrap();
+    for sizes in [[0, 256], [256, 0], [3, 256], [256, 512]] {
+        admitted.queue_sizes = sizes; // Public metadata must be revalidated.
+        assert_eq!(
+            runtime_candidate(1 << 20, 0, 25, 1 << 32, &admitted),
+            Err(Error::Invalid)
+        );
+    }
+    admitted = Fixture::new().admit().unwrap();
+    for features in [0, MAC, VERSION_1 | 1, VERSION_1 | (1 << 34)] {
+        admitted.features = features;
+        assert_eq!(
+            runtime_candidate(1 << 20, 0, 25, 1 << 32, &admitted),
+            Err(Error::Unsupported)
+        );
+    }
+    admitted.features = VERSION_1; // MAC is optional, VERSION_1 is required.
+    assert!(runtime_candidate(1 << 20, 0, 25, 1 << 32, &admitted).is_ok());
+    for pages in [24, 26, 256, usize::MAX] {
+        assert_eq!(
+            runtime_candidate(1 << 20, 0, pages, 1 << 32, &admitted),
+            Err(Error::Full)
+        );
+    }
+    assert_eq!(
+        runtime_candidate(1 << 20, 0, 0, 1 << 32, &admitted),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        runtime_candidate(1 << 20, 232, 25, 1 << 32, &admitted),
+        Err(Error::Invalid)
+    );
+    let end = (1 << 20) + 25 * 4096;
+    assert!(runtime_candidate(1 << 20, 0, 25, end, &admitted).is_ok());
+    assert_eq!(
+        runtime_candidate(1 << 20, 0, 25, end - 1, &admitted),
+        Err(Error::Invalid)
+    );
+    admitted.queue_sizes = [1, 16];
+    assert_eq!(
+        runtime_candidate(1 << 20, 255, 1, 1 << 32, &admitted)
+            .unwrap()
+            .pages,
+        1
+    );
+}
+
+#[test]
+fn runtime_policy_preserves_256_entry_general_layout_queue_and_wire_format() {
+    use crate::virtio_net::{Descriptor, Direction, MAX_QUEUE_SIZE, Queue, layout};
+
+    let admitted = Fixture::new().admit().unwrap();
+    assert_eq!(
+        layout::runtime_candidate(1 << 20, 0, 25, 1 << 32, &admitted)
+            .unwrap()
+            .queue_size,
+        32
+    );
+    let general = layout::plan(1 << 20, 0, 195, 1 << 32, 256, admitted.queue_sizes).unwrap();
+    assert_eq!(
+        (MAX_QUEUE_SIZE, general.queue_size, general.pages),
+        (256, 256, 195)
+    );
+    let descriptor = Descriptor {
+        address: 0x1234_5678_9000,
+        length: 1526,
+        flags: 2,
+        next: 0,
+    };
+    let golden = [
+        0, 0x90, 0x78, 0x56, 0x34, 0x12, 0, 0, 0xf6, 5, 0, 0, 2, 0, 0, 0,
+    ];
+    assert_eq!(descriptor.encode(), golden);
+    assert_eq!(
+        Descriptor::decode(&golden, Direction::Receive),
+        Ok(descriptor)
+    );
+    let mut q = Queue::new(987, 256, Direction::Receive).unwrap();
+    q.activate(admitted.features).unwrap();
+    for i in 0..256 {
+        q.post(Descriptor {
+            address: descriptor.address + (i * 1526) as u64,
+            ..descriptor
+        })
+        .unwrap();
+    }
+    assert_eq!(q.outstanding(), 256);
+    assert_eq!(q.post(descriptor), Err(Error::Full));
+}
