@@ -234,7 +234,7 @@ cargo build --target x86_64-unknown-uefi
 # settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
 # --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
 # refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
-# that ended last are kept; a run without a result is never removed.
+# that ended last are kept, failed runs included; a run without a result is never removed.
 # In a worktree without extracted/, TOS_TREE names a read-only extracted tree, for example the main checkout's
 # (run_kernel.py and test_kernel_suite.py). test_run_kernel.py tests the run records without booting.
 cargo clippy -p kernel --target x86_64-unknown-uefi

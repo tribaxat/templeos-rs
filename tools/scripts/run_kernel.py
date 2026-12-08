@@ -126,26 +126,43 @@ def image_into(dest, image=None):
     return {'source': 'built', 'tree': tree, 'overlay': 'patches'}
 
 
+if os.name == 'nt':
+    import msvcrt
+
+    def lock_file(f, on):
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def lock_file(f, on):
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
+
+LOCK_WAIT = 60   # seconds; each holder needs about a second
+
+
 class Lock:
-    """Serialises pruning with the copying of a replay's source between processes. A lock older than
-    two minutes is left over from a killed process and taken over; both holders take about a second."""
+    """Serialises pruning with the copying of a replay's source between processes. The operating system
+    holds the lock on target/runs/.lock and releases it when its process ends, killed or not; the file
+    itself stays. Waits at most LOCK_WAIT seconds, then raises."""
     def __enter__(self):
-        self.path = os.path.join(ROOT, RUNS, '.lock')
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        path = os.path.join(ROOT, RUNS, '.lock')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.f = open(path, 'a+b')
+        end = time.monotonic() + LOCK_WAIT
         while True:
             try:
-                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                lock_file(self.f, True)
                 return self
-            except FileExistsError:
-                try:
-                    if time.time() - os.path.getmtime(self.path) > 120:
-                        os.remove(self.path)
-                except OSError:
-                    pass
+            except OSError:
+                if time.monotonic() > end:
+                    self.f.close()
+                    raise SystemExit(f'{path} is still held after {LOCK_WAIT} s')
                 time.sleep(0.1)
 
     def __exit__(self, *exc):
-        os.remove(self.path)
+        lock_file(self.f, False)
+        self.f.close()
 
 
 def new_run_dir():
@@ -162,15 +179,17 @@ def new_run_dir():
 
 def prune(keep, current):
     """Removes the finished runs that ended longest ago beyond `keep`, never `current` (the caller's run).
-    A run without a result is still booting, or its process was killed; it is left alone."""
+    A run without a result is still booting, or its process was killed; it is left alone, and so is a
+    record whose end time is missing or not an ISO date."""
     runs = os.path.join(ROOT, RUNS)
     with Lock():
         done = []
         for name in os.listdir(runs):
             try:
                 with open(os.path.join(runs, name, 'run.json')) as f:
-                    done.append((json.load(f)['result']['ended'], name))
-            except (OSError, ValueError, KeyError, TypeError):
+                    ended = datetime.datetime.fromisoformat(json.load(f)['result']['ended'])
+                done.append((ended.replace(tzinfo=None), name))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass
         done.sort()
         old = [name for _, name in done if name != os.path.basename(current)]
@@ -322,6 +341,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                               'seconds': round(time.time() - started, 1)}
         write_manifest(run_dir, manifest)
         print(f'run failed at {stage}; recorded in {run_dir}', file=sys.stderr)
+        retain(run_dir)
         raise
     manifest['result'] = {'qemu_exit': p.returncode, 'timed_out': timed_out,
                           'keys_typed': keys is not None and typed is None,
@@ -330,8 +350,16 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                           'serial_bytes': os.path.getsize(log), 'serial_sha256': sha256(log)}
     write_manifest(run_dir, manifest)
     print(f'run recorded in {run_dir}', file=sys.stderr)
-    prune(int(os.environ.get('TOS_RUNS_KEEP') or 20), run_dir)
+    retain(run_dir)
     return text
+
+
+def retain(run_dir):
+    """Prunes after a run, failed or not; a problem here is reported but never hides the run's own outcome."""
+    try:
+        prune(int(os.environ.get('TOS_RUNS_KEEP') or 20), run_dir)
+    except Exception as e:
+        print(f'pruning target/runs failed: {type(e).__name__}: {e}', file=sys.stderr)
 
 
 if __name__ == '__main__':

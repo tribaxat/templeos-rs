@@ -44,7 +44,7 @@ class Fixture(unittest.TestCase):
         with open(os.path.join(self.runs, name, 'run.json')) as f:
             return json.load(f)
 
-    def recorded(self, name='rec'):
+    def recorded(self, name='rec', result=None):
         """A recorded run with a kernel, an image, a Test.HC and firmware files, all with their hashes."""
         d = os.path.join(self.runs, name)
         put(os.path.join(d, 'esp/EFI/BOOT/BOOTX64.EFI'), b'kernel')
@@ -60,7 +60,7 @@ class Fixture(unittest.TestCase):
              'test': {'sha256': sha(os.path.join(d, 'esp/Test.HC'))},
              'firmware': {'code': code, 'code_sha256': sha(code), 'vars_template': template, 'vars_sha256': sha(template)},
              'qemu': {'extra': [], 'debug_exit': True}, 'timeout': 1, 'keys': None, 'ready': ['prompt', 2],
-             'result': {'ended': '2026-01-01T00:00:00'}}
+             'result': result if result is not None else {'ended': '2026-01-01T00:00:00'}}
         with open(os.path.join(d, 'run.json'), 'w') as f:
             json.dump(m, f)
         return d
@@ -77,7 +77,7 @@ class Retention(Fixture):
         put(os.path.join(self.runs, 'd-booting', 'run.json'), b'{}')
         self.finished('e-own', '2026-01-01T00:01')
         run_kernel.prune(2, f'{run_kernel.RUNS}/e-own')
-        self.assertEqual(sorted(os.listdir(self.runs)), ['a-long', 'd-booting', 'e-own'])
+        self.assertEqual(sorted(os.listdir(self.runs)), ['.lock', 'a-long', 'd-booting', 'e-own'])
 
 
 class Replay(Fixture):
@@ -111,6 +111,86 @@ class Replay(Fixture):
 
     def test_changed_firmware_is_refused(self):
         self.check_refused(os.path.join(self.root, 'fw/code.fd'))
+
+
+class FailedRuns(Fixture):
+    def failed(self):
+        return [n for n in os.listdir(self.runs) if n not in ('rec', '.lock')]
+
+    def test_failed_runs_are_pruned_too(self):
+        rec = self.recorded(result={'kept': 'no end time, so never pruned'})
+        os.environ['TOS_RUNS_KEEP'] = '1'
+        try:
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    run_kernel.run(replay=rec)
+        finally:
+            del os.environ['TOS_RUNS_KEEP']
+        self.assertEqual(len(self.failed()), 1)
+        self.assertTrue(os.path.isdir(rec))
+
+    def test_a_pruning_error_does_not_hide_the_runs_error(self):
+        rec = self.recorded()
+
+        def broken(keep, current):
+            raise ValueError('broken retention')
+        saved, run_kernel.prune = run_kernel.prune, broken
+        try:
+            with self.assertRaises(FileNotFoundError):
+                run_kernel.run(replay=rec)
+        finally:
+            run_kernel.prune = saved
+        self.assertEqual(self.manifest(self.failed()[0])['result']['failed_stage'], 'launch')
+
+
+class Malformed(Fixture):
+    def test_records_without_a_valid_end_time_are_skipped(self):
+        bad = {'none': b'{"result": {"ended": null}}', 'text': b'{"result": {"ended": "yesterday"}}',
+               'nan': b'{"result": {"ended": NaN}}', 'number': b'{"result": {"ended": 5}}',
+               'list': b'{"result": []}', 'junk': b'{'}
+        for name, data in bad.items():
+            put(os.path.join(self.runs, name, 'run.json'), data)
+        for name, ended in (('old', '2026-01-01T00:00:00'), ('zoned', '2026-01-02T00:00:00+01:00'),
+                            ('own', '2026-01-03T00:00:00')):
+            put(os.path.join(self.runs, name, 'run.json'), json.dumps({'result': {'ended': ended}}).encode())
+        run_kernel.prune(1, f'{run_kernel.RUNS}/own')
+        self.assertEqual(sorted(n for n in os.listdir(self.runs) if n != '.lock'), sorted([*bad, 'own']))
+
+
+HOLDER = '''
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import run_kernel
+run_kernel.ROOT = sys.argv[2]
+with run_kernel.Lock():
+    print('held', flush=True)
+    time.sleep(60)
+'''
+
+
+class LockHeldByOs(Fixture):
+    def test_live_lock_excludes_and_a_killed_holder_releases_it(self):
+        import subprocess
+        child = subprocess.Popen([sys.executable, '-I', '-c', HOLDER, HERE, self.root],
+                                 stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), 'held')
+            run_kernel.LOCK_WAIT = 0.5
+            with self.assertRaises(SystemExit):
+                with run_kernel.Lock():
+                    pass
+            self.assertTrue(os.path.exists(os.path.join(self.runs, '.lock')))   # never stolen or removed
+        finally:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+            run_kernel.LOCK_WAIT = 60
+        run_kernel.LOCK_WAIT = 5
+        try:
+            with run_kernel.Lock():
+                pass
+        finally:
+            run_kernel.LOCK_WAIT = 60
 
 
 class Image(Fixture):
