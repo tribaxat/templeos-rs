@@ -253,5 +253,33 @@ class Budgets(unittest.TestCase):
         self.assertEqual(decoder.feed(READY), [EXPECTED[0]])
 
 
+class GuestFrames(unittest.TestCase):
+    def test_emitted_lifecycle_fixture(self):
+        data = (b'\r\n@TOS-EVENT\t1\tready\tprompt\r\n'
+                b'\r\n@TOS-EVENT\t1\tdiagnostic\tinfo\ttest.start\tTest\r\n'
+                b'\r\n@TOS-EVENT\t1\ttest\tTest\tfail\r\n'
+                b'\r\n@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested\r\n')
+        decoder = ge.Decoder()
+        events = decoder.feed(data)
+        self.assertEqual([e['kind'] for e in events], ['ready', 'diagnostic', 'test', 'diagnostic'])
+        self.assertEqual(events[0]['stage'], 'prompt')
+        self.assertEqual(events[2]['outcome'], 'fail')
+        self.assertEqual(decoder.malformed_lines, 0)
+
+    def test_legacy_view_preserves_exact_program_output(self):
+        for newline in ('\n', '\r\n'):
+            for output in ('answer', 'answer' + newline, ''):
+                frame = newline + '@TOS-EVENT\t1\ttest\tTest\tpass' + newline
+                raw = newline + '=== Test' + newline + output + frame + newline + '=== end' + newline
+                self.assertEqual(ge.legacy_text(raw), raw.replace(frame, ''))
+                self.assertIn('@TOS-EVENT', raw)  # The raw capture is never rewritten.
+
+    def test_invalid_and_incomplete_frames_are_not_hidden(self):
+        for line in ('@TOS-EVENT\t2\tready\tprompt\n', '@TOS-EVENT\t1\tready\tprompt',
+                     '@TOS-EVENT\t1\tready\t' + 'x' * 1025 + '\n'):
+            text = 'output\n' + line
+            self.assertEqual(ge.legacy_text(text), text)
+
+
 if __name__ == '__main__':
     unittest.main()

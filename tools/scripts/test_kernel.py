@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script directory from sys.path
 import run_kernel   # noqa: E402
+import guest_events  # noqa: E402
 
 # Steps 3.1 to 3.9, which every build reaches.
 BRING_UP = ['TempleOS kernel started', 'serial log ready', 'frame buffer: ', 'memory map: ', 'ACPI root pointer: 0x',
@@ -60,13 +61,14 @@ def fail(name, log, why):
 
 
 def check(name, log, steps):
+    view = guest_events.legacy_text(log)
     pos = 0
     for step in steps:
-        at = log.find(step, pos)
+        at = view.find(step, pos)
         if at < 0:
             fail(name, log, f'{step!r} is missing or out of order')
         pos = at + len(step)
-    if 'halted' in log[pos:] or 'panic' in log:
+    if 'halted' in view[pos:] or 'panic' in view:
         fail(name, log, 'the kernel went on after the final halt, or panicked')
 
 

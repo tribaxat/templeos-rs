@@ -52,6 +52,21 @@ impl fmt::Write for Serial {
     }
 }
 
+/// Opt-in development evidence only. No allocation, callback, input channel or release emission.
+pub fn event(_kind: &str, _fields: &[&str]) {
+    #[cfg(dev_guest_events)]
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        // One CPU runs tasks today; IRQ masking keeps a frame from being interleaved locally.
+        if crate::serial_events::write(&mut Serial, _kind, _fields).is_err() {
+            let _ = crate::serial_events::write(
+                &mut Serial,
+                "diagnostic",
+                &["error", "event.invalid", "event fields rejected"],
+            );
+        }
+    });
+}
+
 /// Writes one line to the serial log.
 #[macro_export]
 macro_rules! log {
@@ -63,6 +78,10 @@ macro_rules! log {
 
 /// Ends a QEMU run through the `isa-debug-exit` device. Without the device the write is ignored.
 pub fn qemu_exit() {
+    event(
+        "diagnostic",
+        &["info", "termination.halt", "halt requested"],
+    );
     // SAFETY: port 0xF4 is the debug-exit device under QEMU and unassigned on a PC otherwise.
     unsafe { Port::new(0xF4).write(0u8) }
 }

@@ -29,6 +29,8 @@ mod paging;
 mod pci;
 mod ramdisk;
 mod serial;
+#[cfg(dev_guest_events)]
+mod serial_events;
 mod snd;
 mod task;
 mod timer;
@@ -42,6 +44,10 @@ use uefi::prelude::*;
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     log!("panic: {info}");
+    serial::event(
+        "diagnostic",
+        &["error", "kernel.panic", "panic handler entered"],
+    );
     cpu::halt()
 }
 
@@ -269,32 +275,50 @@ static mut TEST: Option<&'static [u8]> = None;
 
 /// Compiles and runs the text `data` points at, as a file called `name`, and prints a
 /// compile error. An exception the code throws passes to the caller's try.
-fn exe(name: &str, text: &[u8]) {
+fn exe(name: &str, text: &[u8]) -> bool {
     if let Err(e) = hc::exe(name, text, false) {
         print!("{}:{}: {}\n", e.file, e.line, e.msg);
+        serial::event(
+            "diagnostic",
+            &["error", "test.compile", "compilation failed"],
+        );
+        false
+    } else {
+        true
     }
 }
 
 /// Runs `f(data)` and reports an exception nobody inside caught.
-fn guarded(f: extern "sysv64" fn(*mut u8), data: *mut u8) {
-    if task::try_call(f, data) {
+fn guarded(f: extern "sysv64" fn(*mut u8), data: *mut u8) -> bool {
+    let threw = task::try_call(f, data);
+    if threw {
         task::put_except(true);
     }
+    !threw
+}
+
+fn test_name(part: &[u8]) -> (&str, usize) {
+    let eol = part.iter().position(|&c| c == b'\n').unwrap_or(part.len());
+    (core::str::from_utf8(&part[..eol]).unwrap_or("Test"), eol)
 }
 
 /// One program of `\Test.HC`: its name, a line end, its text.
 extern "sysv64" fn exe_part(data: *mut u8) {
     // SAFETY: `test` passes a pointer to the part, which outlives the task.
     let part = unsafe { *data.cast::<&[u8]>() };
-    let eol = part.iter().position(|&c| c == b'\n');
-    let eol = eol.unwrap_or(part.len());
-    let name = core::str::from_utf8(&part[..eol]).unwrap_or("Test");
+    let (name, eol) = test_name(part);
+    serial::event("diagnostic", &["info", "test.start", name]);
     log!("\n=== {name}"); // a line of its own, whatever the last program printed
-    exe(&alloc::format!("/Home/{name}.HC"), &part[eol..]);
+    let passed = exe(&alloc::format!("/Home/{name}.HC"), &part[eol..]);
+    serial::event("test", &[name, if passed { "pass" } else { "fail" }]);
 }
 
 extern "sysv64" fn test_part(data: *mut u8) {
-    guarded(exe_part, data);
+    if !guarded(exe_part, data) {
+        // SAFETY: the spawning test task retains this slice until DONE is incremented below.
+        let part = unsafe { *data.cast::<&[u8]>() };
+        serial::event("test", &[test_name(part).0, "fail"]);
+    }
     DONE.fetch_add(1, Ordering::Relaxed);
 }
 

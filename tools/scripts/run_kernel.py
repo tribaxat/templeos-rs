@@ -19,7 +19,7 @@ of a running VM. It also holds serial.log, kernel.map, source.diff (the uncommit
 HEAD) and run.json: the source revision, toolchain versions, build settings, the QEMU command line,
 the firmware and image hashes, the typed keys and the result, or the stage that failed and why.
 An additive guest_events section records bounded structured serial evidence after the VM stops;
-it does not classify the run as accepted. No guest emits the proposed format yet.
+it does not classify the run as accepted. Opt-in development kernels emit this format.
 --replay boots a recorded run's own kernel and image again with its recorded firmware, QEMU arguments
 and keys, without building, into a new run directory; it refuses to start when a boot file or the
 firmware no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (20 if not set) that
@@ -62,6 +62,18 @@ KEYS = {' ': 'spc', '\n': 'ret', '\b': 'backspace', '-': 'minus', '.': 'dot', ',
 def read_log(log):
     with open(log, 'rb') as f:
         return f.read().decode('latin-1')
+
+
+def ready_for_keys(text, ready):
+    """Prefer validated stage counts once a protocol marker appears; legacy logs keep text matching."""
+    marker = guest_events.PREFIX
+    if not (text.startswith(marker) or '\n' + marker in text):
+        return text.count(ready[0]) >= ready[1]
+    decoder = guest_events.Decoder()
+    events = decoder.feed(text[:guest_events.MAX_SERIAL_BYTES].encode('latin-1'))
+    if decoder.limit or decoder.malformed_lines or decoder.oversized_lines:
+        return False
+    return sum(e['kind'] == 'ready' and e['stage'] == ready[0] for e in events) >= ready[1]
 
 
 def sha256(path):
@@ -297,7 +309,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         else:
             stage = 'build'
             env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE')}
-            cmd = [cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi']
+            cmd = [cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
+                   '--features', 'dev-guest-events']
             manifest['build'] = {'command': cmd[1:], 'profile': 'debug', 'env': env}
             write_manifest(run_dir, manifest)
             built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
@@ -344,7 +357,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             time.sleep(0.2)
             if shots and os.path.exists(log):
                 seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
-            if typed and os.path.exists(log) and read_log(log).count(ready[0]) >= ready[1]:
+            if typed and os.path.exists(log) and ready_for_keys(read_log(log), ready):
                 for key in typed:
                     if key == '\x01':
                         time.sleep(2)

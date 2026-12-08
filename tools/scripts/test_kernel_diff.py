@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script directory from sys.path
 import run_kernel   # noqa: E402
+import guest_events  # noqa: E402
 from tos_ref import ROOT   # noqa: E402
 
 DIFF = os.path.join(ROOT, 'holyc/tests/diff')
@@ -29,7 +30,7 @@ def main():
         log = run_kernel.run(timeout=300, test=bundle, keys=None)
     finally:
         os.remove(bundle)
-    log = log.replace('\r\n', '\n')   # the serial log ends lines so
+    log = guest_events.legacy_text(log).replace('\r\n', '\n')   # preserve original program bytes
     parts = re.split(r'\n=== (\w+)\n', log)   # the kernel starts a new line for each marker
     got = dict(zip(parts[1::2], parts[2::2]))
     failed = []

@@ -207,6 +207,24 @@ class FakeQemu:
         return 0
 
 
+class Readiness(unittest.TestCase):
+    def test_structured_stage_counts_replace_ambiguous_text(self):
+        prompt = '\n@TOS-EVENT\t1\tready\tprompt\r\n'
+        self.assertTrue(run_kernel.ready_for_keys('prompt prompt', ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys('prompt prompt' + prompt, ('prompt', 2)))
+        self.assertTrue(run_kernel.ready_for_keys(prompt * 2, ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys(prompt * 2, ('desktop', 1)))
+
+    def test_bad_or_limited_protocol_never_falls_back_to_text(self):
+        prompt = '\n@TOS-EVENT\t1\tready\tprompt\n'
+        for suffix in ('\n@TOS-EVENT\t2\tready\tprompt\n',
+                       '\n@TOS-EVENT\t1\tready\tprompt',
+                       '\n' + 'x' * 1025 + '\n' + prompt * 2,
+                       prompt + 'x' * run_kernel.guest_events.MAX_SERIAL_BYTES):
+            text = 'prompt prompt' + suffix
+            self.assertFalse(run_kernel.ready_for_keys(text, ('prompt', 2)))
+
+
 class SerialEvidence(Fixture):
     """Actual run()/manifest path with disposable replay inputs and no executable VM."""
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
@@ -215,6 +233,8 @@ class SerialEvidence(Fixture):
         rec = self.recorded()
         old = self.manifest('rec')
         old['timeout'] = 0  # The timeout fixture never sleeps or enters the live loop.
+        if mode == 'keys':
+            old.update(timeout=1, keys='x')
         with open(os.path.join(rec, 'run.json'), 'w') as f:
             json.dump(old, f)
         owner = self
@@ -231,9 +251,13 @@ class SerialEvidence(Fixture):
                 if mode == 'control-error':
                     self.stdin.write = mock.Mock(side_effect=BrokenPipeError('fixture monitor failed'))
                 self.killed = False
+                self.polls = 0
                 owner.process = self
 
             def poll(self):
+                if mode == 'keys':
+                    self.polls += 1
+                    return None if self.polls == 1 else self.returncode
                 return self.returncode
 
             def wait(self, timeout):
@@ -263,6 +287,20 @@ class SerialEvidence(Fixture):
         self.assertEqual(result['timed_out'], timed_out)
         self.assertEqual(result['serial_bytes'], len(data))
         self.assertEqual(result['serial_sha256'], run_kernel.sha256(self.log))
+
+    def test_actual_key_injection_prefers_structured_readiness(self):
+        prompt = b'\n@TOS-EVENT\t1\tready\tprompt\r\n'
+        cases = [(b'prompt\nprompt\n', True),
+                 (b'prompt\nprompt\n' + prompt, False),
+                 (prompt * 2, True),
+                 (b'prompt\nprompt\n@TOS-EVENT\t2\tready\tprompt\n', False),
+                 (b'prompt\nprompt\n@TOS-EVENT\t1\tready\tprompt', False)]
+        for data, expected in cases:
+            with self.subTest(data=data), mock.patch.object(run_kernel.time, 'sleep'):
+                self.run_record(data, mode='keys')
+                self.assertEqual(self.record['result']['keys_typed'], expected)
+                self.assertEqual(self.process.stdin.getvalue(), 'sendkey x\n' if expected else '')
+                shutil.rmtree(self.runs)
 
     def test_valid_fragmented_events_recorded_once_without_changing_raw_result(self):
         # The marker crosses the recorder's 4096-byte read boundary.
