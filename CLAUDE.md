@@ -50,6 +50,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 | `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
 | `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
 | `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original. `guest_events.py` decodes bounded serial evidence; its contract is in `docs/AD2-Guest-Events.md` | |
+| `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control and as a PE32+ image for `x86_64-unknown-uefi`; `run.py` builds, runs and inspects it. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. No loader or kernel code may depend on it before a reviewed AD5 selection |
 | `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
 | `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
 | `docs/` | Plan and findings | Keep current, see "Documentation" below |
@@ -215,6 +216,9 @@ py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
 # Host tool tests
 py -I tools/scripts/test_redsea.py
 py -I tools/scripts/test_guest_events.py
+# AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows and x86_64-unknown-uefi with rustc,
+# runs the Windows control's cases, checks the map and inspects the PE32+ image with dumpbin (output in target/ad5/)
+py -I tools/prototypes/ad5/run.py
 # Rust: tests (the corpus test needs extracted/TempleOS), lint, no_std build
 cargo test
 cargo fmt && cargo clippy --all-targets
