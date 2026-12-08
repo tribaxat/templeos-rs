@@ -10,6 +10,7 @@ pub mod acpi;
 pub mod compress;
 pub mod date;
 pub mod dsk;
+pub mod gpt;
 pub mod hash;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
 pub mod hc;
