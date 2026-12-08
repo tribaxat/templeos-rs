@@ -28,7 +28,7 @@ use klib::hc::*;
 // Global variables that have no home in a device module (Kernel/KGlbls.HC, KernelB.HH).
 // HolyC code reads and writes them; the kernel reads them by value.
 pub static mut local_time_offset: i64 = 0;
-/// One core until phase 6.
+/// Usable HolyC CPUs: one until #20 supplies AP Seth tasks and remote jobs.
 pub static mut mp_cnt: i64 = 1;
 pub static mut sys_run_level: u32 = 0;
 pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;
@@ -380,11 +380,14 @@ pub fn Spawn(
     fp_start_addr: usize,
     data: *mut u8,
     task_name: *mut u8,
-    _target_cpu: i64,
+    target_cpu: i64,
     parent: *mut CTask,
     stk_size: i64,
     flags: i64,
 ) -> *mut CTask {
+    if target_cpu > 0 {
+        task::throw(u64::from_le_bytes(*b"MultCore"));
+    }
     let name = if task_name.is_null() {
         b"Unnamed Task"
     } else {

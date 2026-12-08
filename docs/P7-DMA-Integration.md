@@ -3,6 +3,7 @@
 This document is part of [issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24). It proposes the shared pinned DMA memory contract that NVMe, AHCI ([#23](https://github.com/AMisljenovic/templeos-rs/issues/23)) and xHCI ([#25](https://github.com/AMisljenovic/templeos-rs/issues/25)) need. It also gives the exact order in which the NVMe driver will use the merged `kernel::pci` and `kernel::paging` interfaces, and the QEMU fixture and oracles for NVMe acceptance. It is a checkpoint, not an implementation. No kernel code changes here, and nothing has been booted. Three markers are used below:
 
 * **Current** means behaviour of `origin/main` at `14d1ea5`, read in the source for this document.
+* **Implemented** means code on the branch that carries this mark: the reservation, its caps and `alloc` API, the `map_mmio` check, and the NVMe admission refusal. These have host tests or pass the kernel build and lint. No boot has run them yet.
 * **Proposed** means a contract that no code implements yet.
 * **Assumption** means a hardware or firmware fact that no source read here settles. The first authorised boot or the hardware validation of #31 must check it.
 
@@ -40,10 +41,10 @@ The block-level read, write and flush semantics are in [P7-Block-Readiness.md](P
 
 **PCI (current).** `pci::scan`, `Device::claim`, `Device::probe_bars` and `Device::map_bar` exist, and no boot path calls them.
 
-* `claim` and `probe_bars` are `unsafe`. Their caller must already have quiesced the function and its firmware owner, and must have proved that no DMA is in flight (`kernel/src/pci.rs:137-141`, `:167-170`).
+* `claim` and `probe_bars` are `unsafe`. Their caller must already have quiesced the function and its firmware owner, and must have proved that no DMA is in flight (`kernel/src/pci.rs:154-158`, `:185-188`).
 * `probe_bars` restores the original Command register when it finishes, so memory decoding is whatever the firmware left.
 * `map_bar` changes only the page tables.
-* No call turns memory decoding or bus mastering on or off for an owned device.
+* The owned Command stages are merged (PR100): `unsafe enable_decode` (memory decode on, bus mastering, I/O decode and INTx off), `unsafe enable_master` (bus mastering only, after `enable_decode`), `disable_master` (bus mastering off, decode kept) and `disable` (decode and mastering off). Their safety contracts and semantics are in `kernel/src/pci.rs` and [P7-PCI-Host.md](P7-PCI-Host.md). Clearing bus mastering never proves DMA has drained. `enable_decode` is not firmware takeover and does not establish initial quiescence. No boot path calls any of them.
 
 **Start-up order (current, `kernel/src/main.rs`).**
 
@@ -63,11 +64,17 @@ Nothing after `bring_up` keeps a reference to `boot`.
 * Neither file registers an `ExitBootServices` event.
 * So, as far as this source shows, a controller that OVMF drove can still be enabled at `ExitBootServices`, with bus mastering set and its admin queues in firmware memory.
 
-## Shared DMA contract (proposed)
+## Shared DMA contract (implemented, unbooted)
 
 ### One boot-time reservation
 
-* A new module `kernel/src/dma.rs` takes **256 contiguous 4 KiB pages (1 MiB)** from one `CONVENTIONAL` descriptor that starts at or above 1 MiB and ends at or below 4 GiB. It removes them from the map the way `paging::init` removes its tables. It runs **before `paging::init`**, so that the map is unchanged after `paging::init`, as `map_mmio`'s safety contract requires. It is then necessarily also before `mem::init`, so the heaps never see these pages. The firmware's own identity map is still active at that point, which is how `paging::init` itself reads the map.
+* `kernel/src/dma.rs` (`dma::init`, called from `main` just before `paging::init`) takes **256 contiguous 4 KiB pages (1 MiB)** from the front of one `CONVENTIONAL` descriptor that starts at or above 1 MiB. The reservation itself ends at or below 4 GiB; the rest of the descriptor may extend past 4 GiB.
+* `paging::init` takes its tables through the same `dma::carve`, with no upper bound. The choice is the pure function `klib::dma::carve`, which is host-tested. Its rules:
+  * A descriptor is refused when it overlaps any other non-empty descriptor of any type. Taking memory from an overlapping descriptor could hand the same pages to the heaps or the firmware as well.
+  * The whole map is refused when any descriptor's end overflows.
+  * A descriptor left with no pages becomes `RESERVED`. A zero-length `CONVENTIONAL` descriptor overlaps nothing, not even itself, so `mem::init`'s overlap check would halt the boot on it.
+  * Nothing in the map changes when no descriptor qualifies.
+* `dma::init` runs **before `paging::init`**, so that the map is unchanged after `paging::init`, as `map_mmio`'s safety contract requires. It is then necessarily also before `mem::init`, so the heaps never see these pages. The firmware's own identity map is still active at that point, which is how `paging::init` itself reads the map.
 * "Below 4 GiB" serves every consumer, including AHCI without `CAP.S64A` and xHCI without `HCCPARAMS1.AC64`. NVMe accepts any 64-bit address.
 * The region is page-aligned and physically contiguous, because physical address equals virtual address in the identity map. `paging::init` always maps at least 4 GiB, so the region is inside the map.
 * If no descriptor fits, boot continues with no DMA memory. Every driver then fails its initialisation with `NoMemory`, before it sets Bus Master Enable. The desktop, the RAM disk and the compatibility gates do not depend on DMA.
@@ -86,7 +93,7 @@ Nothing after `bring_up` keeps a reference to `boot`.
 
   The caps total 256 pages. They are proposals: #23 and #25 may trade pages, but the total stays at 1 MiB.
 * HD Audio's footprint is not agreed and has no cap. A future HDA consumer must take pages from another owner's cap by agreement, or be refused. The 1 MiB ceiling does not grow for it.
-* `alloc(owner, pages)` returns a non-`Clone` region handle or an error. The errors are `NoMemory` when the owner's cap or the reservation is exhausted, and `Invalid` for zero pages. It never throws and never panics. Its region is page-granular, contiguous and zero-filled, and carries its physical address. Bookkeeping is a 256-bit bitmap plus an owner tag per page, behind one non-blocking lock with interrupts off while held, like `pci::with_config`. Allocation scans at most 256 bits.
+* `alloc(owner, pages)` returns a non-`Clone` region handle or an error. The errors are `NoMemory` when the owner's cap or the reservation is exhausted, and `Invalid` for zero pages. It never throws and never panics. Its region is page-granular, contiguous and zero-filled, and carries its physical address (`Region::phys`, `Region::bytes`). The bookkeeping is `klib::dma::Pool`, with one state per page: free, owned by an owner, or quarantined for an owner. It is a 256-byte array instead of the bitmap plus owner tags first proposed. It sits behind one non-blocking lock, held with interrupts off, like `pci::with_config`. Allocation is first fit over at most 256 pages. The lock can be contended only by a second CPU or an interrupt handler, and neither allocates DMA memory today. So contention is reported as `NoMemory`, not waited out. If `free` or a drop meets contention, the pages stay owned with no handle. That is never reused either, the same as quarantine.
 * Sub-page structures are placed inside pages by the driver: AHCI's 1 KiB command list and 256-byte FIS area, and xHCI's 64-byte-aligned contexts. A one-page region never crosses a 4 KiB boundary, and therefore never a 64 KiB boundary either. A driver whose hardware forbids crossing a 64 KiB boundary splits its multi-page buffers itself. `klib::usb::ring::Trb::normal` already refuses such a crossing.
 * Region lifecycle:
 
@@ -186,7 +193,7 @@ In each of these cases the driver also clears bus mastering and marks the device
 
 **Assumption:** the specification text does not say in so many words that the controller makes no more host-memory accesses once `RDY` reads 0 after a reset. The proof relies on section 3.7.2's "stops processing any outstanding ... commands" and "brought to an Idle state" before `RDY` clears. QEMU's model is stricter. A write that clears `EN` calls `nvme_ctrl_reset` (`hw/nvme/ctrl.c:8378-8380`), which drains every namespace's block backend and cancels every in-flight command before freeing the queues (`ctrl.c:8090-8120`). That happens before `CSTS` is updated.
 
-## Admission: when the driver may touch the controller (proposed)
+## Admission: when the driver may touch the controller (refusal implemented)
 
 `Device::claim` and `Device::probe_bars` require, from their caller, a function that is already quiescent with no DMA in flight. That includes the firmware's use of it. `map_bar` requires a quiescent device too.
 
@@ -194,7 +201,7 @@ In each of these cases the driver also clears bus mastering and marks the device
 * A reset by this driver does not establish it either. The reset needs MMIO, so it can only happen after the unsafe calls; it cannot justify them afterwards.
 * That firmware queue memory is never reused by the heaps is not enough either. Firmware commands may target other memory, and the controller may still be writing.
 
-**No proven admission route exists today.** So the proposed driver **refuses attachment** before any unsafe call. It logs `nvme: refused, firmware quiescence unproven bdf=..` and returns. Firmware takeover stays an open problem, owned by #24 with the coordinator. The candidate routes, none of them accepted yet, are:
+**No proven admission route exists today.** So `kernel/src/nvme.rs` (`nvme::start`) **refuses attachment** before any unsafe call. It runs the read-only `pci::scan`, then refuses every function classified as NVMe. It logs `nvme: refused, firmware quiescence unproven bdf=..` and returns. Firmware takeover stays an open problem, owned by #24 with the coordinator. The candidate routes, none of them accepted yet, are:
 
 1. **The firmware never bus-mastered the function.** The scan snapshot (a read-only configuration read, `pci::scan`) shows `BME`=0. In addition, platform evidence must show that no firmware driver set it earlier this boot. Neither the snapshot alone nor a cleared `BME` proves that earlier requests drained.
 2. **The firmware quiesced the controller before `ExitBootServices`.** No upstream EDK2 evidence exists for this (see above). It would need a firmware with a documented handoff.
@@ -204,9 +211,16 @@ In each of these cases the driver also clears bus mastering and marks the device
 
    This route needs review and the coordinator's acceptance before any unsafe call is written for it.
 
-## Required shared edits (proposed diffs for coordinator reservation)
+## Shared edits
 
-None of these edits are made in this change. Each touches a file this slice may not edit.
+What is implemented, and what is left:
+
+* **Edit 1 (`main.rs`) is in part.** `mod dma; mod nvme;` are added. `dma::init` runs just before `paging::init`. `nvme::start()` runs in `adam()` right after `interrupts::enable()`. The `'static` `BOOT` move is deferred: `nvme::start` takes no `BootInfo` while it refuses every controller. It is added when an admission route is accepted and `map_bar` needs the map.
+* **Edit 2 (`paging.rs`) is in full.** `map_mmio` refuses a region that shares a 2 MiB leaf with `dma::range()`.
+* **Edit 3 (`pci.rs`, the Command stages) is implemented by PR100**, with the names proposed here and an added full `disable`. Nothing calls them while attachment is refused.
+* **Edit 4 (`dma.rs`) is in full**, with its page states in `klib::dma`.
+
+The diffs below are the original proposal.
 
 **1. `kernel/src/main.rs`: the reservation, a `'static` boot record and the start point.**
 

@@ -8,11 +8,13 @@
 extern crate alloc;
 
 mod acpi;
+mod ap_startup;
 mod api;
 mod apic;
 mod boot;
 mod console;
 mod cpu;
+mod dma;
 #[rustfmt::skip]
 mod exports;
 mod font;
@@ -20,7 +22,9 @@ mod hc;
 mod job;
 mod kbd;
 mod mem;
+mod mp;
 mod ms;
+mod nvme;
 mod paging;
 mod pci;
 mod ramdisk;
@@ -74,6 +78,11 @@ fn main() -> Status {
     cpu::init();
     log!("GDT, TSS and IDT loaded");
 
+    // Before paging::init and mem::init: see dma.rs.
+    match dma::init(&mut boot) {
+        Ok(()) => log!("DMA: 1 MiB reserved at {:#x}", dma::range().0),
+        Err(e) => log!("DMA: {e}; no controller will be started"),
+    }
     let top = match paging::init(&mut boot) {
         Ok(top) => top,
         Err(e) => {
@@ -136,10 +145,13 @@ fn main() -> Status {
         cpu::halt()
     }
     print!("TempleOS kernel\n");
-    if let Err(e) = bring_up(&boot, top) {
-        print!("error: {e}\n");
-        cpu::halt()
-    }
+    let madt_bytes = match bring_up(&boot, top) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            print!("error: {e}\n");
+            cpu::halt()
+        }
+    };
 
     // A deliberate fault, chosen at build time. `tools/scripts/test_kernel.py` sets
     // KERNEL_FAULT to reach the stubs with and without an error code and the double-fault stack.
@@ -163,6 +175,7 @@ fn main() -> Status {
     // SAFETY: no task runs yet.
     unsafe { (&raw mut TEST).write(boot.test) };
     task::init();
+    mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
         Some(Ok(())) => log!("RAM disk mounted"),
         Some(Err(e)) => {
@@ -179,7 +192,7 @@ fn main() -> Status {
 }
 
 /// Steps 3.6, 3.8 and 3.9: the heap, the ACPI tables, the interrupt controllers and the tick.
-fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
+fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
     mem::init(boot)?;
     let (_, heap) = mem::adam_heaps();
     let a = mem::malloc(100, heap);
@@ -213,7 +226,7 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     }
     kbd::init();
     ms::init();
-    Ok(())
+    Ok(tables.madt_bytes)
 }
 
 /// How many letter tasks have finished.
@@ -363,6 +376,7 @@ fn start_os() {
 /// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
+    nvme::start(); // on Adam, after task::init and with interrupts on (P7-DMA-Integration.md)
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     let start = timer::jiffies();
     timer::busy(100_000);

@@ -8,6 +8,8 @@ use x86_64::instructions::port::Port;
 
 pub struct Tables {
     pub madt: Madt,
+    /// The same validated table bytes, for processor identity parsing at AP startup.
+    pub madt_bytes: &'static [u8],
     pub hpet: Result<u64, &'static str>,
     /// Only a machine with PCI Express has it.
     pub mcfg: Option<Mcfg>,
@@ -36,6 +38,7 @@ fn table(addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
 pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
     let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;
     let (mut madt, mut hpet, mut mcfg, mut fadt) = (None, Err("no HPET table"), None, None);
+    let mut madt_bytes = None;
     let mut ssdt_s5 = Err("no _S5_ in the DSDT or an SSDT");
     let root_table = table(root.addr, top)?;
     if root_table[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" }) {
@@ -45,7 +48,10 @@ pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
         // A broken table that the kernel does not need must not stop the boot.
         let Ok(t) = table(addr, top) else { continue };
         match &t[..4] {
-            b"APIC" => madt = Some(acpi::madt(t)?),
+            b"APIC" => {
+                madt = Some(acpi::madt(t)?);
+                madt_bytes = Some(t);
+            }
             b"HPET" => hpet = acpi::hpet(t),
             b"MCFG" => mcfg = acpi::mcfg(t),
             b"FACP" => fadt = Some(acpi::fadt(t)),
@@ -60,6 +66,7 @@ pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
     power_init(fadt, ssdt_s5, top);
     Ok(Tables {
         madt: madt.ok_or("no MADT")?,
+        madt_bytes: madt_bytes.ok_or("no MADT")?,
         hpet,
         mcfg,
         fadt,

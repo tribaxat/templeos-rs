@@ -137,6 +137,8 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 ## Phases 6 to 8: outline
 
+P6-cores ([issue #19](https://github.com/AMisljenovic/templeos-rs/issues/19)) consumes the merged MADT identities and has a [parked-AP startup slice](P6-AP-Startup.md): reserved low-page trampoline, per-core resources, targeted INIT/SIPI and bounded check-in. Host/UEFI validation is separate from the pending VM/reference and 1/4-CPU count gates. Seth tasks and cross-core jobs remain #20; no phase 6 acceptance is complete.
+
 P7-pci ([shared #23 prerequisite](https://github.com/AMisljenovic/templeos-rs/issues/23)) has merged host decoders and a [shared PCI contract](P7-PCI-Host.md). The runtime slice adds serialized scan/probe ownership and restricted identity-MMIO cache handling; its reviewed merge and kernel VM gates remain pending. AHCI/NVMe/xHCI drivers, DMA allocation and durable storage acceptance remain unfinished.
 
 P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has a [host-only command and polling model](P7-AHCI-Host.md) in `klib::ahci`, using the merged block range/read-only contract. PCI/MMIO/DMA integration, controller discovery, durable disk I/O and disposable-image reboot validation remain unimplemented; this preparation does not complete the AHCI driver or phase 7.
@@ -145,7 +147,7 @@ P7-audio ([issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27)) ha
 
 P7-usb ([issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25)) has a proposed [USB readiness contract and fixture](P7-USB-Readiness.md). The prerequisite review, harness coordination and implementation gates remain open; no driver or phase acceptance is complete.
 
-P7-nvme ([issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24)) has its [host-tested register, queue, Identify and PRP logic](P7-NVMe-Host-Logic.md) in `klib::nvme`. The kernel driver, QEMU initialization and the read, write, flush and persistence tests are not done.
+P7-nvme ([issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24)) has its [host-tested register, queue, Identify and PRP logic](P7-NVMe-Host-Logic.md) in `klib::nvme`. The shared 1 MiB DMA reservation with per-controller caps (`kernel::dma`, `klib::dma`) and the NVMe admission gate, which refuses every controller because firmware quiescence is unproven, are implemented and unbooted ([P7-DMA-Integration.md](P7-DMA-Integration.md)). Controller attachment, QEMU initialization and the read, write, flush and persistence tests are not done.
 
 P7-hid ([issue #26](https://github.com/AMisljenovic/templeos-rs/issues/26)) has host-tested boot-report decoding in `klib::hid` ([P7-HID-Host-Logic.md](P7-HID-Host-Logic.md)). Kernel transport, key repeat, LEDs and the USB-only desktop gate wait for the xHCI driver of issue #25; the task stays open.
 

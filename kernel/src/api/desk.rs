@@ -1403,7 +1403,8 @@ pub fn JobQue(
     aux2: i64,
 ) -> *mut CJob {
     // SAFETY: a read of a variable HolyC code may write.
-    if !(0..unsafe { (&raw const super::mp_cnt).read() }).contains(&target_cpu) {
+    // APs are parked without Seth tasks until #20. Keep remote jobs rejected.
+    if target_cpu != 0 || !(0..unsafe { (&raw const super::mp_cnt).read() }).contains(&target_cpu) {
         task::throw(u64::from_le_bytes(*b"MultCore"));
     }
     let job = super::ACAlloc(size_of::<CJob>() as i64).cast::<CJob>();

@@ -170,6 +170,20 @@ pub fn calloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     res
 }
 
+/// Fallible permanent startup allocation. Page alignment plus a whole-page size
+/// isolates AP stacks from JIT code (I37); no task exception on allocation failure.
+pub fn try_calloc(size: usize, alignment: usize) -> *mut u8 {
+    let hc = adam_heaps().1;
+    // SAFETY: Adam's data heap is live; startup runs on the BSP before task execution.
+    without_interrupts(|| unsafe {
+        let p = heap::malloc_aligned(size as i64, alignment as i64, hc, 0);
+        if !p.is_null() {
+            p.write_bytes(0, size);
+        }
+        p
+    })
+}
+
 /// `MAllocAligned` (`MAllocFree.HC:466`).
 pub fn malloc_aligned(size: i64, alignment: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     // SAFETY: as in `malloc`.

@@ -51,6 +51,46 @@ impl Hba {
             version: vs,
         })
     }
+
+    /// Additional AHCI checks on a BAR already decoded by pci::decode_bars.
+    /// Returns ABAR-relative offsets for one complete port bank, never a pointer
+    /// or permission to access MMIO. Call Hba::decode on copied registers first.
+    /// All PI-advertised banks must fit, even when selecting an earlier port.
+    pub fn port_registers(
+        &self,
+        abar: &crate::pci::Bar,
+        port: u8,
+    ) -> Result<core::ops::Range<u64>, Error> {
+        // AHCI 2.1.11: ABAR is BAR5, non-prefetchable, 32-bit memory. S64A
+        // describes DMA structures; it does not turn ABAR into a 64-bit BAR.
+        if abar.index != 5 || abar.kind != crate::pci::BarKind::Memory32 || abar.prefetchable {
+            return Err(Error::Unsupported);
+        }
+        if abar.base == 0
+            || abar.size == 0
+            || abar.base.checked_add(abar.size) != Some(abar.end)
+            || !abar.within(0..(1u64 << 32))
+        {
+            return Err(Error::Address);
+        }
+        // Bounds also protect against malformed, manually copied public fields.
+        if self.ports == 0
+            || !(1..=32).contains(&self.slots)
+            || port >= 32
+            || self.ports & (1u32 << port) == 0
+        {
+            return Err(Error::Invalid);
+        }
+        // AHCI 3/3.3: generic region 0..100h; port n at 100h+n*80h.
+        // PI may be sparse: popcount is NOT a register-span length.
+        let banks = 32 - self.ports.leading_zeros();
+        let required = 0x100 + u64::from(banks) * 0x80;
+        if required > abar.size {
+            return Err(Error::Address);
+        }
+        let start = 0x100 + u64::from(port) * 0x80;
+        Ok(start..start + 0x80)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +345,125 @@ mod tests {
             Err(Error::Unsupported)
         );
     }
+    fn abar(base: u32, probe: u32) -> crate::pci::Bar {
+        let mut original = [0; 6];
+        let mut masks = [0; 6];
+        original[5] = base;
+        masks[5] = probe;
+        crate::pci::decode_bars(crate::pci::Layout::Endpoint, &original, &masks)
+            .unwrap()
+            .remove(0)
+    }
+
+    #[test]
+    fn sparse_ports_and_command_slot_zero_fit_the_actual_bar() {
+        let bar = abar(0x4000, 0xffff_e000); // 8 KiB ABAR
+        for ncs in [0, 31] {
+            for address64 in [0, 1 << 31] {
+                let h = Hba::decode(address64 | (ncs << 8), 0, 1 << 31, 0x10301).unwrap();
+                assert_eq!(h.port_registers(&bar, 31), Ok(0x1080..0x1100));
+                assert_eq!(h.slots, ncs as u8 + 1); // slot 0 works with either limit
+                assert_eq!(h.port_registers(&bar, 0), Err(Error::Invalid));
+                let wide = crate::pci::Bar {
+                    kind: crate::pci::BarKind::Memory64,
+                    ..bar
+                };
+                assert_eq!(h.port_registers(&wide, 31), Err(Error::Unsupported));
+            }
+        }
+        let h = Hba::decode(1, 0, 1 | (1 << 31), 0x10301).unwrap();
+        let short = abar(0x4000, 0xffff_f000); // 4 KiB misses the high bank
+        assert_eq!(h.port_registers(&short, 0), Err(Error::Address));
+        assert_eq!(h.port_registers(&bar, 0), Ok(0x100..0x180));
+        assert_eq!(h.port_registers(&bar, 31), Ok(0x1080..0x1100));
+    }
+
+    #[test]
+    fn port_bank_extent_boundaries_and_unsupported_abar_forms() {
+        let small = abar(0x4000, 0xffff_fe00); // minimum power-of-two port-0 extent
+        let h = Hba::decode(0, 0, 1, 0x10000).unwrap();
+        assert_eq!(h.port_registers(&small, 0), Ok(0x100..0x180));
+        let four_k = abar(0x4000, 0xffff_f000);
+        let h29 = Hba::decode(0, 0, 1 << 29, 0x10301).unwrap();
+        assert_eq!(h29.port_registers(&four_k, 29), Ok(0xf80..0x1000));
+        let h30 = Hba::decode(0, 0, 1 << 30, 0x10301).unwrap();
+        assert_eq!(h30.port_registers(&four_k, 30), Err(Error::Address));
+        assert_eq!(
+            h.port_registers(&abar(0xffff_fe00, 0xffff_fe00), 0),
+            Ok(0x100..0x180)
+        );
+        for bad in [
+            crate::pci::Bar { index: 4, ..small },
+            crate::pci::Bar {
+                kind: crate::pci::BarKind::Io,
+                ..small
+            },
+            crate::pci::Bar {
+                kind: crate::pci::BarKind::Memory64,
+                ..small
+            },
+            crate::pci::Bar {
+                prefetchable: true,
+                ..small
+            },
+        ] {
+            assert_eq!(h.port_registers(&bad, 0), Err(Error::Unsupported));
+        }
+    }
+
+    #[test]
+    fn malformed_register_resources_are_refused_without_shift_or_address_overflow() {
+        let bar = abar(0x4000, 0xffff_fe00);
+        let h = Hba::decode(0, 0, 1, 0x10301).unwrap();
+        for bad in [
+            crate::pci::Bar {
+                base: 0,
+                size: 512,
+                end: 512,
+                ..bar
+            },
+            crate::pci::Bar {
+                size: 0,
+                end: bar.base,
+                ..bar
+            },
+            crate::pci::Bar {
+                end: bar.end - 1,
+                ..bar
+            },
+            crate::pci::Bar {
+                base: u64::MAX - 255,
+                size: 512,
+                end: 256,
+                ..bar
+            },
+            crate::pci::Bar {
+                base: 1u64 << 32,
+                end: (1u64 << 32) + 512,
+                ..bar
+            },
+            crate::pci::Bar {
+                size: 256,
+                end: bar.base + 256,
+                ..bar
+            },
+        ] {
+            assert_eq!(h.port_registers(&bad, 0), Err(Error::Address));
+        }
+        for port in [1, 31, 32, 255] {
+            assert_eq!(h.port_registers(&bar, port), Err(Error::Invalid));
+        }
+        for invalid in [
+            Hba { ports: 0, ..h },
+            Hba { slots: 0, ..h },
+            Hba { slots: 33, ..h },
+        ] {
+            assert_eq!(invalid.port_registers(&bar, 0), Err(Error::Invalid));
+        }
+        assert_eq!(Hba::decode(0, 0, 3, 0x10301), Err(Error::Invalid));
+        assert_eq!(Hba::decode(0, 0, 1, u32::MAX), Err(Error::Unsupported));
+    }
+
     #[test]
     fn golden_wire_command() {
         let c = build(

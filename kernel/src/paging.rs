@@ -2,9 +2,10 @@
 //! Original: `Kernel/Mem/PageTables.HC`.
 use crate::boot::BootInfo;
 use crate::log;
+use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use uefi::boot::MemoryType;
-use uefi::mem::memory_map::{MemoryMap, MemoryMapMut};
+use uefi::mem::memory_map::MemoryMap;
 use x86_64::PhysAddr;
 use x86_64::VirtAddr;
 use x86_64::instructions::{interrupts::without_interrupts, tlb};
@@ -21,6 +22,126 @@ static DIRECTORIES: AtomicU64 = AtomicU64::new(0);
 static TABLE_END: AtomicU64 = AtomicU64::new(0);
 static MAPPED_TOP: AtomicU64 = AtomicU64::new(0);
 static MMIO_LOCK: AtomicBool = AtomicBool::new(false);
+static AP_TABLE_USERS: AtomicBool = AtomicBool::new(false);
+
+/// No cache-type changes after an AP may have consumed the shared page tables.
+/// Parked APs do not provide a cache/TLB shootdown protocol; this seal is permanent.
+pub fn seal_mmio_for_aps() {
+    AP_TABLE_USERS.store(true, Ordering::Release);
+}
+
+// AP mode transition writes CR0/CR3/CR4 and EFER here, under the same owner as
+// BSP paging. The low-page GDT is temporary; cpu::init_secondary loads the final tables.
+global_asm!(include_str!("ap_trampoline.S"),
+    slot_size = const size_of::<crate::ap_startup::Slot>(),
+    pending = const crate::ap_startup::PENDING,
+    starting = const crate::ap_startup::STARTING,
+    state = const crate::ap_startup::STATE_OFFSET,
+    stack = const crate::ap_startup::STACK_OFFSET,
+);
+
+unsafe extern "C" {
+    static ap_trampoline_start: u8;
+    static ap_trampoline_end: u8;
+    static ap_trampoline_32: u8;
+    static ap_trampoline_64: u8;
+    static ap_trampoline_gdt: u8;
+    static ap_trampoline_gdt_base: u8;
+    static ap_trampoline_jump32: u8;
+    static ap_trampoline_jump64: u8;
+    static ap_trampoline_params: u8;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ApParams {
+    root: u64,
+    count: u64,
+    slots: u64,
+    entry: u64,
+    lapic: u64,
+    pat: u64,
+    has_pat: u64,
+}
+const _: () = assert!(size_of::<ApParams>() == 56);
+const _: () = assert!(core::mem::offset_of!(ApParams, pat) == 40);
+const _: () = assert!(core::mem::offset_of!(ApParams, has_pat) == 48);
+
+/// Build the immutable page before any IPI. Only a boot-reserved LOADER_DATA page
+/// may be passed. Kept forever so a timed-out AP can still arrive safely.
+pub fn prepare_ap_page(
+    page: u64,
+    top: u64,
+    slots: u64,
+    count: usize,
+    entry: u64,
+    lapic: u64,
+) -> Result<(), &'static str> {
+    let root = Cr3::read().0.start_address().as_u64();
+    let has_pat = core::arch::x86_64::__cpuid(1).edx & (1 << 16) != 0;
+    // SAFETY: CPUID gated the PAT MSR read. APs copy this while paging/caching
+    // are disabled, before they can use shared PAT-indexed page-table entries.
+    let pat = if has_pat {
+        unsafe { Msr::new(0x277).read() }
+    } else {
+        0
+    };
+    if !crate::ap_startup::low_page_valid(page)
+        || root > u32::MAX as u64
+        || count == 0
+        || count >= klib::hc::MP_PROCESSORS_NUM as usize
+        || entry >= top
+        || lapic >= top
+        || slots >= top
+    {
+        return Err("AP bootstrap address or count is unsupported");
+    }
+    let start = &raw const ap_trampoline_start as usize;
+    let size = (&raw const ap_trampoline_end as usize)
+        .checked_sub(start)
+        .filter(|&n| n <= 4096)
+        .ok_or("AP trampoline exceeds its page")?;
+    let offset = |symbol: *const u8| -> Result<usize, &'static str> {
+        (symbol as usize)
+            .checked_sub(start)
+            .filter(|&n| n < size)
+            .ok_or("AP trampoline offset is invalid")
+    };
+    let target32 = page + offset(&raw const ap_trampoline_32)? as u64;
+    let target64 = page + offset(&raw const ap_trampoline_64)? as u64;
+    let gdt = page + offset(&raw const ap_trampoline_gdt)? as u64;
+    let patches = [
+        (offset(&raw const ap_trampoline_gdt_base)?, gdt as u32),
+        (offset(&raw const ap_trampoline_jump32)?, target32 as u32),
+        (offset(&raw const ap_trampoline_jump64)?, target64 as u32),
+    ];
+    let params = offset(&raw const ap_trampoline_params)?;
+    if patches.iter().any(|(at, _)| at + 4 > size) || params + size_of::<ApParams>() > size {
+        return Err("AP trampoline patch overruns its image");
+    }
+    // SAFETY: the caller verified exclusive boot ownership of this identity-mapped
+    // page. The linker symbols bound the code, and each patch was checked above.
+    unsafe {
+        let dst = page as *mut u8;
+        dst.write_bytes(0, 4096);
+        core::ptr::copy_nonoverlapping(start as *const u8, dst, size);
+        for (at, value) in patches {
+            dst.add(at).cast::<u32>().write_unaligned(value);
+        }
+        dst.add(params)
+            .cast::<ApParams>()
+            .write_unaligned(ApParams {
+                root,
+                count: count as u64,
+                slots,
+                entry,
+                lapic,
+                pat,
+                has_pat: has_pat as u64,
+            });
+    }
+    Ok(())
+}
 
 /// Builds the tables and switches to them. Returns the end of the mapped space.
 ///
@@ -43,20 +164,8 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
         return Err("the firmware runs with 5-level paging");
     }
 
-    let mut base = None;
-    for i in 0..boot.map.len() {
-        if let Some(d) = boot.map.get_mut(i)
-            && d.ty == MemoryType::CONVENTIONAL
-            && d.phys_start >= 1 << 20
-            && d.page_count >= pages
-        {
-            base = Some(d.phys_start);
-            d.phys_start += pages * PAGE;
-            d.page_count -= pages;
-            break;
-        }
-    }
-    let base = base.ok_or("no free memory for the page tables")?;
+    let base =
+        crate::dma::carve(boot, pages, u64::MAX).ok_or("no free memory for the page tables")?;
 
     // SAFETY: the pages are conventional memory just removed from the map, so nothing else owns
     // them, and the firmware's tables, still active, identity-map them. Page aligned, so aligned for u64.
@@ -112,6 +221,9 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
 /// device/user may access the affected region during the cache transition.
 #[allow(dead_code)] // Called by the PCI owner when controller integration lands.
 pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8, &'static str> {
+    if AP_TABLE_USERS.load(Ordering::Acquire) {
+        return Err("MMIO cache changes are sealed while APs share the page tables");
+    }
     let top = MAPPED_TOP.load(Ordering::Acquire);
     let end = base.checked_add(size).ok_or("MMIO extent wraps")?;
     let lo = base & !(MB2 - 1);
@@ -123,8 +235,9 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
     let root = ROOT.load(Ordering::Relaxed);
     if overlaps(root, TABLE_END.load(Ordering::Relaxed))
         || overlaps(boot.fb.base, boot.fb.base + boot.fb.size)
+        || overlaps(crate::dma::range().0, crate::dma::range().1)
     {
-        return Err("MMIO page shares page tables or framebuffer");
+        return Err("MMIO page shares page tables, framebuffer or DMA pages");
     }
     let image = crate::mem::image();
     if overlaps(image.0, image.1) {
