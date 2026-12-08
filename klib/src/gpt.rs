@@ -113,7 +113,8 @@ fn protective(b: &[u8], last: u64) -> Result<bool, Error> {
     let (mut pmbr, mut others) = (None, 0);
     for r in b[446..510].as_chunks::<16>().0 {
         match r[4] {
-            0 => {}
+            // "The remaining Partition Records shall each be set to zeros."
+            0 if r.iter().all(|&x| x == 0) => {}
             0xEE if pmbr.is_none() => pmbr = Some(&r[..]),
             0xEE => return Err(Error::Corrupt),
             _ => others += 1,
@@ -121,7 +122,7 @@ fn protective(b: &[u8], last: u64) -> Result<bool, Error> {
     }
     let r = pmbr.ok_or(Error::NotGpt)?;
     if others != 0 {
-        return Err(Error::Unsupported); // a hybrid MBR
+        return Err(Error::Unsupported); // a hybrid MBR, or a nonzero unused record
     }
     if u32le(r, 8) != 1 {
         return Err(Error::Corrupt);
@@ -305,7 +306,8 @@ pub fn parse(
                 && (p.0.first, p.0.last) == (b.0.first, b.0.last)
                 && (p.0.count, p.0.size, p.0.array_crc) == (b.0.count, b.0.size, b.0.array_crc)
                 && p.0.alt == last
-                && b.0.alt == 1;
+                && b.0.alt == 1
+                && p.1 == b.1; // equal CRCs do not prove equal entries
             (p, stale || !same)
         }
         (Ok(p), Err(_)) => (p, true),
@@ -704,6 +706,10 @@ mod tests {
         assert_eq!(run(&img, 512).unwrap_err(), Error::Unsupported);
         img[446 + 16 + 4] = 0xEE;
         assert_eq!(run(&img, 512).unwrap_err(), Error::Corrupt);
+        // A type-zero record with other bytes set is not an unused record.
+        let mut img = ok512();
+        img[462 + 8] = 123;
+        assert_eq!(run(&img, 512).unwrap_err(), Error::Unsupported);
     }
 
     #[test]
@@ -773,6 +779,40 @@ mod tests {
         let mut img = ok512();
         set(&mut img, 512, &[true], 32, &2046u64.to_le_bytes());
         degraded(&img);
+    }
+
+    /// The reader fails past block `k` of an intact disk: arrays and the backup header
+    /// become unreadable while the geometry stays valid.
+    #[test]
+    fn g_trunc_read() {
+        let img = ok512();
+        for k in 0..=2048u64 {
+            let mut rd = reader(&img, 512);
+            let res = parse(512, 2047, |lba, buf: &mut [u8]| {
+                lba + (buf.len() / 512) as u64 <= k && rd(lba, buf)
+            });
+            match k {
+                0..34 => assert_eq!(res.unwrap_err(), Error::Io, "k={k}"),
+                34..2048 => assert!(res.unwrap().degraded, "k={k}"),
+                _ => assert!(!res.unwrap().degraded),
+            }
+        }
+    }
+
+    /// Backup entry 0 starts at 65, not 64; name bytes 58..62 are chosen so the array CRC
+    /// stays 0xC48EA280, so the copies agree on every header field.
+    #[test]
+    fn g_crc_collision() {
+        let mut img = ok512();
+        let at = 2015 * 512;
+        let crc = crc32(&[&img[at..at + 16384]]);
+        img[at + 32] = 65;
+        img[at + 58..at + 62].copy_from_slice(&[151, 166, 29, 231]);
+        assert_eq!(crc32(&[&img[at..at + 16384]]), crc);
+        assert_eq!(crc, 0xC48E_A280);
+        let g = run(&img, 512).unwrap();
+        assert!(g.degraded);
+        assert_eq!(g.parts[0].start, 64, "the primary copy is used");
     }
 
     #[test]

@@ -85,11 +85,11 @@ These match [P7-USB-Readiness.md](P7-USB-Readiness.md) and add no incompatible i
 
 ## Bounded GPT validation
 
-`klib/src/gpt.rs` (implemented, not yet registered; see "Host slice status") receives `L`, the device's last LBA `N` and block buffers read by the caller. It returns a bounded table of at most 128 used partitions, or an error. Validation never panics, never reads outside the given slices and uses checked arithmetic throughout. CRC-32 is the IEEE polynomial with reflected input and output, initial value and final XOR `0xFFFFFFFF`. Its check value for `"123456789"` is `0xCBF43926`, confirmed in this pass with Python 3.14.6 `zlib.crc32`.
+`klib/src/gpt.rs` (implemented; see "Host slice status") receives `L`, the device's last LBA `N` and block buffers read by the caller. It returns a bounded table of at most 128 used partitions, or an error. Validation never panics, never reads outside the given slices and uses checked arithmetic throughout. CRC-32 is the IEEE polynomial with reflected input and output, initial value and final XOR `0xFFFFFFFF`. Its check value for `"123456789"` is `0xCBF43926`, confirmed in this pass with Python 3.14.6 `zlib.crc32`.
 
 Order of checks:
 
-1. **Protective MBR (LBA 0)** — spec 5.2.3. Signature `0x55 0xAA` at bytes 510–511. Exactly one partition record has type `0xEE` and starts at LBA 1; normal size is `min(N, 0xFFFFFFFF)`. Recovery policy: a nonzero smaller size is accepted only as a stale protective size, forcing read-only `Degraded` status, and only if a complete GPT copy independently validates against the actual device bounds. A size exceeding the actual device extent (unless correctly saturated at `0xFFFFFFFF`) is rejected. Only a valid MBR with no `0xEE` record can enter the original MBR path. Once a protective record exists, missing headers or a wrong logical-block interpretation are corrupt/unsupported, never permission for MBR fallback. A hybrid MBR (`0xEE` plus other records) is rejected as `Unsupported` in the first slice.
+1. **Protective MBR (LBA 0)** — spec 5.2.3. Signature `0x55 0xAA` at bytes 510–511. Exactly one partition record has type `0xEE` and starts at LBA 1, and the other three records are entirely zero (a nonzero one is `Unsupported`); normal size is `min(N, 0xFFFFFFFF)`. Recovery policy: a nonzero smaller size is accepted only as a stale protective size, forcing read-only `Degraded` status, and only if a complete GPT copy independently validates against the actual device bounds. A size exceeding the actual device extent (unless correctly saturated at `0xFFFFFFFF`) is rejected. Only a valid MBR with no `0xEE` record can enter the original MBR path. Once a protective record exists, missing headers or a wrong logical-block interpretation are corrupt/unsupported, never permission for MBR fallback. A hybrid MBR (`0xEE` plus other records) is rejected as `Unsupported` in the first slice.
 2. **Header** — spec 5.3.2, checked on the primary at LBA 1 and on the backup at LBA `N`:
    * signature `EFI PART`; revision `0x00010000` (project policy: any other value is `Unsupported`);
    * `92 <= HeaderSize <= L`; `HeaderCRC32` over `HeaderSize` bytes with the CRC field taken as zero; the 4 reserved bytes at offset 20 are zero;
@@ -105,7 +105,7 @@ Order of checks:
 
 | Primary | Backup | Result |
 |---|---|---|
-| valid | valid, consistent | Mount. "Consistent" means the same disk GUID, usable range, entry count, entry size and entry-array CRC, with each header's `AlternateLBA` naming the other. |
+| valid | valid, consistent | Mount. "Consistent" means the same disk GUID, usable range, entry count, entry size and entry-array CRC, with each header's `AlternateLBA` naming the other, and identical parsed used entries (index, type GUID, unique GUID, range, attributes and name); equal CRCs alone do not suffice. |
 | valid | invalid, missing or inconsistent | Mount read-only, report `Degraded`, only if protective-MBR recovery policy and all actual-device bounds pass. A grown disk may qualify; truncation beyond an advertised usable range does not. |
 | invalid | valid | Mount read-only from the backup, report `Degraded`. The spec permits restoring the primary when platform policy allows. This slice's policy forbids automatic repair. |
 | invalid | invalid | `Corrupt`. Nothing is mounted. The MBR path is not tried, because the protective MBR claimed the disk. |
@@ -114,35 +114,56 @@ Order of checks:
 
 ### Specification evidence for the parser
 
-On 2026-12-08, every direct download of the specification returned an HTTP 403 browser challenge. The URLs tried were the 2.10, 2.10 Errata A and 2.11 HTML chapter 5 pages, the 2.10, 2.10 A and 2.11 PDFs on uefi.org, and a web.archive.org copy. The clauses below were read only as search-index excerpts of the official 2.10 chapter 5 page (`uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html`). They support only the text those excerpts showed. Full verification of the specification is **not** complete.
+Direct downloads from uefi.org still return an HTTP 403 browser challenge. The URLs tried were the 2.10, 2.10 Errata A and 2.11 HTML chapter 5 pages, their `_sources` text, the specifications index, and the 2.10, 2.10 A and 2.11 PDFs. The full text of 2.10 chapter 5 was instead read from the Internet Archive's copy of the official page: `https://web.archive.org/web/20260918003715/https://uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html`, retrieved 2026-12-08, 63,586 bytes of HTML, SHA-256 `462007ddbbb7ab7dd246ff375439b3ed4ad5bbf22417083731efda0aea825a57`. This is an archive of the official page, not a retrieval from uefi.org. Whether it satisfies the parser's merge gate for the full specification text is the reviewer's decision. This document does not claim full conformance.
 
-Seen in excerpts, with the parser matching them:
-* Protective MBR record: OSType `0xEE`; StartingLBA 1; SizeInLBA "set to the size of the disk minus one", or `0xFFFFFFFF` if that does not fit; the remaining records "shall each be set to zeros"; signature `0xAA55` at offset 510.
-* Header: signature `EFI PART`; revision `0x00010000`; `92 <= HeaderSize <=` the logical block size; the CRC is taken over HeaderSize bytes with its own field zeroed; the reserved field at offset 20 must be zero; field offsets 24 to 88.
-* `SizeOfPartitionEntry` is 128 × 2^n. The array CRC covers `NumberOfPartitionEntries × SizeOfPartitionEntry` bytes; slack in the last block is not covered.
-* At least 16,384 bytes are reserved for the array. The primary array lies after the primary header and ends before FirstUsableLBA. The backup array lies after LastUsableLBA and ends before the backup header. FirstUsableLBA is at least 34 at 512 bytes and at least 6 at 4096.
-* Validity test: signature, header CRC, MyLBA, array CRC, then AlternateLBA for the primary. If the primary is corrupt, check the last LBA. If both are corrupt, the device has no valid GPT.
-* Entries: a zero PartitionTypeGUID means unused. UniquePartitionGUID is unique for each entry. Each partition lies inside the usable range and does not overlap any other.
+The parser was checked clause by clause against that text:
+* **5.2.3, protective MBR:**
+  * The partition record has OSType `0xEE`, StartingLBA 1, and SizeInLBA "set to the size of the disk minus one", or `0xFFFFFFFF` when that does not fit.
+  * "The remaining Partition Records shall each be set to zeros." The parser now requires each non-`0xEE` record to be entirely zero. A nonzero one is reported as `Unsupported`, the same as a hybrid MBR.
+  * The signature is `0xAA55` at offset 510.
+* **5.3.2, header:**
+  * The signature is `EFI PART` and the revision is `0x00010000`.
+  * `92 <= HeaderSize <=` the logical block size.
+  * The header CRC is taken over HeaderSize bytes with its own field zeroed.
+  * The reserved field at offset 20 "must be zero".
+  * The fields lie at offsets 24 to 88.
+  * `SizeOfPartitionEntry` is 128 × 2^n.
+  * The array CRC covers `NumberOfPartitionEntries × SizeOfPartitionEntry` bytes. Slack in the array's last block is not covered.
+* **5.3.1 and 5.3.2, layout and validity:**
+  * The primary header is at LBA 1 and the backup header at the last LBA.
+  * The primary array lies "after the primary GPT Header and end[s] before the First Usable LBA". The backup array lies "after the Last Usable LBA and end[s] before the backup GPT Header". The spec does not require the backup array to end exactly at the block before the header. The parser accepts any placement inside those bounds, which settles the previously open question.
+  * At least 16,384 bytes are reserved for the array. FirstUsableLBA is at least 34 with 512-byte blocks and at least 6 with 4096-byte blocks.
+  * The validity test is: signature, header CRC, MyLBA, array CRC, then AlternateLBA for the primary. If the primary is corrupt, check the last LBA. If both copies are corrupt, the device has no valid GPT.
+* **5.3.3, entries:**
+  * A zero PartitionTypeGUID "defines that this partition entry is not being used".
+  * UniquePartitionGUID is unique for every entry.
+  * Partitions lie inside the usable range, are inclusive of StartingLBA and EndingLBA, and do not overlap.
 
-Project policy, not specification text:
-* Hybrid MBR rejection.
-* Stale protective size accepted as degraded.
-* Arrays declared under 16,384 bytes rejected. The excerpt says that space must be *reserved*, not that the declared array must be that large.
-* The entry-size, entry-count and array limits, and the 128-used-entry limit.
-* The required equality of fields between the two copies.
-* Accepting a partition name with no terminator. The excerpt calls the name null-terminated.
-* Not checking that header bytes from 92 up to the block size are zero. The excerpt says "must be zero", but its validity test does not list that check.
+Inconsistency within the specification itself: section 5.3.1 also says an entry is unused "if all the fields of a GUID Partition Entry are zero". The parser follows the field definition in Table 5.6, a zero PartitionTypeGUID, and so does EDK2 `UefiGpt.h`. An entry with a zero type GUID and other nonzero fields is treated as unused.
 
-Unresolved conflict: one excerpt also says an entry is unused "if all the fields … are zero". The parser follows the PartitionTypeGUID wording. Its excerpt and EDK2 `UefiGpt.h` agree. Not verified in any form: whether the spec allows a backup array that does not end exactly at the block before the backup header. The parser allows any placement between LastUsableLBA and the header.
+Project policy, or a departure from text that the spec addresses to writers:
+* Recovery and repair:
+  * The specification says software "must restore" the bad copy when the other is valid. This slice never writes. It reports `degraded` and leaves repair to a future tool.
+  * Hybrid MBRs are rejected.
+  * A stale protective-MBR size is accepted, with the disk reported as degraded.
+* Arrays and limits:
+  * A declared array smaller than 16,384 bytes is rejected. The specification requires that space to be reserved; it does not say the declared array must be that large.
+  * The entry-size, entry-count and total-array limits, and the limit of 128 used entries, are project limits.
+* Agreement between the two copies: the copies must have equal header fields and equal parsed used entries (type, unique GUID, range, attributes and name). Matching CRCs are not taken as proof that the entries match.
+* Fields the specification says "must be zero" or "Set to zero", which the parser does not check, because the validity test does not list them and writers in the field set some of them:
+  * the protective MBR's disk signature and the bytes at offsets 440–445;
+  * the rest of LBA 0;
+  * header bytes from 92 up to the block size;
+  * entry bytes from 128 up to the entry size.
+* A partition name without a terminator is accepted, although the specification calls the name null-terminated.
 
 ### Host slice status
 
-`klib/src/gpt.rs` implements this section as `gpt::parse(l, last, read)` together with `gpt::crc32`. It has 38 in-module tests, named after the fixture IDs with `-` written as `_`. G-redsea is not among them: it needs the `klib::dsk` drive integration. The module is not yet registered in `klib/src/lib.rs`, which the coordinator owns. Until it is, the evidence comes from a scratch crate that includes the unchanged file:
-* `cargo test`: 38 passed.
-* `cargo clippy --all-targets -- -D warnings`: clean.
-* `cargo build --target x86_64-unknown-uefi`: built.
-* `rustfmt --edition 2024 --check`: clean.
-* A mutation pass that disabled 22 checks one at a time: the targeted test failed for every one.
+`klib/src/gpt.rs` implements this section as `gpt::parse(l, last, read)` and `gpt::crc32`. It is registered in `klib/src/lib.rs`. It has 40 tests inside the module, named after the fixture IDs with `-` written as `_`. Two of them do not correspond to a fixture ID above:
+* `g_trunc_read`: the disk geometry stays valid, but the reader fails past block k, for every k. When the primary array is unreadable the result is `Io`. When the primary is readable and the backup is not, the disk is degraded.
+* `g_crc_collision`: the backup entry 0 changes while the array CRC stays `0xC48EA280`. The result is degraded, and the primary copy is used.
+
+G-redsea is not yet a test: it needs the `klib::dsk` drive integration. Evidence on the real crate is in the pull request for this slice.
 
 ## Fixtures
 
@@ -197,7 +218,7 @@ py -I tools/scripts/test_kernel_ref.py
 py -I tools/scripts/test_kernel_diff.py
 ```
 
-**Valid once `pub mod gpt;` is registered in `klib/src/lib.rs`** (the tests exist; see "Host slice status"):
+**Valid now** (the module is registered; see "Host slice status"):
 
 ```powershell
 cargo test -p klib gpt:: -- --nocapture
@@ -248,8 +269,8 @@ Every run records the source SHA and dirty diff, the exact argv, firmware, ESP a
 
 ## Remaining implementation gates
 
-1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Confirm the GPT rules marked "spec" against the UEFI 2.10 text.
+1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Decide whether the archived full text of chapter 5 (see "Specification evidence for the parser") satisfies the specification-text gate before the parser merges. Otherwise, check it again against a direct copy from uefi.org.
 2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
 3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
-4. Register `klib/src/gpt.rs` (implemented with CRC-32 and its host fixtures) and run it under the workspace gates. Add the memory-backed block-layer tests and G-redsea. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
+4. `klib/src/gpt.rs` is registered and passes its host fixtures. Add the memory-backed block-layer tests and G-redsea. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
 5. Implement NVMe, then AHCI, against this contract. Record the integration evidence above and the repository gates. Keep #22 open until then. Installation, partition writing and NVMe boot remain separate phase-7 work.
