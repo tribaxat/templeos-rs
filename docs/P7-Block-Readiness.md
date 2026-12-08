@@ -1,6 +1,6 @@
 # P7-block: block-device and GPT readiness contract
 
-This is the proposed implementation contract for [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22), based on `782c9b4` (`origin/main` when this pass started). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that AHCI and NVMe consumers will need. It does not implement a driver, change the HolyC boundary, or complete phase 7. The GPT parser exists as an unregistered host module; nothing has been booted.
+This is the proposed implementation contract for [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22), based on `782c9b4` (`origin/main` when this pass started). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that AHCI and NVMe consumers will need. It does not implement a driver, change the HolyC boundary, or complete phase 7. The GPT parser and a read-only block layer exist as registered host modules (`klib::gpt`, `klib::blk`); nothing has been booted.
 
 ## Evidence and scope
 
@@ -139,7 +139,7 @@ The parser was checked clause by clause against that text:
   * UniquePartitionGUID is unique for every entry.
   * Partitions lie inside the usable range, are inclusive of StartingLBA and EndingLBA, and do not overlap.
 
-Inconsistency within the specification itself: section 5.3.1 also says an entry is unused "if all the fields of a GUID Partition Entry are zero". The parser follows the field definition in Table 5.6, a zero PartitionTypeGUID, and so does EDK2 `UefiGpt.h`. An entry with a zero type GUID and other nonzero fields is treated as unused.
+Unused entries: section 5.3.1 says an entry whose fields are all zero is not in use. Table 5.6 says a zero PartitionTypeGUID defines an entry that is not used. An all-zero entry meets both. The parser tests the type GUID, as EDK2 `UefiGpt.h` does, so an entry with a zero type GUID and other nonzero fields is also unused.
 
 Project policy, or a departure from text that the spec addresses to writers:
 * Recovery and repair:
@@ -163,7 +163,26 @@ Project policy, or a departure from text that the spec addresses to writers:
 * `g_trunc_read`: the disk geometry stays valid, but the reader fails past block k, for every k. When the primary array is unreadable the result is `Io`. When the primary is readable and the backup is not, the disk is degraded.
 * `g_crc_collision`: the backup entry 0 changes while the array CRC stays `0xC48EA280`. The result is degraded, and the primary copy is used.
 
-G-redsea is not yet a test: it needs the `klib::dsk` drive integration. Evidence on the real crate is in the pull request for this slice.
+`klib/src/blk.rs` is the read-only part of the block contract:
+* `Dev { blk_size, blocks, read_only }` and `Dev::check(lba, count, len, write)`. The check rejects a range past the device or an overflowing range (`OutOfRange`), a buffer smaller than `count × blk_size`, and a write to a read-only device (`ReadOnly`).
+* `read_mem` reads whole blocks from a memory image. It is used for the RAM disk and for the fixtures.
+* `blk::drives(dev, read)` turns a GPT disk's used partitions into compatibility drives. Each drive carries `offset` and `size` in 512-byte sectors, as `CDrv.drv_offset` and `CDrv.size` would hold them. The reader is reached only through `Dev::check`. Only 512-byte devices are accepted; any other block size is `Unsupported`.
+* A partition counts as RedSea only if all of the following hold. Otherwise it is `Fs::Unknown` and is not mounted.
+  * Its boot block carries `0x88` and `0xAA55`.
+  * The boot block's `drv_offset` equals the partition start. RedSea cluster numbers are absolute sectors (`Clus2Blk`), so the file system must have been formatted in place.
+  * `1 <= sects <=` the partition length.
+  * `1 <= bitmap_sects < sects`.
+  * The root cluster lies in the data area.
+* Every drive of a degraded table, or of a read-only device, has `read_only` set. The integration layer must enforce this flag below `BDF_READ_ONLY_OVERRIDE`.
+
+G-redsea runs end to end as `gpt_redsea_partition` in `klib/tests/dsk.rs`. The steps are:
+1. `BlkDevInit` formats RedSea at block 2048 of a device that ends at block 6143, and the files of the small tree are written there.
+2. The test writes a GPT around those blocks. It uses its own encoder, separate from `klib::gpt`'s test builder.
+3. `blk::drives` finds partition 2 as RedSea at offset 2048, with 4096 sectors, writable.
+4. `klib::dsk` mounts the drive at that offset and reads every file back.
+5. `redsea_extract.py` reads the same bytes after the protective record is replaced by an MBR record of type `0x88`. It finds the same tree.
+
+Hazard for the integration slice: `BlkDevInit` sets `dv->size` to the end of the device and **formats** the drive when `RedSeaValidate` fails (`klib::dsk::blk_dev_init`, as in `Kernel/BlkDev/DskBlkDev.HC:45-50`). A GPT drive must not be mounted through that path. Use a drive's `size` from `blk::drives`, mount only `Fs::RedSea` drives, and never format automatically, or the backup table and other partitions can be overwritten.
 
 ## Fixtures
 
@@ -218,18 +237,16 @@ py -I tools/scripts/test_kernel_ref.py
 py -I tools/scripts/test_kernel_diff.py
 ```
 
-**Valid now** (the module is registered; see "Host slice status"):
+**Valid now** (the modules are registered; see "Host slice status"):
 
 ```powershell
 cargo test -p klib gpt:: -- --nocapture
 cargo test -p klib gpt:: -- --list
+cargo test -p klib --lib blk::
+cargo test -p klib --test dsk gpt_redsea_partition
 ```
 
-**Proposed, not yet valid** (the block-layer tests do not exist):
-
-```powershell
-cargo test -p klib dsk:: -- --nocapture
-```
+**Proposed, not yet valid**: tests of the write and flush path, the error-to-`Throw` mapping and the `BlkWrite` write-then-flush order. These need the device enum that the hardware slice adds.
 
 A filtered run counts as coverage only if `--list` shows every fixture ID of the table above as a test name; zero matched tests is a failure.
 
@@ -272,5 +289,5 @@ Every run records the source SHA and dirty diff, the exact argv, firmware, ESP a
 1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Decide whether the archived full text of chapter 5 (see "Specification evidence for the parser") satisfies the specification-text gate before the parser merges. Otherwise, check it again against a direct copy from uefi.org.
 2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
 3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
-4. `klib/src/gpt.rs` is registered and passes its host fixtures. Add the memory-backed block-layer tests and G-redsea. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
+4. `klib::gpt`, `klib::blk` and G-redsea pass on the host. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
 5. Implement NVMe, then AHCI, against this contract. Record the integration evidence above and the repository gates. Keep #22 open until then. Installation, partition writing and NVMe boot remain separate phase-7 work.

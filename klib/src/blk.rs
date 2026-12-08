@@ -58,7 +58,7 @@ impl Dev {
 
 /// Reads whole blocks from a memory image into `buf`: the RAM disk, and host fixtures.
 pub fn read_mem(dev: &Dev, img: &[u8], lba: u64, buf: &mut [u8]) -> Result<(), Error> {
-    if dev.blk_size == 0 || buf.len() % dev.blk_size != 0 {
+    if dev.blk_size == 0 || !buf.len().is_multiple_of(dev.blk_size) {
         return Err(Error::OutOfRange);
     }
     let n = dev.check(lba, (buf.len() / dev.blk_size) as u64, buf.len(), false)?;
@@ -107,7 +107,9 @@ pub fn drives(
     let last = dev.blocks.checked_sub(1).ok_or(Error::OutOfRange)?;
     let mut read = |lba: u64, buf: &mut [u8]| {
         let count = (buf.len() / SECTOR) as u64;
-        buf.len() % SECTOR == 0 && dev.check(lba, count, buf.len(), false).is_ok() && read(lba, buf)
+        buf.len().is_multiple_of(SECTOR)
+            && dev.check(lba, count, buf.len(), false).is_ok()
+            && read(lba, buf)
     };
     let g = gpt::parse(SECTOR, last, &mut read).map_err(Error::Gpt)?;
     let mut out = Vec::new();
@@ -143,8 +145,9 @@ fn i64le(b: &[u8], at: usize) -> i64 {
 }
 
 /// A RedSea boot block (`CRedSeaBoot`, Kernel/KernelA.HH:2335) the partition can mount.
-/// Cluster numbers are absolute sectors (`Clus2Blk`), so the file system must have been
-/// formatted at this offset (`RedSeaFmt` stores it in `drv_offset`) and must end inside
+/// Cluster numbers are absolute sectors (`Clus2Blk`, Kernel/BlkDev/DskClus.HC:31), so the
+/// file system must have been formatted at this offset (`RedSeaFmt` stores it in
+/// `drv_offset`, Kernel/BlkDev/FileSysRedSea.HC:108) and must end inside
 /// the partition: the drive code checks its size only against the whole device.
 fn redsea(b: &[u8], offset: i64, size: i64) -> bool {
     let (drv_offset, sects, root, bitmap) = (i64le(b, 8), i64le(b, 16), i64le(b, 24), i64le(b, 32));
