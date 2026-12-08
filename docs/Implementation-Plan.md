@@ -139,6 +139,8 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has a [host-only command and polling model](P7-AHCI-Host.md) in `klib::ahci`, using the merged block range/read-only contract. PCI/MMIO/DMA integration, controller discovery, durable disk I/O and disposable-image reboot validation remain unimplemented; this preparation does not complete the AHCI driver or phase 7.
 
+P7-audio ([issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27)) has host-tested protocol and bounded PCM helpers in `klib::hda`. The [host slice and integration checkpoint](P7-Audio-Host.md) separate this preparation from controller/codec initialization, DMA playback, clean stop and audio capture acceptance, which remain unimplemented.
+
 P7-usb ([issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25)) has a proposed [USB readiness contract and fixture](P7-USB-Readiness.md). The prerequisite review, harness coordination and implementation gates remain open; no driver or phase acceptance is complete.
 
 P7-nvme ([issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24)) has its [host-tested register, queue, Identify and PRP logic](P7-NVMe-Host-Logic.md) in `klib::nvme`. The kernel driver, QEMU initialization and the read, write, flush and persistence tests are not done.
