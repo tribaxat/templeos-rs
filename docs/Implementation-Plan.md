@@ -142,6 +142,8 @@ P7-usb ([issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25)) has 
 
 P7-nvme ([issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24)) has its [host-tested register, queue, Identify and PRP logic](P7-NVMe-Host-Logic.md) in `klib::nvme`. The kernel driver, QEMU initialization and the read, write, flush and persistence tests are not done.
 
+P7-hid ([issue #26](https://github.com/AMisljenovic/templeos-rs/issues/26)) has host-tested boot-report decoding in `klib::hid` ([P7-HID-Host-Logic.md](P7-HID-Host-Logic.md)). Kernel transport, key repeat, LEDs and the USB-only desktop gate wait for the xHCI driver of issue #25; the task stays open.
+
 | Phase | Work | Done when |
 |---|---|---|
 | 6 Multicore | Start cores listed in the MADT, Seth tasks, multicore jobs, tick forwarding | `Demo/MultiCore/*` run |
