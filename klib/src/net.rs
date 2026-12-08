@@ -457,8 +457,8 @@ pub fn dns_query(id: u16, name: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(p)
 }
 
-/// Decodes the name at `i` into `out` (lower case, dotted) and returns the offset after
-/// it. Pointers must point backwards and jump at most `DNS_MAX_JUMPS` times.
+/// Decodes the name at `i` into `out` as lower-case length-prefixed labels without the
+/// root label, so label boundaries survive, and returns the offset after it. Pointers must point backwards and jump at most `DNS_MAX_JUMPS` times.
 fn dns_name(m: &[u8], mut i: usize, out: &mut Vec<u8>) -> Result<usize, Error> {
     out.clear();
     let (mut end, mut jumps, mut wire) = (None, 0, 1);
@@ -482,9 +482,7 @@ fn dns_name(m: &[u8], mut i: usize, out: &mut Vec<u8>) -> Result<usize, Error> {
                 if wire > DNS_MAX_WIRE {
                     return Err(Error::TooLong);
                 }
-                if !out.is_empty() {
-                    out.push(b'.');
-                }
+                out.push(l);
                 out.extend(label.iter().map(u8::to_ascii_lowercase));
                 i += 1 + label.len();
             }
@@ -493,8 +491,9 @@ fn dns_name(m: &[u8], mut i: usize, out: &mut Vec<u8>) -> Result<usize, Error> {
     }
 }
 
-/// The A records of a response to `dns_query(id, name)`. CNAME records are skipped, not
-/// followed; the first `DNS_MAX_ADDRS` A records are returned whatever their owner name.
+/// The A records owned by `name` in a response to `dns_query(id, name)` (RFC 1035 7.3).
+/// Records of other owners, including CNAME targets, are skipped, not followed; at most
+/// `DNS_MAX_ADDRS` are returned.
 pub fn dns_parse(m: &[u8], id: u16, name: &[u8]) -> Result<Vec<Ip>, Error> {
     if m.len() < 12 {
         return Err(Error::Truncated);
@@ -504,10 +503,11 @@ pub fn dns_parse(m: &[u8], id: u16, name: &[u8]) -> Result<Vec<Ip>, Error> {
         return Err(Error::Invalid);
     }
     // The question is matched before TC or RCODE count (RFC 5452 9.1).
+    let q = dns_query(id, name)?;
+    let want = q[12..q.len() - 5].to_ascii_lowercase();
     let mut buf = Vec::new();
     let mut i = dns_name(m, 12, &mut buf)?;
-    let want = name.strip_suffix(b".").unwrap_or(name);
-    if !buf.eq_ignore_ascii_case(want) {
+    if buf != want {
         return Err(Error::Invalid);
     }
     if m.get(i..i + 4) != Some(&[0, 1, 0, 1]) {
@@ -538,7 +538,7 @@ pub fn dns_parse(m: &[u8], id: u16, name: &[u8]) -> Result<Vec<Ip>, Error> {
             if len != 4 {
                 return Err(Error::Invalid);
             }
-            if addrs.len() < DNS_MAX_ADDRS {
+            if buf == want && addrs.len() < DNS_MAX_ADDRS {
                 addrs.push(arr(data, 0));
             }
         }
@@ -889,8 +889,9 @@ impl Tcp {
             self.rx.extend_from_slice(&data[..take]);
             self.rcv_nxt = self.rcv_nxt.wrapping_add(take as u32);
         }
-        self.ack_now |= !data.is_empty();
-        if h.flags & FIN != 0 && take == data.len() {
+        // RFC 9293 3.10.7.4: the FIN is past the right edge unless one more slot is free.
+        self.ack_now |= len > 0;
+        if h.flags & FIN != 0 && take == data.len() && self.rx.len() < TCP_BUF {
             self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
             self.ack_now = true;
             self.state = match self.state {
@@ -1328,6 +1329,41 @@ mod tests {
     }
 
     #[test]
+    fn dns_owner_and_label_boundaries() {
+        let parse = |m: &[u8]| dns_parse(m, 7, b"example.com");
+        // The only answer belongs to another name.
+        let other = &dns_query(7, b"unrelated.org").unwrap()[12..];
+        let mut rr = other.to_vec();
+        rr.extend_from_slice(&[0, 0, 0, 60, 0, 4, 6, 6, 6, 6]);
+        assert_eq!(parse(&dns_reply(0x8180, 1, &rr)), Err(Error::NotFound));
+        // Mixed: only the owner's address is kept, matched case-insensitively per label.
+        let mut mixed = rr.clone();
+        mixed.extend_from_slice(b"\x07ExAmPlE\x03COM\x00");
+        mixed.extend_from_slice(&A_RR[2..]);
+        assert_eq!(
+            parse(&dns_reply(0x8180, 2, &mixed)),
+            Ok(vec![[93, 184, 216, 34]])
+        );
+        // One 11-byte label "example.com" is not the two labels example and com.
+        let mut one = dns_reply(0x8183, 0, &[]);
+        one.truncate(12);
+        one.extend_from_slice(b"\x0bexample.com\x00\x00\x01\x00\x01");
+        assert_eq!(parse(&one), Err(Error::Invalid));
+        let mut ans = dns_reply(0x8180, 1, &[]);
+        ans.extend_from_slice(b"\x0bexample.com\x00");
+        ans.extend_from_slice(&A_RR[2..]);
+        assert_eq!(parse(&ans), Err(Error::NotFound));
+        // A suffix or prefix of the name is another name too.
+        let mut com = b"\x03com\x00".to_vec();
+        com.extend_from_slice(&A_RR[2..]);
+        assert_eq!(parse(&dns_reply(0x8180, 1, &com)), Err(Error::NotFound));
+        assert_eq!(
+            dns_parse(&dns_reply(0x8180, 1, &A_RR), 7, b"example"),
+            Err(Error::Invalid)
+        );
+    }
+
+    #[test]
     fn dns_malformed() {
         let parse = |m: &[u8]| dns_parse(m, 7, b"example.com");
         assert_eq!(
@@ -1565,6 +1601,50 @@ mod tests {
         assert_eq!(t.state, State::Established);
         let (h, _) = out(&mut t, 30).unwrap();
         assert_eq!((h.ack, h.window), (seq + 2, 0));
+    }
+
+    #[test]
+    fn tcp_fin_needs_receive_window() {
+        let mut t = open();
+        let mut seq = 5001;
+        for _ in 0..TCP_BUF / 1024 {
+            send(&mut t, peer(seq, 1001, ACK, 4096, &[1; 1024]), 20);
+            seq += 1024;
+        }
+        out(&mut t, 20).unwrap();
+        // FIN only, zero window: refused and answered with the current ACK.
+        send(&mut t, peer(seq, 1001, FIN | ACK, 4096, &[]), 30);
+        let (h, _) = out(&mut t, 30).unwrap();
+        assert_eq!((t.state, h.ack, h.window), (State::Established, seq, 0));
+        // A RST at the next expected sequence number still counts at zero window.
+        let mut r = open();
+        for k in 0..TCP_BUF as u32 / 1024 {
+            send(
+                &mut r,
+                peer(5001 + k * 1024, 1001, ACK, 4096, &[1; 1024]),
+                20,
+            );
+        }
+        send(&mut r, peer(seq, 0, RST, 0, &[]), 30);
+        assert_eq!(r.error, Some(Error::Reset));
+        t.read(&mut [0; 1]);
+        send(&mut t, peer(seq, 1001, FIN | ACK, 4096, &[]), 40);
+        assert_eq!(
+            (t.state, out(&mut t, 40).unwrap().0.ack),
+            (State::CloseWait, seq + 1)
+        );
+        // Overlap whose new byte fills the last slot: the byte is taken, the FIN is not.
+        let mut t = open();
+        let mut seq = 5001;
+        for _ in 0..7 {
+            send(&mut t, peer(seq, 1001, ACK, 4096, &[1; 1024]), 20);
+            seq += 1024;
+        }
+        send(&mut t, peer(seq, 1001, ACK, 4096, &[1; 1023]), 20);
+        seq += 1023;
+        send(&mut t, peer(seq - 1, 1001, FIN | ACK, 4096, &[1, 2]), 30);
+        let (h, _) = out(&mut t, 30).unwrap();
+        assert_eq!((t.state, h.ack, h.window), (State::Established, seq + 1, 0));
     }
 
     #[test]
