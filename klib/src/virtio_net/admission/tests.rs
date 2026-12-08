@@ -171,12 +171,12 @@ fn copied_snapshot_and_identity_rejections() {
 
 #[test]
 fn bounded_links_loops_truncation_and_overlap() {
-    for pointer in [1, 0x3c, 0x41, 0xfd, 0xff] {
+    for pointer in [4, 0x3c, 0x3f] {
         let mut f = Fixture::new();
         f.config[0x34] = pointer;
         assert_eq!(f.admit(), Err(Error::Invalid));
     }
-    for (at, next) in [(0x40, 0x40), (0x74, 0x40), (0x64, 0x50), (0x74, 0xff)] {
+    for (at, next) in [(0x40, 0x43), (0x74, 0x40), (0x64, 0x53), (0x74, 0x3f)] {
         let mut f = Fixture::new();
         f.config[at + 1] = next;
         assert_eq!(f.admit(), Err(Error::Invalid));
@@ -209,6 +209,20 @@ fn bounded_links_loops_truncation_and_overlap() {
     f.config[0xf0..].copy_from_slice(&device); // Last possible 16-byte capability.
     f.config[0x65] = 0xf0;
     assert!(f.admit().is_ok());
+}
+
+#[test]
+fn capability_pointer_reserved_low_bits_are_ignored() {
+    for bits in 0..4 {
+        let mut f = Fixture::new();
+        f.config[0x34] |= bits;
+        for at in [0x40, 0x50, 0x64, 0x74] {
+            f.config[at + 1] |= bits; // Includes a masked null at the end.
+        }
+        assert!(f.admit().is_ok());
+        f.config[0x34] = bits;
+        assert_eq!(f.admit(), Err(Error::Unsupported));
+    }
 }
 
 #[test]

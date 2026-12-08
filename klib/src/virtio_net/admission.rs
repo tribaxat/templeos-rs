@@ -106,27 +106,21 @@ pub fn admit(
 
     let mut regions = [None; 4];
     let mut multiplier = 0;
-    let mut next = config[0x34] as usize;
-    let mut visited = 0u64;
+    let mut next = (config[0x34] & 0xfc) as usize;
     let mut occupied = [false; 256];
     while next != 0 {
-        if !(0x40..=0xfc).contains(&next) || !next.is_multiple_of(4) {
+        if !(0x40..=0xfc).contains(&next) {
             return Err(Error::Invalid);
         }
-        let bit = 1u64 << ((next - 0x40) / 4);
-        if visited & bit != 0 {
-            return Err(Error::Invalid);
-        }
-        visited |= bit; // At most 48 conventional capability nodes, with no retries.
         let vendor = config[next] == 9;
         let length = if vendor { config[next + 2] as usize } else { 2 };
         let end = next.checked_add(length).ok_or(Error::Invalid)?;
         if (vendor && length < 4) || end > 256 || occupied[next..end].iter().any(|&v| v) {
             return Err(Error::Invalid);
         }
-        occupied[next..end].fill(true);
+        occupied[next..end].fill(true); // Also detects cycles: at most 48 aligned headers.
         let cap = &config[next..end];
-        next = config[next + 1] as usize;
+        next = (config[next + 1] & 0xfc) as usize;
         if !vendor || !(1..=4).contains(&cap[3]) {
             continue;
         }
@@ -150,7 +144,6 @@ pub fn admit(
                 // Offering NOTIFICATION_DATA imposes stronger capability bounds,
                 // even though the accepted host subset never negotiates it.
                 if r.offset % notify_width != 0
-                    || r.length < notify_width
                     || (multiplier != 0
                         && (!multiplier.is_power_of_two()
                             || u64::from(multiplier) % notify_width != 0))
