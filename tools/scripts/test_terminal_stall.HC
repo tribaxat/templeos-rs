@@ -303,22 +303,28 @@ U0 TermLight()
 	break;
     TsPost(t,MSG_MS_R_DOWN_UP,0,0,"rclick");
     TsLog("ts mark spline\n");
-    TsPost(t,MSG_KEY_DOWN_UP,'4',0,"key4");
-    TsPost(t,MSG_KEY_DOWN_UP,'\n',0,"enter");
+    TsPost(t,MSG_KEY_DOWN_UP,'4',0,"key4"); //OSTestSuite.HC:680-688
+    TsPost(t,MSG_MS_L_DOWN_UP,320,190,"fill");
+    TsLog("ts mark fill\n");
+    TsPost(t,MSG_KEY_DOWN_UP,'5',0,"key5");
+    TsPost(t,MSG_MS_L_DOWN,460,280,"raydown");
+    TsPost(t,MSG_MS_L_UP,500,220,"rayup");
+    TsLog("ts mark ray\n");
+    Sleep(1500);
     TsPost(t,MSG_KEY_DOWN_UP,CH_ESC,0,"esc");
     TsLog("ts mark esc\n");
   }
-  Sleep(750);
   TsEnd(1,t);
   TsLog("ts end cycles=1 fails=%d\n",ts_fail);
 }
 
 U0 TermRev()
 {//The loop of Demo/RevFileDemo/Rev.HC with a cap, run in this task: the
-//line count must fall by one per pass.
+//line count must fall by one per pass. Then the suite's DoRevFile.
   CDoc *doc_in=DocRead("::/Demo/RevFileDemo/DemoPoemBwd.DD.Z"),
 	*doc_out=DocNew("~/TsRev.DD.Z");
   CDocEntry *e;
+  CTask *t;
   I64 i=0,n0=QueCnt(doc_in),sel,cur_y;
   TsLog("ts start rev entries=%d\n",n0);
   DocTop(doc_in);
@@ -338,9 +344,16 @@ U0 TermRev()
   }
   if (doc_in->head.next!=doc_in)
     TsDiag("revloop",i,Fs);
-  TsLog("ts end cycles=1 fails=%d passes=%d\n",ts_fail,i);
+  TsLog("ts mark loop passes=%d\n",i);
   DocDel(doc_in);
   DocDel(doc_out);
+  //Then DoRevFile itself (Misc/OSTestSuite.HC:1336), with deadlines.
+  Del("~/DemoPoemFwd.DD*");
+  t=TsUser(1);
+  XTalk(t,"#include \"::/Demo/RevFileDemo/Rev\";"
+	"Type(\"~/DemoPoemFwd.DD.Z\");Sleep(750);\n");
+  TsEnd(1,t);
+  TsLog("ts end cycles=1 fails=%d\n",ts_fail);
 }
 
 U0 TermStall(I64 cycles=40)

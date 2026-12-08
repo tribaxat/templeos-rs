@@ -8,7 +8,8 @@ Usage:
   py -I tools/scripts/test_terminal_stall.py [--ref] --battle|--light|--rev
       --battle: the suite's DoBattleLines with deadlines; dumps the terminal's document and cursor
       before and after DeathWait's Exit. --light: DoLightTable with a deadline and a mark per step.
-      --rev: the loop of Demo/RevFileDemo/Rev.HC with a cap and the line counts per pass
+      --rev: the loop of Demo/RevFileDemo/Rev.HC with a cap and the line counts per pass, then the
+      suite's DoRevFile with deadlines
 
 test_terminal_stall.HC, followed by TermStall(<cycles>); and on the Rust kernel by Reboot;, is laid into
 the RAM disk as /Tmp/TermStall.HC (an image of its own under target/termstall/; the shared cache stays
