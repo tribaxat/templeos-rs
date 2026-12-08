@@ -323,7 +323,9 @@ pub struct Submit {
 /// Outstanding commands stay below the entry count, so neither ring can overflow:
 /// the controller fetches no more than were submitted and posts one completion each.
 /// Command identifiers are the indices of set bits in `busy`; one is reused only
-/// after its completion has been consumed.
+/// after its completion has been consumed. `slot` records each identifier's submission
+/// slot and `fetched` the identifiers the controller has fetched, as completions'
+/// submission heads report it: a command can complete only after its fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Queue {
     qid: u16,
@@ -333,6 +335,8 @@ pub struct Queue {
     cq_head: u16,
     phase: bool,
     busy: u64,
+    fetched: u64,
+    slot: [u8; MAX_ENTRIES as usize],
 }
 
 impl Queue {
@@ -348,7 +352,14 @@ impl Queue {
             cq_head: 0,
             phase: true,
             busy: 0,
+            fetched: 0,
+            slot: [0; MAX_ENTRIES as usize],
         })
+    }
+
+    /// Slots from `a` up to `b`, going forward around the ring.
+    fn dist(&self, a: u16, b: u16) -> u16 {
+        (b + self.n - a) % self.n
     }
 
     pub fn outstanding(&self) -> u32 {
@@ -361,12 +372,13 @@ impl Queue {
     }
 
     pub fn submit(&mut self) -> Result<Submit, Error> {
-        if self.outstanding() + 1 >= u32::from(self.n) {
+        let slot = self.sq_tail;
+        if self.outstanding() + 1 >= u32::from(self.n) || (slot + 1) % self.n == self.sq_head {
             return Err(Error::Full);
         }
         let cid = (!self.busy).trailing_zeros() as u16;
-        let slot = self.sq_tail;
         self.busy |= 1 << cid;
+        self.slot[usize::from(cid)] = slot as u8;
         self.sq_tail = (slot + 1) % self.n;
         Ok(Submit {
             cid,
@@ -378,23 +390,36 @@ impl Queue {
     /// Consumes the entry read from [`Self::cq_slot`]. `Ok(None)`: the controller has not
     /// posted it yet (phase tag unchanged). `Ok(Some(head))`: the entry completes the
     /// command `cqe.cid`; write `head` to the completion doorbell. `Err(Protocol)`: the
-    /// entry names no outstanding command or a submission head the controller cannot
-    /// have reached; the state is unchanged and the controller must be reset.
+    /// entry names no outstanding command, a command the controller has not fetched,
+    /// or a submission head behind the last one or past the tail; the state is
+    /// unchanged and the controller must be reset.
     pub fn complete(&mut self, cqe: &Cqe) -> Result<Option<u16>, Error> {
         if cqe.phase != self.phase {
             return Ok(None);
         }
         let n = self.n;
-        let dist = |a: u16, b: u16| (b + n - a) % n;
         if cqe.sq_id != self.qid
             || cqe.cid >= n
             || self.busy & 1 << cqe.cid == 0
             || cqe.sq_head >= n
-            || dist(self.sq_head, cqe.sq_head) > dist(self.sq_head, self.sq_tail)
+            || self.dist(self.sq_head, cqe.sq_head) > self.dist(self.sq_head, self.sq_tail)
         {
             return Err(Error::Protocol);
         }
+        // The commands whose slots the new head has passed are fetched.
+        let ahead = self.dist(self.sq_head, cqe.sq_head);
+        let mut fetched = self.fetched;
+        for cid in 0..n {
+            let slot = u16::from(self.slot[usize::from(cid)]);
+            if self.busy & 1 << cid != 0 && self.dist(self.sq_head, slot) < ahead {
+                fetched |= 1 << cid;
+            }
+        }
+        if fetched & 1 << cqe.cid == 0 {
+            return Err(Error::Protocol);
+        }
         self.busy &= !(1 << cqe.cid);
+        self.fetched = fetched & !(1 << cqe.cid);
         self.sq_head = cqe.sq_head;
         self.cq_head = (self.cq_head + 1) % n;
         if self.cq_head == 0 {
@@ -488,8 +513,10 @@ pub fn identify_ns(b: &[u8]) -> Result<Ns, Error> {
     }
     let blocks = le64(b, 0);
     let (nlbaf, flbas) = (b[25], b[26]);
-    // FLBAS bits 3:0 and 6:5 form the format index; NLBAF is 0-based.
-    let index = usize::from(flbas & 15 | (flbas >> 1) & 0x30);
+    // FLBAS bits 3:0 form the format index. NLBAF is 0-based: only with more than 16
+    // formats do bits 6:5 add its upper two bits; otherwise they are ignored.
+    let high = if nlbaf >= 16 { (flbas >> 1) & 0x30 } else { 0 };
+    let index = usize::from(flbas & 15 | high);
     if blocks == 0 || index > usize::from(nlbaf) {
         return Err(Error::Invalid);
     }
@@ -785,6 +812,40 @@ mod tests {
     }
 
     #[test]
+    fn ring_completes_only_fetched_commands() {
+        let c =
+            |cid, sq_head, phase| Cqe::decode(&cqe(cid, sq_head, 1, phase, 0, 0, false)).unwrap();
+        let mut q = Queue::new(1, 4).unwrap();
+        for _ in 0..3 {
+            q.submit().unwrap();
+        }
+        let before = q;
+        // Nothing fetched yet, then only the first command.
+        assert_eq!(q.complete(&c(0, 0, true)), Err(Error::Protocol));
+        assert_eq!(q.complete(&c(1, 1, true)), Err(Error::Protocol));
+        assert_eq!(q, before);
+        assert_eq!(q.submit(), Err(Error::Full));
+        assert_eq!(q.complete(&c(0, 1, true)), Ok(Some(1)));
+        // Out of order once fetched: the third before the second.
+        assert_eq!(q.complete(&c(2, 3, true)), Ok(Some(2)));
+        // A head behind the last one reported is refused.
+        assert_eq!(q.complete(&c(1, 2, true)), Err(Error::Protocol));
+        assert_eq!(q.complete(&c(1, 3, true)), Ok(Some(3)));
+        assert_eq!(q.outstanding(), 0);
+        // Identifier 0 is reused at slot 3; its completion must report the wrapped head.
+        let s = q.submit().unwrap();
+        assert_eq!((s.cid, s.slot, s.tail), (0, 3, 0));
+        let before = q;
+        assert_eq!(q.complete(&c(0, 3, true)), Err(Error::Protocol));
+        assert_eq!(q, before);
+        assert_eq!(q.complete(&c(0, 0, true)), Ok(Some(0)));
+        // The phase flipped with the completion ring's wrap.
+        let s = q.submit().unwrap();
+        assert_eq!(q.complete(&c(s.cid, 1, true)), Ok(None));
+        assert_eq!(q.complete(&c(s.cid, 1, false)), Ok(Some(1)));
+    }
+
+    #[test]
     fn ring_refuses_bad_completions() {
         let mut q = Queue::new(1, 8).unwrap();
         q.submit().unwrap();
@@ -887,6 +948,27 @@ mod tests {
             512
         );
         assert_eq!(identify_ns(&ns_page(8, 16, 0x21, &f)), Err(Error::Invalid));
+        // FLBAS bits 6:5 count only with more than 16 formats (NLBAF 16 and up).
+        assert_eq!(
+            identify_ns(&ns_page(8, 0, 0x20, &[(0, 9)]))
+                .unwrap()
+                .blk_size,
+            512
+        );
+        f[0] = (0, 9);
+        f[15] = (0, 12);
+        f[16] = (0, 12);
+        for (nlbaf, flbas, size) in [
+            (15, 0x2F, 4096),
+            (15, 0x60, 512),
+            (16, 0x20, 4096),
+            (16, 0, 512),
+        ] {
+            assert_eq!(
+                identify_ns(&ns_page(8, nlbaf, flbas, &f)).unwrap().blk_size,
+                size
+            );
+        }
         assert_eq!(
             identify_ns(&ns_page(0, 0, 0, &[(0, 9)])),
             Err(Error::Invalid)
