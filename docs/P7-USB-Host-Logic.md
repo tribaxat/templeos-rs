@@ -14,7 +14,9 @@ Ring identities must be unique across live/reconstructed rings. Endpoint identit
 
 ## Review follow-ups resolved in this slice
 
-The event-backlog policy here supersedes the unbounded deferral sentence in the readiness contract. After processing at most 256 events, the caller must invoke `Endpoint::service` even if more remain. A pending transfer can defer deadline evaluation for fewer than four successive service calls and fewer than four elapsed milliseconds. Persistent backlog produces `ControllerFault` and `Offline`, never a guessed transfer timeout. Recovery deadlines are never deferred. The test holds the fake clock still during an event storm and verifies the call bound; another path processes a late-arriving service's queued completion before its deadline check.
+The event-backlog policy here supersedes the unbounded deferral sentence in the readiness contract. After processing at most 256 events, the caller must invoke `Endpoint::service` even if more remain. A pending control transfer can defer deadline evaluation for fewer than four successive service calls and fewer than four elapsed milliseconds. Persistent backlog produces `ControllerFault` and `Offline`, never a guessed transfer timeout. Interrupt-IN has no deadline to defer and ignores this accounting, so unrelated event bursts cannot kill an idle keyboard. Recovery deadlines are never deferred. Tests cover both the bounded control path and an interrupt request surviving the same storm.
+
+Device revisions through `0x02ff`, including `0x0201` and `0x0210`, are accepted; the port speed determines packet-size validation. Composite configurations with any bulk/isochronous endpoint or nonzero alternate setting remain rejected as a whole. Skipping unsupported interfaces is deferred rather than claiming such composites are usable. Link TRBs preserve the preceding TRB's CH bit regardless of submission batch length. An event-consumer error leaves the cursor unchanged and requires controller-fault handling, not repeated draining. Successful control completion is reported only after Status, not on an intermediate short Data stage. Non-EP0 lifecycle instances are interrupt-IN only; interrupt-OUT is unsupported.
 
 Recovery is bounded for every completion code. Babble (3), USB transaction error (4) and STALL (6) start the same full-pipe recovery sequence. Data-buffer errors, TRB errors, unexpected stopped codes and all unsupported/reserved/vendor codes fail closed immediately to `Offline`; they are not assumed to be in a state that accepts Reset Endpoint. Tests cover all 256 code values for both EP0 and interrupt endpoints. `Offline` requires the future driver to stop/reset the controller, disable bus mastering and quarantine memory until DMA stoppage is proved; it is not permission to free buffers.
 
@@ -29,15 +31,15 @@ Executed on this branch:
 ```powershell
 cargo fmt
 cargo fmt --check
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo test -p klib usb:: -- --nocapture
 cargo test
 cargo build --target x86_64-unknown-uefi
 git diff --check
 ```
 
-The 13 USB unit tests pass. They include more than two ring traversals, full-ring atomic failure, stale/foreign/out-of-order retirement, invalid event pointers, all completion codes, recovery sequencing, timeout wraparound, detach races, idle interrupt requests, descriptor prefix truncation and deterministic single-byte mutation sweeps across all three speeds. Workspace tests pass after copying the extracted reference tree into this worktree; no VM or original image was written. Tests that require the absent original ISO may still self-skip. The UEFI command builds the workspace default members, including `klib`; it is not a kernel boot test.
+The 16 USB unit tests pass. They include USB 2.x revision acceptance, Link CH preservation, idle interrupt requests under backlog, more than two ring traversals, full-ring atomic failure, stale/foreign/out-of-order retirement, invalid event pointers, all completion codes, recovery sequencing, timeout wraparound, detach races, descriptor prefix truncation and deterministic single-byte mutation sweeps across all three speeds. Workspace tests pass after copying the extracted reference tree into this worktree; no VM or original image was written. Tests that require the absent original ISO may still self-skip. The UEFI command builds the workspace default members, including `klib`; it is not a kernel boot test.
 
-Direct code/security review checked slice bounds, integer ranges, terminal-completion uniqueness, recovery budgets, cycle transitions and the absence of unsafe code. No external review is claimed. The shared implementation plan and readiness document were left unchanged under the coordinator's shared-file restriction; this task-specific document records the completed host slice and the two contract refinements.
+Direct code/security review checked slice bounds, integer ranges, terminal-completion uniqueness, recovery budgets, cycle transitions and the absence of unsafe code. The coordinator supplied Opus change requests on `bbcf96f`; the repaired head requires re-review. The shared implementation plan and readiness document were left unchanged under the coordinator's shared-file restriction; this task-specific document records the completed host slice and contract refinements.
 
 Next, review this PR head before hardware integration. The remaining owner work is typed control/command construction, PCI/DMA/MMIO ownership, scheduled service and calibrated clock-fault detection, then #32-coordinated isolated QEMU enumeration/hotplug/fault validation. No phase-7, USB input or issue-25 acceptance is marked complete by these host tests.

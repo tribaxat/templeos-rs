@@ -206,13 +206,13 @@ impl ProducerRing {
             .checked_add(td.len() as u64)
             .ok_or(Error::Offline)?;
         let mut last = self.enqueue;
-        for (offset, trb) in td.iter().enumerate() {
+        for trb in td {
             last = self.enqueue;
             self.entries[last] = trb.with_cycle(self.cycle);
             self.enqueue += 1;
             if self.enqueue == self.size - 1 {
-                // Carry CH across a Link when this TD continues into the next lap.
-                let chain = if offset + 1 < td.len() { 1 << 4 } else { 0 };
+                // Preserve the preceding TRB's chain semantics, not batch length.
+                let chain = trb.control & (1 << 4);
                 self.entries[self.size - 1] = Trb {
                     parameter: self.base,
                     status: 0,
@@ -284,6 +284,8 @@ impl EventConsumer {
     pub fn cycle(&self) -> bool {
         self.cycle
     }
+    /// Err leaves the cursor unchanged for diagnosis. The caller must treat it as
+    /// a controller fault and stop normal draining, not retry the same event forever.
     pub fn consume(&mut self, trb: Trb) -> Result<Option<Event>, Error> {
         if trb.cycle() != self.cycle {
             return Ok(None);
@@ -344,7 +346,7 @@ mod tests {
             assert_eq!(r.retire(ticket, p), Err(Error::Stale));
             let wrap = r.push(&[trb; 2]).unwrap();
             assert!(r.entries()[15].cycle());
-            assert_ne!(r.entries()[15].control & 16, 0);
+            assert_eq!(r.entries()[15].control & 16, trb.control & 16);
             assert!(!r.entries()[0].cycle());
             r.retire(wrap, r.completion_pointer(wrap).unwrap()).unwrap();
             for _ in 0..800 {
@@ -374,6 +376,23 @@ mod tests {
                 consumer.consume(event),
                 Ok(Some(Event::Port { port: 1, code: 1 }))
             );
+        }
+    }
+
+    #[test]
+    fn link_chain_follows_preceding_trb_not_submission_length() {
+        for chain in [0, 1 << 4] {
+            for batch_size in [1, 2] {
+                let mut r = ProducerRing::new(1, 0x10000, 16, RingKind::Transfer).unwrap();
+                let mut trb = Trb::normal(0x20000, 8).unwrap();
+                let first = r.push(&[trb; 14]).unwrap();
+                r.retire(first, r.completion_pointer(first).unwrap())
+                    .unwrap();
+                trb.control |= chain;
+                r.push(&[trb; 2][..batch_size]).unwrap();
+                assert_eq!(r.entries()[15].control & (1 << 4), chain);
+                assert!(r.entries()[15].cycle());
+            }
         }
     }
 

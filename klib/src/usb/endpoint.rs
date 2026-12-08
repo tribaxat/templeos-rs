@@ -96,7 +96,8 @@ impl Endpoint {
     }
 
     /// Control transfers have a 1..=1000 ms deadline. Interrupt-IN has no idle
-    /// deadline. Every new EP0 request must begin with SETUP, including after reset.
+    /// deadline. Non-EP0 instances are interrupt-IN only; interrupt-OUT is not
+    /// supported. Every new EP0 request must begin with SETUP, including after reset.
     pub fn submit(
         &mut self,
         length: u32,
@@ -140,6 +141,8 @@ impl Endpoint {
     }
 
     /// Caller has already validated the event's slot, endpoint and TRB ownership.
+    /// Call only for the transfer's final completion or terminal error. A short
+    /// control Data stage is not final: wait for Status before completing success.
     /// No completion code can leave a failed transfer pending indefinitely.
     pub fn complete(
         &mut self,
@@ -232,7 +235,8 @@ impl Endpoint {
     }
 
     /// Call after processing up to 256 events, even if more events remain. Drain
-    /// ordinary backlog before timeouts, but never defer more than 4 calls or 4 ms.
+    /// ordinary backlog before control timeouts, but never defer more than 4 calls
+    /// or 4 ms. Interrupt-IN has no deadline to defer and ignores this accounting.
     /// A persistent storm becomes ControllerFault, not a possibly false Timeout.
     /// Recovery deadlines are never deferred. A frozen clock is handled separately
     /// by the future driver's calibrated watchdog calling `fault`.
@@ -243,7 +247,7 @@ impl Endpoint {
             }
             return None;
         }
-        if self.state != State::Pending {
+        if self.state != State::Pending || !self.pending.is_some_and(|p| p.timeout.is_some()) {
             return None;
         }
         if more_events {
@@ -273,6 +277,19 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_interrupt_survives_event_backlog() {
+        let mut ep = Endpoint::new(2, 1, false);
+        let id = ep.submit(8, None, 0).unwrap();
+        for now in [0, 0, 0, 0, 10, 100, 10_000] {
+            assert_eq!(ep.service(now, true), None);
+            assert_eq!(ep.state(), State::Pending);
+        }
+        assert_eq!(
+            ep.complete(id, 1, 0, 10_001).unwrap().outcome,
+            Outcome::Success(8)
+        );
+    }
     #[test]
     fn every_completion_code_has_bounded_failure_policy() {
         for code in 0..=255 {

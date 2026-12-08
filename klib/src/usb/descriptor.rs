@@ -49,7 +49,7 @@ pub fn device(bytes: &[u8], speed: Speed) -> Result<Device, Error> {
     }
     let packet = ep0_packet(bytes, speed)?;
     let version = word(bytes, 2);
-    if !(0x0100..=0x0200).contains(&version) {
+    if !(0x0100..=0x02ff).contains(&version) {
         return Err(Error::Unsupported);
     }
     if bytes[17] == 0 {
@@ -303,6 +303,17 @@ mod tests {
         9, 2, 34, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 3, 1, 1, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22,
         63, 0, 7, 5, 0x81, 3, 8, 0, 10,
     ];
+    #[test]
+    fn usb_2_revisions_use_port_speed_for_packet_validation() {
+        for version in [0x0201u16, 0x0210] {
+            let mut bytes = DEVICE;
+            bytes[2..4].copy_from_slice(&version.to_le_bytes());
+            assert_eq!(device(&bytes, Speed::High).unwrap().usb_version, version);
+            bytes[7] = 8;
+            assert_eq!(device(&bytes, Speed::High), Err(Error::Invalid));
+            assert!(device(&bytes, Speed::Full).is_ok());
+        }
+    }
     #[test]
     fn valid_metadata_and_every_truncated_prefix() {
         assert_eq!(device(&DEVICE, Speed::Full).unwrap().vendor, 0x1234);
