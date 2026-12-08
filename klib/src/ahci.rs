@@ -534,14 +534,23 @@ mod tests {
 
     #[test]
     fn port_dma_layout_uses_pool_indices_and_existing_wire_builder() {
-        let transfer = 256 * 1024; // proposed profile, not a measured throughput limit
+        let transfer = 128 * 1024; // proposed profile, not a logical request limit
         let pages = PortDma::pages(transfer).unwrap();
-        assert_eq!(pages, 65);
+        assert_eq!(pages, 33);
         let mut pool = crate::dma::Pool::new();
         pool.alloc(crate::dma::Owner::Nvme, 3).unwrap();
         let first = pool.alloc(crate::dma::Owner::Ahci, pages).unwrap();
         assert_eq!(first, 3);
-        assert_eq!(pool.used(crate::dma::Owner::Ahci), 65);
+        assert_eq!(pool.used(crate::dma::Owner::Ahci), pages);
+        // The profile is not a hard limit on the general layout/wire APIs.
+        assert_eq!(
+            PortDma::pages(transfer + 512),
+            if pages < crate::dma::Owner::Ahci.cap() {
+                Ok(pages + 1)
+            } else {
+                Err(Error::Block(blk::Error::NoMemory))
+            }
+        );
         for address64 in [false, true] {
             let layout = PortDma::new(0x100000, first, transfer, address64).unwrap();
             let base = 0x103000;
@@ -595,14 +604,16 @@ mod tests {
 
     #[test]
     fn port_dma_transfer_and_cap_boundaries() {
+        let cap = crate::dma::Owner::Ahci.cap();
+        let max_transfer = (cap - 1) * PortDma::PAGE;
         for bytes in [0, 1, 511, 513, MAX_PRD_BYTES + 512, usize::MAX] {
             assert_eq!(PortDma::pages(bytes), Err(Error::Invalid));
         }
-        for (bytes, pages) in [(512, 2), (4096, 2), (4608, 3), (71 * 4096, 72)] {
+        for (bytes, pages) in [(512, 2), (4096, 2), (4608, 3), (max_transfer, cap)] {
             assert_eq!(PortDma::pages(bytes), Ok(pages));
             assert!(PortDma::new(0x100000, 0, bytes, false).is_ok());
         }
-        for bytes in [71 * 4096 + 512, 72 * 4096, MAX_PRD_BYTES] {
+        for bytes in [max_transfer + 512, cap * PortDma::PAGE, MAX_PRD_BYTES] {
             assert_eq!(
                 PortDma::pages(bytes),
                 Err(Error::Block(blk::Error::NoMemory))
@@ -610,9 +621,12 @@ mod tests {
         }
         let mut pool = crate::dma::Pool::new();
         let first = pool
-            .alloc(crate::dma::Owner::Ahci, PortDma::pages(71 * 4096).unwrap())
+            .alloc(
+                crate::dma::Owner::Ahci,
+                PortDma::pages(max_transfer).unwrap(),
+            )
             .unwrap();
-        assert!(PortDma::new(0x100000, first, 71 * 4096, false).is_ok());
+        assert!(PortDma::new(0x100000, first, max_transfer, false).is_ok());
         assert_eq!(
             pool.alloc(crate::dma::Owner::Ahci, 1),
             Err(crate::dma::Error::NoMemory)
@@ -620,9 +634,41 @@ mod tests {
     }
 
     #[test]
+    fn port_dma_layout_does_not_bypass_quarantine_or_fragmentation() {
+        use crate::dma::{Error as DmaError, Owner, PAGES, Pool};
+        let cap = Owner::Ahci.cap();
+        let transfer = (cap - 1) * PortDma::PAGE;
+        let pages = PortDma::pages(transfer).unwrap();
+        let mut pool = Pool::new();
+        let first = pool.alloc(Owner::Ahci, pages).unwrap();
+        assert!(PortDma::new(0x100000, first, transfer, false).is_ok());
+        pool.quarantine(Owner::Ahci, first, pages).unwrap();
+        assert_eq!(pool.used(Owner::Ahci), cap);
+        assert_eq!(pool.alloc(Owner::Ahci, 1), Err(DmaError::NoMemory));
+        assert_eq!(pool.free(Owner::Ahci, first, pages), Err(DmaError::Invalid));
+
+        let mut pool = Pool::new();
+        // Leave one owned barrier at the end of each cap-sized run. Every
+        // free run is too short, although free space greatly exceeds the cap.
+        for _ in 0..PAGES / cap {
+            let first = pool.alloc(Owner::Xhci, cap).unwrap();
+            pool.free(Owner::Xhci, first, cap - 1).unwrap();
+        }
+        assert!(PAGES - pool.used(Owner::Xhci) > pages);
+        assert_eq!(pool.used(Owner::Ahci), 0);
+        assert_eq!(pool.alloc(Owner::Ahci, pages), Err(DmaError::NoMemory));
+        // A smaller valid layout still fits a hole in the same pool.
+        let first = pool
+            .alloc(Owner::Ahci, PortDma::pages(512).unwrap())
+            .unwrap();
+        assert!(PortDma::new(0x100000, first, 512, false).is_ok());
+    }
+
+    #[test]
     fn port_dma_reservation_and_address_boundaries() {
-        let transfer = 71 * 4096;
-        let first = crate::dma::PAGES - 72;
+        let cap = crate::dma::Owner::Ahci.cap();
+        let transfer = (cap - 1) * PortDma::PAGE;
+        let first = crate::dma::PAGES - cap;
         assert!(PortDma::new(0x100000, first, transfer, false).is_ok());
         for bad in [first + 1, crate::dma::PAGES, usize::MAX] {
             assert_eq!(
