@@ -86,14 +86,16 @@ Nothing after `bring_up` keeps a reference to `boot`.
 * The 1 MiB reservation is the whole shared budget for pinned and quarantined memory. There is no fallback to the heaps, and no consumer is integrated until it fits under the ceiling.
 * Each controller class has a cap inside it, so one stuck controller cannot starve the others. An `alloc` beyond a cap is refused even when other pages are free:
 
-  | Owner | Pages | What it holds |
+  | Owner | Cap (pages) | What it holds |
   |---|---|---|
-  | NVMe | 72 | 38 needed since the 128 KiB per-command limit (option A below): 6 queue/Identify/PRP-list pages plus 32 bounce pages, see "NVMe budget". The cap stays 72 until the caps change together |
-  | AHCI | 72 | Proposed for #23 to confirm |
-  | xHCI | 112 | Proposed for #25 to confirm. It covers rings, contexts, scratchpads and bounce buffers |
+  | `Nvme` | 38 | 6 queue/Identify/PRP-list pages plus 32 bounce pages for the 128 KiB per-command limit, see "NVMe budget" |
+  | `Ahci` | 33 | 1 metadata page plus 32 bounce pages for the 128 KiB profile ([P7-AHCI-Host.md](P7-AHCI-Host.md), "Copied DMA layout") |
+  | `Xhci` | 112 | Rings, contexts, scratchpads and bounce pages; `klib::usb::capability::DMA_PAGE_CAP` derives from it ([P7-USB-Capabilities.md](P7-USB-Capabilities.md)) |
+  | `Hda` | 48 | 1 control page (CORB, RIRB, 64-entry BDL) plus 47 PCM pages for a 1 s, 48 kHz, 16-bit stereo tone ([P7-Audio-Integration.md](P7-Audio-Integration.md)) |
+  | `Net` | 25 | Two 32-entry virtio-net queues at worst case, 99,360 bytes ([AD13-Net-Device.md](AD13-Net-Device.md)) |
 
-  The caps total 256 pages. They are proposals: #23 and #25 may trade pages, but the total stays at 1 MiB.
-* HD Audio and virtio-net have no `Owner` and no cap. Their merged requirements do not fit beside the merged consumers' requirements; see "Adding HDA and virtio-net: budget conflict". Until owners choose smaller bounded profiles, neither can allocate. The 1 MiB ceiling does not grow.
+  The caps total exactly 256 pages, the fixed 1 MiB (`klib::dma::Owner::ALL`, tested). Each cap equals its owner's largest supported profile, with no spare page. An owner that has quarantined pages may therefore be unable to initialise again in the same boot; that fails closed.
+* `Hda` and `Net` are bookkeeping only. No HDA or network driver allocates. HDA's runtime contract (#27) and the network runtime (#53) remain gated.
 * `alloc(owner, pages)` returns a non-`Clone` region handle or an error. The errors are `NoMemory` when the owner's cap or the reservation is exhausted, and `Invalid` for zero pages. It never throws and never panics. Its region is page-granular, contiguous and zero-filled, and carries its physical address (`Region::phys`, `Region::bytes`). The bookkeeping is `klib::dma::Pool`, with one state per page: free, owned by an owner, or quarantined for an owner. It is a 256-byte array instead of the bitmap plus owner tags first proposed. It sits behind one non-blocking lock, held with interrupts off, like `pci::with_config`. Allocation is first fit over at most 256 pages. The lock can be contended only by a second CPU or an interrupt handler, and neither allocates DMA memory today. So contention is reported as `NoMemory`, not waited out. If `free` or a drop meets contention, the pages stay owned with no handle. That is never reused either, the same as quarantine.
 * Sub-page structures are placed inside pages by the driver: AHCI's 1 KiB command list and 256-byte FIS area, and xHCI's 64-byte-aligned contexts. A one-page region never crosses a 4 KiB boundary, and therefore never a 64 KiB boundary either. A driver whose hardware forbids crossing a 64 KiB boundary splits its multi-page buffers itself. `klib::usb::ring::Trb::normal` already refuses such a crossing.
 * Region lifecycle:
@@ -107,39 +109,9 @@ Nothing after `bring_up` keeps a reference to `boot`.
 * Dropping a region handle without calling `free` or `quarantine` quarantines it, so a Rust unwind or an early return cannot hand live DMA memory back. Region handles are never held across a call into HolyC, because a throw from HolyC drops Rust frames without running destructors (CLAUDE.md, "The HolyC boundary").
 * The caller's buffer is never handed to the controller. HolyC buffers may be NULL, unaligned or overlapping. The driver copies between them and its bounce pages with `MemCpy`'s `rep movsb`, after `blk::Dev::check` has validated the length.
 
-### Adding HDA and virtio-net: the selected split (option A)
+### How the caps were chosen
 
-Issues #27 (HDA) and #53 (virtio-net) need an `Owner` and a cap. With the merged per-command profiles, the needs exceeded the reservation:
-
-| Owner | Before | Source |
-|---|---|---|
-| NVMe | 70 | 6 queue/Identify/PRP-list pages plus 64 bounce pages for a 256 KiB command |
-| AHCI | 65 | [P7-AHCI-Host.md](P7-AHCI-Host.md), "Copied DMA layout": 1 metadata page plus 64 bounce pages for the 256 KiB profile. `klib/src/ahci.rs` tests allocate a 72-page run |
-| xHCI | ≤ 112 | [P7-USB-Capabilities.md](P7-USB-Capabilities.md): `admit` refuses peak plans above `klib::usb::capability::DMA_PAGE_CAP` = 112 |
-| HDA | 48 | [P7-Audio-Integration.md](P7-Audio-Integration.md), "HDA-specific DMA accounting": 1 control page (CORB, RIRB, 64-entry BDL) plus 47 PCM pages for `MAX_TONE_MS` = 1000 at 48 kHz, 16-bit stereo (192,000 bytes) |
-| virtio-net | 25 at 32 entries | Unmerged PR144 measures 25 pages for two 32-entry queues (195 at 256 entries) |
-| **Total** | **320** | 64 pages over the 256-page reservation |
-
-The coordinator selected **option A** over the alternatives: a lower xHCI ceiling, a 500 ms HDA tone, or a smaller network cap.
-
-* NVMe and AHCI each move at most **128 KiB per command**, with a bounce buffer of that size. A larger logical request is still served in full: the block contract splits every request at the controller limit and copies it through driver memory (P7-Block-Readiness.md, "Operations"). Only the number of commands per request grows. Function is unchanged.
-* The future caps are **NVMe 38, AHCI 33, xHCI 112, HDA 48, network 25**: 256 pages, the fixed 1 MiB. Every owner's merged profile fits, with no spare page in any cap. An owner that quarantines pages therefore cannot initialise again in the same boot, which fails closed as "Allocation, ownership and budget" requires.
-* HDA keeps the 1 s tone and xHCI keeps 112 pages.
-* The network figure is provisional: the 32-entry, 25-page profile comes from PR144, which is not merged. Merged `klib::virtio_net::Queue::new` still accepts up to 256 entries, so a network driver must bound its queues to 32 entries before it can use this cap.
-
-| Owner | Future cap | Status |
-|---|---|---|
-| NVMe | 38 | Implemented: `klib::nvme::MAX_TRANSFER` = 128 KiB (`MAX_MDTS` = 5) |
-| AHCI | 33 | Pending #23: its transfer profile and the `ahci.rs` cap-derived tests |
-| xHCI | 112 | Unchanged |
-| HDA | 48 | Needs `Owner::Hda` |
-| network | 25 | Needs `Owner::Net` and the merged 32-entry bound |
-
-**`klib::dma` is not changed yet:** it still has three owners with caps 72/72/112. Shrinking AHCI's cap now would break the AHCI tests that #23 is reworking, so the cap change follows the merge of #23's compatibility PR. That change then:
-
-* adds `Owner::Hda` and `Owner::Net`;
-* sets the five caps above;
-* extends the host tests for each cap, a full pool, isolation between owners, quarantine counted against the cap, and fragmentation.
+At the earlier per-command profiles, the five owners needed 70 (NVMe, 256 KiB bounce), 65 (AHCI, 256 KiB), 112 (xHCI), 48 (HDA) and 25 (network) pages: 320, 64 over the reservation. Option A lowered the NVMe and AHCI per-command transfer to 128 KiB (`klib::nvme::MAX_TRANSFER`, the AHCI 33-page profile). A larger logical request is still served in full: the block contract splits every request at the controller limit and copies it through driver memory (P7-Block-Readiness.md, "Operations"). Only the number of commands grows. xHCI keeps 112 pages and HDA its 1 s tone. The alternatives (a lower xHCI ceiling, a 500 ms HDA tone, a smaller network cap) each removed a supported profile.
 
 ### Coherence and ordering
 
@@ -347,7 +319,7 @@ The diffs below are the original proposal.
 | I/O SQ and I/O CQ | 2 |
 | PRP list (at most 31 entries for 128 KiB) | 1 |
 | Bounce buffer (`klib::nvme::MAX_TRANSFER`, 128 KiB) | 32 |
-| **Total** | **38**, the future NVMe cap; within today's 72 |
+| **Total** | **38**, the NVMe cap |
 
 ## NVMe QEMU fixture and oracles (proposed, unrun)
 
