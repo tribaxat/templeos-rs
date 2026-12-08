@@ -240,22 +240,23 @@ fn reset_reg(t: &[u8], flags: u32) -> Result<ResetReg, &'static str> {
     }
 }
 
-/// The PM1 control ports: the 32-bit fields, else the extended ones (offsets 172 and 184)
-/// when they are I/O addresses.
-fn pm1_cnt(t: &[u8], flags: u32) -> Result<(u16, u16), &'static str> {
+/// The PM1 control ports. A nonzero extended field (offsets 172 and 184, ACPI 2.0 on) in I/O
+/// space takes precedence over the 32-bit one (offsets 64 and 68), as ACPI 6.5 5.2.9 requires;
+/// an extended field in another space can only be used through the 32-bit one.
+fn pm1_cnt(t: &[u8], new: bool, flags: u32) -> Result<(u16, u16), &'static str> {
     if flags & HW_REDUCED_ACPI != 0 {
         return Err("hardware-reduced ACPI has no PM1 control register");
     }
-    let port = |legacy: usize, gas: usize| match u32_at(t, legacy) {
-        Some(p) if p != 0 => Ok(p),
-        _ => match (t.get(gas), u64_at(t, gas + 4)) {
-            (_, None) | (_, Some(0)) => Ok(0),
-            (Some(1), Some(p)) => u32::try_from(p).map_err(|_| "PM1 control port out of range"),
-            _ => Err("PM1 control register is not an I/O port"),
-        },
+    let to16 = |p: u64| u16::try_from(p).map_err(|_| "PM1 control port out of range");
+    let port = |legacy: usize, gas: usize| {
+        let legacy = u32_at(t, legacy).map_or(0, u64::from);
+        match (u64_at(t, gas + 4).filter(|&p| new && p != 0), t.get(gas)) {
+            (Some(p), Some(1)) => to16(p),
+            (Some(_), _) if legacy == 0 => Err("PM1 control register is not an I/O port"),
+            _ => to16(legacy),
+        }
     };
-    let to16 = |p: u32| u16::try_from(p).map_err(|_| "PM1 control port out of range");
-    let (a, b) = (to16(port(64, 172)?)?, to16(port(68, 184)?)?);
+    let (a, b) = (port(64, 172)?, port(68, 184)?);
     if a == 0 {
         return Err("FADT names no PM1a control register");
     }
@@ -276,53 +277,152 @@ pub fn fadt(t: &[u8]) -> Fadt {
         i8042: !new || u16_at(t, 109).is_none_or(|arch| arch & 2 != 0),
         reset: reset_reg(t, flags),
         dsdt,
-        pm1_cnt: pm1_cnt(t, flags),
+        pm1_cnt: pm1_cnt(t, new, flags),
     }
 }
 
 /// The sleep type values of S5, soft off: SLP_TYPa and SLP_TYPb.
 pub type SlpTyp = (u8, u8);
 
-/// Finds `Name (_S5_, Package () {a, b, ...})` in the AML of a DSDT or SSDT `t` by a
-/// bounded scan of its bytes, not by running the AML: an `_S5_` that a method computes or
-/// that sits behind an `If` is taken as written. `Ok(None)` when the table has no `_S5_`;
-/// a malformed candidate is an error only if no later one is well formed.
+/// Finds `Name (\_S5_, Package () {a, b, ...})` in the AML of a DSDT or SSDT `t` without
+/// running it. The walk follows definitions only: `Name` objects and `Scope` bodies are read,
+/// and methods, devices, conditionals, buffers, strings and packages are skipped whole by
+/// their lengths, so bytes inside them are never taken for a definition. An `_S5_` that a
+/// method computes or that sits behind an `If` is not found. `Ok(None)` when the table
+/// defines no `\_S5_`; an error when the AML has a construct the walk does not know before
+/// one is found, or when the definition is malformed.
 pub fn s5(t: &[u8]) -> Result<Option<SlpTyp>, &'static str> {
     let body = t.get(HEADER..).unwrap_or(&[]);
-    let mut res = Ok(None);
-    for at in 0..body.len().saturating_sub(4) {
-        if body[at..at + 4] != *b"_S5_" {
-            continue;
-        }
-        // NameOp, with or without the root prefix, then PackageOp.
-        let named = body.get(at.wrapping_sub(1)) == Some(&0x08)
-            || body.get(at.wrapping_sub(2)..at) == Some(&[0x08, b'\\']);
-        if named && body.get(at + 4) == Some(&0x12) {
-            match s5_package(body, at + 5) {
-                Ok(s) => return Ok(Some(s)),
-                Err(why) => res = Err(why),
-            }
-        }
-    }
-    res
+    s5_walk(body, 0, body.len(), true, 0)
 }
 
-/// The package whose PkgLength starts at `at`.
-fn s5_package(body: &[u8], at: usize) -> Result<SlpTyp, &'static str> {
-    const CUT: &str = "_S5_ package is cut off";
-    let lead = *body.get(at).ok_or(CUT)?;
+const CUT: &str = "AML is cut off";
+
+/// The end of the object whose PkgLength starts at `at`, and where its contents start.
+fn pkg_len(b: &[u8], at: usize, limit: usize) -> Result<(usize, usize), &'static str> {
+    let lead = *b.get(at).ok_or(CUT)?;
     let extra = (lead >> 6) as usize;
     let len = match extra {
         0 => (lead & 0x3F) as usize,
         _ => (1..=extra)
             .try_fold((lead & 0x0F) as usize, |len, i| {
-                Some(len | (*body.get(at + i)? as usize) << (8 * i - 4))
+                Some(len | (*b.get(at + i)? as usize) << (8 * i - 4))
             })
             .ok_or(CUT)?,
     };
-    let pkg = body.get(at..at + len).ok_or(CUT)?;
-    let count = *pkg.get(1 + extra).ok_or(CUT)?;
-    let mut p = 2 + extra;
+    match at + len {
+        end if end <= limit && end > at + extra => Ok((end, at + 1 + extra)),
+        _ => Err("AML object overruns its parent"),
+    }
+}
+
+/// A NameString at `at`: where it ends, whether it starts at the root, its number of
+/// segments, and its last segment. A parent prefix (`^`) makes the segment count 0xFF.
+fn name_string(b: &[u8], mut at: usize) -> Result<(usize, bool, usize, [u8; 4]), &'static str> {
+    let root = b.get(at) == Some(&b'\\');
+    let mut up = false;
+    if root {
+        at += 1;
+    }
+    while b.get(at) == Some(&b'^') {
+        (up, at) = (true, at + 1);
+    }
+    let (segs, at) = match *b.get(at).ok_or(CUT)? {
+        0x00 => (0, at + 1),
+        0x2E => (2, at + 1),
+        0x2F => (*b.get(at + 1).ok_or(CUT)? as usize, at + 2),
+        _ => (1, at),
+    };
+    let end = at + 4 * segs;
+    let last = match segs {
+        0 => [0; 4],
+        _ => bytes(b, end - 4).ok_or(CUT)?,
+    };
+    Ok((end, root, if up { 0xFF } else { segs }, last))
+}
+
+/// The end of a constant data object at `at`: an integer, a string, a buffer or a package.
+fn skip_data(b: &[u8], at: usize, limit: usize) -> Result<usize, &'static str> {
+    Ok(match *b.get(at).ok_or(CUT)? {
+        0x00 | 0x01 | 0xFF => at + 1,
+        0x0A => at + 2,
+        0x0B => at + 3,
+        0x0C => at + 5,
+        0x0E => at + 9,
+        0x0D => {
+            at + 2
+                + b.get(at + 1..limit)
+                    .ok_or(CUT)?
+                    .iter()
+                    .position(|&c| c == 0)
+                    .ok_or(CUT)?
+        }
+        0x11..=0x13 => pkg_len(b, at + 1, limit)?.0,
+        _ => return Err("AML object is not a constant the walk knows"),
+    })
+}
+
+/// Walks the term list `b[at..end]`, a scope that is the root when `root` is set.
+fn s5_walk(
+    b: &[u8],
+    mut at: usize,
+    end: usize,
+    root: bool,
+    depth: u32,
+) -> Result<Option<SlpTyp>, &'static str> {
+    while at < end {
+        at = match (b[at], b.get(at + 1)) {
+            (0x10, _) => {
+                // Scope: an error inside one is kept to itself; the walk goes on after it.
+                let (next, body) = pkg_len(b, at + 1, end)?;
+                let (names, abs, segs, _) = name_string(b, body)?;
+                if depth < 8
+                    && let Ok(Some(s)) =
+                        s5_walk(b, names, next, (abs || root) && segs == 0, depth + 1)
+                {
+                    return Ok(Some(s));
+                }
+                next
+            }
+            (0x08, _) => {
+                let (data, abs, segs, last) = name_string(b, at + 1)?;
+                if segs == 1 && (abs || root) && last == *b"_S5_" {
+                    return match b.get(data) {
+                        Some(0x12) => s5_package(b, data + 1, end).map(Some),
+                        _ => Err("_S5_ is not a package"),
+                    };
+                }
+                skip_data(b, data, end)?
+            }
+            // Method, If, Else, While, Buffer, Package, VarPackage: skipped by their length.
+            (0x14 | 0xA0..=0xA2 | 0x11..=0x13, _) => pkg_len(b, at + 1, end)?.0,
+            // External: a name, an object type and an argument count.
+            (0x15, _) => name_string(b, at + 1)?.0 + 2,
+            // Field, Device, Processor, PowerResource, ThermalZone, IndexField, BankField.
+            (0x5B, Some(0x81..=0x87)) => pkg_len(b, at + 2, end)?.0,
+            // OperationRegion with constant offset and length; Mutex; Event.
+            (0x5B, Some(0x80)) => {
+                let space = name_string(b, at + 2)?.0 + 1;
+                skip_data(b, skip_data(b, space, end)?, end)?
+            }
+            (0x5B, Some(0x01)) => name_string(b, at + 2)?.0 + 1,
+            (0x5B, Some(0x02)) => name_string(b, at + 2)?.0,
+            _ => return Err("AML has a definition the _S5_ walk does not know"),
+        };
+    }
+    match at {
+        at if at == end => Ok(None),
+        _ => Err(CUT),
+    }
+}
+
+/// The package whose PkgLength starts at `at`.
+fn s5_package(b: &[u8], at: usize, limit: usize) -> Result<SlpTyp, &'static str> {
+    const CUT: &str = "_S5_ package is cut off";
+    let (end, body) = pkg_len(b, at, limit).map_err(|_| CUT)?;
+    let pkg = &b[..end];
+    let count = *pkg.get(body).ok_or(CUT)?;
+    let mut p = body + 1;
     let mut int = || -> Result<u32, &'static str> {
         let (v, n) = match *pkg.get(p).ok_or(CUT)? {
             0x00 => (0, 1),
@@ -594,6 +694,21 @@ mod tests {
         t[172] = 1;
         t[178] = 1; // above 0xFFFF
         assert!(fadt(&t).pm1_cnt.is_err());
+        // Both fields set and in conflict: the extended I/O ones win, for PM1a and PM1b.
+        let mut t = qemu_fadt(6, 276, 6);
+        t[68..70].copy_from_slice(&0x808u16.to_le_bytes());
+        t[172] = 1;
+        t[176..178].copy_from_slice(&0xB004u16.to_le_bytes());
+        t[184] = 1;
+        t[188..190].copy_from_slice(&0xB008u16.to_le_bytes());
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0xB004, 0xB008)));
+        // An extended field in memory space falls back to the 32-bit one.
+        t[172] = 0;
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0x604, 0xB008)));
+        // Before ACPI 2.0 (revision 2) the extended fields are not read.
+        t[8] = 2;
+        t[172] = 1;
+        assert_eq!(fadt(&t).pm1_cnt, Ok((0x604, 0x808)));
         // Hardware-reduced ACPI.
         let mut t = qemu_fadt(6, 276, 6);
         t[114] |= 0x10;
@@ -610,12 +725,40 @@ mod tests {
         // QEMU i440fx and q35: Name (_S5, Package (0x04) { Zero, Zero, Zero, Zero }).
         let qemu = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x04, 0, 0, 0, 0];
         assert_eq!(aml(&qemu), Ok(Some((0, 0))));
-        // Something before it, a root prefix, byte prefixes and a 2-byte PkgLength.
-        let mut t = vec![0x10, 0x05, b'\\', b'_', b'S', b'B', b'_'];
-        t.extend([0x08, b'\\', b'_', b'S', b'5', b'_', 0x12, 0x48, 0x00, 0x02]);
-        t.extend([0x0A, 0x05, 0x0A, 0x07]);
-        t.push(0xA3);
+        // Name (_S5_, Package () {One, One}), the bytes of a definition that is not the root's.
+        let fake = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x02, 0x01, 0x01];
+        // Scope (\_SB) { fake }: \_SB._S5_, not \_S5_.
+        let mut t = vec![0x10, 0x10, b'\\', b'_', b'S', b'B', b'_'];
+        t.extend(fake);
+        // Method (MTH0, 0) { fake }: method bodies are skipped.
+        t.extend([0x14, 0x10, b'M', b'T', b'H', b'0', 0x00]);
+        t.extend(fake);
+        // Name (STR0, "_S5_"), Name (INT0, 0x1234), External (EXT0, MethodObj, 0).
+        t.extend([
+            0x08, b'S', b'T', b'R', b'0', 0x0D, b'_', b'S', b'5', b'_', 0x00,
+        ]);
+        t.extend([0x08, b'I', b'N', b'T', b'0', 0x0B, 0x34, 0x12]);
+        t.extend([0x15, b'E', b'X', b'T', b'0', 0x08, 0x00]);
+        // OperationRegion (DBG_, SystemIO, 0x0402, One), Field (DBG_, ...) { DBGB, 8 }.
+        t.extend([
+            0x5B, 0x80, b'D', b'B', b'G', b'_', 0x01, 0x0B, 0x02, 0x04, 0x01,
+        ]);
+        t.extend([
+            0x5B, 0x81, 0x0B, b'D', b'B', b'G', b'_', 0x01, b'D', b'B', b'G', b'B', 0x08,
+        ]);
+        // Scope (\) { Name (_S5_, Package () {5, 7}) } with a 2-byte PkgLength.
+        t.extend([
+            0x10, 0x11, b'\\', 0x00, 0x08, b'_', b'S', b'5', b'_', 0x12, 0x48, 0x00,
+        ]);
+        t.extend([0x02, 0x0A, 0x05, 0x0A, 0x07, 0xA3]);
         assert_eq!(aml(&t), Ok(Some((5, 7))));
+        // Without the root's definition: none, and the Scope (\_SB) one is not taken.
+        assert_eq!(aml(&t[..t.len() - 18]), Ok(None));
+        // Name (BUF0, Buffer () { fake }) before the real definition: the buffer is skipped.
+        let mut t = vec![0x08, b'B', b'U', b'F', b'0', 0x11, 0x0D, 0x0A, 0x0A];
+        t.extend(fake);
+        t.extend(qemu);
+        assert_eq!(aml(&t), Ok(Some((0, 0))));
         // Word and dword prefixes, One, and a single element holding both.
         assert_eq!(
             aml(&[
@@ -629,13 +772,13 @@ mod tests {
             ]),
             Ok(Some((5, 3)))
         );
-        // A reference to \_S5_ that is not its definition, then no definition.
-        assert_eq!(aml(&[0x70, b'\\', b'_', b'S', b'5', b'_', 0x60]), Ok(None));
-        assert_eq!(aml(&[]), Ok(None));
-        // A false match in data before the real definition is skipped.
-        let mut t = vec![0x08, b'_', b'S', b'5', b'_', 0x12, 0x03, 0x01, 0x60];
+        // A statement the walk does not know (Store) stops it; an error inside a Scope
+        // stays inside it.
+        assert!(aml(&[0x70, b'\\', b'_', b'S', b'5', b'_', 0x60]).is_err());
+        let mut t = vec![0x10, 0x09, b'_', b'S', b'B', b'_', 0x70, 0x00, 0x60, 0x00];
         t.extend(qemu);
         assert_eq!(aml(&t), Ok(Some((0, 0))));
+        assert_eq!(aml(&[]), Ok(None));
         assert_eq!(s5(&[]), Ok(None));
         // Unsupported or broken definitions fail.
         for bad in [
@@ -645,6 +788,8 @@ mod tests {
             &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x02, 0x60, 0][..], // Local0
             &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x05, 0x02, 0x0A, 8, 0][..], // 8 > 7
             &[0x08, b'_', b'S', b'5', b'_', 0x12, 0x45, 0xFF, 0x02, 0, 0][..], // overruns
+            &[0x08, b'_', b'S', b'5', b'_', 0x0A, 0x05][..],       // not a package
+            &[0x10, 0x09, b'\\', 0x00, 0x08, b'_', b'S'][..],      // scope overruns
         ] {
             assert!(aml(bad).is_err(), "{bad:x?}");
         }
