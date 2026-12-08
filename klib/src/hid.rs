@@ -79,7 +79,10 @@ pub fn get_report_input(interface: u8, length: u16) -> [u8; 8] {
 
 const E0: u16 = 0x100;
 /// Set 1 make code of each keyboard usage (HUT 1.12 chapter 10), bit 8 for the E0 prefix,
-/// 0 for none. Print Screen (0x46) and Pause (0x48) have longer sequences, see `key`.
+/// 0 for none. Print Screen (0x46) has a longer sequence, see `key`.
+/// shortcut: Pause (0x48) is ignored: its PS/2 sequence `E1 1D 45 E1 9D C5` reaches
+/// `kbd_build_sc`, which knows only E0, as ctrl and num lock keys; emit it once an E1
+/// decoder exists.
 #[rustfmt::skip]
 const USAGE: [u16; 0x66] = [
     0, 0, 0, 0, 0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, // a-l
@@ -121,8 +124,6 @@ fn key(usage: u8, down: bool, emit: &mut impl FnMut(u8)) {
     let seq: &[u8] = match (usage, down) {
         (0x46, true) => &[0xE0, 0x2A, 0xE0, 0x37],
         (0x46, false) => &[0xE0, 0xB7, 0xE0, 0xAA],
-        (0x48, true) => &[0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5], // Pause has no break code
-        (0x48, false) => &[],
         _ => {
             return code(
                 USAGE.get(usize::from(usage)).copied().unwrap_or(0),
@@ -158,6 +159,8 @@ impl Keyboard {
         let r: &[u8; 8] = report.first_chunk().ok_or(Error::Invalid)?;
         let mut keys = [0; 6];
         keys.copy_from_slice(&r[2..]);
+        // Non-US # (0x32) is the backslash key's position (0x31): one key, one press.
+        keys = keys.map(|k| if k == 0x32 { 0x31 } else { k });
         if keys.iter().any(|k| (1..=3).contains(k)) {
             keys = self.keys;
         }
@@ -299,13 +302,49 @@ mod tests {
     }
 
     #[test]
-    fn print_screen_and_pause_sequences() {
+    fn print_screen_sequence_and_pause_ignored() {
         let mut kbd = Keyboard::default();
         assert_eq!(
             bytes(&mut kbd, &[0, 0, 0x46, 0x48, 0, 0, 0, 0]),
-            [0xE0, 0x2A, 0xE0, 0x37, 0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5]
+            [0xE0, 0x2A, 0xE0, 0x37]
         );
         assert_eq!(bytes(&mut kbd, &[0; 8]), [0xE0, 0xB7, 0xE0, 0xAA]);
+    }
+
+    /// Pause with modifiers held leaves the decoder's flags alone (PR77-F1: its E1
+    /// sequence released ctrl and toggled num lock in `kbd_build_sc`).
+    #[test]
+    fn pause_keeps_held_modifiers_in_the_decoder() {
+        for (mods, flags) in [
+            (0x01, SCF_CTRL),
+            (0x02, SCF_SHIFT),
+            (0x05, SCF_CTRL | SCF_ALT),
+            (0x10, SCF_CTRL),
+        ] {
+            let mut kbd = Keyboard::default();
+            let mut state = (0, 0, 0);
+            let mut feed = |r: &[u8; 8]| {
+                for b in bytes(&mut kbd, r) {
+                    kbd_build_sc(b, &mut state.0, &mut state.1, &mut state.2);
+                }
+                state.1 & (SCF_CTRL | SCF_SHIFT | SCF_ALT | SCF_NUM)
+            };
+            assert_eq!(feed(&[mods, 0, 0, 0, 0, 0, 0, 0]), flags);
+            assert_eq!(feed(&[mods, 0, 0x48, 0, 0, 0, 0, 0]), flags, "{mods:x}");
+            assert_eq!(feed(&[mods, 0, 0x48, 4, 0, 0, 0, 0]), flags);
+            assert_eq!(feed(&[mods, 0, 0, 0, 0, 0, 0, 0]), flags);
+            assert_eq!(feed(&[0; 8]), 0);
+        }
+    }
+
+    /// Backslash and non-US # are one key position (PR77-F2): one make, one break.
+    #[test]
+    fn backslash_aliases_are_one_key() {
+        let mut kbd = Keyboard::default();
+        assert_eq!(bytes(&mut kbd, &[0, 0, 0x31, 0x32, 0, 0, 0, 0]), [0x2B]);
+        assert_eq!(bytes(&mut kbd, &[0, 0, 0x31, 0, 0, 0, 0, 0]), []);
+        assert_eq!(bytes(&mut kbd, &[0, 0, 0x32, 0, 0, 0, 0, 0]), []);
+        assert_eq!(bytes(&mut kbd, &[0; 8]), [0xAB]);
     }
 
     /// Every make has a matching break and none repeats; release_all leaves nothing down.
@@ -313,13 +352,10 @@ mod tests {
     fn mutation_sweep_keeps_presses_balanced() {
         let mut kbd = Keyboard::default();
         let mut down: Vec<u16> = Vec::new();
-        let (mut prefix, mut skip) = (0u16, 0);
+        let mut prefix = 0u16;
         let mut track = |b: u8| {
-            if skip > 0 {
-                skip -= 1;
-            } else if b == 0xE1 {
-                skip = 2; // half of Pause, which has no break
-            } else if b == 0xE0 {
+            assert_ne!(b, 0xE1);
+            if b == 0xE0 {
                 prefix = E0;
             } else {
                 let c = prefix | u16::from(b & 0x7F);
@@ -336,7 +372,7 @@ mod tests {
                 }
             }
         };
-        let base = [0x22, 0, 4, 0x46, 0x52, 0xE0, 0, 0x65];
+        let base = [0x22, 0, 4, 0x46, 0x52, 0x31, 0x48, 0x65];
         for index in 0..8 {
             for value in 0..=255 {
                 let mut r = base;
