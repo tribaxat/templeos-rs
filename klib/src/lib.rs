@@ -25,6 +25,7 @@ pub mod math;
 pub mod mem;
 pub mod nvme;
 pub mod pci;
+pub mod policy;
 pub mod qsort;
 pub mod que;
 pub mod scan;
