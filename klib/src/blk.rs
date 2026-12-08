@@ -116,9 +116,14 @@ pub fn drives(
     out.try_reserve_exact(g.parts.len())
         .map_err(|_| Error::NoMemory)?;
     for p in &g.parts {
-        // `parse` bounds both ends by the device, so they fit; `CDrv` holds them as I64.
+        // `CDrv` holds sectors as I64: the exclusive end must fit, so every sum of an
+        // offset and a length inside the partition does too.
+        let end = i64::try_from(p.end)
+            .ok()
+            .and_then(|e| e.checked_add(1))
+            .ok_or(Error::Unsupported)?;
         let offset = i64::try_from(p.start).map_err(|_| Error::Unsupported)?;
-        let size = i64::try_from(p.end - p.start + 1).map_err(|_| Error::Unsupported)?;
+        let size = end - offset; // `parse` checked start <= end
         let mut b = [0u8; SECTOR];
         if !read(p.start, &mut b) {
             return Err(Error::Io);
@@ -156,13 +161,18 @@ fn redsea(b: &[u8], offset: i64, size: i64) -> bool {
         && drv_offset == offset
         && (1..=size).contains(&sects)
         && (1..sects).contains(&bitmap)
-        && (offset + bitmap..offset + sects).contains(&root)
+        && match (offset.checked_add(bitmap), offset.checked_add(sects)) {
+            (Some(data), Some(end)) => (data..end).contains(&root),
+            _ => false,
+        }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gpt::tests::{P512, build};
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
 
     fn dev(img: &[u8]) -> Dev {
         Dev {
@@ -353,5 +363,95 @@ mod tests {
             lba != 128 && read_mem(&d, &img, lba, buf).is_ok()
         });
         assert_eq!(res, Err(Error::Io));
+    }
+
+    /// The blocks a GPT with 128 entries around `parts` occupies on a disk whose last block
+    /// is `last`, and nothing else: a sparse disk of any size.
+    fn sparse_gpt(last: u64, parts: &[(u64, u64)]) -> BTreeMap<u64, Vec<u8>> {
+        let mut disk = BTreeMap::new();
+        let mut arr = vec![0u8; 128 * 128];
+        for (i, &(s, e)) in parts.iter().enumerate() {
+            let en = &mut arr[i * 128..][..128];
+            en[..16].fill(0xA0);
+            en[16] = i as u8 + 1;
+            en[32..40].copy_from_slice(&s.to_le_bytes());
+            en[40..48].copy_from_slice(&e.to_le_bytes());
+        }
+        let mut mbr = vec![0u8; 512];
+        mbr[446 + 4] = 0xEE;
+        mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        mbr[446 + 12..446 + 16].copy_from_slice(&(last.min(0xFFFF_FFFF) as u32).to_le_bytes());
+        mbr[510..512].copy_from_slice(&[0x55, 0xAA]);
+        disk.insert(0, mbr);
+        for (lba, alt, alba) in [(1, last, 2), (last, 1, last - 32)] {
+            for (i, blk) in arr.chunks(512).enumerate() {
+                disk.insert(alba + i as u64, blk.to_vec());
+            }
+            let mut h = vec![0u8; 512];
+            h[..8].copy_from_slice(b"EFI PART");
+            h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+            h[12..16].copy_from_slice(&92u32.to_le_bytes());
+            for (at, v) in [(24, lba), (32, alt), (40, 34), (48, last - 33), (72, alba)] {
+                h[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            h[80..84].copy_from_slice(&128u32.to_le_bytes());
+            h[84..88].copy_from_slice(&128u32.to_le_bytes());
+            h[88..92].copy_from_slice(&gpt::crc32(&[&arr]).to_le_bytes());
+            let crc = gpt::crc32(&[&h[..16], &[0; 4], &h[20..92]]);
+            h[16..20].copy_from_slice(&crc.to_le_bytes());
+            disk.insert(lba, h);
+        }
+        disk
+    }
+
+    /// A partition near `i64::MAX` on a disk of more than 2^63 blocks, with a RedSea boot
+    /// block that matches it. Only the blocks the GPT and the boot block use exist.
+    fn huge(start: u64, sects: i64) -> Result<Vec<Drive>, Error> {
+        let last = (1u64 << 63) + 1000;
+        let mut disk = sparse_gpt(last, &[(start, start + 31)]);
+        let mut b = vec![0u8; 512];
+        b[3] = 0x88;
+        let offset = start as i64;
+        for (at, v) in [
+            (8, offset),
+            (16, sects),
+            (24, offset.wrapping_add(2)),
+            (32, 2),
+        ] {
+            b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        b[510..512].copy_from_slice(&[0x55, 0xAA]);
+        disk.insert(start, b);
+        let d = Dev {
+            blk_size: 512,
+            blocks: last + 1,
+            read_only: false,
+        };
+        drives(&d, |lba, buf| {
+            for (i, c) in buf.chunks_mut(512).enumerate() {
+                match disk.get(&(lba + i as u64)) {
+                    Some(b) => c.copy_from_slice(b),
+                    None => c.fill(0),
+                }
+            }
+            true
+        })
+    }
+
+    #[test]
+    fn end_past_i64() {
+        let max = i64::MAX as u64;
+        // Exclusive end i64::MAX + 22: refused before any sum is formed.
+        assert_eq!(huge(max - 10, 32), Err(Error::Unsupported));
+        // Last sector i64::MAX: the exclusive end overflows.
+        assert_eq!(huge(max - 31, 32), Err(Error::Unsupported));
+        // Exclusive end exactly i64::MAX: the largest partition a `CDrv` can hold.
+        let ds = huge(max - 32, 32).unwrap();
+        assert_eq!(
+            (ds[0].offset, ds[0].size, ds[0].fs),
+            (i64::MAX - 32, 32, Fs::RedSea)
+        );
+        // A boot block claiming more sectors than the partition is refused, not summed.
+        assert_eq!(huge(max - 32, i64::MAX).unwrap()[0].fs, Fs::Unknown);
     }
 }
