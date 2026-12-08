@@ -1,5 +1,6 @@
 //! Host-only Intel HD Audio protocol helpers. No MMIO, DMA ownership, or playback.
 //! Wire fields follow Intel HDA 1.0a, sections 3.3, 3.6, 4.5 and 7.3.
+use crate::dma::{self, Owner, Pool};
 use alloc::vec::Vec;
 
 // Command bits 26:20 hold the NID; bit 27 is reserved.
@@ -451,6 +452,148 @@ impl BdlEntry {
     }
 }
 
+const DMA_PAGE: usize = 4096;
+const PCM_BYTES: usize = (SAMPLE_RATE as usize / 1000) * MAX_TONE_MS as usize * 4;
+const TONE_BYTES: usize = (SAMPLE_RATE as usize / 1000) * 250 * 4;
+const PCM_PAGES: usize = PCM_BYTES.div_ceil(DMA_PAGE);
+// One extra fragment splits the page containing the tone/silence boundary.
+const BDL_ENTRIES: usize = PCM_PAGES + 1;
+
+/// Physical address metadata only; not a pointer, memory mapping or DMA authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaArea {
+    pub address: u64,
+    /// Used bytes. The whole containing page remains charged to HDA.
+    pub bytes: usize,
+}
+
+/// Pure layout of the one-second fixture in the merged host Pool bookkeeping.
+/// No memory access, publication, zeroing, runtime Region or automatic release.
+#[derive(Debug)]
+pub struct DmaLayout {
+    first_page: usize,
+    region: DmaArea,
+    corb: DmaArea,
+    rirb: DmaArea,
+    bdl: DmaArea,
+    pcm: DmaArea,
+    dma64: bool,
+}
+
+impl DmaLayout {
+    /// Reserve a single run using the actual HDA cap. Every failure leaves Pool
+    /// unchanged; no fallible work follows a successful Pool allocation.
+    ///
+    /// `reservation_base` must numerically match the shared 1-MiB reservation:
+    /// page aligned, at/above 1 MiB, and ending at/below 4 GiB even with 64OK.
+    /// These checks cannot prove RAM backing or firmware/controller quiescence.
+    pub fn reserve(
+        pool: &mut Pool,
+        reservation_base: u64,
+        corb_size: RingSize,
+        rirb_size: RingSize,
+        dma64: bool,
+    ) -> Result<Self, Error> {
+        let end = reservation_base
+            .checked_add((dma::PAGES * DMA_PAGE) as u64)
+            .ok_or(Error::Invalid)?;
+        let address_limit = if dma64 { u64::MAX } else { 1u64 << 32 };
+        if reservation_base < 1 << 20
+            || !reservation_base.is_multiple_of(DMA_PAGE as u64)
+            || end > 1 << 32
+            || end > address_limit
+        {
+            return Err(Error::Invalid);
+        }
+        let pages = 1 + PCM_PAGES;
+        if pages > Owner::Hda.cap() {
+            return Err(Error::Full);
+        }
+        let first_page = pool.alloc(Owner::Hda, pages).map_err(|e| match e {
+            dma::Error::NoMemory => Error::Full,
+            dma::Error::Invalid => Error::Invalid,
+        })?;
+        // Pool bounds first_page+pages by PAGES; the entire reservation's end
+        // was checked above. All areas below fit the fixed 48-page profile.
+        let base = reservation_base + (first_page * DMA_PAGE) as u64;
+        Ok(Self {
+            first_page,
+            region: DmaArea {
+                address: base,
+                bytes: pages * DMA_PAGE,
+            },
+            corb: DmaArea {
+                address: base,
+                bytes: usize::from(corb_size.entries()) * 4,
+            },
+            rirb: DmaArea {
+                address: base + 0x400,
+                bytes: usize::from(rirb_size.entries()) * 8,
+            },
+            bdl: DmaArea {
+                address: base + 0xc00,
+                bytes: BDL_ENTRIES * 16,
+            },
+            pcm: DmaArea {
+                address: base + DMA_PAGE as u64,
+                bytes: PCM_BYTES,
+            },
+            dma64,
+        })
+    }
+
+    pub fn first_page(&self) -> usize {
+        self.first_page
+    }
+    pub fn pages(&self) -> usize {
+        self.region.bytes / DMA_PAGE
+    }
+    pub fn region(&self) -> DmaArea {
+        self.region
+    }
+    pub fn corb(&self) -> DmaArea {
+        self.corb
+    }
+    pub fn rirb(&self) -> DmaArea {
+        self.rirb
+    }
+    pub fn bdl(&self) -> DmaArea {
+        self.bdl
+    }
+    pub fn pcm(&self) -> DmaArea {
+        self.pcm
+    }
+    pub fn bdl_entries(&self) -> usize {
+        BDL_ENTRIES
+    }
+
+    /// Page-local, 128-byte-aligned fragments. IOC marks the 250-ms boundary
+    /// and the cyclic end; neither flag stops DMA. No position buffer is used.
+    pub fn bdl_entry(&self, index: usize) -> Result<BdlEntry, Error> {
+        if index >= BDL_ENTRIES {
+            return Err(Error::Invalid);
+        }
+        let split_page = TONE_BYTES / DMA_PAGE;
+        let offset = if index <= split_page {
+            index * DMA_PAGE
+        } else if index == split_page + 1 {
+            TONE_BYTES
+        } else {
+            (index - 1) * DMA_PAGE
+        };
+        let mut end = ((offset / DMA_PAGE + 1) * DMA_PAGE).min(PCM_BYTES);
+        if offset < TONE_BYTES {
+            end = end.min(TONE_BYTES);
+        }
+        BdlEntry::new(
+            self.pcm.address + offset as u64,
+            (end - offset) as u32,
+            end == TONE_BYTES || end == PCM_BYTES,
+            self.dma64,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Waveform {
     Square,
@@ -795,6 +938,242 @@ mod tests {
             assert_eq!(tone(1.0, u32::MAX, wave), Err(Error::Invalid));
             for f in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 24001.0] {
                 assert_eq!(tone(f, 1, wave), Err(Error::Invalid));
+            }
+        }
+    }
+
+    #[test]
+    fn dma_layout_ring_sizes_and_page_fit() {
+        let sizes = [RingSize::Two, RingSize::Sixteen, RingSize::TwoFiftySix];
+        for corb in sizes {
+            for rirb in sizes {
+                for dma64 in [false, true] {
+                    let mut pool = Pool::new();
+                    pool.alloc(Owner::Net, 1).unwrap();
+                    let layout = DmaLayout::reserve(&mut pool, 1 << 20, corb, rirb, dma64).unwrap();
+                    assert_eq!(layout.first_page(), 1);
+                    assert_eq!(layout.pages(), 48);
+                    assert_eq!(layout.pages(), Owner::Hda.cap());
+                    assert_eq!(pool.used(Owner::Hda), 48);
+                    let base = (1 << 20) + 4096;
+                    assert_eq!(
+                        layout.region(),
+                        DmaArea {
+                            address: base,
+                            bytes: 196_608
+                        }
+                    );
+                    assert_eq!(
+                        layout.corb(),
+                        DmaArea {
+                            address: base,
+                            bytes: usize::from(corb.entries()) * 4
+                        }
+                    );
+                    assert_eq!(
+                        layout.rirb(),
+                        DmaArea {
+                            address: base + 0x400,
+                            bytes: usize::from(rirb.entries()) * 8
+                        }
+                    );
+                    assert_eq!(
+                        layout.bdl(),
+                        DmaArea {
+                            address: base + 0xc00,
+                            bytes: 768
+                        }
+                    );
+                    assert_eq!(
+                        layout.pcm(),
+                        DmaArea {
+                            address: base + 4096,
+                            bytes: 192_000
+                        }
+                    );
+                    let areas = [layout.corb(), layout.rirb(), layout.bdl(), layout.pcm()];
+                    for area in areas {
+                        assert_eq!(area.address % 128, 0);
+                        assert!(area.address >= base);
+                        assert!(area.address + area.bytes as u64 <= base + 196_608);
+                    }
+                    for pair in areas.windows(2) {
+                        assert!(pair[0].address + pair[0].bytes as u64 <= pair[1].address);
+                    }
+                    assert!(layout.bdl().address + layout.bdl().bytes as u64 <= base + 4096);
+                    assert_eq!(
+                        DmaLayout::reserve(&mut pool, 1 << 20, corb, rirb, dma64).unwrap_err(),
+                        Error::Full
+                    );
+                    assert_eq!(pool.used(Owner::Hda), 48);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dma_layout_bdl_coverage_and_ioc() {
+        let mut pool = Pool::new();
+        let layout = DmaLayout::reserve(
+            &mut pool,
+            1 << 20,
+            RingSize::TwoFiftySix,
+            RingSize::TwoFiftySix,
+            false,
+        )
+        .unwrap();
+        assert_eq!(layout.bdl_entries(), 48);
+        assert!((2..=256).contains(&layout.bdl_entries()));
+        let mut expected_address = layout.pcm().address;
+        let mut total = 0;
+        let mut ioc_offsets = Vec::new();
+        for i in 0..layout.bdl_entries() {
+            let entry = layout.bdl_entry(i).unwrap();
+            let bytes = entry.bytes();
+            let address = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+            let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+            let flags = u32::from_le_bytes(bytes[12..].try_into().unwrap());
+            assert_eq!(address, expected_address);
+            assert_eq!(address % 128, 0);
+            assert!(length > 0 && length.is_multiple_of(4));
+            assert_eq!(address / 4096, (address + length as u64 - 1) / 4096);
+            assert_eq!(flags & !1, 0);
+            expected_address += length as u64;
+            total += length;
+            if flags == 1 {
+                ioc_offsets.push(total);
+            }
+            if i == 11 {
+                assert_eq!(length, 2944);
+            }
+            if i == 12 {
+                assert_eq!(length, 1152);
+            }
+            if i == 47 {
+                assert_eq!(length, 3584);
+            }
+        }
+        assert_eq!(total, layout.pcm().bytes);
+        assert_eq!(ioc_offsets, [48_000, 192_000]);
+        assert_eq!(
+            expected_address + 512,
+            layout.region().address + layout.region().bytes as u64
+        );
+        assert_eq!(
+            tone(440.0, MAX_TONE_MS, Waveform::Square).unwrap().len() * 2,
+            total
+        );
+        for index in [48, 256, usize::MAX] {
+            assert_eq!(layout.bdl_entry(index), Err(Error::Invalid));
+        }
+    }
+
+    #[test]
+    fn dma_layout_shared_end_and_32_bit_boundary() {
+        for dma64 in [false, true] {
+            let base = (1u64 << 32) - dma::PAGES as u64 * 4096;
+            let mut pool = Pool::new();
+            for owner in Owner::ALL {
+                if owner != Owner::Hda {
+                    pool.alloc(owner, owner.cap()).unwrap();
+                }
+            }
+            {
+                let layout =
+                    DmaLayout::reserve(&mut pool, base, RingSize::Two, RingSize::Sixteen, dma64)
+                        .unwrap();
+                assert_eq!(layout.first_page(), dma::PAGES - 48);
+                assert_eq!(
+                    layout.region().address + layout.region().bytes as u64,
+                    1 << 32
+                );
+                assert_eq!(
+                    layout.pcm().address + layout.pcm().bytes as u64,
+                    (1 << 32) - 512
+                );
+                for i in 0..layout.bdl_entries() {
+                    assert_eq!(&layout.bdl_entry(i).unwrap().bytes()[4..8], &[0; 4]);
+                }
+            }
+            // Metadata going out of scope performs no Pool free or quarantine.
+            for owner in Owner::ALL {
+                assert_eq!(pool.used(owner), owner.cap());
+            }
+        }
+    }
+
+    #[test]
+    fn dma_layout_invalid_inputs_leave_pool_unchanged() {
+        for dma64 in [false, true] {
+            for base in [
+                0,
+                (1 << 20) - 4096,
+                (1 << 20) + 128,
+                (1u64 << 32) - (dma::PAGES as u64 - 1) * 4096,
+                1 << 32,
+                u64::MAX - 4095,
+                u64::MAX,
+            ] {
+                let mut pool = Pool::new();
+                assert_eq!(
+                    DmaLayout::reserve(&mut pool, base, RingSize::Two, RingSize::Two, dma64)
+                        .unwrap_err(),
+                    Error::Invalid
+                );
+                for owner in Owner::ALL {
+                    assert_eq!(pool.used(owner), 0);
+                }
+                assert_eq!(pool.alloc(Owner::Net, 1), Ok(0));
+            }
+        }
+    }
+
+    #[test]
+    fn dma_layout_owned_quarantined_and_fragmented_pages_fail_closed() {
+        for quarantine in [false, true] {
+            let mut pool = Pool::new();
+            let first = pool.alloc(Owner::Hda, 1).unwrap();
+            if quarantine {
+                pool.quarantine(Owner::Hda, first, 1).unwrap();
+            }
+            assert_eq!(
+                DmaLayout::reserve(&mut pool, 1 << 20, RingSize::Two, RingSize::Two, false)
+                    .unwrap_err(),
+                Error::Full
+            );
+            assert_eq!(pool.used(Owner::Hda), 1);
+            assert_eq!(pool.alloc(Owner::Net, 1), Ok(1));
+        }
+        let mut pool = Pool::new();
+        pool.alloc(Owner::Hda, 48).unwrap();
+        let mut xhci_first = 0;
+        for owner in Owner::ALL {
+            if owner != Owner::Hda {
+                let first = pool.alloc(owner, owner.cap()).unwrap();
+                if owner == Owner::Xhci {
+                    xhci_first = first;
+                }
+            }
+        }
+        // Pure host bookkeeping: create 48 free pages with no 48-page run.
+        pool.free(Owner::Hda, 0, 48).unwrap();
+        pool.free(Owner::Xhci, xhci_first + 5, 1).unwrap();
+        assert_eq!(pool.alloc(Owner::Xhci, 1), Ok(0));
+        assert_eq!(
+            DmaLayout::reserve(
+                &mut pool,
+                1 << 20,
+                RingSize::TwoFiftySix,
+                RingSize::TwoFiftySix,
+                true
+            )
+            .unwrap_err(),
+            Error::Full
+        );
+        assert_eq!(pool.used(Owner::Hda), 0);
+        for owner in Owner::ALL {
+            if owner != Owner::Hda {
+                assert_eq!(pool.used(owner), owner.cap());
             }
         }
     }
