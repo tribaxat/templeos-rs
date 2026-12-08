@@ -9,7 +9,17 @@ use crate::pci::{Bar, BarKind};
 use super::{Error, transfer::ContextSize};
 
 pub const MAX_SCRATCHPADS: u16 = 31;
-pub const DMA_PAGE_CAP: u16 = 112;
+pub const DMA_PAGE_CAP: u16 = crate::dma::Owner::Xhci.cap() as u16;
+
+pub(super) fn require_4k(page_sizes: u32) -> Result<(), Error> {
+    if page_sizes & 1 == 0 {
+        return Err(Error::Unsupported);
+    }
+    if page_sizes & 0xffff_0000 != 0 {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registers {
@@ -111,7 +121,9 @@ impl Capabilities {
             return Err(Error::Invalid);
         }
         let capability = span(0, length, bar)?;
-        let operational = span(length, 0x3c, bar)?;
+        // Exclude the entire operational region, including reserved holes up
+        // to the first port register. Holes are not spare capability storage.
+        let operational = span(length, 0x400, bar)?;
         let ports = span(length + 0x400, 16 * u64::from(max_ports), bar)?;
         let runtime = span(rt, 0x20 + 0x20 * u64::from(max_interrupters), bar)?;
         let doorbells = span(db, 4 * (u64::from(max_slots) + 1), bar)?;
@@ -196,12 +208,7 @@ impl Capabilities {
     /// Called only after a separately acquired Operational.PAGESIZE snapshot.
     /// Does not read it or prove that the caller has safely obtained MMIO access.
     pub fn admit(&self, page_sizes: u32, resources: Resources) -> Result<u16, Error> {
-        if page_sizes & 1 == 0 {
-            return Err(Error::Unsupported);
-        }
-        if page_sizes & 0xffff_0000 != 0 {
-            return Err(Error::Invalid);
-        }
+        require_4k(page_sizes)?;
         resources.pages(self)
     }
 }
@@ -304,7 +311,7 @@ mod tests {
             caps.registers(),
             &Registers {
                 capability: 0..0x40,
-                operational: 0x40..0x7c,
+                operational: 0x40..0x440,
                 ports: 0x440..0x480,
                 runtime: 0x1000..0x1040,
                 doorbells: 0x2000..0x2024,
@@ -440,6 +447,23 @@ mod tests {
             assert!(Capabilities::parse(&bytes, &bar(), aperture).is_err());
         }
         assert!(Capabilities::parse(&bytes, &bar(), bar().base..bar().end).is_ok());
+    }
+
+    #[test]
+    fn operational_reserved_holes_are_not_other_register_regions() {
+        for offset in [0x7c, 0x100, 0x43c] {
+            let mut bytes = fixture();
+            set(&mut bytes, 0x10, (offset / 4) << 16);
+            assert_eq!(parse(&bytes), Err(Error::Invalid));
+        }
+        for register in [0x14, 0x18] {
+            let mut bytes = fixture();
+            set(&mut bytes, register, 0x200);
+            assert_eq!(parse(&bytes), Err(Error::Invalid));
+        }
+        let mut bytes = fixture();
+        set(&mut bytes, 0x10, (0x480 / 4) << 16);
+        assert!(parse(&bytes).is_ok()); // after the complete operational/port area.
     }
 
     #[test]
