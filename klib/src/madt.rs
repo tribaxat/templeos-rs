@@ -2,9 +2,10 @@
 //! ACPI 6.6 sections 5.2.12.2 and 5.2.12.12 define the wire records. This does not
 //! replace `acpi::madt` or start CPUs. See docs/P6-MADT-Topology.md for the contract.
 use crate::acpi;
+use alloc::vec::Vec;
 
-/// Includes the BSP and online-capable entries, matching TempleOS's CPU budget
-/// (`Kernel/KernelA.HH`, `MP_PROCESSORS_NUM`). Overflow fails the whole parse.
+/// Enabled CPU budget, including the BSP (`Kernel/KernelA.HH`, `MP_PROCESSORS_NUM`).
+/// Excess enabled CPUs are reported in `Topology::truncated`.
 pub const MAX_PROCESSORS: usize = crate::hc::MP_PROCESSORS_NUM as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,20 +15,12 @@ pub enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Enabled,
-    /// Needs a runtime enabling mechanism; never an initial AP startup candidate.
-    OnlineCapable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Processor {
     pub kind: Kind,
     /// Full numeric hardware ID, in one namespace across both record kinds.
     pub apic_id: u32,
     /// ACPI namespace identity; this is not a hardware destination or CPU index.
     pub uid: u32,
-    pub state: State,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,11 +28,15 @@ pub struct Topology {
     processors: [Processor; MAX_PROCESSORS],
     len: usize,
     bsp: usize,
+    /// Online-only identities, counted separately without using enabled slots.
+    pub online_capable: usize,
+    /// Enabled CPUs omitted from the selected list due to the CPU budget.
+    pub truncated: usize,
 }
 
 impl Topology {
-    /// Enabled and online-capable processors, in firmware order. Disabled records
-    /// are ignored, as ACPI requires; no synthetic BSP is inserted.
+    /// Selected enabled processors, in firmware order. The BSP is always retained
+    /// with the first APs that fit; no synthetic BSP is inserted.
     pub fn processors(&self) -> &[Processor] {
         &self.processors[..self.len]
     }
@@ -53,7 +50,7 @@ impl Topology {
     pub fn aps(&self) -> impl Iterator<Item = &Processor> {
         self.processors()
             .iter()
-            .filter(|p| p.state == State::Enabled && p.apic_id != self.bsp().apic_id)
+            .filter(|p| p.apic_id != self.bsp().apic_id)
     }
 }
 
@@ -71,9 +68,10 @@ fn u32_at(t: &[u8], at: usize) -> Result<u32, &'static str> {
 ///
 /// Types 0/9 must have exactly 8/16 bytes. Other types are skipped after framing
 /// validation; their payloads are the responsibility of `acpi::madt`/other owners.
-/// Flags accept only disabled (0), enabled (1), or online-capable (2). Disabled
-/// identities are ignored. Both active kinds share ID and UID uniqueness checks;
-/// even identical aliases fail instead of silently merging firmware records.
+/// Before MADT revision 5 only flags bit 0 is used; later revisions use bits 0/1
+/// and reject their contradictory combination. Other flag bits are ignored.
+/// Enabled and online-only identities share ID/UID uniqueness checks, including
+/// entries beyond the selected CPU budget. Disabled identities are ignored.
 pub fn topology(t: &[u8], bsp_apic_id: u32) -> Result<Topology, &'static str> {
     let len = acpi::table_len(t)?;
     if len != t.len() || len < acpi::HEADER + 8 {
@@ -85,18 +83,27 @@ pub fn topology(t: &[u8], bsp_apic_id: u32) -> Result<Topology, &'static str> {
     if !acpi::sum_ok(t) {
         return Err("MADT has a bad checksum");
     }
+    let flag_mask = if t[8] >= 5 { 3 } else { 1 };
+    // Each active identity needs at least eight table bytes. This fallible scratch
+    // allocation stays below 16 MiB and checks duplicates even outside selection.
+    let mut identities = Vec::new();
+    identities
+        .try_reserve_exact((len - acpi::HEADER - 8) / 8)
+        .map_err(|_| "MADT identity allocation failed")?;
 
     let mut result = Topology {
         processors: [Processor {
             kind: Kind::LocalApic,
             apic_id: 0,
             uid: 0,
-            state: State::Enabled,
         }; MAX_PROCESSORS],
         len: 0,
         bsp: 0,
+        online_capable: 0,
+        truncated: 0,
     };
     let mut at = acpi::HEADER + 8;
+    let mut online_bsp = false;
     while at < len {
         let header = t.get(at..at + 2).ok_or("MADT record is cut off")?;
         let size = header[1] as usize;
@@ -120,11 +127,11 @@ pub fn topology(t: &[u8], bsp_apic_id: u32) -> Result<Topology, &'static str> {
             }
             _ => continue,
         };
-        let state = match flags {
+        let enabled = match flags & flag_mask {
             0 => continue,
-            1 => State::Enabled,
-            2 => State::OnlineCapable,
-            _ => return Err("MADT processor flags are reserved or contradictory"),
+            1 => true,
+            2 => false,
+            _ => return Err("MADT processor flags are contradictory"),
         };
         if kind == Kind::X2Apic && r[2..4] != [0, 0] {
             return Err("MADT x2APIC reserved field is nonzero");
@@ -133,31 +140,42 @@ pub fn topology(t: &[u8], bsp_apic_id: u32) -> Result<Topology, &'static str> {
         if (kind == Kind::LocalApic && apic_id == 0xFF) || apic_id == u32::MAX {
             return Err("MADT processor has a broadcast APIC ID");
         }
-        if result.processors().iter().any(|p| p.apic_id == apic_id) {
-            return Err("MADT processor APIC ID is duplicated");
+        identities.push([apic_id, uid]);
+        if !enabled {
+            if apic_id == bsp_apic_id {
+                online_bsp = true;
+            }
+            result.online_capable += 1;
+            continue;
         }
-        if result.processors().iter().any(|p| p.uid == uid) {
-            return Err("MADT processor UID is duplicated");
+        let processor = Processor { kind, apic_id, uid };
+        if result.len < MAX_PROCESSORS {
+            result.processors[result.len] = processor;
+            result.len += 1;
+        } else {
+            result.truncated += 1;
+            if apic_id == bsp_apic_id {
+                // A late BSP displaces the last selected AP, keeping the first APs.
+                result.processors[MAX_PROCESSORS - 1] = processor;
+            }
         }
-        if result.len == MAX_PROCESSORS {
-            return Err("MADT processor capacity exceeded");
-        }
-        result.processors[result.len] = Processor {
-            kind,
-            apic_id,
-            uid,
-            state,
-        };
-        result.len += 1;
+    }
+    identities.sort_unstable_by_key(|p| p[0]);
+    if identities.windows(2).any(|p| p[0][0] == p[1][0]) {
+        return Err("MADT processor APIC ID is duplicated");
+    }
+    identities.sort_unstable_by_key(|p| p[1]);
+    if identities.windows(2).any(|p| p[0][1] == p[1][1]) {
+        return Err("MADT processor UID is duplicated");
+    }
+    if online_bsp {
+        return Err("MADT BSP is not enabled");
     }
     result.bsp = result
         .processors()
         .iter()
         .position(|p| p.apic_id == bsp_apic_id)
         .ok_or("MADT does not name the BSP")?;
-    if result.bsp().state != State::Enabled {
-        return Err("MADT BSP is not enabled");
-    }
     Ok(result)
 }
 
@@ -212,10 +230,11 @@ mod tests {
         );
         let m = topology(&t, 42).unwrap();
         assert_eq!(m.bsp().uid, 9);
-        assert_eq!(m.processors().len(), 5);
+        assert_eq!(m.processors().len(), 4);
         assert_eq!(m.processors()[1].kind, Kind::X2Apic);
         assert_eq!(m.processors()[1].uid, 0x1234);
-        assert_eq!(m.processors()[3].state, State::OnlineCapable);
+        assert_eq!(m.online_capable, 1);
+        assert_eq!(m.truncated, 0);
         assert_eq!(
             m.aps().map(|p| p.apic_id).collect::<Vec<_>>(),
             [3, 0x1_0000, 254]
@@ -230,22 +249,37 @@ mod tests {
     #[test]
     fn flags_disabled_and_current_counter_compatibility() {
         for record in [local(1, 1, 0), x2(1, 1, 0)] {
-            for flags in [0u32, 1, 2, 3, 4, 0x8000_0001, u32::MAX] {
+            for flags in [
+                0u32,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                0x8000_0000,
+                0x8000_0001,
+                0x8000_0002,
+                u32::MAX,
+            ] {
                 let mut r = record.clone();
                 let offset = if r[0] == 0 { 4 } else { 8 };
                 r[offset..offset + 4].copy_from_slice(&flags.to_le_bytes());
                 let t = table(&[local(0, 0, 1), r].concat());
                 let parsed = topology(&t, 0);
-                if flags <= 2 {
+                let masked = flags & 3;
+                if masked != 3 {
                     let m = parsed.unwrap();
-                    assert_eq!(m.processors().len(), 1 + usize::from(flags != 0));
-                    assert_eq!(m.aps().count(), usize::from(flags == 1));
-                    assert_eq!(acpi::madt(&t).unwrap().cpus, m.processors().len());
-                } else {
+                    assert_eq!(m.processors().len(), 1 + usize::from(masked == 1));
+                    assert_eq!(m.aps().count(), usize::from(masked == 1));
+                    assert_eq!(m.online_capable, usize::from(masked == 2));
                     assert_eq!(
-                        parsed,
-                        Err("MADT processor flags are reserved or contradictory")
+                        acpi::madt(&t).unwrap().cpus,
+                        m.processors().len() + m.online_capable
                     );
+                } else {
+                    assert_eq!(parsed, Err("MADT processor flags are contradictory"));
                 }
             }
         }
@@ -371,24 +405,124 @@ mod tests {
     }
 
     #[test]
-    fn capacity_is_explicit_and_counts_online_capable() {
+    fn enabled_capacity_preserves_bsp_and_first_aps_with_reported_truncation() {
         assert_eq!(MAX_PROCESSORS, 128);
         let mut records = Vec::new();
-        for i in 0..MAX_PROCESSORS as u32 {
-            records.extend(x2(i + 1000, i + 300, if i == 1 { 2 } else { 1 }));
+        for i in 0..MAX_PROCESSORS as u32 + 5 {
+            records.extend(x2(i + 1000, i + 300, 1));
         }
-        let m = topology(&table(&records), 427).unwrap(); // Last slot is BSP.
-        assert_eq!(m.processors().len(), MAX_PROCESSORS);
-        assert_eq!(m.aps().count(), MAX_PROCESSORS - 2);
+        for bsp in [300, 427, 428, 432] {
+            let m = topology(&table(&records), bsp).unwrap();
+            assert_eq!(m.processors().len(), MAX_PROCESSORS);
+            assert_eq!(m.truncated, 5);
+            assert_eq!(m.online_capable, 0);
+            assert_eq!(m.bsp().apic_id, bsp);
+            let aps: Vec<_> = (300..433)
+                .filter(|&id| id != bsp)
+                .take(MAX_PROCESSORS - 1)
+                .collect();
+            assert_eq!(m.aps().map(|p| p.apic_id).collect::<Vec<_>>(), aps);
+            let mut selected = aps;
+            selected.push(bsp);
+            selected.sort_unstable();
+            assert_eq!(
+                m.processors().iter().map(|p| p.apic_id).collect::<Vec<_>>(),
+                selected
+            );
+        }
+        let exact = table(&records[..MAX_PROCESSORS * 16]);
+        assert_eq!(topology(&exact, 427).unwrap().truncated, 0);
         for _ in 0..MAX_PROCESSORS + 1 {
             records.extend(local(0, 0, 0));
         }
-        assert!(topology(&table(&records), 427).is_ok());
-        records.extend(x2(9999, 9999, 2));
-        assert_eq!(
-            topology(&table(&records), 427),
-            Err("MADT processor capacity exceeded")
-        );
+        assert_eq!(topology(&table(&records), 427).unwrap().truncated, 5);
+    }
+
+    #[test]
+    fn repair_revision_rules_ignore_reserved_flag_bits() {
+        for revision in [3, 4] {
+            for make in [local(2, 2, 0), x2(2, 300, 0)] {
+                for flags in [
+                    0u32,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    0x8000_0000,
+                    0x8000_0001,
+                    0x8000_0002,
+                    u32::MAX,
+                ] {
+                    let mut r = make.clone();
+                    let offset = if r[0] == 0 { 4 } else { 8 };
+                    r[offset..offset + 4].copy_from_slice(&flags.to_le_bytes());
+                    let mut t = table(&[local(1, 42, 1), r].concat());
+                    t[8] = revision;
+                    checksum(&mut t);
+                    let m = topology(&t, 42).unwrap();
+                    assert_eq!(m.aps().count(), (flags & 1) as usize);
+                    assert_eq!(m.online_capable, 0);
+                    assert_eq!(m.truncated, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repair_placeholders_do_not_exhaust_enabled_capacity() {
+        for enabled in [64, MAX_PROCESSORS as u32, MAX_PROCESSORS as u32 + 1] {
+            // Placeholders precede and follow enabled CPUs, including a late BSP.
+            let mut records = Vec::new();
+            for i in 0..40 {
+                records.extend(x2(1000 + i, 1000 + i, 2));
+            }
+            for i in 0..enabled {
+                records.extend(x2(i, 300 + i, 1));
+            }
+            for i in 40..80 {
+                records.extend(x2(1000 + i, 1000 + i, 2));
+            }
+            let m = topology(&table(&records), 300 + enabled - 1).unwrap();
+            assert_eq!(m.aps().count(), (enabled as usize).min(MAX_PROCESSORS) - 1);
+            assert_eq!(m.online_capable, 80);
+            assert_eq!(
+                m.truncated,
+                (enabled as usize).saturating_sub(MAX_PROCESSORS)
+            );
+        }
+    }
+
+    #[test]
+    fn omitted_identities_still_reject_duplicates_and_malformed_tail() {
+        let records: Vec<_> = (0..MAX_PROCESSORS as u32 + 2)
+            .flat_map(|i| x2(i, 300 + i, 1))
+            .collect();
+        for state in [1, 2] {
+            // Conflict with an enabled identity outside the selected list.
+            let duplicate = table(&[records.clone(), x2(9999, 429, state)].concat());
+            assert_eq!(
+                topology(&duplicate, 300),
+                Err("MADT processor APIC ID is duplicated")
+            );
+            let duplicate = table(&[records.clone(), x2(129, 9999, state)].concat());
+            assert_eq!(
+                topology(&duplicate, 300),
+                Err("MADT processor UID is duplicated")
+            );
+        }
+        for (a, b) in [
+            (x2(1000, 1000, 2), x2(1001, 1000, 2)),
+            (x2(1000, 1000, 2), x2(1000, 1001, 1)),
+        ] {
+            assert!(topology(&table(&[records.clone(), a, b].concat()), 300).is_err());
+        }
+        for bad in [vec![9, 1], vec![9, 16, 0], x2(1000, 1000, 3)] {
+            assert!(topology(&table(&[records.clone(), bad].concat()), 300).is_err());
+        }
+        assert!(topology(&table(&records), 9999).is_err());
     }
 
     #[test]
@@ -402,11 +536,7 @@ mod tests {
                 if let Ok(m) = topology(&t, 42) {
                     assert!(m.processors().len() <= MAX_PROCESSORS);
                     assert_eq!(m.bsp().apic_id, 42);
-                    assert_eq!(m.bsp().state, State::Enabled);
-                    assert!(
-                        m.aps()
-                            .all(|p| p.apic_id != 42 && p.state == State::Enabled)
-                    );
+                    assert!(m.aps().all(|p| p.apic_id != 42));
                     for (i, p) in m.processors().iter().enumerate() {
                         assert!(
                             m.processors()[..i]
