@@ -202,5 +202,26 @@ pub fn init() -> Result<(), String> {
                  #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
     exe("/StartOS.HC", start.as_bytes(), false)
         .map(|_| ())
-        .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))
+        .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))?;
+    bind_call_stk_grow();
+    Ok(())
+}
+
+/// Points `CallStkGrow`'s slot, and `HashFind`'s entry, at the kernel's HolyC-convention
+/// entry, which grows through the thunk the slot held. Without the slot the thunk stays.
+fn bind_call_stk_grow() {
+    let Some((syms, back)) = state() else { return };
+    let name = b"CallStkGrow";
+    let Some(&holyc::sym::Sym::Fun(f)) = syms.find(name) else {
+        log!("CallStkGrow: no declaration, the thunk stays");
+        return;
+    };
+    let Some(slow) = back.fun_addr(f) else {
+        log!("CallStkGrow: no export, the thunk stays");
+        return;
+    };
+    let entry = task::stk_grow_entry(slow);
+    if back.bind(f, entry).is_ok() {
+        back.publish(syms, name, &holyc::sym::Sym::Fun(f), entry);
+    }
 }
