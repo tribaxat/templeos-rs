@@ -41,10 +41,10 @@ The block-level read, write and flush semantics are in [P7-Block-Readiness.md](P
 
 **PCI (current).** `pci::scan`, `Device::claim`, `Device::probe_bars` and `Device::map_bar` exist, and no boot path calls them.
 
-* `claim` and `probe_bars` are `unsafe`. Their caller must already have quiesced the function and its firmware owner, and must have proved that no DMA is in flight (`kernel/src/pci.rs:137-141`, `:167-170`).
+* `claim` and `probe_bars` are `unsafe`. Their caller must already have quiesced the function and its firmware owner, and must have proved that no DMA is in flight (`kernel/src/pci.rs:154-158`, `:185-188`).
 * `probe_bars` restores the original Command register when it finishes, so memory decoding is whatever the firmware left.
 * `map_bar` changes only the page tables.
-* No call turns memory decoding or bus mastering on or off for an owned device.
+* The owned Command stages are merged (PR100): `unsafe enable_decode` (memory decode on, bus mastering, I/O decode and INTx off), `unsafe enable_master` (bus mastering only, after `enable_decode`), `disable_master` (bus mastering off, decode kept) and `disable` (decode and mastering off). Their safety contracts and semantics are in `kernel/src/pci.rs` and [P7-PCI-Host.md](P7-PCI-Host.md). Clearing bus mastering never proves DMA has drained. `enable_decode` is not firmware takeover and does not establish initial quiescence. No boot path calls any of them.
 
 **Start-up order (current, `kernel/src/main.rs`).**
 
@@ -217,7 +217,7 @@ What is implemented, and what is left:
 
 * **Edit 1 (`main.rs`) is in part.** `mod dma; mod nvme;` are added. `dma::init` runs just before `paging::init`. `nvme::start()` runs in `adam()` right after `interrupts::enable()`. The `'static` `BOOT` move is deferred: `nvme::start` takes no `BootInfo` while it refuses every controller. It is added when an admission route is accepted and `map_bar` needs the map.
 * **Edit 2 (`paging.rs`) is in full.** `map_mmio` refuses a region that shares a 2 MiB leaf with `dma::range()`.
-* **Edit 3 (`pci.rs`, the Command stages) is still proposed.** Nothing calls it while attachment is refused.
+* **Edit 3 (`pci.rs`, the Command stages) is implemented by PR100**, with the names proposed here and an added full `disable`. Nothing calls them while attachment is refused.
 * **Edit 4 (`dma.rs`) is in full**, with its page states in `klib::dma`.
 
 The diffs below are the original proposal.
