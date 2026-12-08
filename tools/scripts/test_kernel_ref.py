@@ -3,7 +3,8 @@
 Usage: py -I tools/scripts/test_kernel_ref.py
 
 probes/CpuState.HC prints the original's control registers, selectors, GDT and IDT entries, page
-table entries and clock as "ref key=value" lines. The Rust kernel logs the same lines. Every key
+table entries, clock, CPU count, per-core CCPU/TSS fields and the APIC-ID set as "ref key=value"
+lines. The Rust kernel logs the same lines. Use identical TOS_QEMU_ARGS (including -smp) for both. Every key
 must be equal, except for the differences listed in EXPECTED. Needs vm/ref-base.img.
 """
 import datetime
@@ -17,6 +18,7 @@ import tos_ref      # noqa: E402
 
 # key: (value in the Rust kernel, reason). The original's value still comes from the reference machine.
 EXPECTED = {'cr4': ('6B0', 'OSFXSR and OSXMMEXCPT are set: the Rust kernel uses SSE2, the original x87 only (decision 3)')}
+EXPECTED['mp.count'] = ('1', '#20 has not supplied AP Seth tasks/jobs; parked hardware is compared separately through hwmp.*')
 for key in ('adam.stk_size', 'task.stk_size'):
     EXPECTED[key] = ('40FE8', 'stacks page-isolated from JIT code; QEMU TCG self-modifying-code handling, issue #15')
 ACCESSED = 1 << 40   # the CPU sets this descriptor bit when a segment is loaded

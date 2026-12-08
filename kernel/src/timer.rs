@@ -50,6 +50,50 @@ pub fn busy(us: i64) {
     }
 }
 
+// Startup must also terminate when the HPET stops. These observations do not
+// replace elapsed time for the minimum INIT/SIPI delays.
+const STARTUP_POLLS: u32 = 10_000_000;
+
+fn startup_wait(us: u32) -> crate::ap_startup::Wait {
+    // SAFETY: the frequency is initialized once before any AP startup.
+    let freq = unsafe { (&raw const CNTS.0.HPET_freq).read() } as u64;
+    crate::ap_startup::Wait::new(
+        hpet() as u64,
+        (freq * u64::from(us)).div_ceil(1_000_000),
+        STARTUP_POLLS,
+    )
+}
+
+/// Waits for a startup condition, bounded by both HPET time and observations.
+pub fn wait_until(us: u32, mut ready: impl FnMut() -> bool) -> bool {
+    let mut wait = startup_wait(us);
+    loop {
+        if ready() {
+            return true;
+        }
+        if !wait.poll(hpet() as u64) {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// A minimum startup delay. A frozen or too-slow clock fails instead of issuing
+/// the next IPI early or waiting forever.
+pub fn startup_delay(us: u32) -> bool {
+    let mut wait = startup_wait(us);
+    loop {
+        let now = hpet() as u64;
+        if wait.elapsed(now) {
+            return true;
+        }
+        if !wait.poll(now) {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// `IntCore0TimerHndlr` (`KMisc.HC:47`). Called by the timer interrupt, which the scheduler
 /// owns, with interrupts off.
 pub extern "sysv64" fn tick() {

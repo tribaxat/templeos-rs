@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod acpi;
+mod ap_startup;
 mod api;
 mod apic;
 mod boot;
@@ -20,6 +21,7 @@ mod hc;
 mod job;
 mod kbd;
 mod mem;
+mod mp;
 mod ms;
 mod paging;
 mod pci;
@@ -136,10 +138,13 @@ fn main() -> Status {
         cpu::halt()
     }
     print!("TempleOS kernel\n");
-    if let Err(e) = bring_up(&boot, top) {
-        print!("error: {e}\n");
-        cpu::halt()
-    }
+    let madt_bytes = match bring_up(&boot, top) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            print!("error: {e}\n");
+            cpu::halt()
+        }
+    };
 
     // A deliberate fault, chosen at build time. `tools/scripts/test_kernel.py` sets
     // KERNEL_FAULT to reach the stubs with and without an error code and the double-fault stack.
@@ -163,6 +168,7 @@ fn main() -> Status {
     // SAFETY: no task runs yet.
     unsafe { (&raw mut TEST).write(boot.test) };
     task::init();
+    mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
         Some(Ok(())) => log!("RAM disk mounted"),
         Some(Err(e)) => {
@@ -179,7 +185,7 @@ fn main() -> Status {
 }
 
 /// Steps 3.6, 3.8 and 3.9: the heap, the ACPI tables, the interrupt controllers and the tick.
-fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
+fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
     mem::init(boot)?;
     let (_, heap) = mem::adam_heaps();
     let a = mem::malloc(100, heap);
@@ -213,7 +219,7 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     }
     kbd::init();
     ms::init();
-    Ok(())
+    Ok(tables.madt_bytes)
 }
 
 /// How many letter tasks have finished.

@@ -33,7 +33,8 @@ pub struct BootInfo {
     pub acpi_rsdp: u64,
     /// `None` when the firmware clock is missing or holds an invalid date.
     pub time: Option<Time>,
-    /// One page below 1 MB for starting other cores (the original uses 0x97000, `Kernel/MultiProc.HC:283`).
+    /// Reserved page below 1 MB for AP startup; zero means single-core fallback.
+    /// The original uses 0x97000 (`Kernel/MultiProc.HC:283`).
     pub low_page: u64,
     /// `\Test.HC` of the boot volume, if it is there: HolyC text the kernel runs once the
     /// compiler is up, which is how the tests feed it programs.
@@ -172,11 +173,13 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     let time = runtime::get_time().ok().filter(|t| t.is_valid().is_ok());
     let low_page =
         boot::allocate_pages(AllocateType::MaxAddress(MB - 1), MemoryType::LOADER_DATA, 1)
-            .map_err(|_| "no free page below 1 MB")?
-            .as_ptr() as u64;
-    if low_page + PAGE > MB {
-        return Err("firmware ignored the 1 MB limit");
-    }
+            .ok()
+            .map_or(0, |p| p.as_ptr() as u64);
+    let low_page = if crate::ap_startup::low_page_valid(low_page) {
+        low_page
+    } else {
+        0
+    };
     let test = load(uefi::cstr16!("Test.HC")).map(|b| &*b);
     let image = load(uefi::cstr16!("TempleOS.IMG"));
 

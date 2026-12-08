@@ -124,6 +124,7 @@ Default task stack is 256 KB (`KernelA.HH:2840-2843`). `CallStkGrow` adds stack 
 
 - A real-mode trampoline is copied to 0x97000. Core 0 broadcasts INIT, then SIPI twice (`MultiProc.HC:283-352`). The core count is however many answer, capped at 128. The ACPI MADT is not read.
 - Each application processor enters long mode and waits for its Seth task (`:29-68`).
+- `CCPU.tr` is left zero by `CPUStructInit`; `MPAPICInit` loads the selector from `Gs->tss->tr` instead (`MultiProc.HC:116-130,183-184`). The CCPU self pointer, logical number, empty dying queue and initial `idle_factor=0.01` are set before the Seth task pointer is published. The Rust parked-AP slice preserves those fields without creating an AP task; see [P6-AP-Startup.md](../P6-AP-Startup.md).
 - GS points to the core's `CCPU` (`KernelA.HH:3391`) and FS to the current `CTask`, both set through the base MSRs (`Kernel/KUtils.HC:432-456`).
 - The model is master and workers, not symmetric. Core 0 hands work out with `JobQue` and `Spawn` (`MultiProc.HC:213-245`) and forwards timer ticks to the other cores as IPIs (`KMisc.HC:56-57`).
 

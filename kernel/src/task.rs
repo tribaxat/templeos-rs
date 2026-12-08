@@ -775,7 +775,10 @@ pub fn init() {
         // SSE starts with every exception masked.
         (&raw mut INIT_FPU).cast::<u32>().byte_add(24).write(0x1F80);
 
-        let c = mem::calloc(size_of::<CCPU>() as i64, code_heap) as *mut CCPU;
+        let c = mem::calloc(
+            (size_of::<CCPU>() * MP_PROCESSORS_NUM as usize) as i64,
+            code_heap,
+        ) as *mut CCPU;
         let task = mem::calloc(size_of::<CTask>() as i64, code_heap) as *mut CTask;
         (*c).addr = c; // CPUStructInit (MultiProc.HC:116)
         (*c).idle_factor = 0.01;
@@ -790,6 +793,7 @@ pub fn init() {
         (*task).gs = c;
         task_init(task, MEM_ADAM_STK);
         cpu::set_fs_base(task);
+        cpu::attach_bsp(c);
         let name = b"Adam Task CPU00";
         (&raw mut (*task).task_name)
             .cast::<u8>()

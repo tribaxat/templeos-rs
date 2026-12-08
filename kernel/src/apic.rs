@@ -18,6 +18,90 @@ const LVT_TIMER: u64 = 0x320;
 const TIMER_INIT: u64 = 0x380;
 const TIMER_CUR: u64 = 0x390;
 const TIMER_DIV: u64 = 0x3E0;
+const ICR_LOW: u64 = 0x300;
+const ICR_HIGH: u64 = 0x310;
+const ESR: u64 = 0x280;
+
+pub fn id() -> u32 {
+    read(ID) >> 24
+}
+
+pub fn base() -> u64 {
+    // SAFETY: initialized before AP startup; no later writer.
+    unsafe { (&raw const LAPIC).read() }
+}
+
+fn startup_ipi(id: u8, command: u32) -> Result<(), &'static str> {
+    if !crate::timer::wait_until(1_000, || read(ICR_LOW) & 0x1000 == 0) {
+        return Err("APIC ICR was busy before startup");
+    }
+    write(ESR, 0);
+    let _ = read(ESR);
+    write(ICR_HIGH, u32::from(id) << 24);
+    write(ICR_LOW, command); // physical destination, no broadcast shorthand
+    if !crate::timer::wait_until(1_000, || read(ICR_LOW) & 0x1000 == 0) {
+        return Err("APIC startup delivery timed out");
+    }
+    write(ESR, 0); // latch errors accumulated during delivery before reading them
+    if read(ESR) != 0 {
+        return Err("APIC startup delivery error");
+    }
+    Ok(())
+}
+
+/// Targeted INIT-SIPI-SIPI, following `Kernel/MultiProc.HC:318-326` and Intel
+/// SDM vol. 3A, multiprocessor initialization. Integrated xAPIC only. The INIT
+/// level is deasserted before the 10-ms settling delay; SIPIs are 200 us apart.
+pub fn start_ap(apic_id: u32, page: u64) -> Result<(), &'static str> {
+    if apic_id >= 255 || apic_id == id() || !crate::ap_startup::low_page_valid(page) {
+        return Err("unsupported AP destination or trampoline page");
+    }
+    let dest = apic_id as u8;
+    startup_ipi(dest, 0xC500)?; // INIT, level-triggered, assert
+    startup_ipi(dest, 0x8500)?; // INIT deassert
+    if !crate::timer::startup_delay(10_000) {
+        return Err("INIT clock wait failed");
+    }
+    let sipi = 0x4600 | (page >> 12) as u32;
+    startup_ipi(dest, sipi)?;
+    if !crate::timer::startup_delay(200) {
+        return Err("SIPI clock wait failed");
+    }
+    startup_ipi(dest, sipi)?;
+    if !crate::timer::startup_delay(200) {
+        return Err("SIPI clock wait failed");
+    }
+    Ok(())
+}
+
+/// The AP never receives device interrupts or a scheduler tick in this slice.
+pub fn init_secondary(expected_id: u32) -> Result<(), &'static str> {
+    // SAFETY: IA32_APIC_BASE exists on every x86-64 processor.
+    let local = unsafe { Msr::new(0x1B).read() };
+    if local & (1 << 11 | 1 << 10) != 1 << 11
+        || local & 0x000F_FFFF_FFFF_F000 != base()
+        || id() != expected_id
+    {
+        return Err("AP local APIC mode, base or identity mismatch");
+    }
+    write(TPR, 0xFF);
+    write(SPURIOUS, 0x100 | SPURIOUS_VECTOR as u32);
+    for reg in [LVT_TIMER, 0x350, 0x360, 0x370] {
+        write(reg, 1 << 16);
+    }
+    let max_lvt = read(0x30) >> 16 & 0xFF;
+    if max_lvt >= 4 {
+        write(0x340, 1 << 16);
+    }
+    if max_lvt >= 5 {
+        write(0x330, 1 << 16);
+    }
+    if max_lvt >= 6 {
+        write(0x2F0, 1 << 16); // corrected machine-check interrupt
+    }
+    write(TIMER_INIT, 0);
+    Ok(())
+}
 
 fn reg(offset: u64) -> *mut u32 {
     // SAFETY: the address is written once by `init`, with interrupts off.
