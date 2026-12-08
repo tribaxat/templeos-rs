@@ -10,15 +10,30 @@ pub enum Owner {
     Nvme,
     Ahci,
     Xhci,
+    /// HD Audio: one control page plus 47 PCM pages for a 1 s tone. No driver allocates yet.
+    Hda,
+    /// virtio-net: two 32-entry queues at worst case. No driver allocates yet.
+    Net,
 }
 
 impl Owner {
-    /// The pages an owner may hold, quarantined pages included. The caps total [`PAGES`].
+    pub const ALL: [Owner; 5] = [
+        Owner::Nvme,
+        Owner::Ahci,
+        Owner::Xhci,
+        Owner::Hda,
+        Owner::Net,
+    ];
+
+    /// The pages an owner may hold, quarantined pages included. The caps total [`PAGES`]
+    /// (docs/P7-DMA-Integration.md, option A).
     pub const fn cap(self) -> usize {
         match self {
-            Owner::Nvme => 72,
-            Owner::Ahci => 72,
+            Owner::Nvme => 38,
+            Owner::Ahci => 33,
             Owner::Xhci => 112,
+            Owner::Hda => 48,
+            Owner::Net => 25,
         }
     }
 }
@@ -192,21 +207,48 @@ mod tests {
 
     #[test]
     fn caps_fill_the_reservation() {
-        assert_eq!(
-            Owner::Nvme.cap() + Owner::Ahci.cap() + Owner::Xhci.cap(),
-            PAGES
-        );
+        assert_eq!(Owner::ALL.iter().map(|o| o.cap()).sum::<usize>(), PAGES);
         let mut p = Pool::default();
         assert_eq!(p.alloc(Owner::Nvme, 0), Err(Error::Invalid));
-        assert_eq!(p.alloc(Owner::Nvme, 73), Err(Error::NoMemory));
-        assert_eq!(p.alloc(Owner::Nvme, 70), Ok(0));
+        let nvme = Owner::Nvme.cap();
+        assert_eq!(p.alloc(Owner::Nvme, nvme + 1), Err(Error::NoMemory));
+        assert_eq!(p.alloc(Owner::Nvme, nvme - 2), Ok(0));
         assert_eq!(p.alloc(Owner::Nvme, 3), Err(Error::NoMemory));
-        assert_eq!(p.alloc(Owner::Nvme, 2), Ok(70));
+        assert_eq!(p.alloc(Owner::Nvme, 2), Ok(nvme - 2));
         assert_eq!(p.alloc(Owner::Nvme, 1), Err(Error::NoMemory));
-        assert_eq!(p.alloc(Owner::Xhci, 112), Ok(72));
-        assert_eq!(p.alloc(Owner::Ahci, 72), Ok(184));
-        assert_eq!(p.alloc(Owner::Ahci, 1), Err(Error::NoMemory));
+        // Every other owner fills its whole cap, in order, and the pool is then full.
+        let mut at = nvme;
+        for o in [Owner::Xhci, Owner::Ahci, Owner::Hda, Owner::Net] {
+            assert_eq!(p.alloc(o, o.cap()), Ok(at));
+            assert_eq!(p.alloc(o, 1), Err(Error::NoMemory));
+            at += o.cap();
+        }
+        assert_eq!(at, PAGES);
         assert_eq!(p.alloc(Owner::Nvme, usize::MAX), Err(Error::NoMemory));
+    }
+
+    #[test]
+    fn new_owners_are_capped_and_isolated() {
+        for o in [Owner::Hda, Owner::Net] {
+            let mut p = Pool::default();
+            assert_eq!(p.alloc(o, o.cap() + 1), Err(Error::NoMemory));
+            assert_eq!(p.alloc(o, o.cap()), Ok(0));
+            assert_eq!(p.used(o), o.cap());
+            assert_eq!(p.alloc(o, 1), Err(Error::NoMemory));
+            // Other owners neither see these pages nor can release them.
+            for other in Owner::ALL.into_iter().filter(|&x| x != o) {
+                assert_eq!(p.used(other), 0);
+                assert_eq!(p.free(other, 0, 1), Err(Error::Invalid));
+                assert_eq!(p.quarantine(other, 0, 1), Err(Error::Invalid));
+                assert_eq!(p.alloc(other, 1), Ok(o.cap()));
+                p.free(other, o.cap(), 1).unwrap();
+            }
+            // Quarantine keeps counting against the cap; nothing comes back.
+            assert_eq!(p.quarantine(o, 0, o.cap()), Ok(()));
+            assert_eq!(p.used(o), o.cap());
+            assert_eq!(p.alloc(o, 1), Err(Error::NoMemory));
+            assert_eq!(p.free(o, 0, o.cap()), Err(Error::Invalid));
+        }
     }
 
     #[test]
@@ -229,22 +271,24 @@ mod tests {
         assert_eq!(p.used(Owner::Nvme), 4);
         assert_eq!(p.free(Owner::Nvme, b, 2), Err(Error::Invalid));
         assert_eq!(p.quarantine(Owner::Nvme, b, 2), Err(Error::Invalid));
-        assert_eq!(p.alloc(Owner::Nvme, 68), Ok(5));
+        let rest = Owner::Nvme.cap() - 4;
+        assert_eq!(p.alloc(Owner::Nvme, rest), Ok(5));
         assert_eq!(p.alloc(Owner::Nvme, 1), Err(Error::NoMemory));
     }
 
     #[test]
     fn fragmentation_is_reported() {
         let mut p = Pool::default();
-        for _ in 0..PAGES / 2 {
-            let x = p.alloc(Owner::Xhci, 1).unwrap_or(usize::MAX);
-            if x == usize::MAX {
-                break;
-            }
+        let xhci = Owner::Xhci.cap();
+        for _ in 0..xhci {
+            p.alloc(Owner::Xhci, 1).unwrap();
         }
-        // xHCI holds pages 0..112; NVMe and AHCI split the rest.
-        assert_eq!(p.alloc(Owner::Nvme, 72), Ok(112));
-        assert_eq!(p.alloc(Owner::Ahci, 72), Ok(184));
+        // xHCI holds pages 0..112; the others follow in order.
+        let mut at = xhci;
+        for o in [Owner::Nvme, Owner::Ahci, Owner::Hda, Owner::Net] {
+            assert_eq!(p.alloc(o, o.cap()), Ok(at));
+            at += o.cap();
+        }
         assert_eq!(p.free(Owner::Xhci, 10, 1), Ok(()));
         assert_eq!(p.free(Owner::Xhci, 12, 1), Ok(()));
         // Two free pages that are not adjacent cannot hold a two-page run.
