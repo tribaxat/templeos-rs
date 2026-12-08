@@ -2,6 +2,9 @@
 //! Wire fields follow Intel HDA 1.0a, sections 3.3, 3.6, 4.5 and 7.3.
 use alloc::vec::Vec;
 
+// Command bits 26:20 hold the NID; bit 27 is reserved.
+const MAX_NODE_ID: u8 = 0x7f;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
@@ -207,7 +210,7 @@ pub enum Verb {
 
 impl Verb {
     pub fn encode(self, codec: u8, node: u8) -> Result<u32, Error> {
-        if codec >= 15 {
+        if codec >= 15 || node > MAX_NODE_ID {
             return Err(Error::Invalid);
         }
         let body = match self {
@@ -223,11 +226,12 @@ impl Verb {
     }
 }
 
-/// GET_PARAMETER(Node Count = 0x04), with an exclusive end representable as u16.
+/// GET_PARAMETER(Node Count = 0x04), restricted to seven-bit command NIDs.
+/// The exclusive end may be 128, but the starting node must be at most 127.
 pub fn node_range(response: u32) -> Result<core::ops::Range<u16>, Error> {
     let start = ((response >> 16) & 255) as u16;
     let count = (response & 255) as u16;
-    if start + count > 256 {
+    if start > u16::from(MAX_NODE_ID) || start + count > u16::from(MAX_NODE_ID) + 1 {
         return Err(Error::Invalid);
     }
     Ok(start..start + count)
@@ -340,21 +344,28 @@ pub struct Widget<'a> {
 }
 
 /// Find a topology path in signal direction, DAC first and analog output pin last.
-/// This does not prove format support or program selectors/amps. Limits: 256 nodes,
+/// This does not prove format support or program selectors/amps. Limits: 127 widgets,
 /// 256 inputs each, no recursion, each node enqueued once. Cycles are harmless.
 pub fn output_path(widgets: &[Widget<'_>], dac: u8) -> Result<Vec<u8>, Error> {
-    if widgets.len() > 256 {
+    if widgets.len() > usize::from(MAX_NODE_ID) || dac == 0 || dac > MAX_NODE_ID {
         return Err(Error::Invalid);
     }
-    let mut index = [None; 256];
+    let mut index = [None; 128];
     for (i, w) in widgets.iter().enumerate() {
-        if w.node == 0 || w.inputs.len() > 256 || index[usize::from(w.node)].is_some() {
+        if w.node == 0
+            || w.node > MAX_NODE_ID
+            || w.inputs.len() > 256
+            || index[usize::from(w.node)].is_some()
+        {
             return Err(Error::Invalid);
         }
         index[usize::from(w.node)] = Some(i);
     }
     for w in widgets {
-        if w.inputs.iter().any(|n| index[usize::from(*n)].is_none()) {
+        if w.inputs
+            .iter()
+            .any(|n| *n > MAX_NODE_ID || index[usize::from(*n)].is_none())
+        {
             return Err(Error::Invalid);
         }
     }
@@ -362,9 +373,9 @@ pub fn output_path(widgets: &[Widget<'_>], dac: u8) -> Result<Vec<u8>, Error> {
     if widgets[start].caps.kind() != WidgetType::Dac || widgets[start].caps.digital() {
         return Err(Error::Invalid);
     }
-    let mut parent = [None; 256];
+    let mut parent = [None; 128];
     parent[usize::from(dac)] = Some(dac);
-    let mut queue = [0u8; 256];
+    let mut queue = [0u8; 128];
     queue[0] = dac;
     let (mut read, mut write) = (0, 1);
     while read < write {
@@ -387,9 +398,9 @@ pub fn output_path(widgets: &[Widget<'_>], dac: u8) -> Result<Vec<u8>, Error> {
                     continue;
                 }
                 let mut path = Vec::new();
-                path.try_reserve_exact(256).map_err(|_| Error::Allocation)?;
+                path.try_reserve_exact(128).map_err(|_| Error::Allocation)?;
                 let mut node = w.node;
-                for _ in 0..256 {
+                for _ in 0..128 {
                     path.push(node);
                     if node == dac {
                         path.reverse();
@@ -522,7 +533,14 @@ mod tests {
             None
         );
         assert_eq!(node_range(0x00020004), Ok(2..6));
-        assert_eq!(node_range(0x00ff0001), Ok(255..256));
+        assert_eq!(node_range(0x007f0001), Ok(127..128));
+        assert_eq!(node_range(0x007e0002), Ok(126..128));
+        assert_eq!(node_range(0x007f0002), Err(Error::Invalid));
+        for start in [128u32, 255] {
+            assert_eq!(node_range(start << 16), Err(Error::Invalid));
+            assert_eq!(node_range(start << 16 | 1), Err(Error::Invalid));
+        }
+        assert_eq!(node_range(0x00010080), Err(Error::Invalid));
         assert_eq!(node_range(0x00ff0002), Err(Error::Invalid));
         assert_eq!(node_range(0), Ok(0..0));
         assert_eq!(node_range(u32::MAX), Err(Error::Invalid));
@@ -578,8 +596,17 @@ mod tests {
             assert_eq!(verb.encode(3, 2), Ok(expected));
             assert_eq!(verb.encode(15, 2), Err(Error::Invalid));
             assert_eq!(verb.encode(255, 2), Err(Error::Invalid));
+            assert!(verb.encode(3, 0).is_ok());
+            assert!(verb.encode(3, 127).is_ok());
+            for node in 128..=255 {
+                assert_eq!(verb.encode(3, node), Err(Error::Invalid));
+            }
         }
-        assert_eq!(Verb::SetAmpGainMute(0xffff).encode(14, 255), Ok(0xeff3ffff));
+        assert_eq!(Verb::SetAmpGainMute(0xffff).encode(14, 127), Ok(0xe7f3ffff));
+        assert_eq!(
+            Verb::SetAmpGainMute(0xffff).encode(14, 255),
+            Err(Error::Invalid)
+        );
     }
 
     #[test]
@@ -680,14 +707,37 @@ mod tests {
     fn maximum_graph_does_not_overflow_queue() {
         let mut graph = Vec::new();
         graph.push(widget(1, 0, &[]));
-        for n in 2..=255 {
+        for n in 2..=127 {
             graph.push(widget(n, 2, &[1]));
         }
         assert_eq!(output_path(&graph, 1), Err(Error::NoRoute));
+        graph[126] = widget(127, 4, &[1]);
+        assert_eq!(output_path(&graph, 1).unwrap(), [1, 127]);
         graph.push(widget(0, 4, &[1]));
         assert_eq!(output_path(&graph, 1), Err(Error::Invalid));
         graph.push(widget(1, 4, &[1]));
         assert_eq!(output_path(&graph, 1), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn topology_rejects_nodes_outside_command_nid() {
+        let graph = [widget(127, 0, &[]), widget(2, 4, &[127])];
+        assert_eq!(output_path(&graph, 127).unwrap(), [127, 2]);
+        for node in [128, 255] {
+            assert_eq!(output_path(&graph, node), Err(Error::Invalid));
+            assert_eq!(
+                output_path(&[widget(node, 0, &[]), widget(2, 4, &[node])], node),
+                Err(Error::Invalid)
+            );
+            assert_eq!(
+                output_path(&[widget(2, 0, &[]), widget(node, 4, &[2])], 2),
+                Err(Error::Invalid)
+            );
+            assert_eq!(
+                output_path(&[widget(2, 0, &[]), widget(3, 4, &[node])], 2),
+                Err(Error::Invalid)
+            );
+        }
     }
 
     #[test]
