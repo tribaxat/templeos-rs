@@ -72,7 +72,7 @@ The tests run the prototype's own functions:
 
 ## Commands and measured results
 
-Run from the repository root with `rustc` and `rustfmt` from `%USERPROFILE%/.cargo/bin` on `PATH`. Measured on 2026-12-08 on Windows 11 with rustc 1.100.1 and the system Python.
+Run from the repository root with `rustc`, `rustfmt` and `clippy-driver` from `%USERPROFILE%/.cargo/bin` on `PATH`. Measured on 2026-12-08 on Windows 11 with rustc 1.100.1 and the system Python.
 
 ```sh
 mkdir -p target/ad11
@@ -82,6 +82,9 @@ rustc --edition 2021 -O tools/prototypes/ad11/ad11.rs -o target/ad11/ad11.exe
 target/ad11/ad11.exe target/ad11
 py -I tools/prototypes/ad11/mutants.py
 rustfmt --edition 2021 --check tools/prototypes/ad11/ad11.rs
+mkdir -p target/ad11/clippy
+clippy-driver --edition 2021 -D warnings tools/prototypes/ad11/ad11.rs -o target/ad11/clippy/ad11.exe
+clippy-driver --edition 2021 -D warnings --test tools/prototypes/ad11/ad11.rs -o target/ad11/clippy/ad11-test.exe
 py -I -m py_compile tools/prototypes/ad11/mutants.py
 ```
 
@@ -96,7 +99,7 @@ present-1920x1080-s1984-Rgb-x2 buf=a4d601d83fbc40ed ppm=001cb6a9f502cd5c padding
 present-2560x1600-s2560-Bgr-x3 buf=569f604474ad06fb ppm=5bfeccf9c1b607b9 padding=ok
 ```
 
-It writes one binary PPM per case into `target/ad11/`. `mutants.py` prints `original: pass` and `caught` for each of the seven mutants, in about 12 seconds; its `no-byte-limit` mutant allocates 256 MiB while it runs. The hashes are the evidence; the PPM images are for inspection by eye only.
+It writes one binary PPM per case into `target/ad11/`. Both `clippy-driver` lines finish without warnings. `mutants.py` prints `original: pass` and `caught` for each of the seven mutants, in about 12 seconds; its `no-byte-limit` mutant allocates 256 MiB while it runs. The hashes are the evidence; the PPM images are for inspection by eye only.
 
 No Cargo command, kernel build, kernel gate, QEMU boot or reference-machine run applies to this host prototype, and none was run for it.
 

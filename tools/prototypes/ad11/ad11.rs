@@ -101,7 +101,7 @@ impl Surface {
         let px = self.pixel(rgb);
         for row in y0..y1 {
             let line = &mut self.buf[(row * self.stride + x0) * 4..(row * self.stride + x1) * 4];
-            for p in line.chunks_exact_mut(4) {
+            for p in line.as_chunks_mut::<4>().0 {
                 p.copy_from_slice(&px);
             }
         }
@@ -153,7 +153,7 @@ impl Surface {
                 let px = self.pixel(src.get(x, y));
                 for dy in 0..scale {
                     let i = ((top + y * scale + dy) * self.stride + left + x * scale) * 4;
-                    for p in self.buf[i..i + scale * 4].chunks_exact_mut(4) {
+                    for p in self.buf[i..i + scale * 4].as_chunks_mut::<4>().0 {
                         p.copy_from_slice(&px);
                     }
                 }
