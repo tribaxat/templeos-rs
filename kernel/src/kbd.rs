@@ -252,6 +252,22 @@ fn hndlr() {
     }
 }
 
+/// Finish buffered keys before `Dbg2` clears task-level modifiers (KDbg.HC:551).
+/// Otherwise Ctrl/Alt can be decoded before the reset and their queued d after it,
+/// bypassing KbdBuildSC's Ctrl-Alt-letter suppression (Keyboard.HC:359-378).
+pub fn debugger_reset() {
+    without_interrupts(|| {
+        // SAFETY: interrupts are off; hndlr owns task-level decoding. Preserve decoded
+        // events and messages, including ordinary keys queued before debugger entry.
+        unsafe {
+            while !KBD.0.fifo2.is_null() && fifo_u8::cnt(KBD.0.fifo2) != 0 {
+                hndlr();
+            }
+            KBD.0.scan_code = 0;
+        }
+    });
+}
+
 /// `IRQMsHard` (`Mouse.HC:96`).
 fn irq_ms() {
     // SAFETY: plain stores into the mouse record and the keyboard flags.
