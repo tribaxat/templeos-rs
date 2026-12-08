@@ -365,16 +365,20 @@ pub unsafe fn gpt_drvs_add(
         if drives.iter().any(|d| d.read_only) {
             (*bd).flags |= BDF_READ_ONLY as u32;
         }
+        let ty = let2blk_dev_type(cx, (*bd).first_drv_let)?;
         for d in drives.iter().filter(|d| d.fs == crate::blk::Fs::RedSea) {
             let end = d.offset.checked_add(d.size).ok_or(Throw::Drv)?;
             if d.offset < 1 || end > (*bd).max_blk.wrapping_add(1) {
                 return Err(Throw::Drv);
             }
             // A free slot may still hold another live device's bound; taking it would leave
-            // that device unbounded, so the search goes on past it.
+            // that device unbounded, so the search goes on past it, within the device's type.
             let mut l = drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?;
             while !matches!((*cx.bounds).get((l - b'A') as usize), Some(b) if b.bd.is_null() || b.bd == bd)
             {
+                if let2blk_dev_type(cx, l + 1)? != ty {
+                    return Err(Throw::Drv);
+                }
                 l = drv_next_free_let(cx, l + 1)?;
             }
             let dv = drv_make_free_slot(cx, l)?;
