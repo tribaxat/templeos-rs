@@ -22,10 +22,11 @@ pub const MAX_ENTRIES: u16 = 64;
 pub const COMMAND_MS: u32 = 1000;
 /// Project cap on the controller-ready wait derived from `CAP.TO`.
 pub const READY_MAX_MS: u32 = 30_000;
-/// Largest transfer of one command: the block contract's 1 MiB DMA budget leaves room
-/// for the queues, so one command moves at most 256 KiB.
+/// Largest transfer of one command, and the size of the driver's bounce buffer: 128 KiB,
+/// so NVMe needs 38 pages of the shared 1 MiB DMA reservation (option A of
+/// docs/P7-DMA-Integration.md). Larger requests are split by [`chunks`].
 pub const MAX_TRANSFER: usize = PAGE << MAX_MDTS;
-const MAX_MDTS: u8 = 6;
+const MAX_MDTS: u8 = 5;
 
 /// Register offsets in BAR0.
 pub const REG_CAP: usize = 0x00;
@@ -1018,7 +1019,8 @@ mod tests {
             Err(blk::Error::ReadOnly)
         );
         let mut c = identify_ctrl(&ctrl_page()).unwrap();
-        assert_eq!(ns.max_blocks(&c), 512);
+        assert_eq!(MAX_TRANSFER, 128 * 1024);
+        assert_eq!(ns.max_blocks(&c), 256);
         c.max_transfer = 4096;
         assert_eq!(
             Ns {
@@ -1042,6 +1044,56 @@ mod tests {
         );
         let total: u64 = chunks(0, 1_000_003, 65536).map(|(_, n)| u64::from(n)).sum();
         assert_eq!(total, 1_000_003);
+    }
+
+    /// A request larger than one command, split as the driver will: every chunk fits
+    /// `MAX_TRANSFER` and one PRP list page, and the chunks cover every byte once, in order.
+    #[test]
+    fn chunked_request_covers_every_byte() {
+        let c = identify_ctrl(&ctrl_page()).unwrap();
+        for blk_size in [512usize, 4096] {
+            let ns = Ns {
+                blocks: 1 << 20,
+                blk_size,
+            };
+            let max = ns.max_blocks(&c);
+            assert_eq!(max as usize * blk_size, MAX_TRANSFER);
+            // 1 MiB plus one block, starting at an odd LBA.
+            let (lba, count) = (7u64, (1 << 20) as u64 / blk_size as u64 + 1);
+            let len = ns
+                .dev(false)
+                .check(lba, count, count as usize * blk_size, false)
+                .unwrap();
+            let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let mut out = vec![0u8; len];
+            let (mut next, mut done) = (lba, 0usize);
+            for (at, n) in chunks(lba, count, max) {
+                assert_eq!(at, next);
+                let bytes = n as usize * blk_size;
+                assert!(n >= 1 && bytes <= MAX_TRANSFER);
+                // The bounce buffer at 0x10000 with its PRP list page; each chunk fits.
+                let p = prp(0x10000, bytes, 0x40000).unwrap();
+                assert!(p.list.len() <= PAGE / 8);
+                Sqe::rw(true, 0, 1, at, n, &p).unwrap();
+                // Bounce copy as the driver does it: caller buffer -> bounce -> device.
+                let bounce = &data[done..done + bytes];
+                out[done..done + bytes].copy_from_slice(bounce);
+                next += u64::from(n);
+                done += bytes;
+            }
+            assert_eq!((next, done), (lba + count, len));
+            assert_eq!(out, data);
+        }
+        // A controller limit below ours is honoured: MDTS 2 gives 16 KiB commands.
+        let mut b = ctrl_page();
+        b[77] = 2;
+        let small = identify_ctrl(&b).unwrap();
+        let ns = Ns {
+            blocks: 1 << 20,
+            blk_size: 512,
+        };
+        assert_eq!(chunks(0, 1100, ns.max_blocks(&small)).count(), 35);
+        assert!(chunks(0, 1100, ns.max_blocks(&small)).all(|(_, n)| n <= 32));
     }
 
     #[test]
