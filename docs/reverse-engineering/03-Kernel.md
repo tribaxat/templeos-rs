@@ -136,7 +136,7 @@ Default task stack is 256 KB (`KernelA.HH:2840-2843`). `CallStkGrow` adds stack 
 | PC speaker | PIT channel 2 and port 0x61 (`KMisc.HC:179-204`) |
 | Display | VGA planar mode 12h at 0xA0000, or 80x25 text at 0xB8000 (`KMain.HC:65-87`, `Kernel/Display.HC:45-83`); ports 0x3C0-0x3DA (`KernelA.HH:3667-3679`) |
 | PCI | BIOS32 calls B103 and B108-B10D only. Each call drops back to 32-bit mode with paging off (`PCIBIOS.HC:68-288`). No port 0xCF8 or ECAM access |
-| Disks | ATA and ATAPI, polled PIO, no interrupts, no DMA (`Kernel/BlkDev/DskATA.HC:24-65`, `:361`, `:473`). Found through PCI class 0x0101 BARs or legacy ports 0x1F0/0x3F6 and 0x170/0x376 (`DskATAId.HC:34-88`, `:134-189`). `MountIDEAuto` probes the legacy ports only (`:269`) |
+| Disks | ATA and ATAPI, polled PIO, no interrupts, no DMA (`Kernel/BlkDev/DskATA.HC:24-65`, `:361`, `:473`). Found through PCI class 0x0101 BARs or legacy ports 0x1F0/0x3F6 and 0x170/0x376 (`DskATAId.HC:34-88`, `:134-189`). `MountIDEAuto` probes the legacy ports only (`:269`). `ATARep(pmt=TRUE,just_ide=FALSE,_head=NULL)` (`DskATAId.HC:134-195`) first sets `*_head` to NULL. With `pmt` set, it prints a warning and reads one key with `GetChar(,FALSE)`: `s` or `S` returns 0, and any other key goes on to probe (`:123-132`). It then locks every registered block device, walks PCI class 0x0101 controllers unless `just_ide` is set, falls back to the legacy pairs, and returns the number of devices that answered `ATAProbe`. It does not count devices that are already registered |
 | Reset | `Reboot` halts the other cores, clears the BIOS warm-boot flag at 0x472, writes the CMOS shutdown byte and pulses port 0x92 (`KMain.HC:122-133`). There is no power-off and no ACPI code |
 
 There is no AHCI, NVMe or USB code.

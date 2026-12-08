@@ -1,6 +1,6 @@
 //! Drives, directories and files for HolyC code (Kernel/BlkDev, Kernel/Compress.HC), on
 //! `klib::dsk` and the RAM disk. Where the original throws, so do these.
-use super::strs::{new, print_err, put};
+use super::strs::{new, print_err, put, puts};
 use super::{heap, s};
 use crate::ramdisk::{cx, throw};
 use crate::{cpu, mem, task};
@@ -207,6 +207,36 @@ pub fn ClusAlloc(dv: *mut CDrv, c: i64, cnt: i64, contiguous: bool) -> i64 {
 
 pub fn RedSeaFreeClus(dv: *mut CDrv, c: i64, cnt: i64) {
     d(|x| unsafe { dsk::red_sea_free_clus(x, dv, c, cnt) })
+}
+
+// ATA (DskATAId.HC:123-195)
+
+/// `ATARep` with the original's prompt, which takes one key, then a report of what this
+/// kernel supports instead of the probe it does not port (decision I42). It returns the
+/// probe's hits, so 0; `just_ide` only narrows that probe.
+pub fn ATARep(pmt: bool, _just_ide: bool, _head: *mut *mut CATARep) -> i64 {
+    if !_head.is_null() {
+        // SAFETY: HolyC passes NULL or the address of its list head, perhaps unaligned.
+        unsafe { _head.write_unaligned(null_mut()) };
+    }
+    if pmt {
+        puts(
+            b"\nWe're going to probe hardware.\n$RED$Exit all other applications.$FG$\n\
+              Press '$PURPLE$p$FG$' to probe or '$PURPLE$s$FG$' to skip.\n",
+        );
+        if matches!(
+            u8::try_from(super::GetChar(null_mut(), false, false)),
+            Ok(b'S' | b's')
+        ) {
+            return 0;
+        }
+    }
+    // SAFETY: the registry is the RAM disk's, set up before any HolyC code runs.
+    let cnt = unsafe { dsk::ata_blk_dev_cnt(&cx()) };
+    let fmt = c"\nATA/ATAPI probing is not supported by this kernel: no ports were probed.\n\
+                Registered ATA/ATAPI block devices: %d\n\n";
+    super::Print(fmt.as_ptr() as *mut u8, 1, &cnt);
+    0
 }
 
 // Names (DskStrA.HC, DskStrB.HC)

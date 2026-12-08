@@ -29,7 +29,7 @@ LATER = {n: p for p, names in {
        "LoadKernel ModuleLoaded CmpLoad",
     6: "MPInt MPIntAll MPNMInt MPHalt Core0StartMP CoreAPSethTask TSSBusy "
        "COREAP_16BIT_INIT COREAP_16BIT_INIT_END",
-    7: "ATAWriteBlks ATAReadBlks ATARep ATARepFind ATAPIStartStop ATAProbe ATABlkSel "
+    7: "ATAWriteBlks ATAReadBlks ATARepFind ATAPIStartStop ATAProbe ATABlkSel "
        "DVDImageWrite DVDImageRead Fmt BlkDevAdd GetBaseUnit MountIDEAuto "
        "FAT32FreeClus DskPrt ISOInit ISO1FromRedSea RedSeaISO RedSeaISO9660 FarCall32 "
        "c32_eax c32_ebx c32_ecx c32_edx c32_esi c32_edi c32_eflags MEM_E801 MEM_E820 "

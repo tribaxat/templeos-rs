@@ -292,6 +292,21 @@ pub unsafe fn blk_dev_next_free_slot(
     Err(Throw::BlkDev)
 }
 
+/// The registered ATA and ATAPI block devices. `ATARep` reports this count: the kernel
+/// has no ATA backend and probes no ports (decision I42).
+pub unsafe fn ata_blk_dev_cnt(cx: &Ctx) -> i64 {
+    // SAFETY: `blkdevs` has `BLKDEVS_NUM` slots.
+    unsafe {
+        (0..BLKDEVS_NUM as usize)
+            .map(|i| (*cx.blkdev).blkdevs.add(i))
+            .filter(|&bd| {
+                (*bd).bd_signature as i64 == BD_SIGNATURE_VAL
+                    && matches!((*bd).r#type as i64, BDT_ATA | BDT_ATAPI)
+            })
+            .count() as i64
+    }
+}
+
 /// `DrvDel` (DskDrv.HC:76).
 unsafe fn drv_del(dv: *mut CDrv) {
     // SAFETY: the drive's heap pointers are null or live.
