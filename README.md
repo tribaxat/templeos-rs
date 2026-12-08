@@ -14,6 +14,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - [docs/RustPort-Plan.md](docs/RustPort-Plan.md): plan to run TempleOS on UEFI-era x86-64 hardware with the kernel and compiler rewritten in Rust.
 - [docs/Implementation-Plan.md](docs/Implementation-Plan.md): the same plan broken into tasks with checkboxes.
 - [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md): planned modern desktop and UNIX-style tools, expanded host-assisted workflow, native agent integration, local application builds and recovery. Includes phases 9 to 13 and detailed tasks AD1 to AD21; these features are not yet implemented.
+- [docs/AD2-Guest-Events.md](docs/AD2-Guest-Events.md): proposed bounded serial event protocol and host run-record schema; guest emission and full AD2 acceptance remain pending.
 - [docs/Track-D-Back-End.md](docs/Track-D-Back-End.md): detailed work plan for phase 2, the HolyC back end.
 - [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md): detailed work plan for phase 4, the original desktop under UEFI.
 - [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md): what is left of phase 4, in the order it should be done.
@@ -24,6 +25,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/redsea_mkiso.py`: builds a RedSea data ISO from a directory. `tools/scripts/test_redsea.py` tests both tools.
 - `tools/scripts/tos_suite.py`: runs the original `Misc/OSTestSuite.HC` on the reference machine in parallel chunks. `tools/scripts/test_kernel_suite.py` runs the same chunks on the Rust kernel and tabulates each test.
 - `tools/scripts/tos_ref.py`: the reference machine. It installs the original TempleOS into a QEMU disk image under `vm/` and runs a HolyC file there, returning its output.
+- `tools/scripts/guest_events.py`: bounded host serial event decoder, recorded by `run_kernel.py`; `tools/scripts/test_guest_events.py` tests its protocol and resource bounds without a VM.
 - `Cargo.toml`, `holyc/`: Cargo workspace and the HolyC compiler crate: lexer, preprocessor, parser and an x86-64 back end that compiles and runs HolyC one statement at a time. `holyc/tests/diff/` holds HolyC programs whose output is compared with the original's.
 - `klib/`: the kernel library ported from HolyC, everything that needs no hardware: heap, hash tables, strings, `Print` and `StrScan`, dates, sorting, maths, the ACPI parser and scan-code decoding.
 - `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.

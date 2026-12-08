@@ -374,6 +374,20 @@ class SerialEvidence(Fixture):
                 self.assertIsNone(evidence['counters'])
                 shutil.rmtree(self.runs)
 
+    def test_decoding_interrupt_still_writes_the_original_result(self):
+        for mode in ('exit', 'launch-error'):
+            with self.subTest(mode=mode), mock.patch.object(
+                    run_kernel.guest_events, 'Decoder', side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_record(self.READY, mode=mode)
+                result = self.record['result']
+                if mode == 'exit':
+                    self.assertEqual(result['qemu_exit'], 0)
+                else:
+                    self.assertEqual(result['failed_stage'], 'launch')
+                    self.assertEqual(result['error'], 'FileNotFoundError: fixture launch failed')
+                shutil.rmtree(self.runs)
+
     def test_feed_and_finish_failures_are_diagnostics_not_runner_failures(self):
         for method in ('feed', 'finish'):
             with self.subTest(method=method), mock.patch.object(

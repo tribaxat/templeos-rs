@@ -49,7 +49,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 | `kernel/` | The Rust kernel, a `no_std` UEFI application. Modules: `serial` (COM1 log), `boot` (firmware data, `ExitBootServices`), `cpu` (GDT, TSS, IDT, interrupt stubs, fault dumps), `paging`, `mem` (pools, Adam's heap, Rust allocator), `console` (frame buffer: raw text and the desktop's 16-colour image), `acpi`, `apic` (8259 mask, local APIC, IOAPIC), `timer` (HPET, tick), `task` (scheduler, exceptions, `<CTRL-ALT>` events), `kbd` (i8042, keyboard, messages), `ms` (PS/2 mouse), `pci` (configuration ports), `snd` (PC speaker), `ramdisk`, `hc` (the compiler in the kernel), `job` (jobs, filters, command lines), `api` (what HolyC code calls; `api/desk.rs`, `cmp.rs`, `dbg.rs` hold the desktop's functions, the lexer for HolyC code and the debugger subset). `build.rs` sets the image base and writes `target/kernel.map` | Builds only with `-p kernel --target x86_64-unknown-uefi`. Port and control-register access stays inside the module that owns the device |
 | `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
 | `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
-| `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original | |
+| `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original. `guest_events.py` decodes bounded serial evidence; its contract is in `docs/AD2-Guest-Events.md` | |
 | `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
 | `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
 | `docs/` | Plan and findings | Keep current, see "Documentation" below |
@@ -213,6 +213,7 @@ py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
 py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
 # Host tool tests
 py -I tools/scripts/test_redsea.py
+py -I tools/scripts/test_guest_events.py
 # Rust: tests (the corpus test needs extracted/TempleOS), lint, no_std build
 cargo test
 cargo fmt && cargo clippy --all-targets
@@ -232,6 +233,8 @@ cargo build --target x86_64-unknown-uefi
 # Every boot is recorded in target/runs/<id>/: its own esp/ (kernel, RAM disk image, Test.HC), ovmf-vars.fd,
 # serial.log, kernel.map, source.diff and run.json (source revision and dirty state, toolchain versions, build
 # settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
+# run.json also holds guest_events: bounded decoded serial events, counters, limits and recording errors,
+# recorded after the VM stops. These are evidence only; no guest emits the proposed format yet.
 # --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
 # refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
 # that ended last are kept, failed runs included; a run without a result is never removed.

@@ -376,8 +376,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         manifest['result'] = {'failed_stage': stage, 'error': f'{type(e).__name__}: {e}',
                               'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
                               'seconds': round(time.time() - started, 1)}
-        record_guest_events(run_dir, manifest)
-        write_manifest(run_dir, manifest)
+        try:
+            record_guest_events(run_dir, manifest)
+        finally:
+            write_manifest(run_dir, manifest)
         print(f'run failed at {stage}; recorded in {run_dir}', file=sys.stderr)
         retain(run_dir)
         raise
@@ -386,8 +388,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                           'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
                           'seconds': round(time.time() - started, 1),
                           'serial_bytes': os.path.getsize(log), 'serial_sha256': sha256(log)}
-    record_guest_events(run_dir, manifest)
-    write_manifest(run_dir, manifest)
+    try:
+        record_guest_events(run_dir, manifest)
+    finally:
+        write_manifest(run_dir, manifest)
     print(f'run recorded in {run_dir}', file=sys.stderr)
     retain(run_dir)
     return text

@@ -71,7 +71,7 @@ Duplicates are preserved. The decoder neither deduplicates readiness nor aggrega
 | Budget per decoder / VM | Bound |
 | --- | --- |
 | Physical line bytes before LF, including optional CR | 1,024 |
-| Total serial bytes consumed, including noise and delimiters | 1,048,576 |
+| Total serial bytes consumed, including noise and delimiters | 1,048,576; reaching exactly this size reports `limit: bytes`, even at EOF with nothing dropped. |
 | Physical LF-terminated lines, including ignored and malformed lines | 16,384 |
 | Emitted events across all feed calls | 4,096 |
 | Retained partial input | At most one 1,024-byte line |
@@ -127,7 +127,9 @@ finalizing counters are retained as `error` without replacing the primary run ou
 events/counters are diagnostic only when `error` is present. A read error can leave an incomplete
 line counted as truncated at finalization. Existing manifest-write failures still follow the
 existing runner behavior; this change does not add a second persistence path or suppress failure
-to write `run.json`. Host interruption remains an interruption rather than a recording diagnostic.
+to write `run.json`. A `finally` block still attempts the final manifest write if decoding is
+interrupted, retaining the already determined run result. The interruption then propagates rather
+than becoming a recording diagnostic.
 
 ## Validation and dependency checkpoint
 
@@ -151,7 +153,7 @@ fragmented events across file reads, all parser limits, legacy serial, failed la
 control errors, nonzero exits, missing logs and recording failures. Instrumented serial reads
 verify the chunk and total-byte bounds and partial evidence retention after a read error.
 
-Host validation on 2026-12-08 passed all 23 unchanged parser tests and 24 runner tests (25
+Host validation on 2026-12-08 passed all 23 unchanged parser tests and 25 runner tests (26
 discovered, one extracted-tree test skipped because local source assets are absent). Syntax
 compilation and whitespace checks passed. Exact evidence is recorded in the PR and issue #33.
 Host gates run only outside an active TCG timing reservation. Self-review
@@ -162,6 +164,5 @@ AD1 prerequisite PR #69 is merged (merge commit `424c4f82c2e2acbe792ef2b53544de3
 The host decoder PR #82 is merged and approved. This recording slice starts from `origin/main`
 at `2595045787d30684afa2b50486089cb03aa45177`. The remaining checkpoint is opposite-profile review
 of the recording integration's exact head, guest milestone/result semantics and resource/shared-file
-ownership clearance before guest emission or live event-driven runner behavior. Shared roadmap
-links and decision updates are deferred to their coordinated documentation owner.
+ownership clearance before guest emission or live event-driven runner behavior.
 No full AD2 acceptance, guest behavior, QEMU compatibility gate or Rust gate is claimed.
