@@ -3,8 +3,85 @@
 //! module touches the two ports.
 // shortcut: registers 0x100 and up (PCI Express extended space) are out of reach; TempleOS
 // reads none. Use ECAM from the MCFG table if a driver needs them.
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use klib::pci::{self, Bar, Bdf, ConfigOp, Function, Header};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::instructions::port::Port;
+
+static CONFIG_LOCK: AtomicBool = AtomicBool::new(false);
+// Claims intentionally survive a dropped Device. Releasing one requires a
+// future proven-stop/reset protocol; dropping a Rust value never stops DMA.
+static CLAIMS: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // Error details will be consumed by the controller drivers.
+pub enum Error {
+    Config(pci::Error),
+    Busy,
+    Claimed,
+    NoSlots,
+    Offline,
+    Mmio(&'static str),
+}
+
+struct Config;
+struct Unlock;
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        CONFIG_LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn with_config<T>(f: impl FnOnce(&mut Config) -> Result<T, Error>) -> Result<T, Error> {
+    without_interrupts(|| {
+        CONFIG_LOCK
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| Error::Busy)?;
+        let _unlock = Unlock;
+        f(&mut Config)
+    })
+}
+
+impl Config {
+    fn read(&mut self, selector: u32) -> u32 {
+        // SAFETY: Config is private and constructed only while CONFIG_LOCK is
+        // held with interrupts off; every CF8/CFC access uses this same lock.
+        unsafe {
+            Port::<u32>::new(0xCF8).write(selector);
+            Port::<u32>::new(0xCFC).read()
+        }
+    }
+
+    fn write(&mut self, selector: u32, offset: u16, value: u32, bytes: u32) {
+        // SAFETY: same serialized configuration transaction as read. Command
+        // callers use bytes=2, so W1C Status is never written by a probe.
+        unsafe {
+            Port::<u32>::new(0xCF8).write(selector);
+            let port = 0xCFC + (offset & 3);
+            match bytes {
+                1 => Port::<u8>::new(port).write(value as u8),
+                2 => Port::<u16>::new(port).write(value as u16),
+                _ => Port::<u32>::new(port).write(value),
+            }
+        }
+    }
+
+    fn header(&mut self, bdf: Bdf) -> Result<[u8; 64], Error> {
+        let mut bytes = [0; 64];
+        for (i, word) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let selector = bdf.config_address(i as u16 * 4).map_err(Error::Config)?;
+            word.copy_from_slice(&self.read(selector).to_le_bytes());
+        }
+        Ok(bytes)
+    }
+}
+
+fn claimed(selector: u32) -> bool {
+    CLAIMS
+        .iter()
+        .any(|c| c.load(Ordering::Relaxed) == selector & !0xff)
+}
 
 fn addr(bus: i64, dev: i64, fun: i64, rg: i64) -> u32 {
     0x8000_0000 | ((bus & 0xFF) << 16 | (dev & 0x1F) << 11 | (fun & 7) << 8 | rg & 0xFC) as u32
@@ -12,24 +89,154 @@ fn addr(bus: i64, dev: i64, fun: i64, rg: i64) -> u32 {
 
 /// The 32-bit register that holds byte `rg`, shifted so that byte is the lowest.
 pub fn read(bus: i64, dev: i64, fun: i64, rg: i64) -> u32 {
-    // SAFETY: the configuration address and data ports; interrupts are off so the pair
-    // is not split.
-    without_interrupts(|| unsafe {
-        Port::<u32>::new(0xCF8).write(addr(bus, dev, fun, rg));
-        Port::<u32>::new(0xCFC).read() >> ((rg & 3) * 8)
-    })
+    // Legacy ABI has no contention error channel. Fail as an absent function;
+    // never spin in an interrupt or expose another CPU's temporary BAR probe.
+    with_config(|cfg| Ok(cfg.read(addr(bus, dev, fun, rg)) >> ((rg & 3) * 8))).unwrap_or(u32::MAX)
 }
 
 /// Writes the low `bytes` bytes of `val` at register byte `rg`.
 pub fn write(bus: i64, dev: i64, fun: i64, rg: i64, val: i64, bytes: u32) {
-    // SAFETY: as in `read`; the data port is written at the byte offset of `rg`.
-    without_interrupts(|| unsafe {
-        Port::<u32>::new(0xCF8).write(addr(bus, dev, fun, rg));
-        let data = 0xCFC + (rg & 3) as u16;
-        match bytes {
-            1 => Port::<u8>::new(data).write(val as u8),
-            2 => Port::<u16>::new(data).write(val as u16),
-            _ => Port::<u32>::new(data).write(val as u32),
+    // Owned functions cannot be reprogrammed through the compatibility ABI.
+    let _ = with_config(|cfg| {
+        let selector = addr(bus, dev, fun, rg);
+        if claimed(selector) {
+            return Err(Error::Claimed);
         }
-    })
+        cfg.write(selector, (rg & 3) as u16, val as u32, bytes);
+        Ok(())
+    });
+}
+
+/// Read-only discovery. Each 64-byte snapshot holds the config lock briefly;
+/// no callbacks, yields, retries or allocations run while it is held.
+#[allow(dead_code)] // Controller consumers attach in later slices.
+pub fn scan() -> Result<Vec<Function>, Error> {
+    // Preserve contention separately from an inaccessible function.
+    let mut failure = None;
+    let result = pci::scan(|bdf| {
+        with_config(|cfg| cfg.header(bdf)).map_err(|e| {
+            failure = Some(e);
+            pci::Error::Access
+        })
+    });
+    result.map_err(|e| failure.unwrap_or(Error::Config(e)))
+}
+
+/// Exclusive function authority. Fields are private and it is neither Clone nor
+/// Copy. Legacy PCI writes are refused for every claimed BDF, even after drop.
+#[allow(dead_code)]
+pub struct Device {
+    bdf: Bdf,
+    header: Header,
+    offline: bool,
+    bars: Vec<Bar>,
+}
+
+#[allow(dead_code)]
+impl Device {
+    /// # Safety
+    /// The caller has quiesced the function, its firmware owner and all users,
+    /// has proven no DMA is in flight, and may safely restore the saved Command
+    /// state after a probe. A disabled bus-master bit alone is not such proof.
+    pub unsafe fn claim(bdf: Bdf) -> Result<Self, Error> {
+        with_config(|cfg| {
+            let key = bdf.config_address(0).map_err(Error::Config)?;
+            if claimed(key) {
+                return Err(Error::Claimed);
+            }
+            let header = Header::decode(&cfg.header(bdf)?)
+                .map_err(Error::Config)?
+                .ok_or(Error::Offline)?;
+            if header.layout.bar_count() == 0 {
+                return Err(Error::Config(pci::Error::Unsupported));
+            }
+            let slot = CLAIMS
+                .iter()
+                .find(|c| c.load(Ordering::Relaxed) == 0)
+                .ok_or(Error::NoSlots)?;
+            slot.store(key, Ordering::Relaxed);
+            Ok(Self {
+                bdf,
+                header,
+                offline: false,
+                bars: Vec::new(),
+            })
+        })
+    }
+
+    /// # Safety
+    /// Quiesce the device and all users again before EACH probe, including after
+    /// a previously mapped BAR was used. All claim safety conditions still hold.
+    pub unsafe fn probe_bars(&mut self) -> Result<&[Bar], Error> {
+        if self.offline {
+            return Err(Error::Offline);
+        }
+        let result = with_config(|cfg| {
+            pci::probe_bars(self.header.layout, |op| {
+                let key = self.bdf.config_address(0)?;
+                if cfg.read(key)
+                    != u32::from(self.header.vendor) | (u32::from(self.header.device) << 16)
+                {
+                    return Err(pci::Error::Access);
+                }
+                let value = match op {
+                    ConfigOp::Read(offset) => cfg.read(self.bdf.config_address(offset)?),
+                    ConfigOp::Write(offset, value) => {
+                        cfg.write(self.bdf.config_address(offset)?, offset, value, 4);
+                        0
+                    }
+                    ConfigOp::Command(value) => {
+                        cfg.write(self.bdf.config_address(4)?, 4, u32::from(value), 2);
+                        0
+                    }
+                };
+                if cfg.read(key) == u32::MAX {
+                    return Err(pci::Error::Access);
+                }
+                Ok(value)
+            })
+            .map_err(Error::Config)
+        });
+        match result {
+            Ok(bars) => {
+                self.bars = bars;
+                Ok(&self.bars)
+            }
+            Err(e) => {
+                self.bars.clear();
+                if matches!(
+                    e,
+                    Error::Config(pci::Error::RestoreFailed | pci::Error::Access)
+                ) {
+                    self.offline = true;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// # Safety
+    /// See paging::map_mmio. In particular, the BAR's PCI bus address must be its
+    /// physical address, the function must be quiescent, and only CPU0 may be
+    /// using the page tables (there is no cross-core TLB shootdown yet).
+    pub unsafe fn map_bar(
+        &mut self,
+        index: u8,
+        boot: &crate::boot::BootInfo,
+    ) -> Result<*mut u8, Error> {
+        if self.offline {
+            return Err(Error::Offline);
+        }
+        let bar = self
+            .bars
+            .iter()
+            .find(|b| b.index == index)
+            .ok_or(Error::Config(pci::Error::InvalidBar))?;
+        if bar.kind == pci::BarKind::Io {
+            return Err(Error::Config(pci::Error::Unsupported));
+        }
+        // SAFETY: the caller upholds the documented paging/ownership contract;
+        // this BAR came from a successful probe of the exclusively claimed BDF.
+        unsafe { crate::paging::map_mmio(bar.base, bar.size, boot) }.map_err(Error::Mmio)
+    }
 }
