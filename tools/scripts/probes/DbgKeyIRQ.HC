@@ -24,7 +24,18 @@ U0 dG8Next()
 }
 U0 G8IRQ()
 {
-  I64 i=0,stale=FlushMsgs;
+  I64 i=0,stale;
+  // CtrlAltD may stop Window Mgr if the IRQ hits idle. Make the recording
+  // commands visible there too; they write this fixture's still-live globals.
+#ifdef DBGKEY_PORT
+  Adam("U0 G8Mark(U8 *st) {RawPrint(0,\"%%s\",st);}");
+#else
+  Adam("U0 G8Mark(U8 *st) {while (*st) OutU8(0xE9,*st++);}");
+#endif
+  Adam("U0 G8Next() {*(%d)(I64*)=0; *(%d)(I64*)+=1; *(%d)(I64*)=1; G8Mark(\"g8 next\\n\");}"
+       "U0 dG8Next() {*(%d)(I64*)=1; *(%d)(I64*)+=1; *(%d)(I64*)=1; G8Mark(\"g8 next\\n\");}",
+       &g8_first_d,&g8_next_calls,&g8_stop,&g8_first_d,&g8_next_calls,&g8_stop);
+  stale=FlushMsgs;
   G8Mark("g8 ready\n");
   // Match Demo/DbgDemo.HC's printing loop, retaining a finite return condition.
   while (!g8_stop)

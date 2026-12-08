@@ -252,4 +252,46 @@ mod tests {
         assert_ne!(sc & SCF_NEW_KEY, 0);
         assert!(kbd_build_sc(0xBA, &mut last_raw, &mut sc, &mut down)); // caps lock released
     }
+
+    /// The four fresh-VM results of probes/DbgKeyRef.HC (issue #17).
+    #[test]
+    fn debugger_reset_preserves_reference_input_orderings() {
+        fn feed(raw: u8, state: &mut (u8, i64, i64), chars: &mut alloc::vec::Vec<u8>) {
+            kbd_build_sc(raw, &mut state.0, &mut state.1, &mut state.2);
+            if state.1 & SCF_NEW_KEY != 0 {
+                let ch = scan_code2char(state.1);
+                if state.1 & SCF_KEY_UP == 0 && ch != 0 {
+                    chars.push(ch);
+                }
+                // KbdHndlr queues only NEW_KEY events and clears both copies.
+                state.1 &= !(SCF_NEW_KEY | SCF_NEW_KEY << 32);
+            }
+        }
+
+        let chord = [0x1D, 0x38, 0x20]; // Ctrl, Alt, d make bytes.
+        for (decoded, repeat, want) in [
+            (0, false, &b"g"[..]),
+            (2, false, &b"dg"[..]),
+            (3, false, &b"g"[..]),
+            (3, true, &b"dg"[..]),
+        ] {
+            let (mut state, mut chars) = ((0, 0, 0), alloc::vec::Vec::new());
+            for &raw in &chord[..decoded] {
+                feed(raw, &mut state, &mut chars);
+            }
+            state.1 = 0; // Dbg2 resets task state, not the pending raw FIFO.
+            for &raw in &chord[decoded..] {
+                feed(raw, &mut state, &mut chars);
+            }
+            if repeat {
+                feed(0x20, &mut state, &mut chars);
+            }
+            // Release d/Alt/Ctrl, then type and release the next ordinary key.
+            for raw in [0xA0, 0xB8, 0x9D, 0x22, 0xA2] {
+                feed(raw, &mut state, &mut chars);
+            }
+            assert_eq!(chars, want, "decoded={decoded}, repeat={repeat}");
+            assert_eq!(state.1 & (SCF_CTRL | SCF_ALT), 0);
+        }
+    }
 }
