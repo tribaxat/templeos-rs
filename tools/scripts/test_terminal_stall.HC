@@ -190,6 +190,87 @@ U0 TermStallExe(I64 cycles=4)
   TsLog("ts end cycles=%d fails=%d\n",cycles,ts_fail);
 }
 
+U0 TsText(U8 *who,U8 *src,I64 max)
+{//The last max bytes of src on one line: $ as #, control bytes as |, so
+//the doc prints them as text.
+  U8 *st,*q;
+  I64 n=StrLen(src);
+  if (n>max) src+=n-max;
+  st=StrNew(src);
+  for (q=st;*q;q++)
+    if (*q=='$')
+      *q='#';
+    else if (*q<CH_SPACE)
+      *q='|';
+  TsLog("ts  %s %s\n",who,st);
+  Free(st);
+}
+
+U0 TsDoc(U8 *who,CTask *t)
+{//The terminal's document: its cursor and the text at its end.
+  CDoc *doc;
+  CDocEntry *e;
+  U8 *st;
+  if (!TaskValidate(t) || !(doc=t->put_doc)) {
+    TsLog("ts doc %s none\n",who);
+    return;
+  }
+  e=doc->cur_entry;
+  TsLog("ts doc %s flags=%X cur_col=%d cur_at_end=%d type=%d\n",who,
+	doc->flags,doc->cur_col,e==doc,e->type_u8);
+  if (e!=doc && e->de_flags&DOCEF_TAG && e->tag)
+    TsText("cur",e->tag,80);
+  st=DocSave(doc);
+  TsText("end",st,300);
+  Free(st);
+}
+
+U0 TermBattle()
+{//DoBattleLines of Misc/OSTestSuite.HC with deadlines, and the terminal's
+//document dumped before and after DeathWait's Exit (issue #14).
+  CTask *t=TsUser(1);
+  I64 ms=5000;
+  TsLog("ts start battle\n");
+  XTalk(t,"#include \"::/Demo/Games/BattleLines\";\n");
+  while (!TaskValidate(t->popup_task) && ms>0) {
+    Sleep(10);
+    ms-=10;
+  }
+  if (!TaskValidate(t->popup_task))
+    TsDiag("popup",1,t);
+  else {
+    if (!TsIdle(t->popup_task,FALSE,5000))
+      TsDiag("popupidle",1,t);
+    PostMsg(t->popup_task,MSG_KEY_DOWN_UP,CH_SPACE,0);
+    ms=5000;
+    while (TaskValidate(t->popup_task) && ms>0) {
+      Sleep(10);
+      ms-=10;
+    }
+    if (TaskValidate(t->popup_task))
+      TsDiag("popupend",1,t);
+  }
+  MsSet(430,300,,TRUE);
+  InSetMs(10,530,400);
+  MsSet(,,,FALSE);
+  PostMsg(t,MSG_KEY_DOWN_UP,CH_SHIFT_ESC,0);
+  if (!TsIdle(t,TRUE,5000))
+    TsDiag("game",1,t);
+  TsDoc("before",t);
+  XTalk(t,"Exit;\n");
+  ms=5000;
+  while (TaskValidate(t) && ms>0) {
+    Sleep(10);
+    ms-=10;
+  }
+  if (TaskValidate(t)) {
+    TsDoc("after",t);
+    TsDiag("exit",1,t);
+    Kill(t,FALSE);
+  }
+  TsLog("ts end cycles=1 fails=%d\n",ts_fail);
+}
+
 U0 TermStall(I64 cycles=40)
 {
   I64 i;

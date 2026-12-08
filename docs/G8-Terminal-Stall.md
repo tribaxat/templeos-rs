@@ -67,5 +67,45 @@ On the same head the fixture passed on the reference machine (4 cycles, and 4 wi
 
 ## Still open
 
-- **BattleLines.** The game ran; after the test's `CH_SHIFT_ESC` the log shows `throw Compiler in Unnamed Task` and a new prompt, and the `Exit;` that `DeathWait` sends never runs, so chunk 0 stops there. It is not the stall above: the terminal compiled text after its prompt. It is not yet compared with the reference machine.
+- **BattleLines.** See the next section.
 - LightTable and RevFile (chunks 2 and 4) were not rerun.
+
+## BattleLines: what the saved evidence shows
+
+The suite run of 2026-12-08 on the repaired kernel (`target/suite/chunk0.log` and `shots/chunk0/020-BattleLines.ppm`, `021-BattleLines.ppm`) records this order. `DoBattleLines` is at `Misc/OSTestSuite.HC:777`; the suite runner adds a screenshot (`shot`) before each `DeathWait`.
+
+| Log line | Meaning |
+|---|---|
+| `file /Demo/Games/BattleLines.HC.Z`, its functions | The terminal compiled the game. |
+| `file /Doc/EdPullDown.DD` | The `PopUpOk` window of the game (`DocTermNew`, `Adam/DolDoc/DocTerm.HC:48`). |
+| `shot BattleLines` (020) | Before `DeathWait(&task->popup_task)`. The screen shows the game with its `OKAY` window. |
+| `file /Doc/EdPullDown.DD`, `prompt` | The game ended after `<SHIFT-ESC>`. `SettingsPop` restarted AutoComplete, because `SettingsPush` found it running (`Adam/TaskSettings.HC:52,84`); the new AutoComplete window loaded the menu. The terminal printed its prompt. This is the original's own behaviour. |
+| `shot BattleLines` (021) | Before `DeathWait(&task,TRUE)`. The screen shows the terminal with `0.000000s` and `B:/Home`, and the AutoComplete window "in StandBy". |
+| `throw Compiler in Unnamed Task`, `prompt` | `DeathWait` sent `Exit;` with `XTalk`. The terminal compiled a line, which failed, and prompted again. `DeathWait` then waits for ever, as the original's does. |
+
+The text of the compile error was not saved: on the desktop, errors go only to the terminal's document, and no screen was taken after it. Screen 021 does not settle where the terminal's document cursor was. The reference machine's screens of this test were not kept.
+
+Hypotheses, in order of likelihood:
+
+- **B1, the line is read from the wrong place in the document.** The game calls `DocClear`, `DocCursor` and `WinMax` on the terminal's document. If the document cursor is not at the end of the prompt when `Exit;` arrives, the keys are inserted elsewhere and the line the command line reads holds other text as well. The dump shows the cursor (`cur_at_end`, `cur_col`, the text at the cursor) and the document's end.
+- **B2, extra keys reach the command line.** A key from the test (`<SHIFT-ESC>`, the mouse drag of `MsSet` and `InSetMs`) or from the restarted AutoComplete is left in the terminal's queue and is read with `Exit;`. The `ts stall` dump lists the terminal's queued messages.
+- **B3, the original fails the same way.** If the reference machine's dump shows the same error, the suite's own sequence fails there too and the run must explain why the reference passed.
+
+## The BattleLines fixture
+
+`py -I tools/scripts/test_terminal_stall.py [--ref] --battle` runs `DoBattleLines` with a deadline on every wait. It starts the terminal with `TsUser` and waits for the `PopUpOk` window, closes it, and drags the mouse as the test does. It sends `<SHIFT-ESC>` and waits for the terminal's prompt. Then it logs `ts doc before`: the document flags, `cur_col`, whether the cursor is at the end, the text at the cursor and the last 300 bytes of `DocSave` of the document (`$` shown as `#`, control bytes as `|`). It sends `Exit;` and waits five seconds. If the terminal is still there, it logs `ts doc after`, which holds the compile error, and the `ts stall exit` queue dump, and kills the terminal without waiting. The run passes with `ts end cycles=1 fails=0`.
+
+Run it in this order, once the VM lease is held:
+
+1. `py -I tools/scripts/test_terminal_stall.py --ref --battle`. Expected: `fails=0`. A failure shows B3; stop and compare the two `after` dumps.
+2. `py -I tools/scripts/test_terminal_stall.py --battle`, three times. Expected on the Rust kernel: `ts stall exit`, with the error in `ts doc after`. If every run passes, the failure depends on timing or on the tests before it in chunk 0. Then rerun chunk 0 with `py -I tools/scripts/test_kernel_suite.py 0` and keep `target/suite/shots/chunk0/`.
+3. Compare the `before` dumps of both machines. A cursor that is not at the end on the Rust kernel only supports B1; queued key messages in the `exit` dump support B2. Only the evidenced difference is then traced into the kernel.
+
+## LightTable and RevFile: comparison checklist
+
+Both tests stalled on 2026-12-07, after their text compiled. They were not rerun after the `GetKey` repair.
+
+1. `py -I tools/scripts/test_kernel_suite.py 2 4` under `-accel whpx`. Record each test's outcome and its notes.
+2. If either still stalls, read the log section from `suite <n>. LightTable` or `RevFile` to the end, and convert the last shots with any PPM to PNG converter for viewing.
+3. Run the same chunks on the reference machine with `tos_suite.py` and compare the screens at the same shot points.
+4. Only then write a bounded fixture case for the step that stops, as `--battle` does for BattleLines.
