@@ -18,6 +18,7 @@ pub mod hid;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
 pub mod hc;
 pub mod kbd;
+pub mod madt;
 pub mod math;
 pub mod mem;
 pub mod nvme;
