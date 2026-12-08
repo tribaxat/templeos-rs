@@ -15,7 +15,7 @@ Field positions follow the NVM Express Base Specification 2.0 (section 3.1 for t
 
 ## Where the kernel driver plugs in
 
-The driver is `kernel/src/nvme.rs`, owned by #24 and not written yet. It waits for the shared `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator named in the block contract.
+The driver is `kernel/src/nvme.rs`, owned by #24 and not written yet. PCI discovery, BAR sizing and the MMIO cache policy have been merged (`kernel::pci`, `paging::map_mmio`). The DMA reservation, the owned Command calls and the boot hook are still proposals. [P7-DMA-Integration.md](P7-DMA-Integration.md) gives that contract, the exact runtime sequence against the merged calls, the page budget, and the QEMU fixture and oracles. The outline below is the short form.
 
 1. Find the function with class, subclass and programming interface `PCI_CLASS` (01h, 08h, 02h). Size BAR0 with decoding disabled; it must be a memory BAR inside the identity map and at least as long as the I/O queue's completion doorbell. Enable memory decoding and bus mastering, and disable INTx: completions are polled.
 2. Read `CAP` and `VS`. Clear `CC.EN` and wait up to `ready_ms` for `RDY` to clear. Allocate the admin queues (64 entries each, one page each), write `AQA`, `ASQ` and `ACQ`, write `CC_ENABLE`, and wait up to `ready_ms` for `RDY`.
