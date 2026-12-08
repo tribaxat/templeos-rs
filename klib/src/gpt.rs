@@ -325,14 +325,14 @@ pub fn parse(
 
 // Fixture IDs of docs/P7-Block-Readiness.md, "Fixtures", are the test names with `-` as `_`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alloc::vec;
 
     const TYPE: [u8; 16] = [0xA0; 16];
 
     /// A valid disk: `count` entries of 128 bytes, `parts` used, both copies in place.
-    fn build(l: usize, blocks: u64, count: u32, parts: &[(u64, u64)]) -> Vec<u8> {
+    pub(crate) fn build(l: usize, blocks: u64, count: u32, parts: &[(u64, u64)]) -> Vec<u8> {
         let last = blocks - 1;
         let a = (u64::from(count) * 128).div_ceil(l as u64);
         let mut img = vec![0u8; blocks as usize * l];
@@ -429,7 +429,7 @@ mod tests {
         parse(l, last(img, l), reader(img, l))
     }
 
-    const P512: [(u64, u64); 3] = [(64, 127), (128, 1023), (1024, 1500)];
+    pub(crate) const P512: [(u64, u64); 3] = [(64, 127), (128, 1023), (1024, 1500)];
     fn ok512() -> Vec<u8> {
         build(512, 2048, 128, &P512)
     }

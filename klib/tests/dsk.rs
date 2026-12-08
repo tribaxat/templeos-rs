@@ -1134,3 +1134,105 @@ fn drives_and_clusters() {
         assert_eq!(let2drv(cx, b'A'), Err(Throw::Drv));
     }
 }
+
+/// Writes a GPT of 128 entries around `parts` (first block, last block, type byte), the
+/// way UEFI 2.10 section 5.3 lays it out. Independent of `klib::gpt`'s own test builder.
+fn write_gpt(disk: &mut [u8], parts: &[(u64, u64, u8)]) {
+    let last = (disk.len() / 512) as u64 - 1;
+    let mut arr = vec![0u8; 128 * 128];
+    for (i, &(s, e, t)) in parts.iter().enumerate() {
+        let en = &mut arr[i * 128..][..128];
+        en[..16].fill(t);
+        en[16] = i as u8 + 1;
+        en[32..40].copy_from_slice(&s.to_le_bytes());
+        en[40..48].copy_from_slice(&e.to_le_bytes());
+    }
+    let crc = klib::gpt::crc32(&[&arr]);
+    disk[446 + 4] = 0xEE;
+    disk[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    disk[446 + 12..446 + 16].copy_from_slice(&(last as u32).to_le_bytes());
+    disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+    for (lba, alt, alba) in [(1, last, 2), (last, 1, last - 32)] {
+        disk[alba as usize * 512..][..arr.len()].copy_from_slice(&arr);
+        let h = &mut disk[lba as usize * 512..][..512];
+        h[..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92u32.to_le_bytes());
+        for (at, v) in [(24, lba), (32, alt), (40, 34), (48, last - 33), (72, alba)] {
+            h[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        h[56..72].fill(0xD1);
+        h[80..84].copy_from_slice(&128u32.to_le_bytes());
+        h[84..88].copy_from_slice(&128u32.to_le_bytes());
+        h[88..92].copy_from_slice(&crc.to_le_bytes());
+        let hcrc = klib::gpt::crc32(&[&h[..16], &[0; 4], &h[20..92]]);
+        h[16..20].copy_from_slice(&hcrc.to_le_bytes());
+    }
+}
+
+/// Fixture G-redsea end to end: a RedSea file system formatted in place in GPT
+/// partition 2 is found by `blk::drives`, mounted at its offset by this module, and
+/// read the same way by `redsea_extract.py`.
+#[test]
+fn gpt_redsea_partition() {
+    use klib::blk::{Dev, Drive, Fs, drives, read_mem};
+    const BLOCKS: u64 = 8192;
+    const START: u64 = 2048;
+    const END: u64 = 6143;
+    // `BlkDevInit` formats the file system at block START on a device that ends with it,
+    // and the files are written there (cluster numbers are absolute blocks).
+    let files = small_tree();
+    let m = machine(vec![0; (END + 1) as usize * 512], START as i64).unwrap();
+    for (name, data) in &files {
+        // `FileWrite` compresses a `.Z` name itself; the tree holds the stored bytes.
+        let raw = if name.ends_with(".Z") {
+            klib_expand(data)
+        } else {
+            data.clone()
+        };
+        // SAFETY: the machine is set up.
+        let n = unsafe { file_write(&m.cx, name.as_bytes(), &raw, 0, 0) };
+        assert!(matches!(n, Ok(c) if c != 0), "{name}");
+    }
+    let mut disk = vec![0u8; BLOCKS as usize * 512];
+    disk[..m.disk.len()].copy_from_slice(&m.disk);
+    write_gpt(&mut disk, &[(64, 127, 0x11), (START, END, 0x22)]);
+
+    let dev = Dev {
+        blk_size: 512,
+        blocks: BLOCKS,
+        read_only: false,
+    };
+    let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk, lba, buf).is_ok()).unwrap();
+    assert_eq!(ds[0].fs, Fs::Unknown);
+    let want = Drive {
+        index: 1,
+        offset: START as i64,
+        size: (END - START + 1) as i64,
+        fs: Fs::RedSea,
+        read_only: false,
+    };
+    assert_eq!(ds[1], want);
+
+    let m = machine(disk.clone(), ds[1].offset).unwrap();
+    check_reads(&m, &files);
+
+    // The extractor follows an MBR record; give it one of type 0x88 at the partition.
+    disk[446 + 4] = 0x88;
+    disk[446 + 8..446 + 12].copy_from_slice(&(START as u32).to_le_bytes());
+    let dir = tmp("gpt_redsea");
+    std::fs::write(dir.join("img"), &disk).unwrap();
+    py(
+        "redsea_extract.py",
+        &[&dir.join("img"), &dir.join("out"), Path::new("0")],
+    );
+    let (got, _) = host_tree(&dir.join("out"));
+    let expanded: Tree = files
+        .iter()
+        .map(|(n, d)| match n.strip_suffix(".Z") {
+            Some(base) => (base.to_string(), klib_expand(d)),
+            None => (n.clone(), d.clone()),
+        })
+        .collect();
+    assert!(got == expanded);
+}
