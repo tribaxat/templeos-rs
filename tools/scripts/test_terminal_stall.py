@@ -3,6 +3,8 @@
 Usage:
   py -I tools/scripts/test_terminal_stall.py [cycles, default 40]          on the Rust kernel
   py -I tools/scripts/test_terminal_stall.py --ref [cycles, default 40]    on the reference machine
+  py -I tools/scripts/test_terminal_stall.py [--ref] --exe [cycles, default 4]
+      hypothesis H2 instead: a TaskExe job queued for a terminal at its prompt, then text behind it
 
 test_terminal_stall.HC, followed by TermStall(<cycles>); and on the Rust kernel by Reboot;, is laid into
 the RAM disk as /Tmp/TermStall.HC (an image of its own under target/termstall/; the shared cache stays
@@ -29,12 +31,13 @@ OUT = os.path.join(run_kernel.ROOT, 'target/termstall')
 
 def main():
     args = sys.argv[1:]
-    ref = args[:1] == ['--ref']
-    args = args[1:] if ref else args
-    cycles = int(args[0]) if args else 40
+    ref = '--ref' in args
+    exe = '--exe' in args
+    args = [a for a in args if a not in ('--ref', '--exe')]
+    cycles = int(args[0]) if args else 4 if exe else 40
     timeout = 120 + 30 * cycles   # a cycle that stalls at every stage waits five deadlines
     with open(os.path.join(HERE, 'test_terminal_stall.HC'), 'rb') as f:
-        text = f.read() + f'TermStall({cycles});\n'.encode()
+        text = f.read() + f'TermStall{"Exe" if exe else ""}({cycles});\n'.encode()
     os.makedirs(os.path.join(OUT, 'tree/Tmp'), exist_ok=True)
     if ref:
         prog = os.path.join(OUT, 'Ref.HC')

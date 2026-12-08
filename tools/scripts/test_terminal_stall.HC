@@ -150,6 +150,35 @@ U0 TsCycle(I64 cycle)
   Free(st);
 }
 
+U0 TsExeCycle(I64 cycle)
+{//H2: a TaskExe job queued for a terminal at its prompt, then text behind it. The
+//original ScanMsg runs the task's jobs before its messages (Message.HC:51), so the
+//job stores -cycle and the text then stores cycle.
+  CTask *t=User;
+  U8 *st=MStrPrint("*(%d)(I64 *)=%d;",ts_got,-cycle);
+  if (!TsIdle(t,TRUE,5000))
+    TsDiag("pmt",cycle,t);
+  TaskExe(t,NULL,st,1<<JOBf_FREE_ON_COMPLETE);
+  if (!TsGot(-cycle,5000))
+    TsDiag("exejob",cycle,t);
+  Free(st);
+  st=MStrPrint("*(%d)(I64 *)=%d;",ts_got,cycle);
+  XTalk(t,"%s\n",st);
+  if (!TsGot(cycle,5000))
+    TsDiag("text",cycle,t);
+  TsEnd(cycle,t);
+  Free(st);
+}
+
+U0 TermStallExe(I64 cycles=4)
+{
+  I64 i;
+  TsLog("ts start exe cycles=%d\n",cycles);
+  for (i=1;i<=cycles;i++)
+    TsExeCycle(i);
+  TsLog("ts end cycles=%d fails=%d\n",cycles,ts_fail);
+}
+
 U0 TermStall(I64 cycles=40)
 {
   I64 i;
