@@ -198,37 +198,52 @@ pub fn must<T>(p: *mut T) -> *mut T {
     p
 }
 
-/// The HeapLog hook in `ext[slot]` while `SEMA_HEAPLOG_ACTIVE` is set, else 0
-/// (`MAllocFree.HC:193-198,230-243`).
-fn heaplog_hook(slot: i64) -> u64 {
+/// While `SEMA_HEAPLOG_ACTIVE` is set, calls the HeapLog hook in `ext[slot]`, if any, with
+/// the `MAlloc` block under `addr` (`MAllocFree.HC:193-204,230-246`). The hook can throw;
+/// the callers hold no owned values.
+// Out of line and cold: `CallStkGrow` allocates with under 0x800 bytes of stack left, so the
+// frames of `malloc` and `free` must not grow (test_jobs.HC `grow:`).
+#[cold]
+#[inline(never)]
+fn heaplog(slot: i64, addr: *mut u8) {
     // SAFETY: `SYS_SEMAS` and `ext` are kernel statics; HolyC may rewrite them at any time,
     // so both are read once, volatile. `ext` points at `EXT_EXTS_NUM` slots unless HolyC
-    // repoints it, as the original reads `[SYS_EXTERN_TABLE]`.
+    // repoints it, as the original reads `[SYS_EXTERN_TABLE]`. Adam installs `HeapLogMAlloc`
+    // and `HeapLogFree`, each `U0 f(U8 *addr)`.
     unsafe {
         let semas = &raw const task::SYS_SEMAS[SEMA_HEAPLOG_ACTIVE as usize][0];
         if semas.read_volatile() & 1 == 0 {
-            return 0;
+            return;
         }
-        crate::api::ext.add(slot as usize).read_volatile() as u64
+        let fp = crate::api::ext.add(slot as usize).read_volatile() as u64;
+        if fp != 0 {
+            task::call(fp, &[aligned_base(addr) as i64]);
+        }
     }
 }
 
-/// Calls the HeapLog hook `fp` with `addr`. It can throw; the callers hold no owned values.
-fn heaplog_call(fp: u64, addr: *mut u8) {
-    // SAFETY: Adam installs `HeapLogMAlloc` and `HeapLogFree`, each `U0 f(U8 *addr)`.
-    unsafe { task::call(fp, &[addr as i64]) };
+/// `res` after the HeapLog allocation hook has seen it.
+#[cold]
+#[inline(never)]
+fn heaplog_after_malloc(res: *mut u8) -> *mut u8 {
+    heaplog(EXT_HEAPLOG_MALLOC, res);
+    res
+}
+
+/// Lets the HeapLog free hook see `addr` before it is freed.
+#[cold]
+#[inline(never)]
+fn heaplog_before_free(addr: *mut u8) {
+    heaplog(EXT_HEAPLOG_FREE, addr);
 }
 
 /// `MAlloc`: never null. Out of memory throws `'OutMem'` (`MAllocFree.HC:19`).
 pub fn malloc(size: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     // SAFETY: the callers pass a heap control of a live task. Interrupts are off while the
     // heap is locked, as in the original.
-    let res = must(without_interrupts(|| unsafe { heap::malloc(size, hc) }));
-    let fp = heaplog_hook(EXT_HEAPLOG_MALLOC);
-    if fp != 0 {
-        heaplog_call(fp, res);
-    }
-    res
+    heaplog_after_malloc(must(without_interrupts(|| unsafe {
+        heap::malloc(size, hc)
+    })))
 }
 
 /// `CAlloc`: as [`malloc`], zeroed.
@@ -256,19 +271,15 @@ pub fn try_calloc(size: usize, alignment: usize) -> *mut u8 {
 /// `MAllocAligned` (`MAllocFree.HC:466`).
 pub fn malloc_aligned(size: i64, alignment: i64, hc: *mut CHeapCtrl) -> *mut u8 {
     // SAFETY: as in `malloc`.
-    let res = must(without_interrupts(|| unsafe {
+    // The original's `MAllocAligned` logs the block `MAlloc` returned (`MAllocFree.HC:427`),
+    // which `heaplog` finds through the negative offset.
+    heaplog_after_malloc(must(without_interrupts(|| unsafe {
         heap::malloc_aligned(size, alignment, hc, 0)
-    }));
-    let fp = heaplog_hook(EXT_HEAPLOG_MALLOC);
-    if fp != 0 {
-        // The original's `MAllocAligned` logs the block `MAlloc` returned (`MAllocFree.HC:427`).
-        heaplog_call(fp, aligned_base(res));
-    }
-    res
+    })))
 }
 
 /// The start of the `MAlloc` block under `addr`: an aligned block holds the negative offset
-/// to it just below (`MAllocFree.HC:235-238`).
+/// to it just below (`MAllocFree.HC:235-238`); a plain block holds its positive size there.
 fn aligned_base(addr: *mut u8) -> *mut u8 {
     if addr.is_null() {
         return addr;
@@ -285,11 +296,7 @@ fn aligned_base(addr: *mut u8) -> *mut u8 {
 
 /// `Free`. A pointer that no heap gave out is a kernel bug (`MAllocFree.HC:245`).
 pub fn free(addr: *mut u8) {
-    // The hook sees the block before it is freed (`MAllocFree.HC:230-246`).
-    let fp = heaplog_hook(EXT_HEAPLOG_FREE);
-    if fp != 0 {
-        heaplog_call(fp, aligned_base(addr));
-    }
+    heaplog_before_free(addr);
     // SAFETY: the callers pass null or a live allocation.
     if !without_interrupts(|| unsafe { heap::free(addr) }) {
         task::panic("Bad Free", addr as u64);
