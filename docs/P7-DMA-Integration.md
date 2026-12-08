@@ -63,6 +63,7 @@ Nothing after `bring_up` keeps a reference to `boot`.
 * `NvmExpressDxe` registers `NvmeShutdownAllControllers` (`NvmExpressHci.c:985`) only through the Reset Notification protocol (`NvmExpressHci.c:1132-1151`). That hook runs on a system reset, not at `ExitBootServices`.
 * Neither file registers an `ExitBootServices` event.
 * So, as far as this source shows, a controller that OVMF drove can still be enabled at `ExitBootServices`, with bus mastering set and its admin queues in firmware memory.
+* **Observed (bundled OVMF, QEMU 11.1.0, one boot):** run `target/runs/20261208-074543-34772-0` of PR111 head `5e7b3c1` attached `-device nvme,serial=tos` to a blank 16 MiB raw image under `-accel whpx`. The read-only scan logged `nvme: refused, firmware quiescence unproven bdf=Bdf { bus: 0, device: 4, function: 0 } cmd=0x0007`. So the firmware left I/O decode, memory decode and bus mastering all set at `ExitBootServices`. The desktop booted and the image was still all zeros afterwards. This is one QEMU observation, not proof about other firmware.
 
 ## Shared DMA contract (implemented, unbooted)
 
@@ -92,7 +93,7 @@ Nothing after `bring_up` keeps a reference to `boot`.
   | xHCI | 112 | Proposed for #25 to confirm. It covers rings, contexts, scratchpads and bounce buffers |
 
   The caps total 256 pages. They are proposals: #23 and #25 may trade pages, but the total stays at 1 MiB.
-* HD Audio's footprint is not agreed and has no cap. A future HDA consumer must take pages from another owner's cap by agreement, or be refused. The 1 MiB ceiling does not grow for it.
+* HD Audio and virtio-net have no `Owner` and no cap. Their merged requirements do not fit beside the merged consumers' requirements; see "Adding HDA and virtio-net: budget conflict". Until owners choose smaller bounded profiles, neither can allocate. The 1 MiB ceiling does not grow.
 * `alloc(owner, pages)` returns a non-`Clone` region handle or an error. The errors are `NoMemory` when the owner's cap or the reservation is exhausted, and `Invalid` for zero pages. It never throws and never panics. Its region is page-granular, contiguous and zero-filled, and carries its physical address (`Region::phys`, `Region::bytes`). The bookkeeping is `klib::dma::Pool`, with one state per page: free, owned by an owner, or quarantined for an owner. It is a 256-byte array instead of the bitmap plus owner tags first proposed. It sits behind one non-blocking lock, held with interrupts off, like `pci::with_config`. Allocation is first fit over at most 256 pages. The lock can be contended only by a second CPU or an interrupt handler, and neither allocates DMA memory today. So contention is reported as `NoMemory`, not waited out. If `free` or a drop meets contention, the pages stay owned with no handle. That is never reused either, the same as quarantine.
 * Sub-page structures are placed inside pages by the driver: AHCI's 1 KiB command list and 256-byte FIS area, and xHCI's 64-byte-aligned contexts. A one-page region never crosses a 4 KiB boundary, and therefore never a 64 KiB boundary either. A driver whose hardware forbids crossing a 64 KiB boundary splits its multi-page buffers itself. `klib::usb::ring::Trb::normal` already refuses such a crossing.
 * Region lifecycle:
@@ -105,6 +106,46 @@ Nothing after `bring_up` keeps a reference to `boot`.
   A quarantined page stays counted against its owner's cap for the rest of the boot. No call ever returns it to Free.
 * Dropping a region handle without calling `free` or `quarantine` quarantines it, so a Rust unwind or an early return cannot hand live DMA memory back. Region handles are never held across a call into HolyC, because a throw from HolyC drops Rust frames without running destructors (CLAUDE.md, "The HolyC boundary").
 * The caller's buffer is never handed to the controller. HolyC buffers may be NULL, unaligned or overlapping. The driver copies between them and its bounce pages with `MemCpy`'s `rep movsb`, after `blk::Dev::check` has validated the length.
+
+### Adding HDA and virtio-net: budget conflict (checkpoint, no cap change)
+
+Issues #27 (HDA) and #53 (virtio-net) need an `Owner` and a cap. The figures below are what each consumer needs at its largest merged profile; unmerged numbers are marked as such.
+
+| Owner | Pages needed | Source | Coupling in merged code |
+|---|---|---|---|
+| NVMe | 70 | "NVMe budget" below: 6 queue/Identify/PRP-list pages plus 64 bounce pages for `klib::nvme::MAX_TRANSFER` = 256 KiB | Cap 72 |
+| AHCI | 65 | [P7-AHCI-Host.md](P7-AHCI-Host.md), "Copied DMA layout": 1 metadata page plus 64 bounce pages for the 256 KiB profile | `klib/src/ahci.rs` tests allocate a 72-page run (`PortDma::pages(71 * 4096)`, `PAGES - 72`) |
+| xHCI | ≤ 112 | [P7-USB-Capabilities.md](P7-USB-Capabilities.md): `admit` refuses peak plans above 112 pages. Unmerged PR145 measures 7–60 infrastructure pages, with payload pages separate | `klib::usb::capability::DMA_PAGE_CAP = 112`, tested at exactly 112 |
+| HDA | 48 | [P7-Audio-Integration.md](P7-Audio-Integration.md), "HDA-specific DMA accounting": 1 control page (CORB, RIRB, 64-entry BDL) plus 47 PCM pages for `MAX_TONE_MS` = 1000 at 48 kHz, 16-bit stereo (192,000 bytes) | None; no `Owner` |
+| virtio-net | 195 (256 entries) or 25 (32 entries, unmerged PR144 proposal) | [AD13-Net-Device.md](AD13-Net-Device.md): `Queue::new` accepts 1–256 entries. PR144 measures 195 pages at 256 entries and 25 at 32, and proposes a 32-page cap | None; no `Owner` |
+
+With virtio-net at its 32-entry proposal, the needs total 70 + 65 + 112 + 48 + 25 = **320 pages, 64 more than the 256-page reservation**. At 256 entries virtio-net alone needs 195. So no split of 256 pages keeps every merged profile:
+
+* Lowering NVMe below 70 or AHCI below 65 removes part of their 256 KiB bounce buffer.
+* Lowering xHCI below 112 refuses plans that `DMA_PAGE_CAP` admits today.
+* Lowering HDA below 48 refuses the merged 1 s tone.
+
+Each of these is a support reduction that only the owning issue may choose. This checkpoint therefore leaves `klib::dma` unchanged: three owners, caps 72/72/112.
+
+**Bounded choices that would close the gap** (arithmetic only, none chosen):
+
+| Choice | Owner decides | Pages saved |
+|---|---|---|
+| A. NVMe `MAX_TRANSFER` 256 → 128 KiB: 6 + 32 = 38 pages, cap 38 | #24 | 34 from cap 72 |
+| A. AHCI transfer profile 256 → 128 KiB: 1 + 32 = 33 pages, cap 33 | #23 (`ahci.rs` tests change) | 39 from cap 72 |
+| B. xHCI ceiling lower than 112 | #25 (`DMA_PAGE_CAP` and its tests change) | 112 − new ceiling |
+| C. HDA `MAX_TONE_MS` 1000 → 500: 1 + 24 = 25 pages (96,000 PCM bytes) | #27 (decision 13 records the 1 s bound) | 23 |
+| D. virtio-net bounded to 32 entries, cap 25 rather than the proposed 32 | #53 | 7 against the 32-page proposal |
+
+Choice A alone gives 38 + 33 + 112 + 48 + 25 = 256 exactly: HDA keeps its 1 s tone, xHCI keeps 112, and virtio-net is bounded to 32 entries, with no spare page in any cap. A only lowers throughput, not function: the block contract already splits every request at the controller limit and bounces it through driver memory (P7-Block-Readiness.md, "Operations"). With caps equal to needs, an owner that quarantines pages cannot initialise again in the same boot. That fails closed, as "Allocation, ownership and budget" requires.
+
+Once the owners agree on a set of choices, the change here is small. Add `Owner::Hda` and `Owner::Net`, set the five caps to the agreed figures with a total of 256, and extend the host tests:
+
+* each owner's cap;
+* a full pool;
+* isolation between owners;
+* quarantine counted against the cap;
+* fragmentation.
 
 ### Coherence and ordering
 
