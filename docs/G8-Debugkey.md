@@ -1,14 +1,15 @@
 # G8-debugkey: Ctrl-Alt-D debugger input
 
-The leading `d` is reference behavior at the tested input ordering. Both the
-original and port leave it when Ctrl/Alt are decoded before Dbg clears the scan
-flags. The real keyboard comparison reproduced this with the original DbgDemo
-printing loop. Both execute the following debugger command once and return with
-G2. No production change is needed. Local validation is recorded below; the
-coordinator owns the fresh Opus review and merge decision for PR #93 / issue #17.
-An uncontrolled simultaneous chord also produced reference=0/port=1 in one
-trial. This is retained as a timing limitation, not presented as exact parity:
-wall-clock injection does not control when the two task decoders reach Dbg2.
+The decoders match in four controlled FIFO phases, but the real Ctrl-Alt-D
+scenario still differs and issue #17 remains open. In the historical canonical
+simultaneous-chord trials, the reference produced `first_d=0` in 5/5 trials and
+the port produced `first_d=1` in 2/2. On integrated main `29c02c2`, one new
+simultaneous trial and one new staggered trial each produced reference 0/port 1.
+Historical staggered trials produced 1/1 on both machines (2/2 each).
+The next command executed once and G2 returned in the completed comparisons.
+The cause of the port's differing IRQ/task-decoder timing is not established;
+neither a production fix nor a conclusion that no fix is needed is justified yet.
+Wall-clock injection alone does not identify the decoder phase at Dbg2 entry.
 
 ## Original input path
 
@@ -85,10 +86,10 @@ pending, replay restores the modifiers and suppresses d. If just Ctrl/Alt have
 been decoded, the pending d can become a plain character after the reset. A d
 already decoded as a shortcut is suppressed; a later typematic d make can become
 a plain character. A d release alone remains KEY_UP and cannot supply the letter.
-The reference FIFO runs measured all four outcomes below. The real IRQ trials
-measured equivalence on both machines, including the leading-d case. These are
-bounded QEMU keyboard trials, not a claim about every physical keyboard or repeat
-rate.
+The reference FIFO runs measured all four outcomes below. Some historical real
+IRQ trials matched, including the leading-d case, but the canonical and integrated
+comparisons below differ. These bounded trials do not establish real-input
+equivalence or identify which phase occurred in each VM.
 
 ## Probes and injection commands
 
@@ -171,26 +172,42 @@ Missing markers, compiler errors, driver failures or missing results fail the ru
 
 ## Results and validation
 
-The Demo-style staggered trial measured `first_d=1` on both machines. The earlier
-tight-loop trials (without dot printing) measured `first_d=0` on both, with both
-simultaneous and staggered modifier arrival. Thus the source's conditional
-explanation and the originally reported leading d are both observed. No blanket
-key flushing or modifier change is justified by these results.
-The Demo-style simultaneous trial measured reference=0/port=1 and failed the
-driver's original per-trial equality assertion. Three additional fresh reference
-simultaneous trials measured 0. The original's staggered real-IRQ trial and its
-controlled FIFO cases independently establish that 1 is also compatible behavior.
-The driver now records this distinction instead of treating a wall-clock chord
-as a guarantee of equal task-decoder phase. This does not prove identical outcome
-frequencies or wall-clock timing, and the failed comparison remains in the
-evidence. A kernel change forcing either outcome would contradict one of the
-measured original FIFO cases; no such behavior change is made.
+Keep the evidence strata separate:
+
+- Historical Demo-style canonical simultaneous chord: reference 0 in **5/5**,
+  port 1 in **2/2**. This includes the failed equality-assertion trial and the
+  final paired validation, plus three reference-only trials. It is not a single
+  anomalous comparison. Raw historical evidence remains in
+  `docs/evidence/G8-Debugkey.json`.
+- Historical Demo-style staggered chord: reference 1 and port 1 in **2/2 each**.
+  Earlier tight-loop controls without dot printing produced 0 on both machines
+  with simultaneous and staggered arrival.
+- Integrated simultaneous chord on clean
+  `29c02c20a211404b742e4d254b8d86fa938096eb`: reference **0**, port **1**,
+  one trial each. Evidence: `target/g8/20261208T131408751164Z/`; port run
+  `20261208-141423-33168-0`.
+- Integrated staggered chord on the same source: reference **0**, port **1**,
+  one trial each. Evidence: `target/g8/20261208T131507789009Z/`; port run
+  `20261208-141523-31988-0`. This differs from the historical staggered outcomes.
+
+The integrated trials ran serially under WHPX with an exclusive host/CPU lease,
+`CARGO_BUILD_JOBS=4`, `TOS_RUNS_KEEP=1000000`, unchanged time bounds and no retries.
+Both recorded `next_calls=1`, `returned=1`, no port timeout and QEMU exit 0.
+The lease ended at 2026-12-08 13:15:56 UTC with zero QEMU/cargo/rustc processes.
+Driver exit 0 validates the bounded result fields and return, **not equivalence**;
+`same_first_d=false` remains evidence of the unexplained observed divergence.
+
+The four reference FIFO cases establish that the original can produce either
+character outcome in different phases. They do not explain why the port reaches
+a different phase in the canonical scenario. Attribution needs a trace of raw
+byte arrival, task decoding, Dbg2 reset and first returned key on both machines.
+No production behavior change has been made; the need for one remains unresolved.
 
 The host regression `debugger_reset_preserves_reference_input_orderings` in
 `klib/src/kbd.rs` checks all four measured decoder phases and rejects character
 input from the release events. The next ordinary key is preserved in each case.
 
-Passed: `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets`,
+Historical validation at the source recorded below passed: `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets`,
 `cargo clippy -p kernel --target x86_64-unknown-uefi`,
 `cargo build --target x86_64-unknown-uefi`, and
 `cargo build -p kernel --target x86_64-unknown-uefi`. Cargo was invoked from
@@ -199,8 +216,8 @@ the corpus and host differential tests ran. `test_kernel.py` passed all 15 cases
 including Dbg/G, a breakpoint, S single-step, G2 and return (`sq=9`).
 The final-build 15-case rerun also passed. `test_kernel_ref.py` passed all 52
 facts and `test_kernel_diff.py` passed all 45 programs. VM lease released at
-2026-12-08 08:36:06 UTC with QEMU process count 0; no further VM calls are made
-after release.
+2026-12-08 08:36:06 UTC with QEMU process count 0. The later, separately admitted
+integrated bundle above reran only the two IRQ comparisons, not these full gates.
 
 Full gate commands, run serially with TOS_TREE set and TOS_RUNS_KEEP=1000:
 
@@ -219,7 +236,9 @@ only the task probes, driver, a host-only regression and evidence/docs. No unmer
 consumed. The earlier hcbindgen attempt failed before the probe; actual reference
 compilation/execution now supersedes that limitation.
 
-The coordinator owns the fresh Opus review and shared-plan updates. No agents,
+F3's historical tally and unsupported no-fix conclusion are corrected here.
+F5 shared phase/status updates remain coordinator-owned, and #17 is not closed.
+The coordinator owns independent review and shared-plan updates. No agents,
 review requests, watches or merges were started. Physical-keyboard testing and
 real long-held typematic streams remain outside these bounded trials; one repeat
 make is covered by the reference FIFO fixture.
