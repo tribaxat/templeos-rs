@@ -1,0 +1,1819 @@
+{
+  "runtime_base": "29c02c20a211404b742e4d254b8d86fa938096eb",
+  "model": "gpt-6-astra medium",
+  "lane": "Historical integrated trials lane1; successor repair validation both lanes exclusively",
+  "trials": [
+    {
+      "mode": "tail15",
+      "names": [
+        "MemBIOSRep",
+        "MemPageRep",
+        "MemRep",
+        "ZipRep",
+        "ProfRep",
+        "HeapLogSizeRep",
+        "CPURep",
+        "DskChk",
+        "DrvView",
+        "DskView",
+        "ATARep",
+        "HashDepthRep",
+        "Who",
+        "DrvRep",
+        "TaskRep"
+      ],
+      "started_utc": "2026-12-08T12:46:02.878842+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+      "program_sha256": "b9943be8f5c4f7be96743f62acddc49b2cd64168a946efb12fdc368e4795ba9f",
+      "timeout": 1374,
+      "qualification": "Original selected commands/guards retained; fresh task omits preceding Prof/HeapLog or other earlier entries. Conditional bodies and visual acceptance require independent evidence.",
+      "run_id": "20261208-134602-3232-0",
+      "ended_utc": "2026-12-08T12:46:51.833293+00:00",
+      "raw_results": [
+        [
+          "MemBIOSRep",
+          "ran",
+          ""
+        ],
+        [
+          "MemPageRep",
+          "ran",
+          ""
+        ],
+        [
+          "MemRep",
+          "ran",
+          ""
+        ],
+        [
+          "ZipRep",
+          "ran",
+          ""
+        ],
+        [
+          "ProfRep",
+          "ran",
+          ""
+        ],
+        [
+          "HeapLogSizeRep",
+          "ran",
+          ""
+        ],
+        [
+          "CPURep",
+          "skipped on one core",
+          ""
+        ],
+        [
+          "DskChk",
+          "ran",
+          ""
+        ],
+        [
+          "DrvView",
+          "ran",
+          ""
+        ],
+        [
+          "DskView",
+          "ran",
+          ""
+        ],
+        [
+          "ATARep",
+          "ran",
+          "unbound: ATARep; throw Unbound in Unnamed Task; throw Compiler in Unnamed Task"
+        ],
+        [
+          "HashDepthRep",
+          "ran",
+          ""
+        ],
+        [
+          "Who",
+          "ran",
+          ""
+        ],
+        [
+          "DrvRep",
+          "ran",
+          ""
+        ],
+        [
+          "TaskRep",
+          "ran",
+          ""
+        ]
+      ],
+      "after_processes": [],
+      "manifest": {
+        "id": "20261208-134602-3232-0",
+        "dir": "target/runs/20261208-134602-3232-0",
+        "argv": [
+          "target/g8-integrated/run.py",
+          "tail15"
+        ],
+        "started": "2026-12-08T13:46:02",
+        "source": {
+          "head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+          "branch": "backlog/g8-baseline-followup-1",
+          "dirty": false,
+          "status": [],
+          "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "toolchain": {
+          "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+          "rustc": [
+            "rustc 1.100.1 (20ddd0171 2026-11-25)",
+            "binary: rustc",
+            "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+            "commit-date: 2026-11-25",
+            "host: x86_64-pc-windows-msvc",
+            "release: 1.100.1",
+            "LLVM version: 23.1.5"
+          ],
+          "qemu": [
+            "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+          ],
+          "python": "3.14.6",
+          "host": "Windows-11-10.0.26300-SP0"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi",
+            "--features",
+            "dev-guest-events"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": "1"
+          },
+          "kernel_sha256": "6d5bc894fc74eaeac1e05cd5c9b8637cdbe80c010082ed5ff84fbc18f77fa29e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\tail15\\TempleOS.IMG",
+          "sha256": "72c9b9ae52cdb0fd265281fc8aeb40f975a42fa84ca401f902b7be278f09d6a0"
+        },
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "qemu": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1",
+            "-drive",
+            "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+            "-drive",
+            "if=pflash,format=raw,file=target/runs/20261208-134602-3232-0/ovmf-vars.fd",
+            "-drive",
+            "format=raw,file=fat:rw:target/runs/20261208-134602-3232-0/esp",
+            "-serial",
+            "file:target/runs/20261208-134602-3232-0/serial.log",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-no-reboot"
+          ],
+          "extra": [
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1"
+          ],
+          "debug_exit": false
+        },
+        "timeout": 1374,
+        "keys": "\u0014\u0001#include \"::/Tmp/G8Integrated.HC\";\n",
+        "ready": [
+          "prompt",
+          2
+        ],
+        "shot": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\tail15\\final.ppm",
+        "shots": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\tail15\\shots",
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T13:46:51.807105",
+          "seconds": 48.9,
+          "serial_bytes": 51276,
+          "serial_sha256": "cc578f630ef17cfb91a2945deb38a428294553b5627b5f6edaec73931b49f462"
+        },
+        "guest_events": {
+          "schema": 1,
+          "serial_present": true,
+          "events": [
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "diagnostic",
+              "level": "info",
+              "code": "termination.reboot",
+              "message": "reboot requested"
+            }
+          ],
+          "counters": {
+            "bytes_seen": 51276,
+            "lines_seen": 1908,
+            "events_seen": 20,
+            "ignored_lines": 1888,
+            "malformed_lines": 0,
+            "oversized_lines": 0,
+            "truncated_lines": 0
+          },
+          "limit": null,
+          "error": null
+        }
+      },
+      "entries": [
+        {
+          "name": "MemBIOSRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 156,
+          "serial_line": 1809
+        },
+        {
+          "name": "MemPageRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 157,
+          "serial_line": 1815
+        },
+        {
+          "name": "MemRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 158,
+          "serial_line": 1821
+        },
+        {
+          "name": "ZipRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 159,
+          "serial_line": 1827
+        },
+        {
+          "name": "ProfRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 160,
+          "serial_line": 1833
+        },
+        {
+          "name": "HeapLogSizeRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 161,
+          "serial_line": 1839
+        },
+        {
+          "name": "CPURep",
+          "raw": "skipped on one core",
+          "strict": "skipped on one core",
+          "diagnostics": [],
+          "id": 162,
+          "serial_line": 1845
+        },
+        {
+          "name": "DskChk",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 163,
+          "serial_line": 1847
+        },
+        {
+          "name": "DrvView",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 164,
+          "serial_line": 1853
+        },
+        {
+          "name": "DskView",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 165,
+          "serial_line": 1859
+        },
+        {
+          "name": "ATARep",
+          "raw": "ran",
+          "strict": "failure: diagnostic",
+          "diagnostics": [
+            "unbound: ATARep",
+            "throw Unbound in Unnamed Task",
+            "throw Compiler in Unnamed Task"
+          ],
+          "id": 166,
+          "serial_line": 1865
+        },
+        {
+          "name": "HashDepthRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 167,
+          "serial_line": 1879
+        },
+        {
+          "name": "Who",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 168,
+          "serial_line": 1885
+        },
+        {
+          "name": "DrvRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 169,
+          "serial_line": 1891
+        },
+        {
+          "name": "TaskRep",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 170,
+          "serial_line": 1897
+        }
+      ]
+    },
+    {
+      "mode": "FileRead",
+      "names": [
+        "FileRead"
+      ],
+      "started_utc": "2026-12-08T12:46:58.613902+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+      "program_sha256": "4ae8c1d7194806e0ef887aa772e90c9430832c472c9f3b733eaa8d605956259c",
+      "timeout": 1138,
+      "qualification": "Original selected commands/guards retained; fresh task omits preceding Prof/HeapLog or other earlier entries. Conditional bodies and visual acceptance require independent evidence.",
+      "run_id": "20261208-134658-35144-0",
+      "ended_utc": "2026-12-08T12:47:31.860017+00:00",
+      "raw_results": [
+        [
+          "FileRead",
+          "ran",
+          ""
+        ]
+      ],
+      "after_processes": [],
+      "manifest": {
+        "id": "20261208-134658-35144-0",
+        "dir": "target/runs/20261208-134658-35144-0",
+        "argv": [
+          "target/g8-integrated/run.py",
+          "FileRead"
+        ],
+        "started": "2026-12-08T13:46:58",
+        "source": {
+          "head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+          "branch": "backlog/g8-baseline-followup-1",
+          "dirty": false,
+          "status": [],
+          "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "toolchain": {
+          "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+          "rustc": [
+            "rustc 1.100.1 (20ddd0171 2026-11-25)",
+            "binary: rustc",
+            "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+            "commit-date: 2026-11-25",
+            "host: x86_64-pc-windows-msvc",
+            "release: 1.100.1",
+            "LLVM version: 23.1.5"
+          ],
+          "qemu": [
+            "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+          ],
+          "python": "3.14.6",
+          "host": "Windows-11-10.0.26300-SP0"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi",
+            "--features",
+            "dev-guest-events"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": "1"
+          },
+          "kernel_sha256": "6d5bc894fc74eaeac1e05cd5c9b8637cdbe80c010082ed5ff84fbc18f77fa29e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\FileRead\\TempleOS.IMG",
+          "sha256": "3992f85d2ee1d9bb3addbaaf89542253341b13e957cdad5114de9abb317057e2"
+        },
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "qemu": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1",
+            "-drive",
+            "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+            "-drive",
+            "if=pflash,format=raw,file=target/runs/20261208-134658-35144-0/ovmf-vars.fd",
+            "-drive",
+            "format=raw,file=fat:rw:target/runs/20261208-134658-35144-0/esp",
+            "-serial",
+            "file:target/runs/20261208-134658-35144-0/serial.log",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-no-reboot"
+          ],
+          "extra": [
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1"
+          ],
+          "debug_exit": false
+        },
+        "timeout": 1138,
+        "keys": "\u0014\u0001#include \"::/Tmp/G8Integrated.HC\";\n",
+        "ready": [
+          "prompt",
+          2
+        ],
+        "shot": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\FileRead\\final.ppm",
+        "shots": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\FileRead\\shots",
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T13:47:31.835939",
+          "seconds": 33.2,
+          "serial_bytes": 49235,
+          "serial_sha256": "ea0830fb645b66b357ce2e04a39eb245853dc3b778dd3c7973984724257a9483"
+        },
+        "guest_events": {
+          "schema": 1,
+          "serial_present": true,
+          "events": [
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "diagnostic",
+              "level": "info",
+              "code": "termination.reboot",
+              "message": "reboot requested"
+            }
+          ],
+          "counters": {
+            "bytes_seen": 49235,
+            "lines_seen": 1822,
+            "events_seen": 6,
+            "ignored_lines": 1816,
+            "malformed_lines": 0,
+            "oversized_lines": 0,
+            "truncated_lines": 0
+          },
+          "limit": null,
+          "error": null
+        }
+      },
+      "entries": [
+        {
+          "name": "FileRead",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 130,
+          "serial_line": 1804
+        }
+      ]
+    },
+    {
+      "mode": "tail16",
+      "names": [
+        "PCIRep",
+        "MemBIOSRep",
+        "MemPageRep",
+        "MemRep",
+        "ZipRep",
+        "ProfRep",
+        "HeapLogSizeRep",
+        "CPURep",
+        "DskChk",
+        "DrvView",
+        "DskView",
+        "ATARep",
+        "HashDepthRep",
+        "Who",
+        "DrvRep",
+        "TaskRep"
+      ],
+      "started_utc": "2026-12-08T12:47:40.530333+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+      "program_sha256": "0fc699bdcccb9af7c422cb9fccb074008c1075d65f7080e48d75f84195f6f680",
+      "timeout": 1374,
+      "qualification": "Original selected commands/guards retained; fresh task omits preceding Prof/HeapLog or other earlier entries. Conditional bodies and visual acceptance require independent evidence.",
+      "run_id": "20261208-134740-31536-0",
+      "ended_utc": "2026-12-08T13:10:38.572035+00:00",
+      "raw_results": [
+        [
+          "PCIRep",
+          "stalled",
+          ""
+        ],
+        [
+          "MemBIOSRep",
+          "not reached",
+          ""
+        ],
+        [
+          "MemPageRep",
+          "not reached",
+          ""
+        ],
+        [
+          "MemRep",
+          "not reached",
+          ""
+        ],
+        [
+          "ZipRep",
+          "not reached",
+          ""
+        ],
+        [
+          "ProfRep",
+          "not reached",
+          ""
+        ],
+        [
+          "HeapLogSizeRep",
+          "not reached",
+          ""
+        ],
+        [
+          "CPURep",
+          "not reached",
+          ""
+        ],
+        [
+          "DskChk",
+          "not reached",
+          ""
+        ],
+        [
+          "DrvView",
+          "not reached",
+          ""
+        ],
+        [
+          "DskView",
+          "not reached",
+          ""
+        ],
+        [
+          "ATARep",
+          "not reached",
+          ""
+        ],
+        [
+          "HashDepthRep",
+          "not reached",
+          ""
+        ],
+        [
+          "Who",
+          "not reached",
+          ""
+        ],
+        [
+          "DrvRep",
+          "not reached",
+          ""
+        ],
+        [
+          "TaskRep",
+          "not reached",
+          ""
+        ]
+      ],
+      "after_processes": [],
+      "manifest": {
+        "id": "20261208-134740-31536-0",
+        "dir": "target/runs/20261208-134740-31536-0",
+        "argv": [
+          "target/g8-integrated/run.py",
+          "tail16"
+        ],
+        "started": "2026-12-08T13:47:40",
+        "source": {
+          "head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+          "branch": "backlog/g8-baseline-followup-1",
+          "dirty": false,
+          "status": [],
+          "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "toolchain": {
+          "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+          "rustc": [
+            "rustc 1.100.1 (20ddd0171 2026-11-25)",
+            "binary: rustc",
+            "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+            "commit-date: 2026-11-25",
+            "host: x86_64-pc-windows-msvc",
+            "release: 1.100.1",
+            "LLVM version: 23.1.5"
+          ],
+          "qemu": [
+            "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+          ],
+          "python": "3.14.6",
+          "host": "Windows-11-10.0.26300-SP0"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi",
+            "--features",
+            "dev-guest-events"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": "1"
+          },
+          "kernel_sha256": "6d5bc894fc74eaeac1e05cd5c9b8637cdbe80c010082ed5ff84fbc18f77fa29e"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\tail16\\TempleOS.IMG",
+          "sha256": "2dc0d878810b749077ac76f51344a063c8896eefc609e097849488974dfe05d2"
+        },
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "qemu": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1",
+            "-drive",
+            "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+            "-drive",
+            "if=pflash,format=raw,file=target/runs/20261208-134740-31536-0/ovmf-vars.fd",
+            "-drive",
+            "format=raw,file=fat:rw:target/runs/20261208-134740-31536-0/esp",
+            "-serial",
+            "file:target/runs/20261208-134740-31536-0/serial.log",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-no-reboot"
+          ],
+          "extra": [
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1"
+          ],
+          "debug_exit": false
+        },
+        "timeout": 1374,
+        "keys": "\u0014\u0001#include \"::/Tmp/G8Integrated.HC\";\n",
+        "ready": [
+          "prompt",
+          2
+        ],
+        "shot": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\tail16\\final.ppm",
+        "shots": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\tail16\\shots",
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": true,
+          "keys_typed": true,
+          "ended": "2026-12-08T14:10:38.545232",
+          "seconds": 1378.0,
+          "serial_bytes": 48845,
+          "serial_sha256": "520a48c4f47e5b0e9cc099389836f5f0317472854fdcf0d8611343e4cee9e80d"
+        },
+        "guest_events": {
+          "schema": 1,
+          "serial_present": true,
+          "events": [
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            }
+          ],
+          "counters": {
+            "bytes_seen": 48845,
+            "lines_seen": 1809,
+            "events_seen": 4,
+            "ignored_lines": 1805,
+            "malformed_lines": 0,
+            "oversized_lines": 0,
+            "truncated_lines": 0
+          },
+          "limit": null,
+          "error": null
+        }
+      },
+      "entries": [
+        {
+          "name": "PCIRep",
+          "raw": "stalled",
+          "strict": "stalled",
+          "diagnostics": [],
+          "id": 155,
+          "serial_line": 1809
+        },
+        {
+          "name": "MemBIOSRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "MemPageRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "MemRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "ZipRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "ProfRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "HeapLogSizeRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "CPURep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "DskChk",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "DrvView",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "DskView",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "ATARep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "HashDepthRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "Who",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "DrvRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        },
+        {
+          "name": "TaskRep",
+          "raw": "not reached",
+          "strict": "not reached",
+          "diagnostics": [],
+          "id": null,
+          "serial_line": null
+        }
+      ]
+    },
+    {
+      "mode": "GlblVarsFileRead",
+      "names": [
+        "GlblVars",
+        "FileRead"
+      ],
+      "started_utc": "2026-12-08T13:29:59.728717+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+      "program_sha256": "d38f655edc501e48e3f5105f4162a4c30afc1c050fc91682dbeea6da887ebb1d",
+      "timeout": 1138,
+      "qualification": "Original selected commands/guards retained; fresh task omits preceding Prof/HeapLog or other earlier entries. Conditional bodies and visual acceptance require independent evidence.",
+      "run_id": "20261208-142959-17304-0",
+      "ended_utc": "2026-12-08T13:30:35.775223+00:00",
+      "raw_results": [
+        [
+          "GlblVars",
+          "ran",
+          "throw Compiler in Unnamed Task"
+        ],
+        [
+          "FileRead",
+          "ran",
+          ""
+        ]
+      ],
+      "after_processes": [],
+      "manifest": {
+        "id": "20261208-142959-17304-0",
+        "dir": "target/runs/20261208-142959-17304-0",
+        "argv": [
+          "target/g8-integrated/run.py",
+          "GlblVarsFileRead"
+        ],
+        "started": "2026-12-08T14:29:59",
+        "source": {
+          "head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+          "branch": "backlog/g8-baseline-followup-1",
+          "dirty": true,
+          "status": [
+            " M CLAUDE.md",
+            " M docs/RustPort-Plan.md",
+            " M docs/reverse-engineering/04-Compiler.md",
+            " M holyc/src/codegen.rs",
+            " M holyc/src/stmt.rs",
+            " M holyc/tests/corpus.rs",
+            "?? holyc/tests/unsized_init.rs"
+          ],
+          "diff_sha256": "ac1d1f5c307d3770eb44c8d294f07b282f19576f6471a56619f90ffd3b4c8cbd"
+        },
+        "toolchain": {
+          "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+          "rustc": [
+            "rustc 1.100.1 (20ddd0171 2026-11-25)",
+            "binary: rustc",
+            "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+            "commit-date: 2026-11-25",
+            "host: x86_64-pc-windows-msvc",
+            "release: 1.100.1",
+            "LLVM version: 23.1.5"
+          ],
+          "qemu": [
+            "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+          ],
+          "python": "3.14.6",
+          "host": "Windows-11-10.0.26300-SP0"
+        },
+        "build": {
+          "command": [
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "x86_64-unknown-uefi",
+            "--features",
+            "dev-guest-events"
+          ],
+          "profile": "debug",
+          "env": {
+            "KERNEL_FAULT": null,
+            "KERNEL_TRACE": "1"
+          },
+          "kernel_sha256": "d3d2a437a0bc7f38c68ea9c0f63b0a76a2f6caf64ae6e4de423320b30ebefc41"
+        },
+        "image": {
+          "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\GlblVarsFileRead\\TempleOS.IMG",
+          "sha256": "ad0ad7ef451b1f1fa48987f15100076f56c758a0511a2a4ec78552d8d6d3ebed"
+        },
+        "firmware": {
+          "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+          "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+          "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+        },
+        "qemu": {
+          "args": [
+            "C:/Program Files/qemu\\qemu-system-x86_64",
+            "-m",
+            "2048",
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1",
+            "-drive",
+            "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+            "-drive",
+            "if=pflash,format=raw,file=target/runs/20261208-142959-17304-0/ovmf-vars.fd",
+            "-drive",
+            "format=raw,file=fat:rw:target/runs/20261208-142959-17304-0/esp",
+            "-serial",
+            "file:target/runs/20261208-142959-17304-0/serial.log",
+            "-display",
+            "none",
+            "-monitor",
+            "stdio",
+            "-no-reboot"
+          ],
+          "extra": [
+            "-accel",
+            "whpx",
+            "-m",
+            "1024",
+            "-smp",
+            "1"
+          ],
+          "debug_exit": false
+        },
+        "timeout": 1138,
+        "keys": "\u0014\u0001#include \"::/Tmp/G8Integrated.HC\";\n",
+        "ready": [
+          "prompt",
+          2
+        ],
+        "shot": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\GlblVarsFileRead\\final.ppm",
+        "shots": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-integrated\\GlblVarsFileRead\\shots",
+        "result": {
+          "qemu_exit": 0,
+          "timed_out": false,
+          "keys_typed": true,
+          "ended": "2026-12-08T14:30:35.746402",
+          "seconds": 36.0,
+          "serial_bytes": 49583,
+          "serial_sha256": "155365befcdf07d969e28997048ca66212afc0af9afb1f52694c5adb6082b0f1"
+        },
+        "guest_events": {
+          "schema": 1,
+          "serial_present": true,
+          "events": [
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "ready",
+              "stage": "prompt"
+            },
+            {
+              "version": 1,
+              "kind": "diagnostic",
+              "level": "info",
+              "code": "termination.reboot",
+              "message": "reboot requested"
+            }
+          ],
+          "counters": {
+            "bytes_seen": 49583,
+            "lines_seen": 1836,
+            "events_seen": 8,
+            "ignored_lines": 1828,
+            "malformed_lines": 0,
+            "oversized_lines": 0,
+            "truncated_lines": 0
+          },
+          "limit": null,
+          "error": null
+        }
+      },
+      "entries": [
+        {
+          "name": "GlblVars",
+          "raw": "ran",
+          "strict": "failure: diagnostic",
+          "diagnostics": [
+            "throw Compiler in Unnamed Task"
+          ],
+          "id": 129,
+          "serial_line": 1804
+        },
+        {
+          "name": "FileRead",
+          "raw": "ran",
+          "strict": "ran",
+          "diagnostics": [],
+          "id": 130,
+          "serial_line": 1818
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "command": [
+        "clippy",
+        "--all-targets"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:21:02.076364+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:21:04.730166+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "clippy",
+        "--all-targets"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:19:33.382660+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:19:36.832455+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "test",
+        "-p",
+        "holyc",
+        "--test",
+        "diff"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:21:14.401154+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:21:16.459428+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "fmt",
+        "--check"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:31:16.067264+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:31:17.857989+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "fmt",
+        "--check"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:19:31.025572+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:19:32.838335+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "fmt"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:20:37.146438+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:20:38.960530+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "fmt"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:18:45.946855+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:18:47.829227+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "test",
+        "-p",
+        "holyc",
+        "--test",
+        "unsized_init",
+        "--test",
+        "corpus",
+        "--",
+        "--nocapture"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:18:55.171441+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:19:03.335522+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "clippy",
+        "-p",
+        "kernel",
+        "--target",
+        "x86_64-unknown-uefi"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:21:05.314805+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:21:07.979380+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "clippy",
+        "-p",
+        "kernel",
+        "--target",
+        "x86_64-unknown-uefi"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:19:49.519975+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:19:53.011949+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "tools/scripts/test_kernel_diff.py"
+      ],
+      "mode": "gate",
+      "started_utc": "2026-12-08T13:21:24.748549+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:22:01.576369+00:00",
+      "after_processes": [],
+      "runs": [
+        "20261208-142125-37624-0"
+      ]
+    },
+    {
+      "command": [
+        "tools/scripts/test_kernel_ref.py"
+      ],
+      "mode": "gate",
+      "started_utc": "2026-12-08T13:22:10.451167+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:22:41.391224+00:00",
+      "after_processes": [],
+      "runs": [
+        "20261208-142223-28988-0"
+      ]
+    },
+    {
+      "command": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "mode": "gate",
+      "started_utc": "2026-12-08T13:22:51.657681+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:29:51.294873+00:00",
+      "after_processes": [],
+      "runs": [
+        "20261208-142253-17352-0",
+        "20261208-142305-17352-0",
+        "20261208-142317-17352-0",
+        "20261208-142329-17352-0",
+        "20261208-142341-17352-0",
+        "20261208-142353-17352-0",
+        "20261208-142409-17352-0",
+        "20261208-142455-17352-0",
+        "20261208-142536-17352-0",
+        "20261208-142615-17352-0",
+        "20261208-142701-17352-0",
+        "20261208-142746-17352-0",
+        "20261208-142818-17352-0",
+        "20261208-142823-17352-0",
+        "20261208-142844-17352-0"
+      ]
+    },
+    {
+      "command": [
+        "target/g8-integrated/reference-empty.py"
+      ],
+      "mode": "gate",
+      "started_utc": "2026-12-08T13:20:10.267588+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:20:22.916089+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "target/g8-integrated/reference-reject.py"
+      ],
+      "mode": "gate",
+      "started_utc": "2026-12-08T13:17:24.473681+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:17:52.819711+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "target/g8-integrated/reference-variants.py"
+      ],
+      "mode": "gate",
+      "started_utc": "2026-12-08T13:16:58.113668+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:17:11.711248+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "test"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:20:39.545111+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:20:56.082100+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "test"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:19:10.738950+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:19:26.459941+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "build",
+        "--target",
+        "x86_64-unknown-uefi"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:21:08.517461+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:21:13.832412+00:00",
+      "after_processes": [],
+      "runs": []
+    },
+    {
+      "command": [
+        "build",
+        "--target",
+        "x86_64-unknown-uefi"
+      ],
+      "mode": "cargo",
+      "started_utc": "2026-12-08T13:19:53.557129+00:00",
+      "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+      "source_status": [
+        " M CLAUDE.md",
+        " M docs/RustPort-Plan.md",
+        " M docs/reverse-engineering/04-Compiler.md",
+        " M holyc/src/codegen.rs",
+        " M holyc/src/stmt.rs",
+        " M holyc/tests/corpus.rs",
+        "?? holyc/tests/unsized_init.rs"
+      ],
+      "before_processes": [],
+      "error": "0",
+      "exit_code": 0,
+      "ended_utc": "2026-12-08T13:19:59.048159+00:00",
+      "after_processes": [],
+      "runs": []
+    }
+  ],
+  "visuals": {
+    "reviewer": "Codex gpt-6-astra medium",
+    "scope": "Direct inspection of all nine tail15 contact pages and both FileRead pages; raw1280x800 PPM retained, contact pages crop640x480 compatibility viewport at320,160 without resampling.",
+    "observations": {
+      "MemBIOSRep": "Entry advances. Its first closing shot is early/blank; the next MemPageRep shot shows Standard Addresses, BIOS memory report and subsequent page report. No reference equivalence asserted; zero placeholder memory values remain visible.",
+      "MemPageRep": "Page report visible in closing shot; zero placeholders visible, not a correctness pass for map contents.",
+      "MemRep": "Memory usage report visible.",
+      "ZipRep": "File/compression listing visible.",
+      "ProfRep": "Profiler Not Active: prior Prof setup intentionally omitted.",
+      "HeapLogSizeRep": "HeapLog Not Active: prior HeapLog(ON) intentionally omitted.",
+      "CPURep": "Original mp_cnt>1 branch skipped on configured one-core guest; no CPURep body coverage.",
+      "DskChk": "Scanning visible; no independent disk-content correctness assertion.",
+      "DrvView": "Blue/white viewer visible; not full functional or reference comparison.",
+      "DskView": "Viewer/return visible; not full functional or reference comparison.",
+      "ATARep": "Except:Unbound followed by pSleep(750) undefined-identifier compiler error; strict failure despite raw ran. Original ATARep consumes leading p as probe prompt input (DskATAId.HC125-128), then Sleep(750) executes; missing port export leaves p unconsumed. Retained original061/062screens show ATA devices and Sleep completion. No typo/source patch.",
+      "HashDepthRep": "Histogram visible; previous ATARep error remains in shared terminal scrollback and is not a new per-entry failure.",
+      "Who": "Symbol listing visible.",
+      "DrvRep": "Defined Drives/RAM drive/Home directory visible.",
+      "TaskRep": "Task listing visible; suite end/reboot in serial.",
+      "FileRead": "Document structure output, PRESS A KEY, then closing terminal and Elapsed Time3.523; no visible compile/fault diagnostic. Bounded stock-input run completed, not whole-suite equivalence."
+    },
+    "limits": "Historical tail15/FileRead scope above used no new original reference VM and is not full171 visual closure; guard truth is not instrumented at each entry. Captures show0.000000s command elapsed values as in previous baseline, cause remains unchecked.",
+    "successor_review": {
+      "thread": "mcp:launch:f07bbe75527ea23a9c14d162c35840d07d67dd603f871de1c082b16c64a7c29c",
+      "tail16": "Direct final-screen inspection: still entry155 PCIRep, repeated zero-valued rows, consistent with measured timeout. No root-cause claim.",
+      "GlblVarsFileRead": "Direct inspection of all three contact pages. 002-GlblVars shows Unspecified array size diagnostic and Except:Compiler; 003-FileRead shows Doc structure output and PRESS A KEY; 004-FileRead shows closing screen and Elapsed Time5.529. Serial has one compiler throw and no fault/panic. GlblVars remains a rejection, not an I31 pass. Fresh reference probes and exact original reproduction retained separately."
+    }
+  },
+  "validation_audit": {
+    "utc": "2026-12-08T13:30:44.043023+00:00",
+    "processes": [],
+    "source_head": "29c02c20a211404b742e4d254b8d86fa938096eb",
+    "source_files": {
+      "holyc/src/stmt.rs": "0caac2d4ad02149d446443052c21d489d0573349d7a74bdde440b3278e1806c9",
+      "holyc/src/codegen.rs": "8cdb01a107429b73ac85d063352607e0ce99b335b64da931ae961d70658daa20",
+      "holyc/tests/corpus.rs": "2e084e76bbf8f3a1f145bb2f1a26af6f4db8d9c34263b4eaebe83aa3884bfa3e",
+      "holyc/tests/unsized_init.rs": "0e020f50a1a392996113f9e0d1170e1d039dfed6b490f79c4d121567f7fe9182"
+    },
+    "paired_run": "20261208-142959-17304-0",
+    "assertions": "All required gates pass; paired entries reached with one compiler throw and no fault. Screen review supplies diagnostic text."
+  },
+  "limits": "No full171 integrated-main run or whole-suite pass. Earlier dated counts unchanged. Tail omits preceding Prof/HeapLog; inactive profiler/heaplog observed. Serial-only scan misses screen-only errors; conditional bodies not instrumented. Fresh 5.03 variants, empty-list controls and unchanged GlblVars rejection are retained separately. Repair trial uses dirty source recorded in its manifest; historical trials use clean base."
+}
