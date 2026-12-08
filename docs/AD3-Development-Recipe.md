@@ -2,7 +2,7 @@
 
 This document is the AD3 recipe of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md): change in a branch, inspect the diff, build, run host tests, boot a disposable VM, check acceptance, collect evidence, then keep or revert. Every command below already exists in this repository or in Git. No step adds an orchestration framework, a new entry point or a new script.
 
-Status: this is a preparation slice of issue #34. The recipe has not been run end to end. The commands and paths were checked against the sources of `tools/scripts/` and the Rust test files at `origin/main` b409aaf, and rechecked unchanged at 900b52e, and against `py -I tools/scripts/run_kernel.py --help`. The Git mechanics of steps 2, 8 and 9 (literal pathspecs, index and worktree checks, archiving untracked files) were checked in a disposable Git repository created for that purpose. The path check of step 9.3 was run, as printed, on a disposable directory: it passed a regular file and rejected a junction parent, a directory and a `..` component, and the junction's target was left in place. Windows refused to create a file symbolic link there without administrator rights (error 1314), so the symbolic-link branch of the check was not exercised. No VM was booted and no build was run for this document.
+Status: this is a preparation slice of issue #34. The recipe has not been run end to end. The commands and paths were checked against the sources of `tools/scripts/` and the Rust test files at `origin/main` b409aaf, and rechecked unchanged at 900b52e, and against `py -I tools/scripts/run_kernel.py --help`. The Git mechanics of steps 2, 8 and 9 (literal pathspecs, index and worktree checks, archiving untracked files) were checked in a disposable Git repository created for that purpose. The path check of step 9.3 was run, as printed, on a disposable directory: it passed a regular file and rejected a junction parent written with `/` or with a backslash, a directory, a `..` component, a drive-relative `C:x` and an absolute `/abs`, and the junction's target was left in place (Python 3.14.6). Windows refused to create a file symbolic link there without administrator rights (error 1314), so the symbolic-link branch of the check was not exercised. No VM was booted and no build was run for this document.
 
 ## What is runnable now and what waits for AD2
 
@@ -94,7 +94,7 @@ git -C "$ROOT" --literal-pathspecs ls-files --stage -- <path>       # index entr
 git -C "$ROOT" --literal-pathspecs ls-files --others --exclude-standard -- <path>   # names a new file
 ```
 
-An entry holds the path, whether the recipe created it, the worktree hash and the index entry. Every owned path must pass the path check of step 9.3 when it is recorded: a regular file with no link or reparse point between `$ROOT` and it. For a changed tracked file the index entry must still equal `BASE`'s (`git -C "$ROOT" --literal-pathspecs ls-tree BASE -- <path>` gives the same blob). A path in `git status` that is not in the list means another writer is in the worktree. Stop and report it; do not include or revert it.
+An entry holds the path, whether the recipe created it, the worktree hash and the index entry. Each path is recorded in Git's form only: relative to `$ROOT`, separated by `/`, exactly as `git status --porcelain` and `git ls-files` print it, never with a backslash, a drive letter or a leading `/`. Every owned path must pass the path check of step 9.3 when it is recorded: a regular file with no link or reparse point between `$ROOT` and it. For a changed tracked file the index entry must still equal `BASE`'s (`git -C "$ROOT" --literal-pathspecs ls-tree BASE -- <path>` gives the same blob). A path in `git status` that is not in the list means another writer is in the worktree. Stop and report it; do not include or revert it.
 
 ### 3. Inspect the diff
 
@@ -207,11 +207,13 @@ Revert, before commit, in this order. It touches only owned paths, and only thos
 
 1. `git -C "$ROOT" rev-parse --show-toplevel` must still print `$ROOT`, on the task branch.
 2. Archive created files (step 8) if not done yet.
-3. For each owned path, check the path itself before any hash, because `git hash-object` follows a link and would hash the link's target. Run the path check below from `$ROOT` with the path as written in the ownership list. It walks every component from `$ROOT` down to the file without following any of them. It fails on an empty, `.` or `..` component, on a symbolic link or Windows reparse point (junctions included) at any level, and on a final component that is not a regular file:
+3. For each owned path, check the path itself before any hash, because `git hash-object` follows a link and would hash the link's target. Run the path check below from `$ROOT` with the path as written in the ownership list. It first refuses a path that is not in Git's form: one holding a backslash (`chr(92)`) or a `:`, or starting with `/`. On Windows either would let `os.lstat` follow a parent junction inside one component, or let `os.path.join` drop `$ROOT`. It then walks every component from `$ROOT` down to the file without following any of them. It fails on an empty, `.` or `..` component, on a symbolic link or Windows reparse point (junctions included) at any level, and on a final component that is not a regular file:
 
    ```sh
    py -I -c 'import os, stat, sys
    root, rel = sys.argv[1], sys.argv[2]
+   if chr(92) in rel or ":" in rel or rel.startswith("/"):
+       sys.exit("not a git relative path: " + rel)
    p = root
    for part in rel.split("/"):
        if part in ("", ".", ".."):
@@ -244,6 +246,7 @@ Run records under `target/runs/` and evidence under `target/evidence/` are not s
 |---|---|---|---|
 | Unexpected path in `git status` | Another writer in the worktree | Step 1 or 2 output | Stop; report it |
 | Hash or index entry changed before revert | An owned path was touched by someone else | Step 9.3 values | Stop; revert nothing |
+| `not a git relative path: ...` | The path holds a backslash or `:`, or starts with `/`: it is not as Git prints it | Step 2 or 9.3 path check output | Record the path as `git status --porcelain` prints it; revert and delete nothing until it passes |
 | `link or reparse point: ...`, `not a regular file: ...` or `bad path component: ...` | An owned path, or a directory above it, is no longer what the recipe left there | Step 9.3 path check output | Stop; revert and delete nothing |
 | A required fixture is missing | Tests would pass without testing | Precondition 5 check | Provision it, or record the coverage as absent |
 | `record` | Reading the source revision or toolchain failed | `run.json` `result.error` | Check `git` and `cargo` on `PATH` |
