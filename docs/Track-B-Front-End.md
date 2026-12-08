@@ -15,7 +15,7 @@ Rules, layout and commands are in [../CLAUDE.md](../CLAUDE.md). Tick the steps i
 
 Every HolyC file on the ISO parses into a syntax tree, and `hcbindgen` turns the class definitions of `Kernel/KernelA.HH` into Rust structs whose layout matches the reference machine.
 
-Done when: the corpus test parses all 507 files along the real include chains, and step B8 matches for every class checked.
+Done when: the corpus test accounts for all 507 files along the real include chains, and step B8 matches for every class checked. Today 506 files parse and one, `Demo/GlblVars.HC`, is rejected by a declaration rule verified on 5.03; the test asserts both counts.
 
 ## Design points to settle first
 
@@ -87,7 +87,7 @@ Read first: `Compiler/PrsVar.HC` in full (721 lines), `Compiler/PrsStmt.HC:996-1
   - `Compiler/Compiler.PRJ`
   - `StartOS.HC`, which includes the five headers, `Adam/MakeAdam.HC` and `~/MakeHome`
   - every remaining `.HC` file on its own, with the Adam symbols loaded, since apps and demos are compiled that way
-- The test fails on the first parse error and prints file and line. Keep a count of files parsed and assert it is 507.
+- The test prints the file and line of each parse error. It counts parsed and rejected files separately and asserts 506 parsed and one rejected, with no exemption by file name.
 
 This step is the gate for B1 to B5: none of them is done until the corpus passes.
 

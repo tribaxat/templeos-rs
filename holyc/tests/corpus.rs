@@ -115,6 +115,8 @@ fn every_source_file_lexes() {
 /// ahead of time, `StartOS.HC` for Adam, then every other file on top of Adam's
 /// symbols, as programs are run from the command line. A file counts once it has been
 /// read to its end without an error, on its own or through an `#include`.
+/// Unsupported initialized unsized arrays are reported as rejected, not parsed;
+/// the same declaration rule applies to every file, without filename exceptions.
 #[test]
 fn every_source_file_parses() {
     let Some(root) = root() else { return };
@@ -140,10 +142,11 @@ fn every_source_file_parses() {
     }
     drain(&mut done, &mut adam);
     let mut errors = BTreeMap::new();
+    let mut rejected = BTreeMap::new();
     loop {
         let before = done.len();
         for name in &all {
-            if done.contains(name) {
+            if done.contains(name) || rejected.contains_key(name) {
                 continue;
             }
             adam.syms.push_layer();
@@ -166,6 +169,9 @@ fn every_source_file_parses() {
                     errors.remove(name);
                 }
                 Err(e) => {
+                    if e.msg == holyc::stmt::UNSIZED_INIT {
+                        rejected.insert(name.clone(), format!("{}:{}: {}", e.file, e.line, e.msg));
+                    }
                     errors.insert(name.clone(), format!("{}:{}: {}", e.file, e.line, e.msg));
                     adam.reset();
                 }
@@ -178,6 +184,7 @@ fn every_source_file_parses() {
         }
     }
     let parsed = all.iter().filter(|n| done.contains(*n)).count();
+    rejected.retain(|name, _| !done.contains(name));
     for (name, e) in &errors {
         if !done.contains(name) {
             println!("{name}: {e}");
@@ -192,10 +199,17 @@ fn every_source_file_parses() {
         }
     }
     println!("warnings: {kinds:?}");
-    println!("{parsed} of {} files parsed", all.len());
+    println!(
+        "{parsed} of {} files parsed; {} rejected initialized unsized arrays",
+        all.len(),
+        rejected.len()
+    );
     assert!(
         !kinds.contains_key("Assert Failed "),
         "a class layout or constant is wrong"
     );
-    assert_eq!(parsed, 507);
+    assert_eq!(parsed + rejected.len(), 507);
+    assert_eq!((parsed, rejected.len()), (506, 1));
+    // Pins which file the 5.03 rule rejects, so a swap of failures cannot keep the counts.
+    assert!(rejected.contains_key("/Demo/GlblVars.HC"), "{rejected:?}");
 }

@@ -1,0 +1,52 @@
+qemu\qemu-system-x86_64: warning: Ignoring request for interrupt vector 0
+&LexExcept PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"INT:1" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 zg0[0]={1,2,3,4,5,6,7,8,9,10};
+g0list ok 0
+g0listsz ok 0
+g0empty ok 0
+g0emptysz ok 0
+g0str ok 0
+g0strsz ok 0
+&LexExcept PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"INT:1" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 zg3[2][0]={{1,2},{3,4}};
+g2x0 ok 0
+g2x0sz ok 0
+g2x0empty ok 0
+g2x0emptysz ok 0
+&LexExcept PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"{" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 zg5[0][2]={{1,2}};
+g0x2 ok 0
+g0x2sz ok 0
+g2x0str ok 0
+g2x0strsz ok 0
+nzero ok 0
+&LexExcept PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"INT:1" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 zg7[zn]={1,2};
+gnlist ok 0
+gnlistsz ok 0
+gnempty ok 0
+gnemptysz ok 0
+&LexExcept PrsVarLst PrsStmt PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"INT:1" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZS0() {static I64 s[0]={1,2}; return sizeof(s);}
+s0list ok 0
+UndefinedExtern . &ExeCmdLine &ExePutS $FG,12$$BK,1$ERROR:$FG$$BK,0$ Undefined Extern
+at $LK,"70D673BC",A="AD:0x70D673BC"$
+s0listrun threw UndefExt
+s0empty ok 0
+s0emptyrun ok 0
+s0str ok 0
+s0strrun ok 0
+&LexExcept PrsUnaryTerm PrsExpression2 PrsExpression $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing expression at "{" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZL0() {I64 l[0]={1,2}; return sizeof(l);}
+&LexExcept PrsExpression PrsVarLst PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Compiler Parse Error at "{" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZL0() {I64 l[0]={1,2}; return sizeof(l);}
+l0list ok 0
+&LexExcept PrsUnaryTerm PrsExpression2 PrsExpression $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing expression at "{" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZL1() {I64 l[0]={}; return sizeof(l);}
+&LexExcept PrsExpression PrsVarLst PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Compiler Parse Error at "{" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZL1() {I64 l[0]={}; return sizeof(l);}
+l0empty ok 0
+UndefinedExtern . &ExeCmdLine &ExePutS $FG,12$$BK,1$ERROR:$FG$$BK,0$ Undefined Extern
+at $LK,"70D54A0C",A="AD:0x70D54A0C"$
+l0emptyrun threw UndefExt
+l0str ok 0
+&LexExcept PrsUnaryTerm PrsExpression2 PrsExpression $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing expression at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZL3() {I64 b[]={}; return sizeof(b);}
+&LexExcept PrsExpression PrsVarLst PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Compiler Parse Error at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ZL3() {I64 b[]={}; return sizeof(b);}
+lunsizedempty ok 0
+UndefinedExtern . &ExeCmdLine &ExePutS $FG,12$$BK,1$ERROR:$FG$$BK,0$ Undefined Extern
+at $LK,"70D53CC4",A="AD:0x70D53CC4"$
+lunsizedemptyrun threw UndefExt
+ctrl ok 0
+ctrlval ok 1687
+probe done

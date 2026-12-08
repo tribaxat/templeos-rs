@@ -218,7 +218,9 @@ Choices made in the phase 2 work plan (P1 to P6) and during phase 2 (I4 to I9). 
 | I6 | How is the symbol table shown to HolyC code (D7)? | `HashFind` builds `CHashClass`, `CMemberLst`, `CMemberLstMeta`, `CArrayDim` and `CHashDefineStr` records in the layout of the parsed `KernelA.HH` on demand; the compiler's own table stays the source of truth |
 | I7 | Where SSE2 has no instruction (remainder, power, sine, cosine, tangent, arc tangent, `Log10`, `Pow10`, `Round`, `Floor`) | x87 instructions, in the original's order: `Pow10` repeats `_POW10`, so `Print` and float literals carry the original's rounding errors, which the reference output shows |
 | I8 | Which variables go into registers (D8)? | 8-byte integer and pointer locals and arguments whose memory is never used directly, most used first, none in a function with `try`. Smaller integers stay in memory, where the original widens them to 64 bits with a warning. Constant and variable right operands skip the stack |
-| I9 | `[]` arrays with an initialiser | Not given a length: 5.03 itself fails on them with "Missing ';'", so `Demo/GlblVars.HC` is tested with sized arrays |
+| I9 | `[]` arrays with an initialiser | No length inference. `[]`, `[0]` and a size that evaluates to zero are all a count of 0, which reads only `{}`, as `PrsVarInit2` does; a byte string writes at most the array's count of bytes. 5.03 rejects nonempty class/scalar lists globally and statically, and initialized local forms including byte strings. Global/static byte strings are accepted with size zero and no initialized bytes. The port rejects unsupported forms before storage/emission and emits no stores for accepted zero-sized strings; `Demo/GlblVars.HC` remains tested with sized arrays. See the measured forms in [04-Compiler.md](reverse-engineering/04-Compiler.md) |
+
+I9 also preserves global/static empty class/scalar list initializers (`[] = {}`), which 5.03 accepts with size zero and no stores. No array length is inferred for these forms.
 
 Choices made during implementation, where the work plan left them open. The user has not reviewed them:
 

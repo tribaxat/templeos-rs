@@ -1,0 +1,403 @@
+   Compiling holyc v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\holyc)
+   Compiling hcbindgen v0.1.0 (C:\Users\AIITACO\.t3\worktrees\TempleOS\backlog-g8-baseline-pre-a1766202cff7866a\hcbindgen)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.61s
+     Running unittests src\lib.rs (target\debug\build\hcbindgen/9e497e199683cf9e\out\hcbindgen-9e497e199683cf9e.exe)
+
+running 1 test
+test tests::structs_unions_and_constants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\hcbindgen/8bf3ac9b57e01b6f\out\hcbindgen-8bf3ac9b57e01b6f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\reference.rs (target\debug\build\hcbindgen/a8e9d14f464bef75\out\reference-a8e9d14f464bef75.exe)
+
+running 4 tests
+test layouts_match_reference_machine ... ok
+test bool_arguments_follow_the_callee ... ok
+test klib_bindings_are_current ... ok
+test kernel_exports_are_current ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\build\holyc/65b18437aafe3a1e\out\holyc-65b18437aafe3a1e.exe)
+
+running 29 tests
+test enc::tests::arithmetic ... ok
+test enc::tests::stack_and_branches ... ok
+test enc::tests::moves ... ok
+test lex::tests::identifiers ... ok
+test lex::tests::operators ... ok
+test lex::tests::comments ... ok
+test lex::tests::doldoc ... ok
+test lex::tests::numbers ... ok
+test lex::tests::ranges ... ok
+test prs::tests::conditionals ... ok
+test lex::tests::strings_and_chars ... ok
+test prs::tests::abs_names ... ok
+test prs::tests::exe_assert_and_builtins ... ok
+test exp::tests::constants ... ok
+test exp::tests::chained_comparisons ... ok
+test prs::tests::defines ... ok
+test prs::tests::includes ... ok
+test source::tests::plain_text_and_truncated_record ... ok
+test exp::tests::precedence ... ok
+test source::tests::text_and_records ... ok
+test exp::tests::calls ... ok
+test exp::tests::sizes_and_offsets ... ok
+test exp::tests::unary_and_postfix ... ok
+test stmt::tests::break_needs_a_target ... ok
+test stmt::tests::class_layout ... ok
+test stmt::tests::functions_and_linkage ... ok
+test stmt::tests::run_time_defines_and_registry ... ok
+test stmt::tests::typed_union ... ok
+test stmt::tests::statements ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\asm.rs (target\debug\build\holyc/7aa517e59b572b95\out\asm-7aa517e59b572b95.exe)
+
+running 3 tests
+test opcode_tables ... ok
+test gr_files_assemble ... ok
+test reference_bytes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\corpus.rs (target\debug\build\holyc/b07dcb2120245a2e\out\corpus-b07dcb2120245a2e.exe)
+
+running 2 tests
+test every_source_file_lexes ... ok
+test every_source_file_parses ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests\diff.rs (target\debug\build\holyc/05418c092924515e\out\diff-05418c092924515e.exe)
+
+running 1 test
+test differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests\uasm.rs (target\debug\build\holyc/0a7a418fdcf62115\out\uasm-0a7a418fdcf62115.exe)
+
+running 1 test
+test matches_reference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\unsized_init.rs (target\debug\build\holyc/6a5abfc9b79823eb\out\unsized_init-6a5abfc9b79823eb.exe)
+
+running 1 test
+test unsized_initializers_cannot_allocate_or_execute ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (target\debug\build\klib/09a44958444778bc\out\klib-09a44958444778bc.exe)
+
+running 253 tests
+test acpi::tests::hpet_mcfg_and_fadt ... ok
+test acpi::tests::fadt_pm1_control ... ok
+test acpi::tests::pm1_sleep_value ... ok
+test acpi::tests::fadt_reset_register ... ok
+test ahci::tests::issue_error_timeout_and_no_reissue ... ok
+test acpi::tests::madt_records ... ok
+test ahci::tests::ordered_start_stop ... ok
+test ahci::tests::golden_wire_command ... ok
+test acpi::tests::root_pointer_and_root_table ... ok
+test ahci::tests::malformed_register_resources_are_refused_without_shift_or_address_overflow ... ok
+test ahci::tests::every_wait_is_bounded ... ok
+test ahci::tests::port_dma_layout_uses_pool_indices_and_existing_wire_builder ... ok
+test ahci::tests::port_dma_layout_does_not_bypass_quarantine_or_fragmentation ... ok
+test acpi::tests::s5_sleep_types ... ok
+test ahci::tests::port_bank_extent_boundaries_and_unsupported_abar_forms ... ok
+test ahci::tests::port_dma_reservation_and_address_boundaries ... ok
+test ahci::tests::port_dma_transfer_and_cap_boundaries ... ok
+test ahci::tests::prd_bounds ... ok
+test ahci::tests::register_validation ... ok
+test ahci::tests::sparse_ports_and_command_slot_zero_fit_the_actual_bar ... ok
+test ahci::tests::arbitrary_registers_and_lengths_do_not_panic ... ok
+test ahci::tests::start_requires_ready_task_file ... ok
+test ahci::tests::task_file_and_truncated_fis ... ok
+test blk::tests::check_ranges ... ok
+test blk::tests::read_mem_blocks ... ok
+test ahci::tests::transfer_bounds ... ok
+test date::tests::clock ... ok
+test dma::tests::caps_fill_the_reservation ... ok
+test dma::tests::carve_refuses_overlaps ... ok
+test dma::tests::carve_exact_and_bounds ... ok
+test dma::tests::free_and_quarantine ... ok
+test dma::tests::new_owners_are_capped_and_isolated ... ok
+test date::tests::reference ... ok
+test dma::tests::fragmentation_is_reported ... ok
+test compress::tests::heap_results ... ok
+test gpt::tests::crc_check_value ... ok
+test blk::tests::refused_disks ... ok
+test blk::tests::truncated_device ... ok
+test dsk::path::tests::reference ... ok
+test blk::tests::drive_read_fails ... ok
+test gpt::tests::g_arr_past_end ... ok
+test blk::tests::g_redsea ... ok
+test gpt::tests::g_arr_over_hdr ... ok
+test gpt::tests::g_both_crc ... ok
+test gpt::tests::alternate_lba_mismatch ... ok
+test gpt::tests::copies_differ ... ok
+test gpt::tests::g_arr_crc ... ok
+test gpt::tests::g_backup_metadata ... ok
+test blk::tests::degraded_is_read_only ... ok
+test gpt::tests::g_arr_in_usable ... ok
+test gpt::tests::g_esize_0 ... ok
+test gpt::tests::g_esize_100 ... ok
+test gpt::tests::g_grown ... ok
+test gpt::tests::g_hdr_crc ... ok
+test gpt::tests::g_hdr_mylba ... ok
+test gpt::tests::g_esize_8192 ... ok
+test gpt::tests::g_esize_192 ... ok
+test gpt::tests::g_crc_collision ... ok
+test gpt::tests::g_hdr_reserved ... ok
+test gpt::tests::g_hdr_rev ... ok
+test gpt::tests::g_mbr_none ... ok
+test gpt::tests::g_hdr_sig ... ok
+test gpt::tests::g_mbr_hybrid ... ok
+test gpt::tests::g_hdr_size_gt_l ... ok
+test gpt::tests::g_hdr_size_91 ... ok
+test gpt::tests::g_mbr_saturated ... ok
+test gpt::tests::g_ok_512 ... ok
+test gpt::tests::g_ok_4096 ... ok
+test gpt::tests::g_mbr_size ... ok
+test gpt::tests::g_ok_one ... ok
+test gpt::tests::g_part_inverted ... ok
+test gpt::tests::g_usable_inverted ... ok
+test gpt::tests::g_part_dup_guid ... ok
+test hash::tests::instances_chains_and_removal ... ok
+test hda::tests::controller_and_parameter_fields ... ok
+test hda::tests::bdl_wire_layout_and_dma_boundaries ... ok
+test gpt::tests::g_part_overlap ... ok
+test gpt::tests::g_usable_past_end ... ok
+test hda::tests::maximum_graph_does_not_overflow_queue ... ok
+test hash::tests::reference ... ok
+test hda::tests::route_follows_reverse_connection_lists_and_bounds_cycles ... ok
+test hda::tests::rings_full_empty_wrap_and_response_validity ... ok
+test hda::tests::verb_wire_words ... ok
+test hda::tests::topology_rejects_nodes_outside_command_nid ... ok
+test hda::tests::waits_expire_without_progress ... ok
+test gpt::tests::g_wrong_l ... ok
+test hid::tests::backslash_aliases_are_one_key ... ok
+test hid::tests::every_usage_has_a_code_except_the_long_sequences ... ok
+test hid::tests::mouse_reports ... ok
+test hid::tests::letters_digits_and_shift_through_the_existing_decoder ... ok
+test hid::tests::pause_keeps_held_modifiers_in_the_decoder ... ok
+test hid::tests::phantom_state_keeps_keys_and_short_reports_fail ... ok
+test hid::tests::print_screen_sequence_and_pause_ignored ... ok
+test hid::tests::release_order_extended_keys_and_duplicates ... ok
+test hid::tests::requests ... ok
+test kbd::tests::ctrl_alt_letter_is_not_a_new_key ... ok
+test hid::tests::selects_boot_keyboard_and_mouse ... ok
+test kbd::tests::debugger_reset_preserves_reference_input_orderings ... ok
+test blk::tests::end_past_i64 ... ok
+test madt::tests::duplicate_identity_and_broadcast_rejection ... ok
+test madt::tests::full_table_boundary_and_checksum ... ok
+test gpt::tests::g_ecount_overflow ... ok
+test madt::tests::mixed_identities_order_bsp_and_candidates ... ok
+test madt::tests::enabled_capacity_preserves_bsp_and_first_aps_with_reported_truncation ... ok
+test madt::tests::flags_disabled_and_current_counter_compatibility ... ok
+test madt::tests::repair_revision_rules_ignore_reserved_flag_bits ... ok
+test kbd::tests::reference ... ok
+test madt::tests::omitted_identities_still_reject_duplicates_and_malformed_tail ... ok
+test math::tests::time_stamp_enters_unless_seeded ... ok
+test madt::tests::repair_placeholders_do_not_exhaust_enabled_capacity ... ok
+test mem::tests::pages_come_back_and_blocks_merge ... ok
+test mem::tests::out_of_memory_and_heap_ctrl_del ... ok
+test nvme::tests::cap_fields ... ok
+test gpt::tests::g_trunc_k ... ok
+test nvme::tests::cap_refused ... ok
+test mem::tests::sizes_match_reference_machine ... ok
+test nvme::tests::commands ... ok
+test nvme::tests::completion_decode ... ok
+test madt::tests::every_record_length_and_rechecksummed_truncation ... ok
+test nvme::tests::identify_namespace ... ok
+test nvme::tests::identify_controller ... ok
+test nvme::tests::namespace_against_block_contract ... ok
+test nvme::tests::prp_shapes ... ok
+test nvme::tests::registers ... ok
+test nvme::tests::request_chunks ... ok
+test nvme::tests::ring_bounds_outstanding ... ok
+test nvme::tests::ring_completes_only_fetched_commands ... ok
+test nvme::tests::ring_refuses_bad_completions ... ok
+test nvme::tests::ring_wraps_and_flips_phase ... ok
+test pci::command_tests::common_header_dword_writes_are_rejected_before_io ... ok
+test pci::command_tests::every_primary_access_failure_contained_without_reenable ... ok
+test pci::command_tests::every_cleanup_failure_is_explicit_and_bounded ... ok
+test pci::command_tests::master_enable_requires_decode_stage_before_any_enabling_write ... ok
+test pci::command_tests::missing_replaced_invalid_and_offline_functions_cannot_be_activated ... ok
+test pci::command_tests::full_disable_reports_missing_intx_support_without_false_failure ... ok
+test gpt::tests::g_part_outside ... ok
+test pci::command_tests::shared_presence_guard_covers_bar_requests_too ... ok
+test pci::command_tests::unsupported_required_bits_and_stuck_disable_are_errors ... ok
+test pci::tests::bdf_and_config_address ... ok
+test pci::tests::every_failed_probe_access_restores_or_fails_closed ... ok
+test pci::tests::extent_and_size_boundaries ... ok
+test pci::tests::golden_memory_io_and_upper_bar_pair ... ok
+test pci::tests::header_layout_and_controller_classification ... ok
+test pci::tests::malformed_truncated_reserved_and_upper_bar ... ok
+test hda::tests::pcm_frequency_stereo_silence_and_duration ... ok
+test pci::tests::probe_sequence_pairs_restores_and_preserves_status ... ok
+test policy::tests::accepts_plain_paths ... ok
+test policy::tests::bounds_length_and_depth ... ok
+test policy::tests::credentials_never_reach_tools ... ok
+test pci::tests::deterministic_mutation_never_panics ... ok
+test policy::tests::edits_are_not_installs ... ok
+test policy::tests::grant_starts_empty_and_denies ... ok
+test policy::tests::output_limit_and_cancel ... ok
+test policy::tests::refuses_odd_names ... ok
+test policy::tests::refuses_traversal_and_roots ... ok
+test policy::tests::text_is_not_authority ... ok
+test blk::tests::redsea_must_fit ... ok
+test qsort::tests::partial_last_element_is_left_alone ... ok
+test que::tests::fifo ... ok
+test que::tests::queue_and_bits ... ok
+test scan::tests::format_end ... ok
+test pci::tests::multifunction_scan_includes_unsupported_function_zero ... ok
+test tests::floats ... ok
+test tests::fun_seg ... ok
+test tests::integers ... ok
+test tests::strings ... ok
+test usb::capability::tests::bar_aperture_and_address_overflow ... ok
+test scan::tests::reference ... ok
+test usb::capability::tests::decodes_snapshot_and_register_envelopes ... ok
+test usb::capability::tests::offsets_require_alignment_nonoverlap_and_complete_extents ... ok
+test usb::capability::tests::operational_reserved_holes_are_not_other_register_regions ... ok
+test gpt::tests::g_part_129 ... ok
+test hid::tests::mutation_sweep_keeps_presses_balanced ... ok
+test usb::capability::tests::scratchpad_page_sizes_and_resource_budget ... ok
+test usb::capability::tests::resource_limits_are_not_silently_clamped ... ok
+test usb::capability::tests::truncated_versions_and_controller_counts ... ok
+test usb::descriptor::tests::rejects_bad_lengths_hierarchy_and_counts ... ok
+test usb::descriptor::tests::speed_rules_and_unknown_descriptors ... ok
+test usb::descriptor::tests::usb_2_revisions_use_port_speed_for_packet_validation ... ok
+test usb::endpoint::tests::detach_stale_generation_and_recovery_deadline ... ok
+test usb::descriptor::tests::valid_metadata_and_every_truncated_prefix ... ok
+test usb::endpoint::tests::event_storm_cannot_starve_deadlines_even_with_frozen_clock ... ok
+test usb::endpoint::tests::every_completion_code_has_bounded_failure_policy ... ok
+test usb::endpoint::tests::idle_interrupt_and_control_timeout_wrap ... ok
+test usb::endpoint::tests::idle_interrupt_survives_event_backlog ... ok
+test usb::endpoint::tests::recovery_resynchronizes_both_toggles_without_retry ... ok
+test usb::extended::tests::explicit_psi_is_bounded_and_never_uses_implied_speeds ... ok
+test usb::extended::tests::every_known_prefix_and_bad_next_extent_fails ... ok
+test usb::extended::tests::full_records_and_later_headers_cannot_alias_registers_or_leave_bar ... ok
+test usb::extended::tests::finite_chain_limit_and_ambiguous_legacy_policy ... ok
+test usb::extended::tests::legacy_and_usb_protocols_preserve_metadata_without_handoff ... ok
+test usb::extended::tests::port_ranges_names_and_revisions_are_validated ... ok
+test usb::extended::tests::relative_links_unknown_ids_and_gaps ... ok
+test str::tests::reference ... ok
+test usb::layout::tests::fragmented_run_failure_is_atomic ... ok
+test usb::layout::tests::invalid_requests_do_not_change_pool ... ok
+test usb::layout::tests::minimal_layout_and_erst_golden_bytes ... ok
+test usb::layout::tests::owner_cap_and_quarantine_are_enforced_by_shared_pool ... ok
+test usb::layout::tests::reservation_bounds_include_exact_32_bit_end_and_ac64_policy ... ok
+test usb::ring::tests::event_producer_consumer_cycles ... ok
+test usb::ring::tests::invalid_events_and_foreign_retirement_leave_state_unchanged ... ok
+test usb::ring::tests::link_chain_follows_preceding_trb_not_submission_length ... ok
+test usb::ring::tests::rings_wrap_and_reject_stale_or_partial_submission ... ok
+test usb::ring::tests::trb_wire_and_event ... ok
+test usb::transfer::tests::control_golden_wire_bytes ... ok
+test usb::transfer::tests::dequeue_across_link_couples_to_cancel_recovery ... ok
+test usb::transfer::tests::dequeue_rejects_foreign_out_of_order_and_command_tickets ... ok
+test usb::transfer::tests::input_context_requires_structure_alignment_and_one_page ... ok
+test usb::transfer::tests::command_golden_wire_bytes ... ok
+test usb::transfer::tests::interrupt_direction_is_enforced_at_both_boundaries ... ok
+test usb::transfer::tests::malformed_builds_and_full_ring_do_not_mutate_state ... ok
+test usb::capability::tests::malformed_snapshot_sweep_never_panics_or_returns_invalid_ranges ... ok
+test virtio_net::admission::tests::capability_pointer_reserved_low_bits_are_ignored ... ok
+test math::tests::reference ... ok
+test virtio_net::admission::tests::bounded_links_loops_truncation_and_overlap ... ok
+test usb::layout::tests::every_object_fits_page_alignment_and_64k_for_both_csz ... ok
+test virtio_net::admission::tests::first_supported_instance_and_ignored_types ... ok
+test virtio_net::admission::tests::golden_modern_resources_and_queue_bounds ... ok
+test virtio_net::admission::tests::copied_snapshot_and_identity_rejections ... ok
+test virtio_net::admission::tests::notification_multiplier_zero_alignment_and_widened_arithmetic ... ok
+test virtio_net::admission::tests::queue_resource_and_snapshot_consistency_checks ... ok
+test virtio_net::admission::tests::register_minimum_alignment_and_bar_extents ... ok
+test virtio_net::admission::tests::runtime_candidate_rejects_bad_metadata_or_budget_without_fallback ... ok
+test virtio_net::layout::tests::address_limit_covers_whole_pages_not_just_payload ... ok
+test virtio_net::layout::tests::every_size_has_aligned_disjoint_bounded_areas_and_event_tails ... ok
+test virtio_net::admission::tests::runtime_policy_preserves_256_entry_general_layout_queue_and_wire_format ... ok
+test virtio_net::layout::tests::queue_size_must_fit_both_admitted_queues ... ok
+test virtio_net::layout::tests::measured_32_and_256_entry_footprints ... ok
+test virtio_net::admission::tests::runtime_candidate_uses_copied_maxima_and_measured_page_counts ... ok
+test virtio_net::tests::descriptor_and_used_golden_bytes ... ok
+test virtio_net::layout::tests::reservation_and_page_run_boundaries ... ok
+test virtio_net::tests::failed_rx_queue_recovers_after_acknowledged_reset ... ok
+test virtio_net::tests::bounded_queue_and_out_of_order_completion ... ok
+test virtio_net::tests::feature_subset_and_activation ... ok
+test virtio_net::tests::malformed_completions_fail_closed_until_reset ... ok
+test virtio_net::tests::malformed_descriptor_is_rejected_without_reservation ... ok
+test virtio_net::tests::packet_bounds_padding_and_header ... ok
+test virtio_net::tests::reset_requires_acknowledgement_and_rejects_old_host_work ... ok
+test virtio_net::tests::rx_uses_only_written_bytes ... ok
+test virtio_net::tests::deterministic_mutations_never_panic_or_escape_bounds ... ok
+test usb::extended::tests::mutation_sweep_never_exposes_overlapping_port_maps ... ok
+test qsort::tests::reference ... ok
+test usb::descriptor::tests::deterministic_mutation_sweep_never_panics ... ok
+test virtio_net::admission::tests::deterministic_copied_data_mutations_remain_bounded ... ok
+test virtio_net::tests::split_ring_indices_wrap_at_u16_boundary ... ok
+test nvme::tests::chunked_request_covers_every_byte ... ok
+test madt::tests::rechecksummed_byte_mutations_never_panic_or_break_output_invariants ... ok
+test pci::command_tests::command_modes_preserve_other_bits_and_status ... ok
+test pci::command_tests::disable_master_preserves_memory_decode_and_every_other_bit ... ok
+test compress::tests::round_trip ... ok
+test compress::tests::damaged_buffers_are_errors ... ok
+test compress::tests::reference ... ok
+test gpt::tests::g_trunc_read ... ok
+
+test result: ok. 253 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.74s
+
+     Running tests\ap_startup.rs (target\debug\build\klib/22311efbb41c88d5\out\ap_startup-22311efbb41c88d5.exe)
+
+running 6 tests
+test ap_startup::tests::layout_and_low_page_bounds ... ok
+test ap_startup::tests::timeout_fences_unclaimed_and_late_aps ... ok
+test ap_startup::tests::successful_check_in_is_sticky ... ok
+test ap_startup::tests::tss_descriptors_preserve_base_limit_and_original_dpl ... ok
+test ap_startup::tests::wait_bounds_frozen_clock_wrap_and_deadline ... ok
+test ap_startup::tests::racing_check_in_and_timeout_agree_on_membership ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\dsk.rs (target\debug\build\klib/69b61ed8f956de41\out\dsk-69b61ed8f956de41.exe)
+
+running 9 tests
+test gpt_redsea_partition ... ok
+test reference_operations ... ok
+test drives_and_clusters ... ok
+test formats_an_empty_disk ... ok
+test writes_what_the_extractor_reads ... ok
+test damaged_images ... ok
+test reads_the_whole_tree ... ok
+test reads_a_small_image ... ok
+test original_iso ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.89s
+
+   Doc-tests hcbindgen
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests holyc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests klib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

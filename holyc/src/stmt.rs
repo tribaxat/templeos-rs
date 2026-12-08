@@ -6,6 +6,9 @@ use crate::sym::{self, ClassId, Dft, Fun, FunId, Glbl, Link, Member, Reg, Sym, T
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+/// A declaration the 5.03 compiler rejects before an initializer can write storage.
+pub const UNSIZED_INIT: &str = "Unspecified array size in initializer at ";
+
 /// What a member list belongs to and how it is laid out (`PRS1B_*`).
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -49,6 +52,7 @@ pub struct Decl {
     pub ty: Ty,
     pub dims: Vec<i64>,
     pub fun: Option<FunId>,
+    unspecified: bool,
 }
 
 impl Prs<'_> {
@@ -630,9 +634,11 @@ impl Prs<'_> {
             };
         }
         let mut dims = Vec::new();
+        let mut unspecified = false;
         while self.is_op(b'[') {
             self.advance()?;
             let n = if self.is_op(b']') && dims.is_empty() {
+                unspecified = true;
                 0
             } else {
                 let e = self.expr()?;
@@ -660,7 +666,34 @@ impl Prs<'_> {
             ty,
             dims,
             fun,
+            unspecified,
         })
+    }
+
+    fn check_unsized_init(&mut self, d: &Decl, local: bool) -> R<()> {
+        if d.unspecified && self.is_op(b'=') {
+            self.advance()?;
+            let t = self.syms.fwd(d.ty);
+            // 5.03 accepts global/static byte strings and empty lists, without stores.
+            let bytes = t.stars == 0
+                && matches!(
+                    self.syms.classes[t.class].raw,
+                    Some(sym::RT_I8 | sym::RT_U8)
+                );
+            let empty = if self.is_op(b'{') {
+                self.advance()?;
+                let empty = self.is_op(b'}');
+                self.unread(Tok::Op(b'{'.into()));
+                empty
+            } else {
+                false
+            };
+            if local || !(empty || bytes && matches!(self.tok, Tok::Str(_))) {
+                return self.err(UNSIZED_INIT);
+            }
+            self.unread(Tok::Op(b'='.into()));
+        }
+        Ok(())
     }
 
     /// `PrsClass`, PrsStmt.HC:1-60, with the class name current.
@@ -761,6 +794,7 @@ impl Prs<'_> {
     fn glbl_list(&mut self, base: ClassId, link: Link, flags: u32, out: &mut Vec<Stmt>) -> R<()> {
         loop {
             let d = self.decl_type(base, true, false)?;
+            self.check_unsized_init(&d, false)?;
             let Some(name) = d.name else {
                 return Ok(());
             };
@@ -828,29 +862,18 @@ impl Prs<'_> {
             if self.is_op(b'{') {
                 self.advance()?;
             }
+            // A zero count (`[]`, `[0]`, or a size that evaluates to 0) reads no element, as
+            // `PrsArrayDims` never gives PrsVarInit2 the negative count that infers a length
+            // (PrsVar.HC:247-282, :159-189): only `{}` fits, anything else is "Missing ';'".
             let mut v = Vec::new();
-            if n == 0 {
-                // `[]`: as many as there are, up to the `}`.
-                while !self.is_op(b'}') {
-                    if self.tok == Tok::Eof {
-                        return self.err("Missing '}' at ");
-                    }
-                    v.push(self.init(ty, rest)?);
-                    if self.is_op(b',') {
-                        self.advance()?;
-                    }
-                }
-                self.advance()?;
-            } else {
-                for _ in 0..n {
-                    v.push(self.init(ty, rest)?);
-                    if n > 1 && self.is_op(b',') {
-                        self.advance()?;
-                    }
-                }
-                if self.is_op(b'}') {
+            for _ in 0..n {
+                v.push(self.init(ty, rest)?);
+                if n > 1 && self.is_op(b',') {
                     self.advance()?;
                 }
+            }
+            if self.is_op(b'}') {
+                self.advance()?;
             }
             return Ok(Init::List(v));
         }
@@ -969,6 +992,7 @@ impl Prs<'_> {
                     self.reg_prefix(&mut m_reg)?;
                 }
                 let d = self.decl_type(base, true, true)?;
+                self.check_unsized_init(&d, mode == Mode::Local)?;
                 if mode == Mode::FunArg && !d.dims.is_empty() {
                     return self.err("No arrays in fun args at ");
                 }
