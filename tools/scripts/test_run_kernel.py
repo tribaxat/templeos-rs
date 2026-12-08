@@ -176,7 +176,7 @@ class LockHeldByOs(Fixture):
         try:
             self.assertEqual(child.stdout.readline().strip(), 'held')
             run_kernel.LOCK_WAIT = 0.5
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(TimeoutError):
                 with run_kernel.Lock():
                     pass
             self.assertTrue(os.path.exists(os.path.join(self.runs, '.lock')))   # never stolen or removed
@@ -191,6 +191,69 @@ class LockHeldByOs(Fixture):
                 pass
         finally:
             run_kernel.LOCK_WAIT = 60
+
+
+class FakeQemu:
+    """Stands in for QEMU: writes the serial log the arguments name and exits at once."""
+    def __init__(self, args, cwd, **kw):
+        log = next(a[5:] for a in args if a.startswith('file:') and a.endswith('serial.log'))
+        put(os.path.join(cwd, log), b'prompt\n')
+        self.returncode = 0
+
+    def poll(self):
+        return 0
+
+
+class LockTimeoutAtRetention(Fixture):
+    """Another process holds the run lock from launch on, so pruning after the run times out."""
+    def setUp(self):
+        super().setUp()
+        self.child = None
+        self.popen = run_kernel.subprocess.Popen
+        run_kernel.LOCK_WAIT = 0.2
+
+    def tearDown(self):
+        run_kernel.subprocess.Popen = self.popen
+        run_kernel.LOCK_WAIT = 60
+        if self.child:
+            self.child.kill()
+            self.child.wait()
+            self.child.stdout.close()
+        super().tearDown()
+
+    def hold_lock(self):
+        self.child = self.popen([sys.executable, '-I', '-c', HOLDER, HERE, self.root],
+                                stdout=run_kernel.subprocess.PIPE, text=True)
+        self.assertEqual(self.child.stdout.readline().strip(), 'held')
+
+    def fake(self, launch):
+        """Replaces only the QEMU launch; git and the lock holder still start for real."""
+        def popen(args, **kw):
+            if not os.path.basename(args[0]).startswith('qemu-system'):
+                return self.popen(args, **kw)
+            self.hold_lock()
+            return launch(args, **kw)
+        run_kernel.subprocess.Popen = popen
+
+    def launched(self):
+        return self.manifest(next(n for n in os.listdir(self.runs) if n not in ('rec', '.lock')))
+
+    def test_success_is_still_reported(self):
+        rec = self.recorded()
+        self.fake(FakeQemu)
+        self.assertEqual(run_kernel.run(replay=rec), 'prompt\n')
+        self.assertEqual(self.launched()['result']['qemu_exit'], 0)
+
+    def test_the_original_failure_is_still_raised(self):
+        rec = self.recorded()
+
+        def broken(args, **kw):
+            raise FileNotFoundError('fake QEMU did not start')
+        self.fake(broken)
+        with self.assertRaises(FileNotFoundError) as e:
+            run_kernel.run(replay=rec)
+        self.assertIn('fake QEMU', str(e.exception))
+        self.assertEqual(self.launched()['result']['failed_stage'], 'launch')
 
 
 class Image(Fixture):

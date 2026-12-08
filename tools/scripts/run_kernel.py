@@ -157,7 +157,7 @@ class Lock:
             except OSError:
                 if time.monotonic() > end:
                     self.f.close()
-                    raise SystemExit(f'{path} is still held after {LOCK_WAIT} s')
+                    raise TimeoutError(f'{path} is still held after {LOCK_WAIT} s')
                 time.sleep(0.1)
 
     def __exit__(self, *exc):
