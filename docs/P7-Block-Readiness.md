@@ -182,7 +182,37 @@ G-redsea runs end to end as `gpt_redsea_partition` in `klib/tests/dsk.rs`. The s
 4. `klib::dsk` mounts the drive at that offset and reads every file back.
 5. `redsea_extract.py` reads the same bytes after the protective record is replaced by an MBR record of type `0x88`. It finds the same tree.
 
-Hazard for the integration slice: `BlkDevInit` sets `dv->size` to the end of the device and **formats** the drive when `RedSeaValidate` fails (`klib::dsk::blk_dev_init`, as in `Kernel/BlkDev/DskBlkDev.HC:45-50`). A GPT drive must not be mounted through that path. Use a drive's `size` from `blk::drives`, mount only `Fs::RedSea` drives, and never format automatically, or the backup table and other partitions can be overwritten.
+### Mounting GPT drives
+
+`klib::dsk::gpt_drvs_add(cx, bd, drives)` mounts the `Fs::RedSea` drives that `blk::drives` found on a device, the way `BlkDevAdd` mounts MBR partitions (`Kernel/BlkDev/DskAddDev.HC:88-101`):
+* Letters come from `DrvNextFreeLet(bd->first_drv_let + n)`.
+* `drv_offset` and `size` are copied from the drive, and `prt_num` is the GPT index.
+* Then `RedSeaInit` runs. It never formats.
+
+Before it mounts anything, it marks the device `BDF_INITIALIZED`, so `BlkDevInit` (`DskBlkDev.HC:45-50`) never takes its format path. A drive whose range overflows, or which no longer fits the device, makes the call fail.
+
+Each mounted drive gets a `klib::dsk::Bound` in a Rust-owned table, `Ctx.bounds`, with one entry per slot of `blkdev.drvs`. The kernel keeps it in `ramdisk::BOUNDS`, and no HolyC structure points to it. A bound holds the device, the partition's first block, the block past its last, and the read-only state. `ram_blks`, the one check every `BlkRead` and `BlkWrite` passes through, enforces it on every request, whatever the HolyC-writable fields say:
+* A request outside the partition fails with `'Drv'`, even if HolyC code changed the drive's `drv_offset` or `size`.
+* A write to a read-only bound fails with `'BlkDev'`, even with `BDF_READ_ONLY_OVERRIDE` set and `BDF_READ_ONLY` cleared.
+* A device with bounds serves only drives that have one. A copy of a drive, or another slot pointed at the device, gets `'Drv'`.
+
+`RedSeaInit` refuses a boot block that would reach past the bound, before it changes any drive state. When `BlkDevInit` runs again on a bounded drive, which happens after HolyC code clears `BDF_INITIALIZED` (`Adam/ABlkDev/DskPrt.HC:155`), it restores the drive's window from the bound instead of widening it to the device. Unlike the original, a `BlkDevInit` that fails, for example because `RedSeaInit` refuses the re-initialisation, also clears `BDF_INIT_IN_PROGRESS`. A drive that `RedSeaInit` refuses at mount time is left unmounted and its slot is freed, but its bound stays. Only `BlkDevDel` clears bounds, all of the device's at once. `DrvMakeFreeSlot` leaves the slot's bound in place, so HolyC code that frees a partition drive and rebuilds the slot on the same device, with `drv_offset` 0, a whole-device `size` and `BDF_READ_ONLY_OVERRIDE` set, still gets only the partition's window and its read-only state. `gpt_drvs_add` refuses with `'Drv'` a free slot whose bound names another device, because taking it would leave that device unbounded. A read-only drive also sets `BDF_READ_ONLY` on the device, so HolyC code sees the state. That flag is informative only; the bound is the authority.
+
+`blk_dev_init` no longer formats a GPT disk. When the boot block at the drive's offset fails `RedSeaValidate` on a RAM device whose block 0 the GPT claims (`gpt::claimed`: signature `0xAA55` and any `0xEE` record), it now restores the drive's size and returns `'BlkDev'`. This matters because original HolyC code clears `BDF_INITIALIZED` (`Adam/ABlkDev/DskPrt.HC:155`). A RAM disk whose boot block validates, such as the boot image, is unaffected, as is an unclaimed one. The guard is not tied to a HolyC flag; it reads the disk itself.
+
+Host fixtures in `klib/tests/dsk.rs` run the production code on a second RAM device, letter A, that holds the G-redsea disk:
+* `gpt_drive_mount`: drive A gets offset 2048, size 4096 and partition index 1. Reads before the partition and after it fail with `'Drv'`. Every file reads back, and drive B is unchanged.
+* `gpt_device_never_formatted`: after `BDF_INITIALIZED` is cleared, a valid boot block is initialised again with the same window. A damaged one gives `'BlkDev'` and leaves the disk byte for byte unchanged.
+* `gpt_degraded_read_only`: a degraded table mounts read-only. Reads work. `BlkWrite` and `FileWrite` are refused, also after HolyC code sets `BDF_READ_ONLY_OVERRIDE` and clears `BDF_READ_ONLY`, and the disk stays byte for byte unchanged.
+* `gpt_mount_rechecks_size`: a boot block that grew after the scan is not mounted, and a drive rebuilt in the freed slot still cannot write block 0.
+* `gpt_bound_survives_free_slot`: after `DrvMakeFreeSlot`, a drive rebuilt in slot A over the whole device with the override set cannot write block 0 or block 6144, and the disk is unchanged. A second device cannot be mounted into that slot. On a degraded table, the rebuilt drive cannot write inside the partition either.
+* `gpt_bound_holds`: with the drive's `size` widened to the device, the first sector past the partition (6144) cannot be read or written. With `drv_offset` set to 0, block 0 is refused. A boot block that claims one sector more is refused when the device is initialised again, and the window stays 2048 to 6143. A copy of the drive is refused. `BlkDevDel` leaves no bound behind.
+* `gpt_redsea_partition`: G-redsea through `gpt_drvs_add`. It also checks that the whole disk, mounted as one RAM drive from block 0, is refused rather than formatted.
+
+What is still open:
+* **Device types.** Only `BDT_RAM` has storage today. That gives letters A and B only, and the boot drive is B. Hardware disks on `BDT_ATA` letters C to L need the dispatch of conflict 2. Nothing in the kernel calls `gpt_drvs_add` yet, and the kernel's boot RAM disk has no bounds, so it takes the unchanged path.
+* **Devices without a RedSea partition.** A bound exists only for a RedSea drive that `gpt_drvs_add` tried to mount. A GPT device with no such partition has no bound, so a drive that HolyC code builds on it is checked only by the original's flags, as in the original.
+* **Memory writes.** HolyC code runs in ring 0 and can write any memory, the bound table included. That covers a RAM disk's storage too, which HolyC code can reach directly or through a second, unbounded `CBlkDev` whose `RAM_dsk` points at the same memory. Bounds are keyed by the device, not by its storage. A hardware device needs its storage identity in the Rust side table of conflict 2. The bound holds against every disk path the kernel offers, not against direct memory writes.
 
 ## Fixtures
 
@@ -243,7 +273,7 @@ py -I tools/scripts/test_kernel_diff.py
 cargo test -p klib gpt:: -- --nocapture
 cargo test -p klib gpt:: -- --list
 cargo test -p klib --lib blk::
-cargo test -p klib --test dsk gpt_redsea_partition
+cargo test -p klib --test dsk gpt_
 ```
 
 **Proposed, not yet valid**: tests of the write and flush path, the error-to-`Throw` mapping and the `BlkWrite` write-then-flush order. These need the device enum that the hardware slice adds.
@@ -289,5 +319,5 @@ Every run records the source SHA and dirty diff, the exact argv, firmware, ESP a
 1. Implement the compatible directions above: narrow interrupt exclusion across all filesystem paths, `BDT_ATA` with a Rust side table, 512-byte compatibility mounts and write-then-flush for hardware only. Validate read-only RedSea signature recognition before exposing GPT partitions; installer type-GUID assignment stays outside this slice. Decide whether the archived full text of chapter 5 (see "Specification evidence for the parser") satisfies the specification-text gate before the parser merges. Otherwise, check it again against a direct copy from uefi.org.
 2. Agree with the USB owner on a single change for `pci.rs` discovery and BAR sizing, the `paging.rs` MMIO cache policy and the fallible DMA allocator. Whichever lands first owns it.
 3. #32 provides isolated run directories, VM serialisation, the image-path guard and the place for `mkgpt.py`, and confirms the fixture commands in a first authorised boot.
-4. `klib::gpt`, `klib::blk` and G-redsea pass on the host. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
+4. `klib::gpt`, `klib::blk`, G-redsea and the GPT mount (`gpt_drvs_add`), with its Rust-owned drive bounds, pass on the host. Then add the hardware dispatch to `klib::dsk` with the RAM path unchanged, and fix pre-existing finding 5 there.
 5. Implement NVMe, then AHCI, against this contract. Record the integration evidence above and the repository gates. Keep #22 open until then. Installation, partition writing and NVMe boot remain separate phase-7 work.

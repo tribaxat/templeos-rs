@@ -64,6 +64,56 @@ pub struct Ctx {
     pub blkdev: *mut CBlkDevGlbls,
     /// `Now` (Kernel/KDate.HC:181).
     pub now: fn() -> i64,
+    /// The [`Bound`]s of the drives in `blkdev.drvs`. Rust code owns them; no HolyC
+    /// structure points to them.
+    pub bounds: *mut Bounds,
+}
+
+/// The window of a drive mounted from a partition table, kept below every HolyC-writable
+/// field: every request through the drive must lie in it, and a read-only bound refuses
+/// writes whatever `BDF_READ_ONLY_OVERRIDE` says (docs/P7-Block-Readiness.md).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bound {
+    /// The device; null for a drive without a bound.
+    pub bd: *mut CBlkDev,
+    /// The first block and the block past the last, absolute on the device.
+    pub start: i64,
+    pub end: i64,
+    pub read_only: bool,
+}
+
+impl Bound {
+    pub const NONE: Bound = Bound {
+        bd: null_mut(),
+        start: 0,
+        end: 0,
+        read_only: false,
+    };
+}
+
+/// One [`Bound`] per slot of `blkdev.drvs`.
+pub type Bounds = [Bound; DRVS_NUM as usize];
+
+/// The slot of `dv` in `drvs`, if it is one.
+unsafe fn drv_slot(cx: &Ctx, dv: *mut CDrv) -> Option<usize> {
+    // SAFETY: only the addresses are compared.
+    let base = unsafe { (*cx.blkdev).drvs } as usize;
+    let off = (dv as usize).wrapping_sub(base);
+    let i = off / size_of::<CDrv>();
+    (off.is_multiple_of(size_of::<CDrv>()) && i < DRVS_NUM as usize).then_some(i)
+}
+
+/// The bound of a request through `dv` to `bd`: the drive's own, or `'Drv'` when the
+/// device has bounds and this drive, a copy or another slot, has none.
+unsafe fn bound(cx: &Ctx, dv: *mut CDrv, bd: *mut CBlkDev) -> Result<Option<Bound>, Throw> {
+    // SAFETY: `bounds` has a bound per slot.
+    let all = unsafe { &*cx.bounds };
+    // SAFETY: as above.
+    match unsafe { drv_slot(cx, dv) }.map(|i| all[i]) {
+        Some(b) if !bd.is_null() && b.bd == bd => Ok(Some(b)),
+        _ if !bd.is_null() && all.iter().any(|b| b.bd == bd) => Err(Throw::Drv),
+        _ => Ok(None),
+    }
 }
 
 impl Ctx {
@@ -160,8 +210,20 @@ pub unsafe fn drv_chk(dv: *mut CDrv) -> Result<*mut CDrv, Throw> {
     Ok(dv)
 }
 
-/// `BlkDevInit` (DskBlkDev.HC:34), the `BDT_RAM` case. False for the other types.
+/// `BlkDevInit` (DskBlkDev.HC:34), the `BDT_RAM` case. False for the other types. Not in
+/// the original: a failed init clears `BDF_INIT_IN_PROGRESS` too.
 pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
+    // SAFETY: see the module.
+    unsafe {
+        let r = blk_dev_init_ram(cx, bd);
+        if r.is_err() {
+            (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
+        }
+        r
+    }
+}
+
+unsafe fn blk_dev_init_ram(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
     // SAFETY: see the module.
     unsafe {
         let dv = let2drv(cx, (*bd).first_drv_let)?;
@@ -171,14 +233,32 @@ pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
         (*bd).flags |= (BDF_INITIALIZED | BDF_INIT_IN_PROGRESS) as u32;
         let ram = (*bd).r#type as i64 == BDT_RAM;
         if ram {
-            if (*bd).RAM_dsk.is_null() {
+            let fresh = (*bd).RAM_dsk.is_null();
+            if fresh {
                 (*bd).RAM_dsk = cx.amalloc((*bd).max_blk.wrapping_add(1) << BLK_SIZE_BITS)?;
                 (*bd).max_blk = (msize((*bd).RAM_dsk) >> BLK_SIZE_BITS) - 1;
             }
             (*dv).fs_type = FSt_REDSEA as u16;
-            (*dv).size = (*bd).max_blk + 1 - (*bd).drv_offset;
+            let (offset, size) = ((*dv).drv_offset, (*dv).size);
+            // A partition drive gets its Rust-owned window back, never the whole device.
+            match bound(cx, dv, bd)? {
+                Some(b) => ((*dv).drv_offset, (*dv).size) = (b.start, b.end - b.start),
+                None => (*dv).size = (*bd).max_blk + 1 - (*bd).drv_offset,
+            }
             if red_sea_validate(cx, (*bd).first_drv_let)? {
                 red_sea_init(cx, dv)?;
+            } else if !fresh
+                && (*bd).max_blk >= 0
+                && crate::gpt::claimed(core::slice::from_raw_parts(
+                    (*bd).RAM_dsk,
+                    BLK_SIZE as usize,
+                ))
+            {
+                // Not in the original: a GPT disk is mounted by `gpt_drvs_add` and never
+                // formatted as one drive here, even after HolyC code clears
+                // `BDF_INITIALIZED` (Adam/ABlkDev/DskPrt.HC:155).
+                ((*dv).drv_offset, (*dv).size) = (offset, size);
+                return Err(Throw::BlkDev);
             } else {
                 red_sea_fmt(cx, (*bd).first_drv_let, true)?;
             }
@@ -203,10 +283,17 @@ unsafe fn ram_blks(
         let bd = blk_dev_chk((*drv_chk(dv)?).bd)?;
         blk_dev_init(cx, bd)?;
         let flags = (*bd).flags as i64;
-        if write && flags & BDF_READ_ONLY != 0 && flags & BDF_READ_ONLY_OVERRIDE == 0 {
+        let lim = bound(cx, dv, bd)?;
+        if write
+            && (lim.is_some_and(|b| b.read_only)
+                || flags & BDF_READ_ONLY != 0 && flags & BDF_READ_ONLY_OVERRIDE == 0)
+        {
             return Err(Throw::BlkDev);
         }
         let end = blk.checked_add(cnt).ok_or(Throw::Drv)?;
+        if lim.is_some_and(|b| blk < b.start || end > b.end) {
+            return Err(Throw::Drv);
+        }
         let (offset, size, max_blk) = ((*dv).drv_offset, (*dv).size, (*bd).max_blk);
         if offset != 0 && blk < offset || end > offset.wrapping_add(size) {
             return Err(Throw::Drv);
@@ -255,6 +342,66 @@ pub unsafe fn blk_write(
         }
     }
     Ok(true)
+}
+
+/// Mounts the RedSea partitions of a GPT device as drives, the way `BlkDevAdd` mounts MBR
+/// partitions (Kernel/BlkDev/DskAddDev.HC:88-101): letters from `bd->first_drv_let`, offset
+/// and size from the table, `RedSeaInit`. `drives` is what `blk::drives` found on this
+/// device. Unlike the RAM case of `BlkDevInit` (DskBlkDev.HC:45-50) nothing is ever
+/// formatted: a drive whose file system no longer fits its partition is not mounted. Each
+/// drive gets a [`Bound`] with its partition's window and read-only state; a read-only
+/// drive also shows as `BDF_READ_ONLY` on the device, for HolyC code to see.
+pub unsafe fn gpt_drvs_add(
+    cx: &Ctx,
+    bd: *mut CBlkDev,
+    drives: &[crate::blk::Drive],
+) -> Result<i64, Throw> {
+    let mut res = 0;
+    // SAFETY: see the module; `bd` is checked and its drives are slots of `drvs`.
+    unsafe {
+        let bd = blk_dev_chk(bd)?;
+        // Initialised now, so `BlkDevInit` never takes its format path for this device.
+        (*bd).flags |= BDF_INITIALIZED as u32;
+        if drives.iter().any(|d| d.read_only) {
+            (*bd).flags |= BDF_READ_ONLY as u32;
+        }
+        for d in drives.iter().filter(|d| d.fs == crate::blk::Fs::RedSea) {
+            let end = d.offset.checked_add(d.size).ok_or(Throw::Drv)?;
+            if d.offset < 1 || end > (*bd).max_blk.wrapping_add(1) {
+                return Err(Throw::Drv);
+            }
+            let dv =
+                drv_make_free_slot(cx, drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?)?;
+            let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;
+            // A freed slot may still hold another live device's bound; taking it would
+            // leave that device unbounded.
+            let old = (*cx.bounds)[i].bd;
+            if !old.is_null() && old != bd {
+                return Err(Throw::Drv);
+            }
+            (*dv).bd = bd;
+            (*dv).drv_offset = d.offset;
+            (*dv).size = d.size;
+            (*dv).prt_num = i64::from(d.index);
+            (*dv).fs_type = FSt_REDSEA as u16;
+            (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+            (*cx.bounds)[i] = Bound {
+                bd,
+                start: d.offset,
+                end,
+                read_only: d.read_only,
+            };
+            if red_sea_init(cx, dv).is_err() {
+                // The bound stays, so the device keeps refusing unbounded drives.
+                free((*dv).cur_fat_blk.cast());
+                (*dv).cur_fat_blk = null_mut();
+                (*dv).dv_signature = 0;
+                continue;
+            }
+            res += 1;
+        }
+    }
+    Ok(res)
 }
 
 /// `BlkDevNextFreeSlot` (DskBlkDev.HC:115).
@@ -329,6 +476,9 @@ pub unsafe fn blk_dev_del(cx: &Ctx, bd: *mut CBlkDev) -> Result<(), Throw> {
             if (*dv).bd == bd {
                 drv_del(dv);
             }
+        }
+        for b in (*cx.bounds).iter_mut().filter(|b| b.bd == bd) {
+            *b = Bound::NONE;
         }
         fclose(cx, (*bd).file_dsk)?;
         free((*bd).file_dsk_name);
@@ -420,6 +570,8 @@ pub unsafe fn drv_make_free_slot(cx: &Ctx, drv_let: u8) -> Result<*mut CDrv, Thr
         }
         let res = (*cx.blkdev).drvs.add(i as usize);
         res.write_bytes(0, 1);
+        // The slot's bound stays: only `blk_dev_del` ends it, so HolyC code cannot free a
+        // partition drive here and rebuild it unbounded on the same device.
         (*res).drv_let = b'A' + i;
         Ok(res)
     }

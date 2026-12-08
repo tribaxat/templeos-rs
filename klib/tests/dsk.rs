@@ -48,6 +48,7 @@ fn machine_with(mut disk: Vec<u8>, drv_offset: i64, pags: usize) -> Result<Machi
         adam: task,
         blkdev,
         now: || 737_017 << 32,
+        bounds: zeroed::<Bounds>(1),
     };
     // SAFETY: every structure is zeroed, lives as long as the machine and is set up as
     // the module asks: slots for 26 devices and drives, a disk of `max_blk+1` blocks.
@@ -1170,17 +1171,15 @@ fn write_gpt(disk: &mut [u8], parts: &[(u64, u64, u8)]) {
     }
 }
 
-/// Fixture G-redsea end to end: a RedSea file system formatted in place in GPT
-/// partition 2 is found by `blk::drives`, mounted at its offset by this module, and
-/// read the same way by `redsea_extract.py`.
-#[test]
-fn gpt_redsea_partition() {
-    use klib::blk::{Dev, Drive, Fs, drives, read_mem};
-    const BLOCKS: u64 = 8192;
-    const START: u64 = 2048;
-    const END: u64 = 6143;
-    // `BlkDevInit` formats the file system at block START on a device that ends with it,
-    // and the files are written there (cluster numbers are absolute blocks).
+/// Blocks of the G-redsea disk: RedSea partition 2 from START to END, last block BLOCKS - 1.
+const BLOCKS: u64 = 8192;
+const START: u64 = 2048;
+const END: u64 = 6143;
+
+/// The small tree in a RedSea file system that `BlkDevInit` formatted in place at block
+/// START of a device ending at END (cluster numbers are absolute blocks), inside a GPT of
+/// BLOCKS blocks whose partition 2 covers it.
+fn gpt_redsea_disk() -> (Tree, Vec<u8>) {
     let files = small_tree();
     let m = machine(vec![0; (END + 1) as usize * 512], START as i64).unwrap();
     for (name, data) in &files {
@@ -1197,6 +1196,284 @@ fn gpt_redsea_partition() {
     let mut disk = vec![0u8; BLOCKS as usize * 512];
     disk[..m.disk.len()].copy_from_slice(&m.disk);
     write_gpt(&mut disk, &[(64, 127, 0x11), (START, END, 0x22)]);
+    (files, disk)
+}
+
+/// A second RAM device, letter A, holding `disk`, its drives mounted by `gpt_drvs_add`
+/// from what `blk::drives` finds. Returns the device and the number of drives mounted.
+fn gpt_device(m: &Machine, disk: &mut [u8]) -> (*mut CBlkDev, i64) {
+    use klib::blk::{Dev, drives, read_mem};
+    let dev = Dev {
+        blk_size: 512,
+        blocks: (disk.len() / 512) as u64,
+        read_only: false,
+    };
+    let ds = drives(&dev, |lba, buf| read_mem(&dev, disk, lba, buf).is_ok()).unwrap();
+    // SAFETY: the machine is set up; `disk` outlives the device in every test.
+    unsafe {
+        let bd = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd).RAM_dsk = disk.as_mut_ptr();
+        (*bd).max_blk = (disk.len() / 512) as i64 - 1;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        let n = gpt_drvs_add(&m.cx, bd, &ds).unwrap();
+        (bd, n)
+    }
+}
+
+/// The production mount of a GPT RAM device: drive A gets the partition's window, reads
+/// every file, and cannot reach blocks outside the partition.
+#[test]
+fn gpt_drive_mount() {
+    let (files, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, n) = gpt_device(&m, &mut disk);
+    assert_eq!(n, 1);
+    // SAFETY: the machine is set up; the buffer holds one block.
+    unsafe {
+        let dv = let2drv(&m.cx, b'A').unwrap();
+        assert_eq!(
+            ((*dv).bd, (*dv).drv_offset, (*dv).size, (*dv).prt_num),
+            (bd, 2048, 4096, 1)
+        );
+        assert_eq!((*bd).flags as i64 & BDF_READ_ONLY, 0);
+        let mut b = [0u8; 512];
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), START as i64 - 1, 1),
+            Err(Throw::Drv)
+        );
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64, 1), Ok(true));
+        assert_eq!(drv(&m.cx, b'A'), Ok(true));
+    }
+    check_reads(&m, &files);
+    // Drive B, the RAM disk of the machine, is unchanged.
+    // SAFETY: the machine is set up.
+    assert_eq!(unsafe { drv(&m.cx, b'B') }, Ok(true));
+    assert_eq!(m.list("/*", 0).unwrap().len(), 2);
+}
+
+/// `BlkDevInit` never formats a GPT disk, even after HolyC code clears
+/// `BDF_INITIALIZED` as `DskPrt` does (Adam/ABlkDev/DskPrt.HC:155).
+#[test]
+fn gpt_device_never_formatted() {
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    // SAFETY: the machine is set up; `disk` outlives the device.
+    unsafe {
+        let dv = let2drv(&m.cx, b'A').unwrap();
+        // With a valid boot block, the drive is initialised again from it.
+        (*bd).flags &= !(BDF_INITIALIZED as u32);
+        assert_eq!(blk_dev_init(&m.cx, bd), Ok(true));
+        assert_eq!(((*dv).drv_offset, (*dv).size), (2048, 4096));
+        // With a damaged one, the original would format the whole device.
+        disk[START as usize * 512 + 3] = 0;
+        let before = disk.clone();
+        (*bd).flags &= !(BDF_INITIALIZED as u32);
+        assert_eq!(blk_dev_init(&m.cx, bd), Err(Throw::BlkDev));
+        assert_eq!(((*dv).drv_offset, (*dv).size), (2048, 4096));
+        assert!(disk == before);
+    }
+}
+
+/// A degraded table mounts read-only: reads work, writes are refused.
+#[test]
+fn gpt_degraded_read_only() {
+    let (files, mut disk) = gpt_redsea_disk();
+    disk[512 + 16] ^= 1; // the primary header's CRC
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, n) = gpt_device(&m, &mut disk);
+    assert_eq!(n, 1);
+    // SAFETY: the machine is set up; the buffer holds one block.
+    unsafe {
+        assert_ne!((*bd).flags as i64 & BDF_READ_ONLY, 0);
+        assert_eq!(drv(&m.cx, b'A'), Ok(true));
+        check_reads(&m, &files);
+        let dv = let2drv(&m.cx, b'A').unwrap();
+        let b = [0u8; 512];
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), START as i64, 1),
+            Err(Throw::BlkDev)
+        );
+        assert!(file_write(&m.cx, b"/New.TXT", b"x", 0, 0).is_err());
+        // PR81-F1: the degraded state is Rust-owned; HolyC flags cannot lift it.
+        (*bd).flags |= BDF_READ_ONLY_OVERRIDE as u32;
+        (*bd).flags &= !(BDF_READ_ONLY as u32);
+        let before = disk.clone();
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), END as i64, 1),
+            Err(Throw::BlkDev)
+        );
+        assert!(file_write(&m.cx, b"/New.TXT", b"x", 0, 0).is_err());
+        assert!(disk == before);
+    }
+}
+
+/// PR81-F2: a drive mounted from a partition never reaches past it, whatever its HolyC
+/// fields or its boot block say, and even after `BDF_INITIALIZED` is cleared.
+#[test]
+fn gpt_bound_holds() {
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    // SAFETY: the machine is set up; the buffers hold one block; `disk` outlives the device.
+    unsafe {
+        let dv = let2drv(&m.cx, b'A').unwrap();
+        let mut b = [0u8; 512];
+        // HolyC code widens the drive: the first sector past the partition stays out of reach.
+        (*dv).size = BLOCKS as i64 - START as i64;
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        (*dv).drv_offset = 0;
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), 0, 1), Err(Throw::Drv));
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64, 1), Ok(true));
+        // The boot block claims one sector more; re-initialising refuses it and keeps the window.
+        let at = START as usize * 512 + 16; // `CRedSeaBoot.sects`
+        disk[at..at + 8].copy_from_slice(&(END as i64 - START as i64 + 2).to_le_bytes());
+        (*bd).flags &= !(BDF_INITIALIZED as u32);
+        assert_eq!(blk_dev_init(&m.cx, bd), Err(Throw::Drv));
+        assert_eq!((*bd).flags as i64 & BDF_INIT_IN_PROGRESS, 0); // PR81-N1
+        assert_eq!(((*dv).drv_offset, (*dv).size), (START as i64, 4096));
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        // A copy of the drive outside the slots has no bound and gets nothing from the device.
+        let mut copy = *dv;
+        assert_eq!(
+            blk_read(&m.cx, &mut copy, b.as_mut_ptr(), START as i64, 1),
+            Err(Throw::Drv)
+        );
+        // Deleting the device drops its bounds.
+        blk_dev_del(&m.cx, bd).unwrap();
+        assert!((*m.cx.bounds).iter().all(|b| *b == Bound::NONE));
+    }
+}
+
+/// HolyC code frees slot A with `DrvMakeFreeSlot` and rebuilds it on the GPT device over
+/// the whole disk, with `BDF_READ_ONLY_OVERRIDE` set.
+unsafe fn rebuild_whole(m: &Machine, bd: *mut CBlkDev) -> *mut CDrv {
+    // SAFETY: the machine is set up; slot A is a drive.
+    unsafe {
+        let dv = drv_make_free_slot(&m.cx, b'A').unwrap();
+        (*dv).bd = bd;
+        (*dv).drv_offset = 0;
+        (*dv).size = BLOCKS as i64;
+        (*dv).fs_type = FSt_REDSEA as u16;
+        (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+        (*bd).flags |= BDF_READ_ONLY_OVERRIDE as u32;
+        dv
+    }
+}
+
+/// PR81-F3: freeing a partition drive's slot does not free its bound. The rebuilt drive
+/// reaches neither block 0 nor the block past the partition, a read-only bound still
+/// refuses writes, a mount that refused its drive keeps the device bounded, and another
+/// device cannot take a slot that still holds a bound.
+#[test]
+fn gpt_bound_survives_free_slot() {
+    use klib::blk::{Dev, drives, read_mem};
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    let b = [0x5Au8; 512];
+    // SAFETY: the machine is set up; the buffer holds one block; `disk` outlives the device.
+    unsafe {
+        let before = disk.clone();
+        let dv = rebuild_whole(&m, bd);
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), END as i64 + 1, 1),
+            Err(Throw::Drv)
+        );
+        assert!(disk == before);
+        // Another device cannot be mounted into the slot that still holds the bound.
+        let mut disk2 = before.clone();
+        let dev = Dev {
+            blk_size: 512,
+            blocks: BLOCKS,
+            read_only: false,
+        };
+        let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk2, lba, buf).is_ok()).unwrap();
+        (*dv).dv_signature = 0;
+        let bd2 = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd2).RAM_dsk = disk2.as_mut_ptr();
+        (*bd2).max_blk = BLOCKS as i64 - 1;
+        (*bd2).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd2, &ds), Err(Throw::Drv));
+        assert_eq!((*m.cx.bounds)[0].bd, bd);
+        let dv = rebuild_whole(&m, bd);
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert!(disk == before);
+    }
+
+    // A degraded, read-only table: the rebuilt drive still cannot write.
+    let (_, mut disk) = gpt_redsea_disk();
+    disk[512 + 16] ^= 1; // the primary header's CRC
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (bd, _) = gpt_device(&m, &mut disk);
+    // SAFETY: as above.
+    unsafe {
+        let before = disk.clone();
+        let dv = rebuild_whole(&m, bd);
+        (*dv).drv_offset = START as i64;
+        (*dv).size = (END - START + 1) as i64;
+        (*bd).flags &= !(BDF_READ_ONLY as u32);
+        assert_eq!(
+            blk_write(&m.cx, dv, b.as_ptr(), START as i64, 1),
+            Err(Throw::BlkDev)
+        );
+        assert!(disk == before);
+    }
+}
+
+/// A boot block that grew past its partition between `blk::drives` and the mount is not
+/// mounted, the drive slot stays free, and the device stays bounded.
+#[test]
+fn gpt_mount_rechecks_size() {
+    use klib::blk::{Dev, drives, read_mem};
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let dev = Dev {
+        blk_size: 512,
+        blocks: BLOCKS,
+        read_only: false,
+    };
+    let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk, lba, buf).is_ok()).unwrap();
+    let at = START as usize * 512 + 16; // `CRedSeaBoot.sects`
+    disk[at..at + 8].copy_from_slice(&4097i64.to_le_bytes());
+    // SAFETY: the machine is set up; `disk` outlives the device.
+    unsafe {
+        let bd = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd).RAM_dsk = disk.as_mut_ptr();
+        (*bd).max_blk = BLOCKS as i64 - 1;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Ok(0));
+        assert_eq!(let2drv(&m.cx, b'A'), Err(Throw::Drv));
+        let before = disk.clone();
+        let dv = rebuild_whole(&m, bd);
+        let b = [0u8; 512];
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert!(disk == before);
+    }
+}
+
+/// Fixture G-redsea end to end: a RedSea file system formatted in place in GPT
+/// partition 2 is found by `blk::drives`, mounted at its offset by `gpt_drvs_add`, and
+/// read the same way by `redsea_extract.py`.
+#[test]
+fn gpt_redsea_partition() {
+    use klib::blk::{Dev, Drive, Fs, drives, read_mem};
+    let (files, mut disk) = gpt_redsea_disk();
 
     let dev = Dev {
         blk_size: 512,
@@ -1214,8 +1491,15 @@ fn gpt_redsea_partition() {
     };
     assert_eq!(ds[1], want);
 
-    let m = machine(disk.clone(), ds[1].offset).unwrap();
+    let mut mounted = disk.clone();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    assert_eq!(gpt_device(&m, &mut mounted).1, 1);
+    // SAFETY: the machine is set up.
+    assert_eq!(unsafe { drv(&m.cx, b'A') }, Ok(true));
     check_reads(&m, &files);
+    // As one RAM drive from block 0, where no RedSea boot block lies, `BlkDevInit`
+    // refuses the GPT disk instead of formatting it.
+    assert_eq!(machine(disk.clone(), 0).err(), Some(Throw::BlkDev));
 
     // The extractor follows an MBR record; give it one of type 0x88 at the partition.
     disk[446 + 4] = 0x88;
@@ -1246,6 +1530,7 @@ fn counts_registered_ata_devices() {
         adam: task,
         blkdev: zeroed::<CBlkDevGlbls>(1),
         now: || 0,
+        bounds: zeroed::<Bounds>(1),
     };
     // SAFETY: the globals have `BLKDEVS_NUM` zeroed slots, leaked for the test.
     unsafe {

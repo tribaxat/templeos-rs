@@ -104,6 +104,18 @@ fn zeroed(len: usize) -> Result<Vec<u8>, Error> {
     Ok(v)
 }
 
+/// True if `lba0` is an MBR with a protective record: the GPT claims the disk, whatever
+/// state its tables are in, and nothing may treat it as a plain RedSea or MBR disk.
+pub fn claimed(lba0: &[u8]) -> bool {
+    lba0.len() >= 512
+        && lba0[510..512] == [0x55, 0xAA]
+        && lba0[446..510]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .any(|r| r[4] == 0xEE)
+}
+
 /// The protective MBR in LBA 0 (section 5.2.3). True if its size is stale: smaller than the
 /// disk, as after the disk grew.
 fn protective(b: &[u8], last: u64) -> Result<bool, Error> {
@@ -722,6 +734,22 @@ pub(crate) mod tests {
         let mut img = ok512();
         img[446 + 8] = 2;
         assert_eq!(run(&img, 512).unwrap_err(), Error::Corrupt);
+    }
+
+    #[test]
+    fn claimed_disks() {
+        let mut img = ok512();
+        assert!(claimed(&img[..512]));
+        assert!(claimed(&img[..4096]));
+        hdr(&mut img, 512, true)[16] ^= 1; // a damaged table still claims the disk
+        assert!(claimed(&img[..512]));
+        assert!(!claimed(&img[..511]));
+        img[446 + 4] = 0x0C;
+        assert!(!claimed(&img[..512]));
+        img[446 + 48 + 4] = 0xEE; // any record
+        assert!(claimed(&img[..512]));
+        img[510] = 0;
+        assert!(!claimed(&img[..512]));
     }
 
     #[test]
