@@ -1,0 +1,2638 @@
+{
+  "source_head": "75ecd652c8291645b37bddace463b399d6a4833d",
+  "model": "gpt-6-astra medium",
+  "gate": {
+    "started_utc": "2026-12-08T11:34:42.422952+00:00",
+    "source_head": "75ecd652c8291645b37bddace463b399d6a4833d",
+    "command": "py -I tools/scripts/test_kernel.py",
+    "model": "gpt-6-astra medium",
+    "exclusive_both_lanes": true,
+    "ended_utc": "2026-12-08T11:41:32.072117+00:00",
+    "exit_code": 0,
+    "runs": [
+      "20261208-123442-25564-0",
+      "20261208-123455-25564-0",
+      "20261208-123506-25564-0",
+      "20261208-123517-25564-0",
+      "20261208-123528-25564-0",
+      "20261208-123539-25564-0",
+      "20261208-123556-25564-0",
+      "20261208-123641-25564-0",
+      "20261208-123721-25564-0",
+      "20261208-123759-25564-0",
+      "20261208-123845-25564-0",
+      "20261208-123929-25564-0",
+      "20261208-124001-25564-0",
+      "20261208-124005-25564-0",
+      "20261208-124025-25564-0"
+    ]
+  },
+  "tail": {
+    "run_id": "20261208-124137-31660-0",
+    "names": [
+      "MemBIOSRep",
+      "MemPageRep",
+      "MemRep",
+      "ZipRep",
+      "ProfRep",
+      "HeapLogSizeRep",
+      "CPURep",
+      "DskChk",
+      "DrvView",
+      "DskView",
+      "ATARep",
+      "HashDepthRep",
+      "Who",
+      "DrvRep",
+      "TaskRep"
+    ],
+    "timeout": 1374,
+    "source_sha256": "7c781dd70b859572deb09764735dd4bf8a2acc5f95eb685e75cc16f61f6bf7e4",
+    "program_sha256": "b9943be8f5c4f7be96743f62acddc49b2cd64168a946efb12fdc368e4795ba9f",
+    "raw_results": [
+      [
+        "MemBIOSRep",
+        "stalled",
+        ""
+      ],
+      [
+        "MemPageRep",
+        "not reached",
+        ""
+      ],
+      [
+        "MemRep",
+        "not reached",
+        ""
+      ],
+      [
+        "ZipRep",
+        "not reached",
+        ""
+      ],
+      [
+        "ProfRep",
+        "not reached",
+        ""
+      ],
+      [
+        "HeapLogSizeRep",
+        "not reached",
+        ""
+      ],
+      [
+        "CPURep",
+        "not reached",
+        ""
+      ],
+      [
+        "DskChk",
+        "not reached",
+        ""
+      ],
+      [
+        "DrvView",
+        "not reached",
+        ""
+      ],
+      [
+        "DskView",
+        "not reached",
+        ""
+      ],
+      [
+        "ATARep",
+        "not reached",
+        ""
+      ],
+      [
+        "HashDepthRep",
+        "not reached",
+        ""
+      ],
+      [
+        "Who",
+        "not reached",
+        ""
+      ],
+      [
+        "DrvRep",
+        "not reached",
+        ""
+      ],
+      [
+        "TaskRep",
+        "not reached",
+        ""
+      ]
+    ],
+    "limitation": "Fresh task omits Prof/HeapLog(ON) and PCIRep; original inputs/guards after PCIRep unchanged. Supplementary isolation is not equivalent preceding task state; primary evidence unchanged."
+  },
+  "entries": [
+    {
+      "name": "MemBIOSRep",
+      "id": 156,
+      "announced": true,
+      "raw": "stalled",
+      "strict": "interrupted/incomplete; not a measured timeout or pass",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": 1698
+    },
+    {
+      "name": "MemPageRep",
+      "id": 157,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "MemRep",
+      "id": 158,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "ZipRep",
+      "id": 159,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "ProfRep",
+      "id": 160,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "HeapLogSizeRep",
+      "id": 161,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "CPURep",
+      "id": 162,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "DskChk",
+      "id": 163,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "DrvView",
+      "id": 164,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "DskView",
+      "id": 165,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "ATARep",
+      "id": 166,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "HashDepthRep",
+      "id": 167,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "Who",
+      "id": 168,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "DrvRep",
+      "id": 169,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    },
+    {
+      "name": "TaskRep",
+      "id": 170,
+      "announced": false,
+      "raw": "not reached",
+      "strict": "not reached",
+      "diagnostics": [],
+      "notes": "",
+      "serial_line": null
+    }
+  ],
+  "union_entries_announced": 156,
+  "remaining_not_reached": [
+    "FileRead",
+    "MemPageRep",
+    "MemRep",
+    "ZipRep",
+    "ProfRep",
+    "HeapLogSizeRep",
+    "CPURep",
+    "DskChk",
+    "DrvView",
+    "DskView",
+    "ATARep",
+    "HashDepthRep",
+    "Who",
+    "DrvRep",
+    "TaskRep"
+  ],
+  "acceptance_coverage": "No new completion: MemBIOSRep was announced then interrupted. All15 requested tail entries remain unmet, plus FileRead. Historical union155/16 unchanged in original baseline.",
+  "runs": [
+    {
+      "id": "20261208-123442-25564-0",
+      "dir": "target/runs/20261208-123442-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:34:42",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "de",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "327987752c149348a04e709f535b93c48083a84ab4cebc09e24e1c8f79b8cda7"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123442-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123442-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123442-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:34:55.548566",
+        "seconds": 12.6,
+        "serial_bytes": 2961,
+        "serial_sha256": "560bfe2dad661f72f50f65412eea7bb6a5637f18be40a208ebb4610e88a90003"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2961,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123455-25564-0",
+      "dir": "target/runs/20261208-123455-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:34:55",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "df",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "35552f9a772c35ff357358df2a920f3a4cd76d3e81efc55c5b38954780d01ebb"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123455-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123455-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123455-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:35:06.525537",
+        "seconds": 11.0,
+        "serial_bytes": 2957,
+        "serial_sha256": "8c16a2d553a917059dae6ff5a6a568df959d2806892b020d36d1a8f370cc5f2b"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2957,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123506-25564-0",
+      "dir": "target/runs/20261208-123506-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:35:06",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "gp",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "39c9890f97e19237c41709caa24716052264929ca9efaa1dec470b63b5b2d566"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123506-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123506-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123506-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:35:17.596695",
+        "seconds": 11.1,
+        "serial_bytes": 2961,
+        "serial_sha256": "bf2f0b39020893462cef9f1d0c1b7cdc367f0e6ece7e980e0fa542dc6d65e4f7"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2961,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123517-25564-0",
+      "dir": "target/runs/20261208-123517-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:35:17",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "pf",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "328cc55ce2966d40d74637da1d5a99e154f39e171c3bf2c58f2e6f27c9e580c9"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123517-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123517-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123517-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:35:28.611655",
+        "seconds": 11.0,
+        "serial_bytes": 3002,
+        "serial_sha256": "6b33fc8d65e4c44bd4fadcece8bdb21b1e14a883750aa924f322d0c181e0921b"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 3002,
+          "lines_seen": 67,
+          "events_seen": 1,
+          "ignored_lines": 66,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123528-25564-0",
+      "dir": "target/runs/20261208-123528-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:35:28",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "ud",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "f3fa62d93424cbcfc949d6da8a7feffecccd1fdd2074aafc62e7240f83af6c8e"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123528-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123528-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123528-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:35:39.925301",
+        "seconds": 11.3,
+        "serial_bytes": 2961,
+        "serial_sha256": "a3e7f423e286395d6780993135bfed2150a171732520d4ea7aba271454495cce"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 2961,
+          "lines_seen": 66,
+          "events_seen": 1,
+          "ignored_lines": 65,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123539-25564-0",
+      "dir": "target/runs/20261208-123539-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:35:39",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": false,
+        "status": [],
+        "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "throw",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "d50046aa9cbd3ca2a2d885fabe5dff9aac86c5eae91002f53bbd87fa3e991253"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123539-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123539-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123539-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:35:55.986783",
+        "seconds": 16.0,
+        "serial_bytes": 3506,
+        "serial_sha256": "78ab8c04d8ceda2ddd86c8f21c1d20a2cb2b7e709cc65a766ff0d90764291aac"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 3506,
+          "lines_seen": 101,
+          "events_seen": 1,
+          "ignored_lines": 100,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123556-25564-0",
+      "dir": "target/runs/20261208-123556-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:35:56",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-m",
+          "256",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123556-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123556-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123556-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-m",
+          "256"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:36:41.912934",
+        "seconds": 45.9,
+        "serial_bytes": 8093,
+        "serial_sha256": "d38e550c28fbb50eb28f264629c61504c044750b380163aa3348bdf61522d00c"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8093,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123641-25564-0",
+      "dir": "target/runs/20261208-123641-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:36:41",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-m",
+          "5120",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123641-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123641-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123641-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-m",
+          "5120"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:37:21.494400",
+        "seconds": 39.6,
+        "serial_bytes": 8105,
+        "serial_sha256": "2f080086da3cf3704e68eb4bd60fac1e8ab201554dd0968657c664436a0f2d04"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8105,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123721-25564-0",
+      "dir": "target/runs/20261208-123721-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:37:21",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-machine",
+          "q35",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123721-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123721-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123721-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-machine",
+          "q35"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:37:59.677499",
+        "seconds": 38.2,
+        "serial_bytes": 7991,
+        "serial_sha256": "2bf964a09c8509ddc62fd95d5d33abac6b1b98e246df3f76e173dcd68fe63dab"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 7991,
+          "lines_seen": 263,
+          "events_seen": 7,
+          "ignored_lines": 256,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123759-25564-0",
+      "dir": "target/runs/20261208-123759-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:37:59",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-smp",
+          "4",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123759-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123759-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123759-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-smp",
+          "4"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:38:45.512075",
+        "seconds": 45.8,
+        "serial_bytes": 8553,
+        "serial_sha256": "7112360b13357e0374afb5bed7bc71a775838c603ee9929a30febc16c814da0b"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8553,
+          "lines_seen": 282,
+          "events_seen": 7,
+          "ignored_lines": 275,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123845-25564-0",
+      "dir": "target/runs/20261208-123845-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:38:45",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-cpu",
+          "max",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123845-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123845-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123845-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-cpu",
+          "max"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:39:29.583156",
+        "seconds": 44.1,
+        "serial_bytes": 8099,
+        "serial_sha256": "e5f8faac3b705778e72f7cbb6ccb102acf4aa81b55b22d908ce2fe62803cb29a"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8099,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-123929-25564-0",
+      "dir": "target/runs/20261208-123929-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:39:29",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-accel",
+          "whpx",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-123929-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-123929-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-123929-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-accel",
+          "whpx"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:40:01.395258",
+        "seconds": 31.8,
+        "serial_bytes": 8101,
+        "serial_sha256": "d54d4c197665597d3894a3da3e48f8c21b283063c54261b50604dfd68ac90004"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 8101,
+          "lines_seen": 264,
+          "events_seen": 7,
+          "ignored_lines": 257,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-124001-25564-0",
+      "dir": "target/runs/20261208-124001-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:40:01",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-vga",
+          "none",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-124001-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-124001-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-124001-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-vga",
+          "none"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:40:05.456739",
+        "seconds": 4.0,
+        "serial_bytes": 437,
+        "serial_sha256": "8d06d08f85175f4a0f6ee5a92618838a5667af55a9eec10802be6de4f73f5fd1"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 437,
+          "lines_seen": 8,
+          "events_seen": 1,
+          "ignored_lines": 7,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-124005-25564-0",
+      "dir": "target/runs/20261208-124005-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:40:05",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "test": {
+        "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\tools\\scripts\\test_jobs.HC",
+        "sha256": "ee343534341fb456dfdbf974dfd0db963050c1824f2e636e5afd9a8300bb9237"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-124005-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-124005-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-124005-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [],
+        "debug_exit": true
+      },
+      "timeout": 120,
+      "keys": null,
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-08T12:40:25.920840",
+        "seconds": 20.5,
+        "serial_bytes": 4419,
+        "serial_sha256": "9add12eaadf7913f09f3ce221d7cf8e6a3539a15c466dc9dc60ecaa65cc18465"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "test.start",
+            "message": "Test"
+          },
+          {
+            "version": 1,
+            "kind": "test",
+            "name": "Test",
+            "outcome": "pass"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.halt",
+            "message": "halt requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 4419,
+          "lines_seen": 152,
+          "events_seen": 3,
+          "ignored_lines": 149,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-124025-25564-0",
+      "dir": "target/runs/20261208-124025-25564-0",
+      "argv": [
+        "tools/scripts/test_kernel.py"
+      ],
+      "started": "2026-12-08T12:40:25",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": "",
+          "KERNEL_TRACE": null
+        },
+        "kernel_sha256": "8172e05c91ac7733f56e90623df04f8aa7fede7f0087041af729385a9267d0c3"
+      },
+      "image": {
+        "source": "cache",
+        "sha256": "053d116ca02fef5bf92937805951e35fed6ab0fc5ffe709af7f72091504e0640"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-accel",
+          "whpx",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-124025-25564-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-124025-25564-0/esp",
+          "-serial",
+          "file:target/runs/20261208-124025-25564-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-accel",
+          "whpx"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 150,
+      "keys": "\u0014\u0001Dbg;\n\u0001\u0001G;\n\u0001U0 Bad() {*(0x8000000000000000)(I64*)=1;}\nBad;\n\u0001\u0001Exit;\n\u0001\u0001\u0014\u0001I64 Sq(I64 x) {return x*x;}\nB(&Sq);\nRawPrint(0,\"sq=%d\\n\",Sq(3));\n\u0001\u0001S;\n\u0001\u0001G2;\n\u0001\u0001Reboot;\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": null,
+      "result": {
+        "qemu_exit": 0,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:41:31.667920",
+        "seconds": 65.7,
+        "serial_bytes": 9392,
+        "serial_sha256": "4cb723e483d2d99ef4af93c1f1ad38fdee8fab5530e36afd4b06202a827909b8"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "diagnostic",
+            "level": "info",
+            "code": "termination.reboot",
+            "message": "reboot requested"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 9392,
+          "lines_seen": 335,
+          "events_seen": 12,
+          "ignored_lines": 323,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    },
+    {
+      "id": "20261208-124137-31660-0",
+      "dir": "target/runs/20261208-124137-31660-0",
+      "argv": [
+        "target/g8-followup/tail.py"
+      ],
+      "started": "2026-12-08T12:41:37",
+      "source": {
+        "head": "75ecd652c8291645b37bddace463b399d6a4833d",
+        "branch": "backlog/g8-baseline-results-1",
+        "dirty": true,
+        "status": [
+          " M docs/G8-Baseline-Results.md"
+        ],
+        "diff_sha256": "c0881deb0a5107cba71f478bdb4e19041a5a0d9e35f7b00159241404cb874d30"
+      },
+      "toolchain": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": [
+          "rustc 1.100.1 (20ddd0171 2026-11-25)",
+          "binary: rustc",
+          "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+          "commit-date: 2026-11-25",
+          "host: x86_64-pc-windows-msvc",
+          "release: 1.100.1",
+          "LLVM version: 23.1.5"
+        ],
+        "qemu": [
+          "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+        ],
+        "python": "3.14.6",
+        "host": "Windows-11-10.0.26300-SP0"
+      },
+      "build": {
+        "command": [
+          "build",
+          "-p",
+          "kernel",
+          "--target",
+          "x86_64-unknown-uefi",
+          "--features",
+          "dev-guest-events"
+        ],
+        "profile": "debug",
+        "env": {
+          "KERNEL_FAULT": null,
+          "KERNEL_TRACE": "1"
+        },
+        "kernel_sha256": "e46eb3d919655b7c8fa9150af6ee7c1f99be4a9f099201e5f72e4f55c6d51487"
+      },
+      "image": {
+        "source": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-followup\\tail\\TempleOS.IMG",
+        "sha256": "d21b61a7f1cd8c82fa6eee6d75a3821ee2f24206cfaa86b6fc90426cf7339831"
+      },
+      "firmware": {
+        "code": "C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+        "code_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+        "vars_template": "C:/Program Files/qemu\\share/edk2-i386-vars.fd",
+        "vars_sha256": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+      },
+      "qemu": {
+        "args": [
+          "C:/Program Files/qemu\\qemu-system-x86_64",
+          "-m",
+          "2048",
+          "-accel",
+          "whpx",
+          "-m",
+          "1024",
+          "-smp",
+          "1",
+          "-drive",
+          "if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu\\share/edk2-x86_64-code.fd",
+          "-drive",
+          "if=pflash,format=raw,file=target/runs/20261208-124137-31660-0/ovmf-vars.fd",
+          "-drive",
+          "format=raw,file=fat:rw:target/runs/20261208-124137-31660-0/esp",
+          "-serial",
+          "file:target/runs/20261208-124137-31660-0/serial.log",
+          "-display",
+          "none",
+          "-monitor",
+          "stdio",
+          "-no-reboot",
+          "-device",
+          "isa-debug-exit,iobase=0xf4,iosize=0x04"
+        ],
+        "extra": [
+          "-accel",
+          "whpx",
+          "-m",
+          "1024",
+          "-smp",
+          "1"
+        ],
+        "debug_exit": true
+      },
+      "timeout": 1374,
+      "keys": "\u0014\u0001#include \"::/Tmp/G8AfterPCI.HC\";\n",
+      "ready": [
+        "prompt",
+        2
+      ],
+      "shot": null,
+      "shots": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-g8-baseline-pre-a1766202cff7866a\\target\\g8-followup\\tail\\shots",
+      "result": {
+        "qemu_exit": 4294967295,
+        "timed_out": false,
+        "keys_typed": true,
+        "ended": "2026-12-08T12:44:06.941345",
+        "seconds": 149.4,
+        "serial_bytes": 43909,
+        "serial_sha256": "766f63f306aa5f65082f89fe0a54f468562a57d24eaa43587f30d32376ec7ba1"
+      },
+      "guest_events": {
+        "schema": 1,
+        "serial_present": true,
+        "events": [
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          },
+          {
+            "version": 1,
+            "kind": "ready",
+            "stage": "prompt"
+          }
+        ],
+        "counters": {
+          "bytes_seen": 43909,
+          "lines_seen": 1698,
+          "events_seen": 4,
+          "ignored_lines": 1694,
+          "malformed_lines": 0,
+          "oversized_lines": 0,
+          "truncated_lines": 0
+        },
+        "limit": null,
+        "error": null
+      }
+    }
+  ],
+  "previous_baseline": "PR153 remains dated evidence at ec8b3f9, union155/16. This supplement adds observations without overwriting primary statuses.",
+  "qualification": "Strict counts are serial log rules, not proved regressions or visual acceptance. Screen-only compile errors can be missed. Fresh task omits Prof/HeapLog and PCIRep; same subsequent commands/guards, changed prior state.",
+  "reused": "Original chunk5/8ASM and WHPX ref52/diff45 at ec8b3f9 retained; no production changes through75ecd65. No repeat.",
+  "release": {
+    "utc": "2026-12-08T11:44:18.710076+00:00",
+    "lanes": "BOTH released",
+    "own_qemu": 0,
+    "own_cargo_rustc": 0,
+    "global_processes": [],
+    "no_further_vm_or_build": true,
+    "source_head": "75ecd652c8291645b37bddace463b399d6a4833d"
+  }
+}
