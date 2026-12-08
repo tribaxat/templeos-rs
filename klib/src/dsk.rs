@@ -171,14 +171,29 @@ pub unsafe fn blk_dev_init(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
         (*bd).flags |= (BDF_INITIALIZED | BDF_INIT_IN_PROGRESS) as u32;
         let ram = (*bd).r#type as i64 == BDT_RAM;
         if ram {
-            if (*bd).RAM_dsk.is_null() {
+            let fresh = (*bd).RAM_dsk.is_null();
+            if fresh {
                 (*bd).RAM_dsk = cx.amalloc((*bd).max_blk.wrapping_add(1) << BLK_SIZE_BITS)?;
                 (*bd).max_blk = (msize((*bd).RAM_dsk) >> BLK_SIZE_BITS) - 1;
             }
             (*dv).fs_type = FSt_REDSEA as u16;
+            let size = (*dv).size;
             (*dv).size = (*bd).max_blk + 1 - (*bd).drv_offset;
             if red_sea_validate(cx, (*bd).first_drv_let)? {
                 red_sea_init(cx, dv)?;
+            } else if !fresh
+                && (*bd).max_blk >= 0
+                && crate::gpt::claimed(core::slice::from_raw_parts(
+                    (*bd).RAM_dsk,
+                    BLK_SIZE as usize,
+                ))
+            {
+                // Not in the original: a GPT disk is mounted by `gpt_drvs_add` and never
+                // formatted as one drive here, even after HolyC code clears
+                // `BDF_INITIALIZED` (Adam/ABlkDev/DskPrt.HC:155).
+                (*dv).size = size;
+                (*bd).flags &= !(BDF_INIT_IN_PROGRESS as u32);
+                return Err(Throw::BlkDev);
             } else {
                 red_sea_fmt(cx, (*bd).first_drv_let, true)?;
             }
@@ -255,6 +270,56 @@ pub unsafe fn blk_write(
         }
     }
     Ok(true)
+}
+
+/// Mounts the RedSea partitions of a GPT device as drives, the way `BlkDevAdd` mounts MBR
+/// partitions (Kernel/BlkDev/DskAddDev.HC:88-101): letters from `bd->first_drv_let`, offset
+/// and size from the table, `RedSeaInit`. `drives` is what `blk::drives` found on this
+/// device. Unlike the RAM case of `BlkDevInit` (DskBlkDev.HC:45-50) nothing is ever
+/// formatted: a drive whose file system no longer fits its partition is not mounted. A
+/// read-only drive makes the device `BDF_READ_ONLY`.
+///
+/// shortcut: `BDF_READ_ONLY_OVERRIDE`, which HolyC code may set, still lifts that; a Rust
+/// table of devices below the HolyC flags must hold the degraded state once the device
+/// side table of docs/P7-Block-Readiness.md exists.
+pub unsafe fn gpt_drvs_add(
+    cx: &Ctx,
+    bd: *mut CBlkDev,
+    drives: &[crate::blk::Drive],
+) -> Result<i64, Throw> {
+    let mut res = 0;
+    // SAFETY: see the module; `bd` is checked and its drives are slots of `drvs`.
+    unsafe {
+        let bd = blk_dev_chk(bd)?;
+        // Initialised now, so `BlkDevInit` never takes its format path for this device.
+        (*bd).flags |= BDF_INITIALIZED as u32;
+        if drives.iter().any(|d| d.read_only) {
+            (*bd).flags |= BDF_READ_ONLY as u32;
+        }
+        for d in drives.iter().filter(|d| d.fs == crate::blk::Fs::RedSea) {
+            let end = d.offset.checked_add(d.size).ok_or(Throw::Drv)?;
+            if d.offset < 1 || end > (*bd).max_blk.wrapping_add(1) {
+                return Err(Throw::Drv);
+            }
+            let dv =
+                drv_make_free_slot(cx, drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?)?;
+            (*dv).bd = bd;
+            (*dv).drv_offset = d.offset;
+            (*dv).size = d.size;
+            (*dv).prt_num = i64::from(d.index);
+            (*dv).fs_type = FSt_REDSEA as u16;
+            (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+            // `RedSeaInit` bounds the file system by the device only; keep it in the partition.
+            if red_sea_init(cx, dv).is_err() || (*dv).size > d.size {
+                free((*dv).cur_fat_blk.cast());
+                (*dv).cur_fat_blk = null_mut();
+                (*dv).dv_signature = 0;
+                continue;
+            }
+            res += 1;
+        }
+    }
+    Ok(res)
 }
 
 /// `BlkDevNextFreeSlot` (DskBlkDev.HC:115).
