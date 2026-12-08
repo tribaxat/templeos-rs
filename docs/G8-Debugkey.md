@@ -146,6 +146,17 @@ py -I tools/scripts/test_debugkey.py --irq --staggered
 py -I tools/scripts/test_debugkey.py --irq --ref-only
 ```
 
+For port-side development tracing, set `$env:TOS_DEBUGKEY_TRACE='1'` before the
+paired `py -I tools/scripts/test_debugkey.py --irq` run. The runner adds
+`dev-debugkey-trace` to its existing `dev-guest-events` feature string and records
+the environment value and build command in `run.json`. Only the exact value `1`
+enables tracing; unset it for ordinary runs. The reference side and `first_d`
+oracle are unchanged. Trace capture can perturb timing, and a port-only trace
+cannot establish the reference's internal ordering. Equal outcomes, trace overflow
+or missing required trace sites make the admitted single trial inconclusive;
+do not retry it. The bounded validation below passed; the attribution trial was
+inconclusive because both machines returned the same character outcome.
+
 `--fifo` uses `tos_ref.run` with a generated, single-case prefix for each fresh VM.
 The direct tos_ref command runs the default pending case. No KbdHndlr export is
 added to the port. `--irq` calls the existing APIs and sends the reference HMP
@@ -171,6 +182,63 @@ records whether first_d matched, without requiring identical scheduling phases.
 Missing markers, compiler errors, driver failures or missing results fail the run.
 
 ## Results and validation
+
+### Opt-in trace trial
+
+The single admitted canonical paired trial on 2026-12-08 returned reference
+`first_d=1` and port `first_d=1`, with `next_calls=1` and `returned=1` on both.
+It is **inconclusive**, not proof of equivalence or an explanation of the earlier
+divergence. No retry was made. The reference was not instrumented.
+
+Evidence is in `target/g8/20261208T133407332738Z/`; the port run is
+`target/runs/20261208-143422-41476-0/`. Source was local HEAD
+`0a879c28fdd19a664b07c7a5bbb730ef8b772418` plus the trace/runner changes captured
+in that run's `source.diff`. The untracked trace module is published with this
+change. `run.json` records `TOS_DEBUGKEY_TRACE=1` and the build features
+`dev-guest-events,dev-debugkey-trace`. Kernel SHA256 is
+`9152e85ead1b55b97716679515a42bb4ff1793cdde6cca74d4910f06d03c4d3f`;
+serial SHA256 is
+`7890b3f6231713886a2f415ed622d52e36c4a927a4425818373d72ec55ca7578`.
+The port exited with code 0, no timeout, after 31.5 seconds.
+
+The trace contains 93 ordered records, all 12 site kinds, and `overflow=false`.
+It identifies this port run's route:
+
+- Sequences 390–395 decode Ctrl and Alt at task level before the D interrupt.
+- Sequences 396–397 consume D make (`20`) at IRQ level and select the interrupted
+  task `7BCBF028` as the breakpoint target, at RIP `776F8591`.
+- Sequences 398–399 reset task scan state from `C3800000C38` to zero, with one
+  raw FIFO byte pending. The IRQ state is retained.
+- Sequences 404–409 poll release bytes and then decode the pending D make with
+  cleared task modifiers, producing scan `802000008020`.
+- Sequence 417 creates the D-down message (`raw=64`, hexadecimal ASCII d).
+  After a zero-character Alt return at 422, sequences 424–425 read and return
+  that queued d. `KeyReturn target=0` means the first scan of that GetKey call;
+  the preceding GetKey call's polling created the message. This was not a
+  pre-reset queued d or a character obtained from D release.
+
+This is the measured `modifiers_decoded` route on the port. Trace capture masks
+interrupts briefly and can affect timing. Nothing here establishes which route
+the uninstrumented reference took or why earlier canonical trials differed.
+
+The admitted host/build bundle passed: three standalone ring tests, all 30
+`test_run_kernel.py` tests, `cargo fmt` followed by `cargo fmt --check`,
+`cargo clippy --all-targets`, kernel UEFI Clippy without features and with
+`--features dev-guest-events,dev-debugkey-trace`, the default workspace UEFI
+build, and kernel UEFI builds without features and with those features.
+Two Clippy static-pointer warnings were corrected before the final feature
+lint/build. Standalone ring tests warn about runtime-only unused fields; the
+runner suite reports an existing unclosed-file warning in `tos_suite.py`.
+The full cargo test suite and three broad VM gates were not rerun in this
+bounded grant; their historical results below remain separate.
+
+The trial used WHPX, `CARGO_BUILD_JOBS=4`, `TOS_RUNS_KEEP=1000000` and the
+exclusive CPU lease `templeos-issue17-trace-bundle-0b35-1`. The pre-run audit at
+13:34:07 UTC and post-run audit at 13:35:03 UTC found zero QEMU/cargo/rustc
+processes. The CPU lease and both VM lanes were released at
+2026-12-08 13:35:13 UTC. Issue #17 remains open.
+
+### Earlier evidence
 
 Keep the evidence strata separate:
 

@@ -69,6 +69,31 @@ class Fixture(unittest.TestCase):
         return d
 
 
+class BuildFeatures(Fixture):
+    def test_debugkey_trace_requires_exact_opt_in_and_is_recorded(self):
+        for value, features in ((None, 'dev-guest-events'), ('', 'dev-guest-events'),
+                                ('0', 'dev-guest-events'), ('true', 'dev-guest-events'),
+                                ('1', 'dev-guest-events,dev-debugkey-trace')):
+            with self.subTest(value=value):
+                env = {} if value is None else {'TOS_DEBUGKEY_TRACE': value}
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.object(run_kernel, 'source', return_value={}), \
+                     mock.patch.object(run_kernel, 'cargo', return_value='fake-cargo'), \
+                     mock.patch.object(run_kernel.subprocess, 'run', return_value=mock.Mock(returncode=1)) as build, \
+                     mock.patch.object(run_kernel.subprocess, 'Popen') as launch:
+                    with self.assertRaisesRegex(SystemExit, 'cargo build failed with 1'):
+                        run_kernel.run()
+                command = ['build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
+                           '--features', features]
+                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr)
+                launch.assert_not_called()
+                record = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))
+                self.assertEqual(record['build']['command'], command)
+                self.assertEqual(record['build']['env']['TOS_DEBUGKEY_TRACE'], value)
+                self.assertEqual(record['result']['failed_stage'], 'build')
+                shutil.rmtree(self.runs)
+
+
 class Retention(Fixture):
     def finished(self, name, ended):
         put(os.path.join(self.runs, name, 'run.json'), json.dumps({'result': {'ended': ended}}).encode())
