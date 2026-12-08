@@ -25,11 +25,11 @@ These boots of `test_kernel.py` ran on 2026-12-08 in the AD1 worktree, `backlog-
 Decisive lines:
 
 - In `-m 256`: `memory map: 107 entries, 151 MB usable, RAM ends at 0x10000000`. The last line is `file /Doc/EdPullDown.DD`, with no prompt and no panic.
-- In `-smp 4`: `memory map: 112 entries, 1943 MB usable, RAM ends at 0x80000000`, ending at the same `file /Doc/EdPullDown.DD` with no prompt. A 2048 MiB TCG machine therefore stalls at the same point as the 256 MiB one.
+- In `-smp 4`: `memory map: 112 entries, 1943 MB usable, RAM ends at 0x80000000`, ending at the same `file /Doc/EdPullDown.DD` with no prompt. A 2048 MiB TCG machine therefore stalls at the same point as the 256 MiB one. That run also has four CPUs, so it supports the attribution but is not a control for memory size alone.
 - In `-machine q35` (2048 MiB, TCG): one prompt before the timeout.
 - `-m 5120` under TCG passed in 41.9 s. The slowdown depends on where code and stacks fall in the heap ([TCG-Boot-Investigation.md](TCG-Boot-Investigation.md)), not on how small RAM is.
 
-The #15 worktree `backlog-g8-tcg-attempt--7bf29793c45acb55` also keeps `target/tcg/final-gates/kernel.log`. That is #15's full `test_kernel.py` on the fix, and it shows `ok   -m 256`.
+The #15 worktree `backlog-g8-tcg-attempt--7bf29793c45acb55` also keeps `target/tcg/final-gates/kernel.log`. That is #15's full `test_kernel.py` on the fix, and it shows `ok   -m 256`. Its retained low-memory record `target/runs/20261208-024705-29880-0` is dirty ba282b9 with the stack fix. Its `source.diff` reproduces eefab1f's `task.rs`, and that run passed the `-m 256` set-up in 51.9 s. It supports the attribution; it says nothing about the current head.
 
 ### B. Retained records of 01cbf21 (this branch on 0aa8f14)
 
@@ -200,11 +200,11 @@ env -u KERNEL_FAULT -u TOS_TEST_HC KERNEL_TRACE=1 py -I target/g8_gate.py "-m 25
 env -u KERNEL_FAULT -u TOS_TEST_HC KERNEL_TRACE=1 py -I target/g8_gate.py "" target/g8/default-tcg-trace-1.log > target/g8/default-tcg-trace-1.out 2>&1
 ```
 
-Only the plain runs decide pass or fail. A trace build logs more and runs slower, so its pass or fail under the 150-second bound is not a gate result; its lines are the evidence. On current main, `run_kernel.py` also keeps each boot in `target/runs/<id>/` (serial log, `run.json`, kernel map, image hash). Set `TOS_RUNS_KEEP=1000000`: the default of 20 pruned five of this issue's records once. In a worktree without `extracted/`, prefix the commands with `TOS_TREE=<main checkout>/extracted/TempleOS`. Never delete `target/g8/` files, run directories or scratch worktrees made for this issue.
+Only the plain runs decide pass or fail. A trace build logs more and runs slower, so its pass or fail under the 150-second bound is not a gate result; its lines are the evidence. On current main, `run_kernel.py` also keeps each boot in `target/runs/<id>/` (serial log, `run.json`, kernel map, image hash). Set `TOS_RUNS_KEEP=1000000`: the default of 20 pruned five of this issue's records once. In a worktree without `extracted/`, prefix the commands with `TOS_TREE=<main checkout>/extracted/TempleOS`. Never delete `target/g8/` files or run directories made for this issue.
 
-### Historical baseline
+### Historical baseline (optional, not part of acceptance)
 
-The baselines are 40e5748 (main after #12: the 9dfc812 slowdown, without the eefab1f stack fix) and 4267ed2 (main after #9, before 9dfc812). Their `run_kernel.py` differs from current main's:
+The retained 40e5748 records of "Evidence inventory" A are the historical baseline for this issue. What follows applies only to a further investigation outside acceptance, run in an existing checkout of the revision that the coordinator provides. It creates no worktree. The baselines are 40e5748 (main after #12: the 9dfc812 slowdown, without the eefab1f stack fix) and 4267ed2 (main after #9, before 9dfc812). Their `run_kernel.py` differs from current main's:
 
 - it has no `TOS_TREE`, so the checkout needs the reference tree at `extracted/TempleOS`;
 - it has no per-run directories and no `run.json`: each boot overwrites `target/serial.log`, so only the files that `g8_gate.py` writes keep a run;
@@ -286,24 +286,8 @@ mkdir -p vm && cp -n C:/Projects/TempleOS/vm/ref-base.img vm/    # read-only cop
 $PLAIN py -I tools/scripts/test_kernel_ref.py > target/g8/$H/gate-test_kernel_ref.out 2>&1
 ```
 
-The same exclusive window then reruns the historical baselines with retained logs. The scratch worktrees stay under `target/g8/hist/` and are not removed. Their runner overwrites `target/serial.log`, so each boot's log is copied and hashed at once:
-
-```sh
-for REV in 40e5748 4267ed2; do
-  B=target/g8/hist/$REV; git worktree add --detach $B $REV
-  mkdir -p $B/extracted $B/target/g8 && cp -r C:/Projects/TempleOS/extracted/TempleOS $B/extracted/ && cp target/g8_gate.py $B/
-  (cd $B && git rev-parse HEAD > target/g8/identity.txt && git status --porcelain >> target/g8/identity.txt
-   for spec in "m256-tcg-1|-m 256" "m256-tcg-2|-m 256" "default-tcg-1|" "smp4-tcg-1|-smp 4" "m256-whpx-1|-m 256 -accel whpx"; do
-     n=${spec%%|*}; q=${spec#*|}
-     $PLAIN -u TOS_TREE py -I g8_gate.py "$q" target/g8/$n.log > target/g8/$n.out 2>&1
-     cp target/serial.log target/g8/$n.serial.log
-   done
-   sha256sum target/g8/* target/x86_64-unknown-uefi/debug/kernel.efi target/esp/TempleOS.IMG "C:/Program Files/qemu/share/edk2-x86_64-code.fd" >> target/g8/identity.txt)
-done
-```
-
 ### What decides the outcome
 
-- **Fixed (no code change).** Bundles W and T pass on the rebased head, with no `OutMem` and with the code pool use at 256 MiB like that at 2048 MiB. In the historical rerun, 40e5748 stalls at both sizes under TCG and passes under WHPX, and 4267ed2 passes. The attribution then stands on retained evidence at the current target.
+- **Fixed (no code change).** Bundles W and T pass on the rebased head, with no `OutMem` and with the code pool use at 256 MiB like that at 2048 MiB. Together with the retained 40e5748 records of "Evidence inventory" A, which are the historical baseline, the TCG attribution then holds at the current target. No historical rerun is part of acceptance.
 - **Blocker.** A failure of the `-m 256` set-up on the rebased head that the 2048 MiB control does not show, or any `throw OutMem`. It is recorded here with its run id and decisive lines, and diagnosed from the trace runs before any change is made.
 - **Out of scope here.** The unrecorded WHPX failure of 2026-12-07 can only be followed up if it recurs in bundle W.
