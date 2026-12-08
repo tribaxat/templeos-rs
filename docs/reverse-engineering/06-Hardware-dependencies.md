@@ -42,6 +42,8 @@ TempleOS 5.03 is an x86-64 long-mode system that needs a BIOS-era PC around the 
 | 19 | CMOS clock at ports 0x70/0x71 | `Kernel/KDate.HC:145-170` | CMOS, with time read from UEFI as fallback |
 | 20 | Reset through port 0x92 and the CMOS shutdown byte | `KMain.HC:122-133` | ACPI reset register, then the i8042 reset command, then a triple fault; power-off through ACPI S5 (decision I38) |
 
+`Snd(I8 ona)` takes a piano-key number, not Hz; zero is a rest. It converts through `Ona2Freq`, clamps the PIT divisor and leaves the gate enabled until another call stops or changes the tone (`Kernel/KMisc.HC:179-204`). The [P7-audio host helpers](../P7-Audio-Host.md) accept converted Hz and generate bounded PCM (decision I39); they do not yet replace this behavior in the kernel.
+
 ## Storage
 
 | # | Assumption | Citation | Replacement |
