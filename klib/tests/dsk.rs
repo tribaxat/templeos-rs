@@ -1414,6 +1414,16 @@ fn gpt_bound_survives_free_slot() {
         let dv = rebuild_whole(&m, bd);
         assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
         assert!(disk == before);
+        // PR81-F4: with another free slot, the mount skips the bound one and takes that.
+        (*dv).dv_signature = 0;
+        drv_make_free_slot(&m.cx, b'B').unwrap();
+        assert_eq!(gpt_drvs_add(&m.cx, bd2, &ds), Ok(1));
+        let dv2 = let2drv(&m.cx, b'B').unwrap();
+        assert_eq!(((*dv2).bd, (*dv2).drv_offset), (bd2, START as i64));
+        assert_eq!(((*m.cx.bounds)[0].bd, (*m.cx.bounds)[1].bd), (bd, bd2));
+        let dv = rebuild_whole(&m, bd);
+        assert_eq!(blk_write(&m.cx, dv, b.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert!(disk == before);
     }
 
     // A degraded, read-only table: the rebuilt drive still cannot write.

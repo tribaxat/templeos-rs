@@ -370,15 +370,15 @@ pub unsafe fn gpt_drvs_add(
             if d.offset < 1 || end > (*bd).max_blk.wrapping_add(1) {
                 return Err(Throw::Drv);
             }
-            let dv =
-                drv_make_free_slot(cx, drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?)?;
-            let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;
-            // A freed slot may still hold another live device's bound; taking it would
-            // leave that device unbounded.
-            let old = (*cx.bounds)[i].bd;
-            if !old.is_null() && old != bd {
-                return Err(Throw::Drv);
+            // A free slot may still hold another live device's bound; taking it would leave
+            // that device unbounded, so the search goes on past it.
+            let mut l = drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?;
+            while !matches!((*cx.bounds).get((l - b'A') as usize), Some(b) if b.bd.is_null() || b.bd == bd)
+            {
+                l = drv_next_free_let(cx, l + 1)?;
             }
+            let dv = drv_make_free_slot(cx, l)?;
+            let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;
             (*dv).bd = bd;
             (*dv).drv_offset = d.offset;
             (*dv).size = d.size;
@@ -391,6 +391,11 @@ pub unsafe fn gpt_drvs_add(
                 end,
                 read_only: d.read_only,
             };
+            if res == 0 {
+                // `BlkDevInit`, which every block request runs, finds the device through
+                // its first letter; a skipped slot would leave that on another drive or none.
+                (*bd).first_drv_let = l;
+            }
             if red_sea_init(cx, dv).is_err() {
                 // The bound stays, so the device keeps refusing unbounded drives.
                 free((*dv).cur_fat_blk.cast());
