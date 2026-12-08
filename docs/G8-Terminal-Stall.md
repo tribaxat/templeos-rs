@@ -67,8 +67,9 @@ On the same head the fixture passed on the reference machine (4 cycles, and 4 wi
 
 ## Still open
 
-- **BattleLines.** See the next section.
-- LightTable and RevFile (chunks 2 and 4) were not rerun.
+- **GlblVars**: the Rust compiler accepts an unsized initialised global that 5.03 refuses, and running it corrupts the heap; a compiler matter, see its section at the end.
+- Suite chunks 2 and 4 were not rerun after the `Mem32DevInit` repair, and chunks 1, 3 and 5 not after the `BEqu` repair.
+- The TCG set-ups of `test_kernel.py` and `test_kernel_diff.py` under TCG need a window in which both VM lanes are free.
 
 ## BattleLines: what the saved evidence shows
 
@@ -117,7 +118,7 @@ One difference between the machines is recorded but not explained: the document 
 
 On 2026-12-08 the suite chunks 0, 2 and 4 ran on the repaired kernel: chunk 0 ran 26 of 26 (BattleLines passed), chunk 2 stopped at LightTable and chunk 4 at RevFile.
 
-`--rev` runs the loop of `Demo/RevFileDemo/Rev.HC` in the fixture's own task with a cap of 1000 passes. Each pass logs the entries left in the input document and in the output, the entries `EdLineDown` selected, the clipboard's size and the cursor line. On the reference machine the input shrinks by two entries a pass and the loop ends after 42 passes. On the Rust kernel the cursor moved down as on the reference, but nothing was selected (`sel=0 clip=0`), so `ClipCut` cut nothing and the loop never ended. After the loop, `--rev` also runs `DoRevFile` itself (`Misc/OSTestSuite.HC:1336`): it deletes `~/DemoPoemFwd.DD*`, starts a terminal, sends the same `#include`, `Type` and `Sleep(750)`, and ends the terminal with deadlines. That second part was added after the runs below and has not run yet.
+`--rev` runs the loop of `Demo/RevFileDemo/Rev.HC` in the fixture's own task with a cap of 1000 passes. Each pass logs the entries left in the input document and in the output, the entries `EdLineDown` selected, the clipboard's size and the cursor line. On the reference machine the input shrinks by two entries a pass and the loop ends after 42 passes. On the Rust kernel the cursor moved down as on the reference, but nothing was selected (`sel=0 clip=0`), so `ClipCut` cut nothing and the loop never ended. After the loop, `--rev` also runs `DoRevFile` itself (`Misc/OSTestSuite.HC:1336`): it deletes `~/DemoPoemFwd.DD*`, starts a terminal, sends the same `#include`, `Type` and `Sleep(750)`, and ends the terminal with deadlines. With it, `--rev` passed on both machines (Rust run 20261208-114235-28408-0): the loop ended after 42 passes and the terminal ran `Rev`, `Type` and exited within its deadlines.
 
 `EdLineDown` marks the selection with `BEqu(&doc_ce2->type,DOCEt_SEL,sc&SCF_SHIFT)` (`Adam/DolDoc/DocChar.HC:348`). `SCF_SHIFT` is bit 9, so the value is 0x200. The original `_BEQU` tests the whole argument (`TEST RDX,RDX`, `Kernel/KUtils.HC:95`). The generated wrapper of the Rust `BEqu` read it as `a(2) as u8 != 0`, the low byte, which is 0. A probe showed that the compiler passes `sc.u32[0]` the same way on both machines, so the compiler is not involved.
 
@@ -125,33 +126,25 @@ The repair is in `hcbindgen`: a `Bool` argument of an `_extern` assembler functi
 
 Validation of the repair, under `-accel whpx` on lane 1 while lane 2 ran #13: `cargo fmt --check`, both `cargo clippy` lines (no warnings), `cargo build --target x86_64-unknown-uefi`, `cargo test` (14 of 14 test binaries, with the new `bool_arguments_follow_the_callee` test and `kernel_exports_are_current`), `test_kernel_diff.py` (45 programs), `test_kernel_ref.py` (52 facts), the 40-cycle fixture and `--exe`. `test_kernel.py` ended with `kernel boot ok`. Its TCG set-ups overlapped with lane 2's VM, so they count as neither a pass nor a failure; they need a run while both lanes are free.
 
-## LightTable: still open
+## LightTable: `dev.mem32_head` was never set up
 
-`--light` runs `DoLightTable` (`Misc/OSTestSuite.HC:658`) step for step, with a deadline on every wait and a mark per step: the line drag, the spline clicks and right click, `'4'` and the flood-fill click, `'5'` and the test-ray drag, `Sleep(1500)` and `<ESC>`. The runs below used an earlier version that sent `'4'`, `<ENTER>` and `<ESC>` instead of the last steps; it passed on the reference machine. The corrected version has not run yet. On the Rust kernel, before and after the `BEqu` repair, the terminal compiles the game and then stays busy: `flags=400` (`TASKf_BREAK_LOCKED`, neither idle nor waiting), with the second line end of the text, meant for the `GetI64` question of the game, still queued. `TASKf_BREAK_LOCKED` is set by `BreakLock`, which `DocLock` calls (`Adam/DolDoc/DocNew.HC:9`), so the terminal is inside a document lock or waiting for one.
+`--light` runs `DoLightTable` (`Misc/OSTestSuite.HC:658`) step for step, with a deadline on every wait and a mark per step: the line drag, the spline clicks and right click, `'4'` and the flood-fill click, `'5'` and the test-ray drag, `Sleep(1500)` and `<ESC>`.
 
-Source analysis, not yet checked on a machine:
+On the Rust kernel the terminal compiled the game and then stayed busy: `flags=400` (`TASKf_BREAK_LOCKED`, neither idle nor waiting), with the second line end of the text, meant for the game's `GetI64` question, still queued. Before that question the game calls `MemBIOSRep` (`Adam/DevInfo.HC:172`), which walks `dev.mem32_head` from its `next` until it is back at the head. The original sets that list up in `Mem32DevInit` (`Kernel/Mem/MemPhysical.HC:30`, called from `KMain.HC:142`); the Rust kernel never did, so `next` was 0 and the walk started at address 0 and never ended.
 
-- **L1, `MemBIOSRep` walks an uninitialised list.** Before its `GetI64`, LightTable calls `MemBIOSRep` (`Adam/DevInfo.HC:172`). It walks `dev.mem32_head` from `dev.mem32_head.next` until it is back at the head. The original sets that list up in `Mem32DevInit` (`Kernel/Mem/MemPhysical.HC:31`): `QueInit` and one unused range at 0xE0000000, plus the E820 ranges. No Rust code initialises `dev.mem32_head` (no match for `mem32_head` under `kernel/src`), so its `next` is 0. The walk then starts at address 0, which is mapped, and follows whatever links lie there; with zeros it prints the same line for ever. That fits the evidence: the terminal is busy, `TASKf_BREAK_LOCKED` is set while it prints into its document, and the line end for `GetI64` is never read. The suite's own `MemBIOSRep` test (`Misc/OSTestSuite.HC:1691`) would stop the same way.
-- **L2, a document lock held by another task.** If L1 is wrong, the terminal waits in `DocLock` for a lock another task holds.
+Probe, 2026-12-08 under `-accel whpx`: `"mem32 next=%X head=%X\n",dev.mem32_head.next,&dev.mem32_head;MemBIOSRep;"done\n";`. The reference machine printed `next=FFF608`, the 32-bit device range `E0000000-EFFFFFFF`, its E801 and E820 reports, and `done`. The Rust kernel printed `next=0`; on its desktop `MemBIOSRep` never returned (`before` logged, `done` never, run 20261208-113724-420-0).
 
-Runs to decide, on one lane under `-accel whpx`:
+The repair is `mem::mem32_dev_init`, run at the end of `mem::init` once Adam's heap exists: `QueInit` of `dev.mem32_head` and one unused range of 256 MB at 0xE0000000, as the original starts. The original then adds the BIOS E820 ranges; this kernel has no E820 table (`MEM_E820` reads as empty), so there is nothing to add. After it, the desktop probe printed `done` (run 20261208-114019-35004-0), and `--light` passed on both machines with every mark (Rust run 20261208-114147-21980-0).
 
-1. A two-line program `MemBIOSRep;"done\n";` with `TOS_TEST_HC` on the Rust kernel, timeout 60 s. L1 predicts no `done`; on the reference machine (`tos_ref.py run`) `done` follows the report.
-2. If L1 holds, port `Mem32DevInit` without its E820 part (the Rust kernel has no E820 table, and `MEM_E820` reads as empty), run `--light` and `--ref --light`, and the suite chunk that holds `MemBIOSRep`.
-3. If not, build with `KERNEL_TRACE`, run `--light`, and sample the terminal's `rip` through the QEMU monitor (memory note `debugging-hung-kernel`).
+## GlblVars: heap corruption after a program 5.03 refuses
 
-## GlblVars: a fault in the window manager
+After the `BEqu` repair, suite chunk 4 reached GlblVars (`Demo/GlblVars.HC`). Its log shows `Task "Window Mgr"`, `Fault:0x0D General Protection`, `RIP:&DocWordWrapDel+0x00A5` and the debugger's prompt; the window manager stopped in the debugger and the chunk's time ran out. A run of #13's baseline (`ec8b3f9`, run 20261208-113410-41744-0 in that worktree) also took a general protection fault in Rust code, `kernel::api::dbg::fun_seg_find+0x40a`, with RAX `0x656d616e0000001e`, which holds the text `name`: the debugger's symbol lookup followed a hash entry whose link had been overwritten with text.
 
-After the `BEqu` repair, suite chunk 4 reached GlblVars (`Demo/GlblVars.HC`). The log shows `Task "Window Mgr"`, `Fault:0x0D General Protection`, `RIP:&DocWordWrapDel+0x00A5`, and the debugger's prompt. The window manager stopped in the debugger, so the chunk's time ran out. No earlier run reached this test, so there is no baseline.
+Runs of 2026-12-08 under `-accel whpx`, with `"glbl start\n";#include "::/Demo/GlblVars";"glbl done\n";`:
 
-`DocWordWrapDel` (`Adam/DolDoc/DocRecalc.HC:3`) joins neighbouring text entries of a document while the window manager redraws it, following `doc_e->next` and reading `tag` strings. A general protection fault there means a non-canonical pointer: an entry or a tag pointer that is corrupt, or an entry freed while the window manager walked the list.
+- Reference machine: `ERROR: Missing ';' at "{"` at `{10,"Name1"},`. 5.03 refuses the global `Test g1[]={...}` without a size, which CLAUDE.md lists among the original's own behaviour, and the rest of the file is not run.
+- Rust kernel with `TOS_TEST_HC` (no window manager, run 20261208-114537-36164-0): after `glbl start`, a page fault in `klib::mem::malloc+0x15c` (`MOV R8,[RCX]` with RCX `0x0000013300000031`), a free-list pointer that is no longer one.
 
-Hypotheses:
+So the Rust compiler accepts a program the original refuses, and running it corrupts the heap. The window manager's fault and the debugger's are later victims of the same corruption. The likely writer is the initialiser of `g1[]`: an array without a size, filled with three entries, written past the block allocated for it. That is a compiler matter, outside the terminal work of #14.
 
-- **G1, the program prints what the reference never prints.** On 5.03 the global `Test g1[]={...}` with no size fails to compile (CLAUDE.md lists it among the original's own behaviour), so the reference prints an error and goes on. If the Rust compiler accepts it, the program runs `D(g1,sizeof(g1))`, a hex dump with arbitrary bytes, and the document entries it makes may be what `DocWordWrapDel` trips on.
-- **G2, the `BEqu` repair changed document flags.** `LBEqu` is used on document flags (`DocLock`, `Refresh`). The values passed there are 0 or 1, which both wrappers read alike, so this is unlikely, but the run below rules it out.
-
-Runs to decide:
-
-1. `tos_ref.py run` with `#include "::/Demo/GlblVars";` on the reference machine: does it compile there?
-2. The same program on the Rust kernel with `TOS_TEST_HC` (raw mode, no window manager), and in a terminal on the desktop with `KERNEL_TRACE`, once on this branch and once on `main` without the `BEqu` repair. At the debugger prompt, `U(rip)` and the registers give the bad pointer.
+Next steps, for the owner of the compiler: a differential program with a sized and an unsized initialised global array of a class with a `U8 name[8]` member, compared on both machines; then make the unsized form either a compile error, as on 5.03, or size it from its initialiser without overflowing. Until then the suite's GlblVars test cannot pass on the Rust kernel.

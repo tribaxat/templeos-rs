@@ -6,8 +6,9 @@ use crate::{log, task};
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::{size_of, zeroed};
 use core::ptr::null_mut;
-use klib::hc::{CBlkPool, CHeapCtrl, CMemBlk, MEM_PAG_BITS};
+use klib::hc::{CBlkPool, CHeapCtrl, CMemBlk, CMemRange, MEM_PAG_BITS, MRT_UNUSED};
 use klib::mem as heap;
+use klib::que::{que_init, que_ins};
 use uefi::boot::MemoryType;
 use uefi::mem::memory_map::MemoryMap;
 use x86_64::instructions::interrupts::without_interrupts;
@@ -143,6 +144,7 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
             data_mb
         );
     }
+    mem32_dev_init(adam_heaps().1); // AMAlloc: Adam's data heap
     Ok(())
 }
 
@@ -159,6 +161,24 @@ pub fn log_use() {
             used >> 10,
             all >> 10
         );
+    }
+}
+
+/// `Mem32DevInit` (`Kernel/Mem/MemPhysical.HC:30`): the list of 32-bit device memory that
+/// `MemBIOSRep` walks (`Adam/DevInfo.HC:183`), with the one unused range the original
+/// starts with. The original then adds the BIOS E820 ranges; this kernel has no E820 table
+/// (`MEM_E820` reads as empty), so the loop over them adds nothing.
+fn mem32_dev_init(hc: *mut CHeapCtrl) {
+    let r: *mut CMemRange = calloc(size_of::<CMemRange>() as i64, hc).cast();
+    // SAFETY: runs once on the boot core before any task; `r` is a fresh zeroed range and
+    // `head` is the list head inside the `dev` global.
+    unsafe {
+        let head = &raw mut crate::cpu::DEV.mem32_head;
+        que_init(head);
+        (*r).r#type = MRT_UNUSED as u32;
+        (*r).base = 0xE000_0000 as *mut u8;
+        (*r).size = 0x1000_0000;
+        que_ins(r, head); // the list is empty: after the head is at its end
     }
 }
 
