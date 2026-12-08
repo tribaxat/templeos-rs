@@ -1,6 +1,6 @@
 # AD13 device: independent host slice
 
-This is preparation for [issue #53](https://github.com/AMisljenovic/templeos-rs/issues/53), not a working kernel NIC driver or completion of AD13. It introduces `klib::virtio_net`, a `no_std` + `alloc` module with no dependencies beyond the existing crate. It does not consume the unpublished PCI, scheduler, or installation contracts.
+This is preparation for [issue #53](https://github.com/AMisljenovic/templeos-rs/issues/53), not a working kernel NIC driver or completion of AD13. `klib::virtio_net` supplies packet/queue logic and copied PCI resource admission in `no_std` + `alloc`, with no new dependencies. It reuses the merged PCI helpers and does not consume unpublished DMA, scheduler, or installation APIs. The packet/queue slice merged in [PR90](https://github.com/AMisljenovic/templeos-rs/pull/90); the admission addition remains independent preparation.
 
 ## Device decision and evidence
 
@@ -12,7 +12,7 @@ Primary references checked on 2026-12-08:
 - [QEMU v11.1.0 virtio-net source](https://github.com/qemu/qemu/blob/v11.1.0/hw/net/virtio-net.c), `virtio_net_set_mrg_rx_bufs`, `virtio_net_device_realize`, `virtio_net_receive_rcu` and `virtio_net_flush_tx`. This implements modern headers and RX buffer counts, validates configured queue sizes starting at 256, and reports zero written bytes for TX completion. Modern guests may downsize queues.
 - [QEMU v11.1.0 virtio-pci source](https://github.com/qemu/qemu/blob/v11.1.0/hw/virtio/virtio-pci.c) supplies the explicit legacy/modern switches. [QEMU networking documentation](https://www.qemu.org/docs/master/system/devices/net.html) describes the unprivileged user backend.
 
-Read-only local checks, without starting a VM:
+Earlier device-selection evidence used these read-only local checks, without starting a VM. They are not rerun by the copied-admission slice:
 
 ```powershell
 & 'C:/Program Files/qemu/qemu-system-x86_64.exe' --version
@@ -47,18 +47,31 @@ At the maximum, two queues describe at most 512 packet buffers (781312 bytes). W
 
 On reset, stop both queues and all host readers before writing zero to device status. `begin_reset` stops this queue's host operations without clearing anything. `finish_reset` requires a fresh post-request zero status; nonzero status or generation exhaustion retains the ledger. Success invalidates old host epochs and returns offline. Rebuild/zero both DMA rings, renegotiate, reinstall queue addresses and reinitialize the device before `activate`. Queue identities must be unique across reconstruction. A timeout, an error, dropping a `Queue`, or changing an epoch does not prove DMA retirement. A bounded deadline and safe buffer quarantine on reset failure belong to kernel integration.
 
+## Copied modern PCI admission
+
+Inspection of merged main `f1f6fb0a491b9bb232261fceb7a28e1efae621b5` found packet/queue helpers in `klib/src/virtio_net.rs`, BAR/header decoding in `klib/src/pci.rs`, and owned runtime PCI access in `kernel/src/pci.rs`. There was no capability walker or virtio register-resource admission checker. `virtio_net::admission::admit` fills only that pure-data gap; it does not create an attach/activation API.
+
+The primary basis is [Virtio 1.2](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html), sections 4.1.2–4.1.4.6 and 5.1.4: identity, capability fields/order/extensions, register layouts, notification formula and network configuration. The checker selects the fixture's non-transitional `1AF4:1041` endpoint, independently of revision/subsystem IDs. Transitional IDs, I/O interfaces, PCI-config-window access and optional capabilities remain outside this fixture profile.
+
+Inputs are an exact 256-byte conventional configuration copy, six BAR probe words collected under the merged PCI contract, assembled feature pages 0/1, and two copied common-register byte arrays of at least 56 bytes, selected for queues 0 and 1. `pci::Header::decode` and `pci::decode_bars` retain their existing validation/error semantics; `virtio_net::features` selects only VERSION_1 and optional MAC. There is no second BAR decoder, live callback, pointer conversion or allocation driven by a capability length.
+
+The linked-list walk visits at most 48 aligned header positions, rejects loops/out-of-range links and overlapping capability records, and bounds every declared vendor capability to the copy. It checks generic headers only for non-vendor capabilities. Unknown types, reserved BAR selectors and unsupported interfaces cannot hide a later supported memory interface; the first supported instance wins. Capability extensions/padding are accepted. Malformed supported resource declarations fail closed rather than silently selecting a later duplicate.
+
+The four selected memory regions require common/notification/ISR/device extents of at least 56/2/1/6 bytes, with 4/2/1/4-byte offset alignment respectively. Only actual lower BAR indices returned by the shared decoder qualify. Offset, length and bus-address additions are checked in u64; large advertised extents are retained without allocating or mapping them. The notification multiplier may be zero or an even power of two. Per-queue products and access extents must fit the advertised notification region. When NOTIFICATION_DATA is offered, its stronger four-byte advertised constraints are checked, though that feature is never negotiated and the result describes 16-bit notifications.
+
+Both copied queues must be available, disabled, selected correctly and have power-of-two maxima; selected sizes are capped at the existing 256-entry bound. Queue-count, status and generation copies must agree. DRIVER_OK, FAILED and DEVICE_NEEDS_RESET snapshots are refused. These checks cannot authenticate a snapshot, prove takeover/quiescence or replace feature acceptance/readback. Firmware ownership, reset sequencing/deadlines, interrupt masking, CPU aperture/translation/cache policy, resource conflicts, mapping, DMA budget/ownership and service/process integration remain separate obligations. Only operational register extents should be mapped; an advertised `length` is not a mapping request. Plain returned metadata conveys no hardware authority.
+
 ## Validation and dependency checkpoint
 
-Focused host tests cover golden bytes, unsupported feature subsets, truncated structures, malformed descriptor flags/lengths/addresses, frame boundaries and padding, RX written-length isolation, full queues, out-of-order and duplicate completions, index jumps/wrap, stale/cross-queue epochs, failed-queue recovery, unacknowledged reset, generation exhaustion and deterministic mutation sweeps. All functions are safe Rust; no hardware I/O is used.
+The original 11 packet/queue tests cover golden bytes, malformed frames/descriptors/completions, queue bounds/index wrap and reset bookkeeping. Eight admission tests add copied-config/queue truncation, identity/revision, capability loop/overlap/extension/order, missing/upper-half/I/O BARs, alignment/minimum/exact-end extents, notification multiplier zero and widening beyond u32, queue consistency and 4096 deterministic mutations. All functions are safe Rust; no hardware I/O is used.
 
-Validation on 2026-12-08 (Cargo invoked from `%USERPROFILE%/.cargo/bin`):
+Validation on 2026-12-08, after rebasing onto main `a4efa90da522261e3463affef41ab3e40e06beef` (Cargo invoked from `%USERPROFILE%/.cargo/bin`):
 
 | Command | Result |
 |---|---|
-| `cargo test -p klib virtio_net` | Passed all 11 new tests, including 4096 deterministic mutation iterations and 65538 submit/complete cycles across index wrap. |
-| `cargo test -p klib` | Exit 0; 153 unit tests and 9 integration tests reported successful. Two source-dependent integration bodies return early because local reference assets are absent. |
-| `cargo test` | Exit 0 on the initial base; the full suite rerun below covers the final base. |
-| `cargo test -- --show-output` | Exit 0 on final base `e15d80bd35e092bc9a816e22068f6789190680ae`; 202 tests reported successful, including nine early returns with captured missing-asset messages. |
+| `cargo test -p klib virtio_net` | Passed all 19 tests, including the eight admission tests and original 65538-cycle queue wrap test. |
+| `cargo test -p klib` | Exit 0; 205 unit tests, 6 AP host integration tests and 9 disk integration tests reported successful. Two disk bodies self-skip missing reference assets. |
+| `cargo test -- --show-output` | Exit 0; 260 tests reported successful, including nine self-skipping bodies whose captured missing-asset messages were checked. |
 | `cargo fmt --check` | Passed. |
 | `cargo clippy --all-targets` | Passed without warnings. |
 | `cargo build --target x86_64-unknown-uefi` | Passed for the default workspace members, including the new `no_std` module. |
@@ -67,8 +80,8 @@ Validation on 2026-12-08 (Cargo invoked from `%USERPROFILE%/.cargo/bin`):
 
 The checkout lacks `extracted/TempleOS` and the ISO. Existing tests skip the three binding/export reference bodies, one source-backed assembler body, two corpus bodies, the differential body, and two disk-source bodies. The new network tests all execute and require no reference assets. No assets were created or modified. None of these host gates substitutes for DMA, VM or process-isolation validation.
 
-Manual code and scope review checked untrusted lengths/indices, failure atomicity, reset retention and publication responsibilities against USB/AHCI patterns and the specification. Simplification review retained one device, one contiguous descriptor per packet and no kernel-facing trait. The named `code-review` and `simplify` skills are not installed in this session; no delegate was started. The security-review trigger (unsafe, disk/firmware parser or JIT changes) does not apply, and the whole-repository audit is deferred because this is an independent slice rather than a finished phase. The coordinator's opposite-provider exact-head review remains pending.
+Manual code/scope and security review checked the copied PCI parser's byte/slice bounds, traversal termination, BAR provenance, arithmetic, snapshot consistency and lack of activation authority. Simplification review retained one checker reusing shared decoders and no kernel-facing trait. The named `code-review`, `security-review` and `simplify` skills are not installed in this session; the equivalent targeted reviews were performed directly, with no delegate. A whole-repository audit is deferred because this is an independent slice rather than a finished phase. The coordinator's opposite-provider exact-head review of this addition remains pending; PR90's merged review is not evidence for the new code.
 
-**Dependency-wait:** kernel PCI/DMA integration is gated by the #23 PCI contract merge, #39 (AD6-sched) and #43 (AD8-install). PR #89 merged during this slice; the final branch is rebased onto main `e15d80bd35e092bc9a816e22068f6789190680ae` and all gates were rerun there. This satisfies the shared host PCI-helper merge checkpoint, not #23 runtime PCI/DMA acceptance. #39 and #43 remain open. Do not infer their API from this module. After prerequisite outcomes integrate, update the branch/base, adapt to accepted contracts, and validate bounded TX/RX in the fixture, queue exhaustion, malformed completions, whole-device reset/reconnect and isolation of unrelated processes. #53 stays open; this PR uses `Refs #53`. No VM boot, kernel/export/Cargo edit, or original-source modification occurs in this slice.
+**Dependency-wait:** the #23 host PCI contract/runtime and staged Command operations are merged in PR89/PR92/PR100. Runtime DMA work (PR111), #39 (AD6-sched), #43 (AD8-install) and the shared VM lease remain gated. Do not infer their APIs from this checker. After prerequisite outcomes integrate, update the branch/base and adapt to the accepted contracts, then validate actual VM send/receive, queue exhaustion, reset recovery and isolation of unrelated processes. #53 stays open; this PR uses `Refs #53`. No QEMU/network/VM, hardware access, kernel/root-lib/PCI/Cargo/shared-plan/harness edit, or original-source modification occurs in this admission slice.
 
 The coordinator must record the device choice in section 10 of `docs/RustPort-Plan.md` and the relevant decision/layout notes in `CLAUDE.md`; record the partial host coverage and dependency checkpoint in the implementation/AD13 plans, keeping the transport and AD13 incomplete. Update README contents only if its existing module listing requires it. These shared-doc edits are deliberately left to the coordinator under this slice's ownership restrictions.

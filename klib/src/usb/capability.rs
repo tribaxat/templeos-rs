@@ -25,6 +25,7 @@ pub struct Registers {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    bar_size: u64,
     version: u16,
     max_slots: u8,
     max_interrupters: u16,
@@ -121,17 +122,9 @@ impl Capabilities {
             }
         }
         let extended = u64::from(hcc1 >> 16) * 4;
-        let first_extended = if extended == 0 {
-            None
-        } else {
-            let header = span(extended, 4, bar)?;
-            // Extended capabilities may lie in CAPLENGTH's non-fixed portion.
-            if extended < 0x20 || regions[1..].iter().any(|region| overlaps(&header, region)) {
-                return Err(Error::Invalid);
-            }
-            Some(extended)
-        };
-        Ok(Self {
+        let first_extended = (extended != 0).then_some(extended);
+        let caps = Self {
+            bar_size: bar.size,
             version,
             max_slots,
             max_interrupters,
@@ -151,7 +144,11 @@ impl Capabilities {
                 doorbells,
                 first_extended,
             },
-        })
+        };
+        if let Some(offset) = first_extended {
+            caps.extended_range(offset, 4)?;
+        }
+        Ok(caps)
     }
 
     pub fn version(&self) -> u16 {
@@ -177,6 +174,23 @@ impl Capabilities {
     }
     pub fn registers(&self) -> &Registers {
         &self.registers
+    }
+
+    /// Shared first-header/full-record envelope check for copied extended data.
+    pub(super) fn extended_range(&self, offset: u64, bytes: u64) -> Result<Range<u64>, Error> {
+        let end = offset.checked_add(bytes).ok_or(Error::Invalid)?;
+        let range = offset..end;
+        let r = &self.registers;
+        if offset < 0x20
+            || offset & 3 != 0
+            || end > self.bar_size
+            || [&r.operational, &r.ports, &r.runtime, &r.doorbells]
+                .iter()
+                .any(|r| overlaps(&range, r))
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(range)
     }
 
     /// Called only after a separately acquired Operational.PAGESIZE snapshot.
