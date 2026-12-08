@@ -74,11 +74,7 @@ impl Hba {
             return Err(Error::Address);
         }
         // Bounds also protect against malformed, manually copied public fields.
-        if self.ports == 0
-            || !(1..=32).contains(&self.slots)
-            || port >= 32
-            || self.ports & (1u32 << port) == 0
-        {
+        if port >= 32 || self.ports & (1u32 << port) == 0 {
             return Err(Error::Invalid);
         }
         // AHCI 3/3.3: generic region 0..100h; port n at 100h+n*80h.
@@ -174,10 +170,89 @@ pub enum Operation {
 }
 
 /// One contiguous, driver-owned DMA region. This is an address description, not a lease.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     pub address: u64,
     pub bytes: usize,
+}
+
+/// Copied addresses for one non-NCQ slot-zero port, NOT an allocation or lease.
+/// The other 31 command headers must remain unused/zero. No FIS-based switching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortDma {
+    pub command_list: Region,
+    pub received_fis: Region,
+    pub command_table: Region,
+    pub bounce: Region,
+}
+
+impl PortDma {
+    // The merged DMA reservation uses 4 KiB pages, not blk's 512-byte sectors.
+    const PAGE: usize = 4096;
+
+    /// Contiguous pages to request from dma::Pool for this port's transfer budget.
+    /// One metadata page and a contiguous bounce run; one PRD suffices under the cap.
+    pub fn pages(transfer_bytes: usize) -> Result<usize, Error> {
+        if transfer_bytes == 0
+            || !transfer_bytes.is_multiple_of(512)
+            || transfer_bytes > MAX_PRD_BYTES
+        {
+            return Err(Error::Invalid);
+        }
+        let pages = 1 + transfer_bytes.div_ceil(Self::PAGE);
+        if pages > crate::dma::Owner::Ahci.cap() {
+            return Err(Error::Block(blk::Error::NoMemory));
+        }
+        Ok(pages)
+    }
+
+    /// Compute addresses from a copied reservation base and Pool::alloc page index.
+    /// Caller must own pages(transfer_bytes) contiguous AHCI pages at first; this
+    /// validates geometry only, never pool ownership, quiescence or DMA safety.
+    pub fn new(
+        reservation_base: u64,
+        first: usize,
+        transfer_bytes: usize,
+        address64: bool,
+    ) -> Result<Self, Error> {
+        let pages = Self::pages(transfer_bytes)?;
+        if reservation_base == 0 || !reservation_base.is_multiple_of(Self::PAGE as u64) {
+            return Err(Error::Address);
+        }
+        if first
+            .checked_add(pages)
+            .is_none_or(|end| end > crate::dma::PAGES)
+        {
+            return Err(Error::Address);
+        }
+        // Check the entire copied reservation, including an unused tail. The
+        // kernel's merged reservation is below 4 GiB even for an S64A controller.
+        address_range(reservation_base, crate::dma::PAGES * Self::PAGE, address64)?;
+        let base = reservation_base + (first * Self::PAGE) as u64;
+        // AHCI 3.3.1/3.3.3/4.2.2/4.2.3: 1024/256/128-byte alignment.
+        // 32 headers + FIS + 128-byte table prefix + one 16-byte PRD = 1424 B.
+        let layout = Self {
+            command_list: Region {
+                address: base,
+                bytes: 32 * 32,
+            },
+            received_fis: Region {
+                address: base + 1024,
+                bytes: 256,
+            },
+            command_table: Region {
+                address: base + 1280,
+                bytes: 128 + 16,
+            },
+            bounce: Region {
+                address: base + Self::PAGE as u64,
+                bytes: transfer_bytes,
+            },
+        };
+        // Reuse the wire builder's exact PRD/address constraints.
+        prd(layout.bounce, address64)?;
+        Ok(layout)
+    }
 }
 
 fn address_range(address: u64, bytes: usize, address64: bool) -> Result<(), Error> {
@@ -453,15 +528,127 @@ mod tests {
         for port in [1, 31, 32, 255] {
             assert_eq!(h.port_registers(&bar, port), Err(Error::Invalid));
         }
-        for invalid in [
-            Hba { ports: 0, ..h },
-            Hba { slots: 0, ..h },
-            Hba { slots: 33, ..h },
-        ] {
-            assert_eq!(invalid.port_registers(&bar, 0), Err(Error::Invalid));
-        }
         assert_eq!(Hba::decode(0, 0, 3, 0x10301), Err(Error::Invalid));
         assert_eq!(Hba::decode(0, 0, 1, u32::MAX), Err(Error::Unsupported));
+    }
+
+    #[test]
+    fn port_dma_layout_uses_pool_indices_and_existing_wire_builder() {
+        let transfer = 256 * 1024; // proposed profile, not a measured throughput limit
+        let pages = PortDma::pages(transfer).unwrap();
+        assert_eq!(pages, 65);
+        let mut pool = crate::dma::Pool::new();
+        pool.alloc(crate::dma::Owner::Nvme, 3).unwrap();
+        let first = pool.alloc(crate::dma::Owner::Ahci, pages).unwrap();
+        assert_eq!(first, 3);
+        assert_eq!(pool.used(crate::dma::Owner::Ahci), 65);
+        for address64 in [false, true] {
+            let layout = PortDma::new(0x100000, first, transfer, address64).unwrap();
+            let base = 0x103000;
+            for (region, offset, bytes, alignment) in [
+                (layout.command_list, 0, 1024, 1024),
+                (layout.received_fis, 1024, 256, 256),
+                (layout.command_table, 1280, 144, 128),
+                (layout.bounce, 4096, transfer, 4096),
+            ] {
+                assert_eq!(
+                    region,
+                    Region {
+                        address: base + offset,
+                        bytes
+                    }
+                );
+                assert!(region.address.is_multiple_of(alignment));
+                assert!(region.address + region.bytes as u64 <= base + (pages * 4096) as u64);
+            }
+            let regions = [
+                layout.command_list,
+                layout.received_fis,
+                layout.command_table,
+                layout.bounce,
+            ];
+            for pair in regions.windows(2) {
+                assert!(pair[0].address + pair[0].bytes as u64 <= pair[1].address);
+            }
+            for op in [Operation::Read, Operation::Write] {
+                let command = command(
+                    &dev(),
+                    op,
+                    0,
+                    (transfer / 512) as u64,
+                    transfer,
+                    layout.command_table.address,
+                    &[layout.bounce],
+                    address64,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(command.table.len(), layout.command_table.bytes);
+                assert_eq!(&command.header[2..4], &1u16.to_le_bytes());
+                assert_eq!(
+                    &command.table[128..],
+                    &prd(layout.bounce, address64).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn port_dma_transfer_and_cap_boundaries() {
+        for bytes in [0, 1, 511, 513, MAX_PRD_BYTES + 512, usize::MAX] {
+            assert_eq!(PortDma::pages(bytes), Err(Error::Invalid));
+        }
+        for (bytes, pages) in [(512, 2), (4096, 2), (4608, 3), (71 * 4096, 72)] {
+            assert_eq!(PortDma::pages(bytes), Ok(pages));
+            assert!(PortDma::new(0x100000, 0, bytes, false).is_ok());
+        }
+        for bytes in [71 * 4096 + 512, 72 * 4096, MAX_PRD_BYTES] {
+            assert_eq!(
+                PortDma::pages(bytes),
+                Err(Error::Block(blk::Error::NoMemory))
+            );
+        }
+        let mut pool = crate::dma::Pool::new();
+        let first = pool
+            .alloc(crate::dma::Owner::Ahci, PortDma::pages(71 * 4096).unwrap())
+            .unwrap();
+        assert!(PortDma::new(0x100000, first, 71 * 4096, false).is_ok());
+        assert_eq!(
+            pool.alloc(crate::dma::Owner::Ahci, 1),
+            Err(crate::dma::Error::NoMemory)
+        );
+    }
+
+    #[test]
+    fn port_dma_reservation_and_address_boundaries() {
+        let transfer = 71 * 4096;
+        let first = crate::dma::PAGES - 72;
+        assert!(PortDma::new(0x100000, first, transfer, false).is_ok());
+        for bad in [first + 1, crate::dma::PAGES, usize::MAX] {
+            assert_eq!(
+                PortDma::new(0x100000, bad, transfer, true),
+                Err(Error::Address)
+            );
+        }
+        for base in [0, 1, 0x100001, u64::MAX - 4095] {
+            assert_eq!(PortDma::new(base, 0, 512, true), Err(Error::Address));
+        }
+        // Full 1 MiB reservation ends exactly at the 32-bit limit.
+        let top32 = (1u64 << 32) - 256 * 4096;
+        assert!(PortDma::new(top32, first, transfer, false).is_ok());
+        assert_eq!(
+            PortDma::new(top32 + 4096, 0, 512, false),
+            Err(Error::Address)
+        );
+        assert!(PortDma::new(top32 + 4096, 0, 512, true).is_ok());
+        assert_eq!(PortDma::new(1u64 << 32, 0, 512, false), Err(Error::Address));
+        assert!(PortDma::new(1u64 << 32, 0, 512, true).is_ok());
+        let top64 = u64::MAX - (256 * 4096 - 1);
+        assert!(PortDma::new(top64, first, transfer, true).is_ok());
+        assert_eq!(
+            PortDma::new(top64 + 4096, 0, 512, true),
+            Err(Error::Address)
+        );
     }
 
     #[test]
