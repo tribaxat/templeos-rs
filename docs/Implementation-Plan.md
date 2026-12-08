@@ -131,6 +131,7 @@ The working order, the design and the open questions are in [Track-G-Tools.md](T
 - [x] 5.6 Breakpoints and single step: `BptS`, `BptR`, `BptFind`, `B`, `B2`, `S`, the scheduler's breakpoint patching, `<CTRL-ALT-d>` (G6).
 - [x] 5.7 `Cmp` as a compile check without `.BIN` files, and `Load` with `LDF_JUST_LOAD` returning NULL (decision I30, G7). `test_jobs.HC` checks the error counts against the reference machine.
 - [ ] 5.8 The profiler call in the timer interrupt (done), and the rest of the suite until every test runs to its end (G8). What is left is in [Phase-5-Remaining.md](Phase-5-Remaining.md).
+- [x] G8-tcg (#15): isolate initial and grown task stacks from JIT code pages; restore the unchanged q35 boot gate and retain debugger/profiler checks. [Measurements and validation limits](TCG-Boot-Investigation.md). The full-suite work in 5.8 remains open.
 
 Done when: `test_kernel_suite.py` reports every test as run or skipped on one core, Titanium aside, and `Demo/Asm/*` run.
 

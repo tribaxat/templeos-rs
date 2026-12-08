@@ -80,6 +80,33 @@ I64 cc_ok=Cmp("CcOk.HC"),cc_bad=Cmp("CcBad.HC");
 "cmp:%d %d\n",cc_ok,cc_bad;
 "load:%d\n",Load("CcOk",LDF_JUST_LOAD);
 //Step 5.2: names the suite needed; the reference machine prints the same lines.
+//UEFI port: initial and grown stacks must own whole 4 KiB pages, apart from JIT code.
+I64 StkPages()
+{
+  CTaskStk *s=Fs->stk;
+  return !(s(I64)&4095) && !(((&s->stk_base)(I64)+s->stk_size)&4095)
+    && s->stk_size>=4096-sizeof(CTaskStk);
+}
+"stackpages:%d %d\n",StkPages,CallStkGrow(0x100000,0x4000,&StkPages);
+I64 bad_stk_sizes[2]={-1,0x7FFFFFFFFFFFFFFF},bad_stk_i,bad_stk_count=0;
+for (bad_stk_i=0;bad_stk_i<2;bad_stk_i++) {
+  try CallStkGrow(0x100000,bad_stk_sizes[bad_stk_i],&StkPages);
+  catch {
+    if (Fs->except_ch=='OutMem') bad_stk_count++;
+    Fs->catch_except=TRUE;
+  }
+}
+"stackbounds:%d\n",bad_stk_count;
+I64 prof_hits=0;
+U0 ProfProbe(CTask *task)
+{
+  if (task==Fs) prof_hits++;
+}
+U8 *old_prof=Gs->profiler_timer_irq;
+Gs->profiler_timer_irq=&ProfProbe;
+Sleep(30);
+Gs->profiler_timer_irq=old_prof;
+"profiler:%d\n",prof_hits>0;
 I64 a[4];
 MemSetI64(a,0x1122334455667788,4);
 "memset:%X %X\n",a[0],a[3];

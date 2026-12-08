@@ -88,6 +88,8 @@ Default task stack is 256 KB (`KernelA.HH:2840-2843`). `CallStkGrow` adds stack 
 
 ## Tasks
 
+`TaskStkNew` (`Kernel/KTask.HC:100-106`) stores the usable allocation size after the `CTaskStk` record in `stk_size`; `CallStkGrow` starts at `stk_base + stk_size` (`:133`). The allocator's pages are 512-byte blocks (`Kernel/KernelA.HH`, `MEM_PAG_BITS=9`; `Kernel/Mem/MemPag.HC:1-75`), not hardware pages. In the UEFI port, initial and grown stack spans are isolated on 4 KiB boundaries (decision I37), because sharing a page with JIT code caused TCG to treat stack writes as self-modifying code. The aligned allocation is freed through the existing negative-offset header (`MAllocFree.HC:257-261,423-444`); `stk_size` is not used to free it.
+
 - `CTask` (`KernelA.HH:3271-3353`) holds a self pointer reached through FS, the two heaps, saved registers, a per-task symbol hash table, a job control (`srv_ctrl`), the exception chain, breakpoints and window fields.
 - **Scheduling is cooperative.** Each core has its own round-robin ring and tasks switch by calling `Yield` (`Kernel/Sched.HC:1-36`).
   - A task is skipped while it waits for a message, is suspended, or has not reached its `wake_jiffy` (`:176-189`).

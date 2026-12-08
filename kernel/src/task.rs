@@ -534,12 +534,27 @@ pub unsafe fn call(addr: u64, args: &[i64]) -> i64 {
 /// `TaskStkNew` (`KTask.HC:100`): a stack record of at least `size` bytes in `heap`.
 fn stk_new(size: i64, heap: *mut CHeapCtrl) -> *mut CTaskStk {
     let base = offset_of!(CTaskStk, stk_base) as i64;
-    let stk = mem::malloc(size + base, heap) as *mut CTaskStk;
-    // SAFETY: a fresh block of at least `base` bytes.
+    // The heap uses 512-byte blocks. Neither stack edge may share a 4 KiB page
+    // with JIT code: TCG treats stack writes there as self-modifying code.
+    const PAGE: i64 = 4096;
+    if !(0..=i64::MAX - base - 2 * PAGE).contains(&size) {
+        throw(u64::from_le_bytes(*b"OutMem\0\0"));
+    }
+    let reserved = (size + base + PAGE - 1) & !(PAGE - 1);
+    // Inline MAllocAligned's offset header (MAllocFree.HC:423-432): its extra Rust
+    // call frames exhaust the 0x800-byte growth threshold used by StkGrow.
+    let raw = mem::malloc(reserved + PAGE + 7, heap);
+    let stk = ((raw as usize + PAGE as usize + 7) & !(PAGE as usize - 1)) as *mut CTaskStk;
+    // SAFETY: [stk-8, stk+reserved) lies in the allocation. The negative offset
+    // lets Free recover `raw`; the stack itself owns whole hardware pages. MSize
+    // counts from `raw`, so it cannot size the aligned span.
     unsafe {
+        stk.cast::<i64>()
+            .sub(1)
+            .write_unaligned(raw as i64 - stk as i64);
         (*stk).next_stk = null_mut();
         (*stk).stk_ptr = 0;
-        (*stk).stk_size = mem::msize(stk.cast()) - base;
+        (*stk).stk_size = reserved - base;
     }
     stk
 }

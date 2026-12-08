@@ -13,11 +13,11 @@ The last full run of `py -I tools/scripts/test_kernel_suite.py` (2026-12-07, bef
 
 Then work through what the new run still reports, until every test runs or is skipped on one core, Titanium aside (decision I31), and look through its screens beside a `tos_suite.py` run.
 
-## 2. Open problems
+## 2. Open problems and recent fixes
 
 - **Stall in a new terminal.** Several tests stall in the same way: the terminal that `User("#include ...")` starts prints its prompt, and the text sent to it never compiles (ZoneOut, LightTable, RevFile on 2026-12-07; Lines, LightTable and CommonAncestor in the 5.1 run; once at Primes). It is intermittent: a chunk that stalls once runs to its end another time, and 60 calls of `User` with text in a row, each followed by `DeathWait`, all ran. The cause is not known. Start from `job::task_text` and the input filter task, and compare with `XTalk` (`Kernel/Job.HC`), which the original `User` uses.
-- **Slow boot under plain TCG.** With `-machine q35` and no accelerator, the working tree of 2026-12-07 did not reach a terminal prompt within 150 seconds, while the same boot of `main` (commit 4267ed2) did; it does reach the prompt within 400 seconds. Under `-accel whpx` the boot is as fast as before. The `-machine q35` set-up of `test_kernel.py` therefore fails. Moving `MemCpy` and `MemSet` back to Rust's copy for non-null addresses did not help. Suspects not yet measured: the line tables (a marker and label per statement, a table per function), the breakpoint loops in the context switch, the profiler test in the timer interrupt. Measure with `target/_time.py`-style milestones (time to `compiler ready`, to the first `file /Adam/`, to `prompt`) on `main` and on each change.
-- **`-m 256`.** The `-m 256` set-up of `test_kernel.py` also fails on `main`; not investigated.
+- **TCG boot regression fixed (#15).** Compiler allocation changes in 9dfc812 placed JIT code on a window-manager stack's boundary pages. The heap uses 512-byte blocks; stacks now reserve whole, aligned 4 KiB pages. The unchanged q35 150-second gate passes, including terminal input and reboot, with debugger, profiler and line tables retained. See [TCG-Boot-Investigation.md](TCG-Boot-Investigation.md) for historical/main timings, isolation experiments, memory cost and validation limits.
+- **`-m 256` history.** This set-up failed on main in the 2026-12-07 runs. It passes in the #15 stack-isolation boot matrix, despite the larger aligned backing allocations. No separate 256 MiB bug fix is claimed.
 - **`<CTRL-ALT-d>` leaves its `d`.** In the debugger entered with `<CTRL-ALT-d>` the letter reaches the command line. `Dbg2` clears `kbd.scan_code` (`KDbg.HC:551`); check on the reference machine whether the original shows the same.
 
 ## 3. Close the phase (G9)
