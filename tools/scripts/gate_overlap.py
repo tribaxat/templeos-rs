@@ -18,8 +18,8 @@ Ungated files are the ones no kernel gate reads: docs/, *.md, .github/ and tools
 With --gates it prints the commands to run before the pull request. Every boot of test_kernel.py compiles
 Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
 host tests are left out when holyc, klib and hcbindgen are untouched. Nothing boots for a change to ungated
-files, to a script the kernel gates do not import, or to a test script alone; a changed test script is listed
-to be run itself.
+files, to a crate's tests/ directory, to a script the kernel gates do not import, or to a test script alone; a
+changed test script is listed to be run itself.
 """
 import json
 import subprocess
@@ -44,7 +44,8 @@ def gates(paths):
     """The commands whose result the changed `paths` can alter, in the order to run them."""
     paths = [p for p in paths if gated(p)]
     tests = [p for p in paths if p.startswith('tools/scripts/test_') and p.endswith('.py')]
-    boots = any(p.startswith(BOOTED) or not p.startswith('tools/') for p in paths)   # unknown paths boot
+    # A crate's tests/ directory is host-only; a path this table does not know is taken to boot.
+    boots = any((p.startswith(BOOTED) or not p.startswith('tools/')) and '/tests/' not in p for p in paths)
     out = ['cargo fmt'] if any(p.endswith('.rs') for p in paths) else []
     if any(p.startswith(HOST) for p in paths):
         out += ['cargo clippy --all-targets', 'cargo test']
@@ -128,6 +129,7 @@ def test():
     assert gates(['holyc/src/lex.rs'])[-3:] == kernel and gates(['patches/Adam/WinMgr.HC'])[-3:] == kernel
     assert gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_kernel.py'])[-3:] == kernel
     assert gates(['tools/scripts/gate_overlap.py']) == [] and gates(['.gitignore'])[-3:] == kernel
+    assert gates(['holyc/tests/diff.rs']) == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     print('ok')
     return 0
 

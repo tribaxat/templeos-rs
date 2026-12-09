@@ -112,10 +112,14 @@ fn asm_list_before_error() {
     .unwrap();
 }
 
-/// Runs `src` with the next compiler output throwing `ch` (`Host::put`).
-fn with_put_throw(ch: u64, src: &'static [u8]) -> (String, Vec<String>) {
+/// Runs `src` with the next compiler output throwing `ch` (`Host::put`). `None` without the
+/// extracted tree: the test is then skipped, as `differential` is.
+fn with_put_throw(ch: u64, src: &'static [u8]) -> Option<(String, Vec<String>)> {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let root = host::root().expect("extracted/TempleOS");
+    let Some(root) = host::root() else {
+        eprintln!("skipped: extracted/TempleOS is missing; run tools/scripts/redsea_extract.py");
+        return None;
+    };
     let t = std::thread::Builder::new().stack_size(64 << 20);
     t.spawn(move || {
         let mut p = host::system(&root);
@@ -126,6 +130,7 @@ fn with_put_throw(ch: u64, src: &'static [u8]) -> (String, Vec<String>) {
     })
     .unwrap()
     .join()
+    .map(Some)
     .unwrap()
 }
 
@@ -134,7 +139,9 @@ fn with_put_throw(ch: u64, src: &'static [u8]) -> (String, Vec<String>) {
 #[test]
 fn asm_list_output_throw() {
     for ch in [0, 0x4B65794F7574] {
-        let (out, ended) = with_put_throw(ch, b"asm { LIST NOP NOP }\n\"next\n\";\n");
+        let Some((out, ended)) = with_put_throw(ch, b"asm { LIST NOP NOP }\n\"next\n\";\n") else {
+            return;
+        };
         assert_eq!(out, "");
         assert_eq!(ended, [format!("thrown {ch:#X}")]);
     }
@@ -146,7 +153,9 @@ fn asm_list_output_throw() {
 fn service_output_throw_caught_once() {
     let src = b"U0 F()\n{\n  try Print(\"x\");\n  catch {\"c %X\n\",Fs->except_ch;Fs->catch_except=TRUE;}\n}\nF;\n\"after\n\";\nF;\n";
     for ch in [0, 0x4B65794F7574] {
-        let (out, ended) = with_put_throw(ch, src);
+        let Some((out, ended)) = with_put_throw(ch, src) else {
+            return;
+        };
         assert_eq!(out, format!("c {ch:X}\nafter\nx"));
         assert!(ended.is_empty(), "{ended:?}");
     }
@@ -157,7 +166,9 @@ fn service_output_throw_caught_once() {
 #[test]
 fn undefined_keeps_the_output_throw() {
     let src = b"U0 F()\n{\n  try Define(\"NoSuchDefine\");\n  catch {\"c %X\n\",Fs->except_ch;Fs->catch_except=TRUE;}\n}\nF;\n";
-    let (out, ended) = with_put_throw(0x4B65794F7574, src);
+    let Some((out, ended)) = with_put_throw(0x4B65794F7574, src) else {
+        return;
+    };
     assert_eq!(out, "c 4B65794F7574\n");
     assert!(ended.is_empty(), "{ended:?}");
 }

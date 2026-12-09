@@ -1,6 +1,6 @@
 # The gates that need no VM and no extracted tree. The kernel gates and every test that reads
-# extracted/TempleOS stay local: those tests skip here. It runs on Windows, as the local gates do: the JIT
-# differential test needs it, and klib's Pow reference fails on a Linux host. Windows minutes count double.
+# extracted/TempleOS stay local: those tests skip here, the JIT differential test among them. It runs on
+# Windows, as the local gates do: klib's Pow reference fails on a Linux host. Windows minutes count double.
 # Advisory: a pull request merges on its local gates (CLAUDE.md, "Git and shipping").
 name: ci
 on:
