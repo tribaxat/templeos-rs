@@ -93,7 +93,10 @@ pub fn run() -> Result<(), &'static str> {
         let blocks = nvme::blank()?;
         // SAFETY: written once before tasks run.
         let efi = unsafe { (&raw const EFI).read() }.ok_or("no EFI/BOOT/BOOTX64.EFI was loaded")?;
-        let l = Layout::new(blocks).map_err(|_| "the disk is too small")?;
+        let l = Layout::new(blocks).map_err(|e| match e {
+            klib::install::Error::TooSmall => "the disk is too small",
+            klib::install::Error::TooBig => "the disk is too large",
+        })?;
         let esp = Esp::new(efi, ramdisk::image()).map_err(|_| "the files do not fit the ESP")?;
         let data = Data::new(&l, crate::api::Now());
         let g = Gpt::new(&l, guids());

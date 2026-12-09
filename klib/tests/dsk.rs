@@ -1806,3 +1806,28 @@ fn hw_replacement_device_is_refused() {
         });
     }
 }
+
+/// The installer's empty data volume (`klib::install::Data`) is block for block what
+/// `red_sea_fmt` makes at the data partition's offset, and mounts.
+#[test]
+fn install_data_matches_red_sea_fmt() {
+    use klib::install::{BLK, DATA_START, Data, Layout};
+    let data_blks = 40_000;
+    let disk = vec![0u8; (DATA_START + data_blks) as usize * BLK];
+    // `BlkDevInit` formats the blank RAM drive with `RedSeaFmt` (quick).
+    let m = machine(disk, DATA_START as i64).unwrap();
+    let d = Data::new(
+        &Layout::new(DATA_START + data_blks + 33).unwrap(),
+        737_017 << 32,
+    );
+    let mut b = [0u8; BLK];
+    for i in 0..d.used() + 2 {
+        d.sector(i, &mut b);
+        let at = (DATA_START + i) as usize * BLK;
+        if i >= d.used() {
+            b = [0; BLK];
+        }
+        assert_eq!(b[..], m.disk[at..at + BLK], "block {i}");
+    }
+    assert_eq!(m.list("/*", 0).unwrap().len(), 2);
+}
