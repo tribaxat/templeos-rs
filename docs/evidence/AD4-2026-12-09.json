@@ -4,14 +4,14 @@
   "runs": {
     "successful": {
       "command": [
-        "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+        "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "120"
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
-        "TOS_TEST_HC": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\Sample.HC",
+        "TOS_TEST_HC": "target/evidence/ad4-final-2026-12-09/Sample.HC",
         "RUSTFLAGS": null,
         "CARGO_BUILD_JOBS": "4",
         "TOS_IMAGE": ""
@@ -30,11 +30,11 @@
       },
       "acceptance": {
         "command": [
-          "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+          "<python>",
           "-I",
-          "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\tools\\scripts\\test_dev_recovery_vm.py",
+          "tools/scripts/test_dev_recovery_vm.py",
           "--check",
-          "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\successful"
+          "target/evidence/ad4-final-2026-12-09/successful"
         ],
         "exit": 0,
         "output": "accepted=True; clean events=True; expected line='ad4 answer 42'\n"
@@ -42,7 +42,7 @@
     },
     "build-error": {
       "command": [
-        "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+        "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "120"
@@ -66,7 +66,7 @@
     },
     "boot-timeout": {
       "command": [
-        "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+        "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "5"
@@ -93,14 +93,14 @@
     },
     "acceptance-failure": {
       "command": [
-        "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+        "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "120"
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
-        "TOS_TEST_HC": "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\Sample.HC",
+        "TOS_TEST_HC": "target/evidence/ad4-final-2026-12-09/Sample.HC",
         "RUSTFLAGS": null,
         "CARGO_BUILD_JOBS": "4",
         "TOS_IMAGE": ""
@@ -119,11 +119,11 @@
       },
       "acceptance": {
         "command": [
-          "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+          "<python>",
           "-I",
-          "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\tools\\scripts\\test_dev_recovery_vm.py",
+          "tools/scripts/test_dev_recovery_vm.py",
           "--check",
-          "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\acceptance-failure"
+          "target/evidence/ad4-final-2026-12-09/acceptance-failure"
         ],
         "exit": 1,
         "output": "accepted=False; clean events=True; expected line='ad4 answer 42'\n"
@@ -131,11 +131,11 @@
     },
     "recovered": {
       "command": [
-        "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+        "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "--replay",
-        "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\successful"
+        "target/evidence/ad4-final-2026-12-09/successful"
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
@@ -158,11 +158,11 @@
       },
       "acceptance": {
         "command": [
-          "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+          "<python>",
           "-I",
-          "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\tools\\scripts\\test_dev_recovery_vm.py",
+          "tools/scripts/test_dev_recovery_vm.py",
           "--check",
-          "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\recovered"
+          "target/evidence/ad4-final-2026-12-09/recovered"
         ],
         "exit": 0,
         "output": "accepted=True; clean events=True; expected line='ad4 answer 42'\n"
@@ -170,11 +170,11 @@
     },
     "refused": {
       "command": [
-        "C:\\Users\\AIITACO\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+        "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "--replay",
-        "C:\\Users\\AIITACO\\.t3\\worktrees\\TempleOS\\backlog-ad4-host-recove-fb12567342462686\\target\\evidence\\ad4-final-2026-12-09\\mutated-candidate"
+        "target/evidence/ad4-final-2026-12-09/mutated-candidate"
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",

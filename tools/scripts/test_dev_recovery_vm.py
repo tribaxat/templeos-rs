@@ -45,6 +45,8 @@ def accepted(directory):
 
 
 def main():
+    status = subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)
+    assert not status, 'run acceptance from a clean committed tree'
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=False)
     env = os.environ.copy()
@@ -62,8 +64,16 @@ def main():
     (out / 'failed.HC').write_bytes(BAD)
     report = {'source_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
               'specification': 'Test emits a clean pass event and exactly the line ad4 answer 42, without timeout.',
-              'runs': {}, 'sentinel_sha256': sentinel_hash}
+              'source_dirty': False, 'runs': {}, 'sentinel_sha256': sentinel_hash}
     baseline = None
+    original = None
+    shared = {}
+
+    def preserved():
+        if baseline is not None:
+            assert hashes(original) == baseline, 'original last-good run changed'
+            assert hashes(out / 'successful') == baseline, 'archived last-good record changed'
+            assert all(run_kernel.sha256(p) == sha for p, sha in shared.items()), 'shared boot inputs changed'
 
     def attempt(name, args, changes=None, want=0):
         before = set((ROOT / 'target/runs').glob('*'))
@@ -93,8 +103,7 @@ def main():
         (out / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', newline='\n')
         assert returncode == want, (name, returncode, want)
         assert run_kernel.sha256(sentinel) == sentinel_hash
-        if baseline is not None:
-            assert hashes(out / 'successful') == baseline, 'last-good record changed'
+        preserved()
         print(f'{name}: exit {returncode}, run {manifest["id"]}', flush=True)
         return saved, manifest
 
@@ -109,6 +118,7 @@ def main():
     good, manifest = attempt('successful', ['120'], {'TOS_TEST_HC': str(sample)})
     check('successful', good, 0)
     baseline = hashes(good)
+    original = ROOT / manifest['dir']
     shared = {str(p): run_kernel.sha256(p) for p in
               (ROOT / 'target/x86_64-unknown-uefi/debug/kernel.efi', Path(run_kernel.IMAGE))}
     # Archive exact firmware too: replay checks these installed paths against recorded hashes.
@@ -135,10 +145,19 @@ def main():
     assert 'ad4 answer 41' in (bad / 'serial.log').read_text()
     (out / 'acceptance.txt').write_text(diagnostic + '\n', newline='\n')
     report['acceptance_failure'] = diagnostic
+    bad_replay, bad_replayed = attempt('failed-replay', ['--replay', str(bad)])
+    check('failed-replay', bad_replay, 1)
+    assert bad_replayed['replay_of']['id'] == bad_manifest['id']
+    assert 'ad4 answer 41' in (bad_replay / 'serial.log').read_text()
     # Revert only this owned candidate, after verifying nobody else changed its bytes.
     assert sample.read_bytes() == BAD
     sample.write_bytes(GOOD)
     assert run_kernel.sha256(sentinel) == sentinel_hash
+
+    restored, restored_manifest = attempt('restored-source', ['120'], {'TOS_TEST_HC': str(sample)})
+    check('restored-source', restored, 0)
+    assert 'replay_of' not in restored_manifest, 'restored source must be built and booted afresh'
+    assert restored_manifest['test']['sha256'] == manifest['test']['sha256']
 
     recovered, replay = attempt('recovered', ['--replay', str(good)])
     diagnostic = check('recovered', recovered, 0)
@@ -154,10 +173,13 @@ def main():
     _, refused = attempt('refused', ['--replay', str(mutated)], want=1)
     assert refused['result']['failed_stage'] == 'replay'
     assert 'does not match the recording' in refused['result']['error']
-    assert hashes(good) == baseline
+    preserved()
     assert sample.read_bytes() == GOOD
     report.update(accepted=True, baseline_hashes=baseline, final_sentinel_sha256=run_kernel.sha256(sentinel),
-                  recovery=diagnostic, firmware_hashes=hashes(firmware))
+                  recovery=diagnostic, firmware_hashes=hashes(firmware),
+                  original_run=original.relative_to(ROOT).as_posix(),
+                  original_final_hashes=hashes(original),
+                  shared_final_hashes={Path(p).relative_to(ROOT).as_posix(): run_kernel.sha256(p) for p in shared})
     (out / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', newline='\n')
     print(f'AD4 recovery accepted; complete records in {out}', flush=True)
 
