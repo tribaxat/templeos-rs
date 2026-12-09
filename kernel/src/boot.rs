@@ -39,6 +39,9 @@ pub struct BootInfo {
     /// `\Test.HC` of the boot volume, if it is there: HolyC text the kernel runs once the
     /// compiler is up, which is how the tests feed it programs.
     pub test: Option<&'static [u8]>,
+    /// `\Profile.TXT` of the boot volume, at most 64 bytes: the boot profile (`klib::profile`).
+    /// `Ok(None)` when the volume says it is missing; `Err` when it is there but unusable.
+    pub profile: Result<Option<&'static [u8]>, &'static str>,
     /// `TempleOS.IMG` of the boot volume: the RedSea image that becomes the RAM disk.
     pub image: Option<&'static mut [u8]>,
     /// `\EFI\BOOT\BOOTX64.EFI` of the boot volume, which the installer copies; loaded
@@ -149,29 +152,39 @@ fn acpi_rsdp() -> Result<u64, &'static str> {
         .ok_or("no ACPI root pointer with a signature")
 }
 
-/// The content of a file in the root directory of the volume the kernel was started
-/// from, in pages of its own that stay allocated. `None` if the file is missing or
-/// cannot be read.
-fn load(name: &uefi::CStr16) -> Option<&'static mut [u8]> {
-    let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
-    let mut root = fs.open_volume().ok()?;
-    let file = root.open(name, FileMode::Read, FileAttribute::empty());
-    let mut file = file.ok()?.into_regular_file()?;
-    file.set_position(RegularFile::END_OF_FILE).ok()?;
-    let size = usize::try_from(file.get_position().ok()?).ok()?;
-    file.set_position(0).ok()?;
+/// The content of a file of at most `max` bytes in the root directory of the volume the
+/// kernel was started from, in pages of its own that stay allocated. `Ok(None)` only when
+/// the volume says the file does not exist; every other failure is an error.
+fn load(name: &uefi::CStr16, max: usize) -> Result<Option<&'static mut [u8]>, &'static str> {
+    const UNREADABLE: &str = "cannot be read";
+    let mut fs = boot::get_image_file_system(boot::image_handle()).map_err(|_| UNREADABLE)?;
+    let mut root = fs.open_volume().map_err(|_| UNREADABLE)?;
+    let file = match root.open(name, FileMode::Read, FileAttribute::empty()) {
+        Err(e) if e.status() == uefi::Status::NOT_FOUND => return Ok(None),
+        file => file.map_err(|_| UNREADABLE)?,
+    };
+    let mut file = file.into_regular_file().ok_or("is a directory")?;
+    file.set_position(RegularFile::END_OF_FILE)
+        .map_err(|_| UNREADABLE)?;
+    let size = file.get_position().map_err(|_| UNREADABLE)?;
+    let size = usize::try_from(size)
+        .ok()
+        .filter(|&s| s <= max)
+        .ok_or("is too large")?;
+    file.set_position(0).map_err(|_| UNREADABLE)?;
     let pages = size.div_ceil(PAGE as usize).max(1);
-    let mem = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages).ok()?;
+    let mem = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages)
+        .map_err(|_| "does not fit in memory")?;
     // SAFETY: the pages were just allocated for this, are writable and are never freed.
     let buf = unsafe { core::slice::from_raw_parts_mut(mem.as_ptr(), size) };
     let mut done = 0;
     while done < size {
         match file.read(&mut buf[done..]) {
             Ok(n) if n > 0 => done += n,
-            _ => return None,
+            _ => return Err(UNREADABLE),
         }
     }
-    Some(buf)
+    Ok(Some(buf))
 }
 
 /// Collects the boot information and leaves boot services.
@@ -189,10 +202,19 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     } else {
         0
     };
-    let test = load(uefi::cstr16!("Test.HC")).map(|b| &*b);
-    let image = load(uefi::cstr16!("TempleOS.IMG"));
+    let test = load(uefi::cstr16!("Test.HC"), usize::MAX)
+        .ok()
+        .flatten()
+        .map(|b| &*b);
+    let profile = load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b));
+    let image = load(uefi::cstr16!("TempleOS.IMG"), usize::MAX)
+        .ok()
+        .flatten();
     let efi = if crate::nvme::INSTALL {
-        load(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI")).map(|b| &*b)
+        load(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI"), usize::MAX)
+            .ok()
+            .flatten()
+            .map(|b| &*b)
     } else {
         None
     };
@@ -229,6 +251,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         time,
         low_page,
         test,
+        profile,
         image,
         efi,
     })

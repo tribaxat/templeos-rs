@@ -12,6 +12,8 @@ not typed, so the machine keeps running or stays halted; the screen is saved whe
 expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS, for example
 "-d int,cpu_reset" when the machine resets without a message. The environment variable
 TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of StartOS.HC.
+TOS_PROFILE, when set, is written to Profile.TXT of the boot volume and selects the boot profile:
+"compatibility" (also the default without the file) or "modern", which today halts at once (I54).
 TOS_DEBUGKEY_TRACE=1 adds the development Ctrl-Alt-D trace to the kernel build.
 TOS_RELEASE=1 builds and boots the release kernel, which emits no guest events.
 
@@ -294,7 +296,8 @@ def replay_inputs(replay, abs_dir, manifest):
             shutil.copyfile(os.path.join(old_dir, 'kernel.map'), os.path.join(abs_dir, 'kernel.map'))
     want = {'esp/EFI/BOOT/BOOTX64.EFI': old.get('build', {}).get('kernel_sha256'),
             'esp/TempleOS.IMG': old.get('image', {}).get('sha256'),
-            'esp/Test.HC': old.get('test', {}).get('sha256')}
+            'esp/Test.HC': old.get('test', {}).get('sha256'),
+            'esp/Profile.TXT': old.get('profile', {}).get('sha256')}
     fw = old.get('firmware', {})
     want.update({fw.get('code'): fw.get('code_sha256'), fw.get('vars_template'): fw.get('vars_sha256')})
     for path, sha in want.items():
@@ -303,7 +306,7 @@ def replay_inputs(replay, abs_dir, manifest):
         if not path or got != sha:
             raise SystemExit(f'replay: {path} does not match the recording of {old.get("id")}: '
                              f'recorded {sha}, found {got}')
-    for key in ('build', 'image', 'test', 'firmware'):   # the recorded provenance, checked above
+    for key in ('build', 'image', 'test', 'profile', 'firmware'):   # the recorded provenance, checked above
         if key in old:
             manifest[key] = old[key]
     manifest['replay_of'] = {'id': old['id'], 'source': old['source'], 'toolchain': old['toolchain']}
@@ -311,14 +314,15 @@ def replay_inputs(replay, abs_dir, manifest):
 
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
-        esp=True):
+        esp=True, boot_profile=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
     the new terminal's prompt, and byte 0x01 waits two seconds.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
-    `image` is a RAM disk image to boot instead of the cached one. `replay` is a recorded run directory
+    `image` is a RAM disk image to boot instead of the cached one. `boot_profile`, bytes, becomes Profile.TXT of
+    the boot volume, which selects the boot profile (I54); None leaves it out. `replay` is a recorded run directory
     whose kernel, image, Test.HC, firmware, QEMU arguments and keys are used again; the other arguments
     are ignored. With `esp` False the run's own ESP is not attached, so the machine boots only from
     the disks TOS_QEMU_ARGS names (an installed image); the kernel built for the run is still recorded.
@@ -370,6 +374,11 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 with open(test_hc, 'wb') as f:   # one program is a bundle of one
                     f.write(text if text[:1] == b'\x01' else b'\x01Test\n' + text)
                 manifest['test'] = {'source': test, 'sha256': sha256(test_hc)}
+            if boot_profile is not None:
+                with open(os.path.join(abs_dir, 'esp/Profile.TXT'), 'wb') as f:
+                    f.write(boot_profile)
+                manifest['profile'] = {'text': boot_profile.decode('ascii', 'replace'),
+                                       'sha256': sha256(os.path.join(abs_dir, 'esp/Profile.TXT'))}
             if shot:
                 keys = None if keys is REBOOT else keys
             code, template = CODE, VARS_TEMPLATE
@@ -475,4 +484,5 @@ if __name__ == '__main__':
         raise SystemExit(__doc__)
     else:
         sys.stdout.write(run(int(sys.argv[1]) if sys.argv[1:] else 60, *sys.argv[2:3],
-                             test=os.environ.get('TOS_TEST_HC')))
+                             test=os.environ.get('TOS_TEST_HC'),
+                             boot_profile=os.environ['TOS_PROFILE'].encode() if 'TOS_PROFILE' in os.environ else None))

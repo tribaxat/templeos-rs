@@ -90,6 +90,7 @@ fn main() -> Status {
 
     cpu::init();
     log!("GDT, TSS and IDT loaded");
+    select_profile(boot.profile);
 
     // Before paging::init and mem::init: see dma.rs.
     match dma::init(&mut boot) {
@@ -207,6 +208,40 @@ fn main() -> Status {
     }
     log!("Adam task ready");
     task::run_on_adam_stack(adam)
+}
+
+/// Returns for the compatibility profile. The modern profile has no protected runtime yet
+/// (#38 to #40), and running HolyC or the AD5 ring-0 runner under its name would claim an
+/// isolation that does not exist, so it halts here, as does an unknown profile (I54).
+fn select_profile(file: Result<Option<&[u8]>, &'static str>) {
+    match file.and_then(klib::profile::select) {
+        Ok(klib::profile::Profile::Compatibility) => {
+            let how = if file == Ok(None) {
+                "default"
+            } else {
+                "Profile.TXT"
+            };
+            log!("boot profile: compatibility ({how})");
+        }
+        Ok(klib::profile::Profile::Modern) => {
+            log!("boot profile: modern");
+            log!("modern profile: protected processes are not implemented; nothing runs");
+            serial::event(
+                "diagnostic",
+                &[
+                    "error",
+                    "profile.modern",
+                    "protected runtime not implemented",
+                ],
+            );
+            cpu::halt()
+        }
+        Err(e) => {
+            log!("boot profile refused: Profile.TXT {e}");
+            serial::event("diagnostic", &["error", "profile.invalid", e]);
+            cpu::halt()
+        }
+    }
 }
 
 /// Steps 3.6, 3.8 and 3.9: the heap, the ACPI tables, the interrupt controllers and the tick.
