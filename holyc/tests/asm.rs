@@ -166,6 +166,31 @@ fn list_prints_bytes_and_lines() {
     assert_eq!(String::from_utf8_lossy(&b.lst), want);
 }
 
+/// Listed lines print as `DocPutLine` prints them: the tag text of each DolDoc command,
+/// `$` doubled (issue #171). 5.03 printed exactly this for the block.
+#[test]
+fn list_prints_doldoc_tags() {
+    let Some(root) = root() else { return };
+    let mut p = parser(&root);
+    let src = "asm {\nLIST\n\tNOP //U0 $LK,\"Snd\",A=\"MN:Snd\"$(I8 ona);\n\
+               \tNOP //a$$b $FG,2$green$FG$ <$TX,\"q\\\"t\"$> <$TX,T=\"tt\"$>\n\
+               \tNOP\t//tab\nNOLIST\n\tNOP\n}\n";
+    let stmts = p.text("/LstDoc.HC", src.as_bytes()).unwrap();
+    let b = stmts
+        .iter()
+        .find_map(|s| match s {
+            Stmt::Asm(b) => Some(b),
+            _ => None,
+        })
+        .unwrap();
+    let want = format!(
+        "90 {:21}00000000 \tNOP //U0 Snd(I8 ona);\n90 {:21}00000001 \tNOP //a$$$$b green <q\"t> <tt>\n\
+         90 {:21}00000002 \tNOP\t//tab\n{:24}00000002 NOLIST\n",
+        "", "", "", ""
+    );
+    assert_eq!(String::from_utf8_lossy(&b.lst), want);
+}
+
 /// A 4- or 8-byte field that reaches a 64 KiB boundary prints byte by byte, as 5.03's
 /// `AOTStoreCodeU32` does: 5.03 printed exactly this for the block.
 #[test]
