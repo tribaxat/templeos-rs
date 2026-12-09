@@ -23,6 +23,7 @@ the output keeps the order of the chunks.
 """
 import os
 import re
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -100,7 +101,8 @@ def main():
     def chunk(k):
         keys = f'\x14\x01#include "::/Tmp/Suite{k}.HC";\n'
         shots = os.path.join(OUT, f'shots/chunk{k}')
-        os.makedirs(shots, exist_ok=True)
+        shutil.rmtree(shots, ignore_errors=True)   # an earlier run's screens would mix in
+        os.makedirs(shots)
         log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots, image=image)
         with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
             f.write(log)
