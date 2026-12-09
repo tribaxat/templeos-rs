@@ -4,10 +4,12 @@ Phase 5 is not finished. Steps G1 to G7 of [Track-G-Tools.md](Track-G-Tools.md) 
 
 ## 1. Rerun the suite (G8)
 
-The last full run of `py -I tools/scripts/test_kernel_suite.py` used `c951df2`, main `288036a` with PR #166, from 00:28 to 00:40 UTC on 2026-12-09. It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
+The last full run of `py -I tools/scripts/test_kernel_suite.py` was on 2026-12-09, from 03:27 to 03:54 UTC. It used main `e2fd707` with the `argpop` change of decision I35 (PR #168, head `d8ed2c5`). It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
 
-- All 171 entries ran or were skipped on one core: 165 ran, BattleLines and Titanium among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
-- Eight entries logged throws. Seven are the programs' own and are caught, or are the same on 5.03:
+- 170 of 171 entries ran or were skipped on one core: 164 ran, BattleLines among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
+- Titanium stalled, which decision I31 allows. An earlier run of the change on the same base, before the slow-path fix, ran it.
+- StkGrow and Prof threw nothing. StkGrow's first recursion now takes 32 bytes per level, as on 5.03. Its grows fit the suite image's largest code-pool run of 610,476 KB.
+- Seven entries logged throws, each the program's own and the same as on 5.03:
   - GlblVars: `Compiler`, the same rejection as 5.03.
   - Exceptions: `Point1` and `Point3`, which the test catches.
   - ToTheFront: `PhaseOvr` and `ExitGame`, which `PhaseDo` catches (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`).
@@ -16,17 +18,12 @@ The last full run of `py -I tools/scripts/test_kernel_suite.py` used `c951df2`, 
     - Hanoi: the suite's key makes `MySleep` throw, and Hanoi's `try` catches it (`Demo/Graphics/Hanoi.HC:77-80,142-148`).
     - WebLog: a bare `throw` in `Demo/WebLogDemo/WebLogRep.HC`, caught inside the program.
     - MorseCode: its exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`).
-- StkGrow threw `OutMem`. This is not met yet:
-  - The demo alone passes.
-  - With the suite's larger RAM disk image, the largest free run of the code pool is 596 MiB, and StkGrow needed about 576 MB of 64, 128 and 256 MiB blocks.
-  - An earlier run on `f0ad025`, before main took PR #165, passed StkGrow.
-  - The repair is the original's `argpop` convention (decision I35), which brings StkGrow's first recursion from 88 to 32 bytes per level and its total to about 448 MB.
 - AsmAndC2's `LIST` prints the listing that 5.03 prints (section 2).
 - Details are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
 
 The screens of the earlier `f0ad025` run were compared with the retained reference shots. Every difference is timing, the home drive's letter, the runner's own raw text, or Titanium, which has no reference shots. Pixel identity is not required (decision I31).
 
-Step 5.8 is accepted on #13 once StkGrow passes inside the full suite again.
+With PR #168 merged, step 5.8 on #13 awaits acceptance.
 
 ## 2. Open problems and recent fixes
 
@@ -38,7 +35,7 @@ Step 5.8 is accepted on #13 once StkGrow passes inside the full suite again.
 - **`<CTRL-ALT-d>` input fixed (#17).** The canonical WHPX trial showed no leading `d` on 5.03 and a leading `d` on the port. Before the `Dbg2` scan-code reset (`Kernel/KDbg.HC:551`), the port now finishes decoding buffered raw keys with their existing modifiers. The fixed port trial has no leading `d`. The fix was merged as PR #160 (main `7867e7e`) after the stock 15-case `test_kernel.py` gate passed and an independent recheck. Finding L17-1 is deferred as #161. [Evidence and limits](G8-Debugkey.md).
 - **AsmAndC2's `LIST` (#13).** The port's assembler ignored `LIST`. It now lists bytes, block offsets and source lines as 5.03 does (`Compiler/AsmLib.HC:1-175`, [04-Compiler.md](reverse-engineering/04-Compiler.md)). A block with `LIST` and `NOLIST` gives the same text on both machines, and `holyc/tests/asm.rs` checks it.
 - **StkGrow's `OutMem` (#13).** Two port differences caused it.
-  - The port's `CallStkGrow` called the function from Rust frames, about 750 bytes per recursion level, where the original jumps to it (`Kernel/KTask.HC:117-127`, 32 bytes for the demo's `Recurse`). A HolyC-convention entry in `kernel/src/task.rs` now calls it directly, at 88 bytes per level.
+  - The port's `CallStkGrow` called the function from Rust frames, about 750 bytes per recursion level, where the original jumps to it (`Kernel/KTask.HC:117-127`, 32 bytes for the demo's `Recurse`). A HolyC-convention entry in `kernel/src/task.rs` now removes its own arguments and jumps to it, as the original does, at 32 bytes per level (decision I35).
   - Grown stacks were half the original's size, because the original's `stk_size` is the whole power-of-two block (`KTask.HC:104`). They now reach at least the original's span (decision I37).
   - With 1024 MiB under WHPX, `Demo/StkGrow.HC` prints the same three result lines as 5.03 (`200000:200000` twice, then `200000:3E8`) and throws nothing. `test_jobs.HC` checks the calling convention (`stkabi`, `stkspan`) against values printed on the reference machine.
 - **Prof's `OutMem` and HeapLog's empty report (#13).** HeapLog makes its own heap with `HeapCtrlInit(,,sys_data_bp)` (`Adam/Opt/Utils/HeapLog.HC:90`). With 1024 MiB there is no data pool, so the pool is NULL, which the original's `MemPagAlloc` and `MemPagFree` take to mean `sys_code_bp` (`Kernel/Mem/MemPag.HC:20,87`). The port dereferenced the NULL and threw `OutMem`; `klib::mem` now falls back to the code pool. The port's `MAlloc` and `Free` also never called HeapLog's hooks (`Kernel/Mem/MAllocFree.HC:193-204,230-246`); `kernel/src/mem.rs` now calls them. With `-m 1024` under WHPX, `HeapLog(ON);U8 *p=MAlloc(100);HeapLogSizeRep;Free(p);HeapLog(OFF);` gives no `OutMem` and lists the `00000068*00000001` row and a total, in the same form as 5.03. The suite has not been rerun with these fixes.
