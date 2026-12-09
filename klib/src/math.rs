@@ -626,11 +626,15 @@ mod tests {
             // The original computes in x87 extended precision, this code in SSE2 (decision 3),
             // so the vector results may differ in the last bits. F2XM1 with an operand out
             // of range is undefined: QEMU gives the default NaN, a real processor does not.
+            // A result that overflowed (the largest double, or infinite) must overflow here
+            // too, but its sign is the host's: Pow(0.5, -(2^63+2048)) is negative on a Linux
+            // CI host and positive on the reference machine and on Windows hosts (#200).
             let float = name.starts_with("D3") || name == "Exp" || name == "Pow";
             let close = |(g, w): (&u64, &u64)| {
                 let same = g == w;
                 let (g, w) = (f64::from_bits(*g), f64::from_bits(*w));
-                same || float && (w.is_nan() || ((g - w) / w).abs() < 1e-13)
+                let overflow = w.abs() >= f64::MAX && g.abs() >= f64::MAX;
+                same || float && (w.is_nan() || overflow || ((g - w) / w).abs() < 1e-13)
             };
             assert!(
                 got.len() == want.len() && got.iter().zip(&want).all(close),
