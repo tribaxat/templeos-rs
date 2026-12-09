@@ -60,6 +60,7 @@ No exported HolyC ABI, generated bindings or reference sources change.
 | Compilation error / uncaught throw | `diagnostic/error/test.compile` and/or `test ... fail` | A throw emits failure after the existing guarded call returns. A hang or terminal fault supplies no fabricated test end. |
 | Rust panic handler | `diagnostic/error/kernel.panic` | Fixed bounded message alongside the existing full legacy panic text. |
 | Boot-profile choice, modern or refused (I54) | `diagnostic/error/profile.modern`, `diagnostic/error/profile.invalid` | The modern profile halted because protected processes are not implemented, or `Profile.TXT` was refused. Emitted before the halt's `termination.halt`. |
+| Modern profile, specified by I54, not yet emitted | `diagnostic/error/profile.cpu`; `diagnostic/info/proc.start` and `proc.end` with the process number | A missing CPU feature halted the modern profile; a modern process started or ended. Specified in `docs/AD6-Process-Contract.md` for #38 and #39. |
 | `qemu_exit` / HolyC `Reboot` | `diagnostic/info/termination.halt` or `termination.reboot` | Intent only, not proof that QEMU exited or reset succeeded. Host termination can have no guest event. |
 
 Bundle names keep their existing source identity; result tokens must satisfy the 64-byte wire
