@@ -255,7 +255,7 @@ It also records the SHA-256 of every byte outside partition 2. `check` verifies 
 | 2 | `KERNEL_NVME=qemu`, the same image, a new QEMU process | `persist=P7-NVMe-persist-ok`: the file written by run 1 reads back. |
 | 3 | `KERNEL_NVME=qemu`, a blank 16 MiB image | `nvme: no drives` (`Gpt(NoMbr)`), and the desktop's `prompt`. |
 | 4 | the default build, the fixture | `nvme: refused, firmware quiescence unproven` and `prompt`. |
-| 5 | `KERNEL_NVME=qemu`, a corrupt fixture (`make-corrupt`: both GPT header CRCs broken) | `nvme: no drives: Gpt(Corrupt)`, `nvme: offline`, and `prompt`. Afterwards `check` passes: the image is byte for byte unchanged. |
+| 5 | `KERNEL_NVME=qemu`, a corrupt fixture (`make-corrupt`: both GPT header CRCs broken) | `nvme: no drives: Gpt(Corrupt)`, `nvme: offline`, and `prompt`. The SHA-256 of the whole image file, taken just before and just after the boot, is the same (`corrupt image unchanged, sha256 ...`), so the image is byte for byte unchanged. |
 | 6–10 | `KERNEL_NVME=qemu` and `KERNEL_NVME_FAULT=<fault>`, the fixture, a program that reads the drive's first block twice | See "Fault injection" below. |
 
 `cache=unsafe` is never used, because it discards flushes. The fixture's `mdts=2` variant and a controller without `VWC` are not run. QEMU's model always reports `VWC`.

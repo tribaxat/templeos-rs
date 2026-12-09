@@ -274,9 +274,9 @@ static FREEZE: AtomicBool = AtomicBool::new(false);
 
 /// The fault for this command, once.
 fn fault(admin: bool) -> Option<&'static str> {
-    (!admin && ARMED.swap(false, Ordering::Relaxed))
-        .then_some(FAULT)
-        .flatten()
+    // Constant-folded away without a fault, so release builds never touch ARMED.
+    let f = FAULT?;
+    (!admin && ARMED.swap(false, Ordering::Relaxed)).then_some(f)
 }
 
 /// The error of a completion with a non-success status: the queues stay consistent.

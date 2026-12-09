@@ -12,11 +12,12 @@ one QEMU at a time, each with -accel whpx unless TOS_QEMU_ARGS says otherwise:
   4. a blank image: no GPT, so no drive, and the desktop still boots.
 Then a default build (no KERNEL_NVME) with the fixture attached is refused at admission;
 a corrupt fixture (both GPT header CRCs broken) mounts nothing, the controller goes
-offline, the desktop boots and the image is byte for byte unchanged; and one boot per KERNEL_NVME_FAULT value (timeout, frozen,
+offline, the desktop boots and the whole image's SHA-256 is the same before and after the boot; and one boot per KERNEL_NVME_FAULT value (timeout, frozen,
 cid, status, offline) shows that path end as promised: 'BlkDev', then offline or, for an
 error status, still online, and the test program reaches its end.
 Every boot is recorded in target/runs/. Exits 1 on the first failed oracle.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -116,9 +117,13 @@ if __name__ == '__main__':
     need(log, 'nvme: refused, firmware quiescence unproven', 'prompt')
     fixture = [sys.executable, '-I', os.path.join(HERE, 'mknvme_fixture.py')]
     subprocess.run(fixture + ['make-corrupt', CORRUPT], check=True)
+    before = hashlib.sha256(open(CORRUPT, 'rb').read()).hexdigest()
     log = boot(CORRUPT)
     need(log, 'nvme: no drives: Gpt(Corrupt)', 'nvme: offline', 'prompt')
-    subprocess.run(fixture + ['check', CORRUPT, 'P7 NVMe fixture'], check=True)
+    after = hashlib.sha256(open(CORRUPT, 'rb').read()).hexdigest()
+    if after != before:
+        raise SystemExit(f'corrupt image changed: {before} -> {after}')
+    print(f'ok   corrupt image unchanged, sha256 {after}')
     for fault, lines in FAULTS.items():
         log = boot(IMG, TWICE, fault=fault)
         need(log, f'nvme: fault {fault} armed', f'nvme: injecting fault {fault}', *lines, '=== end')
