@@ -389,6 +389,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     # #184: keys typed before a new terminal prompts can be lost or garbled, so the rest
                     # waits for its readiness; when none comes, nothing more is typed and keys_typed is false.
                     if key == '\x14' and not new_ready(p, log, ready[0], before, end):
+                        print(f'no new {ready[0]!r} after <CTRL-ALT-T>; the rest of the keys was not typed',
+                              file=sys.stderr)
                         typed = ''
                         break
                 else:
