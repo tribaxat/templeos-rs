@@ -29,6 +29,7 @@ pub fn cx() -> Ctx {
         blkdev: &raw mut BLKDEV,
         now,
         bounds: &raw mut BOUNDS,
+        hw: Some(crate::nvme::io),
     }
 }
 

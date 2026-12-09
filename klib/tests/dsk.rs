@@ -49,6 +49,7 @@ fn machine_with(mut disk: Vec<u8>, drv_offset: i64, pags: usize) -> Result<Machi
         blkdev,
         now: || 737_017 << 32,
         bounds: zeroed::<Bounds>(1),
+        hw: None,
     };
     // SAFETY: every structure is zeroed, lives as long as the machine and is set up as
     // the module asks: slots for 26 devices and drives, a disk of `max_blk+1` blocks.
@@ -1557,6 +1558,7 @@ fn counts_registered_ata_devices() {
         blkdev: zeroed::<CBlkDevGlbls>(1),
         now: || 0,
         bounds: zeroed::<Bounds>(1),
+        hw: None,
     };
     // SAFETY: the globals have `BLKDEVS_NUM` zeroed slots, leaked for the test.
     unsafe {
@@ -1576,5 +1578,199 @@ fn counts_registered_ata_devices() {
         assert_eq!(ata_blk_dev_cnt(&cx), 2);
         add(b'D', BDT_ATA, false); // a free slot that holds an old type
         assert_eq!(ata_blk_dev_cnt(&cx), 2);
+    }
+}
+
+/// A fake hardware device for `Ctx::hw`: per-thread storage, the requests it received,
+/// and an error it returns when set.
+struct Fake {
+    disk: Vec<u8>,
+    ops: Vec<(Op, i64, i64)>,
+    fail: Option<Throw>,
+}
+
+thread_local! {
+    static FAKE: std::cell::RefCell<Fake> = const {
+        std::cell::RefCell::new(Fake { disk: Vec::new(), ops: Vec::new(), fail: None })
+    };
+}
+
+/// `dsk::Hw` over [`FAKE`].
+unsafe fn fake_io(_: *mut CBlkDev, op: Op, blk: i64, cnt: i64, buf: *mut u8) -> Result<(), Throw> {
+    FAKE.with_borrow_mut(|f| {
+        f.ops.push((op, blk, cnt));
+        if let Some(e) = f.fail {
+            return Err(e);
+        }
+        let (at, n) = (blk as usize * 512, cnt as usize * 512);
+        // SAFETY: `klib::dsk` checked the range against the device; `buf` holds `cnt` blocks.
+        unsafe {
+            match op {
+                Op::Read => buf.copy_from(f.disk[at..at + n].as_ptr(), n),
+                Op::Write => f.disk[at..at + n].copy_from_slice(std::slice::from_raw_parts(buf, n)),
+                Op::Flush => {}
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The G-redsea disk on a fake `BDT_ATA` device, letter C, mounted by `gpt_drvs_add`.
+fn fake_ata(m: &mut Machine) -> (Tree, *mut CBlkDev) {
+    use klib::blk::{Dev, drives, read_mem};
+    let (files, disk) = gpt_redsea_disk();
+    let dev = Dev {
+        blk_size: 512,
+        blocks: BLOCKS,
+        read_only: false,
+    };
+    let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk, lba, buf).is_ok()).unwrap();
+    FAKE.with_borrow_mut(|f| f.disk = disk);
+    m.cx.hw = Some(fake_io);
+    // SAFETY: the machine is set up; the device's storage is the fake's.
+    unsafe {
+        let bd = blk_dev_next_free_slot(&m.cx, b'C', BDT_ATA).unwrap();
+        (*bd).max_blk = BLOCKS as i64 - 1;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Ok(1));
+        (files, bd)
+    }
+}
+
+/// A hardware device behind `Ctx::hw`: reads and file reads go to it within the
+/// partition, `BlkWrite` is a write then a flush, a device error is the drive's
+/// exception and stops the request, and requests outside the partition never reach it.
+#[test]
+fn hw_device_dispatch() {
+    let mut m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (files, bd) = fake_ata(&mut m);
+    // SAFETY: the machine is set up; the buffers hold the blocks named.
+    unsafe {
+        let dv = let2drv(&m.cx, b'C').unwrap();
+        assert_eq!(
+            ((*dv).bd, (*dv).drv_offset, (*dv).size),
+            (bd, START as i64, 4096)
+        );
+        let (name, data) = files.iter().find(|(n, _)| n.ends_with(".HC")).unwrap();
+        assert_eq!(
+            m.read(&format!("C:{name}")).unwrap().as_deref(),
+            Some(&data[..])
+        );
+        FAKE.with_borrow_mut(|f| f.ops.clear());
+
+        let mut b = [0u8; 1024];
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), START as i64, 2),
+            Ok(true)
+        );
+        let at = START as usize * 512;
+        assert!(FAKE.with_borrow(|f| b[..] == f.disk[at..at + 1024]));
+        let w = [0x5Au8; 512];
+        let last = END as i64;
+        assert_eq!(blk_write(&m.cx, dv, w.as_ptr(), last, 1), Ok(true));
+        FAKE.with_borrow(|f| {
+            assert_eq!(
+                f.ops,
+                [
+                    (Op::Read, START as i64, 2),
+                    (Op::Write, last, 1),
+                    (Op::Flush, 0, 0)
+                ]
+            );
+            assert!(
+                f.disk[last as usize * 512..][..512]
+                    .iter()
+                    .all(|&x| x == 0x5A)
+            );
+        });
+
+        // Outside the partition: refused before the device sees it.
+        FAKE.with_borrow_mut(|f| f.ops.clear());
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), START as i64 - 1, 1),
+            Err(Throw::Drv)
+        );
+        assert_eq!(
+            blk_write(&m.cx, dv, w.as_ptr(), last + 1, 1),
+            Err(Throw::Drv)
+        );
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), -1, 1), Err(Throw::Drv));
+        assert!(FAKE.with_borrow(|f| f.ops.is_empty()));
+
+        // A device error: the read fails; a failed write is never flushed.
+        FAKE.with_borrow_mut(|f| f.fail = Some(Throw::BlkDev));
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), START as i64, 1),
+            Err(Throw::BlkDev)
+        );
+        assert_eq!(
+            blk_write(&m.cx, dv, w.as_ptr(), last, 1),
+            Err(Throw::BlkDev)
+        );
+        FAKE.with_borrow(|f| {
+            assert_eq!(f.ops, [(Op::Read, START as i64, 1), (Op::Write, last, 1)]);
+        });
+
+        // Without a driver, a `BDT_ATA` device is refused.
+        m.cx.hw = None;
+        assert_eq!(
+            blk_read(&m.cx, dv, b.as_mut_ptr(), START as i64, 1),
+            Err(Throw::BlkDev)
+        );
+    }
+}
+
+/// The block contract's errors as exceptions (P7-Block-Readiness.md, "Errors").
+#[test]
+fn blk_error_throws() {
+    use klib::blk::Error;
+    assert_eq!(Throw::from(Error::OutOfRange), Throw::Drv);
+    for e in [
+        Error::ReadOnly,
+        Error::Unsupported,
+        Error::Io,
+        Error::NoMemory,
+    ] {
+        assert_eq!(Throw::from(e), Throw::BlkDev);
+    }
+}
+
+/// PR165-F5: a RAM device's first drive is mounted on B because slot A holds another
+/// device's bound. The search for its second drive then starts at C, an ATA letter. That
+/// partition is refused with `'Drv'` instead of being mounted on a letter of another type.
+#[test]
+fn gpt_second_partition_keeps_its_type() {
+    use klib::blk::{Dev, drives, read_mem};
+    let (_, mut first) = gpt_redsea_disk();
+    let (_, mut disk) = gpt_redsea_disk();
+    // A second, empty RedSea file system formatted in place at blocks 1024 to 2047.
+    let second = machine(vec![0; 2048 * 512], 1024).unwrap();
+    disk[1024 * 512..2048 * 512].copy_from_slice(&second.disk[1024 * 512..]);
+    write_gpt(&mut disk, &[(1024, 2047, 0x33), (START, END, 0x22)]);
+    let dev = Dev {
+        blk_size: 512,
+        blocks: BLOCKS,
+        read_only: false,
+    };
+    let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk, lba, buf).is_ok()).unwrap();
+    assert_eq!(
+        ds.iter().filter(|d| d.fs == klib::blk::Fs::RedSea).count(),
+        2
+    );
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    // SAFETY: the machine is set up; both disks outlive their devices.
+    unsafe {
+        // Drive A of another device, freed with its bound kept; the boot drive B freed.
+        let (_, n) = gpt_device(&m, &mut first);
+        assert_eq!(n, 1);
+        (*let2drv(&m.cx, b'A').unwrap()).dv_signature = 0;
+        (*m.dv).dv_signature = 0;
+        let bd = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd).RAM_dsk = disk.as_mut_ptr();
+        (*bd).max_blk = BLOCKS as i64 - 1;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Err(Throw::Drv));
+        assert_eq!({ (*let2drv(&m.cx, b'B').unwrap()).bd }, bd);
+        assert!(let2drv(&m.cx, b'C').is_err());
     }
 }

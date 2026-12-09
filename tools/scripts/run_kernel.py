@@ -309,7 +309,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'TOS_DEBUGKEY_TRACE')}
+            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'TOS_DEBUGKEY_TRACE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'

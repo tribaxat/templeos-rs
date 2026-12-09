@@ -8,7 +8,8 @@
 //! `MAlloc`ed memory is allocated from the task's heap, so HolyC code can `Free` it;
 //! buffers that never leave a function are Rust vectors.
 //!
-//! Left out: every device type but `BDT_RAM`, FAT32, the disk cache, the messages the
+//! Left out: every device type but `BDT_RAM` and a driver-served `BDT_ATA` ([`Ctx::hw`]),
+//! FAT32, the disk cache, the messages the
 //! original prints, `bd->last_time`, `RS_ATTR_RESIDENT` files, and the locks. `DrvLock`
 //! and `BlkDevLock` wait with `Yield`; nothing here yields, and the system has one core,
 //! so a lock taken and released inside one of these functions cannot be seen.
@@ -67,6 +68,53 @@ pub struct Ctx {
     /// The [`Bound`]s of the drives in `blkdev.drvs`. Rust code owns them; no HolyC
     /// structure points to them.
     pub bounds: *mut Bounds,
+    /// The I/O of `BDT_ATA` devices, which a hardware driver serves; `None` refuses them.
+    pub hw: Option<Hw>,
+}
+
+/// A request to a hardware block device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Read,
+    Write,
+    Flush,
+}
+
+/// A hardware device's I/O: `cnt` whole blocks from block `blk` of `bd` to or from `buf`.
+/// `Flush` ignores `blk`, `cnt` and `buf`. The request has passed the drive's checks and
+/// lies on the device; `buf` comes from HolyC code and may be anything.
+pub type Hw =
+    unsafe fn(bd: *mut CBlkDev, op: Op, blk: i64, cnt: i64, buf: *mut u8) -> Result<(), Throw>;
+
+/// The exception of a block-contract error (docs/P7-Block-Readiness.md, "Errors"):
+/// a range error is `'Drv'` (DskBlk.HC:42, 84), everything else `'BlkDev'`.
+impl From<crate::blk::Error> for Throw {
+    fn from(e: crate::blk::Error) -> Throw {
+        match e {
+            crate::blk::Error::OutOfRange => Throw::Drv,
+            _ => Throw::BlkDev,
+        }
+    }
+}
+
+/// Where a checked request goes.
+enum At {
+    Ram(*mut u8),
+    Hw(Hw, *mut CBlkDev),
+}
+
+/// `MemCpy` for a HolyC buffer: a NULL one goes through `REP MOVSB` as in the original
+/// (StrA.HC), because `ptr::copy` does not allow it.
+unsafe fn copy(dst: *mut u8, src: *const u8, n: usize) {
+    // SAFETY: the caller's buffers hold `n` bytes, or the original would fault too.
+    unsafe {
+        if dst.is_null() || src.is_null() {
+            core::arch::asm!("rep movsb", inout("rdi") dst => _, inout("rsi") src => _,
+                inout("rcx") n => _, options(nostack, preserves_flags));
+        } else {
+            core::ptr::copy(src, dst, n);
+        }
+    }
 }
 
 /// The window of a drive mounted from a partition table, kept below every HolyC-writable
@@ -268,16 +316,11 @@ unsafe fn blk_dev_init_ram(cx: &Ctx, bd: *mut CBlkDev) -> Result<bool, Throw> {
     }
 }
 
-/// The checks of `BlkRead` and `BlkWrite` (DskBlk.HC:31, 72), and the address of block
-/// `blk` in the RAM disk. Not in the original: the blocks must lie in the RAM disk, so a
-/// negative block or a drive size from a damaged boot block cannot reach other memory.
-unsafe fn ram_blks(
-    cx: &Ctx,
-    dv: *mut CDrv,
-    blk: i64,
-    cnt: i64,
-    write: bool,
-) -> Result<*mut u8, Throw> {
+/// The checks of `BlkRead` and `BlkWrite` (DskBlk.HC:31, 72), and where the request goes:
+/// the address of block `blk` in a RAM disk, or a hardware device. Not in the original:
+/// the blocks must lie on the device, so a negative block or a drive size from a damaged
+/// boot block cannot reach other memory or other blocks.
+unsafe fn ram_blks(cx: &Ctx, dv: *mut CDrv, blk: i64, cnt: i64, write: bool) -> Result<At, Throw> {
     // SAFETY: see the module; the result is inside the `max_blk+1` blocks of the disk.
     unsafe {
         let bd = blk_dev_chk((*drv_chk(dv)?).bd)?;
@@ -298,13 +341,18 @@ unsafe fn ram_blks(
         if offset != 0 && blk < offset || end > offset.wrapping_add(size) {
             return Err(Throw::Drv);
         }
-        if (*bd).r#type as i64 != BDT_RAM {
-            return Err(Throw::BlkDev);
-        }
-        if (*bd).RAM_dsk.is_null() || blk < 0 || end > max_blk.wrapping_add(1) {
+        let hw = match ((*bd).r#type as i64, cx.hw) {
+            (BDT_RAM, _) => None,
+            (BDT_ATA, Some(hw)) => Some(hw),
+            _ => return Err(Throw::BlkDev),
+        };
+        if hw.is_none() && (*bd).RAM_dsk.is_null() || blk < 0 || end > max_blk.wrapping_add(1) {
             return Err(Throw::Drv);
         }
-        Ok((*bd).RAM_dsk.add((blk << BLK_SIZE_BITS) as usize))
+        Ok(match hw {
+            Some(hw) => At::Hw(hw, bd),
+            None => At::Ram((*bd).RAM_dsk.add((blk << BLK_SIZE_BITS) as usize)),
+        })
     }
 }
 
@@ -319,8 +367,10 @@ pub unsafe fn blk_read(
     if cnt > 0 {
         // SAFETY: `buf` has room for `cnt` blocks; the source is checked by `ram_blks`.
         unsafe {
-            let src = ram_blks(cx, dv, blk, cnt, false)?;
-            core::ptr::copy(src, buf, (cnt << BLK_SIZE_BITS) as usize);
+            match ram_blks(cx, dv, blk, cnt, false)? {
+                At::Ram(src) => copy(buf, src, (cnt << BLK_SIZE_BITS) as usize),
+                At::Hw(hw, bd) => hw(bd, Op::Read, blk, cnt, buf)?,
+            }
         }
     }
     Ok(true)
@@ -337,8 +387,15 @@ pub unsafe fn blk_write(
     if cnt > 0 {
         // SAFETY: `buf` holds `cnt` blocks; the destination is checked by `ram_blks`.
         unsafe {
-            let dst = ram_blks(cx, dv, blk, cnt, true)?;
-            core::ptr::copy(buf, dst, (cnt << BLK_SIZE_BITS) as usize);
+            match ram_blks(cx, dv, blk, cnt, true)? {
+                At::Ram(dst) => copy(dst, buf, (cnt << BLK_SIZE_BITS) as usize),
+                // The original's writes were complete when `BlkWrite` returned, so a
+                // hardware write is flushed before it returns (P7-Block-Readiness.md).
+                At::Hw(hw, bd) => {
+                    hw(bd, Op::Write, blk, cnt, buf.cast_mut())?;
+                    hw(bd, Op::Flush, 0, 0, null_mut())?;
+                }
+            }
         }
     }
     Ok(true)
@@ -380,6 +437,10 @@ pub unsafe fn gpt_drvs_add(
                     return Err(Throw::Drv);
                 }
                 l = drv_next_free_let(cx, l + 1)?;
+            }
+            // The search starts at `first_drv_let + res`, which can lie past the device's type.
+            if let2blk_dev_type(cx, l)? != ty {
+                return Err(Throw::Drv);
             }
             let dv = drv_make_free_slot(cx, l)?;
             let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;

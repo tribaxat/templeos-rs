@@ -1,11 +1,65 @@
-//! NVMe start-up, up to the admission gate of docs/P7-DMA-Integration.md ("Admission").
-//! No route that proves the firmware has stopped a controller is accepted yet, so every
-//! controller is refused before any unsafe PCI call: no claim, BAR probe, MMIO or DMA.
-use crate::{log, pci};
+//! The NVMe driver (docs/P7-DMA-Integration.md, docs/P7-NVMe-Host-Logic.md): one
+//! controller, namespace 1, one admin and one I/O queue pair, polled completions, one
+//! command at a time through a driver-owned bounce buffer. Its disk appears to HolyC as a
+//! `BDT_ATA` device on letters C to L whose RedSea partitions `klib::dsk::gpt_drvs_add`
+//! mounts; `klib::dsk` sends that device's blocks here through [`io`].
+//!
+//! Admission ("Admission" in P7-DMA-Integration.md): no route proves that a firmware
+//! driver has stopped a controller, so a controller is refused before any unsafe PCI call,
+//! except through the development route for QEMU's own NVMe model (1b36:0010) in a kernel
+//! built with `KERNEL_NVME=qemu`. That route rests on QEMU's Controller Reset, which drains
+//! and cancels every command before `CSTS.RDY` clears, and on OVMF leaving no command
+//! outstanding at `ExitBootServices`. Hardware is always refused.
+//!
+//! Waits poll with an HPET deadline and a frozen-clock watchdog ([`wait`]) and do not
+//! yield: `klib::dsk` runs with interrupts off and has no locks, so a yield in the
+//! middle of a disk function would let another task into it. A failure takes the
+//! controller offline for the boot, clears bus mastering, and keeps every page it could
+//! reach owned, never reused: quarantine.
+use crate::{dma, log, pci, ramdisk, timer};
+use klib::blk;
+use klib::dma::Owner;
+use klib::dsk::{self, Op, Throw};
+use klib::hc::*;
+use klib::nvme::{self as n, Cap, Cqe, Ctrl, Ns, Queue, Sqe};
 use klib::pci::Controller;
 
-/// Finds NVMe functions with the read-only scan and refuses each one.
-pub fn start() {
+/// DMA pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
+const PAGES: usize = 6 + n::MAX_TRANSFER / n::PAGE;
+const ASQ: usize = 0;
+const ACQ: usize = 1;
+const IDENT: usize = 2;
+const IOSQ: usize = 3;
+const IOCQ: usize = 4;
+const PRP: usize = 5;
+const BOUNCE: usize = 6;
+/// QEMU's NVMe model: Red Hat's vendor ID and device 0x0010.
+const QEMU_NVME: (u16, u16) = (0x1b36, 0x0010);
+
+struct Nvme {
+    dev: pci::Device,
+    regs: *mut u8,
+    cap: Cap,
+    mem: dma::Region,
+    admin: Queue,
+    io: Queue,
+    ctrl: Ctrl,
+    ns: Ns,
+    offline: bool,
+}
+
+/// A mapped controller between `attach` and `start`.
+// SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
+// on Adam before other tasks, and `io` inside `klib::dsk` calls with interrupts off.
+static mut ATTACHED: Option<(pci::Device, *mut u8, usize)> = None;
+static mut NVME: Option<Nvme> = None;
+/// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
+static mut BD: *mut CBlkDev = core::ptr::null_mut();
+
+/// Finds the controller with the read-only scan and, when admitted, claims, probes and
+/// maps BAR0 with memory decoding on and bus mastering off. Runs before the APs start:
+/// a mapping changes the page tables, which only CPU0 may use then.
+pub fn attach(boot: &crate::boot::BootInfo) {
     let functions = match pci::scan() {
         Ok(f) => f,
         Err(e) => {
@@ -13,19 +67,477 @@ pub fn start() {
             return;
         }
     };
-    let mut found = false;
-    for f in functions
+    let Some(f) = functions
         .iter()
-        .filter(|f| f.header.controller() == Some(Controller::Nvme))
-    {
-        found = true;
+        .find(|f| f.header.controller() == Some(Controller::Nvme))
+    else {
+        log!("nvme: none");
+        return;
+    };
+    let qemu = (f.header.vendor, f.header.device) == QEMU_NVME;
+    if option_env!("KERNEL_NVME") != Some("qemu") || !qemu {
         log!(
             "nvme: refused, firmware quiescence unproven bdf={:?} cmd={:#06x}",
             f.bdf,
             f.header.command
         );
+        return;
     }
-    if !found {
-        log!("nvme: none");
+    log!(
+        "nvme: admitted by the QEMU development route bdf={:?} cmd={:#06x}",
+        f.bdf,
+        f.header.command
+    );
+    // SAFETY: the development route above: QEMU's controller has no command outstanding
+    // after `ExitBootServices`, nothing in this kernel has used it, and its reset in
+    // `start` ends whatever the firmware left before any page of ours is published.
+    let mapped = unsafe {
+        pci::Device::claim(f.bdf).and_then(|mut dev| {
+            let bar = *dev
+                .probe_bars()?
+                .iter()
+                .find(|b| b.index == 0 && b.kind != klib::pci::BarKind::Io)
+                .ok_or(pci::Error::Config(klib::pci::Error::InvalidBar))?;
+            log!("nvme: BAR0 {:#x} size {:#x}", bar.base, bar.size);
+            let regs = dev.map_bar(0, boot)?;
+            dev.enable_decode()?;
+            Ok((dev, regs, bar.size as usize))
+        })
+    };
+    match mapped {
+        Ok((dev, regs, len)) => {
+            // SAFETY: see the statics.
+            unsafe { (&raw mut ATTACHED).write(Some((dev, regs, len))) };
+        }
+        Err(e) => log!("nvme: attach failed: {e:?}"),
+    }
+}
+
+/// Brings the attached controller up and mounts its RedSea partitions. On Adam, after
+/// `task::init`, with interrupts on.
+pub fn start() {
+    // SAFETY: see the statics.
+    let Some((dev, regs, len)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
+        return;
+    };
+    let mut d = match init(dev, regs, len) {
+        Ok(d) => d,
+        Err((mut dev, e)) => {
+            log!("nvme: init failed: {e}; offline");
+            if dev.disable_master().is_err() {
+                let _ = dev.disable();
+            }
+            return;
+        }
+    };
+    let (c, ns) = (&d.ctrl, d.ns);
+    log!(
+        "nvme: sn={} mn={} mdts max={} nn={} vwc={} ns1 blocks={} blk={}",
+        c.serial,
+        c.model,
+        c.max_transfer,
+        c.namespaces,
+        u8::from(c.volatile_cache),
+        ns.blocks,
+        ns.blk_size
+    );
+    let dev = ns.dev(false);
+    // `CBlkDev.max_blk` is an I64.
+    let found = if ns.blocks > i64::MAX as u64 {
+        Err(blk::Error::Unsupported)
+    } else {
+        Ok(())
+    }
+    .and_then(|()| {
+        blk::drives(&dev, |lba, buf| {
+            d.rw(false, lba, buf.len() / ns.blk_size, buf.as_mut_ptr())
+                .is_ok()
+        })
+    });
+    let fail = d.offline;
+    // SAFETY: see the statics.
+    unsafe { (&raw mut NVME).write(Some(d)) };
+    let drives = match found {
+        Ok(ds) => ds,
+        Err(e) => {
+            log!("nvme: no drives: {e:?}");
+            if !fail {
+                // Nothing can use the controller: stop it mastering.
+                // SAFETY: see the statics.
+                if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
+                    d.go_offline();
+                }
+            }
+            return;
+        }
+    };
+    let mounted = x86_64::instructions::interrupts::without_interrupts(|| {
+        let cx = ramdisk::cx();
+        // SAFETY: Adam's context with the mounted boot drive; the slot is set up as
+        // `blk_dev_next_free_slot` leaves it, with the namespace's size.
+        unsafe {
+            let bd = dsk::blk_dev_next_free_slot(&cx, b'C', BDT_ATA)?;
+            (*bd).max_blk = ns.blocks as i64 - 1;
+            (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+            (&raw mut BD).write(bd);
+            dsk::gpt_drvs_add(&cx, bd, &drives)
+        }
+    });
+    match mounted {
+        Ok(k) => log!("nvme: {} of {} partitions mounted", k, drives.len()),
+        Err(e) => log!("nvme: mount failed: {e:?}"),
+    }
+}
+
+/// A failed start: the claimed function and the reason. Its pages, if any, are quarantined.
+type Fail = (pci::Device, &'static str);
+
+fn r32(regs: *mut u8, off: usize) -> u32 {
+    // SAFETY: `off` is a register below 0x1000 or a doorbell that `Cap::doorbell` checked
+    // against the BAR, which `map_bar` mapped strong UC.
+    unsafe { regs.add(off).cast::<u32>().read_volatile() }
+}
+
+fn w32(regs: *mut u8, off: usize, v: u32) {
+    // SAFETY: as `r32`.
+    unsafe { regs.add(off).cast::<u32>().write_volatile(v) }
+}
+
+/// A 64-bit register as two 32-bit halves, low then high.
+fn r64(regs: *mut u8, off: usize) -> u64 {
+    u64::from(r32(regs, off)) | u64::from(r32(regs, off + 4)) << 32
+}
+
+fn w64(regs: *mut u8, off: usize, v: u64) {
+    w32(regs, off, v as u32);
+    w32(regs, off + 4, (v >> 32) as u32);
+}
+
+/// Consecutive identical HPET readings that mean a stopped clock. The HPET runs at 10 MHz
+/// or more (HPET 1.0a, 2.3.9.1), so two polls, each with an HPET read, see the same value
+/// only within one tick of at most 100 ns; a million in a row cannot happen on a running
+/// counter, so this never shortens a deadline.
+const FROZEN: u32 = 1_000_000;
+
+/// Polls `ready` until it is true, for up to `us` of HPET time. A frozen clock fails the
+/// wait instead of making it last forever.
+fn wait(us: u32, mut ready: impl FnMut() -> bool) -> bool {
+    let end = timer::hpet_after(i64::from(us));
+    let (mut last, mut same) = (timer::hpet(), 0);
+    loop {
+        if ready() {
+            return true;
+        }
+        let now = timer::hpet();
+        if now >= end {
+            return false;
+        }
+        if now != last {
+            (last, same) = (now, 0);
+        } else if same == FROZEN {
+            log!("nvme: the HPET is frozen");
+            return false;
+        } else {
+            same += 1;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Waits up to `ms` for `ready(CSTS)` to read `rdy`. A fatal status, a vanished
+/// function, a frozen clock or the deadline fails.
+fn wait_rdy(regs: *mut u8, rdy: bool, ms: u32) -> Result<(), &'static str> {
+    let mut seen = Ok(false);
+    let ok = wait(ms.saturating_mul(1000), || {
+        seen = n::ready(r32(regs, n::REG_CSTS));
+        seen != Ok(!rdy)
+    });
+    match seen {
+        Ok(r) if ok && r == rdy => Ok(()),
+        Err(n::Error::Fault) => Err("CSTS.CFS"),
+        Err(_) => Err("register reads all ones"),
+        _ => Err("CSTS.RDY wait timed out"),
+    }
+}
+
+/// The controller up to an enabled admin queue, Identify and the I/O queue pair. The
+/// state table and stop proof are those of P7-DMA-Integration.md.
+fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
+    let mut dev = dev;
+    let fail = |dev, e| Err((dev, e));
+    let cap = match Cap::decode(r64(regs, n::REG_CAP)) {
+        Ok(c) if c.doorbell(1, true, len).is_ok() => c,
+        Ok(_) => return fail(dev, "BAR0 too small for the I/O doorbells"),
+        Err(_) => return fail(dev, "CAP refused"),
+    };
+    if n::version(r32(regs, n::REG_VS)).is_err() {
+        return fail(dev, "VS refused");
+    }
+    let (cc, csts) = (r32(regs, n::REG_CC), r32(regs, n::REG_CSTS));
+    log!(
+        "nvme: cap={:#x} cc={cc:#x} csts={csts:#x}",
+        r64(regs, n::REG_CAP)
+    );
+    if csts == u32::MAX || (csts >> 2) & 3 != 0 {
+        return fail(dev, "shutdown state or all ones");
+    }
+    // Bring the controller to EN=0, RDY=0. Clearing EN while EN=1 and RDY=0 is undefined
+    // (NVMe 2.0a Figure 46), so an enable in progress is waited out first.
+    let ms = cap.ready_ms();
+    let stop = if cc & 1 != 0 {
+        wait_rdy(regs, true, ms).and_then(|()| {
+            w32(regs, n::REG_CC, cc & !1);
+            wait_rdy(regs, false, ms)
+        })
+    } else {
+        wait_rdy(regs, false, ms)
+    };
+    if let Err(e) = stop {
+        return fail(dev, e);
+    }
+    let Ok(mem) = dma::alloc(Owner::Nvme, PAGES) else {
+        return fail(dev, "no DMA memory");
+    };
+    let Ok(entries) = cap.entries(n::MAX_ENTRIES) else {
+        return fail(dev, "MQES refused");
+    };
+    let base = mem.phys();
+    let page = move |i: usize| base + (i * n::PAGE) as u64;
+    let Ok(aqa) = n::aqa(entries, entries) else {
+        return fail(dev, "AQA refused");
+    };
+    w32(regs, n::REG_AQA, aqa);
+    w64(regs, n::REG_ASQ, page(ASQ));
+    w64(regs, n::REG_ACQ, page(ACQ));
+    // SAFETY: decoding is on, the admin queue registers hold owned, zeroed DMA pages, and
+    // the controller is disabled; every address it is given later lies in `mem`.
+    if let Err(e) = unsafe { dev.enable_master() } {
+        log!("nvme: enable_master: {e:?}");
+        return fail(dev, "bus mastering refused");
+    }
+    w32(regs, n::REG_CC, n::CC_ENABLE);
+    // From here a failure drops `mem`, which quarantines it: EN=1 with RDY=0 has no legal
+    // stop, and no stop is attempted after a later failure either.
+    if let Err(e) = wait_rdy(regs, true, ms) {
+        return fail(dev, e);
+    }
+    let (Ok(admin), Ok(io)) = (Queue::new(0, entries), Queue::new(1, entries)) else {
+        return fail(dev, "queue size refused");
+    };
+    let mut d = Nvme {
+        dev,
+        regs,
+        cap,
+        mem,
+        admin,
+        io,
+        ctrl: Ctrl {
+            serial: Default::default(),
+            model: Default::default(),
+            firmware: Default::default(),
+            max_transfer: n::PAGE,
+            namespaces: 0,
+            volatile_cache: false,
+        },
+        ns: Ns {
+            blocks: 0,
+            blk_size: 512,
+        },
+        offline: false,
+    };
+    let ident = page(IDENT);
+    let steps = (|| {
+        d.cmd(true, |cid| Sqe::identify(cid, 0, n::CNS_CONTROLLER, ident))?;
+        d.ctrl =
+            n::identify_ctrl(d.page_bytes(IDENT)).map_err(|_| "Identify Controller refused")?;
+        d.cmd(true, |cid| Sqe::identify(cid, 1, n::CNS_NAMESPACE, ident))?;
+        d.ns = n::identify_ns(d.page_bytes(IDENT)).map_err(|_| "Identify Namespace refused")?;
+        let (cq, sq) = (page(IOCQ), page(IOSQ));
+        d.cmd(true, |cid| Sqe::create_cq(cid, 1, entries, cq))?;
+        d.cmd(true, |cid| Sqe::create_sq(cid, 1, entries, 1, sq))?;
+        Ok(())
+    })();
+    match steps {
+        Ok(()) => Ok(d),
+        Err(e) => Err((d.dev, e)),
+    }
+}
+
+impl Nvme {
+    fn page(&self, i: usize) -> *mut u8 {
+        (self.mem.phys() + (i * n::PAGE) as u64) as *mut u8
+    }
+
+    fn page_bytes(&self, i: usize) -> &[u8] {
+        // SAFETY: page `i` of the owned region; the command that filled it has completed.
+        unsafe { core::slice::from_raw_parts(self.page(i), n::PAGE) }
+    }
+
+    /// Runs one command to completion. Any failure takes the controller offline.
+    fn cmd(
+        &mut self,
+        admin: bool,
+        sqe: impl FnOnce(u16) -> Result<Sqe, n::Error>,
+    ) -> Result<Cqe, &'static str> {
+        if self.offline {
+            return Err("offline");
+        }
+        let r = self.cmd_once(admin, sqe);
+        if r.is_err() {
+            self.go_offline();
+        }
+        r
+    }
+
+    fn cmd_once(
+        &mut self,
+        admin: bool,
+        sqe: impl FnOnce(u16) -> Result<Sqe, n::Error>,
+    ) -> Result<Cqe, &'static str> {
+        let (q, sqp, cqp, qid) = if admin {
+            (&mut self.admin, ASQ, ACQ, 0)
+        } else {
+            (&mut self.io, IOSQ, IOCQ, 1)
+        };
+        let s = q.submit().map_err(|_| "queue full")?;
+        let sqe = sqe(s.cid).map_err(|_| "command refused")?;
+        let sq = (self.mem.phys() + (sqp * n::PAGE) as u64) as *mut u32;
+        let cq = (self.mem.phys() + (cqp * n::PAGE) as u64) as *const u32;
+        // SAFETY: the slot and the completion entry lie in owned queue pages: slots are
+        // below the queue size, which is at most 64 entries of 64 and 16 bytes.
+        unsafe {
+            for (i, w) in sqe.0.iter().enumerate() {
+                sq.add(usize::from(s.slot) * 16 + i).write_volatile(*w);
+            }
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
+        let db = |cq: bool| self.cap.doorbell(qid, cq, usize::MAX).unwrap_or(0x1000);
+        w32(self.regs, db(false), u32::from(s.tail));
+        let mut got: Result<Option<(Cqe, u16)>, &'static str> = Ok(None);
+        let slot = usize::from(q.cq_slot()) * 4;
+        wait(n::COMMAND_MS * 1000, || {
+            // SAFETY: the completion slot lies in the owned CQ page; dword 3 first, for
+            // the phase tag, then the rest after an acquire fence.
+            let b = unsafe {
+                let dw3 = cq.add(slot + 3).read_volatile();
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Acquire);
+                let w = [
+                    cq.add(slot).read_volatile(),
+                    cq.add(slot + 1).read_volatile(),
+                    cq.add(slot + 2).read_volatile(),
+                    dw3,
+                ];
+                let mut b = [0u8; 16];
+                for (c, w) in b.as_chunks_mut::<4>().0.iter_mut().zip(w) {
+                    c.copy_from_slice(&w.to_le_bytes());
+                }
+                b
+            };
+            got = match Cqe::decode(&b) {
+                Ok(c) => match q.complete(&c) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(head)) => Ok(Some((c, head))),
+                    Err(_) => Err("completion refused"),
+                },
+                Err(_) => Err("completion refused"),
+            };
+            got != Ok(None)
+        });
+        let (c, head) = got?.ok_or("command timed out")?;
+        w32(self.regs, db(true), u32::from(head));
+        if c.cid != s.cid {
+            return Err("completion for another command");
+        }
+        if !c.status.ok() {
+            log!(
+                "nvme: status sct={} sc={:#x} dnr={}",
+                c.status.sct,
+                c.status.sc,
+                c.status.dnr
+            );
+            return Err("command failed");
+        }
+        Ok(c)
+    }
+
+    fn go_offline(&mut self) {
+        if !self.offline {
+            self.offline = true;
+            if self.dev.disable_master().is_err() {
+                let _ = self.dev.disable();
+            }
+            log!("nvme: offline; its pages stay quarantined");
+        }
+    }
+
+    /// `cnt` blocks from `lba` to or from `buf`, in commands of at most `MAX_TRANSFER`
+    /// bytes through the bounce buffer. Stops at the first failure.
+    fn rw(&mut self, write: bool, lba: u64, cnt: usize, buf: *mut u8) -> Result<(), Throw> {
+        let bs = self.ns.blk_size;
+        let total = self
+            .ns
+            .dev(false)
+            .check(lba, cnt as u64, cnt.saturating_mul(bs), write)?;
+        let bounce = self.page(BOUNCE);
+        let (bounce_phys, prp_page) = (bounce as u64, self.page(PRP) as u64);
+        let mut done = 0;
+        for (at, k) in n::chunks(lba, cnt as u64, self.ns.max_blocks(&self.ctrl)) {
+            let bytes = k as usize * bs;
+            // SAFETY: `buf` holds the request's `total` bytes as its caller says;
+            // `done + bytes <= total` by `chunks`; the bounce buffer holds MAX_TRANSFER.
+            let user = unsafe { buf.add(done) };
+            if write {
+                crate::api::MemCpy(bounce, user, bytes as i64);
+            }
+            let p = n::prp(bounce_phys, bytes, prp_page).map_err(|_| Throw::BlkDev)?;
+            for (i, e) in p.list.iter().enumerate() {
+                // SAFETY: at most PAGE / 8 entries, in the owned PRP list page.
+                unsafe { (prp_page as *mut u64).add(i).write_volatile(*e) };
+            }
+            self.cmd(false, |cid| Sqe::rw(write, cid, 1, at, k, &p))
+                .map_err(|e| {
+                    log!(
+                        "nvme: {} lba {at} x{k}: {e}",
+                        if write { "write" } else { "read" }
+                    );
+                    Throw::BlkDev
+                })?;
+            if !write {
+                crate::api::MemCpy(user, bounce, bytes as i64);
+            }
+            done += bytes;
+        }
+        debug_assert_eq!(done, total);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Throw> {
+        if self.ctrl.volatile_cache {
+            self.cmd(false, |cid| Ok(Sqe::flush(cid, 1))).map_err(|e| {
+                log!("nvme: flush: {e}");
+                Throw::BlkDev
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// `klib::dsk`'s hardware I/O (`dsk::Hw`) for the NVMe device.
+///
+/// # Safety
+/// Called by `klib::dsk` with interrupts off, after its drive and range checks; `buf`
+/// holds `cnt` blocks.
+pub unsafe fn io(bd: *mut CBlkDev, op: Op, blk: i64, cnt: i64, buf: *mut u8) -> Result<(), Throw> {
+    // SAFETY: see the statics.
+    let (Some(d), true) = (
+        unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut),
+        bd == unsafe { (&raw const BD).read() },
+    ) else {
+        return Err(Throw::BlkDev);
+    };
+    match op {
+        Op::Flush => d.flush(),
+        _ if blk < 0 || cnt < 0 => Err(Throw::Drv),
+        _ => d.rw(op == Op::Write, blk as u64, cnt as usize, buf),
     }
 }

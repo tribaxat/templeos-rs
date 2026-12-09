@@ -13,21 +13,19 @@ Field positions follow the NVM Express Base Specification 2.0 (section 3.1 for t
 * **Transfers.** One command moves at most 128 KiB (`MAX_TRANSFER`, `MAX_MDTS` = 5), or less when `MDTS` says so. With the queues, the Identify page and the PRP list page, NVMe needs 38 pages of the shared 1 MiB DMA reservation. That is option A of [P7-DMA-Integration.md](P7-DMA-Integration.md). The host test `chunked_request_covers_every_byte` checks that a 1 MiB-plus-one-block request is split into commands that each fit `MAX_TRANSFER` and one PRP list page, and that together cover every byte once, in order, for 512- and 4096-byte blocks. `chunks` splits a request into commands of `Ns::max_blocks`. `prp` builds `PRP1`, `PRP2` or a one-page PRP list for a physically contiguous buffer; a transfer that would need a chained list is refused. `Ns::dev` gives the `blk::Dev` whose `check` every request passes before it is split.
 * **Time.** No clock is read. `COMMAND_MS` (1 s, the contract's per-command bound) and `Cap::ready_ms` (`CAP.TO` in 500 ms units, at least one unit, capped at 30 s) are the limits the kernel measures with HPET. The kernel adds the shared frozen-clock watchdog of P7-DMA-Integration.md ("Waits"), which never shortens these deadlines.
 
-## Where the kernel driver plugs in
+## The kernel driver
 
-The driver is `kernel/src/nvme.rs`, owned by #24 and not written yet. PCI discovery, BAR sizing and the MMIO cache policy have been merged (`kernel::pci`, `paging::map_mmio`). The DMA reservation, the owned Command calls and the boot hook are still proposals. [P7-DMA-Integration.md](P7-DMA-Integration.md) gives that contract, the exact runtime sequence against the merged calls, the page budget, and the QEMU fixture and oracles. The outline below is the short form.
-
-1. Find the function that `klib::pci` classifies as NVMe (01h, 08h, 02h, the same as `PCI_CLASS`). Before any unsafe PCI call, the admission gate of P7-DMA-Integration.md must hold. No admission route is accepted yet, so the proposed driver refuses attachment and firmware takeover stays open.
-2. Once admitted: claim, probe and map BAR0, then turn on memory decoding with bus mastering held off, before the first MMIO access. Read `CAP` and `VS`, then bring the controller to `EN`=0, `RDY`=0 by the state table in P7-DMA-Integration.md. Clearing `EN` while `EN`=1 and `RDY`=0 is undefined (NVMe Base 2.0a, Figure 46), so it is never done. Allocate the admin queues (64 entries each, one page each), write `AQA`, `ASQ` and `ACQ`, turn on bus mastering, write `CC_ENABLE`, and wait up to `ready_ms` for `RDY`.
-3. Identify Controller (`CNS_CONTROLLER`), then Identify Namespace 1 (`CNS_NAMESPACE`), both into one driver page. Create I/O completion queue 1, then I/O submission queue 1 bound to it.
-4. `read`, `write` and `flush` follow the block contract: check with `blk::Dev::check`, split with `chunks`, copy through the driver's bounce buffer, one command at a time. Flush is sent only when `volatile_cache` is set.
-
-**DMA ownership.** The driver owns every page the controller can reach: both queue pairs, the Identify page, the PRP list page and the bounce buffer. A caller's buffer is never given to the controller. The values here are copied into that memory with the kernel's write ordering: the entry is written before the doorbell, and a completion is read only after its phase tag shows it is new. Memory is freed or reused only after an observed stop transition: `EN`=1 with `RDY`=1, then a write of `EN`=0, then `RDY`=0 within the HPET deadline with a running clock. Any other ending clears bus mastering, keeps the memory quarantined and takes the device offline. Those endings are a deadline, a frozen clock, an undefined state, `CFS` that stays set, or a register reading all ones.
+`kernel/src/nvme.rs` uses these values. Its admission, waits, failure handling, start-up and the QEMU fixture are described in [P7-DMA-Integration.md](P7-DMA-Integration.md):
+* `Cap`, `version`, `ready` and `aqa` bring the controller up.
+* `Sqe` and `Cqe` with `Queue` run each command.
+* `identify_ctrl` and `identify_ns` give the namespace.
+* `Ns::dev` gives the `blk::Dev` that every request is checked against.
+* `chunks` and `prp` split and describe each transfer.
 
 ## Not in this slice
 
-The kernel driver, PCI discovery, MMIO and DMA, the mapping of NVMe status codes to the contract's errors (`MediaError`, `DeviceFault` and the others), the read retry policy that uses `DNR`, shutdown through `CC.SHN`, interrupts, more than one I/O queue, namespaces other than 1, and every QEMU test. The acceptance criteria of #24 (controller initialized in QEMU, read/write/flush and persistence after reboot) remain open.
+Shutdown through `CC.SHN`, interrupts, more than one I/O queue, namespaces other than 1, a read retry policy that uses `DNR`, and a finer error vocabulary than `'Drv'` and `'BlkDev'`.
 
 ## Validation
 
-Run on this branch with host commands only: `cargo test -p klib` (14 `nvme` tests among the library's tests), `cargo fmt`, `cargo clippy -p klib --all-targets` and `cargo build -p klib --target x86_64-unknown-uefi`. No QEMU boot or kernel gate was run.
+`cargo test -p klib --lib nvme::` runs the host tests of this module. The kernel driver's boot runs are `py -I tools/scripts/test_nvme.py` (P7-DMA-Integration.md, "NVMe QEMU fixture and oracles").
