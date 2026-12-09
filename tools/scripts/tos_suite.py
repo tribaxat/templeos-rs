@@ -20,6 +20,13 @@ def chunks(count=6, tree=None):
     (label, test names, HolyC text)."""
     tree = tree or os.path.join(root, 'extracted/TempleOS')
     lines = open(os.path.join(tree, 'Misc/OSTestSuite.HC'), 'rb').read().split(b'\n')
+    # UEFI port (#179): DoXCaliber looks for its pop-up once, 100 ms after the #include. A slower compile
+    # opens it later, and the suite then sends the game's keys with the pop-up still open and stalls.
+    # Both runners take their text from here, so 5.03 and the port run the same wait: up to 5 s, then the
+    # original's step as it was.
+    i = lines.index(b'  Sleep(100);', lines.index(b'U0 DoXCaliber()'))
+    assert lines[i + 1] == b'  if(TaskValidate(task->popup_task)) {'
+    lines[i] = b'  for (i=0;i<500 && !TaskValidate(task->popup_task);i++) Sleep(10);'
     start = lines.index(b'  ts_i=0;') + 1
     tail = lines.index(b'  task=User;')          # Prof ... TaskRep share one task: kept together
     end = next(i for i in range(tail, len(lines)) if lines[i].startswith(b'  DeathWait(&task,TRUE);')) + 1
