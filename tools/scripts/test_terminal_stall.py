@@ -5,6 +5,9 @@ Usage:
   py -I tools/scripts/test_terminal_stall.py --ref [cycles, default 40]    on the reference machine
   py -I tools/scripts/test_terminal_stall.py [--ref] --exe [cycles, default 4]
       hypothesis H2 instead: a TaskExe job queued for a terminal at its prompt, then text behind it
+  py -I tools/scripts/test_terminal_stall.py [--ref] --battle-suite [cycles, default 10]
+      the suite's DoBattleLines step for step, with the runner's second before each DeathWait,
+      repeated; a stall dumps the terminal's document and is killed (issue #177)
   py -I tools/scripts/test_terminal_stall.py [--ref] --battle|--light|--rev
       --battle: the suite's DoBattleLines with deadlines; dumps the terminal's document and cursor
       before and after DeathWait's Exit. --light: DoLightTable with a deadline and a mark per step.
@@ -38,14 +41,15 @@ def main():
     args = sys.argv[1:]
     ref = '--ref' in args
     exe = '--exe' in args
+    suite = '--battle-suite' in args
     single = {'--battle': 'TermBattle;', '--light': 'TermLight;', '--rev': 'TermRev;'}
     one = [single[a] for a in args if a in single]
-    args = [a for a in args if a not in ('--ref', '--exe', *single)]
-    cycles = 1 if one else int(args[0]) if args else 4 if exe else 40
+    args = [a for a in args if a not in ('--ref', '--exe', '--battle-suite', *single)]
+    cycles = 1 if one else int(args[0]) if args else 4 if exe else 10 if suite else 40
     if cycles <= 0:
         sys.exit('cycles must be at least 1')   # no cycle would end in "fails=0" and pass
     timeout = 120 + 30 * cycles if not one else 600   # LightTable posts up to 20 waits
-    call = one[0] if one else f'TermStall{"Exe" if exe else ""}({cycles});'
+    call = one[0] if one else f'TermBattleSuite({cycles});' if suite else f'TermStall{"Exe" if exe else ""}({cycles});'
     with open(os.path.join(HERE, 'test_terminal_stall.HC'), 'rb') as f:
         text = f.read() + f'{call}\n'.encode()
     os.makedirs(os.path.join(OUT, 'tree/Tmp'), exist_ok=True)
