@@ -61,37 +61,113 @@ def dumpbin():
     return found[-1] if found else shutil.which("dumpbin")
 
 
+def num(d, o, n):
+    if o < 0 or o + n > len(d):
+        raise ValueError(f"read of {n} bytes at {o:#x} is outside the file")
+    return int.from_bytes(d[o:o + n], "little")
+
+
+def check_elf(d):
+    """Applies the candidate A loader rules to image bytes `d`. Returns a summary, raises ValueError.
+
+    Runtime metadata is read through the program headers only (PT_DYNAMIC), as a loader would;
+    section headers are ignored. Rejected: anything but ELF64 little-endian x86-64 ET_DYN,
+    PT_INTERP, DT_NEEDED, DT_TEXTREL, REL, RELR and PLT relocation tables, and any RELA entry
+    that is not R_X86_64_RELATIVE."""
+    if d[:4] != b"\x7fELF" or len(d) < 64:
+        raise ValueError("not an ELF file")
+    if d[4] != 2 or d[5] != 1:
+        raise ValueError(f"class {d[4]} data {d[5]}, want ELF64 (2) little-endian (1)")
+    etype, mach, entry = num(d, 16, 2), num(d, 18, 2), num(d, 24, 8)
+    phoff, shoff, ehsize = num(d, 32, 8), num(d, 40, 8), num(d, 52, 2)
+    phent, phnum, shent, shnum = num(d, 54, 2), num(d, 56, 2), num(d, 58, 2), num(d, 60, 2)
+    if (etype, mach, ehsize, phent) != (3, 0x3E, 64, 56) or not phnum:
+        raise ValueError(f"type {etype} machine {mach:#x} ehsize {ehsize} phentsize {phent} phnum {phnum}")
+    if phoff + 56 * phnum > len(d):
+        raise ValueError("program header table outside the file")
+    if shnum and (shent != 64 or shoff + 64 * shnum > len(d)):
+        raise ValueError("section header table malformed or outside the file")
+    ph = [(num(d, o, 4), num(d, o + 4, 4), num(d, o + 8, 8), num(d, o + 16, 8),
+           num(d, o + 32, 8), num(d, o + 40, 8))
+          for o in (phoff + 56 * i for i in range(phnum))]  # type, flags, off, vaddr, filesz, memsz
+    for p in ph:
+        if p[2] + p[4] > len(d):
+            raise ValueError(f"segment type {p[0]} outside the file")
+    if any(p[0] == 3 for p in ph):
+        raise ValueError("PT_INTERP present")
+    load = [p for p in ph if p[0] == 1]
+    if not any(p[1] & 1 and p[3] <= entry < p[3] + p[5] for p in load):
+        raise ValueError(f"entry {entry:#x} not in an executable segment")
+
+    def file_off(va, size):
+        for p in load:
+            if p[3] <= va and va + size <= p[3] + p[4]:
+                return p[2] + va - p[3]
+        raise ValueError(f"address {va:#x}+{size:#x} not backed by a PT_LOAD")
+
+    dyn = {}
+    for p in (p for p in ph if p[0] == 2):  # PT_DYNAMIC
+        for o in range(p[2], p[2] + p[4] - 15, 16):
+            tag = num(d, o, 8)
+            if tag == 0:
+                break
+            dyn.setdefault(tag, num(d, o + 8, 8))
+    bad = {1: "DT_NEEDED", 22: "DT_TEXTREL", 17: "DT_REL", 18: "DT_RELSZ", 36: "DT_RELR",
+           23: "DT_JMPREL", 2: "DT_PLTRELSZ"}
+    found = [name for tag, name in bad.items() if tag in dyn]
+    if found:
+        raise ValueError("unsupported dynamic entries: " + ", ".join(found))
+    relocs = 0
+    if 7 in dyn or 8 in dyn:  # DT_RELA, DT_RELASZ
+        if dyn.get(9) != 24 or 7 not in dyn or 8 not in dyn or dyn[8] % 24:
+            raise ValueError("DT_RELA, DT_RELASZ and DT_RELAENT 24 are required together")
+        base = file_off(dyn[7], dyn[8])
+        for o in range(base, base + dyn[8], 24):
+            if num(d, o + 8, 8) & 0xFFFFFFFF != 8:
+                raise ValueError(f"relocation type {num(d, o + 8, 8) & 0xFFFFFFFF} is not RELATIVE")
+            relocs += 1
+    return (f"entry {entry:#x}, {len(load)} PT_LOAD, {sum(p[4] for p in load)} bytes loaded, "
+            f"file {len(d)} bytes, {relocs} RELATIVE relocations")
+
+
+def bad_images(d):
+    """Yields (name, bytes) variants of a good image `d` that check_elf must reject."""
+    def put(b, o, n, v):
+        return bytes(b[:o]) + v.to_bytes(n, "little") + bytes(b[o + n:])
+    phoff, phnum, shoff = num(d, 32, 8), num(d, 56, 2), num(d, 40, 8)
+    dyn = next(num(d, o + 8, 8) for o in (phoff + 56 * i for i in range(phnum)) if num(d, o, 4) == 2)
+    tags = {num(d, o, 8): o for o in range(dyn, dyn + 16 * 64, 16)}
+    rela = next(num(d, o + 8, 8) for o in range(dyn, dyn + 16 * 64, 16) if num(d, o, 8) == 7)
+    no_sh = put(put(bytearray(d), 40, 8, 0), 60, 2, 0)
+    yield "bad magic", put(bytearray(d), 0, 1, 0)
+    yield "ELFCLASS32", put(bytearray(d), 4, 1, 1)
+    yield "big-endian", put(bytearray(d), 5, 1, 2)
+    yield "truncated section headers", d[:shoff + 10]
+    yield "no sections, DT_NEEDED", put(bytearray(no_sh), tags[7], 8, 1)
+    yield "no sections, R_X86_64_64", put(bytearray(no_sh), rela + 8, 4, 1)  # vaddr == offset here
+    yield "DT_REL table", put(bytearray(d), tags[7], 8, 17)
+    yield "PT_INTERP", put(bytearray(d), next(phoff + 56 * i for i in range(phnum)
+                                              if num(d, phoff + 56 * i, 4) == 1), 4, 3)
+
+
 def inspect_elf(path):
-    """Checks the rules a candidate A loader would enforce; returns the number of failures."""
+    """Checks the built image and the rejection of its bad variants; returns the failure count."""
     with open(path, "rb") as f:
         d = f.read()
-    u16, u32, u64 = (lambda o: int.from_bytes(d[o:o + 2], "little"),
-                     lambda o: int.from_bytes(d[o:o + 4], "little"),
-                     lambda o: int.from_bytes(d[o:o + 8], "little"))
-    etype, mach, entry = u16(16), u16(18), u64(24)
-    phoff, phnum, shoff, shnum = u64(32), u16(56), u64(40), u16(60)
-    phdrs = [(u32(o), u32(o + 4), u64(o + 8), u64(o + 16), u64(o + 32), u64(o + 40))
-             for o in (phoff + 56 * i for i in range(phnum))]  # type, flags, off, vaddr, filesz, memsz
-    interp = any(p[0] == 3 for p in phdrs)
-    load = [p for p in phdrs if p[0] == 1]
-    exec_ok = any(p[1] & 1 and p[3] <= entry < p[3] + p[5] for p in load)
-    needed, rtypes = 0, {}
-    for o in (shoff + 64 * i for i in range(shnum)):
-        stype, off, size, ent = u32(o + 4), u64(o + 24), u64(o + 32), u64(o + 56)
-        if stype == 6:  # SHT_DYNAMIC
-            needed += sum(u64(off + k) == 1 for k in range(0, size, 16))
-        if stype == 4:  # SHT_RELA
-            for k in range(off, off + size, ent):
-                t = u64(k + 8) & 0xFFFFFFFF
-                rtypes[t] = rtypes.get(t, 0) + 1
-    loaded = sum(p[4] for p in load)
-    print(f"elf: type {etype} machine {mach:#x} entry {entry:#x} in exec segment {exec_ok}, "
-          f"{len(load)} PT_LOAD, {loaded} bytes loaded, file {len(d)} bytes, "
-          f"PT_INTERP {interp}, DT_NEEDED {needed}, relocation types {rtypes}")
-    ok = (etype == 3 and mach == 0x3E and exec_ok and not interp and not needed
-          and set(rtypes) <= {8})  # ET_DYN, x86-64, R_X86_64_RELATIVE only
-    print("elf checks", "ok" if ok else "FAIL")
-    return not ok
+    failed = 0
+    try:
+        print("elf:", check_elf(d), "ok")
+    except ValueError as e:
+        print("elf: FAIL", e)
+        failed += 1
+    for name, img in bad_images(d):
+        try:
+            check_elf(img)
+            print(f"elf reject {name}: accepted FAIL")
+            failed += 1
+        except ValueError as e:
+            print(f"elf reject {name}: ok ({e})")
+    return failed
 
 
 def main():
