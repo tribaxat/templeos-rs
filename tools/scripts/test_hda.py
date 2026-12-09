@@ -1,7 +1,10 @@
 """QEMU-only HD Audio tone acceptance (issue #27); WHPX, one VM at a time, no host audio.
 
 Usage: py -I tools/scripts/test_hda.py [case ...]
-Cases: square sine silence early nocodec default timeout frozen stop (default: all).
+Cases: square sine silence early nocodec mixeroff ich9 default timeout frozen stop (default: all).
+mixeroff (codec 0x1af40021) is refused through the immediate-command registers before any DMA; ich9
+(8086:293e) is refused before any claim. QEMU's intel-hda has no subsystem property, so a wrong
+subsystem on 8086:2668 cannot be staged.
 Each boot builds with KERNEL_HDA=qemu (except default) and KERNEL_HDA_CASE, attaches QEMU's
 intel-hda with hda-duplex to a WAV audiodev under target/hda/, boots to the desktop and reboots.
 square/sine/silence then check the WAV with hda_wav.py. No hardware, host sound or physical disks.
@@ -25,9 +28,12 @@ CASES = {
     'silence': ('silence', [PASS]),
     'early': (None, [PASS, 'hda: stopped run=0']),
     'nocodec': (None, ['hda: failed case=square result=Err("absent or unsupported codec")', 'quarantined=false']),
+    'mixeroff': (None, ['hda: codec 0x1af40021', 'hda: failed case=square result=Err("unsupported codec")',
+                        'quarantined=false']),
+    'ich9': (None, ['hda: found 8086:293e', 'hda: refused unsupported controller']),
     'default': (None, []),
-    'timeout': (None, ['result=Err("timeout")', 'quarantined=false']),
-    'frozen': (None, ['result=Err("frozen clock")', 'quarantined=false']),
+    'timeout': (None, ['result=Err("timeout")', 'hda: stopped run=0', 'quarantined=false']),
+    'frozen': (None, ['result=Err("frozen clock")', 'hda: stopped run=0', 'quarantined=false']),
     'stop': (None, ['stop=Err("timeout")', 'quarantined=true']),
 }
 
@@ -57,14 +63,16 @@ def boot(case):
         os.environ.pop(name, None)
     if case != 'default':
         os.environ['KERNEL_HDA'] = 'qemu'
-    if case not in ('default', 'nocodec'):
+    if case not in ('default', 'nocodec', 'mixeroff', 'ich9'):
         os.environ['KERNEL_HDA_CASE'] = case
-    codec = '' if case == 'nocodec' else ' -device hda-duplex,id=codec,bus=hda.0,cad=0,audiodev=hda_wav,mixer=on'
+    mixer = 'off' if case == 'mixeroff' else 'on'
+    codec = '' if case == 'nocodec' else f' -device hda-duplex,id=codec,bus=hda.0,cad=0,audiodev=hda_wav,mixer={mixer}'
+    model = 'ich9-intel-hda' if case == 'ich9' else 'intel-hda'
     os.environ['TOS_QEMU_ARGS'] = (
         '-accel whpx -M pc -smp 1 -nic none '
         f'-audiodev wav,id=hda_wav,path={wav.relative_to(ROOT).as_posix()},in.voices=0,out.voices=1,'
         'out.fixed-settings=on,out.frequency=48000,out.channels=2,out.format=s16 '
-        '-device intel-hda,id=hda,bus=pci.0,addr=06.0,msi=off' + codec)
+        f'-device {model},id=hda,bus=pci.0,addr=06.0,msi=off' + codec)
     log = run_kernel.run(timeout=120)
     if 'panic' in log.lower() or 'fault:0x' in log.lower() or 'prompt' not in log:
         raise AssertionError(f'{case}: no healthy desktop; tail={log[-3000:]}')
@@ -73,7 +81,7 @@ def boot(case):
             raise AssertionError(f'{case}: missing {text.format(case)!r}; tail={log[-3000:]}')
     if case == 'default' and 'hda:' in log:
         raise AssertionError('default build touched HDA')
-    if case != 'default' and 'hda: admitted QEMU 8086:2668' not in log:
+    if case not in ('default', 'ich9') and 'hda: admitted QEMU 8086:2668' not in log:
         raise AssertionError(f'{case}: not admitted')
     result = hda_wav.analyze_file(finalized(wav), oracle) if oracle else None
     print('ok', case, result or '', flush=True)

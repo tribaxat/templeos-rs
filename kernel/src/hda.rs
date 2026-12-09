@@ -47,6 +47,12 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         if (f.header.vendor, f.header.device) != (0x8086, 0x2668) {
             return Err("unsupported controller");
         }
+        // 8086:2668 is also a real ICH6; QEMU's subsystem 1af4:1100 is required before any claim.
+        let subsystem = pci::config_dword(f.bdf, 0x2c);
+        if subsystem.as_ref().ok() != Some(&0x1100_1af4) {
+            log!("hda: subsystem {subsystem:x?}");
+            return Err("not QEMU's subsystem 1af4:1100");
+        }
         // SAFETY: explicitly selected fresh QEMU fixture. OVMF has no HDA driver, so
         // although its PCI bus driver may leave BME set, no CORB/RIRB/stream engine was
         // ever started; `play` stops every engine and resets the link before any page
@@ -292,6 +298,18 @@ impl Hda {
             return Err("absent or unsupported codec");
         }
         self.write(0x0e, 2, codecs)?;
+        // Codec identity through the immediate-command registers, before any DMA or BME.
+        self.bit(0x68, 2, 1, 0)?;
+        self.write(0x68, 2, 2)?; // W1C a stale IRV
+        self.write(0x60, 4, 0xf0000)?; // codec 0, node 0, GET_PARAMETER vendor ID
+        self.write(0x68, 2, 1)?;
+        self.bit(0x68, 2, 3, 2)?;
+        let id = self.read(0x64, 4)?;
+        self.write(0x68, 2, 2)?;
+        if id != 0x1af4_0022 {
+            log!("hda: codec {id:#010x}");
+            return Err("unsupported codec");
+        }
         self.write(0x70, 4, 0)?;
         self.write(0x74, 4, 0)?;
         if self.read(0x4e, 1)? != 0x42 || self.read(0x5e, 1)? != 0x42 {
