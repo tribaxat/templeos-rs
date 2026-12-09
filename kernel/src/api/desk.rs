@@ -168,7 +168,9 @@ pub fn ctrl_alt_cb(i: usize, sc: i64, in_irq: bool) {
         b'X' => flag(CTRL_ALT_X),
         b'V' => VGAFlush(),
         b'T' => {
-            super::User(null_mut(), 0, null_mut());
+            let task = super::User(null_mut(), 0, null_mut());
+            // SAFETY: `User` returns the task it just spawned and waited for.
+            crate::serial::task_event("ctrlaltt.task", unsafe { (*task).task_num });
         }
         b'M' => {
             // SAFETY: a semaphore bit.

@@ -65,16 +65,43 @@ def read_log(log):
         return f.read().decode('latin-1')
 
 
-def ready_for_keys(text, ready):
-    """Prefer validated stage counts once a protocol marker appears; legacy logs keep text matching."""
+def readiness(text, stage):
+    """(count, prompted, opened): the validated `ready` events of `stage` once a protocol marker appears, else
+    text matches (legacy logs), with count -1 when the protocol part is malformed, oversized or over budget, so
+    readiness fails closed; the set of task numbers that prompted (`prompt.task`), None when the kernel names
+    none; and the task numbers <CTRL-ALT-T> opened (`ctrlaltt.task`), in order."""
     marker = guest_events.PREFIX
     if not (text.startswith(marker) or '\n' + marker in text):
-        return text.count(ready[0]) >= ready[1]
+        return text.count(stage), None, []
     decoder = guest_events.Decoder()
     events = decoder.feed(text[:guest_events.MAX_SERIAL_BYTES].encode('latin-1'))
     if decoder.limit or decoder.malformed_lines or decoder.oversized_lines:
-        return False
-    return sum(e['kind'] == 'ready' and e['stage'] == ready[0] for e in events) >= ready[1]
+        return -1, None, []
+    named = [(e['code'], e['message']) for e in events if e['kind'] == 'diagnostic']
+    prompted = {task for code, task in named if code == 'prompt.task'}
+    return (sum(e['kind'] == 'ready' and e['stage'] == stage for e in events), prompted or None,
+            [task for code, task in named if code == 'ctrlaltt.task'])
+
+
+def ready_for_keys(text, ready):
+    return readiness(text, ready[0])[0] >= ready[1]
+
+
+def new_ready(p, log, stage, before, end):
+    """Waits for the terminal <CTRL-ALT-T> opened to prompt. A kernel that names prompting tasks also names the
+    task <CTRL-ALT-T> opened (the first `ctrlaltt.task` after `before`), and only that task's prompt counts; a
+    kernel that names none needs one more `stage` readiness than `before`'s count. False when QEMU ends or time
+    runs out first; both are checked before a readiness is accepted."""
+    count, prompted, opened = before
+    while p.poll() is None and time.monotonic() < end:
+        now, now_prompted, now_opened = readiness(read_log(log), stage)
+        if now_prompted is None and prompted is None:
+            if now > count >= 0:
+                return True
+        elif stage == 'prompt' and len(now_opened) > len(opened) and now_opened[len(opened)] in (now_prompted or ()):
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def sha256(path):
@@ -284,7 +311,8 @@ def replay_inputs(replay, abs_dir, manifest):
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
-    ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T> and byte 0x01 waits two seconds.
+    ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
+    the new terminal's prompt, and byte 0x01 waits two seconds.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
@@ -366,10 +394,20 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     if key == '\x01':
                         time.sleep(2)
                         continue
+                    if p.poll() is not None or time.monotonic() >= end:
+                        stage = 'keys'
+                        raise SystemExit(f'keys: QEMU ended or the deadline passed before {key!r} was typed')
+                    before = readiness(read_log(log), ready[0]) if key == '\x14' else None
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
                     p.stdin.write(f'sendkey {name}\n')
                     p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms
+                    # #184: keys typed before the new terminal prompts can be lost or garbled. A typing that
+                    # stops half way fails the run, so a caller cannot take it for a typed one.
+                    if key == '\x14' and not new_ready(p, log, ready[0], before, end):
+                        stage = 'keys'
+                        raise SystemExit(f'keys: no prompt from the terminal <CTRL-ALT-T> opened; '
+                                         f'the rest of the keys was not typed')
                 typed = None
         timed_out = p.poll() is None
         if timed_out:

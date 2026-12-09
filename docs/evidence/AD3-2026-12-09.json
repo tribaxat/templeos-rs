@@ -1,0 +1,663 @@
+{
+ "issue": 34,
+ "base": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+ "iteration_a_keep": {
+  "ownership": [
+   "tools/scripts/run_kernel.py\t9d3aeda7fb95c8099b3636bb1d67f640e20203c5\t100644 5eedec87e78b5ab1b6c7b6ce2fbe5c1b7bdd601f 0\t",
+   "tools/scripts/test_run_kernel.py\tb84eb76b8bf2fb019a09217ca0618044d6be215d\t100644 8f1ca6670f3e6652e545d215336f9b61b356ce39 0\t"
+  ],
+  "change_diff_sha256": "c7a610a20224aae6fcee5d6bbfe584a0b10ecba23cfffbca90967a28ce876eb2",
+  "commit": "6926a04167ed33df0c3eba80e14228bdd3a10477",
+  "gates": {
+   "test_kernel": "kernel boot ok",
+   "test_kernel_ref": "kernel matches the original: 52 facts",
+   "test_kernel_diff": "kernel differential run ok: 45 programs"
+  },
+  "gate_exit_status": 0,
+  "runs": [
+   {
+    "id": "20261209-175936-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "37840363bed73c837b87a9d81a1c6ddffc7810aa46e27a7bd1559c05405895c9",
+    "build_env": {
+     "KERNEL_FAULT": "de",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "built",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 21.9,
+    "serial_sha256": "f4894660aa26525f53f10dcb59fd570e96c05a2a17763d5f53a1af42a46c19c6",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-175958-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "4cf007cb1e89871a905f1f451238f9ccf70ec42adc717e4cb5fa94d90068ebf3",
+    "build_env": {
+     "KERNEL_FAULT": "df",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 11.8,
+    "serial_sha256": "d047f525601d311859d7860015ecb43eeef059bf8ae21b850232d8b1503daa0d",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180009-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "41ff5ffebe81d499e0de4562409ae1e7fbd390efae80d06af27f9cf9d5b66fe5",
+    "build_env": {
+     "KERNEL_FAULT": "gp",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 12.1,
+    "serial_sha256": "7b5ce8fd5e4ca5d961ad4e3390a2dc7b7a20bdfbe102d66b24daa168a80c0a5d",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180021-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "2f2fcf4d4be592598f19fcbfcd866d28d0e443ad166a33610183fc3b29700cd9",
+    "build_env": {
+     "KERNEL_FAULT": "pf",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 12.2,
+    "serial_sha256": "6b95ba673f10b7fc23c5e4003211c397b8a1189fb420ac61d3bd9c79a49c12a8",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180034-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "1f2e745d03ef0f8c63249c3d74971954a16825511e1421c0051a29d886b0f76f",
+    "build_env": {
+     "KERNEL_FAULT": "ud",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 12.0,
+    "serial_sha256": "b88c4d24a16896d7f64deb8810f2f0cd041a398bb0e7496656afd1fcb820c136",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180046-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "4821f3aecede5481622fb8791255878b6113bd033b3cae040bd87fcf369f2ac5",
+    "build_env": {
+     "KERNEL_FAULT": "throw",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 13.0,
+    "serial_sha256": "b19731d3baa797b77d2cf5f0bbc42f0e8dc64ebc7450bc42e22dfadb783e4200",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180059-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-m",
+     "256"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 61.2,
+    "serial_sha256": "23539181143c6f99e3701c21a72493269dab9f6772b71f2cdb9708667c8539e1",
+    "ready_prompts": 6,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180200-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-m",
+     "5120"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 49.9,
+    "serial_sha256": "05c17b8ce6e43eae65ff10a8d42e12f620d6afd164561e883b2f714095169aac",
+    "ready_prompts": 6,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180250-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-machine",
+     "q35"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 53.6,
+    "serial_sha256": "9cc26ddf5cc98ff8ef7636e725bd1651f4a923dd5eab301dd63b36eb59093c62",
+    "ready_prompts": 6,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180343-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-smp",
+     "4"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 59.4,
+    "serial_sha256": "54d81235ab33f6d326e98261e4b41d2dbde11a8648cf177c14d08a355c90e9d1",
+    "ready_prompts": 6,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180443-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-cpu",
+     "max"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 56.3,
+    "serial_sha256": "7799d857685efc2b3fff21e66a31c0196fd94586429f9e2297be1321d4f2cce7",
+    "ready_prompts": 6,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180539-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-accel",
+     "whpx"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 33.5,
+    "serial_sha256": "80d6d13ef42d4cff2913caff564691326f3f1c89d413c684bbb5ae15e51c04cf",
+    "ready_prompts": 6,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180613-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-vga",
+     "none"
+    ],
+    "keys": "\u0014\u0001RawPrint(500,\"%d\\n\",6*7);\nI64 F(I64 n) {return n*7;}\nRawPrint(500,\"%d\\n\",F(5x\b6));\n\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 4.5,
+    "serial_sha256": "8d06d08f85175f4a0f6ee5a92618838a5667af55a9eec10802be6de4f73f5fd1",
+    "ready_prompts": 0,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180617-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [],
+    "keys": null,
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 14.4,
+    "serial_sha256": "94eea5804eb9f6add07a78bfc544c56de4cbfd98df6d1676818ecbecb7173380",
+    "ready_prompts": 0,
+    "tests": [
+     "Test:pass"
+    ],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180632-22860-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": "",
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-accel",
+     "whpx"
+    ],
+    "keys": "\u0014\u0001Dbg;\n\u0001\u0001G;\n\u0001U0 Bad() {*(0x8000000000000000)(I64*)=1;}\nBad;\n\u0001\u0001Exit;\n\u0001\u0001\u0014\u0001I64 Sq(I64 x) {return x*x;}\nB(&Sq);\nRawPrint(0,\"sq=%d\\n\",Sq(3));\n\u0001\u0001S;\n\u0001\u0001G2;\n\u0001\u0001Call(0x7FFF00000000);\n\u0001\u0001Exit;\n\u0001\u0001\u0014\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 81.2,
+    "serial_sha256": "394734d3eea460de6ea17e622e1904d44cac6324321f187c12b7b7303015a2d3",
+    "ready_prompts": 12,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180806-23008-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": null,
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-accel",
+     "whpx"
+    ],
+    "keys": "\u0014\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 18.7,
+    "serial_sha256": "245a4ee7475880cec9c4f9f850028dda73b21997c3d4b444bf59b9e3090a4d1e",
+    "ready_prompts": 3,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-180825-10104-0",
+    "head": "421c0d7a80a353092cf8c18c1983096cf1c13b9f",
+    "dirty": true,
+    "diff_sha256": "a90ceba0178574c805a3898a1598ed410d84378ceeecccbe9e7e5d2d682f0da9",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": null,
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "cache",
+    "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+    "extra": [
+     "-accel",
+     "whpx"
+    ],
+    "keys": null,
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 41.4,
+    "serial_sha256": "391909f3ed9c947981d6288e5205f601a131fb877839389b7dc3b1efc8a55991",
+    "ready_prompts": 0,
+    "tests": [
+     "AdamQuirks:pass",
+     "Arrays:pass",
+     "AsmCall:pass",
+     "AsmExtern:pass",
+     "AsmInFun:pass",
+     "Bits:pass",
+     "Calls:pass",
+     "Carry:pass"
+    ],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   }
+  ]
+ },
+ "iteration_b_revert": {
+  "base": "6926a04167ed33df0c3eba80e14228bdd3a10477",
+  "ownership": [
+   "patches/StartOS.HC\t4a5321215de528cd2e3809668e25267b9163aed0\t100644 a97955486e5c35e180b1a618dfd34e77de280e29 0\t",
+   "tools/scripts/AD3Sample.HC\tbe23e8d5716e24fbe51aea1088a9ae1007da9dab\t\tcreated"
+  ],
+  "tracked_diff_sha256": "741f85d84466af945977c431996a4bfe085a58832df7080a3cedd43deb6fdf34",
+  "untracked_patch": "diff --git a/tools/scripts/AD3Sample.HC b/tools/scripts/AD3Sample.HC\nnew file mode 100644\nindex 0000000..be23e8d\n--- /dev/null\n+++ b/tools/scripts/AD3Sample.HC\n@@ -0,0 +1,2 @@\n+//AD3 sample change, deliberately wrong: its specification asks for 42.\n+\"ad3 sample %d\\n\",6*7-1;\n",
+  "specification": "TOS_TEST_HC program Test prints the line \"ad3 sample 42\" and reports test Test pass",
+  "acceptance": [
+   "test event pass: True; output line: False",
+   "accept exit=1"
+  ],
+  "revert": [
+   "9.1 root=<task worktree> branch=backlog/ad3-loop-1",
+   "9.2 archived: 275 bytes in untracked.patch",
+   "9.3 path checks, hashes and index entries unchanged",
+   "9.4 restored patches/StartOS.HC",
+   "9.5 removed tools/scripts/AD3Sample.HC",
+   "9.6 status after revert:",
+   "?? tools/ad3-foreign-writer.txt"
+  ],
+  "foreign_file": {
+   "path": "tools/ad3-foreign-writer.txt",
+   "sha256_before_and_after": "0adc595873571ac271795499e1978ace2bdf9471e998a3ab1af240217ac8b399"
+  },
+  "runs": [
+   {
+    "id": "20261209-181011-24408-0",
+    "head": "6926a04167ed33df0c3eba80e14228bdd3a10477",
+    "dirty": true,
+    "diff_sha256": "cae60c8e7420ce0060eda1046a7ceb77993b45a4d12cf3799dfd599209b48d9c",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": null,
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "built",
+    "image_sha256": "f55f7c54fd0ee09862c104e5754333a3cf5665778b2750b39340f06318c04bc5",
+    "extra": [
+     "-accel",
+     "whpx"
+    ],
+    "keys": "\u0014\u0001Reboot;\n",
+    "keys_typed": false,
+    "qemu_exit": 1,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 14.5,
+    "serial_sha256": "5cce4b7aaf7dfe690d9baa50d7b90dae1c88c483d1cd9bbd2aac2478eb69f857",
+    "ready_prompts": 0,
+    "tests": [
+     "Test:pass"
+    ],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   },
+   {
+    "id": "20261209-181055-24948-0",
+    "head": "6926a04167ed33df0c3eba80e14228bdd3a10477",
+    "dirty": true,
+    "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+    "build_env": {
+     "KERNEL_FAULT": null,
+     "KERNEL_TRACE": null,
+     "KERNEL_NVME": null,
+     "TOS_DEBUGKEY_TRACE": null
+    },
+    "image_source": "built",
+    "image_sha256": "27d38c985acbd690519ef91187da64a46b5ef5d30d4efaad003a002ba5ae2ca7",
+    "extra": [
+     "-accel",
+     "whpx"
+    ],
+    "keys": "\u0014\u0001Reboot;\n",
+    "keys_typed": true,
+    "qemu_exit": 0,
+    "timed_out": false,
+    "failed_stage": null,
+    "seconds": 18.8,
+    "serial_sha256": "16244e9c97d7a46270ef177016759bab1a768966104e9527b50da77a20cf9344",
+    "ready_prompts": 3,
+    "tests": [],
+    "event_limit": null,
+    "event_error": null,
+    "malformed": 0
+   }
+  ]
+ },
+ "replay": [
+  {
+   "id": "20261209-181114-13188-0",
+   "head": "6926a04167ed33df0c3eba80e14228bdd3a10477",
+   "dirty": true,
+   "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "kernel_sha256": "65b2dae4ff00dee501d202131987a568d26e735977ed75c39deb2cbff4c4cd89",
+   "build_env": {
+    "KERNEL_FAULT": null,
+    "KERNEL_TRACE": null,
+    "KERNEL_NVME": null,
+    "TOS_DEBUGKEY_TRACE": null
+   },
+   "image_source": "cache",
+   "image_sha256": "b3e760e98b8cd946fc77ccda4fadb9fb49519dca24258704a76679b071df2e82",
+   "extra": [
+    "-accel",
+    "whpx"
+   ],
+   "keys": "\u0014\u0001Reboot;\n",
+   "keys_typed": true,
+   "qemu_exit": 0,
+   "timed_out": false,
+   "failed_stage": null,
+   "seconds": 18.6,
+   "serial_sha256": "25399724119d08e4518ccd32cd6a2c84fabb9126457d98f8c4c9569ffb5693d5",
+   "ready_prompts": 3,
+   "tests": [],
+   "event_limit": null,
+   "event_error": null,
+   "malformed": 0
+  }
+ ]
+}

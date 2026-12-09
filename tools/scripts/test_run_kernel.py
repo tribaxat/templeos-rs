@@ -254,12 +254,12 @@ class SerialEvidence(Fixture):
     """Actual run()/manifest path with disposable replay inputs and no executable VM."""
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
 
-    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0):
+    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None):
         rec = self.recorded()
         old = self.manifest('rec')
         old['timeout'] = 0  # The timeout fixture never sleeps or enters the live loop.
         if mode == 'keys':
-            old.update(timeout=1, keys='x')
+            old.update(timeout=1, keys=keys)
         with open(os.path.join(rec, 'run.json'), 'w') as f:
             json.dump(old, f)
         owner = self
@@ -271,8 +271,12 @@ class SerialEvidence(Fixture):
                 log = next(a[5:] for a in args if a.startswith('file:') and a.endswith('serial.log'))
                 if data is not None:
                     put(os.path.join(cwd, log), data)
-                self.returncode = None if mode in ('timeout', 'control-error') else exit_code
+                self.returncode = None if mode in ('timeout', 'control-error', 'keys') else exit_code
+                self.log_path = os.path.join(cwd, log)
                 self.stdin = io.StringIO()
+                if on_key:   # the guest's answer to a typed key, appended to the serial log
+                    write = self.stdin.write
+                    self.stdin.write = lambda s: (on_key(os.path.join(cwd, log), s), write(s))[1]
                 if mode == 'control-error':
                     self.stdin.write = mock.Mock(side_effect=BrokenPipeError('fixture monitor failed'))
                 self.killed = False
@@ -280,9 +284,6 @@ class SerialEvidence(Fixture):
                 owner.process = self
 
             def poll(self):
-                if mode == 'keys':
-                    self.polls += 1
-                    return None if self.polls == 1 else self.returncode
                 return self.returncode
 
             def wait(self, timeout):
@@ -321,11 +322,97 @@ class SerialEvidence(Fixture):
                  (b'prompt\nprompt\n@TOS-EVENT\t2\tready\tprompt\n', False),
                  (b'prompt\nprompt\n@TOS-EVENT\t1\tready\tprompt', False)]
         for data, expected in cases:
-            with self.subTest(data=data), mock.patch.object(run_kernel.time, 'sleep'):
-                self.run_record(data, mode='keys')
+            with self.subTest(data=data):
+                self.assertEqual(self.keys_run(data, 'x'), ['sendkey x'] if expected else [])
                 self.assertEqual(self.record['result']['keys_typed'], expected)
-                self.assertEqual(self.process.stdin.getvalue(), 'sendkey x\n' if expected else '')
                 shutil.rmtree(self.runs)
+
+    def keys_run(self, data, keys, on_key=None, later=()):
+        """A live fake QEMU on a fake clock that only sleeping advances; the run's deadline is at 1.0. `later`
+        holds (time, bytes) appended to the serial log once the clock reaches the time. Returns the sent keys."""
+        clock, later = [0.0], list(later)
+
+        def sleep(seconds):
+            clock[0] += seconds
+            while later and clock[0] >= later[0][0]:
+                with open(self.process.log_path, 'ab') as f:
+                    f.write(later.pop(0)[1])
+        with mock.patch.object(run_kernel.time, 'sleep', sleep), \
+                mock.patch.object(run_kernel.time, 'monotonic', lambda: clock[0]):
+            self.run_record(data, mode='keys', keys=keys, on_key=on_key)
+        return [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
+
+    @staticmethod
+    def prompt(task):
+        return (f'@TOS-EVENT\t1\tdiagnostic\tinfo\tprompt.task\t{task}\r\n'
+                '@TOS-EVENT\t1\tready\tprompt\r\n').encode()
+
+    @staticmethod
+    def opened(task):
+        return f'@TOS-EVENT\t1\tdiagnostic\tinfo\tctrlaltt.task\t{task}\r\n'.encode()
+
+    def answer(self, *tasks, prompts=True):
+        """Each <CTRL-ALT-T> names the next task number of `tasks` as the terminal it opened; with `prompts`, that
+        terminal prompts at once."""
+        tasks = list(tasks)
+
+        def on_key(log, line):
+            if line == 'sendkey ctrl-alt-t\n' and tasks:
+                task = tasks.pop(0)
+                with open(log, 'ab') as f:
+                    f.write(self.opened(task) + (self.prompt(task) if prompts else b''))
+        return on_key
+
+    def test_keys_after_ctrl_alt_t_wait_for_the_new_terminal(self):
+        # #184, I47: the rest of the keys go to the terminal <CTRL-ALT-T> opened, only after its own prompt.
+        start = self.prompt(1) + self.prompt(2)
+        both = ['sendkey ctrl-alt-t', 'sendkey x']
+        self.assertEqual(self.keys_run(start, '\x14x', on_key=self.answer(3)), both)
+        self.assertTrue(self.record['result']['keys_typed'])
+        shutil.rmtree(self.runs)
+        # The exact task prompts late, before the deadline, after a background terminal's first prompt.
+        self.assertEqual(self.keys_run(start, '\x14x', on_key=self.answer(9, prompts=False),
+                                       later=[(0.4, self.prompt(8)), (0.6, self.prompt(9))]), both)
+        shutil.rmtree(self.runs)
+        # The terminal prompts before the kernel names it.
+        self.assertEqual(self.keys_run(start, '\x14x', later=[(0.4, self.prompt(9)), (0.6, self.opened(9))]),
+                         both)
+        shutil.rmtree(self.runs)
+        # Kernels that name no terminal: one more prompt is enough.
+        legacy = b'@TOS-EVENT\t1\tready\tprompt\r\n'
+        self.assertEqual(self.keys_run(legacy * 2, '\x14x', later=[(0.6, legacy)]), both)
+        shutil.rmtree(self.runs)
+
+    def test_typing_that_stops_half_way_fails_the_run(self):
+        start = self.prompt(1) + self.prompt(2)
+        cases = {'old terminal prompts again': ('\x14x', self.answer(3, prompts=False), [(0.6, self.prompt(1))]),
+                 'background terminal prompts first': ('\x14x', self.answer(3, prompts=False),
+                                                       [(0.6, self.prompt(9))]),
+                 'unnamed terminal prompts': ('\x14x', None, [(0.6, self.prompt(9))]),
+                 'new prompt after the deadline': ('\x14x', self.answer(3, prompts=False),
+                                                   [(1.2, self.prompt(3))]),
+                 'final terminal never prompts': ('\x14x\x14y', self.answer(3, 4, prompts=False),
+                                                  [(0.4, self.prompt(3))])}
+        for name, (keys, on_key, later) in cases.items():
+            with self.subTest(name), self.assertRaises(SystemExit) as caught:
+                self.keys_run(start, keys, on_key=on_key, later=later)
+            self.assertIn('no prompt from the terminal', str(caught.exception))
+            self.assertEqual(self.record['result']['failed_stage'], 'keys')
+            sent = [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
+            self.assertEqual(sent, ['sendkey ctrl-alt-t', 'sendkey x', 'sendkey ctrl-alt-t']
+                             if keys == '\x14x\x14y' else ['sendkey ctrl-alt-t'])
+            self.assertTrue(self.process.killed)
+            shutil.rmtree(self.runs)
+
+    def test_no_key_is_sent_after_the_deadline(self):
+        # The first key waits 0.2 for readiness; a later key whose turn comes after the deadline fails the run.
+        start = self.prompt(1) + self.prompt(2)
+        with self.assertRaises(SystemExit) as caught:
+            self.keys_run(start, 'x' * 10)
+        self.assertIn('deadline', str(caught.exception))
+        self.assertEqual(self.record['result']['failed_stage'], 'keys')
+        sent = [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
+        self.assertEqual(len(sent), 6)   # sent at 0.2, 0.35, ... 0.95; the seventh turn is at 1.1
 
     def test_valid_fragmented_events_recorded_once_without_changing_raw_result(self):
         # The marker crosses the recorder's 4096-byte read boundary.

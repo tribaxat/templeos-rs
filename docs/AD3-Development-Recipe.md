@@ -1,21 +1,20 @@
-# AD3 development recipe (preparation)
+# AD3 development recipe
 
 This document is the AD3 recipe of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md): change in a branch, inspect the diff, build, run host tests, boot a disposable VM, check acceptance, collect evidence, then keep or revert. Every command below already exists in this repository or in Git. No step adds an orchestration framework, a new entry point or a new script.
 
-Status: this is a preparation slice of issue #34. The recipe has not been run end to end. The commands and paths were checked against the sources of `tools/scripts/` and the Rust test files at `origin/main` b409aaf, and rechecked unchanged at 900b52e, and against `py -I tools/scripts/run_kernel.py --help`. The Git mechanics of steps 2, 8 and 9 (literal pathspecs, index and worktree checks, archiving untracked files) were checked in a disposable Git repository created for that purpose. The path check of step 9.3 was run, as printed, on a disposable directory: it passed a regular file and rejected a junction parent written with `/` or with a backslash, a directory, a `..` component, a drive-relative `C:x` and an absolute `/abs`, and the junction's target was left in place (Python 3.14.6). Windows refused to create a file symbolic link there without administrator rights (error 1314), so the symbolic-link branch of the check was not exercised. No VM was booted and no build was run for this document.
+Status: this recipe was run end to end on 2026-12-09 at `origin/main` 421c0d7 (issue #34); the run IDs, hashes and outcomes are in [the evidence report](evidence/AD3-2026-12-09.md). One iteration changed the runner (I47), passed the host tests and the kernel, reference and differential gates under WHPX, and was kept. A second iteration made a deliberately wrong modern-behaviour sample plus an image-input change, failed its specification although the guest reported `test pass`, and was reverted with only its own paths touched while a file of another writer survived. A kept run was replayed from its recorded inputs. The Git mechanics of steps 2, 8 and 9 were also checked in a disposable Git repository, and the path check of step 9.3 on disposable junction fixtures (Python 3.14.6).
 
-## What is runnable now and what waits for AD2
+## What decides a result
 
-| Part | State | Source |
+| Part | Where | Source |
 |---|---|---|
-| Per-run directories, `run.json` manifest, replay, retention | Runnable (AD1, merged) | `tools/scripts/run_kernel.py:1` |
-| Acceptance by ordered substrings in the serial log | Runnable | `check` in `tools/scripts/test_kernel.py:62`, the `=== Name` split in `tools/scripts/test_kernel_diff.py:33` |
-| Comparison with the original on the reference machine | Runnable from a checkout that holds `vm/ref-base.img` | `tools/scripts/tos_ref.py:124`, `tools/scripts/test_kernel_ref.py:33`, `tools/scripts/diff_ref.py:1` |
-| A pass/fail verdict inside `run.json` | Not present. `result` holds `qemu_exit`, `timed_out`, `keys_typed`, `seconds`, `serial_bytes` and `serial_sha256`, or `failed_stage` and `error`; it never says whether acceptance passed | `tools/scripts/run_kernel.py:339` and `:346` |
-| AD2 host decoder | Merged (PR #82) as `tools/scripts/guest_events.py`. It decodes a proposed serial protocol that the guest does not emit yet, and it never reports a successful run | `tools/scripts/guest_events.py:1` |
-| Structured guest events and AD2 runner acceptance | Not available. Issue #33 stays open; this recipe does not use the decoder or its protocol until #33's acceptance merges | `docs/Agent-Desktop-Plan.md`, AD2 |
+| Per-run directories, `run.json` manifest, replay, retention | AD1 | `tools/scripts/run_kernel.py:1` |
+| Development guest events: `ready prompt`, `test <name> pass/fail`, diagnostics; recorded under `run.json` `guest_events` | AD2, [AD2-Guest-Events.md](AD2-Guest-Events.md) | `tools/scripts/guest_events.py:1`, `record_guest_events` in `tools/scripts/run_kernel.py` |
+| Acceptance by ordered substrings in the serial log | Compatibility gates | `check` in `tools/scripts/test_kernel.py:66`, the `=== Name` split in `tools/scripts/test_kernel_diff.py:34` |
+| Comparison with the original on the reference machine | Compatibility gates, from a checkout that holds `vm/ref-base.img` | `tools/scripts/tos_ref.py:124`, `tools/scripts/test_kernel_ref.py:37`, `tools/scripts/diff_ref.py:1` |
+| A pass/fail verdict inside `run.json` | Not present. `result` holds `qemu_exit`, `timed_out`, `keys_typed`, `seconds`, `serial_bytes` and `serial_sha256`, or `failed_stage` and `error`; `guest_events` holds evidence, never an acceptance | `tools/scripts/run_kernel.py:415` and `:425` |
 
-Until AD2 is accepted, acceptance means "the acceptance script exited 0 and printed its success line", except for the suite (step 7). The success lines are `kernel boot ok` (`test_kernel.py`), `kernel differential run ok: <n> programs` (`test_kernel_diff.py`) and `kernel matches the original: <n> facts` (`test_kernel_ref.py`). Each of these scripts raises `SystemExit` with a message starting `FAILED` or naming the differing programs, which exits with status 1.
+Compatibility acceptance means "the acceptance script exited 0 and printed its success line", except for the suite (step 7). The success lines are `kernel boot ok` (`test_kernel.py`), `kernel differential run ok: <n> programs` (`test_kernel_diff.py`) and `kernel matches the original: <n> facts` (`test_kernel_ref.py`). Each of these scripts raises `SystemExit` with a message starting `FAILED` or naming the differing programs, which exits with status 1. Modern acceptance is the specification check of step 7.
 
 `run_kernel.py` alone is not an acceptance check. It exits 0 after a kernel fault, after a panic and after a timeout: it prints `no exit after <n> s; QEMU stopped` and records `"timed_out": true`, but it does not fail. It exits non-zero only when a stage of the run itself fails (see "Failure checkpoints"). `result.qemu_exit` does not separate success from failure either: the kernel halts through `isa-debug-exit` both after a fault and after a `TOS_TEST_HC` program finishes, and the default run ends by a reset that `-no-reboot` turns into an exit. `--help` prints the usage and exits with status 1.
 
@@ -23,7 +22,7 @@ Until AD2 is accepted, acceptance means "the acceptance script exited 0 and prin
 
 | What | Where | Notes |
 |---|---|---|
-| Run record | `target/runs/<id>/` of the checkout, `<id>` = `YYYYMMDD-HHMMSS-<pid>-<n>` | Created by `new_run_dir`, `tools/scripts/run_kernel.py:168` |
+| Run record | `target/runs/<id>/` of the checkout, `<id>` = `YYYYMMDD-HHMMSS-<pid>-<n>` | Created by `new_run_dir`, `tools/scripts/run_kernel.py:198` |
 | Manifest | `target/runs/<id>/run.json` | Written before the build, again before launch, and at the end, success or failure |
 | Serial log | `target/runs/<id>/serial.log` | The text every acceptance script reads |
 | Uncommitted changes at run time | `target/runs/<id>/source.diff` (`git diff HEAD --binary`) | Tracked files only. Untracked files appear only by name in `run.json` `source.status`; their contents are not recorded (step 8) |
@@ -85,7 +84,7 @@ Checkpoint: if `git status` prints anything, stop. The recipe cannot tell its ow
 
 ### 2. Change, and record ownership
 
-Edit only the files the task owns. Do not stage anything until step 9. A file the recipe creates must not be ignored by Git (it must appear in `git ls-files --others --exclude-standard`). After the last edit, record the ownership list, one entry per path the recipe created or changed:
+Edit only the files the task owns. Do not stage anything until step 9. A file the recipe creates must not be ignored by Git (it must appear in `git ls-files --others --exclude-standard`). Older checkouts share a `.git/info/exclude` that still lists `/docs/`, so a new file under `docs/` shows as ignored there: check `git check-ignore -v -- <path>`, and keep such a file in the ownership list by name; `git add -f -- <path>` stages it at step 9. After the last edit, record the ownership list, one entry per path the recipe created or changed:
 
 ```sh
 git -C "$ROOT" --literal-pathspecs status --porcelain=v1 --untracked-files=all   # every entry an owned path
@@ -115,7 +114,7 @@ cargo build --target x86_64-unknown-uefi
 cargo clippy -p kernel --target x86_64-unknown-uefi
 ```
 
-`run_kernel.py` builds the kernel itself with `cargo build -p kernel --target x86_64-unknown-uefi` (debug profile) and records that command and the `KERNEL_FAULT`/`KERNEL_TRACE` values in `run.json` `build`.
+`run_kernel.py` builds the kernel itself with `cargo build -p kernel --target x86_64-unknown-uefi --features dev-guest-events` (debug profile, `tools/scripts/run_kernel.py:331`; `TOS_DEBUGKEY_TRACE=1` adds `dev-debugkey-trace`) and records that command and the `KERNEL_FAULT`, `KERNEL_TRACE`, `KERNEL_NVME` and `TOS_DEBUGKEY_TRACE` values in `run.json` `build`. Use `CARGO_BUILD_JOBS=4` where the host's cargo slots are shared.
 
 ### 5. Host tests
 
@@ -139,7 +138,9 @@ TOS_QEMU_ARGS="-accel whpx" py -I tools/scripts/run_kernel.py
 
 Each boot is disposable: it gets a fresh firmware variable store and its own copies of the kernel, the RAM disk image and `Test.HC`. QEMU's `fat:rw:` drive writes only into the run's `esp/`. Nothing in the shared cache or in the source tree is written by the guest.
 
-The RAM disk image comes from the cache `target/esp/TempleOS.IMG` whenever the cache exists (`image_into`, `tools/scripts/run_kernel.py:102`). The cache does not notice a change to `patches/` or to `TOS_TREE`; a run after such a change would boot the old files. When the change touches either, set `TOS_IMAGE=new` for every boot and acceptance command of the iteration, so each run builds its image from the current inputs (the variable is inherited by `test_kernel.py`, `test_kernel_diff.py` and `test_kernel_ref.py`). Each such run's `run.json` must show `image.source` `"built"` with the expected `tree` and `overlay`; a run that shows `"cache"` is not evidence for the change. The rebuild also replaces the cache, which is safe only because the task worktree's `target/` belongs to this session alone (precondition 6). `test_kernel_suite.py` builds its own image from the tree and `patches/` each time and is not affected.
+Typed keys wait for readiness: the first key waits for `ready` (by default two terminal prompts), and after byte 0x14 (`<CTRL-ALT-T>`) the remaining keys wait until the terminal it opened prompts: the task named by the `ctrlaltt.task` event after the key must also appear in a `prompt.task` event (I47, #184). When that prompt does not come before QEMU ends or the deadline, or when the deadline passes before a later key, the run fails at stage `keys` and `run()` raises. `result.keys_typed` stays `false` only when the first readiness never came, which leaves the run otherwise normal.
+
+The RAM disk image comes from the cache `target/esp/TempleOS.IMG` whenever the cache exists (`image_into`, `tools/scripts/run_kernel.py:132`). The image holds its build time, so two builds of the same inputs never have the same `image.sha256`: compare image contents, or replay the recorded image, never the hashes of two builds. The cache does not notice a change to `patches/` or to `TOS_TREE`; a run after such a change would boot the old files. When the change touches either, set `TOS_IMAGE=new` for every boot and acceptance command of the iteration, so each run builds its image from the current inputs (the variable is inherited by `test_kernel.py`, `test_kernel_diff.py` and `test_kernel_ref.py`). Each such run's `run.json` must show `image.source` `"built"` with the expected `tree` and `overlay`; a run that shows `"cache"` is not evidence for the change. The rebuild also replaces the cache, which is safe only because the task worktree's `target/` belongs to this session alone (precondition 6). `test_kernel_suite.py` builds its own image from the tree and `patches/` each time and is not affected.
 
 ### 7. Acceptance
 
@@ -156,7 +157,23 @@ py -I tools/scripts/test_kernel_suite.py [chunk ...]   # up to about two hours
 
 `test_kernel_suite.py` is diagnostic, not a pass/fail gate. It exits 0 whatever happened, and its closing count `<n> of <m> tests ran or were skipped on one core` treats a test as "ran" when the next one started. Each test's outcome in `target/suite/result.md` is one of `ran`, `skipped on one core`, `fault`, `panic`, `stalled` or `not reached`, with the throws and unbound functions logged during it. Acceptance with the suite means comparing every row of `result.md` with the task's stated expectation: a row that is `fault`, `panic`, `stalled` or `not reached`, or a new throw or unbound name, fails the iteration unless the task lists it as known and the same row shows it on clean `main`. Record that assessment, with `result.md`, in the evidence.
 
-Modern-profile behaviour has no original to compare with. It is accepted against the explicit specification of its AD task and a test that checks it: until AD2 is accepted, a `TOS_TEST_HC` program or typed keys whose serial output an existing or task-owned script checks in order, in the style of `check` in `test_kernel.py`. Do not invent reference-machine expectations for features the original lacks.
+Modern-profile behaviour has no original to compare with. It is accepted against the explicit specification of its AD task, written down before the boot, and a check of that specification. A guest `test <name> pass` event (AD2) means only that the program ran without a compilation error or an uncaught throw; it is necessary, never sufficient. The check below needs both that event, from clean event evidence, and the specified output line; it exits 1 otherwise:
+
+```sh
+py -I -c 'import json, sys
+d, name, line = sys.argv[1:4]
+with open(d + "/run.json") as f:
+    ev = json.load(f)["guest_events"]
+with open(d + "/serial.log", "rb") as f:
+    log = f.read().decode("latin-1").splitlines()
+clean = ev["error"] is None and ev["limit"] is None and ev["counters"]["malformed_lines"] == 0
+event = clean and {"version": 1, "kind": "test", "name": name, "outcome": "pass"} in ev["events"]
+output = line in log
+print(f"test event pass: {event}; output line: {output}")
+sys.exit(0 if event and output else 1)' target/runs/<id> <program name> "<specified output line>"
+```
+
+The program name is `Test` for a `TOS_TEST_HC` file that does not start with byte 1, or the name after byte 1 in a bundle. A specification that needs more than one line, an order or a screen gets a task-owned check in the style of `check` in `test_kernel.py`. Do not invent reference-machine expectations for features the original lacks.
 
 A gate that fails is rerun on clean `main` (a separate worktree) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed. TCG runs (`test_kernel_diff.py` without WHPX, the `-cpu max` and `-m 256` set-ups of `test_kernel.py`) were seen failing on `main` on 2026-12-07. Never loosen a timing bound to make a gate pass.
 
@@ -198,7 +215,7 @@ Replay uses the recorded kernel, image, `Test.HC`, firmware, QEMU arguments, tim
 Keep: stage owned paths only, by name, and commit.
 
 ```sh
-git -C "$ROOT" --literal-pathspecs add -- <owned path> ...
+git -C "$ROOT" --literal-pathspecs add -- <owned path> ...   # -f only for an owned docs/ file of the note in step 2
 git -C "$ROOT" diff --cached --name-only                 # must equal the ownership list
 git -C "$ROOT" commit
 ```
@@ -229,14 +246,14 @@ Revert, before commit, in this order. It touches only owned paths, and only thos
 
    Then recompute both `git -C "$ROOT" hash-object -- <path>` and `git -C "$ROOT" --literal-pathspecs ls-files --stage -- <path>`. Both must equal the recorded values. A failed path check, or a change in either value, including an index-only change that leaves the work file as it was, means someone else touched the path: stop, revert nothing, and report it. A file the recipe deliberately made a link is outside this recipe; it cannot be reverted by it.
 4. A tracked path the recipe changed: `git -C "$ROOT" --literal-pathspecs restore --source=BASE --staged --worktree -- <path>`.
-5. A path the recipe created: confirm `git -C "$ROOT" --literal-pathspecs ls-files --others --exclude-standard -- <path>` names it and its index entry is empty. Then delete the checked pathname itself, `rm -- "$ROOT/<path>"`, right after its path check passes. Never resolve the path first and never delete a resolved target: a link at the path or in a parent directory would point the deletion at a file the recipe does not own.
+5. A path the recipe created: confirm `git -C "$ROOT" --literal-pathspecs ls-files --others --exclude-standard -- <path>` names it (for an owned `docs/` file of the note in step 2, `git -C "$ROOT" check-ignore -v -- <path>` names the `/docs/` line of `.git/info/exclude` instead) and its index entry is empty. Then delete the checked pathname itself, `rm -- "$ROOT/<path>"`, right after its path check passes. Never resolve the path first and never delete a resolved target: a link at the path or in a parent directory would point the deletion at a file the recipe does not own.
 6. `git -C "$ROOT" status --porcelain=v1 --untracked-files=all` must then list no owned path. Any other path it lists belongs to another writer: report it and leave it.
 
 Never use `git clean`, `git reset --hard`, `git checkout .` or `git stash` for a recipe revert: they act on the whole tree, and the stash stack is shared with other worktrees.
 
 Revert, after commit on the recipe's own branch: `git -C "$ROOT" revert <commit>` for each recipe commit, newest first, with a clean `git status`. The commits are recipe-owned only if `git diff --name-only BASE..HEAD` lists only owned paths. A branch that was never pushed may instead be left unmerged and deleted by the user.
 
-Run records under `target/runs/` and evidence under `target/evidence/` are not source and are not reverted.
+Run records under `target/runs/` and evidence under `target/evidence/` are not source and are not reverted. The image cache is not source either, but after a reverted change to `patches/` or `TOS_TREE` it still holds the reverted files: the next boot of the checkout sets `TOS_IMAGE=new` again, and its `image.source` must be `"built"`.
 
 ## Failure checkpoints
 
@@ -258,14 +275,17 @@ Run records under `target/runs/` and evidence under `target/evidence/` are not s
 | `run` | Interrupted while running (also Ctrl-C); QEMU is killed | `run.json` `result` | Rerun |
 | `result` | `QEMU wrote no serial log: it did not start` | `run.json` `qemu.args` | Check the firmware and image paths |
 | `"timed_out": true`, exit 0 | The guest neither reset nor exited in time | `serial.log`; `no exit after <n> s; QEMU stopped` | Inspect the log's last lines; see the memory note on hung kernels |
-| Fault dump in `serial.log`, exit 0 | The kernel faulted and halted; `halt` (`kernel/src/cpu.rs:363`) ends QEMU through `isa-debug-exit` (`kernel/src/serial.rs:64`) | `serial.log`, `kernel.map` | Look up the dump's `rip` in the run's `kernel.map` |
+| `"keys_typed": false` with keys given | The first readiness never came | `serial.log`, `guest_events.events` (`ready` count) | Inspect why the terminals did not prompt; do not add fixed waits |
+| `keys` | The terminal `<CTRL-ALT-T>` opened never prompted, or QEMU ended or the deadline passed before a key was typed | `run.json` `result.error`, `guest_events.events` (`ctrlaltt.task` and `prompt.task` numbers) | Inspect the new terminal; do not add fixed waits |
+| Guest `test <name> pass` but the modern check exits 1 | The program ran without error but did not meet its specification | The check's output line, `serial.log` | Fix the change, or revert it (step 9) |
+| Fault dump in `serial.log`, exit 0 | The kernel faulted and halted; `halt` (`kernel/src/cpu.rs:366`) ends QEMU through `isa-debug-exit` (`kernel/src/serial.rs:79`) | `serial.log`, `kernel.map` | Look up the dump's `rip` in the run's `kernel.map` |
 | `FAILED [<name>]: ...` | An acceptance step missing or out of order | The log printed above the message, and the run directory of that boot | Rerun on clean `main` and under WHPX before blaming the change |
 | Suite row `fault`, `panic`, `stalled` or `not reached` | The suite exited 0 regardless | `target/suite/result.md`, `chunk<k>.log`, shots | Compare with clean `main`; record the assessment (step 7) |
 | `vm/ref-base.img is missing; ...` | No reference base in this checkout | Standard error | Provision it task-locally (precondition 4) |
 | `pruning target/runs failed: ...` | Retention failed; the run's own outcome stands | Standard error | Remove nothing by hand while runs are active |
 
-## Not covered by this preparation
+## Limits
 
-- No step was executed end to end; AD3's first acceptance criterion is open.
-- The recipe reads verdicts from script exit status, success lines and the suite table. Replacing that with AD2's structured events is integration work after #33's guest emission and runner acceptance merge; the merged host decoder alone does not change it.
-- AD4 (deliberately failed change with recovery, sample run) builds on this recipe and is not part of it.
+- The recipe's Git checks assume one session per task worktree (precondition 6). A writer that swaps a path between the path check and `rm` is not detected.
+- The file symbolic-link branch of the path check was not exercised: Windows refused to create a file symbolic link without administrator rights (error 1314). Junctions were exercised.
+- AD4 (build errors, boot hangs and failed checks with recovery of the last working image) builds on this recipe and is not part of it.
