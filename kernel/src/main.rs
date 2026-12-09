@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod acpi;
+mod ahci;
 mod ap_startup;
 mod api;
 mod apic;
@@ -185,6 +186,7 @@ fn main() -> Status {
     unsafe { (&raw mut TEST).write(boot.test) };
     task::init();
     nvme::attach(&boot); // before the APs share the page tables
+    ahci::attach(&boot);
     usb::attach(&boot);
     mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
@@ -413,6 +415,7 @@ fn start_os() {
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
     nvme::start(); // on Adam, after task::init and the RAM disk, with interrupts on
+    ahci::start();
     usb::start();
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     mp::seths(); // `Core0StartMP` (KMain.HC:196-201), before the compiler runs

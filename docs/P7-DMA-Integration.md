@@ -77,7 +77,7 @@ The block-level read, write and flush semantics are in [P7-Block-Readiness.md](P
   | Owner | Cap (pages) | What it holds |
   |---|---|---|
   | `Nvme` | 38 | 6 queue/Identify/PRP-list pages plus 32 bounce pages for the 128 KiB per-command limit, see "NVMe budget" |
-  | `Ahci` | 33 | 1 metadata page plus 32 bounce pages for the 128 KiB profile ([P7-AHCI-Host.md](P7-AHCI-Host.md), "Copied DMA layout") |
+  | `Ahci` | 33 | 1 metadata page plus 32 bounce pages for the 128 KiB profile ([P7-AHCI-Host.md](P7-AHCI-Host.md), "DMA and transfer bounds") |
   | `Xhci` | 112 | Rings, contexts, scratchpads and bounce pages; `klib::usb::capability::DMA_PAGE_CAP` derives from it ([P7-USB-Capabilities.md](P7-USB-Capabilities.md)) |
   | `Hda` | 48 | 1 control page (CORB, RIRB, 64-entry BDL) plus 47 PCM pages for a 1 s, 48 kHz, 16-bit stereo tone ([P7-Audio-Integration.md](P7-Audio-Integration.md)) |
   | `Net` | 25 | Two 32-entry virtio-net queues at worst case, 99,360 bytes ([AD13-Net-Device.md](AD13-Net-Device.md)) |

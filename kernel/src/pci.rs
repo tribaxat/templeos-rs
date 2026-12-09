@@ -110,6 +110,11 @@ pub fn read(bus: i64, dev: i64, fun: i64, rg: i64) -> u32 {
     with_config(|cfg| Ok(cfg.read(addr(bus, dev, fun, rg)) >> ((rg & 3) * 8))).unwrap_or(u32::MAX)
 }
 
+/// One configuration dword of `bdf`, read-only, before any claim.
+pub fn config_dword(bdf: Bdf, offset: u16) -> Result<u32, Error> {
+    with_config(|cfg| Ok(cfg.read(bdf.config_address(offset).map_err(Error::Config)?)))
+}
+
 /// Writes the low `bytes` bytes of `val` at register byte `rg`.
 pub fn write(bus: i64, dev: i64, fun: i64, rg: i64, val: i64, bytes: u32) {
     // Owned functions cannot be reprogrammed through the compatibility ABI.
