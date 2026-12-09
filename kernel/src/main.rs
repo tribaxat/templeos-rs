@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod acpi;
+mod ad5;
 mod ahci;
 mod ap_startup;
 mod api;
@@ -506,7 +507,10 @@ extern "sysv64" fn adam() -> ! {
         }
     }
     // SAFETY: written before the first task ran.
-    if unsafe { (&raw const TEST).read() }.is_some() {
+    let test = unsafe { (&raw const TEST).read() }.is_some();
+    if ad5::enabled() {
+        spawn(ad5::run, 0, b"AD5");
+    } else if test {
         spawn(test, 0, b"Test");
     } else {
         start_os();
