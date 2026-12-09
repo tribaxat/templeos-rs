@@ -1,6 +1,6 @@
 # P7-audio host preparation
 
-This is an independent preparatory slice of [issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27). `klib::hda` runs without hardware under `no_std + alloc`. It does not initialize a controller, play audio or complete the issue's acceptance criteria. The kernel and its PC-speaker path are unchanged.
+This is an independent preparatory slice of [issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27). `klib::hda` runs without hardware under `no_std + alloc`. It does not initialize a controller or play audio by itself; [the kernel runtime](P7-Audio-Runtime.md) does that on QEMU. The PC-speaker path is unchanged.
 
 ## Implemented contract
 
@@ -17,7 +17,7 @@ The original `Snd` takes an `I8` piano-key number, with zero meaning rest (`Kern
 
 ## Integration checkpoint
 
-Before issue #27 can meet its acceptance criteria, a separate authorized kernel slice must:
+[P7-Audio-Runtime.md](P7-Audio-Runtime.md) records how the kernel slice meets this checkpoint for QEMU's single supported path and what it leaves open. The checkpoint required that slice to:
 
 1. Discover a supported PCI HD Audio controller, map its BAR with correct memory attributes, enable bus mastering and reset it with both finite polling and monotonic deadlines. Treat STATESTS as codec state-change evidence after reset, acknowledge it correctly, and validate the discovered codec.
 2. Allocate pinned, coherent, correctly aligned physical CORB/RIRB/BDL/audio storage within GCAP's address width. Publish and consume entries with the required ordering. Handle pointer reset handshakes, RIRB overrun, controller errors, unsolicited traffic and timeouts. Serialize commands or track their ordering; codec matching alone cannot identify a verb response. Observation budgets here do not measure elapsed time.
