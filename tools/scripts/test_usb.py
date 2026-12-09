@@ -28,6 +28,12 @@ def need(log, text):
     print('ok', text, flush=True)
 
 
+def healthy(log):
+    if 'panic:' in log.lower() or 'fault:0x' in log.lower():
+        raise AssertionError(f'unexpected kernel fault: {log[-5000:]}')
+    return log
+
+
 def boot(fault=None, admitted=True, hotplug=False):
     os.environ.pop('KERNEL_USB', None)
     os.environ.pop('KERNEL_USB_FAULT', None)
@@ -96,7 +102,7 @@ def boot(fault=None, admitted=True, hotplug=False):
             worker.join(30)
             if worker.is_alive() or not outcome or isinstance(outcome[0], BaseException):
                 raise AssertionError(outcome)
-            return outcome[0]
+            return healthy(outcome[0])
         command('device_del', {'id': 'usbkbd'})
         for _ in range(128):
             if any(e.get('event') == 'DEVICE_DELETED' and e.get('data', {}).get('device') == 'usbkbd' for e in events):
@@ -113,16 +119,22 @@ def boot(fault=None, admitted=True, hotplug=False):
         while 'generation=3' not in serial.read_text(errors='replace') and time.monotonic() < deadline:
             time.sleep(0.1)
         need(serial.read_text(errors='replace'), 'generation=3')
+        deadline = time.monotonic() + 30
+        while 'prompt' not in serial.read_text(errors='replace') and time.monotonic() < deadline:
+            time.sleep(0.1)
+        need(serial.read_text(errors='replace'), 'prompt')
         command('quit')
     worker.join(30)
     if worker.is_alive() or not outcome or isinstance(outcome[0], BaseException):
         raise AssertionError(outcome)
-    return outcome[0]
+    return healthy(outcome[0])
 
 
 if __name__ == '__main__':
     os.environ['CARGO_BUILD_JOBS'] = '4'
     which = sys.argv[1] if len(sys.argv) > 1 else 'all'
+    if which not in ('all', 'normal', 'faults', 'refusal'):
+        raise SystemExit('usage: test_usb.py [normal|faults|refusal]')
     if which in ('all', 'normal'):
         log = boot(hotplug=True)
         for expected in ('usb: controller running', 'usb: ready port=5', 'usb: ready port=6', 'usb: removed port=5', 'generation=3'):

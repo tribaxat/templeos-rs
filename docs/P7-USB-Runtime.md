@@ -32,7 +32,23 @@ The normal fixture uses p2=4/p3=4, so external USB2 ports 1/2 correspond to xHCI
 
 The initial ERST-order boot failed safely and was corrected. A subsequent attempted rerun found the existing QMP port occupied and did not start a VM; the stale task-owned runner/VM was stopped before the next run. An early fault harness waited for keyboard-driven reboot despite USB input not being implemented; it was stopped and replaced by the bounded QMP path. Only later completed runs count.
 
-Required final evidence: `cargo fmt --check`, both Clippy commands, `cargo test`, WHPX `test_kernel.py`, `test_kernel_ref.py`, `test_kernel_diff.py`, and the full USB fixture. A task-local `target/usb_gate.py` wraps the existing kernel runner to force WHPX for every configuration and points the reference reader at the root's read-only base image; all temporary reference disks remain in this worktree. Lane4 runs one VM at a time, with acquired cargo slot 2 and `CARGO_BUILD_JOBS=4`. Inline code-review/security-review cover admission, checked MMIO/DMA extents, publication order, completion validation, untrusted descriptor bounds and quarantine. Independent review remains coordinator-owned.
+Validation passed on 2026-12-09, based on `85a09f6` plus this change. A task-local `target/usb_gate.py` wraps the existing kernel runner to force WHPX for every configuration and points the reference reader at the root's read-only base image; all temporary reference disks remain in this worktree. Lane4 ran one VM at a time, with acquired cargo slot 2 and `CARGO_BUILD_JOBS=4`.
+
+| Command | Result and local evidence |
+|---|---|
+| `cargo fmt --check` | Pass, `target/usb-host-final.log` |
+| `cargo clippy --all-targets -- -D warnings` | Pass, same log |
+| `cargo clippy -p kernel --target x86_64-unknown-uefi -- -D warnings` | Pass, same log |
+| `cargo test --quiet` | Pass across the workspace, including 256 klib unit tests, same log |
+| `cargo build --target x86_64-unknown-uefi` | Pass, same log; kernel UEFI builds also passed in every boot |
+| WHPX `test_kernel.py` | Pass: 15 boots including jobs/debugger, `target/usb-kernel-gate.log`, runs `20261209-180515-11504-0` through `20261209-181027-11504-0` |
+| WHPX `test_kernel_ref.py` | Pass: 52 facts, `target/usb-ref-gate.log`, kernel run `20261209-181230-25360-0` |
+| WHPX `test_kernel_diff.py` | Pass: 45 programs, `target/usb-diff-gate-final.log`, run `20261209-181310-24656-0` |
+| `py -I tools/scripts/test_usb.py` | Pass: all five boots, `target/usb-acceptance-final.log` |
+
+The final USB runs are `20261209-181357-24460-0` (normal/hotplug, 45 pages, ports 5/6, generation 1 removed and generation 3 ready), `20261209-181410-24460-0` (descriptor rejection), `20261209-181422-24460-0` (timeout), `20261209-181435-24460-0` (STALL/code 6) and `20261209-181448-24460-0` (default refusal). Each reached a desktop prompt without a panic or CPU fault. Records under `target/runs` retain the exact kernel, source diff, firmware/image hashes and serial output; QMP transcripts retain removal acknowledgement. Compatibility boots used default USB refusal; the final USB suite exercised the admitted path after the completion-identity review fixes. An initial differential-launcher invocation failed before VM creation because its script name was forwarded as a program filter; the corrected launcher below passed without changing the test.
+
+Direct code-review and security-review covered admission, checked MMIO/DMA extents, publication order, completion validation, untrusted descriptor bounds and quarantine. They tightened command slot identity and duplicate short-packet rejection. Simplification and a USB-scoped ponytail audit retained the existing builders/layout/PCI/DMA ownership rather than adding a second allocator or framework. This is owner review, not independent approval; the latter remains coordinator-owned. Not exercised in a VM: in-flight disconnect, malformed event injection, frozen HPET, SuperSpeed, hubs, explicit PSI, physical hardware, or HID report delivery. Host tests cover descriptor truncation, ring wrap/cycles and bounded lifecycle/event-backlog behavior. No claim extends beyond the emulated fixture.
 
 To reproduce the compatibility gates in a worktree, save this launcher as `target/usb_gate.py`, adjust only the read-only source paths, then run `py -I target/usb_gate.py test_kernel.py`, `py -I target/usb_gate.py test_kernel_ref.py` and `py -I target/usb_gate.py test_kernel_diff.py` sequentially. It changes no test oracle or deadline; it forces WHPX where the kernel test resets its own machine arguments.
 
@@ -61,7 +77,8 @@ run_kernel.run = whpx
 os.environ['TOS_QEMU_ARGS'] = '-accel whpx'
 (root / 'vm').mkdir(exist_ok=True)
 tos_ref.BASE = 'C:/Projects/TempleOS/vm/ref-base.img'
-runpy.run_path(str(root / 'tools/scripts' / sys.argv[1]), run_name='__main__')
+script = sys.argv.pop(1)
+runpy.run_path(str(root / 'tools/scripts' / script), run_name='__main__')
 ```
 
 Deferred lows are resolved: PR145-F1 sizes/checks DCBAA by the enabled slot count, and PR150-F1's construction-tautology assertions are removed. PR150-F2's duplicate stale gate records are replaced by one current evidence reference. No phase-7 HID-input or real-hardware acceptance is claimed.
