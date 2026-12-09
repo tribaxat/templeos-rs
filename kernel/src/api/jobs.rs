@@ -357,18 +357,8 @@ pub fn cmd_line_pmt() -> Vec<u8> {
         if !super::IsRaw() {
             crate::mem::log_use();
             crate::log!("prompt");
-            // Which terminal prompted, so the runner can tell a new terminal from an old one (I45).
-            let (mut buf, mut n, mut i) = ([0u8; 20], (*fs).task_num.unsigned_abs(), 20);
-            loop {
-                i -= 1;
-                buf[i] = b'0' + (n % 10) as u8;
-                n /= 10;
-                if n == 0 {
-                    break;
-                }
-            }
-            let num = core::str::from_utf8(&buf[i..]).unwrap_or("0");
-            crate::serial::event("diagnostic", &["info", "prompt.task", num]);
+            // Which terminal prompted, so the runner can tell the one it opened from the others (I45).
+            crate::serial::task_event("prompt.task", (*fs).task_num);
             crate::serial::event("ready", &["prompt"]);
         } else if super::IsDbgMode() {
             crate::log!("dbg prompt");

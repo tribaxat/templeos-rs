@@ -347,14 +347,20 @@ class SerialEvidence(Fixture):
         return (f'@TOS-EVENT\t1\tdiagnostic\tinfo\tprompt.task\t{task}\r\n'
                 '@TOS-EVENT\t1\tready\tprompt\r\n').encode()
 
-    def answer(self, *tasks):
-        """Each <CTRL-ALT-T> opens a terminal that prompts at once, with the next task number of `tasks`."""
+    @staticmethod
+    def opened(task):
+        return f'@TOS-EVENT\t1\tdiagnostic\tinfo\tctrlaltt.task\t{task}\r\n'.encode()
+
+    def answer(self, *tasks, prompts=True):
+        """Each <CTRL-ALT-T> names the next task number of `tasks` as the terminal it opened; with `prompts`, that
+        terminal prompts at once."""
         tasks = list(tasks)
 
         def on_key(log, line):
             if line == 'sendkey ctrl-alt-t\n' and tasks:
+                task = tasks.pop(0)
                 with open(log, 'ab') as f:
-                    f.write(self.prompt(tasks.pop(0)))
+                    f.write(self.opened(task) + (self.prompt(task) if prompts else b''))
         return on_key
 
     def test_keys_after_ctrl_alt_t_wait_for_the_new_terminal(self):
@@ -364,8 +370,13 @@ class SerialEvidence(Fixture):
         self.assertEqual(self.keys_run(start, '\x14x', on_key=self.answer(3)), both)
         self.assertTrue(self.record['result']['keys_typed'])
         shutil.rmtree(self.runs)
-        # A prompt that comes late, but before the deadline.
-        self.assertEqual(self.keys_run(start, '\x14x', later=[(0.6, self.prompt(3))]), both)
+        # The exact task prompts late, before the deadline, after a background terminal's first prompt.
+        self.assertEqual(self.keys_run(start, '\x14x', on_key=self.answer(9, prompts=False),
+                                       later=[(0.4, self.prompt(8)), (0.6, self.prompt(9))]), both)
+        shutil.rmtree(self.runs)
+        # The terminal prompts before the kernel names it.
+        self.assertEqual(self.keys_run(start, '\x14x', later=[(0.4, self.prompt(9)), (0.6, self.opened(9))]),
+                         both)
         shutil.rmtree(self.runs)
         # Kernels that name no terminal: one more prompt is enough.
         legacy = b'@TOS-EVENT\t1\tready\tprompt\r\n'
@@ -374,9 +385,14 @@ class SerialEvidence(Fixture):
 
     def test_typing_that_stops_half_way_fails_the_run(self):
         start = self.prompt(1) + self.prompt(2)
-        cases = {'old terminal prompts again': ('\x14x', None, [(0.6, self.prompt(1))]),
-                 'new prompt after the deadline': ('\x14x', None, [(1.2, self.prompt(3))]),
-                 'final terminal never prompts': ('\x14x\x14y', self.answer(3), [])}
+        cases = {'old terminal prompts again': ('\x14x', self.answer(3, prompts=False), [(0.6, self.prompt(1))]),
+                 'background terminal prompts first': ('\x14x', self.answer(3, prompts=False),
+                                                       [(0.6, self.prompt(9))]),
+                 'unnamed terminal prompts': ('\x14x', None, [(0.6, self.prompt(9))]),
+                 'new prompt after the deadline': ('\x14x', self.answer(3, prompts=False),
+                                                   [(1.2, self.prompt(3))]),
+                 'final terminal never prompts': ('\x14x\x14y', self.answer(3, 4, prompts=False),
+                                                  [(0.4, self.prompt(3))])}
         for name, (keys, on_key, later) in cases.items():
             with self.subTest(name), self.assertRaises(SystemExit) as caught:
                 self.keys_run(start, keys, on_key=on_key, later=later)

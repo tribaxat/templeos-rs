@@ -67,6 +67,23 @@ pub fn event(_kind: &str, _fields: &[&str]) {
     });
 }
 
+/// A `diagnostic info <code> <task number>` event; the runner matches terminals by these numbers (I45).
+pub fn task_event(code: &str, task_num: i64) {
+    let (mut buf, mut n, mut i) = ([0u8; 20], task_num.unsigned_abs(), 20);
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    event(
+        "diagnostic",
+        &["info", code, core::str::from_utf8(&buf[i..]).unwrap_or("0")],
+    );
+}
+
 /// Writes one line to the serial log.
 #[macro_export]
 macro_rules! log {

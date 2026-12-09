@@ -66,19 +66,21 @@ def read_log(log):
 
 
 def readiness(text, stage):
-    """(count, terminals): the validated `ready` events of `stage` once a protocol marker appears, else text
-    matches (legacy logs), with count -1 when the protocol part is malformed, oversized or over budget, so
-    readiness fails closed; and the task numbers of the terminals that prompted (`prompt.task` diagnostics),
-    or None when the kernel reports none."""
+    """(count, prompted, opened): the validated `ready` events of `stage` once a protocol marker appears, else
+    text matches (legacy logs), with count -1 when the protocol part is malformed, oversized or over budget, so
+    readiness fails closed; the set of task numbers that prompted (`prompt.task`), None when the kernel names
+    none; and the task numbers <CTRL-ALT-T> opened (`ctrlaltt.task`), in order."""
     marker = guest_events.PREFIX
     if not (text.startswith(marker) or '\n' + marker in text):
-        return text.count(stage), None
+        return text.count(stage), None, []
     decoder = guest_events.Decoder()
     events = decoder.feed(text[:guest_events.MAX_SERIAL_BYTES].encode('latin-1'))
     if decoder.limit or decoder.malformed_lines or decoder.oversized_lines:
-        return -1, None
-    tasks = {e['message'] for e in events if e['kind'] == 'diagnostic' and e['code'] == 'prompt.task'}
-    return sum(e['kind'] == 'ready' and e['stage'] == stage for e in events), tasks or None
+        return -1, None, []
+    named = [(e['code'], e['message']) for e in events if e['kind'] == 'diagnostic']
+    prompted = {task for code, task in named if code == 'prompt.task'}
+    return (sum(e['kind'] == 'ready' and e['stage'] == stage for e in events), prompted or None,
+            [task for code, task in named if code == 'ctrlaltt.task'])
 
 
 def ready_for_keys(text, ready):
@@ -86,13 +88,17 @@ def ready_for_keys(text, ready):
 
 
 def new_ready(p, log, stage, before, end):
-    """Waits for the terminal <CTRL-ALT-T> opened: a prompt from a task not in `before`'s terminals, or, on kernels
-    that report no terminals, one more `stage` readiness than `before`'s count. False when QEMU ends or time runs
-    out first; both are checked before a readiness is accepted."""
-    count, tasks = before
+    """Waits for the terminal <CTRL-ALT-T> opened to prompt. A kernel that names prompting tasks also names the
+    task <CTRL-ALT-T> opened (the first `ctrlaltt.task` after `before`), and only that task's prompt counts; a
+    kernel that names none needs one more `stage` readiness than `before`'s count. False when QEMU ends or time
+    runs out first; both are checked before a readiness is accepted."""
+    count, prompted, opened = before
     while p.poll() is None and time.monotonic() < end:
-        now, now_tasks = readiness(read_log(log), stage)
-        if (now_tasks - tasks if stage == 'prompt' and tasks and now_tasks else now > count >= 0):
+        now, now_prompted, now_opened = readiness(read_log(log), stage)
+        if now_prompted is None and prompted is None:
+            if now > count >= 0:
+                return True
+        elif stage == 'prompt' and len(now_opened) > len(opened) and now_opened[len(opened)] in (now_prompted or ()):
             return True
         time.sleep(0.2)
     return False
