@@ -1,0 +1,585 @@
+//! What the installer writes to a blank disk of 512-byte blocks (docs/P7-Install.md): a
+//! GPT with a FAT32 EFI system partition holding `\EFI\BOOT\BOOTX64.EFI` and
+//! `\TempleOS.IMG`, and a data partition holding an empty RedSea file system that becomes
+//! drive C. No I/O: the caller asks for each block's bytes and writes them itself. The
+//! original installs onto MBR partitions with a BIOS boot loader (Misc/OSInstall.HC); none
+//! of that applies under UEFI.
+//!
+//! The ESP is write-once: it is formatted with every file contiguous and is never changed
+//! by the kernel afterwards, so there is no general FAT writer. Durable data lives on the
+//! RedSea partition, which `klib::dsk` reads and writes.
+use crate::gpt::crc32;
+
+pub const BLK: usize = 512;
+/// The ESP starts at 1 MiB, the usual alignment.
+pub const ESP_START: u64 = 2048;
+/// 128 MiB: the RAM disk image of the compatibility profile is about 56 MiB.
+pub const ESP_BLKS: u64 = 128 << 11;
+pub const DATA_START: u64 = ESP_START + ESP_BLKS;
+/// The smallest data partition the installer makes: 16 MiB.
+pub const DATA_MIN: u64 = 16 << 11;
+/// The GPT's protective MBR, header and 128-entry array at each end.
+const ARRAY_BLKS: u64 = 32;
+const ENTRIES: u32 = 128;
+/// EFI system partition, C12A7328-F81F-11D2-BA4B-00A0C93EC93B (UEFI 2.10 table 5.7).
+pub const ESP_TYPE: [u8; 16] = guid(0x28732ac11ff8d211ba4b00a0c93ec93b);
+/// This project's RedSea data partition, E124AEDC-6858-4106-96D9-5DB68FAFDB4C.
+pub const DATA_TYPE: [u8; 16] = guid(0xdcae24e15868064196d95db68fafdb4c);
+
+/// A GUID in its on-disk byte order, written as one big-endian number.
+const fn guid(v: u128) -> [u8; 16] {
+    v.to_be_bytes()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// The disk has no room for both partitions.
+    TooSmall,
+    /// The files do not fit the ESP.
+    TooBig,
+}
+
+/// The partitions of a disk of `blocks` blocks. The data partition takes the rest of the
+/// usable blocks after the ESP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub blocks: u64,
+    /// One past the data partition's last block.
+    pub data_end: u64,
+}
+
+impl Layout {
+    pub fn new(blocks: u64) -> Result<Layout, Error> {
+        // The backup array and header take the last 33 blocks.
+        let data_end = blocks
+            .checked_sub(ARRAY_BLKS + 1)
+            .filter(|&e| e >= DATA_START + DATA_MIN)
+            .ok_or(Error::TooSmall)?;
+        Ok(Layout { blocks, data_end })
+    }
+
+    pub fn data_blks(&self) -> u64 {
+        self.data_end - DATA_START
+    }
+
+    fn last(&self) -> u64 {
+        self.blocks - 1
+    }
+}
+
+fn put(b: &mut [u8], at: usize, v: &[u8]) {
+    b[at..at + v.len()].copy_from_slice(v);
+}
+
+/// The GPT of `l`: the protective MBR for LBA 0, the entry array (written at LBA 2 and
+/// at `blocks - 33`) and the two headers (LBA 1 and the last LBA). `guids` are the disk's,
+/// the ESP's and the data partition's unique GUIDs.
+pub struct Gpt {
+    pub mbr: [u8; BLK],
+    pub array: [u8; ARRAY_BLKS as usize * BLK],
+    pub primary: [u8; BLK],
+    pub backup: [u8; BLK],
+}
+
+impl Gpt {
+    pub fn new(l: &Layout, guids: [[u8; 16]; 3]) -> Gpt {
+        let last = l.last();
+        let mut mbr = [0; BLK];
+        // One protective record from LBA 1 over the whole disk (UEFI 2.10 table 5.5).
+        put(&mut mbr, 446 + 4, &[0xEE]);
+        put(&mut mbr, 446 + 8, &1u32.to_le_bytes());
+        put(
+            &mut mbr,
+            446 + 12,
+            &(last.min(0xFFFF_FFFF) as u32).to_le_bytes(),
+        );
+        put(&mut mbr, 510, &[0x55, 0xAA]);
+        let mut array = [0; ARRAY_BLKS as usize * BLK];
+        let parts = [
+            (ESP_TYPE, ESP_START, DATA_START - 1, "EFI system"),
+            (DATA_TYPE, DATA_START, l.data_end - 1, "TempleOS"),
+        ];
+        for (i, (ty, start, end, name)) in parts.into_iter().enumerate() {
+            let e = &mut array[i * 128..(i + 1) * 128];
+            put(e, 0, &ty);
+            put(e, 16, &guids[i + 1]);
+            put(e, 32, &start.to_le_bytes());
+            put(e, 40, &end.to_le_bytes());
+            for (k, c) in name.encode_utf16().enumerate() {
+                put(e, 56 + 2 * k, &c.to_le_bytes());
+            }
+        }
+        let crc = crc32(&[&array]);
+        let header = |lba: u64, alt: u64, array_lba: u64| {
+            let mut h = [0; BLK];
+            put(&mut h, 0, b"EFI PART");
+            put(&mut h, 8, &0x0001_0000u32.to_le_bytes());
+            put(&mut h, 12, &92u32.to_le_bytes());
+            for (at, v) in [
+                (24, lba),
+                (32, alt),
+                (40, 2 + ARRAY_BLKS),
+                (48, last - ARRAY_BLKS - 1),
+                (72, array_lba),
+            ] {
+                put(&mut h, at, &v.to_le_bytes());
+            }
+            put(&mut h, 56, &guids[0]);
+            put(&mut h, 80, &ENTRIES.to_le_bytes());
+            put(&mut h, 84, &128u32.to_le_bytes());
+            put(&mut h, 88, &crc.to_le_bytes());
+            let c = crc32(&[&h[..92]]);
+            put(&mut h, 16, &c.to_le_bytes());
+            h
+        };
+        Gpt {
+            mbr,
+            array,
+            primary: header(1, last, 2),
+            backup: header(last, 1, last - ARRAY_BLKS),
+        }
+    }
+
+    /// Where the backup array starts.
+    pub fn backup_array_lba(l: &Layout) -> u64 {
+        l.last() - ARRAY_BLKS
+    }
+}
+
+/// FAT32 with one sector per cluster: 32 reserved sectors (boot sector at 0 and 6,
+/// FSInfo at 1 and 7), two FATs, then the clusters from 2: the root directory, `EFI`,
+/// `EFI\BOOT`, `TempleOS.IMG`, then `BOOTX64.EFI`, each file contiguous. Microsoft's FAT
+/// specification ("FAT: General Overview of On-Disk Format", 1.03): a volume of 65525
+/// clusters or more is FAT32.
+pub struct Esp<'a> {
+    efi: &'a [u8],
+    img: &'a [u8],
+    /// Sectors per FAT.
+    fat: u64,
+}
+
+const RESERVED: u64 = 32;
+const ROOT: u32 = 2;
+const EFI_DIR: u32 = 3;
+const BOOT_DIR: u32 = 4;
+const IMG: u32 = 5;
+const EOC: u32 = 0x0FFF_FFFF;
+/// 1980-01-01, the first FAT date.
+const DATE: u16 = (1 << 5) | 1;
+
+fn clusters(len: usize) -> u32 {
+    len.div_ceil(BLK) as u32
+}
+
+impl<'a> Esp<'a> {
+    pub fn new(efi: &'a [u8], img: &'a [u8]) -> Result<Esp<'a>, Error> {
+        let mut fat = 1;
+        let data = loop {
+            let data = ESP_BLKS - RESERVED - 2 * fat;
+            let need = (data + 2).div_ceil(BLK as u64 / 4);
+            if need <= fat {
+                break data;
+            }
+            fat = need;
+        };
+        if efi.len() > u32::MAX as usize || img.len() > u32::MAX as usize {
+            return Err(Error::TooBig);
+        }
+        let esp = Esp { efi, img, fat };
+        let used = u64::from(esp.efi_clus() - 2) + u64::from(clusters(efi.len()));
+        if used > data {
+            return Err(Error::TooBig);
+        }
+        Ok(esp)
+    }
+
+    fn efi_clus(&self) -> u32 {
+        IMG + clusters(self.img.len())
+    }
+
+    fn data_start(&self) -> u64 {
+        RESERVED + 2 * self.fat
+    }
+
+    fn data_clusters(&self) -> u64 {
+        ESP_BLKS - self.data_start()
+    }
+
+    /// The sectors to write, from the ESP's first: the free clusters after the last file
+    /// are left as they are.
+    pub fn used(&self) -> u64 {
+        self.data_start() + u64::from(self.efi_clus() - 2 + clusters(self.efi.len()))
+    }
+
+    /// The FAT entry of cluster `c`: a chain for each file, one cluster for each directory.
+    fn entry(&self, c: u32) -> u32 {
+        let chain = |first: u32, len: usize, c: u32| {
+            let n = clusters(len);
+            (c >= first && c < first + n).then(|| if c + 1 < first + n { c + 1 } else { EOC })
+        };
+        match c {
+            0 => 0x0FFF_FFF8,
+            1 | ROOT | EFI_DIR | BOOT_DIR => EOC,
+            _ => chain(IMG, self.img.len(), c)
+                .or_else(|| chain(self.efi_clus(), self.efi.len(), c))
+                .unwrap_or(0),
+        }
+    }
+
+    fn boot(&self, out: &mut [u8]) {
+        put(out, 0, &[0xEB, 0x58, 0x90]);
+        put(out, 3, b"TEMPLEOS");
+        put(out, 11, &(BLK as u16).to_le_bytes());
+        put(out, 13, &[1]); // sectors per cluster
+        put(out, 14, &(RESERVED as u16).to_le_bytes());
+        put(out, 16, &[2]); // FATs
+        put(out, 21, &[0xF8]); // fixed media
+        put(out, 24, &63u16.to_le_bytes()); // sectors per track and heads: unused
+        put(out, 26, &255u16.to_le_bytes());
+        put(out, 28, &(ESP_START as u32).to_le_bytes()); // hidden sectors
+        put(out, 32, &(ESP_BLKS as u32).to_le_bytes());
+        put(out, 36, &(self.fat as u32).to_le_bytes());
+        put(out, 44, &ROOT.to_le_bytes());
+        put(out, 48, &1u16.to_le_bytes()); // FSInfo
+        put(out, 50, &6u16.to_le_bytes()); // backup boot sector
+        put(out, 64, &[0x80, 0, 0x29]);
+        put(out, 67, &0x5445_4D50u32.to_le_bytes()); // volume serial
+        put(out, 71, b"TEMPLEOS   FAT32   ");
+        put(out, 510, &[0x55, 0xAA]);
+    }
+
+    fn fsinfo(&self, out: &mut [u8]) {
+        put(out, 0, &0x4161_5252u32.to_le_bytes());
+        put(out, 484, &0x6141_7272u32.to_le_bytes());
+        put(out, 488, &u32::MAX.to_le_bytes()); // free count unknown
+        put(out, 492, &u32::MAX.to_le_bytes()); // no hint
+        put(out, 508, &0xAA55_0000u32.to_le_bytes());
+    }
+
+    fn dir(out: &mut [u8], ents: &[(&[u8; 11], bool, u32, usize)]) {
+        for (i, &(name, dir, clus, size)) in ents.iter().enumerate() {
+            let e = &mut out[i * 32..(i + 1) * 32];
+            put(e, 0, name);
+            e[11] = if dir { 0x10 } else { 0x20 };
+            for at in [16, 18, 24] {
+                put(e, at, &DATE.to_le_bytes());
+            }
+            put(e, 20, &((clus >> 16) as u16).to_le_bytes());
+            put(e, 26, &(clus as u16).to_le_bytes());
+            put(e, 28, &(size as u32).to_le_bytes());
+        }
+    }
+
+    /// Sector `s` of the ESP into `out`, a whole block.
+    pub fn sector(&self, s: u64, out: &mut [u8]) {
+        out.fill(0);
+        let start = self.data_start();
+        if s == 0 || s == 6 {
+            self.boot(out);
+        } else if s == 1 || s == 7 {
+            self.fsinfo(out);
+        } else if (RESERVED..start).contains(&s) {
+            let first = (s - RESERVED) % self.fat * (BLK as u64 / 4);
+            for (i, e) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let c = first + i as u64;
+                if c < self.data_clusters() + 2 {
+                    e.copy_from_slice(&self.entry(c as u32).to_le_bytes());
+                }
+            }
+        } else if (start..ESP_BLKS).contains(&s) {
+            let c = (s - start) as u32 + 2;
+            let file = |data: &[u8], first: u32, out: &mut [u8]| {
+                let at = (c - first) as usize * BLK;
+                if at < data.len() {
+                    let n = (data.len() - at).min(BLK);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                }
+            };
+            let efi = self.efi_clus();
+            match c {
+                ROOT => Self::dir(
+                    out,
+                    &[
+                        (b"EFI        ", true, EFI_DIR, 0),
+                        (
+                            b"TEMPLEOSIMG",
+                            false,
+                            self.first(IMG, self.img),
+                            self.img.len(),
+                        ),
+                    ],
+                ),
+                EFI_DIR => Self::dir(
+                    out,
+                    &[
+                        (b".          ", true, EFI_DIR, 0),
+                        (b"..         ", true, 0, 0),
+                        (b"BOOT       ", true, BOOT_DIR, 0),
+                    ],
+                ),
+                BOOT_DIR => Self::dir(
+                    out,
+                    &[
+                        (b".          ", true, BOOT_DIR, 0),
+                        (b"..         ", true, EFI_DIR, 0),
+                        (
+                            b"BOOTX64 EFI",
+                            false,
+                            self.first(efi, self.efi),
+                            self.efi.len(),
+                        ),
+                    ],
+                ),
+                _ if c >= efi => file(self.efi, efi, out),
+                _ if c >= IMG => file(self.img, IMG, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// A file's first cluster; 0 for an empty file.
+    fn first(&self, c: u32, data: &[u8]) -> u32 {
+        if data.is_empty() { 0 } else { c }
+    }
+}
+
+/// An empty RedSea file system over the data partition, as `RedSeaFmt`
+/// (Kernel/BlkDev/FileSysRedSea.HC:94) makes it at the partition's offset: the boot
+/// block, the bitmap, and a one-block root directory after the last bitmap block, which
+/// bitmap bit 0 stands for.
+pub struct Data {
+    offset: u64,
+    sects: u64,
+    bitmap: u64,
+    now: i64,
+}
+
+impl Data {
+    /// `now` is the `CDate` of the file system's id and of its root directory entries.
+    pub fn new(l: &Layout, now: i64) -> Data {
+        let sects = l.data_blks();
+        Data {
+            offset: DATA_START,
+            sects,
+            bitmap: sects.div_ceil(BLK as u64 * 8),
+            now,
+        }
+    }
+
+    /// The blocks to write, from the partition's first.
+    pub fn used(&self) -> u64 {
+        self.bitmap + 2
+    }
+
+    fn root(&self) -> u64 {
+        self.offset + self.bitmap + 1
+    }
+
+    /// Block `i` of the partition into `out`, a whole block.
+    pub fn sector(&self, i: u64, out: &mut [u8]) {
+        out.fill(0);
+        if i == 0 {
+            // CRedSeaBoot (Kernel/KernelA.HH:2335).
+            put(out, 3, &[0x88]); // MBR_PT_REDSEA
+            for (at, v) in [
+                (8, self.offset),
+                (16, self.sects),
+                (24, self.root()),
+                (32, self.bitmap),
+                (40, self.now as u64),
+            ] {
+                put(out, at, &v.to_le_bytes());
+            }
+            put(out, 510, &[0x55, 0xAA]);
+        } else if i == 1 {
+            out[0] = 0b11; // the last bitmap block and the root directory
+        } else if i == self.used() - 1 {
+            // CDirEntry (Kernel/KernelA.HH): attr, name, clus, size, datetime.
+            let attr = 0x10u16 | 0x800; // RS_ATTR_DIR | RS_ATTR_CONTIGUOUS
+            for (k, name, size) in [(0, &b"."[..], BLK as u64), (1, b"..", 0)] {
+                let e = &mut out[k * 64..(k + 1) * 64];
+                put(e, 0, &attr.to_le_bytes());
+                put(e, 2, name);
+                put(e, 40, &self.root().to_le_bytes());
+                put(e, 48, &size.to_le_bytes());
+                put(e, 56, &self.now.to_le_bytes());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blk::{self, Fs};
+    use crate::gpt;
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// A sparse disk: the blocks written, zero elsewhere.
+    struct Disk(u64, BTreeMap<u64, Vec<u8>>);
+
+    impl Disk {
+        fn write(&mut self, lba: u64, b: &[u8]) {
+            for (i, c) in b.chunks(BLK).enumerate() {
+                self.1.insert(lba + i as u64, c.to_vec());
+            }
+        }
+        fn read(&self, lba: u64, buf: &mut [u8]) -> bool {
+            for (i, c) in buf.chunks_mut(BLK).enumerate() {
+                match self.1.get(&(lba + i as u64)) {
+                    Some(b) => c.copy_from_slice(b),
+                    None => c.fill(0),
+                }
+            }
+            lba + (buf.len() / BLK) as u64 <= self.0
+        }
+        fn blk(&self, lba: u64) -> Vec<u8> {
+            let mut b = vec![0; BLK];
+            self.read(lba, &mut b);
+            b
+        }
+    }
+
+    fn install(blocks: u64, efi: &[u8], img: &[u8]) -> Disk {
+        let l = Layout::new(blocks).unwrap();
+        let mut d = Disk(blocks, BTreeMap::new());
+        let esp = Esp::new(efi, img).unwrap();
+        let mut b = [0; BLK];
+        for s in 0..esp.used() {
+            esp.sector(s, &mut b);
+            d.write(ESP_START + s, &b);
+        }
+        let data = Data::new(&l, 0x1234);
+        for i in 0..data.used() {
+            data.sector(i, &mut b);
+            d.write(DATA_START + i, &b);
+        }
+        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16]]);
+        d.write(Gpt::backup_array_lba(&l), &g.array);
+        d.write(blocks - 1, &g.backup);
+        d.write(2, &g.array);
+        d.write(1, &g.primary);
+        d.write(0, &g.mbr);
+        d
+    }
+
+    fn u32at(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+    }
+
+    /// A FAT32 reader for the test: the file `path` (8.3 names) from the root.
+    fn fat_file(d: &Disk, path: &[&[u8; 11]]) -> Vec<u8> {
+        let bs = d.blk(ESP_START);
+        let (res, fats, fat) = (
+            u64::from(u16::from_le_bytes([bs[14], bs[15]])),
+            u64::from(bs[16]),
+            u64::from(u32at(&bs, 36)),
+        );
+        let data = ESP_START + res + fats * fat;
+        let next = |c: u32| {
+            let s = d.blk(ESP_START + res + u64::from(c) / 128);
+            u32at(&s, (c % 128) as usize * 4)
+        };
+        let read = |mut c: u32| {
+            let mut v = Vec::new();
+            while (2..0x0FFF_FFF8).contains(&c) {
+                v.extend(d.blk(data + u64::from(c) - 2));
+                c = next(c);
+            }
+            v
+        };
+        let mut c = u32at(&bs, 44);
+        let mut size = 0;
+        for name in path {
+            let dir = read(c);
+            let e = dir.chunks(32).find(|e| &e[..11] == *name).expect("entry");
+            c = u32::from(u16::from_le_bytes([e[20], e[21]])) << 16
+                | u32::from(u16::from_le_bytes([e[26], e[27]]));
+            size = u32at(e, 28) as usize;
+        }
+        let mut v = read(c);
+        v.truncate(size);
+        v
+    }
+
+    #[test]
+    fn layout_bounds() {
+        let min = DATA_START + DATA_MIN + 33;
+        assert_eq!(Layout::new(min - 1), Err(Error::TooSmall));
+        assert_eq!(Layout::new(0), Err(Error::TooSmall));
+        let l = Layout::new(min).unwrap();
+        assert_eq!(l.data_blks(), DATA_MIN);
+    }
+
+    #[test]
+    fn installed_disk_reads_back() {
+        let blocks = 512 << 11; // 256 MiB
+        let efi: Vec<u8> = (0..300_001u32).map(|i| (i * 7) as u8).collect();
+        let img: Vec<u8> = (0..1_000_000u32).map(|i| (i >> 3) as u8).collect();
+        let d = install(blocks, &efi, &img);
+        let g = gpt::parse(BLK, blocks - 1, |lba, b| d.read(lba, b)).unwrap();
+        assert!(!g.degraded);
+        assert_eq!(g.parts.len(), 2);
+        assert_eq!(
+            (g.parts[0].type_guid, g.parts[0].start, g.parts[0].end),
+            (ESP_TYPE, ESP_START, DATA_START - 1)
+        );
+        assert_eq!(
+            (g.parts[1].type_guid, g.parts[1].start, g.parts[1].end),
+            (DATA_TYPE, DATA_START, blocks - 34)
+        );
+        let dev = blk::Dev {
+            blk_size: BLK,
+            blocks,
+            read_only: false,
+        };
+        let drives = blk::drives(&dev, |lba, b| d.read(lba, b)).unwrap();
+        assert_eq!(
+            drives.iter().map(|d| d.fs).collect::<Vec<_>>(),
+            [Fs::Unknown, Fs::RedSea]
+        );
+        assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), img);
+        assert_eq!(
+            fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]),
+            efi
+        );
+        // FAT32 by cluster count, and both FAT copies equal.
+        let bs = d.blk(ESP_START);
+        let fat = u64::from(u32at(&bs, 36));
+        assert!(ESP_BLKS - 32 - 2 * fat >= 65525);
+        assert!(fat * 128 >= ESP_BLKS - 32 - 2 * fat + 2);
+        for s in 0..fat {
+            assert_eq!(d.blk(ESP_START + 32 + s), d.blk(ESP_START + 32 + fat + s));
+        }
+        assert_eq!(d.blk(ESP_START), d.blk(ESP_START + 6));
+    }
+
+    #[test]
+    fn empty_and_oversized_files() {
+        let d = install(DATA_START + DATA_MIN + 33, &[], &[9; 513]);
+        assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), [9; 513]);
+        assert!(fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]).is_empty());
+        let big = vec![0u8; ESP_BLKS as usize * BLK];
+        assert_eq!(Esp::new(&big, &[]).err(), Some(Error::TooBig));
+    }
+
+    #[test]
+    fn data_volume_matches_redsea_fmt() {
+        let l = Layout::new(DATA_START + 100_000 + 33).unwrap();
+        let d = Data::new(&l, 7);
+        let mut b = [0; BLK];
+        d.sector(0, &mut b);
+        let bitmap = 100_000u64.div_ceil(4096);
+        assert_eq!(u64::from_le_bytes(b[32..40].try_into().unwrap()), bitmap);
+        assert_eq!(
+            u64::from_le_bytes(b[24..32].try_into().unwrap()),
+            DATA_START + bitmap + 1
+        );
+        assert_eq!(d.used(), bitmap + 2);
+        d.sector(d.used() - 1, &mut b);
+        assert_eq!(&b[2..4], b".\0");
+        assert_eq!(&b[66..69], b"..\0");
+    }
+}
