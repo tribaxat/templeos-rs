@@ -338,7 +338,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
+            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'

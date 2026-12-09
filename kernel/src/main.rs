@@ -22,6 +22,7 @@ mod dma;
 mod exports;
 mod font;
 mod hc;
+mod hda;
 mod job;
 mod kbd;
 mod mem;
@@ -188,6 +189,7 @@ fn main() -> Status {
     nvme::attach(&boot); // before the APs share the page tables
     ahci::attach(&boot);
     usb::attach(&boot);
+    hda::attach(&boot);
     mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
         Some(Ok(())) => log!("RAM disk mounted"),
@@ -420,6 +422,7 @@ extern "sysv64" fn adam() -> ! {
     nvme::start(); // on Adam, after task::init and the RAM disk, with interrupts on
     ahci::start();
     usb::start();
+    hda::start();
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     mp::seths(); // `Core0StartMP` (KMain.HC:196-201), before the compiler runs
     let start = timer::jiffies();
