@@ -1,0 +1,829 @@
+//! QEMU-only xHCI enumeration. CPU0 owns this controller; one service task polls
+//! ports and performs one command/control transfer at a time. No HID input yet.
+//! DMA is never freed/reused after a controller fault. See docs/P7-USB-Runtime.md.
+use crate::{dma, log, pci, task, timer};
+use alloc::{boxed::Box, vec::Vec};
+use core::sync::atomic::{Ordering, compiler_fence};
+use klib::{
+    dma::Owner,
+    pci::{Bar, Controller as Class},
+    usb::{
+        capability::Capabilities,
+        descriptor::{self, Speed},
+        extended,
+        layout::Layout,
+        ring::{Event, EventConsumer, ProducerRing, RingKind, Trb},
+        transfer::{
+            Command, ContextSize, ControlTransfer, DataBuffer, Direction, InputContext, Setup,
+        },
+    },
+};
+
+const PAGE: usize = 4096;
+const SLOTS: usize = 4;
+type Result<T> = core::result::Result<T, &'static str>;
+// CPU0 before AP startup, consumed once on Adam. No interrupt accesses this state.
+static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
+
+pub fn attach(boot: &crate::boot::BootInfo) {
+    let functions = match pci::scan() {
+        Ok(f) => f,
+        Err(e) => {
+            log!("usb: scan failed {e:?}");
+            return;
+        }
+    };
+    let Some(f) = functions
+        .iter()
+        .find(|f| f.header.controller() == Some(Class::Xhci))
+    else {
+        return;
+    };
+    if !cfg!(debug_assertions)
+        || option_env!("KERNEL_USB") != Some("qemu")
+        || (f.header.vendor, f.header.device) != (0x1b36, 0x000d)
+    {
+        log!("usb: refused, QEMU development admission required");
+        return;
+    }
+    // SAFETY: development-only QEMU/OVMF route as documented for this fixture.
+    // No kernel driver has used the function. Its firmware schedule is abandoned
+    // at ExitBootServices; reset below cancels QEMU endpoints before our DMA is
+    // installed. This is an explicit emulation assumption, never hardware proof.
+    let mapped = unsafe {
+        pci::Device::claim(f.bdf).and_then(|mut dev| {
+            let bar = *dev
+                .probe_bars()?
+                .iter()
+                .find(|b| b.index == 0 && b.kind != klib::pci::BarKind::Io)
+                .ok_or(pci::Error::Config(klib::pci::Error::InvalidBar))?;
+            let regs = dev.map_bar(0, boot)?;
+            dev.enable_decode()?;
+            Ok((dev, regs, bar))
+        })
+    };
+    match mapped {
+        Ok(value) => {
+            log!("usb: admitted qemu-xhci");
+            // SAFETY: single boot-core writer before tasks/APs.
+            unsafe {
+                (&raw mut ATTACHED).write(Some(value));
+            }
+        }
+        Err(e) => log!("usb: attach failed {e:?}"),
+    }
+}
+
+struct Device {
+    slot: u8,
+    port: u8,
+    generation: u64,
+    ring: ProducerRing,
+}
+struct Usb {
+    pci: pci::Device,
+    regs: *mut u8,
+    bar: Bar,
+    caps: Capabilities,
+    mem: dma::Region,
+    layout: Layout,
+    command: ProducerRing,
+    event: EventConsumer,
+    devices: [Option<Device>; SLOTS],
+    attempted: [bool; 16],
+    generation: u64,
+    offline: bool,
+    fault_fired: bool,
+    enumeration_end: Option<i64>,
+}
+
+pub fn start() {
+    // SAFETY: Adam consumes the boot-core value once before USB task creation.
+    let Some((dev, regs, bar)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
+        return;
+    };
+    match initialize(dev, regs, bar) {
+        Ok(d) => {
+            let ptr = Box::into_raw(Box::new(d));
+            task::spawn(
+                service as *const () as u64,
+                ptr.cast(),
+                b"USB",
+                task::adam(),
+                0x40000,
+                true,
+            );
+        }
+        Err((mut dev, error)) => {
+            let _ = dev.disable_master();
+            log!("usb: init failed {error}; DMA quarantined");
+        }
+    }
+}
+
+extern "sysv64" fn service(data: *mut u8) {
+    // SAFETY: start transfers one Box to this sole CPU0 service task; it never
+    // crosses a HolyC callback or throws. There are no competing controller users.
+    let mut d = unsafe { Box::from_raw(data.cast::<Usb>()) };
+    while !d.offline {
+        if let Err(e) = d.ports() {
+            d.fail(e);
+        }
+        task::sleep(10);
+    }
+    // Drop quarantines DMA; the PCI claim persists. No reinitialization exists.
+}
+
+fn read(regs: *mut u8, bar: Bar, offset: usize) -> Result<u32> {
+    if offset & 3 != 0
+        || (offset as u64)
+            .checked_add(4)
+            .is_none_or(|end| end > bar.size)
+    {
+        return Err("MMIO range");
+    }
+    // SAFETY: caller owns the mapped BAR; aligned offset has been range checked.
+    let v = unsafe { regs.add(offset).cast::<u32>().read_volatile() };
+    if v == u32::MAX {
+        Err("MMIO all ones")
+    } else {
+        Ok(v)
+    }
+}
+fn write(regs: *mut u8, bar: Bar, offset: usize, value: u32) -> Result<()> {
+    if offset & 3 != 0
+        || (offset as u64)
+            .checked_add(4)
+            .is_none_or(|end| end > bar.size)
+    {
+        return Err("MMIO range");
+    }
+    // SAFETY: mapped exclusive controller BAR; checked aligned register extent.
+    unsafe {
+        regs.add(offset).cast::<u32>().write_volatile(value);
+    }
+    Ok(())
+}
+fn write64(regs: *mut u8, bar: Bar, off: usize, value: u64) -> Result<()> {
+    write(regs, bar, off, value as u32)?;
+    write(regs, bar, off + 4, (value >> 32) as u32)
+}
+
+struct Deadline {
+    end: i64,
+    last: i64,
+    same: u32,
+}
+impl Deadline {
+    fn new() -> Self {
+        Self {
+            end: timer::hpet_after(1_000_000),
+            last: timer::hpet(),
+            same: 0,
+        }
+    }
+    fn check(&mut self) -> Result<()> {
+        let now = timer::hpet();
+        if now >= self.end {
+            return Err("timeout");
+        }
+        if now == self.last {
+            self.same += 1;
+        } else {
+            self.last = now;
+            self.same = 0;
+        }
+        if self.same >= 1_000_000 {
+            return Err("frozen clock");
+        }
+        core::hint::spin_loop();
+        Ok(())
+    }
+}
+fn wait_bit(regs: *mut u8, bar: Bar, off: usize, mask: u32, expected: u32) -> Result<()> {
+    let mut deadline = Deadline::new();
+    loop {
+        if read(regs, bar, off)? & mask == expected {
+            return Ok(());
+        }
+        deadline.check()?;
+    }
+}
+
+fn initialize(
+    dev: pci::Device,
+    regs: *mut u8,
+    bar: Bar,
+) -> core::result::Result<Usb, (pci::Device, &'static str)> {
+    let preparation = (|| {
+        let mut header = [0u8; 32];
+        for i in 0..8 {
+            header[i * 4..i * 4 + 4].copy_from_slice(&read(regs, bar, i * 4)?.to_le_bytes());
+        }
+        let caps = Capabilities::parse(&header, &bar, 0..(1 << 47)).map_err(|_| "capabilities")?;
+        let op = caps.registers().operational.start as usize;
+        wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
+        write(regs, bar, op, 0)?;
+        wait_bit(regs, bar, op + 4, 1, 1)?;
+        write(regs, bar, op, 2)?;
+        wait_bit(regs, bar, op, 2, 0)?;
+        wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
+        let slots = usize::from(caps.max_slots()).min(SLOTS);
+        let scratch = usize::from(caps.scratchpads());
+        let core_pages = 4 + if scratch == 0 { 0 } else { scratch + 1 } + slots * 3;
+        // Seven non-EP0 rings per slot plus one serialized bounce page.
+        let mem =
+            dma::alloc(Owner::Xhci, core_pages + slots * 7 + 1).map_err(|_| "DMA allocation")?;
+        let layout = Layout::from_region(
+            mem.phys(),
+            mem.bytes(),
+            &caps,
+            read(regs, bar, op + 8)?,
+            slots as u8,
+        )
+        .map_err(|_| "DMA layout")?;
+        let command = ProducerRing::new(1, layout.command_ring().address, 256, RingKind::Command)
+            .map_err(|_| "command ring")?;
+        let event = EventConsumer::new(256).map_err(|_| "event ring")?;
+        Ok((caps, mem, layout, command, event))
+    })();
+    let (caps, mem, layout, command, event) = match preparation {
+        Ok(v) => v,
+        Err(e) => return Err((dev, e)),
+    };
+    let mut d = Usb {
+        pci: dev,
+        regs,
+        bar,
+        caps,
+        mem,
+        layout,
+        command,
+        event,
+        devices: core::array::from_fn(|_| None),
+        attempted: [false; 16],
+        generation: 0,
+        offline: false,
+        fault_fired: false,
+        enumeration_end: None,
+    };
+    let activated = (|| {
+        d.store64(
+            d.layout.dcbaa().address,
+            d.layout.dcbaa_entry(0).map_err(|_| "DCBAA")?,
+        )?;
+        if let Some(array) = d.layout.scratchpad_array() {
+            for (i, page) in d.layout.scratchpads().enumerate() {
+                d.store64(array.address + i as u64 * 8, page.address)?;
+            }
+        }
+        let bytes = d.layout.erst_entry();
+        d.copy_to_dma(d.layout.erst().address, &bytes)?;
+        let op = d.op();
+        let rt = d.rt();
+        write(d.regs, d.bar, op + 0x38, d.layout.slots().count() as u32)?;
+        write64(d.regs, d.bar, op + 0x30, d.layout.dcbaa().address)?;
+        write64(
+            d.regs,
+            d.bar,
+            op + 0x18,
+            d.layout.command_ring().address | 1,
+        )?;
+        write(d.regs, d.bar, rt, 0)?;
+        write(d.regs, d.bar, rt + 8, 1)?;
+        write64(d.regs, d.bar, rt + 0x18, d.layout.event_ring().address)?;
+        compiler_fence(Ordering::Release);
+        // SAFETY: reset acknowledged; initialized owned DMA, polling service and
+        // validated pointers precede enabling QEMU bus mastering.
+        unsafe { d.pci.enable_master() }.map_err(|_| "bus master")?;
+        // QEMU fetches ERST synchronously on ERSTBA-high, even while halted.
+        // Enable DMA only after the owned table is ready, before that fetch.
+        write64(d.regs, d.bar, rt + 0x10, d.layout.erst().address)?;
+        write(d.regs, d.bar, op, 1)?;
+        wait_bit(d.regs, d.bar, op + 4, 1, 0)?;
+        d.cmd(Command::NoOp)?;
+        log!(
+            "usb: controller running slots={} pages={}",
+            d.layout.slots().count(),
+            d.mem.bytes() / PAGE
+        );
+        Ok(())
+    })();
+    match activated {
+        Ok(()) => Ok(d),
+        Err(e) => {
+            d.fail(e);
+            Err((d.pci, e))
+        }
+    }
+}
+
+impl Usb {
+    fn op(&self) -> usize {
+        self.caps.registers().operational.start as usize
+    }
+    fn rt(&self) -> usize {
+        self.caps.registers().runtime.start as usize + 0x20
+    }
+    fn bounce(&self) -> u64 {
+        self.mem.phys() + (self.mem.bytes() - PAGE) as u64
+    }
+    fn dma_ptr(&self, address: u64, size: usize) -> Result<*mut u8> {
+        if address < self.mem.phys()
+            || address
+                .checked_add(size as u64)
+                .is_none_or(|e| e > self.mem.phys() + self.mem.bytes() as u64)
+        {
+            return Err("DMA range");
+        }
+        Ok(address as *mut u8)
+    }
+    fn copy_to_dma(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        let p = self.dma_ptr(address, bytes.len())?;
+        // SAFETY: owned DMA extent, not concurrently writable by the controller
+        // for these CPU-owned inputs. Byte stores do not expose a published TRB.
+        for (i, byte) in bytes.iter().enumerate() {
+            unsafe {
+                p.add(i).write_volatile(*byte);
+            }
+        }
+        Ok(())
+    }
+    fn store64(&self, address: u64, value: u64) -> Result<()> {
+        self.copy_to_dma(address, &value.to_le_bytes())
+    }
+    fn store32(&self, address: u64, value: u32) -> Result<()> {
+        self.copy_to_dma(address, &value.to_le_bytes())
+    }
+    fn clear_page(&self, address: u64) -> Result<()> {
+        self.copy_to_dma(address, &[0; PAGE])
+    }
+    fn snapshot(&self, address: u64, size: usize) -> Result<Vec<u8>> {
+        let p = self.dma_ptr(address, size)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(size)
+            .map_err(|_| "snapshot allocation")?;
+        // SAFETY: caller consumed the matching completion/acquire barrier; this
+        // bounded copy never aliases the controller memory as a Rust reference.
+        for i in 0..size {
+            data.push(unsafe { p.add(i).read_volatile() });
+        }
+        Ok(data)
+    }
+    fn fail(&mut self, error: &str) {
+        self.offline = true;
+        let _ = self.pci.disable_master();
+        log!(
+            "usb: offline reason={error}; quarantine={} pages",
+            self.mem.bytes() / PAGE
+        );
+    }
+    fn event(&mut self) -> Result<Option<Event>> {
+        let address = self.layout.event_ring().address + self.event.index() as u64 * 16;
+        let p = self.dma_ptr(address, 16)?;
+        // SAFETY: aligned event entry inside owned DMA, only device writes it.
+        let control = unsafe { p.add(12).cast::<u32>().read_volatile() };
+        if (control & 1 != 0) != self.event.cycle() {
+            return Ok(None);
+        }
+        compiler_fence(Ordering::Acquire);
+        let bytes = self.snapshot(address, 16)?;
+        let trb = Trb::decode(&bytes).map_err(|_| "event decode")?;
+        let event = self.event.consume(trb).map_err(|_| "event type")?;
+        write64(
+            self.regs,
+            self.bar,
+            self.rt() + 0x18,
+            (self.layout.event_ring().address + self.event.index() as u64 * 16) | 8,
+        )?;
+        Ok(event)
+    }
+    fn health(&self) -> Result<()> {
+        if self.offline {
+            return Err("offline");
+        }
+        if self.enumeration_end.is_some_and(|end| timer::hpet() >= end) {
+            return Err("enumeration timeout");
+        }
+        if read(self.regs, self.bar, self.op() + 4)? & ((1 << 2) | (1 << 12)) != 0 {
+            return Err("controller fault");
+        }
+        Ok(())
+    }
+    fn cmd(&mut self, command: Command) -> Result<u8> {
+        self.health()?;
+        let before = self.command.entries().to_vec();
+        let trb = command.trb().map_err(|_| "command fields")?;
+        let ticket = self.command.push(&[trb]).map_err(|_| "command full")?;
+        let pointer = self
+            .command
+            .completion_pointer(ticket)
+            .map_err(|_| "command ticket")?;
+        self.publish(
+            self.layout.command_ring().address,
+            &before,
+            self.command.entries(),
+            pointer,
+        )?;
+        write(
+            self.regs,
+            self.bar,
+            self.caps.registers().doorbells.start as usize,
+            0,
+        )?;
+        let mut deadline = Deadline::new();
+        loop {
+            if let Some(event) = self.event()? {
+                match event {
+                    Event::Command {
+                        pointer: p,
+                        code,
+                        slot,
+                    } if p == pointer => {
+                        if option_env!("KERNEL_USB_FAULT") == Some("command-timeout")
+                            && !self.fault_fired
+                        {
+                            self.fault_fired = true;
+                            log!("usb: injected command-timeout");
+                        } else {
+                            self.command
+                                .retire(ticket, p)
+                                .map_err(|_| "command retirement")?;
+                            if code != 1 {
+                                log!("usb: command failed code={code}");
+                                return Err("command completion");
+                            }
+                            return Ok(slot);
+                        }
+                    }
+                    Event::Port { port, .. } if port > 0 && port <= self.caps.max_ports() => {}
+                    _ => return Err("unexpected command event"),
+                }
+            }
+            self.health()?;
+            deadline.check()?;
+        }
+    }
+    // Publish only changed, CPU-owned entries; keep the first entry's cycle
+    // hidden until every other entry/Link is ready, then doorbell outside.
+    fn publish(&self, base: u64, before: &[Trb], after: &[Trb], first: u64) -> Result<()> {
+        for (i, (old, new)) in before.iter().zip(after).enumerate() {
+            if old != new {
+                let address = base + i as u64 * 16;
+                let value = if address == first {
+                    new.with_cycle(!new.cycle())
+                } else {
+                    *new
+                };
+                self.copy_to_dma(address, &value.encode())?;
+            }
+        }
+        compiler_fence(Ordering::Release);
+        let index = ((first - base) / 16) as usize;
+        let p = self.dma_ptr(first + 12, 4)?;
+        // SAFETY: aligned control DWORD inside the first unpublished owned TRB.
+        unsafe {
+            p.cast::<u32>().write_volatile(after[index].control);
+        }
+        compiler_fence(Ordering::Release);
+        Ok(())
+    }
+    fn control(&mut self, device: &mut Device, setup: Setup) -> Result<Vec<u8>> {
+        self.health()?;
+        let length = usize::from(setup.length);
+        self.clear_page(self.bounce())?;
+        let data = if length == 0 {
+            None
+        } else {
+            Some(DataBuffer {
+                address: self.bounce(),
+                length: setup.length,
+                direction: if setup.request_type & 0x80 != 0 {
+                    Direction::In
+                } else {
+                    Direction::Out
+                },
+            })
+        };
+        let td = ControlTransfer::new(setup, data).map_err(|_| "control fields")?;
+        let before = device.ring.entries().to_vec();
+        let ticket = device.ring.push(td.trbs()).map_err(|_| "transfer full")?;
+        let last = device
+            .ring
+            .completion_pointer(ticket)
+            .map_err(|_| "transfer ticket")?;
+        // Determine stage pointers in ring order, skipping Link. Only one TD is pending.
+        let mut stages = [0u64; 3];
+        let mut n = 0;
+        for (i, (old, new)) in before.iter().zip(device.ring.entries()).enumerate() {
+            if old != new && new.kind() != 6 {
+                stages[n] = self
+                    .layout
+                    .slots()
+                    .find(|s| s.number == device.slot)
+                    .ok_or("slot layout")?
+                    .ep0_ring
+                    .address
+                    + i as u64 * 16;
+                n += 1;
+            }
+        }
+        let base = self
+            .layout
+            .slots()
+            .find(|s| s.number == device.slot)
+            .ok_or("slot layout")?
+            .ep0_ring
+            .address;
+        let first = stages[..n]
+            .iter()
+            .copied()
+            .find(|p| device.ring.entries()[((*p - base) / 16) as usize].kind() == 2)
+            .ok_or("setup stage")?;
+        self.publish(base, &before, device.ring.entries(), first)?;
+        write(
+            self.regs,
+            self.bar,
+            self.caps.registers().doorbells.start as usize + usize::from(device.slot) * 4,
+            1,
+        )?;
+        let mut deadline = Deadline::new();
+        let mut actual = length;
+        loop {
+            if read(self.regs, self.bar, self.port_offset(device.port))? & 1 == 0 {
+                return Err("disconnect during transfer");
+            }
+            if let Some(event) = self.event()? {
+                match event {
+                    Event::Transfer {
+                        pointer,
+                        residual,
+                        code,
+                        endpoint,
+                        slot,
+                    } if slot == device.slot && endpoint == 1 && stages[..n].contains(&pointer) => {
+                        if code == 13
+                            && pointer != last
+                            && residual as usize <= length
+                            && device.ring.entries()[((pointer - base) / 16) as usize].kind() == 3
+                        {
+                            actual = length - residual as usize;
+                        } else if code == 1 && pointer == last && residual == 0 {
+                            device
+                                .ring
+                                .retire(ticket, last)
+                                .map_err(|_| "transfer retirement")?;
+                            return self.snapshot(self.bounce(), actual);
+                        } else {
+                            log!("usb: transfer failed code={code} residual={residual}");
+                            return Err("transfer completion");
+                        }
+                    }
+                    Event::Port { port, .. } if port > 0 && port <= self.caps.max_ports() => {}
+                    _ => return Err("unexpected transfer event"),
+                }
+            }
+            self.health()?;
+            deadline.check()?;
+        }
+    }
+    fn port_offset(&self, port: u8) -> usize {
+        self.caps.registers().ports.start as usize + (usize::from(port) - 1) * 16
+    }
+    fn ports(&mut self) -> Result<()> {
+        self.health()?;
+        // Drain idle port changes before scanning; no outstanding transfer here.
+        for _ in 0..256 {
+            match self.event()? {
+                None => break,
+                Some(Event::Port { port, .. }) if port > 0 && port <= self.caps.max_ports() => {}
+                _ => return Err("unexpected idle event"),
+            }
+        }
+        for port in 1..=self.caps.max_ports() {
+            let connected = read(self.regs, self.bar, self.port_offset(port))? & 1 != 0;
+            if !connected {
+                if let Some(index) = self
+                    .devices
+                    .iter()
+                    .position(|d| d.as_ref().is_some_and(|d| d.port == port))
+                {
+                    let device = self.devices[index].take().ok_or("missing slot")?;
+                    self.cmd(Command::DisableSlot { slot: device.slot })?;
+                    log!("usb: removed port={port} generation={}", device.generation);
+                    // No transfer is pending in this service point. Disable Slot
+                    // completion cancels QEMU endpoint schedules; idle events are
+                    // drained before another connection is admitted.
+                }
+                self.attempted[usize::from(port) - 1] = false;
+            } else if !self.attempted[usize::from(port) - 1] {
+                self.attempted[usize::from(port) - 1] = true;
+                self.enumeration_end = Some(timer::hpet_after(10_000_000));
+                let result = self.enumerate(port);
+                self.enumeration_end = None;
+                result?;
+            }
+        }
+        Ok(())
+    }
+    fn enumerate(&mut self, port: u8) -> Result<()> {
+        // Read only bounded known QEMU capability records through checked MMIO.
+        let first = self
+            .caps
+            .registers()
+            .first_extended
+            .ok_or("missing protocol")?;
+        let mut bytes = [0u8; 256];
+        let size = self
+            .caps
+            .registers()
+            .capability
+            .end
+            .checked_sub(first)
+            .filter(|size| *size <= 256 && *size % 4 == 0)
+            .ok_or("QEMU capability window")? as usize;
+        for i in (0..size).step_by(4) {
+            bytes[i..i + 4]
+                .copy_from_slice(&read(self.regs, self.bar, first as usize + i)?.to_le_bytes());
+        }
+        let discovery = extended::discover(&self.caps, first, &bytes[..size])
+            .map_err(|_| "protocol discovery")?;
+        if discovery.legacy.is_some() {
+            return Err("legacy handover unsupported in QEMU fixture");
+        }
+        let off = self.port_offset(port);
+        // No firmware left after admission; preserve PP only, reset the USB2 port.
+        let status = read(self.regs, self.bar, off)?;
+        let speed_id = ((status >> 10) & 15) as u8;
+        let speed = match discovery.usb2_speed(port, speed_id) {
+            Ok(s) => s,
+            Err(_) => {
+                log!("usb: unsupported port={port} speed={speed_id}");
+                return Ok(());
+            }
+        };
+        task::sleep(100);
+        write(self.regs, self.bar, off, (status & (1 << 9)) | (1 << 4))?;
+        wait_bit(self.regs, self.bar, off, 1 << 4, 0)?;
+        if read(self.regs, self.bar, off)? & 3 != 3 {
+            return Err("port reset");
+        }
+        let slot = self.cmd(Command::EnableSlot { slot_type: 0 })?;
+        let slot_layout = *self
+            .layout
+            .slots()
+            .find(|s| s.number == slot)
+            .ok_or("slot limit")?;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or("generation exhausted")?;
+        self.clear_page(slot_layout.input_context.address)?;
+        self.clear_page(slot_layout.device_context.address)?;
+        self.clear_page(slot_layout.ep0_ring.address)?;
+        self.store64(
+            self.layout.dcbaa().address + u64::from(slot) * 8,
+            slot_layout.device_context.address,
+        )?;
+        let ctx = match self.caps.context_size() {
+            ContextSize::Bytes32 => 32,
+            ContextSize::Bytes64 => 64,
+        };
+        let input = slot_layout.input_context.address;
+        self.store32(input + 4, 3)?;
+        self.store32(input + ctx, (u32::from(speed_id) << 20) | (1 << 27))?;
+        self.store32(input + ctx + 4, u32::from(port) << 16)?;
+        let packet = if speed == Speed::High { 64 } else { 8 };
+        self.store32(input + ctx * 2 + 4, (packet << 16) | (4 << 3) | (3 << 1))?;
+        self.store64(input + ctx * 2 + 8, slot_layout.ep0_ring.address | 1)?;
+        self.store32(input + ctx * 2 + 16, 8)?;
+        let context =
+            InputContext::new(input, self.caps.context_size()).map_err(|_| "input context")?;
+        self.cmd(Command::AddressDevice {
+            slot,
+            context,
+            block_set_address: false,
+        })?;
+        let mut device = Device {
+            slot,
+            port,
+            generation: self.generation,
+            ring: ProducerRing::new(
+                self.generation + 1,
+                slot_layout.ep0_ring.address,
+                256,
+                RingKind::Transfer,
+            )
+            .map_err(|_| "EP0 ring")?,
+        };
+        let request = |value, length| Setup {
+            request_type: 0x80,
+            request: 6,
+            value,
+            index: 0,
+            length,
+        };
+        let initial = self.control(&mut device, request(0x100, 8))?;
+        let packet =
+            descriptor::ep0_packet(&initial, speed).map_err(|_| "initial device descriptor")?;
+        if speed == Speed::Full && packet != 8 {
+            self.store32(input + 4, 2)?;
+            self.store32(
+                input + ctx * 2 + 4,
+                (u32::from(packet) << 16) | (4 << 3) | (3 << 1),
+            )?;
+            self.cmd(Command::EvaluateContext { slot, context })?;
+        }
+        let mut data = self.control(&mut device, request(0x100, 18))?;
+        if option_env!("KERNEL_USB_FAULT") == Some("descriptor-zero") && !self.fault_fired {
+            self.fault_fired = true;
+            *data.first_mut().ok_or("empty device descriptor")? = 0;
+            log!("usb: injected descriptor-zero");
+        }
+        let desc = descriptor::device(&data, speed).map_err(|_| "device descriptor rejected")?;
+        if option_env!("KERNEL_USB_FAULT") == Some("stall") && !self.fault_fired {
+            self.fault_fired = true;
+            log!("usb: requesting unsupported descriptor to exercise STALL");
+            self.control(&mut device, request(0xff00, 8))?;
+            return Err("STALL fixture unexpectedly succeeded");
+        }
+        let header = self.control(&mut device, request(0x200, 9))?;
+        if header.len() != 9 {
+            return Err("configuration header");
+        }
+        let total = u16::from_le_bytes([header[2], header[3]]);
+        if !(9..=4096).contains(&total) {
+            return Err("configuration length");
+        }
+        let data = self.control(&mut device, request(0x200, total))?;
+        let config =
+            descriptor::configuration(&data, speed).map_err(|_| "configuration rejected")?;
+        // Configure each interrupt-IN endpoint without consuming HID reports.
+        self.clear_page(input)?;
+        let mut mask = 1u32;
+        let mut highest = 1;
+        let mut count = 0;
+        for interface in config.interfaces() {
+            for ep in interface.endpoints() {
+                let dci = klib::usb::transfer::interrupt_dci(ep.address)
+                    .map_err(|_| "endpoint direction")?;
+                if count >= 7 {
+                    return Err("endpoint count");
+                }
+                let ring = self.mem.phys()
+                    + ((self.layout.pages() + (usize::from(slot) - 1) * 7 + count) * PAGE) as u64;
+                self.clear_page(ring)?;
+                let link = Trb {
+                    parameter: ring,
+                    status: 0,
+                    control: 6 << 10 | 2,
+                };
+                self.copy_to_dma(ring + 255 * 16, &link.encode())?;
+                mask |= 1 << dci;
+                highest = highest.max(dci);
+                let interval = if speed == Speed::High {
+                    ep.interval - 1
+                } else {
+                    (7 - ep.interval.leading_zeros() as u8) + 3
+                };
+                let ec = input + (u64::from(dci) + 1) * ctx;
+                self.store32(ec, u32::from(interval) << 16)?;
+                self.store32(
+                    ec + 4,
+                    (u32::from(ep.packet_size) << 16) | (7 << 3) | (3 << 1),
+                )?;
+                self.store64(ec + 8, ring | 1)?;
+                self.store32(
+                    ec + 16,
+                    (u32::from(ep.packet_size) << 16) | u32::from(ep.packet_size),
+                )?;
+                count += 1;
+            }
+        }
+        self.store32(input + 4, mask)?;
+        self.store32(
+            input + ctx,
+            (u32::from(speed_id) << 20) | (u32::from(highest) << 27),
+        )?;
+        self.store32(input + ctx + 4, u32::from(port) << 16)?;
+        self.cmd(Command::ConfigureEndpoint { slot, context })?;
+        self.control(
+            &mut device,
+            Setup {
+                request_type: 0,
+                request: 9,
+                value: u16::from(config.value),
+                index: 0,
+                length: 0,
+            },
+        )?;
+        log!(
+            "usb: ready port={port} slot={slot} generation={} vid={:04x} pid={:04x} endpoints={count}",
+            device.generation,
+            desc.vendor,
+            desc.product
+        );
+        self.devices[usize::from(slot) - 1] = Some(device);
+        Ok(())
+    }
+}

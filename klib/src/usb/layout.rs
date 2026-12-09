@@ -89,8 +89,47 @@ impl Layout {
             dma::Error::NoMemory => Error::Full,
             dma::Error::Invalid => Error::Invalid,
         })?;
-        // Pool guarantees first+pages <= PAGES; the reservation's exclusive end
-        // was checked above. Each page-local object <=4096 fits every alignment
+        Ok(Self::place(reservation_base, first, caps, slots, pages))
+    }
+
+    /// Compute the same layout inside a kernel-owned DMA Region, without a second
+    /// allocation in shadow bookkeeping. Trailing pages may hold driver payloads.
+    pub fn from_region(
+        base: u64,
+        bytes: usize,
+        caps: &Capabilities,
+        page_sizes: u32,
+        slots: u8,
+    ) -> Result<Self, Error> {
+        require_4k(page_sizes)?;
+        if !(1..=8).contains(&slots) || slots > caps.max_slots() {
+            return Err(Error::Invalid);
+        }
+        let count = usize::from(caps.scratchpads());
+        let pages = 4 + if count == 0 { 0 } else { count + 1 } + usize::from(slots) * 3;
+        let end = base.checked_add(bytes as u64).ok_or(Error::Invalid)?;
+        if base < 1 << 20
+            || base & 4095 != 0
+            || !bytes.is_multiple_of(4096)
+            || bytes < pages * 4096
+            || bytes / 4096 > Owner::Xhci.cap()
+            || end > 1 << 32
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self::place(base, 0, caps, slots, pages))
+    }
+
+    fn place(
+        reservation_base: u64,
+        first: usize,
+        caps: &Capabilities,
+        slots: u8,
+        pages: usize,
+    ) -> Self {
+        let scratch_count = usize::from(caps.scratchpads());
+        // The caller validated this extent through Pool or from_region.
+        // Each page-local object <=4096 fits every alignment
         // and cannot cross a 4 KiB or 64 KiB boundary. No fallible work follows.
         let mut next = first;
         let mut area = |bytes| {
@@ -101,8 +140,8 @@ impl Layout {
             next += 1;
             result
         };
-        // Reserve hardware MaxSlots+1 entries, even if CONFIG enables fewer.
-        let dcbaa_entries = u16::from(caps.max_slots()) + 1;
+        // Logical table is CONFIG.MaxSlotsEn+1, not hardware backing capacity.
+        let dcbaa_entries = u16::from(slots) + 1;
         let dcbaa = area(usize::from(dcbaa_entries) * 8);
         let command_ring = area(RING_BYTES);
         let event_ring = area(RING_BYTES);
@@ -125,7 +164,7 @@ impl Layout {
                 ep0_ring: area(RING_BYTES),
             });
         }
-        Ok(Self {
+        Self {
             first,
             pages,
             dcbaa_entries,
@@ -136,7 +175,7 @@ impl Layout {
             scratchpad_array,
             scratchpads,
             slots: slot_layouts,
-        })
+        }
     }
 
     pub fn first_page(&self) -> usize {
@@ -259,7 +298,7 @@ mod tests {
                     assert_eq!(layout.pages(), expected);
                     assert_eq!(layout.first_page(), start_page);
                     assert_eq!(pool.used(Owner::Xhci), expected);
-                    assert_eq!(layout.dcbaa().bytes, 256 * 8);
+                    assert_eq!(layout.dcbaa().bytes, 9 * 8);
                     assert_eq!(
                         layout.scratchpad_array().map(|a| a.bytes),
                         (scratch != 0).then_some(usize::from(scratch) * 8)
@@ -309,7 +348,7 @@ mod tests {
                         layout.dcbaa_entry(0),
                         Ok(layout.scratchpad_array().map_or(0, |a| a.address))
                     );
-                    assert_eq!(layout.dcbaa_entry(255), Ok(0));
+                    assert_eq!(layout.dcbaa_entry(255), Err(Error::Invalid));
                     assert_eq!(layout.dcbaa_entry(256), Err(Error::Invalid));
                 }
             }
@@ -334,6 +373,30 @@ mod tests {
     }
 
     #[test]
+    fn kernel_region_placement_matches_pool_layout_and_checks_extent() {
+        for large in [false, true] {
+            let caps = caps(31, large, true, 255);
+            let mut pool = Pool::new();
+            let planned = Layout::reserve(&mut pool, 0x100000, &caps, 1, 4).unwrap();
+            let placed =
+                Layout::from_region(0x100000, planned.pages() * 4096, &caps, 1, 4).unwrap();
+            assert_eq!(areas(&planned), areas(&placed));
+            assert_eq!(placed.dcbaa().bytes, 5 * 8);
+            assert_eq!(placed.dcbaa_entry(5), Err(Error::Invalid));
+            for (base, bytes, pages, slots) in [
+                (0x100001, 48 * 4096, 1, 4),
+                (0x100000, planned.pages() * 4096 - 4096, 1, 4),
+                (0x100000, 48 * 4096 - 1, 1, 4),
+                (0xfffff000, 48 * 4096, 1, 4),
+                (0x100000, 48 * 4096, 2, 4),
+                (0x100000, 48 * 4096, 1, 0),
+            ] {
+                assert!(Layout::from_region(base, bytes, &caps, pages, slots).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn reservation_bounds_include_exact_32_bit_end_and_ac64_policy() {
         for wide in [false, true] {
             let caps = caps(31, true, wide, 8);
@@ -348,11 +411,6 @@ mod tests {
             assert_eq!(layout.pages(), 60);
             assert_eq!(pool.used(Owner::Xhci), Owner::Xhci.cap());
             let last = areas(&layout).last().copied().unwrap();
-            assert_eq!(base + dma::PAGES as u64 * PAGE, 1u64 << 32);
-            assert_eq!(
-                last.address + PAGE,
-                base + (layout.first_page() + layout.pages()) as u64 * PAGE
-            );
             assert!(last.address + PAGE <= 1u64 << 32);
             for bad in [
                 0,

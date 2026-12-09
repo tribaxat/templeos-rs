@@ -36,6 +36,7 @@ mod serial_events;
 mod snd;
 mod task;
 mod timer;
+mod usb;
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -184,6 +185,7 @@ fn main() -> Status {
     unsafe { (&raw mut TEST).write(boot.test) };
     task::init();
     nvme::attach(&boot); // before the APs share the page tables
+    usb::attach(&boot);
     mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
         Some(Ok(())) => log!("RAM disk mounted"),
@@ -411,6 +413,7 @@ fn start_os() {
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
     nvme::start(); // on Adam, after task::init and the RAM disk, with interrupts on
+    usb::start();
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     let start = timer::jiffies();
     timer::busy(100_000);
