@@ -48,10 +48,12 @@ JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'justload:1 15 0', 'msg
 # the breakpoint and goes on.
 DBG_KEYS = ('\x14\x01Dbg;\n\x01\x01G;\n\x01U0 Bad() {*(0x8000000000000000)(I64*)=1;}\nBad;\n\x01\x01Exit;\n\x01\x01'
             '\x14\x01I64 Sq(I64 x) {return x*x;}\nB(&Sq);\nRawPrint(0,"sq=%d\\n",Sq(3));\n\x01\x01S;\n\x01\x01'
-            'G2;\n\x01\x01Reboot;\n')
+            'G2;\n\x01\x01Call(0x7FFF00000000);\n\x01\x01Exit;\n\x01\x01\x14\x01Reboot;\n')
+# The last entry jumps to an unmapped address: rip itself is unmapped, so the debugger leaves out its
+# instruction line instead of letting 'BadAddr' escape the fault entry, reaches its prompt, and Exit; ends it.
 DBG = ['Fault:0x32 Dbg', 'dbg prompt', 'G;', 'Exit Dbg', 'Fault:0x0D General Protection', '&Bad+', 'dbg prompt',
        'Exit;', 'Exit Dbg', 'Fault:0x03 Breakpoint', '&Sq+0x0000', 'Fault:0x01 SingleStep', '&Sq+0x0001', 'G2;',
-       'Exit Dbg', 'sq=9']
+       'Exit Dbg', 'sq=9', 'Fault:0x0E Page Fault', 'RIP:7FFF00000000', 'dbg prompt', 'Exit;', 'Exit Dbg']
 MACHINES = [('-m 256', None), ('-m 5120', None), ('-machine q35', None), ('-smp 4', None), ('-cpu max', None),
             ('-accel whpx', None), ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
 

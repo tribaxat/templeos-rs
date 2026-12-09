@@ -88,7 +88,7 @@ All 171 entries ran on main `7867e7e` on 2026-12-08, under WHPX with 1024 MiB, o
 | Stalled | 1: BattleLines, after `throw Compiler` on `Exit;`, which 5.03 also shows at times |
 | Not reached | 16, BigGuns to MPAdd |
 
-Four entries that ran logged throws. GlblVars threw `Compiler`, the same rejection as 5.03, so it is not a pass. StkGrow and Prof threw `OutMem`. Exceptions threw `Point1` and `Point3`, which the test catches and continues after. ATARep printed the I42 text and returned 0, ProfRep printed data, and HeapLogSizeRep printed "HeapLog Not Active".
+Four entries that ran logged throws. GlblVars threw `Compiler`, the same rejection as 5.03 (its disposition is in "Residual results of the acceptance run" below). StkGrow and Prof threw `OutMem`. Exceptions threw `Point1` and `Point3`, which the test catches and continues after. ATARep printed the I42 text and returned 0, ProfRep printed data, and HeapLogSizeRep printed "HeapLog Not Active".
 
 A supplemental run (`20261208-211404-38308-0`) ran the 16 unreached entries on a fresh desktop; all 16 ran. ToTheFront and MorseCode are classified in the f0ad025 section below, and AsmAndC2's `LIST` output now matches 5.03.
 
@@ -111,7 +111,7 @@ Five entries logged throws, all of them classified against the source:
 
 | Entry | Throw | Classification |
 |---|---|---|
-| GlblVars | `Compiler` | 5.03 rejects the file the same way, so it is not a pass |
+| GlblVars | `Compiler` | 5.03 rejects the file the same way; see the disposition in "Residual results of the acceptance run" |
 | Exceptions | `Point1`, `Point3` | The test catches them |
 | ToTheFront | `PhaseOvr`, `ExitGame` | The game throws them from `CharDo` and its AIs, and `PhaseDo` catches them (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`) |
 | MorseCode | an unnamed `throw;` | The program's exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`); 5.03 shows the same as `Except:` |
@@ -187,7 +187,7 @@ Two real differences were found, both display-only and deferred to their own iss
 | Entry | Result | Classification |
 |---|---|---|
 | Titanium | Stalled | Decision I31 allows it. It ran in the `e2fd707` run before the slow-path fix |
-| GlblVars | `throw Compiler` | 5.03 rejects the file with the same compile error (`G8-Integrated-Results.md`, the integrated pass) |
+| GlblVars | `throw Compiler` | A compile rejection identical to 5.03's (`Compiler/PrsVar.HC:247`). The coordinator's disposition on 2026-12-09 counts it as a pass under I31's "as on the reference machine". The user can still review that decision |
 | ToTheFront | `PhaseOvr`, `ExitGame` | Thrown and caught by the game in `PhaseDo` |
 | Strut | unnamed, twice | `<ESC>` throws inside its `try`, and its catch throws again; 5.03 the same |
 | MorseCode | unnamed | Its exit on `<SHIFT-ESC>`; 5.03 shows `Except:` |
