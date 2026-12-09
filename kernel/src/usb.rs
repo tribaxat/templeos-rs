@@ -51,8 +51,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     else {
         return;
     };
-    if !admitted_build() || (f.header.vendor, f.header.device) != (0x1b36, 0x000d)
-    {
+    if !admitted_build() || (f.header.vendor, f.header.device) != (0x1b36, 0x000d) {
         log!("usb: refused, QEMU development admission required");
         return;
     }
