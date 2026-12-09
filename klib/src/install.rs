@@ -35,7 +35,7 @@ const fn guid(v: u128) -> [u8; 16] {
 pub enum Error {
     /// The disk has no room for both partitions.
     TooSmall,
-    /// The files do not fit the ESP.
+    /// The files do not fit the ESP, or the disk has more blocks than `i64::MAX`.
     TooBig,
 }
 
@@ -43,13 +43,17 @@ pub enum Error {
 /// usable blocks after the ESP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
-    pub blocks: u64,
+    blocks: u64,
     /// One past the data partition's last block.
-    pub data_end: u64,
+    data_end: u64,
 }
 
 impl Layout {
     pub fn new(blocks: u64) -> Result<Layout, Error> {
+        // `CDrv` holds sectors as I64 (blk::drives refuses larger partitions).
+        if blocks > i64::MAX as u64 {
+            return Err(Error::TooBig);
+        }
         // The backup array and header take the last 33 blocks.
         let data_end = blocks
             .checked_sub(ARRAY_BLKS + 1)
@@ -86,7 +90,12 @@ impl Gpt {
         let last = l.last();
         let mut mbr = [0; BLK];
         // One protective record from LBA 1 over the whole disk (UEFI 2.10 table 5.5).
-        put(&mut mbr, 446 + 4, &[0xEE]);
+        // CHS start 0/0/2 and end FFFFFF (table 5.4).
+        put(
+            &mut mbr,
+            446 + 1,
+            &[0x00, 0x02, 0x00, 0xEE, 0xFF, 0xFF, 0xFF],
+        );
         put(&mut mbr, 446 + 8, &1u32.to_le_bytes());
         put(
             &mut mbr,
@@ -511,6 +520,42 @@ mod tests {
         assert_eq!(Layout::new(0), Err(Error::TooSmall));
         let l = Layout::new(min).unwrap();
         assert_eq!(l.data_blks(), DATA_MIN);
+        assert!(Layout::new(i64::MAX as u64).is_ok());
+        assert_eq!(Layout::new(i64::MAX as u64 + 1), Err(Error::TooBig));
+    }
+
+    #[test]
+    fn esp_cluster_limit() {
+        // 258016 data clusters; the root and the two EFI directories take three.
+        let fit = (258_016 - 3) * BLK;
+        let big = vec![0u8; fit + 1];
+        let esp = Esp::new(&big[..fit], &[]).unwrap();
+        assert_eq!(esp.data_clusters(), 258_016);
+        assert_eq!(esp.used(), ESP_BLKS);
+        assert_eq!(Esp::new(&big, &[]).err(), Some(Error::TooBig));
+        assert_eq!(
+            Esp::new(&big[..fit - BLK], &[1]).map(|e| e.used()),
+            Ok(ESP_BLKS)
+        );
+        assert_eq!(Esp::new(&big[..fit - BLK], &[1, 2]).err(), None);
+        assert_eq!(
+            Esp::new(&big[..fit - BLK + 1], &[1]).err(),
+            Some(Error::TooBig)
+        );
+    }
+
+    #[test]
+    fn protective_mbr() {
+        let l = Layout::new(1 << 40).unwrap();
+        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16]]);
+        assert_eq!(
+            &g.mbr[446..462],
+            &[
+                0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF
+            ]
+        );
+        assert!(g.mbr[462..510].iter().all(|&b| b == 0));
+        assert!(gpt::claimed(&g.mbr));
     }
 
     #[test]
@@ -554,6 +599,8 @@ mod tests {
             assert_eq!(d.blk(ESP_START + 32 + s), d.blk(ESP_START + 32 + fat + s));
         }
         assert_eq!(d.blk(ESP_START), d.blk(ESP_START + 6));
+        assert_eq!(d.blk(ESP_START + 1), d.blk(ESP_START + 7));
+        assert_eq!(&d.blk(ESP_START + 7)[..4], b"RRaA");
     }
 
     #[test]

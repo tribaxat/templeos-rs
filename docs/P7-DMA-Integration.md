@@ -221,7 +221,7 @@ Its pages are never freed. The queue sizes are checked before they are allocated
 
 ## High BARs
 
-OVMF places the controller's 64-bit BAR0 at `0xC000000000`, above the identity map (`MAPPED_TOP`), even with `-fw_cfg opt/ovmf/X-PciMmio64Mb=0`. `paging::init` therefore keeps two zeroed table pages, a PDPT and a page directory, at the end of its page-table carve. `paging::map_mmio` uses them for one region that lies wholly above the identity map and inside one 1 GiB-aligned gigabyte. It creates new identity leaves with PWT and PCD set (PAT index 3, checked strong UC). The existing checks still run first: the memory map, the frame buffer, the page tables, the DMA reservation, the kernel image, and the seal while APs share the tables. No alias is added. A second high region is refused.
+OVMF places the controller's 64-bit BAR0 at `0xC000000000`, above the identity map (`MAPPED_TOP`), even with `-fw_cfg opt/ovmf/X-PciMmio64Mb=0`. `paging::init` therefore keeps two zeroed table pages, a PDPT and a page directory, at the end of its page-table carve. `paging::map_mmio` uses them for regions that lie wholly above the identity map, each inside one 1 GiB-aligned gigabyte, and all in the gigabyte of the first. It creates new identity leaves with PWT and PCD set (PAT index 3, checked strong UC). A later region may reuse a leaf only when it is already that same UC identity leaf: on q35 with NVMe and xHCI (#29), OVMF puts both 64-bit BARs into one 2 MiB leaf. The existing checks still run first: the memory map, the frame buffer, the page tables, the DMA reservation, the kernel image, and the seal while APs share the tables. No alias is added. A high region in another gigabyte is refused.
 
 ## Start-up sequence (implemented)
 
@@ -233,7 +233,7 @@ OVMF places the controller's 64-bit BAR0 at `0xC000000000`, above the identity m
 | 4 | same | `blk::drives` reads the GPT through the driver. Then, under `without_interrupts`, a `BDT_ATA` device is made in slot `C` with `max_blk` = `NSZE` − 1, and `gpt_drvs_add` mounts its RedSea partitions as drives C to L, each with its Rust-owned bound. |
 | 5 | any task, through `BlkRead` and `BlkWrite` | `klib::dsk` checks the drive, its bound, the read-only state and the device size. A hardware device is served only through a drive with a bound, so a device that HolyC code builds in a freed slot is refused with `'Drv'` (`hw_replacement_device_is_refused`). `klib::dsk` then calls `Ctx::hw` (`nvme::io`), which serves only the registered `CBlkDev` pointer; `BlkDevDel` clears that pointer (`nvme::forget`), so the check is not by pointer identity alone. `BlkWrite` is a `Write` then a `Flush`. `io` splits a request with `chunks` at `MAX_TRANSFER` and copies through the bounce buffer with `MemCpy`. Each chunk gets PRPs from `prp`, a `Sqe::rw`, and a completion checked by `Queue::complete`. `Flush` sends `Sqe::flush` only when `VWC` is set. |
 
-The side table of conflict 2 is a single `CBlkDev` pointer, because one controller and one namespace are supported. A namespace with 4096-byte blocks, more than `i64::MAX` blocks, or no GPT gets no drives.
+The side table of conflict 2 is a single `CBlkDev` pointer, because one controller and one namespace are supported. A namespace with 4096-byte blocks, more than `i64::MAX` blocks, or no GPT gets no drives. A namespace with no MBR signature in LBA 0 (`Gpt(NoMbr)`) is a blank disk: the controller stays online, with no drive, for the installer ([P7-Install.md](P7-Install.md)); any other table failure takes it offline.
 
 ## NVMe QEMU fixture and oracles
 

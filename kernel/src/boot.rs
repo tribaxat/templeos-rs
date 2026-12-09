@@ -41,6 +41,9 @@ pub struct BootInfo {
     pub test: Option<&'static [u8]>,
     /// `TempleOS.IMG` of the boot volume: the RedSea image that becomes the RAM disk.
     pub image: Option<&'static mut [u8]>,
+    /// `\EFI\BOOT\BOOTX64.EFI` of the boot volume, which the installer copies; loaded
+    /// only in a `KERNEL_NVME=qemu` build.
+    pub efi: Option<&'static [u8]>,
 }
 
 impl BootInfo {
@@ -188,6 +191,11 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     };
     let test = load(uefi::cstr16!("Test.HC")).map(|b| &*b);
     let image = load(uefi::cstr16!("TempleOS.IMG"));
+    let efi = if crate::nvme::INSTALL {
+        load(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI")).map(|b| &*b)
+    } else {
+        None
+    };
 
     // SAFETY: no protocol, pool allocation or other boot-services reference is alive here.
     // The map lives in a LOADER_DATA pool block, which the firmware never reclaims.
@@ -222,5 +230,6 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         low_page,
         test,
         image,
+        efi,
     })
 }

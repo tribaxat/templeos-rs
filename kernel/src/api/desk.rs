@@ -661,6 +661,21 @@ pub fn PowerOff() -> bool {
     false
 }
 
+/// The UEFI port's installer (patches/Kernel/KernelUEFI.HH, docs/P7-Install.md). Returns
+/// FALSE, with the reason in the serial log, when it cannot install.
+pub fn NVMeInstall() -> bool {
+    match crate::install::run() {
+        Ok(()) => {
+            crate::log!("install: done");
+            true
+        }
+        Err(why) => {
+            crate::log!("install: refused or failed: {why}");
+            false
+        }
+    }
+}
+
 pub fn Ona2Freq(ona: i64) -> f64 {
     if ona == 0 {
         return 0.0;

@@ -544,3 +544,4 @@ FBUpdate
 FBPaletteSet
 FBPaletteGet
 PowerOff
+NVMeInstall

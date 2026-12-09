@@ -1,0 +1,130 @@
+//! The installer of the compatibility profile (docs/P7-Install.md): copies the running
+//! system onto the blank QEMU NVMe disk that `nvme` admitted, in the layout of
+//! `klib::install`. The ESP gets the boot volume's `\EFI\BOOT\BOOTX64.EFI` and drive B as
+//! `TempleOS.IMG`; the data partition gets an empty RedSea file system, drive C at the
+//! next boot.
+//!
+//! Write order makes an interrupted install a blank disk again: the partitions' contents,
+//! a flush, both GPT copies, a flush, and last the protective MBR and a flush. Until the
+//! MBR's signature is on the disk, `nvme` sees a blank disk and the firmware sees no
+//! partitions, so the install can be repeated from the boot medium, which is never written.
+use crate::{cpu, log, nvme, ramdisk};
+use alloc::vec::Vec;
+use klib::install::{BLK, DATA_START, Data, ESP_START, Esp, Gpt, Layout};
+
+/// `\EFI\BOOT\BOOTX64.EFI` of the boot volume, set by `main` before any task runs.
+static mut EFI: Option<&'static [u8]> = None;
+
+pub fn set_efi(efi: Option<&'static [u8]>) {
+    // SAFETY: called once by `main` before tasks run.
+    unsafe { (&raw mut EFI).write(efi) };
+}
+
+/// Development fault injection (`KERNEL_INSTALL_FAULT=stop`, debug builds only): the
+/// install stops before the protective MBR, as a power cut there would leave it.
+const STOP: bool = match option_env!("KERNEL_INSTALL_FAULT") {
+    Some(f) => {
+        assert!(
+            nvme::same(f, "stop"),
+            "KERNEL_INSTALL_FAULT takes only stop"
+        );
+        cfg!(debug_assertions)
+    }
+    None => false,
+};
+
+/// Blocks per write command batch: 64 KiB.
+const CHUNK: u64 = 128;
+
+/// Writes blocks `lba` to `lba + n` from `fill(i, block)`, `i` counted from `lba`.
+fn write(lba: u64, n: u64, mut fill: impl FnMut(u64, &mut [u8])) -> Result<(), &'static str> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(CHUNK as usize * BLK)
+        .map_err(|_| "no memory")?;
+    buf.resize(CHUNK as usize * BLK, 0);
+    let mut i = 0;
+    while i < n {
+        let k = (n - i).min(CHUNK);
+        for (j, b) in buf
+            .as_chunks_mut::<BLK>()
+            .0
+            .iter_mut()
+            .take(k as usize)
+            .enumerate()
+        {
+            fill(i + j as u64, b);
+        }
+        nvme::install_write(lba + i, &buf[..k as usize * BLK], false)?;
+        i += k;
+    }
+    Ok(())
+}
+
+/// Three random, distinct version-4 GUIDs: the disk's and the two partitions'.
+fn guids() -> [[u8; 16]; 3] {
+    // SAFETY: RDTSC has no side effects.
+    let mut x = unsafe { core::arch::x86_64::_rdtsc() } ^ crate::api::Now() as u64;
+    let mut next = || {
+        // splitmix64
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    core::array::from_fn(|_| {
+        let mut g = [0; 16];
+        g[..8].copy_from_slice(&next().to_le_bytes());
+        g[8..].copy_from_slice(&next().to_le_bytes());
+        g[7] = (g[7] & 0x0F) | 0x40;
+        g[8] = (g[8] & 0x3F) | 0x80;
+        g
+    })
+}
+
+/// Installs onto the blank disk. Runs with the disk lock held and interrupts off, on CPU0
+/// (`nvme`'s state is CPU0's); no HolyC code runs inside.
+pub fn run() -> Result<(), &'static str> {
+    // SAFETY: GS is this core's CCPU.
+    if unsafe { (*cpu::gs()).num } != 0 {
+        return Err("the installer runs on core 0 only");
+    }
+    crate::api::dsk::locked(|| {
+        let blocks = nvme::blank()?;
+        // SAFETY: written once before tasks run.
+        let efi = unsafe { (&raw const EFI).read() }.ok_or("no EFI/BOOT/BOOTX64.EFI was loaded")?;
+        let l = Layout::new(blocks).map_err(|e| match e {
+            klib::install::Error::TooSmall => "the disk is too small",
+            klib::install::Error::TooBig => "the disk is too large",
+        })?;
+        let esp = Esp::new(efi, ramdisk::image()).map_err(|_| "the files do not fit the ESP")?;
+        let data = Data::new(&l, crate::api::Now());
+        let g = Gpt::new(&l, guids());
+        nvme::take_blank();
+        log!(
+            "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, efi {} bytes, image {} bytes",
+            blocks,
+            ESP_START,
+            esp.used(),
+            DATA_START,
+            l.data_blks(),
+            efi.len(),
+            ramdisk::image().len()
+        );
+        write(ESP_START, esp.used(), |s, b| esp.sector(s, b))?;
+        write(DATA_START, data.used(), |i, b| data.sector(i, b))?;
+        nvme::install_write(0, &[], true)?;
+        log!("install: partitions written and flushed");
+        nvme::install_write(Gpt::backup_array_lba(&l), &g.array, false)?;
+        nvme::install_write(blocks - 1, &g.backup, false)?;
+        nvme::install_write(2, &g.array, false)?;
+        nvme::install_write(1, &g.primary, true)?;
+        log!("install: GPT written and flushed");
+        if STOP {
+            log!("install: fault stop before the protective MBR");
+            return Err("stopped by KERNEL_INSTALL_FAULT");
+        }
+        nvme::install_write(0, &g.mbr, true)?;
+        Ok(())
+    })
+}

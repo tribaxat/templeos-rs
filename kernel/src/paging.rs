@@ -20,9 +20,11 @@ const GB: u64 = 1 << 30;
 static ROOT: AtomicU64 = AtomicU64::new(0);
 static DIRECTORIES: AtomicU64 = AtomicU64::new(0);
 static TABLE_END: AtomicU64 = AtomicU64::new(0);
-/// Two zeroed table pages (a PDPT and a page directory) for one MMIO region above the
-/// identity map; 0 once `map_mmio` has used them.
+/// Two zeroed table pages (a PDPT and a page directory) for MMIO regions above the
+/// identity map, all in one gigabyte.
 static HIGH_TABLES: AtomicU64 = AtomicU64::new(0);
+/// That gigabyte (address >> 30) once `map_high` has used the tables; `u64::MAX` before.
+static HIGH_GB: AtomicU64 = AtomicU64::new(u64::MAX);
 static MAPPED_TOP: AtomicU64 = AtomicU64::new(0);
 static MMIO_LOCK: AtomicBool = AtomicBool::new(false);
 static AP_TABLE_USERS: AtomicBool = AtomicBool::new(false);
@@ -343,40 +345,62 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
 }
 
 /// New strong-UC identity leaves for `lo..hi`, wholly above the identity map and inside
-/// one gigabyte, in the spare tables of `init`. Called by `map_mmio` under its lock.
+/// one gigabyte, in the spare tables of `init`. Every high region must lie in the gigabyte
+/// of the first: OVMF puts all 64-bit BARs together (NVMe and xHCI on q35 share one 2 MiB
+/// leaf). A leaf already present must be the same UC identity leaf. Called by `map_mmio`
+/// under its lock.
 fn map_high(root: u64, lo: u64, hi: u64) -> Result<(), &'static str> {
     let spare = HIGH_TABLES.load(Ordering::Relaxed);
+    let (gb, used) = (lo >> 30, HIGH_GB.load(Ordering::Relaxed));
     if spare == 0 {
-        return Err("the one MMIO region above the identity map is taken");
+        return Err("no spare tables for MMIO above the identity map");
+    }
+    if used != u64::MAX && used != gb {
+        return Err("MMIO above the identity map must share one gigabyte");
     }
     let (spare_pdpt, spare_dir) = (spare as *mut u64, (spare + PAGE) as *mut u64);
     let addr = |e: u64| e & 0x000f_ffff_ffff_f000;
+    // Present, writable, user, PWT and PCD (PAT index 3, checked UC), large.
+    let leaf = |a: u64| a | 0x9F;
     // SAFETY: the root and the PDPTs that `init` built, and the two spare pages, belong to
     // the page tables alone; the entries named here lie inside them (indexes below 512).
-    // No translation for `lo..hi` exists yet, so no cached line or TLB entry can hold it.
+    // A leaf written here had no translation before, so no cached line or TLB entry holds
+    // it; a leaf already present is left as it is.
     unsafe {
-        let l4 = (root as *mut u64).add((lo >> 39) as usize);
-        let l4e = l4.read_volatile();
-        let pdpt = match l4e {
-            0 => spare_pdpt,
-            e if e & 0x81 == 1 => addr(e) as *mut u64,
-            _ => return Err("MMIO hierarchy is not the expected identity map"),
-        };
-        let l3 = pdpt.add(((lo >> 30) & 511) as usize);
-        if l3.read_volatile() != 0 {
-            return Err("MMIO gigabyte is already mapped");
-        }
-        if l4e == 0 {
-            l4.write_volatile(spare | 7);
-        }
-        // Present, writable, user, PWT and PCD (PAT index 3, checked UC), large.
+        let dir = |a: u64| spare_dir.add(((a >> 21) & 511) as usize);
         for a in (lo..hi).step_by(MB2 as usize) {
-            spare_dir
-                .add(((a >> 21) & 511) as usize)
-                .write_volatile(a | 0x9F);
+            let e = dir(a).read_volatile();
+            if e != 0 && e != leaf(a) {
+                return Err("MMIO leaf above the identity map maps something else");
+            }
         }
-        l3.write_volatile(spare_dir as u64 | 7);
-        HIGH_TABLES.store(0, Ordering::Relaxed);
+        if used == u64::MAX {
+            let l4 = (root as *mut u64).add((lo >> 39) as usize);
+            let l4e = l4.read_volatile();
+            let pdpt = match l4e {
+                0 => spare_pdpt,
+                e if e & 0x81 == 1 => addr(e) as *mut u64,
+                _ => return Err("MMIO hierarchy is not the expected identity map"),
+            };
+            let l3 = pdpt.add(((lo >> 30) & 511) as usize);
+            if l3.read_volatile() != 0 {
+                return Err("MMIO gigabyte is already mapped");
+            }
+            if l4e == 0 {
+                l4.write_volatile(spare | 7);
+            }
+            for a in (lo..hi).step_by(MB2 as usize) {
+                dir(a).write_volatile(leaf(a));
+            }
+            l3.write_volatile(spare_dir as u64 | 7);
+            HIGH_GB.store(gb, Ordering::Relaxed);
+        } else {
+            for a in (lo..hi).step_by(MB2 as usize) {
+                if dir(a).read_volatile() == 0 {
+                    dir(a).write_volatile(leaf(a));
+                }
+            }
+        }
         for a in (lo..hi).step_by(MB2 as usize) {
             tlb::flush(VirtAddr::new(a));
         }

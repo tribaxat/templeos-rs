@@ -12,4 +12,6 @@ public extern I64 FBPaletteGet(I64 color_num); //A CBGR48 with 6 bits a color.
 #help_index "Boot"
 public extern Bool PowerOff();
 //Turn the machine off through ACPI S5. Returns FALSE, with the reason in the serial log, if it cannot.
+public extern Bool NVMeInstall();
+//Install this system onto a blank QEMU NVMe disk: a FAT32 EFI partition with the boot files and an empty RedSea partition, drive C after a reboot. Returns FALSE, with the reason in the serial log, if it cannot.
 #help_index ""

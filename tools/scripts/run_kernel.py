@@ -310,7 +310,8 @@ def replay_inputs(replay, abs_dir, manifest):
     return old
 
 
-def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None):
+def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
+        esp=True):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
     the new terminal's prompt, and byte 0x01 waits two seconds.
@@ -319,7 +320,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
     `image` is a RAM disk image to boot instead of the cached one. `replay` is a recorded run directory
     whose kernel, image, Test.HC, firmware, QEMU arguments and keys are used again; the other arguments
-    are ignored. A failure at any stage is recorded in run.json before it is raised."""
+    are ignored. With `esp` False the run's own ESP is not attached, so the machine boots only from
+    the disks TOS_QEMU_ARGS names (an installed image); the kernel built for the run is still recorded.
+    A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
     run_dir = new_run_dir()
@@ -338,7 +341,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
+            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'
@@ -379,7 +382,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *extra,
                 '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
                 '-drive', f'if=pflash,format=raw,file={run_dir}/ovmf-vars.fd',
-                '-drive', f'format=raw,file=fat:rw:{run_dir}/esp',
+                *(['-drive', f'format=raw,file=fat:rw:{run_dir}/esp'] if esp else []),
                 '-serial', f'file:{run_dir}/serial.log', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
         if debug_exit:
             args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
