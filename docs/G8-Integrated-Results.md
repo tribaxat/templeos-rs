@@ -164,23 +164,23 @@ Decision I35 now matches the original: an `argpop` function removes its own argu
 
 ## Screens of the acceptance run
 
-The screens of the `d8ed2c5` run (`target/issue13-pr168-f1/final/suite/shots`) were compared by eye with the retained reference shots, on side-by-side sheets of chunks 3 and 5. The review covered every `Demo/Asm` entry, and every entry whose output PR #166 (the assembler's `LIST`) or PR #168 (`argpop`, `CallStkGrow`) could change. Every pair has both shots. The categories are those of the `f0ad025` review: timing (the port reaches a closing point sooner, so its shot shows a later moment), the home drive (`B:` on the port, `C:` on 5.03), runner text (the runner's own `suite` and `shot` lines on the raw-text frame buffer before the window manager redraws), or a real difference.
+The screens of the `d8ed2c5` run (`target/issue13-pr168-f1/final/suite/shots`) were compared by eye with the retained reference shots, on side-by-side sheets of chunks 3 and 5. The reference shots are `target/reference-suite/shots/chunk5` (run `reference-chunk5-20261208T103534Z`) and `target/issue13-refchunks/reference-suite/shots/chunk3` (run `reference-chunk3-20261208T172715Z`). The review covered every `Demo/Asm` entry, and every entry whose output PR #166 (the assembler's `LIST`) or PR #168 (`argpop`, `CallStkGrow`) could change. Every pair has both shots. The categories are those of the `f0ad025` review: timing (the port reaches a closing point sooner, so its shot shows a later moment), the home drive (`B:` on the port, `C:` on 5.03), runner text (the runner's own `suite` and `shot` lines on the raw-text frame buffer before the window manager redraws), or a real difference.
 
 | Entry | Shots | Result |
 |---|---|---|
 | AsmHelloWorld | c5 032-033 | Same "Hello World" lines; timing and home drive |
-| AsmAndC1 | c5 034-035 | Same prompt and beep count; timing |
-| AsmAndC2 | c5 036-037 | The same `LIST` listing as 5.03: bytes, offsets and source lines, ending `E2 E1`, then `Num of beeps 1-5 (3):2`. One known difference: the port prints the raw `$LK` source of the `Snd` comment as a link, where 5.03 prints only its tag text (04-Compiler.md) |
+| AsmAndC1 | c5 034-035 | Timing: the shots prove it ran, but show no output. The output was compared as text instead (`target/issue13-pr169/AsmAndC1Text.HC`, a stand-in `GetI64` that answers 2 as the suite does, port run `20261209-051452-11972-0` on main `db8137d`): `Num of beeps 1-5 (3):2` and `Beeps:2`, the same as 5.03 |
+| AsmAndC2 | c5 036-037 | The same `LIST` listing as 5.03: bytes, offsets and source lines, ending `E2 E1`, then `Num of beeps 1-5 (3):2`. A deferred compatibility difference: the port keeps the `$LK` markup of the `Snd` comment and shows a link, where 5.03 prints the tag text through `DocPutLine` ([#171](https://github.com/AMisljenovic/templeos-rs/issues/171)) |
 | AsmAndC3 | c5 038-039 | Timing |
-| MulByHand | c5 040-041 | Runner text: both port shots caught the raw frame buffer. The program's output was compared as text instead (`tos_ref.py` and `TOS_TEST_HC`, run `20261209-050632-13356-0`): `2*7=0xE`, `100*10=0x3E8` and the 128-bit product match 5.03 exactly |
+| MulByHand | c5 040-041 | Runner text: both port shots caught the raw frame buffer. The program's output was compared as text instead (`target/issue13-pr168-f1/mul-ref.txt` and `mul-port.txt`, port run `20261209-050632-13356-0`): `2*7=0xE`, `100*10=0x3E8` and the 128-bit product match 5.03 exactly |
 | DivByHand | c5 042-043 | Same output; timing |
-| BuzzFizz | c5 044-045 | Same Fizz/Buzz columns; timing |
+| BuzzFizz | c5 044-045 | Timing: the shots prove it ran, but show no output. The output was compared as text instead (`target/issue13-pr169/BuzzFizzText.HC`, port run `20261209-051507-11972-0` on main `db8137d`): all 100 lines are the same as 5.03 |
 | PutDec | c5 046-047 | Timing |
 | StkGrow | c5 026-027 | Timing. Its output was checked as text: `200000:200000`, `200000:200000`, `200000:3E8`, as on 5.03, with no throw in the suite log |
 | MiniCompiler | c3 038-039 | The same generated-code listing as 5.03 |
-| TimeIns | c3 042-043 | Same instruction listing; the cycle counts are timings and differ |
+| TimeIns | c3 042-043 | A known compatibility difference: 5.03's shots show the compiler's pass listings, which `PassTrace` turns on (`Compiler/CMisc.HC:50`), and the port's show only the cycle counts, because its `PassTrace` prints nothing (`kernel/src/api/cmp.rs`; [#170](https://github.com/AMisljenovic/templeos-rs/issues/170)). The program runs to its end |
 
-No real difference was found.
+Two real differences were found, both display-only and deferred to their own issues: TimeIns's pass listings (#170) and the `$LK` markup in AsmAndC2's `LIST` output (#171). Both programs run to their end with no fault or throw, so they pass under decision I31. Everything else differs only in timing, the home drive or runner text.
 
 ### Residual results of the acceptance run
 
