@@ -67,7 +67,7 @@ pub fn event(_kind: &str, _fields: &[&str]) {
     });
 }
 
-/// A `diagnostic info <code> <task number>` event; the runner matches terminals by these numbers (I45).
+/// A `diagnostic info <code> <task number>` event; the runner matches terminals by these numbers (I47).
 pub fn task_event(code: &str, task_num: i64) {
     let (mut buf, mut n, mut i) = ([0u8; 20], task_num.unsigned_abs(), 20);
     loop {

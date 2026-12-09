@@ -364,7 +364,7 @@ class SerialEvidence(Fixture):
         return on_key
 
     def test_keys_after_ctrl_alt_t_wait_for_the_new_terminal(self):
-        # #184, I45: the rest of the keys go to the terminal <CTRL-ALT-T> opened, only after its own prompt.
+        # #184, I47: the rest of the keys go to the terminal <CTRL-ALT-T> opened, only after its own prompt.
         start = self.prompt(1) + self.prompt(2)
         both = ['sendkey ctrl-alt-t', 'sendkey x']
         self.assertEqual(self.keys_run(start, '\x14x', on_key=self.answer(3)), both)

@@ -357,7 +357,7 @@ pub fn cmd_line_pmt() -> Vec<u8> {
         if !super::IsRaw() {
             crate::mem::log_use();
             crate::log!("prompt");
-            // Which terminal prompted, so the runner can tell the one it opened from the others (I45).
+            // Which terminal prompted, so the runner can tell the one it opened from the others (I47).
             crate::serial::task_event("prompt.task", (*fs).task_num);
             crate::serial::event("ready", &["prompt"]);
         } else if super::IsDbgMode() {

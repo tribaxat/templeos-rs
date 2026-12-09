@@ -250,7 +250,7 @@ cargo build --target x86_64-unknown-uefi
 # Once both terminals log "prompt", it opens a third with <CTRL-ALT-T> and types "Reboot;", which ends the
 # run (about 20 seconds with -accel whpx). With a screenshot path nothing is typed by default and the
 # screen is saved at the timeout. In typed keys, bytes 0x14, 0x03 and 0x04 are <CTRL-ALT-T>, -C and -D, and 0x01 waits
-# two seconds; after 0x14 the rest waits until the terminal it opened prompts (a prompt.task event naming a new task),
+# two seconds; after 0x14 the rest waits until the terminal it opened prompts (the prompt.task of the task its ctrlaltt.task event names),
 # and without that prompt, or past the deadline, the run fails at stage keys and run() raises. The debugger logs "dbg prompt" when it waits
 # for a line. The whole edit, build, boot, accept, evidence, keep-or-revert loop is docs/AD3-Development-Recipe.md.
 # test_kernel.py boots it fifteen times (six deliberate faults, seven machine set-ups, one of them with
