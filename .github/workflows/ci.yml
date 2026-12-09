@@ -14,6 +14,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
+      # The reference outputs are LF byte for byte, and no .gitattributes is tracked to say so.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:
