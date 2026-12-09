@@ -327,8 +327,9 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 py -I tools/scripts/test_ahci.py [normal|refusal|faults|compat]
 # QEMU-only USB enumeration, hotplug, descriptor/timeout/STALL faults and refusal; WHPX, one VM at a time.
 # Requires the owner's VM and cargo leases. hid boots without an i8042 and drives the desktop, key repeat,
-# <CTRL-ALT-C>, and keyboard and mouse reconnects through QMP input events to the USB devices.
-py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid]
+# <CTRL-ALT-C>, and keyboard and mouse reconnects through QMP input events to the USB devices; hid-fault
+# (KERNEL_USB_FAULT=hid-error) fails the first keyboard report and types on the re-enumerated keyboard.
+py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault]
 # Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
 py -I tools/scripts/test_usb.py compat
 # Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).

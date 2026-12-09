@@ -32,6 +32,11 @@ type Result<T> = core::result::Result<T, &'static str>;
 // CPU0 before AP startup, consumed once on Adam. No interrupt accesses this state.
 static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
 
+/// Whether this build carries the QEMU development admission, the only USB route.
+pub fn admitted_build() -> bool {
+    cfg!(debug_assertions) && option_env!("KERNEL_USB") == Some("qemu")
+}
+
 pub fn attach(boot: &crate::boot::BootInfo) {
     let functions = match pci::scan() {
         Ok(f) => f,
@@ -46,9 +51,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     else {
         return;
     };
-    if !cfg!(debug_assertions)
-        || option_env!("KERNEL_USB") != Some("qemu")
-        || (f.header.vendor, f.header.device) != (0x1b36, 0x000d)
+    if !admitted_build() || (f.header.vendor, f.header.device) != (0x1b36, 0x000d)
     {
         log!("usb: refused, QEMU development admission required");
         return;
@@ -89,6 +92,8 @@ struct Device {
     pipes: Vec<Pipe>,
     // Disable Slot is pending: a late HID completion is retired, not resubmitted.
     removing: bool,
+    // A HID pipe failed: the next scan disables the slot and enumerates the port again.
+    failed: bool,
 }
 
 /// A boot keyboard or mouse interface's interrupt-IN endpoint.
@@ -754,6 +759,22 @@ impl Usb {
                 _ => return Err("unexpected idle event"),
             }
         }
+        // A device whose HID pipe failed is removed and its port enumerated afresh.
+        // shortcut: no retry limit; a device that keeps failing is re-enumerated each
+        // scan, at least 100 ms apart. Add a per-port budget if real hardware needs one.
+        while let Some(index) = self
+            .devices
+            .iter()
+            .position(|d| d.as_ref().is_some_and(|d| d.failed))
+        {
+            let device = self.remove(index)?;
+            log!(
+                "usb: hid reset port={} generation={}",
+                device.port,
+                device.generation
+            );
+            self.attempted[usize::from(device.port) - 1] = false;
+        }
         for port in 1..=self.caps.max_ports() {
             let status = read(self.regs, self.bar, self.port_offset(port))?;
             let connected = status & 1 != 0;
@@ -766,12 +787,7 @@ impl Usb {
                     .iter()
                     .position(|d| d.as_ref().is_some_and(|d| d.port == port))
                 {
-                    let device = self.devices[index].as_mut().ok_or("missing slot")?;
-                    device.removing = true;
-                    device.pipes.iter_mut().for_each(Pipe::detach);
-                    let slot = device.slot;
-                    self.disable_slot(slot)?;
-                    let device = self.devices[index].take().ok_or("missing slot")?;
+                    let device = self.remove(index)?;
                     log!("usb: removed port={port} generation={}", device.generation);
                     // No transfer is pending in this service point. Disable Slot
                     // completion cancels QEMU endpoint schedules; idle events are
@@ -912,6 +928,7 @@ impl Usb {
             .map_err(|_| "EP0 ring")?,
             pipes: Vec::new(),
             removing: false,
+            failed: false,
         };
         let request = |value, length| Setup {
             request_type: 0x80,
@@ -1059,7 +1076,8 @@ impl Usb {
             desc.vendor,
             desc.product
         );
-        for pipe in &mut device.pipes {
+        for i in 0..device.pipes.len() {
+            let pipe = &mut device.pipes[i];
             if pipe.kind == hid::Kind::Keyboard {
                 let Some(user) = kbd::usb_attach() else {
                     log!("usb: hid keyboard port={port} refused, no keyboard queue");
@@ -1067,8 +1085,12 @@ impl Usb {
                 };
                 pipe.user = user;
             }
-            self.submit(slot, pipe)?;
             pipe.live = true;
+            if let Err(e) = self.submit(slot, pipe) {
+                // The controller goes offline; release the queues attached so far.
+                device.pipes.iter_mut().for_each(Pipe::detach);
+                return Err(e);
+            }
             log!("usb: hid {:?} port={port} dci={}", pipe.kind, pipe.dci);
         }
         self.devices[usize::from(slot) - 1] = Some(device);
@@ -1120,6 +1142,15 @@ impl Usb {
         self.devices[index] = Some(device);
         result.map(|()| true)
     }
+    /// Releases what a device holds, disables its slot and returns it.
+    fn remove(&mut self, index: usize) -> Result<Device> {
+        let device = self.devices[index].as_mut().ok_or("missing slot")?;
+        device.removing = true;
+        device.pipes.iter_mut().for_each(Pipe::detach);
+        let slot = device.slot;
+        self.disable_slot(slot)?;
+        self.devices[index].take().ok_or("missing slot")
+    }
     fn hid_complete(
         &mut self,
         device: &mut Device,
@@ -1140,14 +1171,25 @@ impl Usb {
         pipe.ring
             .retire(ticket, pointer)
             .map_err(|_| "interrupt retirement")?;
+        let code = if option_env!("KERNEL_USB_FAULT") == Some("hid-error")
+            && pipe.kind == hid::Kind::Keyboard
+            && !self.fault_fired
+        {
+            self.fault_fired = true;
+            log!("usb: injected hid-error");
+            4 // a USB transaction error
+        } else {
+            code
+        };
         if !matches!(code, 1 | 13) || residual > u32::from(pipe.packet) {
-            // The endpoint halted. It stays idle until Disable Slot at removal; the
-            // device's held keys and buttons are released now.
+            // The endpoint halted. Its held keys and buttons are released now; the
+            // next scan disables the slot and enumerates the port again.
             log!(
                 "usb: hid failed port={} code={code} residual={residual}",
                 device.port
             );
             pipe.detach();
+            device.failed = true;
             return Ok(());
         }
         let report = self.snapshot(

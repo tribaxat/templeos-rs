@@ -259,7 +259,8 @@ pub fn usb_detach(i: usize) {
 /// context like IRQ 1, so `in_irq` <CTRL-ALT> keys break a task that never yields and
 /// <CTRL-ALT-D> finds the interrupted address (`KeyDev.HC:138`).
 pub extern "sysv64" fn usb_drain(rip: u64) {
-    // A HolyC <CTRL-ALT> callback could enable interrupts; a nested tick then skips.
+    // An in-IRQ <CTRL-ALT> callback must not enable interrupts or yield, as with IRQ 1.
+    // If one does, a nested tick skips; if one throws, `ms_hndlr` clears the flag.
     if !USB_KBD_LIVE.load(Ordering::Relaxed) || DRAINING.swap(true, Ordering::Acquire) {
         return;
     }
@@ -534,6 +535,8 @@ pub fn ms_hndlr(poll_kbd: bool, poll_ms: bool) {
         }
     }
     ms::usb_drain();
+    // Task level: no drain is on this CPU's stack, so a flag left by a throw is stale.
+    DRAINING.store(false, Ordering::Relaxed);
 }
 
 /// `KbdMsgsQue` (`Keyboard.HC:467`): sends the decoded keys to the focus task.

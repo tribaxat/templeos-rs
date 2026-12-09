@@ -1,7 +1,8 @@
 """QEMU-only xHCI enumeration/failure/hotplug evidence; one VM at a time.
 
-Usage: py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|compat]
+Usage: py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault|compat]
 hid boots a USB-only machine (i8042=off) and drives the desktop through QMP input events.
+hid-fault injects a transaction error into the first keyboard report and types on the re-enumerated keyboard.
 Requires the owner's VM/cargo leases. No hardware, host USB or physical disks.
 """
 import json
@@ -170,10 +171,12 @@ def boot(fault=None, admitted=True, hotplug=False):
     return healthy(outcome[0])
 
 
-def hid():
+def hid(fault=None):
     """USB-only desktop: no i8042, every key and mouse event comes from the USB devices."""
     os.environ.pop('KERNEL_USB_FAULT', None)
     os.environ['KERNEL_USB'] = 'qemu'
+    if fault:
+        os.environ['KERNEL_USB_FAULT'] = fault
     with socket.socket() as available:
         available.bind(('127.0.0.1', 0))
         port = available.getsockname()[1]
@@ -273,7 +276,17 @@ def hid():
             raise AssertionError('QMP greeting')
         command('qmp_capabilities')
         try:
-            hid_steps(wait, log, send, key, button, type_text, removed, command)
+            if fault:
+                # One shift press is the first keyboard report; it fails, and the port
+                # is enumerated again before the normal typing step.
+                send(key('shift', True))
+                time.sleep(0.1)
+                send(key('shift', False))
+                for text in ('usb: injected hid-error', 'usb: hid failed port=5 code=4',
+                             'usb: hid reset port=5'):
+                    wait(text)
+                wait('usb: hid Keyboard port=5', 2)
+            hid_steps(wait, log, send, key, button, type_text, removed, command, short=bool(fault))
         except AssertionError:
             command('screendump', {'filename': str(serial.parent / 'failure.ppm')})
             time.sleep(1)
@@ -283,17 +296,19 @@ def hid():
     if worker.is_alive() or not outcome or isinstance(outcome[0], BaseException):
         raise AssertionError(outcome)
     text = healthy(outcome[0])
-    if 'usb: offline' in text or 'usb: hid failed' in text:
+    if 'usb: offline' in text or ('usb: hid failed' in text and not fault):
         raise AssertionError('HID run lost the controller or a pipe')
     return text
 
 
-def hid_steps(wait, log, send, key, button, type_text, removed, command):
+def hid_steps(wait, log, send, key, button, type_text, removed, command, short=False):
     # A terminal through <CTRL-ALT-T>, then shifted characters and a computation.
     type_text('\x14')
     wait('prompt', 3)
     type_text('RawPrint(500,"hid=%d\\n",6*7);\n')
     wait('hid=42')
+    if short:
+        return
     # Typematic: x held for two seconds repeats; the release stops it.
     type_text('RawPrint(500,"rep=%s.\\n","')
     send(key('x', True))
@@ -340,8 +355,9 @@ def hid_steps(wait, log, send, key, button, type_text, removed, command):
 if __name__ == '__main__':
     os.environ['CARGO_BUILD_JOBS'] = '4'
     which = sys.argv[1] if len(sys.argv) > 1 else 'all'
-    if which not in ('all', 'normal', 'isolation', 'capacity', 'faults', 'refusal', 'hid', 'compat'):
-        raise SystemExit('usage: test_usb.py [normal|isolation|capacity|faults|refusal|hid|compat]')
+    if which not in ('all', 'normal', 'isolation', 'capacity', 'faults', 'refusal', 'hid', 'hid-fault',
+                     'compat'):
+        raise SystemExit('usage: test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault|compat]')
     if which == 'compat':
         compat()
         raise SystemExit(0)
@@ -385,4 +401,6 @@ if __name__ == '__main__':
             raise AssertionError('slot exhaustion affected accepted devices')
     if which in ('all', 'hid'):
         hid()
+    if which in ('all', 'hid-fault'):
+        hid('hid-error')
     print('usb runs ok')

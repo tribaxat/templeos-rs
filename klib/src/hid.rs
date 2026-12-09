@@ -186,7 +186,10 @@ impl Keyboard {
         }
         for k in distinct(&keys).filter(|k| !self.keys.contains(k)) {
             key(k, true, emit);
-            self.last = k;
+            // Pause and unknown usages emit nothing, so they leave the held key repeating.
+            if k == 0x46 || USAGE.get(usize::from(k)).is_some_and(|&c| c != 0) {
+                self.last = k;
+            }
         }
         (self.modifiers, self.keys) = (new, keys);
         Ok(())
@@ -447,6 +450,8 @@ mod tests {
         out.clear();
         kbd.repeat(&mut |b| out.push(b));
         assert_eq!(out, [0xE0, 0x48]);
+        bytes(&mut kbd, &[0, 0, 4, 0x52, 0x48, 0x70, 0, 0]); // Pause, unknown: no change
+        assert_eq!(kbd.held(), 0x52);
         bytes(&mut kbd, &[2, 0, 4, 0x52, 0, 0, 0, 0]); // shift down stops it
         assert_eq!(kbd.held(), 0);
         bytes(&mut kbd, &[2, 0, 4, 0x52, 6, 0, 0, 0]);

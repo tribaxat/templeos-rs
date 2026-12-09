@@ -17,7 +17,7 @@ The keyboard decoder emits the PS/2 scan-code set 1 bytes an i8042 keyboard woul
 
 The kernel consumes this module since #26's integration; see [P7-HID-Integration.md](P7-HID-Integration.md). Two helpers serve it:
 
-* `Keyboard::held` names the key that repeats: the last key pressed while it is still held. A new modifier press stops the repeat, as on a PS/2 keyboard; phantom-state reports keep it. `Keyboard::repeat` emits its make code again.
+* `Keyboard::held` names the key that repeats: the last key with a scan code pressed while it is still held. Pause and unknown usages emit nothing and leave it unchanged. A new modifier press stops the repeat, as on a PS/2 keyboard; phantom-state reports keep it. `Keyboard::repeat` emits its make code again.
 * `typematic` turns the byte of PS/2 command 0xF3, which `KbdTypeMatic` sends, into the delay and period a PS/2 keyboard uses.
 
 Pause remains ignored until the kernel's scan-code decoder handles E1, and keyboard LEDs are not driven.
