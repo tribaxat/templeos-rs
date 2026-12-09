@@ -522,22 +522,9 @@ pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
     let mut text = b"#include \"".to_vec();
     text.extend_from_slice(s(name));
     text.extend_from_slice(b"\";");
-    // `ExePutS` catches the compile error and returns 0 (`Compiler/CMain.HC:593`). An
-    // exception the output threw is thrown once `text` is dropped.
-    let r = if ccf_flags & CCF_JUST_LOAD == 0 {
-        job::exe_value(&text)
-    } else {
-        match hc::exe("/ExePutS.HC", &text, true) {
-            Ok(res) => Ok(res),
-            Err(e) => match e.throw {
-                Some(ch) => Err(ch),
-                None => {
-                    job::print_error(&e);
-                    Ok(0)
-                }
-            },
-        }
-    };
+    // `ExePutS` gives 0 for `'Compiler'` and `'Break'` (`Compiler/CMain.HC:590`). Another
+    // exception is thrown once `text` is dropped.
+    let r = job::exe_catch(&text, ccf_flags & CCF_JUST_LOAD != 0);
     drop(text);
     r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
