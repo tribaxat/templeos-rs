@@ -4,10 +4,11 @@ Phase 5 is not finished. Steps G1 to G7 of [Track-G-Tools.md](Track-G-Tools.md) 
 
 ## 1. Rerun the suite (G8)
 
-The last full run of `py -I tools/scripts/test_kernel_suite.py` was on 2026-12-09, from 02:16 to 02:28 UTC. It used main `e2fd707` with the `argpop` change of decision I35 (PR #168). It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
+The last full run of `py -I tools/scripts/test_kernel_suite.py` was on 2026-12-09, from 03:27 to 03:54 UTC. It used main `e2fd707` with the `argpop` change of decision I35 (PR #168, head `d8ed2c5`). It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
 
-- All 171 entries ran or were skipped on one core: 165 ran, BattleLines and Titanium among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
-- StkGrow and Prof threw nothing. StkGrow's first recursion now takes 32 bytes per level, as on 5.03. Its grows fit the suite image's largest code-pool run of 610,176 KB.
+- 170 of 171 entries ran or were skipped on one core: 164 ran, BattleLines among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
+- Titanium stalled, which decision I31 allows. An earlier run of the change on the same base, before the slow-path fix, ran it.
+- StkGrow and Prof threw nothing. StkGrow's first recursion now takes 32 bytes per level, as on 5.03. Its grows fit the suite image's largest code-pool run of 610,476 KB.
 - Seven entries logged throws, each the program's own and the same as on 5.03:
   - GlblVars: `Compiler`, the same rejection as 5.03.
   - Exceptions: `Point1` and `Point3`, which the test catches.
