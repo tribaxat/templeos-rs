@@ -2,8 +2,6 @@
 
 Status: issue #37 (`AD6-profile`). The boot-profile selection described in "Boot profiles" is implemented and tested. Everything after it is the contract that issues #38 (`AD6-memory`), #39 (`AD6-sched`) and #40 (`AD7-loader`) implement; none of it exists in the kernel yet. Decision I54 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records it. An implementing issue may change a clause only by recording the change and its evidence in section 10 and here, in the same change as the code.
 
-This document replaces the preparation drafts of PRs #79, #133 and #135, which were written before AD5 was selected. Their requirement and fixture tables are folded into the scenarios below.
-
 Sources: [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (product boundaries, AD6, AD7), decisions D12 and D15, [AD5-Prototype.md](AD5-Prototype.md) (the selected application format and the ring-0 runner), and the original `Doc/Charter.DD` (ring 0 only, one identity-mapped address map), `Kernel/Mem/PageTables.HC:102-147` (every entry user-accessible) and `Kernel/Sched.HC:8-22` (tasks run until they yield).
 
 ## Boot profiles (implemented)
@@ -43,21 +41,23 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 
 - The modern profile builds its own page tables; the compatibility tables of `paging.rs` are not used. The kernel half is the identity map of RAM and MMIO up to the present `mem_mapped_space` top, in PML4 entry 0 only, with the user bit clear on every level, no-execute set on everything except the kernel image's code pages, and write clear on those code pages. A machine whose mapped top exceeds 512 GiB is refused in the modern profile with a logged reason.
 - User space is the canonical range `0x0000_0080_0000_0000` to `0x0000_7FFF_FFFF_F000` (PML4 entries 1 to 255). Each process has its own PML4; entry 0 is shared with the kernel and entries 1 to 255 are private. 4 KiB user pages only, each either readable and writable (never executable) or readable and executable (never writable). Page 0 of user space stays unmapped as a guard, and one unmapped page lies below the user stack.
-- CR4 sets SMEP and SMAP and EFER sets NXE in the modern profile only. The kernel touches user memory only inside `copy_in` and `copy_out`, which run between `stac` and `clac`, and whose faults return `E_FAULT` through a fixup table instead of the kernel fault path.
-- The ELF segments are laid out by `klib::elf` rules (D15) at a base the loader chooses in user space (#40); text and read-only data are read and execute or read only, data and BSS read and write. The initial stack is 64 KiB unless #40 records another size.
+- CR4 sets SMEP and SMAP and EFER sets NXE and SCE in the modern profile only. Before it sets them, the modern profile checks CPUID for SMEP (leaf 7, EBX bit 7), SMAP (leaf 7, EBX bit 20), NX (leaf 0x8000_0001, EDX bit 20) and `syscall` (leaf 0x8000_0001, EDX bit 11); a missing bit logs `modern profile refused: CPU lacks <feature>`, emits `diagnostic error profile.cpu` and halts. The AD6 tests run QEMU with `-accel whpx -cpu host` on the development host; #38 logs the four bits it found, and a test whose CPU lacks one is reported as not run. The kernel touches user memory only inside `copy_in` and `copy_out`, which run between `stac` and `clac`, and whose faults return `E_FAULT` through a fixup table instead of the kernel fault path.
+- Until #40, #38 loads every fixture with `klib::elf::check` and `klib::elf::load` at the fixed base `0x0000_0080_0010_0000`, maps its segments as below, and enters the ELF entry point in ring 3 with `rdi` holding the address of the start block (the System V entry `extern "C" fn(block: *const StartBlock) -> !`). #40 replaces that route with its loader, chosen bases, arguments and ABI-version check; the entry convention and the start block's first fields stay. Text and read-only data are read and execute or read only, data and BSS read and write. The initial stack is 64 KiB unless #40 records another size.
+- The start block, version 1, is one read-only page mapped just above the stack: `version: u32` (1), `size: u32` (its length in bytes), `pid: u32`, `syscall_version: u32` (1), and `handles: [u64; 4]`, unused entries 0. A spawned child finds its send and receive channel handles to its parent in `handles[0]` and `handles[1]`; the supervisor's are all 0. #40 appends the arguments after these fields; an application rejects a version it does not know or a size shorter than the fields it reads (D15).
+- Bounds: a process may hold at most 16 MiB of user frames and page-table pages together (image, stack, start block and `map_anon`); a load or `map_anon` that would pass it returns `E_LIMIT`. At most 32 processes exist at once, ended ones included until their record is freed (see "Preemption, lifecycle and cancellation"); `process_spawn` beyond that returns `E_LIMIT`.
 - On exit every user frame and page-table page of the process returns to the kernel's pool; frames are zero-filled before reuse.
 
 ## Syscalls (#38, #39)
 
-- Entry is `syscall`. The modern profile loads its own flat GDT (null, kernel code `0x08`, kernel data `0x10`, user data `0x1B`, user code `0x23`, TSS), because the `CGDT` layout of the compatibility profile has no `STAR`-compatible pair. Return is `sysret` only when the saved `rcx` is canonical; otherwise `iretq`.
+- Entry is `syscall`. The modern profile loads its own flat GDT (null, kernel code `0x08`, kernel data `0x10`, user data `0x1B`, user code `0x23`, TSS), because the `CGDT` layout of the compatibility profile has no `STAR`-compatible pair. Return is `sysret` only when the saved `rcx` is canonical; otherwise `iretq`. `SFMASK` clears IF, TF, DF and AC on entry (`0x4_0700`), so the kernel starts with interrupts off and SMAP enforced until it re-enables interrupts on its own stack. Each process has its own 16 KiB kernel stack with an unmapped guard page below it; the entry stub switches to it through a per-CPU scratch area reached with `swapgs`, and the scheduler writes its top to the TSS `RSP0` on every switch, so an interrupt or fault in ring 3 also lands on it.
 - Registers: `rax` holds the number, `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` the arguments; `rax` returns a non-negative result or a negative error. `rcx` and `r11` are clobbered; every other register is preserved. The application side is System V, as D15's target is.
 - Every number not in the table returns `E_NOSYS` before any argument is read. Arguments are fetched from registers once; a user buffer is described by base and length, checked by `klib::uaccess::check(base, len)` (overflow, the user range, canonical form) and then copied exactly once; the kernel acts only on that copy, so a later change to user memory (once threads or shared memory exist) cannot bypass the check. Length 0 is valid and never touches memory. No call writes outside its validated output range, and a call that fails writes nothing the caller can observe unless the table says so.
-- Errors: `E_NOSYS` -1, `E_FAULT` -2 (a buffer outside user space or not mapped with the needed access), `E_BADHANDLE` -3 (forged, closed, stale or another process's value), `E_RIGHTS` -4, `E_LIMIT` -5 (a bound below was reached), `E_CLOSED` -6 (the other end of a channel is gone), `E_CANCELLED` -7 (the caller is being cancelled), `E_INVAL` -8 (any other bad argument).
+- Errors: `E_NOSYS` -1, `E_FAULT` -2 (a buffer outside user space or not mapped with the needed access), `E_BADHANDLE` -3 (forged, closed, stale or another process's value), `E_RIGHTS` -4, `E_LIMIT` -5 (a bound below was reached), `E_CLOSED` -6 (the other end of a channel is gone), -7 is reserved and never returned (a cancelled process never sees a return), `E_INVAL` -8 (any other bad argument). `process_wait` is the one call whose result is a terminal record code, not a count: a non-negative value is the exit status, -100 to -131 a fault vector and -200 a cancellation; its own errors (-1 to -8) lie outside those ranges.
 - Version 1 of the table. A later version only appends numbers; the version reaches the application in the start block of #40.
 
 | No. | Call | Owner | Meaning |
 |---|---|---|---|
-| 0 | `exit(status)` | #38 | Ends the process with a 32-bit status. Never returns |
+| 0 | `exit(status)` | #38 | Ends the process. The status is the low 32 bits of `rdi`, unsigned and zero-extended into the record, so it is never negative. Never returns |
 | 1 | `debug_write(ptr, len)` | #38 | Copies at most 256 bytes to the serial log as `proc <pid>: <text>`, bytes outside 0x20 to 0x7E as `?`. Returns the count written |
 | 2 | `handle_close(h)` | #38 | Closes a handle. A second close returns `E_BADHANDLE` |
 | 3 | `yield()` | #39 | Gives up the rest of the time slice. Never required for progress |
@@ -66,14 +66,16 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 6 | `channel_recv(h, ptr, cap)` | #39 | Blocks until a message arrives, then copies it and returns its length; a message longer than `cap` stays queued and the call returns `E_LIMIT` |
 | 7 | `process_wait(h)` | #39 | Blocks until the process ends and returns its terminal record code (below) |
 | 8 | `process_cancel(h)` | #39 | Requests the end of the process; returns at once |
+| 9 | `process_spawn(index, out)` | #38 | Only the supervisor may call it (`E_RIGHTS` otherwise). Starts a new process from image `index` of `/Modern/Run.TXT` (0 is the supervisor itself, so 0 returns `E_INVAL`; an index past the list too), creates a channel pair in each direction between the two, and writes three `u64` to `out`: the child's process handle (rights wait and cancel), the send handle to the child and the receive handle from it. Returns 0 |
+| 10 | `map_anon(len)` | #40 | Maps `len` bytes, rounded up to pages, read and write and never executable, zero-filled; returns the address. The backing of `alloc` (D15) |
+| 11 | `unmap(addr, len)` | #40 | Unmaps whole pages the caller mapped with `map_anon`; any other range returns `E_INVAL` and changes nothing |
 
-Memory allocation for `alloc` (D15) uses a syscall `#40` adds as number 9, `map_anon(len)`, read and write, never executable.
 
 ## Handles (#38, #39)
 
 - A handle is a `u64`: a 32-bit slot index in the low half and a 32-bit generation in the high half. 0 is never valid. A process holds at most 64 handles. A slot's generation increases on every close, so a stale value never names the slot's next object; a slot whose generation would wrap is never reused.
 - Each slot holds an object type (process, channel send end, channel receive end), a rights mask (send, receive, wait, cancel) and a counted reference to the object. Every use checks the index, generation, type and right, in that order, and returns `E_BADHANDLE` or `E_RIGHTS` on failure.
-- Handles are not inherited or transferred in version 1. A process starts with the handles the kernel gives it at load, listed in its start block (#40): for the fixtures, a channel pair to the supervisor and, for a supervisor process, the process handles of its children. Duplication and transfer through channels are later additions with their own scenarios.
+- Handles are not inherited or transferred in version 1. A process starts with the handles listed in its start block: a spawned child holds its two channel handles to its parent, and the parent receives the child's handles from `process_spawn`. Duplication and transfer through channels are later additions with their own scenarios.
 - Exit, fault and cancellation close every handle of the process in slot order. An object lives as long as some handle or wait refers to it.
 
 ## IPC (#39)
@@ -86,7 +88,7 @@ Memory allocation for `alloc` (D15) uses a syscall `#40` adds as number 9, `map_
 ## Preemption, lifecycle and cancellation (#39)
 
 - Modern processes are scheduled round robin on core 0 by the local APIC timer of I13 (1,000 Hz, vector 0x20) with a 10 ms slice. User code runs with `IF` set and IOPL 0, so `cli`, `hlt`, port access and every privileged instruction fault and end only that process. The APs stay parked in the modern profile until a later decision schedules on them.
-- A process has one thread in version 1. States: loading, runnable, blocked, ending, ended. An ended process keeps a terminal record (pid, cause, status or fault vector, error code, `rip`, `cr2`) until a `process_wait` reads it or its parent ends; at most 64 records are kept.
+- A process has one thread in version 1. States: loading, runnable, blocked, ending, ended. An ended process keeps a terminal record (pid, cause, status or fault vector, error code, `rip`, `cr2`) in its process object, which lives as long as a handle to it does: `process_wait` may read the record any number of times, and closing the last handle, or the end of the parent that holds it, frees the record. No record is evicted; the 32-process bound counts ended processes until then, so a 33rd process is refused instead of losing a record.
 - Terminal record codes returned by `process_wait`: the exit status for `exit`, -100 minus the vector for a fault (for example -114 for a page fault), and -200 for cancellation. Exactly one cause is recorded: whichever of exit, fault or cancel the kernel commits first on that process.
 - `process_cancel` marks the target. A runnable target is taken off the CPU at its next timer tick or syscall, a blocked one is removed from its wait queue, and the kernel then ends it without running any of its code. Bounds to measure in #39: the target is off the CPU within 20 ms of the request (`T_stop`), its resources are released within 50 ms after that (`T_clean`), and an unrelated peer answers each challenge within 50 ms throughout (`T_peer`). #39 records the measured maxima.
 - Release on any end: handles closed, waits removed, channel reservations released, address space and frames freed, kernel stack freed after the switch away from it.
@@ -97,9 +99,9 @@ An exception taken with a ring-3 `cs` ends the faulting process with its termina
 
 ## Evidence channel
 
-The modern kernel reports through the existing AD2 events and the serial log, with no new event kind: `ready modern` once the first process is loaded, `diagnostic info proc.start <pid>`, `diagnostic info proc.end <pid>` with the terminal record in the log line before it, and the fixture supervisor's `test <name> pass|fail`. A line that a process wrote through `debug_write` is never taken as evidence of its own stop or cleanup; only the kernel's records count.
+The modern kernel reports through the existing AD2 events and the serial log, with no new event kind: the new ready stage `ready modern` once the supervisor is loaded, `diagnostic info proc.start <pid>`, `diagnostic info proc.end <pid>` with the terminal record in the log line before it, and the fixture supervisor's `test <name> pass|fail`. A line that a process wrote through `debug_write` is never taken as evidence of its own stop or cleanup; only the kernel's records count.
 
-Until AD7 and AD8 provide a loader route and storage, a debug modern boot (the runner's `dev-guest-events` build) starts the processes named in the RAM disk file `/Modern/Run.TXT`, one ELF path per line, the first being the supervisor. A release modern boot ignores that file.
+Until AD7 and AD8 provide a loader route and storage, a debug modern boot (the runner's `dev-guest-events` build) reads the RAM disk file `/Modern/Run.TXT`, one ELF path per line, checks every image with `klib::elf`, and starts only the first, the supervisor. The supervisor starts the culprit C and the peer P, and every later process of a scenario, with `process_spawn`, so S6, S8, S10 and S11 start a fresh process per iteration; it drives the challenges and cancellations through the channels and process handles it receives, and reports each scenario through `debug_write`: when the supervisor, and only the supervisor, writes exactly `test <name> pass` or `test <name> fail`, the kernel also emits it as the AD2 `test` event. The supervisor bases that verdict on the kernel's records it reads through `process_wait` and on P's answers, never on C's own output. A release modern boot ignores that file.
 
 ## Scenarios and test entry points
 
@@ -125,5 +127,5 @@ The fixture programs live in `tools/fixtures/ad6/` and are built with `rustc` fo
 ## Validation of this change
 
 - `cargo test -p klib --lib profile`: the selection rules, including refused names.
-- `py -I tools/scripts/test_profile.py` under `-accel whpx`: five boots, all passed on 2026-12-10 (runs `target/runs/20261210-000156-22892-0` to `-000305-22892-0`). An earlier four-case run on 2026-12-09, before the review fix that refuses an unusable file, also passed, and a `--replay` of its modern run booted the same kernel and `Profile.TXT` again and printed the same two lines.
-- The compatibility gates and the Rust gates are listed in the pull request with their results.
+- `py -I tools/scripts/test_profile.py` under `-accel whpx`: five boots, all passed.
+- The run directories, the compatibility gates and the Rust gates are listed in the pull request.
