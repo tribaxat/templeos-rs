@@ -32,7 +32,8 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/prototypes/ad5/`: the experimental AD5 application prototype, built as a Windows host control and a PE32+ UEFI image by `run.py`; never booted. See `docs/AD5-Prototype.md`.
 - `Cargo.toml`, `holyc/`: Cargo workspace and the HolyC compiler crate: lexer, preprocessor, parser and an x86-64 back end that compiles and runs HolyC one statement at a time. `holyc/tests/diff/` holds HolyC programs whose output is compared with the original's.
 - `klib/`: the kernel library ported from HolyC, everything that needs no hardware: heap, hash tables, strings, `Print` and `StrScan`, dates, sorting, maths, the ACPI parser and scan-code decoding.
-- `tools/scripts/gate_overlap.py`: lists the open pull requests that share files with a branch before a long gate run, and tells after a rebase whether a finished run still stands.
+- `tools/scripts/gate_overlap.py`: lists the open pull requests that share files with a branch before a long gate run, tells after a rebase whether a finished run still stands, and lists the gates a branch's changed files need.
+- `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub for pull requests; the kernel gates stay local.
 - `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.
 - `hcbindgen/`: turns HolyC class definitions into Rust structs and constants. Its layouts are checked against the reference machine.
 - `kernel/`: the Rust kernel, a UEFI application. It boots to the original TempleOS desktop: it mounts a RedSea RAM disk, compiles Adam from it at boot with the `holyc` crate, and drives the frame buffer, the PS/2 keyboard and mouse, the PC speaker and PCI configuration space.

@@ -17,10 +17,13 @@ target/suite/shots/chunk<k>/ holds a screen per closing point of each test (tos_
 by eye with the reference run's shots when a phase closes.
 TOS_TREE names a read-only extracted tree, as for run_kernel.py. Run one suite at a time per checkout:
 target/suite/ (logs, image, shots) is shared, unlike the run directories of run_kernel.py.
+TOS_SUITE_JOBS (default 1) boots that many chunks at once, each a QEMU of its own that counts as one VM lane;
+the output keeps the order of the chunks.
 """
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script directory from sys.path
 import mkimage     # noqa: E402
@@ -88,23 +91,28 @@ def main():
         f.write(mkimage.build_image([d for d in dirs if os.path.isdir(d)], 64))
     os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx')
     os.environ['KERNEL_TRACE'] = '1'
+
+    def chunk(k):
+        keys = f'\x14\x01#include "::/Tmp/Suite{k}.HC";\n'
+        shots = os.path.join(OUT, f'shots/chunk{k}')
+        os.makedirs(shots, exist_ok=True)
+        log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots, image=image)
+        with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
+            f.write(log)
+        return results(parts[k][1], log)
+
     rows = []
     try:
-        for k in picked:
-            label, names, _ = parts[k]
-            keys = f'\x14\x01#include "::/Tmp/Suite{k}.HC";\n'
-            shots = os.path.join(OUT, f'shots/chunk{k}')
-            os.makedirs(shots, exist_ok=True)
-            log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots, image=image)
-            with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
-                f.write(log)
-            chunk_rows = results(names, log)
-            ran = sum(r[1] in ('ran', 'skipped on one core') for r in chunk_rows)
-            print(f'chunk{k} {label}: {ran} of {len(names)} ran', flush=True)
-            for name, outcome, notes in chunk_rows:
-                if outcome not in ('ran', 'skipped on one core') or notes:
-                    print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
-            rows += chunk_rows
+        # Threads suffice: each run has its own directory and QEMU, and cargo serialises the builds itself.
+        with ThreadPoolExecutor(int(os.environ.get('TOS_SUITE_JOBS') or 1)) as pool:
+            for k, chunk_rows in zip(picked, pool.map(chunk, picked)):
+                label, names, _ = parts[k]
+                ran = sum(r[1] in ('ran', 'skipped on one core') for r in chunk_rows)
+                print(f'chunk{k} {label}: {ran} of {len(names)} ran', flush=True)
+                for name, outcome, notes in chunk_rows:
+                    if outcome not in ('ran', 'skipped on one core') or notes:
+                        print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
+                rows += chunk_rows
     finally:
         os.remove(image)   # each run keeps its own copy
     with open(os.path.join(OUT, 'result.md'), 'w') as f:

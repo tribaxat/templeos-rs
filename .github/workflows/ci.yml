@@ -1,0 +1,36 @@
+# The gates that need no VM and no extracted tree. The kernel gates and every test that reads
+# extracted/TempleOS stay local: those tests skip here, the JIT differential test among them. It runs on
+# Windows, as the local gates do: klib's Pow reference fails on a Linux host. Windows minutes count double.
+# Advisory: a pull request merges on its local gates (CLAUDE.md, "Git and shipping").
+name: ci
+on:
+  pull_request:
+    paths: ['**.rs', 'Cargo.*', 'tools/scripts/**', '.github/workflows/**']
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # The reference outputs are LF byte for byte, and no .gitattributes is tracked to say so.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - run: rustup target add x86_64-unknown-uefi
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets
+      - run: cargo clippy -p kernel --target x86_64-unknown-uefi
+      - run: cargo test
+      - run: |
+          python -I tools/scripts/gate_overlap.py --test
+          python -I tools/scripts/test_guest_events.py
+          python -I tools/scripts/test_kernel_ref_host.py
