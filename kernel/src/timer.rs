@@ -5,7 +5,7 @@
 use crate::{apic, log};
 use core::arch::x86_64::_rdtsc;
 use core::mem::zeroed;
-use klib::hc::{CCntsGlbls, I_TIMER, JIFFY_FREQ, SYS_TIMER0_PERIOD};
+use klib::hc::{CCntsGlbls, I_TIMER, JIFFY_FREQ, MP_PROCESSORS_NUM, SYS_TIMER0_PERIOD};
 
 /// `cnts`: HolyC code reads the counters and frequencies by member.
 /// The generated class is packed; the wrapper aligns it, so its counters can be read whole.
@@ -30,10 +30,15 @@ pub fn hpet() -> i64 {
     unsafe { hpet_reg(MAIN_CNT).read_volatile() as i64 }
 }
 
+/// `cnts.jiffies`, which core 0's tick writes and every core reads.
+fn jiffies_cell() -> &'static core::sync::atomic::AtomicI64 {
+    // SAFETY: `jiffies` is at offset 0 of the 8-aligned `Cnts`, and lives for good.
+    unsafe { core::sync::atomic::AtomicI64::from_ptr(&raw mut CNTS.0.jiffies) }
+}
+
 /// `cnts.jiffies`: milliseconds since the tick started.
 pub fn jiffies() -> i64 {
-    // SAFETY: an aligned 8-byte read; the timer interrupt is the only writer.
-    unsafe { (&raw const CNTS.0.jiffies).read_volatile() }
+    jiffies_cell().load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// The value the HPET's counter has `us` microseconds from now.
@@ -95,13 +100,20 @@ pub fn startup_delay(us: u32) -> bool {
 }
 
 /// `IntCore0TimerHndlr` (`KMisc.HC:47`). Called by the timer interrupt, which the scheduler
-/// owns, with interrupts off.
+/// owns, with interrupts off. Only core 0 has the timer; it passes each tick on to the
+/// other cores (`KMisc.HC:56-57`), which only acknowledge it (`KInts.HC:45-53`).
 pub extern "sysv64" fn tick() {
-    // SAFETY: only this handler writes the two counters, and it cannot interrupt itself.
+    // SAFETY: GS is this core's CCPU. Only core 0's handler writes the two counters, and
+    // it cannot interrupt itself; other cores only read `jiffies`.
     unsafe {
-        let cnts = &raw mut CNTS.0;
-        (*cnts).jiffies += 1;
-        (*cnts).timer += SYS_TIMER0_PERIOD + 1;
+        if (*crate::cpu::gs()).num == 0 {
+            let cnts = &raw mut CNTS.0;
+            jiffies_cell().fetch_add(1, core::sync::atomic::Ordering::Relaxed); // lock cnts.jiffies++
+            (*cnts).timer += SYS_TIMER0_PERIOD + 1;
+            for i in 1..crate::api::mp_cnt_get().clamp(1, MP_PROCESSORS_NUM) {
+                crate::mp::int(I_TIMER as u8, i as usize);
+            }
+        }
     }
     apic::eoi();
 }
@@ -170,6 +182,13 @@ pub fn cmos_time() -> ([u8; 7], bool) {
         data.read()
     };
     x86_64::instructions::interrupts::without_interrupts(|| {
+        // `SEMA_SYS_DATE` (KDate.HC): the index and data ports are one pair for all cores.
+        // SAFETY: the address of an entry of the semaphore array; nothing is read here.
+        let sema = unsafe { &raw mut crate::task::SYS_SEMAS[klib::hc::SEMA_SYS_DATE as usize] };
+        // SAFETY: a lock bit of the semaphore array, which lives for good.
+        while unsafe { klib::que::lbts(sema, 0) } {
+            core::hint::spin_loop();
+        }
         let mut b = [0; 7];
         loop {
             while read(0x0A) & 0x80 != 0 {
@@ -182,6 +201,9 @@ pub fn cmos_time() -> ([u8; 7], bool) {
                 break;
             }
         }
-        (b, read(0x0B) & 4 == 0)
+        let r = (b, read(0x0B) & 4 == 0);
+        // SAFETY: as above.
+        unsafe { klib::que::lbtr(sema, 0) };
+        r
     })
 }

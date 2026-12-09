@@ -137,6 +137,17 @@ extern "C" fn fault_common() {
 /// acknowledge the interrupt, which is all `IntNop` does (`KInts.HC:143`).
 extern "sysv64" fn interrupt(r: &mut Regs) {
     static DUMPING: AtomicBool = AtomicBool::new(false);
+    // SAFETY: once tasks exist, GS is this core's CCPU on every core that takes this IDT.
+    if task::started() && unsafe { (*gs()).num } != 0 {
+        // An AP halts on NMI (`MPHalt`, `I_NMI` is `_SYS_HLT`, KInts.HC:209) and reports
+        // any exception to core 0 (`IntDivZero`, KInts.HC:150; `Dbg`, KDbg.HC:569).
+        if r.vector == 2 {
+            crate::mp::park();
+        }
+        if r.vector < 0x20 || r.vector == I_DBG as u64 {
+            crate::mp::crash(r.vector, r.rip);
+        }
+    }
     let (lo, hi) = crate::mem::image();
     let in_holyc = !(lo..hi).contains(&r.rip);
     // A breakpoint or a single step stops where it was asked to, Rust code included.
@@ -169,11 +180,19 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
     }
     // The screen gets the dump too, unless the fault is inside an earlier dump.
     let nested = DUMPING.swap(true, Ordering::Relaxed);
-    let out: &mut dyn Write = if nested {
-        &mut serial::Serial
-    } else {
-        &mut console::Console
-    };
+    // The screen and the log under their lock; COM1 alone when the fault is inside an
+    // earlier dump or another core keeps the lock too long (the only unlocked writer).
+    if nested || serial::try_locked(|| report(r, &mut console::Console, nested)).is_none() {
+        report(r, &mut serial::Serial, true);
+    }
+    if r.vector != 3 {
+        halt();
+    }
+    DUMPING.store(false, Ordering::Relaxed);
+}
+
+/// The register dump of a fault, and the faulting instruction unless `nested`.
+fn report(r: &Regs, out: &mut dyn Write, nested: bool) {
     let _ = writeln!(
         out,
         "fault {:#04x} err={:#x} rip={:#018x} rsp={:#018x} cr2={:#018x} rflags={:#x} cs={:#x} ss={:#x}",
@@ -204,10 +223,6 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
             .map(|&c| if c == b'\t' { ' ' } else { c as char });
         let _ = writeln!(out, " {}", ins.collect::<alloc::string::String>());
     }
-    if r.vector != 3 {
-        halt();
-    }
-    DUMPING.store(false, Ordering::Relaxed);
 }
 
 /// `INT_FAULT` (`KInts.HC:61`): the registers go into the running task's `CTask`, where
@@ -562,6 +577,12 @@ pub fn init_secondary(c: *mut CCPU, idt: u64) {
             base: VirtAddr::new(idt),
         });
     }
+}
+
+/// An AP leaves its private halt-only IDT for the shared one (`IntInit1`, KInts.HC:180).
+pub fn load_shared_idt() {
+    // SAFETY: the shared IDT is complete before any AP gets a Seth task, and lives forever.
+    unsafe { lidt(&table_pointer(&raw const IDT)) }
 }
 
 /// Park this AP permanently, without serial I/O or the machine-wide halt path.

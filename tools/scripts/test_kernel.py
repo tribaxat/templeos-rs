@@ -2,6 +2,8 @@
 
 Usage: py -I tools/scripts/test_kernel.py
 
+With TOS_SMP set to a core count, every boot gets "-smp <count>" as well, and the "-smp 4" set-up is left out.
+
 The plain build must show every step of phase 3 in order and boot to the desktop of StartOS.HC. When both
 terminals of HomeSys.HC prompt, the test opens a third with <CTRL-ALT-T> and types there: a RawPrint, a function,
 a call of it with a typing mistake corrected, and Reboot, which ends the run. Raw output is copied to the serial
@@ -82,8 +84,13 @@ def number(name, log, pattern, lo, hi):
         fail(name, log, f'{pattern!r} must give {lo} to {hi}')
 
 
+SMP = f' -smp {os.environ["TOS_SMP"]}' if os.environ.get('TOS_SMP') else ''
+if SMP:
+    MACHINES = [m for m in MACHINES if m[0] != '-smp 4']
+
+
 def boot(name, qemu_args, fault, steps=None):
-    os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = qemu_args, fault
+    os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = (qemu_args + SMP).strip(), fault
     log = run_kernel.run(150, keys=KEYS)
     if steps is not None:
         check(name, log, steps)
@@ -114,10 +121,10 @@ for args, steps in MACHINES:   # the plain build comes last, so target/ ends up 
         number(args, log, r'data pool (\d+) MB', 2048, 4096)   # the RAM above 4 GB is in the heap
     if args == '-machine q35' and 'PCI Express Some(' not in log:
         fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
-os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = '', ''
+os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = SMP.strip(), ''
 check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC')), JOBS)
 print('ok   jobs')
-os.environ['TOS_QEMU_ARGS'] = '-accel whpx'
+os.environ['TOS_QEMU_ARGS'] = '-accel whpx' + SMP
 log = run_kernel.run(150, keys=DBG_KEYS)
 pos = 0
 for step in DBG:

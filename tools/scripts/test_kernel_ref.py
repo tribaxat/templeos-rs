@@ -18,7 +18,6 @@ import tos_ref      # noqa: E402
 
 # key: (value in the Rust kernel, reason). The original's value still comes from the reference machine.
 EXPECTED = {'cr4': ('6B0', 'OSFXSR and OSXMMEXCPT are set: the Rust kernel uses SSE2, the original x87 only (decision 3)')}
-EXPECTED['mp.count'] = ('1', '#20 has not supplied AP Seth tasks/jobs; parked hardware is compared separately through hwmp.*')
 for key in ('adam.stk_size', 'task.stk_size'):
     EXPECTED[key] = ('40FE8', 'stacks page-isolated from JIT code; QEMU TCG self-modifying-code handling, issue #15')
 ACCESSED = 1 << 40   # the CPU sets this descriptor bit when a segment is loaded

@@ -14,8 +14,9 @@ pub struct Svc {
     /// throws it when the service returns. A bare `throw;` raises 0.
     pub throw: i64,
     pub thrown: i64,
-    /// Text `StreamPrint` produced, one buffer per enclosing `#exe{}` block.
-    pub streams: Vec<Vec<u8>>,
+    /// Text `StreamPrint` produced, one buffer per enclosing `#exe{}` block, with the
+    /// task that compiles it (`Host::task`).
+    pub streams: Vec<(u64, Vec<u8>)>,
     /// Compiler options, `OPTf_*` bits (`cc->opts`).
     opts: u64,
     /// The symbol table and the back end, valid while code runs.
@@ -524,23 +525,46 @@ fn with(
     varargs: bool,
     f: impl FnOnce(&mut Svc, &[i64], &[i64]) -> i64,
 ) -> i64 {
-    // SAFETY: the thunk passes the `Svc` the back end owns, alive and not otherwise
-    // borrowed while code runs, and the caller's argument slots.
+    // SAFETY: the thunk passes the `Svc` the back end owns, alive while code runs, and
+    // the caller's argument slots. `back` is set before code runs and lives as long. Under
+    // the host's lock no other task borrows the services.
     unsafe {
-        let Some(s) = s.as_mut() else {
+        if s.is_null() {
             return 0;
-        };
+        }
+        // The thunk copies the result and the raised exception into its own frame and
+        // then calls `done`, so another task's service cannot take them in between.
+        if let Some(lock) = (*s).back.as_ref().and_then(|b| b.host.serve) {
+            lock(true);
+        }
+        let s = &mut *s;
         let (fixed, extra) = args(a, n, varargs);
         f(s, fixed, extra)
     }
+}
+
+/// What a service thunk calls once it has read the service's result: the end of the
+/// host's lock that `with` took.
+pub(crate) extern "win64" fn done(_: *const i64, s: *mut Svc) -> i64 {
+    // SAFETY: the thunk passes the services the back end owns; `back` lives while code runs.
+    if let Some(lock) =
+        unsafe { s.as_ref().and_then(|s| s.back.as_ref()) }.and_then(|b| b.host.serve)
+    {
+        lock(false);
+    }
+    0
 }
 
 extern "win64" fn stream_print(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 1, true, |s, f, v| {
         // CMisc.HC:68-80
         let text = s.format(f[0], v).unwrap_or_default();
-        match s.streams.last_mut() {
-            Some(t) => t.extend(text),
+        // SAFETY: as in `with`.
+        let task = unsafe { s.back.as_ref() }
+            .and_then(|b| b.host.task)
+            .map_or(0, |f| f());
+        match s.streams.iter_mut().rev().find(|t| t.0 == task) {
+            Some(t) => t.1.extend(text),
             None => s.put(b"No exe{} blk\n"),
         }
         0

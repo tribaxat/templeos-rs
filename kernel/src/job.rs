@@ -102,11 +102,20 @@ pub fn task_exe(srv: *mut CTask, master: *mut CTask, text: &[u8], flags: i64) ->
         return null_mut();
     }
     let job = job_new(master, JOBT_EXE_STR, flags, text);
+    let wake = flags >> JOBf_WAKE_MASTER & 1 != 0;
     without_interrupts(|| {
-        let job = enqueue(job, srv);
-        if !job.is_null() && flags >> JOBf_WAKE_MASTER & 1 != 0 {
+        // The master sleeps before the job is visible: a servant on another core could
+        // finish it and wake the master before `Job.HC:66-69` suspends it, for good.
+        if wake {
             task::suspend(master, true);
-            task::yield_now();
+        }
+        let job = enqueue(job, srv);
+        if wake {
+            if job.is_null() {
+                task::suspend(master, false);
+            } else {
+                task::yield_now();
+            }
         }
         job
     })
@@ -387,6 +396,77 @@ fn job_run_one(irqs: bool, ctrl: *mut CJobCtrl) -> i64 {
                 job_del(job);
             }
         }
+        res
+    }
+}
+
+/// `CoreAPSethTask` (`MultiProc.HC:194`): an AP's Seth task runs the jobs `JobQue`
+/// gives it and frees the core's dead tasks. It says it waits for a message while its
+/// queue is still locked, so `JobQue`, which wakes it only then, cannot miss it.
+pub extern "sysv64" fn seth_task(_: *mut u8) {
+    let fs = cpu::fs();
+    // SAFETY: `Fs` is this core's Seth task, which never dies; its queue is locked as in
+    // the original. A job runs inside a try (`job_run_one`); nothing here is owned.
+    unsafe {
+        let ctrl = &raw mut (*fs).srv_ctrl;
+        loop {
+            interrupts::enable();
+            loop {
+                task::task_kill_dying();
+                lock(ctrl);
+                if (*ctrl).next_waiting == ctrl.cast() || job_run_one(true, ctrl) == JOB_DONE {
+                    break;
+                }
+            }
+            interrupts::disable();
+            lbts(&raw mut (*fs).task_flags, TASKf_AWAITING_MSG);
+            unlock(ctrl);
+            lbts(&raw mut (*fs).task_flags, TASKf_IDLE);
+            task::yield_now();
+            lbtr(&raw mut (*fs).task_flags, TASKf_IDLE);
+        }
+    }
+}
+
+/// `SpawnQue` (`MultiProc.HC:247`): spawns a task on core `target` through its Seth task
+/// and waits for it.
+pub fn spawn_que(
+    entry: usize,
+    data: *mut u8,
+    name: *mut u8,
+    target: i64,
+    parent: *mut CTask,
+    stk_size: i64,
+    flags: i64,
+) -> *mut CTask {
+    let job = crate::api::JobQue(
+        entry,
+        data,
+        target,
+        flags,
+        JOBT_SPAWN_TASK,
+        name,
+        parent as i64,
+        stk_size,
+    );
+    let fs = cpu::fs();
+    // SAFETY: the job stays in the Seth task's done queue until it is taken out here;
+    // that queue is locked as in the original.
+    unsafe {
+        while !bt(&raw const (*job).flags, JOBf_DONE) {
+            lbts(&raw mut (*fs).task_flags, TASKf_IDLE);
+            task::yield_now();
+        }
+        lbtr(&raw mut (*fs).task_flags, TASKf_IDLE);
+        let (res, ctrl) = ((*job).spawned_task, (*job).ctrl);
+        without_interrupts(|| {
+            while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
+                task::yield_now();
+            }
+            que_rem(job);
+            unlock(ctrl);
+        });
+        job_del(job);
         res
     }
 }

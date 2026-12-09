@@ -423,3 +423,32 @@ pub fn answer(res: i64, raw_type: u8) {
         (*fs).new_answer = 1;
     }
 }
+
+/// `MPInt` (MultiProc.HC:132): before `RLf_MP` a core that is not there is ignored; after
+/// it, it throws.
+pub fn MPInt(num: u8, cpu_num: i64) {
+    // SAFETY: HolyC-visible globals.
+    let (n, mp) = (
+        super::mp_cnt_get(),
+        unsafe { super::sys_run_level } >> RLf_MP & 1 != 0,
+    );
+    if !(0..n).contains(&cpu_num) {
+        if mp {
+            task::throw(u64::from_le_bytes(*b"MultCore"));
+        }
+        return;
+    }
+    crate::mp::int(num, cpu_num as usize);
+}
+
+pub fn MPIntAll(num: u8) {
+    crate::mp::int_all(num);
+}
+
+pub fn MPNMInt() {
+    x86_64::instructions::interrupts::without_interrupts(|| crate::apic::ipi(0, 0xC4400));
+}
+
+pub fn MPHalt() {
+    crate::mp::halt_others();
+}

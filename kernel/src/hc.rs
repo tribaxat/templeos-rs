@@ -5,6 +5,7 @@ use crate::{cpu, exports, log, mem, print, task};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use holyc::prs::{Error, Prs, Shared};
 use holyc::run::{Back, Host};
 use holyc::sym::Syms;
@@ -21,9 +22,128 @@ pub fn uasm() -> Option<&'static holyc::uasm::Tables> {
 }
 
 fn state() -> Option<&'static mut (Shared<Syms>, Shared<Back>)> {
-    // SAFETY: `STATE` is written once, before the first task compiles; tasks switch
-    // only inside generated code, and no reference into the state outlives such a call.
+    // SAFETY: `STATE` is written once, before the first task compiles. Every user holds
+    // the compiler lock, which no task holds while generated code runs, and no reference
+    // into the state outlives such a call.
     unsafe { (&raw mut STATE).as_mut()?.as_mut() }
+}
+
+/// The compiler lock. The compiler's state is one, shared by every task on every core
+/// (I19); the original's compiler state is per task, so it has no such lock. One task at a
+/// time runs a compiler operation: from a kernel entry into the compiler to its return.
+/// The owner may enter again. It gives the lock up while generated code or a callback that
+/// runs HolyC code executes (`unlocked`), so that code may compile in its turn, and when
+/// it throws or ends itself (`release`): a throw drops Rust frames without their destructors.
+///
+/// The word holds the owner's address (aligned to 8) and, in bit 1, a <CTRL-ALT-C> that came
+/// while the owner was inside an operation. Giving the lock up takes both in one swap, so a
+/// pending break always stays with its own task. A kill of the owner needs no record: its
+/// `TASKf_KILL_TASK` stays set and the scheduler passes over the kill until the owner has
+/// given the lock up (`defer_end`), so `Kill(task,TRUE)` keeps waiting until the task ends.
+static OWNER: AtomicU64 = AtomicU64::new(0);
+const BREAK: u64 = 2;
+/// The owner's depth of nested operations. Only the owner reads or writes it.
+static DEPTH: AtomicU32 = AtomicU32::new(0);
+/// The task whose deferred break core 0's next <CTRL-ALT-C> applies (`task::ctrl_alt`).
+pub static BREAK_TARGET: AtomicPtr<klib::hc::CTask> = AtomicPtr::new(core::ptr::null_mut());
+
+fn owner() -> *mut klib::hc::CTask {
+    (OWNER.load(Ordering::Acquire) & !7) as *mut klib::hc::CTask
+}
+
+/// Whether the scheduler must pass over the kill of `task`: true while `task` is inside a
+/// compiler operation. Interrupts are off.
+pub fn defer_end(task: *mut klib::hc::CTask) -> bool {
+    !task.is_null() && owner() == task
+}
+
+/// <CTRL-ALT-C> of `task`, which is not running (the scheduler's `ctrl_alt` on its core):
+/// true means `task` is inside a compiler operation, and the break is kept for it until it
+/// gives the lock up.
+pub fn defer_break(task: *mut klib::hc::CTask) -> bool {
+    let t = task as u64;
+    !task.is_null()
+        && (OWNER
+            .compare_exchange(t, t | BREAK, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            || OWNER.load(Ordering::Acquire) == t | BREAK)
+}
+
+/// `task` gave the lock up with `word` as its last value: a break kept for it is handed to
+/// core 0's scheduler with the task's identity (`BREAK_TARGET`). One slot is enough while
+/// the scheduler takes it at its next pass; a second break that finds it full is dropped,
+/// as a key press would be.
+fn freed(task: *mut klib::hc::CTask, word: u64) {
+    if word & BREAK != 0
+        && BREAK_TARGET
+            .compare_exchange(
+                core::ptr::null_mut(),
+                task,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    {
+        // SAFETY: a flag word HolyC code and the keyboard share.
+        unsafe {
+            klib::que::lbts(
+                &raw mut crate::api::sys_ctrl_alt_flags,
+                klib::hc::CTRL_ALT_C,
+            )
+        };
+    }
+}
+
+pub fn lock() {
+    let me = cpu::fs();
+    if owner() == me {
+        DEPTH.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    while OWNER
+        .compare_exchange(0, me as u64, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        task::yield_now();
+    }
+    DEPTH.store(1, Ordering::Relaxed);
+}
+
+pub fn unlock() {
+    if DEPTH.fetch_sub(1, Ordering::Relaxed) == 1 {
+        let word = OWNER.swap(0, Ordering::Release);
+        freed(cpu::fs(), word);
+    }
+}
+
+/// Gives up the lock `task` holds, whatever its depth: a throw or the task's end.
+pub fn release(task: *mut klib::hc::CTask) -> u32 {
+    if owner() != task {
+        return 0;
+    }
+    let depth = DEPTH.swap(0, Ordering::Relaxed);
+    let word = OWNER.swap(0, Ordering::Release);
+    freed(task, word);
+    depth
+}
+
+/// One compiler operation.
+pub fn op<T>(f: impl FnOnce() -> T) -> T {
+    lock();
+    let r = f();
+    unlock();
+    r
+}
+
+/// Runs `f`, which may run HolyC code, outside the lock the running task holds.
+pub fn unlocked<T>(f: impl FnOnce() -> T) -> T {
+    let depth = release(cpu::fs());
+    let r = f();
+    if depth > 0 {
+        lock();
+        DEPTH.store(depth, Ordering::Relaxed);
+    }
+    r
 }
 
 /// Code-heap memory: the running task's, or Adam's for what must outlive the task.
@@ -53,7 +173,7 @@ fn put(text: &[u8]) -> Option<u64> {
     let mut s = text.to_vec();
     s.push(0);
     // `s` lives in this frame, below the try, so a throw does not skip its destructor.
-    if !task::try_call(run, s.as_mut_ptr()) {
+    if !unlocked(|| task::try_call(run, s.as_mut_ptr())) {
         return None;
     }
     // SAFETY: `Fs` is the running task; `try_call` left the exception in `except_ch`.
@@ -62,7 +182,12 @@ fn put(text: &[u8]) -> Option<u64> {
 
 fn call(addr: u64) -> Option<i64> {
     // SAFETY: the back end passes code it has just placed, taking no arguments.
-    Some(unsafe { task::call(addr, &[]) })
+    Some(unlocked(|| unsafe { task::call(addr, &[]) }))
+}
+
+/// The answer of a top-level statement is printed by HolyC-visible code.
+fn answer(res: i64, raw_type: u8) {
+    unlocked(|| crate::api::answer(res, raw_type))
 }
 
 /// What a kernel function runs that the kernel does not have: it names the function and
@@ -89,7 +214,18 @@ fn scope() -> u64 {
 /// A source file by its absolute name, from the boot drive.
 fn read(name: &str) -> Option<Vec<u8>> {
     log!("file {name}"); // a failure during start-up then names the file it stopped in
-    crate::ramdisk::read(name.as_bytes())
+    // Test hook (`test_mp_faults.py`): with KERNEL_FAULT=cmp_pause, an include of a file
+    // named Pause.HC holds the compiler lock for two seconds, then reads as empty.
+    if option_env!("KERNEL_FAULT") == Some("cmp_pause") && name.ends_with("/Pause.HC") {
+        task::sleep(2000);
+        log!("cmp_pause: done in {}", task::name(cpu::fs()));
+        return Some(Vec::new());
+    }
+    let r = crate::ramdisk::read(name.as_bytes());
+    // `FileRead` yields when it unlocks the drive (BlkDev/DskBlkDev.HC:25); the compiler's
+    // `#include` reads through it in the original. The task keeps the compiler meanwhile.
+    task::yield_now();
+    r
 }
 
 /// `Fs->cur_dir`
@@ -113,24 +249,28 @@ pub fn prs() -> Option<Prs<'static>> {
 /// through the caller's try. With `just_load` (`CCF_JUST_LOAD`) nothing is called and
 /// the value is 1 (`ExeCmdLine`, `KTask.HC:359`).
 pub fn exe(name: &str, text: &[u8], just_load: bool) -> Result<i64, Error> {
-    let Some(mut p) = prs() else {
-        return Ok(0);
-    };
-    p.just_load = just_load;
-    p.text(name, text)?;
-    Ok(if just_load { 1 } else { p.res })
+    op(|| {
+        let Some(mut p) = prs() else {
+            return Ok(0);
+        };
+        p.just_load = just_load;
+        p.text(name, text)?;
+        Ok(if just_load { 1 } else { p.res })
+    })
 }
 
 /// `CmpBuf` (`Compiler/CMain.HC:157`) without its output: compiles `text` the way `Cmp`
 /// does, with the `#ifaot` branches, and runs nothing. The back end has no relocatable
 /// output, so no module comes out of it.
 pub fn cmp(text: &[u8]) -> Result<(), Error> {
-    let Some(mut p) = prs() else {
-        return Ok(());
-    };
-    p.aot = true;
-    p.just_load = true;
-    p.text("/Cmp.HC", text).map(|_| ())
+    op(|| {
+        let Some(mut p) = prs() else {
+            return Ok(());
+        };
+        p.aot = true;
+        p.just_load = true;
+        p.text("/Cmp.HC", text).map(|_| ())
+    })
 }
 
 /// The terminal loop of `UserTaskCont` (`KTask.HC:383`): compiles and runs what is
@@ -142,25 +282,33 @@ pub fn cmd_line() -> Result<(), Error> {
 /// `cmd_line` until `stop` says so before a line is read: the debugger's command line
 /// ends with `G` (KDbg.HC:461).
 pub fn cmd_line_until(stop: fn() -> bool) -> Result<(), Error> {
-    let Some(mut p) = prs() else {
-        return Ok(());
-    };
-    p.more = Some(Box::new(move || (!stop()).then(crate::api::cmd_line_pmt)));
-    p.text("CmdLine", b"").map(|_| ())
+    op(|| {
+        let Some(mut p) = prs() else {
+            return Ok(());
+        };
+        p.more = Some(Box::new(move || {
+            unlocked(|| (!stop()).then(crate::api::cmd_line_pmt))
+        }));
+        p.text("CmdLine", b"").map(|_| ())
+    })
 }
 
 /// A task's hash table is being deleted: the compiler forgets the symbols it held.
 pub fn table_gone(table: *mut klib::hc::CHashTable) {
-    if let Some((syms, _)) = state() {
-        syms.drop_table(table as u64);
-    }
+    op(|| {
+        if let Some((syms, _)) = state() {
+            syms.drop_table(table as u64);
+        }
+    })
 }
 
 /// A define made by running code (`DefineLoad`): the compiler expands it from now on.
 pub fn define(name: &[u8], text: &[u8]) {
-    if let Some((syms, _)) = state() {
-        syms.add(name.to_vec(), holyc::sym::Sym::Define(text.to_vec()));
-    }
+    op(|| {
+        if let Some((syms, _)) = state() {
+            syms.add(name.to_vec(), holyc::sym::Sym::Define(text.to_vec()));
+        }
+    })
 }
 
 /// `SysDefinesLoad` (`KDefine.HC:96`): the lists `Print` reads for `%Z`, in Adam's table
@@ -196,9 +344,11 @@ pub fn init() -> Result<(), String> {
         trap: trap as *const () as usize as u64,
         abort: 0,
         except: Some(task::hc_except()),
-        answer: Some(crate::api::answer),
+        answer: Some(answer),
         last_fun: Some(crate::api::last_fun),
         put,
+        serve: Some(|on| if on { lock() } else { unlock() }),
+        task: Some(|| cpu::fs() as u64),
     };
     let mut syms = Syms::new();
     syms.scope = Some(scope);
@@ -221,7 +371,7 @@ pub fn init() -> Result<(), String> {
     exe("/StartOS.HC", start.as_bytes(), false)
         .map(|_| ())
         .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))?;
-    bind_call_stk_grow();
+    op(bind_call_stk_grow);
     Ok(())
 }
 

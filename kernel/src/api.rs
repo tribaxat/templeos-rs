@@ -8,7 +8,7 @@
 mod cmp;
 mod dbg;
 mod desk;
-mod dsk;
+pub mod dsk;
 mod jobs;
 mod lib;
 mod strs;
@@ -28,8 +28,22 @@ use klib::hc::*;
 // Global variables that have no home in a device module (Kernel/KGlbls.HC, KernelB.HH).
 // HolyC code reads and writes them; the kernel reads them by value.
 pub static mut local_time_offset: i64 = 0;
-/// Usable HolyC CPUs: one until #20 supplies AP Seth tasks and remote jobs.
+/// The cores that run tasks: one until `mp::seths` counts the APs' Seth tasks.
 pub static mut mp_cnt: i64 = 1;
+
+/// `mp_cnt`, which an AP's crash writes while other cores read it.
+fn mp_cnt_cell() -> &'static core::sync::atomic::AtomicI64 {
+    // SAFETY: an aligned `i64` static that lives for good; HolyC code reads it plainly.
+    unsafe { core::sync::atomic::AtomicI64::from_ptr(&raw mut mp_cnt) }
+}
+
+pub fn mp_cnt_get() -> i64 {
+    mp_cnt_cell().load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn mp_cnt_set(n: i64) {
+    mp_cnt_cell().store(n, core::sync::atomic::Ordering::Release);
+}
 pub static mut sys_run_level: u32 = 0;
 pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;
 pub static mut mem_boot_base: u32 = 0;
@@ -370,7 +384,7 @@ pub fn SleepUntil(wake_jiffy: i64) {
     task::sleep_until(wake_jiffy)
 }
 
-/// `target_cpu` is ignored: there is one core until phase 6.
+/// `Spawn` (KTask.HC:242): a `target_cpu` of 0 or more spawns through that core's Seth task.
 pub fn Spawn(
     fp_start_addr: usize,
     data: *mut u8,
@@ -380,8 +394,20 @@ pub fn Spawn(
     stk_size: i64,
     flags: i64,
 ) -> *mut CTask {
-    if target_cpu > 0 {
-        task::throw(u64::from_le_bytes(*b"MultCore"));
+    // SAFETY: GS is this core's CCPU.
+    let own_seth = unsafe { (*cpu::gs()).seth_task } == cpu::fs();
+    // `SpawnQue` through the target's Seth task (KTask.HC:251), except where that task is
+    // the caller: it would wait for itself.
+    if target_cpu >= 0 && !(own_seth && unsafe { (*cpu::gs()).num } == target_cpu) {
+        return crate::job::spawn_que(
+            fp_start_addr,
+            data,
+            task_name,
+            target_cpu,
+            parent,
+            stk_size,
+            flags,
+        );
     }
     let name = if task_name.is_null() {
         b"Unnamed Task"

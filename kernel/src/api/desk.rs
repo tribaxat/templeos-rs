@@ -210,7 +210,7 @@ fn builtin_put(mark: usize, text: &[u8], sc: i64) -> bool {
             true
         }
         KD_RAW if super::IsRaw() => {
-            text.iter().copied().for_each(console::put_char);
+            crate::serial::locked(|| text.iter().copied().for_each(console::put_char));
             true
         }
         _ => false,
@@ -646,6 +646,10 @@ pub fn Reboot() {
         "diagnostic",
         &["info", "termination.reboot", "reboot requested"],
     );
+    // SAFETY: a HolyC-visible global.
+    if super::mp_cnt_get() > 1 {
+        crate::mp::halt_others(); // KMain.HC:125-126
+    }
     crate::acpi::reset()
 }
 
@@ -1414,8 +1418,8 @@ pub fn InFile(filename: *mut u8) {
     mem::free(name);
 }
 
-/// `JobQue` (MultiProc.HC:213): one core, so only core 0 takes jobs; its Seth task is
-/// Adam, whose loop runs them.
+/// `JobQue` (MultiProc.HC:213): queues a job for core `target_cpu`'s Seth task (Adam on
+/// core 0) and wakes that core if the task waits for one.
 #[allow(clippy::too_many_arguments)] // the header's arguments
 pub fn JobQue(
     fp_addr: usize,
@@ -1428,8 +1432,7 @@ pub fn JobQue(
     aux2: i64,
 ) -> *mut CJob {
     // SAFETY: a read of a variable HolyC code may write.
-    // APs are parked without Seth tasks until #20. Keep remote jobs rejected.
-    if target_cpu != 0 || !(0..unsafe { (&raw const super::mp_cnt).read() }).contains(&target_cpu) {
+    if !(0..super::mp_cnt_get()).contains(&target_cpu) {
         task::throw(u64::from_le_bytes(*b"MultCore"));
     }
     let job = super::ACAlloc(size_of::<CJob>() as i64).cast::<CJob>();
@@ -1444,17 +1447,21 @@ pub fn JobQue(
         (*job).flags = flags;
         (*job).aux1 = aux1;
         (*job).aux2 = aux2;
-        let seth = (*cpu::gs()).seth_task;
+        let seth = (*task::CPU0.add(target_cpu as usize)).seth_task;
         let ctrl = &raw mut (*seth).srv_ctrl;
         (*job).ctrl = ctrl;
-        while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
-            task::yield_now();
-        }
         without_interrupts(|| {
-            lbtr(&raw mut (*seth).task_flags, TASKf_AWAITING_MSG);
+            while lbts(&raw mut (*ctrl).flags, JOBCf_LOCKED) {
+                task::yield_now();
+            }
+            if (*ctrl).next_waiting == ctrl.cast()
+                && lbtr(&raw mut (*seth).task_flags, TASKf_AWAITING_MSG)
+            {
+                crate::mp::int(I_WAKE as u8, target_cpu as usize);
+            }
             que_ins(job.cast::<CQue>(), (*ctrl).last_waiting.cast::<CQue>());
+            lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
         });
-        lbtr(&raw mut (*ctrl).flags, JOBCf_LOCKED);
     }
     job
 }

@@ -12,11 +12,24 @@ use klib::que::{bt, lbtr, lbts};
 /// The argument slots of the HolyC call being served. Each generated wrapper stores them
 /// first, so `Caller` can walk the HolyC frames from the thunk's frame, which lies just
 /// below: `[slots-16]` is the caller's RBP and `[slots-8]` its return address.
-static mut FRAME: *const i64 = null_mut();
+/// One per core: two cores serve HolyC calls at once.
+static mut FRAMES: [*const i64; MP_PROCESSORS_NUM as usize] =
+    [null_mut(); MP_PROCESSORS_NUM as usize];
 
 pub fn frame(p: *const i64) {
-    // SAFETY: one store; tasks switch only inside HolyC code.
-    unsafe { FRAME = p };
+    // SAFETY: this core's entry; tasks switch only inside HolyC code.
+    unsafe { (&raw mut FRAMES[core()]).write(p) };
+}
+
+/// The frame this core's current kernel call stored.
+fn frame_now() -> *const i64 {
+    // SAFETY: as in `frame`.
+    unsafe { (&raw const FRAMES[core()]).read() }
+}
+
+fn core() -> usize {
+    // SAFETY: GS is this core's CCPU once HolyC code runs.
+    (unsafe { (*cpu::gs()).num } as usize).min(MP_PROCESSORS_NUM as usize - 1)
 }
 
 /// `ChkOnStk` (KDbg.HC:16): whether `p` lies in the stack of `t`.
@@ -57,7 +70,7 @@ fn walk(mut rbp: *const *const u8, mut num: i64, t: *mut CTask) -> *mut u8 {
 
 pub fn Caller(num: i64) -> *mut u8 {
     // SAFETY: read once; the thunk's frame of the current call.
-    let rbp = unsafe { FRAME }.wrapping_sub(2) as *const *const u8;
+    let rbp = frame_now().wrapping_sub(2) as *const *const u8;
     walk(rbp, num, cpu::fs())
 }
 
@@ -103,7 +116,7 @@ pub fn CallerRep(rbp: *mut *mut u8, task: *mut CTask) {
         rbp as *const *const u8
     } else if task == cpu::fs() {
         // SAFETY: read once; the thunk's frame of this call.
-        unsafe { FRAME }.wrapping_sub(2).cast()
+        frame_now().wrapping_sub(2).cast()
     } else {
         // SAFETY: a task's saved register.
         unsafe { (*task).rbp as *const *const u8 }
@@ -135,7 +148,7 @@ pub fn StkRep(task: *mut CTask) {
     // words copied lie at the top of its stack, as in the original.
     let (rsp, mut rbp, mut addr) = unsafe {
         let (rsp, rbp) = if task == cpu::fs() {
-            let f = FRAME;
+            let f = frame_now();
             (f.wrapping_add(1), *f.wrapping_sub(2))
         } else {
             ((*task).rsp as *const i64, (*task).rbp)

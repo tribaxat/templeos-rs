@@ -28,8 +28,8 @@ pub static mut cmp: CCmpGlbls = unsafe { zeroed() };
 static mut CCS: BTreeMap<usize, Box<Prs<'static>>> = BTreeMap::new();
 
 fn ccs() -> &'static mut BTreeMap<usize, Box<Prs<'static>>> {
-    // SAFETY: tasks switch only inside HolyC code and no reference to the map itself is
-    // held across such a call. A parser lives in its own box, so a reference to it stays
+    // SAFETY: every caller holds the compiler lock (`hc::op`), which no task holds while
+    // HolyC code runs, and no reference to the map itself is held across such a call. A parser lives in its own box, so a reference to it stays
     // valid while HolyC code adds or removes other entries.
     unsafe { (&raw mut CCS).as_mut().unwrap_unchecked() }
 }
@@ -80,28 +80,34 @@ pub fn CmpCtrlNew(buf: *mut u8, flags: i64, filename: *mut u8) -> *mut CCmpCtrl 
         (*cc).lex_include_stk = f;
         (*cc).cur_buf_ptr = buf;
     }
-    let Some(mut p) = hc::prs() else {
-        crate::task::throw(u64::from_le_bytes(*b"Compiler"))
-    };
-    if p.push_file(
-        alloc::string::String::from_utf8_lossy(s(name)).into_owned(),
-        s(buf),
-    )
-    .is_err()
-    {
-        drop(p); // a throw would skip its destructor
+    let ok = hc::op(|| {
+        let Some(mut p) = hc::prs() else {
+            return false;
+        };
+        if p.push_file(
+            alloc::string::String::from_utf8_lossy(s(name)).into_owned(),
+            s(buf),
+        )
+        .is_err()
+        {
+            return false;
+        }
+        if flags & CCF_PMT != 0 {
+            // The prompt runs HolyC code, outside the compiler lock.
+            p.more = Some(Box::new(|| Some(hc::unlocked(super::cmd_line_pmt))));
+        }
+        ccs().insert(cc as usize, Box::new(p));
+        true
+    });
+    if !ok {
         crate::task::throw(u64::from_le_bytes(*b"Compiler"));
     }
-    if flags & CCF_PMT != 0 {
-        p.more = Some(Box::new(|| Some(super::cmd_line_pmt())));
-    }
-    ccs().insert(cc as usize, Box::new(p));
     cc
 }
 
 pub fn CmpCtrlDel(cc: *mut CCmpCtrl) {
-    // The parser is dropped here, outside HolyC code.
-    drop(ccs().remove(&(cc as usize)));
+    // The parser is dropped here, outside HolyC code, under the compiler lock.
+    hc::op(|| drop(ccs().remove(&(cc as usize))));
     // SAFETY: a record made by `CmpCtrlNew`.
     unsafe {
         let f = (*cc).lex_include_stk;
@@ -136,13 +142,53 @@ pub fn CmpCtrlSize(cc: *mut CCmpCtrl) -> i64 {
 /// Prints a lexer or parser error at the position of `p` and throws `'Compiler'`.
 /// The text is dropped before the throw, which skips destructors.
 fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
-    {
+    // The message is put together under the compiler lock, in a buffer on this stack, and
+    // printed outside it and caught: printing runs the key devices' HolyC code, which may
+    // wait for another task's compile. Nothing owned lives across that call.
+    let mut buf = [0u8; 256];
+    let mut n = 0;
+    hc::op(|| {
+        let mut push = |b: &[u8]| {
+            let k = b.len().min(buf.len() - 1 - n);
+            buf[n..n + k].copy_from_slice(&b[..k]);
+            n += k;
+        };
+        // SAFETY: a read of the console's flags (`get_out_of_dollar`, `PrintErr`).
+        let flags = unsafe { (&raw const crate::console::TEXT.raw_flags).read_unaligned() };
+        if super::IsRaw() && flags & RWF_IN_DOLLAR != 0 {
+            push(b"$");
+        }
+        if let Some(st) = super::strs::define_text(b"ST_ERR_ST") {
+            push(&st);
+        }
+        push(msg);
         let (file, line) = prs(cc).lex.pos();
-        super::strs::print_err(msg, b"", b"");
-        super::out(&alloc::format!(" {file},{line}\n"));
+        push(b" ");
+        push(file.as_bytes());
+        push(b",");
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut v = line;
+        loop {
+            i -= 1;
+            digits[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        push(&digits[i..]);
+        push(b"\n");
+    });
+    let ptr = buf.as_mut_ptr();
+    let threw = hc::unlocked(|| job::tried(|| super::PutS(ptr)));
+    // SAFETY: a record made by `CmpCtrlNew`; `Fs` is the running task.
+    unsafe {
+        (*cc).error_cnt += 1;
+        if threw {
+            crate::task::throw((*cpu::fs()).except_ch as u64);
+        }
     }
-    // SAFETY: a record made by `CmpCtrlNew`.
-    unsafe { (*cc).error_cnt += 1 };
     job::compile_error_quiet()
 }
 
@@ -225,15 +271,17 @@ fn sync_out(cc: *mut CCmpCtrl, tok: &Tok) -> i64 {
 }
 
 pub fn Lex(cc: *mut CCmpCtrl) -> i64 {
-    let p = sync_in(cc);
-    if let Err(e) = p.advance() {
-        except_err(cc, e);
-    }
-    sync_out(cc, &p.tok)
+    hc::op(|| {
+        let p = sync_in(cc);
+        if let Err(e) = p.advance() {
+            except_err(cc, e);
+        }
+        sync_out(cc, &p.tok)
+    })
 }
 
 pub fn LexGetChar(cc: *mut CCmpCtrl) -> i64 {
-    let c = sync_in(cc).lex.getc();
+    let c = hc::op(|| sync_in(cc).lex.getc());
     // SAFETY: a record made by `CmpCtrlNew`.
     unsafe { (*cc).last_U16 = c as i64 };
     c as i64
@@ -298,22 +346,24 @@ pub fn LexExtStr(cc: *mut CCmpCtrl, size: *mut i64, lex_next: bool) -> *mut u8 {
 }
 
 pub fn LexExcept(cc: *mut CCmpCtrl, msg: *mut u8) {
-    except(cc, s(msg))
+    hc::op(|| except(cc, s(msg)))
 }
 
 pub fn PrsKeyWord(cc: *mut CCmpCtrl) -> i64 {
-    prs(cc).keyword().map_or(-1, i64::from)
+    hc::op(|| prs(cc).keyword().map_or(-1, i64::from))
 }
 
 /// `LexExpression2Bin` and the call: the value and whether it is `F64`.
 fn expression(cc: *mut CCmpCtrl) -> Val {
-    let p = sync_in(cc);
-    let v = match p.lex_expression() {
-        Ok(v) => v,
-        Err(e) => except_err(cc, e),
-    };
-    sync_out(cc, &p.tok);
-    v
+    hc::op(|| {
+        let p = sync_in(cc);
+        let v = match p.lex_expression() {
+            Ok(v) => v,
+            Err(e) => except_err(cc, e),
+        };
+        sync_out(cc, &p.tok);
+        v
+    })
 }
 
 pub fn LexExpression(cc: *mut CCmpCtrl) -> i64 {
@@ -336,13 +386,17 @@ pub fn PassTrace(i: i64) -> i64 {
 /// `LexExpression2Bin` (PrsExp.HC:1117): the expression compiled into a block of the
 /// task's code heap, which the caller runs with `Call` and frees.
 pub fn LexExpression2Bin(cc: *mut CCmpCtrl, _type: *mut i64) -> *mut u8 {
-    let p = sync_in(cc);
-    let (addr, f) = match p.lex_expression_bin() {
-        Ok(Some(r)) => r,
-        Ok(None) => return null_mut(),
-        Err(e) => except_err(cc, e),
+    let Some((addr, f)) = hc::op(|| {
+        let p = sync_in(cc);
+        let r = match p.lex_expression_bin() {
+            Ok(r) => r?,
+            Err(e) => except_err(cc, e),
+        };
+        sync_out(cc, &p.tok);
+        Some(r)
+    }) else {
+        return null_mut();
     };
-    sync_out(cc, &p.tok);
     if !_type.is_null() {
         // SAFETY: the caller's variable.
         unsafe { *_type = if f { RT_F64 } else { RT_I64 } };
@@ -434,10 +488,12 @@ pub fn LexAttachDoc(
     };
     // SAFETY: a record made by `CmpCtrlNew`.
     let name = unsafe { s((*(*cc).lex_include_stk).full_name).to_vec() };
-    let r = prs(cc).push_file(
-        alloc::string::String::from_utf8_lossy(&name).into_owned(),
-        text,
-    );
+    let r = hc::op(|| {
+        prs(cc).push_file(
+            alloc::string::String::from_utf8_lossy(&name).into_owned(),
+            text,
+        )
+    });
     mem::free(buf);
     drop(name);
     if let Err(e) = r {
@@ -448,14 +504,16 @@ pub fn LexAttachDoc(
 pub fn ExeCmdLine(cc: *mut CCmpCtrl) -> i64 {
     // SAFETY: a record made by `CmpCtrlNew`.
     let exe_blk = unsafe { (*cc).flags } & CCF_EXE_BLK != 0;
-    let p = sync_in(cc);
-    match p.exe_cmd_line(exe_blk) {
-        Ok(v) => {
-            sync_out(cc, &p.tok);
-            v
+    hc::op(|| {
+        let p = sync_in(cc);
+        match p.exe_cmd_line(exe_blk) {
+            Ok(v) => {
+                sync_out(cc, &p.tok);
+                v
+            }
+            Err(e) => except_err(cc, e),
         }
-        Err(e) => except_err(cc, e),
-    }
+    })
 }
 
 // shortcut: of the flags only `CCF_JUST_LOAD` is honoured; `CCF_CMD_LINE`

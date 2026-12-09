@@ -336,6 +336,8 @@ pub fn system(root: &Path) -> Prs<'static> {
         except: None,
         answer: None,
         last_fun: None,
+        serve: None,
+        task: None,
         put: |b| {
             if let Some(ch) = PUT_THROW.lock().unwrap().take() {
                 return Some(ch);
