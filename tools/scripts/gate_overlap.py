@@ -22,9 +22,11 @@ files, to a crate's tests/ directory, to a script the kernel gates do not import
 changed test script is listed to be run itself.
 """
 import json
+import os
 import subprocess
 import sys
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 UNGATED = ('docs/', '.github/', 'tools/prototypes/')
 SHORT = 'kernel build, both clippy lines, one test_kernel_diff.py boot'
 
@@ -43,16 +45,24 @@ BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
 def gates(paths):
     """The commands whose result the changed `paths` can alter, in the order to run them."""
     paths = [p for p in paths if gated(p)]
-    tests = [p for p in paths if p.startswith('tools/scripts/test_') and p.endswith('.py')]
-    # A crate's tests/ directory is host-only; a path this table does not know is taken to boot.
-    boots = any((p.startswith(BOOTED) or not p.startswith('tools/')) and '/tests/' not in p for p in paths)
+    # A changed script is checked by its own test: itself, or test_<name>.py beside it when that exists.
+    tests = []
+    for p in paths:
+        stem = os.path.basename(p).rsplit('.', 1)[0]
+        test = p if stem.startswith('test_') and p.endswith('.py') else f'tools/scripts/test_{stem.removeprefix("test_")}.py'
+        if p.startswith('tools/scripts/') and (test == p or os.path.exists(os.path.join(ROOT, test))):
+            tests.append(test)
+    # A crate's tests/ directory is host-only, except the programs test_kernel_diff.py boots; a path this
+    # table does not know is taken to boot.
+    boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
+                and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
     out = ['cargo fmt'] if any(p.endswith('.rs') for p in paths) else []
     if any(p.startswith(HOST) for p in paths):
         out += ['cargo clippy --all-targets', 'cargo test']
     if boots:
         out += ['cargo clippy -p kernel --target x86_64-unknown-uefi'] + [
             f'py -I tools/scripts/{g}.py' for g in ('test_kernel', 'test_kernel_ref', 'test_kernel_diff')]
-    return out + [c for c in (f'py -I {p}' for p in tests) if c not in out]
+    return list(dict.fromkeys(out + [f'py -I {p}' for p in tests]))
 
 
 def overlaps(mine, prs):
@@ -127,9 +137,13 @@ def test():
     assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
     assert gates(['holyc/src/lex.rs'])[:3] == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['holyc/src/lex.rs'])[-3:] == kernel and gates(['patches/Adam/WinMgr.HC'])[-3:] == kernel
-    assert gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_kernel.py'])[-3:] == kernel
+    both = gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_run_kernel.py', 'tools/scripts/test_kernel.py'])
+    assert both[-4:] == kernel + ['py -I tools/scripts/test_run_kernel.py']   # each command once
     assert gates(['tools/scripts/gate_overlap.py']) == [] and gates(['.gitignore'])[-3:] == kernel
     assert gates(['holyc/tests/diff.rs']) == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
+    assert gates(['holyc/tests/diff/New.HC'])[-3:] == kernel
+    assert gates(['tools/scripts/test_terminal_stall.HC']) == ['py -I tools/scripts/test_terminal_stall.py']
+    assert gates(['tools/scripts/run_kernel.py'])[-4:] == kernel + ['py -I tools/scripts/test_run_kernel.py']
     print('ok')
     return 0
 
