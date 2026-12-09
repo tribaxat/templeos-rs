@@ -40,6 +40,8 @@ Every case must also reach the prompt with no panic or fault.
 
 Run on 2026-12-09 under WHPX with QEMU 11.1.0 and the bundled OVMF (lane 4). All nine cases passed. Each square/sine capture showed a single 250 ms active span starting at 0 ms, 440.04 Hz (square) and 439.99 Hz (sine), equal channels, peak 8,192 and a silent tail, in 741 to 749 ms captures. The silence capture had a maximum window RMS of 0. In the square run, LPIB read 149,592 bytes at the 750 ms stop.
 
+The repository gates also passed on that head: `cargo fmt --check`, both Clippy lines warning-free, `cargo test`, the release kernel build, and `test_kernel.py`, `test_kernel_ref.py` (52 facts) and `test_kernel_diff.py` (45 programs) under WHPX. After the later rebase onto the merged multi-core work (I46), only the quick checks were repeated: the kernel build, both Clippy lines, one `test_kernel_diff.py` boot (46 programs) and the `square` case, all passing.
+
 ## Limits
 
 - One controller model, one codec personality, one output stream, polling only. No interrupts, no input, no position buffer, no hotplug, no second attempt in a boot.
