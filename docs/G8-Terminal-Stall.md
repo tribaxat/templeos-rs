@@ -148,3 +148,28 @@ Runs of 2026-12-08 under `-accel whpx`, with `"glbl start\n";#include "::/Demo/G
 So the Rust compiler accepts a program the original refuses, and running it corrupts the heap. The window manager's fault and the debugger's are later victims of the same corruption. The likely writer is the initialiser of `g1[]`: an array without a size, filled with three entries, written past the block allocated for it. That is a compiler matter, outside the terminal work of #14.
 
 The compiler (issue #13) now makes the form a compile error, as on 5.03, and emits no store for a zero-count array. GlblVars therefore stops with a compile error on both machines, and the suite goes on to FileRead without a fault. A compile error is not a pass under decision I31. The probes and validation are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
+
+## BattleLines: the cause (#177)
+
+The stall came from the port, not from 5.03's own race. It happened in about three of four fresh boots, at the first
+BattleLines of the boot, and never on 5.03 (0 of 15 boots). The terminal's document showed the newline after the
+answer before the prompt, with the cursor on it, so the `Exit;` that `DeathWait` sends was typed into the answer
+line and failed to compile.
+
+The chain, read from the original source and checked with overlay copies of BattleLines in fresh boots:
+
+- BattleLines' `Init` calls `MsSet(,,25)`. While the game runs, its `win_inhibit` (from `WIG_TASK_DFT`) includes
+  `WIf_SELF_CTRLS`, so the window manager skips its controls and the wheel change waits. After `SettingsPop`
+  restores the terminal's settings, the window manager hands the change to the terminal's scroll bar, which
+  marks a scroll to position. The document code acts on that mark only in a full refresh, and then moves the
+  cursor to the middle of the view.
+- `Refresh` leaves `old_full_refresh` uninitialised and stores it into `DOCF_DO_FULL_REFRESH` anyway. On 5.03 the
+  bit stays set (the flag difference recorded above), so the move happens at once, during the game. On the port it
+  came out clear, the move waited for a periodic full refresh, and that could fall during the prompt.
+- Without the `MsSet`, 0 of 8 boots stalled. Unchanged, the port stalled in 12 of 16 fresh boots.
+- With `old_full_refresh=TRUE` (the patch), the port stalled in 1 of 56 fresh boots (8 + 24 + 24), and 5.03 in 0
+  of 45. The remaining race is the original's own: the deferred scroll is applied just after the game ends, and
+  5.03's recorded failure above has the same document layout. It is rare on both machines.
+
+`patches/Adam/WinMgr.HC` sets the variable to TRUE, as 5.03 behaves (decision I44). Details are in
+`docs/reverse-engineering/05-Adam.md`.

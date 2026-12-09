@@ -104,7 +104,7 @@ The modern display plans available GOP resolutions, full-colour software composi
 
 ### 5.6 HolyC files that are patched
 
-Our copies live in `patches/` and `tools/scripts/mkimage.py` lays them over the original tree when it builds the RAM disk. Each change carries a comment that starts "UEFI port".
+Our copies live in `patches/` and `tools/scripts/mkimage.py` lays them over the original tree when it builds the RAM disk. Each change carries a comment that starts "UEFI port". Besides the hardware-touching files, a patch may fix undefined behaviour in the original, such as an uninitialised variable, when the port's compiler legitimately gives a different result; it must reproduce 5.03's observed behaviour (decision I44).
 
 | File | Change |
 |---|---|
@@ -113,6 +113,7 @@ Our copies live in `patches/` and `tools/scripts/mkimage.py` lays them over the 
 | `Adam/Gr/GrScrn.HC` | `GrUpdateVGAGraphics` calls `FBUpdate` with the planes (or the zoomed planes) instead of writing the VGA planes |
 | `Adam/Gr/GrPalette.HC` | `GrPaletteIndicesSet` does nothing; `GrPaletteColorSet` and `GrPaletteColorGet` call `FBPaletteSet` and `FBPaletteGet` instead of the DAC ports |
 | `Adam/Gr/GrInitB.HC` | The write of the VGA map mask is removed |
+| `Adam/WinMgr.HC` | `Refresh` sets `old_full_refresh=TRUE` before using it (decision I44, #177). The original assigns it only when `cnt>1`, but always stores it into the document's `DOCF_DO_FULL_REFRESH` bit. 5.03 leaves the bit set (flags `0x1008600000`); the port's compiler left it clear, which let a pending wheel scroll move the terminal's cursor during the prompt after BattleLines |
 
 Not patched, though section 4 expected it:
 
@@ -263,6 +264,7 @@ Choices made during implementation, where the work plan left them open. The user
 | I41 | How does AD2 instrument guest tests? | Opt-in `dev-guest-events` in Cargo's debug profile enables bounded version-1 COM1 records; release profiles compile emission out. The existing runner records them and uses structured prompt counts once a protocol marker is seen, retaining legacy fallback for older kernels. Test results mean normal execution without compilation error or uncaught throw, not assertion or output equivalence. Raw logs remain intact; the differential comparator removes only validated event frames from its comparison view. No input/command channel or new ABI is added. See [AD2-Guest-Events.md](AD2-Guest-Events.md) for validation evidence and limits. |
 | I42 | What does `ATARep` do without ATA drivers? (G8, #18) | It reports what this kernel supports and does not probe. It keeps the original's prompt and key (`DskATAId.HC:123-141`) for compatibility, so `s` returns 0 and any other key continues, but no probe happens after the prompt. It then prints that ATA and ATAPI probing is not supported and that no ports were probed, with the count of registered ATA and ATAPI block devices (`klib::dsk::ata_blk_dev_cnt`, 0 on the RAM disk). It clears `*_head` when it is given and returns 0 probe hits. `just_ide` only narrows the probe, so it changes nothing. It does not claim that the machine has no ATA hardware: QEMU's boot volume is itself an IDE disk under `-M pc`. `ATARepFind`, `ATAProbe` and the ATA drivers stay in phase 7. This is not an exception to I31 |
 | I43 | How does the NVMe driver attach, wait and reach HolyC? (#24) | Admission only through a development route: a `KERNEL_NVME=qemu` build and QEMU's model (1b36:0010). That route rests on QEMU's draining Controller Reset; hardware is refused until a firmware-quiescence route exists. Waits poll with a 1 s HPET deadline and a frozen-clock watchdog (one million identical readings) and do not yield, because `klib::dsk` runs with interrupts off and has no drive locks. The disk is a `BDT_ATA` device whose blocks `klib::dsk` sends to `Ctx::hw`, and `BlkWrite` is a write then a flush. A failure takes the controller offline for the boot with its DMA pages quarantined. OVMF's high BAR0 is mapped by one extra identity region in two spare table pages of `paging::init`. See `docs/P7-DMA-Integration.md` |
+| I44 | What happens when the original's behaviour depends on undefined behaviour? (#177) | A minimal patch in `patches/` makes it defined, with the value 5.03 is observed to produce. The first case is `Refresh` in `Adam/WinMgr.HC`, whose uninitialised `old_full_refresh` decides the terminal's `DOCF_DO_FULL_REFRESH` bit: 5.03 keeps it set, the port's compiler cleared it, and BattleLines' first run in a boot then stalled the suite in 12 of 16 fresh boots. The patch sets it to TRUE: 1 stall in 56 boots after it, against 0 in 45 on 5.03, from a race in the original itself. Each such patch carries a "UEFI port" comment and is listed in section 5.6. User approval: 2026-12-09 |
 
 ## 11. Gaps in the research
 
