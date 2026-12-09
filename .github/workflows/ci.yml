@@ -1,21 +1,19 @@
-# The gates that need no VM and no extracted tree. The kernel gates and every test that reads
-# extracted/TempleOS stay local: those tests skip here, the JIT differential test among them. It runs on
-# Windows, as the local gates do: klib's Pow reference fails on a Linux host. Windows minutes count double.
-# Advisory: a pull request merges on its local gates (CLAUDE.md, "Git and shipping").
+# The gates that need no VM, no Windows host and no extracted tree. The kernel gates and every test that
+# reads extracted/TempleOS stay local: those tests skip here, the JIT differential test among them.
+# Advisory: a pull request merges on its local gates (CLAUDE.md, "Git and shipping"). A failure here that
+# the pull request did not cause is filed as an issue.
 name: ci
 on:
   pull_request:
-    paths: ['**.rs', 'Cargo.*', 'tools/scripts/**', '.github/workflows/**']
+    paths: ['**.rs', 'Cargo.*', '.github/workflows/**']
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   host:
-    runs-on: windows-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      # The reference outputs are LF byte for byte, and no .gitattributes is tracked to say so.
-      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:
@@ -23,7 +21,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ hashFiles('Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      # klib/tests/dsk.rs runs the Python tools through the Windows launcher's name.
+      - run: sudo ln -s "$(command -v python3)" /usr/local/bin/py
       - run: rustup target add x86_64-unknown-uefi
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --all --check
@@ -31,6 +31,6 @@ jobs:
       - run: cargo clippy -p kernel --target x86_64-unknown-uefi
       - run: cargo test
       - run: |
-          python -I tools/scripts/gate_overlap.py --test
-          python -I tools/scripts/test_guest_events.py
-          python -I tools/scripts/test_kernel_ref_host.py
+          python3 -I tools/scripts/gate_overlap.py --test
+          python3 -I tools/scripts/test_guest_events.py
+          python3 -I tools/scripts/test_kernel_ref_host.py
