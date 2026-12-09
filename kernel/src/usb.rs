@@ -453,6 +453,16 @@ impl Usb {
                                 log!("usb: command failed code={code}");
                                 return Err("command completion");
                             }
+                            if trb.kind() == 9 {
+                                if slot == 0
+                                    || usize::from(slot) > self.layout.slots().count()
+                                    || self.devices[usize::from(slot) - 1].is_some()
+                                {
+                                    return Err("enabled slot identity");
+                                }
+                            } else if slot != (trb.control >> 24) as u8 {
+                                return Err("command slot identity");
+                            }
                             return Ok(slot);
                         }
                     }
@@ -549,6 +559,7 @@ impl Usb {
         )?;
         let mut deadline = Deadline::new();
         let mut actual = length;
+        let mut shortened = false;
         loop {
             if read(self.regs, self.bar, self.port_offset(device.port))? & 1 == 0 {
                 return Err("disconnect during transfer");
@@ -563,11 +574,13 @@ impl Usb {
                         slot,
                     } if slot == device.slot && endpoint == 1 && stages[..n].contains(&pointer) => {
                         if code == 13
+                            && !shortened
                             && pointer != last
                             && residual as usize <= length
                             && device.ring.entries()[((pointer - base) / 16) as usize].kind() == 3
                         {
                             actual = length - residual as usize;
+                            shortened = true;
                         } else if code == 1 && pointer == last && residual == 0 {
                             device
                                 .ring
@@ -709,7 +722,7 @@ impl Usb {
             port,
             generation: self.generation,
             ring: ProducerRing::new(
-                self.generation + 1,
+                self.generation,
                 slot_layout.ep0_ring.address,
                 256,
                 RingKind::Transfer,

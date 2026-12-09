@@ -34,4 +34,34 @@ The initial ERST-order boot failed safely and was corrected. A subsequent attemp
 
 Required final evidence: `cargo fmt --check`, both Clippy commands, `cargo test`, WHPX `test_kernel.py`, `test_kernel_ref.py`, `test_kernel_diff.py`, and the full USB fixture. A task-local `target/usb_gate.py` wraps the existing kernel runner to force WHPX for every configuration and points the reference reader at the root's read-only base image; all temporary reference disks remain in this worktree. Lane4 runs one VM at a time, with acquired cargo slot 2 and `CARGO_BUILD_JOBS=4`. Inline code-review/security-review cover admission, checked MMIO/DMA extents, publication order, completion validation, untrusted descriptor bounds and quarantine. Independent review remains coordinator-owned.
 
+To reproduce the compatibility gates in a worktree, save this launcher as `target/usb_gate.py`, adjust only the read-only source paths, then run `py -I target/usb_gate.py test_kernel.py`, `py -I target/usb_gate.py test_kernel_ref.py` and `py -I target/usb_gate.py test_kernel_diff.py` sequentially. It changes no test oracle or deadline; it forces WHPX where the kernel test resets its own machine arguments.
+
+```python
+import os
+from pathlib import Path
+import runpy
+import sys
+root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root / 'tools/scripts'))
+import run_kernel
+import tos_ref
+os.environ['CARGO_BUILD_JOBS'] = '4'
+os.environ['TOS_TREE'] = 'C:/Projects/TempleOS/extracted/TempleOS'
+os.environ['TOS_RUNS_KEEP'] = '1000000'
+for name in ('KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_NVME', 'KERNEL_FAULT'):
+    os.environ.pop(name, None)
+original = run_kernel.run
+def whpx(*args, **kwargs):
+    extra = os.environ.get('TOS_QEMU_ARGS', '')
+    if '-accel' not in extra:
+        extra += ' -accel whpx'
+    os.environ['TOS_QEMU_ARGS'] = extra
+    return original(*args, **kwargs)
+run_kernel.run = whpx
+os.environ['TOS_QEMU_ARGS'] = '-accel whpx'
+(root / 'vm').mkdir(exist_ok=True)
+tos_ref.BASE = 'C:/Projects/TempleOS/vm/ref-base.img'
+runpy.run_path(str(root / 'tools/scripts' / sys.argv[1]), run_name='__main__')
+```
+
 Deferred lows are resolved: PR145-F1 sizes/checks DCBAA by the enabled slot count, and PR150-F1's construction-tautology assertions are removed. PR150-F2's duplicate stale gate records are replaced by one current evidence reference. No phase-7 HID-input or real-hardware acceptance is claimed.
