@@ -230,6 +230,12 @@ py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
 # Host tool tests
 py -I tools/scripts/test_redsea.py
 py -I tools/scripts/test_guest_events.py
+# Recovery: deterministic host fixtures, then real WHPX acceptance (requires VM/cargo leases).
+# Set TOS_TREE to a read-only extracted tree; the evidence directory must be new.
+py -I tools/scripts/test_dev_recovery.py
+py -I tools/scripts/test_dev_recovery_vm.py target/evidence/ad4-recovery
+# Check a recorded recovery sample against its event/output/no-timeout specification.
+py -I tools/scripts/test_dev_recovery_vm.py --check <recorded-run-directory>
 # AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows, x86_64-unknown-uefi and x86_64-unknown-none
 # with rustc, runs the Windows control's cases, checks the map, inspects the PE32+ image with dumpbin and checks
 # the ELF header against the loader rules of D15 (output in target/ad5/)

@@ -29,6 +29,7 @@ class Recovery(fixtures.Fixture):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(super().tearDown)
         self.serial = self.GOOD
         self.hang = self.stubborn = False
         self.build_exit = 0
@@ -50,7 +51,8 @@ class Recovery(fixtures.Fixture):
         self.stderr, self.stdout = io.StringIO(), io.StringIO()
         for patch in (
                 mock.patch.dict(os.environ, {'TOS_RUNS_KEEP': '100', 'TOS_IMAGE': '',
-                                             'TOS_QEMU_ARGS': '', 'KERNEL_FAULT': '', 'KERNEL_TRACE': ''}),
+                                             'TOS_QEMU_ARGS': '', 'KERNEL_FAULT': '', 'KERNEL_TRACE': '',
+                                             'TOS_DEBUGKEY_TRACE': ''}),
                 mock.patch.object(run_kernel, 'CODE', self.code),
                 mock.patch.object(run_kernel, 'VARS_TEMPLATE', self.template),
                 mock.patch.object(run_kernel, 'cargo', return_value='fixture-cargo'),
@@ -87,11 +89,16 @@ class Recovery(fixtures.Fixture):
                 ('git', 'rev-parse', '--abbrev-ref', 'HEAD'): 'fixture-branch'}[cmd]
 
     def build(self, args, cwd, stdout):
-        self.assertEqual(args, ['fixture-cargo', 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi'])
+        self.assertEqual(args, ['fixture-cargo', 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
+                                '--features', 'dev-guest-events'])
         self.assertEqual(cwd, self.root)
         if self.build_exit:
             print('error[E0425]: cannot find value `broken` in owned.HC:1', file=stdout)
         return subprocess.CompletedProcess(args, self.build_exit)
+
+    def tearDown(self):
+        # Registered before patches so it also runs after a failed setUp, after patches unwind.
+        pass
 
     def launch(self, args, cwd, **kw):
         owner = self
@@ -191,6 +198,19 @@ class Recovery(fixtures.Fixture):
         self.assertEqual(Path(self.kernel).read_bytes(), b'last-good kernel')
         self.assert_recovered(failed)
 
+    def test_changed_candidate_is_refused_before_launch_and_good_still_replays(self):
+        candidate = self.recorded('candidate')
+        put(os.path.join(candidate, 'esp/Test.HC'), b'changed after recording')
+        count = len(self.processes)
+        self.serial = b'candidate changed'
+        with redirect_stderr(self.stderr), self.assertRaisesRegex(SystemExit, 'does not match the recording'):
+            run_kernel.run(replay=candidate)
+        failed = self.latest()
+        self.assertEqual(failed['result']['failed_stage'], 'replay')
+        self.assertIn('esp/Test.HC', failed['result']['error'])
+        self.assertEqual(len(self.processes), count)
+        self.assert_recovered(failed)
+
     def test_boot_hang_records_timeout_and_quits_then_replays(self):
         self.serial, self.hang = b'boot stopped before acceptance\n', True
         # As in SerialEvidence: zero fixture timeout reaches shutdown without a live wait loop.
@@ -242,6 +262,23 @@ class Recovery(fixtures.Fixture):
         self.assertEqual(self.latest()['replay_of']['id'], failed['id'])
         self.assert_recovered(failed)
         self.assertEqual(Path(self.kernel).read_bytes(), b'deliberately bad candidate kernel')
+
+
+class SetupCleanup(unittest.TestCase):
+    def test_failed_baseline_restores_globals_and_removes_root(self):
+        saved = {k: getattr(run_kernel, k) for k in ('ROOT', 'IMAGE', 'QEMU_DIR', 'toolchain')}
+
+        class BrokenBaseline(Recovery):
+            def build(self, args, cwd, stdout):
+                raise RuntimeError('deliberate setup failure')
+
+        case = BrokenBaseline('test_build_error_preserves_baseline_and_replays_without_building')
+        result = unittest.TestResult()
+        case.run(result)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn('deliberate setup failure', result.errors[0][1])
+        self.assertFalse(os.path.exists(case.root))
+        self.assertEqual({k: getattr(run_kernel, k) for k in saved}, saved)
 
 
 if __name__ == '__main__':

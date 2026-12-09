@@ -144,7 +144,7 @@ Each phase ends with something that can be run and checked. The task-level break
 | 12 | Native builds and recovery | Guest application toolchain, reproducible packages, rollback and recovery boot | An application builds without the build host; a bad update is recoverable |
 | 13 | Integrated modern release | Repeatable agent-driven development and modern-profile hardware validation | AD20 and AD21 acceptance evidence exists |
 
-The host workflow extension AD1 to AD4 can begin now. Phases 9 to 13 have detailed tasks and dependencies in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). QEMU prototypes can proceed before phase 8; installation gates require durable phase 7 storage. Phase 8 validates the compatibility profile, not automatically the modern one. Networking is phase 11 work. Original phase 0 to 8 completion criteria remain unchanged.
+The host workflow extension AD1 to AD4 is complete: recorded runs, bounded guest events, the development recipe and [controlled failure recovery](AD4-Recovery.md) have repeatable acceptance evidence. Phases 9 to 13 have detailed tasks and dependencies in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). QEMU prototypes can proceed before phase 8; installation gates require durable phase 7 storage. Phase 8 validates the compatibility profile, not automatically the modern one. Networking is phase 11 work. Original phase 0 to 8 completion criteria remain unchanged.
 
 Phase 4 is the milestone that proves the approach. It needs no new disk or USB driver, because the RAM disk and QEMU's PS/2 cover both.
 
