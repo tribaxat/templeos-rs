@@ -25,6 +25,8 @@ static mut ATTACHED: Vec<Attached> = Vec::new();
 static mut DISK: Option<Ahci> = None;
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
 static ARMED: AtomicBool = AtomicBool::new(false);
+// First completed flush is logged once, as evidence that FLUSH CACHE EXT is issued.
+static FLUSHED: AtomicBool = AtomicBool::new(false);
 const FAULT: Option<&str> = if cfg!(debug_assertions) {
     option_env!("KERNEL_AHCI_FAULT")
 } else {
@@ -45,7 +47,12 @@ struct Ahci {
 
 /// Map admitted emulated controllers before page tables are shared with APs.
 pub fn attach(boot: &crate::boot::BootInfo) {
-    if FAULT.is_some_and(|f| !matches!(f, "timeout" | "frozen" | "status" | "short" | "offline")) {
+    if FAULT.is_some_and(|f| {
+        !matches!(
+            f,
+            "timeout" | "frozen" | "status" | "short" | "offline" | "flush"
+        )
+    }) {
         log!("ahci: refused unknown development fault");
         return;
     }
@@ -63,6 +70,16 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         {
             log!(
                 "ahci: refused, firmware quiescence unproven bdf={:?}",
+                f.bdf
+            );
+            continue;
+        }
+        // 8086:2922 is also real ICH9 silicon. QEMU gives it its default subsystem
+        // 1af4:1100 (Red Hat / QEMU); anything else is refused before any claim or write.
+        let subsystem = pci::config_dword(f.bdf, 0x2c);
+        if subsystem != Ok(0x1100_1af4) {
+            log!(
+                "ahci: refused, subsystem {subsystem:x?} is not QEMU's bdf={:?}",
                 f.bdf
             );
             continue;
@@ -261,6 +278,10 @@ fn initialize(
         // SAFETY: owned bounce buffer after completed IDENTIFY, exactly 512 bytes.
         let bytes = unsafe { core::slice::from_raw_parts(buffer.address as *const u8, 512) };
         d.dev = a::identify(bytes).map_err(|_| "IDENTIFY geometry/features unsupported")?;
+        // Second QEMU-only check, before anything is mounted or written.
+        if !a::identify_model(bytes).is_some_and(|m| m.starts_with(b"QEMU HARDDISK")) {
+            return Err("IDENTIFY model is not QEMU HARDDISK");
+        }
         log!(
             "ahci: SATA port={} blocks={} sector=512 bounce={} pages={}",
             (port - 0x100) / 0x80,
@@ -298,6 +319,8 @@ impl Ahci {
                     // QEMU ahci_reset_port sets status=SEEK|WRERR, error=1
                     // for a disk's reset diagnostic FIS. It is not a command
                     // completion. Admit only this exact reset value for IDENTIFY.
+                    // Valid only because admission is QEMU-only (attach: ID and
+                    // subsystem; IDENTIFY model); real HBAs report it differently.
                     TaskFile::Failed {
                         status: 0x30,
                         error: 1,
@@ -333,6 +356,7 @@ impl Ahci {
         }
         let result = (|| {
             let tfd = self.r(0x20)?;
+            // QEMU's reset diagnostic before IDENTIFY; QEMU-only admission, see start_port.
             let reset_identify = cmd.table[2] == 0xec && tfd == 0x130;
             if self.r(0x38)? != 0 || self.r(0x34)? != 0 || (!reset_identify && tfd & 0xa9 != 0) {
                 return Err("port busy/error");
@@ -444,7 +468,7 @@ impl Ahci {
             )
             .map_err(|_| Throw::BlkDev)?
             .ok_or(Throw::BlkDev)?;
-            let fault = if ARMED.swap(false, Ordering::Relaxed) {
+            let fault = if FAULT != Some("flush") && ARMED.swap(false, Ordering::Relaxed) {
                 FAULT
             } else {
                 None
@@ -473,7 +497,16 @@ impl Ahci {
         )
         .map_err(|_| Throw::BlkDev)?
         .ok_or(Throw::BlkDev)?;
-        self.execute(cmd, None).map_err(|_| Throw::BlkDev)
+        // The `flush` fault reuses `status` (invalid opcode) on the first flush only.
+        let fault = (FAULT == Some("flush") && ARMED.swap(false, Ordering::Relaxed)).then(|| {
+            log!("ahci: injecting fault flush");
+            "status"
+        });
+        self.execute(cmd, fault).map_err(|_| Throw::BlkDev)?;
+        if !FLUSHED.swap(true, Ordering::Relaxed) {
+            log!("ahci: FLUSH CACHE EXT completed");
+        }
+        Ok(())
     }
 }
 

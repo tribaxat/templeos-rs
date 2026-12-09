@@ -82,7 +82,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 17. Undefined behaviour in the original HolyC is made defined by a minimal patch in `patches/` that reproduces 5.03's observed result. The first is `Refresh`'s uninitialised `old_full_refresh` in `Adam/WinMgr.HC` (#177). See I44.
 18. Modern-profile applications are Rust, `no_std` + `alloc`, for `x86_64-unknown-none`, delivered as static position-independent ELF with relative relocations only (D15, user decision 2026-12-09). The kernel-entry ABI is left to AD6.
 19. The xHCI runtime admits QEMU's model only in a debug `KERNEL_USB=qemu` build. One CPU0 service task owns bounded enumeration; device refusals disable only their slot, while controller faults quarantine DMA for the boot. HID consumption remains #26. See `docs/P7-USB-Runtime.md` and I45.
-20. The AHCI driver admits only QEMU's ICH9 model (8086:2922) in a `KERNEL_AHCI=qemu` build, mounts one SATA disk through the same `klib::dsk` hardware dispatch as NVMe, polls without yielding, and takes the disk offline with its DMA quarantined on any failure. See `docs/P7-AHCI-Host.md` and I48.
+20. The AHCI driver admits only QEMU's ICH9 model (8086:2922 with QEMU's subsystem 1af4:1100, disk model `QEMU HARDDISK`) in a `KERNEL_AHCI=qemu` build, mounts one SATA disk through the same `klib::dsk` hardware dispatch as NVMe, polls without yielding, and takes the disk offline with its DMA quarantined on any failure. See `docs/P7-AHCI-Host.md` and I48.
 
 Section 10 of the plan also lists choices made during implementation (I1 to I40 and I43 to I48: GDT selector values, no uncached alias, control register values, checked-in generated structs, pool split, tick source, interrupt routing, exceptions in Rust code, keyboard polling, generated export wrappers, cells for kernel globals, one shared compiler, the optimised `holyc` crate, symbols mirrored into hash tables, the RAM disk image, the kernel's load address, the lexer for HolyC code, Rust key devices, the display call, booting to the desktop, kernel labels, `Caller`, `Cmp` as a compile check, what passes in the suite, files lost at power-off, line tables per statement, the debugger on the faulting task's stack, callee-popped variadic `argpop` as in the original, `%p` through a callback, page-isolated task stacks, table-only ACPI reset and power-off, the P7-audio host preparation boundary, the AP startup boundary, how cores share the kernel, and the AHCI development route). I42 makes `ATARep` report that this kernel does not probe ATA or ATAPI ports, with its count of registered ATA and ATAPI devices, instead of trapping. I47 makes the runner type after `<CTRL-ALT-T>` only once that terminal prompts. Those are open to review.
 
@@ -320,8 +320,8 @@ py -I tools/scripts/test_power.py
 py -I tools/scripts/test_nvme.py
 py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # AHCI on QEMU's ich9-ahci with an ide-hd image under target/ahci only, WHPX: read, write+flush, a 300 KiB multi-chunk
-# file, persistence in a second QEMU process (normal); default-build refusal, corrupt GPT, blank disk (refusal); five
-# injected faults via KERNEL_AHCI_FAULT=timeout|frozen|status|short|offline, debug builds (faults); compat runs the
+# file, persistence in a second QEMU process (normal); default-build refusal, corrupt GPT, blank disk, non-QEMU disk model (refusal); five
+# injected faults and a failed flush via KERNEL_AHCI_FAULT=timeout|frozen|status|short|offline|flush, debug builds (faults); compat runs the
 # kernel, reference and differential gates under WHPX. No argument runs normal, refusal and faults (about 6 minutes).
 py -I tools/scripts/test_ahci.py [normal|refusal|faults|compat]
 # QEMU-only USB enumeration, hotplug, descriptor/timeout/STALL faults and refusal; WHPX, one VM at a time.

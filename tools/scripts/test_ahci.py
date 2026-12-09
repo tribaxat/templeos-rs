@@ -35,7 +35,14 @@ Free(b);
 '''
 
 
-def boot(img, test=None, admitted=True, fault=None):
+# The first flush of a write meets the `flush` fault; reads afterwards fail too.
+FLUSH = '''try { FileWrite("C:/Flush.TXT","x",1); "write ok\\n"; }
+catch { "write throws %X\\n",Fs->except_ch; Fs->catch_except=TRUE; }
+'''
+
+
+def boot(img, test=None, admitted=True, fault=None, model=None):
+    # model: an ide-hd model other than QEMU's default "QEMU HARDDISK" (no spaces: args split).
     for key in ('KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT'):
         os.environ.pop(key, None)
     if admitted:
@@ -46,7 +53,8 @@ def boot(img, test=None, admitted=True, fault=None):
     os.environ['TOS_QEMU_ARGS'] = (
         '-accel whpx -device ich9-ahci,id=ahci '
         f'-drive file={image},format=raw,if=none,id=ahcidisk,cache=writeback '
-        '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on')
+        '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on'
+        + (f',model={model}' if model else ''))
     path = None
     if test:
         path = OUT / 'Test.HC'
@@ -77,7 +85,7 @@ def main():
         log = boot(image, write + LARGE)
         need(log, 'ahci: admitted QEMU', 'ahci: 1 of 2 partitions mounted',
              'fixture=P7 NVMe fixture: read from partition 2', 'written',
-             'past end throws 767244', 'large=1', '=== end')
+             'past end throws 767244', 'large=1', 'ahci: FLUSH CACHE EXT completed', '=== end')
         if not fixture.check(str(image), TEXT):
             raise AssertionError('host fixture verification')
         log = boot(image, test_nvme.READ.replace(test_nvme.TEXT, TEXT) + VERIFY_LARGE)
@@ -95,6 +103,11 @@ def main():
         with blank.open('wb') as f:
             f.truncate(16 * 1024 * 1024)
         need(boot(blank), 'ahci: no drives', 'prompt')
+        # A disk that is not QEMU's is refused after IDENTIFY, before mounting or writing.
+        before = hashlib.sha256(image.read_bytes()).hexdigest()
+        need(boot(image, model='OTHERDISK'),
+             'ahci: offline reason=IDENTIFY model is not QEMU HARDDISK', 'prompt')
+        assert hashlib.sha256(image.read_bytes()).hexdigest() == before
     if which in ('all', 'faults'):
         for fault, reason in [('timeout', 'timeout'), ('frozen', 'frozen clock'),
                               ('status', 'device/transport error'), ('short', 'short transfer'),
@@ -103,6 +116,10 @@ def main():
             need(log, f'ahci: fault {fault} armed', f'ahci: injecting fault {fault}',
                  'first throws ' + test_nvme.BLKDEV, 'second throws ' + test_nvme.BLKDEV,
                  'ahci: offline reason=' + reason, 'DMA pages retained/quarantined', '=== end')
+        log = boot(image, FLUSH + test_nvme.TWICE, fault='flush')
+        need(log, 'ahci: fault flush armed', 'ahci: injecting fault flush',
+             'write throws ' + test_nvme.BLKDEV, 'ahci: offline reason=device/transport error',
+             'first throws ' + test_nvme.BLKDEV, 'second throws ' + test_nvme.BLKDEV, '=== end')
     print('ahci runs ok', flush=True)
 
 

@@ -318,14 +318,20 @@ pub fn identify_command(table: u64, buffer: Region, address64: bool) -> Result<C
 }
 
 /// ATA IDENTIFY words (ATA8 / EDK2 IndustryStandard/Atapi.h). This first
-/// compatibility driver requires DMA, LBA48, FLUSH CACHE EXT and 512-byte sectors.
+/// compatibility driver requires DMA, LBA48, FLUSH CACHE EXT and 512-byte sectors,
+/// both supported (word 83) and enabled (word 86). Word 255 carries a checksum only
+/// when its low byte is the A5h signature; then all 512 bytes must sum to zero.
 pub fn identify(bytes: &[u8]) -> Result<blk::Dev, Error> {
     let b = bytes.get(..512).ok_or(Error::Invalid)?;
     let word = |i: usize| u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]);
+    if b[510] == 0xa5 && b.iter().fold(0u8, |s, x| s.wrapping_add(*x)) != 0 {
+        return Err(Error::Invalid);
+    }
     if word(0) & 0x8000 != 0
         || word(49) & 0x300 != 0x300
         || word(83) & 0xc000 != 0x4000
         || word(83) & 0x2400 != 0x2400
+        || word(86) & 0x2400 != 0x2400
     {
         return Err(Error::Unsupported);
     }
@@ -344,6 +350,18 @@ pub fn identify(bytes: &[u8]) -> Result<blk::Dev, Error> {
         blocks,
         read_only: false,
     })
+}
+
+/// IDENTIFY model number, words 27-46: ATA strings hold the first character of
+/// each pair in the high byte of its word.
+pub fn identify_model(bytes: &[u8]) -> Option<[u8; 40]> {
+    let b = bytes.get(54..94)?;
+    let mut m = [0; 40];
+    for (i, pair) in b.chunks_exact(2).enumerate() {
+        m[i * 2] = pair[1];
+        m[i * 2 + 1] = pair[0];
+    }
+    Some(m)
 }
 
 /// Build one command (at most 65536 sectors), or None for a checked zero-count request.
@@ -785,17 +803,21 @@ mod tests {
         };
         set(&mut b, 49, 0x300);
         set(&mut b, 83, 0x6400);
+        set(&mut b, 86, 0x2400);
         set(&mut b, 100, 4096);
         assert_eq!(identify(&b).unwrap().blocks, 4096);
         for len in [0, 1, 511] {
             assert_eq!(identify(&b[..len]), Err(Error::Invalid));
         }
+        // Supported but not enabled: 48-bit (word 86 bit 10), FLUSH CACHE EXT (bit 13).
         for (word, value) in [
             (0, 0x8000),
             (49, 0),
             (83, 0x2400),
             (83, 0x4400),
             (83, 0x6000),
+            (86, 0x2000),
+            (86, 0x0400),
             (100, 0),
             (103, 1),
         ] {
@@ -808,6 +830,26 @@ mod tests {
         assert_eq!(identify(&b), Err(Error::Unsupported));
         set(&mut b, 117, 256);
         assert!(identify(&b).is_ok());
+        // Word 255: A5h signature with a checksum making the 512 bytes sum to zero.
+        let sum = b[..510].iter().fold(0u8, |s, x| s.wrapping_add(*x));
+        set(
+            &mut b,
+            255,
+            u16::from_le_bytes([0xa5, 0u8.wrapping_sub(sum.wrapping_add(0xa5))]),
+        );
+        assert!(identify(&b).is_ok());
+        b[511] = b[511].wrapping_add(1);
+        assert_eq!(identify(&b), Err(Error::Invalid));
+        b[510] = 0; // no signature: no checksum to verify
+        assert!(identify(&b).is_ok());
+        // Model words 27-46, high byte first: "QEMU HARDDISK" padded with spaces.
+        let mut text = *b"QEMU HARDDISK                           ";
+        for pair in text.chunks_exact_mut(2) {
+            pair.swap(0, 1);
+        }
+        b[54..94].copy_from_slice(&text);
+        assert!(identify_model(&b).unwrap().starts_with(b"QEMU HARDDISK "));
+        assert_eq!(identify_model(&b[..93]), None);
         // The all-ones address itself cannot be issued, even with oversized geometry.
         assert!(build(Operation::Read, LBA_LIMIT, 1, &[region]).is_err());
     }
