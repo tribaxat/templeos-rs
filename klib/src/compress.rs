@@ -8,7 +8,7 @@
 //! every size in its header and every code is checked, and bad data is `Throw::Compress`.
 use crate::dsk::Throw;
 use crate::hc::{ARC_BITS_MAX, CHeapCtrl, CT_7_BIT, CT_8_BIT, CT_NONE};
-use crate::mem::malloc;
+use crate::mem::log::malloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -233,7 +233,7 @@ pub unsafe fn expand_buf(arc: &[u8], hc: *mut CHeapCtrl) -> Result<(*mut u8, i64
         }
         res.write_bytes(0, size + 1);
         if let Err(e) = expand(arc, kind, core::slice::from_raw_parts_mut(res, size)) {
-            crate::mem::free(res);
+            crate::mem::log::free(res);
             return Err(e);
         }
         Ok((res, size as i64))

@@ -3,13 +3,16 @@
 //!
 //! The original disables interrupts while a pool or heap is locked. This module does not
 //! touch the interrupt flag, so it runs on the host; the kernel wraps each call.
-//! Left out: the heap-debug lists (`_CFG_HEAP_DBG`, off in the original build), the heap
-//! log hook that Adam installs, and the debug fill of `sys_heap_init_flag`.
+//! Left out: the heap-debug lists (`_CFG_HEAP_DBG`, off in the original build) and the debug
+//! fill of `sys_heap_init_flag`. The heap log hook that Adam installs is the kernel's: it
+//! calls it for its own `MAlloc` and `Free`, and [`log`] queues klib's blocks for it.
 use crate::hc::*;
 use crate::que::{lbtr, lbts, que_init, que_ins, que_rem};
 use core::mem::{offset_of, size_of};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
+
+pub mod log;
 
 const PAG_BITS: i64 = MEM_PAG_BITS;
 const BLK: i64 = size_of::<CMemBlk>() as i64;
@@ -270,6 +273,9 @@ pub unsafe fn heap_ctrl_del(hc: *mut CHeapCtrl) {
     if hc.is_null() {
         return;
     }
+    if log::pending() {
+        log::purge(hc);
+    }
     // SAFETY: guaranteed by the caller.
     unsafe {
         lock(&raw mut (*hc).locked_flags);
@@ -423,6 +429,9 @@ unsafe fn used(addr: *mut u8) -> *mut CMemUsed {
 pub unsafe fn free(addr: *mut u8) -> bool {
     if addr.is_null() {
         return true;
+    }
+    if log::pending() {
+        log::forget(addr);
     }
     // SAFETY: guaranteed by the caller.
     unsafe {

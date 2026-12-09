@@ -7,7 +7,7 @@
 //! and the colour strings of KDefine.HC, which belong to the graphics code.
 use crate::cstr;
 use crate::hc::*;
-use crate::mem::{calloc, free, malloc, str_new};
+use crate::mem::log::{calloc, free, malloc, str_new};
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::ptr::null_mut;

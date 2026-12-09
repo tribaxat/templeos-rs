@@ -145,11 +145,11 @@ pub fn QueVectU8Get(v: *mut CQueVectU8, mut idx: i64) -> i64 {
 
 pub fn FifoU8New(size: i64, mem_task: *mut CTask) -> *mut CFifoU8 {
     let hc = heap(mem_task);
-    mem::must(without_interrupts(|| unsafe { fifo_u8::new(size, hc) }))
+    mem::must(mem::logged(|| unsafe { fifo_u8::new(size, hc) }))
 }
 
 pub fn FifoU8Del(f: *mut CFifoU8) {
-    without_interrupts(|| unsafe { fifo_u8::del(f) })
+    mem::logged(|| unsafe { fifo_u8::del(f) })
 }
 
 pub fn FifoU8Ins(f: *mut CFifoU8, b: u8) -> bool {
@@ -188,11 +188,11 @@ pub fn FifoU8Cnt(f: *mut CFifoU8) -> i64 {
 
 pub fn FifoI64New(size: i64, mem_task: *mut CTask) -> *mut CFifoI64 {
     let hc = heap(mem_task);
-    mem::must(without_interrupts(|| unsafe { fifo_i64::new(size, hc) }))
+    mem::must(mem::logged(|| unsafe { fifo_i64::new(size, hc) }))
 }
 
 pub fn FifoI64Del(f: *mut CFifoI64) {
-    without_interrupts(|| unsafe { fifo_i64::del(f) })
+    mem::logged(|| unsafe { fifo_i64::del(f) })
 }
 
 pub fn FifoI64Ins(f: *mut CFifoI64, q: i64) -> bool {
@@ -254,7 +254,7 @@ pub fn HashAdd(tmph: *mut CHash, table: *mut CHashTable) {
 }
 
 pub fn HashRemDel(tmph: *mut CHash, table: *mut CHashTable, instance: i64) -> bool {
-    without_interrupts(|| unsafe { klib::hash::hash_rem_del(tmph, table, instance) })
+    mem::logged(|| unsafe { klib::hash::hash_rem_del(tmph, table, instance) })
 }
 
 pub fn HashTypeNum(tmph: *mut CHash) -> i64 {
@@ -267,22 +267,22 @@ pub fn HashVal(tmph: *mut CHash) -> i64 {
 
 pub fn HashTableNew(size: i64, mem_task: *mut CTask) -> *mut CHashTable {
     let hc = heap(mem_task);
-    mem::must(without_interrupts(|| unsafe {
+    mem::must(mem::logged(|| unsafe {
         klib::hash::hash_table_new(size, hc)
     }))
 }
 
 pub fn HashDel(tmph: *mut CHashSrcSym) {
-    without_interrupts(|| unsafe { klib::hash::hash_del(tmph.cast()) })
+    mem::logged(|| unsafe { klib::hash::hash_del(tmph.cast()) })
 }
 
 pub fn HashTableDel(table: *mut CHashTable) {
     crate::hc::table_gone(table);
-    without_interrupts(|| unsafe { klib::hash::hash_table_del(table) })
+    mem::logged(|| unsafe { klib::hash::hash_table_del(table) })
 }
 
 pub fn HashTablePurge(table: *mut CHashTable) -> i64 {
-    without_interrupts(|| unsafe { klib::hash::hash_table_purge(table) })
+    mem::logged(|| unsafe { klib::hash::hash_table_purge(table) })
 }
 
 pub fn HashGenericAdd(
@@ -296,7 +296,7 @@ pub fn HashGenericAdd(
     let task = if task.is_null() { cpu::fs() } else { task };
     // SAFETY: a live task.
     let (table, hc) = unsafe { ((*task).hash_table, (*task).data_heap) };
-    mem::must(without_interrupts(|| unsafe {
+    mem::must(mem::logged(|| unsafe {
         klib::hash::hash_generic_add(s(name), r#type, [val, u8_, u16_], table, hc)
     }))
 }
@@ -320,7 +320,7 @@ pub fn FramePtrSet(name: *mut u8, val: i64, task: *mut CTask) -> i64 {
 }
 
 pub fn FramePtrDel(name: *mut u8, task: *mut CTask) -> i64 {
-    without_interrupts(|| unsafe { klib::hash::frame_ptr_del(s(name), table_of(task)) })
+    mem::logged(|| unsafe { klib::hash::frame_ptr_del(s(name), table_of(task)) })
 }
 
 // Maths (KMathA.HC, KMathB.HC, KUtils.HC)
@@ -686,7 +686,7 @@ fn fs_heap() -> (*mut CHashTable, *mut CHeapCtrl) {
 pub fn DefineLoad(dname: *mut u8, st: *mut u8) -> *mut CHashDefineStr {
     let (table, hc) = fs_heap();
     crate::hc::define(s(dname), s(st));
-    mem::must(without_interrupts(|| unsafe {
+    mem::must(mem::logged(|| unsafe {
         klib::hash::define_load(s(dname), s(st), 0, table, hc)
     }))
 }
@@ -695,7 +695,7 @@ pub fn DefineLstLoad(dname: *mut u8, lst: *mut u8) -> *mut CHashDefineStr {
     let (table, hc) = fs_heap();
     let l = super::lst(lst);
     crate::hc::define(s(dname), l);
-    mem::must(without_interrupts(|| unsafe {
+    mem::must(mem::logged(|| unsafe {
         klib::hash::define_lst_load(s(dname), l, 0, table, hc)
     }))
 }
