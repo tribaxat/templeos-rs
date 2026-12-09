@@ -29,7 +29,26 @@ pub fn cx() -> Ctx {
         blkdev: &raw mut BLKDEV,
         now,
         bounds: &raw mut BOUNDS,
-        hw: Some(crate::nvme::io),
+        hw: Some(hardware_io),
+    }
+}
+
+/// # Safety
+/// Same CPU0/interrupt-off and buffer contract as dsk::Hw.
+unsafe fn hardware_io(
+    bd: *mut CBlkDev,
+    op: dsk::Op,
+    blk: i64,
+    cnt: i64,
+    buf: *mut u8,
+) -> Result<(), Throw> {
+    // SAFETY: forwarded unchanged from the serialized dsk dispatch.
+    unsafe {
+        if crate::ahci::owns(bd) {
+            crate::ahci::io(bd, op, blk, cnt, buf)
+        } else {
+            crate::nvme::io(bd, op, blk, cnt, buf)
+        }
     }
 }
 

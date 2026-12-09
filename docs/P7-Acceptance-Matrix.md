@@ -35,7 +35,7 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 | Item | Content |
 |---|---|
 | Issue | [#24](https://github.com/AMisljenovic/templeos-rs/issues/24), shared with #23, #25, #27 |
-| Criteria | From [P7-DMA-Integration.md](P7-DMA-Integration.md): pinned, 4 KiB aligned, physically contiguous DMA memory, allocated fallibly and checked against the controller's address width; at most 1 MiB pinned per the shared budget (AHCI 72 and xHCI 112 pages proposed, HDA unassigned); defined publication and consumption order; quarantine on an unproven stop. No controller is touched before an accepted admission route. |
+| Criteria | From [P7-DMA-Integration.md](P7-DMA-Integration.md): pinned, 4 KiB aligned, physically contiguous DMA memory, allocated fallibly and checked against the controller's address width; at most 1 MiB pinned per the shared budget (AHCI 33 and xHCI 112 pages, HDA unassigned); defined publication and consumption order; quarantine on an unproven stop. No controller is touched before an accepted admission route. |
 | Proof | Host: `cargo test -p klib` (`klib::dma` tests of PR #111, among them `carve_exact_and_bounds` and `carve_refuses_overlaps`). Kernel: the NVMe "No admission route" oracle below, then the compatibility gates. |
 | QEMU devices | `-device nvme,...` as in M4 for the refusal oracle. |
 | Evidence | Serial line `nvme: refused, firmware quiescence unproven bdf=..` with no claim, BAR probe or MMIO after it. |
@@ -69,10 +69,10 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 |---|---|
 | Issue | [#23](https://github.com/AMisljenovic/templeos-rs/issues/23) |
 | Criteria | "Discover and initialize an emulated AHCI controller"; "Bound commands, DMA buffers, transfer sizes and waits; expose read/write/flush and failures"; "Read/write/flush a disposable disk image and verify contents after reboot". |
-| Proof | Proposed: the AHCI variant of the P7-Block-Readiness.md fixture, with the same two-boot oracle as M3 (write a pattern to a reserved test partition, flush, power off; host check; second boot reads it back). No runner wrapper exists; the same `TOS_QEMU_ARGS` route as M4 is the likely one. |
-| QEMU devices | `-device ich9-ahci,id=ahci1 -drive if=none,id=sata0,format=raw,cache=writeback,file=<run>/disk.img -device ide-hd,bus=ahci1.0,drive=sata0,logical_block_size=512,write-cache=on`. On `q35` the built-in AHCI controller has no disk; the driver must skip it. |
-| Evidence | As M3 and M4: serial discovery and flush lines (names not yet defined), host image comparison, `run.json` of both boots. |
-| Status | Merged: host command and polling model (#75, [P7-AHCI-Host.md](P7-AHCI-Host.md)); finding F2 (final LBA bound `2^48-2`) is still open there. Not started: kernel driver. The AHCI DMA budget (72 pages) is proposed, not agreed. |
+| Proof | `py -I tools/scripts/test_ahci.py`: the NVMe GPT/RedSea fixture on QEMU's `ich9-ahci`, with the two-boot oracle of M3 (write and flush, host check of the text and of every byte outside the partition, second QEMU process reads it back), a 300 KiB request split over 128 KiB bounce transfers, default-build refusal, corrupt and blank images, and five injected faults. |
+| QEMU devices | `-M pc -device ich9-ahci,id=ahci -drive file=<img>,format=raw,if=none,id=ahcidisk,cache=writeback -device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on`. The driver takes the first controller with a SATA disk. On `q35` the built-in controller carries the runner's ESP, so a `KERNEL_AHCI=qemu` boot on `q35` would choose it (reads only, no GPT) and not the fixture; the acceptance uses `pc`. |
+| Evidence | Serial lines `ahci: admitted QEMU`, `ahci: SATA port=...`, `ahci: 1 of 2 partitions mounted`, `ahci: offline reason=...`; host image comparison; `run.json` of every boot. Run IDs are in the PR. |
+| Status | Implemented: command model (`klib::ahci`) and QEMU-only driver (`kernel::ahci`), [P7-AHCI-Host.md](P7-AHCI-Host.md). F2 is resolved (final LBA `2^48-2`). DMA budget 33 pages. Hardware admission stays open (G4). |
 
 ### M6 xHCI and USB enumeration
 
@@ -163,7 +163,7 @@ These run on the integrated `main` after the last driver merges, with no extra d
 - **G2 Image generators and checkers.** `mkgpt.py`, `mknvme_fixture.py` and an independent FAT readback checker do not exist. Each must be independent of the Rust code it checks.
 - **G3 Guest evidence.** No guest emits AD2 events yet ([AD2-Guest-Events.md](AD2-Guest-Events.md)); PR #95 is open for development lifecycle events. USB, HDA and NVMe oracles rely on serial lines whose names are still proposals.
 - **G4 Admission.** No route for taking a controller over from firmware is accepted (P7-DMA-Integration.md, "Admission"). Until one is, NVMe refuses every controller, and AHCI, xHCI and HDA have the same open question.
-- **G5 Shared budgets and service.** The 1 MiB DMA split (AHCI 72, xHCI 112 pages proposed, HDA unassigned), the frozen-clock watchdog threshold and the CPU0 service call are not agreed.
+- **G5 Shared budgets and service.** The 1 MiB DMA split (AHCI 33, xHCI 112 pages, HDA unassigned), the frozen-clock watchdog threshold and the CPU0 service call are not agreed.
 - **G6 Input injection.** HMP `sendkey` reaches `usb-kbd` only when no i8042 exists; the mouse oracle and a `DBG_KEYS` entry point that does not run all of `test_kernel.py` are unspecified.
 - **G7 Untestable in QEMU.** A controller without a volatile write cache, the triple-fault and PCI-configuration reset paths, physical No Snoop and real firmware takeover. These move to phase 8 ([#31](https://github.com/AMisljenovic/templeos-rs/issues/31)) or stay documented limitations.
 - **G8 4096-byte sectors.** A 4096-byte namespace is enumerated but gets no compatibility drive (`Unsupported`, block contract). The device and limitation matrix must say so.

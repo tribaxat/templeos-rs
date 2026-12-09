@@ -77,6 +77,7 @@ pub fn BlkDevDel(bd: *mut CBlkDev) {
     let r = without_interrupts(|| unsafe { dsk::blk_dev_del(&cx(), bd) });
     // Even after a failure: `blk_dev_del` deletes the drives and bounds before it can fail.
     crate::nvme::forget(bd);
+    crate::ahci::forget(bd);
     t(r);
 }
 
