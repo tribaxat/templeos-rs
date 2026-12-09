@@ -301,9 +301,18 @@ mod tests {
         let cases: [(Edit, &str); 5] = [
             (|f| put(f, 56, 17, 2), "bad program header table"),
             (|f| f.copy_within(120..176, 64), "two PT_DYNAMIC"),
-            (|f| put(f, DYN + 8, 2 * LEN as u64, 8), "relocation table not in a PT_LOAD's file data"),
-            (|f| put(f, DYN + 24, 25, 8), "DT_RELA, DT_RELASZ and DT_RELAENT 24 are required together"),
-            (|f| put(f, 64 + 48, 24, 8), "segment alignment over 4096 or not a power of two"),
+            (
+                |f| put(f, DYN + 8, 2 * LEN as u64, 8),
+                "relocation table not in a PT_LOAD's file data",
+            ),
+            (
+                |f| put(f, DYN + 24, 25, 8),
+                "DT_RELA, DT_RELASZ and DT_RELAENT 24 are required together",
+            ),
+            (
+                |f| put(f, 64 + 48, 24, 8),
+                "segment alignment over 4096 or not a power of two",
+            ),
         ];
         for (edit, want) in cases {
             let mut f = good();

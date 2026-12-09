@@ -507,10 +507,10 @@ extern "sysv64" fn adam() -> ! {
         }
     }
     // SAFETY: written before the first task ran.
-    let test = unsafe { (&raw const TEST).read() }.is_some();
+    let has_test = unsafe { (&raw const TEST).read() }.is_some();
     if ad5::enabled() {
         spawn(ad5::run, 0, b"AD5");
-    } else if test {
+    } else if has_test {
         spawn(test, 0, b"Test");
     } else {
         start_os();
