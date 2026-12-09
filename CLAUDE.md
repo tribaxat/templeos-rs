@@ -163,6 +163,13 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 - HolyC sources hold control bytes (0x1F shifted spaces, DolDoc markers) that `cat` hides; inspect them with `xxd` or `od -c` when text looks garbled.
 - Regenerate `klib/src/hc.rs` and `kernel/src/exports.rs` only with `sh tools/scripts/gen.sh`: redirecting the generator straight onto a file the build needs empties it.
 
+### Code search
+
+- The user chose CodeGraph for this project on 2026-12-09, for Claude and Codex alike. Each checkout and worktree keeps its own index in `.codegraph/`, which `.git/info/exclude` keeps out of git for every worktree.
+- In a checkout or worktree without `.codegraph/`, run `codegraph init .` once before searching Rust or Python code (about 15 seconds). After a pull or rebase, run `codegraph sync .`.
+- Then use `codegraph_explore` (MCP) or `codegraph explore "<symbols or question>"` before grep for "where is X" and "who calls X" questions.
+- CodeGraph indexes Rust and Python only. It does not read HolyC, so the original source in `extracted/TempleOS/` is still searched with grep or the `Explore` agent.
+
 ### Git and shipping
 
 - Never work on `main`. Fetch, then branch from `origin/main`. Rebase on `origin/main` before the PR; the member lists of `Cargo.toml` and `Cargo.lock` conflict when branches add crates.
