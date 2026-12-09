@@ -90,10 +90,64 @@ All 171 entries ran on main `7867e7e` on 2026-12-08, under WHPX with 1024 MiB, o
 
 Four entries that ran logged throws. GlblVars threw `Compiler`, the same rejection as 5.03, so it is not a pass. StkGrow and Prof threw `OutMem`. Exceptions threw `Point1` and `Point3`, which the test catches and continues after. ATARep printed the I42 text and returned 0, ProfRep printed data, and HeapLogSizeRep printed "HeapLog Not Active".
 
-A supplemental run (`20261208-211404-38308-0`) ran the 16 unreached entries on a fresh desktop; all 16 ran. ToTheFront logged throws `PhaseOvr` and `ExitGame`, not yet classified against its source. On MorseCode the reference screen shows an `Except:` line where the port logs no throw; this is unresolved. AsmAndC2's `LIST` output is not compared yet.
+A supplemental run (`20261208-211404-38308-0`) ran the 16 unreached entries on a fresh desktop; all 16 ran. ToTheFront and MorseCode are classified in the f0ad025 section below, and AsmAndC2's `LIST` output now matches 5.03.
 
 The screens were reviewed by eye for chunks 0 to 2, two sheets of chunk 3, the key screens of chunk 5 and two sheets of the supplemental run. The rest of chunks 3 to 6 and of the supplemental run have not been viewed. The port runs about 4.5 times faster than the reference, so many of its screens fall after the program has ended.
 
 Prof's `OutMem` and HeapLog's empty report have since been fixed on the branch for #13: a NULL heap pool now means the code pool, and `MAlloc` and `Free` call HeapLog's hooks ([Phase-5-Remaining.md](Phase-5-Remaining.md)). The suite has not been rerun with that change. The logs, tables and screens of this run are kept locally, outside git.
 
 PCIRep, ATARep, strict-I31 diagnostics including Titanium Graphics and StkGrow OutMem, complete visual/conditional-body coverage, AsmAndC2 LIST output and the original GlblVars compile-error disposition remain phase-closure matters. Announcing all 171 IDs across different dated runs is not integrated full-suite acceptance.
+
+## Full suite on f0ad025
+
+All 171 entries ran in one pass on `f0ad025`, the head of PR #164 that main `288036a` merged. The run used WHPX with 1024 MiB, one core, `KERNEL_TRACE` and the stock budgets, from 23:34:11 to 23:46:12 UTC on 2026-12-08. Every chunk ran all of its entries: chunks 0 to 4 had 26 each, chunk 5 had 40, and chunk 6 had Titanium.
+
+| Outcome | Entries |
+|---|---|
+| Ran | 165, BattleLines and Titanium among them |
+| Skipped on one core | 6: MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep |
+
+Five entries logged throws, all of them classified against the source:
+
+| Entry | Throw | Classification |
+|---|---|---|
+| GlblVars | `Compiler` | 5.03 rejects the file the same way, so it is not a pass |
+| Exceptions | `Point1`, `Point3` | The test catches them |
+| ToTheFront | `PhaseOvr`, `ExitGame` | The game throws them from `CharDo` and its AIs, and `PhaseDo` catches them (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`) |
+| MorseCode | an unnamed `throw;` | The program's exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`); 5.03 shows the same as `Except:` |
+
+StkGrow and Prof threw nothing. HeapLogSizeRep listed rows. The logs, result table and screens are kept locally in `target/issue13-full-f0ad025/`, outside git.
+
+The screens of this run were compared by eye beside the retained reference shots, 238 pairs on side-by-side sheets. The chunk-0 entries from BigGuns on and chunks 3 to 6 were reviewed in full; chunks 0 to 2 had been reviewed on 7867e7e. Every difference falls into one of four classes, and none points to a failure:
+
+- **Timing.** The port reaches each closing point sooner, so a shot often shows the next test's banner or the terminal after the program ended. Where both shots catch the program, they show the same output, for example ToTheFront's map, XCaliber, CtrlR1's sprite, MiniCompiler, the listing reports, WordSearch and BuzzFizz.
+- **Home drive.** The port's home drive is `B:/Home`, the RAM disk; the reference's is `C:/Home`.
+- **Harness text.** A few port shots (TreeCheckers, DivByHand, HeapLogSizeRep, CPURep) catch the frame buffer showing the runner's own `suite` and `shot` lines in raw text, before the window manager redraws. On 5.03 those lines go to the debug port, not the screen.
+- **Titanium.** The reference keeps no Titanium shots; decision I31 lets it stall.
+
+## Full suite on c951df2
+
+On `c951df2`, main `288036a` with PR #166, all 171 entries ran in one pass from 00:28:17 to 00:40:13 UTC on 2026-12-09 (runs `20261209-012817-25912-0` to `20261209-013941-25912-0`). The run used WHPX with 1024 MiB, one core, `KERNEL_TRACE` and the stock budgets. 165 ran and 6 were skipped on one core, as on `f0ad025`.
+
+The runner then counted unnamed throws, which it had dropped before. Eight entries logged throws:
+
+| Entry | Throw | Classification |
+|---|---|---|
+| ToTheFront | `PhaseOvr`, `ExitGame` | Caught in `PhaseDo` |
+| Strut | unnamed, twice | `<ESC>` throws inside its `try`, and its catch throws again (`Apps/Strut/Strut.HC:385-409`); 5.03 the same |
+| MorseCode | unnamed | Its exit on `<SHIFT-ESC>`; 5.03 shows `Except:` |
+| Exceptions | `Point1`, `Point3` | The test catches them |
+| Hanoi | unnamed | The suite's key makes `MySleep` throw, and Hanoi catches it (`Demo/Graphics/Hanoi.HC:77-80,142-148`); 5.03 the same |
+| WebLog | unnamed | A bare `throw` in `WebLogRep.HC`, caught inside the program; 5.03 the same |
+| GlblVars | `Compiler` | 5.03 rejects the file the same way |
+| StkGrow | `OutMem` | Not met; see below |
+
+The 5.03 counts come from a probe that ran the suite's own `DoStrut`, Hanoi `TSFileChar` and `DoWebLog` and read the `Except:` lines that 5.03's `throw` writes to Adam's document (`Kernel/KExcept.HC:95`).
+
+StkGrow passed on `f0ad025` but throws `OutMem` on merged main, in chunk 5 alone too, while the demo alone passes.
+
+- With the suite's RAM disk image, the largest free run of the code pool is 610,376 KB.
+- StkGrow's grows needed about 576 MB:
+  - three 64 MiB blocks for the first recursion, at 88 bytes per level;
+  - a 128 MiB block and a 256 MiB block for the exact grows, each one bucket larger than on 5.03 because the 4 KiB alignment of decision I37 costs more than the demo's 872 bytes of slack.
+- The repair restores the original's `argpop` convention (decision I35): 32 bytes per level and about 448 MB in all.

@@ -123,8 +123,9 @@ I64 Rec0(I64 n)
   if (n) return 1+CallStkGrow(0x100,0x100000,&Rec0,n-1);
   return 0;
 }
-I64 grow0_size=Fs->stk->stk_size;
-"grow0:%d %d\n",Rec0(100000),Fs->stk->stk_size==grow0_size;
+//Arguments are evaluated right to left, so the result comes first, in its own statement.
+I64 grow0_size=Fs->stk->stk_size,grow0_n=Rec0(100000);
+"grow0:%d %d\n",grow0_n,Fs->stk->stk_size==grow0_size;
 I64 R3(I64 n,I64 lo,I64 hi)
 {
   if (lo<=n<hi) return 1+R3(n-1,lo,hi);
@@ -164,6 +165,56 @@ SgAbi;
 //bytes for this request on 5.03 (KTask.HC:104).
 I64 SgSpan(I64 n) {return n+(Fs->stk->stk_size>=33555392);}
 "stkspan:%d\n",CallStkGrow(0x1000800,0x1000800,&SgSpan,0);
+//UEFI port: an exception that compiler output throws (here a key device's PutS while LIST
+//prints) reaches the caller of Cmp and ExeFile once, and they leak nothing they own.
+I64 ko_armed=0;
+Bool KoPutS(U8 *) {if (ko_armed) {ko_armed=0;throw('KeyOut');} return FALSE;}
+CKeyDevEntry *ko_dev=KeyDevAdd(NULL,&KoPutS,0x10000000);
+U8 *ko_src="asm {LIST NOP}\n";
+FileWrite("KoLst.HC",ko_src,StrLen(ko_src));
+I64 KoRun(I64 n)
+{
+  I64 i,caught=0;
+  for (i=0;i<n;i++) {
+    ko_armed=1;
+    try Cmp("KoLst.HC");
+    catch {caught+=Fs->except_ch=='KeyOut';Fs->catch_except=TRUE;}
+    ko_armed=1;
+    try ExeFile("KoLst.HC");
+    catch {caught+=Fs->except_ch=='KeyOut';Fs->catch_except=TRUE;}
+    ko_armed=1;
+    try ExeFile("KoLst.HC",CCF_JUST_LOAD);
+    catch {caught+=Fs->except_ch=='KeyOut';Fs->catch_except=TRUE;}
+  }
+  ko_armed=0;
+  return caught;
+}
+I64 KoUsed() {return adam_task->data_heap->used_u8s+adam_task->code_heap->used_u8s;}
+I64 KoLeak()
+{
+  I64 before,caught;
+  KoRun(1);
+  before=KoUsed;
+  caught=KoRun(10);
+  return caught*1000+(KoUsed-before);
+}
+"keyout:%d\n",KoLeak;
+//ExeCmdLine passes the output's exception on as it is: KeyOut, not Compiler, no error count.
+I64 KoCmd()
+{
+  CCmpCtrl *cc=CmpCtrlNew(StrNew("asm {LIST NOP}\n"));
+  I64 ch=0,errs;
+  ko_armed=1;
+  try {Lex(cc);ExeCmdLine(cc);}
+  catch {ch=Fs->except_ch;Fs->catch_except=TRUE;}
+  ko_armed=0;
+  errs=cc->error_cnt;
+  CmpCtrlDel(cc);
+  return (ch=='KeyOut')*10+errs;
+}
+"kocmd:%d\n",KoCmd;
+QueRem(ko_dev);
+Free(ko_dev);
 "silent:%d ",IsSilent;
 Bool old_s=Silent(ON);
 "hidden";

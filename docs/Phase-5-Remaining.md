@@ -4,9 +4,29 @@ Phase 5 is not finished. Steps G1 to G7 of [Track-G-Tools.md](Track-G-Tools.md) 
 
 ## 1. Rerun the suite (G8)
 
-The last full run of `py -I tools/scripts/test_kernel_suite.py` used main `7867e7e` on 2026-12-08, under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, before the allocator fixes below. Of 171 entries, 148 ran, 6 were skipped on one core, BattleLines stalled after `throw Compiler` on `Exit;` (behaviour that 5.03 also shows at times), and the 16 entries from BigGuns on were not reached. A supplemental run of those 16 on a fresh desktop ran all of them. Four of the entries that ran logged throws: GlblVars (`Compiler`, the same rejection as 5.03, so not a pass), StkGrow and Prof (`OutMem`), and Exceptions (`Point1` and `Point3`, which the test catches). Details are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
+The last full run of `py -I tools/scripts/test_kernel_suite.py` used `c951df2`, main `288036a` with PR #166, from 00:28 to 00:40 UTC on 2026-12-09. It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
 
-Then work through what that run still reports, until every test runs or is skipped on one core, Titanium aside (decision I31), and look through its screens beside a `tos_suite.py` run. Pixel identity is not required; animation, timing and layout differences are classified, not chased.
+- All 171 entries ran or were skipped on one core: 165 ran, BattleLines and Titanium among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
+- Eight entries logged throws. Seven are the programs' own and are caught, or are the same on 5.03:
+  - GlblVars: `Compiler`, the same rejection as 5.03.
+  - Exceptions: `Point1` and `Point3`, which the test catches.
+  - ToTheFront: `PhaseOvr` and `ExitGame`, which `PhaseDo` catches (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`).
+  - Unnamed throws, the same counts as on 5.03, where a probe running the suite's own drivers read them from Adam's `Except:` lines:
+    - Strut, twice: `<ESC>` throws inside its `try`, and the catch throws again (`Apps/Strut/Strut.HC:385-409`).
+    - Hanoi: the suite's key makes `MySleep` throw, and Hanoi's `try` catches it (`Demo/Graphics/Hanoi.HC:77-80,142-148`).
+    - WebLog: a bare `throw` in `Demo/WebLogDemo/WebLogRep.HC`, caught inside the program.
+    - MorseCode: its exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`).
+- StkGrow threw `OutMem`. This is not met yet:
+  - The demo alone passes.
+  - With the suite's larger RAM disk image, the largest free run of the code pool is 596 MiB, and StkGrow needed about 576 MB of 64, 128 and 256 MiB blocks.
+  - An earlier run on `f0ad025`, before main took PR #165, passed StkGrow.
+  - The repair is the original's `argpop` convention (decision I35), which brings StkGrow's first recursion from 88 to 32 bytes per level and its total to about 448 MB.
+- AsmAndC2's `LIST` prints the listing that 5.03 prints (section 2).
+- Details are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
+
+The screens of the earlier `f0ad025` run were compared with the retained reference shots. Every difference is timing, the home drive's letter, the runner's own raw text, or Titanium, which has no reference shots. Pixel identity is not required (decision I31).
+
+Step 5.8 is accepted on #13 once StkGrow passes inside the full suite again.
 
 ## 2. Open problems and recent fixes
 
@@ -16,6 +36,7 @@ Then work through what that run still reports, until every test runs or is skipp
 - **PCIRep timeout fixed.** The kernel never initialised `dev.pci_head`, which the original does in `SysGlblsInit` (`Kernel/KMain.HC:58`). With the head zeroed, `PCILookUpDevs` skipped the scan (`Adam/DevInfo.HC:126`), and `PCIRep` walked the list from NULL, printing zero-valued rows until the suite's 1374-second budget ran out. `desk_init` now initialises the head. Under QEMU `-M pc`, the port lists the same six devices as 5.03, with the same classes and names. Only the `PCI Busses:` line differs: the reference reports 1, and the port reports 256 because it has no BIOS to give the count. The suite entries from PCIRep to TaskRep all run in one boot.
 - **ATARep no longer traps (#18).** The kernel exports `ATARep` (decision I42). It keeps the original's prompt, so the suite's `p` is read as the answer and the `Sleep(750)` after it runs. It then reports that ATA and ATAPI probing is not supported and that no ports were probed, and it gives the count of registered ATA and ATAPI block devices, which is 0. It returns 0 probe hits and clears the caller's list head. The screen therefore differs from the reference, which probes and lists the IDE devices of its machine: on 5.03 under QEMU `-M pc`, `ATARep(FALSE)` finds an ATA hard drive and an ATAPI CD and returns 2. On 2026-12-08 under WHPX, the three cases (no prompt, `s`, `p`) each returned 0 with the head cleared, and the suite entries PCIRep to TaskRep ran in one boot with ATARep among them. `test_kernel.py` passed all 15 cases, `test_kernel_ref.py` matched 52 facts and `test_kernel_diff.py` passed 45 programs. The full suite has not been rerun with this change.
 - **`<CTRL-ALT-d>` input fixed (#17).** The canonical WHPX trial showed no leading `d` on 5.03 and a leading `d` on the port. Before the `Dbg2` scan-code reset (`Kernel/KDbg.HC:551`), the port now finishes decoding buffered raw keys with their existing modifiers. The fixed port trial has no leading `d`. The fix was merged as PR #160 (main `7867e7e`) after the stock 15-case `test_kernel.py` gate passed and an independent recheck. Finding L17-1 is deferred as #161. [Evidence and limits](G8-Debugkey.md).
+- **AsmAndC2's `LIST` (#13).** The port's assembler ignored `LIST`. It now lists bytes, block offsets and source lines as 5.03 does (`Compiler/AsmLib.HC:1-175`, [04-Compiler.md](reverse-engineering/04-Compiler.md)). A block with `LIST` and `NOLIST` gives the same text on both machines, and `holyc/tests/asm.rs` checks it.
 - **StkGrow's `OutMem` (#13).** Two port differences caused it.
   - The port's `CallStkGrow` called the function from Rust frames, about 750 bytes per recursion level, where the original jumps to it (`Kernel/KTask.HC:117-127`, 32 bytes for the demo's `Recurse`). A HolyC-convention entry in `kernel/src/task.rs` now calls it directly, at 88 bytes per level.
   - Grown stacks were half the original's size, because the original's `stk_size` is the whole power-of-two block (`KTask.HC:104`). They now reach at least the original's span (decision I37).

@@ -6,9 +6,14 @@
 mod host;
 
 use std::path::Path;
+use std::sync::Mutex;
+
+/// The host back end has one output buffer and one stub page: one test at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
 
 #[test]
 fn differential() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(root) = host::root() else {
         eprintln!("skipped: extracted/TempleOS is missing; run tools/scripts/redsea_extract.py");
         return;
@@ -84,4 +89,75 @@ fn run_all(root: &Path) {
         failed.len(),
         names.len()
     );
+}
+
+/// `LIST` prints what it listed before an assembly error, as 5.03 does: for this line it
+/// printed `90 ` and then `Missing expression at "}"`.
+#[test]
+fn asm_list_before_error() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(root) = host::root() else { return };
+    let t = std::thread::Builder::new().stack_size(64 << 20);
+    t.spawn(move || {
+        let mut p = host::system(&root);
+        let (out, ended) = host::run(&mut p, "/LstErr.HC", b"asm { LIST NOP MOV RAX, }\n");
+        assert_eq!(String::from_utf8_lossy(&out), "90 ");
+        assert!(
+            ended.iter().any(|e| e.contains("Missing expression")),
+            "{ended:?}"
+        );
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+}
+
+/// Runs `src` with the next compiler output throwing `ch` (`Host::put`).
+fn with_put_throw(ch: u64, src: &'static [u8]) -> (String, Vec<String>) {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = host::root().expect("extracted/TempleOS");
+    let t = std::thread::Builder::new().stack_size(64 << 20);
+    t.spawn(move || {
+        let mut p = host::system(&root);
+        *host::PUT_THROW.lock().unwrap() = Some(ch);
+        let (out, ended) = host::run(&mut p, "/PutThrow.HC", src);
+        *host::PUT_THROW.lock().unwrap() = None;
+        (String::from_utf8_lossy(&out).into_owned(), ended)
+    })
+    .unwrap()
+    .join()
+    .unwrap()
+}
+
+/// An exception that `LIST` output throws ends the compile and reaches its owner once,
+/// a bare `throw;` (0) included.
+#[test]
+fn asm_list_output_throw() {
+    for ch in [0, 0x4B65794F7574] {
+        let (out, ended) = with_put_throw(ch, b"asm { LIST NOP NOP }\n\"next\n\";\n");
+        assert_eq!(out, "");
+        assert_eq!(ended, [format!("thrown {ch:#X}")]);
+    }
+}
+
+/// A service's output throw is thrown when the service returns, once: HolyC catches it and
+/// goes on, and nothing is thrown again. A bare `throw;` (0) included.
+#[test]
+fn service_output_throw_caught_once() {
+    let src = b"U0 F()\n{\n  try Print(\"x\");\n  catch {\"c %X\n\",Fs->except_ch;Fs->catch_except=TRUE;}\n}\nF;\n\"after\n\";\nF;\n";
+    for ch in [0, 0x4B65794F7574] {
+        let (out, ended) = with_put_throw(ch, src);
+        assert_eq!(out, format!("c {ch:X}\nafter\nx"));
+        assert!(ended.is_empty(), "{ended:?}");
+    }
+}
+
+/// `Define` of a missing name prints a message and throws `UndefDef`; when that message's
+/// output throws first, its exception is the one thrown.
+#[test]
+fn undefined_keeps_the_output_throw() {
+    let src = b"U0 F()\n{\n  try Define(\"NoSuchDefine\");\n  catch {\"c %X\n\",Fs->except_ch;Fs->catch_except=TRUE;}\n}\nF;\n";
+    let (out, ended) = with_put_throw(0x4B65794F7574, src);
+    assert_eq!(out, "c 4B65794F7574\n");
+    assert!(ended.is_empty(), "{ended:?}");
 }

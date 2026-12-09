@@ -15,6 +15,9 @@ pub struct Error {
     pub file: String,
     pub line: usize,
     pub msg: String,
+    /// An exception compiler output threw (`Host::put`), which ended the compilation. The
+    /// owner of the compilation throws it once its own buffers are dropped.
+    pub throw: Option<u64>,
 }
 
 pub type R<T> = Result<T, Error>;
@@ -262,6 +265,7 @@ impl<'a> Prs<'a> {
             file: String::from(file),
             line,
             msg,
+            throw: None,
         }
     }
 

@@ -80,6 +80,22 @@ pub struct Blk {
     /// References to labels of the function (`IEF_GOTO_LABEL`): position, size,
     /// relative or not, name.
     pub gotos: Vec<(usize, u8, bool, Vec<u8>)>,
+    /// What `LIST` printed: bytes, then the position and text of their lines.
+    pub lst: Vec<u8>,
+}
+
+/// The state of `LIST` (`CAOTCtrl.lst*`, Asm.HC:990, AsmLib.HC:1-175).
+#[derive(Default)]
+struct Lst {
+    on: bool,
+    col: usize,
+    file: Option<alloc::string::String>,
+    line: Option<usize>,
+    rip: usize,
+    /// Code bytes already listed or stored while the listing was off.
+    done: usize,
+    /// 4- and 8-byte fields stored since then, which print as one number.
+    words: Vec<(usize, usize)>,
 }
 
 /// A label or an `IMPORT` of the block (`CHashExport`); `val` is `None` while undefined.
@@ -176,6 +192,7 @@ pub struct Asm {
     unres: [Vec<Unres>; 2],
     org: bool,
     warn: Vec<&'static str>,
+    lst: Lst,
 }
 
 fn rex(cur: &mut Ins, reg: u8, bit: u8) {
@@ -196,6 +213,32 @@ impl Asm {
 
     fn rip(&self) -> usize {
         self.blk.code.len()
+    }
+
+    /// The bytes stored since the last call, as `AOTStoreCodeU8`, `U32` and `U64` print
+    /// them while the listing is on (AsmLib.HC:18-99).
+    fn lst_bytes(&mut self) {
+        let end = self.rip();
+        let l = &mut self.lst;
+        let mut i = l.done;
+        while l.on && i < end {
+            let w = l.words.iter().find(|w| w.0 == i).map_or(1, |w| w.1);
+            let w = w.min(end - i);
+            if l.col >= 24 {
+                self.blk.lst.push(b'\n');
+                l.col = 0;
+            }
+            let v = self.blk.code[i..i + w]
+                .iter()
+                .rev()
+                .fold(0u64, |v, &b| v << 8 | u64::from(b));
+            let s = format!("{v:0n$X} ", n = w * 2);
+            self.blk.lst.extend_from_slice(s.as_bytes());
+            l.col += s.len();
+            i += w;
+        }
+        l.done = end;
+        l.words.clear();
     }
 
     /// The offset in the block of a label defined so far, for `#assert` inside the block
@@ -604,6 +647,11 @@ impl Asm {
                     reloc,
                 });
             }
+            // A field that reaches the next 64 KiB `CAOTBinBlk` prints byte by byte
+            // (`AOTStoreCodeU32`, `U64`, AsmLib.HC:28-99).
+            if size >= 4 && self.lst.on && rip >> 16 == (rip + size) >> 16 {
+                self.lst.words.push((rip, size));
+            }
             self.blk.code.extend_from_slice(&v.to_le_bytes()[..size]);
             if size > 1
                 && u8_avail
@@ -654,7 +702,17 @@ impl Prs<'_> {
         let old = core::mem::replace(&mut self.asm, true);
         let r = self.asm_body(one).and_then(|_| self.asm_resolve(false));
         self.asm = old;
+        // 5.03 prints the listing as it assembles, so it appears before an error too.
+        self.aotc.lst_bytes();
         let a = core::mem::take(&mut self.aotc);
+        if let Some(b) = &self.back
+            && !a.blk.lst.is_empty()
+            && let Some(ch) = b.put(&a.blk.lst)
+        {
+            let mut e = self.error(crate::run::ENDED.into());
+            e.throw = Some(ch);
+            return Err(e);
+        }
         r?;
         let blk = a.blk;
         if self.fun.is_some() {
@@ -698,6 +756,7 @@ impl Prs<'_> {
             self.expect(b'{', "Expecting '{' at ")?;
         }
         while self.tok != Tok::Eof && !self.is_op(b'}') {
+            self.asm_line_lst();
             match self.tok.clone() {
                 Tok::Ident(n) => match self.asm_sym(&n) {
                     Some(AsmSym::Kw(k)) => {
@@ -720,7 +779,31 @@ impl Prs<'_> {
                 break;
             }
         }
+        self.aotc.lst_bytes();
         self.asm_resolve(true)
+    }
+
+    /// `AsmLineLst` (AsmLib.HC:147-175), before each statement of a block: lists the
+    /// bytes of the last statement, then its lines, each behind the position it began at.
+    fn asm_line_lst(&mut self) {
+        self.aotc.lst_bytes();
+        let (file, line) = (self.lex.pos().0, self.lex.line_start());
+        let a = &mut self.aotc;
+        if a.lst.on && a.lst.file.as_deref() == Some(file) {
+            for n in a.lst.line.unwrap_or(line)..line {
+                let pad = 24usize.saturating_sub(a.lst.col);
+                let s = format!("{:pad$}{:08X} ", "", a.lst.rip);
+                a.blk.lst.extend_from_slice(s.as_bytes());
+                a.blk.lst.extend_from_slice(&self.lex.line_text(n));
+                a.blk.lst.push(b'\n');
+                a.lst.col = 0;
+            }
+            a.lst.line = Some(line);
+        } else {
+            a.lst.line = None;
+            a.lst.file = Some(file.into());
+        }
+        a.lst.rip = a.rip();
     }
 
     /// A label definition, Asm.HC:1032-1101. The current token is its name.
@@ -1203,7 +1286,11 @@ impl Prs<'_> {
                 self.advance()?;
                 self.expect(b';', "Missing ';' at")
             }
-            AKW_LIST | AKW_NOLIST => Ok(()),
+            AKW_LIST | AKW_NOLIST => {
+                self.aotc.lst_bytes();
+                self.aotc.lst.on = k == AKW_LIST;
+                Ok(())
+            }
             AKW_USE16..=AKW_USE64 => {
                 self.aotc.seg_size = 16 << (k - AKW_USE16);
                 Ok(())

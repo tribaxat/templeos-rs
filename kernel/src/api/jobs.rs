@@ -138,11 +138,17 @@ pub fn XTalkStrWait(task: *mut CTask, fmt: *mut u8, argc: i64, argv: *const i64)
 }
 
 pub fn InStr(fmt: *mut u8, argc: i64, argv: *const i64) {
-    job::in_str(&format(fmt, argc, argv))
+    let text = format(fmt, argc, argv);
+    let r = job::in_str(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn In(fmt: *mut u8, argc: i64, argv: *const i64) {
-    job::in_str(&job::print_and_free(&format(fmt, argc, argv)))
+    let text = job::print_and_free(&format(fmt, argc, argv));
+    let r = job::in_str(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn SrvCmdLine() {
@@ -193,11 +199,19 @@ pub fn ExePutS2(buf: *mut u8, _filename: *mut u8, _ccf_flags: i64) -> i64 {
 }
 
 pub fn ExePrint(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    job::exe(&format(fmt, argc, argv))
+    // The text is dropped before an exception of the compile is thrown.
+    let text = format(fmt, argc, argv);
+    let r = job::exe_value(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn ExePrint2(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    job::exe(&format(fmt, argc, argv))
+    // The text is dropped before an exception of the compile is thrown.
+    let text = format(fmt, argc, argv);
+    let r = job::exe_value(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn CallExtStr(name: *mut u8, argc: i64, argv: *const i64) -> i64 {

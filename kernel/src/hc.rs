@@ -43,6 +43,23 @@ fn fun(name: &[u8]) -> Option<u64> {
     exports::fun(name).map(|f| f as usize as u64)
 }
 
+/// `Host::put`: `PutS` inside a try, so that a throw out of a key device's HolyC callback
+/// never drops the compiler's Rust frames. The compilation then ends with the exception
+/// in its error (`Error::throw`), and the owner of the compilation throws it.
+fn put(text: &[u8]) -> Option<u64> {
+    extern "sysv64" fn run(s: *mut u8) {
+        crate::api::PutS(s);
+    }
+    let mut s = text.to_vec();
+    s.push(0);
+    // `s` lives in this frame, below the try, so a throw does not skip its destructor.
+    if !task::try_call(run, s.as_mut_ptr()) {
+        return None;
+    }
+    // SAFETY: `Fs` is the running task; `try_call` left the exception in `except_ch`.
+    Some(unsafe { (*cpu::fs()).except_ch } as u64)
+}
+
 fn call(addr: u64) -> Option<i64> {
     // SAFETY: the back end passes code it has just placed, taking no arguments.
     Some(unsafe { task::call(addr, &[]) })
@@ -181,6 +198,7 @@ pub fn init() -> Result<(), String> {
         except: Some(task::hc_except()),
         answer: Some(crate::api::answer),
         last_fun: Some(crate::api::last_fun),
+        put,
     };
     let mut syms = Syms::new();
     syms.scope = Some(scope);

@@ -24,6 +24,8 @@ const STUBS: usize = 4096;
 
 /// What the program printed.
 pub static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// An exception the next compiler output throws instead of printing (`Host::put`).
+pub static PUT_THROW: Mutex<Option<u64>> = Mutex::new(None);
 /// Why the current program ended early: an unbound function, a fault, a bad format.
 pub static ENDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ABORTED: AtomicBool = AtomicBool::new(false);
@@ -334,6 +336,13 @@ pub fn system(root: &Path) -> Prs<'static> {
         except: None,
         answer: None,
         last_fun: None,
+        put: |b| {
+            if let Some(ch) = PUT_THROW.lock().unwrap().take() {
+                return Some(ch);
+            }
+            put(b);
+            None
+        },
     };
     let root2 = root.to_path_buf();
     let mut p = Prs::new(
@@ -377,6 +386,9 @@ pub fn run(p: &mut Prs, name: &str, src: &[u8]) -> (Vec<u8>, Vec<String>) {
     p.syms.pop_layer();
     let mut ended = std::mem::take(&mut *ENDED.lock().unwrap());
     if let Err(e) = r {
+        if let Some(ch) = e.throw {
+            ended.push(format!("thrown {ch:#X}"));
+        }
         if e.msg != holyc::run::ENDED {
             ended.push(format!("{}:{}: {}", e.file, e.line, e.msg));
         }

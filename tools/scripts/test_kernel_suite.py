@@ -63,8 +63,10 @@ def results(names, log):
             outcome = 'panic'
         else:
             outcome = 'stalled'
-        notes = re.findall(r'^(?:throw \S+ in .*|unbound: .*)$', part, re.M)
-        rows.append((name, outcome, '; '.join(dict.fromkeys(n.strip() for n in notes))))
+        # A bare `throw;` has no name: the log then reads "throw  in ...".
+        notes = re.findall(r'^(?:throw \S* in .*|unbound: .*)$', part, re.M)
+        notes = (n.strip().replace('throw  in', 'throw (no name) in') for n in notes)
+        rows.append((name, outcome, '; '.join(dict.fromkeys(notes))))
     return rows
 
 
