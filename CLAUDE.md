@@ -300,6 +300,10 @@ py -I tools/scripts/test_kernel_ref.py
 TOS_SMP=4 py -I tools/scripts/test_kernel.py
 TOS_QEMU_ARGS="-accel whpx -smp 4" TOS_TEST_HC=tools/scripts/test_mp.HC py -I tools/scripts/run_kernel.py 120
 py -I tools/scripts/test_multicore.py [cores ...]
+# The multicore fault and cancellation paths, one KERNEL_FAULT build each under WHPX: cmp_pause (Kill of a task inside a
+# compiler operation waits for its end), ap_slow, ap_stuck and ap_noack (the Seth hand-over's fence, NMI and fail-closed
+# panic); about 2 minutes.
+py -I tools/scripts/test_mp_faults.py [cmp_pause|ap_slow|ap_stuck|ap_noack ...]
 # Reset and power-off under -accel whpx: Reboot on -M pc and -M q35, PowerOff on both, and PowerOff refused
 # with SCI_EN clear; checks the logged path and QEMU's exit code (five boots, about 2 minutes).
 py -I tools/scripts/test_power.py

@@ -142,7 +142,7 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
         // An AP halts on NMI (`MPHalt`, `I_NMI` is `_SYS_HLT`, KInts.HC:209) and reports
         // any exception to core 0 (`IntDivZero`, KInts.HC:150; `Dbg`, KDbg.HC:569).
         if r.vector == 2 {
-            ap_park();
+            crate::mp::park();
         }
         if r.vector < 0x20 || r.vector == I_DBG as u64 {
             crate::mp::crash(r.vector, r.rip);
@@ -180,11 +180,19 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
     }
     // The screen gets the dump too, unless the fault is inside an earlier dump.
     let nested = DUMPING.swap(true, Ordering::Relaxed);
-    let out: &mut dyn Write = if nested {
-        &mut serial::Serial
-    } else {
-        &mut console::Console
-    };
+    // The screen and the log under their lock; COM1 alone when the fault is inside an
+    // earlier dump or another core keeps the lock too long (the only unlocked writer).
+    if nested || serial::try_locked(|| report(r, &mut console::Console, nested)).is_none() {
+        report(r, &mut serial::Serial, true);
+    }
+    if r.vector != 3 {
+        halt();
+    }
+    DUMPING.store(false, Ordering::Relaxed);
+}
+
+/// The register dump of a fault, and the faulting instruction unless `nested`.
+fn report(r: &Regs, out: &mut dyn Write, nested: bool) {
     let _ = writeln!(
         out,
         "fault {:#04x} err={:#x} rip={:#018x} rsp={:#018x} cr2={:#018x} rflags={:#x} cs={:#x} ss={:#x}",
@@ -215,10 +223,6 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
             .map(|&c| if c == b'\t' { ' ' } else { c as char });
         let _ = writeln!(out, " {}", ins.collect::<alloc::string::String>());
     }
-    if r.vector != 3 {
-        halt();
-    }
-    DUMPING.store(false, Ordering::Relaxed);
 }
 
 /// `INT_FAULT` (`KInts.HC:61`): the registers go into the running task's `CTask`, where

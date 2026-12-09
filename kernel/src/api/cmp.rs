@@ -142,15 +142,53 @@ pub fn CmpCtrlSize(cc: *mut CCmpCtrl) -> i64 {
 /// Prints a lexer or parser error at the position of `p` and throws `'Compiler'`.
 /// The text is dropped before the throw, which skips destructors.
 fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
-    // Every caller reaches the parser through here; the throw below gives the lock up.
-    hc::lock();
-    {
+    // The message is put together under the compiler lock, in a buffer on this stack, and
+    // printed outside it and caught: printing runs the key devices' HolyC code, which may
+    // wait for another task's compile. Nothing owned lives across that call.
+    let mut buf = [0u8; 256];
+    let mut n = 0;
+    hc::op(|| {
+        let mut push = |b: &[u8]| {
+            let k = b.len().min(buf.len() - 1 - n);
+            buf[n..n + k].copy_from_slice(&b[..k]);
+            n += k;
+        };
+        // SAFETY: a read of the console's flags (`get_out_of_dollar`, `PrintErr`).
+        let flags = unsafe { (&raw const crate::console::TEXT.raw_flags).read_unaligned() };
+        if super::IsRaw() && flags & RWF_IN_DOLLAR != 0 {
+            push(b"$");
+        }
+        if let Some(st) = super::strs::define_text(b"ST_ERR_ST") {
+            push(&st);
+        }
+        push(msg);
         let (file, line) = prs(cc).lex.pos();
-        super::strs::print_err(msg, b"", b"");
-        super::out(&alloc::format!(" {file},{line}\n"));
+        push(b" ");
+        push(file.as_bytes());
+        push(b",");
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut v = line;
+        loop {
+            i -= 1;
+            digits[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        push(&digits[i..]);
+        push(b"\n");
+    });
+    let ptr = buf.as_mut_ptr();
+    let threw = hc::unlocked(|| job::tried(|| super::PutS(ptr)));
+    // SAFETY: a record made by `CmpCtrlNew`; `Fs` is the running task.
+    unsafe {
+        (*cc).error_cnt += 1;
+        if threw {
+            crate::task::throw((*cpu::fs()).except_ch as u64);
+        }
     }
-    // SAFETY: a record made by `CmpCtrlNew`.
-    unsafe { (*cc).error_cnt += 1 };
     job::compile_error_quiet()
 }
 

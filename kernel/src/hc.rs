@@ -5,7 +5,7 @@ use crate::{cpu, exports, log, mem, print, task};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use holyc::prs::{Error, Prs, Shared};
 use holyc::run::{Back, Host};
 use holyc::sym::Syms;
@@ -29,61 +29,60 @@ fn state() -> Option<&'static mut (Shared<Syms>, Shared<Back>)> {
 }
 
 /// The compiler lock. The compiler's state is one, shared by every task on every core
-/// (I22); the original's compiler state is per task, so it has no such lock. One task at a
+/// (I19); the original's compiler state is per task, so it has no such lock. One task at a
 /// time runs a compiler operation: from a kernel entry into the compiler to its return.
 /// The owner may enter again. It gives the lock up while generated code or a callback that
 /// runs HolyC code executes (`unlocked`), so that code may compile in its turn, and when
-/// it throws or ends (`release`): a throw drops Rust frames without their destructors.
-static OWNER: AtomicPtr<klib::hc::CTask> = AtomicPtr::new(core::ptr::null_mut());
+/// it throws or ends itself (`release`): a throw drops Rust frames without their destructors.
+///
+/// The word holds the owner's address (aligned to 8) and, in bit 1, a <CTRL-ALT-C> that came
+/// while the owner was inside an operation. Giving the lock up takes both in one swap, so a
+/// pending break always stays with its own task. A kill of the owner needs no record: its
+/// `TASKf_KILL_TASK` stays set and the scheduler passes over the kill until the owner has
+/// given the lock up (`defer_end`), so `Kill(task,TRUE)` keeps waiting until the task ends.
+static OWNER: AtomicU64 = AtomicU64::new(0);
+const BREAK: u64 = 2;
 /// The owner's depth of nested operations. Only the owner reads or writes it.
 static DEPTH: AtomicU32 = AtomicU32::new(0);
-/// The owner, when its end or a <CTRL-ALT-C> came in the middle of an operation: they wait
-/// until it gives the lock up, so no other task finds the compiler's state half changed.
-static END: AtomicPtr<klib::hc::CTask> = AtomicPtr::new(core::ptr::null_mut());
-static BREAK: AtomicPtr<klib::hc::CTask> = AtomicPtr::new(core::ptr::null_mut());
+/// The task whose deferred break core 0's next <CTRL-ALT-C> applies (`task::ctrl_alt`).
+pub static BREAK_TARGET: AtomicPtr<klib::hc::CTask> = AtomicPtr::new(core::ptr::null_mut());
 
-/// The scheduler is to end `task`: false lets it, true means `task` is inside a compiler
-/// operation and is ended once it leaves it. Interrupts are off.
+fn owner() -> *mut klib::hc::CTask {
+    (OWNER.load(Ordering::Acquire) & !7) as *mut klib::hc::CTask
+}
+
+/// Whether the scheduler must pass over the kill of `task`: true while `task` is inside a
+/// compiler operation. Interrupts are off.
 pub fn defer_end(task: *mut klib::hc::CTask) -> bool {
-    defer(task, &END)
+    !task.is_null() && owner() == task
 }
 
-/// The same for <CTRL-ALT-C> of `task`.
+/// <CTRL-ALT-C> of `task`, which is not running (the scheduler's `ctrl_alt` on its core):
+/// true means `task` is inside a compiler operation, and the break is kept for it until it
+/// gives the lock up.
 pub fn defer_break(task: *mut klib::hc::CTask) -> bool {
-    defer(task, &BREAK)
+    let t = task as u64;
+    !task.is_null()
+        && (OWNER
+            .compare_exchange(t, t | BREAK, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            || OWNER.load(Ordering::Acquire) == t | BREAK)
 }
 
-fn defer(task: *mut klib::hc::CTask, cell: &AtomicPtr<klib::hc::CTask>) -> bool {
-    let owns = OWNER.load(Ordering::Acquire) == task && !task.is_null();
-    if owns {
-        cell.store(task, Ordering::Relaxed);
-    }
-    owns
-}
-
-/// `task` gave the lock up: what waited for that happens now. The kill takes effect at
-/// the task's next pass through the scheduler, the break as a new <CTRL-ALT-C>.
-fn freed(task: *mut klib::hc::CTask) {
-    if END
-        .compare_exchange(
-            task,
-            core::ptr::null_mut(),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        )
-        .is_ok()
-    {
-        // SAFETY: the running task, which is alive.
-        unsafe { klib::que::lbts(&raw mut (*task).task_flags, klib::hc::TASKf_KILL_TASK) };
-    }
-    if BREAK
-        .compare_exchange(
-            task,
-            core::ptr::null_mut(),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        )
-        .is_ok()
+/// `task` gave the lock up with `word` as its last value: a break kept for it is handed to
+/// core 0's scheduler with the task's identity (`BREAK_TARGET`). One slot is enough while
+/// the scheduler takes it at its next pass; a second break that finds it full is dropped,
+/// as a key press would be.
+fn freed(task: *mut klib::hc::CTask, word: u64) {
+    if word & BREAK != 0
+        && BREAK_TARGET
+            .compare_exchange(
+                core::ptr::null_mut(),
+                task,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok()
     {
         // SAFETY: a flag word HolyC code and the keyboard share.
         unsafe {
@@ -97,17 +96,12 @@ fn freed(task: *mut klib::hc::CTask) {
 
 pub fn lock() {
     let me = cpu::fs();
-    if OWNER.load(Ordering::Acquire) == me {
+    if owner() == me {
         DEPTH.fetch_add(1, Ordering::Relaxed);
         return;
     }
     while OWNER
-        .compare_exchange(
-            core::ptr::null_mut(),
-            me,
-            Ordering::Acquire,
-            Ordering::Relaxed,
-        )
+        .compare_exchange(0, me as u64, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
         task::yield_now();
@@ -117,19 +111,19 @@ pub fn lock() {
 
 pub fn unlock() {
     if DEPTH.fetch_sub(1, Ordering::Relaxed) == 1 {
-        let me = OWNER.swap(core::ptr::null_mut(), Ordering::Release);
-        freed(me);
+        let word = OWNER.swap(0, Ordering::Release);
+        freed(cpu::fs(), word);
     }
 }
 
 /// Gives up the lock `task` holds, whatever its depth: a throw or the task's end.
 pub fn release(task: *mut klib::hc::CTask) -> u32 {
-    if OWNER.load(Ordering::Acquire) != task {
+    if owner() != task {
         return 0;
     }
     let depth = DEPTH.swap(0, Ordering::Relaxed);
-    OWNER.store(core::ptr::null_mut(), Ordering::Release);
-    freed(task);
+    let word = OWNER.swap(0, Ordering::Release);
+    freed(task, word);
     depth
 }
 
@@ -220,6 +214,13 @@ fn scope() -> u64 {
 /// A source file by its absolute name, from the boot drive.
 fn read(name: &str) -> Option<Vec<u8>> {
     log!("file {name}"); // a failure during start-up then names the file it stopped in
+    // Test hook (`test_mp_faults.py`): with KERNEL_FAULT=cmp_pause, an include of a file
+    // named Pause.HC holds the compiler lock for two seconds, then reads as empty.
+    if option_env!("KERNEL_FAULT") == Some("cmp_pause") && name.ends_with("/Pause.HC") {
+        task::sleep(2000);
+        log!("cmp_pause: done in {}", task::name(cpu::fs()));
+        return Some(Vec::new());
+    }
     let r = crate::ramdisk::read(name.as_bytes());
     // `FileRead` yields when it unlocks the drive (BlkDev/DskBlkDev.HC:25); the compiler's
     // `#include` reads through it in the original. The task keeps the compiler meanwhile.

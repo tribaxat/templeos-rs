@@ -37,6 +37,12 @@ fn seth_cell(c: *mut CCPU) -> &'static AtomicPtr<CTask> {
 const GO: u8 = 1;
 const RUN: u8 = 2;
 const FENCED: u8 = 3;
+/// What an AP stores before it halts for good: the acknowledgement `seths` waits for.
+const PARKED: u8 = 4;
+/// Test hooks of the hand-over, chosen at build time like the faults of `main`:
+/// `ap_slow` holds the AP before it takes its task until it is fenced, `ap_stuck` holds it
+/// after it took it, `ap_noack` does that and also withholds the acknowledgement.
+const FAULT: Option<&str> = option_env!("KERNEL_FAULT");
 static STATE: [AtomicU8; MP_PROCESSORS_NUM as usize] =
     [const { AtomicU8::new(0) }; MP_PROCESSORS_NUM as usize];
 
@@ -45,18 +51,39 @@ static STATE: [AtomicU8; MP_PROCESSORS_NUM as usize] =
 fn ap_run(c: *mut CCPU) -> ! {
     // SAFETY: the BSP wrote `num` before it started this AP.
     let state = &STATE[unsafe { (*c).num } as usize];
+    while FAULT == Some("ap_slow") && state.load(Ordering::Acquire) != FENCED {
+        core::hint::spin_loop();
+    }
     loop {
         match state.compare_exchange(GO, RUN, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => break,
-            Err(FENCED) => cpu::ap_park(),
+            Err(FENCED) => park(),
             Err(_) => core::hint::spin_loop(),
         }
     }
     let seth = seth_cell(c).load(Ordering::Acquire);
     cpu::load_shared_idt();
     apic::accept_interrupts();
+    if matches!(FAULT, Some("ap_stuck" | "ap_noack")) {
+        loop {
+            core::hint::spin_loop(); // until `seths`' NMI
+        }
+    }
     cpu::set_fs_base(seth);
     task::resume()
+}
+
+/// This AP halts for good, and says so to `seths` (an NMI, or a fence, ends here).
+pub fn park() -> ! {
+    // SAFETY: GS is this AP's CCPU from `cpu::init_secondary` on.
+    let num = unsafe { (*cpu::gs()).num } as usize;
+    if FAULT.is_some() {
+        log!("MP: CPU {num} parks");
+    }
+    if FAULT != Some("ap_noack") {
+        STATE[num.min(STATE.len() - 1)].store(PARKED, Ordering::Release);
+    }
+    cpu::ap_park()
 }
 
 fn reserved_low_page(boot: &BootInfo) -> bool {
@@ -253,8 +280,16 @@ pub fn seths() {
                 if !fenced {
                     let id = (&raw const cpu::DEV.mp_apic_ids).cast::<u8>().add(i).read();
                     apic::ipi(u32::from(id) << 24, 0x4400);
+                    // Fail closed: an AP that may still run a task no count covers stops
+                    // the machine.
+                    if !timer::wait_until(100_000, || state.load(Ordering::Acquire) == PARKED) {
+                        log!("MP: CPU {i} took its Seth task and did not park");
+                        task::panic("MP: an AP did not park", i as u64);
+                    }
                 }
-                log!("MP: CPU {i} Seth task did not start (fenced={fenced}); mp_cnt={ready}");
+                log!(
+                    "MP: CPU {i} Seth task did not start (fenced={fenced}, parked); mp_cnt={ready}"
+                );
                 break;
             }
             ready += 1;

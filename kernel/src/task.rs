@@ -139,9 +139,15 @@ task_end_now:
     and rsp, -16
     cld
     call {task_end}
+    test al, 1                      // set: the task runs on, its kill still pending
+    jnz 6f
     mov rsi, rax
     call set_fs_base
     jmp restore_rsi_task
+6:  and rax, -2
+    mov rsi, rax
+    call set_fs_base
+    jmp restore_rsi_task3
 
 // _YIELD (Sched.HC:150). Rust calls it as a function without arguments.
     .global task_yield
@@ -166,6 +172,7 @@ restore_rsi_task:
 restore_rsi_task2:
     bt qword ptr [rsi + {task_flags}], {KILL_TASK}
     jc end_rsi_task
+restore_rsi_task3:
     test qword ptr [rsi + {task_flags}], {WAITING}
     jnz 4f
     mov rax, [rip + {cnts}]         // cnts.jiffies
@@ -1059,10 +1066,10 @@ pub fn task_rst_awaiting_msg(mut task: *mut CTask) {
 extern "sysv64" fn task_end() -> *mut CTask {
     let task = cpu::fs();
     // A task inside a compiler operation runs on until the operation ends (`hc::freed`).
+    // Its `TASKf_KILL_TASK` stays set, so `Kill(task,TRUE)` keeps waiting; bit 0 of the
+    // result tells the scheduler to run it all the same (`task_end_now`).
     if crate::hc::defer_end(task) {
-        // SAFETY: `Fs` is a valid task.
-        unsafe { lbtr(&raw mut (*task).task_flags, TASKf_KILL_TASK) };
-        return task;
+        return task.wrapping_byte_add(1);
     }
     // SAFETY: `Fs` is a valid task and its rings are well formed; interrupts are off.
     unsafe {
@@ -1224,6 +1231,9 @@ extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
         if !lbtr(flags, CTRL_ALT_C) {
             return rsi;
         }
+        // A break kept for a task while it compiled goes to that task (`hc::freed`).
+        let kept = crate::hc::BREAK_TARGET.swap(null_mut(), core::sync::atomic::Ordering::AcqRel);
+        let focus = if task_validate(kept) { kept } else { focus };
         if focus.is_null() {
             return (*cpu::gs()).seth_task;
         }

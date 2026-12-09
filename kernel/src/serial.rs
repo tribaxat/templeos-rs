@@ -88,28 +88,50 @@ static OWNER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new
 
 /// Runs `f`, which writes to COM1 or the raw console, with interrupts off and the other
 /// cores kept out, so log lines, events and raw text do not interleave. The same core may
-/// enter again. The wait is bounded: a fault on a core that holds the lock must still
-/// reach the log.
+/// enter again.
 pub fn locked<T>(f: impl FnOnce() -> T) -> T {
-    use core::sync::atomic::Ordering;
     x86_64::instructions::interrupts::without_interrupts(|| {
-        // CPUID leaf 1 works before GS names a CCPU.
-        let me = (core::arch::x86_64::__cpuid(1).ebx >> 24) + 1;
-        if OWNER.load(Ordering::Relaxed) == me {
-            return f();
-        }
-        let owned = (0..10_000_000).any(|_| {
+        let owned = acquire(usize::MAX);
+        let r = f();
+        release(owned);
+        r
+    })
+}
+
+/// `locked` with a bounded wait, for the fault report: None when another core kept the
+/// lock that long, and the report then goes to COM1 alone (`cpu::interrupt`).
+pub fn try_locked<T>(f: impl FnOnce() -> T) -> Option<T> {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let owned = acquire(10_000_000)?;
+        let r = f();
+        release(Some(owned));
+        Some(r)
+    })
+}
+
+/// Takes the lock for this core within `spins` tries: Some(true) when taken now,
+/// Some(false) when this core held it already. Interrupts are off.
+fn acquire(spins: usize) -> Option<bool> {
+    use core::sync::atomic::Ordering;
+    // CPUID leaf 1 works before GS names a CCPU.
+    let me = (core::arch::x86_64::__cpuid(1).ebx >> 24) + 1;
+    if OWNER.load(Ordering::Relaxed) == me {
+        return Some(false);
+    }
+    (0..spins)
+        .any(|_| {
             core::hint::spin_loop();
             OWNER
                 .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
-        });
-        let r = f();
-        if owned {
-            OWNER.store(0, Ordering::Release);
-        }
-        r
-    })
+        })
+        .then_some(true)
+}
+
+fn release(owned: Option<bool>) {
+    if owned == Some(true) {
+        OWNER.store(0, core::sync::atomic::Ordering::Release);
+    }
 }
 
 /// One whole log line.
