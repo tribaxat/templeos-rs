@@ -17,6 +17,7 @@
 //! controller offline for the boot, clears bus mastering, and keeps every page it could
 //! reach owned, never reused: quarantine.
 use crate::{dma, log, pci, ramdisk, timer};
+use core::sync::atomic::{AtomicBool, Ordering};
 use klib::blk;
 use klib::dma::Owner;
 use klib::dsk::{self, Op, Throw};
@@ -161,7 +162,19 @@ pub fn start() {
     // SAFETY: see the statics.
     unsafe { (&raw mut NVME).write(Some(d)) };
     let drives = match found {
-        Ok(ds) => ds,
+        Ok(ds) => {
+            for d in &ds {
+                log!(
+                    "nvme: partition {} at {} size {} {:?} read_only={}",
+                    d.index,
+                    d.offset,
+                    d.size,
+                    d.fs,
+                    d.read_only
+                );
+            }
+            ds
+        }
         Err(e) => {
             log!("nvme: no drives: {e:?}");
             if !fail {
@@ -187,7 +200,13 @@ pub fn start() {
         }
     });
     match mounted {
-        Ok(k) if k > 0 => log!("nvme: {} of {} partitions mounted", k, drives.len()),
+        Ok(k) if k > 0 => {
+            log!("nvme: {} of {} partitions mounted", k, drives.len());
+            if let Some(f) = FAULT {
+                log!("nvme: fault {f} armed for the next I/O command");
+                ARMED.store(true, Ordering::Relaxed);
+            }
+        }
         r => {
             log!("nvme: no drive mounted: {r:?}");
             // An unmountable device would stay in its slot with nothing to serve.
@@ -215,6 +234,49 @@ pub fn forget(bd: *mut CBlkDev) {
             (&raw mut BD).write(core::ptr::null_mut());
         }
     }
+}
+
+/// Development fault injection (`KERNEL_NVME_FAULT`, read at build time, debug builds
+/// only): the first I/O command after the drives are mounted gets one fault, so a boot
+/// can show each failure path. `timeout` and `frozen` never ring the doorbell, `frozen`
+/// also freezes the clock the wait reads; `cid` alters the completion's command
+/// identifier; `status` names a namespace that does not exist, so the device answers
+/// with an error status; `offline` takes the controller offline before the command.
+const FAULT: Option<&str> = if cfg!(debug_assertions) {
+    option_env!("KERNEL_NVME_FAULT")
+} else {
+    None
+};
+const FAULTS: [&str; 5] = ["timeout", "frozen", "cid", "status", "offline"];
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while i < a.len() && a.len() == b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    a.len() == b.len() && i == a.len()
+}
+
+// An unknown `KERNEL_NVME_FAULT` fails the build instead of injecting nothing.
+const _: () = if let Some(f) = FAULT {
+    let mut i = 0;
+    while i < FAULTS.len() && !same(f, FAULTS[i]) {
+        i += 1;
+    }
+    assert!(i < FAULTS.len(), "unknown KERNEL_NVME_FAULT");
+};
+
+/// Set once the drives are mounted; the next I/O command takes [`FAULT`].
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// Set while an injected `frozen` fault makes `wait` read a stopped clock.
+static FREEZE: AtomicBool = AtomicBool::new(false);
+
+/// The fault for this command, once.
+fn fault(admin: bool) -> Option<&'static str> {
+    // Constant-folded away without a fault, so release builds never touch ARMED.
+    let f = FAULT?;
+    (!admin && ARMED.swap(false, Ordering::Relaxed)).then_some(f)
 }
 
 /// The error of a completion with a non-success status: the queues stay consistent.
@@ -259,7 +321,11 @@ fn wait(us: u32, mut ready: impl FnMut() -> bool) -> bool {
         if ready() {
             return true;
         }
-        let now = timer::hpet();
+        let now = if FREEZE.load(Ordering::Relaxed) {
+            last
+        } else {
+            timer::hpet()
+        };
         if now >= end {
             return false;
         }
@@ -414,7 +480,15 @@ impl Nvme {
         if self.offline {
             return Err("offline");
         }
-        let r = self.cmd_once(admin, sqe);
+        let fault = fault(admin);
+        if let Some(f) = fault {
+            log!("nvme: injecting fault {f}");
+        }
+        if fault == Some("offline") {
+            self.go_offline();
+            return Err("offline");
+        }
+        let r = self.cmd_once(admin, sqe, fault);
         if r.is_err_and(|e| e != STATUS) {
             self.go_offline();
         }
@@ -425,6 +499,7 @@ impl Nvme {
         &mut self,
         admin: bool,
         sqe: impl FnOnce(u16) -> Result<Sqe, n::Error>,
+        fault: Option<&str>,
     ) -> Result<Cqe, &'static str> {
         let (q, sqp, cqp, qid) = if admin {
             (&mut self.admin, ASQ, ACQ, 0)
@@ -432,7 +507,10 @@ impl Nvme {
             (&mut self.io, IOSQ, IOCQ, 1)
         };
         let s = q.submit().map_err(|_| "queue full")?;
-        let sqe = sqe(s.cid).map_err(|_| "command refused")?;
+        let mut sqe = sqe(s.cid).map_err(|_| "command refused")?;
+        if fault == Some("status") {
+            sqe.0[1] = 0xFFFF; // a namespace ID the controller does not have
+        }
         let sq = (self.mem.phys() + (sqp * n::PAGE) as u64) as *mut u32;
         let cq = (self.mem.phys() + (cqp * n::PAGE) as u64) as *const u32;
         // SAFETY: the slot and the completion entry lie in owned queue pages: slots are
@@ -444,7 +522,10 @@ impl Nvme {
         }
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
         let db = |cq: bool| self.cap.doorbell(qid, cq, usize::MAX).unwrap_or(0x1000);
-        w32(self.regs, db(false), u32::from(s.tail));
+        if !matches!(fault, Some("timeout" | "frozen")) {
+            w32(self.regs, db(false), u32::from(s.tail));
+        }
+        FREEZE.store(fault == Some("frozen"), Ordering::Relaxed);
         let mut got: Result<Option<(Cqe, u16)>, &'static str> = Ok(None);
         let slot = usize::from(q.cq_slot()) * 4;
         wait(n::COMMAND_MS * 1000, || {
@@ -465,7 +546,11 @@ impl Nvme {
                 }
                 b
             };
-            got = match Cqe::decode(&b) {
+            let mut c = Cqe::decode(&b);
+            if let (Ok(c), Some("cid")) = (&mut c, fault) {
+                c.cid = c.cid.wrapping_add(1);
+            }
+            got = match c {
                 Ok(c) => match q.complete(&c) {
                     Ok(None) => Ok(None),
                     Ok(Some(head)) => Ok(Some((c, head))),
@@ -475,6 +560,7 @@ impl Nvme {
             };
             got != Ok(None)
         });
+        FREEZE.store(false, Ordering::Relaxed);
         let (c, head) = got?.ok_or("command timed out")?;
         w32(self.regs, db(true), u32::from(head));
         if c.cid != s.cid {
@@ -495,6 +581,7 @@ impl Nvme {
     fn go_offline(&mut self) {
         if !self.offline {
             self.offline = true;
+            FREEZE.store(false, Ordering::Relaxed);
             if self.dev.disable_master().is_err() {
                 let _ = self.dev.disable();
             }

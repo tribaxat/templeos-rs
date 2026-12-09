@@ -2,6 +2,7 @@
 
 Usage:
   py -I tools/scripts/mknvme_fixture.py make <out.img>
+  py -I tools/scripts/mknvme_fixture.py make-corrupt <out.img>
   py -I tools/scripts/mknvme_fixture.py check <img> <text>
 
 make writes a 64 MiB image file: a protective MBR, primary and backup GPT headers and
@@ -9,6 +10,11 @@ entry arrays written here with zlib's CRC32, independently of klib::gpt, a non-R
 partition 1 at blocks 64-127, and partition 2 at blocks 2048-67583 holding a RedSea file
 system formatted in place (redsea_mkiso.build_volume) with Fixture.TXT. It also writes
 <out.img>.outside, the SHA-256 of every byte outside partition 2.
+
+make-corrupt writes the same image with the CRCs of both GPT headers broken, so no copy
+of the table is valid and nothing may be mounted. (OVMF repairs an image with only one
+bad copy from the other before the kernel runs, so a degraded table cannot reach the
+kernel through QEMU.)
 
 check exits 0 when every byte outside partition 2 still has that hash and partition 2
 holds <text>, which a guest wrote to a file; otherwise it prints what differs and exits 1.
@@ -76,9 +82,12 @@ def outside(disk):
     return h.hexdigest()
 
 
-def make(out):
+def make(out, corrupt=False):
     disk = bytearray(BLOCKS * BLK)
     gpt(disk)
+    if corrupt:
+        for lba in (1, BLOCKS - 1):
+            disk[lba * BLK + 16] ^= 0xFF   # the header's CRC32
     size = P2[1] - P2[0] + 1
     vol, _ = redsea_mkiso.build_volume([('Fixture.TXT', FIXTURE)], P2[0], size // 2)
     assert len(vol) <= size * BLK
@@ -110,6 +119,8 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     if a[:1] == ['make'] and len(a) == 2:
         make(image_path(a[1]))
+    elif a[:1] == ['make-corrupt'] and len(a) == 2:
+        make(image_path(a[1]), corrupt=True)
     elif a[:1] == ['check'] and len(a) == 3:
         sys.exit(0 if check(image_path(a[1]), a[2]) else 1)
     else:

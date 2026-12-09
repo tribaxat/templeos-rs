@@ -316,7 +316,7 @@ Acceptance oracle for each controller, each in a new run directory:
 1. Boot 1: the guest logs the GPT summary (disk GUID, `L`, `N`, partitions and degraded state) for G-ok-512, then writes a known pattern to a reserved test partition, flushes, logs the flush result and powers off.
 2. The host checks `disk.img` with the independent generator: the pattern is present, every byte outside the test partition is unchanged, and both GPT copies are untouched.
 3. Boot 2, on the same image: the guest reads the pattern back and the result matches.
-4. Degraded and corrupt images (G-hdr-crc, G-both-crc, G-trunc at the primary array, G-grown) boot to the desktop. Each logs the expected result and mounts nothing writable.
+4. Degraded and corrupt images (G-hdr-crc, G-both-crc, G-trunc at the primary array, G-grown) boot to the desktop. Each logs the expected result and mounts nothing writable. Under OVMF only a table with both copies broken reaches the kernel: OVMF repairs a GPT with one bad copy from the other, writing the image, before the kernel runs (observed for NVMe, P7-DMA-Integration.md). The NVMe boot runs the corrupt case (`make-corrupt`); the degraded cases are covered by the host tests.
 5. The compatibility gates still pass with no extra disk attached. The RAM drive `B` behaves as before.
 
 Every run records the source SHA and dirty diff, the exact argv, firmware, ESP and disk-image hashes before and after, the fixture ID, the serial log and the verdict. A desktop prompt or a zero exit code is not the oracle. Repeat with `-accel tcg` and unchanged guest deadlines, comparing failures with clean `main`. Data written without a following flush is never asserted durable.

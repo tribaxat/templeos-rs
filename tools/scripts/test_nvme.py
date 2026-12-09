@@ -2,17 +2,22 @@
 
 Usage: py -I tools/scripts/test_nvme.py
 
-Builds the kernel with KERNEL_NVME=qemu (the development admission route) and boots it
-four times, one QEMU at a time, each with -accel whpx unless TOS_QEMU_ARGS says otherwise:
+Builds the kernel with KERNEL_NVME=qemu (the development admission route) and boots it,
+one QEMU at a time, each with -accel whpx unless TOS_QEMU_ARGS says otherwise:
   1. fixture image: HolyC reads C:/Fixture.TXT, writes C:/Persist.TXT (BlkWrite = write
      + flush), and a read past the partition throws 'Drv';
   2. host check of the image (mknvme_fixture.py check): the text is in partition 2 and
      every byte outside it is unchanged;
   3. a new QEMU process on the same image reads C:/Persist.TXT back: persistence;
   4. a blank image: no GPT, so no drive, and the desktop still boots.
-Then a default build (no KERNEL_NVME) with the fixture attached is refused at admission.
+Then a default build (no KERNEL_NVME) with the fixture attached is refused at admission;
+a corrupt fixture (both GPT header CRCs broken) mounts nothing, the controller goes
+offline, the desktop boots and the whole image's SHA-256 is the same before and after the boot; and one boot per KERNEL_NVME_FAULT value (timeout, frozen,
+cid, status, offline) shows that path end as promised: 'BlkDev', then offline or, for an
+error status, still online, and the test program reaches its end.
 Every boot is recorded in target/runs/. Exits 1 on the first failed oracle.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -25,6 +30,8 @@ import run_kernel   # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(HERE))
 IMG = 'target/nvme/disk.img'
 BLANK = 'target/nvme/blank.img'
+CORRUPT = 'target/nvme/corrupt.img'
+DRV, BLKDEV = '767244', '7665446B6C42'   # 'Drv' and 'BlkDev' as printed by %X
 TEXT = 'P7-NVMe-persist-ok'
 QEMU_IMG = os.path.join(run_kernel.QEMU_DIR, 'qemu-img')
 
@@ -46,11 +53,31 @@ READ = '''U8 *s=FileRead("C:/Persist.TXT");
 "persist=%s\\n",s;
 '''
 
+# Two reads of the drive's first block; with a fault build, the first meets the fault.
+TWICE = '''CDrv *dv=Let2Drv('C');
+U8 buf[512];
+try { BlkRead(dv,buf,dv->drv_offset,1); "first ok\\n"; }
+catch { "first throws %X\\n",Fs->except_ch; Fs->catch_except=TRUE; }
+try { BlkRead(dv,buf,dv->drv_offset,1); "second ok\\n"; }
+catch { "second throws %X\\n",Fs->except_ch; Fs->catch_except=TRUE; }
+'''
+# Each fault: the log lines that show where its path ends.
+FAULTS = {
+    'timeout': ['first throws ' + BLKDEV, 'command timed out', 'nvme: offline', 'second throws ' + BLKDEV],
+    'frozen': ['first throws ' + BLKDEV, 'nvme: the HPET is frozen', 'nvme: offline', 'second throws ' + BLKDEV],
+    'cid': ['first throws ' + BLKDEV, 'completion refused', 'nvme: offline', 'second throws ' + BLKDEV],
+    'status': ['first throws ' + BLKDEV, 'nvme: status sct=0 sc=0xb dnr=true', 'second ok'],
+    'offline': ['first throws ' + BLKDEV, 'nvme: offline', 'second throws ' + BLKDEV],
+}
 
-def boot(img, test=None, nvme='qemu', timeout=180):
+
+def boot(img, test=None, nvme='qemu', timeout=180, fault=None):
     os.environ.pop('KERNEL_NVME', None)
+    os.environ.pop('KERNEL_NVME_FAULT', None)
     if nvme:
         os.environ['KERNEL_NVME'] = nvme
+    if fault:
+        os.environ['KERNEL_NVME_FAULT'] = fault
     extra = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
     os.environ['TOS_QEMU_ARGS'] = (f'{extra} -drive file={img},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=p7nvme0,drive=nv0')
@@ -88,4 +115,18 @@ if __name__ == '__main__':
     need(log, 'nvme: no drives', 'prompt')
     log = boot(IMG, nvme=None)
     need(log, 'nvme: refused, firmware quiescence unproven', 'prompt')
+    fixture = [sys.executable, '-I', os.path.join(HERE, 'mknvme_fixture.py')]
+    subprocess.run(fixture + ['make-corrupt', CORRUPT], check=True)
+    before = hashlib.sha256(open(CORRUPT, 'rb').read()).hexdigest()
+    log = boot(CORRUPT)
+    need(log, 'nvme: no drives: Gpt(Corrupt)', 'nvme: offline', 'prompt')
+    after = hashlib.sha256(open(CORRUPT, 'rb').read()).hexdigest()
+    if after != before:
+        raise SystemExit(f'corrupt image changed: {before} -> {after}')
+    print(f'ok   corrupt image unchanged, sha256 {after}')
+    for fault, lines in FAULTS.items():
+        log = boot(IMG, TWICE, fault=fault)
+        need(log, f'nvme: fault {fault} armed', f'nvme: injecting fault {fault}', *lines, '=== end')
+        if fault == 'status' and 'nvme: offline' in log:
+            raise SystemExit('status fault took the controller offline')
     print('nvme runs ok')
