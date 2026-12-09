@@ -91,6 +91,7 @@ global_asm!(
     jmp {common}
 .endm
     .balign 16
+.global fault_stubs
 fault_stubs:
 .set vector, 0
 .rept 256

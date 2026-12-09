@@ -111,6 +111,7 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 - Every `unsafe` block gets a `// SAFETY:` comment stating the invariant it relies on. Keep `unsafe` inside small functions with safe signatures where the HolyC boundary allows it.
 - No `unwrap` or `expect` on values that come from disk, firmware tables, hardware or HolyC code. Validate at those boundaries and return an error.
 - Hardware access goes through one module per device class. No port or MMIO access scattered through the kernel.
+- A `global_asm!` label that Rust code names through `extern` is declared `.global`. A local label resolves only inside the object that holds the asm, and release builds may move the referring function into another codegen unit; debug links, release does not (#192).
 - Keep the line count low. No abstraction, trait or generic parameter without a second user. No code "for later".
 - Run `cargo fmt` and `cargo clippy` before calling a change done.
 
@@ -276,6 +277,10 @@ py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 # Optional Ctrl-Alt-D development trace; adds dev-debugkey-trace to dev-guest-events and records the
 # environment value and build command in run.json. Only the exact value 1 enables it; default unchanged.
 TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+# The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
+# TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
+cargo build -p kernel --target x86_64-unknown-uefi --release
+TOS_RELEASE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 py -I tools/scripts/run_kernel.py --replay target/runs/<id>
 py -I tools/scripts/test_run_kernel.py
 py -I tools/scripts/test_kernel.py
