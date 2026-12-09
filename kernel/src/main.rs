@@ -190,6 +190,7 @@ fn main() -> Status {
     unsafe { (&raw mut TEST).write(boot.test) };
     install::set_efi(boot.efi);
     task::init();
+    pci::set_bus_count();
     nvme::attach(&boot); // before the APs share the page tables
     ahci::attach(&boot);
     usb::attach(&boot);

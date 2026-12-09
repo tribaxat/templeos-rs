@@ -47,7 +47,7 @@ pub fn mp_cnt_set(n: i64) {
 pub static mut sys_run_level: u32 = 0;
 pub static mut sys_boot_src: u32 = BOOT_SRC_RAM as u32;
 pub static mut mem_boot_base: u32 = 0;
-/// Every bus number is scanned: configuration space has no BIOS to ask for the last one.
+/// Set at boot by `pci::set_bus_count`; 256 until then, as KStart16.HC:148.
 pub static mut sys_pci_busses: u16 = 256;
 pub static mut sys_compile_time: i64 = 0;
 pub static mut mem_page_size: u64 = 0x20_0000;
