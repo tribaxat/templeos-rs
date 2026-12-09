@@ -376,34 +376,62 @@ Bool TsDeath(CTask *t,I64 ms)
 
 U0 TermBattleSuite(I64 cycles=10)
 {//DoBattleLines of Misc/OSTestSuite.HC:777 step for step, with the second the suite
-//runner's TsShot waits before each DeathWait (tos_suite.py with_shots), and DeathWait's
-//TaskWait and Exit; with deadlines (issue #177).
+//runner's TsShot waits before each DeathWait (tos_suite.py with_shots). Every wait has a
+//five-second deadline; a missed one dumps, kills the terminal and goes on (issue #177).
   CTask *t;
-  I64 i;
+  I64 i,ms;
   TsLog("ts start battlesuite cycles=%d\n",cycles);
   for (i=1;i<=cycles;i++) {
     t=TsUser(i);
     XTalk(t,"#include \"::/Demo/Games/BattleLines\";\n");
-    BirthWait(&t->popup_task);
-    TaskWait(t->popup_task);
-    PostMsgWait(t->popup_task,MSG_KEY_DOWN_UP,CH_SPACE,0);
+    ms=5000; //BirthWait
+    while (!TaskValidate(t->popup_task) && ms>0) {
+      Sleep(10);
+      ms-=10;
+    }
+    if (!TaskValidate(t->popup_task)) {
+      TsDiag("popup",i,t);
+      goto bs_kill;
+    }
+    if (!TsIdle(t->popup_task,FALSE,5000)) { //TaskWait
+      TsDiag("popupidle",i,t);
+      goto bs_kill;
+    }
+    PostMsg(t->popup_task,MSG_KEY_DOWN_UP,CH_SPACE,0); //PostMsgWait
+    if (!TsIdle(t->popup_task,FALSE,5000)) {
+      TsDiag("popupkey",i,t);
+      goto bs_kill;
+    }
     Sleep(1000);
-    DeathWait(&t->popup_task);
+    if (!TsDeath(t->popup_task,5000)) { //DeathWait
+      TsDiag("popupend",i,t);
+      goto bs_kill;
+    }
     MsSet(430,300,,TRUE);
     InSetMs(10,530,400);
     MsSet(,,,FALSE);
-    PostMsgWait(t,MSG_KEY_DOWN_UP,CH_SHIFT_ESC,0);
+    PostMsg(t,MSG_KEY_DOWN_UP,CH_SHIFT_ESC,0); //PostMsgWait
+    if (!TsIdle(t,FALSE,5000)) {
+      TsDiag("shiftesc",i,t);
+      goto bs_kill;
+    }
     Sleep(1000);
-    if (!TsIdle(t,TRUE,5000))
+    if (!TsIdle(t,TRUE,5000)) {
       TsDiag("game",i,t);
+      goto bs_kill;
+    }
     TsDoc("before",t);
     XTalk(t,"Exit;\n");
-    if (!TsDeath(t,5000)) {
-      TsDoc("after",t);
-      TsDiag("exit",i,t);
-      Kill(t,FALSE);
-      TsDeath(t,5000);
-    }
+    if (TsDeath(t,5000))
+      goto bs_next;
+    TsDoc("after",t);
+    TsDiag("exit",i,t);
+bs_kill: //every stall: kill the terminal and its pop-up, then the next cycle
+    if (TaskValidate(t) && TaskValidate(t->popup_task))
+      Kill(t->popup_task,FALSE);
+    Kill(t,FALSE);
+    TsDeath(t,5000);
+bs_next:
   }
   TsLog("ts end cycles=%d fails=%d\n",cycles,ts_fail);
 }
