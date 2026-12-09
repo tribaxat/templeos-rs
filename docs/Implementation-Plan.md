@@ -194,7 +194,7 @@ See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, ac
 
 Phase 3 needs only `hcbindgen` from phase 1, so phases 2 and 3 can run side by side.
 
-AD1 to AD4 can proceed alongside existing phase 5 work. Modern application and graphics prototypes can start in QEMU before phase 8; phase 9 persistence acceptance depends on phase 7's durable storage path. Phases 10 and 11 depend on phase 9's protected runtime. Phase 12 adds native application builds and recovery; phase 13 validates the combined product. Multicore is useful but does not block an initial desktop prototype. Networking belongs to phase 11 and is not implied by phase 7 drivers.
+AD1 to AD4 can proceed alongside existing phase 5 work. Phase 8 is postponed (D16) and phase 9 follows phase 7 directly; modern application and graphics work proceeds in QEMU; phase 9 persistence acceptance depends on phase 7's durable storage path. Phases 10 and 11 depend on phase 9's protected runtime. Phase 12 adds native application builds and recovery; phase 13 validates the combined product. Multicore is useful but does not block an initial desktop prototype. Networking belongs to phase 11 and is not implied by phase 7 drivers.
 
 Two parts are planned in more detail so they can be worked on in parallel: [Track-B-Front-End.md](Track-B-Front-End.md) covers steps 1.4 to 1.13, and [Track-C-Kernel-Bring-Up.md](Track-C-Kernel-Bring-Up.md) covers steps 3.1 to 3.5, which do not need `hcbindgen`. Both are finished. [Track-D-Back-End.md](Track-D-Back-End.md) covers phase 2.
 
