@@ -647,7 +647,9 @@ impl Asm {
                     reloc,
                 });
             }
-            if size >= 4 && self.lst.on {
+            // A field that reaches the next 64 KiB `CAOTBinBlk` prints byte by byte
+            // (`AOTStoreCodeU32`, `U64`, AsmLib.HC:28-99).
+            if size >= 4 && self.lst.on && rip >> 16 == (rip + size) >> 16 {
                 self.lst.words.push((rip, size));
             }
             self.blk.code.extend_from_slice(&v.to_le_bytes()[..size]);
@@ -700,14 +702,17 @@ impl Prs<'_> {
         let old = core::mem::replace(&mut self.asm, true);
         let r = self.asm_body(one).and_then(|_| self.asm_resolve(false));
         self.asm = old;
+        // 5.03 prints the listing as it assembles, so it appears before an error too.
+        self.aotc.lst_bytes();
         let a = core::mem::take(&mut self.aotc);
+        if let Some(b) = &self.back
+            && !a.blk.lst.is_empty()
+            && b.put(&a.blk.lst) != 0
+        {
+            return self.err(crate::run::ENDED);
+        }
         r?;
         let blk = a.blk;
-        if let Some(b) = &self.back
-            && !blk.lst.is_empty()
-        {
-            b.put(&blk.lst);
-        }
         if self.fun.is_some() {
             // The original exports them when the function is compiled.
             if !blk.exports.is_empty() {

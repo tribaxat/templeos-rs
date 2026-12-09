@@ -43,6 +43,42 @@ fn fun(name: &[u8]) -> Option<u64> {
     exports::fun(name).map(|f| f as usize as u64)
 }
 
+/// An exception compiler output threw (`put`), to throw again once the compiler's Rust
+/// frames have returned. 0 when there is none.
+static mut PUT_THROW: u64 = 0;
+
+/// `Host::put`: `PutS` inside a try, so that a throw out of a key device's HolyC callback
+/// never drops the compiler's Rust frames. The compilation then ends, and its caller
+/// throws the exception again (`rethrow`).
+fn put(text: &[u8]) -> u64 {
+    extern "sysv64" fn run(s: *mut u8) {
+        crate::api::PutS(s);
+    }
+    let mut s = text.to_vec();
+    s.push(0);
+    // `s` lives in this frame, below the try, so a throw does not skip its destructor.
+    if !task::try_call(run, s.as_mut_ptr()) {
+        return 0;
+    }
+    // SAFETY: `Fs` is the running task; `try_call` left the exception in `except_ch`.
+    let ch = unsafe { (*cpu::fs()).except_ch } as u64;
+    // SAFETY: tasks switch only inside HolyC code; nothing else writes it meanwhile.
+    unsafe { (&raw mut PUT_THROW).write(ch) };
+    ch
+}
+
+/// Throws the exception `put` caught during a compilation, after `p` and `r` are dropped.
+fn rethrow<T>(p: Prs, r: Result<T, Error>) -> Result<T, Error> {
+    // SAFETY: as in `put`.
+    let ch = unsafe { (&raw mut PUT_THROW).replace(0) };
+    if ch != 0 {
+        drop(p);
+        drop(r);
+        task::throw(ch);
+    }
+    r
+}
+
 fn call(addr: u64) -> Option<i64> {
     // SAFETY: the back end passes code it has just placed, taking no arguments.
     Some(unsafe { task::call(addr, &[]) })
@@ -100,8 +136,10 @@ pub fn exe(name: &str, text: &[u8], just_load: bool) -> Result<i64, Error> {
         return Ok(0);
     };
     p.just_load = just_load;
-    p.text(name, text)?;
-    Ok(if just_load { 1 } else { p.res })
+    let r = p
+        .text(name, text)
+        .map(|_| if just_load { 1 } else { p.res });
+    rethrow(p, r)
 }
 
 /// `CmpBuf` (`Compiler/CMain.HC:157`) without its output: compiles `text` the way `Cmp`
@@ -113,7 +151,8 @@ pub fn cmp(text: &[u8]) -> Result<(), Error> {
     };
     p.aot = true;
     p.just_load = true;
-    p.text("/Cmp.HC", text).map(|_| ())
+    let r = p.text("/Cmp.HC", text).map(|_| ());
+    rethrow(p, r)
 }
 
 /// The terminal loop of `UserTaskCont` (`KTask.HC:383`): compiles and runs what is
@@ -129,7 +168,8 @@ pub fn cmd_line_until(stop: fn() -> bool) -> Result<(), Error> {
         return Ok(());
     };
     p.more = Some(Box::new(move || (!stop()).then(crate::api::cmd_line_pmt)));
-    p.text("CmdLine", b"").map(|_| ())
+    let r = p.text("CmdLine", b"").map(|_| ());
+    rethrow(p, r)
 }
 
 /// A task's hash table is being deleted: the compiler forgets the symbols it held.
@@ -181,6 +221,7 @@ pub fn init() -> Result<(), String> {
         except: Some(task::hc_except()),
         answer: Some(crate::api::answer),
         last_fun: Some(crate::api::last_fun),
+        put,
     };
     let mut syms = Syms::new();
     syms.scope = Some(scope);

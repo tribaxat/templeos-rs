@@ -85,3 +85,23 @@ fn run_all(root: &Path) {
         names.len()
     );
 }
+
+/// `LIST` prints what it listed before an assembly error, as 5.03 does: for this line it
+/// printed `90 ` and then `Missing expression at "}"`.
+#[test]
+fn asm_list_before_error() {
+    let Some(root) = host::root() else { return };
+    let t = std::thread::Builder::new().stack_size(64 << 20);
+    t.spawn(move || {
+        let mut p = host::system(&root);
+        let (out, ended) = host::run(&mut p, "/LstErr.HC", b"asm { LIST NOP MOV RAX, }\n");
+        assert_eq!(String::from_utf8_lossy(&out), "90 ");
+        assert!(
+            ended.iter().any(|e| e.contains("Missing expression")),
+            "{ended:?}"
+        );
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+}

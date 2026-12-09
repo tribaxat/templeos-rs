@@ -165,3 +165,26 @@ fn list_prints_bytes_and_lines() {
     );
     assert_eq!(String::from_utf8_lossy(&b.lst), want);
 }
+
+/// A 4- or 8-byte field that reaches a 64 KiB boundary prints byte by byte, as 5.03's
+/// `AOTStoreCodeU32` does: 5.03 printed exactly this for the block.
+#[test]
+fn list_splits_fields_at_64k() {
+    let Some(root) = root() else { return };
+    let mut p = parser(&root);
+    let src = "asm {\nDU8 65532 DUP(0);\nLIST\nDU32 0x12345678;\nDU32 0x9ABCDEF0;\nDU64 0x1122334455667788;\nNOP\n}\n";
+    let stmts = p.text("/Lst64.HC", src.as_bytes()).unwrap();
+    let b = stmts
+        .iter()
+        .find_map(|s| match s {
+            Stmt::Asm(b) => Some(b),
+            _ => None,
+        })
+        .unwrap();
+    let want = format!(
+        "78 56 34 12 {:12}0000FFFC DU32 0x12345678;\n9ABCDEF0 {:15}00010000 DU32 0x9ABCDEF0;\n\
+         1122334455667788 {:7}00010004 DU64 0x1122334455667788;\n{:24}00010004 NOP\n90 ",
+        "", "", "", ""
+    );
+    assert_eq!(String::from_utf8_lossy(&b.lst), want);
+}

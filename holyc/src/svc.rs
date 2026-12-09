@@ -118,10 +118,12 @@ impl Svc {
         unsafe { klib::str_print_join(cstr(fmt), argv, &defs, 0) }.ok()
     }
 
-    fn put(&self, text: &[u8]) {
+    /// Prints `text`; an exception the output threw is thrown when the service returns.
+    fn put(&mut self, text: &[u8]) {
         // SAFETY: `back` is set by `Back::call` and lives while code runs.
-        if let Some(b) = unsafe { self.back.as_ref() } {
-            b.put(text);
+        let ch = unsafe { self.back.as_ref() }.map_or(0, |b| b.put(text));
+        if ch != 0 && self.throw == 0 {
+            self.throw = ch as i64;
         }
     }
 }

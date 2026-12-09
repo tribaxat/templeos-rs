@@ -41,6 +41,10 @@ pub struct Host {
     /// Called with each function record published into the running task's table
     /// (`Fs->last_fun`, which `LastFun` calls).
     pub last_fun: Option<fn(u64)>,
+    /// Prints compiler output (`LIST`, the `Print` stand-in). Output can run HolyC code that
+    /// throws; the host catches it so that no Rust frame of the compiler is dropped, and
+    /// returns the exception, or 0.
+    pub put: fn(&[u8]) -> u64,
 }
 
 /// The error of a statement whose program ended in `abort`.
@@ -252,20 +256,9 @@ impl Back {
         unsafe { (*svc).publish(name, sym, addr) }
     }
 
-    /// Prints `text` with the kernel's `PutS`, when the system has it.
-    pub fn put(&self, text: &[u8]) {
-        let Some(f) = (self.host.fun)(b"PutS") else {
-            return;
-        };
-        let mut s = text.to_vec();
-        s.push(0);
-        let slot = [s.as_ptr() as i64];
-        // SAFETY: `Host::fun` gives a kernel function taking a pointer to its argument
-        // slots; `PutS` reads its one string, which `s` keeps alive.
-        unsafe {
-            let f: extern "win64" fn(*const i64) -> i64 = core::mem::transmute(f as usize);
-            f(slot.as_ptr());
-        }
+    /// Prints `text` (`Host::put`); the exception the output threw, or 0.
+    pub fn put(&self, text: &[u8]) -> u64 {
+        (self.host.put)(text)
     }
 
     /// Points the slot of function `f` at `addr`.

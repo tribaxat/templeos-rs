@@ -334,6 +334,10 @@ pub fn system(root: &Path) -> Prs<'static> {
         except: None,
         answer: None,
         last_fun: None,
+        put: |b| {
+            put(b);
+            0
+        },
     };
     let root2 = root.to_path_buf();
     let mut p = Prs::new(
