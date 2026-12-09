@@ -168,3 +168,22 @@ PC speaker only. The kernel's `Snd(ona)` programs PIT channel 2 (`Kernel/KMisc.H
 | `ABlkDev/Mount.HC:56-72` | ATA port numbers |
 | `God/HolySpirit.HC:5` | TSC |
 | `WinMgr.HC:447` | `CLI` |
+
+## `Refresh` and the full-refresh bit (#177)
+
+`Refresh` (`Adam/WinMgr.HC:9-31`) assigns its local `old_full_refresh` only when `cnt>1`, but always stores it into
+the current document's `DOCF_DO_FULL_REFRESH` bit with `LBEqu`. The bit's value after a one-frame `Refresh` is
+whatever the variable held. On 5.03 it comes out set: a terminal at its prompt shows flags `0x1008600000`.
+`DocRecalc` (`Adam/DolDoc/DocRecalc.HC:305-309`) does a full refresh every frame while the bit is set, and otherwise
+only every `winmgr.fps/10+1` updates.
+
+That matters for the mouse wheel. When `ms.pos.z` changes, the window manager passes the difference to the focus
+task's vertical scroll control (`Adam/WinMgr.HC:641-655`, `WheelChangeWinScroll` in `Adam/Ctrls/CtrlsA.HC:190`),
+which sets `WSSf_SET_TO_POS`. The window manager does this only for a task whose `win_inhibit` lacks
+`WIf_SELF_CTRLS`, so a change made while a game runs with `WIG_TASK_DFT` waits until the game restores its
+settings. `DocRecalc` acts on that flag only in a full refresh, and then moves the document's
+cursor to the middle of the view (`DocRecalc.HC:359-373`). BattleLines sets the wheel to 25 in `Init`. With the bit
+clear, the move could land after the game, while the terminal prints its answer and prompt, and leave the cursor on
+the line above the prompt. The port patches `Refresh` to set the variable to TRUE (decision I44), so the scroll applies on the next eligible
+full refresh after the controls resume. A rare stall remains on the port (1 of 56 boots, 0 of 45 on 5.03); its
+cause is unresolved and may be shared with 5.03.
