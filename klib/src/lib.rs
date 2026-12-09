@@ -9,12 +9,14 @@ use alloc::vec::Vec;
 pub mod acpi;
 pub mod ahci;
 pub mod blk;
+pub mod chan;
 pub mod compress;
 pub mod date;
 pub mod dma;
 pub mod dsk;
 pub mod elf;
 pub mod gpt;
+pub mod handle;
 pub mod hash;
 pub mod hid;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
@@ -33,6 +35,8 @@ pub mod qsort;
 pub mod que;
 pub mod scan;
 pub mod str;
+pub mod sys;
+pub mod uaccess;
 pub mod usb;
 pub mod virtio_net;
 
