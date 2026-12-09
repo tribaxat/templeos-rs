@@ -1774,3 +1774,35 @@ fn gpt_second_partition_keeps_its_type() {
         assert!(let2drv(&m.cx, b'C').is_err());
     }
 }
+
+/// PR167-F1: after `BlkDevDel`, a new `BDT_ATA` device in the same slot, with a drive
+/// HolyC code builds over the whole disk, has no bound. It is refused with `'Drv'` before
+/// the hardware sees the request, so block 0 cannot be written.
+#[test]
+fn hw_replacement_device_is_refused() {
+    let mut m = machine(vec![0; 2 << 20], 0).unwrap();
+    let (_, bd) = fake_ata(&mut m);
+    // SAFETY: the machine is set up; the buffer holds one block.
+    unsafe {
+        assert_eq!(blk_dev_del(&m.cx, bd), Ok(()));
+        let bd2 = blk_dev_next_free_slot(&m.cx, b'C', BDT_ATA).unwrap();
+        assert_eq!(bd2, bd);
+        (*bd2).max_blk = BLOCKS as i64 - 1;
+        (*bd2).bd_signature = BD_SIGNATURE_VAL as u32;
+        (*bd2).flags |= BDF_INITIALIZED as u32;
+        let dv = drv_make_free_slot(&m.cx, b'C').unwrap();
+        (*dv).bd = bd2;
+        (*dv).size = BLOCKS as i64;
+        (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+        (*dv).fs_type = FSt_REDSEA as u16;
+        FAKE.with_borrow_mut(|f| f.ops.clear());
+        let w = [0xEEu8; 512];
+        let mut b = [0u8; 512];
+        assert_eq!(blk_write(&m.cx, dv, w.as_ptr(), 0, 1), Err(Throw::Drv));
+        assert_eq!(blk_read(&m.cx, dv, b.as_mut_ptr(), 0, 1), Err(Throw::Drv));
+        FAKE.with_borrow(|f| {
+            assert!(f.ops.is_empty());
+            assert_eq!(f.disk[510..512], [0x55, 0xAA]);
+        });
+    }
+}

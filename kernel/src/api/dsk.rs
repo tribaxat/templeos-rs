@@ -52,6 +52,7 @@ pub fn BlkWrite(dv: *mut CDrv, buf: *mut u8, blk: i64, cnt: i64) -> bool {
 }
 
 pub fn BlkDevDel(bd: *mut CBlkDev) {
+    crate::nvme::forget(bd);
     d(|c| unsafe { dsk::blk_dev_del(c, bd) })
 }
 

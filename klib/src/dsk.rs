@@ -349,6 +349,11 @@ unsafe fn ram_blks(cx: &Ctx, dv: *mut CDrv, blk: i64, cnt: i64, write: bool) -> 
         if hw.is_none() && (*bd).RAM_dsk.is_null() || blk < 0 || end > max_blk.wrapping_add(1) {
             return Err(Throw::Drv);
         }
+        // A hardware device is served only through a bounded drive: a replacement device
+        // in a freed slot, or a drive HolyC code built by hand, has no bound.
+        if hw.is_some() && lim.is_none() {
+            return Err(Throw::Drv);
+        }
         Ok(match hw {
             Some(hw) => At::Hw(hw, bd),
             None => At::Ram((*bd).RAM_dsk.add((blk << BLK_SIZE_BITS) as usize)),

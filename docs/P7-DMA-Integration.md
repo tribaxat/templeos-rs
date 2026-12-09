@@ -204,7 +204,7 @@ Waits **do not yield**. A disk request reaches the driver inside `klib::dsk`, wh
 * A request outside the namespace or the partition is `'Drv'`. `klib::dsk` checks the partition bound and the device size, and `blk::Dev::check` the namespace (`impl From<blk::Error> for Throw`).
 * Every device failure is `'BlkDev'`: a timeout, a frozen clock, a refused completion, a non-success status (its `SCT`, `SC` and `DNR` are logged), a fatal status or an all-ones register.
 
-There are no retries. After the first device failure the controller is offline for the rest of the boot (see "Failure and quarantine").
+There are no retries. A non-success status fails only that command: the completion was consumed, so the queues stay consistent and the controller stays online. Any other failure (a timeout, a frozen clock, a refused completion) takes the controller offline for the rest of the boot (see "Failure and quarantine"). An offline controller refuses every request before it touches the bounce buffer.
 
 ## Failure and quarantine
 
@@ -217,7 +217,7 @@ The driver takes one region of 38 pages (`Owner::Nvme`, the whole cap):
 * page 5: the PRP list;
 * pages 6 to 37: the 128 KiB bounce buffer.
 
-Its pages are never freed. On any failure after the controller is enabled, the driver clears bus mastering (`disable_master`, or `disable` if that fails), marks itself offline and keeps the region owned. Since no re-initialisation exists, a stop proof is never needed to reuse memory, and none is attempted after a failure. A failure before the region is allocated only clears bus mastering. When the disk has no usable GPT, the controller is idle but unusable, so the driver also takes it offline.
+Its pages are never freed. The queue sizes are checked before they are allocated. On a failure after the controller is enabled, other than an error status, the driver clears bus mastering (`disable_master`, or `disable` if that fails), marks itself offline and keeps the region owned. Since no re-initialisation exists, a stop proof is never needed to reuse memory, and none is attempted after a failure. A failure before the region is allocated only clears bus mastering. When the disk has no usable GPT, or a GPT with no mountable RedSea partition, the controller is idle but unusable. The driver then deletes the empty `BDT_ATA` device and takes the controller offline. Only the first NVMe function is used; each further one is logged as `nvme: ignored, one controller only`.
 
 ## High BARs
 
@@ -231,7 +231,7 @@ OVMF places the controller's 64-bit BAR0 at `0xC000000000`, above the identity m
 | 2 | `adam()`, right after `interrupts::enable()`, the RAM disk mounted | `nvme::start()`: `Cap::decode`, `version`, then the state table: `EN`=1 is cleared only after `RDY`=1, and `RDY`=0 is awaited within `ready_ms`. Allocate the 38 pages, write `AQA`, `ASQ` and `ACQ`, `enable_master`, write `CC_ENABLE` and await `RDY`=1. |
 | 3 | same | Identify Controller and Namespace 1, then Create I/O CQ 1 and SQ 1, one command at a time on the admin queue. |
 | 4 | same | `blk::drives` reads the GPT through the driver. Then, under `without_interrupts`, a `BDT_ATA` device is made in slot `C` with `max_blk` = `NSZE` − 1, and `gpt_drvs_add` mounts its RedSea partitions as drives C to L, each with its Rust-owned bound. |
-| 5 | any task, through `BlkRead` and `BlkWrite` | `klib::dsk` checks the drive, its bound, the read-only state and the device size. It then calls `Ctx::hw` (`nvme::io`), which serves only the registered `CBlkDev`. `BlkWrite` is a `Write` then a `Flush`. `io` splits a request with `chunks` at `MAX_TRANSFER` and copies through the bounce buffer with `MemCpy`. Each chunk gets PRPs from `prp`, a `Sqe::rw`, and a completion checked by `Queue::complete`. `Flush` sends `Sqe::flush` only when `VWC` is set. |
+| 5 | any task, through `BlkRead` and `BlkWrite` | `klib::dsk` checks the drive, its bound, the read-only state and the device size. A hardware device is served only through a drive with a bound, so a device that HolyC code builds in a freed slot is refused with `'Drv'` (`hw_replacement_device_is_refused`). `klib::dsk` then calls `Ctx::hw` (`nvme::io`), which serves only the registered `CBlkDev` pointer; `BlkDevDel` clears that pointer (`nvme::forget`), so the check is not by pointer identity alone. `BlkWrite` is a `Write` then a `Flush`. `io` splits a request with `chunks` at `MAX_TRANSFER` and copies through the bounce buffer with `MemCpy`. Each chunk gets PRPs from `prp`, a `Sqe::rw`, and a completion checked by `Queue::complete`. `Flush` sends `Sqe::flush` only when `VWC` is set. |
 
 The side table of conflict 2 is a single `CBlkDev` pointer, because one controller and one namespace are supported. A namespace with 4096-byte blocks, more than `i64::MAX` blocks, or no GPT gets no drives.
 

@@ -67,13 +67,16 @@ pub fn attach(boot: &crate::boot::BootInfo) {
             return;
         }
     };
-    let Some(f) = functions
+    let mut nvme = functions
         .iter()
-        .find(|f| f.header.controller() == Some(Controller::Nvme))
-    else {
+        .filter(|f| f.header.controller() == Some(Controller::Nvme));
+    let Some(f) = nvme.next() else {
         log!("nvme: none");
         return;
     };
+    for other in nvme {
+        log!("nvme: ignored, one controller only bdf={:?}", other.bdf);
+    }
     let qemu = (f.header.vendor, f.header.device) == QEMU_NVME;
     if option_env!("KERNEL_NVME") != Some("qemu") || !qemu {
         log!(
@@ -184,10 +187,38 @@ pub fn start() {
         }
     });
     match mounted {
-        Ok(k) => log!("nvme: {} of {} partitions mounted", k, drives.len()),
-        Err(e) => log!("nvme: mount failed: {e:?}"),
+        Ok(k) if k > 0 => log!("nvme: {} of {} partitions mounted", k, drives.len()),
+        r => {
+            log!("nvme: no drive mounted: {r:?}");
+            // An unmountable device would stay in its slot with nothing to serve.
+            // SAFETY: see the statics; BlkDevDel forgets it first.
+            x86_64::instructions::interrupts::without_interrupts(|| unsafe {
+                let bd = (&raw const BD).read();
+                if !bd.is_null() {
+                    crate::api::BlkDevDel(bd);
+                }
+            });
+            // SAFETY: see the statics.
+            if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
+                d.go_offline();
+            }
+        }
     }
 }
+
+/// Called by `BlkDevDel`: a deleted device is no longer the NVMe disk, so a later device
+/// in the same slot is never served.
+pub fn forget(bd: *mut CBlkDev) {
+    // SAFETY: see the statics; a pointer compare and a write on CPU0.
+    unsafe {
+        if !bd.is_null() && (&raw const BD).read() == bd {
+            (&raw mut BD).write(core::ptr::null_mut());
+        }
+    }
+}
+
+/// The error of a completion with a non-success status: the queues stay consistent.
+const STATUS: &str = "command failed";
 
 /// A failed start: the claimed function and the reason. Its pages, if any, are quarantined.
 type Fail = (pci::Device, &'static str);
@@ -295,17 +326,17 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
     if let Err(e) = stop {
         return fail(dev, e);
     }
-    let Ok(mem) = dma::alloc(Owner::Nvme, PAGES) else {
-        return fail(dev, "no DMA memory");
-    };
     let Ok(entries) = cap.entries(n::MAX_ENTRIES) else {
         return fail(dev, "MQES refused");
     };
-    let base = mem.phys();
-    let page = move |i: usize| base + (i * n::PAGE) as u64;
     let Ok(aqa) = n::aqa(entries, entries) else {
         return fail(dev, "AQA refused");
     };
+    let Ok(mem) = dma::alloc(Owner::Nvme, PAGES) else {
+        return fail(dev, "no DMA memory");
+    };
+    let base = mem.phys();
+    let page = move |i: usize| base + (i * n::PAGE) as u64;
     w32(regs, n::REG_AQA, aqa);
     w64(regs, n::REG_ASQ, page(ASQ));
     w64(regs, n::REG_ACQ, page(ACQ));
@@ -373,7 +404,8 @@ impl Nvme {
         unsafe { core::slice::from_raw_parts(self.page(i), n::PAGE) }
     }
 
-    /// Runs one command to completion. Any failure takes the controller offline.
+    /// Runs one command to completion. A timeout or a protocol failure takes the controller
+    /// offline; an error status leaves it consistent and only fails the command.
     fn cmd(
         &mut self,
         admin: bool,
@@ -383,7 +415,7 @@ impl Nvme {
             return Err("offline");
         }
         let r = self.cmd_once(admin, sqe);
-        if r.is_err() {
+        if r.is_err_and(|e| e != STATUS) {
             self.go_offline();
         }
         r
@@ -455,7 +487,7 @@ impl Nvme {
                 c.status.sc,
                 c.status.dnr
             );
-            return Err("command failed");
+            return Err(STATUS);
         }
         Ok(c)
     }
@@ -473,6 +505,9 @@ impl Nvme {
     /// `cnt` blocks from `lba` to or from `buf`, in commands of at most `MAX_TRANSFER`
     /// bytes through the bounce buffer. Stops at the first failure.
     fn rw(&mut self, write: bool, lba: u64, cnt: usize, buf: *mut u8) -> Result<(), Throw> {
+        if self.offline {
+            return Err(Throw::BlkDev);
+        }
         let bs = self.ns.blk_size;
         let total = self
             .ns
