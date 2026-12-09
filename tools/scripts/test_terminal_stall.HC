@@ -364,3 +364,46 @@ U0 TermStall(I64 cycles=40)
     TsCycle(i);
   TsLog("ts end cycles=%d fails=%d\n",cycles,ts_fail);
 }
+
+Bool TsDeath(CTask *t,I64 ms)
+{//The loop of DeathWait (KTask.HC:44) with a deadline.
+  while (TaskValidate(t) && ms>0) {
+    Sleep(10);
+    ms-=10;
+  }
+  return !TaskValidate(t);
+}
+
+U0 TermBattleSuite(I64 cycles=10)
+{//DoBattleLines of Misc/OSTestSuite.HC:777 step for step, with the second the suite
+//runner's TsShot waits before each DeathWait (tos_suite.py with_shots), and DeathWait's
+//TaskWait and Exit; with deadlines (issue #177).
+  CTask *t;
+  I64 i;
+  TsLog("ts start battlesuite cycles=%d\n",cycles);
+  for (i=1;i<=cycles;i++) {
+    t=TsUser(i);
+    XTalk(t,"#include \"::/Demo/Games/BattleLines\";\n");
+    BirthWait(&t->popup_task);
+    TaskWait(t->popup_task);
+    PostMsgWait(t->popup_task,MSG_KEY_DOWN_UP,CH_SPACE,0);
+    Sleep(1000);
+    DeathWait(&t->popup_task);
+    MsSet(430,300,,TRUE);
+    InSetMs(10,530,400);
+    MsSet(,,,FALSE);
+    PostMsgWait(t,MSG_KEY_DOWN_UP,CH_SHIFT_ESC,0);
+    Sleep(1000);
+    if (!TsIdle(t,TRUE,5000))
+      TsDiag("game",i,t);
+    TsDoc("before",t);
+    XTalk(t,"Exit;\n");
+    if (!TsDeath(t,5000)) {
+      TsDoc("after",t);
+      TsDiag("exit",i,t);
+      Kill(t,FALSE);
+      TsDeath(t,5000);
+    }
+  }
+  TsLog("ts end cycles=%d fails=%d\n",cycles,ts_fail);
+}
