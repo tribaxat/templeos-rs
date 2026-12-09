@@ -357,7 +357,7 @@ pub fn identify(bytes: &[u8]) -> Result<blk::Dev, Error> {
 pub fn identify_model(bytes: &[u8]) -> Option<[u8; 40]> {
     let b = bytes.get(54..94)?;
     let mut m = [0; 40];
-    for (i, pair) in b.chunks_exact(2).enumerate() {
+    for (i, pair) in b.as_chunks::<2>().0.iter().enumerate() {
         m[i * 2] = pair[1];
         m[i * 2 + 1] = pair[0];
     }
@@ -844,7 +844,7 @@ mod tests {
         assert!(identify(&b).is_ok());
         // Model words 27-46, high byte first: "QEMU HARDDISK" padded with spaces.
         let mut text = *b"QEMU HARDDISK                           ";
-        for pair in text.chunks_exact_mut(2) {
+        for pair in text.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
         b[54..94].copy_from_slice(&text);

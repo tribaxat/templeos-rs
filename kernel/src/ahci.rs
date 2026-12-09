@@ -77,7 +77,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         // 8086:2922 is also real ICH9 silicon. QEMU gives it its default subsystem
         // 1af4:1100 (Red Hat / QEMU); anything else is refused before any claim or write.
         let subsystem = pci::config_dword(f.bdf, 0x2c);
-        if subsystem != Ok(0x1100_1af4) {
+        if subsystem.as_ref().ok() != Some(&0x1100_1af4) {
             log!(
                 "ahci: refused, subsystem {subsystem:x?} is not QEMU's bdf={:?}",
                 f.bdf
