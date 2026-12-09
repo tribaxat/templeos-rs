@@ -11,10 +11,10 @@ This is the baseline for the phase 5 condition "`Misc/OSTestSuite.HC` passes on 
 `tools/scripts/tos_suite.py` splits the suite into 6 chunks and runs each on its own copy of the reference machine, with `Apps/Titanium` alone on a seventh. Run on 2026-12-06 with QEMU 11.1.0, `-accel whpx -m 1024`, one core per guest, 40-minute limit per chunk.
 
 `chunks()` changes one step of the suite text, for both machines (#179). `DoXCaliber` looks for X-Caliber's pop-up once, 100 ms after it sends the `#include` (`Misc/OSTestSuite.HC:1207-1208`). When the pop-up opens later, the suite sends the game's keys with the pop-up still open, and the test stalls. The runners now poll for the pop-up for up to 5 seconds instead, then go on as the original does. The pop-up opens late on both machines, measured from the `XTalk` to the pop-up task with `target/issue179/Latency.HC` on 2026-12-09 under WHPX with 1024 MiB:
-- 5.03: 20, 21, 22, 368, 376, 383, 389, 422, 611 and 652 ms in ten runs. Six of the ten would miss the original's 100 ms check.
+- 5.03: 20, 21, 22, 368, 376, 383, 389, 422, 611 and 652 ms in ten runs. Seven of the ten would miss the original's 100 ms check.
 - The port: from 19 to 61 ms in ten runs, so it is not slower. It stalled at XCaliber in some suite runs anyway, under load and in one quiet run.
 
-With the change, chunk 0 on the port ran XCaliber in all six runs that reached it: five quiet runs and one with two busy VMs as load. A sixth quiet run stopped earlier, at BattleLines (#177). On 5.03, the patched `DoXCaliber` ran five times in a row. 5.03's chunk 0 did not reach XCaliber in one run: Window Mgr faulted in `DrawIt` during Strut, the original's own crash.
+With the change, chunk 0 on the port ran XCaliber in five runs: four quiet runs and one with two busy VMs as load. One more quiet run stopped earlier, at BattleLines (#177). On 5.03, the patched `DoXCaliber` ran five times in a row. 5.03's chunk 0 did not reach XCaliber in one run: Window Mgr faulted in `DrawIt` during Strut, the original's own crash.
 
 ## Result
 

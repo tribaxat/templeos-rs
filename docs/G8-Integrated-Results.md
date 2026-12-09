@@ -85,7 +85,7 @@ All 171 entries ran on main `7867e7e` on 2026-12-08, under WHPX with 1024 MiB, o
 |---|---|
 | Ran | 148, Titanium among them |
 | Skipped on one core | 6: MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep |
-| Stalled | 1: BattleLines, after `throw Compiler` on `Exit;`, which 5.03 also shows at times |
+| Stalled | 1: BattleLines, after `throw Compiler` on `Exit;`. This was later traced to a port-side bug, fixed by I44 (#177) |
 | Not reached | 16, BigGuns to MPAdd |
 
 Four entries that ran logged throws. GlblVars threw `Compiler`, the same rejection as 5.03 (its disposition is in "Residual results of the acceptance run" below). StkGrow and Prof threw `OutMem`. Exceptions threw `Point1` and `Point3`, which the test catches and continues after. ATARep printed the I42 text and returned 0, ProfRep printed data, and HeapLogSizeRep printed "HeapLog Not Active".

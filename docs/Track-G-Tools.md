@@ -1,6 +1,6 @@
 # Track G: tools (phase 5)
 
-Work plan for phase 5 of [Implementation-Plan.md](Implementation-Plan.md). It starts from the kernel that phase 4 left, described in [Track-F-TempleOS-On-UEFI.md](Track-F-TempleOS-On-UEFI.md) and [Phase-4-Remaining.md](Phase-4-Remaining.md). Rules, layout and commands are in [../CLAUDE.md](../CLAUDE.md). State on 2026-12-09: G1 to G8 are done and the reviews of G9 have run. Phase 5 is not closed: BattleLines stalls the suite on the current code (#177). See [Phase-5-Remaining.md](Phase-5-Remaining.md) and [G9-Close-Readiness.md](G9-Close-Readiness.md).
+Work plan for phase 5 of [Implementation-Plan.md](Implementation-Plan.md). It starts from the kernel that phase 4 left, described in [Track-F-TempleOS-On-UEFI.md](Track-F-TempleOS-On-UEFI.md) and [Phase-4-Remaining.md](Phase-4-Remaining.md). Rules, layout and commands are in [../CLAUDE.md](../CLAUDE.md). State on 2026-12-09: G1 to G9 are done and phase 5 is closed. See [Phase-5-Remaining.md](Phase-5-Remaining.md) and [G9-Close-Readiness.md](G9-Close-Readiness.md).
 
 ## 1. Goal
 
