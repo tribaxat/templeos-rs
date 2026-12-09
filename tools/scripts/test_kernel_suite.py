@@ -9,7 +9,8 @@ A chunk may take twice its reference time (docs/OSTestSuite-Reference.md) plus t
 two seconds for each screenshot point.
 The kernel is built with KERNEL_TRACE set, so the log also names every throw.
 
-Per test it prints "ran" (the next test started), "skipped on one core" (the six tests that need mp_cnt>1),
+Per test it prints "ran" (the next test started), "skipped on one core" (the six tests that need mp_cnt>1, when
+the marker logged mp_cnt=1),
 "stalled" (the last test started when the time ran out), "fault" or "panic" (the kernel stopped in it),
 or "not reached"; then the throws and unbound kernel functions logged during the test. The logs stay in
 target/suite/, and target/suite/result.md holds the table. TOS_QEMU_ARGS defaults to "-accel whpx".
@@ -40,23 +41,23 @@ def kernel_text(text):
     """The chunk with a serial marker at the start of each test and at the end, then Reboot to end QEMU."""
     text = tos_suite.with_shots(text, rb'RawPrint(0,"shot %s\n",ts_name);')
     mark = b'  progress4=ts_i++;'
-    text = text.replace(mark, b'  RawPrint(0,"suite %d. %s\\n",ts_i,desc);\n' + mark)
+    text = text.replace(mark, b'  RawPrint(0,"suite %d. %s cores=%d\\n",ts_i,desc,mp_cnt);\n' + mark)
     return text + b'\nRawPrint(0,"suite end\\n");\nReboot;\n'
 
 
 def results(names, log):
     """(name, outcome, notes) for each test of a chunk, from its serial log."""
-    starts = [(m.start(), m.group(1)) for m in re.finditer(r'^suite \d+\. (\w+)', log, re.M)]
+    starts = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(r'^suite \d+\. (\w+) cores=(\d+)', log, re.M)]
     ended = 'suite end' in log
     rows = []
     for name in names:
-        k = next((j for j, (_, n) in enumerate(starts) if n == name), None)
+        k = next((j for j, (_, n, _) in enumerate(starts) if n == name), None)
         if k is None:
             rows.append((name, 'not reached', ''))
             continue
         last = k == len(starts) - 1
         part = log[starts[k][0]:starts[k + 1][0] if not last else len(log)]
-        if name in ONE_CORE_SKIPS:
+        if name in ONE_CORE_SKIPS and starts[k][2] == '1' and (not last or ended):
             outcome = 'skipped on one core'
         elif not last or ended:
             outcome = 'ran'
