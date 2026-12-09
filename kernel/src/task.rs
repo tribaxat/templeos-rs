@@ -246,6 +246,8 @@ irq_timer:
 3:  mov rbx, rsi
     and rsp, -16
     call {tick}
+    mov rdi, [rbx + {rip}]          // USB keys enter at interrupt level, as IRQ 1 does
+    call {usb_kbd}
     mov rsi, rbx
     cmp rsi, gs:[{idle_task}]
     je restore_seth_task_if_ready
@@ -551,6 +553,7 @@ call_stk_grow_fast:
     semas = sym SYS_SEMAS,
     cnts = sym timer::CNTS,
     tick = sym timer::tick,
+    usb_kbd = sym crate::kbd::usb_drain,
     exit = sym exit,
     task_end = sym task_end,
     ctrl_alt = sym ctrl_alt,

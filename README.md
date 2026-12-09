@@ -28,7 +28,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/tos_suite.py`: runs the original `Misc/OSTestSuite.HC` on the reference machine in parallel chunks. `tools/scripts/test_kernel_suite.py` runs the same chunks on the Rust kernel and tabulates each test.
 - `tools/scripts/tos_ref.py`: the reference machine. It installs the original TempleOS into a QEMU disk image under `vm/` and runs a HolyC file there, returning its output.
 - `tools/scripts/guest_events.py`: bounded host serial event decoder, recorded by `run_kernel.py`; `tools/scripts/test_guest_events.py` tests its protocol and resource bounds without a VM.
-- `kernel/src/usb.rs` and `tools/scripts/test_usb.py`: QEMU-only xHCI enumeration and its WHPX hotplug/failure fixture. HID input remains separate; see `docs/P7-USB-Runtime.md`.
+- `kernel/src/usb.rs` and `tools/scripts/test_usb.py`: QEMU-only xHCI enumeration, HID boot keyboards and mice, and their WHPX fixtures; see `docs/P7-USB-Runtime.md` and `docs/P7-HID-Integration.md`.
 - `tools/prototypes/ad5/`: the experimental AD5 application prototype, built as a Windows host control and a PE32+ UEFI image by `run.py`; never booted. See `docs/AD5-Prototype.md`.
 - `Cargo.toml`, `holyc/`: Cargo workspace and the HolyC compiler crate: lexer, preprocessor, parser and an x86-64 back end that compiles and runs HolyC one statement at a time. `holyc/tests/diff/` holds HolyC programs whose output is compared with the original's.
 - `klib/`: the kernel library ported from HolyC, everything that needs no hardware: heap, hash tables, strings, `Print` and `StrScan`, dates, sorting, maths, the ACPI parser and scan-code decoding.

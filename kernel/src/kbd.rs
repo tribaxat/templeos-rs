@@ -6,11 +6,13 @@
 //!
 //! Left out until their users exist: macro recording, and `JobsHndlr` inside `ScanMsg`.
 //! The mouse is `ms`; the `<CTRL-ALT-...>` keys are dispatched here.
-use crate::{console, cpu, mem, ms, task, timer};
+use crate::{console, cpu, log, mem, ms, task, timer};
 use core::arch::x86_64::_rdtsc;
 use core::mem::{size_of, zeroed};
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use klib::hc::*;
+use klib::hid::Keyboard;
 use klib::kbd::{kbd_build_sc, scan_code2char};
 use klib::que::{bt, fifo_i64, fifo_u8, lbtr, lbts, que_ins, que_rem};
 use x86_64::instructions::interrupts::without_interrupts;
@@ -43,6 +45,13 @@ pub(crate) unsafe fn trace_state() -> [i64; 5] {
     }
 }
 
+/// Whether the FADT reports an i8042. Without one no port of the controller is touched.
+static PS2: AtomicBool = AtomicBool::new(true);
+
+fn ps2() -> bool {
+    PS2.load(Ordering::Relaxed)
+}
+
 fn status() -> u8 {
     // SAFETY: reading the controller's status register changes nothing.
     unsafe { Port::new(KBD_CTRL as u16).read() }
@@ -56,6 +65,9 @@ fn data() -> u8 {
 /// `KbdCmdSend` (`Keyboard.HC:22`): writes when the controller can take a byte, for at
 /// most an eighth of a second. The original throws on a time-out; its callers catch it.
 pub(crate) fn cmd_send(port: i64, val: u8) -> Result<(), ()> {
+    if !ps2() {
+        return Err(());
+    }
     let end = timer::hpet_after(125_000);
     while timer::hpet() < end {
         if status() & 2 == 0 {
@@ -69,6 +81,9 @@ pub(crate) fn cmd_send(port: i64, val: u8) -> Result<(), ()> {
 
 /// `KbdCmdRead` (`Keyboard.HC:34`).
 pub(crate) fn cmd_read() -> Result<u8, ()> {
+    if !ps2() {
+        return Err(());
+    }
     let end = timer::hpet_after(125_000);
     while timer::hpet() < end {
         if status() & 1 != 0 {
@@ -80,6 +95,9 @@ pub(crate) fn cmd_read() -> Result<u8, ()> {
 
 /// `KbdCmdFlush` (`Keyboard.HC:43`): throws away what arrives in 30 ms.
 pub(crate) fn cmd_flush() {
+    if !ps2() {
+        return;
+    }
     let end = timer::hpet_after(30_000);
     while timer::hpet() < end {
         data();
@@ -95,7 +113,8 @@ fn leds_set(sc: i64) {
 
 /// `KbdMsInit` and `KbdInit` (`Mouse.HC:348`, `Keyboard.HC:372`) for the keyboard. The
 /// interrupt arrives through the IOAPIC, which `apic::init` has set up.
-pub fn init() {
+pub fn init(ps2: bool) {
+    PS2.store(ps2, Ordering::Relaxed);
     let heap = mem::adam_heaps().1;
     // SAFETY: runs once, before the interrupt handler is installed.
     unsafe {
@@ -119,7 +138,9 @@ pub fn init() {
         cmd_send(KBD_PORT, 0xF0)?; // scan code set 2, which the controller translates
         cmd_send(KBD_PORT, 0x02)
     };
-    if set_up().is_err() {
+    if !ps2 {
+        log!("keyboard: no PS/2 controller; USB input only");
+    } else if set_up().is_err() {
         cmd_flush();
     }
     leds_set(0);
@@ -146,18 +167,168 @@ fn pkt_read(_in_irq: bool) {
             fifo_u8::flush((*kbd).fifo); // a prefix that is an eighth of a second old
         }
         (*kbd).timestamp = tsc;
-        let raw = data();
-        #[cfg(dev_debugkey_trace)]
-        crate::debugkey_trace::record(
-            if _in_irq {
-                crate::debugkey_trace::Site::RawIrq
-            } else {
-                crate::debugkey_trace::Site::RawPoll
-            },
-            raw as i64,
-            0,
-            0,
-        );
+    }
+    let raw = data();
+    #[cfg(dev_debugkey_trace)]
+    crate::debugkey_trace::record(
+        if _in_irq {
+            crate::debugkey_trace::Site::RawIrq
+        } else {
+            crate::debugkey_trace::Site::RawPoll
+        },
+        raw as i64,
+        0,
+        0,
+    );
+    inject(raw);
+}
+
+/// A USB boot keyboard: reports queued by the USB task, decoded by `usb_drain`.
+struct UsbKbd {
+    reports: [[u8; 8]; 16],
+    head: usize,
+    len: usize,
+    detach: bool,
+    kbd: Keyboard,
+    held: u8,
+    repeat_at: i64,
+}
+
+/// At most one per USB slot. The USB task inserts with interrupts off; the timer drains.
+static mut USB_KBDS: [Option<UsbKbd>; 4] = [const { None }; 4];
+/// The queues. Safety: callers hold interrupts off on CPU0, as every user does.
+unsafe fn usb_kbds() -> &'static mut [Option<UsbKbd>; 4] {
+    let p = &raw mut USB_KBDS;
+    // SAFETY: the caller's guarantee above; no other reference is live.
+    unsafe { &mut *p }
+}
+static USB_KBD_LIVE: AtomicBool = AtomicBool::new(false);
+/// The last `KbdTypeMatic` byte; 0x2B is a PS/2 keyboard's default.
+static TYPEMATIC: AtomicU8 = AtomicU8::new(0x2B);
+
+/// A new USB keyboard's queue, or None when all are in use.
+pub fn usb_attach() -> Option<usize> {
+    without_interrupts(|| {
+        // SAFETY: interrupts are off; the timer's drain is the only other user.
+        let kbds = unsafe { usb_kbds() };
+        let i = kbds.iter().position(Option::is_none)?;
+        kbds[i] = Some(UsbKbd {
+            reports: [[0; 8]; 16],
+            head: 0,
+            len: 0,
+            detach: false,
+            kbd: Keyboard::default(),
+            held: 0,
+            repeat_at: 0,
+        });
+        USB_KBD_LIVE.store(true, Ordering::Relaxed);
+        Some(i)
+    })
+}
+
+/// Queues one report. A boot report is the whole keyboard state, so when the queue is
+/// full the newest report is replaced: a later state, releases included, is never lost.
+pub fn usb_report(i: usize, report: &[u8; 8]) {
+    without_interrupts(|| {
+        // SAFETY: as in `usb_attach`.
+        let Some(Some(k)) = (unsafe { usb_kbds() }).get_mut(i) else {
+            return;
+        };
+        if k.len == k.reports.len() {
+            k.reports[(k.head + k.len - 1) % k.reports.len()] = *report;
+        } else {
+            k.reports[(k.head + k.len) % k.reports.len()] = *report;
+            k.len += 1;
+        }
+    })
+}
+
+/// The keyboard is gone: its queued reports are decoded, then every key it held is
+/// released and the queue is freed. A flag, so a full queue cannot lose it.
+pub fn usb_detach(i: usize) {
+    without_interrupts(|| {
+        // SAFETY: as in `usb_attach`.
+        if let Some(Some(k)) = unsafe { usb_kbds() }.get_mut(i) {
+            k.detach = true;
+        }
+    })
+}
+
+/// Called by the timer interrupt on CPU0 after each tick, with interrupts off and `rip`
+/// where the tick stopped the task. USB keys go through `inject` here, in interrupt
+/// context like IRQ 1, so `in_irq` <CTRL-ALT> keys break a task that never yields and
+/// <CTRL-ALT-D> finds the interrupted address (`KeyDev.HC:138`).
+pub extern "sysv64" fn usb_drain(rip: u64) {
+    // An in-IRQ <CTRL-ALT> callback must not enable interrupts or yield, as with IRQ 1.
+    // If one does, a nested tick skips; if one throws, `ms_hndlr` clears the flag.
+    if !USB_KBD_LIVE.load(Ordering::Relaxed) || DRAINING.swap(true, Ordering::Acquire) {
+        return;
+    }
+    drain(rip);
+    DRAINING.store(false, Ordering::Release);
+}
+
+static DRAINING: AtomicBool = AtomicBool::new(false);
+
+fn drain(rip: u64) {
+    // SAFETY: interrupts are off on CPU0; the USB task only changes the queues with
+    // interrupts off. `kbd::init` ran before any USB keyboard was attached.
+    unsafe {
+        let kbd = &raw mut KBD.0;
+        let freq = (&raw const timer::CNTS.0.time_stamp_freq).read();
+        if fifo_u8::cnt((*kbd).fifo) != 0 {
+            // A PS/2 prefix waits for its second byte. One older than an eighth of a
+            // second never gets it; drop it here, since no PS/2 byte may come to do so.
+            if (_rdtsc() as i64) <= (*kbd).timestamp + (freq >> 3) {
+                return;
+            }
+            fifo_u8::flush((*kbd).fifo);
+            let last = &raw mut IRQ_LAST;
+            (*last).0 = 0;
+        }
+        cpu::set_irq_rip(rip);
+        let now = timer::jiffies();
+        let (delay, period) = klib::hid::typematic(TYPEMATIC.load(Ordering::Relaxed));
+        let mut live = false;
+        for slot in usb_kbds().iter_mut() {
+            let Some(k) = slot else { continue };
+            let mut emit = |b| inject(b);
+            for _ in 0..4 {
+                if k.len == 0 {
+                    break;
+                }
+                let report = k.reports[k.head];
+                (k.head, k.len) = ((k.head + 1) % k.reports.len(), k.len - 1);
+                let _ = k.kbd.report(&report, &mut emit); // eight bytes: cannot fail
+                (*kbd).timestamp = _rdtsc() as i64;
+                // Checked per report, so a key released and pressed again restarts the delay.
+                if k.kbd.held() != k.held {
+                    (k.held, k.repeat_at) = (k.kbd.held(), now + delay);
+                }
+            }
+            if k.detach && k.len == 0 {
+                k.kbd.release_all(&mut emit);
+                *slot = None;
+                continue;
+            }
+            live = true;
+            if k.held != 0 && now >= k.repeat_at {
+                k.kbd.repeat(&mut emit);
+                (*kbd).timestamp = _rdtsc() as i64;
+                k.repeat_at = now + period;
+            }
+        }
+        USB_KBD_LIVE.store(live, Ordering::Relaxed);
+    }
+}
+
+/// The rest of `KbdPktRead` for one byte, from the controller or from a USB keyboard:
+/// the interrupt-level decode with its `in_irq` <CTRL-ALT> keys, then the prefix FIFO.
+/// Called with interrupts off.
+fn inject(raw: u8) {
+    // SAFETY: interrupts are off, so nothing else uses the keyboard state or the FIFOs.
+    unsafe {
+        let kbd = &raw mut KBD.0;
         let (last, mut down) = (&raw mut IRQ_LAST, (*kbd).last_down_scan_code);
         kbd_build_sc(raw, &mut (*last).0, &mut (*last).1, &mut down);
         (*kbd).last_down_scan_code = down;
@@ -304,7 +475,7 @@ pub fn ms_rst() {
 
 /// Reads what the controller holds: a byte with the auxiliary bit is the mouse's.
 fn read_pending(kbd_too: bool, ms_too: bool) {
-    if !kbd_too && !ms_too {
+    if !kbd_too && !ms_too || !ps2() {
         return;
     }
     without_interrupts(|| {
@@ -363,6 +534,9 @@ pub fn ms_hndlr(poll_kbd: bool, poll_ms: bool) {
             ms_rst();
         }
     }
+    ms::usb_drain();
+    // Task level: no drain is on this CPU's stack, so a flag left by a throw is stale.
+    DRAINING.store(false, Ordering::Relaxed);
 }
 
 /// `KbdMsgsQue` (`Keyboard.HC:467`): sends the decoded keys to the focus task.
@@ -629,6 +803,7 @@ pub fn reset_pulse() {
 
 /// `KbdTypeMatic` (`Keyboard.HC:86`): the repeat rate and delay of held keys.
 pub fn type_matic(delay: u8) {
+    TYPEMATIC.store(delay, Ordering::Relaxed); // USB keyboards repeat in software
     let set = || {
         cmd_send(KBD_CTRL, 0xA7)?; // disable the mouse
         cmd_send(KBD_CTRL, 0xAE)?; // enable the keyboard

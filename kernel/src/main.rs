@@ -234,10 +234,13 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<&'static [u8], &'static s
     apic::init(madt, top, &[(1, 0x21), (12, 0x2C)])?;
     timer::init(tables.hpet?, top)?;
     log!("tick started");
-    if tables.fadt.is_some_and(|f| !f.i8042) {
-        return Err("the machine has no PS/2 keyboard controller"); // USB keyboards are phase 8
+    // Without an i8042 the keyboard and mouse records still exist and input comes from
+    // USB, which only the development admission build can drive.
+    let i8042 = !tables.fadt.is_some_and(|f| !f.i8042);
+    if !i8042 && !usb::admitted_build() {
+        return Err("the machine has no PS/2 keyboard controller");
     }
-    kbd::init();
+    kbd::init(i8042);
     ms::init();
     Ok(tables.madt_bytes)
 }

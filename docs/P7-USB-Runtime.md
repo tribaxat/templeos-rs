@@ -1,6 +1,6 @@
 # QEMU xHCI enumeration runtime
 
-`kernel::usb` implements the QEMU-only development path for #25. Admission requires a debug build, `KERNEL_USB=qemu`, the xHCI class and QEMU's PCI identity `1b36:000d`. Other controllers and default builds are refused before claim/probe/map. HID input remains #26: this driver configures interrupt-IN endpoints but does not consume reports or redirect debugger input.
+`kernel::usb` implements the QEMU-only development path for #25. Admission requires a debug build, `KERNEL_USB=qemu`, the xHCI class and QEMU's PCI identity `1b36:000d`. Other controllers and default builds are refused before claim/probe/map. Boot-protocol keyboards and mice are consumed as described in [P7-HID-Integration.md](P7-HID-Integration.md) (#26); debugger input is not redirected to USB.
 
 ## Ownership and startup
 
@@ -26,7 +26,7 @@ Timeouts, controller faults, unexpected events and failed cancellation disable m
 
 Port scanning acknowledges only observed CSC/PEC/PRC bits while preserving PP. CSC tears down any previous slot even if CCS already reports connected, then admits the new connection with a fresh generation. USB speed comes from PORTSC after PR clears and PED is set. Normal removal uses Disable Slot before reuse.
 
-The reusable klib contracts/builders remain the basis for #26. The runtime does not expose a concurrent HID transport queue: its consumer must preserve sole-owner serialization or add a reviewed request/completion queue, never issue hardware operations from input callbacks.
+HID pipes stay inside the same service task: it submits and retires their interrupt-IN transfers and hands copied reports to bounded queues in `kbd` and `ms`. Input code never issues hardware operations.
 
 ## Reproduction and limits
 
@@ -45,8 +45,8 @@ Use `CARGO_BUILD_JOBS=4`. A worktree can set `TOS_TREE` to its read-only extract
 
 The USB fixture uses q35, WHPX, one CPU and `qemu-xhci` with p2=4/p3=4, MSI/MSI-X/streams disabled. QEMU keyboard and mouse use external ports 1/2 (xHCI USB2 ports 5/6). QMP selects a free ephemeral TCP port. Each boot uses isolated images and records the kernel, firmware/image hashes, build environment and serial output. Hotplug records QMP commands and waits for DEVICE_DELETED. The runner records `KERNEL_USB` and `KERNEL_USB_FAULT` alongside its other build settings.
 
-Selectors `normal`, `faults`, `isolation`, `capacity` and `refusal` run subsets. The full fixture checks cold enumeration, unplug/reconnect with a new generation, malformed-device-descriptor rejection, command timeout/quarantine, real QEMU STALL, and default admission refusal. The isolation boot adds a third keyboard whose control request STALLs, verifies that both accepted devices still answer GET_STATUS, then removes/reconnects the good keyboard. The capacity boot uses eight USB2 ports and five devices: the fifth is refused at the enabled-slot budget, while all four accepted devices still answer GET_STATUS. Every boot requires a desktop prompt without panic/CPU fault. Test exit uses QMP because HID input is not yet implemented.
+Selectors `normal`, `faults`, `isolation`, `capacity`, `refusal`, `hid` and `hid-fault` run subsets; `hid` is described in [P7-HID-Integration.md](P7-HID-Integration.md). The full fixture checks cold enumeration, unplug/reconnect with a new generation, malformed-device-descriptor rejection, command timeout/quarantine, real QEMU STALL, and default admission refusal. The isolation boot adds a third keyboard whose control request STALLs, verifies that both accepted devices still answer GET_STATUS, then removes/reconnects the good keyboard. The capacity boot uses eight USB2 ports and five devices: the fifth is refused at the enabled-slot budget, while all four accepted devices still answer GET_STATUS. Every boot requires a desktop prompt without panic/CPU fault. Test exit uses QMP.
 
-Compile-time `KERNEL_USB_FAULT=descriptor-zero|command-timeout|stall|isolation|capacity` only has effect behind development admission. `capacity` does not inject a completion: it probes retained devices after the real slot-budget refusal. Assertions match `reason=...`, so an injection announcement cannot satisfy the timeout oracle. These are software fixtures, not malformed physical-device tests.
+Compile-time `KERNEL_USB_FAULT=descriptor-zero|command-timeout|stall|isolation|capacity|hid-error` only has effect behind development admission. `hid-error` turns the first HID keyboard completion into a transaction error. `capacity` does not inject a completion: it probes retained devices after the real slot-budget refusal. Assertions match `reason=...`, so an injection announcement cannot satisfy the timeout oracle. These are software fixtures, not malformed physical-device tests.
 
 [Follow-up #190](https://github.com/AMisljenovic/templeos-rs/issues/190) owns VM validation of disconnect during a transfer, malformed events and frozen HPET. Host tests already cover descriptor truncation, ring wrap/cycles and bounded lifecycle/event-backlog behavior. No VM evidence is claimed for those three paths, SuperSpeed, hubs, explicit PSI, hardware or HID reports.
