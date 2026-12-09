@@ -151,8 +151,8 @@ The compiler (issue #13) now makes the form a compile error, as on 5.03, and emi
 
 ## BattleLines: the cause (#177)
 
-The stall came from the port, not from 5.03's own race. It happened in about three of four fresh boots, at the first
-BattleLines of the boot, and never on 5.03 (0 of 15 boots). The terminal's document showed the newline after the
+The stall came mainly from the port. It happened in 11 of 15 fresh boots, at the first BattleLines of the boot,
+and never on 5.03 (0 of 15 boots). The terminal's document showed the newline after the
 answer before the prompt, with the cursor on it, so the `Exit;` that `DeathWait` sends was typed into the answer
 line and failed to compile.
 
@@ -164,12 +164,14 @@ The chain, read from the original source and checked with overlay copies of Batt
   marks a scroll to position. The document code acts on that mark only in a full refresh, and then moves the
   cursor to the middle of the view.
 - `Refresh` leaves `old_full_refresh` uninitialised and stores it into `DOCF_DO_FULL_REFRESH` anyway. On 5.03 the
-  bit stays set (the flag difference recorded above), so the move happens at once, during the game. On the port it
-  came out clear, the move waited for a periodic full refresh, and that could fall during the prompt.
-- Without the `MsSet`, 0 of 8 boots stalled. Unchanged, the port stalled in 12 of 16 fresh boots.
+  bit stays set (the flag difference recorded above), so the move happens on the next eligible full refresh after
+  the controls resume. On the port it came out clear, the move waited for a periodic full refresh, and that could
+  fall during the prompt.
+- Without the `MsSet`, 0 of 8 boots stalled. Unchanged, the port stalled in 11 of 15 fresh boots
+  (`target/issue177b/first-port.out`).
 - With `old_full_refresh=TRUE` (the patch), the port stalled in 1 of 56 fresh boots (8 + 24 + 24), and 5.03 in 0
-  of 45. The remaining race is the original's own: the deferred scroll is applied just after the game ends, and
-  5.03's recorded failure above has the same document layout. It is rare on both machines.
+  of 45. The cause of the remaining stall is unresolved. It shows the same symptom as 5.03's recorded failure
+  above, so it may be a race the two machines share, but that is not shown.
 
 `patches/Adam/WinMgr.HC` sets the variable to TRUE, as 5.03 behaves (decision I44). Details are in
 `docs/reverse-engineering/05-Adam.md`.

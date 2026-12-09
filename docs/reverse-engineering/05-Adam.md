@@ -184,5 +184,6 @@ which sets `WSSf_SET_TO_POS`. The window manager does this only for a task whose
 settings. `DocRecalc` acts on that flag only in a full refresh, and then moves the document's
 cursor to the middle of the view (`DocRecalc.HC:359-373`). BattleLines sets the wheel to 25 in `Init`. With the bit
 clear, the move could land after the game, while the terminal prints its answer and prompt, and leave the cursor on
-the line above the prompt. The port patches `Refresh` to set the variable to TRUE (decision I44). A rare race remains on both machines,
-because the deferred scroll is applied just after the game ends.
+the line above the prompt. The port patches `Refresh` to set the variable to TRUE (decision I44), so the scroll applies on the next eligible
+full refresh after the controls resume. A rare stall remains on the port (1 of 56 boots, 0 of 45 on 5.03); its
+cause is unresolved and may be shared with 5.03.
