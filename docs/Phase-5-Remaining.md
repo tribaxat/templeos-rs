@@ -1,27 +1,26 @@
 # Phase 5: what remains
 
-Phase 5 is not finished. Steps G1 to G8 of [Track-G-Tools.md](Track-G-Tools.md) are done. The unassembler, line tables, debugger, breakpoints, single step, `Cmp` as a compile check and the profiler call all work. The reviews of G9 have run, and their findings are fixed or have follow-up issues.
-
-**The closure blocker is #177.** BattleLines stalls the suite on the current code, and decision I31 exempts only Titanium.
-
-The record of the criteria and their evidence is [G9-Close-Readiness.md](G9-Close-Readiness.md). This document lists the suite's state, then the weak points phase 6 will inherit once the phase closes.
+Phase 5 is done (2026-12-09). Steps G1 to G9 of [Track-G-Tools.md](Track-G-Tools.md) are complete: the unassembler, line tables, the debugger with breakpoints and single step, `Cmp` as a compile check, the profiler call, and every non-exempt entry of the OS test suite running on one core. The G9 reviews ran, and each finding was either fixed or given a follow-up issue. [G9-Close-Readiness.md](G9-Close-Readiness.md) records each criterion and its evidence. This document gives the suite result, then the weak points phase 6 inherits.
 
 ## 1. The suite
 
-#13's acceptance run was on `d8ed2c5`, from 03:27 to 03:54 UTC on 2026-12-09 (runs `20261209-042731-16412-0` to `20261209-043905-16412-0`). It ran all seven chunks in one pass under WHPX, with 1024 MiB, one core and `KERNEL_TRACE`. 164 entries ran, BattleLines among them, and 6 were skipped on one core: MPRadix, LoadTest, MPPrint, Lock, Interrupts and CPURep. Titanium stalled, which decision I31 allows. Main `a3e9cd1` differs from `d8ed2c5` only in documentation.
+The closing evidence is the full suite on clean main `01ac06b`, which carries the #177 fix. Every boot used `source.dirty` false, WHPX, 1024 MiB, one core, `KERNEL_TRACE` and `TOS_RUNS_KEEP=1000`, with nothing else running on the host. Each chunk boots on its own.
+- Chunks 1 to 6 come from the full run on 2026-12-09, 15:03 to 15:46 UTC: runs `20261209-163638-3432-0`, `-163810-3432-0`, `-164008-3432-0`, `-164156-3432-0`, `-164337-3432-0` and `-164529-3432-0`.
+- Chunk 0 of that full run, `20261209-160334-3432-0`, failed before any test started. The runner's typed `#include "::/Tmp/Suite0.HC";` reached the terminal garbled and threw `Compiler`, so no `suite 0.` line was logged. This is a setup failure of the runner, recorded as #184.
+- Chunk 0 was then run again alone on the same tree and settings, as run `20261209-164652-15296-0`, 15:46 to 15:49 UTC. The coordinator accepted that boot in place of the failed one.
 
-A fresh run on `914439c` (2026-12-09, same settings) gave the same result, apart from BattleLines:
-- Chunks 1 to 5 ran all 144 of their entries, the six skips included.
-- In chunk 0, the 9 entries before BattleLines ran.
-- BattleLines stalled after `throw Compiler` on the `Exit;` the suite sends.
-- The 16 entries after BattleLines ran in a separate boot that started after it.
-- Titanium stalled.
+Together, 171 of 171 entries ran or were skipped on one core:
+- 165 ran, BattleLines, XCaliber and Titanium among them.
+- 6 were skipped on one core: MPRadix, LoadTest, MPPrint, Lock, Interrupts and CPURep.
+- No entry stalled, faulted or panicked.
 
-BattleLines stalled again on a rerun, and on clean main `a3e9cd1`: three stalls in three runs.
+The run files (`run.json` and `serial.log` of every boot, the chunk logs, `result.md` and the screens) are kept in the worktree under `target/g9/suite-final4-01ac06b/`. They are not in git.
 
-5.03 shows the same broad signature, `Exit;` throwing `Compiler`, but in only one of five reference runs ([G8-Terminal-Stall.md](G8-Terminal-Stall.md), "The BattleLines fixture and its result"). The port's rate is higher, and whether the cause is the same is not known. #177 owns this, and it blocks closing the phase.
+BattleLines stalled because of a port-side bug (#177), not because of a race in the original. `Refresh` in `Adam/WinMgr.HC` leaves `old_full_refresh` uninitialised and stores it into the terminal's `DOCF_DO_FULL_REFRESH` bit. 5.03 keeps that bit set, but the port's compiler cleared it. The first BattleLines of a boot then left the cursor one line above the prompt, and the suite's `Exit;` landed in the answer line and threw `Compiler`. Decision I44 patches `Refresh` to set the value 5.03 produces (`patches/Adam/WinMgr.HC`). The fixture's stall rate fell from 11 in 15 fresh boots to 1 in 56. 5.03 stalls 0 times in 45. The cause of the remaining stall is unresolved, and #177 tracks it.
 
-The screens of the `d8ed2c5` run were compared with the retained reference shots ([G8-Integrated-Results.md](G8-Integrated-Results.md), "Screens of the acceptance run"). That review covered every `Demo/Asm` program. The only real differences are display-only and have their own issues: TimeIns's pass listings (#170) and the `$LK` markup in AsmAndC2's `LIST` output (#171).
+XCaliber looked for its pop-up once, 100 ms after starting. Both runners now wait up to 5 seconds instead (#179, PR #182).
+
+The screens of #13's `d8ed2c5` run were compared with the retained reference shots ([G8-Integrated-Results.md](G8-Integrated-Results.md), "Screens of the acceptance run"). That review covered every `Demo/Asm` program. The code changed since then is not reached by those programs. The only real differences are display-only and have their own issues: TimeIns's pass listings (#170) and the `$LK` markup in AsmAndC2's `LIST` output (#171).
 
 GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Compiler/PrsVar.HC:247`). The coordinator's disposition on 2026-12-09 counts it as a pass under I31's "as on the reference machine", and the user can still review that decision. Six other entries log throws that are each the program's own and the same as on 5.03: Exceptions (`Point1`, `Point3`), ToTheFront (`PhaseOvr`, `ExitGame`), and unnamed throws in Strut (twice), Hanoi, WebLog and MorseCode. [G8-Integrated-Results.md](G8-Integrated-Results.md) cites the source of each.
 
@@ -49,4 +48,6 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 | #174 | Owned Rust values held across HolyC calls that can throw leak on a throw (I13-BND1, `ExePrint2`, `In`, `puts`, the parser map) |
 | #175 | Compile-error wording for zero-count and `[]` array initialisers (F4a to F4c) |
 | #176 | `LIST` rescans the file per line; `test_kernel_suite.py` loses `result.md` on a boot failure; `PCIRep`'s bus count |
-| #177 | **Closure blocker.** BattleLines stalls chunk 0 after `throw Compiler` on `Exit;`: 3 of 3 runs on the port, 1 of 5 on 5.03 |
+| #177 | The rest of the BattleLines stall after the I44 fix: 1 in 56 fresh boots on the port, 0 in 45 on 5.03; cause unresolved |
+| #179 | XCaliber's pop-up check; fixed by a 5-second wait in both runners (PR #182) |
+| #184 | The suite runner's typed `#include` of a chunk can arrive garbled and throw `Compiler` before the first test |
