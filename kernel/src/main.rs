@@ -183,6 +183,7 @@ fn main() -> Status {
     // SAFETY: no task runs yet.
     unsafe { (&raw mut TEST).write(boot.test) };
     task::init();
+    nvme::attach(&boot); // before the APs share the page tables
     mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
         Some(Ok(())) => log!("RAM disk mounted"),
@@ -409,7 +410,7 @@ fn start_os() {
 /// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
 extern "sysv64" fn adam() -> ! {
     x86_64::instructions::interrupts::enable();
-    nvme::start(); // on Adam, after task::init and with interrupts on (P7-DMA-Integration.md)
+    nvme::start(); // on Adam, after task::init and the RAM disk, with interrupts on
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
     let start = timer::jiffies();
     timer::busy(100_000);

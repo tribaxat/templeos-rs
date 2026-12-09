@@ -20,6 +20,9 @@ const GB: u64 = 1 << 30;
 static ROOT: AtomicU64 = AtomicU64::new(0);
 static DIRECTORIES: AtomicU64 = AtomicU64::new(0);
 static TABLE_END: AtomicU64 = AtomicU64::new(0);
+/// Two zeroed table pages (a PDPT and a page directory) for one MMIO region above the
+/// identity map; 0 once `map_mmio` has used them.
+static HIGH_TABLES: AtomicU64 = AtomicU64::new(0);
 static MAPPED_TOP: AtomicU64 = AtomicU64::new(0);
 static MMIO_LOCK: AtomicBool = AtomicBool::new(false);
 static AP_TABLE_USERS: AtomicBool = AtomicBool::new(false);
@@ -159,7 +162,8 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
     if pdpts > 512 {
         return Err("physical memory does not fit in one PML4");
     }
-    let pages = 1 + pdpts + dirs;
+    // Plus a spare PDPT and page directory for one MMIO region above `top` (map_mmio).
+    let pages = 1 + pdpts + dirs + 2;
     if Cr4::read_raw() & 1 << 12 != 0 {
         return Err("the firmware runs with 5-level paging");
     }
@@ -205,13 +209,16 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
     ROOT.store(base, Ordering::Relaxed);
     DIRECTORIES.store(base + PAGE * (1 + pdpts), Ordering::Relaxed);
     TABLE_END.store(base + pages * PAGE, Ordering::Relaxed);
+    HIGH_TABLES.store(base + (pages - 2) * PAGE, Ordering::Relaxed);
     MAPPED_TOP.store(top, Ordering::Release);
     Ok(top)
 }
 
-/// Changes only existing 2-MiB identity leaves, never adds an alias or a mapping.
-/// Coarse pages sharing RAM, firmware data/code or the framebuffer are refused;
-/// page splitting needs a separately owned fallible page-table allocator.
+/// Changes only existing 2-MiB identity leaves and never adds an alias. One region wholly
+/// above the identity map and inside one 1 GiB-aligned gigabyte, such as a 64-bit BAR that
+/// the firmware placed high, gets new strong-UC identity leaves in the two table pages that
+/// `init` kept for it. Coarse pages sharing RAM, firmware data/code or the framebuffer are
+/// refused; page splitting needs a separately owned fallible page-table allocator.
 ///
 /// # Safety
 /// CPU0 is the sole active CPU using these tables, with no other virtual aliases
@@ -228,7 +235,14 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
     let end = base.checked_add(size).ok_or("MMIO extent wraps")?;
     let lo = base & !(MB2 - 1);
     let hi = end.checked_add(MB2 - 1).ok_or("MMIO extent wraps")? & !(MB2 - 1);
-    if base == 0 || size == 0 || hi > top || hi > 1 << 47 || hi - lo > GB {
+    let high = lo >= top;
+    if base == 0
+        || size == 0
+        || hi > top && !high
+        || hi > 1 << 47
+        || hi - lo > GB
+        || high && lo >> 30 != (hi - 1) >> 30
+    {
         return Err("MMIO extent is empty, unmapped or exceeds the 1 GiB bound");
     }
     let overlaps = |start: u64, end: u64| start < hi && lo < end;
@@ -275,6 +289,9 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
         // require index 3 (PAT=0, PCD=PWT=1) to already be strong UC, not UC-.
         if unsafe { Msr::new(0x277).read() } >> 24 & 0xff != 0 {
             return Err("PAT index 3 is not UC");
+        }
+        if high {
+            return map_high(root, lo, hi).map(|()| base as *mut u8);
         }
         let directories = DIRECTORIES.load(Ordering::Relaxed) as *mut u64;
         // Validate every leaf before changing any. init allocated contiguous
@@ -323,6 +340,48 @@ pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8,
         }
         Ok(base as *mut u8)
     })
+}
+
+/// New strong-UC identity leaves for `lo..hi`, wholly above the identity map and inside
+/// one gigabyte, in the spare tables of `init`. Called by `map_mmio` under its lock.
+fn map_high(root: u64, lo: u64, hi: u64) -> Result<(), &'static str> {
+    let spare = HIGH_TABLES.load(Ordering::Relaxed);
+    if spare == 0 {
+        return Err("the one MMIO region above the identity map is taken");
+    }
+    let (spare_pdpt, spare_dir) = (spare as *mut u64, (spare + PAGE) as *mut u64);
+    let addr = |e: u64| e & 0x000f_ffff_ffff_f000;
+    // SAFETY: the root and the PDPTs that `init` built, and the two spare pages, belong to
+    // the page tables alone; the entries named here lie inside them (indexes below 512).
+    // No translation for `lo..hi` exists yet, so no cached line or TLB entry can hold it.
+    unsafe {
+        let l4 = (root as *mut u64).add((lo >> 39) as usize);
+        let l4e = l4.read_volatile();
+        let pdpt = match l4e {
+            0 => spare_pdpt,
+            e if e & 0x81 == 1 => addr(e) as *mut u64,
+            _ => return Err("MMIO hierarchy is not the expected identity map"),
+        };
+        let l3 = pdpt.add(((lo >> 30) & 511) as usize);
+        if l3.read_volatile() != 0 {
+            return Err("MMIO gigabyte is already mapped");
+        }
+        if l4e == 0 {
+            l4.write_volatile(spare | 7);
+        }
+        // Present, writable, user, PWT and PCD (PAT index 3, checked UC), large.
+        for a in (lo..hi).step_by(MB2 as usize) {
+            spare_dir
+                .add(((a >> 21) & 511) as usize)
+                .write_volatile(a | 0x9F);
+        }
+        l3.write_volatile(spare_dir as u64 | 7);
+        HIGH_TABLES.store(0, Ordering::Relaxed);
+        for a in (lo..hi).step_by(MB2 as usize) {
+            tlb::flush(VirtAddr::new(a));
+        }
+    }
+    Ok(())
 }
 
 /// Logs the paging state as `ref key=value` lines, the format of `tools/scripts/probes/CpuState.HC`.

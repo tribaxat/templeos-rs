@@ -370,6 +370,7 @@ mod tests {
             blkdev: &mut glbls,
             now: || 0,
             bounds: &mut bounds,
+            hw: None,
         };
         let text = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
         // SAFETY: the string is a live allocation of the heap.
