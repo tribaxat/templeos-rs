@@ -25,6 +25,23 @@ I64 ec_f=ExeFile("EcBad.HC"),ec_m=ExeFile("EcNone.HC"),ec_p=ExePutS("I64 ( ;"),
 try ExePutS("throw('EcFoo');"); catch {ec_o=Fs->except_ch; Fs->catch_except=TRUE;}
 try ExePutS2("I64 ( ;"); catch {ec_2=Fs->except_ch; Fs->catch_except=TRUE;}
 "execatch:%d %d %d %d %d %d %c %c\n",ec_f,ec_m,ec_p,ec_b,ec_r,ec_q,ec_o,ec_2;
+//A HeapLog hook that throws inside a kernel string function reaches the caller once the
+//kernel has dropped its own buffer (#174). This covers the throw route of the allocation
+//hook, not the free hook's. The count is the port's: the first allocation
+//after arming is the kernel's try frame around MStrPrint's MAlloc, the second the string.
+I64 hl_n=0,hl_c=0;
+U0 HlThrow(U8 *a)
+{
+  no_warn a;
+  if (hl_n && !--hl_n) throw('HlTest');
+}
+U8 *hl_old=ext[EXT_HEAPLOG_MALLOC],*hl_st=NULL;
+ext[EXT_HEAPLOG_MALLOC]=&HlThrow;
+LBts(&sys_semas[SEMA_HEAPLOG_ACTIVE],0);
+try {hl_n=2; hl_st=MStrPrint("x%d",1);} catch {hl_c=Fs->except_ch; Fs->catch_except=TRUE;}
+LBtr(&sys_semas[SEMA_HEAPLOG_ACTIVE],0);
+ext[EXT_HEAPLOG_MALLOC]=hl_old;
+"heaplogthrow:%c %d %d\n",hl_c,hl_st,hl_n;
 U0 Waiter(I64)
 {
   I64 a1,a2,code=GetMsg(&a1,&a2,1<<MSG_CMD);

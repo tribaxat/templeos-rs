@@ -94,33 +94,36 @@ pub fn PopUpPrint(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
 }
 
 pub fn Adam(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    job::adam(&format(fmt, argc, argv))
+    job::holding(format(fmt, argc, argv), |t| job::adam(t))
 }
 
 /// Prints `text` in the Adam task (`AdamLog`, Job.HC:400).
-fn adam_put(text: &[u8]) {
+fn adam_put(text: Vec<u8>) {
     if cpu::fs() == task::adam() {
-        super::strs::puts(text);
+        super::strs::puts_vec(text);
     } else {
-        let st = new(text);
-        job::adam(alloc::format!("\"%s\",{};", st as u64).as_bytes());
+        let st = super::strs::new_vec(text);
+        let code = alloc::format!("\"%s\",{};", st as u64).into_bytes();
+        job::holding(code, |c| job::adam(c));
         Free(st);
     }
 }
 
 pub fn AdamLog(fmt: *mut u8, argc: i64, argv: *const i64) {
-    adam_put(&format(fmt, argc, argv))
+    adam_put(format(fmt, argc, argv))
 }
 
 pub fn AdamErr(fmt: *mut u8, argc: i64, argv: *const i64) {
+    // `format` first: it can throw `'StrPrint'`.
+    let msg = format(fmt, argc, argv);
     let mut text = super::strs::define_text(b"ST_ERR_ST").unwrap_or_default();
-    text.extend(format(fmt, argc, argv));
-    adam_put(&text)
+    text.extend(msg);
+    adam_put(text)
 }
 
 pub fn XTalk(task: *mut CTask, fmt: *mut u8, argc: i64, argv: *const i64) {
-    let text = job::print_and_free(&format(fmt, argc, argv));
-    job::task_text(task, null_mut(), &text, 0);
+    let text = job::holding(format(fmt, argc, argv), |t| job::print_and_free(t));
+    job::holding(text, |t| job::task_text(task, null_mut(), t, 0));
 }
 
 pub fn XTalkWait(task: *mut CTask, fmt: *mut u8, argc: i64, argv: *const i64) {
@@ -138,17 +141,13 @@ pub fn XTalkStrWait(task: *mut CTask, fmt: *mut u8, argc: i64, argv: *const i64)
 }
 
 pub fn InStr(fmt: *mut u8, argc: i64, argv: *const i64) {
-    let text = format(fmt, argc, argv);
-    let r = job::in_str(&text);
-    drop(text);
-    r.unwrap_or_else(|ch| crate::task::throw(ch))
+    job::holding(format(fmt, argc, argv), |t| job::in_str(t))
+        .unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn In(fmt: *mut u8, argc: i64, argv: *const i64) {
-    let text = job::print_and_free(&format(fmt, argc, argv));
-    let r = job::in_str(&text);
-    drop(text);
-    r.unwrap_or_else(|ch| crate::task::throw(ch))
+    let text = job::holding(format(fmt, argc, argv), |t| job::print_and_free(t));
+    job::holding(text, |t| job::in_str(t)).unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn SrvCmdLine() {
@@ -176,8 +175,8 @@ pub fn User(fmt: *mut u8, argc: i64, argv: *const i64) -> *mut CTask {
     );
     job::task_wait(task, false);
     if !fmt.is_null() {
-        let text = job::print_and_free(&format(fmt, argc, argv));
-        job::task_text(task, null_mut(), &text, 0);
+        let text = job::holding(format(fmt, argc, argv), |t| job::print_and_free(t));
+        job::holding(text, |t| job::task_text(task, null_mut(), t, 0));
     }
     task
 }
@@ -207,11 +206,9 @@ pub fn ExePrint(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
 }
 
 pub fn ExePrint2(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    // The text is dropped before an exception of the compile is thrown.
-    let text = format(fmt, argc, argv);
-    let r = job::exe_value(&text);
-    drop(text);
-    r.unwrap_or_else(|ch| crate::task::throw(ch))
+    // The text is dropped before any exception of the compile or the run is thrown.
+    job::holding(format(fmt, argc, argv), |t| job::exe_value(t))
+        .unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn CallExtStr(name: *mut u8, argc: i64, argv: *const i64) -> i64 {
@@ -352,7 +349,7 @@ pub fn cmd_line_pmt() -> Vec<u8> {
             Print(fmt.as_ptr().cast_mut(), args.len() as i64, args.as_ptr());
             (*fs).new_answer = 0;
         }
-        super::strs::puts(&super::dir_cur());
+        super::strs::puts_vec(super::dir_cur());
         super::strs::puts(b">");
         lbts(&raw mut (*fs).task_flags, TASKf_CMD_LINE_PMT);
         // On the desktop the prompt is in a document; tests wait for this line instead.

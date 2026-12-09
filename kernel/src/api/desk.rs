@@ -973,7 +973,8 @@ unsafe extern "C" {
 extern "sysv64" fn put_hex(num: i64, width: i64) {
     let width = width.clamp(0, 16) as usize;
     let mut t = alloc::format!("{:016X}", num).into_bytes();
-    puts(&t.split_off(16 - width));
+    t.drain(..16 - width);
+    super::strs::puts_vec(t);
 }
 
 extern "sysv64" fn put_chars(ch: u64) {
@@ -1082,7 +1083,7 @@ fn key_name(out: &mut alloc::vec::Vec<u8>, ch: i64, include_ctrl: bool) {
 pub fn Char2KeyName(ch: i64, include_ctrl: bool) -> *mut u8 {
     let mut out = alloc::vec::Vec::new();
     key_name(&mut out, ch, include_ctrl);
-    super::strs::new(&out)
+    super::strs::new_vec(out)
 }
 
 pub fn ScanCode2KeyName(sc: i64) -> *mut u8 {
@@ -1134,7 +1135,7 @@ pub fn ScanCode2KeyName(sc: i64) -> *mut u8 {
         };
         out.extend_from_slice(name);
     }
-    super::strs::new(&out)
+    super::strs::new_vec(out)
 }
 
 // PCI (PCIBIOS.HC:163-288)
@@ -1498,7 +1499,7 @@ pub fn Man(st: *mut u8, edf_dof_flags: i64) -> bool {
         }
         return EdLite(st, 1, edf_dof_flags);
     }
-    let link = super::strs::new(&[b"MN:", s(st)].concat());
+    let link = super::strs::new_vec([b"MN:", s(st)].concat());
     let res = crate::job::call_ext_str(b"Ed", &[link as i64, edf_dof_flags]) as u8 != 0;
     mem::free(link);
     res

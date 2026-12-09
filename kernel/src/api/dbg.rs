@@ -1,7 +1,7 @@
 //! The parts of `Kernel/KDbg.HC` and `Kernel/KExcept.HC` that need no debugger: frame
 //! walks, pointer checks, dumps, `Break` and `throw`. `Dbg` and `Panic` dump and halt
 //! until the debugger of phase 5 (Track-F-TempleOS-On-UEFI.md 4.8).
-use super::strs::{format, puts};
+use super::strs::{format, puts, puts_vec};
 use super::{Free, blkdev, s};
 use crate::{cpu, hc, task, timer};
 use alloc::vec::Vec;
@@ -132,7 +132,7 @@ pub fn CallerRep(rbp: *mut *mut u8, task: *mut CTask) {
         }
         rbp = next.cast();
     }
-    puts(&out);
+    puts_vec(out);
 }
 
 /// `StkRep` (KDbg.HC:104): 32 words of the stack, each named, the return addresses of
@@ -194,7 +194,7 @@ pub fn StkRep(task: *mut CTask) {
     out.push(b'\n');
     // SAFETY: as above.
     unsafe { (*fs).hash_table = old };
-    puts(&out);
+    puts_vec(out);
 }
 
 pub fn ChkPtr(p: *mut u8) -> bool {
@@ -251,7 +251,7 @@ pub fn RawPrint(ms: i64, fmt: *mut u8, argc: i64, argv: *const i64) {
     let was_raw = super::Raw(true);
     // SAFETY: the running task's flags.
     let filter = unsafe { lbtr(&raw mut (*fs).task_flags, TASKf_INPUT_FILTER_TASK) };
-    puts(&text);
+    puts_vec(text);
     timer::busy(ms << 10);
     if filter {
         // SAFETY: as above.
@@ -292,7 +292,7 @@ pub fn D(addr: *mut u8, cnt: i64, show_offset: bool) {
         out.push(b'\n');
         at += n;
     }
-    puts(&out);
+    puts_vec(out);
 }
 
 pub fn Panic(msg: *mut u8, msg_num: i64, panic: bool) {
@@ -542,7 +542,7 @@ pub fn Da(addr: *mut *mut u8, cnt: i64) {
         let v = unsafe { p.read_unaligned() } as i64;
         out.extend(fmt(c"%08X:%08X,%P\n", &[p as i64, v, v]));
     }
-    puts(&out);
+    puts_vec(out);
 }
 
 /// `Dr` (KDbg.HC:328): the registers a task saved.
@@ -556,7 +556,7 @@ pub fn Dr(task: *mut CTask) {
     }
     // SAFETY: as above.
     out.extend(fmt(c"RIP:%016X\n", &[unsafe { (*task).rip }]));
-    puts(&out);
+    puts_vec(out);
 }
 
 /// `Help` (StrB.HC:115).
@@ -672,7 +672,7 @@ fn dbg2() {
             // fault entry, so the line is left out.
             if addr_ok(rip, 32) {
                 if super::IsRaw() {
-                    puts(&ui(rip, 64, false).0);
+                    puts_vec(ui(rip, 64, false).0);
                 } else {
                     unasm(rip, 1, 64, false);
                 }
@@ -710,7 +710,7 @@ fn dbg2() {
         let mut done = false;
         if crate::job::tried(|| match hc::cmd_line_until(dbg_go) {
             Ok(()) => done = true,
-            Err(e) => crate::job::print_error(&crate::job::rethrow(e)),
+            Err(e) => crate::job::print_error(crate::job::rethrow(e)),
         }) {
             task::put_except(true);
         }
@@ -747,7 +747,7 @@ fn fault3(fault_num: i64) {
             t.extend(alloc::format!("{num:016X}").bytes());
         }
         t.extend_from_slice(b"!!!\n\n");
-        puts(&t);
+        puts_vec(t);
     }
     if panic != 0 {
         // SAFETY: the task's saved frame pointer, from the fault.
@@ -788,16 +788,15 @@ pub fn fault2(fault_num: i64, err: i64) {
         c"Fault:0x%02X %Z\t\tErr Code:%08X\n",
         &[fault_num, fault_num, c"ST_INT_NAMES".as_ptr() as i64, err],
     ));
-    puts(&t);
-    drop(t); // not alive across the command line, which can throw, or `Exit`, which may not return
+    puts_vec(t);
     let was_in_dbg = DbgMode(true);
     // SAFETY: as above.
     let (rip, rsp) = unsafe { ((*fs).rip, (*fs).rsp) };
-    puts(&fmt(c"RIP:%08X", &[rip]));
-    puts(&fmt(c":%pRSP:%08X\n", &[rip, rsp]));
+    puts_vec(fmt(c"RIP:%08X", &[rip]));
+    puts_vec(fmt(c":%pRSP:%08X\n", &[rip, rsp]));
     if fault_num == I_PAGE_FAULT {
         let a = x86_64::registers::control::Cr2::read_raw() as i64;
-        puts(&fmt(c"Fault Addr:%08X:%p\n", &[a, a]));
+        puts_vec(fmt(c"Fault Addr:%08X:%p\n", &[a, a]));
     }
     fault3(fault_num);
     DbgMode(was_in_dbg);
@@ -1188,7 +1187,7 @@ fn unasm(mut rip: u64, cnt: i64, seg_size: i64, bytes: bool) -> (u64, i64) {
     while if bytes { rip < end } else { i < cnt } {
         let (text, next, _) = ui(rip, seg_size, false);
         rip = next;
-        puts(&text);
+        puts_vec(text);
         i += 1;
     }
     puts(b"$HL,0$");
