@@ -91,6 +91,8 @@ struct Lst {
     col: usize,
     file: Option<alloc::string::String>,
     line: Option<usize>,
+    /// Byte offset of `line` in the file, once a line was listed, so listing is linear.
+    off: Option<usize>,
     rip: usize,
     /// Code bytes already listed or stored while the listing was off.
     done: usize,
@@ -790,17 +792,22 @@ impl Prs<'_> {
         let (file, line) = (self.lex.pos().0, self.lex.line_start());
         let a = &mut self.aotc;
         if a.lst.on && a.lst.file.as_deref() == Some(file) {
-            for n in a.lst.line.unwrap_or(line)..line {
+            let from = a.lst.line.unwrap_or(line);
+            let mut off = a.lst.off.filter(|_| a.lst.line.is_some());
+            for n in from..line {
                 let pad = 24usize.saturating_sub(a.lst.col);
                 let s = format!("{:pad$}{:08X} ", "", a.lst.rip);
                 a.blk.lst.extend_from_slice(s.as_bytes());
-                a.blk.lst.extend_from_slice(&self.lex.line_text(n));
+                let o = off.get_or_insert_with(|| self.lex.line_offset(n));
+                a.blk.lst.extend_from_slice(&self.lex.line_text(o));
                 a.blk.lst.push(b'\n');
                 a.lst.col = 0;
             }
+            a.lst.off = off.filter(|_| from <= line);
             a.lst.line = Some(line);
         } else {
             a.lst.line = None;
+            a.lst.off = None;
             a.lst.file = Some(file.into());
         }
         a.lst.rip = a.rip();

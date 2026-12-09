@@ -30,7 +30,7 @@ The kernel is loaded at `BOOT_RAM_BASE` = 0x7C00 and must end below `BOOT_RAM_LI
 
 1. Sets the video mode with VBE call 0x4F02, BX=0x12: VGA mode 12h, 640x480 in 16 colours. Skipped when the text-mode option is set (`:80-88`).
 2. Reads memory size with INT 15h E801 (`:92-95`) and E820, up to 48 entries (`:97-116`). The highest E820 end address becomes the size of physical space (`:119-145`).
-3. Reads the PCI bus count with INT 1Ah B101 (`:148-156`).
+3. Reads the PCI bus count with INT 1Ah B101 (`:148-156`): the last bus number plus one, 1 under QEMU, or 256 when there is no PCI BIOS. `PCILookUpDevs` scans that many buses, and with 256 it stops after 512 empty functions in a row (`Adam/DevInfo.HC:129-146`). The port has no BIOS; `pci::set_bus_count` sets `sys_pci_busses` at boot to the last bus a function answers on, plus one, so `PCIRep` prints `PCI Busses:1` under QEMU as 5.03 does.
 4. Enables A20 through port 0x92 (`:160-162`).
 5. Loads the GDT, sets CR0.PE and far-jumps to 32-bit code (`:186-204`).
 

@@ -139,10 +139,11 @@ def main():
                         print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
                 rows += chunk_rows
     finally:
+        # Also when a chunk fails to boot: the chunks before it keep their rows.
+        with open(os.path.join(OUT, 'result.md'), 'w') as f:
+            f.write('| Test | Rust kernel | Notes |\n|---|---|---|\n')
+            f.writelines(f'| {n} | {o} | {x} |\n' for n, o, x in rows)
         os.remove(image)   # each run keeps its own copy
-    with open(os.path.join(OUT, 'result.md'), 'w') as f:
-        f.write('| Test | Rust kernel | Notes |\n|---|---|---|\n')
-        f.writelines(f'| {n} | {o} | {x} |\n' for n, o, x in rows)
     print(f'{tally(rows)} tests; {sum(r[1] not in PASSED for r in rows)} did not run to their end')
 
 

@@ -130,7 +130,6 @@ pub fn write(bus: i64, dev: i64, fun: i64, rg: i64, val: i64, bytes: u32) {
 
 /// Read-only discovery. Each 64-byte snapshot holds the config lock briefly;
 /// no callbacks, yields, retries or allocations run while it is held.
-#[allow(dead_code)] // Controller consumers attach in later slices.
 pub fn scan() -> Result<Vec<Function>, Error> {
     // Preserve contention separately from an inaccessible function.
     let mut failure = None;
@@ -141,6 +140,24 @@ pub fn scan() -> Result<Vec<Function>, Error> {
         })
     });
     result.map_err(|e| failure.unwrap_or(Error::Config(e)))
+}
+
+/// `sys_pci_busses` in place of the PCI BIOS's last bus plus one (KStart16.HC:147-156):
+/// the last bus a function answers on, plus one. Stays 256, as the original's fallback,
+/// when the scan fails.
+pub fn set_bus_count() {
+    match scan() {
+        Ok(fs) => {
+            let n = fs
+                .iter()
+                .map(|f| u16::from(f.bdf.bus()) + 1)
+                .max()
+                .unwrap_or(1);
+            // SAFETY: called once at boot, before any HolyC task reads the global.
+            unsafe { crate::api::sys_pci_busses = n };
+        }
+        Err(e) => crate::log!("pci: scan failed, sys_pci_busses stays 256: {e:?}"),
+    }
 }
 
 /// Exclusive function authority. Fields are private and it is neither Clone nor

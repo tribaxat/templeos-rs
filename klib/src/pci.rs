@@ -50,6 +50,10 @@ impl Bdf {
         })
     }
 
+    pub fn bus(self) -> u8 {
+        self.bus
+    }
+
     /// CF8 selector for an aligned DWORD below 0x100. Does not access CF8/CFC.
     pub fn config_address(self, offset: u16) -> Result<u32, Error> {
         if offset > 0xfc || !offset.is_multiple_of(4) {

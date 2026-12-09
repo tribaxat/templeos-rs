@@ -212,14 +212,34 @@ impl Lexer {
             .map_or(("", 0), |f| (&f.name, f.line))
     }
 
-    /// 1-based `line` of the innermost file, as `pos` names it, as `DocPutLine` prints it
-    /// (Adam/DolDoc/DocPutS.HC:272): each entry's tag text with `$` doubled, so a `$$`
-    /// stays `$$$$` and `$LK,"Snd",A="MN:Snd"$` gives `Snd` (checked on 5.03), without
-    /// line end or cursor marks. Empty past the end.
-    pub fn line_text(&self, line: usize) -> Vec<u8> {
+    /// The text of the innermost file, as `pos` names it.
+    fn file_text(&self) -> &[u8] {
         let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
-        let text = f.or(self.frames.first()).map_or(&[][..], |f| &f.text[..]);
-        let l = text.split(|&c| c == b'\n').nth(line.wrapping_sub(1));
+        f.or(self.frames.first()).map_or(&[][..], |f| &f.text[..])
+    }
+
+    /// Byte offset of 1-based `line` in the innermost file, for `line_text`; the end past it.
+    pub fn line_offset(&self, line: usize) -> usize {
+        let text = self.file_text();
+        let mut ends = text.iter().enumerate().filter(|(_, c)| **c == b'\n');
+        let start = |n: usize| match n {
+            0 => Some(0),
+            n => ends.nth(n - 1).map(|(i, _)| i + 1),
+        };
+        line.checked_sub(1).and_then(start).unwrap_or(text.len())
+    }
+
+    /// The line of the innermost file at byte offset `*off`, which moves to the next line,
+    /// as `DocPutLine` prints it (Adam/DolDoc/DocPutS.HC:272): each entry's tag text with
+    /// `$` doubled, so a `$$` stays `$$$$` and `$LK,"Snd",A="MN:Snd"$` gives `Snd`
+    /// (checked on 5.03), without line end or cursor marks. Empty past the end.
+    pub fn line_text(&self, off: &mut usize) -> Vec<u8> {
+        let rest = self.file_text().get(*off..).unwrap_or(&[]);
+        let l = rest.split(|&c| c == b'\n').next();
+        *off += rest
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(rest.len(), |i| i + 1);
         let mut out = Vec::new();
         let mut put = |c: u8| match c {
             b'$' => out.extend_from_slice(b"$$"),

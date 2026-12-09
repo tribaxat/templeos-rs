@@ -44,7 +44,6 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 | #171 | `LIST` prints `$LK` markup instead of the tag text (AsmAndC2) |
 | #173 | Grown task stacks take the next heap bucket, about twice 5.03's backing memory (I37) |
 | #175 | Compile-error wording for zero-count and `[]` array initialisers (F4a to F4c) |
-| #176 | `LIST` rescans the file per line; `test_kernel_suite.py` loses `result.md` on a boot failure; `PCIRep`'s bus count |
 | #177 | The rest of the BattleLines stall after the I44 fix: 1 in 56 fresh boots on the port, 0 in 45 on 5.03; cause unresolved. After PR191 it stalled suite chunk 0 in 4 of 4 fresh boots, and since decision I53 the suite no longer runs BattleLines' body |
 | #179 | XCaliber's pop-up check; fixed by a 5-second wait in both runners (PR #182) |
 | #184 | The suite runner's typed `#include` of a chunk threw `Compiler` before the suite loaded; the runner now waits for the new terminal's prompt and the end of `StartOS.HC` |
