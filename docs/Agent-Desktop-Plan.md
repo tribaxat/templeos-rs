@@ -28,7 +28,7 @@ Level 2 is the first integrated product milestone. Level 3 is required before de
 
 ## Dependencies and delivery order
 
-Phases 5 to 8 retain their existing acceptance criteria. Phase 6 adds multicore, phase 7 supplies storage and modern input, and phase 8 validates the compatibility port on physical machines. Modernization can progress in QEMU before phase 8; success of the compatibility profile on hardware does not validate the modern profile.
+Phases 5 to 8 retain their existing acceptance criteria. Phase 6 adds multicore, phase 7 supplies storage and modern input, and phase 8 validates the compatibility port on physical machines. Phase 8 is postponed (D16), so modernization progresses in QEMU without it; success of the compatibility profile on hardware does not validate the modern profile.
 
 | Track or phase | Tasks | Prerequisites | Exit evidence |
 |---|---|---|---|
