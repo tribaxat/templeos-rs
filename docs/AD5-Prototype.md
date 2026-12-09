@@ -1,6 +1,6 @@
-# AD5 prototype: host control and candidate B build evidence
+# AD5 prototype: host control, candidate B and candidate A build evidence
 
-Status: an independent preparation slice for issue #36 (AD5), run on 2026-12-08 against `main` at `3425bb1`. It measures one already-installed route from the feasibility analysis in [AD5-Application-Feasibility.md](AD5-Application-Feasibility.md), merged with PR #84. It selects no production language, executable format or ABI.
+Status: evidence for issue #36 (AD5). The host control and candidate B ran on 2026-12-08 against `main` at `3425bb1`; candidate A was added on 2026-12-09. They measure routes from the feasibility analysis in [AD5-Application-Feasibility.md](AD5-Application-Feasibility.md), merged with PR #84. The user selected candidate A, Rust for `x86_64-unknown-none` as static PIE ELF, on 2026-12-09 (D15). The kernel-entry ABI is not selected here; AD6 owns it.
 
 What this evidence is and is not:
 
@@ -8,7 +8,7 @@ What this evidence is and is not:
 - The candidate B image (`x86_64-unknown-uefi`, PE32+) was built and inspected statically. It has never been loaded or booted, and no loader for it exists in the kernel.
 - The service table `Svc` in `tools/prototypes/ad5/app.rs` is an experimental local adapter for this measurement. It is not a settled interface. No loader, kernel code or other consumer may depend on it before a reviewed AD5 selection.
 - Issue #35 (AD4) still gates prototype implementation in the guest, integrated acceptance and AD5 completion. Its host-only recovery PR does not complete it. This slice uses none of the unmerged process contracts of #37 or #38.
-- Candidate A needs the `x86_64-unknown-none` target, whose `core` and `alloc` are not installed (`rustup show` lists only `x86_64-pc-windows-msvc` and `x86_64-unknown-uefi`). Adding it needs approval that has not been given, so candidate A was not built.
+- The candidate A image (`x86_64-unknown-none`, static PIE ELF) was built and its headers checked after the user approved the target on 2026-12-09. It has never been loaded or run either.
 
 ## Files
 
@@ -78,9 +78,21 @@ The host control, by contrast, depends on `KERNEL32.dll`, `ntdll.dll`, `VCRUNTIM
 
 1. #35 accepted and merged; then the base is updated.
 2. Review of this evidence. The feasibility analysis is merged (PR #84, `3425bb1`); its deferred low findings F1 to F3 remain with the #36 owner.
-3. A decision on adding `x86_64-unknown-none` (candidate A), or on another route, before a production target is chosen.
+3. Done: the user selected candidate A on 2026-12-09 and approved the target (D15 in section 10 of `RustPort-Plan.md`). Its build evidence is in "Candidate A image" below.
 4. A kernel loader and the four services in a development ring-0 build, the prototype run in QEMU with its serial log and screenshot, the loader's rejection cases, and a fault resolved from the map. None of this exists.
-5. The selection recorded in section 10 of `RustPort-Plan.md`.
+5. Done: the selection is D15.
+
+## Candidate A image (selected), static inspection
+
+Built on 2026-12-09 with the same `rustc 1.100.1` after `rustup target add x86_64-unknown-none`. `tools/prototypes/ad5/elf.rs` is the entry wrapper, the same as `uefi.rs`; `app.rs` built unchanged. Both `rustc` lines use `--target x86_64-unknown-none -C code-model=small -C relocation-model=pie`; the image adds `-C link-arg=--entry=proto_main -C link-arg=--no-dynamic-linker -C link-arg=-pie -C link-arg=-Map=...`. `run.py` checks the image itself, since no `readelf` is installed. Its `check_elf` applies the loader rules a candidate A loader would: ELF64 little-endian identification, header and table sizes, every table and segment inside the file, then the runtime metadata through `PT_DYNAMIC` only, ignoring section headers. It rejects `PT_INTERP`, `DT_NEEDED`, `DT_TEXTREL`, REL, RELR and PLT relocation tables, and any RELA entry that is not `R_X86_64_RELATIVE`. It then builds eight bad variants of the image in memory and requires each to be rejected: bad magic, ELFCLASS32, big-endian, a truncated section-header table, `DT_NEEDED` and an `R_X86_64_64` relocation each without section headers, a `DT_REL` table, and `PT_INTERP`. All eight were rejected on 2026-12-09. The good image gave:
+
+- ELF type 3 (`ET_DYN`), machine 0x3E, entry 0x1540, which the map names as `proto_main` and which lies in an executable `PT_LOAD` segment.
+- Three `PT_LOAD` segments with 4,881 bytes of file content; the file is 726,456 bytes because it keeps DWARF from `-g`.
+- No `PT_INTERP` and no `DT_NEEDED`. Nine relocations, all `R_X86_64_RELATIVE`, so a loader needs to apply only base plus addend.
+- The explicit `code-model=small` linked without error; the target's default `kernel` model was not tried.
+- `extern "C"` on this target is System V, so the prototype's `Svc` table would not match a Microsoft x64 caller. That does not matter for the selection: AD6 defines the kernel entry for protected processes, and the table is a prototype transport only.
+
+The image has never been loaded or run. Nothing in the kernel can load it yet (step 4).
 
 ## Validation of this slice
 

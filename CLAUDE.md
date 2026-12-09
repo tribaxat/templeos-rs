@@ -50,7 +50,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 | `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
 | `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
 | `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original. `guest_events.py` decodes bounded serial evidence; its contract is in `docs/AD2-Guest-Events.md` | |
-| `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control and as a PE32+ image for `x86_64-unknown-uefi`; `run.py` builds, runs and inspects it. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. No loader or kernel code may depend on it before a reviewed AD5 selection |
+| `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control, as a PE32+ image for `x86_64-unknown-uefi` and as the selected static PIE ELF for `x86_64-unknown-none` (D15); `run.py` builds, runs and inspects it. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. No loader or kernel code may depend on it before a reviewed AD5 selection |
 | `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
 | `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
 | `docs/` | Plan and findings | Keep current, see "Documentation" below |
@@ -79,6 +79,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 15. AD2 serial events are opt-in development instrumentation (`dev-guest-events` in Cargo's debug profile); release profiles compile emission out. The runner records them and prefers structured prompt readiness, with legacy text fallback for older kernels. See `docs/AD2-Guest-Events.md` and I41 in the main plan.
 16. The NVMe driver admits only QEMU's model in a `KERNEL_NVME=qemu` build; its waits poll without yielding inside the interrupt-off disk calls; its disk reaches HolyC as a `BDT_ATA` device through `klib::dsk`'s hardware dispatch. See `docs/P7-DMA-Integration.md` and I43.
 17. Undefined behaviour in the original HolyC is made defined by a minimal patch in `patches/` that reproduces 5.03's observed result. The first is `Refresh`'s uninitialised `old_full_refresh` in `Adam/WinMgr.HC` (#177). See I44.
+18. Modern-profile applications are Rust, `no_std` + `alloc`, for `x86_64-unknown-none`, delivered as static position-independent ELF with relative relocations only (D15, user decision 2026-12-09). The kernel-entry ABI is left to AD6.
 
 Section 10 of the plan also lists choices made during implementation (I1 to I40, I43 and I44: GDT selector values, no uncached alias, control register values, checked-in generated structs, pool split, tick source, interrupt routing, exceptions in Rust code, keyboard polling, generated export wrappers, cells for kernel globals, one shared compiler, the optimised `holyc` crate, symbols mirrored into hash tables, the RAM disk image, the kernel's load address, the lexer for HolyC code, Rust key devices, the display call, booting to the desktop, kernel labels, `Caller`, `Cmp` as a compile check, what passes in the suite, files lost at power-off, line tables per statement, the debugger on the faulting task's stack, callee-popped variadic `argpop` as in the original, `%p` through a callback, page-isolated task stacks, table-only ACPI reset and power-off, the P7-audio host preparation boundary, and the parked-AP startup boundary). I42 makes `ATARep` report that this kernel does not probe ATA or ATAPI ports, with its count of registered ATA and ATAPI devices, instead of trapping. Those are open to review.
 
@@ -220,8 +221,9 @@ py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
 # Host tool tests
 py -I tools/scripts/test_redsea.py
 py -I tools/scripts/test_guest_events.py
-# AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows and x86_64-unknown-uefi with rustc,
-# runs the Windows control's cases, checks the map and inspects the PE32+ image with dumpbin (output in target/ad5/)
+# AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows, x86_64-unknown-uefi and x86_64-unknown-none
+# with rustc, runs the Windows control's cases, checks the map, inspects the PE32+ image with dumpbin and checks
+# the ELF header against the loader rules of D15 (output in target/ad5/)
 py -I tools/prototypes/ad5/run.py
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
