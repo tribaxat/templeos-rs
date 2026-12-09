@@ -151,3 +151,13 @@ StkGrow passed on `f0ad025` but throws `OutMem` on merged main, in chunk 5 alone
   - three 64 MiB blocks for the first recursion, at 88 bytes per level;
   - a 128 MiB block and a 256 MiB block for the exact grows, each one bucket larger than on 5.03 because the 4 KiB alignment of decision I37 costs more than the demo's 872 bytes of slack.
 - The repair restores the original's `argpop` convention (decision I35): 32 bytes per level and about 448 MB in all.
+
+## Full suite with the argpop change
+
+Decision I35 now matches the original: an `argpop` function removes its own arguments, and `CallStkGrow` jumps to its function. With that change, on main `989781c`, all chunks ran in one pass from 01:37:40 to 02:04:22 UTC on 2026-12-09 (runs `20261209-023740-33324-0` to `20261209-024906-33324-0`), under WHPX with 1024 MiB, one core, `KERNEL_TRACE` and the stock budgets.
+
+- 170 of 171 entries ran or were skipped on one core: 164 ran and 6 were skipped on one core.
+- Titanium stalled, which decision I31 allows.
+- StkGrow threw nothing: chunk 5 ran 40 of 40.
+- The throws are the seven classified for `c951df2` above (ToTheFront, Strut, MorseCode, Exceptions, Hanoi, WebLog, GlblVars), each the same as on 5.03.
+- With the suite's RAM disk image, the largest free run of the code pool is 610,376 KB. StkGrow now needs about 448 MB of it.

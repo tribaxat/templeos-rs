@@ -4,10 +4,12 @@ Phase 5 is not finished. Steps G1 to G7 of [Track-G-Tools.md](Track-G-Tools.md) 
 
 ## 1. Rerun the suite (G8)
 
-The last full run of `py -I tools/scripts/test_kernel_suite.py` used `c951df2`, main `288036a` with PR #166, from 00:28 to 00:40 UTC on 2026-12-09. It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
+The last full run of `py -I tools/scripts/test_kernel_suite.py` was on 2026-12-09, from 01:37 to 02:04 UTC. It used main `989781c` with the `argpop` change of decision I35, built from the same tree as the PR head. It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
 
-- All 171 entries ran or were skipped on one core: 165 ran, BattleLines and Titanium among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
-- Eight entries logged throws. Seven are the programs' own and are caught, or are the same on 5.03:
+- 170 of 171 entries ran or were skipped on one core: 164 ran, BattleLines among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
+- Titanium stalled. Decision I31 allows that, and earlier runs ran it.
+- StkGrow and Prof threw nothing. StkGrow's first recursion now takes 32 bytes per level, as on 5.03. Its grows fit the suite image's largest code-pool run of 610,376 KB.
+- Seven entries logged throws, each the program's own and the same as on 5.03:
   - GlblVars: `Compiler`, the same rejection as 5.03.
   - Exceptions: `Point1` and `Point3`, which the test catches.
   - ToTheFront: `PhaseOvr` and `ExitGame`, which `PhaseDo` catches (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`).
@@ -16,17 +18,12 @@ The last full run of `py -I tools/scripts/test_kernel_suite.py` used `c951df2`, 
     - Hanoi: the suite's key makes `MySleep` throw, and Hanoi's `try` catches it (`Demo/Graphics/Hanoi.HC:77-80,142-148`).
     - WebLog: a bare `throw` in `Demo/WebLogDemo/WebLogRep.HC`, caught inside the program.
     - MorseCode: its exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`).
-- StkGrow threw `OutMem`. This is not met yet:
-  - The demo alone passes.
-  - With the suite's larger RAM disk image, the largest free run of the code pool is 596 MiB, and StkGrow needed about 576 MB of 64, 128 and 256 MiB blocks.
-  - An earlier run on `f0ad025`, before main took PR #165, passed StkGrow.
-  - The repair is the original's `argpop` convention (decision I35), which brings StkGrow's first recursion from 88 to 32 bytes per level and its total to about 448 MB.
 - AsmAndC2's `LIST` prints the listing that 5.03 prints (section 2).
 - Details are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
 
 The screens of the earlier `f0ad025` run were compared with the retained reference shots. Every difference is timing, the home drive's letter, the runner's own raw text, or Titanium, which has no reference shots. Pixel identity is not required (decision I31).
 
-Step 5.8 is accepted on #13 once StkGrow passes inside the full suite again.
+What remains for step 5.8 on #13 is the review and merge of the `argpop` change, and acceptance.
 
 ## 2. Open problems and recent fixes
 
