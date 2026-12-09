@@ -65,30 +65,37 @@ def read_log(log):
         return f.read().decode('latin-1')
 
 
-def ready_count(text, stage):
-    """Validated `ready` events of `stage` once a protocol marker appears, else text matches (legacy logs);
-    -1 when the protocol part is malformed, oversized or over budget, so readiness fails closed."""
+def readiness(text, stage):
+    """(count, terminals): the validated `ready` events of `stage` once a protocol marker appears, else text
+    matches (legacy logs), with count -1 when the protocol part is malformed, oversized or over budget, so
+    readiness fails closed; and the task numbers of the terminals that prompted (`prompt.task` diagnostics),
+    or None when the kernel reports none."""
     marker = guest_events.PREFIX
     if not (text.startswith(marker) or '\n' + marker in text):
-        return text.count(stage)
+        return text.count(stage), None
     decoder = guest_events.Decoder()
     events = decoder.feed(text[:guest_events.MAX_SERIAL_BYTES].encode('latin-1'))
     if decoder.limit or decoder.malformed_lines or decoder.oversized_lines:
-        return -1
-    return sum(e['kind'] == 'ready' and e['stage'] == stage for e in events)
+        return -1, None
+    tasks = {e['message'] for e in events if e['kind'] == 'diagnostic' and e['code'] == 'prompt.task'}
+    return sum(e['kind'] == 'ready' and e['stage'] == stage for e in events), tasks or None
 
 
 def ready_for_keys(text, ready):
-    return ready_count(text, ready[0]) >= ready[1]
+    return readiness(text, ready[0])[0] >= ready[1]
 
 
 def new_ready(p, log, stage, before, end):
-    """Waits until the log holds more `stage` readiness than `before`; False when QEMU ends or time runs out."""
-    while ready_count(read_log(log), stage) <= before:
-        if p.poll() is not None or time.monotonic() >= end:
-            return False
+    """Waits for the terminal <CTRL-ALT-T> opened: a prompt from a task not in `before`'s terminals, or, on kernels
+    that report no terminals, one more `stage` readiness than `before`'s count. False when QEMU ends or time runs
+    out first; both are checked before a readiness is accepted."""
+    count, tasks = before
+    while p.poll() is None and time.monotonic() < end:
+        now, now_tasks = readiness(read_log(log), stage)
+        if (now_tasks - tasks if stage == 'prompt' and tasks and now_tasks else now > count >= 0):
+            return True
         time.sleep(0.2)
-    return True
+    return False
 
 
 def sha256(path):
@@ -381,20 +388,21 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     if key == '\x01':
                         time.sleep(2)
                         continue
-                    before = ready_count(read_log(log), ready[0]) if key == '\x14' else 0
+                    if p.poll() is not None or time.monotonic() >= end:
+                        stage = 'keys'
+                        raise SystemExit(f'keys: QEMU ended or the deadline passed before {key!r} was typed')
+                    before = readiness(read_log(log), ready[0]) if key == '\x14' else None
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
                     p.stdin.write(f'sendkey {name}\n')
                     p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms
-                    # #184: keys typed before a new terminal prompts can be lost or garbled, so the rest
-                    # waits for its readiness; when none comes, nothing more is typed and keys_typed is false.
+                    # #184: keys typed before the new terminal prompts can be lost or garbled. A typing that
+                    # stops half way fails the run, so a caller cannot take it for a typed one.
                     if key == '\x14' and not new_ready(p, log, ready[0], before, end):
-                        print(f'no new {ready[0]!r} after <CTRL-ALT-T>; the rest of the keys was not typed',
-                              file=sys.stderr)
-                        typed = ''
-                        break
-                else:
-                    typed = None
+                        stage = 'keys'
+                        raise SystemExit(f'keys: no prompt from the terminal <CTRL-ALT-T> opened; '
+                                         f'the rest of the keys was not typed')
+                typed = None
         timed_out = p.poll() is None
         if timed_out:
             if shot:

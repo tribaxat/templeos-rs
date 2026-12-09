@@ -53,7 +53,7 @@ No exported HolyC ABI, generated bindings or reference sources change.
 
 | Hook | Version-1 record | Meaning and limit |
 | --- | --- | --- |
-| Non-raw `cmd_line_pmt`, beside the existing `prompt` line | `ready`, stage `prompt` | One terminal input prompt, not full boot or test acceptance. Debugger raw prompts are excluded. |
+| Non-raw `cmd_line_pmt`, beside the existing `prompt` line | `diagnostic`, `info`, `prompt.task`, the task number; then `ready`, stage `prompt` | One terminal input prompt, not full boot or test acceptance. The diagnostic names which terminal prompted (I45). Debugger raw prompts are excluded. |
 | Before each Test.HC bundle program | `diagnostic`, `info`, `test.start`, program name | Execution is about to enter that program. |
 | Bundle program returns | `test`, program name, `pass` or `fail` | `pass` means no compilation error or uncaught throw; program assertions/output remain a separate oracle. |
 | Compilation error / uncaught throw | `diagnostic/error/test.compile` and/or `test ... fail` | A throw emits failure after the existing guarded call returns. A hang or terminal fault supplies no fabricated test end. |
