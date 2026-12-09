@@ -1,26 +1,33 @@
 //! QEMU-only xHCI enumeration. CPU0 owns this controller; one service task polls
-//! ports and performs one command/control transfer at a time. No HID input yet.
+//! ports and performs one command/control transfer at a time. Boot-protocol keyboards
+//! and mice keep one interrupt-IN transfer pending per interface; their reports go to
+//! `kbd` and `ms` (docs/P7-HID-Integration.md).
 //! DMA is never freed/reused after a controller fault. See docs/P7-USB-Runtime.md.
-use crate::{dma, log, pci, task, timer};
+use crate::{dma, kbd, log, ms, pci, task, timer};
 use alloc::{boxed::Box, vec::Vec};
 use core::sync::atomic::{Ordering, compiler_fence};
 use klib::{
     dma::Owner,
+    hid,
     pci::{Bar, Controller as Class},
     usb::{
         capability::Capabilities,
         descriptor::{self, Speed},
         extended,
         layout::Layout,
-        ring::{Event, EventConsumer, ProducerRing, RingKind, Trb},
+        ring::{Event, EventConsumer, ProducerRing, RingKind, Ticket, Trb},
         transfer::{
             Command, ContextSize, ControlTransfer, DataBuffer, Direction, InputContext, Setup,
+            interrupt_in,
         },
     },
 };
 
 const PAGE: usize = 4096;
 const SLOTS: usize = 4;
+/// An interrupt-IN ring holds 128 TRBs; the second half of its page is the report buffer.
+const RING_TRBS: usize = 128;
+const REPORT: u64 = (RING_TRBS * 16) as u64;
 type Result<T> = core::result::Result<T, &'static str>;
 // CPU0 before AP startup, consumed once on Adam. No interrupt accesses this state.
 static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
@@ -79,6 +86,55 @@ struct Device {
     port: u8,
     generation: u64,
     ring: ProducerRing,
+    pipes: Vec<Pipe>,
+    // Disable Slot is pending: a late HID completion is retired, not resubmitted.
+    removing: bool,
+}
+
+/// A boot keyboard or mouse interface's interrupt-IN endpoint.
+struct Pipe {
+    kind: hid::Kind,
+    address: u8,
+    dci: u8,
+    packet: u16,
+    base: u64,
+    ring: ProducerRing,
+    pending: Option<(Ticket, u64)>,
+    // The keyboard queue in `kbd`, or whether the mouse's last report held a button.
+    user: usize,
+    live: bool,
+    buttons: bool,
+}
+
+impl Pipe {
+    fn deliver(&mut self, report: &[u8]) {
+        match self.kind {
+            hid::Kind::Keyboard => {
+                // A short report is dropped; Keyboard::report would reject it too.
+                if let Some(r) = report.first_chunk::<8>() {
+                    kbd::usb_report(self.user, r);
+                }
+            }
+            hid::Kind::Mouse => {
+                if let Ok(p) = hid::mouse(report) {
+                    self.buttons = p.bttns != [0; 5];
+                    ms::usb_packet(p);
+                }
+            }
+        }
+    }
+    /// Releases what the device held: keys through `kbd`, buttons with an empty packet.
+    fn detach(&mut self) {
+        if !self.live {
+            return;
+        }
+        self.live = false;
+        match self.kind {
+            hid::Kind::Keyboard => kbd::usb_detach(self.user),
+            hid::Kind::Mouse if self.buttons => ms::usb_packet(hid::MsPkt::default()),
+            hid::Kind::Mouse => {}
+        }
+    }
 }
 struct Usb {
     pci: pci::Device,
@@ -132,9 +188,27 @@ extern "sysv64" fn service(data: *mut u8) {
         if let Err(e) = d.ports() {
             d.fail(e);
         }
-        task::sleep(10);
+        // A HID device sends one report per transfer and QEMU queues only 16 key events,
+        // so reports are collected every millisecond while one is attached.
+        let hid = d
+            .devices
+            .iter()
+            .flatten()
+            .any(|d| d.pipes.iter().any(|p| p.live));
+        task::sleep(if hid { 1 } else { 10 });
     }
     // Drop quarantines DMA; the PCI claim persists. No reinitialization exists.
+}
+
+/// The setup packet of a HID class request built by `klib::hid`.
+fn class(b: [u8; 8]) -> Setup {
+    Setup {
+        request_type: b[0],
+        request: b[1],
+        value: u16::from_le_bytes([b[2], b[3]]),
+        index: u16::from_le_bytes([b[4], b[5]]),
+        length: u16::from_le_bytes([b[6], b[7]]),
+    }
 }
 
 fn read(regs: *mut u8, bar: Bar, offset: usize) -> Result<u32> {
@@ -399,6 +473,9 @@ impl Usb {
     }
     fn fail(&mut self, error: &str) {
         self.offline = true;
+        for pipe in self.devices.iter_mut().flatten().flat_map(|d| &mut d.pipes) {
+            pipe.detach();
+        }
         let _ = self.pci.disable_master();
         log!(
             "usb: offline reason={error}; quarantine={} pages",
@@ -501,6 +578,13 @@ impl Usb {
                         }
                     }
                     Event::Port { port, .. } if port > 0 && port <= self.caps.max_ports() => {}
+                    Event::Transfer {
+                        pointer,
+                        residual,
+                        code,
+                        endpoint,
+                        slot,
+                    } if self.hid_event(slot, endpoint, pointer, code, residual)? => {}
                     _ => return Err("unexpected command event"),
                 }
             }
@@ -636,6 +720,13 @@ impl Usb {
                         }
                     }
                     Event::Port { port, .. } if port > 0 && port <= self.caps.max_ports() => {}
+                    Event::Transfer {
+                        pointer,
+                        residual,
+                        code,
+                        endpoint,
+                        slot,
+                    } if self.hid_event(slot, endpoint, pointer, code, residual)? => {}
                     _ => return Err("unexpected transfer event"),
                 }
             }
@@ -653,6 +744,13 @@ impl Usb {
             match self.event()? {
                 None => break,
                 Some(Event::Port { port, .. }) if port > 0 && port <= self.caps.max_ports() => {}
+                Some(Event::Transfer {
+                    pointer,
+                    residual,
+                    code,
+                    endpoint,
+                    slot,
+                }) if self.hid_event(slot, endpoint, pointer, code, residual)? => {}
                 _ => return Err("unexpected idle event"),
             }
         }
@@ -668,8 +766,12 @@ impl Usb {
                     .iter()
                     .position(|d| d.as_ref().is_some_and(|d| d.port == port))
                 {
+                    let device = self.devices[index].as_mut().ok_or("missing slot")?;
+                    device.removing = true;
+                    device.pipes.iter_mut().for_each(Pipe::detach);
+                    let slot = device.slot;
+                    self.disable_slot(slot)?;
                     let device = self.devices[index].take().ok_or("missing slot")?;
-                    self.disable_slot(device.slot)?;
                     log!("usb: removed port={port} generation={}", device.generation);
                     // No transfer is pending in this service point. Disable Slot
                     // completion cancels QEMU endpoint schedules; idle events are
@@ -808,6 +910,8 @@ impl Usb {
                 RingKind::Transfer,
             )
             .map_err(|_| "EP0 ring")?,
+            pipes: Vec::new(),
+            removing: false,
         };
         let request = |value, length| Setup {
             request_type: 0x80,
@@ -860,6 +964,7 @@ impl Usb {
         let mut mask = 1u32;
         let mut highest = 1;
         let mut count = 0;
+        let mut rings = [(0u8, 0u64, 0u8); 7];
         for interface in config.interfaces() {
             for ep in interface.endpoints() {
                 let dci = klib::usb::transfer::interrupt_dci(ep.address)
@@ -875,7 +980,8 @@ impl Usb {
                     status: 0,
                     control: 6 << 10 | 2,
                 };
-                self.copy_to_dma(ring + 255 * 16, &link.encode())?;
+                self.copy_to_dma(ring + (RING_TRBS as u64 - 1) * 16, &link.encode())?;
+                rings[count] = (ep.address, ring, dci);
                 mask |= 1 << dci;
                 highest = highest.max(dci);
                 let interval = if speed == Speed::High {
@@ -914,13 +1020,144 @@ impl Usb {
                 length: 0,
             },
         )?;
+        // HID 1.11 7.2.6 and 7.2.4: report in boot format, and only on change.
+        let boots: Vec<hid::Boot> = hid::boot_interfaces(&config).collect();
+        device
+            .pipes
+            .try_reserve_exact(boots.len())
+            .map_err(|_| "pipe allocation")?;
+        for boot in boots {
+            self.control(&mut device, class(hid::set_protocol_boot(boot.interface)))?;
+            self.control(&mut device, class(hid::set_idle(boot.interface, 0)))?;
+            let &(_, base, dci) = rings[..count]
+                .iter()
+                .find(|r| r.0 == boot.endpoint.address)
+                .ok_or("HID endpoint ring")?;
+            let ring = ProducerRing::new(
+                self.generation | u64::from(dci) << 56,
+                base,
+                RING_TRBS,
+                RingKind::Transfer,
+            )
+            .map_err(|_| "interrupt ring")?;
+            device.pipes.push(Pipe {
+                kind: boot.kind,
+                address: boot.endpoint.address,
+                dci,
+                packet: boot.endpoint.packet_size,
+                base,
+                ring,
+                pending: None,
+                user: 0,
+                live: false,
+                buttons: false,
+            });
+        }
         log!(
             "usb: ready port={port} slot={slot} generation={} vid={:04x} pid={:04x} endpoints={count}",
             device.generation,
             desc.vendor,
             desc.product
         );
+        for pipe in &mut device.pipes {
+            if pipe.kind == hid::Kind::Keyboard {
+                let Some(user) = kbd::usb_attach() else {
+                    log!("usb: hid keyboard port={port} refused, no keyboard queue");
+                    continue;
+                };
+                pipe.user = user;
+            }
+            self.submit(slot, pipe)?;
+            pipe.live = true;
+            log!("usb: hid {:?} port={port} dci={}", pipe.kind, pipe.dci);
+        }
         self.devices[usize::from(slot) - 1] = Some(device);
+        Ok(())
+    }
+    /// Queues one interrupt-IN transfer for a report and rings the endpoint's doorbell.
+    fn submit(&self, slot: u8, pipe: &mut Pipe) -> Result<()> {
+        let buffer = DataBuffer {
+            address: pipe.base + REPORT,
+            length: pipe.packet,
+            direction: Direction::In,
+        };
+        let trb =
+            interrupt_in(pipe.address, pipe.packet, buffer).map_err(|_| "interrupt fields")?;
+        let before = pipe.ring.entries().to_vec();
+        let ticket = pipe.ring.push(&[trb]).map_err(|_| "interrupt ring full")?;
+        let pointer = pipe
+            .ring
+            .completion_pointer(ticket)
+            .map_err(|_| "interrupt ticket")?;
+        pipe.pending = Some((ticket, pointer));
+        self.publish(pipe.base, &before, pipe.ring.entries(), pointer)?;
+        write(
+            self.regs,
+            self.bar,
+            self.caps.registers().doorbells.start as usize + usize::from(slot) * 4,
+            u32::from(pipe.dci),
+        )
+    }
+    /// A transfer event for a HID pipe: its report goes to `kbd` or `ms` and the next
+    /// transfer is queued. False when no pending HID transfer owns the event.
+    fn hid_event(
+        &mut self,
+        slot: u8,
+        dci: u8,
+        pointer: u64,
+        code: u8,
+        residual: u32,
+    ) -> Result<bool> {
+        let Some(index) = self.devices.iter().position(|d| {
+            d.as_ref().is_some_and(|d| {
+                d.slot == slot && d.pipes.iter().any(|p| p.dci == dci && p.pending.is_some())
+            })
+        }) else {
+            return Ok(false);
+        };
+        let mut device = self.devices[index].take().ok_or("missing slot")?;
+        let result = self.hid_complete(&mut device, dci, pointer, code, residual);
+        self.devices[index] = Some(device);
+        result.map(|()| true)
+    }
+    fn hid_complete(
+        &mut self,
+        device: &mut Device,
+        dci: u8,
+        pointer: u64,
+        code: u8,
+        residual: u32,
+    ) -> Result<()> {
+        let pipe = device
+            .pipes
+            .iter_mut()
+            .find(|p| p.dci == dci)
+            .ok_or("HID pipe")?;
+        let (ticket, expected) = pipe.pending.take().ok_or("idle HID pipe")?;
+        if pointer != expected {
+            return Err("interrupt event pointer");
+        }
+        pipe.ring
+            .retire(ticket, pointer)
+            .map_err(|_| "interrupt retirement")?;
+        if !matches!(code, 1 | 13) || residual > u32::from(pipe.packet) {
+            // The endpoint halted. It stays idle until Disable Slot at removal; the
+            // device's held keys and buttons are released now.
+            log!(
+                "usb: hid failed port={} code={code} residual={residual}",
+                device.port
+            );
+            pipe.detach();
+            return Ok(());
+        }
+        let report = self.snapshot(
+            pipe.base + REPORT,
+            usize::from(pipe.packet) - residual as usize,
+        )?;
+        if !device.removing && pipe.live {
+            pipe.deliver(&report);
+            self.submit(device.slot, pipe)?;
+        }
         Ok(())
     }
     fn probe_retained(&mut self) -> Result<()> {

@@ -288,6 +288,11 @@ pub fn irq_rip() -> u64 {
     IRQ_RIP.load(Ordering::Relaxed)
 }
 
+/// For the timer's USB key drain, whose interrupt bypasses `interrupt` above.
+pub fn set_irq_rip(rip: u64) {
+    IRQ_RIP.store(rip, Ordering::Relaxed);
+}
+
 /// `INT I_DBG`, which `Panic` and `Dbg` raise to enter the debugger (KDbg.HC:640).
 pub fn int_dbg() {
     // SAFETY: the vector's stub saves and restores every register.

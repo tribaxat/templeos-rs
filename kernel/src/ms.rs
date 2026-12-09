@@ -7,6 +7,7 @@ use crate::{kbd, log, mem, timer};
 use core::arch::x86_64::_rdtsc;
 use core::mem::zeroed;
 use klib::hc::*;
+use klib::hid::MsPkt;
 use klib::que::{fifo_u8, lbtr, lbts};
 use x86_64::instructions::interrupts::without_interrupts;
 
@@ -159,44 +160,107 @@ fn set_post() {
     }
 }
 
-/// `MsHardHndlr` (`Mouse.HC:242`): one packet.
+/// `MsHardHndlr` (`Mouse.HC:242`): one PS/2 packet.
 pub fn hndlr() {
-    set_pre();
     let mut b = [0u8; 4];
-    // SAFETY: the FIFO is read with interrupts off; the record is plain data.
+    // SAFETY: the FIFO is read with interrupts off.
     unsafe {
         let h = hard();
         for x in b.iter_mut().take((*h).pkt_size as usize) {
             *x = without_interrupts(|| fifo_u8::rem((*h).fifo2)).unwrap_or(0);
         }
-        (*h).bttns = [
-            b[0] & 1,
-            b[0] >> 1 & 1,
-            b[0] >> 2 & 1,
-            b[3] >> 4 & 1,
-            b[3] >> 5 & 1,
-        ]
-        .map(|v| v as i8);
-        let dx = if b[0] & 0x10 != 0 {
-            b[1] as i64 - 256
-        } else {
-            b[1] as i64
-        };
-        let dy = if b[0] & 0x20 != 0 {
-            256 - b[2] as i64
-        } else {
-            -(b[2] as i64)
-        };
-        let dz = if b[3] & 8 != 0 {
-            (b[3] & 7) as i64 - 8
-        } else {
-            (b[3] & 7) as i64
-        };
-        (*h).prescale.x += dx;
-        (*h).prescale.y += dy;
-        (*h).prescale.z += dz;
+    }
+    let bttns = [
+        b[0] & 1,
+        b[0] >> 1 & 1,
+        b[0] >> 2 & 1,
+        b[3] >> 4 & 1,
+        b[3] >> 5 & 1,
+    ]
+    .map(|v| v as i8);
+    let dx = if b[0] & 0x10 != 0 {
+        b[1] as i64 - 256
+    } else {
+        b[1] as i64
+    };
+    let dy = if b[0] & 0x20 != 0 {
+        256 - b[2] as i64
+    } else {
+        -(b[2] as i64)
+    };
+    let dz = if b[3] & 8 != 0 {
+        (b[3] & 7) as i64 - 8
+    } else {
+        (b[3] & 7) as i64
+    };
+    apply(MsPkt { bttns, dx, dy, dz });
+}
+
+/// The second half of `MsHardHndlr`: one decoded packet, from PS/2 or USB.
+fn apply(p: MsPkt) {
+    set_pre();
+    // SAFETY: the record is plain data.
+    unsafe {
+        let h = hard();
+        (*h).bttns = p.bttns;
+        (*h).prescale.x += p.dx;
+        (*h).prescale.y += p.dy;
+        (*h).prescale.z += p.dz;
     }
     set_post();
+}
+
+/// USB mouse packets waiting for `usb_drain`. Only CPU0 tasks use it, which do not
+/// preempt each other, and no interrupt does.
+static mut USB_PKTS: ([MsPkt; 64], usize, usize) = (
+    [MsPkt {
+        bttns: [0; 5],
+        dx: 0,
+        dy: 0,
+        dz: 0,
+    }; 64],
+    0,
+    0,
+);
+
+/// Queues a packet from the USB task. When the queue is full the packet merges into the
+/// newest one: the movement adds up and the buttons become this packet's, so the last
+/// button state, a release included, is never lost.
+pub fn usb_packet(p: MsPkt) {
+    // SAFETY: see `USB_PKTS`; the timestamp is plain data that `set_post` reads.
+    unsafe {
+        (*hard()).timestamp = _rdtsc() as i64;
+        let pkts = &raw mut USB_PKTS;
+        let (q, head, len) = &mut *pkts;
+        if *len == q.len() {
+            let t = &mut q[(*head + *len - 1) % q.len()];
+            t.bttns = p.bttns;
+            t.dx = t.dx.saturating_add(p.dx);
+            t.dy = t.dy.saturating_add(p.dy);
+            t.dz = t.dz.saturating_add(p.dz);
+        } else {
+            q[(*head + *len) % q.len()] = p;
+            *len += 1;
+        }
+    }
+}
+
+/// Applies the queued USB packets; `KbdMsHndlr` calls it.
+pub fn usb_drain() {
+    loop {
+        // SAFETY: see `USB_PKTS`.
+        let p = unsafe {
+            let pkts = &raw mut USB_PKTS;
+            let (q, head, len) = &mut *pkts;
+            if *len == 0 {
+                return;
+            }
+            let p = q[*head];
+            (*head, *len) = ((*head + 1) % q.len(), *len - 1);
+            p
+        };
+        apply(p);
+    }
 }
 
 /// `MsHardSet` (`Mouse.HC:282`).

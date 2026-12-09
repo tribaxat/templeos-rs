@@ -5,9 +5,9 @@
 //! that `kernel/src/ms.rs` `hndlr` computes from a PS/2 packet. Report bytes come from the
 //! device and are untrusted: short reports are rejected, unknown usages ignored.
 //!
-//! Key repeat is not produced here: PS/2 keyboards repeat in hardware, a HID keyboard does
-//! not, so the kernel must resend the last make code itself. No transport, LEDs or report
-//! descriptor parsing is done; see docs/P7-HID-Host-Logic.md.
+//! PS/2 keyboards repeat in hardware, a HID keyboard does not: `Keyboard::held` names the
+//! key to repeat and the kernel times `Keyboard::repeat`. No transport, LEDs or report
+//! descriptor parsing is done here; see docs/P7-HID-Host-Logic.md.
 use crate::usb::Error;
 use crate::usb::descriptor::{Configuration, Endpoint};
 
@@ -148,6 +148,8 @@ fn distinct(keys: &[u8; 6]) -> impl Iterator<Item = u8> + '_ {
 pub struct Keyboard {
     modifiers: u8,
     keys: [u8; 6],
+    /// The key that repeats while held: the last one pressed, 0 for none.
+    last: u8,
 }
 
 impl Keyboard {
@@ -166,6 +168,9 @@ impl Keyboard {
         }
         for k in distinct(&self.keys).filter(|k| !keys.contains(k)) {
             key(k, false, emit);
+            if k == self.last {
+                self.last = 0;
+            }
         }
         let (old, new) = (self.modifiers, r[0]);
         for (bit, &c) in MODIFIER.iter().enumerate() {
@@ -176,10 +181,12 @@ impl Keyboard {
         for (bit, &c) in MODIFIER.iter().enumerate() {
             if new & !old & 1 << bit != 0 {
                 code(c, true, emit);
+                self.last = 0; // a new modifier stops the repeat, as on a PS/2 keyboard
             }
         }
         for k in distinct(&keys).filter(|k| !self.keys.contains(k)) {
             key(k, true, emit);
+            self.last = k;
         }
         (self.modifiers, self.keys) = (new, keys);
         Ok(())
@@ -190,6 +197,26 @@ impl Keyboard {
     pub fn release_all(&mut self, emit: &mut impl FnMut(u8)) {
         let _ = self.report(&[0; 8], emit); // cannot fail: eight bytes
     }
+
+    /// The usage that repeats while held, 0 for none.
+    pub fn held(&self) -> u8 {
+        self.last
+    }
+
+    /// Emits the held key's make code again: one typematic repeat.
+    pub fn repeat(&self, emit: &mut impl FnMut(u8)) {
+        if self.last != 0 {
+            key(self.last, true, emit);
+        }
+    }
+}
+
+/// The delay and period in milliseconds that a PS/2 keyboard gives the typematic byte of
+/// command 0xF3 (`KbdTypeMatic`, Keyboard.HC:86). 0x2B is the keyboard's default.
+pub fn typematic(byte: u8) -> (i64, i64) {
+    let delay = (i64::from(byte >> 5 & 3) + 1) * 250;
+    let period = (8 + i64::from(byte & 7)) * (1 << (byte >> 3 & 3)) * 1000 / 240;
+    (delay, period)
 }
 
 /// What `kernel/src/ms.rs` `hndlr` derives from a PS/2 packet: buttons left, right,
@@ -400,6 +427,43 @@ mod tests {
             key(usage, true, &mut |b| out.push(b));
         }
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn repeat_target_follows_the_last_press() {
+        let mut kbd = Keyboard::default();
+        bytes(&mut kbd, &[0, 0, 4, 0, 0, 0, 0, 0]);
+        assert_eq!(kbd.held(), 4);
+        bytes(&mut kbd, &[0, 0, 4, 5, 0, 0, 0, 0]);
+        assert_eq!(kbd.held(), 5);
+        let mut out = Vec::new();
+        kbd.repeat(&mut |b| out.push(b));
+        assert_eq!(out, [0x30]);
+        bytes(&mut kbd, &[0, 0, 4, 0, 0, 0, 0, 0]); // b released: nothing repeats
+        assert_eq!(kbd.held(), 0);
+        bytes(&mut kbd, &[0, 0, 4, 0x52, 0, 0, 0, 0]);
+        bytes(&mut kbd, &[0, 0, 1, 1, 1, 1, 1, 1]); // phantom keeps it
+        assert_eq!(kbd.held(), 0x52);
+        out.clear();
+        kbd.repeat(&mut |b| out.push(b));
+        assert_eq!(out, [0xE0, 0x48]);
+        bytes(&mut kbd, &[2, 0, 4, 0x52, 0, 0, 0, 0]); // shift down stops it
+        assert_eq!(kbd.held(), 0);
+        bytes(&mut kbd, &[2, 0, 4, 0x52, 6, 0, 0, 0]);
+        assert_eq!(kbd.held(), 6);
+        let mut out = Vec::new();
+        kbd.release_all(&mut |b| out.push(b));
+        assert_eq!(kbd, Keyboard::default());
+        out.clear();
+        kbd.repeat(&mut |b| out.push(b));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn typematic_bytes() {
+        assert_eq!(typematic(0x2B), (500, 91));
+        assert_eq!(typematic(0), (250, 33));
+        assert_eq!(typematic(0x7F), (1000, 500));
     }
 
     #[test]
