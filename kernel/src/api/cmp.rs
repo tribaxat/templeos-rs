@@ -148,6 +148,12 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
 
 /// `except` for an error of the parser, which it takes and drops before the throw.
 fn except_err(cc: *mut CCmpCtrl, e: holyc::prs::Error) -> ! {
+    // An exception compiler output threw (`Error::throw`) passes on as it is: no message,
+    // no error count.
+    if let Some(ch) = e.throw {
+        drop(e);
+        crate::task::throw(ch);
+    }
     let mut msg = [0u8; 64];
     let n = e.msg.len().min(msg.len());
     msg[..n].copy_from_slice(&e.msg.as_bytes()[..n]);

@@ -199,6 +199,20 @@ I64 KoLeak()
   return caught*1000+(KoUsed-before);
 }
 "keyout:%d\n",KoLeak;
+//ExeCmdLine passes the output's exception on as it is: KeyOut, not Compiler, no error count.
+I64 KoCmd()
+{
+  CCmpCtrl *cc=CmpCtrlNew(StrNew("asm {LIST NOP}\n"));
+  I64 ch=0,errs;
+  ko_armed=1;
+  try {Lex(cc);ExeCmdLine(cc);}
+  catch {ch=Fs->except_ch;Fs->catch_except=TRUE;}
+  ko_armed=0;
+  errs=cc->error_cnt;
+  CmpCtrlDel(cc);
+  return (ch=='KeyOut')*10+errs;
+}
+"kocmd:%d\n",KoCmd;
 QueRem(ko_dev);
 Free(ko_dev);
 "silent:%d ",IsSilent;

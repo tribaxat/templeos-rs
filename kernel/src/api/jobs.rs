@@ -138,11 +138,17 @@ pub fn XTalkStrWait(task: *mut CTask, fmt: *mut u8, argc: i64, argv: *const i64)
 }
 
 pub fn InStr(fmt: *mut u8, argc: i64, argv: *const i64) {
-    job::in_str(&format(fmt, argc, argv))
+    let text = format(fmt, argc, argv);
+    let r = job::in_str(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn In(fmt: *mut u8, argc: i64, argv: *const i64) {
-    job::in_str(&job::print_and_free(&format(fmt, argc, argv)))
+    let text = job::print_and_free(&format(fmt, argc, argv));
+    let r = job::in_str(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn SrvCmdLine() {

@@ -276,21 +276,21 @@ extern "sysv64" fn waiter(_: *mut u8) {
 static mut TEST: Option<&'static [u8]> = None;
 
 /// Compiles and runs the text `data` points at, as a file called `name`, and prints a
-/// compile error. An exception the code throws passes to the caller's try.
-fn exe(name: &str, text: &[u8]) -> bool {
+/// compile error. An exception the code throws passes to the caller's try; one its
+/// output threw is returned, for the caller to throw once its buffers are dropped.
+fn exe(name: &str, text: &[u8]) -> Result<bool, u64> {
     if let Err(e) = hc::exe(name, text, false) {
         if let Some(ch) = e.throw {
-            drop(e);
-            task::throw(ch);
+            return Err(ch);
         }
         print!("{}:{}: {}\n", e.file, e.line, e.msg);
         serial::event(
             "diagnostic",
             &["error", "test.compile", "compilation failed"],
         );
-        false
+        Ok(false)
     } else {
-        true
+        Ok(true)
     }
 }
 
@@ -315,7 +315,10 @@ extern "sysv64" fn exe_part(data: *mut u8) {
     let (name, eol) = test_name(part);
     serial::event("diagnostic", &["info", "test.start", name]);
     log!("\n=== {name}"); // a line of its own, whatever the last program printed
-    let passed = exe(&alloc::format!("/Home/{name}.HC"), &part[eol..]);
+    let file = alloc::format!("/Home/{name}.HC");
+    let r = exe(&file, &part[eol..]);
+    drop(file);
+    let passed = r.unwrap_or_else(|ch| task::throw(ch));
     serial::event("test", &[name, if passed { "pass" } else { "fail" }]);
 }
 

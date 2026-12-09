@@ -275,8 +275,10 @@ pub fn error_ch(e: &holyc::prs::Error) -> u64 {
 }
 
 /// Prints a compile error and throws `'Compiler'` (`LexExcept`, `Compiler/CExcept.HC:32`).
-pub fn compile_error(e: &holyc::prs::Error) -> ! {
-    task::throw(error_ch(e))
+pub fn compile_error(e: holyc::prs::Error) -> ! {
+    let ch = error_ch(&e);
+    drop(e);
+    task::throw(ch)
 }
 
 /// Prints a compile error as `LexExcept` does.
@@ -469,14 +471,17 @@ pub fn print_and_free(text: &[u8]) -> Vec<u8> {
     alloc::format!("\"%s\",{0};Free({0});", st as u64).into_bytes()
 }
 
-/// `InStr` (`Job.HC:438`): sends code to the running task's own input.
-pub fn in_str(text: &[u8]) {
+/// `InStr` (`Job.HC:438`): sends code to the running task's own input. In an input
+/// filter task it runs at once; the exception it ends in is returned, for the caller to
+/// throw once its buffers are dropped.
+pub fn in_str(text: &[u8]) -> Result<(), u64> {
     let fs = cpu::fs();
     // SAFETY: `Fs` is the running task.
     if unsafe { bt(&raw const (*fs).task_flags, TASKf_INPUT_FILTER_TASK) } {
-        exe(text);
+        exe_value(text).map(|_| ())
     } else {
         task_text(fs, null_mut(), text, 1 << JOBf_HIGHEST_PRIORITY);
+        Ok(())
     }
 }
 
@@ -544,7 +549,7 @@ pub extern "sysv64" fn user_cmd_line(_: *mut u8) {
     loop {
         if tried(|| {
             if let Err(e) = hc::cmd_line() {
-                compile_error(&e);
+                compile_error(e);
             }
         }) {
             task::put_except(true);
