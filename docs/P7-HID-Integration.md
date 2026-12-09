@@ -51,7 +51,7 @@ A build with the USB development admission (`usb::admitted_build`: debug and `KE
 
 1. `keyboard: no PS/2 controller`, both HID pipes and the desktop's two prompts.
 2. `<CTRL-ALT-T>` opens a terminal, and typed shifted and unshifted text runs `RawPrint(500,"hid=%d\n",6*7);`, giving `hid=42`.
-3. `x` held for two seconds repeats: the count must be within 4 of 54 (byte 0) or 17 (byte 0x2B). The run gave 55.
+3. `x` held for two seconds repeats: the count must be within 4 of 54 (byte 0) or 17 (byte 0x2B). The run at 0551101 gave 53.
 4. `while (TRUE) {}`, then `<CTRL-ALT-C>`, then `after=42`. This passes only if the key acts at interrupt level.
 5. Shift held while `usbkbd` is removed; a new `usb-kbd` on the same port then types `'a'`, and the output `low=97` shows that no shift stayed held.
 6. A relative move of (20, 10) and a left click: `held dx=20`, then `released`. Then the button is held while `usbmouse` is removed, and `released2` shows the release.
