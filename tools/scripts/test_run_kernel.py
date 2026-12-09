@@ -252,11 +252,20 @@ class FakeQemu:
 
 class Readiness(unittest.TestCase):
     def test_structured_stage_counts_replace_ambiguous_text(self):
+        prompt, serves = '\n@TOS-EVENT\t1\tready\tprompt\r\n', '\nAdam serves\n'
+        self.assertTrue(run_kernel.ready_for_keys('prompt prompt' + serves, ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys('prompt prompt' + serves + prompt, ('prompt', 2)))
+        self.assertTrue(run_kernel.ready_for_keys(prompt * 2 + serves, ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys(prompt * 2 + serves, ('desktop', 1)))
+
+    def test_typing_waits_for_the_end_of_start_os(self):
+        # #184: both terminals prompt inside StartUpTasks, which then moves the focus; "Adam serves" ends it.
         prompt = '\n@TOS-EVENT\t1\tready\tprompt\r\n'
-        self.assertTrue(run_kernel.ready_for_keys('prompt prompt', ('prompt', 2)))
-        self.assertFalse(run_kernel.ready_for_keys('prompt prompt' + prompt, ('prompt', 2)))
-        self.assertTrue(run_kernel.ready_for_keys(prompt * 2, ('prompt', 2)))
-        self.assertFalse(run_kernel.ready_for_keys(prompt * 2, ('desktop', 1)))
+        self.assertFalse(run_kernel.ready_for_keys(prompt * 2, ('prompt', 2)))
+        self.assertTrue(run_kernel.ready_for_keys('prompt prompt Adam serves', ('prompt', 2)))
+        self.assertTrue(run_kernel.ready_for_keys(prompt * 2 + 'Adam serves\n', ('prompt', 2)))
+        ad5 = '\n@TOS-EVENT\t1\tready\tad5\n'
+        self.assertTrue(run_kernel.ready_for_keys(ad5, ('ad5', 1)))   # no StartOS.HC, no "Adam serves"
 
     def test_bad_or_limited_protocol_never_falls_back_to_text(self):
         prompt = '\n@TOS-EVENT\t1\tready\tprompt\n'
@@ -271,6 +280,7 @@ class Readiness(unittest.TestCase):
 class SerialEvidence(Fixture):
     """Actual run()/manifest path with disposable replay inputs and no executable VM."""
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
+    SERVES = b'serial log ready\nAdam serves\n'   # StartOS.HC has finished, so typing may start (#184)
 
     def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None):
         rec = self.recorded()
@@ -345,7 +355,7 @@ class SerialEvidence(Fixture):
                 self.assertEqual(self.record['result']['keys_typed'], expected)
                 shutil.rmtree(self.runs)
 
-    def keys_run(self, data, keys, on_key=None, later=()):
+    def keys_run(self, data, keys, on_key=None, later=(), serves=True):
         """A live fake QEMU on a fake clock that only sleeping advances; the run's deadline is at 1.0. `later`
         holds (time, bytes) appended to the serial log once the clock reaches the time. Returns the sent keys."""
         clock, later = [0.0], list(later)
@@ -357,7 +367,7 @@ class SerialEvidence(Fixture):
                     f.write(later.pop(0)[1])
         with mock.patch.object(run_kernel.time, 'sleep', sleep), \
                 mock.patch.object(run_kernel.time, 'monotonic', lambda: clock[0]):
-            self.run_record(data, mode='keys', keys=keys, on_key=on_key)
+            self.run_record(self.SERVES * serves + data, mode='keys', keys=keys, on_key=on_key)
         return [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
 
     @staticmethod
@@ -400,6 +410,12 @@ class SerialEvidence(Fixture):
         legacy = b'@TOS-EVENT\t1\tready\tprompt\r\n'
         self.assertEqual(self.keys_run(legacy * 2, '\x14x', later=[(0.6, legacy)]), both)
         shutil.rmtree(self.runs)
+
+    def test_no_key_before_adam_serves(self):
+        # #184: both terminals prompted, but StartOS.HC never ended: nothing is typed until the deadline.
+        self.assertEqual(self.keys_run(self.prompt(1) + self.prompt(2), '\x14x', serves=False), [])
+        self.assertFalse(self.record['result']['keys_typed'])
+        self.assertTrue(self.record['result']['timed_out'])
 
     def test_typing_that_stops_half_way_fails_the_run(self):
         start = self.prompt(1) + self.prompt(2)
