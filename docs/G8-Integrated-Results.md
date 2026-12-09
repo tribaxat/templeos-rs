@@ -161,3 +161,36 @@ Decision I35 now matches the original: an `argpop` function removes its own argu
 - The throws are the seven classified for `c951df2` above (ToTheFront, Strut, MorseCode, Exceptions, Hanoi, WebLog, GlblVars), each the same as on 5.03.
 - With the suite's RAM disk image, the largest free run of the code pool is 610,476 KB; StkGrow now needs about 448 MB of it.
 - Two earlier runs of the change gave the same result: on main `989781c` (01:37 to 02:04 UTC, Titanium stalled) and on `e2fd707` before the slow-path fix (02:16 to 02:28 UTC, Titanium ran).
+
+## Screens of the acceptance run
+
+The screens of the `d8ed2c5` run (`target/issue13-pr168-f1/final/suite/shots`) were compared by eye with the retained reference shots, on side-by-side sheets of chunks 3 and 5. The review covered every `Demo/Asm` entry, and every entry whose output PR #166 (the assembler's `LIST`) or PR #168 (`argpop`, `CallStkGrow`) could change. Every pair has both shots. The categories are those of the `f0ad025` review: timing (the port reaches a closing point sooner, so its shot shows a later moment), the home drive (`B:` on the port, `C:` on 5.03), runner text (the runner's own `suite` and `shot` lines on the raw-text frame buffer before the window manager redraws), or a real difference.
+
+| Entry | Shots | Result |
+|---|---|---|
+| AsmHelloWorld | c5 032-033 | Same "Hello World" lines; timing and home drive |
+| AsmAndC1 | c5 034-035 | Same prompt and beep count; timing |
+| AsmAndC2 | c5 036-037 | The same `LIST` listing as 5.03: bytes, offsets and source lines, ending `E2 E1`, then `Num of beeps 1-5 (3):2`. One known difference: the port prints the raw `$LK` source of the `Snd` comment as a link, where 5.03 prints only its tag text (04-Compiler.md) |
+| AsmAndC3 | c5 038-039 | Timing |
+| MulByHand | c5 040-041 | Runner text: both port shots caught the raw frame buffer. The program's output was compared as text instead (`tos_ref.py` and `TOS_TEST_HC`, run `20261209-050632-13356-0`): `2*7=0xE`, `100*10=0x3E8` and the 128-bit product match 5.03 exactly |
+| DivByHand | c5 042-043 | Same output; timing |
+| BuzzFizz | c5 044-045 | Same Fizz/Buzz columns; timing |
+| PutDec | c5 046-047 | Timing |
+| StkGrow | c5 026-027 | Timing. Its output was checked as text: `200000:200000`, `200000:200000`, `200000:3E8`, as on 5.03, with no throw in the suite log |
+| MiniCompiler | c3 038-039 | The same generated-code listing as 5.03 |
+| TimeIns | c3 042-043 | Same instruction listing; the cycle counts are timings and differ |
+
+No real difference was found.
+
+### Residual results of the acceptance run
+
+| Entry | Result | Classification |
+|---|---|---|
+| Titanium | Stalled | Decision I31 allows it. It ran in the `e2fd707` run before the slow-path fix |
+| GlblVars | `throw Compiler` | 5.03 rejects the file with the same compile error (`G8-Integrated-Results.md`, the integrated pass) |
+| ToTheFront | `PhaseOvr`, `ExitGame` | Thrown and caught by the game in `PhaseDo` |
+| Strut | unnamed, twice | `<ESC>` throws inside its `try`, and its catch throws again; 5.03 the same |
+| MorseCode | unnamed | Its exit on `<SHIFT-ESC>`; 5.03 shows `Except:` |
+| Exceptions | `Point1`, `Point3` | The test catches them |
+| Hanoi | unnamed | The suite's key makes `MySleep` throw, and Hanoi catches it; 5.03 the same |
+| WebLog | unnamed | A bare `throw` caught inside `WebLogRep.HC`; 5.03 the same |
