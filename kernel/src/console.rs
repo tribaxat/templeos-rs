@@ -80,6 +80,19 @@ pub fn init(fb: FrameBuffer) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Blanks the raw text image and the screen and puts the column counter at the top left.
+pub fn clear() {
+    serial::locked(|| {
+        // SAFETY: plain data, written under the serial lock as in `put_char`.
+        unsafe {
+            (&raw mut IMAGE).write_bytes(0, 1);
+            let text = &raw mut TEXT;
+            (*text).raw_col = 0;
+        }
+        show(0, HEIGHT, 0, WIDTH);
+    })
+}
+
 /// Copies `lines` lines of the image, from line `y` on, to the frame buffer.
 fn show(y: usize, lines: usize, x: usize, width: usize) {
     // SAFETY: the statics are written only by `init` and by `raw_put_char` on this core.

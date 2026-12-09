@@ -13,6 +13,7 @@ pub mod compress;
 pub mod date;
 pub mod dma;
 pub mod dsk;
+pub mod elf;
 pub mod gpt;
 pub mod hash;
 pub mod hid;
