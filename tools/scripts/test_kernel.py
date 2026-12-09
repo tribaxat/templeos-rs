@@ -42,16 +42,18 @@ JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'justload:1 15 0', 'msg
         'caught:Break', 'ctrlaltc:0', 'break:Break', 'esc:28', 'escalive:0', 'cmp:0 1', 'load:0',
         'stackpages:1 1', 'stackbounds:2', 'profiler:1', 'memset:1122334455667788 1122334455667788', 'grow:100000', 'grow0:100000 1', 'grow3:1000',
         'stkabi:1900 1900 12345 1 0 1', 'stkspan:1', 'slow0:0 0','keyout:30000', 'kocmd:10','silent:0 1', 'bin:14 0',
-        'binf:3.0 1', 'int:3', 'lines: 0 2 4 6 7 8 10 11', 'ltrange:1 1', '=== end', 'halted']
+        'binf:3.0 1', 'int:3', 'lines: 0 2 4 6 7 8 10 11', 'ltrange:1 1', 'badaddr:3', '=== end', 'halted']
 # Steps 5.5 and 5.6, the debugger, on the desktop under -accel whpx: Dbg; enters it and G; leaves; a fault in
 # HolyC code enters it and Exit; ends the task; a breakpoint enters it, S; steps one instruction and G2; removes
 # the breakpoint and goes on.
 DBG_KEYS = ('\x14\x01Dbg;\n\x01\x01G;\n\x01U0 Bad() {*(0x8000000000000000)(I64*)=1;}\nBad;\n\x01\x01Exit;\n\x01\x01'
             '\x14\x01I64 Sq(I64 x) {return x*x;}\nB(&Sq);\nRawPrint(0,"sq=%d\\n",Sq(3));\n\x01\x01S;\n\x01\x01'
-            'G2;\n\x01\x01Reboot;\n')
+            'G2;\n\x01\x01Call(0x7FFF00000000);\n\x01\x01Exit;\n\x01\x01\x14\x01Reboot;\n')
+# The last entry jumps to an unmapped address: rip itself is unmapped, so the debugger leaves out its
+# instruction line instead of letting 'BadAddr' escape the fault entry, reaches its prompt, and Exit; ends it.
 DBG = ['Fault:0x32 Dbg', 'dbg prompt', 'G;', 'Exit Dbg', 'Fault:0x0D General Protection', '&Bad+', 'dbg prompt',
        'Exit;', 'Exit Dbg', 'Fault:0x03 Breakpoint', '&Sq+0x0000', 'Fault:0x01 SingleStep', '&Sq+0x0001', 'G2;',
-       'Exit Dbg', 'sq=9']
+       'Exit Dbg', 'sq=9', 'Fault:0x0E Page Fault', 'RIP:7FFF00000000', 'dbg prompt', 'Exit;', 'Exit Dbg']
 MACHINES = [('-m 256', None), ('-m 5120', None), ('-machine q35', None), ('-smp 4', None), ('-cpu max', None),
             ('-accel whpx', None), ('-vga none', ['boot error: no graphics output protocol', 'halted'])]
 

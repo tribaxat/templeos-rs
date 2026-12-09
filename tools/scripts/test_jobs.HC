@@ -281,3 +281,13 @@ for (lt_i=0;lt_i<lt_n;lt_i++)
   if (lt->body[lt_i] && SrcLineNum(lt->body[lt_i])==lt->min_line+lt_i)
     " %d",lt_i;
 "\nltrange:%d %d\n",lt->body[0]==lt_f->exe_addr,lt->body[lt_n]>lt->body[0];
+//UEFI port (G9): D, Da with a count that wraps, and BptS throw 'BadAddr' for memory the
+//kernel would fault on in Rust code; the original faults and enters the debugger.
+I64 bad_n=0;
+try D(0x7FFF00000000,16);
+catch {bad_n+=Fs->except_ch=='BadAddr';Fs->catch_except=TRUE;}
+try Da(0x1000,0x2000000000000000);
+catch {bad_n+=Fs->except_ch=='BadAddr';Fs->catch_except=TRUE;}
+try BptS(0x7FFF00000000);
+catch {bad_n+=Fs->except_ch=='BadAddr';Fs->catch_except=TRUE;}
+"badaddr:%d\n",bad_n;

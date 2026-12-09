@@ -274,6 +274,16 @@ pub fn error_ch(e: &holyc::prs::Error) -> u64 {
     })
 }
 
+/// Throws the exception compiler output threw (`Error::throw`), after dropping `e`;
+/// otherwise gives `e` back.
+pub fn rethrow(e: holyc::prs::Error) -> holyc::prs::Error {
+    if let Some(ch) = e.throw {
+        drop(e);
+        task::throw(ch);
+    }
+    e
+}
+
 /// Prints a compile error and throws `'Compiler'` (`LexExcept`, `Compiler/CExcept.HC:32`).
 pub fn compile_error(e: holyc::prs::Error) -> ! {
     let ch = error_ch(&e);

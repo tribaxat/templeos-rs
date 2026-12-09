@@ -150,10 +150,7 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
 fn except_err(cc: *mut CCmpCtrl, e: holyc::prs::Error) -> ! {
     // An exception compiler output threw (`Error::throw`) passes on as it is: no message,
     // no error count.
-    if let Some(ch) = e.throw {
-        drop(e);
-        crate::task::throw(ch);
-    }
+    let e = job::rethrow(e);
     let mut msg = [0u8; 64];
     let n = e.msg.len().min(msg.len());
     msg[..n].copy_from_slice(&e.msg.as_bytes()[..n]);
@@ -474,10 +471,13 @@ pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
     } else {
         match hc::exe("/ExePutS.HC", &text, true) {
             Ok(res) => Ok(res),
-            Err(e) => e
-                .throw
-                .ok_or_else(|| job::print_error(&e))
-                .map_or(Ok(0), Err),
+            Err(e) => match e.throw {
+                Some(ch) => Err(ch),
+                None => {
+                    job::print_error(&e);
+                    Ok(0)
+                }
+            },
         }
     };
     drop(text);
@@ -499,10 +499,7 @@ pub fn Cmp(filename: *mut u8, _map_name: *mut u8, _out_name: *mut u8, _drv_let: 
     let errs = match r {
         Ok(()) => 0,
         Err(e) => {
-            if let Some(ch) = e.throw {
-                drop(e);
-                crate::task::throw(ch);
-            }
+            let e = job::rethrow(e);
             job::print_error(&e);
             1 // the compiler stops at its first error
         }
