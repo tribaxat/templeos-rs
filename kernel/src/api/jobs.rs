@@ -198,12 +198,10 @@ pub fn ExePutS2(buf: *mut u8, _filename: *mut u8, _ccf_flags: i64) -> i64 {
     job::exe(s(buf))
 }
 
+// shortcut: throws like `ExePrint2`, where the original catches `'Compiler'` and `'Break'`
+// and returns 0 (`Compiler/CMain.HC:589-601`), until #172.
 pub fn ExePrint(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    // The text is dropped before an exception of the compile is thrown.
-    let text = format(fmt, argc, argv);
-    let r = job::exe_value(&text);
-    drop(text);
-    r.unwrap_or_else(|ch| crate::task::throw(ch))
+    ExePrint2(fmt, argc, argv)
 }
 
 pub fn ExePrint2(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {

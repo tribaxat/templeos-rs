@@ -248,6 +248,9 @@ pub fn RawPrint(ms: i64, fmt: *mut u8, argc: i64, argv: *const i64) {
 }
 
 pub fn D(addr: *mut u8, cnt: i64, show_offset: bool) {
+    if cnt > 0 {
+        bad_addr(addr as u64, cnt as u64);
+    }
     let mut out = alloc::vec::Vec::new();
     let mut at = 0i64;
     while at < cnt {
@@ -258,7 +261,7 @@ pub fn D(addr: *mut u8, cnt: i64, show_offset: bool) {
         } else {
             out.extend_from_slice(alloc::format!("{:010X} ", p as u64).as_bytes());
         }
-        // SAFETY: the caller asks for this memory; a bad address faults, as on the original.
+        // SAFETY: the caller asks for this memory, which `bad_addr` found mapped.
         let bytes = unsafe { core::slice::from_raw_parts(p, n as usize) };
         for b in bytes {
             out.extend_from_slice(alloc::format!("{b:02X} ").as_bytes());
@@ -383,6 +386,7 @@ pub fn BptFind(needle_addr: *mut u8, haystack_task: *mut CTask, rem: bool) -> *m
 /// `BptS` (KDbg.HC:366): TRUE if there was one already.
 pub fn BptS(addr: *mut u8, task: *mut CTask, live: bool) -> bool {
     let task = if task.is_null() { cpu::fs() } else { task };
+    bad_addr(addr as u64, 1);
     x86_64::instructions::interrupts::without_interrupts(|| {
         if bpt_find(addr as u64, task, false).is_some() {
             return true;
@@ -505,13 +509,19 @@ pub fn Dm(addr: *mut u8, cnt: i64) {
 /// Rust code, where a fault halts the machine; it throws `'BadAddr'` instead. Nothing
 /// owned is held by the callers at this point.
 fn bad_addr(addr: u64, len: u64) {
-    if !ChkPtr(addr as *mut u8) || !ChkPtr(addr.wrapping_add(len - 1) as *mut u8) {
+    if !addr_ok(addr, len) {
         task::throw(u64::from_le_bytes(*b"BadAddr\0"));
     }
 }
 
+/// Whether the `len` bytes at `addr` lie in mapped memory, without wrapping.
+fn addr_ok(addr: u64, len: u64) -> bool {
+    let last = addr.checked_add(len.max(1) - 1);
+    ChkPtr(addr as *mut u8) && last.is_some_and(|l| ChkPtr(l as *mut u8))
+}
+
 pub fn Da(addr: *mut *mut u8, cnt: i64) {
-    bad_addr(addr as u64, 8 * cnt.max(1) as u64);
+    bad_addr(addr as u64, (cnt.max(1) as u64).saturating_mul(8));
     let mut out = Vec::new();
     for i in 0..cnt.max(0) as usize {
         let p = addr.wrapping_add(i);
@@ -645,10 +655,14 @@ fn dbg2() {
     unsafe {
         if (*d).panic != 0 {
             let rip = (*fs).rip as u64;
-            if super::IsRaw() {
-                puts(&ui(rip, 64, false).0);
-            } else {
-                unasm(rip, 1, 64, false);
+            // The original faults again on a bad `rip`; here `ui` would throw out of the
+            // fault entry, so the line is left out.
+            if addr_ok(rip, 32) {
+                if super::IsRaw() {
+                    puts(&ui(rip, 64, false).0);
+                } else {
+                    unasm(rip, 1, 64, false);
+                }
             }
         } else {
             (*d).panic = 1;
@@ -683,13 +697,7 @@ fn dbg2() {
         let mut done = false;
         if crate::job::tried(|| match hc::cmd_line_until(dbg_go) {
             Ok(()) => done = true,
-            Err(e) => {
-                let ch = crate::job::error_ch(&e);
-                if e.throw.is_some() {
-                    drop(e);
-                    task::throw(ch);
-                }
-            }
+            Err(e) => crate::job::print_error(&crate::job::rethrow(e)),
         }) {
             task::put_except(true);
         }
@@ -768,6 +776,7 @@ pub fn fault2(fault_num: i64, err: i64) {
         &[fault_num, fault_num, c"ST_INT_NAMES".as_ptr() as i64, err],
     ));
     puts(&t);
+    drop(t); // not alive across the command line, which can throw, or `Exit`, which may not return
     let was_in_dbg = DbgMode(true);
     // SAFETY: as above.
     let (rip, rsp) = unsafe { ((*fs).rip, (*fs).rsp) };

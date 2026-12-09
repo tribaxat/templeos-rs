@@ -200,7 +200,7 @@ pub fn must<T>(p: *mut T) -> *mut T {
 
 /// While `SEMA_HEAPLOG_ACTIVE` is set, calls the HeapLog hook in `ext[slot]`, if any, with
 /// the `MAlloc` block under `addr` (`MAllocFree.HC:193-204,230-246`). The hook can throw;
-/// the callers hold no owned values.
+/// a Rust caller that holds a `Vec` or `String` then leaks it (I13-BND1, #13).
 // Out of line and cold: `CallStkGrow` allocates with under 0x800 bytes of stack left, so the
 // frames of `malloc` and `free` must not grow (test_jobs.HC `grow:`).
 #[cold]
