@@ -251,12 +251,14 @@ def hid():
                 extra = {'[': 'bracket_left', ']': 'bracket_right'}
                 name = run_kernel.KEYS.get(ch) or extra.get(ch) or ('shift-' + ch.lower() if ch.isupper() else ch)
                 parts = name.split('-')
+                # QEMU's HID keyboard queues 16 events and drops the rest; a busy guest
+                # (autocomplete runs on every key) can leave it unpolled for a while.
                 for part in parts:
                     send(key(part, True))
-                    time.sleep(0.03)
+                    time.sleep(0.08)
                 for part in reversed(parts):
                     send(key(part, False))
-                    time.sleep(0.03)
+                    time.sleep(0.08)
         def removed(device, port_line):
             command('device_del', {'id': device})
             for _ in range(128):

@@ -41,6 +41,7 @@ Input code never touches the controller. The keyboard and mouse queues below are
 * Keyboard LEDs are not driven.
 * Modifier flags are shared, as for two PS/2 shift keys: a release from one device clears a flag that another still holds.
 * HID devices without a boot interface are configured but not consumed.
+* Reports are collected by the USB service task, so a task that does not yield delays them. A real keyboard then reports its current state when polled again; QEMU's HID devices instead queue 16 events and drop the rest. The fixture therefore paces its QMP events at 80 ms, since the terminal's autocomplete can keep the CPU busy between keys.
 
 ## Validation
 
