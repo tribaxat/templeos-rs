@@ -95,6 +95,9 @@ struct Usb {
     offline: bool,
     fault_fired: bool,
     enumeration_end: Option<i64>,
+    // Only explicitly recognized device errors set this during enumeration.
+    rejected: bool,
+    enumerating_slot: Option<u8>,
 }
 
 pub fn start() {
@@ -262,10 +265,12 @@ fn initialize(
         event,
         devices: core::array::from_fn(|_| None),
         attempted: [false; 16],
-        generation: 0,
+        generation: 1, // Ring identity 1 belongs to the command ring; devices start at 2.
         offline: false,
         fault_fired: false,
         enumeration_end: None,
+        rejected: false,
+        enumerating_slot: None,
     };
     let activated = (|| {
         d.store64(
@@ -319,6 +324,28 @@ fn initialize(
 }
 
 impl Usb {
+    fn reject(&mut self, reason: &'static str) -> &'static str {
+        self.rejected = true;
+        reason
+    }
+    fn disable_slot(&mut self, slot: u8) -> Result<()> {
+        self.cmd(Command::DisableSlot { slot })?;
+        self.store64(self.layout.dcbaa().address + u64::from(slot) * 8, 0)
+    }
+    fn acknowledge_port(&self, port: u8, status: u32) -> Result<()> {
+        // PORTSC: preserve PP; acknowledge only observed CSC/PEC/PRC. Never echo
+        // PED (RW1C), reset or unrelated change bits from a register snapshot.
+        let changes = status & ((1 << 17) | (1 << 18) | (1 << 21));
+        if changes != 0 {
+            write(
+                self.regs,
+                self.bar,
+                self.port_offset(port),
+                (status & (1 << 9)) | changes,
+            )?;
+        }
+        Ok(())
+    }
     fn op(&self) -> usize {
         self.caps.registers().operational.start as usize
     }
@@ -451,6 +478,13 @@ impl Usb {
                                 .map_err(|_| "command retirement")?;
                             if code != 1 {
                                 log!("usb: command failed code={code}");
+                                // Matched, retired command: these are device/resource
+                                // refusals, not a lost command or controller failure.
+                                if slot == (trb.control >> 24) as u8
+                                    && matches!((trb.kind(), code), (9, 9) | (11, 4) | (12, 8))
+                                {
+                                    return Err(self.reject("command refused"));
+                                }
                                 return Err("command completion");
                             }
                             if trb.kind() == 9 {
@@ -589,6 +623,15 @@ impl Usb {
                             return self.snapshot(self.bounce(), actual);
                         } else {
                             log!("usb: transfer failed code={code} residual={residual}");
+                            // Babble, USB transaction error and STALL halt this pipe.
+                            // Disable Slot will cancel it; its ring is never reused
+                            // before that command acknowledges cancellation.
+                            let stage_length =
+                                device.ring.entries()[((pointer - base) / 16) as usize].status
+                                    & 0x1ffff;
+                            if matches!(code, 3 | 4 | 6) && residual <= stage_length {
+                                return Err(self.reject("transfer completion"));
+                            }
                             return Err("transfer completion");
                         }
                     }
@@ -614,27 +657,51 @@ impl Usb {
             }
         }
         for port in 1..=self.caps.max_ports() {
-            let connected = read(self.regs, self.bar, self.port_offset(port))? & 1 != 0;
-            if !connected {
+            let status = read(self.regs, self.bar, self.port_offset(port))?;
+            let connected = status & 1 != 0;
+            let changed = status & (1 << 17) != 0;
+            self.acknowledge_port(port, status)?;
+            // CSC can record a disconnect/reconnect even when CCS is already 1.
+            if !connected || changed {
                 if let Some(index) = self
                     .devices
                     .iter()
                     .position(|d| d.as_ref().is_some_and(|d| d.port == port))
                 {
                     let device = self.devices[index].take().ok_or("missing slot")?;
-                    self.cmd(Command::DisableSlot { slot: device.slot })?;
+                    self.disable_slot(device.slot)?;
                     log!("usb: removed port={port} generation={}", device.generation);
                     // No transfer is pending in this service point. Disable Slot
                     // completion cancels QEMU endpoint schedules; idle events are
                     // drained before another connection is admitted.
                 }
                 self.attempted[usize::from(port) - 1] = false;
-            } else if !self.attempted[usize::from(port) - 1] {
+            }
+            if connected && !self.attempted[usize::from(port) - 1] {
                 self.attempted[usize::from(port) - 1] = true;
+                self.rejected = false;
+                self.enumerating_slot = None;
                 self.enumeration_end = Some(timer::hpet_after(10_000_000));
                 let result = self.enumerate(port);
                 self.enumeration_end = None;
-                result?;
+                let slot = self.enumerating_slot.take();
+                if let Err(reason) = result {
+                    if !self.rejected || self.command.used() != 0 {
+                        return Err(reason);
+                    }
+                    self.health()?;
+                    if let Some(slot) = slot {
+                        self.disable_slot(slot)?;
+                    }
+                    // Keep attempted set until a disconnect/CSC; no retry loop.
+                    log!("usb: rejected port={port} reason={reason}");
+                    if matches!(
+                        option_env!("KERNEL_USB_FAULT"),
+                        Some("isolation" | "capacity")
+                    ) {
+                        self.probe_retained()?;
+                    }
+                }
             }
         }
         Ok(())
@@ -665,23 +732,36 @@ impl Usb {
             return Err("legacy handover unsupported in QEMU fixture");
         }
         let off = self.port_offset(port);
+        // Check the protocol before issuing a USB2 reset; speed is resolved only
+        // from the post-reset PORTSC snapshot below.
+        if discovery.usb2_speed(port, 1).is_err() {
+            return Err(self.reject("unsupported port protocol"));
+        }
+        // QEMU's Enable Slot allocator uses its hardware slot count rather than
+        // CONFIG.MaxSlotsEn. Enforce our own enabled-slot budget before submitting.
+        if self.devices[..self.layout.slots().count()]
+            .iter()
+            .all(Option::is_some)
+        {
+            return Err(self.reject("slot limit"));
+        }
         // No firmware left after admission; preserve PP only, reset the USB2 port.
         let status = read(self.regs, self.bar, off)?;
-        let speed_id = ((status >> 10) & 15) as u8;
-        let speed = match discovery.usb2_speed(port, speed_id) {
-            Ok(s) => s,
-            Err(_) => {
-                log!("usb: unsupported port={port} speed={speed_id}");
-                return Ok(());
-            }
-        };
         task::sleep(100);
         write(self.regs, self.bar, off, (status & (1 << 9)) | (1 << 4))?;
         wait_bit(self.regs, self.bar, off, 1 << 4, 0)?;
-        if read(self.regs, self.bar, off)? & 3 != 3 {
-            return Err("port reset");
+        let status = read(self.regs, self.bar, off)?;
+        if status & 3 != 3 || status & (1 << 17) != 0 {
+            // Leave CSC for the next scan so a replacement connection is retried.
+            return Err(self.reject("port reset"));
         }
+        self.acknowledge_port(port, status)?;
+        let speed_id = ((status >> 10) & 15) as u8;
+        let speed = discovery
+            .usb2_speed(port, speed_id)
+            .map_err(|_| self.reject("unsupported port speed"))?;
         let slot = self.cmd(Command::EnableSlot { slot_type: 0 })?;
+        self.enumerating_slot = Some(slot);
         let slot_layout = *self
             .layout
             .slots()
@@ -737,8 +817,8 @@ impl Usb {
             length,
         };
         let initial = self.control(&mut device, request(0x100, 8))?;
-        let packet =
-            descriptor::ep0_packet(&initial, speed).map_err(|_| "initial device descriptor")?;
+        let packet = descriptor::ep0_packet(&initial, speed)
+            .map_err(|_| self.reject("initial device descriptor"))?;
         if speed == Speed::Full && packet != 8 {
             self.store32(input + 4, 2)?;
             self.store32(
@@ -753,8 +833,12 @@ impl Usb {
             *data.first_mut().ok_or("empty device descriptor")? = 0;
             log!("usb: injected descriptor-zero");
         }
-        let desc = descriptor::device(&data, speed).map_err(|_| "device descriptor rejected")?;
-        if option_env!("KERNEL_USB_FAULT") == Some("stall") && !self.fault_fired {
+        let desc = descriptor::device(&data, speed)
+            .map_err(|_| self.reject("device descriptor rejected"))?;
+        if (option_env!("KERNEL_USB_FAULT") == Some("stall")
+            || (option_env!("KERNEL_USB_FAULT") == Some("isolation") && port == 7))
+            && !self.fault_fired
+        {
             self.fault_fired = true;
             log!("usb: requesting unsupported descriptor to exercise STALL");
             self.control(&mut device, request(0xff00, 8))?;
@@ -762,15 +846,15 @@ impl Usb {
         }
         let header = self.control(&mut device, request(0x200, 9))?;
         if header.len() != 9 {
-            return Err("configuration header");
+            return Err(self.reject("configuration header"));
         }
         let total = u16::from_le_bytes([header[2], header[3]]);
         if !(9..=4096).contains(&total) {
-            return Err("configuration length");
+            return Err(self.reject("configuration length"));
         }
         let data = self.control(&mut device, request(0x200, total))?;
-        let config =
-            descriptor::configuration(&data, speed).map_err(|_| "configuration rejected")?;
+        let config = descriptor::configuration(&data, speed)
+            .map_err(|_| self.reject("configuration rejected"))?;
         // Configure each interrupt-IN endpoint without consuming HID reports.
         self.clear_page(input)?;
         let mut mask = 1u32;
@@ -779,9 +863,9 @@ impl Usb {
         for interface in config.interfaces() {
             for ep in interface.endpoints() {
                 let dci = klib::usb::transfer::interrupt_dci(ep.address)
-                    .map_err(|_| "endpoint direction")?;
+                    .map_err(|_| self.reject("endpoint direction"))?;
                 if count >= 7 {
-                    return Err("endpoint count");
+                    return Err(self.reject("endpoint count"));
                 }
                 let ring = self.mem.phys()
                     + ((self.layout.pages() + (usize::from(slot) - 1) * 7 + count) * PAGE) as u64;
@@ -837,6 +921,30 @@ impl Usb {
             desc.product
         );
         self.devices[usize::from(slot) - 1] = Some(device);
+        Ok(())
+    }
+    fn probe_retained(&mut self) -> Result<()> {
+        // Development fixture only: prove both accepted devices still complete
+        // control requests after rejecting a device, without consuming HID.
+        for i in 0..SLOTS {
+            if let Some(mut device) = self.devices[i].take() {
+                let status = self.control(
+                    &mut device,
+                    Setup {
+                        request_type: 0x80,
+                        request: 0,
+                        value: 0,
+                        index: 0,
+                        length: 2,
+                    },
+                )?;
+                if status.len() != 2 {
+                    return Err("retained device status");
+                }
+                log!("usb: retained port={} responsive", device.port);
+                self.devices[i] = Some(device);
+            }
+        }
         Ok(())
     }
 }
