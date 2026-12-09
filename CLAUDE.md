@@ -178,7 +178,7 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 - Before a long gate run (`test_kernel.py`, the suite, the multicore sets), rebase, then run `py -I tools/scripts/gate_overlap.py`. An open pull request that shares gated files with the branch merges first, or is held until the branch merges; fix that order before the run starts. Pull requests that share only ungated files (`docs/`, `*.md`, `.github/`, `tools/prototypes/`) keep merging.
 - A finished long gate run is not rerun because of a rebase. After a late rebase, run `py -I tools/scripts/gate_overlap.py --gated <gated commit>`: when only ungated files changed the run stands; otherwise build the kernel, run both clippy lines and one `test_kernel_diff.py` boot. Rerun one long gate only when a conflict was in code it covers, and say why in the PR.
 - Stage only the files of this task; other sessions may have changes in the same checkout.
-- Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, wait for CI to pass, merge, delete the branch locally and on the remote, and remove scratch worktrees.
+- Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, merge it at the head the gates ran on (the repository has no CI; the local gates are the checks), delete the branch locally and on the remote, and remove scratch worktrees.
 - Built-in commands such as `/ship` do nothing in T3 Code sessions; do the steps above directly.
 - Every final report ends with the branch, the commits, the PR and merge state, and a short list of what is left for the user to do.
 
