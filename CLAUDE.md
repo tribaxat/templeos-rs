@@ -175,6 +175,8 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 ### Git and shipping
 
 - Never work on `main`. Fetch, then branch from `origin/main`. Rebase on `origin/main` before the PR; the member lists of `Cargo.toml` and `Cargo.lock` conflict when branches add crates.
+- Before a long gate run (`test_kernel.py`, the suite, the multicore sets), rebase, then run `py -I tools/scripts/gate_overlap.py`. An open pull request that shares gated files with the branch merges first, or is held until the branch merges; fix that order before the run starts. Pull requests that share only ungated files (`docs/`, `*.md`, `.github/`, `tools/prototypes/`) keep merging.
+- A finished long gate run is not rerun because of a rebase. After a late rebase, run `py -I tools/scripts/gate_overlap.py --gated <gated commit>`: when only ungated files changed the run stands; otherwise build the kernel, run both clippy lines and one `test_kernel_diff.py` boot. Rerun one long gate only when a conflict was in code it covers, and say why in the PR.
 - Stage only the files of this task; other sessions may have changes in the same checkout.
 - Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, wait for CI to pass, merge, delete the branch locally and on the remote, and remove scratch worktrees.
 - Built-in commands such as `/ship` do nothing in T3 Code sessions; do the steps above directly.
@@ -306,6 +308,9 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal]
 # Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
 py -I tools/scripts/test_usb.py compat
+# Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).
+# After a late rebase: whether the gate run finished at <sha> still stands. --test is its self-check.
+py -I tools/scripts/gate_overlap.py [--gated <sha>|--test]
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
