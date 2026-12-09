@@ -1,0 +1,52 @@
+# QEMU xHCI enumeration runtime
+
+`kernel::usb` implements the QEMU-only development path for #25. Admission requires a debug build, `KERNEL_USB=qemu`, the xHCI class and QEMU's PCI identity `1b36:000d`. Other controllers and default builds are refused before claim/probe/map. HID input remains #26: this driver configures interrupt-IN endpoints but does not consume reports or redirect debugger input.
+
+## Ownership and startup
+
+`main` calls `usb::attach` before APs seal the page tables. Adam calls `usb::start` after interrupts are enabled. Reset and a No Op command complete before a single CPU0 USB task starts. That task owns commands, EP0 transfers and port scanning; it sleeps 10 ms between bounded scans. Admission is one controller, four slots, seven interrupt-IN endpoints plus EP0 per slot, and USB2 root ports. Explicit PSI, hubs, streams, SuperSpeed and alternate/bulk configurations remain unsupported.
+
+The route relies on the bundled QEMU/OVMF fixture, not a general claim that ExitBootServices quiesces hardware. EDK2 [XhcExitBootService](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c) cancels firmware polling and halts the controller; QEMU [xhci_reset / xhci_disable_slot](https://github.com/qemu/qemu/blob/master/hw/usb/hcd-xhci.c) cancel endpoint schedules. A matching PCI ID is an emulation assumption, not hostile-device authentication. Hardware admission remains refused.
+
+The PCI owner claims, sizes/maps BAR0 and enables decode. Every MMIO access checks alignment and BAR bounds. Production host helpers validate capabilities and the copied QEMU extended-capability window; a legacy handover capability is refused. Startup waits for CNR clear, halts, waits for HCHalted, resets, then waits for HCRST/CNR clear. DCBAAP, CRCR and ERSTBA use low/high DWORD writes while stopped. ERDP also uses low/high writes while running to acknowledge consumed events.
+
+QEMU fetches the ERST synchronously on ERSTBA-high, even while halted (`xhci_er_reset`). The driver initializes owned DMA and the other stopped-controller registers, enables mastering, writes ERSTBA last, then starts.
+
+## Memory, bounds and device isolation
+
+One `kernel::dma::Region` owns the contiguous reservation. `Layout::from_region` places the host layout inside that extent; extra pages supply seven non-EP0 rings per slot and one serialized bounce buffer. Four slots and zero scratchpads use **45 pages / 180 KiB**, below the **112-page xHCI cap**. Unsupported requirements or allocation failure stop initialization. DCBAA bounds use CONFIG.MaxSlotsEn+1.
+
+Every DMA address and copy extent is checked. Publication keeps the first TRB cycle hidden until the batch and Link are ready, release-orders cycle publication, then rings the doorbell. Event consumption checks cycle, acquire-orders the copy, validates type and owned pointer/slot/DCI, and updates ERDP. Event pointers are never dereferenced. Coherent x86/QEMU memory is assumed; hardware cache/No Snoop validation is outside admission.
+
+Hardware waits have one-second HPET deadlines and a watchdog of one million consecutive identical readings. Enumeration has a ten-second absolute limit. Deadlines are checked between events. Descriptor requests are capped at 4096 bytes and parsed by the existing bounds-checked host parsers. A short Data stage is retained until Status; duplicate short events, mismatched identities and nonzero Status residuals fail closed.
+
+Unsupported/malformed descriptors, interrupt-OUT endpoints, resource refusals and recognized device transfer errors (including STALL) reject only that device. The driver checks its enabled-slot budget before Enable Slot: QEMU's allocator uses its hardware slot count, not CONFIG.MaxSlotsEn. A matching No Slots Available completion is also a local refusal. After confirming controller health and no outstanding command, the service issues Disable Slot if a slot was allocated, waits for its completion, clears its DCBAA entry and logs `rejected port=... reason=...`. The port stays attempted until a connection change. Existing devices remain active; failed rings/contexts are reused only after acknowledged cancellation.
+
+Timeouts, controller faults, unexpected events and failed cancellation disable mastering and quarantine the Region for the boot. There is no allocation free, reset retry or automatic controller reinitialization. Failure to disable mastering still retains the claim and memory. A disconnect observed during a pending EP0 transfer currently takes this conservative controller-offline path.
+
+Port scanning acknowledges only observed CSC/PEC/PRC bits while preserving PP. CSC tears down any previous slot even if CCS already reports connected, then admits the new connection with a fresh generation. USB speed comes from PORTSC after PR clears and PED is set. Normal removal uses Disable Slot before reuse.
+
+The reusable klib contracts/builders remain the basis for #26. The runtime does not expose a concurrent HID transport queue: its consumer must preserve sole-owner serialization or add a reviewed request/completion queue, never issue hardware operations from input callbacks.
+
+## Reproduction and limits
+
+With the documented Rust/QEMU tools and read-only reference assets available, run:
+
+```text
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy -p kernel --target x86_64-unknown-uefi -- -D warnings
+cargo test
+py -I tools/scripts/test_usb.py
+py -I tools/scripts/test_usb.py compat
+```
+
+Use `CARGO_BUILD_JOBS=4`. A worktree can set `TOS_TREE` to its read-only extracted source and `TOS_REF_BASE` to a read-only reference base image. `compat` runs the existing `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` sequentially, adding WHPX to machine configurations that do not already specify an accelerator. It changes no test oracle or timeout; writable VM copies remain in the worktree.
+
+The USB fixture uses q35, WHPX, one CPU and `qemu-xhci` with p2=4/p3=4, MSI/MSI-X/streams disabled. QEMU keyboard and mouse use external ports 1/2 (xHCI USB2 ports 5/6). QMP selects a free ephemeral TCP port. Each boot uses isolated images and records the kernel, firmware/image hashes, build environment and serial output. Hotplug records QMP commands and waits for DEVICE_DELETED. The runner records `KERNEL_USB` and `KERNEL_USB_FAULT` alongside its other build settings.
+
+Selectors `normal`, `faults`, `isolation`, `capacity` and `refusal` run subsets. The full fixture checks cold enumeration, unplug/reconnect with a new generation, malformed-device-descriptor rejection, command timeout/quarantine, real QEMU STALL, and default admission refusal. The isolation boot adds a third keyboard whose control request STALLs, verifies that both accepted devices still answer GET_STATUS, then removes/reconnects the good keyboard. The capacity boot uses eight USB2 ports and five devices: the fifth is refused at the enabled-slot budget, while all four accepted devices still answer GET_STATUS. Every boot requires a desktop prompt without panic/CPU fault. Test exit uses QMP because HID input is not yet implemented.
+
+Compile-time `KERNEL_USB_FAULT=descriptor-zero|command-timeout|stall|isolation|capacity` only has effect behind development admission. `capacity` does not inject a completion: it probes retained devices after the real slot-budget refusal. Assertions match `reason=...`, so an injection announcement cannot satisfy the timeout oracle. These are software fixtures, not malformed physical-device tests.
+
+[Follow-up #190](https://github.com/AMisljenovic/templeos-rs/issues/190) owns VM validation of disconnect during a transfer, malformed events and frozen HPET. Host tests already cover descriptor truncation, ring wrap/cycles and bounded lifecycle/event-backlog behavior. No VM evidence is claimed for those three paths, SuperSpeed, hubs, explicit PSI, hardware or HID reports.

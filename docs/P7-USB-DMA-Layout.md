@@ -8,7 +8,7 @@ Each object occupies its own 4096-byte page, with its used byte length retained 
 
 | Object | Used bytes | Pages |
 |---|---|---|
-| DCBAA | `(hardware MaxSlots + 1) * 8`, at most 2048 | 1 |
+| DCBAA | `(enabled slots + 1) * 8`, at most 72 | 1 |
 | Command ring | 256 TRBs * 16 | 1 |
 | Event ring segment | 256 TRBs * 16 | 1 |
 | ERST | One 16-byte entry | 1 |
@@ -18,7 +18,7 @@ Each object occupies its own 4096-byte page, with its used byte length retained 
 | Input Context, per enabled slot | 1056 for CSZ=0; 2112 for CSZ=1 | 1 |
 | EP0 transfer ring, per enabled slot | 256 TRBs * 16 | 1 |
 
-Enable between one and eight slots, never more than hardware MaxSlots. The DCBAA backing allocation is intentionally large enough for hardware MaxSlots+1 entries, even when fewer are planned. Section 6.1 specifies the logical table as CONFIG.MaxSlotsEn+1 entries; extra backing capacity is not permission to use additional slots (PR145-F1). The current host `dcbaa_entry` checks backing capacity, not a live CONFIG register: it returns the scratchpad-array address at entry zero (or zero when absent), the planned output-context address for reserved slots, zero for other in-capacity entries, and an error outside the allocation. Live enabled-slot validation remains a runtime integration gate. These are prospective values, not writes into a controller-owned table. `erst_entry` encodes the event base, size 256 and zero reserved bytes into a 16-byte value for later use.
+Enable between one and eight slots, never more than hardware MaxSlots. Section 6.1 specifies the logical DCBAA as CONFIG.MaxSlotsEn+1 entries. Its used extent and `dcbaa_entry` bounds now use that enabled count (PR145-F1); the runtime writes the same count to CONFIG. Entry zero contains the scratchpad-array address or zero, enabled entries contain their output-context addresses, and other indices are rejected. `erst_entry` encodes the event base, size 256 and zero reserved bytes into a 16-byte value.
 
 The exact infrastructure page count is `4 + (scratchpads == 0 ? 0 : 1 + scratchpads) + 3 * enabled_slots`. It ranges from **7 pages** (one slot, no scratchpads) to **60 pages / 240 KiB** (eight slots, 31 scratchpads), under the actual merged **112-page / 448-KiB xHCI cap** returned by `Owner::Xhci.cap()`. `capability::DMA_PAGE_CAP` now derives from that API rather than duplicating 112. Existing quarantined allocations remain charged by Pool; 52 prior pages plus the maximum layout exactly fill the cap, while 53 prior pages refuse it.
 
@@ -40,7 +40,7 @@ PR142-F1 is resolved with exact citations, without changing fail-closed behavior
 
 PR142-F2 is also resolved: the checked operational envelope excludes `[op,op+0x400)`, including reserved holes, from other regions and extended records. Reserved holes are not spare capability storage; no reserved reads/writes are authorized. A focused regression rejects capabilities and runtime/doorbell regions placed in those holes, while accepting a capability after the full port area.
 
-Six layout tests cover every object under both CSZ layouts, scratchpad counts 0/1/31, maximum hardware DCBAA size, DCBAA zero/error cases, ERST golden bytes, ring/helper compatibility, all 16 page positions, exact 32-bit end, overflow/misalignment, invalid slots/PAGESIZE, quota/quarantine and atomic fragmentation failure. The tests consume the actual merged DMA Pool API; they never allocate physical memory or touch a device. The operational-hole regression is an additional test.
+Layout tests cover every object under both CSZ layouts, scratchpad counts 0/1/31, enabled-slot DCBAA bounds, DCBAA zero/error cases, ERST golden bytes, ring/helper compatibility, all 16 page positions, exact 32-bit end, overflow/misalignment, invalid slots/PAGESIZE, quota/quarantine and atomic fragmentation failure. `from_region` additionally checks placement inside an actual kernel-owned extent without allocating against a second Pool. These host tests never allocate physical memory or touch a device.
 
 PR147-F2's USB fixtures derive peer-owner allocations and assertions from `Owner::Nvme.cap()` / `Owner::Ahci.cap()`, and expected placement from the actual Pool allocation. The reservation still ends exactly at 4 GiB; the last layout object may end earlier when other owners leave free pages. No USB oracle requires peer caps to sum with xHCI to the full reservation.
 
@@ -51,8 +51,4 @@ PR147-F2's USB fixtures derive peer-owner allocations and assertions from `Owner
 
 The shared caps are NVMe 38, AHCI 33, xHCI 112, HDA 48 and network 25. The USB fixtures derive peer allocations from `cap()`, so with HDA and network pages left free the fragmentation fixture has 73 pages of extra headroom. The USB code never matches exhaustively on `Owner`.
 
-After restoration and rebase onto `e900af4`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p klib` (242 unit tests, six AP-startup host tests and nine disk integration tests) and `cargo build -p klib --target x86_64-unknown-uefi` passed. `git diff --check` passed. Production layout/activation behavior is unchanged; this compatibility change affects fixtures and this document only.
-
-Executed and passed: `cargo fmt`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p klib` (231 unit tests, six AP-startup host tests, nine disk integration tests), `cargo test -p klib usb::` (45 tests), `cargo build -p klib --target x86_64-unknown-uefi` and `git diff --check`. The shared timing marker was absent before heavy checks. Direct code/security review checked the address proof, page accounting, unchanged-pool failures, no ownership grant and source citations. Broader workspace/kernel/VM gates were skipped for this bounded host-only slice; no runtime acceptance is implied. Independent review is coordinator-owned and was not requested by this worker.
-
-Runtime checkpoint: safe firmware takeover, DMA publication/execution, service/watchdog calibration, atomic transfer/lifecycle integration, explicit PSI interpretation and USB-only debugger input remain open. No VM/QEMU/reference/physical-device evidence is claimed. This preparatory PR references #25 and cannot close it.
+Current validation and runtime boundaries are recorded once in [P7-USB-Runtime.md](P7-USB-Runtime.md). PR150-F1's tautological placement assertions have been removed; PR150-F2's duplicate stale gate records are replaced by that evidence reference. The QEMU-only runtime uses `from_region`; hardware takeover, explicit PSI and USB-only debugger input remain outside this path.
