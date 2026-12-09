@@ -165,6 +165,42 @@ SgAbi;
 //bytes for this request on 5.03 (KTask.HC:104).
 I64 SgSpan(I64 n) {return n+(Fs->stk->stk_size>=33555392);}
 "stkspan:%d\n",CallStkGrow(0x1000800,0x1000800,&SgSpan,0);
+//UEFI port: an exception that compiler output throws (here a key device's PutS while LIST
+//prints) reaches the caller of Cmp and ExeFile once, and they leak nothing they own.
+I64 ko_armed=0;
+Bool KoPutS(U8 *) {if (ko_armed) {ko_armed=0;throw('KeyOut');} return FALSE;}
+CKeyDevEntry *ko_dev=KeyDevAdd(NULL,&KoPutS,0x10000000);
+U8 *ko_src="asm {LIST NOP}\n";
+FileWrite("KoLst.HC",ko_src,StrLen(ko_src));
+I64 KoRun(I64 n)
+{
+  I64 i,caught=0;
+  for (i=0;i<n;i++) {
+    ko_armed=1;
+    try Cmp("KoLst.HC");
+    catch {caught+=Fs->except_ch=='KeyOut';Fs->catch_except=TRUE;}
+    ko_armed=1;
+    try ExeFile("KoLst.HC");
+    catch {caught+=Fs->except_ch=='KeyOut';Fs->catch_except=TRUE;}
+    ko_armed=1;
+    try ExeFile("KoLst.HC",CCF_JUST_LOAD);
+    catch {caught+=Fs->except_ch=='KeyOut';Fs->catch_except=TRUE;}
+  }
+  ko_armed=0;
+  return caught;
+}
+I64 KoUsed() {return adam_task->data_heap->used_u8s+adam_task->code_heap->used_u8s;}
+I64 KoLeak()
+{
+  I64 before,caught;
+  KoRun(1);
+  before=KoUsed;
+  caught=KoRun(10);
+  return caught*1000+(KoUsed-before);
+}
+"keyout:%d\n",KoLeak;
+QueRem(ko_dev);
+Free(ko_dev);
 "silent:%d ",IsSilent;
 Bool old_s=Silent(ON);
 "hidden";

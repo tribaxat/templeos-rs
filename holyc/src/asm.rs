@@ -707,9 +707,11 @@ impl Prs<'_> {
         let a = core::mem::take(&mut self.aotc);
         if let Some(b) = &self.back
             && !a.blk.lst.is_empty()
-            && b.put(&a.blk.lst) != 0
+            && let Some(ch) = b.put(&a.blk.lst)
         {
-            return self.err(crate::run::ENDED);
+            let mut e = self.error(crate::run::ENDED.into());
+            e.throw = Some(ch);
+            return Err(e);
         }
         r?;
         let blk = a.blk;

@@ -256,16 +256,27 @@ fn exe_caught(text: &[u8]) -> i64 {
 /// `ExePutS` (`Compiler/CMain.HC:621`): compiles and runs text in the running task. A
 /// compile error is printed and ends it, as `LexExcept` does through `throw('Compiler')`.
 pub fn exe(text: &[u8]) -> i64 {
-    match hc::exe("/ExePutS.HC", text, false) {
-        Ok(res) => res,
-        Err(e) => compile_error(&e),
-    }
+    exe_value(text).unwrap_or_else(|ch| task::throw(ch))
+}
+
+/// `exe` for a caller that owns buffers: the value, or the exception to throw once they
+/// are dropped. A compile error is printed and becomes `'Compiler'`.
+pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
+    hc::exe("/ExePutS.HC", text, false).map_err(|e| error_ch(&e))
+}
+
+/// The exception a compilation that failed with `e` ends in: the one its output threw,
+/// or `'Compiler'` after printing the error.
+pub fn error_ch(e: &holyc::prs::Error) -> u64 {
+    e.throw.unwrap_or_else(|| {
+        print_error(e);
+        u64::from_le_bytes(*b"Compiler")
+    })
 }
 
 /// Prints a compile error and throws `'Compiler'` (`LexExcept`, `Compiler/CExcept.HC:32`).
 pub fn compile_error(e: &holyc::prs::Error) -> ! {
-    print_error(e);
-    compile_error_quiet()
+    task::throw(error_ch(e))
 }
 
 /// Prints a compile error as `LexExcept` does.

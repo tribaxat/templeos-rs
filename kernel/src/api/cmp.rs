@@ -461,17 +461,21 @@ pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
     let mut text = b"#include \"".to_vec();
     text.extend_from_slice(s(name));
     text.extend_from_slice(b"\";");
-    if ccf_flags & CCF_JUST_LOAD == 0 {
-        return job::exe(&text);
-    }
-    // `ExePutS` catches the compile error and returns 0 (`Compiler/CMain.HC:593`).
-    match hc::exe("/ExePutS.HC", &text, true) {
-        Ok(res) => res,
-        Err(e) => {
-            job::print_error(&e);
-            0
+    // `ExePutS` catches the compile error and returns 0 (`Compiler/CMain.HC:593`). An
+    // exception the output threw is thrown once `text` is dropped.
+    let r = if ccf_flags & CCF_JUST_LOAD == 0 {
+        job::exe_value(&text)
+    } else {
+        match hc::exe("/ExePutS.HC", &text, true) {
+            Ok(res) => Ok(res),
+            Err(e) => e
+                .throw
+                .ok_or_else(|| job::print_error(&e))
+                .map_or(Ok(0), Err),
         }
-    }
+    };
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 /// `Cmp` (`Compiler/CMain.HC:419`) as a compile check: it compiles the file ahead of time
@@ -484,14 +488,19 @@ pub fn Cmp(filename: *mut u8, _map_name: *mut u8, _out_name: *mut u8, _drv_let: 
     text.extend_from_slice(s(name));
     text.extend_from_slice(b"\";");
     Free(name);
-    let errs = match hc::cmp(&text) {
+    let r = hc::cmp(&text);
+    drop(text);
+    let errs = match r {
         Ok(()) => 0,
         Err(e) => {
+            if let Some(ch) = e.throw {
+                drop(e);
+                crate::task::throw(ch);
+            }
             job::print_error(&e);
             1 // the compiler stops at its first error
         }
     };
-    drop(text);
     crate::print!("Errs:{errs} Warns:0 Code:0 Size:0\n");
     errs
 }

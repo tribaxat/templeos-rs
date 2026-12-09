@@ -193,11 +193,19 @@ pub fn ExePutS2(buf: *mut u8, _filename: *mut u8, _ccf_flags: i64) -> i64 {
 }
 
 pub fn ExePrint(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    job::exe(&format(fmt, argc, argv))
+    // The text is dropped before an exception of the compile is thrown.
+    let text = format(fmt, argc, argv);
+    let r = job::exe_value(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn ExePrint2(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
-    job::exe(&format(fmt, argc, argv))
+    // The text is dropped before an exception of the compile is thrown.
+    let text = format(fmt, argc, argv);
+    let r = job::exe_value(&text);
+    drop(text);
+    r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn CallExtStr(name: *mut u8, argc: i64, argv: *const i64) -> i64 {

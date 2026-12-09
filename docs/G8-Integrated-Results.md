@@ -124,3 +124,30 @@ The screens of this run were compared by eye beside the retained reference shots
 - **Home drive.** The port's home drive is `B:/Home`, the RAM disk; the reference's is `C:/Home`.
 - **Harness text.** A few port shots (TreeCheckers, DivByHand, HeapLogSizeRep, CPURep) catch the frame buffer showing the runner's own `suite` and `shot` lines in raw text, before the window manager redraws. On 5.03 those lines go to the debug port, not the screen.
 - **Titanium.** The reference keeps no Titanium shots; decision I31 lets it stall.
+
+## Full suite on c951df2
+
+On `c951df2`, main `288036a` with PR #166, all 171 entries ran in one pass from 00:28:17 to 00:40:13 UTC on 2026-12-09 (runs `20261209-012817-25912-0` to `20261209-013941-25912-0`). The run used WHPX with 1024 MiB, one core, `KERNEL_TRACE` and the stock budgets. 165 ran and 6 were skipped on one core, as on `f0ad025`.
+
+The runner then counted unnamed throws, which it had dropped before. Eight entries logged throws:
+
+| Entry | Throw | Classification |
+|---|---|---|
+| ToTheFront | `PhaseOvr`, `ExitGame` | Caught in `PhaseDo` |
+| Strut | unnamed, twice | `<ESC>` throws inside its `try`, and its catch throws again (`Apps/Strut/Strut.HC:385-409`); 5.03 the same |
+| MorseCode | unnamed | Its exit on `<SHIFT-ESC>`; 5.03 shows `Except:` |
+| Exceptions | `Point1`, `Point3` | The test catches them |
+| Hanoi | unnamed | The suite's key makes `MySleep` throw, and Hanoi catches it (`Demo/Graphics/Hanoi.HC:77-80,142-148`); 5.03 the same |
+| WebLog | unnamed | A bare `throw` in `WebLogRep.HC`, caught inside the program; 5.03 the same |
+| GlblVars | `Compiler` | 5.03 rejects the file the same way |
+| StkGrow | `OutMem` | Not met; see below |
+
+The 5.03 counts come from a probe that ran the suite's own `DoStrut`, Hanoi `TSFileChar` and `DoWebLog` and read the `Except:` lines that 5.03's `throw` writes to Adam's document (`Kernel/KExcept.HC:95`).
+
+StkGrow passed on `f0ad025` but throws `OutMem` on merged main, in chunk 5 alone too, while the demo alone passes.
+
+- With the suite's RAM disk image, the largest free run of the code pool is 610,376 KB.
+- StkGrow's grows needed about 576 MB:
+  - three 64 MiB blocks for the first recursion, at 88 bytes per level;
+  - a 128 MiB block and a 256 MiB block for the exact grows, each one bucket larger than on 5.03 because the 4 KiB alignment of decision I37 costs more than the demo's 872 bytes of slack.
+- The repair restores the original's `argpop` convention (decision I35): 32 bytes per level and about 448 MB in all.

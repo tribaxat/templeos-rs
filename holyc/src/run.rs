@@ -43,8 +43,8 @@ pub struct Host {
     pub last_fun: Option<fn(u64)>,
     /// Prints compiler output (`LIST`, the `Print` stand-in). Output can run HolyC code that
     /// throws; the host catches it so that no Rust frame of the compiler is dropped, and
-    /// returns the exception, or 0.
-    pub put: fn(&[u8]) -> u64,
+    /// returns the exception, 0 for a bare `throw;`, or `None`.
+    pub put: fn(&[u8]) -> Option<u64>,
 }
 
 /// The error of a statement whose program ended in `abort`.
@@ -256,8 +256,8 @@ impl Back {
         unsafe { (*svc).publish(name, sym, addr) }
     }
 
-    /// Prints `text` (`Host::put`); the exception the output threw, or 0.
-    pub fn put(&self, text: &[u8]) -> u64 {
+    /// Prints `text` (`Host::put`); the exception the output threw, if it threw.
+    pub fn put(&self, text: &[u8]) -> Option<u64> {
         (self.host.put)(text)
     }
 
@@ -295,13 +295,15 @@ impl Back {
         e.call_rm(Rm::R(enc::RAX));
         if let Some(c) = ctx {
             let off = core::mem::offset_of!(crate::svc::Svc, throw) as i32;
+            let set = core::mem::offset_of!(crate::svc::Svc, thrown) as i32;
             let done = e.label();
             e.mov_ri(enc::RCX, c as i64);
-            e.load(enc::RDX, Rm::M(enc::RCX, off), 8, true);
+            e.load(enc::RDX, Rm::M(enc::RCX, set), 8, true);
             e.test(enc::RDX, enc::RDX);
             e.jcc(enc::CC_E, To::Label(done));
             e.byte(&[0x31, 0xC0]); // XOR EAX,EAX
-            e.store(Rm::M(enc::RCX, off), enc::RAX, 8);
+            e.store(Rm::M(enc::RCX, set), enc::RAX, 8);
+            e.load(enc::RDX, Rm::M(enc::RCX, off), 8, true);
             e.push(enc::RAX); // no_log
             e.push(enc::RDX); // ch
             e.call_rm(Rm::Rip(To::Abs(self.throw_cell)));

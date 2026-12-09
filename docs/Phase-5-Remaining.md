@@ -4,19 +4,29 @@ Phase 5 is not finished. Steps G1 to G7 of [Track-G-Tools.md](Track-G-Tools.md) 
 
 ## 1. Rerun the suite (G8)
 
-The last full run of `py -I tools/scripts/test_kernel_suite.py` used `f0ad025`, the head of PR #164 that main `288036a` merged, from 23:34 to 23:46 UTC on 2026-12-08. It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
+The last full run of `py -I tools/scripts/test_kernel_suite.py` used `c951df2`, main `288036a` with PR #166, from 00:28 to 00:40 UTC on 2026-12-09. It ran under WHPX with 1024 MiB, one core and `KERNEL_TRACE`, in one pass of all seven chunks.
 
-- All 171 entries ran or were skipped on one core: 165 ran, Titanium among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep). BattleLines ran.
-- These entries logged throws:
+- All 171 entries ran or were skipped on one core: 165 ran, BattleLines and Titanium among them, and 6 were skipped (MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep).
+- Eight entries logged throws. Seven are the programs' own and are caught, or are the same on 5.03:
   - GlblVars: `Compiler`, the same rejection as 5.03.
   - Exceptions: `Point1` and `Point3`, which the test catches.
-  - ToTheFront: `PhaseOvr` and `ExitGame`, which `PhaseDo` catches (`Apps/ToTheFront/ToTheFront.HC:61-65,112-124`).
-  - MorseCode: an unnamed `throw;`, its exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`). 5.03 shows the same as `Except:`.
-- StkGrow and Prof threw nothing.
-- AsmAndC2's `LIST` now prints the listing that 5.03 prints (section 2).
+  - ToTheFront: `PhaseOvr` and `ExitGame`, which `PhaseDo` catches (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`).
+  - Unnamed throws, the same counts as on 5.03, where a probe running the suite's own drivers read them from Adam's `Except:` lines:
+    - Strut, twice: `<ESC>` throws inside its `try`, and the catch throws again (`Apps/Strut/Strut.HC:385-409`).
+    - Hanoi: the suite's key makes `MySleep` throw, and Hanoi's `try` catches it (`Demo/Graphics/Hanoi.HC:77-80,142-148`).
+    - WebLog: a bare `throw` in `Demo/WebLogDemo/WebLogRep.HC`, caught inside the program.
+    - MorseCode: its exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`).
+- StkGrow threw `OutMem`. This is not met yet:
+  - The demo alone passes.
+  - With the suite's larger RAM disk image, the largest free run of the code pool is 596 MiB, and StkGrow needed about 576 MB of 64, 128 and 256 MiB blocks.
+  - An earlier run on `f0ad025`, before main took PR #165, passed StkGrow.
+  - The repair is the original's `argpop` convention (decision I35), which brings StkGrow's first recursion from 88 to 32 bytes per level and its total to about 448 MB.
+- AsmAndC2's `LIST` prints the listing that 5.03 prints (section 2).
 - Details are in [G8-Integrated-Results.md](G8-Integrated-Results.md).
 
-This run's screens were compared with the retained reference shots. Every difference is timing, the home drive's letter, the runner's own raw text, or Titanium, which has no reference shots ([G8-Integrated-Results.md](G8-Integrated-Results.md)). Pixel identity is not required (decision I31). With this, step 5.8 is ready for acceptance on #13; G9 follows.
+The screens of the earlier `f0ad025` run were compared with the retained reference shots. Every difference is timing, the home drive's letter, the runner's own raw text, or Titanium, which has no reference shots. Pixel identity is not required (decision I31).
+
+Step 5.8 is accepted on #13 once StkGrow passes inside the full suite again.
 
 ## 2. Open problems and recent fixes
 

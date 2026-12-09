@@ -279,6 +279,10 @@ static mut TEST: Option<&'static [u8]> = None;
 /// compile error. An exception the code throws passes to the caller's try.
 fn exe(name: &str, text: &[u8]) -> bool {
     if let Err(e) = hc::exe(name, text, false) {
+        if let Some(ch) = e.throw {
+            drop(e);
+            task::throw(ch);
+        }
         print!("{}:{}: {}\n", e.file, e.line, e.msg);
         serial::event(
             "diagnostic",

@@ -683,7 +683,13 @@ fn dbg2() {
         let mut done = false;
         if crate::job::tried(|| match hc::cmd_line_until(dbg_go) {
             Ok(()) => done = true,
-            Err(e) => crate::job::print_error(&e),
+            Err(e) => {
+                let ch = crate::job::error_ch(&e);
+                if e.throw.is_some() {
+                    drop(e);
+                    task::throw(ch);
+                }
+            }
         }) {
             task::put_except(true);
         }

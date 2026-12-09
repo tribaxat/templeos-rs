@@ -10,8 +10,10 @@ use alloc::vec::Vec;
 use klib::hc::{CArrayDim, CHashClass, CHashDefineStr, CMemberLst, CMemberLstMeta};
 
 pub struct Svc {
-    /// An exception a service raises: the thunk throws it when the service returns.
+    /// An exception a service raises, when `thrown` is set: the thunk clears `thrown` and
+    /// throws it when the service returns. A bare `throw;` raises 0.
     pub throw: i64,
+    pub thrown: i64,
     /// Text `StreamPrint` produced, one buffer per enclosing `#exe{}` block.
     pub streams: Vec<Vec<u8>>,
     /// Compiler options, `OPTf_*` bits (`cc->opts`).
@@ -53,6 +55,7 @@ impl Svc {
     pub fn new() -> Self {
         Svc {
             throw: 0,
+            thrown: 0,
             streams: Vec::new(),
             opts: 0,
             syms: core::ptr::null_mut(),
@@ -88,7 +91,7 @@ impl Svc {
         m.extend_from_slice(name);
         m.extend_from_slice(b"'.\n");
         self.put(&m);
-        self.throw = i64::from_le_bytes(*b"UndefDef");
+        self.raise(i64::from_le_bytes(*b"UndefDef"));
     }
 
     /// A define's text in the code heap, with two NULs after it so a list ends.
@@ -121,9 +124,16 @@ impl Svc {
     /// Prints `text`; an exception the output threw is thrown when the service returns.
     fn put(&mut self, text: &[u8]) {
         // SAFETY: `back` is set by `Back::call` and lives while code runs.
-        let ch = unsafe { self.back.as_ref() }.map_or(0, |b| b.put(text));
-        if ch != 0 && self.throw == 0 {
-            self.throw = ch as i64;
+        if let Some(ch) = unsafe { self.back.as_ref() }.and_then(|b| b.put(text)) {
+            self.raise(ch as i64);
+        }
+    }
+
+    /// Raises `ch` unless an exception is already raised: the first one is thrown.
+    fn raise(&mut self, ch: i64) {
+        if self.thrown == 0 {
+            self.throw = ch;
+            self.thrown = 1;
         }
     }
 }
