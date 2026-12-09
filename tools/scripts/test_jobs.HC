@@ -165,6 +165,18 @@ SgAbi;
 //bytes for this request on 5.03 (KTask.HC:104).
 I64 SgSpan(I64 n) {return n+(Fs->stk->stk_size>=33555392);}
 "stkspan:%d\n",CallStkGrow(0x1000800,0x1000800,&SgSpan,0);
+//UEFI port: CallStkGrow's grow path with no arguments, many times, at both stack parities.
+//The thunk removes five slots; with too few copied, the saved RBP lay above RSP and a timer
+//interrupt there corrupted it (PR #168).
+I64 SgSlow0(I64 n)
+{
+  I64 i,bad=0;
+  for (i=0;i<n;i++)
+    bad+=CallStkGrow(0x7FFFFFFF,0x1000,&Sg0)!=7;
+  return bad;
+}
+I64 SgSlow0Odd(I64 n,I64) {return SgSlow0(n);}
+"slow0:%d %d\n",SgSlow0(20000),SgSlow0Odd(20000,0);
 //UEFI port: an exception that compiler output throws (here a key device's PutS while LIST
 //prints) reaches the caller of Cmp and ExeFile once, and they leak nothing they own.
 I64 ko_armed=0;

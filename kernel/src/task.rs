@@ -461,6 +461,10 @@ call_stk_grow_fast:
 7:
     push rbp
     mov rbp, rsp                    // [rbp+16] threshold .. [rbp+40] argc, [rbp+48] arguments
+    // The thunk's RET removes five slots (three arguments, argc, argv), one more than the
+    // four copied below when argc is 0. Without this pad RSP would return above [rbp], and
+    // an interrupt could overwrite the saved RBP before `leave` (PR #168).
+    push rax
     mov rcx, [rbp + 40]
     test rcx, rcx
     jle 6f
