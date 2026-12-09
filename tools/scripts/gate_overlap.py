@@ -2,6 +2,7 @@
 
 Usage: py -I tools/scripts/gate_overlap.py            before starting a long gate
        py -I tools/scripts/gate_overlap.py --gated SHA after rebasing a branch whose gates ran at SHA
+       py -I tools/scripts/gate_overlap.py --gates     the gates this branch's changed files need
        py -I tools/scripts/gate_overlap.py --test      self-check, no git or network
 
 Before a gate it fetches origin/main and lists every open pull request that shares files with this
@@ -13,6 +14,12 @@ With --gated it lists what changed between the gated commit and HEAD. When only 
 the finished run stands; otherwise the short check applies and it exits 1.
 
 Ungated files are the ones no kernel gate reads: docs/, *.md, .github/ and tools/prototypes/.
+
+With --gates it prints the commands to run before the pull request. Every boot of test_kernel.py compiles
+Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
+host tests are left out when holyc, klib and hcbindgen are untouched. Nothing boots for a change to ungated
+files, to a script the kernel gates do not import, or to a test script alone; a changed test script is listed
+to be run itself.
 """
 import json
 import subprocess
@@ -24,6 +31,27 @@ SHORT = 'kernel build, both clippy lines, one test_kernel_diff.py boot'
 
 def gated(path):
     return not (path.startswith(UNGATED) or path.endswith('.md'))
+
+
+HOST = ('holyc/', 'klib/', 'hcbindgen/', 'Cargo.')   # what `cargo test` and the host clippy line cover
+# What ends up in the booted kernel or its RAM disk, and what the three kernel gates import or run.
+BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
+    'run_kernel.py', 'guest_events.py', 'tos_ref.py', 'mkimage.py', 'redsea_', 'gen.sh', 'probes/', 'test_jobs.HC',
+    'test_kernel.py', 'test_kernel_ref.py', 'test_kernel_diff.py'))
+
+
+def gates(paths):
+    """The commands whose result the changed `paths` can alter, in the order to run them."""
+    paths = [p for p in paths if gated(p)]
+    tests = [p for p in paths if p.startswith('tools/scripts/test_') and p.endswith('.py')]
+    boots = any(p.startswith(BOOTED) or not p.startswith('tools/') for p in paths)   # unknown paths boot
+    out = ['cargo fmt'] if any(p.endswith('.rs') for p in paths) else []
+    if any(p.startswith(HOST) for p in paths):
+        out += ['cargo clippy --all-targets', 'cargo test']
+    if boots:
+        out += ['cargo clippy -p kernel --target x86_64-unknown-uefi'] + [
+            f'py -I tools/scripts/{g}.py' for g in ('test_kernel', 'test_kernel_ref', 'test_kernel_diff')]
+    return out + [c for c in (f'py -I {p}' for p in tests) if c not in out]
 
 
 def overlaps(mine, prs):
@@ -53,11 +81,17 @@ def after(sha):
     return 1
 
 
+def changed():
+    """The files this branch changes against origin/main, uncommitted edits and new files included."""
+    base = sh('git', 'merge-base', 'origin/main', 'HEAD')
+    new = sh('git', 'ls-files', '--others', '--exclude-standard').splitlines()
+    return set(sh('git', 'diff', '--name-only', base).splitlines() + new)
+
+
 def before():
     sh('git', 'fetch', '--quiet', 'origin', 'main')
     behind = int(sh('git', 'rev-list', '--count', 'HEAD..origin/main'))
-    base = sh('git', 'merge-base', 'origin/main', 'HEAD')
-    mine = set(sh('git', 'diff', '--name-only', base).splitlines())   # commits and uncommitted edits
+    mine = changed()
     own = (sh('git', 'branch', '--show-current'), sh('git', 'rev-parse', 'HEAD'))
     # shortcut: gh returns at most 100 files of a request, raise through the API if one grows past that
     prs = json.loads(sh('gh', 'pr', 'list', '--state', 'open', '--limit', '100',
@@ -86,6 +120,14 @@ def test():
            {'number': 3, 'title': 'c', 'files': [{'path': 'klib/src/mem.rs'}]}]
     assert overlaps({'kernel/src/cpu.rs', 'docs/x.md'}, prs) == [
         (1, 'a', ['kernel/src/cpu.rs'], ['docs/x.md']), (2, 'b', [], ['docs/x.md'])]
+    kernel = [f'py -I tools/scripts/{g}.py' for g in ('test_kernel', 'test_kernel_ref', 'test_kernel_diff')]
+    assert gates(['docs/x.md', 'tools/prototypes/ad5/run.py']) == []
+    assert gates(['tools/scripts/test_usb.py']) == ['py -I tools/scripts/test_usb.py']
+    assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
+    assert gates(['holyc/src/lex.rs'])[:3] == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
+    assert gates(['holyc/src/lex.rs'])[-3:] == kernel and gates(['patches/Adam/WinMgr.HC'])[-3:] == kernel
+    assert gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_kernel.py'])[-3:] == kernel
+    assert gates(['tools/scripts/gate_overlap.py']) == [] and gates(['.gitignore'])[-3:] == kernel
     print('ok')
     return 0
 
@@ -94,6 +136,9 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args == ['--test']:
         sys.exit(test())
+    if args == ['--gates']:
+        print('\n'.join(gates(sorted(changed()))) or 'No gate: only ungated files changed.')
+        sys.exit(0)
     if len(args) == 2 and args[0] == '--gated':
         sys.exit(after(args[1]))
     if args:

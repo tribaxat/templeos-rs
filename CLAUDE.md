@@ -55,6 +55,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 | `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
 | `docs/` | Plan and findings | Keep current, see "Documentation" below |
 | `.claude/` (local integration, when present) | Project settings for Claude Code: `settings.json` and `hooks/guard.py` (refuses shell-written text with backslashes; puts `cargo` on `PATH`) | Not included in this documentation publication. Keep the hook small; test a change with sample commands before relying on it |
+| `.github/workflows/ci.yml` | GitHub Actions on pull requests that change Rust, Cargo or script files: `cargo fmt`, both clippy lines, `cargo test` and three host Python tests on a Linux runner | No VM, no Windows host and no extracted tree there: the kernel gates, the JIT differential test and the tests that read `extracted/` run locally only. Keep it within the account's free minutes |
 | `AGENTS.md`, `.codex/` (local integration, when present) | Codex entry point to this shared guide, shell guard, local Rust PATH configuration and copies of the Claude project notes | Where installed, `py -I .codex/setup_local.py` prepares local config and missing notes; `py -I .codex/hooks/test_guard.py` checks the guard. These integration files are not included in this documentation publication |
 | `.gitattributes` (when present) | LF line endings for every text file except reference output kept byte for byte | Preserve LF even in checkouts without this local file |
 
@@ -123,6 +124,7 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 - `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
 - Kernel state that the original also has (control registers, descriptor tables, page table entries) is compared with the reference machine: print it there from a HolyC probe in `tools/scripts/probes/` as `ref key=value` lines, log the same lines in the kernel, and let `test_kernel_ref.py` compare. An intended difference goes into that script's `EXPECTED` table with its reason.
 - A kernel change is not done until `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` pass.
+- `py -I tools/scripts/gate_overlap.py --gates` lists the gates the changed files of a branch need. A gate it does not list is not run for that branch: a change to `docs/`, to a script the kernel gates do not import or to a test script alone boots nothing, and a change to `kernel/` alone skips `cargo test`. Every boot of `test_kernel.py` compiles Adam with the `holyc` crate, so a change to any crate or to `patches/` still needs all three kernel gates.
 - A kernel gate that fails is rerun on clean `main` (a worktree or `git stash push -u`) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed. On 2026-12-07 the TCG runs (`test_kernel_diff.py` without WHPX, the `-cpu max` and `-m 256` set-ups of `test_kernel.py`) failed on `main` too; two sessions lost close to an hour each bisecting them. Never loosen a timing bound only to make TCG pass.
 - A function ported into `klib` gets a probe in `tools/scripts/probes/` that prints `name(arguments)=result` lines on the reference machine, and a test that recomputes the saved lines in `klib/tests/ref/`. Floating-point results may differ in the last bits (decision 3); nothing else may. Compare floats by their bits, so NaN matches NaN.
 - Probe output passes through DolDoc: `$` doubles, and the terminal document keeps about 1000 lines unless the probe calls `DocMax;` or packs several facts per line. A probe key that differs only through the probe itself is fixed or dropped, with the reason in the commit.
@@ -177,8 +179,9 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 - Never work on `main`. Fetch, then branch from `origin/main`. Rebase on `origin/main` before the PR; the member lists of `Cargo.toml` and `Cargo.lock` conflict when branches add crates.
 - Before a long gate run (`test_kernel.py`, the suite, the multicore sets), rebase, then run `py -I tools/scripts/gate_overlap.py`. An open pull request that shares gated files with the branch merges first, or is held until the branch merges; fix that order before the run starts. Pull requests that share only ungated files (`docs/`, `*.md`, `.github/`, `tools/prototypes/`) keep merging.
 - A finished long gate run is not rerun because of a rebase. After a late rebase, run `py -I tools/scripts/gate_overlap.py --gated <gated commit>`: when only ungated files changed the run stands; otherwise build the kernel, run both clippy lines and one `test_kernel_diff.py` boot. Rerun one long gate only when a conflict was in code it covers, and say why in the PR.
+- `docs/Implementation-Plan.md` and `docs/RustPort-Plan.md` are edited by almost every pull request. On this machine they merge by union (`merge=union` for both paths in the shared `.git/info/attributes`), so a rebase keeps both sides instead of stopping. After a rebase that touched them, read their diff for a line that now appears twice or in two versions.
 - Stage only the files of this task; other sessions may have changes in the same checkout.
-- Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, merge it at the head the gates ran on (the repository has no CI; the local gates are the checks), delete the branch locally and on the remote, and remove scratch worktrees.
+- Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, merge it at the head the gates ran on (the local gates are the checks; `.github/workflows/ci.yml` repeats the host-only ones on GitHub and is advisory), delete the branch locally and on the remote, and remove scratch worktrees.
 - Built-in commands such as `/ship` do nothing in T3 Code sessions; do the steps above directly.
 - Every final report ends with the branch, the commits, the PR and merge state, and a short list of what is left for the user to do.
 
@@ -320,8 +323,9 @@ py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal]
 # Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
 py -I tools/scripts/test_usb.py compat
 # Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).
-# After a late rebase: whether the gate run finished at <sha> still stands. --test is its self-check.
-py -I tools/scripts/gate_overlap.py [--gated <sha>|--test]
+# After a late rebase: whether the gate run finished at <sha> still stands. --gates lists the gates the
+# branch's changed files need. --test is its self-check.
+py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
@@ -351,6 +355,7 @@ TOS_QEMU_ARGS="-accel whpx -m 1024" py -I tools/scripts/tos_suite.py <workdir>
 # Prints each test's outcome and the throws and unbound functions logged in it; target/suite/ keeps the
 # logs, result.md, the table, and shots/chunk<k>/, a screen at each closing point of each test (tos_suite.py saves the
 # same under <workdir>/shots/ for comparison by eye, about 2 MB a screen). Up to about two hours; chunk numbers pick chunks (0-5, 6 is Titanium).
+# TOS_SUITE_JOBS=N boots N chunks at once, each a QEMU that counts as one VM lane.
 py -I tools/scripts/test_kernel_suite.py [chunk ...]
 # New terminals spawned, sent text and keys, and ended in a loop, each wait with a deadline; a missed one logs the
 # terminal's flags and job queues (docs/G8-Terminal-Stall.md). --ref runs it on the reference machine, --exe the
