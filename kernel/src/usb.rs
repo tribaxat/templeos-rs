@@ -432,7 +432,7 @@ impl Usb {
         if self.enumeration_end.is_some_and(|end| timer::hpet() >= end) {
             return Err("enumeration timeout");
         }
-        if read(self.regs, self.bar, self.op() + 4)? & ((1 << 2) | (1 << 12)) != 0 {
+        if read(self.regs, self.bar, self.op() + 4)? & (1 | (1 << 2) | (1 << 12)) != 0 {
             return Err("controller fault");
         }
         Ok(())
