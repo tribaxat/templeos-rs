@@ -1,0 +1,187 @@
+"""The install acceptance runs of #29 (docs/P7-Install.md) on QEMU's NVMe device, image files only.
+
+Usage: py -I tools/scripts/test_install.py
+
+Every kernel is built with KERNEL_NVME=qemu and KERNEL_USB=qemu (the development admission routes),
+every boot uses -accel whpx (TOS_QEMU_ARGS_BASE overrides), one QEMU at a time, and every disk is a
+file under target/install/:
+  1. interrupted: a KERNEL_INSTALL_FAULT=stop kernel installs onto a blank 256 MiB disk and stops
+     before the protective MBR; the host sees a disk without the MBR signature (blank to the kernel);
+  2. recovered: the normal kernel boots from its ESP with that disk, finds it blank and installs;
+     check_install.py verifies GPT, FAT32 ESP files and the RedSea data partition independently;
+     the image is copied to last-good.img;
+  3. refused: a second install onto the installed disk (drive C mounted) and an install onto a blank
+     128 MiB disk (too small) both return FALSE and leave the image's SHA-256 unchanged;
+  4. installed boots: twice, a q35 machine without i8042 and without the run's ESP boots from the
+     NVMe image alone; keys reach it through the USB keyboard; the first boot writes C:/P7Persist.TXT
+     (gen1), the second reads gen1 back and writes gen2; the host then reads gen2 from the data
+     partition and checks that the booted kernel is the installed BOOTX64.EFI;
+  5. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
+     the blank disk unchanged.
+Exits 1 on the first failed oracle.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import run_kernel   # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(HERE))
+DIR = os.path.join(ROOT, 'target/install')
+DISK = 'target/install/disk.img'
+SMALL = 'target/install/small.img'
+GOOD = 'target/install/last-good.img'
+QEMU_IMG = os.path.join(run_kernel.QEMU_DIR, 'qemu-img')
+CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
+INSTALL = '"r=%d\\n",NVMeInstall();\n'
+USB = ('-device qemu-xhci,id=xhci,p2=4,p3=4,msi=off,msix=off,streams=off '
+       '-device usb-kbd,id=usbkbd,bus=xhci.0,port=1,usb_version=2,msos-desc=off '
+       '-device usb-mouse,id=usbmouse,bus=xhci.0,port=2,usb_version=2,msos-desc=off')
+
+
+def sha(path):
+    with open(os.path.join(ROOT, path), 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def blank(path, size):
+    full = os.path.join(ROOT, path)
+    if os.path.exists(full):
+        os.remove(full)
+    subprocess.run([QEMU_IMG, 'create', '-f', 'raw', full, size], check=True, stdout=subprocess.DEVNULL)
+
+
+def last_run():
+    runs = os.path.join(ROOT, run_kernel.RUNS)
+    return max((os.path.join(runs, d) for d in os.listdir(runs)), key=os.path.getmtime)
+
+
+def env(nvme='qemu', fault=None):
+    for k in ('KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_USB_FAULT'):
+        os.environ.pop(k, None)
+    os.environ['KERNEL_USB'] = 'qemu'
+    if nvme:
+        os.environ['KERNEL_NVME'] = nvme
+    if fault:
+        os.environ['KERNEL_INSTALL_FAULT'] = fault
+
+
+def source_boot(img, test=INSTALL):
+    """Boots from the run's ESP with `img` as the NVMe disk and runs `test`."""
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={img},format=raw,if=none,id=nv0 '
+                                   '-device nvme,serial=p7inst0,drive=nv0')
+    path = os.path.join(DIR, 'Test.HC')
+    with open(path, 'w', newline='\n') as f:
+        f.write(test)
+    return run_kernel.run(timeout=180, test=path, keys=None)
+
+
+def installed_boot(img, keys):
+    """Boots from `img` alone: no ESP of the run, no i8042, USB keyboard and mouse."""
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -machine q35,usb=off,i8042=off -smp 1 -nic none '
+                                   f'-drive file={img},format=raw,if=none,id=nv0 '
+                                   f'-device nvme,serial=p7inst0,drive=nv0,bootindex=0 {USB}')
+    return run_kernel.run(timeout=240, keys=keys, esp=False)
+
+
+def need(log, *lines):
+    for line in lines:
+        if line not in log:
+            sys.stdout.write(log[-3000:])
+            raise SystemExit(f'missing: {line!r}')
+        print(f'ok   {line}')
+
+
+def unchanged(path, before):
+    after = sha(path)
+    if after != before:
+        raise SystemExit(f'{path} changed: {before} -> {after}')
+    print(f'ok   {path} unchanged, sha256 {after}')
+
+
+def persist(write, read_first=None):
+    keys = '\x14'
+    if read_first:
+        keys += 'RawPrint(500,"persist=%s\\n",FileRead("C:/P7Persist.TXT"));\n'
+    keys += (f'FileWrite("C:/P7Persist.TXT","{write}",{len(write)});\n'
+             'RawPrint(500,"persist=%s\\n",FileRead("C:/P7Persist.TXT"));\n\x01Reboot;\n')
+    log = installed_boot(DISK, keys)
+    need(log, 'keyboard: no PS/2 controller', 'usb: hid Keyboard', 'nvme: admitted by the QEMU development route',
+         'nvme: 1 of 2 partitions mounted', 'RAM disk mounted', f'persist={write}')
+    if read_first:
+        need(log, f'persist={read_first}')
+        if log.index(f'persist={read_first}') > log.index(f'persist={write}'):
+            raise SystemExit('the earlier generation was not read first')
+    run = last_run()
+    with open(os.path.join(run, 'run.json')) as f:
+        m = json.load(f)
+    if any('fat:rw' in a for a in m['qemu']['args']):
+        raise SystemExit('the run attached its own ESP')
+    return m['build']['kernel_sha256']
+
+
+if __name__ == '__main__':
+    os.makedirs(DIR, exist_ok=True)
+    blank(DISK, '256M')
+
+    env(fault='stop')
+    log = source_boot(DISK)
+    need(log, 'nvme: blank disk kept for the installer', 'install: partitions written and flushed',
+         'install: GPT written and flushed', 'install: fault stop before the protective MBR',
+         'install: refused or failed: stopped by KERNEL_INSTALL_FAULT', 'r=0')
+    state = subprocess.run(CHECK + ['state', DISK], check=True, capture_output=True, text=True).stdout
+    print(state.strip())
+    if not state.startswith('blank'):
+        raise SystemExit('the interrupted install left an MBR signature')
+    interrupted = sha(DISK)
+
+    env()
+    log = source_boot(DISK)
+    need(log, 'nvme: no drives: Gpt(NoMbr)', 'nvme: blank disk kept for the installer', 'install: done', 'r=1')
+    src = last_run()
+    efi, img = os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'), os.path.join(src, 'esp/TempleOS.IMG')
+    data = os.path.join(DIR, 'data')
+    shutil.rmtree(data, ignore_errors=True)
+    subprocess.run(CHECK + ['check', DISK, efi, img, data], check=True)
+    print(f'ok   interrupted image {interrupted} recovered to {sha(DISK)}')
+    shutil.copyfile(os.path.join(ROOT, DISK), os.path.join(ROOT, GOOD))
+    installed = sha(DISK)
+    efi_sha = hashlib.sha256(open(efi, 'rb').read()).hexdigest()
+
+    log = source_boot(DISK)
+    need(log, 'nvme: 1 of 2 partitions mounted', 'install: refused or failed: no blank NVMe disk', 'r=0')
+    unchanged(DISK, installed)
+    blank(SMALL, '128M')
+    before = sha(SMALL)
+    log = source_boot(SMALL)
+    need(log, 'install: refused or failed: the disk is too small', 'r=0')
+    unchanged(SMALL, before)
+
+    k1 = persist('gen1')
+    k2 = persist('gen2', read_first='gen1')
+    for k in (k1, k2):
+        if k != efi_sha:
+            raise SystemExit(f'booted kernel {k} is not the installed {efi_sha}')
+    print(f'ok   both installed boots ran the installed BOOTX64.EFI {efi_sha}')
+    shutil.rmtree(data, ignore_errors=True)
+    subprocess.run(CHECK + ['check', DISK, efi, img, data], check=True)
+    with open(os.path.join(data, 'P7Persist.TXT'), 'rb') as f:
+        got = f.read()
+    if got != b'gen2':
+        raise SystemExit(f'P7Persist.TXT holds {got!r}')
+    print('ok   P7Persist.TXT holds gen2 after two installed boots')
+
+    env(nvme=None)
+    blank(SMALL, '256M')
+    before = sha(SMALL)
+    log = source_boot(SMALL)
+    need(log, 'nvme: refused, firmware quiescence unproven', 'install: refused or failed: no blank NVMe disk', 'r=0')
+    unchanged(SMALL, before)
+    print('install runs ok')

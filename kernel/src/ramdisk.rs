@@ -14,6 +14,8 @@ pub static mut BLKDEV: CBlkDevGlbls = unsafe { zeroed() };
 /// The Rust-owned windows of drives mounted from a partition table (`klib::dsk::Bound`).
 // SAFETY: written only through `klib::dsk` with interrupts off; no HolyC structure points here.
 static mut BOUNDS: dsk::Bounds = [dsk::Bound::NONE; DRVS_NUM as usize];
+/// The memory of drive B, `TempleOS.IMG` as the running system changed it.
+static mut IMAGE: (*const u8, usize) = (core::ptr::null(), 0);
 /// The letter of a RAM drive (`DskDrv.HC:172`).
 const LET: u8 = b'B';
 
@@ -85,6 +87,7 @@ pub fn init(image: &'static mut [u8]) -> Result<(), Throw> {
         (*b).tmp_filename = klib::mem::str_new(b"~/Tmp.DD.Z", adam);
         let cx = cx();
         let bd = dsk::blk_dev_next_free_slot(&cx, LET, BDT_RAM)?;
+        (&raw mut IMAGE).write((image.as_ptr(), image.len()));
         (*bd).RAM_dsk = image.as_mut_ptr();
         (*bd).max_blk = (image.len() / BLK_SIZE as usize) as i64 - 1;
         (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
@@ -98,6 +101,20 @@ pub fn init(image: &'static mut [u8]) -> Result<(), Throw> {
         dsk::cd(&cx, Some(b"/"), false)?;
     }
     Ok(())
+}
+
+/// The bytes of drive B. HolyC code can write them at any time: the caller holds the disk
+/// lock (`api::dsk::locked`), which every file function takes.
+pub fn image() -> &'static [u8] {
+    // SAFETY: set once by `init` to loader pages that are never freed; empty before.
+    unsafe {
+        let (p, n) = (&raw const IMAGE).read();
+        if p.is_null() {
+            &[]
+        } else {
+            core::slice::from_raw_parts(p, n)
+        }
+    }
 }
 
 /// The whole of a file by its name, or `None` if it is not there or the drive is bad.

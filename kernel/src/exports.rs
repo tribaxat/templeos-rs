@@ -2183,6 +2183,11 @@ extern "C" fn PowerOff(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::PowerOff() as i64
 }
+extern "C" fn NVMeInstall(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::NVMeInstall() as i64
+}
 
 pub fn fun(name: &[u8]) -> Option<Fun> {
     Some(match name {
@@ -2599,6 +2604,7 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"FBPaletteSet" => FBPaletteSet,
         b"FBPaletteGet" => FBPaletteGet,
         b"PowerOff" => PowerOff,
+        b"NVMeInstall" => NVMeInstall,
         _ => return None,
     })
 }

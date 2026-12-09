@@ -1,0 +1,92 @@
+# P7 install: the compatibility profile on a QEMU NVMe image
+
+This document is the design and the acceptance record of [issue #29](https://github.com/AMisljenovic/templeos-rs/issues/29): install the compatibility profile onto an NVMe disk image and boot it from there with USB input. It builds on the NVMe driver of #24 ([P7-DMA-Integration.md](P7-DMA-Integration.md)), the GPT and block contract of #22 ([P7-Block-Readiness.md](P7-Block-Readiness.md)) and USB input of #26 ([P7-HID-Integration.md](P7-HID-Integration.md)). Decision I52 in [RustPort-Plan.md](RustPort-Plan.md) summarises it.
+
+The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInstall.HC`, `Adam/Opt/Boot/`). None of that applies under UEFI, so the installer is new code, not a port.
+
+## Scope and safety
+
+* The installer writes only through the NVMe driver, and the driver admits only QEMU's own NVMe model (1b36:0010) in a kernel built with `KERNEL_NVME=qemu` (decision I43). The installer also requires the Identify model string `QEMU NVMe Ctrl` and 512-byte blocks. A default build has no controller, and its `NVMeInstall` returns FALSE without a write.
+* It writes only a **blank** disk: one whose LBA 0 has no 0xAA55 signature (`klib::gpt::Error::NoMbr`). A disk with any MBR or GPT, valid or not, is never written. A disk whose GPT has a RedSea partition is mounted as drive C instead, as before.
+* One attempt per boot: the first call ends the blank state whatever its outcome.
+* All testing uses image files under `target/install/`. Host disks, physical partitions and the host EFI partition are never touched; `check_install.py` refuses any path outside `target/`.
+
+## Supported layout
+
+Every number is a 512-byte block. `N` is the disk's last block. The disk must have at least `DATA_START + DATA_MIN + 33` = 296,993 blocks (about 145 MiB); a smaller disk is refused before any write.
+
+| Blocks | Content |
+|---|---|
+| 0 | Protective MBR: one record of type 0xEE from LBA 1 over the disk |
+| 1 | Primary GPT header |
+| 2 to 33 | Primary entry array: 128 entries of 128 bytes |
+| 34 to 2047 | Unused |
+| 2048 to 264,191 | EFI system partition, 128 MiB, type `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`, name "EFI system" |
+| 264,192 to N - 33 | Data partition, the rest of the disk, type `E124AEDC-6858-4106-96D9-5DB68FAFDB4C` (this project's RedSea data type, generated for it), name "TempleOS" |
+| N - 32 to N - 1 | Backup entry array |
+| N | Backup GPT header |
+
+The disk GUID and the two partition GUIDs are random version-4 GUIDs from the time-stamp counter and the clock.
+
+**ESP: FAT32, written once.** One sector per cluster, 32 reserved sectors (boot sector at 0 and 6, FSInfo at 1 and 7), two FATs, root directory at cluster 2. It holds `\EFI\BOOT\BOOTX64.EFI`, the boot volume's own copy of the kernel, and `\TEMPLEOS.IMG`, the bytes of drive B as the running system has them. Names are 8.3 only; the firmware matches them without regard to case, so the kernel's `TempleOS.IMG` lookup finds `TEMPLEOS.IMG`. Each file is contiguous. 128 MiB gives 258,016 clusters, above FAT32's 65,525 minimum, and room for the current 56 MiB RAM disk image. The free count in FSInfo is "unknown". Nothing in the kernel writes the ESP after the install, so there is no general FAT writer: the format is the pure function `klib::install::Esp`.
+
+**Data: RedSea, the writable file system.** The durable file system is RedSea, the original's own, because `klib::dsk` already reads and writes it on NVMe and AHCI disks through the hardware dispatch, with a flush after every write (P7-Block-Readiness.md). The installer formats it as `RedSeaFmt` (`Kernel/BlkDev/FileSysRedSea.HC:94`) does at the partition's offset: the boot block, the bitmap, and a one-block root directory after the last bitmap block (`klib::install::Data`). At the next boot `blk::drives` sees the ESP as unknown and the data partition as RedSea, and `gpt_drvs_add` mounts it as drive C. RedSea has no journal; a write cut short can leave a file or the bitmap inconsistent, as on the original.
+
+The boot drive stays the RAM disk B loaded from the ESP's `TEMPLEOS.IMG`; writes to B are still lost at power-off (decision I32). What must survive goes on C.
+
+## Install procedure
+
+`NVMeInstall()` (declared in `patches/Kernel/KernelUEFI.HH`, implemented in `kernel/src/install.rs`) runs on core 0 under the disk lock with interrupts off, so no file function changes drive B while it is copied. In order:
+
+1. Checks: an admitted, online, blank, 512-byte QEMU NVMe disk; a disk large enough; `\EFI\BOOT\BOOTX64.EFI`, which `boot` loads from the boot volume before `ExitBootServices` in a `KERNEL_NVME=qemu` build; the files fit the ESP. A failed check writes nothing.
+2. The ESP's used sectors (metadata, directories and files), then the data partition's boot block, bitmap and root directory, in 64 KiB commands; then a flush.
+3. The backup array and header, the primary array and header, a flush.
+4. The protective MBR, a flush.
+
+The write order is the recovery design. Until step 4 the disk has no MBR signature: the firmware sees no partitions, and the kernel's NVMe driver sees a blank disk that the installer may write again. An install interrupted at any point before step 4 is recovered by booting the source medium again and calling `NVMeInstall()`. The source medium itself is only read. After step 4 the disk is complete, because everything else was flushed first.
+
+`KERNEL_INSTALL_FAULT=stop` (debug builds only) stops after step 3, as a power cut just before the MBR would.
+
+## Installed boot
+
+OVMF boots `\EFI\BOOT\BOOTX64.EFI` from the NVMe ESP (removable-media path) when the NVMe device has `bootindex=0` and no other disk exists. The kernel loads `TempleOS.IMG` from the same volume, the NVMe driver resets the controller through the QEMU route and mounts drive C. `run_kernel.run(..., esp=False)` leaves out the run's own FAT directory drive, so the image is the only boot medium.
+
+## Acceptance
+
+`py -I tools/scripts/test_install.py` runs every step below under `-accel whpx`, one QEMU at a time, with kernels built with `KERNEL_NVME=qemu KERNEL_USB=qemu`. `tools/scripts/check_install.py` reads the image independently of the Rust code: zlib's CRC32 for the GPT, its own FAT32 reader, and `redsea_extract.walk` for the data partition.
+
+| Step | Oracle |
+|---|---|
+| Interrupted install (fault build, blank 256 MiB disk) | Both GPT copies written and flushed, the MBR not; `NVMeInstall` returns FALSE; the host sees a disk without MBR signature |
+| Recovery (normal build, same disk) | The kernel finds the disk blank again, installs, returns TRUE; `check_install.py check` passes: GPT copies valid and equal, the two partition types, FAT32 geometry, `BOOTX64.EFI` byte-identical to the boot volume's, `TEMPLEOS.IMG` the same size, RedSea boot block at the data partition's offset. The image is kept as `last-good.img` |
+| Refusals | A second install onto the installed disk (drive C mounted) and an install onto a blank 128 MiB disk return FALSE; both images keep their SHA-256. A default build refuses the controller and returns FALSE; the blank image keeps its SHA-256 |
+| Installed boot, twice | q35 without i8042, NVMe with `bootindex=0`, no ESP of the run, USB keyboard and mouse; every key arrives through the USB keyboard. The first boot writes `C:/P7Persist.TXT` = `gen1`, the second reads `gen1` and writes `gen2`. The kernel that ran is the installed `BOOTX64.EFI` (hash in `run.json`) |
+| Persistence on the host | `check_install.py` extracts the data partition: `P7Persist.TXT` holds `gen2` |
+
+Evidence of the accepted run is under "Evidence" below.
+
+## Limits
+
+* QEMU only. Hardware NVMe is refused (no firmware-takeover route, phase 8), and so is every disk that is not blank.
+* No update in place: reinstalling needs a blank disk. No repair of a damaged GPT or ESP.
+* `TEMPLEOS.IMG` is drive B at the moment of the install, including what the running system changed on B.
+* RedSea has no crash consistency beyond the flush after each write.
+* The ESP size is fixed at 128 MiB; a RAM disk image that does not fit is refused.
+
+## Evidence
+
+`py -I tools/scripts/test_install.py` passed on 2026-12-09 under `-accel whpx`, QEMU 11.1.0 with its bundled OVMF, on this branch's working tree (recorded per run in `source.diff`). Run directories under `target/runs/`, in order:
+
+| Run | Step | Result |
+|---|---|---|
+| `20261209-215652-4036-0` | Fault build (`KERNEL_INSTALL_FAULT=stop`, kernel `c9cabd19…`), blank 256 MiB disk | Partitions and both GPT copies written and flushed, stopped before the MBR, `r=0`. Host: `blank primary_gpt=True backup_gpt=True`; image `c4393a62…` |
+| `20261209-215714-4036-0` | Normal build (kernel `eeb6e925…`), the interrupted disk | `nvme: no drives: Gpt(NoMbr)`, blank again, `install: done`, `r=1`; image `84a0fade…` |
+| (host) | `check_install.py check` | GPT parts `c12a7328-…` 2048–264191 and `e124aedc-…` 264192–524254, copies equal; `BOOTX64.EFI` 2,394,624 bytes `eeb6e925…`, 0 blocks differ; `TEMPLEOS.IMG` 55,625,728 bytes `5830e954…`, 0 blocks differ from the boot volume's; RedSea at 264192, 260,063 sectors, root 264257, bitmap 64 |
+| `20261209-215736-4036-0` | Install onto the installed disk | `nvme: 1 of 2 partitions mounted`, refused, `r=0`, image still `84a0fade…` |
+| `20261209-215755-4036-0` | Install onto a blank 128 MiB disk | `the disk is too small`, `r=0`, image unchanged |
+| `20261209-215814-4036-0` | Installed boot 1: q35, `i8042=off`, NVMe `bootindex=0`, xHCI with keyboard and mouse, no run ESP | `keyboard: no PS/2 controller`, `usb: hid Keyboard`, drive C mounted, typed `FileWrite` of `gen1`, `persist=gen1` |
+| `20261209-215844-4036-0` | Installed boot 2, same set-up | `persist=gen1` read first, then `persist=gen2`; QEMU exit 0 through `Reboot` |
+| (host) | Both installed boots' `run.json` `kernel_sha256` | `eeb6e925…`, the installed `BOOTX64.EFI`; `check_install.py` extracts `P7Persist.TXT` = `gen2` |
+| `20261209-215925-4036-0` | Default build (no `KERNEL_NVME`), blank 256 MiB disk | `nvme: refused, firmware quiescence unproven`, `r=0`, image unchanged |
+
+The first attempt found one defect, now fixed: on q35 OVMF places the NVMe and xHCI 64-bit BARs in the same 2 MiB leaf above the identity map (NVMe at `0xC000004000`), and `paging::map_high` accepted only one high region, so the USB controller was not attached (`usb: attach failed Mmio(...)`) and no key arrived. `map_high` now admits further regions in the same gigabyte (see P7-DMA-Integration.md, "High BARs").

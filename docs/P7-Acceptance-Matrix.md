@@ -124,10 +124,10 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 |---|---|
 | Issue | [#29](https://github.com/AMisljenovic/templeos-rs/issues/29) |
 | Criteria | "Create or select GPT/EFI and data volumes inside a disposable image only"; "Install boot assets and durable data, then boot from the installed NVMe image using USB input"; "Exercise persistence and interrupted/invalid installation; preserve a recoverable image". |
-| Proof | Proposed, from PR #117's `docs/P7-Install-Fixture.md`: fixtures PI-01 to PI-14 on a disposable candidate image, a retained last-good image, an independent FAT readback checker (does not exist) and the persistence probe file `P7Persist.BIN` (generation 1, then 2). |
+| Proof | `tools/scripts/test_install.py` ([P7-Install.md](P7-Install.md)): an install interrupted before the protective MBR, its recovery, refusals of an installed disk, a too-small disk and a default build with unchanged image hashes, a retained `last-good.img`, the independent reader `tools/scripts/check_install.py`, and the persistence file `C:/P7Persist.TXT` (generation 1, then 2). |
 | QEMU devices | M4's NVMe arguments on the candidate image, plus F1's USB devices for the installed boot. The source ESP (`fat:rw:<run>/esp`) must be absent at the installed boot (PI-14). |
 | Evidence | Before and after images and hashes, every submitted write, GPT and FAT readback results, generation bytes after reboot, which ESP supplied the loaded executable, USB-only input evidence, `run.json`. |
-| Status | PR open: [#117](https://github.com/AMisljenovic/templeos-rs/pull/117) at `2bc1a30` (docs only). Not started: installer, durable writable filesystem, ESP population. Blocked on M3, M4, M7 and M9. |
+| Status | Implemented by #29 (`kernel/src/install.rs`, `klib::install`); evidence in [P7-Install.md](P7-Install.md), "Evidence". |
 
 ### M11 Installed NVMe boot with USB-only input (the phase 7 exit)
 
@@ -138,7 +138,7 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 | Proof | Proposed here, not runnable today: a fresh copy of the PI-01 image, booted by OVMF from NVMe with no other disk, and the F1 USB-only input set-up. `run_kernel.py` always attaches `-drive format=raw,file=fat:rw:{run_dir}/esp` (`tools/scripts/run_kernel.py:332`), so this run needs a runner mode without that drive; see gap G1. |
 | QEMU devices | `-accel whpx -machine q35,i8042=off -drive if=none,id=nvm0,format=raw,cache=writeback,file=<run>/installed.img -device nvme,serial=p7inst0,drive=nvm0,bootindex=0 -device qemu-xhci,id=xhci,p2=4,p3=0,msi=off,msix=off -device usb-kbd,id=usbkbd,bus=xhci.0,port=1,msos-desc=off -device usb-mouse,id=usbmouse,bus=xhci.0,port=2,msos-desc=off`. That OVMF boots `\EFI\BOOT\BOOTX64.EFI` from the NVMe ESP is an assumption. |
 | Evidence | Serial lines showing the kernel loaded from the NVMe ESP and `TempleOS.IMG` or the data volume read from NVMe; the desktop reached and a terminal driven by USB keys only; `P7Persist.BIN` generation 2 read back; `run.json` and image hashes; repeated twice on fresh copies. |
-| Status | Not started. Blocked on M10 and G1. |
+| Status | The installed boot of #29 is this set-up, twice in sequence on one image (not on fresh copies): `test_install.py`, with `run_kernel.run(esp=False)` closing G1. OVMF does boot the NVMe ESP's removable-media path. The phase 7 exit run of #30 remains. |
 
 ## Compatibility-profile regression gates
 
@@ -159,7 +159,7 @@ These run on the integrated `main` after the last driver merges, with no extra d
 
 ## Gaps
 
-- **G1 Installed-boot runner.** `run_kernel.py` always attaches the run's FAT ESP and has no mode that boots only from a disk image. M11 and PI-14 need one, with the image-path guard of P7-Block-Readiness.md. Owner to be assigned; it touches a shared host script.
+- **G1 Installed-boot runner.** Closed by #29: `run_kernel.run(esp=False)` leaves out the run's FAT ESP, so only the disks of `TOS_QEMU_ARGS` boot.
 - **G2 Image generators and checkers.** `mkgpt.py`, `mknvme_fixture.py` and an independent FAT readback checker do not exist. Each must be independent of the Rust code it checks.
 - **G3 Guest evidence.** No guest emits AD2 events yet ([AD2-Guest-Events.md](AD2-Guest-Events.md)); PR #95 is open for development lifecycle events. USB, HDA and NVMe oracles rely on serial lines whose names are still proposals.
 - **G4 Admission.** No route for taking a controller over from firmware is accepted (P7-DMA-Integration.md, "Admission"). Until one is, NVMe refuses every controller, and AHCI, xHCI and HDA have the same open question.

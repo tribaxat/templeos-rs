@@ -177,7 +177,11 @@ pub fn start() {
         }
         Err(e) => {
             log!("nvme: no drives: {e:?}");
-            if !fail {
+            if !fail && e == blk::Error::Gpt(klib::gpt::Error::NoMbr) {
+                // No MBR signature in LBA 0: a blank disk, kept online for the installer.
+                log!("nvme: blank disk kept for the installer");
+                BLANK.store(true, Ordering::Relaxed);
+            } else if !fail {
                 // Nothing can use the controller: stop it mastering.
                 // SAFETY: see the statics.
                 if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
@@ -225,6 +229,63 @@ pub fn start() {
     }
 }
 
+/// A `KERNEL_NVME=qemu` build: the only one that admits a controller, so the only one
+/// with an installer (docs/P7-Install.md).
+pub const INSTALL: bool = match option_env!("KERNEL_NVME") {
+    Some(v) => same(v, "qemu"),
+    None => false,
+};
+
+/// Set by `start` for a disk with no MBR signature in LBA 0, which no drive uses; only
+/// the installer writes it, once a boot ([`take_blank`]).
+static BLANK: AtomicBool = AtomicBool::new(false);
+
+/// The model string of QEMU's NVMe device (`hw/nvme/ctrl.c`).
+const QEMU_MODEL: &str = "QEMU NVMe Ctrl";
+
+/// The blocks of the blank disk the installer may write: QEMU's model with 512-byte
+/// blocks, online. The caller holds the disk lock on CPU0 with interrupts off.
+pub fn blank() -> Result<u64, &'static str> {
+    // SAFETY: see the statics.
+    let d = unsafe { (&raw const NVME).as_ref() }.and_then(Option::as_ref);
+    match d {
+        Some(d) if BLANK.load(Ordering::Relaxed) && !d.offline => {
+            if !d.ctrl.model.starts_with(QEMU_MODEL) {
+                Err("the disk is not QEMU's NVMe model")
+            } else if d.ns.blk_size != 512 {
+                Err("the disk's blocks are not 512 bytes")
+            } else {
+                Ok(d.ns.blocks)
+            }
+        }
+        _ => Err("no blank NVMe disk admitted by the QEMU development route"),
+    }
+}
+
+/// Ends the blank state: one install attempt a boot.
+pub fn take_blank() -> bool {
+    BLANK.swap(false, Ordering::Relaxed)
+}
+
+/// Writes whole blocks to the disk [`blank`] admitted, then, with `flush`, flushes. Same
+/// caller contract as [`blank`]; a failure is handled as for any other command.
+pub fn install_write(lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static str> {
+    // SAFETY: see the statics.
+    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
+    let Some(d) = d else {
+        return Err("no NVMe controller");
+    };
+    if !buf.is_empty() {
+        // `rw` only reads `buf` for a write.
+        d.rw(true, lba, buf.len() / 512, buf.as_ptr().cast_mut())
+            .map_err(|_| "write failed")?;
+    }
+    if flush {
+        d.flush().map_err(|_| "flush failed")?;
+    }
+    Ok(())
+}
+
 /// Called by `BlkDevDel`: a deleted device is no longer the NVMe disk, so a later device
 /// in the same slot is never served.
 pub fn forget(bd: *mut CBlkDev) {
@@ -249,7 +310,7 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 };
 const FAULTS: [&str; 5] = ["timeout", "frozen", "cid", "status", "offline"];
 
-const fn same(a: &str, b: &str) -> bool {
+pub const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut i = 0;
     while i < a.len() && a.len() == b.len() && a[i] == b[i] {
