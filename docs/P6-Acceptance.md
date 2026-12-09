@@ -22,23 +22,25 @@ Times and MPAdd's percentages are left out everywhere. The kernel's log must hol
 
 ## Results
 
-All runs are on WHPX, under lane 1 with the cargo lease, on 2026-12-09. Each kernel run's `source.dirty` is false. The run ids below are the `target/runs/<id>/` records; the runner keeps the last 20, so the chunk logs, `result.md` tables and screens are also kept under `target/p6accept/` of the worktree `backlog-p6-accept-run-1`. The reference runs use `vm/ref-base.img`.
+All runs are on WHPX, under lane 1 with the cargo lease, on 2026-12-09. Each kernel run's `source.dirty` is false. The heads cited are those `run.json` records; they are pre-rebase commits of this branch, whose commits change only test scripts and docs. [evidence/p6-accept/](evidence/p6-accept/) keeps the text evidence: the table of runs with head, `-smp` and result, the suite's result table at each count, and the BattleLines stalls. The reference runs use `vm/ref-base.img`.
 
-**Demos.** `test_multicore.py 1 2 4` at head `c2c26ca`, the pre-rebase form of `0c4eaf0` on this branch: `same` at every count. The runs are `20261209-234929-23968-0` (1 core), `20261209-235318-23968-0` (2) and `20261209-235529-23968-0` (4). At 1 core, `Primes`, `MPAdd` and `Palindrome` ran, and `Lock` threw `MultCore` on both machines. At 2 and 4 cores, all nine programs ran. An earlier run of the set at `c06f960` (the pre-rebase form of `976fc24`), before the MPAdd capture, also gave `same` at every count.
+**Demos.** `test_multicore.py 1 2 4` at head `2bd5be9`: `same` at every count. The runs are `20261209-234929-23968-0` (1 core), `20261209-235318-23968-0` (2) and `20261209-235529-23968-0` (4). At 1 core, `Primes`, `MPAdd` and `Palindrome` ran, and `Lock` threw `MultCore` on both machines. At 2 and 4 cores, all nine programs ran.
 
 **Suite.** `test_kernel_suite.py` ran with `TOS_QEMU_ARGS="-accel whpx -m 1024 -smp <n>"` at each count. The marker of each test logs `mp_cnt`. A test that needs two cores counts as "skipped on one core" only when `mp_cnt` is 1, so at 2 and 4 cores those tests are shown as "ran" when their bodies ran.
 
 | Cores | Chunks 1 to 5, head `c06f960` | Chunk 0, head `c2c26ca` |
 |---|---|---|
-| 1 | 144 of 144 ran or were skipped on one core: `20261209-211341-11692-0`, `-211522-11692-0`, `-211730-11692-0`, `-211924-11692-0`, `-212113-11692-0` | 26 of 26: `20261209-233719-22896-0` |
-| 2 | 144 of 144 ran, the six two-core tests among them: `20261209-214644-26500-1`, `-214836-26500-0`, `-215043-26500-0`, `-215236-26500-0`, `-215425-26500-0` | 26 of 26: `20261209-234014-4796-0` |
-| 4 | 144 of 144 ran, the six two-core tests among them: `20261209-221947-5124-1`, `-222138-5124-0`, `-222345-5124-0`, `-222541-5124-0`, `-222731-5124-0` | 26 of 26: `20261209-234306-9284-0` |
+| 1 | 144 of 144 ran or were skipped on one core ([table](evidence/p6-accept/suite-smp1.md)): `20261209-211341-11692-0`, `-211522-11692-0`, `-211730-11692-0`, `-211924-11692-0`, `-212113-11692-0` | 26 of 26: `20261209-233719-22896-0` |
+| 2 | 144 of 144 ran, the six two-core tests among them ([table](evidence/p6-accept/suite-smp2.md)): `20261209-214644-26500-1`, `-214836-26500-0`, `-215043-26500-0`, `-215236-26500-0`, `-215425-26500-0` | 26 of 26: `20261209-234014-4796-0` |
+| 4 | 144 of 144 ran, the six two-core tests among them ([table](evidence/p6-accept/suite-smp4.md)): `20261209-221947-5124-1`, `-222138-5124-0`, `-222345-5124-0`, `-222541-5124-0`, `-222731-5124-0` | 26 of 26: `20261209-234306-9284-0` |
 
-Those heads are main `23cd3de` with this branch's commits, which only change test scripts; `run.json` records them. After a later rebase onto main `cf42f29` (which changed the kernel), `gate_overlap.py --gated c2c26ca` asked for the short check, which passed at `57b8ca2`: kernel build, both clippy lines and `test_kernel_diff.py` (run `20261209-235906-25088-0`). Titanium (chunk 6) was not run; decision I31 exempts it. At 2 and 4 cores, the regression entries that use every core all ran: PredatorPrey, PoleZeros, Magicpairs, Prof, MemRep, ProfRep, CPURep and TaskRep. The throws logged are the known ones: ToTheFront's `PhaseOvr` and `ExitGame`, Strut's unnamed throw, MorseCode, Hanoi and WebLog's unnamed throws, Exceptions' `Point1` and `Point3`, and GlblVars' `Compiler` throw (see [G8-Integrated-Results.md](G8-Integrated-Results.md)). No test faulted, panicked or stalled.
+Titanium (chunk 6) was not run; decision I31 exempts it. At 2 and 4 cores, the regression entries that use every core all ran: PredatorPrey, PoleZeros, Magicpairs, Prof, MemRep, ProfRep, CPURep and TaskRep. The throws logged are the known ones: ToTheFront's `PhaseOvr` and `ExitGame`, Strut's unnamed throw, MorseCode, Hanoi and WebLog's unnamed throws, Exceptions' `Point1` and `Point3`, and GlblVars' `Compiler` throw (see [G8-Integrated-Results.md](G8-Integrated-Results.md)). No test faulted, panicked or stalled.
 
-**Reference.** On the original, suite chunks 1 and 5 ran to their end at `-smp 2` and `-smp 4`, with the same chunk text and screens (`tos_ref.py run`). Those chunks hold the six tests that need two cores. The original's chunks 0, 2, 3 and 4 were not run at 2 or 4 cores.
+**Reference.** On the original, suite chunks 1 and 5 ran to their end at `-smp 2` and `-smp 4` with the same chunk text (`tos_ref.py run`); their screens were saved but not compared. Those chunks hold the six tests that need two cores. The original's chunks 0, 2, 3 and 4 were not run at 2 or 4 cores.
 
-**BattleLines (#177).** In the first suite runs, chunk 0 stalled in BattleLines with `throw Compiler` at every count (`20261209-211341-11692-1`, `20261209-214644-26500-0`, `20261209-221947-5124-0`, and `20261209-232212-23640-0`, which was stopped). This is #177's signature. By the user's decision of 2026-12-09, BattleLines no longer gates the suite. Both runners keep its marker and skip its body, and `test_kernel_suite.py` reports it as `skipped: #177`. Chunk 0 was then rerun at each count, which covered `MPAdd` and the fifteen other entries after BattleLines. The stall rates are recorded on #177. Whether PR191 made the stall more frequent is not settled.
+**BattleLines (#177).** In the first suite runs, chunk 0 stalled in BattleLines with `throw Compiler` at every count (`20261209-211341-11692-1`, `20261209-214644-26500-0`, `20261209-221947-5124-0`, and `20261209-232212-23640-0`, which was stopped). This is #177's signature. By the user's decision of 2026-12-09, BattleLines no longer gates the suite. Both runners keep its marker and skip its body, and `test_kernel_suite.py` reports it as `skipped: #177`. Chunk 0 was then rerun at each count, which covered `MPAdd` and the fifteen other entries after BattleLines. The stall rates are recorded on #177 and in [stall-177.md](evidence/p6-accept/stall-177.md). Whether PR191 made the stall more frequent is not settled. The skip is decision I53.
+
+**Kernel gates.** #21 lists `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py`. This branch changes no kernel, crate or `patches/` file, so `gate_overlap.py --gates` lists only `py -I tools/scripts/test_kernel_suite.py` and `py -I tools/scripts/test_multicore.py`, both run above; the long kernel gates were not run (policy of 2026-12-09). The branch was rebased onto main `cf42f29` after the runs, which changed the kernel; `gate_overlap.py --gated c2c26ca` then asked for the short check, which passed at `57b8ca2`: `cargo fmt --check`, the kernel build, both clippy lines and `test_kernel_diff.py` (run `20261209-235906-25088-0`). The kernel at that main was not itself run through the multicore set or the suite.
 
 ## Not shown
 
@@ -57,7 +59,7 @@ py -I tools/scripts/test_kernel_suite.py 0 1 2 3 4 5
 
 ## Original source manifest
 
-SHA-256 of raw files, including control bytes. Prefix paths with the read-only original root above; these assets are not tracked in this worktree. Recompute before execution and reconcile any source change before using the line citations or expected inventory.
+SHA-256 of raw files, including control bytes. Prefix paths with the read-only original root `C:/Projects/TempleOS/extracted/TempleOS`; these assets are not tracked in this worktree. Recompute before execution and reconcile any source change before using the line citations or expected inventory.
 
 | Original path | SHA-256 |
 |---|---|

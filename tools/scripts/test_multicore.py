@@ -7,7 +7,8 @@ kernel's desktop (run_kernel.py, typed into a third terminal), both with TOS_QEM
 "-accel whpx -smp <cores>". It runs each demo in a terminal of its own and prints that terminal's
 document between "mc: begin <name>" and "mc: end"; the kernel copies it to the serial log. MPAdd's
 document is also captured as MPAddVal at its first PressAKey, before it clears its sums; each
-sum must be N*(N+1)/2 on both machines.
+sum must be N*(N+1)/2 on both machines. Both machines must print every demo (Palindrome needs the
+Bible file), and at 2 or more cores also the five that need two cores and CPURep.
 What depends on timing is left out before the two are compared: times, MPAdd's percentages, the
 unlocked count of Lock.HC (only whether the locked count is right stays), CPURep's cycle counts, the
 order of Palindrome's lines, which several cores print at once, and of MPPrint only which APs printed
@@ -29,6 +30,9 @@ DRIVER = os.path.join(HERE, 'test_multicore.HC')
 OUT = os.path.join(run_kernel.ROOT, 'target/multicore')
 TIMEOUT = 900
 SORTED = {'MPPrint', 'Palindrome'}
+# Sections each machine must print: a missing Bible file or a failed AP start would drop demos silently.
+ONE_CORE = {'Lock', 'Primes', 'MPAddVal', 'MPAdd', 'Palindrome'}
+TWO_CORES = {'MPRadix', 'MPPrint', 'Interrupts', 'LoadTest', 'CPURep'}
 
 
 def sections(text):
@@ -76,6 +80,11 @@ def normalize(name, body):
     return sorted(lines) if name in SORTED else lines
 
 
+def missing(secs, cores):
+    """The sections a run at `cores` must have and lacks, sorted."""
+    return sorted((ONE_CORE | (TWO_CORES if cores > 1 else set())) - secs.keys())
+
+
 def mpadd_errors(secs):
     """MPAdd prints Val:<sum of 0..N> before N:<N>, twice per N; [] when all ten are there and right."""
     lines = secs.get('MPAddVal', [])
@@ -115,7 +124,8 @@ def main():
                 f.write(ref)
             log, bad = kernel(cores, image)
             old, new = sections(ref), sections(log)
-            bad += [f'MPAdd {m}' for m in mpadd_errors(new)]
+            bad += [f'MPAdd {m}' for m in mpadd_errors(new)] + [f'missing {m}' for m in missing(new, cores)]
+            bad += [f'reference missing {m}' for m in missing(old, cores)]
             ok = not bad and old == new and 'mc: done' in log and not mpadd_errors(old)
             failed |= not ok
             print(f'{cores} cores: {"same" if ok else "DIFFERENT"}; demos {", ".join(old)}', flush=True)

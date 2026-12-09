@@ -79,6 +79,22 @@ def results(names, log):
     return rows
 
 
+def core_warning(log, qemu_args):
+    """A warning when the cores the chunk logged are not the -smp asked for (a failed AP start makes mp_cnt 1 and
+    turns the six two-core tests into "skipped on one core"), else None."""
+    m = re.search(r'-smp\s+(\d+)', qemu_args)
+    want = m.group(1) if m else '1'
+    got = set(re.findall(r'^suite \d+\. \w+ cores=(\d+)', log, re.M))
+    return f'WARNING: -smp {want} but the tests logged cores={",".join(sorted(got))}' if got - {want} else None
+
+
+def tally(rows):
+    """'<n> ran, <m> skipped of <total>' for result rows."""
+    ran = sum(r[1] == 'ran' for r in rows)
+    skipped = sum(r[1].startswith('skipped') for r in rows)
+    return f'{ran} ran, {skipped} skipped of {len(rows)}'
+
+
 def main():
     tree = os.environ.get('TOS_TREE') or os.path.join(run_kernel.ROOT, 'extracted/TempleOS')
     parts = tos_suite.chunks(tree=tree)
@@ -107,18 +123,19 @@ def main():
         log = run_kernel.run(2 * REF_SECONDS[k] + 120 + pauses[k], keys=keys, shots=shots, image=image)
         with open(os.path.join(OUT, f'chunk{k}.log'), 'w', encoding='latin-1') as f:
             f.write(log)
-        return results(parts[k][1], log)
+        return results(parts[k][1], log), core_warning(log, os.environ['TOS_QEMU_ARGS'])
 
     rows = []
     try:
         # Threads suffice: each run has its own directory and QEMU, and cargo serialises the builds itself.
         with ThreadPoolExecutor(int(os.environ.get('TOS_SUITE_JOBS') or 1)) as pool:
-            for k, chunk_rows in zip(picked, pool.map(chunk, picked)):
+            for k, (chunk_rows, warning) in zip(picked, pool.map(chunk, picked)):
                 label, names, _ = parts[k]
-                ran = sum(r[1] in PASSED for r in chunk_rows)
-                print(f'chunk{k} {label}: {ran} of {len(names)} ran', flush=True)
+                print(f'chunk{k} {label}: {tally(chunk_rows)}', flush=True)
+                if warning:
+                    print('  ' + warning, flush=True)
                 for name, outcome, notes in chunk_rows:
-                    if outcome not in PASSED or notes:
+                    if outcome not in PASSED or outcome in SKIPS.values() or notes:
                         print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
                 rows += chunk_rows
     finally:
@@ -126,8 +143,7 @@ def main():
     with open(os.path.join(OUT, 'result.md'), 'w') as f:
         f.write('| Test | Rust kernel | Notes |\n|---|---|---|\n')
         f.writelines(f'| {n} | {o} | {x} |\n' for n, o, x in rows)
-    ok = sum(r[1] in PASSED for r in rows)
-    print(f'{ok} of {len(rows)} tests ran or were skipped')
+    print(f'{tally(rows)} tests; {sum(r[1] not in PASSED for r in rows)} did not run to their end')
 
 
 if __name__ == '__main__':
