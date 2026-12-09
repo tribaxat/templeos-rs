@@ -226,6 +226,12 @@ impl Verb {
     }
 }
 
+/// PCI configuration dword 0x2c: subsystem ID in bits 31:16, subsystem vendor in 15:0.
+/// QEMU's intel-hda reports 1af4:1100; a real ICH6 shares its 8086:2668 but not this.
+pub fn qemu_subsystem(dword: u32) -> bool {
+    dword == 0x1100_1af4
+}
+
 /// GET_PARAMETER(Node Count = 0x04), restricted to seven-bit command NIDs.
 /// The exclusive end may be 128, but the starting node must be at most 127.
 pub fn node_range(response: u32) -> Result<core::ops::Range<u16>, Error> {
@@ -737,6 +743,15 @@ mod tests {
                 output_path(&[widget(2, 0, &[]), widget(3, 4, &[node])], 2),
                 Err(Error::Invalid)
             );
+        }
+    }
+
+    #[test]
+    fn qemu_subsystem_only() {
+        assert!(qemu_subsystem(0x1100_1af4));
+        // Swapped halves, a vendor-only match, Intel's own, absent function, zero.
+        for d in [0x1af4_1100, 0x0000_1af4, 0x2668_8086, u32::MAX, 0] {
+            assert!(!qemu_subsystem(d), "{d:#x}");
         }
     }
 

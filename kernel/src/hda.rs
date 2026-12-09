@@ -49,7 +49,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         }
         // 8086:2668 is also a real ICH6; QEMU's subsystem 1af4:1100 is required before any claim.
         let subsystem = pci::config_dword(f.bdf, 0x2c);
-        if subsystem.as_ref().ok() != Some(&0x1100_1af4) {
+        if !subsystem.is_ok_and(hda::qemu_subsystem) {
             log!("hda: subsystem {subsystem:x?}");
             return Err("not QEMU's subsystem 1af4:1100");
         }
@@ -340,6 +340,8 @@ impl Hda {
         unsafe { self.dev.enable_master() }.map_err(|_| "PCI master")?;
         self.write(0x5c, 1, 7)?;
         self.write(0x4c, 1, 2)?;
+        // Kept deliberately: repeats the immediate-command id check above, but is the
+        // first CORB/RIRB round trip, so a broken ring fails here on a known answer.
         self.expect(0, 0xf0000, u32::MAX, 0x1af40022)?;
         self.expect(0, 0xf0004, u32::MAX, 0x00010001)?;
         self.expect(1, 0xf0005, 255, 1)?;
