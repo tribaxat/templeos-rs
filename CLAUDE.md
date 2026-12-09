@@ -274,11 +274,12 @@ py -I tools/scripts/test_kernel_ref.py
 # with SCI_EN clear; checks the logged path and QEMU's exit code (five boots, about 2 minutes).
 py -I tools/scripts/test_power.py
 # NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
-# admission route) and boots four times: read, write with flush and an out-of-range throw on the GPT fixture, a host
-# check of the image, persistence in a second QEMU process, a blank disk; then a default build refused at admission.
-# mknvme_fixture.py makes the 64 MiB GPT and RedSea image and checks it afterwards.
+# admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
+# image, persistence in a second QEMU process, a blank disk, a default build refused at admission, a corrupt table, and
+# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline, debug builds only), about 3 minutes.
+# mknvme_fixture.py makes the 64 MiB GPT and RedSea image (or a corrupt one) and checks it afterwards.
 py -I tools/scripts/test_nvme.py
-py -I tools/scripts/mknvme_fixture.py make|check <img> [text]
+py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)

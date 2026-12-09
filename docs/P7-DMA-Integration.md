@@ -255,12 +255,40 @@ It also records the SHA-256 of every byte outside partition 2. `check` verifies 
 | 2 | `KERNEL_NVME=qemu`, the same image, a new QEMU process | `persist=P7-NVMe-persist-ok`: the file written by run 1 reads back. |
 | 3 | `KERNEL_NVME=qemu`, a blank 16 MiB image | `nvme: no drives` (`Gpt(NoMbr)`), and the desktop's `prompt`. |
 | 4 | the default build, the fixture | `nvme: refused, firmware quiescence unproven` and `prompt`. |
+| 5 | `KERNEL_NVME=qemu`, a corrupt fixture (`make-corrupt`: both GPT header CRCs broken) | `nvme: no drives: Gpt(Corrupt)`, `nvme: offline`, and `prompt`. Afterwards `check` passes: the image is byte for byte unchanged. |
+| 6–10 | `KERNEL_NVME=qemu` and `KERNEL_NVME_FAULT=<fault>`, the fixture, a program that reads the drive's first block twice | See "Fault injection" below. |
 
-`cache=unsafe` is never used, because it discards flushes. The fixture's 600-block and `mdts=2` variants, a controller without `VWC`, and fault injection are not run. A device failure path in a boot needs a fault-injecting device model, which QEMU's NVMe model does not offer. The failure handling is covered by reading the code and by the host tests of `klib::nvme`, which cover queue refusal, the phase tag, the identifier and head checks.
+`cache=unsafe` is never used, because it discards flushes. The fixture's `mdts=2` variant and a controller without `VWC` are not run. QEMU's model always reports `VWC`.
+
+**A degraded table cannot reach the kernel through QEMU.** An image whose primary GPT header alone is broken is repaired by OVMF from the backup before the kernel runs. OVMF writes the image, so the kernel sees a valid table and mounts the drive writable. This was observed in run `20261209-175831-22360-0`: the drive was mounted with `read_only=false` and a write landed on the image. EDK2's partition driver restores the bad copy of a GPT from the good one. The read-only mount of a degraded table is therefore tested on the host only (`gpt_degraded_read_only` in `klib/tests/dsk.rs`). The boot oracle uses a table with both copies broken, which the firmware cannot repair.
+
+## Fault injection
+
+QEMU's NVMe model cannot inject faults, so the driver can inject one itself in a development build. `KERNEL_NVME_FAULT=<fault>` is read at build time. It is honoured only with `debug_assertions`, so release builds compile it out, and only after `KERNEL_NVME=qemu` admission. `run_kernel.py` records it in `run.json`. Once the drives are mounted the fault is armed (`nvme: fault <f> armed for the next I/O command`). The first I/O command after that takes the fault (`nvme: injecting fault <f>`); admin commands are never faulted. The program then reads the drive's first block twice, and catches and prints each exception (`'BlkDev'` prints as `7665446B6C42`).
+
+| Fault | What is injected | Oracle (runs of `test_nvme.py`) |
+|---|---|---|
+| `timeout` | The doorbell is not rung, so the command never completes | `first throws 7665446B6C42`, `command timed out`, `nvme: offline`, `second throws 7665446B6C42` |
+| `frozen` | The doorbell is not rung, and the wait reads a stopped clock | `first throws ...`, `nvme: the HPET is frozen`, `nvme: offline`, `second throws ...` |
+| `cid` | The completion's command identifier is changed before `Queue::complete` sees it | `first throws ...`, `completion refused`, `nvme: offline`, `second throws ...` |
+| `status` | The command names namespace `0xFFFF`, so the device answers with an error status | `first throws ...`, `nvme: status sct=0 sc=0xb dnr=true` (Invalid Namespace or Format), `second ok`, and no `nvme: offline` |
+| `offline` | The controller is taken offline before the command | `first throws ...`, `nvme: offline`, `second throws ...` |
+
+Every fault run reaches `=== end`, so no path hangs. A timeout or a frozen clock takes about one second, the command deadline. The out-of-range path ends in `'Drv'` in run 1.
+
+## Acceptance of #24
+
+| Criterion | Evidence |
+|---|---|
+| Initialize emulated NVMe controller, queues and namespace | Run 1 logs the state OVMF left (`cc=0x460001 csts=0x1`), then the reset and enable, `sn=p7nvme0 ... nn=256 vwc=1 ns1 blocks=131072 blk=512` after Identify, I/O queue creation, and the mounted partition. |
+| Validate queue/data lengths and DMA ownership; bound completion and error paths | The host tests of `klib::nvme`, `klib::dma` and `klib/tests/dsk.rs` (`hw_device_dispatch`, `hw_replacement_device_is_refused`, `blk_error_throws`) cover the lengths, the 38-page owned region and the bounds. In boots: `'Drv'` past the drive (run 1); no drive and offline on a blank or corrupt disk (runs 3 and 5); each fault path of "Fault injection" ends in `'BlkDev'`, offline or still online as specified, and never hangs (runs 6–10). |
+| Read/write/flush disposable NVMe image and verify persistence after reboot | Run 1 writes with `BlkWrite` (a write then a Flush). The host check passes. Run 2, a new QEMU process, reads the file back. All runs use image files under `target/`. |
+| Exact validation evidence and documents | This section, the run records of `test_nvme.py` in `target/runs/`, and the PR description. |
+
+**Handed on to phase 8.** Admission of a real controller (I43) stays refused. It needs a route that proves firmware quiescence, which only real machines can show (phase 8, #31). No Snoop behaviour on hardware belongs there too. This is not a criterion of #24, whose acceptance asks for the emulated controller.
 
 ## Open gates
 
-1. **Admission on hardware.** A route for real controllers (see "Admission"). Until one exists, only QEMU's model in a development build attaches.
-2. **Yielding waits.** Drive locks in `klib::dsk` and a narrower interrupt exclusion would let device waits yield (conflict 1). Until then, waits poll with interrupts off.
+1. **Admission on hardware**, in phase 8 (see "Acceptance of #24").
+2. **Yielding waits.** Drive locks in `klib::dsk` and a narrower interrupt exclusion would let device waits yield (conflict 1 of P7-Block-Readiness.md). Until then, waits poll with interrupts off. This is shared disk-layer work for #23 and later, not an NVMe gap: NVMe's waits are bounded at one second per command.
 3. **Several controllers or namespaces**, 4096-byte namespaces as compatibility drives, and re-initialisation after a failure.
-4. **No Snoop on physical hardware** (#31).
