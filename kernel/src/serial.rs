@@ -55,8 +55,7 @@ impl fmt::Write for Serial {
 /// Opt-in development evidence only. No allocation, callback, input channel or release emission.
 pub fn event(_kind: &str, _fields: &[&str]) {
     #[cfg(dev_guest_events)]
-    x86_64::instructions::interrupts::without_interrupts(|| {
-        // One CPU runs tasks today; IRQ masking keeps a frame from being interleaved locally.
+    locked(|| {
         if crate::serial_events::write(&mut Serial, _kind, _fields).is_err() {
             let _ = crate::serial_events::write(
                 &mut Serial,
@@ -84,13 +83,48 @@ pub fn task_event(code: &str, task_num: i64) {
     );
 }
 
+/// The core (its initial APIC ID, plus one) that writes to COM1 or the raw console.
+static OWNER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Runs `f`, which writes to COM1 or the raw console, with interrupts off and the other
+/// cores kept out, so log lines, events and raw text do not interleave. The same core may
+/// enter again. The wait is bounded: a fault on a core that holds the lock must still
+/// reach the log.
+pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+    use core::sync::atomic::Ordering;
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        // CPUID leaf 1 works before GS names a CCPU.
+        let me = (core::arch::x86_64::__cpuid(1).ebx >> 24) + 1;
+        if OWNER.load(Ordering::Relaxed) == me {
+            return f();
+        }
+        let owned = (0..10_000_000).any(|_| {
+            core::hint::spin_loop();
+            OWNER
+                .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        });
+        let r = f();
+        if owned {
+            OWNER.store(0, Ordering::Release);
+        }
+        r
+    })
+}
+
+/// One whole log line.
+pub fn line(args: fmt::Arguments) {
+    locked(|| {
+        let _ = fmt::Write::write_fmt(&mut Serial, format_args!("{args}\n"));
+    })
+}
+
 /// Writes one line to the serial log.
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        let _ = writeln!($crate::serial::Serial, $($arg)*);
-    }};
+    ($($arg:tt)*) => {
+        $crate::serial::line(format_args!($($arg)*))
+    };
 }
 
 /// Ends a QEMU run through the `isa-debug-exit` device. Without the device the write is ignored.

@@ -29,8 +29,30 @@ fn te<T>(r: Result<T, Throw>, except: bool, none: T) -> T {
 }
 
 /// Runs a disk function with interrupts off: it uses heaps and the drive's structures.
+/// Like the original's `DrvUnlock`, which ends in `BlkDevUnlock`'s `Yield`
+/// (`BlkDev/DskBlkDev.HC:25`), it lets the core's other tasks run afterwards: a task that
+/// only reads files and compiles, as LoadTest's on core 1, would keep its core otherwise.
 fn d<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, Throw>) -> T {
-    t(without_interrupts(|| f(&cx())))
+    let r = locked(|| f(&cx()));
+    task::yield_now();
+    t(r)
+}
+
+static DSK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// One disk operation at a time on all cores, with interrupts off. The original's file
+/// code takes `DrvLock` (`BlkDev/DskDrv.HC:1`) around its work; the port's disk code in
+/// `klib::dsk` takes none, so this lock stands for it. `f` runs no HolyC code.
+pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+    use core::sync::atomic::Ordering;
+    without_interrupts(|| {
+        while DSK.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        let r = f();
+        DSK.store(false, Ordering::Release);
+        r
+    })
 }
 
 /// A name argument: `None` for NULL.

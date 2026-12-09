@@ -45,6 +45,15 @@ pub struct Host {
     /// throws; the host catches it so that no Rust frame of the compiler is dropped, and
     /// returns the exception, 0 for a bare `throw;`, or `None`.
     pub put: fn(&[u8]) -> Option<u64>,
+    /// Called with true before and false after each compiler service that generated code
+    /// calls: the system's lock on the compiler state, which tasks on several cores share.
+    /// A service that raises an exception returns without the false call; the system's
+    /// `throw` gives the lock up.
+    pub serve: Option<fn(bool)>,
+    /// The running task. A `#exe{}` block's `StreamPrint` text goes to the block of the
+    /// task that runs it, when several tasks compile at once (`Fs->last_cc`,
+    /// Compiler/CMisc.HC:68-80). 0 where there is one.
+    pub task: Option<fn() -> u64>,
 }
 
 /// The error of a statement whose program ended in `abort`.
@@ -290,20 +299,39 @@ impl Back {
             e.mov_ri(enc::RDX, c as i64);
         }
         e.alu_i(4, Rm::R(enc::RSP), -16);
-        e.alu_i(5, Rm::R(enc::RSP), 32);
+        // A service also gets three slots above its shadow space: its result and the
+        // exception it raised, which are copied there before the host's lock is given up.
+        e.alu_i(5, Rm::R(enc::RSP), if ctx.is_some() { 64 } else { 32 });
         e.mov_ri(enc::RAX, f as i64);
         e.call_rm(Rm::R(enc::RAX));
         if let Some(c) = ctx {
             let off = core::mem::offset_of!(crate::svc::Svc, throw) as i32;
             let set = core::mem::offset_of!(crate::svc::Svc, thrown) as i32;
+            let (res, flag, ch) = (
+                Rm::M(enc::RSP, 32),
+                Rm::M(enc::RSP, 40),
+                Rm::M(enc::RSP, 48),
+            );
             let done = e.label();
+            e.store(res, enc::RAX, 8);
             e.mov_ri(enc::RCX, c as i64);
             e.load(enc::RDX, Rm::M(enc::RCX, set), 8, true);
-            e.test(enc::RDX, enc::RDX);
-            e.jcc(enc::CC_E, To::Label(done));
+            e.store(flag, enc::RDX, 8);
+            e.load(enc::RDX, Rm::M(enc::RCX, off), 8, true);
+            e.store(ch, enc::RDX, 8);
             e.byte(&[0x31, 0xC0]); // XOR EAX,EAX
             e.store(Rm::M(enc::RCX, set), enc::RAX, 8);
-            e.load(enc::RDX, Rm::M(enc::RCX, off), 8, true);
+            // svc::done(_, ctx) gives the lock up that the service took.
+            e.mov(enc::RDX, enc::RCX);
+            e.mov_ri(enc::RCX, 0);
+            e.mov_ri(enc::RAX, crate::svc::done as *const () as usize as i64);
+            e.call_rm(Rm::R(enc::RAX));
+            e.load(enc::RAX, res, 8, true);
+            e.load(enc::RDX, flag, 8, true);
+            e.test(enc::RDX, enc::RDX);
+            e.jcc(enc::CC_E, To::Label(done));
+            e.load(enc::RDX, ch, 8, true);
+            e.byte(&[0x31, 0xC0]); // XOR EAX,EAX
             e.push(enc::RAX); // no_log
             e.push(enc::RDX); // ch
             e.call_rm(Rm::Rip(To::Abs(self.throw_cell)));
@@ -505,7 +533,8 @@ impl Prs<'_> {
             core::mem::take(&mut self.brk),
         );
         if let Some(b) = &mut self.back {
-            b.svc.streams.push(alloc::vec::Vec::new());
+            let task = b.host.task.map_or(0, |f| f());
+            b.svc.streams.push((task, alloc::vec::Vec::new()));
         }
         let mut r = self.advance();
         while r.is_ok() && self.tok != crate::lex::Tok::Eof && !self.is_op(b'}') {
@@ -513,7 +542,11 @@ impl Prs<'_> {
             r = self.stmt(&mut v, true).and_then(|_| self.exec(&v));
         }
         (self.fun, self.dol, self.brk) = saved;
-        let text = self.back.as_mut().and_then(|b| b.svc.streams.pop());
+        let text = self.back.as_mut().and_then(|b| {
+            let task = b.host.task.map_or(0, |f| f());
+            let i = b.svc.streams.iter().rposition(|s| s.0 == task)?;
+            Some(b.svc.streams.remove(i).1)
+        });
         r?;
         if !self.is_op(b'}') {
             return self.err("Missing '}' at ");

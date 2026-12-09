@@ -103,10 +103,8 @@ U0 ProbeMPCpu(U8 *prefix,I64 i)
   "ref %s.cpu.%d.self=%d\n",prefix,i,c->addr==c;
   "ref %s.cpu.%d.tr=%X\n",prefix,i,c->tr;
   "ref %s.cpu.%d.tss_tr=%X\n",prefix,i,c->tss->tr;
-  if (!StrCmp(prefix,"mp")) {
-    "ref mp.cpu.0.seth=%d\n",c->seth_task!=NULL;
-    "ref mp.cpu.0.idle=%d\n",c->idle_task!=NULL;
-  }
+  "ref %s.cpu.%d.seth=%d\n",prefix,i,c->seth_task!=NULL;
+  "ref %s.cpu.%d.idle=%d\n",prefix,i,c->idle_task!=NULL;
   "ref %s.apic.%d=1\n",prefix,dev.mp_apic_ids[i];
 }
 

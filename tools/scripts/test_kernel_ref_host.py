@@ -21,6 +21,7 @@ def fixture(count, visible):
     for cpu in range(count):
         rows.update({f'hwmp.cpu.{cpu}.num': str(cpu), f'hwmp.cpu.{cpu}.self': '1',
                      f'hwmp.cpu.{cpu}.tr': '0', f'hwmp.cpu.{cpu}.tss_tr': f'{0x80 + 16 * cpu:X}',
+                     f'hwmp.cpu.{cpu}.seth': '1', f'hwmp.cpu.{cpu}.idle': '1',
                      f'hwmp.apic.{cpu}': '1'})
     return rows
 
@@ -35,21 +36,21 @@ def compare(old, new):
 
 
 class ReferenceBoundary(unittest.TestCase):
-    def test_single_and_four_cpu_hardware_with_one_usable_cpu(self):
+    def test_single_and_four_cpu_hardware(self):
         for count in (1, 4):
             with self.subTest(count=count):
-                compare(fixture(count, count), fixture(count, 1))
+                compare(fixture(count, count), fixture(count, count))
 
-    def test_advertising_parked_cores_is_rejected(self):
+    def test_hiding_cores_is_rejected(self):
         with self.assertRaises(SystemExit):
-            compare(fixture(4, 4), fixture(4, 4))
+            compare(fixture(4, 4), fixture(4, 1))
 
     def test_missing_hardware_cpu_is_not_expected(self):
         with self.assertRaises(SystemExit):
-            compare(fixture(4, 4), fixture(3, 1))
+            compare(fixture(4, 4), fixture(3, 3))
 
     def test_wrong_hardware_count_is_not_expected(self):
-        new = fixture(4, 1)
+        new = fixture(4, 4)
         new['hwmp.count'] = '3'
         with self.assertRaises(SystemExit):
             compare(fixture(4, 4), new)
@@ -57,14 +58,14 @@ class ReferenceBoundary(unittest.TestCase):
     def test_wrong_ap_record_or_id_is_not_expected(self):
         for key, value in (('hwmp.cpu.3.num', '0'), ('hwmp.cpu.3.tss_tr', '80'),
                            ('hwmp.apic.3', '0')):
-            new = fixture(4, 1)
+            new = fixture(4, 4)
             new[key] = value
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 compare(fixture(4, 4), new)
 
-    def test_visible_cpu_requires_live_executive_and_idle_task(self):
-        for key in ('mp.cpu.0.seth', 'mp.cpu.0.idle'):
-            new = fixture(4, 1)
+    def test_every_core_requires_live_executive_and_idle_task(self):
+        for key in ('mp.cpu.0.seth', 'mp.cpu.0.idle', 'hwmp.cpu.2.seth', 'hwmp.cpu.3.idle'):
+            new = fixture(4, 4)
             new[key] = '0'
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 compare(fixture(4, 4), new)

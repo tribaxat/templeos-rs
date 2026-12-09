@@ -87,7 +87,8 @@ pub fn read(name: &[u8]) -> Option<alloc::vec::Vec<u8>> {
     let mut size = 0;
     // SAFETY: the drive is mounted; a result holds `size` bytes.
     unsafe {
-        let p = dsk::file_read(&cx(), name, Some(&mut size), None).ok()?;
+        let p =
+            crate::api::dsk::locked(|| dsk::file_read(&cx(), name, Some(&mut size), None)).ok()?;
         if p.is_null() {
             return None;
         }

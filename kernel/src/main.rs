@@ -415,6 +415,7 @@ extern "sysv64" fn adam() -> ! {
     nvme::start(); // on Adam, after task::init and the RAM disk, with interrupts on
     usb::start();
     api::desk_init(); // KeyDevInit runs early too (`KMain.HC:13`), before anything prints
+    mp::seths(); // `Core0StartMP` (KMain.HC:196-201), before the compiler runs
     let start = timer::jiffies();
     timer::busy(100_000);
     log!("tick: {} jiffies in 100 ms", timer::jiffies() - start);

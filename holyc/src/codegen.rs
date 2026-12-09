@@ -67,6 +67,8 @@ pub struct Gen<'a, 'p> {
     ret: usize,
     /// The source line of each `Stmt::Line` and the label at its code.
     lines: Vec<(u32, usize)>,
+    /// Inside `lock{}`: increments and decrements take the `LOCK` prefix (`ICf_LOCK`).
+    locked: bool,
 }
 
 fn ok<T>(p: &Prs, r: Result<T, &str>) -> R<T> {
@@ -102,6 +104,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             regs: BTreeMap::new(),
             ret,
             lines: Vec::new(),
+            locked: false,
         }
     }
 
@@ -799,6 +802,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         let o = self.lval(a)?;
         let at = self.after_value(o.at);
         let t = o.ty;
+        if self.locked && !matches!(at, Loc::Reg(_)) {
+            if self.is_f(t) {
+                return self.err("lock{} supports only ++ and -- of integers at ");
+            }
+            return Ok(self.locked_inc(at, t, up, post));
+        }
         self.load(&Obj {
             ty: t,
             dims: Vec::new(),
@@ -826,6 +835,68 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.e.pop(RAX);
         }
         Ok(t)
+    }
+
+    /// `lock` on `++` or `--` of memory (BackLib.HC:451, OptPass789A `ICf_LOCK`): one
+    /// `LOCK XADD` of the step, which also gives the old value.
+    fn locked_inc(&mut self, at: Loc, t: Ty, up: bool, post: bool) -> Ty {
+        let by = if self.s().fwd(t).stars > 0 {
+            self.pointee_size(t)
+        } else {
+            1
+        };
+        let (size, signed) = self.width(t);
+        let step = if up { by } else { -by };
+        self.e.mov_ri(RCX, step);
+        let pre: &[u8] = if size == 2 { &[0xF0, 0x66] } else { &[0xF0] };
+        let opc = if size == 1 { 0xC0 } else { 0xC1 }; // XADD r/m,r: RCX gets the old value
+        self.e.op(
+            pre,
+            size == 8,
+            size == 1,
+            &[0x0F, opc],
+            RCX,
+            Self::rm(at),
+            &[],
+        );
+        if !post {
+            self.e.alu_i(0, Rm::R(RCX), step as i32);
+        }
+        // The value at the variable's width, as a load of it would give (ICPostIncDec).
+        self.e.load(RAX, Rm::R(RCX), size, signed);
+        t
+    }
+
+    /// `lock` on `+=`, `-=`, `&=`, `|=` and `^=` of integer memory (ICAddSubEctImm and
+    /// the like with `ICf_LOCK`): one locked instruction with the right side in RCX; the
+    /// value of the expression is read back afterwards, outside the atomic step.
+    // shortcut: `lock{}` refuses `*=`, `/=`, `%=` and the shifts, which have no locked
+    // instruction; the original's programs lock only `++`, `--` and `+=`.
+    fn locked_op(&mut self, op: u16, at: Loc, t: Ty, tb: Ty) -> R<Ty> {
+        let n = match op {
+            lex::TK_ADD_EQU => 0,
+            lex::TK_OR_EQU => 1,
+            lex::TK_AND_EQU => 4,
+            lex::TK_SUB_EQU => 5,
+            lex::TK_XOR_EQU => 6,
+            _ => return self.err("lock{} supports ++, --, +=, -=, &=, |= and ^= only at "),
+        };
+        if self.is_f(t) || self.is_f(tb) || matches!(at, Loc::Reg(_)) {
+            return self.err("lock{} works on integer variables in memory only at ");
+        }
+        if matches!(n, 0 | 5) && self.s().fwd(t).stars > 0 {
+            self.scale(RCX, self.pointee_size(t));
+        }
+        let (size, _) = self.width(t);
+        let pre: &[u8] = if size == 2 { &[0xF0, 0x66] } else { &[0xF0] };
+        let opc = n * 8 + if size == 1 { 0 } else { 1 }; // OP r/m,r
+        self.e
+            .op(pre, size == 8, size == 1, &[opc], RCX, Self::rm(at), &[]);
+        Ok(self.load(&Obj {
+            ty: t,
+            dims: Vec::new(),
+            at,
+        }))
     }
 
     /// The class of a binary result: the operand with the larger raw type, the right
@@ -1112,6 +1183,9 @@ impl<'a, 'p> Gen<'a, 'p> {
         let rhs = self.konst(b);
         self.e.mov(RCX, RAX);
         let at = self.after_value(o.at);
+        if self.locked {
+            return self.locked_op(op, at, o.ty, tb);
+        }
         let t = self.load(&Obj {
             ty: o.ty,
             dims: Vec::new(),
@@ -1864,8 +1938,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.e.jmp(To::Label(self.ret));
             }
             Stmt::Lock(body) => {
-                // shortcut: no LOCK prefixes; they matter once a second core runs (phase 6).
-                self.stmt(body)?;
+                let outer = core::mem::replace(&mut self.locked, true);
+                let r = self.stmt(body);
+                self.locked = outer;
+                r?;
             }
             Stmt::Local(i, init) => self.local_init(*i, init.as_ref())?,
             Stmt::Fun(f) => {

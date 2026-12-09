@@ -164,6 +164,11 @@ pub fn gr_update(planes: &[u8], flush: bool) {
     if planes.len() < 4 * PLANE {
         return;
     }
+    // The raw console of another core draws into the same frame buffer.
+    serial::locked(|| gr_update_locked(planes, flush))
+}
+
+fn gr_update_locked(planes: &[u8], flush: bool) {
     // SAFETY: the statics are used only by the task that draws, the window manager;
     // `init` fitted the scaled image into the frame buffer.
     unsafe {
@@ -291,8 +296,10 @@ pub fn raw_put_char(ch: u8) {
 
 /// Writes one character to the screen and to the serial log, which is what the tests read.
 pub fn put_char(ch: u8) {
-    serial::put_char(ch);
-    raw_put_char(ch);
+    serial::locked(|| {
+        serial::put_char(ch);
+        raw_put_char(ch);
+    })
 }
 
 /// The writer behind `print!`.
@@ -300,7 +307,7 @@ pub struct Console;
 
 impl fmt::Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.bytes().for_each(put_char);
+        serial::locked(|| s.bytes().for_each(put_char));
         Ok(())
     }
 }

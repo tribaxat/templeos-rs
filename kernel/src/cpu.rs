@@ -137,6 +137,17 @@ extern "C" fn fault_common() {
 /// acknowledge the interrupt, which is all `IntNop` does (`KInts.HC:143`).
 extern "sysv64" fn interrupt(r: &mut Regs) {
     static DUMPING: AtomicBool = AtomicBool::new(false);
+    // SAFETY: once tasks exist, GS is this core's CCPU on every core that takes this IDT.
+    if task::started() && unsafe { (*gs()).num } != 0 {
+        // An AP halts on NMI (`MPHalt`, `I_NMI` is `_SYS_HLT`, KInts.HC:209) and reports
+        // any exception to core 0 (`IntDivZero`, KInts.HC:150; `Dbg`, KDbg.HC:569).
+        if r.vector == 2 {
+            ap_park();
+        }
+        if r.vector < 0x20 || r.vector == I_DBG as u64 {
+            crate::mp::crash(r.vector, r.rip);
+        }
+    }
     let (lo, hi) = crate::mem::image();
     let in_holyc = !(lo..hi).contains(&r.rip);
     // A breakpoint or a single step stops where it was asked to, Rust code included.
@@ -562,6 +573,12 @@ pub fn init_secondary(c: *mut CCPU, idt: u64) {
             base: VirtAddr::new(idt),
         });
     }
+}
+
+/// An AP leaves its private halt-only IDT for the shared one (`IntInit1`, KInts.HC:180).
+pub fn load_shared_idt() {
+    // SAFETY: the shared IDT is complete before any AP gets a Seth task, and lives forever.
+    unsafe { lidt(&table_pointer(&raw const IDT)) }
 }
 
 /// Park this AP permanently, without serial I/O or the machine-wide halt path.

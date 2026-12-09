@@ -141,7 +141,9 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 ## Phases 6 to 8: outline
 
-P6-cores ([issue #19](https://github.com/AMisljenovic/templeos-rs/issues/19)) consumes the merged MADT identities and has a [parked-AP startup slice](P6-AP-Startup.md): reserved low-page trampoline, per-core resources, targeted INIT/SIPI and bounded check-in. Host/UEFI validation is separate from the pending VM/reference and 1/4-CPU count gates. Seth tasks and cross-core jobs remain #20; no phase 6 acceptance is complete.
+P6-cores ([issue #19](https://github.com/AMisljenovic/templeos-rs/issues/19)) starts the APs the MADT names ([P6-AP-Startup.md](P6-AP-Startup.md)): reserved low-page trampoline, per-core resources, targeted INIT/SIPI and bounded check-in.
+
+P6-jobs ([issue #20](https://github.com/AMisljenovic/templeos-rs/issues/20)) runs them ([P6-Jobs-Design.md](P6-Jobs-Design.md)): a Seth and an idle task per AP, `mp_cnt` and `RLf_MP`, `JobQue` and `Spawn` on any core, `MPInt`, the tick forwarded from core 0, the crash report of an AP, `LOCK` prefixes in `lock{}`, and locks for the compiler, the disks, `Caller`'s frame and the serial log (I46). `test_mp.HC` and `test_multicore.py` compare it with the original. The phase's done-when, `Demo/MultiCore/*` and the six suite tests that need two cores, is checked by #21.
 
 P7-pci ([shared #23 prerequisite](https://github.com/AMisljenovic/templeos-rs/issues/23)) has merged host decoders and a [shared PCI contract](P7-PCI-Host.md). The runtime slice adds serialized scan/probe ownership and restricted identity-MMIO cache handling; its reviewed merge and kernel VM gates remain pending. AHCI/NVMe/xHCI drivers, DMA allocation and durable storage acceptance remain unfinished.
 

@@ -26,7 +26,7 @@ static mut INIT_FPU: Fpu = Fpu([0; size_of::<CFPU>()]);
 pub static mut SYS_SEMAS: [[u64; DFT_CACHE_LINE_WIDTH as usize / 8]; SEMA_SEMAS_NUM as usize] =
     [[0; DFT_CACHE_LINE_WIDTH as usize / 8]; SEMA_SEMAS_NUM as usize];
 /// `sys_num_spawned_tasks`.
-static mut NUM_SPAWNED: i64 = 0;
+static NUM_SPAWNED: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// `DYING_JIFFIES` (`KernelA.HH:3264`): how long a dead task's memory is kept.
 const DYING_JIFFIES: i64 = JIFFY_FREQ / 5;
@@ -86,6 +86,7 @@ task_context_save:
 4:  ret
 
 // _TASK_CONTEXT_RESTORE (Sched.HC:92): resumes the task Fs.
+    .global task_context_restore
 task_context_restore:
     inc qword ptr gs:[{cpu_swap_cnter}]
     mov rsi, fs:[{addr}]
@@ -707,9 +708,8 @@ fn task_init(task: *mut CTask, stk_size: i64) {
         (*task).last_task = task;
         (*task).next_input_filter_task = task;
         (*task).last_input_filter_task = task;
-        let num = &raw mut NUM_SPAWNED;
-        (*task).task_num = *num;
-        *num += 1;
+        // `sys_num_spawned_tasks++` (KTask.HC:197), locked: two cores spawn.
+        (*task).task_num = NUM_SPAWNED.fetch_add(1, Ordering::Relaxed);
         (*task).rflags = RFLAGG_NORMAL;
         (*task).win_inhibit = WIG_TASK_DFT as u32;
         // An empty ring of children: the head is where a child's sibling links would be.
@@ -919,6 +919,20 @@ pub fn init() {
     );
 }
 
+/// Runs `Fs` on this core from its saved context: an AP enters its Seth task this way
+/// (`MultiProc.HC:66-68`). Interrupts are off; the current stack is given up.
+pub fn resume() -> ! {
+    // SAFETY: FS and GS name this core's task and CCPU; `task_context_restore` loads
+    // every register of the task and never returns.
+    unsafe {
+        asm!(
+            "and rsp, -16",
+            "jmp task_context_restore",
+            options(noreturn)
+        )
+    }
+}
+
 /// Leaves the firmware's stack for Adam's and calls `f` there (`KStart64.HC:37`).
 pub fn run_on_adam_stack(f: extern "sysv64" fn() -> !) -> ! {
     // SAFETY: Adam's stack is unused and its top is 8-byte aligned; nothing of the old
@@ -983,6 +997,7 @@ pub fn redirect(task: *mut CTask, f: extern "sysv64" fn()) {
 /// `Exit` (`KTask.HC:1`): ends the running task. A task's entry function returns to it.
 pub extern "sysv64" fn exit() -> ! {
     interrupts::disable();
+    crate::hc::release(cpu::fs()); // ending itself, the task leaves any compiler operation
     // SAFETY: `Fs` is the running task; `task_end_now` gives up this stack.
     unsafe {
         lbts(&raw mut (*cpu::fs()).task_flags, TASKf_KILL_TASK);
@@ -1001,7 +1016,9 @@ pub fn task_validate(task: *mut CTask) -> bool {
 pub fn kill(task: *mut CTask, wait: bool) -> bool {
     // SAFETY: the task is validated before each use.
     unsafe {
-        if !task_validate(task) || task == (*cpu::gs()).seth_task {
+        // No core's Seth task dies (KTask.HC:62-64).
+        let n = crate::api::mp_cnt_get().clamp(1, MP_PROCESSORS_NUM);
+        if !task_validate(task) || (0..n as usize).any(|i| (*CPU0.add(i)).seth_task == task) {
             return false;
         }
         lbts(&raw mut (*task).task_flags, TASKf_KILL_TASK);
@@ -1041,6 +1058,12 @@ pub fn task_rst_awaiting_msg(mut task: *mut CTask) {
 /// to run next. Called by the scheduler with interrupts off.
 extern "sysv64" fn task_end() -> *mut CTask {
     let task = cpu::fs();
+    // A task inside a compiler operation runs on until the operation ends (`hc::freed`).
+    if crate::hc::defer_end(task) {
+        // SAFETY: `Fs` is a valid task.
+        unsafe { lbtr(&raw mut (*task).task_flags, TASKf_KILL_TASK) };
+        return task;
+    }
     // SAFETY: `Fs` is a valid task and its rings are well formed; interrupts are off.
     unsafe {
         if task == (&raw const crate::api::sys_task_being_scrn_updated).read() {
@@ -1168,6 +1191,11 @@ pub fn task_focus_next() {
 /// C breaks the focus task. Returns the task to run. Interrupts are off.
 extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
     cpu::set_fs_base(rsi);
+    // Only core 0 handles the keys (Sched.HC:214-217).
+    // SAFETY: GS is this core's CCPU.
+    if unsafe { (*cpu::gs()).num } != 0 {
+        return rsi;
+    }
     let flags = &raw mut crate::api::sys_ctrl_alt_flags;
     // SAFETY: the flags, and tasks of the run ring.
     unsafe {
@@ -1190,7 +1218,8 @@ extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
             if !bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS) {
                 lbts(&raw mut (*focus).task_flags, TASKf_KILL_TASK);
             }
-            return focus;
+            // A task of another core may be running there: its own core ends it.
+            return if (*focus).gs == cpu::gs() { focus } else { rsi };
         }
         if !lbtr(flags, CTRL_ALT_C) {
             return rsi;
@@ -1198,7 +1227,13 @@ extern "sysv64" fn ctrl_alt(rsi: *mut CTask) -> *mut CTask {
         if focus.is_null() {
             return (*cpu::gs()).seth_task;
         }
-        if bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS) {
+        // `Break` rewrites a stopped task's context; one of another core may be running.
+        // shortcut: <CTRL-ALT-C> does not break a task of another core; it would need its
+        // core to redirect it.
+        if bt(&raw const (*focus).win_inhibit, WIf_SELF_FOCUS)
+            || (*focus).gs != cpu::gs()
+            || crate::hc::defer_break(focus)
+        {
             return rsi;
         }
         if lbtr(&raw mut (*focus).task_flags, TASKf_BREAK_LOCKED) {
@@ -1219,7 +1254,7 @@ pub fn task_kill_dying() {
     let (c, now) = (cpu::gs(), timer::jiffies());
     // SAFETY: the dying queue holds whole `CTask`s that nothing else refers to. Interrupts
     // are off while the queue is locked: `task_end` waits for the lock with interrupts
-    // off, and on one core nobody could release it then.
+    // off, and only this core's tasks use this core's queue, so nobody could release it.
     without_interrupts(|| unsafe {
         if (*c).kill_jiffy >= now {
             return;
@@ -1294,6 +1329,8 @@ pub fn throw(ch: u64) -> ! {
         let code = &code[..code.iter().position(|&c| c == 0).unwrap_or(8)];
         crate::log!("throw {} in {}", ascii(code), name(task));
     }
+    // A throw leaves every compiler operation of this task (`hc::lock`).
+    crate::hc::release(task);
     // SAFETY: `Fs` is the running task and its exception chain holds frames of live trys.
     unsafe {
         (*task).except_ch = ch as i64;

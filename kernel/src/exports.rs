@@ -2116,6 +2116,30 @@ extern "C" fn JobQue(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::JobQue(a(0) as usize, a(1) as *mut u8, a(2) as i64, a(3) as i64, a(4) as i64, a(5) as *mut u8, a(6) as i64, a(7) as i64) as i64
 }
+extern "C" fn MPInt(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MPInt(a(0) as u8, a(1) as i64);
+    0
+}
+extern "C" fn MPIntAll(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MPIntAll(a(0) as u8);
+    0
+}
+extern "C" fn MPNMInt(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MPNMInt();
+    0
+}
+extern "C" fn MPHalt(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::MPHalt();
+    0
+}
 extern "C" fn SrcEdLink(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -2563,6 +2587,10 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"EdLite" => EdLite,
         b"InFile" => InFile,
         b"JobQue" => JobQue,
+        b"MPInt" => MPInt,
+        b"MPIntAll" => MPIntAll,
+        b"MPNMInt" => MPNMInt,
+        b"MPHalt" => MPHalt,
         b"SrcEdLink" => SrcEdLink,
         b"SrcLineNum" => SrcLineNum,
         b"ProgressBarsRst" => ProgressBarsRst,

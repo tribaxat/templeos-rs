@@ -103,6 +103,21 @@ pub fn init_secondary(expected_id: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// `MPInt`'s ICR sequence (`MultiProc.HC:140-146`): waits for the previous command to be
+/// delivered, then sends `low` to the APIC named in `high`. Interrupts must be off.
+pub fn ipi(high: u32, low: u32) {
+    while read(ICR_LOW) & 0x1000 != 0 {
+        core::hint::spin_loop();
+    }
+    write(ICR_HIGH, high);
+    write(ICR_LOW, low);
+}
+
+/// An AP that runs tasks takes fixed interrupts: `init_secondary` left TPR at 0xFF.
+pub fn accept_interrupts() {
+    write(TPR, 0);
+}
+
 fn reg(offset: u64) -> *mut u32 {
     // SAFETY: the address is written once by `init`, with interrupts off.
     (unsafe { (&raw const LAPIC).read() } + offset) as *mut u32
