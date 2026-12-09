@@ -133,6 +133,27 @@ fn ins_bin(body: &[u8]) -> Option<Tok> {
     }
 }
 
+/// The tag text of a DolDoc command body: its first argument or `T=` when that is a
+/// string, read as `PrsDollarCmd` reads it with `LexExtStr` (Adam/DolDoc/DocPlain.HC:310-336).
+// shortcut: the "[X] ", "[...]" and "+] " decorations of check boxes, lists and trees are
+// left out; none is in a LIST block of the tree.
+fn cmd_tag(body: &[u8]) -> Vec<u8> {
+    let mut l = Lexer::new(body);
+    let (comma, eq) = (Tok::Op(b','.into()), Tok::Op(b'='.into()));
+    let (mut prev, mut prev2, mut commas) = (Tok::Eof, Tok::Eof, 0);
+    loop {
+        match l.lex() {
+            Ok(Tok::Str(s)) if commas == 1 && prev == comma => return s,
+            Ok(Tok::Str(s)) if prev == eq && prev2 == Tok::Ident(b"T".to_vec()) => return s,
+            Ok(Tok::Eof) | Err(_) => return Vec::new(),
+            Ok(t) => {
+                commas += usize::from(t == comma);
+                (prev2, prev) = (prev, t);
+            }
+        }
+    }
+}
+
 impl Lexer {
     /// A lexer over plain text with no binary records.
     pub fn new(text: &[u8]) -> Self {
@@ -191,17 +212,33 @@ impl Lexer {
             .map_or(("", 0), |f| (&f.name, f.line))
     }
 
-    /// The text of 1-based `line` of the innermost file, as `pos` names it, without its
+    /// 1-based `line` of the innermost file, as `pos` names it, as `DocPutLine` prints it
+    /// (Adam/DolDoc/DocPutS.HC:272): each entry's tag text with `$` doubled, so a `$$`
+    /// stays `$$$$` and `$LK,"Snd",A="MN:Snd"$` gives `Snd` (checked on 5.03), without
     /// line end or cursor marks. Empty past the end.
     pub fn line_text(&self, line: usize) -> Vec<u8> {
         let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
         let text = f.or(self.frames.first()).map_or(&[][..], |f| &f.text[..]);
         let l = text.split(|&c| c == b'\n').nth(line.wrapping_sub(1));
-        l.unwrap_or(&[])
-            .iter()
-            .filter(|&&c| c != b'\r' && c != 5)
-            .map(|&c| if c == 31 { b' ' } else { c })
-            .collect()
+        let mut out = Vec::new();
+        let mut put = |c: u8| match c {
+            b'$' => out.extend_from_slice(b"$$"),
+            b'\r' | 5 => {}
+            31 => out.push(b' '),
+            c => out.push(c),
+        };
+        // Even parts are text, odd ones commands; an empty command is a `$$`.
+        for (i, part) in l.unwrap_or(&[]).split(|&c| c == b'$').enumerate() {
+            if i % 2 == 0 {
+                part.iter().for_each(|&c| put(c));
+            } else if part.is_empty() {
+                put(b'$');
+                put(b'$');
+            } else {
+                cmd_tag(part).into_iter().for_each(&mut put);
+            }
+        }
+        out
     }
 
     /// The line the original's `line_start` is on, for `LIST`: a newline that ended the
