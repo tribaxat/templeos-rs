@@ -50,7 +50,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 | `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
 | `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
 | `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original. `guest_events.py` decodes bounded serial evidence; its contract is in `docs/AD2-Guest-Events.md` | |
-| `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control and as a PE32+ image for `x86_64-unknown-uefi`; `run.py` builds, runs and inspects it. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. No loader or kernel code may depend on it before a reviewed AD5 selection |
+| `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control, as a PE32+ image for `x86_64-unknown-uefi` and as the selected static PIE ELF for `x86_64-unknown-none` (D15); `run.py` builds, runs and inspects it. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. No loader or kernel code may depend on it before a reviewed AD5 selection |
 | `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
 | `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
 | `docs/` | Plan and findings | Keep current, see "Documentation" below |
@@ -74,6 +74,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 10. Extend the existing host-assisted agent workflow, then add guest-native agent orchestration and workspace tools. Remote inference and explicitly identified remote builds are allowed initially; a later milestone requires local application compilation.
 11. Modern tools and desktop languages remain open, selected by a working target prototype. Existing dependency approval rules remain in force. KDE and the user's Omarchy reference are interaction/workflow inspiration, not compatibility requirements.
 12. Networking and protected processes are in scope for the modern profile. Unrestricted legacy HolyC stays in a separate compatibility boot profile until an explicit isolation design exists. See D10 to D14 in the main plan and AD1 to AD21 in the desktop plan.
+13. Modern-profile applications are Rust, `no_std` + `alloc`, for `x86_64-unknown-none`, delivered as static position-independent ELF with relative relocations only (D15, user decision 2026-12-09). The kernel-entry ABI is left to AD6.
 13. P7-audio preparation lives in the hardware-free `klib::hda` module. Its one-second, 48 kHz stereo PCM limit is a host fixture bound, not a change to the HolyC `Snd` interface or a claim of working HD Audio playback. See `docs/P7-Audio-Host.md` and decision I39.
 14. The first kernel AP slice stops at checked-in, parked CPUs. `mp` owns startup orchestration; `apic`, `cpu` and `paging` own their hardware operations and the low-page transition. Per-core CCPU/CTSS layouts stay generated, stacks obey I37, and a timed-out AP's resources are never reused. HolyC's `mp_cnt` stays one; checked-in hardware is separate serial/`hwmp.*` evidence until #20 supplies usable tasks/jobs. No AP task/job scheduling or interrupts are enabled until then. This code awaits VM validation; see `docs/P6-AP-Startup.md` and decision I40.
 15. AD2 serial events are opt-in development instrumentation (`dev-guest-events` in Cargo's debug profile); release profiles compile emission out. The runner records them and prefers structured prompt readiness, with legacy text fallback for older kernels. See `docs/AD2-Guest-Events.md` and I41 in the main plan.
@@ -220,8 +221,9 @@ py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
 # Host tool tests
 py -I tools/scripts/test_redsea.py
 py -I tools/scripts/test_guest_events.py
-# AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows and x86_64-unknown-uefi with rustc,
-# runs the Windows control's cases, checks the map and inspects the PE32+ image with dumpbin (output in target/ad5/)
+# AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows, x86_64-unknown-uefi and x86_64-unknown-none
+# with rustc, runs the Windows control's cases, checks the map, inspects the PE32+ image with dumpbin and checks
+# the ELF header against the loader rules of D15 (output in target/ad5/)
 py -I tools/prototypes/ad5/run.py
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe

@@ -6,6 +6,9 @@
    cases below, checking its output and exit status. This runs on the development host only.
 2. Builds `app.rs` with `uefi.rs` into a PE32+ image for x86_64-unknown-uefi and reports its
    size, sections, imports, relocations and map entry. That image is never run or booted.
+3. Builds `app.rs` with `elf.rs` into a static PIE ELF for x86_64-unknown-none (candidate A) and
+   checks its header: ET_DYN, x86-64, entry in an executable segment, no PT_INTERP, no
+   DT_NEEDED, R_X86_64_RELATIVE relocations only. That image is never run either.
 Outputs go to target/ad5/. Needs rustc on PATH or in ~/.cargo/bin; dumpbin is optional.
 Exits 1 if any build, case, map check or dumpbin run fails; a missing dumpbin is a reported skip.
 """
@@ -58,6 +61,39 @@ def dumpbin():
     return found[-1] if found else shutil.which("dumpbin")
 
 
+def inspect_elf(path):
+    """Checks the rules a candidate A loader would enforce; returns the number of failures."""
+    with open(path, "rb") as f:
+        d = f.read()
+    u16, u32, u64 = (lambda o: int.from_bytes(d[o:o + 2], "little"),
+                     lambda o: int.from_bytes(d[o:o + 4], "little"),
+                     lambda o: int.from_bytes(d[o:o + 8], "little"))
+    etype, mach, entry = u16(16), u16(18), u64(24)
+    phoff, phnum, shoff, shnum = u64(32), u16(56), u64(40), u16(60)
+    phdrs = [(u32(o), u32(o + 4), u64(o + 8), u64(o + 16), u64(o + 32), u64(o + 40))
+             for o in (phoff + 56 * i for i in range(phnum))]  # type, flags, off, vaddr, filesz, memsz
+    interp = any(p[0] == 3 for p in phdrs)
+    load = [p for p in phdrs if p[0] == 1]
+    exec_ok = any(p[1] & 1 and p[3] <= entry < p[3] + p[5] for p in load)
+    needed, rtypes = 0, {}
+    for o in (shoff + 64 * i for i in range(shnum)):
+        stype, off, size, ent = u32(o + 4), u64(o + 24), u64(o + 32), u64(o + 56)
+        if stype == 6:  # SHT_DYNAMIC
+            needed += sum(u64(off + k) == 1 for k in range(0, size, 16))
+        if stype == 4:  # SHT_RELA
+            for k in range(off, off + size, ent):
+                t = u64(k + 8) & 0xFFFFFFFF
+                rtypes[t] = rtypes.get(t, 0) + 1
+    loaded = sum(p[4] for p in load)
+    print(f"elf: type {etype} machine {mach:#x} entry {entry:#x} in exec segment {exec_ok}, "
+          f"{len(load)} PT_LOAD, {loaded} bytes loaded, file {len(d)} bytes, "
+          f"PT_INTERP {interp}, DT_NEEDED {needed}, relocation types {rtypes}")
+    ok = (etype == 3 and mach == 0x3E and exec_ok and not interp and not needed
+          and set(rtypes) <= {8})  # ET_DYN, x86-64, R_X86_64_RELATIVE only
+    print("elf checks", "ok" if ok else "FAIL")
+    return not ok
+
+
 def main():
     host, uefi = os.path.join(OUT, "host"), os.path.join(OUT, "uefi")
     for d in (host, uefi):
@@ -77,6 +113,16 @@ def main():
     build("uefi image", tgt + ["--extern", "app=" + os.path.join(uefi, "libapp.rlib"),
                                "-C", "link-arg=/entry:proto_main", "-C", "link-arg=/MAP:" + mapf,
                                "-o", efi, os.path.join(HERE, "uefi.rs")])
+    elfd = os.path.join(OUT, "elf")
+    os.makedirs(elfd, exist_ok=True)
+    tgt = ["--target", "x86_64-unknown-none", "-C", "code-model=small", "-C", "relocation-model=pie"]
+    build("app (elf)", tgt + ["--crate-type", "rlib", "--crate-name", "app", "--out-dir", elfd,
+                              os.path.join(HERE, "app.rs")])
+    elf = os.path.join(elfd, "proto.elf")
+    build("elf image", tgt + ["--extern", "app=" + os.path.join(elfd, "libapp.rlib"),
+                              "-C", "link-arg=--entry=proto_main", "-C", "link-arg=--no-dynamic-linker",
+                              "-C", "link-arg=-pie", "-C", "link-arg=-Map=" + os.path.join(elfd, "proto.map"),
+                              "-o", elf, os.path.join(HERE, "elf.rs")])
 
     failed = 0
     for name, content, keys, extra, status, lines in CASES:
@@ -123,6 +169,7 @@ def main():
                 print(r.stdout[-2000:] + r.stderr[-2000:])
     else:
         print("dumpbin: not found, image not inspected (skipped, not a failure)")
+    failed += inspect_elf(elf)
     print("failed checks:", failed)
     sys.exit(1 if failed else 0)
 
