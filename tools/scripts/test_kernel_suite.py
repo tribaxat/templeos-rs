@@ -10,7 +10,7 @@ two seconds for each screenshot point.
 The kernel is built with KERNEL_TRACE set, so the log also names every throw.
 
 Per test it prints "ran" (the next test started), "skipped on one core" (the six tests that need mp_cnt>1, when
-the marker logged mp_cnt=1),
+the marker logged mp_cnt=1), "skipped: #177" (BattleLines, whose body tos_suite.chunks drops),
 "stalled" (the last test started when the time ran out), "fault" or "panic" (the kernel stopped in it),
 or "not reached"; then the throws and unbound kernel functions logged during the test. The logs stay in
 target/suite/, and target/suite/result.md holds the table. TOS_QEMU_ARGS defaults to "-accel whpx".
@@ -34,6 +34,8 @@ import tos_suite   # noqa: E402
 # Guest seconds each chunk took on the reference machine; Titanium never ended there.
 REF_SECONDS = [833, 275, 554, 380, 412, 529, 300]
 ONE_CORE_SKIPS = {'MPRadix', 'LoadTest', 'MPPrint', 'Lock', 'Interrupts', 'CPURep'}
+SKIPS = {'BattleLines': 'skipped: #177'}   # tos_suite.chunks keeps only its TS marker
+PASSED = ('ran', 'skipped on one core', *SKIPS.values())
 OUT = os.path.join(run_kernel.ROOT, 'target/suite')
 
 
@@ -59,6 +61,8 @@ def results(names, log):
         part = log[starts[k][0]:starts[k + 1][0] if not last else len(log)]
         if name in ONE_CORE_SKIPS and starts[k][2] == '1' and (not last or ended):
             outcome = 'skipped on one core'
+        elif name in SKIPS and (not last or ended):
+            outcome = SKIPS[name]
         elif not last or ended:
             outcome = 'ran'
         elif re.search(r'^fault 0x', part, re.M):
@@ -108,10 +112,10 @@ def main():
         with ThreadPoolExecutor(int(os.environ.get('TOS_SUITE_JOBS') or 1)) as pool:
             for k, chunk_rows in zip(picked, pool.map(chunk, picked)):
                 label, names, _ = parts[k]
-                ran = sum(r[1] in ('ran', 'skipped on one core') for r in chunk_rows)
+                ran = sum(r[1] in PASSED for r in chunk_rows)
                 print(f'chunk{k} {label}: {ran} of {len(names)} ran', flush=True)
                 for name, outcome, notes in chunk_rows:
-                    if outcome not in ('ran', 'skipped on one core') or notes:
+                    if outcome not in PASSED or notes:
                         print(f'  {name}: {outcome}' + (f' | {notes}' if notes else ''), flush=True)
                 rows += chunk_rows
     finally:
@@ -119,8 +123,8 @@ def main():
     with open(os.path.join(OUT, 'result.md'), 'w') as f:
         f.write('| Test | Rust kernel | Notes |\n|---|---|---|\n')
         f.writelines(f'| {n} | {o} | {x} |\n' for n, o, x in rows)
-    ok = sum(r[1] in ('ran', 'skipped on one core') for r in rows)
-    print(f'{ok} of {len(rows)} tests ran or were skipped on one core')
+    ok = sum(r[1] in PASSED for r in rows)
+    print(f'{ok} of {len(rows)} tests ran or were skipped')
 
 
 if __name__ == '__main__':
