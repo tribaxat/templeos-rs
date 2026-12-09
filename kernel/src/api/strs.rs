@@ -1,7 +1,7 @@
 //! Strings, `Print` and `StrScan` for HolyC code (Kernel/StrA.HC, StrB.HC, StrPrint.HC,
 //! StrScan.HC), on `klib`.
 use super::{MAlloc, PutS, lst, lto, s};
-use crate::{console, cpu, task};
+use crate::{console, cpu, job, task};
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 use klib::hc::*;
@@ -87,7 +87,7 @@ pub fn MStrUtil(src: *mut u8, flags: i64, indent_scale_factor: f64) -> *mut u8 {
     if src.is_null() {
         return src;
     }
-    new(&klib::str::mstr_util(s(src), flags, indent_scale_factor))
+    new_vec(klib::str::mstr_util(s(src), flags, indent_scale_factor))
 }
 
 pub fn LstSub(sub: i64, lst: *mut u8) -> *mut u8 {
@@ -146,7 +146,7 @@ pub(super) fn format(fmt: *mut u8, argc: i64, argv: *const i64) -> Vec<u8> {
 pub fn StrPrintJoin(dst: *mut u8, fmt: *mut u8, argc: i64, argv: *mut i64) -> *mut u8 {
     let text = format(fmt, argc, argv);
     if dst.is_null() {
-        return new(&text);
+        return new_vec(text);
     }
     put(dst, &text);
     dst
@@ -163,17 +163,26 @@ pub fn CatPrint(dst: *mut u8, fmt: *mut u8, argc: i64, argv: *const i64) -> *mut
 }
 
 pub fn MStrPrint(fmt: *mut u8, argc: i64, argv: *const i64) -> *mut u8 {
-    new(&format(fmt, argc, argv))
+    new_vec(format(fmt, argc, argv))
 }
 
 pub(super) fn puts(text: &[u8]) {
-    let mut v = text.to_vec();
+    puts_vec(text.to_vec());
+}
+
+/// `PutS` of text the caller gives up: `PutS` runs the key devices, which can throw.
+pub(super) fn puts_vec(mut v: Vec<u8>) {
     v.push(0);
-    PutS(v.as_mut_ptr());
+    job::holding(v, |v| PutS(v.as_mut_ptr()));
+}
+
+/// `new` of text the caller gives up: the allocation runs HeapLog's hook, which can throw.
+pub(super) fn new_vec(text: Vec<u8>) -> *mut u8 {
+    job::holding(text, |t| new(t))
 }
 
 pub fn Print(fmt: *mut u8, argc: i64, argv: *const i64) {
-    puts(&format(fmt, argc, argv));
+    puts_vec(format(fmt, argc, argv));
 }
 
 /// `GetOutOfDollar` (StrPrint.HC:889): ends a `$...$` command that raw output is inside.
@@ -188,8 +197,8 @@ fn get_out_of_dollar() {
 /// `PrintErr` and `PrintWarn` (StrPrint.HC:896-920): the define's text, then the message.
 fn print_with(define: &[u8], fmt: *mut u8, argc: i64, argv: *const i64) {
     get_out_of_dollar();
-    puts(&define_text(define).unwrap_or_default());
-    puts(&format(fmt, argc, argv));
+    puts_vec(define_text(define).unwrap_or_default());
+    puts_vec(format(fmt, argc, argv));
 }
 
 pub fn PrintErr(fmt: *mut u8, argc: i64, argv: *const i64) {
@@ -239,6 +248,6 @@ pub fn StrScan(src: *mut u8, fmt: *mut u8, argc: i64, argv: *const i64) -> *mut 
 /// An error message in three parts, after the text of `ST_ERR_ST`.
 pub(super) fn print_err(a: &[u8], b: &[u8], c: &[u8]) {
     get_out_of_dollar();
-    puts(&define_text(b"ST_ERR_ST").unwrap_or_default());
-    puts(&[a, b, c].concat());
+    puts_vec(define_text(b"ST_ERR_ST").unwrap_or_default());
+    puts_vec([a, b, c].concat());
 }

@@ -20,6 +20,26 @@ pub fn tried<F: FnMut()>(mut f: F) -> bool {
     task::try_call(run::<F>, (&raw mut f).cast())
 }
 
+/// Runs `f` on `v`, which the caller gives up. A throw inside `f` drops `v` and is then
+/// thrown on, so an owned value can cross a call into HolyC code without leaking.
+/// shortcut: the try frame's own allocation runs the HeapLog hook before the try is set,
+/// so a throw there still leaks `v`; upgrade if a hook that throws becomes more than a test.
+pub fn holding<T, R>(mut v: T, f: impl FnOnce(&mut T) -> R) -> R {
+    if !task::started() {
+        return f(&mut v);
+    }
+    let (mut f, mut r) = (Some(f), None);
+    tried(|| r = f.take().map(|f| f(&mut v)));
+    match r {
+        Some(r) => r,
+        None => {
+            drop(v);
+            // SAFETY: `Fs` is the running task; `tried` left the exception in `except_ch`.
+            task::throw(unsafe { (*cpu::fs()).except_ch } as u64)
+        }
+    }
+}
+
 /// `SetRFlags` for the one flag that matters here: whether interrupts are on.
 fn set_irqs(on: bool) {
     if on {
@@ -271,7 +291,7 @@ pub fn exe(text: &[u8]) -> i64 {
 /// `exe` for a caller that owns buffers: the value, or the exception to throw once they
 /// are dropped. A compile error is printed and becomes `'Compiler'`.
 pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
-    hc::exe("/ExePutS.HC", text, false).map_err(|e| error_ch(&e))
+    hc::exe("/ExePutS.HC", text, false).map_err(error_ch)
 }
 
 /// `ExePutS` (`Compiler/CMain.HC:571`): compiles and runs `text` inside a try. A
@@ -279,7 +299,7 @@ pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
 /// exception comes back for the caller to throw once it has dropped its buffers.
 pub fn exe_catch(text: &[u8], just_load: bool) -> Result<i64, u64> {
     let mut r = Ok(0);
-    if tried(|| r = hc::exe("/ExePutS.HC", text, just_load).map_err(|e| error_ch(&e))) {
+    if tried(|| r = hc::exe("/ExePutS.HC", text, just_load).map_err(error_ch)) {
         // SAFETY: `Fs` is the running task; `tried` left the exception in `except_ch`.
         r = Err(unsafe { (*cpu::fs()).except_ch } as u64);
     }
@@ -296,11 +316,14 @@ pub fn exe_catch(text: &[u8], just_load: bool) -> Result<i64, u64> {
 
 /// The exception a compilation that failed with `e` ends in: the one its output threw,
 /// or `'Compiler'` after printing the error.
-pub fn error_ch(e: &holyc::prs::Error) -> u64 {
-    e.throw.unwrap_or_else(|| {
-        print_error(e);
-        u64::from_le_bytes(*b"Compiler")
-    })
+pub fn error_ch(e: holyc::prs::Error) -> u64 {
+    match e.throw {
+        Some(ch) => ch,
+        None => {
+            print_error(e);
+            u64::from_le_bytes(*b"Compiler")
+        }
+    }
 }
 
 /// Throws the exception compiler output threw (`Error::throw`), after dropping `e`;
@@ -315,14 +338,15 @@ pub fn rethrow(e: holyc::prs::Error) -> holyc::prs::Error {
 
 /// Prints a compile error and throws `'Compiler'` (`LexExcept`, `Compiler/CExcept.HC:32`).
 pub fn compile_error(e: holyc::prs::Error) -> ! {
-    let ch = error_ch(&e);
-    drop(e);
-    task::throw(ch)
+    task::throw(error_ch(e))
 }
 
-/// Prints a compile error as `LexExcept` does.
-pub fn print_error(e: &holyc::prs::Error) {
-    crate::api::out(&alloc::format!("{}:{}: {}\n", e.file, e.line, e.msg));
+/// Prints a compile error as `LexExcept` does. `e` is dropped first: printing runs the
+/// key devices, which can throw.
+pub fn print_error(e: holyc::prs::Error) {
+    let text = alloc::format!("{}:{}: {}\n", e.file, e.line, e.msg);
+    drop(e);
+    crate::api::out(text);
 }
 
 /// Throws `'Compiler'` once the error is printed.

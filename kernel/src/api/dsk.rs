@@ -1,6 +1,6 @@
 //! Drives, directories and files for HolyC code (Kernel/BlkDev, Kernel/Compress.HC), on
 //! `klib::dsk` and the RAM disk. Where the original throws, so do these.
-use super::strs::{new, print_err, put, puts};
+use super::strs::{new_vec, print_err, put, puts};
 use super::{heap, s};
 use crate::ramdisk::{cx, throw};
 use crate::{cpu, mem, task};
@@ -276,8 +276,9 @@ pub fn FileExtRem(src: *mut u8, dst: *mut u8) -> *mut u8 {
     let mut v = s(src).to_vec();
     let ext = dsk::file_ext_rem(&mut v);
     put(src, &v);
+    drop(v);
     if dst.is_null() {
-        return new(&ext);
+        return new_vec(ext);
     }
     put(dst, &ext);
     dst

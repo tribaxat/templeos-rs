@@ -24,10 +24,10 @@ use klib::hc::*;
 // SAFETY: all-zero bytes are a valid `CCmpGlbls`; Adam only reads it.
 pub static mut cmp: CCmpGlbls = unsafe { zeroed() };
 
-/// The parser of each `CCmpCtrl`, by the record's address.
-static mut CCS: BTreeMap<usize, Box<Prs<'static>>> = BTreeMap::new();
+/// The parser of each `CCmpCtrl`, by the record's address, with the task that made it.
+static mut CCS: BTreeMap<usize, (usize, Box<Prs<'static>>)> = BTreeMap::new();
 
-fn ccs() -> &'static mut BTreeMap<usize, Box<Prs<'static>>> {
+fn ccs() -> &'static mut BTreeMap<usize, (usize, Box<Prs<'static>>)> {
     // SAFETY: every caller holds the compiler lock (`hc::op`), which no task holds while
     // HolyC code runs, and no reference to the map itself is held across such a call. A parser lives in its own box, so a reference to it stays
     // valid while HolyC code adds or removes other entries.
@@ -37,7 +37,7 @@ fn ccs() -> &'static mut BTreeMap<usize, Box<Prs<'static>>> {
 /// The parser of `cc`. A record that `CmpCtrlNew` did not make throws.
 fn prs<'a>(cc: *mut CCmpCtrl) -> &'a mut Prs<'static> {
     match ccs().get_mut(&(cc as usize)) {
-        Some(p) => p,
+        Some((_, p)) => p,
         None => crate::task::throw(u64::from_le_bytes(*b"Compiler")),
     }
 }
@@ -96,7 +96,10 @@ pub fn CmpCtrlNew(buf: *mut u8, flags: i64, filename: *mut u8) -> *mut CCmpCtrl 
             // The prompt runs HolyC code, outside the compiler lock.
             p.more = Some(Box::new(|| Some(hc::unlocked(super::cmd_line_pmt))));
         }
-        ccs().insert(cc as usize, Box::new(p));
+        // A task killed during a compile never calls `CmpCtrlDel`; its record died with its
+        // heap, so its parser is dropped here.
+        ccs().retain(|_, (t, _)| crate::task::task_validate(*t as *mut CTask));
+        ccs().insert(cc as usize, (fs as usize, Box::new(p)));
         true
     });
     if !ok {
@@ -291,23 +294,25 @@ pub fn LexGetChar(cc: *mut CCmpCtrl) -> i64 {
 pub fn LexFirstRem(cc: *mut CCmpCtrl, marker: *mut u8, len: i64) -> *mut u8 {
     let len = len as *mut i64;
     let marker = s(marker);
-    let mut text = Vec::new();
-    loop {
-        let c = LexGetChar(cc) as u8;
-        if c == 0 || marker.contains(&c) {
-            if c != 0 {
-                // SAFETY: a record made by `CmpCtrlNew`.
-                unsafe { (*cc).flags |= CCF_USE_LAST_U16 };
+    // `LexGetChar` can run the prompt, which is HolyC code, and `new` the HeapLog hook.
+    job::holding(Vec::new(), |text| {
+        loop {
+            let c = LexGetChar(cc) as u8;
+            if c == 0 || marker.contains(&c) {
+                if c != 0 {
+                    // SAFETY: a record made by `CmpCtrlNew`.
+                    unsafe { (*cc).flags |= CCF_USE_LAST_U16 };
+                }
+                break;
             }
-            break;
+            text.push(c);
         }
-        text.push(c);
-    }
-    if !len.is_null() {
-        // SAFETY: the caller's variable.
-        unsafe { len.write_unaligned(text.len() as i64) };
-    }
-    new(&text)
+        if !len.is_null() {
+            // SAFETY: the caller's variable.
+            unsafe { len.write_unaligned(text.len() as i64) };
+        }
+        new(text)
+    })
 }
 
 pub fn LexExtStr(cc: *mut CCmpCtrl, size: *mut i64, lex_next: bool) -> *mut u8 {
@@ -335,7 +340,8 @@ pub fn LexExtStr(cc: *mut CCmpCtrl, size: *mut i64, lex_next: bool) -> *mut u8 {
             if Lex(cc) == TK_STR {
                 let joined = [core::slice::from_raw_parts(st, len), piece(cc)].concat();
                 Free(st);
-                (st, len) = (new(&joined), joined.len());
+                len = joined.len();
+                st = super::strs::new_vec(joined);
             }
         }
         if !size.is_null() {
@@ -544,8 +550,7 @@ pub fn Cmp(filename: *mut u8, _map_name: *mut u8, _out_name: *mut u8, _drv_let: 
     let errs = match r {
         Ok(()) => 0,
         Err(e) => {
-            let e = job::rethrow(e);
-            job::print_error(&e);
+            job::print_error(job::rethrow(e));
             1 // the compiler stops at its first error
         }
     };

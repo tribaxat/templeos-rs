@@ -1373,7 +1373,7 @@ pub fn put_except(catch_it: bool) {
         text += &alloc::format!(":{:X}", *caller as usize);
     }
     text.push('\n');
-    crate::api::out(&text);
+    crate::api::out(text);
     // SAFETY: as above.
     unsafe { (*task).catch_except = catch_it as i8 };
 }

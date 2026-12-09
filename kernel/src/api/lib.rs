@@ -703,7 +703,7 @@ pub fn DefineLstLoad(dname: *mut u8, lst: *mut u8) -> *mut CHashDefineStr {
 pub fn DefinePrint(dname: *mut u8, src: *mut u8, argc: i64, argv: *const i64) {
     let mut text = super::strs::format(src, argc, argv);
     text.push(0);
-    DefineLoad(dname, text.as_mut_ptr());
+    crate::job::holding(text, |t| DefineLoad(dname, t.as_mut_ptr()));
 }
 
 /// The define entry named `dname`. A name that is not defined throws `'UndefDef'`
