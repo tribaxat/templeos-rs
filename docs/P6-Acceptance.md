@@ -1,6 +1,6 @@
 # P6 multicore acceptance
 
-This is the acceptance record of phase 6 ([#21](https://github.com/AMisljenovic/templeos-rs/issues/21)). The phase's done-when, "`Demo/MultiCore/*` run", is met. Every program of `Demo/MultiCore` runs on the Rust kernel at 1, 2 and 4 cores. Its output matches the original's at each count once timing-dependent values are removed. The suite runs every entry at each count.
+This is the acceptance record of phase 6 ([#21](https://github.com/AMisljenovic/templeos-rs/issues/21)). The phase's done-when, "`Demo/MultiCore/*` run", is met. The eight programs of `Demo/MultiCore` and `CPURep(TRUE)` run on the Rust kernel at 2 and 4 cores, and the three that do not need two cores (`Primes`, `MPAdd`, `Palindrome`) also run at 1 core, where `Lock` throws `MultCore` as on the original. Their output matches the original's at each count once timing-dependent values are removed. The suite runs every entry at each count, except BattleLines' body, which is skipped by user decision (#177).
 
 ## What runs and how it is compared
 
@@ -24,7 +24,7 @@ Times and MPAdd's percentages are left out everywhere. The kernel's log must hol
 
 All runs are on WHPX, under lane 1 with the cargo lease, on 2026-12-09. Each kernel run's `source.dirty` is false. The run ids below are the `target/runs/<id>/` records; the runner keeps the last 20, so the chunk logs, `result.md` tables and screens are also kept under `target/p6accept/` of the worktree `backlog-p6-accept-run-1`. The reference runs use `vm/ref-base.img`.
 
-**Demos.** `test_multicore.py 1 2 4` at head `c2c26ca`: `same` at every count. The runs are `20261209-234929-23968-0` (1 core), `20261209-235318-23968-0` (2) and `20261209-235529-23968-0` (4). At 1 core, `Lock`, `Primes`, `MPAdd` and `Palindrome` ran. At 2 and 4 cores, all nine programs ran. An earlier run of the set at `c06f960`, before the MPAdd capture, also gave `same` at every count.
+**Demos.** `test_multicore.py 1 2 4` at head `c2c26ca`, the pre-rebase form of `0c4eaf0` on this branch: `same` at every count. The runs are `20261209-234929-23968-0` (1 core), `20261209-235318-23968-0` (2) and `20261209-235529-23968-0` (4). At 1 core, `Primes`, `MPAdd` and `Palindrome` ran, and `Lock` threw `MultCore` on both machines. At 2 and 4 cores, all nine programs ran. An earlier run of the set at `c06f960` (the pre-rebase form of `976fc24`), before the MPAdd capture, also gave `same` at every count.
 
 **Suite.** `test_kernel_suite.py` ran with `TOS_QEMU_ARGS="-accel whpx -m 1024 -smp <n>"` at each count. The marker of each test logs `mp_cnt`. A test that needs two cores counts as "skipped on one core" only when `mp_cnt` is 1, so at 2 and 4 cores those tests are shown as "ran" when their bodies ran.
 
@@ -34,7 +34,7 @@ All runs are on WHPX, under lane 1 with the cargo lease, on 2026-12-09. Each ker
 | 2 | 144 of 144 ran, the six two-core tests among them: `20261209-214644-26500-1`, `-214836-26500-0`, `-215043-26500-0`, `-215236-26500-0`, `-215425-26500-0` | 26 of 26: `20261209-234014-4796-0` |
 | 4 | 144 of 144 ran, the six two-core tests among them: `20261209-221947-5124-1`, `-222138-5124-0`, `-222345-5124-0`, `-222541-5124-0`, `-222731-5124-0` | 26 of 26: `20261209-234306-9284-0` |
 
-Titanium (chunk 6) was not run; decision I31 exempts it. At 2 and 4 cores, the regression entries that use every core all ran: PredatorPrey, PoleZeros, Magicpairs, Prof, MemRep, ProfRep, CPURep and TaskRep. The throws logged are the known ones: ToTheFront's `PhaseOvr` and `ExitGame`, Strut's unnamed throw, MorseCode, Hanoi and WebLog's unnamed throws, Exceptions' `Point1` and `Point3`, and GlblVars' `Compiler` throw (see [G8-Integrated-Results.md](G8-Integrated-Results.md)). No test faulted, panicked or stalled.
+Those heads are main `23cd3de` with this branch's commits, which only change test scripts; `run.json` records them. After a later rebase onto main `cf42f29` (which changed the kernel), `gate_overlap.py --gated c2c26ca` asked for the short check, which passed at `57b8ca2`: kernel build, both clippy lines and `test_kernel_diff.py` (run `20261209-235906-25088-0`). Titanium (chunk 6) was not run; decision I31 exempts it. At 2 and 4 cores, the regression entries that use every core all ran: PredatorPrey, PoleZeros, Magicpairs, Prof, MemRep, ProfRep, CPURep and TaskRep. The throws logged are the known ones: ToTheFront's `PhaseOvr` and `ExitGame`, Strut's unnamed throw, MorseCode, Hanoi and WebLog's unnamed throws, Exceptions' `Point1` and `Point3`, and GlblVars' `Compiler` throw (see [G8-Integrated-Results.md](G8-Integrated-Results.md)). No test faulted, panicked or stalled.
 
 **Reference.** On the original, suite chunks 1 and 5 ran to their end at `-smp 2` and `-smp 4`, with the same chunk text and screens (`tos_ref.py run`). Those chunks hold the six tests that need two cores. The original's chunks 0, 2, 3 and 4 were not run at 2 or 4 cores.
 
