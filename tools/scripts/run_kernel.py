@@ -13,6 +13,7 @@ expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS, 
 "-d int,cpu_reset" when the machine resets without a message. The environment variable
 TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of StartOS.HC.
 TOS_DEBUGKEY_TRACE=1 adds the development Ctrl-Alt-D trace to the kernel build.
+TOS_RELEASE=1 builds and boots the release kernel, which emits no guest events.
 
 Each run gets its own directory target/runs/<id>/ with its own copies of the kernel, the RAM disk
 image, Test.HC and the firmware variable store, so a concurrent build or run cannot replace the files
@@ -337,19 +338,23 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'TOS_DEBUGKEY_TRACE')}
+            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'
             cmd = [cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
                    '--features', features]
-            manifest['build'] = {'command': cmd[1:], 'profile': 'debug', 'env': env}
+            # Release compiles the dev features out; readiness falls back to the "prompt" text.
+            profile = 'release' if env['TOS_RELEASE'] == '1' else 'debug'
+            if profile == 'release':
+                cmd.append('--release')
+            manifest['build'] = {'command': cmd[1:], 'profile': profile, 'env': env}
             write_manifest(run_dir, manifest)
             built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
             if built.returncode:
                 raise SystemExit(f'cargo build failed with {built.returncode}')
             stage = 'inputs'
-            shutil.copyfile(os.path.join(ROOT, 'target/x86_64-unknown-uefi/debug/kernel.efi'), boot_efi)
+            shutil.copyfile(os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/kernel.efi'), boot_efi)
             if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
                 shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), os.path.join(abs_dir, 'kernel.map'))
             manifest['build']['kernel_sha256'] = sha256(boot_efi)

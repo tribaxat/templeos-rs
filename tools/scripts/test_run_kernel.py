@@ -93,6 +93,24 @@ class BuildFeatures(Fixture):
                 self.assertEqual(record['result']['failed_stage'], 'build')
                 shutil.rmtree(self.runs)
 
+    def test_release_requires_exact_opt_in_and_is_recorded(self):
+        for value, profile in ((None, 'debug'), ('0', 'debug'), ('true', 'debug'), ('1', 'release')):
+            with self.subTest(value=value):
+                env = {} if value is None else {'TOS_RELEASE': value}
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.object(run_kernel, 'source', return_value={}), \
+                     mock.patch.object(run_kernel, 'cargo', return_value='fake-cargo'), \
+                     mock.patch.object(run_kernel.subprocess, 'run', return_value=mock.Mock(returncode=1)) as build:
+                    with self.assertRaisesRegex(SystemExit, 'cargo build failed with 1'):
+                        run_kernel.run()
+                command = ['build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
+                           '--features', 'dev-guest-events'] + (['--release'] if profile == 'release' else [])
+                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr)
+                record = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))
+                self.assertEqual(record['build']['command'], command)
+                self.assertEqual(record['build']['profile'], profile)
+                shutil.rmtree(self.runs)
+
 
 class Retention(Fixture):
     def finished(self, name, ended):

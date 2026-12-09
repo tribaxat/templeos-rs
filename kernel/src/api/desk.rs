@@ -926,6 +926,9 @@ core::arch::global_asm!(
     pop rax
     ret
 .endm
+// Global: a local label resolves only inside the object holding this asm, and release
+// builds can place `labels()` in another codegen unit (#192).
+.global hc_put_hex_u64, hc_put_hex_u32, hc_put_hex_u16, hc_put_hex_u8, hc_put_chars, hc_put_str
 hc_put_hex_u64: hc_put {hex}, rax, 16
 hc_put_hex_u32: hc_put {hex}, rax, 8
 hc_put_hex_u16: hc_put {hex}, rax, 4
