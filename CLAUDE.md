@@ -310,6 +310,9 @@ py -I tools/scripts/test_kernel_suite.py [chunk ...]
 # terminal's flags and job queues (docs/G8-Terminal-Stall.md). --ref runs it on the reference machine, --exe the
 # TaskExe-before-keys case, --battle the suite's BattleLines test with the terminal's document dumped around Exit.
 py -I tools/scripts/test_terminal_stall.py [--ref] [--exe|--battle] [cycles]
+# --battle-suite repeats the suite's DoBattleLines step for step (with the runner's second before each DeathWait) for
+# [cycles] (default 10); a stall dumps what Exit; left in the terminal's document and the job queues (issue #177).
+py -I tools/scripts/test_terminal_stall.py [--ref] --battle-suite [cycles]
 # The original ISO as a live CD, BIOS mode, with a window. It stops at "Install onto hard drive (y or n)?"
 "C:/Program Files/qemu/qemu-system-x86_64.exe" -m 2048 -cdrom TempleOS_v5-03.ISO -boot d
 ```
