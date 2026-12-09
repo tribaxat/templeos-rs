@@ -5,7 +5,7 @@ Usage:
   py -I tools/scripts/run_kernel.py --replay target/runs/<id>
 
 Prints the serial output. The kernel boots to the desktop. Once the two terminals of HomeSys.HC
-log "prompt", the script opens a third with <CTRL-ALT-T> through the QEMU monitor and types
+log "prompt" and Adam logs "Adam serves", the script opens a third with <CTRL-ALT-T> through the QEMU monitor and types
 "Reboot;" there; with QEMU's -no-reboot the reset ends the run. A kernel that faults ends the run
 through the isa-debug-exit device. With a screenshot path the device is left out and the reset is
 not typed, so the machine keeps running or stays halted; the screen is saved when the timeout
@@ -87,7 +87,9 @@ def readiness(text, stage):
 
 
 def ready_for_keys(text, ready):
-    return readiness(text, ready[0])[0] >= ready[1]
+    # #184: the terminals prompt inside StartUpTasks (HomeSys.HC), which then moves the focus to the first one;
+    # typing waits until Adam has left StartOS.HC, so no later focus change splits the keys between terminals.
+    return readiness(text, ready[0])[0] >= ready[1] and '\nAdam serves' in text
 
 
 def new_ready(p, log, stage, before, end):
@@ -316,7 +318,7 @@ def replay_inputs(replay, abs_dir, manifest):
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
-    ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
+    ready[1] times and the line "Adam serves" (StartOS.HC has finished); in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
     the new terminal's prompt, and byte 0x01 waits two seconds.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.

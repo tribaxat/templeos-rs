@@ -252,11 +252,18 @@ class FakeQemu:
 
 class Readiness(unittest.TestCase):
     def test_structured_stage_counts_replace_ambiguous_text(self):
+        prompt, serves = '\n@TOS-EVENT\t1\tready\tprompt\r\n', '\nAdam serves\n'
+        self.assertTrue(run_kernel.ready_for_keys('prompt prompt' + serves, ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys('prompt prompt' + serves + prompt, ('prompt', 2)))
+        self.assertTrue(run_kernel.ready_for_keys(prompt * 2 + serves, ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys(prompt * 2 + serves, ('desktop', 1)))
+
+    def test_typing_waits_for_the_end_of_start_os(self):
+        # #184: both terminals prompt inside StartUpTasks, which then moves the focus; "Adam serves" ends it.
         prompt = '\n@TOS-EVENT\t1\tready\tprompt\r\n'
-        self.assertTrue(run_kernel.ready_for_keys('prompt prompt', ('prompt', 2)))
-        self.assertFalse(run_kernel.ready_for_keys('prompt prompt' + prompt, ('prompt', 2)))
-        self.assertTrue(run_kernel.ready_for_keys(prompt * 2, ('prompt', 2)))
-        self.assertFalse(run_kernel.ready_for_keys(prompt * 2, ('desktop', 1)))
+        self.assertFalse(run_kernel.ready_for_keys(prompt * 2, ('prompt', 2)))
+        self.assertFalse(run_kernel.ready_for_keys('prompt prompt Adam serves', ('prompt', 2)))
+        self.assertTrue(run_kernel.ready_for_keys(prompt * 2 + 'Adam serves\n', ('prompt', 2)))
 
     def test_bad_or_limited_protocol_never_falls_back_to_text(self):
         prompt = '\n@TOS-EVENT\t1\tready\tprompt\n'
@@ -271,6 +278,7 @@ class Readiness(unittest.TestCase):
 class SerialEvidence(Fixture):
     """Actual run()/manifest path with disposable replay inputs and no executable VM."""
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
+    SERVES = b'serial log ready\nAdam serves\n'   # StartOS.HC has finished, so typing may start (#184)
 
     def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None):
         rec = self.recorded()
@@ -357,7 +365,7 @@ class SerialEvidence(Fixture):
                     f.write(later.pop(0)[1])
         with mock.patch.object(run_kernel.time, 'sleep', sleep), \
                 mock.patch.object(run_kernel.time, 'monotonic', lambda: clock[0]):
-            self.run_record(data, mode='keys', keys=keys, on_key=on_key)
+            self.run_record(self.SERVES + data, mode='keys', keys=keys, on_key=on_key)
         return [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
 
     @staticmethod
