@@ -244,16 +244,23 @@ static BLANK: AtomicBool = AtomicBool::new(false);
 const QEMU_MODEL: &str = "QEMU NVMe Ctrl";
 
 /// The blocks of the blank disk the installer may write: QEMU's model with 512-byte
-/// blocks, online. The caller holds the disk lock on CPU0 with interrupts off.
+/// blocks, online, LBA 0 all zero. The caller holds the disk lock on CPU0 with interrupts off.
 pub fn blank() -> Result<u64, &'static str> {
     // SAFETY: see the statics.
-    let d = unsafe { (&raw const NVME).as_ref() }.and_then(Option::as_ref);
+    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
     match d {
         Some(d) if BLANK.load(Ordering::Relaxed) && !d.offline => {
+            let mut lba0 = [0u8; 512];
             if !d.ctrl.model.starts_with(QEMU_MODEL) {
                 Err("the disk is not QEMU's NVMe model")
             } else if d.ns.blk_size != 512 {
                 Err("the disk's blocks are not 512 bytes")
+            } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
+                Err("LBA 0 cannot be read")
+            } else if lba0.iter().any(|&b| b != 0) {
+                // Another file system or a key header may start there; an interrupted
+                // install never writes LBA 0, so its disk still passes.
+                Err("LBA 0 is not all zero")
             } else {
                 Ok(d.ns.blocks)
             }

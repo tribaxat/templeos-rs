@@ -10,12 +10,15 @@ file under target/install/:
   2. recovered: the normal kernel boots from its ESP with that disk, finds it blank and installs;
      check_install.py verifies GPT, FAT32 ESP files and the RedSea data partition independently;
      the image is copied to last-good.img;
-  3. refused: a second install onto the installed disk (drive C mounted) and an install onto a blank
-     128 MiB disk (too small) both return FALSE and leave the image's SHA-256 unchanged;
+  3. refused: a second install onto the installed disk (drive C mounted), an install onto a blank
+     128 MiB disk (too small) and an install onto a 256 MiB disk whose LBA 0 holds other data without
+     the MBR signature all return FALSE and leave the image's SHA-256 unchanged;
   4. installed boots: twice, a q35 machine without i8042 and without the run's ESP boots from the
      NVMe image alone; keys reach it through the USB keyboard; the first boot writes C:/P7Persist.TXT
      (gen1), the second reads gen1 back and writes gen2; the host then reads gen2 from the data
-     partition and checks that the booted kernel is the installed BOOTX64.EFI;
+     partition. Both runs attach no other disk (no fat:rw ESP), and the kernel the runner built for
+     them, recorded in run.json, is byte-identical to the installed BOOTX64.EFI: a deterministic rebuild,
+     not a hash taken from the booted machine;
   5. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
      the blank disk unchanged.
 Exits 1 on the first failed oracle.
@@ -163,13 +166,20 @@ if __name__ == '__main__':
     log = source_boot(SMALL)
     need(log, 'install: refused or failed: the disk is too small', 'r=0')
     unchanged(SMALL, before)
+    blank(SMALL, '256M')
+    with open(os.path.join(ROOT, SMALL), 'r+b') as f:
+        f.write(b'not a disk label: data in LBA 0'.ljust(510, b'Z') + bytes(2))
+    before = sha(SMALL)
+    log = source_boot(SMALL)
+    need(log, 'nvme: blank disk kept for the installer', 'install: refused or failed: LBA 0 is not all zero', 'r=0')
+    unchanged(SMALL, before)
 
     k1 = persist('gen1')
     k2 = persist('gen2', read_first='gen1')
     for k in (k1, k2):
         if k != efi_sha:
-            raise SystemExit(f'booted kernel {k} is not the installed {efi_sha}')
-    print(f'ok   both installed boots ran the installed BOOTX64.EFI {efi_sha}')
+            raise SystemExit(f'kernel built for the run {k} is not the installed {efi_sha}')
+    print(f'ok   both installed-only runs: rebuilt kernel equals the installed BOOTX64.EFI {efi_sha}')
     shutil.rmtree(data, ignore_errors=True)
     subprocess.run(CHECK + ['check', DISK, efi, img, data], check=True)
     with open(os.path.join(data, 'P7Persist.TXT'), 'rb') as f:

@@ -7,7 +7,7 @@ The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInsta
 ## Scope and safety
 
 * The installer writes only through the NVMe driver, and the driver admits only QEMU's own NVMe model (1b36:0010) in a kernel built with `KERNEL_NVME=qemu` (decision I43). The installer also requires the Identify model string `QEMU NVMe Ctrl` and 512-byte blocks. A default build has no controller, and its `NVMeInstall` returns FALSE without a write.
-* It writes only a **blank** disk: one whose LBA 0 has no 0xAA55 signature (`klib::gpt::Error::NoMbr`). A disk with any MBR or GPT, valid or not, is never written. A disk whose GPT has a RedSea partition is mounted as drive C instead, as before.
+* It writes only a **blank** disk: one whose LBA 0 is all zero, so it has neither the 0xAA55 signature (`klib::gpt::Error::NoMbr`) nor anything else, such as the start of another file system or a key header. An interrupted install never writes LBA 0, so its disk stays blank; any disk with something in LBA 0 is never written. A disk whose GPT has a RedSea partition is mounted as drive C instead, as before.
 * One attempt per boot: the first call ends the blank state whatever its outcome.
 * All testing uses image files under `target/install/`. Host disks, physical partitions and the host EFI partition are never touched; `check_install.py` refuses any path outside `target/`.
 
@@ -38,7 +38,7 @@ The boot drive stays the RAM disk B loaded from the ESP's `TEMPLEOS.IMG`; writes
 
 `NVMeInstall()` (declared in `patches/Kernel/KernelUEFI.HH`, implemented in `kernel/src/install.rs`) runs on core 0 under the disk lock with interrupts off, so no file function changes drive B while it is copied. In order:
 
-1. Checks: an admitted, online, blank, 512-byte QEMU NVMe disk; a disk large enough; `\EFI\BOOT\BOOTX64.EFI`, which `boot` loads from the boot volume before `ExitBootServices` in a `KERNEL_NVME=qemu` build; the files fit the ESP. A failed check writes nothing.
+1. Checks: an admitted, online, 512-byte QEMU NVMe disk whose LBA 0 reads back all zero; a disk large enough; `\EFI\BOOT\BOOTX64.EFI`, which `boot` loads from the boot volume before `ExitBootServices` in a `KERNEL_NVME=qemu` build; the files fit the ESP. A failed check writes nothing.
 2. The ESP's used sectors (metadata, directories and files), then the data partition's boot block, bitmap and root directory, in 64 KiB commands; then a flush.
 3. The backup array and header, the primary array and header, a flush.
 4. The protective MBR, a flush.
@@ -59,8 +59,8 @@ OVMF boots `\EFI\BOOT\BOOTX64.EFI` from the NVMe ESP (removable-media path) when
 |---|---|
 | Interrupted install (fault build, blank 256 MiB disk) | Both GPT copies written and flushed, the MBR not; `NVMeInstall` returns FALSE; the host sees a disk without MBR signature |
 | Recovery (normal build, same disk) | The kernel finds the disk blank again, installs, returns TRUE; `check_install.py check` passes: GPT copies valid and equal, the two partition types, FAT32 geometry, `BOOTX64.EFI` byte-identical to the boot volume's, `TEMPLEOS.IMG` the same size, RedSea boot block at the data partition's offset. The image is kept as `last-good.img` |
-| Refusals | A second install onto the installed disk (drive C mounted) and an install onto a blank 128 MiB disk return FALSE; both images keep their SHA-256. A default build refuses the controller and returns FALSE; the blank image keeps its SHA-256 |
-| Installed boot, twice | q35 without i8042, NVMe with `bootindex=0`, no ESP of the run, USB keyboard and mouse; every key arrives through the USB keyboard. The first boot writes `C:/P7Persist.TXT` = `gen1`, the second reads `gen1` and writes `gen2`. The kernel that ran is the installed `BOOTX64.EFI` (hash in `run.json`) |
+| Refusals | A second install onto the installed disk (drive C mounted), an install onto a blank 128 MiB disk and an install onto a 256 MiB disk whose LBA 0 holds other data without the MBR signature return FALSE; both images keep their SHA-256. A default build refuses the controller and returns FALSE; the blank image keeps its SHA-256 |
+| Installed boot, twice | q35 without i8042, NVMe with `bootindex=0`, no ESP of the run, USB keyboard and mouse; every key arrives through the USB keyboard. The first boot writes `C:/P7Persist.TXT` = `gen1`, the second reads `gen1` and writes `gen2`. Neither run attaches another disk (no `fat:rw` ESP in the recorded QEMU arguments), and the kernel the runner built for the run, recorded in `run.json`, is byte-identical to the installed `BOOTX64.EFI`. That shows a deterministic rebuild equals the installed file; it is not a hash taken from the booted machine. |
 | Persistence on the host | `check_install.py` extracts the data partition: `P7Persist.TXT` holds `gen2` |
 
 Evidence of the accepted run is under "Evidence" below.
@@ -75,18 +75,19 @@ Evidence of the accepted run is under "Evidence" below.
 
 ## Evidence
 
-`py -I tools/scripts/test_install.py` passed on 2026-12-09 under `-accel whpx`, QEMU 11.1.0 with its bundled OVMF, on this branch's working tree (recorded per run in `source.diff`). Run directories under `target/runs/`, in order:
+`py -I tools/scripts/test_install.py` passed on 2026-12-10 under `-accel whpx`, QEMU 11.1.0 with its bundled OVMF, on this branch's working tree after the LBA 0 rule (recorded per run in `source.diff`). Run directories under `target/runs/`, in order:
 
 | Run | Step | Result |
 |---|---|---|
-| `20261209-215652-4036-0` | Fault build (`KERNEL_INSTALL_FAULT=stop`, kernel `c9cabd19…`), blank 256 MiB disk | Partitions and both GPT copies written and flushed, stopped before the MBR, `r=0`. Host: `blank primary_gpt=True backup_gpt=True`; image `c4393a62…` |
-| `20261209-215714-4036-0` | Normal build (kernel `eeb6e925…`), the interrupted disk | `nvme: no drives: Gpt(NoMbr)`, blank again, `install: done`, `r=1`; image `84a0fade…` |
-| (host) | `check_install.py check` | GPT parts `c12a7328-…` 2048–264191 and `e124aedc-…` 264192–524254, copies equal; `BOOTX64.EFI` 2,394,624 bytes `eeb6e925…`, 0 blocks differ; `TEMPLEOS.IMG` 55,625,728 bytes `5830e954…`, 0 blocks differ from the boot volume's; RedSea at 264192, 260,063 sectors, root 264257, bitmap 64 |
-| `20261209-215736-4036-0` | Install onto the installed disk | `nvme: 1 of 2 partitions mounted`, refused, `r=0`, image still `84a0fade…` |
-| `20261209-215755-4036-0` | Install onto a blank 128 MiB disk | `the disk is too small`, `r=0`, image unchanged |
-| `20261209-215814-4036-0` | Installed boot 1: q35, `i8042=off`, NVMe `bootindex=0`, xHCI with keyboard and mouse, no run ESP | `keyboard: no PS/2 controller`, `usb: hid Keyboard`, drive C mounted, typed `FileWrite` of `gen1`, `persist=gen1` |
-| `20261209-215844-4036-0` | Installed boot 2, same set-up | `persist=gen1` read first, then `persist=gen2`; QEMU exit 0 through `Reboot` |
-| (host) | Both installed boots' `run.json` `kernel_sha256` | `eeb6e925…`, the installed `BOOTX64.EFI`; `check_install.py` extracts `P7Persist.TXT` = `gen2` |
-| `20261209-215925-4036-0` | Default build (no `KERNEL_NVME`), blank 256 MiB disk | `nvme: refused, firmware quiescence unproven`, `r=0`, image unchanged |
+| `20261210-000533-21712-0` | Fault build (`KERNEL_INSTALL_FAULT=stop`, kernel `dd4b0ac8…`), blank 256 MiB disk | Partitions and both GPT copies written and flushed, stopped before the MBR, `r=0`. Host: `blank primary_gpt=True backup_gpt=True`; image `b3378b60…` |
+| `20261210-000555-21712-0` | Normal build (kernel `f72870b3…`), the interrupted disk | `nvme: no drives: Gpt(NoMbr)`, LBA 0 still all zero, `install: done`, `r=1`; image `7c19c5f0…` |
+| (host) | `check_install.py check` | GPT parts `c12a7328-…` 2048–264191 and `e124aedc-…` 264192–524254, copies equal; `BOOTX64.EFI` 2,501,632 bytes `f72870b3…`, 0 blocks differ; `TEMPLEOS.IMG` 55,625,728 bytes `5830e954…`, 0 blocks differ from the boot volume's; RedSea at 264192, 260,063 sectors, root 264257, bitmap 64 |
+| `20261210-000619-21712-0` | Install onto the installed disk | `nvme: 1 of 2 partitions mounted`, refused, `r=0`, image still `7c19c5f0…` |
+| `20261210-000639-21712-0` | Install onto a blank 128 MiB disk | `the disk is too small`, `r=0`, image unchanged (`254bcc3f…`) |
+| `20261210-000659-21712-0` | Install onto a 256 MiB disk with data in LBA 0 and no MBR signature | `nvme: blank disk kept for the installer`, then `LBA 0 is not all zero`, `r=0`, image unchanged (`2aa31769…`) |
+| `20261210-000719-21712-0` | Installed boot 1: q35, `i8042=off`, NVMe `bootindex=0`, xHCI with keyboard and mouse, no `fat:rw` ESP | `keyboard: no PS/2 controller`, `usb: hid Keyboard`, drive C mounted, typed `FileWrite` of `gen1`, `persist=gen1`; QEMU exit 0 through `Reboot` |
+| `20261210-000751-21712-0` | Installed boot 2, same set-up | `persist=gen1` read first, then `persist=gen2`; QEMU exit 0 |
+| (host) | Both installed-only runs | No other disk attached; the kernel the runner built for them (`run.json` `kernel_sha256` `f72870b3…`) equals the installed `BOOTX64.EFI`, a deterministic rebuild rather than a hash of the booted machine. `check_install.py` extracts `P7Persist.TXT` = `gen2` |
+| `20261210-000833-21712-0` | Default build (no `KERNEL_NVME`), blank 256 MiB disk | `nvme: refused, firmware quiescence unproven`, `r=0`, image unchanged (`a6d72ac7…`) |
 
 The first attempt found one defect, now fixed: on q35 OVMF places the NVMe and xHCI 64-bit BARs in the same 2 MiB leaf above the identity map (NVMe at `0xC000004000`), and `paging::map_high` accepted only one high region, so the USB controller was not attached (`usb: attach failed Mmio(...)`) and no key arrived. `map_high` now admits further regions in the same gigabyte (see P7-DMA-Integration.md, "High BARs").
