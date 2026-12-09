@@ -43,7 +43,6 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 | #163 | HeapLog misses `klib`-internal allocations |
 | #170 | `PassTrace` prints no compiler pass listing (TimeIns) |
 | #171 | `LIST` prints `$LK` markup instead of the tag text (AsmAndC2) |
-| #172 | `ExePutS`, `ExePrint` and `ExeFile` throw `'Compiler'` where 5.03 catches it and returns 0 (`Compiler/CMain.HC:589-601`) |
 | #173 | Grown task stacks take the next heap bucket, about twice 5.03's backing memory (I37) |
 | #174 | Owned Rust values held across HolyC calls that can throw leak on a throw (I13-BND1, `ExePrint2`, `In`, `puts`, the parser map) |
 | #175 | Compile-error wording for zero-count and `[]` array initialisers (F4a to F4c) |

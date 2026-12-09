@@ -274,6 +274,26 @@ pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
     hc::exe("/ExePutS.HC", text, false).map_err(|e| error_ch(&e))
 }
 
+/// `ExePutS` (`Compiler/CMain.HC:571`): compiles and runs `text` inside a try. A
+/// `'Compiler'` or `'Break'`, thrown or returned, gives 0 (`:590-594`); any other
+/// exception comes back for the caller to throw once it has dropped its buffers.
+pub fn exe_catch(text: &[u8], just_load: bool) -> Result<i64, u64> {
+    let mut r = Ok(0);
+    if tried(|| r = hc::exe("/ExePutS.HC", text, just_load).map_err(|e| error_ch(&e))) {
+        // SAFETY: `Fs` is the running task; `tried` left the exception in `except_ch`.
+        r = Err(unsafe { (*cpu::fs()).except_ch } as u64);
+    }
+    match r {
+        Err(ch)
+            if ch == u64::from_le_bytes(*b"Compiler")
+                || ch == u64::from_le_bytes(*b"Break\0\0\0") =>
+        {
+            Ok(0)
+        }
+        r => r,
+    }
+}
+
 /// The exception a compilation that failed with `e` ends in: the one its output threw,
 /// or `'Compiler'` after printing the error.
 pub fn error_ch(e: &holyc::prs::Error) -> u64 {
