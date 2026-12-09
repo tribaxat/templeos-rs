@@ -264,6 +264,8 @@ class Readiness(unittest.TestCase):
         self.assertFalse(run_kernel.ready_for_keys(prompt * 2, ('prompt', 2)))
         self.assertFalse(run_kernel.ready_for_keys('prompt prompt Adam serves', ('prompt', 2)))
         self.assertTrue(run_kernel.ready_for_keys(prompt * 2 + 'Adam serves\n', ('prompt', 2)))
+        ad5 = '\n@TOS-EVENT\t1\tready\tad5\n'
+        self.assertTrue(run_kernel.ready_for_keys(ad5, ('ad5', 1)))   # no StartOS.HC, no "Adam serves"
 
     def test_bad_or_limited_protocol_never_falls_back_to_text(self):
         prompt = '\n@TOS-EVENT\t1\tready\tprompt\n'

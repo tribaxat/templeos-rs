@@ -88,8 +88,9 @@ def readiness(text, stage):
 
 def ready_for_keys(text, ready):
     # #184: the terminals prompt inside StartUpTasks (HomeSys.HC), which then moves the focus to the first one;
-    # typing waits until Adam has left StartOS.HC, so no later focus change splits the keys between terminals.
-    return readiness(text, ready[0])[0] >= ready[1] and '\nAdam serves' in text
+    # typing at terminal prompts waits until Adam has left StartOS.HC, so no later focus change splits the keys.
+    # Other stages (AD5 runs no StartOS.HC) have no such window.
+    return readiness(text, ready[0])[0] >= ready[1] and (ready[0] != 'prompt' or '\nAdam serves' in text)
 
 
 def new_ready(p, log, stage, before, end):
@@ -318,7 +319,7 @@ def replay_inputs(replay, abs_dir, manifest):
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
-    ready[1] times and the line "Adam serves" (StartOS.HC has finished); in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
+    ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
     the new terminal's prompt, and byte 0x01 waits two seconds.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
