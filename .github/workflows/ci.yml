@@ -22,6 +22,8 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      # klib/tests/dsk.rs runs the Python tools through the Windows launcher's name.
+      - run: sudo ln -s "$(command -v python3)" /usr/local/bin/py
       - run: rustup target add x86_64-unknown-uefi
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --all --check
