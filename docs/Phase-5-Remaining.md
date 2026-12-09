@@ -10,7 +10,7 @@ The closing evidence is the full suite on clean main `01ac06b`, which carries th
 - Chunk 0 was then run again alone on the same tree and settings, as run `20261209-164652-15296-0`, 15:46 to 15:49 UTC. The coordinator accepted that boot in place of the failed one.
 
 Together, 171 of 171 entries ran or were skipped on one core:
-- 165 ran, BattleLines, XCaliber and Titanium among them.
+- 165 ran, BattleLines, XCaliber and Titanium among them. Since decision I53 (2026-12-09) the suite runners skip BattleLines' body, so later runs report it as `skipped: #177`.
 - 6 were skipped on one core: MPRadix, LoadTest, MPPrint, Lock, Interrupts and CPURep.
 - No entry stalled, faulted or panicked.
 
@@ -46,6 +46,6 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 | #174 | Owned Rust values held across HolyC calls that can throw leak on a throw (I13-BND1, `ExePrint2`, `In`, `puts`, the parser map) |
 | #175 | Compile-error wording for zero-count and `[]` array initialisers (F4a to F4c) |
 | #176 | `LIST` rescans the file per line; `test_kernel_suite.py` loses `result.md` on a boot failure; `PCIRep`'s bus count |
-| #177 | The rest of the BattleLines stall after the I44 fix: 1 in 56 fresh boots on the port, 0 in 45 on 5.03; cause unresolved |
+| #177 | The rest of the BattleLines stall after the I44 fix: 1 in 56 fresh boots on the port, 0 in 45 on 5.03; cause unresolved. After PR191 it stalled suite chunk 0 in 4 of 4 fresh boots, and since decision I53 the suite no longer runs BattleLines' body |
 | #179 | XCaliber's pop-up check; fixed by a 5-second wait in both runners (PR #182) |
 | #184 | The suite runner's typed `#include` of a chunk can arrive garbled and throw `Compiler` before the first test |

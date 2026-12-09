@@ -25,7 +25,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `extracted/TempleOS/`: the 651 files from the ISO, with `.Z` files expanded. Rebuild with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS`.
 - `tools/scripts/redsea_extract.py`: RedSea file system and `.Z` extractor for the ISO and for MBR disk images. The ISO is a RedSea image, so ordinary ISO tools show it as empty.
 - `tools/scripts/redsea_mkiso.py`: builds a RedSea data ISO from a directory. `tools/scripts/test_redsea.py` tests both tools.
-- `tools/scripts/tos_suite.py`: runs the original `Misc/OSTestSuite.HC` on the reference machine in parallel chunks. `tools/scripts/test_kernel_suite.py` runs the same chunks on the Rust kernel and tabulates each test.
+- `tools/scripts/tos_suite.py`: runs the original `Misc/OSTestSuite.HC` on the reference machine in parallel chunks. `tools/scripts/test_kernel_suite.py` runs the same chunks on the Rust kernel and tabulates each test; `tools/scripts/test_suite_host.py` checks its parser and `test_multicore.py`'s without a VM.
 - `tools/scripts/tos_ref.py`: the reference machine. It installs the original TempleOS into a QEMU disk image under `vm/` and runs a HolyC file there, returning its output.
 - `tools/scripts/guest_events.py`: bounded host serial event decoder, recorded by `run_kernel.py`; `tools/scripts/test_guest_events.py` tests its protocol and resource bounds without a VM.
 - `kernel/src/usb.rs` and `tools/scripts/test_usb.py`: QEMU-only xHCI enumeration, HID boot keyboards and mice, and their WHPX fixtures; see `docs/P7-USB-Runtime.md` and `docs/P7-HID-Integration.md`.

@@ -27,6 +27,10 @@ def chunks(count=6, tree=None):
     i = lines.index(b'  Sleep(100);', lines.index(b'U0 DoXCaliber()'))
     assert lines[i + 1] == b'  if(TaskValidate(task->popup_task)) {'
     lines[i] = b'  for (i=0;i<500 && !TaskValidate(task->popup_task);i++) Sleep(10);'
+    # UEFI port (#177): BattleLines' Exit; intermittently lands in the answer line, on 5.03 too, and stalls its
+    # chunk. User decision 2026-12-09: the suite keeps its TS marker but no longer runs the game.
+    i = lines.index(b'  TS("BattleLines");\tDoBattleLines;')
+    lines[i] = b'  TS("BattleLines");'
     start = lines.index(b'  ts_i=0;') + 1
     tail = lines.index(b'  task=User;')          # Prof ... TaskRep share one task: kept together
     end = next(i for i in range(tail, len(lines)) if lines[i].startswith(b'  DeathWait(&task,TRUE);')) + 1
