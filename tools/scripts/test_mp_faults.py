@@ -28,8 +28,9 @@ CASES = {
                   ['MP: mp_cnt=4', 'cmp_pause: done in HoldA', 'cancel: a waited 1 gone 1',
                    'cmp_pause: done in HoldB', 'cancel: b waited 1 gone 1', 'cancel: core0 5',
                    'cancel: core1 104 core2 205', 'halted']),
+    # The fenced AP logs its park on its own core, before or after Adam's line.
     'ap_slow': ('-smp 2', OK_HC,
-                ['Seth task did not start (fenced=true, parked); mp_cnt=1', 'MP: CPU 1 parks',
+                ['Seth task did not start (fenced=true, parked); mp_cnt=1',
                  'MP: mp_cnt=1', 'faults: ok', 'halted']),
     'ap_stuck': ('-smp 2', OK_HC,
                  ['MP: CPU 1 parks', 'Seth task did not start (fenced=false, parked); mp_cnt=1',
@@ -50,6 +51,8 @@ def check(name, log, steps):
         pos = at + len(step)
     if name != 'ap_noack' and 'Panic' in log:
         raise SystemExit(f'FAILED [{name}]: panic')
+    if name == 'ap_slow' and 'MP: CPU 1 parks' not in log:
+        raise SystemExit(f'FAILED [{name}]: the fenced AP did not park')
     if name == 'ap_slow' and 'Seth Task CPU01' in log[log.find('fenced='):]:
         raise SystemExit(f'FAILED [{name}]: the fenced AP ran its Seth task')
 
