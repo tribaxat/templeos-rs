@@ -1357,6 +1357,8 @@ pub fn throw(ch: u64) -> ! {
             mem::free(e.cast());
         }
     }
+    // `Raw(ON)` first, as the original does (`KExcept.HC:104-106`).
+    crate::api::Raw(true);
     put_except(false);
     panic("Unhandled Exception", 0)
 }
@@ -1367,13 +1369,27 @@ pub fn put_except(catch_it: bool) {
     let task = cpu::fs();
     // SAFETY: `Fs` is the running task.
     let (ch, callers) = unsafe { (((*task).except_ch).to_le_bytes(), (*task).except_callers) };
-    let mut text = alloc::string::String::from("Except:");
-    text.extend(ch.iter().take_while(|&&c| c != 0).map(|&c| c as char));
-    for caller in &callers[..6] {
-        text += &alloc::format!(":{:X}", *caller as usize);
+    // A stack buffer and a direct `PutS`: nothing owned or allocated on the way to an
+    // unhandled throw's report, which an unhandled `'OutMem'` reaches too.
+    let mut buf = [0u8; 128];
+    let mut n = 0;
+    let mut push = |c: u8| {
+        if n < buf.len() - 1 {
+            buf[n] = c;
+            n += 1;
+        }
+    };
+    b"Except:".iter().for_each(|&c| push(c));
+    ch.iter().take_while(|&&c| c != 0).for_each(|&c| push(c));
+    for &caller in &callers[..6] {
+        push(b':');
+        let v = caller as u64;
+        for i in (0..(64 - v.leading_zeros()).div_ceil(4).max(1)).rev() {
+            push(b"0123456789ABCDEF"[(v >> (4 * i)) as usize & 15]);
+        }
     }
-    text.push('\n');
-    crate::api::out(text);
+    push(b'\n');
+    crate::api::PutS(buf.as_mut_ptr());
     // SAFETY: as above.
     unsafe { (*task).catch_except = catch_it as i8 };
 }

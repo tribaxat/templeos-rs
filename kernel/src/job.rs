@@ -23,7 +23,9 @@ pub fn tried<F: FnMut()>(mut f: F) -> bool {
 /// Runs `f` on `v`, which the caller gives up. A throw inside `f` drops `v` and is then
 /// thrown on, so an owned value can cross a call into HolyC code without leaking.
 /// shortcut: the try frame's own allocation runs the HeapLog hook before the try is set,
-/// so a throw there still leaks `v`; upgrade if a hook that throws becomes more than a test.
+/// so a throw there still leaks `v`, and `sys_untry`'s `mem::free` runs the HeapLog free
+/// hook after the frame is unlinked, so a throw there leaks `v` and `r`; upgrade if a hook
+/// that throws becomes more than a test.
 pub fn holding<T, R>(mut v: T, f: impl FnOnce(&mut T) -> R) -> R {
     if !task::started() {
         return f(&mut v);

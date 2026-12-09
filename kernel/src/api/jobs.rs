@@ -114,8 +114,10 @@ pub fn AdamLog(fmt: *mut u8, argc: i64, argv: *const i64) {
 }
 
 pub fn AdamErr(fmt: *mut u8, argc: i64, argv: *const i64) {
+    // `format` first: it can throw `'StrPrint'`.
+    let msg = format(fmt, argc, argv);
     let mut text = super::strs::define_text(b"ST_ERR_ST").unwrap_or_default();
-    text.extend(format(fmt, argc, argv));
+    text.extend(msg);
     adam_put(text)
 }
 
@@ -347,7 +349,7 @@ pub fn cmd_line_pmt() -> Vec<u8> {
             Print(fmt.as_ptr().cast_mut(), args.len() as i64, args.as_ptr());
             (*fs).new_answer = 0;
         }
-        super::strs::puts(&super::dir_cur());
+        super::strs::puts_vec(super::dir_cur());
         super::strs::puts(b">");
         lbts(&raw mut (*fs).task_flags, TASKf_CMD_LINE_PMT);
         // On the desktop the prompt is in a document; tests wait for this line instead.

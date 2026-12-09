@@ -26,7 +26,8 @@ try ExePutS("throw('EcFoo');"); catch {ec_o=Fs->except_ch; Fs->catch_except=TRUE
 try ExePutS2("I64 ( ;"); catch {ec_2=Fs->except_ch; Fs->catch_except=TRUE;}
 "execatch:%d %d %d %d %d %d %c %c\n",ec_f,ec_m,ec_p,ec_b,ec_r,ec_q,ec_o,ec_2;
 //A HeapLog hook that throws inside a kernel string function reaches the caller once the
-//kernel has dropped its own buffer (#174). The count is the port's: the first allocation
+//kernel has dropped its own buffer (#174). This covers the throw route of the allocation
+//hook, not the free hook's. The count is the port's: the first allocation
 //after arming is the kernel's try frame around MStrPrint's MAlloc, the second the string.
 I64 hl_n=0,hl_c=0;
 U0 HlThrow(U8 *a)

@@ -672,7 +672,7 @@ fn dbg2() {
             // fault entry, so the line is left out.
             if addr_ok(rip, 32) {
                 if super::IsRaw() {
-                    puts(&ui(rip, 64, false).0);
+                    puts_vec(ui(rip, 64, false).0);
                 } else {
                     unasm(rip, 1, 64, false);
                 }
@@ -792,11 +792,11 @@ pub fn fault2(fault_num: i64, err: i64) {
     let was_in_dbg = DbgMode(true);
     // SAFETY: as above.
     let (rip, rsp) = unsafe { ((*fs).rip, (*fs).rsp) };
-    puts(&fmt(c"RIP:%08X", &[rip]));
-    puts(&fmt(c":%pRSP:%08X\n", &[rip, rsp]));
+    puts_vec(fmt(c"RIP:%08X", &[rip]));
+    puts_vec(fmt(c":%pRSP:%08X\n", &[rip, rsp]));
     if fault_num == I_PAGE_FAULT {
         let a = x86_64::registers::control::Cr2::read_raw() as i64;
-        puts(&fmt(c"Fault Addr:%08X:%p\n", &[a, a]));
+        puts_vec(fmt(c"Fault Addr:%08X:%p\n", &[a, a]));
     }
     fault3(fault_num);
     DbgMode(was_in_dbg);
