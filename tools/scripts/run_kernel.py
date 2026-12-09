@@ -65,16 +65,30 @@ def read_log(log):
         return f.read().decode('latin-1')
 
 
-def ready_for_keys(text, ready):
-    """Prefer validated stage counts once a protocol marker appears; legacy logs keep text matching."""
+def ready_count(text, stage):
+    """Validated `ready` events of `stage` once a protocol marker appears, else text matches (legacy logs);
+    -1 when the protocol part is malformed, oversized or over budget, so readiness fails closed."""
     marker = guest_events.PREFIX
     if not (text.startswith(marker) or '\n' + marker in text):
-        return text.count(ready[0]) >= ready[1]
+        return text.count(stage)
     decoder = guest_events.Decoder()
     events = decoder.feed(text[:guest_events.MAX_SERIAL_BYTES].encode('latin-1'))
     if decoder.limit or decoder.malformed_lines or decoder.oversized_lines:
-        return False
-    return sum(e['kind'] == 'ready' and e['stage'] == ready[0] for e in events) >= ready[1]
+        return -1
+    return sum(e['kind'] == 'ready' and e['stage'] == stage for e in events)
+
+
+def ready_for_keys(text, ready):
+    return ready_count(text, ready[0]) >= ready[1]
+
+
+def new_ready(p, log, stage, before, end):
+    """Waits until the log holds more `stage` readiness than `before`; False when QEMU ends or time runs out."""
+    while ready_count(read_log(log), stage) <= before:
+        if p.poll() is not None or time.monotonic() >= end:
+            return False
+        time.sleep(0.2)
+    return True
 
 
 def sha256(path):
@@ -284,7 +298,8 @@ def replay_inputs(replay, abs_dir, manifest):
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
-    ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T> and byte 0x01 waits two seconds.
+    ready[1] times; in `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0],
+    the new terminal's prompt, and byte 0x01 waits two seconds.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
@@ -366,11 +381,18 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     if key == '\x01':
                         time.sleep(2)
                         continue
+                    before = ready_count(read_log(log), ready[0]) if key == '\x14' else 0
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
                     p.stdin.write(f'sendkey {name}\n')
                     p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms
-                typed = None
+                    # #184: keys typed before a new terminal prompts can be lost or garbled, so the rest
+                    # waits for its readiness; when none comes, nothing more is typed and keys_typed is false.
+                    if key == '\x14' and not new_ready(p, log, ready[0], before, end):
+                        typed = ''
+                        break
+                else:
+                    typed = None
         timed_out = p.poll() is None
         if timed_out:
             if shot:

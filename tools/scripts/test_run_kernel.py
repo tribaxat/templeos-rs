@@ -254,12 +254,12 @@ class SerialEvidence(Fixture):
     """Actual run()/manifest path with disposable replay inputs and no executable VM."""
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
 
-    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0):
+    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None):
         rec = self.recorded()
         old = self.manifest('rec')
         old['timeout'] = 0  # The timeout fixture never sleeps or enters the live loop.
         if mode == 'keys':
-            old.update(timeout=1, keys='x')
+            old.update(timeout=1, keys=keys)
         with open(os.path.join(rec, 'run.json'), 'w') as f:
             json.dump(old, f)
         owner = self
@@ -273,6 +273,9 @@ class SerialEvidence(Fixture):
                     put(os.path.join(cwd, log), data)
                 self.returncode = None if mode in ('timeout', 'control-error') else exit_code
                 self.stdin = io.StringIO()
+                if on_key:   # the guest's answer to a typed key, appended to the serial log
+                    write = self.stdin.write
+                    self.stdin.write = lambda s: (on_key(os.path.join(cwd, log), s), write(s))[1]
                 if mode == 'control-error':
                     self.stdin.write = mock.Mock(side_effect=BrokenPipeError('fixture monitor failed'))
                 self.killed = False
@@ -325,6 +328,22 @@ class SerialEvidence(Fixture):
                 self.run_record(data, mode='keys')
                 self.assertEqual(self.record['result']['keys_typed'], expected)
                 self.assertEqual(self.process.stdin.getvalue(), 'sendkey x\n' if expected else '')
+                shutil.rmtree(self.runs)
+
+    def test_keys_after_ctrl_alt_t_wait_for_the_new_terminal_prompt(self):
+        # #184: the rest of the keys go to the new terminal only after its own prompt.
+        prompt = b'\n@TOS-EVENT\t1\tready\tprompt\r\n'
+
+        def answer(log, line):
+            if line == 'sendkey ctrl-alt-t\n':
+                with open(log, 'ab') as f:
+                    f.write(prompt)
+        for on_key, sent, typed in ((answer, 'sendkey ctrl-alt-t\nsendkey x\n', True),
+                                    (None, 'sendkey ctrl-alt-t\n', False)):
+            with self.subTest(answered=bool(on_key)), mock.patch.object(run_kernel.time, 'sleep'):
+                self.run_record(prompt * 2, mode='keys', keys='\x14x', on_key=on_key)
+                self.assertEqual(self.process.stdin.getvalue(), sent)
+                self.assertEqual(self.record['result']['keys_typed'], typed)
                 shutil.rmtree(self.runs)
 
     def test_valid_fragmented_events_recorded_once_without_changing_raw_result(self):
