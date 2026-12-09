@@ -247,6 +247,26 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
+const FAULTS: [&str; 5] = ["timeout", "frozen", "cid", "status", "offline"];
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while i < a.len() && a.len() == b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    a.len() == b.len() && i == a.len()
+}
+
+// An unknown `KERNEL_NVME_FAULT` fails the build instead of injecting nothing.
+const _: () = if let Some(f) = FAULT {
+    let mut i = 0;
+    while i < FAULTS.len() && !same(f, FAULTS[i]) {
+        i += 1;
+    }
+    assert!(i < FAULTS.len(), "unknown KERNEL_NVME_FAULT");
+};
+
 /// Set once the drives are mounted; the next I/O command takes [`FAULT`].
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// Set while an injected `frozen` fault makes `wait` read a stopped clock.
@@ -561,6 +581,7 @@ impl Nvme {
     fn go_offline(&mut self) {
         if !self.offline {
             self.offline = true;
+            FREEZE.store(false, Ordering::Relaxed);
             if self.dev.disable_master().is_err() {
                 let _ = self.dev.disable();
             }

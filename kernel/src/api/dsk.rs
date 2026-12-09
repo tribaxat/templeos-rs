@@ -52,9 +52,10 @@ pub fn BlkWrite(dv: *mut CDrv, buf: *mut u8, blk: i64, cnt: i64) -> bool {
 }
 
 pub fn BlkDevDel(bd: *mut CBlkDev) {
-    d(|c| unsafe { dsk::blk_dev_del(c, bd) });
-    // After the delete succeeded: a failed one throws above and leaves the device served.
+    let r = without_interrupts(|| unsafe { dsk::blk_dev_del(&cx(), bd) });
+    // Even after a failure: `blk_dev_del` deletes the drives and bounds before it can fail.
     crate::nvme::forget(bd);
+    t(r);
 }
 
 pub fn BlkDevNextFreeSlot(first_drv_let: u8, r#type: i64) -> *mut CBlkDev {
