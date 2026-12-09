@@ -135,7 +135,7 @@ Each phase ends with something that can be run and checked. The task-level break
 | 3 | Kernel bring-up (done) | UEFI boot, framebuffer console, serial log, memory map, page tables, heaps, IDT, LAPIC timer, tasks, hash tables, strings and `Print` formats, exceptions, PS/2 keyboard | Boots in QEMU/OVMF to a Rust prompt; unit tests pass |
 | 4 | **TempleOS on UEFI** (done) | Compiler inside the kernel; assembler for `asm{}` blocks (Adam's `Gr/GrAsm.HC` and `Gr/GrTextBase.HC` need it at boot); RedSea image loaded from the EFI partition into a RAM disk; `.Z` support; PS/2 input; display path of 5.5; patches of 5.6 | `StartOS.HC` compiles Adam and the original desktop appears in QEMU with no BIOS |
 | 5 | Tools (done) | Unassembler, debugger, line tables, `Cmp` as a compile check (I30) | `Demo/Asm/*` run; every `OSTestSuite` test runs to its end on one core, Titanium aside (I31) |
-| 6 | Multicore | Core start-up from MADT, Seth tasks, job queue | `Demo/MultiCore/*` run |
+| 6 | Multicore (done) | Core start-up from MADT, Seth tasks, job queue | `Demo/MultiCore/*` run |
 | 7 | Modern drivers | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, UEFI installer | Installs to and boots from an NVMe disk with USB input in QEMU |
 | 8 | Real hardware | Test on at least three physical machines | Boots, input and disk work, test suite passes |
 | 9 | Modern application foundation | Application SDK/ABI, protected processes, executable loading, durable workspaces | A separately built application runs, faults safely, installs and survives reboot |

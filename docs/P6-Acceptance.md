@@ -1,137 +1,59 @@
 # P6 multicore acceptance
 
-This is the inventory and oracle contract for [#21](https://github.com/AMisljenovic/templeos-rs/issues/21). Multicore acceptance runs, measured values and screen comparisons remain pending.
+This is the acceptance record of phase 6 ([#21](https://github.com/AMisljenovic/templeos-rs/issues/21)). The phase's done-when, "`Demo/MultiCore/*` run", is met. Every program of `Demo/MultiCore` runs on the Rust kernel at 1, 2 and 4 cores. Its output matches the original's at each count once timing-dependent values are removed. The suite runs every entry at each count.
 
-## Current state
+## What runs and how it is compared
 
-Gate: #19 is merged with VM validation pending; [#20](https://github.com/AMisljenovic/templeos-rs/issues/20) is open.
+[test_multicore.py](../tools/scripts/test_multicore.py) runs [test_multicore.HC](../tools/scripts/test_multicore.HC) on the reference machine and on the kernel's desktop, both with `-accel whpx -smp <n>`. The driver runs each demo in a terminal of its own, as `Misc/OSTestSuite.HC` does, and prints the terminal's document between `mc: begin` and `mc: end` markers. The script then compares the two machines' documents.
 
-The [AP startup contract](P6-AP-Startup.md), [I40](RustPort-Plan.md#10-decisions) and [decision 14](../CLAUDE.md#decisions-already-made) distinguish checked-in hardware from usable HolyC CPUs. APs stay parked; `mp_cnt` stays 1 and `RLf_MP` is clear. Every `mp_cnt>1` guard therefore skips even at `-smp 2/4` until #20 supplies Seth/idle tasks, jobs and interrupts. The checked-in count appears only in serial `MP: running=N` and `hwmp.*` evidence. MADT enumeration alone proves neither check-in nor scheduling.
-
-[test_kernel_ref.py](../tools/scripts/test_kernel_ref.py) requires the same `-smp` on original and port. Its current `mp.count=1` exception permits the parked boundary, while `hwmp.*` must still match. #20 must reconcile that exception when publishing usable cores. A successful startup comparison alone cannot pass multicore acceptance.
-
-Original citations refer to the read-only tree `C:/Projects/TempleOS/extracted/TempleOS`, with LF-delimited line numbers including control bytes. The source manifest below pins those files. Phase 6 completion follows the [Implementation Plan](Implementation-Plan.md) and [jobs design](P6-Jobs-Design.md).
-
-## Verified candidate inventory
-
-All eight files in `Demo/MultiCore` have suite entries. The six `mp_cnt>1` guards are IDs 29–33 and 162: five demos and `CPURep(TRUE)`. Their union is nine candidates. Reuse [#13's 171-entry inventory](G8-Baseline-Preparation.md) and [suite baseline](OSTestSuite-Reference.md). `RadixDort` (ID 25, `Demo/RadixSort`) is a different program.
-
-Each fixture needs original/port records at 1/2/4 CPUs: 54 individual records or 27 paired comparisons. Six one-CPU pairs should be guarded skips, leaving 21 potentially exercised pairs. Missing Bible input or an unwritable drive is a coverage gap. All these multicore acceptance records remain unrun. The regression entries below are additional coverage, outside this nine-candidate arithmetic.
-
-| Fixture ID | Suite ID; chunk; suite source | Original source | Exact suite input and guards | CPU use at 2/4 configured CPUs |
-|---|---|---|---|---|
-| P6A-ADD | 26; 0; `Misc/OSTestSuite.HC:748-756`, `:1555` | `Demo/MultiCore/MPAdd.HC:1-85` | `DoMPAdd` loads `::/Demo/MultiCore/MPAdd` in a user task, waits 750 ms, sends Space, waits 750 ms, sends Space, then closes with `DeathWait`. No CPU guard. | Compares one worker with `mp_cnt` workers for each of five N values. Also runs on one CPU. |
-| P6A-PRIMES | 27; 1; `Misc/OSTestSuite.HC:1556` | `Demo/MultiCore/Primes.HC:1-75` | `TSFile("::/Demo/MultiCore/Primes")`; no input, no CPU guard. Calls `Primes(100,1)`, `(100,mp_cnt)`, `(1000000,1)`, `(1000000,mp_cnt)`. | One-worker and all-worker sieve; also runs on one CPU. |
-| P6A-PALINDROME | 28; 1; `Misc/OSTestSuite.HC:1557-1558` | `Demo/MultiCore/Palindrome.HC:1-96` | `TSFile("::/Demo/MultiCore/Palindrome")` only if `FileFind(BIBLE_FILENAME)`. Calls `Palindrome(BIBLE_FILENAME)`; the macro is `::/Misc/Bible.TXT.Z` (`Adam/DolDoc/MakeDoc.HC:35`). No CPU guard. Pin file bytes and decompressed input before comparison. | Queues one job per running CPU; also runs on one CPU when the file exists. |
-| P6A-RADIX | 29; 1; `Misc/OSTestSuite.HC:1559` | `Demo/MultiCore/MPRadix.HC:1-133` | `TSFile("::/Demo/MultiCore/MPRadix")` only if `mp_cnt>1`; no key. Generates 1,000,000 `RandI32` values. | `my_mp_cnt=1<<Bsr(mp_cnt)`, therefore 2/4 for these scenarios. One CPU: suite skip, not direct invocation. |
-| P6A-LOAD | 30; 1; `Misc/OSTestSuite.HC:1560-1561` | `Demo/MultiCore/LoadTest.HC:1-48` | `TSFileChar("::/Demo/MultiCore/LoadTest")` only if `mp_cnt>1 && DrvIsWritable(':')`; waits 750 ms then sends Space. | All three spawned workers target core 1, including in the four-CPU scenario. One CPU: suite skip. |
-| P6A-PRINT | 31; 1; `Misc/OSTestSuite.HC:1562` | `Demo/MultiCore/MPPrint.HC:1-17` | `TSFile("::/Demo/MultiCore/MPPrint")` only if `mp_cnt>1`; no key; demo sleeps 500 ms. | Queues 500 jobs round-robin over `mp_cnt`, two CPU tokens per job. One CPU: suite skip. |
-| P6A-LOCK | 32; 1; `Misc/OSTestSuite.HC:1563` | `Demo/MultiCore/Lock.HC:10-52` | `TSFile("::/Demo/MultiCore/Lock")` only if `mp_cnt>1`; no key. Runs unlocked then locked increments, `CNT=0x1000000`. | Exactly cores 0 and 1, even with four CPUs. One CPU: suite skip. |
-| P6A-INT | 33; 1; `Misc/OSTestSuite.HC:1564` | `Demo/MultiCore/Interrupts.HC:1-23` | `TSFile("::/Demo/MultiCore/Interrupts")` only if `mp_cnt>1`; no key. Installs `I_USER`/`I_USER+1`, sends on to core 1, sleeps 1000 ms, sends off. | Core 1 only; four CPUs do not broaden target coverage. One CPU: suite skip. |
-| P6A-CPUREP | 162; 5; `Misc/OSTestSuite.HC:1688-1698` | `Adam/CPURep.HC:1-72` | In the shared `Prof`…`TaskRep` task, only if `mp_cnt>1`: `XTalkWait(task,"CPURep(TRUE);Sleep(750);")`. No key at this entry. Preserve the shared-task tail. | Spawns one sampler per CPU; samples across `Sleep(2000)` and waits for all completion bits. One CPU: suite skip. |
-
-`TSFile` creates `User("#include ...;Sleep(750);")` and closes it with `DeathWait`; `TSFileChar` creates `User`, sends the include with `XTalkWait`, sleeps, sends the default `CH_SPACE` and closes (`Misc/OSTestSuite.HC:21-38`). These are guest action delays, not host watchdog bounds. An include/prompt/next-suite marker or a forced window close does not prove a worker completed. For LoadTest in particular, capture its cooperative shutdown acknowledgements before code can be unloaded (:41-45).
-
-## MP-dependent, unguarded regression entries
-
-These entries must also complete without faults, unexpected diagnostics or stalls at 2/4 usable CPUs. Preserve their existing suite inputs and compare screens with the original; rates, random graphics and profiler addresses are not equality oracles.
-
-| Entry | Suite ID; chunk | Original dependency |
+| Program | Runs at | Compared |
 |---|---|---|
-| PredatorPrey | 79; 3 | `Demo/Graphics/PredatorPrey.HC:68-70` queues trajectory jobs per CPU; suite wrapper `Misc/OSTestSuite.HC:692` and entry `:1610`. |
-| PoleZeros | 80; 3 | `Demo/Graphics/PoleZeros.HC:50-76` partitions drawing, queues and joins jobs per CPU; suite wrapper `Misc/OSTestSuite.HC:1016` and entry `:1611`. |
-| Magicpairs | 113; 4 | `Demo/MagicPairs.HC:343-367` partitions ranges and queues/joins jobs across `mp_cnt`; `Misc/OSTestSuite.HC:1644`. |
-| Prof | 154; 5 | `Adam/Opt/Utils/Profiler.HC:27-48` validates a selected CPU against `mp_cnt` and installs its profiler hook; suite default is CPU 0 (`Misc/OSTestSuite.HC:1689`). |
-| MemRep | 158; 5 | `Adam/Opt/Utils/MemRep.HC:143`, `:219` walk per-core state up to `mp_cnt`; `Misc/OSTestSuite.HC:1693`. |
-| ProfRep | 160; 5 | `Adam/Opt/Utils/Profiler.HC:57-100` reads samples and updates the selected CPU's hook; `Misc/OSTestSuite.HC:1695`. |
-| TaskRep | 170; 5 | `Adam/TaskRep.HC:24` loops to `mp_cnt`; `Misc/OSTestSuite.HC:1716`. |
+| `Lock` | 2, 4 (run directly at 1 core, it throws `MultCore` from `JobQue` on both machines, `JobQue(&MPUnlockedInc,NULL,1,0)` at `Demo/MultiCore/Lock.HC:26`) | The locked count equals `CNT*2`; the unlocked count is left out |
+| `Primes` | 1, 2, 4 | Prime counts and the listed primes for ranges 100 and 1,000,000, with one worker and with `mp_cnt` workers |
+| `MPAdd` | 1, 2, 4 | Captured at its first `PressAKey`, before `DocClear`. All ten sums (N = 10^3 to 10^7, one worker and all workers) must equal N*(N+1)/2 |
+| `Palindrome` | 1, 2, 4 | The report lines, sorted, because several cores print at once |
+| `MPRadix` | 2, 4 | Its stage lines; the random dumps are left out |
+| `MPPrint` | 2, 4 | Which application processors printed; how many jobs ran before it ends depends on timing |
+| `Interrupts` | 2, 4 | It returns. The script also requires no fault, panic, MP crash or uncaught exception in the log |
+| `LoadTest` | 2, 4 | Its prompt and its return after the key; it runs `Cmp("Compiler")` on core 1 for 10 seconds |
+| `CPURep(TRUE)` | 2, 4 | The number of cores; rates and cycle counts are left out |
 
-Keep Prof through TaskRep together in the shared task. Prof/ProfRep use a selected CPU rather than an all-core loop; MemRep and TaskRep walk the advertised cores. Validate AP heap-report pointers before exposing them, as required by the startup contract.
+Times and MPAdd's percentages are left out everywhere. The kernel's log must hold no fault, panic, `MP Crash`, `Except:` or unbound call after the driver starts.
 
-Shared multicore paths also affect desktop regressions: `Adam/WinMgr.HC:201-206`, `Adam/Gr/GrScrn.HC:76`, `Adam/ASnd.HC:117`, `:312`, `Adam/Gr/SpriteMesh.HC:752-756`, and `Adam/AMathODE.HC:74`, `:349-375`. Include desktop refresh, sound and these graphics/ODE paths in the 2/4-CPU regression review; a no-fault first screen alone does not establish continued progress.
+## Results
 
-## Oracle contract
+All runs are on WHPX, under lane 1 with the cargo lease, on 2026-12-09. Each kernel run's `source.dirty` is false. The run ids below are the `target/runs/<id>/` records; the runner keeps the last 20, so the chunk logs, `result.md` tables and screens are also kept under `target/p6accept/` of the worktree `backlog-p6-accept-run-1`. The reference runs use `vm/ref-base.img`.
 
-These are source-derived requirements, not observed results. Record deterministic verdicts separately from visual/audio review and timing diagnostics. For every exercised entry require bounded completion, correct CPU identity, continued scheduler/tick progress and no unexpected fault, panic, compile error, throw, unbound call or task/job/heap corruption. Preserve diagnostics even if the next suite marker appears.
+**Demos.** `test_multicore.py 1 2 4` at head `c2c26ca`: `same` at every count. The runs are `20261209-234929-23968-0` (1 core), `20261209-235318-23968-0` (2) and `20261209-235529-23968-0` (4). At 1 core, `Lock`, `Primes`, `MPAdd` and `Palindrome` ran. At 2 and 4 cores, all nine programs ran. An earlier run of the set at `c06f960`, before the MPAdd capture, also gave `same` at every count.
 
-### Arithmetic and data
+**Suite.** `test_kernel_suite.py` ran with `TOS_QEMU_ARGS="-accel whpx -m 1024 -smp <n>"` at each count. The marker of each test logs `mp_cnt`. A test that needs two cores counts as "skipped on one core" only when `mp_cnt` is 1, so at 2 and 4 cores those tests are shown as "ran" when their bodies ran.
 
-- MPAdd (`Demo/MultiCore/MPAdd.HC:13-82`): for N = 1,000 through 10,000,000 in powers of ten, both one-worker and all-worker `Val` must equal `N*(N+1)/2`. Capture all ten value lines before `DocClear`, and the graph before the second Space. Compare graph structure by eye; times and percentages have no speedup or pixel-equality requirement.
-- Primes (`Demo/MultiCore/Primes.HC:38-75`): compare counts and listed primes in `[max(range-100,0),range)` for ranges 100 and 1,000,000 across one/all workers and the original. Capture all four summaries, worker counts and lists. Full bitmap correctness requires an independent count/data check; the displayed suffix alone is insufficient. Timings remain diagnostic.
-- Palindrome (`Demo/MultiCore/Palindrome.HC:7-94`): pin the Bible input and its decompressed bytes. Normalization retains ASCII letters, lowercases them and adds borders. Validate reported uppercase text as a palindrome from that input, with matching length and valid CPU label. Partitioning changes local-best sequences and interleaving across CPU counts. Capture intact report lines and completion Time; a full-search/global-best oracle still needs an independent fixture.
-- MPRadix (`Demo/MultiCore/MPRadix.HC:76-130`): capture QSort, QSortU32 and MP Radix QSortU32 stages. Dumps at `arg2+NUM/4` are samples. Full correctness needs observation before freeing results, signed `I32` ordering and multiset preservation on the same random input. The observer and reproducible-input policy remain to be implemented. Do not compare random dumps across machines or adopt the commented eight-core benchmark. The suite avoids the direct one-CPU `MultCore` throw at line 104.
-- Lock (`Demo/MultiCore/Lock.HC:14-52`): capture both result lines. Locked Actual Cnt must be `CNT*2 = 0x2000000` after both joins. The unlocked count is diagnostic and may equal the correct count. #20's fixtures must separately prove compiler LOCK emission and atomic queue/heap behavior.
+| Cores | Chunks 1 to 5, head `c06f960` | Chunk 0, head `c2c26ca` |
+|---|---|---|
+| 1 | 144 of 144 ran or were skipped on one core: `20261209-211341-11692-0`, `-211522-11692-0`, `-211730-11692-0`, `-211924-11692-0`, `-212113-11692-0` | 26 of 26: `20261209-233719-22896-0` |
+| 2 | 144 of 144 ran, the six two-core tests among them: `20261209-214644-26500-1`, `-214836-26500-0`, `-215043-26500-0`, `-215236-26500-0`, `-215425-26500-0` | 26 of 26: `20261209-234014-4796-0` |
+| 4 | 144 of 144 ran, the six two-core tests among them: `20261209-221947-5124-1`, `-222138-5124-0`, `-222345-5124-0`, `-222541-5124-0`, `-222731-5124-0` | 26 of 26: `20261209-234306-9284-0` |
 
-### Lifecycle and observable effects
+Titanium (chunk 6) was not run; decision I31 exempts it. At 2 and 4 cores, the regression entries that use every core all ran: PredatorPrey, PoleZeros, Magicpairs, Prof, MemRep, ProfRep, CPURep and TaskRep. The throws logged are the known ones: ToTheFront's `PhaseOvr` and `ExitGame`, Strut's unnamed throw, MorseCode, Hanoi and WebLog's unnamed throws, Exceptions' `Point1` and `Point3`, and GlblVars' `Compiler` throw (see [G8-Integrated-Results.md](G8-Integrated-Results.md)). No test faulted, panicked or stalled.
 
-- LoadTest (`Demo/MultiCore/LoadTest.HC:4-45`): observe all three core-1 loops making progress, Space receipt and all three `app_done_ack` decrements to zero before return/code retirement. Save running/completed screens and bounded compiler/log errors. Use disposable writable guest storage. The port's `Cmp` is a compile check (I30); reconcile that compatibility difference through #20 rather than require an original AOT module.
-- MPPrint (`Demo/MultiCore/MPPrint.HC:1-14`): review intact CPU tokens, labels/colors and document integrity without ordering equality. Its 500 jobs produce 1,000 tokens only after completion; the 500-ms sleep does not join jobs. A drain observer and complete bounded document capture are needed for count/completion claims; a closing screen may show only a suffix.
-- Interrupts (`Demo/MultiCore/Interrupts.HC:1-23`): observe core-1 entry/return for both vectors, LAPIC EOI and continued tick/job progress. The demo has no success counter. Screens cannot prove delivery or sound; record sound-on/off separately where supported. Verify the legacy `dev.uncached_alias+LAPIC_EOI` mapping before loading it. The fixture must handle IDT restoration and safe handler/code retirement, which the demo does not implement.
-- CPURep (`Adam/CPURep.HC:10-70`): capture the full table, one worker row per usable CPU, matching running count and internally consistent totals/averages. The row indexed `mp_cnt` is the total, not another worker. Observe all sampler completion bits and identities separately. Rates, frequencies and exact duration may differ.
+**Reference.** On the original, suite chunks 1 and 5 ran to their end at `-smp 2` and `-smp 4`, with the same chunk text and screens (`tos_ref.py run`). Those chunks hold the six tests that need two cores. The original's chunks 0, 2, 3 and 4 were not run at 2 or 4 cores.
 
-## Reused probes and remaining harness work
+**BattleLines (#177).** In the first suite runs, chunk 0 stalled in BattleLines with `throw Compiler` at every count (`20261209-211341-11692-1`, `20261209-214644-26500-0`, `20261209-221947-5124-0`, and `20261209-232212-23640-0`, which was stopped). This is #177's signature. By the user's decision of 2026-12-09, BattleLines no longer gates the suite. Both runners keep its marker and skip its body, and `test_kernel_suite.py` reports it as `skipped: #177`. Chunk 0 was then rerun at each count, which covered `MPAdd` and the fifteen other entries after BattleLines. The stall rates are recorded on #177. Whether PR191 made the stall more frequent is not settled.
 
-Reuse the [P6 jobs probes, section 8](P6-Jobs-Design.md#8-probes-for-the-reference-machine-to-be-run-later). The design is merged; these executable probes and their results remain pending.
+## Not shown
 
-| Probe | Coverage required for acceptance |
-|---|---|
-| P1 MPState | Usable CPU identities, Seth/idle state, APIC mapping and per-core resources. |
-| P2 JobRef | Targeted jobs/Spawn, results, exceptions and invalid-core behavior. |
-| P3 KillRef | Cancellation, Seth protection and retirement. |
-| P4 TickRef | AP Sleep and tick progress. |
-| P5 SrvRef | Servant delivery/wake progress and lost-wakeup checks. |
-| P6 MPIntRef | Interrupt targets, ranges and broadcast; extend observations to both demo vectors and EOI. |
-| P7 ExeStreamRef | Shared compiler services, overlapping streams and options. |
-| P8 FocusRef | Focus/master lifetime, cancellation, parent/pop-up teardown and immediate completion. |
+- Equality of the random or timing-dependent output (MPRadix's dumps, rates, the order of MPPrint's tokens) is not checked by design. MPRadix's full sort order and Palindrome's global best are not checked against an independent oracle.
+- `Interrupts` shows that the demo returns and that the cores keep running afterwards. No counter shows that each vector was delivered.
+- Suite screens were saved for comparison by eye (`target/p6accept/suite<n>/shots/`, `ref<n>/shots/`), but no complete review of every screen was done.
+- The P1 to P8 probes of [P6-Jobs-Design.md](P6-Jobs-Design.md) remain as designed; `test_mp.HC` and `test_jobs.HC` cover jobs, `Spawn`, `Kill`, ticks and `lock{}` on every core.
 
-The merged [test_jobs.HC](../tools/scripts/test_jobs.HC) remains regression coverage, but local/default-core operations do not prove cross-core safety. LoadTest, Lock and Interrupts only target cores 0/1 even in a four-CPU boot; per-core probes must cover the remaining CPUs.
-
-#20 must settle task/result lifetime, queue wakeups, cancellation, atomic operations, compiler/service synchronization and AP interrupt policy before advertising usable cores. Its open design questions remain gates. The acceptance harness still needs executable observer fixtures, completion markers and finite per-fixture watchdog bounds for the oracles above.
-
-The [suite classifier](../tools/scripts/test_kernel_suite.py) currently applies `ONE_CORE_SKIPS` by name without reading CPU count or guard execution. After #20, the harness must classify actual body execution rather than continue labeling successful multicore bodies skipped. A next-entry marker also does not erase earlier diagnostics, and compile errors may be screen-only. Keep raw runner outcomes and adjudicated outcomes separately.
-
-## Commands: run after #20
-
-All commands below are unrun acceptance steps. Run after #20 merges and VM lanes are granted. Recheck `tcg-timing.active` before CPU-heavy gates. Use isolated assets/output paths or serialize remaining shared paths; `tos_suite.py` launches all seven reference chunks, so its concurrency must fit the granted lane.
-
-Use identical arguments for original and port. `test_kernel_ref.py` boots both machines with the same environment, including `-smp`:
+## Commands
 
 ```powershell
-# Run after #20: one CPU
-$env:TOS_QEMU_ARGS = '-accel whpx -m 1024 -smp 1'
-py -I tools/scripts/tos_suite.py target/ref-smp1
-py -I tools/scripts/test_kernel_suite.py 0 1 3 4 5
-py -I tools/scripts/test_kernel_ref.py
-
-# Run after #20: two CPUs
-$env:TOS_QEMU_ARGS = '-accel whpx -m 1024 -smp 2'
-py -I tools/scripts/tos_suite.py target/ref-smp2
-py -I tools/scripts/test_kernel_suite.py 0 1 3 4 5
-py -I tools/scripts/test_kernel_ref.py
-
-# Run after #20: four CPUs
-$env:TOS_QEMU_ARGS = '-accel whpx -m 1024 -smp 4'
-py -I tools/scripts/tos_suite.py target/ref-smp4
-py -I tools/scripts/test_kernel_suite.py 0 1 3 4 5
-py -I tools/scripts/test_kernel_ref.py
+py -I tools/scripts/test_multicore.py 1 2 4
+$env:TOS_QEMU_ARGS = '-accel whpx -m 1024 -smp 4'; $env:TOS_SUITE_JOBS = '2'
+py -I tools/scripts/test_kernel_suite.py 0 1 2 3 4 5
 ```
-
-Chunks 0, 1, 3, 4 and 5 cover the candidates and unguarded regression entries. They are a focused subset; closure also requires the full suite. Archive each kernel scenario before the next because `target/suite/` is shared and overwritten. Preserve/restore previous environment values and clear unintended `TOS_TEST_HC`, `TOS_IMAGE` and `KERNEL_TRACE` overrides.
-
-The reference runner defaults to six groups plus Titanium and 2400 seconds per chunk; its optional arguments are group count and timeout, not selected chunks. Kernel budgets are `2 * REF_SECONDS[k] + 120 + 2 * screenshot_point_count`, with `REF_SECONDS=[833,275,554,380,412,529,300]`. These historical budget inputs and guest Sleep delays do not establish focused-fixture watchdog bounds. Define those bounds before execution; never extend a timeout merely to pass.
-
-## Evidence and exit checklist
-
-- [ ] Complete #19's pending VM validation and #20's executable integration/probes. Confirm usable CPU counts, per-core state, startup failure/fallback evidence and the final reference-comparator expectations. A fallback to one CPU fails a requested 2/4-CPU multicore scenario.
-- [ ] Resolve missing observers, watchdogs, Bible input, writable disposable storage, LAPIC mapping and handler retirement before claiming the corresponding oracle passed.
-- [ ] Record exact tested SHA/dirty diff, UTC times, tool versions, full QEMU arguments, configured/checked-in/usable CPU counts, and source/fixture/image/firmware hashes. Reuse [run records](AD3-Development-Recipe.md), [bounded events](AD2-Guest-Events.md) and [recovery artifacts](AD4-Recovery.md).
-- [ ] Reconcile the 54 candidate records and 27 pairs, including six verified one-CPU skip pairs. Require actual 2/4-CPU body execution for all nine candidates and one-CPU bodies for the three applicable demos. Missing Bible, unwritable storage, not-reached and incomplete evidence remain separate coverage gaps.
-- [ ] Exercise the seven additional unguarded entries and shared paths at 2/4 CPUs. Keep their regression results separate from the nine-candidate counts, with paired screens and progress evidence.
-- [ ] Save raw/adjudicated outcomes, complete bounded output where needed, corresponding-stage screens, visual/audio verdicts and reviewer/date. Retain all faults, panics, compile errors, throws and unbound calls; source-defined control flow needs evidence before exemption.
-- [ ] On timeout/failure retain the bound, termination reason, first diagnostic, last stage/completion marker, stdout/stderr/exit code and timeout screen. Preserve port `run.json`, `serial.log`, `kernel.map`, `source.diff` and event truncation counters; preserve reference output/debugcon/screens and launch provenance. Where safely supported, collect bounded per-vCPU/task/queue/lock snapshots; missing snapshots stay explicit.
-- [ ] Reproduce failures on identical original input and clean main under WHPX before attribution. Preserve failed attempts and retries separately. Original races or unsafe behavior do not authorize corruption in the port; TCG investigation remains separate.
-- [ ] Run the full suite, `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py`, plus applicable Rust test/build/lint and backend differential gates. Generic success alone does not prove multicore acceptance.
-- [ ] Review the exact tested head and update phase/source documents with real results. Phase 6 and #21 cannot close until required runs, comparisons and integration review pass.
 
 ## Original source manifest
 

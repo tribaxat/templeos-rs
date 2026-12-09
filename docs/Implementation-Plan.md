@@ -2,7 +2,7 @@
 
 Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](RustPort-Plan.md) explains why; this file says what to do, in order. Tick a box when its task is done and verified.
 
-Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phase 5 is broken down in detail; phases 6 to 8 are outlined and get their detail when the phase before them is done.
+Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phase 5 is broken down in detail and phase 6 is done; phases 7 and 8 are outlined and get their detail when the phase before them is done.
 
 The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD21 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
 
@@ -143,7 +143,7 @@ Done when: `test_kernel_suite.py` reports every test as run or skipped on one co
 
 P6-cores ([issue #19](https://github.com/AMisljenovic/templeos-rs/issues/19)) starts the APs the MADT names ([P6-AP-Startup.md](P6-AP-Startup.md)): reserved low-page trampoline, per-core resources, targeted INIT/SIPI and bounded check-in.
 
-P6-jobs ([issue #20](https://github.com/AMisljenovic/templeos-rs/issues/20)) runs them ([P6-Jobs-Design.md](P6-Jobs-Design.md)): a Seth and an idle task per AP, `mp_cnt` and `RLf_MP`, `JobQue` and `Spawn` on any core, `MPInt`, the tick forwarded from core 0, the crash report of an AP, `LOCK` prefixes in `lock{}`, and locks for the compiler, the disks, `Caller`'s frame and the serial log (I46). `test_mp.HC` and `test_multicore.py` compare it with the original. The phase's done-when, `Demo/MultiCore/*` and the six suite tests that need two cores, is checked by #21.
+P6-jobs ([issue #20](https://github.com/AMisljenovic/templeos-rs/issues/20)) runs them ([P6-Jobs-Design.md](P6-Jobs-Design.md)): a Seth and an idle task per AP, `mp_cnt` and `RLf_MP`, `JobQue` and `Spawn` on any core, `MPInt`, the tick forwarded from core 0, the crash report of an AP, `LOCK` prefixes in `lock{}`, and locks for the compiler, the disks, `Caller`'s frame and the serial log (I46). `test_mp.HC` and `test_multicore.py` compare it with the original. The phase's done-when is met (#21, [P6-Acceptance.md](P6-Acceptance.md)): on 2026-12-09, every program of `Demo/MultiCore` matched the original under WHPX at 1, 2 and 4 cores, and the suite ran every entry at each count, the six tests that need two cores included at 2 and 4. BattleLines' body is skipped by user decision (#177).
 
 P7-pci ([shared #23 prerequisite](https://github.com/AMisljenovic/templeos-rs/issues/23)) has merged host decoders and a [shared PCI contract](P7-PCI-Host.md). The runtime slice adds serialized scan/probe ownership and restricted identity-MMIO cache handling; its reviewed merge and kernel VM gates remain pending. AHCI/NVMe/xHCI drivers, DMA allocation and durable storage acceptance remain unfinished.
 
