@@ -32,8 +32,9 @@ fn te<T>(r: Result<T, Throw>, except: bool, none: T) -> T {
 /// Like the original's `DrvUnlock`, which ends in `BlkDevUnlock`'s `Yield`
 /// (`BlkDev/DskBlkDev.HC:25`), it lets the core's other tasks run afterwards: a task that
 /// only reads files and compiles, as LoadTest's on core 1, would keep its core otherwise.
-fn d<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, Throw>) -> T {
+fn d<T: Copy>(f: impl FnOnce(&dsk::Ctx) -> Result<T, Throw>) -> T {
     let r = locked(|| f(&cx()));
+    mem::heaplog_deliver();
     task::yield_now();
     t(r)
 }
@@ -74,7 +75,7 @@ pub fn BlkWrite(dv: *mut CDrv, buf: *mut u8, blk: i64, cnt: i64) -> bool {
 }
 
 pub fn BlkDevDel(bd: *mut CBlkDev) {
-    let r = without_interrupts(|| unsafe { dsk::blk_dev_del(&cx(), bd) });
+    let r = mem::logged(|| unsafe { dsk::blk_dev_del(&cx(), bd) });
     // Even after a failure: `blk_dev_del` deletes the drives and bounds before it can fail.
     crate::nvme::forget(bd);
     crate::ahci::forget(bd);
@@ -329,7 +330,7 @@ pub fn Cd2DirEntry(tmpde: *mut CDirEntry, abs_name: *mut u8) -> *mut CDirEntry {
 pub fn DirCur(task: *mut CTask, mem_task: *mut CTask) -> *mut u8 {
     let task = if task.is_null() { cpu::fs() } else { task };
     let hc = heap(mem_task);
-    t(without_interrupts(|| unsafe { dsk::dir_cur(task, hc) }))
+    t(mem::logged(|| unsafe { dsk::dir_cur(task, hc) }))
 }
 
 pub fn DirFile(dirname: *mut u8, name: *mut u8, extension: *mut u8) -> *mut u8 {
@@ -343,11 +344,11 @@ pub fn DirNew(dv: *mut CDrv, cur_dir: *mut u8, tmpde: *mut CDirEntry, free_old: 
 }
 
 pub fn DirEntryDel(tmpde: *mut CDirEntry) {
-    without_interrupts(|| unsafe { dsk::dir_entry_del(tmpde) })
+    mem::logged(|| unsafe { dsk::dir_entry_del(tmpde) })
 }
 
 pub fn DirTreeDel(tmpde: *mut CDirEntry) {
-    without_interrupts(|| unsafe { dsk::dir_tree_del(tmpde) })
+    mem::logged(|| unsafe { dsk::dir_tree_del(tmpde) })
 }
 
 pub fn Cd(dirname: *mut u8, make_dirs: bool) -> bool {
@@ -441,7 +442,7 @@ pub fn FBlkWrite(f: *mut CFile, buf: *mut u8, blk: i64, cnt: i64) -> bool {
 pub fn CompressBuf(src: *mut u8, size: i64, mem_task: *mut CTask) -> *mut CArcCompress {
     let hc = heap(mem_task);
     let buf = unsafe { core::slice::from_raw_parts(src, size.max(0) as usize) };
-    let r = without_interrupts(|| unsafe { klib::compress::compress_buf(buf, hc) });
+    let r = mem::logged(|| unsafe { klib::compress::compress_buf(buf, hc) });
     t(r).cast()
 }
 
@@ -450,7 +451,7 @@ pub fn ExpandBuf(arc: *mut CArcCompress, mem_task: *mut CTask) -> *mut u8 {
     // The buffer is as long as its header says; the block that holds it bounds that.
     let len = unsafe { (*arc).compressed_size }.clamp(0, mem::msize(arc.cast()).max(0));
     let buf = unsafe { core::slice::from_raw_parts(arc.cast::<u8>(), len as usize) };
-    let r = without_interrupts(|| unsafe { klib::compress::expand_buf(buf, hc) });
+    let r = mem::logged(|| unsafe { klib::compress::expand_buf(buf, hc) });
     t(r).0
 }
 

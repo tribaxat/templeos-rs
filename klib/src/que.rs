@@ -97,7 +97,7 @@ macro_rules! fifo {
     ($name:ident, $class:ty, $item:ty) => {
         pub mod $name {
             use crate::hc::CHeapCtrl;
-            use crate::mem::{free, malloc};
+            use crate::mem::log::{free, malloc};
             use core::mem::size_of;
 
             /// `FifoU8New`, `FifoI64New`: room for `size - 1` items; `size` is a power

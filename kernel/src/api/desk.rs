@@ -402,7 +402,7 @@ pub fn HashDefineLstAdd(dname: *mut u8, r#type: i64, table: *mut CHashTable) -> 
             return 0;
         }
         let hc = (*cpu::fs()).data_heap;
-        without_interrupts(|| klib::hash::hash_lst_add(super::lst((*d).data), r#type, table, hc))
+        crate::mem::logged(|| klib::hash::hash_lst_add(super::lst((*d).data), r#type, table, hc))
     }
 }
 

@@ -33,14 +33,13 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 - `ATARep` reports that this kernel does not probe ATA or ATAPI ports, where 5.03 lists its IDE devices (decision I42).
 - `D`, `Da`, `BptS` and the unassembler throw `'BadAddr'` for memory the kernel would fault on in Rust code; the original faults and enters the debugger. The debugger leaves out the instruction line when `rip` is unmapped.
 - HeapLog's caller columns name kernel code, such as `&throw+0x0D22`, instead of the HolyC caller, because the hooks run beneath Rust frames and `Caller(i+2)` counts them. Sizes, counts and totals are correct (I13-HL3).
-- HeapLog does not list the Rust allocator's own blocks, nor blocks allocated inside `klib` (#163).
+- HeapLog does not list the Rust allocator's own blocks. Blocks allocated inside `klib` reach it through a queue that the kernel delivers after each `klib` call; beyond 1024 queued events an allocation goes unlisted (#163).
 
 ## 3. Follow-up issues
 
 | Issue | What |
 |---|---|
 | #161 | Progress of debugger `<CTRL-ALT>` callbacks with interrupts off, and buffered chords decoded on debugger entry |
-| #163 | HeapLog misses `klib`-internal allocations |
 | #170 | `PassTrace` prints no compiler pass listing (TimeIns) |
 | #171 | `LIST` prints `$LK` markup instead of the tag text (AsmAndC2) |
 | #172 | `ExePutS`, `ExePrint` and `ExeFile` throw `'Compiler'` where 5.03 catches it and returns 0 (`Compiler/CMain.HC:589-601`) |

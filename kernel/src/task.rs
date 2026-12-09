@@ -739,7 +739,7 @@ fn task_init(task: *mut CTask, stk_size: i64) {
         let fpu = mem::malloc_aligned(size_of::<CFPU>() as i64, 16, heap);
         fpu.copy_from_nonoverlapping((&raw const INIT_FPU.0).cast(), size_of::<CFPU>());
         (*task).fpu_mmx = fpu.cast();
-        let table = without_interrupts(|| klib::hash::hash_table_new(TASK_HASH_TABLE_SIZE, heap));
+        let table = mem::logged(|| klib::hash::hash_table_new(TASK_HASH_TABLE_SIZE, heap));
         (*task).hash_table = mem::must(table);
 
         let stk = stk_new(

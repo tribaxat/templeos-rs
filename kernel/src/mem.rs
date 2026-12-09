@@ -85,6 +85,10 @@ pub fn init(boot: &BootInfo) -> Result<(), &'static str> {
     // no data pool) takes pages from the code pool, the initial `sys_code_bp`. `CODE_BP` is a
     // static that is never moved, and this runs before any heap exists.
     heap::set_sys_code_bp(code);
+    // SAFETY: only the address of the static is taken.
+    heap::log::set_flag(unsafe {
+        (&raw const task::SYS_SEMAS[SEMA_HEAPLOG_ACTIVE as usize][0]).cast()
+    });
     let mut data: *mut CBlkPool = null_mut();
     for d in boot
         .map
@@ -235,6 +239,43 @@ fn heaplog_after_malloc(res: *mut u8) -> *mut u8 {
 #[inline(never)]
 fn heaplog_before_free(addr: *mut u8) {
     heaplog(EXT_HEAPLOG_FREE, addr);
+}
+
+/// Delivers the HeapLog events `klib::mem::log` queued for klib's blocks, oldest first: the
+/// allocation hook for an allocated block, the free hook and then the free for a freed one.
+/// No lock is held and interrupts are on while a hook runs. A throwing hook loses its event,
+/// and a freed block then leaks, as when the original's hook throws in `Free`; the events
+/// after it wait for the next delivery.
+#[cold]
+#[inline(never)]
+fn heaplog_drain() {
+    use heap::log::Event;
+    while let Some(e) = without_interrupts(heap::log::pop) {
+        match e {
+            Event::Malloc(p) => heaplog(EXT_HEAPLOG_MALLOC, p),
+            Event::Free(p) => {
+                heaplog(EXT_HEAPLOG_FREE, p);
+                // SAFETY: klib deferred the free of this live block to here.
+                without_interrupts(|| unsafe { heap::free(p) });
+            }
+        }
+    }
+}
+
+/// Runs a klib function that allocates, with interrupts off, then delivers its HeapLog
+/// events (#163). `T` must own nothing: a hook can throw.
+pub fn logged<T: Copy>(f: impl FnOnce() -> T) -> T {
+    let r = without_interrupts(f);
+    heaplog_deliver();
+    r
+}
+
+/// Delivers the queued HeapLog events, if any; see [`logged`]. The caller holds no lock and
+/// nothing owned.
+pub fn heaplog_deliver() {
+    if heap::log::pending() {
+        heaplog_drain();
+    }
 }
 
 /// `MAlloc`: never null. Out of memory throws `'OutMem'` (`MAllocFree.HC:19`).

@@ -26,7 +26,8 @@
 //! heap pointers are null or live allocations.
 #![allow(clippy::missing_safety_doc)] // one contract for all, above
 use crate::hc::*;
-use crate::mem::{calloc, free, malloc, msize, str_new};
+use crate::mem::log::{calloc, free, malloc, str_new};
+use crate::mem::msize;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 
