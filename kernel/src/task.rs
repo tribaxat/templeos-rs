@@ -432,9 +432,10 @@ hc_call_on:
     jmp 3b
 
 // CallStkGrow (KTask.HC:110) as HolyC code calls it: threshold, size, fp, argc and the
-// arguments on the stack, which the caller removes (decision I35). With enough stack left
-// it calls fp with a copy of the arguments, so no Rust frame stays under each level, as
-// the original's jump does not. Otherwise the export's thunk grows the stack.
+// arguments on the stack. It is argpop, so it removes them itself (decision I35). With
+// enough stack left it drops its own four and jumps to fp, as the original does
+// (KTask.HC:117-127); fp returns to the caller. Otherwise it calls the export's thunk,
+// which grows the stack, on a copy of the arguments, and then removes them.
     .global call_stk_grow_fast
 call_stk_grow_fast:
     mov rax, fs:[{addr}]
@@ -447,12 +448,19 @@ call_stk_grow_fast:
     test rax, rax
     cmovg rdx, rax
     shl rdx, 3
-    add rdx, {grow_need}            // this frame, the copied arguments and the grow's frames
+    add rdx, {grow_need}            // the copied arguments and the grow's frames
     sub rcx, rdx
     cmp rcx, [rsp + 8]
     jl 7f
+    pop rax                         // return address
+    add rsp, 16                     // threshold, size
+    pop rcx                         // fp
+    add rsp, 8                      // argc
+    push rax
+    jmp rcx
+7:
     push rbp
-    mov rbp, rsp
+    mov rbp, rsp                    // [rbp+16] threshold .. [rbp+40] argc, [rbp+48] arguments
     mov rcx, [rbp + 40]
     test rcx, rcx
     jle 6f
@@ -461,13 +469,20 @@ call_stk_grow_fast:
     dec rcx
     jnz 5b
 6:
-    call qword ptr [rbp + 32]
-    leave
-    ret
-7:
+    push qword ptr [rbp + 40]
+    push qword ptr [rbp + 32]
+    push qword ptr [rbp + 24]
     mov rax, 0x7FFFFFFFFFFFFFFF     // a threshold the thunk's own check cannot meet
-    mov [rsp + 8], rax
-    jmp qword ptr [rip + {stk_grow_slow}]
+    push rax
+    call qword ptr [rip + {stk_grow_slow}]
+    leave                           // whatever the thunk removed, the copy is gone
+    pop rcx                         // return address
+    xor edx, edx
+    mov r8, [rsp + 24]              // argc
+    test r8, r8
+    cmovg rdx, r8
+    lea rsp, [rsp + 8*rdx + 32]
+    jmp rcx
 "#,
     stk_base = const offset_of!(CTaskStk, stk_base),
     grow_need = const 16 + GROW_FRAMES,

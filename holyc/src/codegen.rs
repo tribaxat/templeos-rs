@@ -1287,21 +1287,21 @@ impl<'a, 'p> Gen<'a, 'p> {
         Ok(pushed)
     }
 
-    /// Whether the callee removes its fixed arguments (`RET imm16`).
-    /// A variadic function never removes its arguments here, `argpop` or not: the only
-    /// such function, `CallStkGrow`, is the kernel's, and its thunk removes a fixed count.
-    /// The caller's stack ends the same either way.
+    /// Whether the callee removes the arguments, so the caller does not (`Ff_RET1` or
+    /// `Ff_ARGPOP` without `Ff_NOARGPOP`, PrsExp.HC:572-583). An `argpop` variadic
+    /// function such as `CallStkGrow` removes them itself (decision I35).
     fn callee_pops(&self, f: FunId) -> bool {
         let fun = &self.s().funs[f];
-        !fun.varargs
-            && (fun.arg_cnt > 0 || fun.flags & sym::FSF_ARGPOP != 0)
+        ((!fun.varargs && fun.arg_cnt > 0) || fun.flags & sym::FSF_ARGPOP != 0)
             && fun.flags & sym::FSF_NOARGPOP == 0
     }
 
-    /// Bytes of arguments a function removes on return.
+    /// Bytes a function's `RET` removes: its members, which for `...` include `argc` and
+    /// `argv` (`arg_cnt<<3`, OptPass789A.HC:409-416, PrsStmt.HC:115).
     fn pop(&self, f: FunId) -> u16 {
+        let fun = &self.s().funs[f];
         if self.callee_pops(f) {
-            (self.s().funs[f].arg_cnt * 8) as u16
+            ((fun.arg_cnt + if fun.varargs { 2 } else { 0 }) * 8) as u16
         } else {
             0
         }
