@@ -1,6 +1,7 @@
 {
-  "source_head": "5f337660a66df12069603c51a4fe5a0198416c9b",
+  "source_head": "86516874bee255f967cb3e40b4f3a728fc8f9c62",
   "specification": "Test emits a clean pass event and exactly the line ad4 answer 42, without timeout.",
+  "source_dirty": false,
   "runs": {
     "successful": {
       "command": [
@@ -11,22 +12,22 @@
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
-        "TOS_TEST_HC": "target/evidence/ad4-final-2026-12-09/Sample.HC",
+        "TOS_TEST_HC": "target/evidence/ad4-review-repair/Sample.HC",
         "RUSTFLAGS": null,
         "CARGO_BUILD_JOBS": "4",
         "TOS_IMAGE": ""
       },
       "exit": 0,
-      "elapsed_seconds": 16.76,
-      "id": "20261209-194411-8520-0",
+      "elapsed_seconds": 16.92,
+      "id": "20261209-195316-23224-0",
       "result": {
         "qemu_exit": 1,
         "timed_out": false,
         "keys_typed": false,
-        "ended": "2026-12-09T19:44:27.841826",
-        "seconds": 16.6,
+        "ended": "2026-12-09T19:53:33.276313",
+        "seconds": 16.8,
         "serial_bytes": 3821,
-        "serial_sha256": "dbcbf9bf298eda907bd91dc62081bc317fd4d2a26af922d5de75714e628c7078"
+        "serial_sha256": "c7839884a48ad4407a649ff8d5ede0453e49abe60857fe06325d8ac92f7e516e"
       },
       "acceptance": {
         "command": [
@@ -34,7 +35,7 @@
           "-I",
           "tools/scripts/test_dev_recovery_vm.py",
           "--check",
-          "target/evidence/ad4-final-2026-12-09/successful"
+          "target/evidence/ad4-review-repair/successful"
         ],
         "exit": 0,
         "output": "accepted=True; clean events=True; expected line='ad4 answer 42'\n"
@@ -55,13 +56,13 @@
         "TOS_IMAGE": ""
       },
       "exit": 1,
-      "elapsed_seconds": 0.78,
-      "id": "20261209-194428-6012-0",
+      "elapsed_seconds": 0.75,
+      "id": "20261209-195333-21960-0",
       "result": {
         "failed_stage": "build",
         "error": "SystemExit: cargo build failed with 101",
-        "ended": "2026-12-09T19:44:28.978459",
-        "seconds": 0.7
+        "ended": "2026-12-09T19:53:34.485974",
+        "seconds": 0.6
       }
     },
     "boot-timeout": {
@@ -79,13 +80,13 @@
         "TOS_IMAGE": ""
       },
       "exit": 0,
-      "elapsed_seconds": 6.33,
-      "id": "20261209-194429-8772-0",
+      "elapsed_seconds": 6.31,
+      "id": "20261209-195334-21896-0",
       "result": {
         "qemu_exit": 0,
         "timed_out": true,
         "keys_typed": false,
-        "ended": "2026-12-09T19:44:35.417133",
+        "ended": "2026-12-09T19:53:40.989401",
         "seconds": 6.2,
         "serial_bytes": 0,
         "serial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -100,22 +101,22 @@
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
-        "TOS_TEST_HC": "target/evidence/ad4-final-2026-12-09/Sample.HC",
+        "TOS_TEST_HC": "target/evidence/ad4-review-repair/Sample.HC",
         "RUSTFLAGS": null,
         "CARGO_BUILD_JOBS": "4",
         "TOS_IMAGE": ""
       },
       "exit": 0,
-      "elapsed_seconds": 16.41,
-      "id": "20261209-194435-22588-0",
+      "elapsed_seconds": 17.58,
+      "id": "20261209-195341-25224-0",
       "result": {
         "qemu_exit": 1,
         "timed_out": false,
         "keys_typed": false,
-        "ended": "2026-12-09T19:44:51.887263",
-        "seconds": 16.3,
+        "ended": "2026-12-09T19:53:58.717717",
+        "seconds": 17.4,
         "serial_bytes": 3821,
-        "serial_sha256": "41decbb3d528a7352d8cad60c4c0e5d7e6b3ce0460872b8a817ac3df105bdb56"
+        "serial_sha256": "b22bcf1ec9f46e7f89f1650acafe96e22a99691ef38dc78d80c4b51b74b8f7b1"
       },
       "acceptance": {
         "command": [
@@ -123,19 +124,19 @@
           "-I",
           "tools/scripts/test_dev_recovery_vm.py",
           "--check",
-          "target/evidence/ad4-final-2026-12-09/acceptance-failure"
+          "target/evidence/ad4-review-repair/acceptance-failure"
         ],
         "exit": 1,
         "output": "accepted=False; clean events=True; expected line='ad4 answer 42'\n"
       }
     },
-    "recovered": {
+    "failed-replay": {
       "command": [
         "<python>",
         "-I",
         "tools/scripts/run_kernel.py",
         "--replay",
-        "target/evidence/ad4-final-2026-12-09/successful"
+        "target/evidence/ad4-review-repair/acceptance-failure"
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
@@ -145,16 +146,16 @@
         "TOS_IMAGE": ""
       },
       "exit": 0,
-      "elapsed_seconds": 16.12,
-      "id": "20261209-194452-24280-0",
+      "elapsed_seconds": 17.55,
+      "id": "20261209-195359-12600-0",
       "result": {
         "qemu_exit": 1,
         "timed_out": false,
         "keys_typed": false,
-        "ended": "2026-12-09T19:45:08.159888",
-        "seconds": 16.0,
+        "ended": "2026-12-09T19:54:16.553145",
+        "seconds": 17.4,
         "serial_bytes": 3821,
-        "serial_sha256": "64912712357471714a39f6836a45a67de573902898134bf495821032db1be01d"
+        "serial_sha256": "9e63089bf0d96bdfedcda9ad2b3e45d5206cbe9a0ef69f2e68c15d3538cee3a8"
       },
       "acceptance": {
         "command": [
@@ -162,7 +163,84 @@
           "-I",
           "tools/scripts/test_dev_recovery_vm.py",
           "--check",
-          "target/evidence/ad4-final-2026-12-09/recovered"
+          "target/evidence/ad4-review-repair/failed-replay"
+        ],
+        "exit": 1,
+        "output": "accepted=False; clean events=True; expected line='ad4 answer 42'\n"
+      }
+    },
+    "restored-source": {
+      "command": [
+        "<python>",
+        "-I",
+        "tools/scripts/run_kernel.py",
+        "120"
+      ],
+      "environment": {
+        "TOS_QEMU_ARGS": "-accel whpx",
+        "TOS_TEST_HC": "target/evidence/ad4-review-repair/Sample.HC",
+        "RUSTFLAGS": null,
+        "CARGO_BUILD_JOBS": "4",
+        "TOS_IMAGE": ""
+      },
+      "exit": 0,
+      "elapsed_seconds": 17.36,
+      "id": "20261209-195416-24832-0",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-09T19:54:34.196946",
+        "seconds": 17.2,
+        "serial_bytes": 3821,
+        "serial_sha256": "eed8440eb0bfa46aa888e77e4aa89834478503f2537f335561872cc1a6bde987"
+      },
+      "acceptance": {
+        "command": [
+          "<python>",
+          "-I",
+          "tools/scripts/test_dev_recovery_vm.py",
+          "--check",
+          "target/evidence/ad4-review-repair/restored-source"
+        ],
+        "exit": 0,
+        "output": "accepted=True; clean events=True; expected line='ad4 answer 42'\n"
+      }
+    },
+    "recovered": {
+      "command": [
+        "<python>",
+        "-I",
+        "tools/scripts/run_kernel.py",
+        "--replay",
+        "target/evidence/ad4-review-repair/successful"
+      ],
+      "environment": {
+        "TOS_QEMU_ARGS": "-accel whpx",
+        "TOS_TEST_HC": null,
+        "RUSTFLAGS": null,
+        "CARGO_BUILD_JOBS": "4",
+        "TOS_IMAGE": ""
+      },
+      "exit": 0,
+      "elapsed_seconds": 16.27,
+      "id": "20261209-195434-23348-0",
+      "result": {
+        "qemu_exit": 1,
+        "timed_out": false,
+        "keys_typed": false,
+        "ended": "2026-12-09T19:54:50.740893",
+        "seconds": 16.1,
+        "serial_bytes": 3821,
+        "serial_sha256": "710a801fb1cb2f2e14ef21a1f298cfb3d4f46dc85a34a4a54e0451e49fa2ff49"
+      },
+      "acceptance": {
+        "command": [
+          "<python>",
+          "-I",
+          "tools/scripts/test_dev_recovery_vm.py",
+          "--check",
+          "target/evidence/ad4-review-repair/recovered"
         ],
         "exit": 0,
         "output": "accepted=True; clean events=True; expected line='ad4 answer 42'\n"
@@ -174,7 +252,7 @@
         "-I",
         "tools/scripts/run_kernel.py",
         "--replay",
-        "target/evidence/ad4-final-2026-12-09/mutated-candidate"
+        "target/evidence/ad4-review-repair/mutated-candidate"
       ],
       "environment": {
         "TOS_QEMU_ARGS": "-accel whpx",
@@ -184,12 +262,12 @@
         "TOS_IMAGE": ""
       },
       "exit": 1,
-      "elapsed_seconds": 0.95,
-      "id": "20261209-194508-21884-0",
+      "elapsed_seconds": 0.93,
+      "id": "20261209-195451-25560-0",
       "result": {
         "failed_stage": "replay",
-        "error": "SystemExit: replay: esp/Test.HC does not match the recording of 20261209-194435-22588-0: recorded 54c1c7688092b5e44900ec7cf1f2e3f78cba37022919001e297deca6dae46d24, found 908e38bd22631b559eef29eb244869d4167334f56918401d447e0abba1dcb9d0",
-        "ended": "2026-12-09T19:45:09.546872",
+        "error": "SystemExit: replay: esp/Test.HC does not match the recording of 20261209-195341-25224-0: recorded 54c1c7688092b5e44900ec7cf1f2e3f78cba37022919001e297deca6dae46d24, found 908e38bd22631b559eef29eb244869d4167334f56918401d447e0abba1dcb9d0",
+        "ended": "2026-12-09T19:54:52.201741",
         "seconds": 0.8
       }
     }
@@ -203,14 +281,29 @@
     "esp/Test.HC": "caba2a2e727abb0e18aa9d6709197ea3cbde0d2d1fbb4ac0c3e7e1a9454862cc",
     "kernel.map": "1dcf24a1998d4223389015b2a44971a0f17bbe990bb167f96d0984a89ca989ce",
     "ovmf-vars.fd": "c957ae1f9c2d6a171245a72110ebee8548b6ec2dc579c6a70b731ab539371f40",
-    "run.json": "40d8db11f52dc754158d94558727e2798d4b30774190514b29f90fc975195252",
-    "serial.log": "dbcbf9bf298eda907bd91dc62081bc317fd4d2a26af922d5de75714e628c7078",
-    "source.diff": "0900799f889cb473ebd43609702e00c57fda95fff612daf497d7169b088cfae8"
+    "run.json": "dbc15251c2b3790d0130e692b0c3094f74275a18592d024c94222e4a365b7fa7",
+    "serial.log": "c7839884a48ad4407a649ff8d5ede0453e49abe60857fe06325d8ac92f7e516e",
+    "source.diff": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "final_sentinel_sha256": "861953830d86437e55caf089c2da5bbe0f7bfeea70f37c403ae1931bfb131867",
   "recovery": "accepted=True; clean events=True; expected line='ad4 answer 42'",
   "firmware_hashes": {
     "edk2-i386-vars.fd": "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e",
     "edk2-x86_64-code.fd": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a"
+  },
+  "original_run": "target/runs/20261209-195316-23224-0",
+  "original_final_hashes": {
+    "esp/EFI/BOOT/BOOTX64.EFI": "8acb5409710906416977edddb0e7923816516059b88e756c50f473060530a0be",
+    "esp/TempleOS.IMG": "6e0fd305fa1f7e34ff89e2960724b94847b9ea1e6f257a179cea86444075172b",
+    "esp/Test.HC": "caba2a2e727abb0e18aa9d6709197ea3cbde0d2d1fbb4ac0c3e7e1a9454862cc",
+    "kernel.map": "1dcf24a1998d4223389015b2a44971a0f17bbe990bb167f96d0984a89ca989ce",
+    "ovmf-vars.fd": "c957ae1f9c2d6a171245a72110ebee8548b6ec2dc579c6a70b731ab539371f40",
+    "run.json": "dbc15251c2b3790d0130e692b0c3094f74275a18592d024c94222e4a365b7fa7",
+    "serial.log": "c7839884a48ad4407a649ff8d5ede0453e49abe60857fe06325d8ac92f7e516e",
+    "source.diff": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "shared_final_hashes": {
+    "target/x86_64-unknown-uefi/debug/kernel.efi": "8acb5409710906416977edddb0e7923816516059b88e756c50f473060530a0be",
+    "target/esp/TempleOS.IMG": "6e0fd305fa1f7e34ff89e2960724b94847b9ea1e6f257a179cea86444075172b"
   }
 }
