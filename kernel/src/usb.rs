@@ -32,6 +32,11 @@ type Result<T> = core::result::Result<T, &'static str>;
 // CPU0 before AP startup, consumed once on Adam. No interrupt accesses this state.
 static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
 
+/// Whether this development build injects the named `KERNEL_USB_FAULT` fixture.
+fn fault(name: &str) -> bool {
+    option_env!("KERNEL_USB_FAULT") == Some(name)
+}
+
 /// Whether this build carries the QEMU development admission, the only USB route.
 pub fn admitted_build() -> bool {
     cfg!(debug_assertions) && option_env!("KERNEL_USB") == Some("qemu")
@@ -151,6 +156,10 @@ struct Usb {
     event: EventConsumer,
     devices: [Option<Device>; SLOTS],
     attempted: [bool; 16],
+    // Refused at the slot budget: the next removal clears `attempted` once (PR187-F12).
+    waiting: [bool; 16],
+    // The event-duplicate fixture's copy, returned again by the next `event` call.
+    replay: Option<Event>,
     generation: u64,
     offline: bool,
     fault_fired: bool,
@@ -264,7 +273,12 @@ impl Deadline {
         }
     }
     fn check(&mut self) -> Result<()> {
-        let now = timer::hpet();
+        // The hpet-frozen fixture repeats one reading: only the watchdog can end a wait.
+        let now = if fault("hpet-frozen") {
+            self.last
+        } else {
+            timer::hpet()
+        };
         if now >= self.end {
             return Err("timeout");
         }
@@ -343,6 +357,8 @@ fn initialize(
         event,
         devices: core::array::from_fn(|_| None),
         attempted: [false; 16],
+        waiting: [false; 16],
+        replay: None,
         generation: 1, // Ring identity 1 belongs to the command ring; devices start at 2.
         offline: false,
         fault_fired: false,
@@ -487,6 +503,9 @@ impl Usb {
         );
     }
     fn event(&mut self) -> Result<Option<Event>> {
+        if let Some(event) = self.replay.take() {
+            return Ok(Some(event));
+        }
         let address = self.layout.event_ring().address + self.event.index() as u64 * 16;
         let p = self.dma_ptr(address, 16)?;
         // SAFETY: aligned event entry inside owned DMA, only device writes it.
@@ -496,8 +515,51 @@ impl Usb {
         }
         compiler_fence(Ordering::Acquire);
         let bytes = self.snapshot(address, 16)?;
-        let trb = Trb::decode(&bytes).map_err(|_| "event decode")?;
+        let mut trb = Trb::decode(&bytes).map_err(|_| "event decode")?;
+        // Malformed-event fixtures rewrite the first transfer event of an enumeration:
+        // an unowned pointer, slot 9, DCI 3, a Device Notification type, or a success
+        // code with a nonzero residual.
+        let injecting = self.enumeration_end.is_some() && !self.fault_fired;
+        if injecting && trb.kind() == 32 {
+            let fields = match option_env!("KERNEL_USB_FAULT") {
+                Some("event-pointer") => Some((0xdead_0000, trb.status, trb.control)),
+                Some("event-slot") => Some((
+                    trb.parameter,
+                    trb.status,
+                    trb.control & !(255 << 24) | 9 << 24,
+                )),
+                Some("event-dci") => Some((
+                    trb.parameter,
+                    trb.status,
+                    trb.control & !(31 << 16) | 3 << 16,
+                )),
+                Some("event-type") => Some((
+                    trb.parameter,
+                    trb.status,
+                    trb.control & !(63 << 10) | 38 << 10,
+                )),
+                Some("event-residual") => Some((trb.parameter, trb.status | 5, trb.control)),
+                _ => None,
+            };
+            if let Some((parameter, status, control)) = fields {
+                self.fault_fired = true;
+                trb = Trb {
+                    parameter,
+                    status,
+                    control,
+                };
+                log!(
+                    "usb: injected {}",
+                    option_env!("KERNEL_USB_FAULT").unwrap_or("")
+                );
+            }
+        }
         let event = self.event.consume(trb).map_err(|_| "event type")?;
+        if injecting && fault("event-duplicate") && matches!(event, Some(Event::Command { .. })) {
+            self.fault_fired = true;
+            self.replay = event;
+            log!("usb: injected event-duplicate");
+        }
         write64(
             self.regs,
             self.bar,
@@ -548,11 +610,12 @@ impl Usb {
                         code,
                         slot,
                     } if p == pointer => {
-                        if option_env!("KERNEL_USB_FAULT") == Some("command-timeout")
-                            && !self.fault_fired
-                        {
+                        if (fault("command-timeout") || fault("hpet-frozen")) && !self.fault_fired {
                             self.fault_fired = true;
-                            log!("usb: injected command-timeout");
+                            log!(
+                                "usb: injected {}",
+                                option_env!("KERNEL_USB_FAULT").unwrap_or("")
+                            );
                         } else {
                             self.command
                                 .retire(ticket, p)
@@ -679,6 +742,18 @@ impl Usb {
             self.caps.registers().doorbells.start as usize + usize::from(device.slot) * 4,
             1,
         )?;
+        if fault("disconnect") && !self.fault_fired {
+            // QEMU has already queued this completion; the runner unplugs the device
+            // while it is unconsumed. Bounded at ten seconds, like enumeration.
+            self.fault_fired = true;
+            log!("usb: holding control transfer port={}", device.port);
+            for _ in 0..1000 {
+                if read(self.regs, self.bar, self.port_offset(device.port))? & 1 == 0 {
+                    break;
+                }
+                task::sleep(10);
+            }
+        }
         let mut deadline = Deadline::new();
         let mut actual = length;
         let mut shortened = false;
@@ -793,8 +868,26 @@ impl Usb {
                     // drained before another connection is admitted.
                 }
                 self.attempted[usize::from(port) - 1] = false;
+                // A new connection is a fresh attempt; an old slot-limit wait must not
+                // re-enumerate it after a later removal.
+                self.waiting[usize::from(port) - 1] = false;
             }
             if connected && !self.attempted[usize::from(port) - 1] {
+                if fault("reconnect-window") && !self.fault_fired {
+                    // PR187-F13: the runner replaces the device after CSC was acknowledged
+                    // and before this sampled state is used. Bounded at ten seconds.
+                    self.fault_fired = true;
+                    log!("usb: holding after CSC port={port}");
+                    let mut gone = false;
+                    for _ in 0..1000 {
+                        let now = read(self.regs, self.bar, self.port_offset(port))? & 1 != 0;
+                        if gone && now {
+                            break;
+                        }
+                        gone |= !now;
+                        task::sleep(10);
+                    }
+                }
                 self.attempted[usize::from(port) - 1] = true;
                 self.rejected = false;
                 self.enumerating_slot = None;
@@ -810,7 +903,9 @@ impl Usb {
                     if let Some(slot) = slot {
                         self.disable_slot(slot)?;
                     }
-                    // Keep attempted set until a disconnect/CSC; no retry loop.
+                    // Keep attempted set until a disconnect/CSC or, after a slot-limit
+                    // refusal, the next removal; no retry loop.
+                    self.waiting[usize::from(port) - 1] = reason == "slot limit";
                     log!("usb: rejected port={port} reason={reason}");
                     if matches!(
                         option_env!("KERNEL_USB_FAULT"),
@@ -1148,6 +1243,10 @@ impl Usb {
         device.pipes.iter_mut().for_each(Pipe::detach);
         let slot = device.slot;
         self.disable_slot(slot)?;
+        // A freed slot lets each port refused at the slot budget try once more.
+        for (attempted, waiting) in self.attempted.iter_mut().zip(&mut self.waiting) {
+            *attempted &= !core::mem::take(waiting);
+        }
         self.devices[index].take().ok_or("missing slot")
     }
     fn hid_complete(

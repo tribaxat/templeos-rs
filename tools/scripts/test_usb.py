@@ -1,8 +1,10 @@
 """QEMU-only xHCI enumeration/failure/hotplug evidence; one VM at a time.
 
-Usage: py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault|compat]
+Usage: py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|failures|refusal|hid|hid-fault|compat]
 hid boots a USB-only machine (i8042=off) and drives the desktop through QMP input events.
 hid-fault injects a transaction error into the first keyboard report and types on the re-enumerated keyboard.
+failures runs the #190 fixtures: malformed events, a frozen HPET, a disconnect during a control
+transfer and a replacement inside the reconnect window.
 Requires the owner's VM/cargo leases. No hardware, host USB or physical disks.
 """
 import json
@@ -56,7 +58,7 @@ def compat():
         runpy.run_path(str(HERE / name), run_name='__main__')
 
 
-def boot(fault=None, admitted=True, hotplug=False):
+def boot(fault=None, admitted=True, hotplug=False, ready=None, script=None):
     os.environ.pop('KERNEL_USB', None)
     os.environ.pop('KERNEL_USB_FAULT', None)
     if admitted:
@@ -87,7 +89,7 @@ def boot(fault=None, admitted=True, hotplug=False):
     worker.start()
     end = time.monotonic() + 175
     serial = None
-    ready = ('usb: retained port=8 responsive' if fault == 'capacity'
+    ready = ready or ('usb: retained port=8 responsive' if fault == 'capacity'
              else 'usb: retained port=6 responsive' if fault == 'isolation'
              else 'usb: ready port=6' if hotplug else 'prompt')
     while time.monotonic() < end:
@@ -130,9 +132,26 @@ def boot(fault=None, admitted=True, hotplug=False):
                         raise AssertionError(reply)
                     return
             raise AssertionError('QMP response budget')
+        def log():
+            return serial.read_text(errors='replace')
+        def wait(text, seconds=15):
+            deadline = time.monotonic() + seconds
+            while text not in log() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            need(log(), text)
+        def removed(device):
+            command('device_del', {'id': device})
+            for _ in range(128):
+                if any(e.get('event') == 'DEVICE_DELETED' and e.get('data', {}).get('device') == device
+                       for e in events):
+                    return
+                recv()
+            raise AssertionError('device removal not acknowledged')
         if 'QMP' not in recv():
             raise AssertionError('QMP greeting')
         command('qmp_capabilities')
+        if script:
+            script(log, wait, command, removed)
         if not hotplug:
             deadline = time.monotonic() + 30
             while 'prompt' not in serial.read_text(errors='replace') and time.monotonic() < deadline:
@@ -169,6 +188,40 @@ def boot(fault=None, admitted=True, hotplug=False):
     if worker.is_alive() or not outcome or isinstance(outcome[0], BaseException):
         raise AssertionError(outcome)
     return healthy(outcome[0])
+
+
+KBD2 = {'driver': 'usb-kbd', 'id': 'usbkbd2', 'bus': 'xhci.0', 'port': '1', 'usb_version': 2,
+        'msos-desc': False}
+
+
+def disconnect_script(log, wait, command, removed):
+    """Unplug while a control completion is queued but unconsumed; the controller goes
+    offline with its DMA quarantined, and a reconnect is never enumerated."""
+    removed('usbkbd')
+    wait('usb: offline reason=disconnect during transfer; quarantine=')
+    command('device_add', KBD2)
+    time.sleep(3)
+    if 'usb: ready' in log():
+        raise AssertionError('offline controller enumerated a device')
+
+
+def window_script(log, wait, command, removed):
+    """PR187-F13: replace the device after CSC was acknowledged and before the sampled
+    state is used. The stale attempt is refused; the next scan admits the new one."""
+    removed('usbkbd')
+    command('device_add', KBD2)
+    wait('usb: rejected port=5 reason=port reset')
+    wait('usb: ready port=5')
+    text = log()
+    if text.index('usb: rejected port=5') > text.index('usb: ready port=5'):
+        raise AssertionError('port 5 admitted before the stale attempt was refused')
+
+
+def capacity_script(log, wait, command, removed):
+    """PR187-F12: a slot freed by a removal lets the refused port try once more."""
+    removed('usbkbd')
+    wait('usb: removed port=5')
+    wait('usb: ready port=9')
 
 
 def hid(fault=None):
@@ -355,9 +408,9 @@ def hid_steps(wait, log, send, key, button, type_text, removed, command, short=F
 if __name__ == '__main__':
     os.environ['CARGO_BUILD_JOBS'] = '4'
     which = sys.argv[1] if len(sys.argv) > 1 else 'all'
-    if which not in ('all', 'normal', 'isolation', 'capacity', 'faults', 'refusal', 'hid', 'hid-fault',
+    if which not in ('all', 'normal', 'isolation', 'capacity', 'faults', 'failures', 'refusal', 'hid', 'hid-fault',
                      'compat'):
-        raise SystemExit('usage: test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault|compat]')
+        raise SystemExit('usage: test_usb.py [normal|isolation|capacity|faults|failures|refusal|hid|hid-fault|compat]')
     if which == 'compat':
         compat()
         raise SystemExit(0)
@@ -392,13 +445,39 @@ if __name__ == '__main__':
         need(log, 'usb: refused, QEMU development admission required')
         need(log, 'prompt')
     if which in ('all', 'capacity'):
-        log = boot('capacity')
+        log = boot('capacity', script=capacity_script)
         need(log, 'usb: rejected port=9 reason=slot limit')
         for port in range(5, 9):
             need(log, f'usb: retained port={port} responsive')
+        need(log, 'usb: ready port=9')
         need(log, 'prompt')
+        if log.count('usb: rejected port=9') != 1:
+            raise AssertionError('slot-limit refusal was not retried exactly once')
         if 'usb: offline' in log or 'quarantine' in log:
             raise AssertionError('slot exhaustion affected accepted devices')
+    if which in ('all', 'failures'):
+        # Malformed events and a frozen clock: each takes the controller offline with an
+        # exact reason, keeps its DMA quarantined and leaves the desktop running.
+        for fault, reason in [('event-pointer', 'unexpected transfer event'),
+                              ('event-slot', 'unexpected transfer event'),
+                              ('event-dci', 'unexpected transfer event'),
+                              ('event-type', 'event type'),
+                              ('event-residual', 'transfer completion'),
+                              ('event-duplicate', 'unexpected command event'),
+                              ('hpet-frozen', 'frozen clock')]:
+            log = boot(fault)
+            for expected in ('usb: injected ' + fault, f'usb: offline reason={reason}; quarantine=',
+                             'prompt'):
+                need(log, expected)
+            if 'usb: ready' in log or 'usb: rejected' in log:
+                raise AssertionError(f'{fault} admitted or refused a device instead of failing closed')
+        log = boot('disconnect', ready='usb: holding control transfer port=5', script=disconnect_script)
+        need(log, 'prompt')
+        log = boot('reconnect-window', ready='usb: holding after CSC port=5', script=window_script)
+        for expected in ('usb: ready port=6', 'prompt'):
+            need(log, expected)
+        if 'usb: offline' in log:
+            raise AssertionError('reconnect window took the controller offline')
     if which in ('all', 'hid'):
         hid()
     if which in ('all', 'hid-fault'):

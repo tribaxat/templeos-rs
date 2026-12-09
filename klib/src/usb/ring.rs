@@ -472,4 +472,37 @@ mod tests {
         assert_eq!(a.retire(second, 0x10010), Err(Error::Stale));
         assert_eq!(a.used(), 2);
     }
+
+    #[test]
+    fn reconnect_generation_rejects_stale_and_duplicate_completions() {
+        // #190: a completion left from before a disconnect names the same EP0 page
+        // as the reconnected device's ring, but its ticket is of the old generation.
+        let trb = Trb::normal(0x20000, 8).unwrap();
+        let mut old = ProducerRing::new(2, 0x10000, 16, RingKind::Transfer).unwrap();
+        let stale = old.push(&[trb]).unwrap();
+        let pointer = old.completion_pointer(stale).unwrap();
+        let mut new = ProducerRing::new(3, 0x10000, 16, RingKind::Transfer).unwrap();
+        let live = new.push(&[trb]).unwrap();
+        assert_eq!(new.completion_pointer(live), Ok(pointer));
+        assert_eq!(new.completion_pointer(stale), Err(Error::Stale));
+        assert_eq!(new.retire(stale, pointer), Err(Error::Stale));
+        assert_eq!(new.used(), 1);
+        new.retire(live, pointer).unwrap();
+        // A duplicate of the completion just consumed retires nothing.
+        assert_eq!(new.retire(live, pointer), Err(Error::Stale));
+        let next = new.push(&[trb]).unwrap();
+        assert_eq!(new.retire(next, pointer), Err(Error::Stale));
+        assert_eq!(new.used(), 1);
+        // A full backlog of unsupported events never advances the consumer.
+        let mut c = EventConsumer::new(16).unwrap();
+        let notification = Trb {
+            parameter: 0,
+            status: 1 << 24,
+            control: (38 << 10) | 1,
+        };
+        for _ in 0..32 {
+            assert_eq!(c.consume(notification), Err(Error::Unsupported));
+        }
+        assert_eq!((c.index(), c.cycle()), (0, true));
+    }
 }
