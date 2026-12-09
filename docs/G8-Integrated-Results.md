@@ -90,10 +90,37 @@ All 171 entries ran on main `7867e7e` on 2026-12-08, under WHPX with 1024 MiB, o
 
 Four entries that ran logged throws. GlblVars threw `Compiler`, the same rejection as 5.03, so it is not a pass. StkGrow and Prof threw `OutMem`. Exceptions threw `Point1` and `Point3`, which the test catches and continues after. ATARep printed the I42 text and returned 0, ProfRep printed data, and HeapLogSizeRep printed "HeapLog Not Active".
 
-A supplemental run (`20261208-211404-38308-0`) ran the 16 unreached entries on a fresh desktop; all 16 ran. ToTheFront logged throws `PhaseOvr` and `ExitGame`, not yet classified against its source. On MorseCode the reference screen shows an `Except:` line where the port logs no throw; this is unresolved. AsmAndC2's `LIST` output is not compared yet.
+A supplemental run (`20261208-211404-38308-0`) ran the 16 unreached entries on a fresh desktop; all 16 ran. ToTheFront and MorseCode are classified in the f0ad025 section below, and AsmAndC2's `LIST` output now matches 5.03.
 
 The screens were reviewed by eye for chunks 0 to 2, two sheets of chunk 3, the key screens of chunk 5 and two sheets of the supplemental run. The rest of chunks 3 to 6 and of the supplemental run have not been viewed. The port runs about 4.5 times faster than the reference, so many of its screens fall after the program has ended.
 
 Prof's `OutMem` and HeapLog's empty report have since been fixed on the branch for #13: a NULL heap pool now means the code pool, and `MAlloc` and `Free` call HeapLog's hooks ([Phase-5-Remaining.md](Phase-5-Remaining.md)). The suite has not been rerun with that change. The logs, tables and screens of this run are kept locally, outside git.
 
 PCIRep, ATARep, strict-I31 diagnostics including Titanium Graphics and StkGrow OutMem, complete visual/conditional-body coverage, AsmAndC2 LIST output and the original GlblVars compile-error disposition remain phase-closure matters. Announcing all 171 IDs across different dated runs is not integrated full-suite acceptance.
+
+## Full suite on f0ad025
+
+All 171 entries ran in one pass on `f0ad025`, the head of PR #164 that main `288036a` merged. The run used WHPX with 1024 MiB, one core, `KERNEL_TRACE` and the stock budgets, from 23:34:11 to 23:46:12 UTC on 2026-12-08. Every chunk ran all of its entries: chunks 0 to 4 had 26 each, chunk 5 had 40, and chunk 6 had Titanium.
+
+| Outcome | Entries |
+|---|---|
+| Ran | 165, BattleLines and Titanium among them |
+| Skipped on one core | 6: MPRadix, LoadTest, MPPrint, Lock, Interrupts, CPURep |
+
+Five entries logged throws, all of them classified against the source:
+
+| Entry | Throw | Classification |
+|---|---|---|
+| GlblVars | `Compiler` | 5.03 rejects the file the same way, so it is not a pass |
+| Exceptions | `Point1`, `Point3` | The test catches them |
+| ToTheFront | `PhaseOvr`, `ExitGame` | The game throws them from `CharDo` and its AIs, and `PhaseDo` catches them (`Apps/ToTheFront/ToTheFront.HC:56-66,112-124`) |
+| MorseCode | an unnamed `throw;` | The program's exit on `<SHIFT-ESC>` (`Demo/Snd/MorseCode.HC`, `MorseWaitKey`); 5.03 shows the same as `Except:` |
+
+StkGrow and Prof threw nothing. HeapLogSizeRep listed rows. The logs, result table and screens are kept locally in `target/issue13-full-f0ad025/`, outside git.
+
+The screens of this run were compared by eye beside the retained reference shots, 238 pairs on side-by-side sheets. The chunk-0 entries from BigGuns on and chunks 3 to 6 were reviewed in full; chunks 0 to 2 had been reviewed on 7867e7e. Every difference falls into one of four classes, and none points to a failure:
+
+- **Timing.** The port reaches each closing point sooner, so a shot often shows the next test's banner or the terminal after the program ended. Where both shots catch the program, they show the same output, for example ToTheFront's map, XCaliber, CtrlR1's sprite, MiniCompiler, the listing reports, WordSearch and BuzzFizz.
+- **Home drive.** The port's home drive is `B:/Home`, the RAM disk; the reference's is `C:/Home`.
+- **Harness text.** A few port shots (TreeCheckers, DivByHand, HeapLogSizeRep, CPURep) catch the frame buffer showing the runner's own `suite` and `shot` lines in raw text, before the window manager redraws. On 5.03 those lines go to the debug port, not the screen.
+- **Titanium.** The reference keeps no Titanium shots; decision I31 lets it stall.

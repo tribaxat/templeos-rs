@@ -252,6 +252,22 @@ impl Back {
         unsafe { (*svc).publish(name, sym, addr) }
     }
 
+    /// Prints `text` with the kernel's `PutS`, when the system has it.
+    pub fn put(&self, text: &[u8]) {
+        let Some(f) = (self.host.fun)(b"PutS") else {
+            return;
+        };
+        let mut s = text.to_vec();
+        s.push(0);
+        let slot = [s.as_ptr() as i64];
+        // SAFETY: `Host::fun` gives a kernel function taking a pointer to its argument
+        // slots; `PutS` reads its one string, which `s` keeps alive.
+        unsafe {
+            let f: extern "win64" fn(*const i64) -> i64 = core::mem::transmute(f as usize);
+            f(slot.as_ptr());
+        }
+    }
+
     /// Points the slot of function `f` at `addr`.
     pub fn bind(&mut self, f: FunId, addr: u64) -> Result<(), &'static str> {
         let s = match self.slots.get(&f) {

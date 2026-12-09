@@ -123,8 +123,9 @@ I64 Rec0(I64 n)
   if (n) return 1+CallStkGrow(0x100,0x100000,&Rec0,n-1);
   return 0;
 }
-I64 grow0_size=Fs->stk->stk_size;
-"grow0:%d %d\n",Rec0(100000),Fs->stk->stk_size==grow0_size;
+//Arguments are evaluated right to left, so the result comes first, in its own statement.
+I64 grow0_size=Fs->stk->stk_size,grow0_n=Rec0(100000);
+"grow0:%d %d\n",grow0_n,Fs->stk->stk_size==grow0_size;
 I64 R3(I64 n,I64 lo,I64 hi)
 {
   if (lo<=n<hi) return 1+R3(n-1,lo,hi);

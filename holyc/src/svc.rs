@@ -119,20 +119,9 @@ impl Svc {
     }
 
     fn put(&self, text: &[u8]) {
-        // SAFETY: `back` is set by `Back::call`; `PutS` is a kernel function as for
-        // `Host::fun`, taking a pointer to its one argument slot.
-        unsafe {
-            let Some(b) = self.back.as_ref() else {
-                return;
-            };
-            let Some(f) = (b.host.fun)(b"PutS") else {
-                return;
-            };
-            let mut s = text.to_vec();
-            s.push(0);
-            let slot = [s.as_ptr() as i64];
-            let f: extern "win64" fn(*const i64) -> i64 = core::mem::transmute(f as usize);
-            f(slot.as_ptr());
+        // SAFETY: `back` is set by `Back::call` and lives while code runs.
+        if let Some(b) = unsafe { self.back.as_ref() } {
+            b.put(text);
         }
     }
 }

@@ -140,3 +140,28 @@ fn gr_files_assemble() {
             .any(|b| b.0.ends_with("GrTextBase.HC") && b.1 > 0)
     );
 }
+
+/// `LIST` prints each statement's bytes, then its lines behind the position they began
+/// at, as the original's `AsmLineLst` does: a 4-byte field as one number, the bytes of
+/// the last statement without their line. The reference machine prints the same shape for
+/// `Demo/Asm/AsmAndC2.HC`, and printed exactly this for this block, `NOLIST` line included.
+#[test]
+fn list_prints_bytes_and_lines() {
+    let Some(root) = root() else { return };
+    let mut p = parser(&root);
+    let src = "asm {\nLIST\n\tMOV\tRCX,R15\n@@05:\tPUSH\tRCX\n\n\tMOV\tRCX,0x12345678\n\tLOOP\t@@05\nNOLIST\n\tNOP\n}\n";
+    let stmts = p.text("/Lst.HC", src.as_bytes()).unwrap();
+    let b = stmts
+        .iter()
+        .find_map(|s| match s {
+            Stmt::Asm(b) => Some(b),
+            _ => None,
+        })
+        .unwrap();
+    let want = format!(
+        "49 8B CF {:15}00000000 \tMOV\tRCX,R15\n51 {:21}00000003 @@05:\tPUSH\tRCX\n{:24}00000003 \n\
+         B9 12345678 {:12}00000004 \tMOV\tRCX,0x12345678\nE2 F8 {:18}00000009 \tLOOP\t@@05\n{:24}00000009 NOLIST\n",
+        "", "", "", "", "", ""
+    );
+    assert_eq!(String::from_utf8_lossy(&b.lst), want);
+}

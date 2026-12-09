@@ -191,6 +191,26 @@ impl Lexer {
             .map_or(("", 0), |f| (&f.name, f.line))
     }
 
+    /// The text of 1-based `line` of the innermost file, as `pos` names it, without its
+    /// line end or cursor marks. Empty past the end.
+    pub fn line_text(&self, line: usize) -> Vec<u8> {
+        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        let text = f.or(self.frames.first()).map_or(&[][..], |f| &f.text[..]);
+        let l = text.split(|&c| c == b'\n').nth(line.wrapping_sub(1));
+        l.unwrap_or(&[])
+            .iter()
+            .filter(|&&c| c != b'\r' && c != 5)
+            .map(|&c| if c == 31 { b' ' } else { c })
+            .collect()
+    }
+
+    /// The line the original's `line_start` is on, for `LIST`: a newline that ended the
+    /// last token and was given back counts as read, as `LexGetChar` moves `line_start`
+    /// when it reads one (Lex.HC; checked on 5.03 with a `NOLIST` at a line's end).
+    pub fn line_start(&self) -> usize {
+        self.pos().1 + usize::from(self.use_last && self.last == b'\n')
+    }
+
     /// True while a `#define` body is being read (`LFSF_DEFINE`).
     pub fn in_define(&self) -> bool {
         self.frames.len() > 1 && self.frames.last().is_some_and(|f| f.name.is_empty())
