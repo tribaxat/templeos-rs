@@ -26,14 +26,20 @@ fn unsized_initializers_cannot_allocate_or_execute() {
             let mut back = p.back.clone().unwrap();
             let (alloc, call) = (back.host.alloc, back.host.call);
             let counts = (back.glbls.len(), back.statics.len(), back.funs.len());
-            for source in [
-                "C g[]={{1},{2}};",
-                "U0 F() {static C g[]={{1},{2}};}",
-                "U0 F() {C g[]={{1},{2}};}",
-                "I64 g[]={1,2};",
-                "U0 F() {static I64 g[]={1,2};}",
-                "U0 F() {I64 g[]={1,2};}",
-                "U0 F() {U8 g[]=\"abc\";}",
+            // The 5.03 diagnostics (issue 175 probe of 2026-12-10): `[]` is a count of 0, so
+            // a global, static or member list stops at its first element, a local parses
+            // `g[]=` as an expression, and an argument fails at its `[`.
+            for (source, expected) in [
+                ("C g[]={{1},{2}};", "Missing ';' at"),
+                ("U0 F() {static C g[]={{1},{2}};}", "Missing ';' at"),
+                ("U0 F() {C g[]={{1},{2}};}", "Missing expression at "),
+                ("I64 g[]={1,2};", "Missing ';' at"),
+                ("U0 F() {static I64 g[]={1,2};}", "Missing ';' at"),
+                ("U0 F() {I64 g[]={1,2};}", "Missing expression at "),
+                ("U0 F() {I64 g[]={};}", "Missing expression at "),
+                ("U0 F() {U8 g[]=\"abc\";}", "Missing expression at "),
+                ("class M {I64 a[]={1,2};};", "Missing ';' at"),
+                ("U0 F(I64 a[]={1}) {}", "No arrays in fun args at "),
             ] {
                 // A rejected declaration must never reach storage allocation,
                 // executable code emission or a call that could perform stores.
@@ -41,7 +47,7 @@ fn unsized_initializers_cannot_allocate_or_execute() {
                 back.host.call = |_| panic!("executed rejected declaration");
                 p.syms.push_layer();
                 let error = p.text("/Reject.HC", source.as_bytes()).unwrap_err();
-                assert_eq!(error.msg, holyc::stmt::UNSIZED_INIT, "{source}");
+                assert_eq!(error.msg, expected, "{source}");
                 assert_eq!((back.glbls.len(), back.statics.len(), back.funs.len()), counts);
                 p.reset();
                 p.syms.pop_layer();
@@ -89,6 +95,21 @@ fn unsized_initializers_cannot_allocate_or_execute() {
             );
             assert!(errors.is_empty(), "{errors:?}");
             assert_eq!(output, b"41 16\n");
+
+            // A local array's initialiser is the expression `l[count]=...`: it stores one
+            // element past the array, here into the guard `g` declared before it. 5.03
+            // printed 4386 4403 1 1 (issue 175 probe of 2026-12-10).
+            let (output, errors) = host::run(
+                &mut p,
+                "/LocalInit.HC",
+                b"I64 L0() {I64 noreg g=0x1100; U8 l[0]=0x22; return g;} \
+                  I64 L1() {I64 noreg g=0x1100; U8 l[4]=0x33; return g;} \
+                  I64 L2() {I64 noreg g=0; U8 l[0]=\"abc\"; return g!=0;} \
+                  I64 L3() {I64 noreg g=0; U8 l[4]=\"abc\"; return g!=0;} \
+                  \"%d %d %d %d\\n\",L0,L1,L2,L3;",
+            );
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(output, b"4386 4403 1 1\n");
 
             ALLOC.set(alloc).unwrap();
             back.host.alloc = marked_alloc;
