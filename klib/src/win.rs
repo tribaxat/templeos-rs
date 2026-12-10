@@ -101,7 +101,7 @@ pub struct Window {
     px: Vec<u32>,
     queue: VecDeque<Event>,
     /// Events dropped because the queue was full.
-    pub dropped: u32,
+    dropped: u32,
 }
 
 impl Window {
@@ -121,23 +121,31 @@ impl Window {
         (px - self.x - BORDER, py - self.y - TITLE)
     }
 
-    pub fn pixels(&self) -> &[u32] {
-        &self.px
-    }
-
-    /// Queues `e`; a pointer event replaces a queued last one with the same buttons, so motion
-    /// costs one slot.
+    /// Queues `e`. A pointer event replaces a queued last one with the same buttons, so motion
+    /// costs one slot; a resize replaces any queued resize, so the last size is the one read.
+    /// A focus or resize event is never lost: in a full queue the oldest key or pointer event
+    /// makes room for it. Every event dropped is counted.
     fn push(&mut self, e: Event) {
         if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
             (e, self.queue.back_mut())
             && matches!(last, Event::Pointer { buttons: b, .. } if *b == buttons)
         {
             *last = e;
-        } else if self.queue.len() == QUEUE {
-            self.dropped += 1;
-        } else {
-            self.queue.push_back(e);
+            return;
         }
+        let input = |q: &Event| matches!(q, Event::Key { .. } | Event::Pointer { .. });
+        if matches!(e, Event::Resize { .. }) {
+            self.queue.retain(|q| !matches!(q, Event::Resize { .. }));
+        }
+        if self.queue.len() == QUEUE {
+            self.dropped = self.dropped.saturating_add(1);
+            if input(&e) {
+                return;
+            }
+            let i = self.queue.iter().position(input).unwrap_or(0);
+            self.queue.remove(i);
+        }
+        self.queue.push_back(e);
     }
 }
 
@@ -242,7 +250,7 @@ impl Desk {
     /// An empty desk on a screen of `width` by `height` pixels at `scale` (at least 1), with the
     /// pointer in the middle and everything to be drawn.
     pub fn new(width: usize, height: usize, scale: usize) -> Desk {
-        let scale = scale.max(1);
+        let scale = scale.clamp(1, display::MAX_SCALE);
         let (w, h) = ((width / scale) as i64, (height / scale) as i64);
         Desk {
             w,
@@ -272,10 +280,6 @@ impl Desk {
 
     pub fn focus(&self) -> Option<usize> {
         self.focus
-    }
-
-    pub fn pointer_at(&self) -> (i64, i64) {
-        self.ptr
     }
 
     fn damage(&mut self, (x, y, w, h): (i64, i64, i64, i64)) {
@@ -416,15 +420,17 @@ impl Desk {
         self.damage_window(slot);
     }
 
-    /// Resizes the content of `slot`, within `MIN_W` by `MIN_H`, `MAX_SIDE` and the pixel
-    /// bound; the content is kept from the top left. Nothing changes when the heap has no room.
+    /// Resizes the content of `slot`, clamped to `MAX_SIDE` and to `MIN_W` by `MIN_H` (or the
+    /// current side, if smaller, so a shrink never grows a small window); the content is kept
+    /// from the top left. A size past the pixel bound, or one the heap has no room for, is
+    /// refused and nothing changes.
     fn resize(&mut self, slot: usize, w: i64, h: i64) {
         let Some(win) = self.wins[slot].as_ref() else {
             return;
         };
-        let w = w.clamp(MIN_W as i64, MAX_SIDE as i64) as usize;
-        let h = h.clamp(MIN_H as i64, MAX_SIDE as i64) as usize;
         let (ow, oh) = (win.w, win.h);
+        let w = w.clamp(MIN_W.min(ow) as i64, MAX_SIDE as i64) as usize;
+        let h = h.clamp(MIN_H.min(oh) as i64, MAX_SIDE as i64) as usize;
         if (w, h) == (ow, oh) || self.pixels - ow * oh + w * h > MAX_PIXELS {
             return;
         }
@@ -595,8 +601,17 @@ impl Desk {
         let a = Area {
             x0: (x0 * k).clamp(0, sw) as usize,
             y0: (y0 * k).clamp(0, sh) as usize,
-            x1: (x1 * k).clamp(0, sw) as usize,
-            y1: (y1 * k).clamp(0, sh) as usize,
+            // The strip a screen size not divisible by the scale leaves is background.
+            x1: if x1 >= self.w {
+                sw
+            } else {
+                (x1 * k).clamp(0, sw)
+            } as usize,
+            y1: if y1 >= self.h {
+                sh
+            } else {
+                (y1 * k).clamp(0, sh)
+            } as usize,
         };
         if a.x0 >= a.x1 || a.y0 >= a.y1 {
             return None;
@@ -678,7 +693,6 @@ fn title_text(buf: &mut [u8; 32], id: u32, owner: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::E_INVAL;
     use alloc::vec;
 
     fn desk() -> Desk {
@@ -730,10 +744,10 @@ mod tests {
         }
         assert_eq!(d.draw(5, (0, 0, 1, 1), &[0]), Err(E_INVAL)); // an empty slot
         assert_eq!(d.draw(99, (0, 0, 1, 1), &[0]), Err(E_INVAL));
-        assert!(d.window(s).unwrap().pixels().iter().all(|&p| p == 0x11));
+        assert!(d.window(s).unwrap().px.iter().all(|&p| p == 0x11));
         d.draw(s, (1, 1, 2, 2), &[1, 2, 3, 4]).unwrap();
         d.draw(s, (3, 2, 0, 0), &[]).unwrap();
-        let px = d.window(s).unwrap().pixels();
+        let px = &d.window(s).unwrap().px;
         assert_eq!(&px[4..8], &[0x11, 1, 2, 0x11]);
         assert_eq!(&px[8..12], &[0x11, 3, 4, 0x11]);
     }
@@ -769,14 +783,9 @@ mod tests {
         d.key(K_RIGHT, ALT | SHIFT);
         d.key(K_UP, ALT | SHIFT);
         let w = d.window(b).unwrap();
-        assert_eq!((w.w, w.h, w.pixels()[0]), (108, 42, 7));
-        assert_eq!(
-            events(&mut d, b),
-            [
-                Event::Resize { w: 108, h: 50 },
-                Event::Resize { w: 108, h: 42 }
-            ]
-        );
+        assert_eq!((w.w, w.h, w.px[0]), (108, 42, 7));
+        // Two resizes before a read arrive as the last one.
+        assert_eq!(events(&mut d, b), [Event::Resize { w: 108, h: 42 }]);
         // The size stops at the minimum, the position at the screen.
         for _ in 0..100 {
             d.key(K_LEFT, ALT | SHIFT);
@@ -822,7 +831,7 @@ mod tests {
         events(&mut d, a);
         events(&mut d, b);
         d.pointer(-1000, -1000, 0);
-        assert_eq!(d.pointer_at(), (0, 0));
+        assert_eq!(d.ptr, (0, 0));
         // Press on a's title bar where b does not cover it: a comes on top with the focus.
         d.pointer(20, 20, 1);
         assert_eq!(d.focus(), Some(a));
@@ -834,7 +843,7 @@ mod tests {
         d.pointer(10, 10, 0);
         assert_eq!(d.window(a).unwrap().x, 46);
         // The bottom right corner of a's frame: 46 + 106 - 1, 21 + 65 - 1.
-        let at = d.pointer_at();
+        let at = d.ptr;
         d.pointer(151 - at.0, 85 - at.1, 1);
         d.pointer(20, 10, 1);
         d.pointer(0, 0, 0);
@@ -843,7 +852,7 @@ mod tests {
         // A press in a's content: pointer events in content coordinates, also past the edge
         // while held, then the release.
         events(&mut d, a);
-        let at = d.pointer_at();
+        let at = d.ptr;
         let (cx, cy) = (46 + BORDER, 21 + TITLE);
         d.pointer(cx + 5 - at.0, cy + 7 - at.1, 1);
         d.pointer(-10, 0, 1);
@@ -870,7 +879,7 @@ mod tests {
             bw.x + BORDER + bw.w as i64 - 2,
             bw.y + TITLE + bw.h as i64 - 2,
         );
-        let at = d.pointer_at();
+        let at = d.ptr;
         d.pointer(bx - at.0, by - at.1, 0);
         d.pointer(-1, 0, 0);
         assert_eq!(
@@ -896,14 +905,136 @@ mod tests {
         assert_eq!(d.window(b).unwrap().dropped, 6);
         assert_eq!(events(&mut d, b).len(), QUEUE);
         events(&mut d, a);
-        // A grab on the closed window ends; the focus passes to the window left.
-        d.pointer(0, 0, 1);
+        // The focus passes to the window left.
         d.close(b);
         assert_eq!(d.focus(), Some(a));
         assert_eq!(events(&mut d, a), [Event::Focus(true)]);
         d.close(b);
         assert_eq!(d.event(b), None);
         assert_eq!(d.create(2, MAX_SIDE, MAX_SIDE - 1), Ok(b));
+    }
+
+    /// A full queue keeps the last size and every focus change; old input makes room.
+    #[test]
+    fn state_events_kept() {
+        let mut d = desk();
+        let a = d.create(1, 20, 20).unwrap();
+        events(&mut d, a);
+        for _ in 0..70 {
+            d.key(K_RIGHT, ALT | SHIFT);
+        }
+        assert_eq!(events(&mut d, a), [Event::Resize { w: 580, h: 20 }]);
+        for _ in 0..70 {
+            d.key(u32::from(b'k'), 0);
+        }
+        d.create(2, 10, 10).unwrap(); // a loses the focus with a full queue
+        assert_eq!(d.window(a).unwrap().dropped, 7); // six keys, then one for the focus
+        let got = events(&mut d, a);
+        assert_eq!((got.len(), got.last()), (QUEUE, Some(&Event::Focus(false))));
+    }
+
+    /// A move or resize grab ends with its window: later motion changes no other window.
+    #[test]
+    fn grabs_end_on_close() {
+        for at in [(20, 20), (30, 80)] {
+            // a's title bar, then a's bottom border left of b
+            let mut d = desk();
+            let a = d.create(1, 100, 50).unwrap();
+            let b = d.create(2, 100, 50).unwrap();
+            d.pointer(-1000, -1000, 0);
+            d.pointer(at.0, at.1, 1);
+            assert_eq!(d.focus(), Some(a));
+            d.close(a);
+            events(&mut d, b);
+            d.pointer(30, 30, 1);
+            d.pointer(0, 0, 0);
+            let w = d.window(b).unwrap();
+            assert_eq!((w.x, w.y, w.w, w.h), (40, 40, 100, 50));
+        }
+    }
+
+    #[test]
+    fn resize_bounds() {
+        let mut d = desk();
+        let a = d.create(1, MAX_SIDE, MAX_SIDE - 8).unwrap();
+        let b = d.create(2, 128, 128).unwrap(); // the pixel budget is now full
+        d.key(9, ALT);
+        events(&mut d, a);
+        d.key(K_DOWN, ALT | SHIFT); // 16,384 more: refused
+        assert_eq!((d.window(a).unwrap().h, d.event(a)), (MAX_SIDE - 8, None));
+        d.close(a);
+        d.close(b);
+        let a = d.create(1, MAX_SIDE - 6, 10).unwrap();
+        d.key(K_RIGHT, ALT | SHIFT);
+        assert_eq!(d.window(a).unwrap().w, MAX_SIDE); // clamped
+        d.close(a);
+        // A window below the minimum never grows on a shrink.
+        let a = d.create(1, 10, 5).unwrap();
+        d.key(K_LEFT, ALT | SHIFT);
+        d.key(K_UP, ALT | SHIFT);
+        assert_eq!((d.window(a).unwrap().w, d.window(a).unwrap().h), (10, 5));
+        d.key(K_RIGHT, ALT | SHIFT);
+        d.key(K_LEFT, ALT | SHIFT);
+        assert_eq!(d.window(a).unwrap().w, MIN_W);
+    }
+
+    #[test]
+    fn pointer_routing() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap(); // frame 16,16, content from 19,28
+        let b = d.create(2, 100, 50).unwrap(); // frame 40,40 on top, content from 43,52
+        events(&mut d, a);
+        events(&mut d, b);
+        d.pointer(-1000, -1000, 0);
+        // a's content under b's frame: b takes the press.
+        d.pointer(60, 70, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.focus(), Some(b));
+        assert!(events(&mut d, a).is_empty());
+        assert_eq!(
+            events(&mut d, b)[0],
+            Event::Pointer {
+                x: 17,
+                y: 18,
+                buttons: 1
+            }
+        );
+        // A second button during a move is ignored: b moves, nobody gets pointer events.
+        d.pointer(-10, -25, 1); // b's title bar at 50,45
+        d.pointer(5, 0, 3);
+        d.pointer(5, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!((d.window(b).unwrap().x, d.window(b).unwrap().y), (50, 40));
+        assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
+        // A left press on a's left border focuses a and grabs nothing.
+        d.pointer(17 - d.ptr.0, 40 - d.ptr.1, 1);
+        d.pointer(30, 30, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!((d.window(a).unwrap().x, d.window(a).unwrap().y), (16, 16));
+        assert_eq!(events(&mut d, a)[0], Event::Focus(true));
+    }
+
+    #[test]
+    fn focus_after_close_and_alt_tab_edges() {
+        let mut d = desk();
+        d.key(9, ALT); // no window: nothing happens
+        assert_eq!(d.focus(), None);
+        let a = d.create(1, 10, 10).unwrap();
+        events(&mut d, a);
+        d.key(9, ALT); // one window: it keeps the focus, with no event
+        assert_eq!((d.focus(), d.event(a)), (Some(a), None));
+        let b = d.create(2, 10, 10).unwrap();
+        let c = d.create(3, 10, 10).unwrap();
+        events(&mut d, b);
+        events(&mut d, c);
+        d.close(a); // not focused: c keeps the focus
+        assert_eq!((d.focus(), d.event(c)), (Some(c), None));
+        d.close(c); // focused: the top of the stack left, b, takes it
+        assert_eq!(
+            (d.focus(), events(&mut d, b)),
+            (Some(b), vec![Event::Focus(true)])
+        );
     }
 
     /// Composing only the damaged areas after each change gives the same screen as composing

@@ -14,8 +14,8 @@ A window has an owner (the kernel's process id), an id numbered from 1 in creati
 | Windows | 4 per owner, 16 in all | `E_LIMIT` |
 | Content pixels of all windows | 4 Mi pixels (16 MiB) | `E_LIMIT`; a 2,048 by 2,048 window takes all of it |
 | Heap | reserved with `try_reserve_exact` | `E_LIMIT` when it fails; a resize that cannot allocate changes nothing |
-| Events queued per window | 64 | Further events are dropped and counted in `dropped` |
-| Resize | from 16 by 8 up to 2,048 a side and the pixel bound | Clamped |
+| Events queued per window | 64 | A further key or pointer event is dropped; a focus or resize event takes the place of the oldest key or pointer event. Drops are counted |
+| Resize | from 16 by 8 (or the current side, if smaller) up to 2,048 a side | Clamped; a size past the pixel bound is refused and nothing changes |
 
 `draw` copies a rectangle of pixels into a content. It returns `E_INVAL` and changes nothing when the rectangle is not wholly inside the content (with checked arithmetic, so huge values cannot wrap) or the pixel count is not exactly its width times its height. This is the malformed-surface rule: a bad draw affects neither its own window nor any other.
 
@@ -37,7 +37,7 @@ The desk keeps a stacking order and at most one focused window, which is always 
 | Other presses on a window | Raise and focus it |
 | Pointer motion without a press | A `Pointer` event to the topmost window whose content is under the pointer, without changing the focus |
 
-A move keeps the title bar on the screen (at least 24 logical pixels of the frame across, the title bar below the top edge). A resize keeps the content from the top left, makes the new part black and queues `Resize`. Pointer events are in content coordinates with the buttons held (bit 0 left, bit 1 right, bit 2 middle); a pointer event replaces a queued last one with the same buttons, so motion costs one queue entry.
+A move keeps the title bar on the screen (at least 24 logical pixels of the frame across, the title bar below the top edge). A resize keeps the content from the top left, makes the new part black and queues `Resize`. Pointer events are in content coordinates with the buttons held (bit 0 left, bit 1 right, bit 2 middle); a pointer event replaces a queued last one with the same buttons, so motion costs one queue entry; a press and the motion after it before the window reads them arrive as one event at the latest position. A resize replaces a queued resize, so the size read last is the current one.
 
 An event is copied out as a record of four little-endian `u32`: the kind (1 key, 2 pointer, 3 focus, 4 resize) and its fields: key code and modifiers; x and y (as two's-complement `i32`) and buttons; 1 or 0; width and height.
 
