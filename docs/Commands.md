@@ -64,7 +64,7 @@ cargo test -p tls --test model_live -- --ignored
 # AD14 in QEMU (WHPX, -cpu host, three boots): the fixture server's own check, then the install onto
 # target/ad14model/disk.img with the fixture credential as C:/Modern/Files/Model.KEY, and eleven streamed cases
 # (good, auth, overload, midstream, drop, early, garbage, cancel, wronghost, refused, silent with its 15 s deadline)
-# and a child process without a key file, from protected applications (docs/AD14-Model.md). About 3 minutes.
+# and a child process without a key file, from protected applications (docs/AD14-Model.md). About 2 minutes.
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
 cargo build --target x86_64-unknown-uefi
