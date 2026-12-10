@@ -54,5 +54,15 @@ U0 Loc()
   "i %d j %d\n",i,j;
 }
 Loc;
+
+//&&, || and chained comparisons on the left store at their truth value, address 0
+//or 1 (#287): compiled, never called.
+U0 Chains(I64 a,I64 d,I64 e)
+{
+  a&&d=3;
+  a||d=3;
+  a<d<e=3;
+}
+"chains\n";
 Free(b);
 Free(c);

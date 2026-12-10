@@ -241,7 +241,7 @@ impl Prs<'_> {
                 let l = vals.pop().unwrap_or(Expr::Int(0));
                 let i64t = self.syms.internal(sym::RT_I64);
                 vals.push(match l {
-                    Expr::Bin(..) => Expr::Unary(
+                    Expr::Bin(..) | Expr::Chain(..) => Expr::Unary(
                         u16::from(b'*'),
                         Box::new(Expr::Cast(
                             Box::new(self.addr_last(l, i64t)),
@@ -573,6 +573,7 @@ impl Prs<'_> {
     fn addr_last(&self, e: Expr, i64t: Ty) -> Expr {
         match e {
             Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(self.addr_last(*b, i64t))),
+            Expr::Chain(op, a, b) => Expr::Chain(op, a, Box::new(self.addr_last(*b, i64t))),
             e => {
                 let e = no_inc(e);
                 let ptr = self.term_ty(&e).is_some_and(|(t, d)| d == 0 && t.stars > 0);
@@ -889,6 +890,27 @@ mod tests {
         assert_eq!(ex(d, "(a<b)<c"), "(< (< a b) c)");
         assert_eq!(val("1<2<3"), Some(super::Val::I(1)));
         assert_eq!(val("3==3==4"), Some(super::Val::I(0)));
+    }
+
+    /// On 5.03 the last term of `&&`, `||` or a chained comparison on an assignment's
+    /// left side is its address, so the store goes to the truth value, address 0 or 1:
+    /// `a&&b=3` stores at `a&&&b`, `a<b<c=3` at `a<b&&b<&c` (`Un` on the reference
+    /// machine, 2026-12-10, #287).
+    #[test]
+    fn lval_chains() {
+        let d = "I64 a,b,c;";
+        assert_eq!(
+            ex(d, "a&&b=3"),
+            "(= (* (cast (&& a (cast (& b) #13)) #13*)) 3)"
+        );
+        assert_eq!(
+            ex(d, "a||b=3"),
+            "(= (* (cast (|| a (cast (& b) #13)) #13*)) 3)"
+        );
+        assert_eq!(
+            ex(d, "a<b<c=3"),
+            "(= (* (cast (chain < (< a b) (cast (& c) #13)) #13*)) 3)"
+        );
     }
 
     #[test]
