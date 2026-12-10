@@ -229,7 +229,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// (OptPass3.HC:555-600) when a statement is traced. The port has no intermediate code,
     /// so passes 0 to 6 list nothing more, and one final pass, so any of bits 7 to 10, the
     /// passes that list machine code, give one listing under pass 10's header
-    /// (PrsLib.HC:229-246, OptPass789A.HC:37-40, :1080-1087). Decision I64.
+    /// (PrsLib.HC:229-246, OptPass789A.HC:37-40, :1080-1087). Decision I65.
     fn trace(&mut self, addr: u64, traced: Vec<(usize, usize)>) -> R<()> {
         let svc = &mut self.b.svc;
         let bits = core::mem::replace(&mut svc.saved_pass_trace, svc.pass_trace);

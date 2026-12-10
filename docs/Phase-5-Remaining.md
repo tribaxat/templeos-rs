@@ -28,7 +28,7 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 
 - The line tables have one entry per statement, coarser than the original's (decision I33).
 - An exception thrown in Rust code that nobody catches still panics and halts, and `Fs->dbg_task` (`EXT_DBG_RESUME`) is ignored (decision I34).
-- `PassTrace` lists the traced statements' machine code, not 5.03's intermediate code (decision I64); `ScrnCast` keeps no sound log.
+- `PassTrace` lists the traced statements' machine code, not 5.03's intermediate code (decision I65); `ScrnCast` keeps no sound log.
 - 16- and 32-bit unassembly is ported but unchecked.
 - `ATARep` reports that this kernel does not probe ATA or ATAPI ports, where 5.03 lists its IDE devices (decision I42).
 - `D`, `Da`, `BptS` and the unassembler throw `'BadAddr'` for memory the kernel would fault on in Rust code; the original faults and enters the debugger. The debugger leaves out the instruction line when `rip` is unmapped.

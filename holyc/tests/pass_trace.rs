@@ -1,5 +1,5 @@
 //! `PassTrace` (Compiler/CMisc.HC:50) on the back end: which statements are traced, what
-//! `Gen::trace` prints for which bits, and that tracing ends with the compile (decision I64).
+//! `Gen::trace` prints for which bits, and that tracing ends with the compile (decision I65).
 #![cfg(all(windows, target_arch = "x86_64"))]
 mod host;
 
