@@ -211,12 +211,12 @@ def get(port, key=KEY, cancel_after=None):
                 while True:
                     part = s.recv(4096)
                     if not part:
-                        return got, 'eof'
+                        return dechunk(got), 'eof'
                     got += part
                     if cancel_after is not None and got.count(b'text_delta') >= cancel_after:
-                        return got, 'cancelled'
+                        return dechunk(got), 'cancelled'
     except (ssl.SSLError, OSError) as e:
-        return got, type(e).__name__
+        return dechunk(got), type(e).__name__
 
 
 def dechunk(r):
@@ -234,23 +234,18 @@ def dechunk(r):
     return head + b'\r\n\r\n' + out
 
 
-def get_body(*a, **k):
-    r, how = get(*a, **k)
-    return dechunk(r), how
-
-
 def selftest():
     srv = Server()
     p = srv.ports
     checks = [
-        ('good', get_body(p['good']), lambda r: r[1] == 'eof' and b'message_stop' in r[0]),
+        ('good', get(p['good']), lambda r: r[1] == 'eof' and b'message_stop' in r[0]),
         ('badkey', get(p['good'], key='sk-wrong'), lambda r: b'x-api-key' in r[0] and b' 400 ' in r[0]),
         ('auth', get(p['auth']), lambda r: b' 401 ' in r[0]),
-        ('overload', get_body(p['overload']), lambda r: b' 529 ' in r[0] and b'overloaded_error' in r[0]),
-        ('midstream', get_body(p['midstream']), lambda r: b'"type": "error"' in r[0]),
-        ('drop', get_body(p['drop']), lambda r: r[1] != 'eof' and b'message_stop' not in r[0]),
-        ('early', get_body(p['early']), lambda r: r[1] == 'eof' and b'message_stop' not in r[0]),
-        ('garbage', get_body(p['garbage']), lambda r: b'{not json}' in r[0]),
+        ('overload', get(p['overload']), lambda r: b' 529 ' in r[0] and b'overloaded_error' in r[0]),
+        ('midstream', get(p['midstream']), lambda r: b'"type": "error"' in r[0]),
+        ('drop', get(p['drop']), lambda r: r[1] != 'eof' and b'message_stop' not in r[0]),
+        ('early', get(p['early']), lambda r: r[1] == 'eof' and b'message_stop' not in r[0]),
+        ('garbage', get(p['garbage']), lambda r: b'{not json}' in r[0]),
         ('slow', get(p['slow'], cancel_after=3), lambda r: r[1] == 'cancelled'),
     ]
     time.sleep(1)  # the slow server notices the cancel at its next write

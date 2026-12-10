@@ -77,10 +77,7 @@ fn credential() -> Result<Credential, i64> {
         n if n as usize == buf.len() => Err(tos::E_INVAL),
         n => Credential::new(&buf[..n as usize]).map_err(|_| tos::E_INVAL),
     };
-    for b in buf.iter_mut() {
-        // SAFETY: `b` is a valid byte of the local buffer; volatile so the clearing stays.
-        unsafe { core::ptr::write_volatile(b, 0) };
-    }
+    model::wipe(&mut buf);
     key
 }
 
@@ -116,7 +113,7 @@ fn ask(
         }
     };
     let sent = tls::Client::connect(cfg.clone(), "tls.test", Tcp(h)).and_then(|mut c| c.write(&bytes).map(|()| c));
-    bytes.fill(0);
+    model::wipe(&mut bytes);
     let mut c = sent.map_err(|e| (tls_error(e), String::new()))?;
     let mut resp = anthropic::Response::new();
     let (mut text, mut texts, mut stop) = (String::new(), 0, None);
@@ -164,7 +161,7 @@ fn main() -> u32 {
         let head = String::from_utf8_lossy(&r[..r.iter().position(|&c| c == b'\r').unwrap_or(0)]).into_owned();
         let key_line = String::from_utf8_lossy(&r).lines().find(|l| l.starts_with("x-api-key")).map(String::from);
         tos::debug(key.redact(&format!("model request {head} {}", key_line.unwrap_or_default())).as_bytes());
-        r.fill(0);
+        model::wipe(&mut r);
     }
     let mut roots = rustls::RootCertStore::empty();
     if roots.add(rustls::pki_types::CertificateDer::from(CA)).is_err() {

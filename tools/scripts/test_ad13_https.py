@@ -44,7 +44,8 @@ WANT = {
 SERVED = [('good', 'served'), ('good', 'served'), ('cut', 'cut')]
 
 
-def build_app():
+def build_app(src=os.path.join('tools', 'fixtures', 'ad13', 'https.rs'), elf='Https.ELF'):
+    """Builds the tls crate for the guest and links the application `src` as mem.OUT/`elf`."""
     subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
                    cwd=ROOT, check=True)
     deps = [os.path.join(d, 'build', pkg, h, 'out') for d in (GUEST, os.path.join(ROOT, 'target', 'release'))
@@ -57,7 +58,7 @@ def build_app():
            '-C', 'link-arg=--entry=_start', '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
            '-C', 'strip=debuginfo', '--extern', 'tls=' + os.path.join(GUEST, 'libtls.rlib'),
            *[a for d in deps for a in ('-L', 'dependency=' + d)],
-           '-o', os.path.join(mem.OUT, 'Https.ELF'), os.path.join(ROOT, 'tools', 'fixtures', 'ad13', 'https.rs')]
+           '-o', os.path.join(mem.OUT, elf), os.path.join(ROOT, src)]
     subprocess.run(cmd, check=True)
 
 
@@ -107,7 +108,7 @@ def main():
     return 1 if bad else 0
 
 
-def image(images):
+def image(images, elf='Https.ELF'):
     """mem.image with arguments on the Run.TXT line."""
     import shutil
     import mkimage
@@ -115,7 +116,7 @@ def image(images):
     over = os.path.join(mem.OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
-    shutil.copyfile(os.path.join(mem.OUT, 'Https.ELF'), os.path.join(over, 'Modern', 'Https.ELF'))
+    shutil.copyfile(os.path.join(mem.OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(''.join(f'/Modern/{line}\n' for line, _ in images))
     path = os.path.join(mem.OUT, 'TempleOS.IMG')

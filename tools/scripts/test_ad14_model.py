@@ -26,17 +26,14 @@ Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, and the x86_64-unknown-non
 """
 import os
 import re
-import shutil
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
-import mkimage  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad13_https as https  # noqa: E402
-import test_ad6_memory as mem  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -55,8 +52,7 @@ WANT = {
     'garbage': 'model garbage err Protocol("event json") after ""',
     'cancel': 'model cancel err Cancelled after "tick 0 tick 1 tick 2 "',
 }
-SERVED = [('good', 'served'), ('auth', 'served'), ('overload', 'served'), ('midstream', 'served'),
-          ('drop', 'dropped'), ('early', 'served'), ('garbage', 'served'), ('slow', 'cancelled')]
+SERVED = [(m, {'drop': 'dropped', 'slow': 'cancelled'}.get(m, 'served')) for _, m in CASES]
 PREP = f'"key=%d\\n",FileWrite("C:/Modern/Files/Model.KEY","{model_server.KEY}\\n",{len(model_server.KEY) + 1})>0;\n'
 
 
@@ -85,36 +81,6 @@ def install(base):
             if line not in log:
                 sys.stdout.write(log[-3000:])
                 raise SystemExit(f'install: missing {line!r}')
-
-
-def build_app():
-    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
-                   cwd=ROOT, check=True)
-    deps = [os.path.join(d, 'build', pkg, h, 'out') for d in (https.GUEST, os.path.join(ROOT, 'target', 'release'))
-            if os.path.isdir(os.path.join(d, 'build'))
-            for pkg in os.listdir(os.path.join(d, 'build'))
-            for h in os.listdir(os.path.join(d, 'build', pkg))]
-    cmd = [mem.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
-           '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'opt-level=1',
-           '-C', 'link-arg=--entry=_start', '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
-           '-C', 'strip=debuginfo', '--extern', 'tls=' + os.path.join(https.GUEST, 'libtls.rlib'),
-           *[a for d in deps for a in ('-L', 'dependency=' + d)],
-           '-o', os.path.join(OUT, 'Model.ELF'), os.path.join(ROOT, 'tools', 'fixtures', 'ad14', 'model.rs')]
-    subprocess.run(cmd, check=True)
-
-
-def image(args):
-    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
-    over = os.path.join(OUT, 'overlay')
-    shutil.rmtree(over, ignore_errors=True)
-    os.makedirs(os.path.join(over, 'Modern'))
-    shutil.copyfile(os.path.join(OUT, 'Model.ELF'), os.path.join(over, 'Modern', 'Model.ELF'))
-    with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/Model.ELF {args}\n')
-    path = os.path.join(OUT, 'TempleOS.IMG')
-    with open(path, 'wb') as f:
-        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
-    return path
 
 
 def judge(log, served):
@@ -148,12 +114,13 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     srv = model_server.Server()
-    build_app()
+    https.build_app(os.path.join('tools', 'fixtures', 'ad14', 'model.rs'), 'Model.ELF')
     install(base)
     net = https.QEMU.format(legacy='on')
     env = {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}
     args = ' '.join(f'{case} {srv.ports[mode]}' for case, mode in CASES)
-    log = boot(env, net + DRIVE, timeout=300, image=image(args), boot_profile=b'modern', ready=('modern', 1))
+    img = https.image([(f'Model.ELF {args}', None)], 'Model.ELF')
+    log = boot(env, net + DRIVE, timeout=300, image=img, boot_profile=b'modern', ready=('modern', 1))
     with open(os.path.join(OUT, 'serial.log'), 'w', newline='\n') as f:
         f.write(log)
     for l in log.splitlines():
