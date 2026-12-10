@@ -60,6 +60,7 @@ fn matches_reference() {
 fn listing_matches_pass_trace() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let Ok(ops) = std::fs::read(dir.join("../extracted/TempleOS/Compiler/OpCodes.DD")) else {
+        eprintln!("skipped: extracted/TempleOS is missing");
         return;
     };
     let mut syms = Syms::new();

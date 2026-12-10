@@ -242,7 +242,10 @@ impl<'a, 'p> Gen<'a, 'p> {
             t.extend(b"Fun:");
             t.extend(&fun.name);
             t.push(b'\n');
-            for (&i, &r) in &self.regs {
+            // In the order the registers were given out, as OptPass3.HC:563-603 prints.
+            let mut regs: Vec<_> = self.regs.iter().collect();
+            regs.sort_by_key(|r| REG_VARS.iter().position(|x| x == r.1));
+            for (&i, &r) in regs {
                 let m = &fun.members[i];
                 let name = String::from_utf8_lossy(&m.name[..m.name.len().min(15)]);
                 let reg = sym::U64_REGS[usize::from(r & 15)];
