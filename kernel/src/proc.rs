@@ -763,7 +763,8 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
 }
 
 /// Closes a handle. Closing a file opened to write replaces the file on drive C with what was
-/// written, as one journal transaction; `E_IO` when that fails (the handle is closed anyway).
+/// written, as one journal transaction; `E_IO` when that fails, `E_EXIST` when the path became
+/// a directory since the open (the handle is closed anyway).
 fn handle_close(h: u64) -> Result<i64, i64> {
     let k = state();
     let e = cur(k).handles.close(h)?;
@@ -771,22 +772,18 @@ fn handle_close(h: u64) -> Result<i64, i64> {
         let Some(f) = k.files[e.obj as usize].take() else {
             return Ok(0); // a held handle keeps its file; never here
         };
-        disk(|cx| {
-            // A drive too full for the file fails here, before the journal holds anything, so
-            // drive C stays writable (`journal::abandon` finds nothing to discard). The blocks
-            // of a file this one replaces are not counted.
-            let blocks = f.data.len().div_ceil(klib::hc::BLK_SIZE as usize) as i64;
-            // SAFETY: `disk`'s context, as below.
-            if blocks > unsafe { dsk::red_sea_free_run(cx, b'C') }? {
-                log!("file service: drive C has no run of {blocks} free blocks");
-                return Err(dsk::Throw::Drv);
+        // SAFETY: `disk`'s context; the slice is kernel memory.
+        disk(|cx| unsafe {
+            if let Err(e) = workspace::writable_in(cx, &f.path)? {
+                return Ok(Err(e));
             }
-            // SAFETY: `disk`'s context; the slice is kernel memory.
-            match unsafe { dsk::file_write(cx, &f.path, &f.data, 0, 0) }? {
+            // A drive too full fails before the journal holds anything (`workspace::room`).
+            workspace::room(cx, workspace::blocks(f.data.len()))?;
+            match dsk::file_write(cx, &f.path, &f.data, 0, 0)? {
                 0 => Err(dsk::Throw::File), // the write failed; -1 is an empty file
-                _ => Ok(()),
+                _ => Ok(Ok(())),
             }
-        })?;
+        })??;
         return Ok(0);
     }
     release(k, e);
