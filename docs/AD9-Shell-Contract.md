@@ -279,7 +279,7 @@ No merged requirement sets these values. They are proposals, chosen so that one 
 | Variables in the shell | 128 | Bounds the environment copied into every command |
 | Variable name / value | 64 bytes / 4096 bytes | Same reason |
 | Total environment bytes, counting `NAME=value` and a terminator for each | 32 KiB | Same reason |
-| Collected output per stage, sequential pipelines | 1 MiB | Sequential mode holds at most one stage's output at a time plus the next stage's input; this gives a bound of 2 MiB per command line. At run time exceeding it gives status 132 |
+| Collected output per stage, sequential pipelines | 1 MiB | Sequential mode holds at most one stage's output at a time plus the next stage's input; this gives a bound of about 2 MiB per command line (the shell's own peak, with its other buffers, is about 2.5 MiB). At run time exceeding it gives status 132 |
 
 Limits are checked on the expanded results, so the diagnostic can name the limit and the stage.
 

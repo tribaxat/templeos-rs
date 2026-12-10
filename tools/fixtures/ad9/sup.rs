@@ -3,17 +3,20 @@
 //! (`big.rs`). It installs the tool under each of its command names and `big`, makes the
 //! project `w` with `a.txt` and `b.txt`, starts the shell (image 1, `tools/apps/shell.rs`)
 //! with standard error, and types `SCRIPT` into it a line per prompt, cancelling `spin` once
-//! it has written its line. Every line it sends and every line the shell writes is logged as
-//! `[NN] line|out|err <text>`, with NN the number of the line last sent; the test compares the
-//! log with its expectations. Ends with `shell exit <status>`.
+//! it has written its line, through `tools/fixtures/session.rs`, which logs the session.
+//! Ends with `shell exit <status>`.
 #![no_std]
 #![no_main]
 extern crate alloc;
 
+#[path = "../session.rs"]
+mod session;
 #[path = "../../sdk/tos.rs"]
 mod tos;
 use alloc::format;
 use alloc::vec::Vec;
+use session::Then::{self, *};
+use session::{install, put};
 use tos::*;
 
 const SHELL: u64 = 1;
@@ -22,17 +25,6 @@ const BIG: u64 = 3;
 const COMMANDS: [&[u8]; 10] = [
     b"args", b"warn", b"env", b"cat", b"status", b"spin", b"fault", b"launch", b"flood", b"count",
 ];
-
-/// What the session does after sending a line.
-#[derive(PartialEq)]
-enum Then {
-    Nothing,
-    /// Types `typed`, then ends the command's input.
-    Type,
-    /// Cancels the command once it has written `spinning`.
-    Cancel,
-}
-use Then::*;
 
 const SCRIPT: &[(&[u8], Then)] = &[
     (b"args a 'b c' \"d  e\" f\\ g h''", Nothing),
@@ -80,8 +72,8 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"args $?", Nothing),
     (b"cd /w | args", Nothing),
     (b"launch spin", Nothing),
-    (b"cat", Type),
-    (b"spin", Cancel),
+    (b"cat", Type(b"typed\n")),
+    (b"spin", Cancel(b"", b"spinning")),
     (b"args $?", Nothing),
     // #45: the 1 MiB pipe buffer holds exactly 1 MiB; one byte more, or a stage that never
     // stops, ends the line with 132 before the next stage starts.
@@ -90,7 +82,7 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"args $?", Nothing),
     (b"flood | count | args", Nothing),
     (b"args $?", Nothing),
-    (b"args x | spin | args", Cancel),
+    (b"args x | spin | args", Cancel(b"", b"spinning")),
     (b"args $?", Nothing),
     (b"cd /nope", Nothing),
     (b"args $?", Nothing),
@@ -99,100 +91,6 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"", Nothing),
     (b"args $?", Nothing),
 ];
-
-fn log(step: usize, kind: &str, text: &[u8]) {
-    let head = format!("[{step:02}] {kind} ");
-    debug(&[head.as_bytes(), text].concat());
-}
-
-/// Replaces the file `name` with `bytes`.
-fn put(name: &[u8], bytes: &[u8]) -> bool {
-    match open(name, OPEN_WRITE) {
-        Ok(h) => write(h, bytes) == bytes.len() as i64 && close(h) == 0,
-        Err(_) => false,
-    }
-}
-
-/// Installs image `index` as `name` from the project `Pkg`.
-fn install(name: &[u8], index: u64, size: &[u8], crc: &[u8]) -> bool {
-    let m = [
-        b"name=",
-        name,
-        b"\nabi=1\nversion=1\nsize=",
-        size,
-        b"\ncrc=",
-        crc,
-        b"\n",
-    ]
-    .concat();
-    put(b"Pkg/App.TXT", &m) && app_install(b"Pkg", index) == 0
-}
-
-/// The shell's streams: lines in progress, and whether each is still open.
-struct Shell {
-    out: Vec<u8>,
-    err: Vec<u8>,
-    open: [bool; 2],
-    h: [u64; 4],
-}
-
-impl Shell {
-    /// Reads the shell's output until a prompt (true) or until both streams end (false),
-    /// logging each line; with `until`, stops early once a line of either stream equals it.
-    fn read(&mut self, step: usize, until: Option<&[u8]>) -> bool {
-        let mut buf = [0u8; CHUNK];
-        while self.open[0] || self.open[1] {
-            // Standard error first: the shell writes a diagnostic before the prompt that
-            // follows it, and the first ready handle wins.
-            let hs: Vec<u64> = [1, 0]
-                .into_iter()
-                .filter(|&i| self.open[i])
-                .map(|i| self.h[2 + i])
-                .collect();
-            let i = wait_any(&hs);
-            if i < 0 {
-                return false;
-            }
-            let s = if hs[i as usize] == self.h[2] { 0 } else { 1 };
-            let n = recv(self.h[2 + s], &mut buf);
-            if n < 0 {
-                self.open[s] = false;
-                continue;
-            }
-            let m = &buf[..n as usize];
-            if s == 0 && m == b"$ " {
-                self.flush(step);
-                return true;
-            }
-            let (acc, kind) = if s == 0 {
-                (&mut self.out, "out")
-            } else {
-                (&mut self.err, "err")
-            };
-            acc.extend_from_slice(m);
-            while let Some(p) = acc.iter().position(|&c| c == b'\n') {
-                let line: Vec<u8> = acc.drain(..=p).collect();
-                let line = &line[..p];
-                log(step, kind, line);
-                if Some(line) == until {
-                    return true;
-                }
-            }
-        }
-        self.flush(step);
-        false
-    }
-
-    /// Logs what is left of a line without its newline.
-    fn flush(&mut self, step: usize) {
-        for (acc, kind) in [(&mut self.out, "out"), (&mut self.err, "err")] {
-            if !acc.is_empty() {
-                log(step, kind, acc);
-                acc.clear();
-            }
-        }
-    }
-}
 
 /// User memory nothing maps.
 const UNMAPPED: u64 = 0x0000_0090_0000_0000;
@@ -278,40 +176,6 @@ fn main() -> u32 {
     if !ok || spawn(SHELL, SPAWN_STDERR, &mut h) != 0 {
         return 1;
     }
-    let mut sh = Shell {
-        out: Vec::new(),
-        err: Vec::new(),
-        open: [true, true],
-        h,
-    };
-    for (i, (line, then)) in SCRIPT.iter().enumerate() {
-        let step = i + 1;
-        if !sh.read(step - 1, None) {
-            debug(b"ad9: the shell ended early");
-            break;
-        }
-        log(step, "line", line);
-        send(h[1], line);
-        match then {
-            Nothing => {}
-            Type => {
-                send(h[1], b"typed\n");
-                send(h[1], &[4]);
-            }
-            Cancel => {
-                if sh.read(step, Some(b"spinning")) {
-                    send(h[1], &[3]);
-                }
-            }
-        }
-    }
-    close(h[1]);
-    let n = SCRIPT.len();
-    while sh.read(n, None) {}
-    let status = wait(h[0]);
-    close(h[0]);
-    close(h[2]);
-    close(h[3]);
-    debug(format!("shell exit {status}").as_bytes());
+    session::run(h, SCRIPT);
     0
 }
