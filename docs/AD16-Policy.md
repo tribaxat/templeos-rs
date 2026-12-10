@@ -119,6 +119,11 @@ These are not enforced by the kernel. AD15 must account for them.
 - **`Execute` and `Network`.** These grants in the host model are advisory against a hostile tool.
   The kernel lets a confined process launch any installed application (confined in turn). No
   network call exists yet; when one comes, "New calls" applies.
+- **Files per project.** A confined tool can make any number of files in its project.
+  `PROJECT_FILES` (32) is enforced only by `checkpoint` and `restore`, so a checkpoint of a
+  project with more files returns `E_LIMIT`.
+- **Near the reserve.** With less than about 4 MiB plus the file (and its directory) free in one
+  run, every confined write fails with `E_IO` by design, while unconfined writers still succeed.
 - **Names, not handles.** A confinement names its project. If an unconfined process renames or
   removes the project and makes another one of that name, the confined process then reaches the
   new one. Only the launcher and other unconfined processes can do that.

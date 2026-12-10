@@ -77,6 +77,8 @@ pub(super) unsafe fn room(cx: &dsk::Ctx, blocks: i64) -> Result<(), dsk::Throw> 
 pub(super) unsafe fn dir_blocks(cx: &dsk::Ctx, dir: &[u8]) -> Result<i64, dsk::Throw> {
     // SAFETY: the caller's; the entry is live until `dir_tree_del`.
     unsafe {
+        // The first entry is `.` (`dir_read_dot`, then the sort), whose size is the
+        // directory's own (`red_sea_mk_dir`, `dir_grow`).
         let e = dsk::files_find(cx, dir, 0)?;
         // A size from the disk, which HolyC code can write: a negative one counts as none.
         let n = if e.is_null() {
