@@ -23,6 +23,9 @@ use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
 use rustls::{ClientConfig, RootCertStore};
 
+/// rustls itself, for root stores and certificates, so an application needs one `--extern`.
+pub use rustls;
+
 /// 2026-12-01T00:00:00Z. A clock earlier than this is wrong (an unset or reset RTC), and
 /// trusting it would accept certificates that expired before it.
 pub const FLOOR: u64 = 1_796_083_200;

@@ -312,6 +312,15 @@ pub fn clock_time() -> Option<u64> {
     u64::try_from(sc(34, 0, 0, 0, 0)).ok()
 }
 
+/// `tcp_connect` (35): a TCP connection to `ip:port`, as a channel pair the kernel relays
+/// (docs/AD13-TLS.md): [`send`] to the first handle writes to the peer, [`recv`] from the
+/// second reads, `E_CLOSED` after the peer's FIN, and [`close`] of the first sends FIN.
+pub fn tcp_connect(ip: [u8; 4], port: u16) -> Result<[u64; 2], i64> {
+    let mut out = [0u64; 2];
+    let r = sc(35, u32::from_be_bytes(ip).into(), port.into(), out.as_mut_ptr() as u64, 0);
+    if r < 0 { Err(r) } else { Ok(out) }
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
