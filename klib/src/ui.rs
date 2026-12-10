@@ -37,21 +37,33 @@ pub const ROW: i64 = 10;
 /// Inner margin of a widget: the outline and a pixel.
 const PAD: i64 = 3;
 
+/// The largest magnitude of a rectangle's position or size, so the arithmetic of the widgets
+/// cannot overflow whatever rectangle an owner passes.
+const LIMIT: i64 = 1 << 24;
+
+/// A rectangle with each field cut to `-LIMIT..=LIMIT`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rect {
-    pub x: i64,
-    pub y: i64,
-    pub w: i64,
-    pub h: i64,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
 }
 
 impl Rect {
-    pub const fn new(x: i64, y: i64, w: i64, h: i64) -> Rect {
-        Rect { x, y, w, h }
+    pub fn new(x: i64, y: i64, w: i64, h: i64) -> Rect {
+        let c = |v: i64| v.clamp(-LIMIT, LIMIT);
+        Rect {
+            x: c(x),
+            y: c(y),
+            w: c(w),
+            h: c(h),
+        }
     }
 
     pub fn contains(&self, x: i64, y: i64) -> bool {
-        x >= self.x && y >= self.y && x - self.x < self.w && y - self.y < self.h
+        let inside = |p: i64, o: i64, n: i64| p >= o && p.saturating_sub(o) < n;
+        inside(x, self.x, self.w) && inside(y, self.y, self.h)
     }
 
     /// Characters of the font that fit inside the outline.
@@ -101,6 +113,7 @@ impl<'a> Canvas<'a> {
 
     /// An outline `t` pixels thick along the inside of `r`.
     pub fn outline(&mut self, r: Rect, t: i64, c: u32) {
+        let t = t.clamp(0, LIMIT);
         self.fill(Rect::new(r.x, r.y, r.w, t), c);
         self.fill(Rect::new(r.x, r.y + r.h - t, r.w, t), c);
         self.fill(Rect::new(r.x, r.y, t, r.h), c);
@@ -109,6 +122,7 @@ impl<'a> Canvas<'a> {
 
     /// At most `cols` characters of `s` from `(x, y)`, 8 pixels each.
     pub fn text(&mut self, x: i64, y: i64, s: &[u8], cols: usize, c: u32) {
+        let (x, y) = (x.clamp(-LIMIT, LIMIT), y.clamp(-LIMIT, LIMIT));
         for (i, &b) in s.iter().take(cols).enumerate() {
             let g = FONT[b as usize];
             for row in 0..8i64 {
@@ -138,7 +152,9 @@ impl<'a> Canvas<'a> {
 pub fn button(c: &mut Canvas, r: Rect, text: &[u8], focused: bool, enabled: bool) {
     c.chrome(r, BG, focused);
     let fg = if enabled { FG } else { DIM };
-    c.text(r.x + PAD + 1, r.y + (r.h - 8) / 2, text, r.cols(), fg);
+    if r.h >= 8 {
+        c.text(r.x + PAD + 1, r.y + (r.h - 8) / 2, text, r.cols(), fg);
+    }
 }
 
 /// Whether `code` activates a focused button: Enter or space.
@@ -164,6 +180,7 @@ pub fn next_focus(cur: usize, enabled: &[bool], back: bool) -> usize {
 }
 
 /// A list of rows that scrolls to keep its selection in view; it shows `(empty)` with no rows.
+/// Its rectangle holds at least one row: `ROW + 6` pixels high, else rows overlap the outline.
 pub struct List {
     pub r: Rect,
     items: Vec<Vec<u8>>,
@@ -241,16 +258,23 @@ impl List {
         if self.items.is_empty() {
             return c.text(x + 1, self.r.y + PAD + 1, b"(empty)", cols, DIM);
         }
+        let bar = self.items.len() > self.rows();
+        // With a scroll bar, rows end a character before it.
+        let (cols, w) = if bar {
+            (cols.saturating_sub(1), self.r.w - 2 * PAD - 3)
+        } else {
+            (cols, self.r.w - 2 * PAD)
+        };
         let end = self.items.len().min(self.top + self.rows());
         for (n, i) in (self.top..end).enumerate() {
             let y = self.r.y + PAD + n as i64 * ROW;
             if i == self.sel {
                 let bg = if focused { SEL } else { SEL_IDLE };
-                c.fill(Rect::new(x, y, self.r.w - 2 * PAD, ROW), bg);
+                c.fill(Rect::new(x, y, w, ROW), bg);
             }
             c.text(x + 1, y + 1, &self.items[i], cols, FG);
         }
-        if self.items.len() > self.rows() {
+        if bar {
             // The scroll bar: its thumb's place and length show the visible part.
             let track = self.r.h - 2 * PAD;
             let n = self.items.len() as i64;
@@ -286,6 +310,8 @@ pub struct TextField {
     anchor: usize,
     /// The first byte shown.
     scroll: usize,
+    /// While the left button is held: whether its press began inside the field.
+    press: Option<bool>,
 }
 
 impl TextField {
@@ -297,6 +323,7 @@ impl TextField {
             cur: 0,
             anchor: 0,
             scroll: 0,
+            press: None,
         }
     }
 
@@ -402,34 +429,46 @@ impl TextField {
         }
     }
 
-    /// Pointer at `(x, y)` with `buttons`: a left press inside puts the cursor under it,
-    /// and moving with the button held selects up to the pointer; `pressed` says the button
-    /// went down with this event.
-    pub fn pointer(&mut self, x: i64, y: i64, buttons: u32, pressed: bool) {
-        if buttons & 1 == 0 || (pressed && !self.r.contains(x, y)) {
+    /// Every pointer event of the window, at `(x, y)` with `buttons`: a left press inside the
+    /// field puts the cursor under it, and moving with that press held selects up to the
+    /// pointer. A press that began elsewhere changes nothing until it is released.
+    pub fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        if buttons & 1 == 0 {
+            self.press = None;
             return;
         }
-        let col = ((x - self.r.x - PAD).max(0) / 8) as usize;
-        self.go(self.scroll + col, !pressed);
+        let first = self.press.is_none();
+        if first {
+            self.press = Some(self.r.contains(x, y));
+        }
+        if self.press == Some(true) {
+            let col = ((x - self.r.x - PAD).max(0) / 8) as usize;
+            self.go(self.scroll + col, !first);
+        }
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
         c.chrome(self.r, FIELD, focused);
+        if self.r.h < 8 {
+            return;
+        }
         let cols = self.r.cols();
         let (x, y) = (self.r.x + PAD, self.r.y + (self.r.h - 8) / 2);
+        // The selection and the cursor span the height inside the focus outline.
+        let band = |cx: i64, w: i64| Rect::new(cx, self.r.y + 2, w, self.r.h - 4);
         let shown = &self.text[self.scroll.min(self.text.len())..];
         let s = self.selection();
         for (i, &b) in shown.iter().take(cols).enumerate() {
             let at = self.scroll + i;
             let cx = x + i as i64 * 8;
             if s.contains(&at) {
-                c.fill(Rect::new(cx, y - 1, 8, 10), SEL);
+                c.fill(band(cx, 8), SEL);
             }
             c.text(cx, y, &[b], 1, FG);
         }
         if focused {
             let cx = x + (self.cur - self.scroll) as i64 * 8;
-            c.fill(Rect::new(cx, y - 1, 1, 10), FOCUS);
+            c.fill(band(cx, 1), FOCUS);
         }
     }
 }
@@ -468,6 +507,43 @@ mod tests {
         assert!(count(&c, 4) > 0);
         button(&mut c, Rect::new(-30, 5, 100, 30), b"OK", true, true);
         assert_eq!(c.px.len(), 200);
+        // Extreme rectangles and positions neither overflow nor draw.
+        let mut px = vec![0u32; 20 * 10];
+        let mut c = Canvas::new(&mut px, 20).unwrap();
+        for r in [
+            Rect::new(i64::MAX - 3, 0, 100, 10),
+            Rect::new(i64::MIN, i64::MIN, i64::MAX, 5),
+        ] {
+            button(&mut c, r, b"OK", true, true);
+            c.outline(r, i64::MAX, 5);
+            List::new(r, vec![b"a".to_vec(); 9]).draw(&mut c, true);
+            let mut f = TextField::new(r, 4);
+            f.insert(b"abcd");
+            f.key(u32::from(b'a'), CTRL);
+            f.draw(&mut c, true);
+        }
+        c.text(i64::MAX, i64::MIN, b"W", 1, 5);
+        assert!(px.iter().all(|&p| p == 0));
+        // A short field or button draws no text over its neighbours.
+        let mut px = vec![0u32; 40 * 20];
+        let mut c = Canvas::new(&mut px, 40).unwrap();
+        button(&mut c, Rect::new(0, 10, 40, 4), b"WW", false, true);
+        let mut f = TextField::new(Rect::new(0, 10, 40, 4), 4);
+        f.insert(b"WW");
+        f.draw(&mut c, true);
+        assert!(px[..40 * 10].iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn ctrl_keys_as_the_window_service_decodes_them() {
+        // Ctrl down, C, Ctrl up, as klib::win's decoder queues them: the letter with CTRL.
+        let mut k = crate::win::Keys::default();
+        assert_eq!(k.scan(0x1D), None);
+        let (code, mods) = k.scan(0x2E).unwrap();
+        let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
+        f.insert(b"ab");
+        f.key(u32::from(b'a'), CTRL);
+        assert_eq!(f.key(code, mods), Edit::Copy(b"ab".to_vec()));
     }
 
     #[test]
@@ -628,14 +704,20 @@ mod tests {
         f.key(K_LEFT, 0);
         assert_eq!((f.cursor(), f.scroll), (4, 4));
         // Press at column 1 (byte 5), drag to column 3 (byte 7).
-        f.pointer(10 + 3 + 9, 5, 1, true);
+        f.pointer(10 + 3 + 9, 5, 1);
         assert_eq!(f.cursor(), 5);
-        f.pointer(10 + 3 + 25, 5, 1, false);
+        f.pointer(10 + 3 + 25, 5, 1);
         assert_eq!(f.selected(), b"fg");
-        f.pointer(0, 5, 0, false);
+        f.pointer(0, 5, 0);
         assert_eq!(f.selected(), b"fg", "a release keeps the selection");
-        f.pointer(0, 5, 1, true);
-        assert_eq!(f.selected(), b"fg", "a press outside changes nothing");
+        // A press outside, then a drag across the field, changes nothing.
+        f.pointer(0, 5, 1);
+        f.pointer(10 + 3 + 1, 5, 1);
+        f.pointer(10 + 3 + 17, 5, 1);
+        assert_eq!(f.selected(), b"fg");
+        f.pointer(10 + 3 + 17, 5, 0);
+        f.pointer(10 + 3 + 17, 5, 1);
+        assert_eq!((f.cursor(), f.selected()), (6, &b""[..]));
         let mut px = vec![0u32; 60 * 14];
         f.draw(&mut Canvas::new(&mut px, 60).unwrap(), true);
         assert!(px.contains(&SEL) && px.contains(&FOCUS));
