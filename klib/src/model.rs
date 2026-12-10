@@ -140,6 +140,47 @@ pub fn wipe(bytes: &mut [u8]) {
     }
 }
 
+/// The second provider: AD14's bridge (#292, docs/AD14-Bridge.md, decision I82), the Claude
+/// Code CLI on the host, signed in with the user's subscription, behind the wire format of
+/// `anthropic`. A caller builds the request with `anthropic::request(req, NAME, token)` and
+/// decodes the response with `anthropic::Response`; only the address and the authentication
+/// differ. The guest verifies the bridge's certificate for `NAME` against the bridge's own
+/// root, read from `CA_FILE`, and nothing else, and sends the bridge's token from `KEY_FILE`
+/// as the credential.
+pub mod bridge {
+    use super::*;
+
+    /// The name in the bridge's certificate; the guest reaches the bridge at 10.0.2.2.
+    pub const NAME: &str = "claude-bridge.internal";
+    /// The bridge's default port (`claude_bridge.py`'s `PORT`).
+    pub const PORT: u16 = 47821;
+    /// The token's file at the file service's top level, which no confined process can name.
+    pub const KEY_FILE: &[u8] = b"Bridge.KEY";
+    /// The root's file beside it: the root certificate's DER in hex digits.
+    pub const CA_FILE: &[u8] = b"Bridge.CA";
+    /// Bytes of the root certificate at most.
+    pub const CA_MAX: usize = 2048;
+
+    /// The root certificate's DER from `CA_FILE`'s bytes: hex digits, upper or lower case,
+    /// then optional white space. `Invalid` for anything else, an odd count or an empty or
+    /// oversized certificate. The certificate itself is checked when rustls takes it.
+    pub fn root(text: &[u8]) -> Result<Vec<u8>, Error> {
+        let end = text
+            .iter()
+            .rposition(|c| !c.is_ascii_whitespace())
+            .map_or(0, |i| i + 1);
+        let hex = &text[..end];
+        let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        if hex.is_empty() || !hex.len().is_multiple_of(2) || hex.len() > 2 * CA_MAX {
+            return Err(Error::Invalid("bridge root"));
+        }
+        hex.chunks(2)
+            .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
+            .collect::<Option<Vec<u8>>>()
+            .ok_or(Error::Invalid("bridge root"))
+    }
+}
+
 /// Anthropic's Messages API, `POST /v1/messages` with `"stream": true`, as documented at
 /// platform.claude.com (API version `VERSION`).
 pub mod anthropic {
@@ -996,6 +1037,51 @@ mod tests {
         );
         assert_eq!(k.redact("nothing"), "nothing");
         assert!(Credential::new(&[b'a'; KEY_MAX]).is_ok());
+    }
+
+    #[test]
+    fn bridge_root_and_request() {
+        assert_eq!(
+            bridge::root(b"3082aBff\r\n"),
+            Ok(vec![0x30, 0x82, 0xab, 0xff])
+        );
+        let long = "00".repeat(bridge::CA_MAX);
+        assert_eq!(
+            bridge::root(long.as_bytes()).map(|r| r.len()),
+            Ok(bridge::CA_MAX)
+        );
+        for bad in [
+            &b""[..],
+            b" \n",
+            b"308",
+            b"30 82",
+            b"3g",
+            b"+1",
+            b"\n3082",
+            format!("{long}00").as_bytes(),
+        ] {
+            assert_eq!(
+                bridge::root(bad),
+                Err(Error::Invalid("bridge root")),
+                "{bad:?}"
+            );
+        }
+        let token = "0123456789abcdef".repeat(4);
+        let key = Credential::new(token.as_bytes()).unwrap();
+        let msgs = [Message {
+            role: Role::User,
+            text: "hi",
+        }];
+        let req = Request {
+            model: "claude-opus-5-5",
+            system: None,
+            messages: &msgs,
+            max_tokens: 64,
+        };
+        let r = String::from_utf8(request(&req, bridge::NAME, &key).unwrap()).unwrap();
+        assert!(r.starts_with(&format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: claude-bridge.internal\r\nx-api-key: {token}\r\n"
+        )));
     }
 
     #[test]
