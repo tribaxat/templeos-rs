@@ -155,6 +155,42 @@ pub fn now_date_time_struct(reg: [u8; 7], is_bcd: bool) -> CDateStruct {
     }
 }
 
+/// Unix seconds of a CMOS clock reading (see `now_date_time_struct`) taken as UTC in 24-hour
+/// mode, for the modern profile's `clock_time` (AD13, docs/AD13-TLS.md). Unlike `Now` it
+/// clamps nothing: a field out of range or a day past its month's end gives `None`.
+pub fn unix_time(reg: [u8; 7], is_bcd: bool) -> Option<u64> {
+    let v = |i: usize| {
+        if is_bcd {
+            bcd2bin(reg[i].into())
+        } else {
+            i64::from(reg[i])
+        }
+    };
+    let (sec, min, hour, day, mon, year) = (v(0), v(1), v(2), v(4), v(5), 2000 + v(6));
+    // Years 2000 to 2255: 2100 and 2200 are the only multiples of 4 that are not leap years.
+    let feb = if year % 4 == 0 && year % 100 != 0 || year == 2000 {
+        29
+    } else {
+        28
+    };
+    let len = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if sec > 59
+        || min > 59
+        || hour > 23
+        || !(1..=12).contains(&mon)
+        || day < 1
+        || day > len[mon as usize - 1]
+    {
+        return None;
+    }
+    // Days since 1970-01-01 (H. Hinnant's days_from_civil, years counted from March).
+    let y = if mon <= 2 { year - 1 } else { year };
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * ((mon + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some((days * 86_400 + hour * 3600 + min * 60 + sec) as u64)
+}
+
 /// `Now` (Kernel/KDate.HC:191) for a clock reading, see `now_date_time_struct`.
 pub fn now(reg: [u8; 7], is_bcd: bool, local_time_offset: i64) -> i64 {
     struct2date(&now_date_time_struct(reg, is_bcd)).wrapping_sub(local_time_offset)
@@ -225,6 +261,40 @@ mod tests {
             };
             assert_eq!(got, want, "{line}");
         }
+    }
+
+    #[test]
+    fn unix() {
+        assert_eq!(unix_time([0, 0, 0, 6, 1, 1, 0], false), Some(946_684_800));
+        assert_eq!(
+            unix_time([0, 0, 0, 2, 0x01, 0x12, 0x26], true),
+            Some(1_796_083_200)
+        );
+        assert_eq!(
+            unix_time([0x56, 0x34, 0x12, 4, 0x29, 0x02, 0x24], true),
+            Some(1_709_210_096)
+        );
+        assert_eq!(
+            unix_time([59, 59, 23, 4, 31, 12, 99], false),
+            Some(4_102_444_799)
+        );
+        for bad in [
+            [60, 0, 0, 0, 1, 1, 26],
+            [0, 60, 0, 0, 1, 1, 26],
+            [0, 0, 24, 0, 1, 1, 26],
+            [0, 0, 0, 0, 0, 1, 26],
+            [0, 0, 0, 0, 1, 0, 26],
+            [0, 0, 0, 0, 1, 13, 26],
+            [0, 0, 0, 0, 29, 2, 25],
+            [0, 0, 0, 0, 29, 2, 100],
+            [0, 0, 0, 0, 31, 4, 26],
+        ] {
+            assert_eq!(unix_time(bad, false), None, "{bad:?}");
+        }
+        assert_eq!(
+            unix_time([0, 0, 0, 0, 29, 2, 28], false),
+            Some(1_835_395_200)
+        );
     }
 
     #[test]

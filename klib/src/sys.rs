@@ -48,6 +48,8 @@ pub const CLIP_MAX: usize = 64 << 10;
 /// The file commands' calls of AD10 (#46, docs/AD10-Files-Contract.md), appended to version 1.
 pub const FILE_REMOVE: u64 = 32;
 pub const FILE_RENAME: u64 = 33;
+/// The wall clock of AD13 (#55, docs/AD13-TLS.md), appended to version 1.
+pub const CLOCK_TIME: u64 = 34;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;

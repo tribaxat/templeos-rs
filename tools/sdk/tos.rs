@@ -306,6 +306,12 @@ pub fn yield_now() -> i64 {
     sc(3, 0, 0, 0, 0)
 }
 
+/// `clock_time` (34): Unix seconds from the RTC, taken as UTC; `None` when the clock reads no
+/// valid date (docs/AD13-TLS.md). The type `tls::config` takes as its clock.
+pub fn clock_time() -> Option<u64> {
+    u64::try_from(sc(34, 0, 0, 0, 0)).ok()
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
