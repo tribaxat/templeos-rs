@@ -1,12 +1,12 @@
 //! AD12 session supervisor (#50), image 0 of `test_ad12_shell.py`'s `/Modern/Run.TXT`, with the
 //! arguments `<size> <crc>` of image 1 (`notes.rs`). It installs image 1 as the applications
 //! `Notes`, `Pad` and `Gone` (an install already there is kept), checks that the clipboard
-//! refuses a process without a focused window (`shell.clipboard_guard`), reports `ready shell`
+//! refuses a process without a focused window (`shell.clipboard_guard`), reports `ready ad12`
 //! and then serves the panel's launcher for good: it starts each name the launcher queues
 //! (`shell_take`) with `app_spawn`, logs `launched <name>`, and shows a failure in the panel
 //! (`shell_notice`). Before it starts `Gone` it removes it, the race of an entry removed after
 //! it was chosen, so that launch fails with `E_NOENT`; once that failure is shown it logs the
-//! screen's hash. A started application's handles are closed at once: it runs on by itself.
+//! screen's hash 20 times, a while apart. A started application's handles are closed at once: it runs on by itself.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -63,7 +63,8 @@ fn main() -> u32 {
         b"shell.clipboard_guard",
         clip_get(&mut buf) == E_RIGHTS && clip_set(b"x") == E_RIGHTS,
     );
-    debug(b"ready shell");
+    // A stage name no kernel line holds: before the first event the runner counts plain text.
+    debug(b"ready ad12");
     let mut name = [0u8; 64];
     loop {
         let n = shell_take(&mut name);
@@ -87,7 +88,14 @@ fn main() -> u32 {
             shell_notice(&text);
             debug(&text);
             if name == b"Gone" {
-                debug(b"screen");
+                // The last step: the windows may still redraw for the focus the launcher
+                // gave back, so the screen's hash is logged a few times; the last one stands.
+                for _ in 0..20 {
+                    for _ in 0..50_000 {
+                        yield_now();
+                    }
+                    debug(b"screen");
+                }
             }
         }
     }

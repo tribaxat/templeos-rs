@@ -122,6 +122,13 @@ py -I tools/scripts/test_ad9_shell.py
 # hash must equal the logged one (about 4 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
 # "-accel whpx -cpu host".
 py -I tools/scripts/test_ad11_windows.py
+# AD12 desktop shell (#50, docs/AD12-Shell.md): installs onto target/ad12shell/disk.img, then two
+# modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network
+# device: the supervisor installs one application under three names, and the host drives the launcher, the
+# panel, task switching, the clipboard between two applications, the agent placeholder and a failed launch
+# through the QEMU monitor; each boot ends at its 150 s timeout with a screen dump whose hash must equal the
+# logged one (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+py -I tools/scripts/test_ad12_shell.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

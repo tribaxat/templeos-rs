@@ -2,14 +2,17 @@
 //! through process-owned handles, the PS/2 keyboard and mouse polled at the timer tick, and
 //! composition onto the screen by damage at most every `PERIOD` ticks. The rules are
 //! `klib::win`'s; this module owns the desk, the devices' bytes and the handles. The kernel
-//! runs with interrupts off on one core, so the desk is touched by one flow at a time.
-use super::{copy_in, copy_out, cur, state, writable};
+//! runs with interrupts off on one core, so the desk is touched by one flow at a time. It also
+//! holds the desktop shell's state of AD12 (#50, docs/AD12-Shell.md): the clipboard, the
+//! launcher's applications and the launches the session supervisor takes.
+use super::{copy_in, copy_out, cur, state, supervisor, writable};
 use crate::{display, kbd, log};
+use alloc::string::String;
 use alloc::vec::Vec;
 use klib::display::ui_scale;
 use klib::handle::{self, Entry, Kind};
 use klib::sys::*;
-use klib::win::{Desk, EVENT_SIZE, MAX_PIXELS};
+use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX};
 
 /// Ticks of 1 ms between two compositions at most.
 const PERIOD: u64 = 16;
@@ -28,6 +31,15 @@ struct Service {
     got: usize,
     focus: Option<u32>,
     seen: Vec<Seen>,
+    /// The shell element with the focus and the task list, as last logged.
+    shell: &'static str,
+    tasks: Vec<u32>,
+    clip: Vec<u8>,
+}
+
+/// `b` as text for the log; names and notices are printable ASCII.
+fn text(b: &[u8]) -> &str {
+    core::str::from_utf8(b).unwrap_or("?")
 }
 
 static mut SVC: Option<Service> = None;
@@ -59,6 +71,9 @@ pub fn init(i8042: bool) {
             got: 0,
             focus: None,
             seen: Vec::new(),
+            shell: "none",
+            tasks: Vec::new(),
+            clip: Vec::new(),
         }))
     };
 }
@@ -83,8 +98,28 @@ impl Service {
         }
     }
 
-    /// Logs a change of the focus and of each window's geometry, the evidence of the tests.
+    /// Logs a change of the shell's focus, the task list, the focus and each window's
+    /// geometry, the evidence of the tests.
     fn note(&mut self) {
+        let shell = match self.desk.chrome() {
+            Some(Chrome::Panel(_)) => "panel",
+            Some(Chrome::Launcher) => "launcher",
+            Some(Chrome::Agent) => "agent",
+            None => "none",
+        };
+        if shell != self.shell {
+            self.shell = shell;
+            log!("shell focus {shell}");
+            if shell == "launcher" {
+                log!("shell launcher: {}", names(self.desk.apps()));
+            }
+        }
+        let tasks: Vec<u32> = self.desk.tasks().iter().map(|t| t.1).collect();
+        if tasks != self.tasks {
+            let list: String = tasks.iter().map(|i| alloc::format!(" {i}")).collect();
+            log!("shell tasks{list}");
+            self.tasks = tasks;
+        }
         let focus = self
             .desk
             .focus()
@@ -212,6 +247,101 @@ pub fn event(h: u64, out: u64) -> Result<i64, i64> {
     };
     copy_out(out, &e.record())?;
     Ok(1)
+}
+
+/// The names separated by spaces.
+fn names(apps: &[Vec<u8>]) -> String {
+    let v: Vec<&str> = apps.iter().map(|n| text(n)).collect();
+    v.join(" ")
+}
+
+/// The launcher's installed applications, from `workspace::refresh_apps`.
+pub fn set_apps(apps: Vec<Vec<u8>>) {
+    if let Some(s) = svc() {
+        log!("shell apps: {}", names(&apps));
+        s.desk.set_apps(apps);
+    }
+}
+
+/// Whether a window of `pid` has the focus: the clipboard's guard, so a process in the
+/// background can neither read nor replace what the user copied.
+fn focused(s: &Service, pid: u32) -> bool {
+    let f = s.desk.focus().and_then(|f| s.desk.window(f));
+    f.is_some_and(|w| w.owner == pid)
+}
+
+/// `clip_set(ptr, len)`: the clipboard becomes a copy of the `len` bytes at `ptr`. `E_RIGHTS`
+/// unless a window of the caller has the focus, `E_LIMIT` past `CLIP_MAX`; on any error the
+/// clipboard is unchanged.
+pub fn clip_set(ptr: u64, len: u64) -> Result<i64, i64> {
+    let pid = cur(state()).pid;
+    let s = svc().ok_or(E_RIGHTS)?;
+    if !focused(s, pid) {
+        return Err(E_RIGHTS);
+    }
+    if len > CLIP_MAX as u64 {
+        return Err(E_LIMIT);
+    }
+    let mut b = Vec::new();
+    b.try_reserve_exact(len as usize).map_err(|_| E_LIMIT)?;
+    b.resize(len as usize, 0);
+    copy_in(ptr, &mut b)?;
+    s.clip = b;
+    log!("clip set: {len} bytes by proc {pid}");
+    Ok(0)
+}
+
+/// `clip_get(ptr, cap)`: copies as much of the clipboard as `cap` bytes hold to `ptr` and
+/// returns its length. `E_RIGHTS` unless a window of the caller has the focus.
+pub fn clip_get(ptr: u64, cap: u64) -> Result<i64, i64> {
+    let pid = cur(state()).pid;
+    let s = svc().ok_or(E_RIGHTS)?;
+    if !focused(s, pid) {
+        return Err(E_RIGHTS);
+    }
+    let n = s.clip.len().min(usize::try_from(cap).unwrap_or(usize::MAX));
+    copy_out(ptr, &s.clip[..n])?;
+    Ok(s.clip.len() as i64)
+}
+
+/// `shell_take(ptr, cap)`, the supervisor only: the name of the next application the
+/// launcher queued, copied to `ptr`; its length, 0 when none waits, `E_LIMIT` when `cap` is
+/// too small (the launch stays queued). The first call shows the desktop: a session serves it.
+pub fn shell_take(ptr: u64, cap: u64) -> Result<i64, i64> {
+    supervisor()?;
+    let s = svc().ok_or(E_IO)?;
+    s.live = true;
+    let Some(name) = s.desk.next_launch() else {
+        return Ok(0);
+    };
+    if cap < name.len() as u64 {
+        return Err(E_LIMIT);
+    }
+    copy_out(ptr, name)?;
+    let name = s.desk.take_launch().unwrap_or_default();
+    log!("shell launch {}", text(&name));
+    Ok(name.len() as i64)
+}
+
+/// `shell_notice(ptr, len)`, the supervisor only: shows the `len` bytes at `ptr`, at most
+/// `NOTICE_MAX`, in the panel; bytes that are not printable ASCII show as `?`.
+pub fn shell_notice(ptr: u64, len: u64) -> Result<i64, i64> {
+    supervisor()?;
+    if len > NOTICE_MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; NOTICE_MAX];
+    let b = &mut buf[..len as usize];
+    copy_in(ptr, b)?;
+    for c in b.iter_mut() {
+        if !(0x20..=0x7E).contains(c) {
+            *c = b'?';
+        }
+    }
+    let s = svc().ok_or(E_IO)?;
+    s.desk.set_notice(b);
+    log!("shell notice {}", text(b));
+    Ok(0)
 }
 
 /// The last handle of the window in `slot` was closed, also by the end of its process.

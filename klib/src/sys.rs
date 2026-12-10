@@ -38,6 +38,13 @@ pub const HANDLE_WAIT: u64 = 24;
 pub const WINDOW_CREATE: u64 = 25;
 pub const WINDOW_DRAW: u64 = 26;
 pub const WINDOW_EVENT: u64 = 27;
+/// The clipboard and the desktop shell of AD12 (#50, docs/AD12-Shell.md), appended to version 1.
+pub const CLIP_SET: u64 = 28;
+pub const CLIP_GET: u64 = 29;
+pub const SHELL_TAKE: u64 = 30;
+pub const SHELL_NOTICE: u64 = 31;
+/// Bytes the clipboard holds at most.
+pub const CLIP_MAX: usize = 64 << 10;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;

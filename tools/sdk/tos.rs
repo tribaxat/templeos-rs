@@ -1,6 +1,7 @@
 //! The application SDK of the modern profile, version 1 (AD7, docs/AD7-Services.md): the ABI
 //! note, the start block and its arguments, the system calls, the standard streams, files,
-//! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), a global allocator over
+//! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), the clipboard and the
+//! shell's launcher calls (AD12, docs/AD12-Shell.md; widgets: `klib/src/ui.rs`), a global allocator over
 //! `map_anon` and a panic handler that reports the panic's source location. A `no_std`
 //! application for `x86_64-unknown-none`
 //! includes it with `#[path = ".../tools/sdk/tos.rs"] mod tos;`, defines `fn main() -> u32`

@@ -11,7 +11,7 @@ Usage: py -I tools/scripts/test_ad12_shell.py
 3. Boots the modern profile twice on that disk, at the firmware's 1280x800 (scale 1) and with
    Display.TXT asking for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host",
    with no network device. The supervisor installs notes.rs as Notes, Pad and Gone and reports
-   "ready shell"; the runner then types keys and moves and clicks QEMU's PS/2 mouse through the
+   "ready ad12"; the runner then types keys and moves and clicks QEMU's PS/2 mouse through the
    monitor (INPUT below), waiting two seconds where an application starts.
 4. The oracle is the serial log and the screen dump (STEPS): the launcher's list, each launch,
    the focus moves of Alt+Tab, Alt+Shift+Tab, the panel's keyboard focus and its task buttons,
@@ -147,7 +147,7 @@ def judge(log, shot, size, boot):
     for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 3 partitions mounted'):
         if need not in log:
             fails.append(f'missing {need!r}')
-    if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tshell')[0]:
+    if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
     pids = {'a': '1'}
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
@@ -201,7 +201,7 @@ def main():
         if os.path.exists(shot):
             os.remove(shot)
         keys = inputs(size[0] // scale, size[1] // scale)
-        log = run_kernel.run(timeout=150, shot=shot, keys=keys, ready=('shell', 1), image=img,
+        log = run_kernel.run(timeout=150, shot=shot, keys=keys, ready=('ad12', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size, boot)
         if not_run:

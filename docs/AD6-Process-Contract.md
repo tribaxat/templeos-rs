@@ -86,6 +86,10 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 25 | `window_create(w, h, out)` | #49 | A window of `w` by `h` logical pixels, on top and focused; writes its handle to `out` ([AD11-Windows.md](AD11-Windows.md)) |
 | 26 | `window_draw(h, rect, ptr, len)` | #49 | Copies a rectangle of pixels into the window's content; all or nothing |
 | 27 | `window_event(h, out)` | #49 | Copies the window's next event record to `out`; 1, or 0 when none is queued |
+| 28 | `clip_set(ptr, len)` | #50 | The clipboard becomes a copy of the bytes; only with a focused window ([AD12-Shell.md](AD12-Shell.md)) |
+| 29 | `clip_get(ptr, cap)` | #50 | Copies the clipboard up to `cap` bytes and returns its length; only with a focused window |
+| 30 | `shell_take(ptr, cap)` | #50 | Supervisor only: the name of the next application the launcher queued |
+| 31 | `shell_notice(ptr, len)` | #50 | Supervisor only: a notice in the panel |
 
 
 ## Handles (#38, #39)
