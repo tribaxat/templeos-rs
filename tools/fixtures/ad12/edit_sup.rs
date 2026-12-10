@@ -1,0 +1,108 @@
+//! AD12 editor session supervisor (#52), image 0 of `test_ad12_editor.py`'s `/Modern/Run.TXT`,
+//! with the arguments `<size> <crc>` of image 1 (`tools/apps/edit.rs`). It installs image 1 as
+//! the application `Edit` (an install already there is kept) and writes the workspace project
+//! `w`: `a.txt`, `b.txt`, `hits.txt` (two `grep -n` results) and `build.txt` (a rustc
+//! diagnostic), then reports `ready editor`. It serves the panel's launcher once: it starts the
+//! queued name with `app_spawn`, logs `launched <name>`, waits for it and logs `edit exit
+//! <status>`, then checks that `a.txt` holds what the session saved (`edit.saved`) and `b.txt`
+//! is unchanged (`edit.discarded`). Then it launches `Edit hits.txt:2` with the current
+//! directory `/w` (call 22), logs `launched Edit hits.txt:2` and, with that editor left open
+//! for the screen dump, logs the screen's hash a while apart until the run ends.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../sdk/tos.rs"]
+mod tos;
+
+use alloc::vec::Vec;
+use tos::*;
+
+const EDIT: u64 = 1;
+const A: &[u8] = b"alpha\nbeta\ngamma\n";
+const B: &[u8] = b"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n";
+const HITS: &[u8] = b"a.txt:1:alpha\nb.txt:3:line 3\n";
+const BUILD: &[u8] = b"error[E0425]: cannot find value `y` in this scope\n --> /w/b.txt:7:5\n";
+/// `a.txt` after the session: `alpha` pasted at its end, a typed `!` undone.
+const SAVED: &[u8] = b"alpha\nbeta\ngamma\nalpha";
+
+fn put(name: &[u8], data: &[u8]) -> bool {
+    let Ok(h) = open(name, OPEN_WRITE) else {
+        return false;
+    };
+    write(h, data) == data.len() as i64 && close(h) == 0
+}
+
+fn get(name: &[u8]) -> Vec<u8> {
+    let Ok(h) = open(name, OPEN_READ) else {
+        return Vec::new();
+    };
+    let mut buf = alloc::vec![0u8; FILE_MAX];
+    let n = read(h, &mut buf);
+    close(h);
+    buf.truncate(n.max(0) as usize);
+    buf
+}
+
+fn verdict(name: &[u8], ok: bool) {
+    let v: &[u8] = if ok { b" pass" } else { b" fail" };
+    debug(&[b"test ", name, v].concat());
+}
+
+fn num(v: i64) -> Vec<u8> {
+    alloc::format!("{v}").into_bytes()
+}
+
+fn main() -> u32 {
+    let mut a = args();
+    let (Some(size), Some(crc)) = (a.next(), a.next()) else {
+        return 1;
+    };
+    let m = [b"name=Edit\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n"].concat();
+    let installed = matches!(project_create(b"Edit"), 0 | E_EXIST)
+        && put(b"Edit/App.TXT", &m)
+        && matches!(app_install(b"Edit", EDIT), 0 | E_EXIST);
+    let files = matches!(project_create(b"w"), 0 | E_EXIST)
+        && [(&b"w/a.txt"[..], A), (b"w/b.txt", B), (b"w/hits.txt", HITS), (b"w/build.txt", BUILD)]
+            .iter()
+            .all(|(n, d)| put(n, d));
+    verdict(b"edit.setup", installed && files);
+    // A stage name no earlier line holds: before the first event the runner counts plain text.
+    debug(b"ready editor");
+    let mut name = [0u8; 64];
+    let n = loop {
+        let n = shell_take(&mut name);
+        if n > 0 {
+            break n as usize;
+        }
+        yield_now();
+    };
+    let mut out = [0u64; 4];
+    if app_spawn(&name[..n], 0, &mut out) != 0 {
+        debug(b"launch failed");
+        return 1;
+    }
+    close(out[1]);
+    close(out[2]);
+    debug(&[b"launched ", &name[..n]].concat());
+    debug(&[b"edit exit ", &num(wait(out[0]))[..]].concat());
+    verdict(b"edit.saved", get(b"w/a.txt") == SAVED);
+    verdict(b"edit.discarded", get(b"w/b.txt") == B);
+    // The editor started with a location argument, resolved against its current directory.
+    let req = [&2u32.to_le_bytes()[..], b"Edit\0hits.txt:2\0/w\0"].concat();
+    if launch(&req, 0, &mut out) != 0 {
+        debug(b"launch failed");
+        return 1;
+    }
+    close(out[1]);
+    close(out[2]);
+    debug(b"launched Edit hits.txt:2");
+    // The host's keys still reach that editor: the hash is logged until the run ends, and the
+    // last one stands.
+    loop {
+        for _ in 0..50_000 {
+            yield_now();
+        }
+        debug(b"screen");
+    }
+}
