@@ -40,6 +40,7 @@ pub mod policy;
 pub mod profile;
 pub mod qsort;
 pub mod que;
+pub mod rbuild;
 pub mod scan;
 pub mod shell;
 pub mod str;

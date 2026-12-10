@@ -13,15 +13,17 @@
 #![no_std]
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::time::Duration;
 use rustls::client::UnbufferedClientConnection;
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::hash::{Context, HashAlgorithm};
 use rustls::pki_types::{ServerName, UnixTime};
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::{ClientConfig, RootCertStore, SignatureScheme, SupportedCipherSuite};
 
 /// rustls itself, for root stores and certificates, so an application needs one `--extern`.
 pub use rustls;
@@ -105,6 +107,37 @@ pub fn config_with(
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(cfg))
+}
+
+/// A SHA-256 context of the provider, for digests other than TLS's own (AD14 snapshots and
+/// artifacts).
+pub fn sha256() -> Box<dyn Context> {
+    let suites = rustls_rustcrypto::provider().cipher_suites;
+    let hash = suites.iter().find_map(|s| match s {
+        SupportedCipherSuite::Tls13(s)
+            if s.common.hash_provider.algorithm() == HashAlgorithm::SHA256 =>
+        {
+            Some(s.common.hash_provider)
+        }
+        _ => None,
+    });
+    // The provider's suite list is static and holds TLS13_AES_128_GCM_SHA256.
+    hash.expect("the provider has a SHA-256 suite").start()
+}
+
+/// Whether `sig`, an ASN.1 DER ECDSA signature as TLS carries it, signs `msg` with SHA-256
+/// under `key`, a P-256 public key as an uncompressed point of 65 bytes (AD14 result
+/// manifests). The provider's verifier does the work; nothing here is cryptography.
+pub fn verify_p256(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    if key.len() != 65 || key[0] != 4 {
+        return false;
+    }
+    let algs = rustls_rustcrypto::provider().signature_verification_algorithms;
+    algs.mapping
+        .iter()
+        .filter(|(s, _)| *s == SignatureScheme::ECDSA_NISTP256_SHA256)
+        .flat_map(|(_, a)| a.iter())
+        .any(|a| a.verify_signature(key, msg, sig).is_ok())
 }
 
 /// What [`Client::drive`] runs until.
