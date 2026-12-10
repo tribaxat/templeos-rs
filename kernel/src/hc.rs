@@ -260,9 +260,9 @@ fn tmp_filename() -> String {
 /// made absolute as `CmpCtrlNew` does (`Lex.HC:48`), is the file name errors show. Code
 /// that throws leaves through the caller's try. With `just_load` (`CCF_JUST_LOAD`)
 /// nothing is called and the value is 1 (`ExeCmdLine`, `KTask.HC:359`).
-pub fn exe(name: Option<&str>, text: &[u8], just_load: bool) -> Result<i64, Error> {
+pub fn exe(name: Option<&[u8]>, text: &[u8], just_load: bool) -> Result<i64, Error> {
     op(|| {
-        let name = name.map_or_else(tmp_filename, String::from);
+        let name = name.map_or_else(tmp_filename, |n| String::from_utf8_lossy(n).into_owned());
         let Some(mut p) = prs() else {
             return Ok(0);
         };
@@ -387,7 +387,7 @@ pub fn init() -> Result<(), String> {
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\
                  #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
-    exe(Some("/StartOS.HC"), start.as_bytes(), false)
+    exe(Some(b"/StartOS.HC"), start.as_bytes(), false)
         .map(|_| ())
         .map_err(|e| String::from_utf8_lossy(e.text().trim_ascii_end()).into_owned())?;
     op(bind_call_stk_grow);

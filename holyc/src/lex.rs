@@ -6,6 +6,10 @@ use alloc::vec::Vec;
 
 // Multi-character tokens use the original codes (Kernel/KernelA.HH:2088-2119).
 // A one-character token is its ASCII code.
+/// The name of text that is not a file, `#define` bodies and `#exe` blocks:
+/// `blkdev.tmp_filename` as `LexIncludeStr` copies it, not made absolute (Lex.HC:300).
+pub const TMP: &str = "~/Tmp.DD.Z";
+
 pub const TK_PLUS_PLUS: u16 = 0x105;
 pub const TK_MINUS_MINUS: u16 = 0x106;
 pub const TK_DEREFERENCE: u16 = 0x107;
@@ -206,14 +210,21 @@ impl Lexer {
         self.last_was_dot = false;
     }
 
-    /// The innermost file and line, for messages.
+    /// The innermost input and its line, for messages (`lex_include_stk`). A `#define`
+    /// body is named `TMP`, as `LexIncludeStr` names it (Lex.HC:300).
     pub fn pos(&self) -> (&str, usize) {
-        self.file().map_or(("", 0), |f| (&f.name, f.line))
+        self.file().map_or(("", 0), |f| {
+            (if f.name.is_empty() { TMP } else { &f.name }, f.line)
+        })
     }
 
-    /// The innermost file, else the last one read to its end, else the outermost input.
+    /// The innermost input, else the last file read to its end, else the outermost input.
+    /// The outermost input of `new` is unnamed, and 5.03 has no such frame.
     fn file(&self) -> Option<&Frame> {
-        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        let f = self
+            .frames
+            .last()
+            .filter(|f| self.frames.len() > 1 || !f.name.is_empty());
         f.or(self.ended.as_ref()).or(self.frames.first())
     }
 

@@ -47,7 +47,7 @@ pub fn CmpCtrlNew(buf: *mut u8, flags: i64, filename: *mut u8) -> *mut CCmpCtrl 
     let cc = super::CAlloc(size_of::<CCmpCtrl>() as i64, null_mut()).cast::<CCmpCtrl>();
     let f = super::CAlloc(size_of::<CLexFile>() as i64, null_mut()).cast::<CLexFile>();
     let name = if filename.is_null() {
-        new(b"/Tmp.DD")
+        new(holyc::lex::TMP.as_bytes()) // not made absolute (`Compiler/Lex.HC:50`)
     } else {
         super::FileNameAbs(filename, 0)
     };
@@ -524,13 +524,17 @@ pub fn ExeCmdLine(cc: *mut CCmpCtrl) -> i64 {
 // shortcut: of the flags only `CCF_JUST_LOAD` is honoured; `CCF_CMD_LINE`
 // (DocTerm.HC:126) is ignored until a caller needs it.
 pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
+    // The text includes `name` with `.HC.Z` by default, and errors in it name `name`
+    // as given (`Compiler/CMain.HC:617`).
+    let name2 = super::ExtDft(name, c"HC.Z".as_ptr() as *mut u8);
     let mut text = b"#include \"".to_vec();
-    text.extend_from_slice(s(name));
+    text.extend_from_slice(s(name2));
     text.extend_from_slice(b"\";");
     // `ExePutS` gives 0 for `'Compiler'` and `'Break'` (`Compiler/CMain.HC:590`). Another
     // exception is thrown once `text` is dropped.
-    let r = job::exe_catch(&text, ccf_flags & CCF_JUST_LOAD != 0);
+    let r = job::exe_catch(&text, Some(s(name)), ccf_flags & CCF_JUST_LOAD != 0);
     drop(text);
+    Free(name2);
     r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 

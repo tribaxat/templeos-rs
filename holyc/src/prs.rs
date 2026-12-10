@@ -976,6 +976,43 @@ pub(crate) mod tests {
         assert_eq!((&e.file[..], e.line), ("/T.HC", 2));
     }
 
+    /// The name and line of an error in a `#define` body (reference machine, 2026-12-10,
+    /// #266): the body's own, `~/Tmp.DD.Z` from line 1, while it is read; the enclosing
+    /// file's once the look-ahead after its last token has popped it. `__FILE__` and
+    /// `__LINE__` read in a body answer the same way.
+    #[test]
+    fn define_error_name() {
+        let e = |src: &str| {
+            let e = with("").text("/D.HC", src.as_bytes()).unwrap_err();
+            (
+                e.file,
+                e.line,
+                format!("{}{}", e.msg, String::from_utf8(e.tok).unwrap()),
+            )
+        };
+        let at = |f: &str, l, t: &str| (f.to_string(), l, t.to_string());
+        let at_paren = |f, l| at(f, l, "Missing expression at \")\" ");
+        assert_eq!(e("#define BAD 1+)\nI64 x=BAD;"), at_paren("/D.HC", 2));
+        assert_eq!(e("#define BAD 1+\\\n2+)\nI64 x=BAD;"), at_paren("/D.HC", 3));
+        assert_eq!(
+            e("#define BAD 1+) 2\nI64 x=BAD;"),
+            at_paren("~/Tmp.DD.Z", 1)
+        );
+        assert_eq!(e("#define BAD 1+\\\n2 ) 3\nI64 x=BAD;").0, "~/Tmp.DD.Z");
+        let mut p = prs(&[]);
+        // As KernelA.HH:2037-2042 defines them, the body aside.
+        let src = "#define __FILE__ 0\n#define __LINE__ 0\n\
+            #define FD __FILE__ \n#define FF __FILE__\n#define LL __LINE__ \nFD FF LL __LINE__";
+        let t = toks(&mut p, src);
+        let want = [
+            Tok::Str(b"~/Tmp.DD.Z".to_vec()),
+            Tok::Str(b"/T.HC".to_vec()),
+            Tok::I64(1),
+            Tok::I64(6),
+        ];
+        assert_eq!(t, want);
+    }
+
     /// Whole error text as 5.03 prints it (reference machine, 2026-12-10, #263): tokens
     /// keep their bytes (infinity is 11 spaces and 0xEC), and an error inside an
     /// expression gets one `Compiler Parse Error` line, however deep it is nested.

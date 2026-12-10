@@ -553,7 +553,7 @@ impl Prs<'_> {
         }
         if let Some(t) = text.filter(|t| !t.is_empty()) {
             self.lex.push(
-                alloc::string::String::from("StreamBlk"),
+                alloc::string::String::from(crate::lex::TMP),
                 t,
                 alloc::vec::Vec::new(),
             );
