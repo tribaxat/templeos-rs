@@ -111,6 +111,23 @@ fn golden_modern_resources_and_queue_bounds() {
 }
 
 #[test]
+fn decoded_bars_admit_like_probe_words() {
+    let mut f = Fixture::new();
+    let original: [u32; 6] = core::array::from_fn(|i| dword(&f.config, 0x10 + i * 4));
+    let bars = pci::decode_bars(Layout::Endpoint, &original, &f.probe).unwrap();
+    let decoded =
+        |f: &Fixture| admit_decoded(&f.config, &bars, f.offered, [&f.queues[0], &f.queues[1]]);
+    assert_eq!(decoded(&f), f.admit());
+    assert!(decoded(&f).is_ok());
+    put16(&mut f.config, 2, 0x1000); // transitional ID: refused on this path too
+    assert_eq!(decoded(&f), Err(Error::Unsupported));
+    assert_eq!(
+        admit_decoded(&[0; 64], &bars, VERSION_1, [&[0; 56]; 2]),
+        Err(Error::Invalid)
+    );
+}
+
+#[test]
 fn copied_snapshot_and_identity_rejections() {
     let f = Fixture::new();
     for at in [0x40, 0x50, 0x64, 0x74] {

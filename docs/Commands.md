@@ -223,6 +223,10 @@ py -I tools/scripts/test_usb.py compat
 # QEMU-only HD Audio tone: one WHPX boot per case with a WAV audiodev under target/hda/, checked by hda_wav.py;
 # square, sine, silence, early stop, absent codec, default build, and injected timeout, frozen clock and stop faults.
 py -I tools/scripts/test_hda.py [case ...]
+# QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
+# ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized
+# length (badhead, oversize), refused transitional and absent devices, default build. About 3 minutes.
+py -I tools/scripts/test_ad13_net.py [case ...]
 # Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).
 # After a late rebase: whether the gate run finished at <sha> still stands. --gates lists the gates the
 # branch's changed files need. --test is its self-check.

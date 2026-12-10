@@ -54,7 +54,9 @@ pub fn receive(packet: &[u8]) -> Result<&[u8], Error> {
         return Err(Error::Invalid);
     }
     // Virtio requires ignoring unknown flag bits; known offload flags need features.
-    if packet[0] & 7 != 0 || packet[1] != 0 || packet[10..12] != [1, 0] {
+    // num_buffers is 1 by the spec without MRG_RXBUF, but QEMU 11.1 leaves it 0
+    // (observed, docs/AD13-Net-Device.md); more than one buffer is refused.
+    if packet[0] & 7 != 0 || packet[1] != 0 || packet[11] != 0 || packet[10] > 1 {
         return Err(Error::Unsupported);
     }
     // hdr_len/gso_size and checksum offsets are unused without the offload flags.

@@ -85,12 +85,32 @@ pub fn admit(
     queues: [&[u8]; 2],
 ) -> Result<Admission, Error> {
     let config: &[u8; 256] = config.try_into().map_err(|_| Error::Invalid)?;
+    let header = endpoint(config)?;
+    let original: [u32; 6] = core::array::from_fn(|i| dword(config, 0x10 + i * 4));
+    let bars = pci::decode_bars(header.layout, &original, probe).map_err(Error::Pci)?;
+    admit_decoded(config, &bars, offered, queues)
+}
+
+fn endpoint(config: &[u8; 256]) -> Result<Header, Error> {
     let header = Header::decode(config)
         .map_err(Error::Pci)?
         .ok_or(Error::Unsupported)?;
     if header.vendor != 0x1af4 || header.device != 0x1041 || header.layout != Layout::Endpoint {
         return Err(Error::Unsupported);
     }
+    Ok(header)
+}
+
+/// `admit` for a kernel that already holds the BARs `pci::probe_bars` decoded from
+/// this function; every other check is the same.
+pub fn admit_decoded(
+    config: &[u8],
+    bars: &[Bar],
+    offered: u64,
+    queues: [&[u8]; 2],
+) -> Result<Admission, Error> {
+    let config: &[u8; 256] = config.try_into().map_err(|_| Error::Invalid)?;
+    endpoint(config)?;
     let negotiated = features(offered)?;
     // This is an advertised capability constraint, not our notification write width.
     let notify_width = if offered & NOTIFICATION_DATA != 0 {
@@ -98,8 +118,6 @@ pub fn admit(
     } else {
         2
     };
-    let original: [u32; 6] = core::array::from_fn(|i| dword(config, 0x10 + i * 4));
-    let bars = pci::decode_bars(header.layout, &original, probe).map_err(Error::Pci)?;
     if word(config, 6) & 0x10 == 0 {
         return Err(Error::Unsupported);
     }
@@ -138,7 +156,7 @@ pub fn admit(
         if regions[kind].is_some() {
             continue;
         } // First supported instance wins.
-        if let Some(r) = region(cap, &bars, kind)? {
+        if let Some(r) = region(cap, bars, kind)? {
             if kind == 1 {
                 multiplier = dword(cap, 16);
                 // Offering NOTIFICATION_DATA imposes stronger capability bounds,
