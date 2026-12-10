@@ -109,6 +109,12 @@ pub fn config_with(
     Ok(Arc::new(cfg))
 }
 
+/// Fills `buf` from the provider's random source, RDRAND in the guest (AD14 request ids).
+pub fn random(buf: &mut [u8]) -> Result<(), Error> {
+    let p = rustls_rustcrypto::provider();
+    p.secure_random.fill(buf).map_err(|_| Error::NoEntropy)
+}
+
 /// A SHA-256 context of the provider, for digests other than TLS's own (AD14 snapshots and
 /// artifacts).
 pub fn sha256() -> Box<dyn Context> {

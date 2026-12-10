@@ -67,6 +67,10 @@ cargo test -p tls --test model_live -- --ignored
 # and a child process without a key file, from protected applications (docs/AD14-Model.md). About 2 minutes.
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
+# AD14 remote build in QEMU (WHPX, -cpu host, needs openssl; about 7 minutes): the fixture build service's own check,
+# then drive C installed by two compatibility boots and one modern boot with eight adapter cases and the install check (docs/AD14-Remote-Build.md).
+py -I tools/scripts/build_server.py --selftest
+py -I tools/scripts/test_ad14_build.py
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and

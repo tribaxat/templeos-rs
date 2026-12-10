@@ -204,7 +204,8 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && app_install(b"Bad", JUNK) == E_INVAL;
     let good = manifest(b"1", b"1", size, crc, b"");
     ok &= put(b"Bad/App.TXT", good.s())
-        && app_install(b"Bad", 0) == E_INVAL
+        // Image 0 is the project's own App.ELF (AD14), which Bad lacks.
+        && app_install(b"Bad", 0) == E_NOENT
         && app_install(b"Bad", 9) == E_INVAL
         && app_install(b"Bad", JUNK) == E_INVAL
         && app_install(b"Bad", LARGE) == E_LIMIT

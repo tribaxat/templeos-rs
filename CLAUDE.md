@@ -107,6 +107,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Tool authority and workspaces (AD16) | I75, I77 | `docs/AD16-Policy.md` |
 | TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
 | Model contract, adapter and credentials (AD14) | I79 | `docs/AD14-Model.md` |
+| Remote builds (AD14) | I80 | `docs/AD14-Remote-Build.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 
 The compatibility profile retains the TempleOS charter's ring 0 execution, one identity-mapped address space, cooperative scheduling and no networking. The modern profile explicitly revises those constraints through the new roadmap. Keep implementations small in both profiles. Existing kernel behavior and HolyC-boundary rules remain in force until the relevant changes are implemented and tested.
