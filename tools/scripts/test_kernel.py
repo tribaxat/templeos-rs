@@ -41,7 +41,9 @@ FAULTS = {'pf': 'fault 0x0e err=0x2 ', 'de': 'fault 0x00 err=0x0 ', 'ud': 'fault
 # tools/scripts/test_jobs.HC, run instead of the prompt: Adam(), PopUpPrint, TaskExe, ExePrint, ExeFile, Cmp,
 # messages, the scheduler's <CTRL-ALT-X> and <CTRL-ALT-C> (step 4.10), and the names of step 5.2.
 JOBS = ['adam:6', 'popup:42', 'taskexe:7', 'exeprint:5', 'justload:1 15 0', 'execatch:0 0 0 0 3 0 EcFoo Compiler',
-        'errname:EnX.HC EnY.HC EnF ~/Tmp.DD.Z ~/Tmp.DD.Z', 'excepterr:2 1 2 2 0', 'heaplogthrow:HlTest 0 0', 'msg:1 7 8', 'ctrlaltx:0',
+        'errname:EnX.HC EnY.HC EnF ~/Tmp.DD.Z ~/Tmp.DD.Z',
+        'Missing expression at "T:0" ', 'Compiler Parse Error at "T:0" ', 'excepterr:2 1 2 2 0',
+        'Missing expression at "]" ~/Tmp.DD.Z,4', 'Compiler Parse Error at "]" ~/Tmp.DD.Z,4', 'excepterr2:2', 'heaplogthrow:HlTest 0 0', 'msg:1 7 8', 'ctrlaltx:0',
         'caught:Break', 'ctrlaltc:0', 'break:Break', 'esc:28', 'escalive:0', 'cmp:0 1', 'load:0',
         'stackpages:1 0', 'stackbounds:2', 'profiler:1', 'memset:1122334455667788 1122334455667788', 'grow:100000', 'grow0:100000 1', 'grow3:1000',
         'stkabi:1900 1900 12345 1 0 1', 'stkspan:1', 'slow0:0 0','keyout:30000', 'kocmd:10','silent:0 1', 'bin:14 0',

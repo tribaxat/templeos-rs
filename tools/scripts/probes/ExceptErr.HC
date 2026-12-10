@@ -18,3 +18,5 @@ I64 EeRun(U8 *src,I64 how)
 }
 "excepterr:%d %d %d %d %d\n",EeRun("1+;",0),EeRun("I64 ( ;",0),EeRun("1+",1),
       EeRun("#if 1+\n#endif\n",2),EeRun("2;",0);
+//The token printed is where the parser stopped: "]" on both lines, on the line of the =.
+"excepterr2:%d\n",EeRun("U0 EeF() {\nI64 b[\n]\n=\n{};\n}\n",0);
