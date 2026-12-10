@@ -1,7 +1,10 @@
 //! AD16 tool policy core: workspace path resolution, capability checks and tool outcomes.
-//! Pure values only; no process, file system or kernel integration. The contract is
-//! docs/AD16-Policy-Contract.md.
+//! Pure values only. The contract is docs/AD16-Policy-Contract.md; the kernel enforces
+//! `Confine` for modern-profile processes (docs/AD16-Policy.md).
+use crate::app;
+use crate::sys::{E_INVAL, E_RIGHTS, LAUNCH_CHECK, LAUNCH_CONFINE, LAUNCH_READ_ONLY, SPAWN_STDERR};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Longest name a RedSea directory entry holds: `CDIR_FILENAME_LEN` 38 with its zero
 /// (Kernel/KernelA.HH:2519, Kernel/BlkDev/DskStrA.HC:258).
@@ -247,9 +250,191 @@ impl Output {
     }
 }
 
+/// A modern-profile process's confinement (I75, docs/AD16-Policy.md): the one project of the
+/// file service its paths may name, and whether it may change files there. Its launcher sets
+/// it at `app_launch`; nothing the process does widens it, and its own launches inherit it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confine {
+    pub project: Vec<u8>,
+    pub write: bool,
+}
+
+impl Confine {
+    /// The confinement of a child that `app_launch` starts with `flags` and the request's
+    /// current directory `cwd`, for a launcher confined to `parent` or not. `LAUNCH_CONFINE`
+    /// confines the child to the project `cwd` names, exactly `/<project>`, with
+    /// `LAUNCH_READ_ONLY` without changes. Without it the child gets the launcher's
+    /// confinement. A child never gets more than its launcher: another project is `E_RIGHTS`,
+    /// and a read-only launcher's children stay read-only. `LAUNCH_CHECK` alone starts nothing
+    /// and gets the launcher's confinement. `E_INVAL` for any other bit, `LAUNCH_CHECK` with
+    /// another flag, `LAUNCH_READ_ONLY` without `LAUNCH_CONFINE`, or a `cwd` that names no
+    /// project.
+    pub fn child(parent: Option<&Confine>, flags: u64, cwd: &[u8]) -> Result<Option<Self>, i64> {
+        if flags == LAUNCH_CHECK {
+            return Ok(parent.cloned());
+        }
+        if flags & !(SPAWN_STDERR | LAUNCH_CONFINE | LAUNCH_READ_ONLY) != 0 {
+            return Err(E_INVAL);
+        }
+        if flags & LAUNCH_CONFINE == 0 {
+            return match flags & LAUNCH_READ_ONLY {
+                0 => Ok(parent.cloned()),
+                _ => Err(E_INVAL),
+            };
+        }
+        let project = match cwd {
+            [b'/', p @ ..] if app::name(p).is_ok() => p,
+            _ => return Err(E_INVAL),
+        };
+        if parent.is_some_and(|c| c.project != project) {
+            return Err(E_RIGHTS);
+        }
+        Ok(Some(Confine {
+            project: project.to_vec(),
+            write: flags & LAUNCH_READ_ONLY == 0 && parent.is_none_or(|c| c.write),
+        }))
+    }
+
+    /// `E_INVAL` unless `path` is a file service path (`app::path`), then `E_RIGHTS` unless it
+    /// names a file of the project and, for a `change`, unless the confinement allows changes.
+    /// The project itself, another project and the service's top level are all outside. The
+    /// answer depends on the spelling alone, never on what exists.
+    pub fn path(&self, path: &[u8], change: bool) -> Result<(), i64> {
+        app::path(path)?;
+        let n = self.project.len();
+        let inside = path.len() > n + 1 && path.starts_with(&self.project) && path[n] == b'/';
+        if inside && (self.write || !change) {
+            Ok(())
+        } else {
+            Err(E_RIGHTS)
+        }
+    }
+
+    /// `E_RIGHTS` unless `dir_list` names the project: `None` is the service's top level,
+    /// which lists every project.
+    pub fn dir(&self, name: Option<&[u8]>) -> Result<(), i64> {
+        match name {
+            Some(n) if n == self.project.as_slice() => Ok(()),
+            _ => Err(E_RIGHTS),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confinement_of_a_launch() {
+        let c = |p: &str, write| {
+            Some(Confine {
+                project: p.as_bytes().to_vec(),
+                write,
+            })
+        };
+        let (rw, ro) = (c("ws", true), c("ws", false));
+        let both = LAUNCH_CONFINE | LAUNCH_READ_ONLY;
+        // An unconfined launcher's children: unconfined unless it asks.
+        assert_eq!(Confine::child(None, 0, b"/"), Ok(None));
+        assert_eq!(Confine::child(None, SPAWN_STDERR, b"/ws"), Ok(None));
+        assert_eq!(Confine::child(None, LAUNCH_CONFINE, b"/ws"), Ok(rw.clone()));
+        assert_eq!(Confine::child(None, both, b"/ws"), Ok(ro.clone()));
+        let stderr = both | SPAWN_STDERR;
+        assert_eq!(Confine::child(None, stderr, b"/ws"), Ok(ro.clone()));
+        assert_eq!(Confine::child(None, LAUNCH_CHECK, b"/"), Ok(None));
+        assert_eq!(
+            Confine::child(ro.as_ref(), LAUNCH_CHECK, b"/"),
+            Ok(ro.clone())
+        );
+        for (flags, cwd) in [
+            (LAUNCH_READ_ONLY, &b"/ws"[..]),
+            (LAUNCH_CONFINE, b"/"),
+            (LAUNCH_CONFINE, b""),
+            (LAUNCH_CONFINE, b"ws"),
+            (LAUNCH_CONFINE, b"/ws/"),
+            (LAUNCH_CONFINE, b"/ws/a.txt"),
+            (LAUNCH_CONFINE, b"/.."),
+            (LAUNCH_CONFINE, b"/C:"),
+            (LAUNCH_CONFINE, b"/a b"),
+            (16, b"/ws"),
+            (1 << 63, b"/ws"),
+            (LAUNCH_CONFINE | 16, b"/ws"),
+            (LAUNCH_CHECK | LAUNCH_CONFINE, b"/ws"),
+            (LAUNCH_CHECK | SPAWN_STDERR, b"/ws"),
+        ] {
+            assert_eq!(Confine::child(None, flags, cwd), Err(E_INVAL), "{cwd:?}");
+        }
+        // A confined launcher's children: never more, whatever the request says.
+        for p in [&rw, &ro] {
+            let p = p.as_ref();
+            assert_eq!(Confine::child(p, 0, b"/other"), Ok(p.cloned()));
+            assert_eq!(Confine::child(p, 0, b"/"), Ok(p.cloned()));
+            assert_eq!(Confine::child(p, LAUNCH_CONFINE, b"/other"), Err(E_RIGHTS));
+            assert_eq!(Confine::child(p, both, b"/ws"), Ok(ro.clone()));
+        }
+        assert_eq!(
+            Confine::child(rw.as_ref(), LAUNCH_CONFINE, b"/ws"),
+            Ok(rw.clone())
+        );
+        assert_eq!(
+            Confine::child(ro.as_ref(), LAUNCH_CONFINE, b"/ws"),
+            Ok(ro.clone())
+        );
+        assert_eq!(
+            Confine::child(ro.as_ref(), LAUNCH_READ_ONLY, b"/ws"),
+            Err(E_INVAL)
+        );
+    }
+
+    #[test]
+    fn confined_paths() {
+        let rw = Confine {
+            project: b"ws".to_vec(),
+            write: true,
+        };
+        let ro = Confine {
+            write: false,
+            ..rw.clone()
+        };
+        for c in [&rw, &ro] {
+            assert_eq!(c.path(b"ws/a.txt", false), Ok(()));
+            for p in [
+                &b"ws"[..],
+                b"other/a.txt",
+                b"a.txt",
+                b"wsx/a.txt",
+                b"w/a.txt",
+                b"WS/a.txt",
+                b"other",
+            ] {
+                assert_eq!(c.path(p, false), Err(E_RIGHTS), "{p:?}");
+                assert_eq!(c.path(p, true), Err(E_RIGHTS), "{p:?}");
+            }
+            // Spellings the file service refuses, inside the project's prefix or not.
+            for p in [
+                &b""[..],
+                b"ws/",
+                b"ws/..",
+                b"ws/../other/Key.TXT",
+                b"ws/a/b",
+                b"ws//x",
+                b"ws/*",
+                b"ws/\0",
+                b"ws/a.txt.Z",
+                b"/ws/a.txt",
+                b"C:ws/a.txt",
+            ] {
+                assert_eq!(c.path(p, false), Err(E_INVAL), "{p:?}");
+                assert_eq!(c.path(p, true), Err(E_INVAL), "{p:?}");
+            }
+            assert_eq!(c.dir(Some(b"ws")), Ok(()));
+            for d in [None, Some(&b"other"[..]), Some(b"WS"), Some(b"")] {
+                assert_eq!(c.dir(d), Err(E_RIGHTS), "{d:?}");
+            }
+        }
+        assert_eq!(rw.path(b"ws/a.txt", true), Ok(()));
+        assert_eq!(ro.path(b"ws/a.txt", true), Err(E_RIGHTS));
+    }
 
     fn r(p: &str) -> Result<String, PathError> {
         resolve(p.as_bytes())

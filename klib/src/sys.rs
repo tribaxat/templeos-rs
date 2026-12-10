@@ -54,6 +54,10 @@ pub const SPAWN_STDERR: u64 = 1;
 /// `app_launch`'s flags: `SPAWN_STDERR`, and this one, which only checks that the
 /// application is installed and starts nothing.
 pub const LAUNCH_CHECK: u64 = 2;
+/// `app_launch`'s flags of AD16 (I75, docs/AD16-Policy.md), with `SPAWN_STDERR`: confine the
+/// child to the project its current directory names, and with the second, without changes.
+pub const LAUNCH_CONFINE: u64 = 4;
+pub const LAUNCH_READ_ONLY: u64 = 8;
 /// Handles one `handle_wait` watches at most.
 pub const WAIT_MAX: usize = 8;
 /// `handle_wait`'s third argument (AD12 terminal, I73): return at once, with the handle count
@@ -252,6 +256,7 @@ mod tests {
             (22, 23, 24, 2, 8, 1)
         );
         assert_eq!((FILE_REMOVE, FILE_RENAME), (32, 33));
+        assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY), (4, 8));
     }
 
     #[test]
