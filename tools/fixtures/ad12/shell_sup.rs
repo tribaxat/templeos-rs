@@ -63,7 +63,8 @@ fn main() -> u32 {
         b"shell.clipboard_guard",
         clip_get(&mut buf) == E_RIGHTS && clip_set(b"x") == E_RIGHTS,
     );
-    // A stage name no kernel line holds: before the first event the runner counts plain text.
+    // A stage name no earlier line holds (the test's NVMe serial included): before the first
+    // event the runner counts plain text.
     debug(b"ready ad12");
     let mut name = [0u8; 64];
     loop {

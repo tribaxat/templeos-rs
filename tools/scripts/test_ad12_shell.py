@@ -194,7 +194,7 @@ def main():
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                   '-device nvme,serial=ad12shell0,drive=nv0')
+                                   '-device nvme,serial=tosdesk0,drive=nv0')   # no "ad12": see ready below
     failed = False
     for boot, (name, display, size, scale) in enumerate(CASES):
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
