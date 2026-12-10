@@ -53,3 +53,27 @@ fn matches_reference() {
         want.len()
     );
 }
+
+/// `Tables::listing` against lines 5.03 printed in `Demo/TimeIns.HC`'s pass listing
+/// (`PassTrace`), where no symbol names a target: the address, byte and text columns.
+#[test]
+fn listing_matches_pass_trace() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Ok(ops) = std::fs::read(dir.join("../extracted/TempleOS/Compiler/OpCodes.DD")) else {
+        eprintln!("skipped: extracted/TempleOS is missing");
+        return;
+    };
+    let mut syms = Syms::new();
+    syms.load_opcodes(&ops).unwrap();
+    let tables = Tables::new(&syms);
+    let code = [
+        0xDD, 0x05, 0x91, 0, 0, 0, 0xDC, 0x4D, 0xD0, 0xDD, 0x5D, 0xD0, 0x6A, 0x00, 0xC3,
+    ];
+    let want = "                70D6AAE7 DD0591000000 FLD\tU64 [70D6AB7E]\n                \
+                70D6AAED DC4DD0       FMUL\tST0,U64 D0[RBP]\n                \
+                70D6AAF0 DD5DD0       FSTP\tU64 D0[RBP]\n                \
+                70D6AAF3 6A00         PUSH\tI8 00\n                \
+                70D6AAF5 C3           RET\n";
+    let got = tables.listing(&code, 0x70D6AAE7);
+    assert_eq!(String::from_utf8_lossy(&got), want);
+}

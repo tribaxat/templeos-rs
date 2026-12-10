@@ -9,6 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem::take;
 
 #[derive(Debug, PartialEq)]
 pub struct Error {
@@ -158,8 +159,19 @@ impl<'a> Prs<'a> {
 
     /// Parses `text` as a file called `name`.
     pub fn text(&mut self, name: &str, text: &[u8]) -> R<Vec<Stmt>> {
-        self.push_file(String::from(name), text)?;
-        self.stmts()
+        // `PassTrace` belongs to the compile, as to 5.03's `cc` (CMain.HC:579,637): this
+        // one starts without it, and the one it is nested in gets its own back.
+        let old = self.back.as_mut().map(|b| {
+            let s = &mut b.svc;
+            (take(&mut s.pass_trace), take(&mut s.saved_pass_trace))
+        });
+        let r = self
+            .push_file(String::from(name), text)
+            .and_then(|_| self.stmts());
+        if let (Some(b), Some(o)) = (self.back.as_mut(), old) {
+            (b.svc.pass_trace, b.svc.saved_pass_trace) = o;
+        }
+        r
     }
 
     /// Whether identifiers are looked up for defines (`cc->htc.hash_table_lst` not NULL).

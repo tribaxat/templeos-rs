@@ -65,8 +65,8 @@ pub struct Gen<'a, 'p> {
     /// Register variables of the function: member index to register.
     regs: BTreeMap<usize, u8>,
     ret: usize,
-    /// The source line of each `Stmt::Line` and the label at its code.
-    lines: Vec<(u32, usize)>,
+    /// The source line of each `Stmt::Line`, the label at its code and whether it is traced.
+    lines: Vec<(u32, usize, bool)>,
     /// Inside `lock{}`: increments and decrements take the `LOCK` prefix (`ICf_LOCK`).
     locked: bool,
 }
@@ -122,6 +122,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// raw type of the last statement, if it was an expression (`LexStmt2Bin`).
     pub fn top(p: &'a Prs<'p>, b: &'a mut Back, stmts: &[Stmt]) -> R<Option<i64>> {
         let mut g = Gen::new(p, b, None);
+        let trace = g.b.svc.pass_trace != 0;
         let mut ty = sym::RT_I0;
         for s in stmts {
             ty = match s {
@@ -139,7 +140,17 @@ impl<'a, 'p> Gen<'a, 'p> {
             return Ok(None);
         }
         g.e.ret(0);
-        let v = g.run()?;
+        let code = g.e.buf.len();
+        let addr = g.place()?;
+        g.trace(
+            addr,
+            if trace {
+                alloc::vec![(0, code)]
+            } else {
+                Vec::new()
+            },
+        )?;
+        let v = ok(g.p, g.b.call(addr))?;
         if let Some(answer) = g.b.host.answer {
             answer(v, ty);
         }
@@ -201,7 +212,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let n = (last - first + 1) as usize;
         let mut body = alloc::vec![0u32; n + 1];
         body[0] = addr as u32;
-        for &(l, lb) in &self.lines {
+        for &(l, lb, _) in &self.lines {
             if let (Some(i), Some(pos)) = (l.checked_sub(first), self.e.pos(lb))
                 && (i as usize) < n
                 && body[i as usize] == 0
@@ -211,6 +222,52 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         body[n] = (addr + self.e.buf.len() as u64) as u32;
         (first, last, body)
+    }
+
+    /// The `PassTrace` listing of code just placed at `addr`, whose traced statements span
+    /// `traced` (offsets). As 5.03 does, it names the function and its register variables
+    /// (OptPass3.HC:555-600) when a statement is traced. The port has no intermediate code,
+    /// so passes 0 to 6 list nothing more, and one final pass, so any of bits 7 to 10, the
+    /// passes that list machine code, give one listing under pass 10's header
+    /// (PrsLib.HC:229-246, OptPass789A.HC:37-40, :1080-1087). Decision I65.
+    fn trace(&mut self, addr: u64, traced: Vec<(usize, usize)>) -> R<()> {
+        let svc = &mut self.b.svc;
+        let bits = core::mem::replace(&mut svc.saved_pass_trace, svc.pass_trace);
+        if traced.is_empty() {
+            return Ok(());
+        }
+        let mut t = Vec::new();
+        if let (Some(f), false) = (self.fun, self.regs.is_empty()) {
+            let fun = &self.s().funs[f];
+            t.extend(b"Fun:");
+            t.extend(&fun.name);
+            t.push(b'\n');
+            // In the order the registers were given out, as OptPass3.HC:563-603 prints.
+            let mut regs: Vec<_> = self.regs.iter().collect();
+            regs.sort_by_key(|r| REG_VARS.iter().position(|x| x == r.1));
+            for (&i, &r) in regs {
+                let m = &fun.members[i];
+                let name = String::from_utf8_lossy(&m.name[..m.name.len().min(15)]);
+                let reg = sym::U64_REGS[usize::from(r & 15)];
+                let line = format!("Reg {reg} Var \"{name:<15}\" {:016X}[RBP]\n", m.offset);
+                t.extend(line.bytes());
+            }
+        }
+        if bits & 0x780 != 0 {
+            t.extend(b"$IV,1$Pass 10:$IV,0$\n$BK,1$$FG,12$$IV,1$This code gets merged together and patched.\n$FG$$IV,0$$BK,0$");
+            let tables = crate::uasm::Tables::new(self.s());
+            for (start, end) in traced.into_iter().filter(|r| r.0 < r.1) {
+                t.extend(b"$FG,4$$HL,1$");
+                t.extend(tables.listing(&self.e.buf[start..end], addr + start as u64));
+                t.extend(b"$HL,0$$FG$");
+            }
+        }
+        if let Some(ch) = self.b.put(&t) {
+            let mut e = self.p.error(crate::run::ENDED.into());
+            e.throw = Some(ch);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Places the code written so far, with its strings, in the task's code heap.
@@ -1847,11 +1904,11 @@ impl<'a, 'p> Gen<'a, 'p> {
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         match s {
             Stmt::Empty | Stmt::NoWarn(_) => {}
-            Stmt::Line(l) => {
+            Stmt::Line(l, trace) => {
                 if self.fun.is_some() {
                     let lb = self.e.label();
                     self.e.place(lb);
-                    self.lines.push((*l, lb));
+                    self.lines.push((*l, lb, *trace));
                 }
             }
             Stmt::Class(c) => {
@@ -2418,8 +2475,18 @@ impl<'a, 'p> Gen<'a, 'p> {
             g.e.ret(pop);
         }
         g.check_gotos()?;
+        let code = g.e.buf.len();
         g.strings();
         let addr = ok(g.p, g.b.place_in(&mut g.e, true))?;
+        // Each traced statement runs to the next line marker.
+        let mut traced = Vec::new();
+        for (i, &(_, lb, on)) in g.lines.iter().enumerate() {
+            let next = g.lines.get(i + 1).and_then(|l| g.e.pos(l.1));
+            if let (true, Some(start)) = (on, g.e.pos(lb)) {
+                traced.push((start, next.unwrap_or(code)));
+            }
+        }
+        g.trace(addr, traced)?;
         let dbg = g.dbg_info(f, addr);
         g.b.dbg.insert(f, dbg);
         g.b.funs.insert(f, addr);

@@ -28,7 +28,7 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 
 - The line tables have one entry per statement, coarser than the original's (decision I33).
 - An exception thrown in Rust code that nobody catches still panics and halts, and `Fs->dbg_task` (`EXT_DBG_RESUME`) is ignored (decision I34).
-- `PassTrace` keeps its value and shows nothing (#170); `ScrnCast` keeps no sound log.
+- `PassTrace` lists the traced statements' machine code, not 5.03's intermediate code (decision I65); `ScrnCast` keeps no sound log.
 - 16- and 32-bit unassembly is ported but unchecked.
 - `ATARep` reports that this kernel does not probe ATA or ATAPI ports, where 5.03 lists its IDE devices (decision I42).
 - `D`, `Da`, `BptS` and the unassembler throw `'BadAddr'` for memory the kernel would fault on in Rust code; the original faults and enters the debugger. The debugger leaves out the instruction line when `rip` is unmapped.
@@ -40,7 +40,6 @@ GlblVars throws `Compiler`. This is a compile rejection identical to 5.03's (`Co
 | Issue | What |
 |---|---|
 | #161 | Progress of debugger `<CTRL-ALT>` callbacks with interrupts off, and buffered chords decoded on debugger entry |
-| #170 | `PassTrace` prints no compiler pass listing (TimeIns) |
 | #171 | `LIST` prints `$LK` markup instead of the tag text (AsmAndC2) |
 | #173 | Grown task stacks take the next heap bucket, about twice 5.03's backing memory (I37) |
 | #175 | Compile-error wording for zero-count and `[]` array initialisers (F4a to F4c); fixed: `[]` is a count of 0 and a local's initialiser is the 5.03 assignment `name[dims]=...` |

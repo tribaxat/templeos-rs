@@ -55,6 +55,13 @@ pub struct Decl {
 }
 
 impl Prs<'_> {
+    /// The line marker of the next statement; traced when `PassTrace` is on
+    /// (`ICAdd`, PrsLib.HC:87-90).
+    fn line(&self) -> Stmt {
+        let trace = self.back.as_ref().is_some_and(|b| b.svc.pass_trace != 0);
+        Stmt::Line(self.lex.pos().1 as u32, trace)
+    }
+
     fn owner_size(&mut self, o: Owner) -> &mut i64 {
         match o {
             Owner::Class(c) => &mut self.syms.classes[c].size,
@@ -111,7 +118,7 @@ impl Prs<'_> {
                     // shortcut: a line of an #include inside a function body is taken as a
                     // line of the function's file; no code in the tree does that.
                     if self.fun.is_some() {
-                        b.push(Stmt::Line(self.lex.pos().1 as u32));
+                        b.push(self.line());
                     }
                     if self.is_op(b'}') || self.tok == Tok::Eof {
                         break;
@@ -163,7 +170,7 @@ impl Prs<'_> {
                                 return Ok(());
                             }
                             // The loop goes on to the next statement (PrsStmt.HC:1163-1164).
-                            out.push(Stmt::Line(self.lex.pos().1 as u32));
+                            out.push(self.line());
                         } else {
                             self.advance()?;
                             self.glbl_list(c, Link::Normal, flags, out)?;
@@ -1173,7 +1180,7 @@ mod tests {
         match p.syms.funs[f].body.clone() {
             Some(Stmt::Block(v)) => v
                 .into_iter()
-                .filter(|s| !matches!(s, Stmt::Line(_)))
+                .filter(|s| !matches!(s, Stmt::Line(..)))
                 .collect(),
             b => panic!("{b:?}"),
         }

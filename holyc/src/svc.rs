@@ -19,6 +19,10 @@ pub struct Svc {
     pub streams: Vec<(u64, Vec<u8>)>,
     /// Compiler options, `OPTf_*` bits (`cc->opts`).
     opts: u64,
+    /// `cc->pass_trace` and `cc->saved_pass_trace` (CMisc.HC:50): which passes list their
+    /// code, and the last nonzero value, which the listing tests; see `Gen::trace`.
+    pub pass_trace: i64,
+    pub saved_pass_trace: i64,
     /// The symbol table and the back end, valid while code runs.
     pub syms: *mut Syms,
     pub back: *mut Back,
@@ -39,6 +43,7 @@ pub const FUNS: &[(&str, Fun)] = &[
     ("StreamPrint", stream_print),
     ("Option", option),
     ("GetOption", get_option),
+    ("PassTrace", pass_trace),
     ("DefineLoad", define_load),
     ("DefineLstLoad", define_lst_load),
     ("DefinePrint", define_print),
@@ -59,6 +64,8 @@ impl Svc {
             thrown: 0,
             streams: Vec::new(),
             opts: 0,
+            pass_trace: 0,
+            saved_pass_trace: 0,
             syms: core::ptr::null_mut(),
             back: core::ptr::null_mut(),
             copies: BTreeMap::new(),
@@ -66,6 +73,15 @@ impl Svc {
             recs: BTreeMap::new(),
             published: Default::default(),
         }
+    }
+
+    /// `PassTrace` (CMisc.HC:50-56): sets which passes list their code and returns the old
+    /// value; `saved_pass_trace` keeps the last nonzero one.
+    pub fn pass_trace(&mut self, i: i64) -> i64 {
+        if i != 0 {
+            self.saved_pass_trace = i;
+        }
+        core::mem::replace(&mut self.pass_trace, i)
     }
 
     /// The text of a define.
@@ -586,6 +602,11 @@ extern "win64" fn option(a: *const i64, s: *mut Svc) -> i64 {
 
 extern "win64" fn get_option(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 1, false, |s, f, _| (s.opts >> (f[0] & 63) & 1) as i64)
+}
+
+/// `PassTrace`, where the system has no function of that name.
+extern "win64" fn pass_trace(a: *const i64, s: *mut Svc) -> i64 {
+    with(s, a, 1, false, |s, f, _| s.pass_trace(f[0]))
 }
 
 extern "win64" fn define_load(a: *const i64, s: *mut Svc) -> i64 {

@@ -379,14 +379,10 @@ pub fn LexExpression(cc: *mut CCmpCtrl) -> i64 {
     }
 }
 
-static mut PASS_TRACE: i64 = 0;
-
-/// `PassTrace` (CMisc.HC:50) keeps its value and returns the old one. The back end has no
-/// optimizer passes to show, and the original writes into `Fs->last_cc`, which the port
-/// does not keep (shortcut: no trace output; upgrade if a pass trace is ever wanted).
+/// `PassTrace` (CMisc.HC:50-56): sets which passes the compiler lists, in its
+/// `pass_trace`, and returns the old value (decision I65).
 pub fn PassTrace(i: i64) -> i64 {
-    // SAFETY: read and written only here; tasks switch only inside HolyC code.
-    unsafe { (&raw mut PASS_TRACE).replace(i) }
+    crate::hc::pass_trace(i)
 }
 
 /// `LexExpression2Bin` (PrsExp.HC:1117): the expression compiled into a block of the
