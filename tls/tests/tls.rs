@@ -466,3 +466,91 @@ fn heap_fits_the_guest_allocator() {
     );
     assert!(u.peak_pages < 2048, "{} pages", u.peak_pages);
 }
+
+fn cert(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/certs/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// The P-256 point of a certificate: what follows the fixed SubjectPublicKeyInfo prefix of a
+/// named-curve P-256 key, as tools/scripts/build_server.py finds it too.
+fn point(cert: &[u8]) -> Vec<u8> {
+    const SPKI: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
+    let prefix: Vec<u8> = (0..SPKI.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&SPKI[i..i + 2], 16).unwrap())
+        .collect();
+    let at = cert
+        .windows(prefix.len())
+        .position(|w| w == prefix)
+        .unwrap()
+        + prefix.len();
+    cert[at..at + 65].to_vec()
+}
+
+/// An ECDSA P-256 SHA-256 signature of `msg` by the leaf key `name`, from the provider's signer.
+fn sign(name: &str, msg: &[u8]) -> Vec<u8> {
+    let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert(&format!("{name}_key.der"))));
+    let key = rustls_rustcrypto::provider()
+        .key_provider
+        .load_private_key(der)
+        .unwrap();
+    key.choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+        .unwrap()
+        .sign(msg)
+        .unwrap()
+}
+
+#[test]
+fn sha256_vectors() {
+    let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut h = tls::sha256();
+    h.update(b"a");
+    h.update(b"bc");
+    assert_eq!(
+        hex(h.finish().as_ref()),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let h = tls::sha256();
+    assert_eq!(
+        hex(h.finish().as_ref()),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+#[test]
+fn p256_signatures() {
+    let key = point(&cert("good.der"));
+    let msg = b"rbuild-result 1
+";
+    let sig = sign("good", msg);
+    assert!(tls::verify_p256(&key, msg, &sig));
+    // Another key, another message, a flipped byte, a cut signature, a bad key.
+    assert!(!tls::verify_p256(&key, msg, &sign("rogue", msg)));
+    assert!(!tls::verify_p256(
+        &key,
+        b"rbuild-result 2
+",
+        &sig
+    ));
+    let mut bad = sig.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(!tls::verify_p256(&key, msg, &bad));
+    assert!(!tls::verify_p256(&key, msg, &sig[..sig.len() - 1]));
+    assert!(!tls::verify_p256(&key[..64], msg, &sig));
+    assert!(!tls::verify_p256(&point(&cert("rogue.der")), msg, &sig));
+    assert!(!tls::verify_p256(&key, msg, &[]));
+    // A compressed key (33 bytes, or 65 bytes not starting with 4), a point off the curve, and
+    // bytes after the DER signature.
+    let mut compressed = key[..33].to_vec();
+    compressed[0] = 2 | (key[64] & 1);
+    assert!(!tls::verify_p256(&compressed, msg, &sig));
+    let mut not4 = key.clone();
+    not4[0] = 3;
+    assert!(!tls::verify_p256(&not4, msg, &sig));
+    let mut off = vec![4u8];
+    off.extend_from_slice(&[1; 64]);
+    assert!(!tls::verify_p256(&off, msg, &sig));
+    let mut trailing = sig.clone();
+    trailing.push(0);
+    assert!(!tls::verify_p256(&key, msg, &trailing));
+}
