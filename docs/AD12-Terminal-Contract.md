@@ -2,6 +2,8 @@
 
 ## Status and authority
 
+The terminal is now implemented and tested: [AD12-Terminal.md](AD12-Terminal.md) states what was built and which of the proposals below it settles, and decision I73 records the choices. This document stays as the requirement design that preceded it; where the two differ, AD12-Terminal.md describes the current state.
+
 This is source-backed requirement and fixture design for [issue #51](https://github.com/AMisljenovic/templeos-rs/issues/51), stable key `AMisljenovic/templeos-rs:roadmap-2026-12:AD12-terminal`. It prepares only the terminal slice of AD12. No terminal implementation, harness, interactive test, guest fixture or reference-machine run is supplied or claimed. Every fixture below is **unrun**. Preparation does not complete AD12 or any prerequisite.
 
 The accepted scope comes from [Agent-Desktop-Plan.md at publication revision 40e5748](https://github.com/AMisljenovic/templeos-rs/blob/40e5748be576092a021423f660683b3c362384c1/docs/Agent-Desktop-Plan.md), its [current accepted plan](Agent-Desktop-Plan.md), and the execution contract in #51. The inspected checkout base is `bf37de1b72d7f0678d55ab54d08278203b49fab9`. [RustPort-Plan.md](RustPort-Plan.md) decisions D10-D14 and its compatibility scheduler boundary also apply. These plans authorize a modern profile; compatibility behavior is comparison evidence only.

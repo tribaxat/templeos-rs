@@ -6,7 +6,10 @@
 //! - `services.exit`: `process_wait` gives the worker's status 7;
 //! - `services.crash`: a second worker keeps answering while the crasher panics (status 101)
 //!   and faults (-114), then ends with status 0, having found no `Crash.TXT`;
-//! - `services.handles`: the handle-table bounds of `file_open` and `SPAWN_STDERR`.
+//! - `services.handles`: the handle-table bounds of `file_open` and `SPAWN_STDERR`;
+//! - `services.poll`: `handle_wait` with `WAIT_POLL` returns the handle count while the serving
+//!   worker is silent and the index of its output once it answers, without blocking; any other
+//!   third argument still waits; a count of 0 is still `E_INVAL` (I73).
 //!
 //! With an argument (`nodrive`, `fault`) it runs only `services.broken`: the worker's checks of
 //! a missing or failed drive C (#235).
@@ -64,6 +67,20 @@ fn alive(h: &[u64; 4], i: u8) -> bool {
     send(h[1], &[b'p', b'i', b'n', b'g', b' ', i]) == 0
         && recv(h[2], &mut m) == 6
         && m[..6] == [b'p', b'o', b'n', b'g', b' ', i]
+}
+
+/// `services.poll` on the serving worker `h`.
+fn poll(h: &[u64; 4]) -> bool {
+    let hs = [h[2], h[0]];
+    let idle = wait_poll(&hs) == 2;
+    let sent = send(h[1], b"ping 9") == 0;
+    let ready = wait_any(&hs) == 0;
+    let polled = wait_poll(&hs) == 0;
+    let other = sc(24, hs.as_ptr() as u64, 2, 2, 0) == 0;
+    let mut m = [0u8; 16];
+    let got = recv(h[2], &mut m) == 6 && m[..6] == *b"pong 9";
+    let bad = sc(24, hs.as_ptr() as u64, 0, 1, 0) == E_INVAL;
+    idle && sent && ready && polled && other && got && bad && wait_poll(&hs) == 2
 }
 
 /// Runs a crasher and returns its terminal record code.
@@ -165,6 +182,7 @@ fn main() -> u32 {
 
     let mut a = [0u64; 4];
     let mut ok = spawn(WORKER, 0, &mut a) == 0 && send(a[1], b"serve") == 0 && alive(&a, b'1');
+    let polled = ok && poll(&a);
     ok &= crash(PANIC) == 101 && alive(&a, b'2');
     ok &= crash(FAULT) == -114 && alive(&a, b'3');
     close(a[1]);
@@ -172,6 +190,7 @@ fn main() -> u32 {
     close_all(&[a[0], a[2]]);
     verdict(b"services.crash", ok);
     verdict(b"services.handles", handles());
+    verdict(b"services.poll", polled);
     debug(b"counts after");
     0
 }

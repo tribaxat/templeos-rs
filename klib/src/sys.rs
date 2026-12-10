@@ -56,6 +56,10 @@ pub const SPAWN_STDERR: u64 = 1;
 pub const LAUNCH_CHECK: u64 = 2;
 /// Handles one `handle_wait` watches at most.
 pub const WAIT_MAX: usize = 8;
+/// `handle_wait`'s third argument (AD12 terminal, I73): return at once, with the handle count
+/// when none is ready. Any other value waits, as before, since callers written before it may
+/// leave `rdx` unset.
+pub const WAIT_POLL: u64 = 1;
 /// `file_open` modes: read a file that exists, or write a new content that replaces it at close.
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
@@ -237,8 +241,15 @@ mod tests {
         );
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
         assert_eq!(
-            (APP_LAUNCH, DIR_LIST, HANDLE_WAIT, LAUNCH_CHECK, WAIT_MAX),
-            (22, 23, 24, 2, 8)
+            (
+                APP_LAUNCH,
+                DIR_LIST,
+                HANDLE_WAIT,
+                LAUNCH_CHECK,
+                WAIT_MAX,
+                WAIT_POLL
+            ),
+            (22, 23, 24, 2, 8, 1)
         );
         assert_eq!((FILE_REMOVE, FILE_RENAME), (32, 33));
     }

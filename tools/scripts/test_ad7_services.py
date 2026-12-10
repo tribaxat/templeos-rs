@@ -15,7 +15,7 @@ Usage: py -I tools/scripts/test_ad7_services.py
 3. Boots the modern profile with Modern/Run.TXT listing them and the installed disk on QEMU's NVMe
    device, TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host".
 4. The oracle is the serial log: drive C mounted with its journal; the test events
-   services.streams, services.exit, services.crash and services.handles pass; the worker's info diagnostic and the
+   services.streams, services.exit, services.crash, services.handles and services.poll pass; the worker's info diagnostic and the
    crasher's panic arrive as AD2 diagnostic events at the source lines marked LINE-OF-REPORT and
    LINE-OF-PANIC; the records exit 7, exit 101 and fault 14; the kernel's counts before and after
    the services, and at the start and the end, are equal, with no file, handle, channel or queued
@@ -51,7 +51,7 @@ SRC = 'tools/fixtures/ad7/'
 # Run.TXT: (image, source, arguments)
 IMAGES = [('SvcSup.ELF', 'svc_sup.rs', ''), ('SvcApp.ELF', 'svc_app.rs', 'alpha beta'),
           ('Crash.ELF', 'svc_crash.rs', 'panic'), ('Crash.ELF', 'svc_crash.rs', 'fault')]
-TESTS = ['services.streams', 'services.exit', 'services.crash', 'services.handles']
+TESTS = ['services.streams', 'services.exit', 'services.crash', 'services.handles', 'services.poll']
 SVC = bytes(b'AD7 services '[i % 13] for i in range(5000))
 OTHER = b'the peer of a crash\n'
 # The compatibility boot after the install puts on drive C a file over FILE_MAX, which the service

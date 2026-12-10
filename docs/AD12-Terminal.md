@@ -1,0 +1,74 @@
+# AD12: the desktop terminal
+
+Status: issue #51 (`AD12-terminal`). Implemented and tested in the modern profile on QEMU. The scrollback is `klib::term` and is tested on the host. The application is `tools/apps/term.rs`. `handle_wait` gained a poll flag. `tools/scripts/test_ad12_terminal.py` checks all of it in a QEMU boot. Decision I73 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The terminal builds on the AD9 shell of [AD9-Shell-Contract.md](AD9-Shell-Contract.md), the AD10 commands, the windows of [AD11-Windows.md](AD11-Windows.md), and the widgets and clipboard of [AD12-Shell.md](AD12-Shell.md); every rule there still holds. [AD12-Terminal-Contract.md](AD12-Terminal-Contract.md) is the requirement design that preceded this work. Where it proposed a rule, this document states what was built.
+
+## How it works
+
+The terminal is an installed application with a 480 by 300 window. At start it launches the installed application `shell`, which is `tools/apps/shell.rs`, through `app_launch` with standard error. The current directory is `/` and the environment is empty. The shell therefore does the parsing, expansion, launches, redirections, bounded sequential pipelines, status and cancellation of AD9. The terminal adds only the window, the scrollback, line editing and the clipboard. The shell is a launched child of the terminal, so when the terminal ends by any route, the kernel cancels the shell and every stage it started.
+
+The window has two parts. The scrollback (`klib::term::Term`) shows what the shell writes. Below it, a `klib::ui::TextField` edits the command line and carries the window's focus indicator. Enter appends the line to the scrollback after the shell's prompt and sends it to the shell as one message. While a command runs, the line is that command's input, as AD9 defines. Nothing typed is sent before Enter.
+
+The terminal never blocks. It polls its window's events. It reads the shell's output and error, at most 16 messages each turn, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal; past that, Enter leaves the line in the field and shows `[input waiting: the line stays in the field]`. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
+
+| Key | Effect |
+|---|---|
+| Enter | Sends the field's line |
+| Up, Down | Recall the earlier and later lines of the last 32 sent (empty lines and repeats are not kept) |
+| Shift+Up, Shift+Down | Scroll the scrollback by a line |
+| Ctrl+C | Copies the scrollback's selection when there is one, else the field's, else cancels (below) |
+| Ctrl+X, Ctrl+V, Ctrl+A, Left, Right, Backspace | The field's editing, as `klib::ui::TextField` defines it. Paste inserts printable ASCII only and never submits |
+| Ctrl+D | Ends a running command's input (the byte 4 of AD9) |
+| Ctrl+Q | Ends the terminal, and with it the shell and its stages |
+
+A left drag over the scrollback selects text. A copy places it on the clipboard and clears the selection. A copy and a cancel are never the same action: Ctrl+C copies whenever a selection exists, and only Ctrl+C with nothing selected cancels. The clipboard rules of AD12-Shell apply unchanged: the terminal can set or read the clipboard only while its window has the focus and the user has used it.
+
+## Scrollback
+
+`klib::term::Term` keeps at most 1,000 lines (`LINES`). A line holds at most as many bytes as the window has columns, at most 256 (`COLS_MAX`); a longer line continues on the next. So the scrollback holds at most 256,000 bytes of text, whatever the command writes. A line from the shell's standard error is drawn in red (`ERR`). Output can draw only its text: a byte outside printable ASCII shows as `?`, a tab moves to the next multiple of 8 columns, and a carriage return is dropped. Output cannot move the cursor, change colours, run anything, take the focus or touch the clipboard. While the view is scrolled back, arriving output does not move it, and a scroll bar shows the visible part.
+
+A selection is held by line number from the start of the session, so it stays on its text while output arrives. When one of its lines is evicted, the selection is cleared, so a copy never takes the text that replaced it. The copied text joins lines with a line feed, except where a long line continues on the next.
+
+## Cancellation
+
+Ctrl+C with nothing selected shows `^C` and sends the byte 3 to the shell, ahead of any messages still waiting in the terminal. AD9's shell then cancels the running stage with `process_cancel`, starts no further stage and reports status 130. A stage that never yields is ended by the kernel without its cooperation (AD6), so the cancel does not depend on the command.
+
+The shell reads a cancel only while it has room for more input: 16 waiting lines stop it (AD9). The terminal treats a line sent at the prompt as running until the shell writes its prompt `$ ` again. When a second Ctrl+C comes while the first cancel is still unanswered, the terminal ends the shell with `process_cancel`. The kernel then cancels every stage the shell started. The terminal closes the shell's handles, so nothing the old shell wrote can appear later. It shows `[shell restarted]` and starts a new shell. The new shell starts in `/` with an empty environment. A shell that ends by itself shows `[shell ended with <status>; Enter starts another]`.
+
+## Calls
+
+`handle_wait` (call 24) takes a third argument. When it is exactly `WAIT_POLL` (1), the call does not block: it returns the index of the first ready handle, or `n` when none is ready. Any other value waits as before. Applications written before this change may leave `rdx` unset, as `process_spawn`'s flag already allows. Every other rule of the call is unchanged, including `E_INVAL` for a count outside 1 to 8. The SDK wraps it as `wait_poll`. `test_ad7_services.py`'s `services.poll` checks it: a silent worker gives `n`, its answer gives index 0 without blocking, another third argument still waits, and a count of 0 stays `E_INVAL`.
+
+With the argument `log`, the terminal writes its transcript to the kernel's log: each finished line as `term out <line>` or `term err <line>`. It also writes its events: `term shell started`, `term cancel`, `term restart`, `term copy <bytes>: <result>`, `term paste <result>` and `term bye`. Without the argument it writes nothing there.
+
+## Scenario
+
+`test_ad12_terminal.py` installs onto a QEMU NVMe image. It boots the modern profile of a `KERNEL_NVME=qemu` kernel at 1280x800 with `-nic none`. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It writes `t/notes.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor:
+
+| Step | Input | Oracle in the log, in order |
+|---|---|---|
+| Start | Alt+Space, Down, Enter | `launched Term`, window 1 opens, `term shell started` |
+| Pipeline | `cd t`, `cat notes.txt \| grep error \| sort \| uniq` | `term out $ cd t`, the pipeline's line, `term out error a`, `term out error b` |
+| Runaway | `spin` | `term out $ spin`, `term err spinning`; `spin` loops without system calls |
+| Peer stays usable | Alt+Space, Enter; `hi`, Enter | Notes opens as window 2 and logs `text hi` while `spin` runs |
+| Cancel | Alt+Tab, Ctrl+C; `args $?` | `win focus 1`, `term cancel`, `term out ^C`, `term out [130]` |
+| Copy | a drag over `error a`, Ctrl+C | `term copy 7: 0` |
+| Paste in the terminal | `args `, Ctrl+V, Enter | `term paste 7`, `term out $ args error a`, `term out [error][a]` |
+| Paste in another application | Alt+Tab, Ctrl+V, Enter | Notes: `paste 7`, `text hierror a` |
+| Forced restart | Alt+Tab; `spin <notes.txt`; `x` and Enter 16 times; Ctrl+C twice; `args ok` | 16 `term out x`, `term cancel`, `term restart`, `term shell started`, `term err [shell restarted]`, `term out [ok]` |
+| End | Alt+Tab, Esc (Notes ends and the terminal has the focus again), Ctrl+Q | Notes `bye`, `win 2 closed`, `term bye`, `win 1 closed` |
+
+Once both applications have ended, the supervisor logs the counts again. The files, handles, channels, queued bytes and windows must equal those logged before the terminal started. This shows that both `spin` processes and both shells were reclaimed. The boot ends at the host's timeout with a screen dump whose size and hash must equal the last hash logged. The script also saves `target/ad12term/session.ppm`, a dump taken after the paste, for a reader to look at; that dump is not judged.
+
+## Tests
+
+`cargo test -p klib --lib term`: wrapping and line ends; control bytes, tabs and stream marks; the line bound and a huge line without a newline; a selection that keeps its text while output arrives, in either direction, and an empty one; a selection cleared by eviction; pointer selection, clipping to the text, a press that began outside, and an empty scrollback; scrolling that keeps the view; the drawn text, error colour, selection, focus outline and scroll bar, and drawing at extreme rectangles; the recall's bound, repeats and walking.
+
+## Limitations
+
+- The terminal is claimed for QEMU only (D16), with the polled PS/2 input of AD11. The scenario runs at scale 1 only.
+- Output is printable ASCII: there are no escape sequences, colours other than the error mark, cursor movement or Unicode (AD10 has not settled an encoding).
+- The window's size is fixed: Alt+Shift+arrow resizes the frame, but the terminal keeps drawing 480 by 300. Lines wrap at the column count when they arrive and do not reflow.
+- The terminal decides that a command line has ended when it reads the shell's prompt `$ ` as one message from standard output. A command that writes exactly those two bytes as one message makes the terminal think the line has ended. A second Ctrl+C then sends another cancel instead of restarting the shell, and the user can still end the terminal with Ctrl+Q.
+- A forced restart loses the shell's current directory and variables. The scrollback is kept.
+- Recall and scrollback are lost when the terminal ends. Nothing is saved.
+- The terminal waits by polling and yielding, as every window application of version 1 does, because `window_event` has no blocking form.
