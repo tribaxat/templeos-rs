@@ -153,7 +153,7 @@ fn except_lines(cc: *mut CCmpCtrl, msgs: &[&[u8]]) -> ! {
     // The message is put together under the compiler lock, in a buffer on this stack, and
     // printed outside it and caught: printing runs the key devices' HolyC code, which may
     // wait for another task's compile. Nothing owned lives across that call.
-    let mut buf = [0u8; 512];
+    let mut buf = [0u8; 1024];
     let mut n = 0;
     hc::op(|| {
         let mut push = |b: &[u8]| {
