@@ -92,6 +92,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 31 | `shell_notice(ptr, len)` | #50 | Supervisor only: a notice in the panel |
 | 32 | `file_remove(name, len)` | #46 | Removes a file of the file service, or a project that holds nothing, in one transaction ([AD10-Files-Contract.md](AD10-Files-Contract.md), "Version 1") |
 | 33 | `file_rename(from, flen, to, tlen)` | #46 | Gives a file or a project another path in the file service in one transaction, replacing a file |
+| 35 | `tcp_connect(ip, port, out)` | #55 | A TCP connection as a channel pair the kernel relays; confined callers need `LAUNCH_NET` ([AD13-TLS.md](AD13-TLS.md)) |
 | 34 | `clock_time()` | #55 | The CMOS real-time clock as Unix seconds, taken as UTC; `E_IO` for a reading that is no valid date ([AD13-TLS.md](AD13-TLS.md)) |
 
 

@@ -51,6 +51,10 @@ py -I tls/tests/certs/gen.py
 # it with rustc --extern tls=target/x86_64-unknown-none/release/libtls.rlib plus one -L dependency=<dir> per
 # target/x86_64-unknown-none/release/build/*/*/out and target/release/build/*/*/out directory.
 cargo build -p tls --release --target x86_64-unknown-none
+# AD13 HTTPS in QEMU (WHPX, -cpu host, about 1 minute): the host test server's own check, then six HTTPS cases from
+# a protected application through virtio-net and call 35 to the host server (docs/AD13-TLS.md).
+py -I tools/scripts/https_server.py --selftest
+py -I tools/scripts/test_ad13_https.py
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
