@@ -51,7 +51,11 @@ The header of a committed transaction:
 | 16 | 8 | `len`, the journal blocks in use |
 | 24 | 8 | `n`, the number of data blocks |
 | 32 | 4 | CRC-32 of the descriptor and data blocks |
-| 36 to 507 | | Zero |
+| 36 to 39 | | Zero |
+| 40 | 8 | First block of the drive's window (`home.0`) |
+| 48 | 8 | Block past the drive's window (`home.1`) |
+| 56 | 8 | The volume's id: RedSea's `unique_id` (`CRedSeaBoot`, `Kernel/KernelA.HH:2335`) |
+| 64 to 507 | | Zero |
 | 508 | 4 | CRC-32 of bytes 0 to 507 |
 
 A transaction holds at most `capacity(len)` data blocks, the largest `n` with `n + ceil(n / 64) <= len - 1`: 16,131 blocks for the full 8 MiB.
@@ -67,17 +71,26 @@ A transaction holds at most `capacity(len)` data blocks, the largest `n` with `n
 
 Step 4 matters: a valid header always means "not yet fully at home", so the next transaction's step 1, which overwrites the journal's data, can never meet a header that still names it. Four flushes per operation is the cost; operations are serialized, so there is no group commit.
 
+A device error anywhere in a commit leaves its outcome unknown: the header may already be durable. The journal then refuses every further `write` and `commit` with `Failed`, because a new payload written under a valid header could be torn by the next cut. Only a new `Journal::open`, at the next mount, replays or discards that commit.
+
 ## Recovery
 
 `Journal::open` runs before the drive is mounted. It checks before it writes anything:
 
 * The journal must lie outside the drive and hold at least one data block.
 * The header is read. A header whose magic or own CRC does not match is a commit that never completed: nothing is replayed. That covers the all-zero header and a torn header write.
-* A header with a matching CRC must name this journal's `start` and `len`, have zero padding and `1 <= n <= capacity(len)`. Otherwise the result is `Corrupt("header")`.
+* A header with a matching CRC must name this journal's `start` and `len`, the drive's window and the volume's id, have zero padding and `1 <= n <= capacity(len)`. Otherwise the result is `Corrupt("header")`. The window and id bind a committed transaction to the volume it was written for: a header left from an earlier file system on the same partitions, with another `unique_id`, never replays over a new one.
 * The descriptor and data blocks are read and must match the header's payload CRC (`Corrupt("payload")`). Each home block must lie inside the drive and the list must be strictly ascending (`Corrupt("home block")`), with zero bytes after it (`Corrupt("descriptor")`).
 * Only then are the blocks written home, flushed, and the header cleared and flushed, exactly as steps 3 and 4 of a commit. A crash during recovery leaves the header valid, so the next mount replays again; replaying is idempotent.
 
 On `Corrupt`, nothing was written. A committed header must name the journal's current `len`, so a journal partition resized, or a build with another `MAX_BLKS`, refuses to replay a transaction left by the old size. The journal sends its data and each home run as one request of up to 8 MiB; the caller's I/O function must split requests larger than its device takes. Recovery reads at most `1 + d + n` blocks and writes at most `n + 1`, with two flushes.
+
+Two rules keep a stale committed header from replaying old blocks over newer ones, which the id alone cannot catch when the same volume was written in between:
+
+* The installer clears the journal's first block when it formats the drive.
+* Nothing writes a journaled drive except through its journal. Every kernel from I59 on replays before it mounts the drive and sends all of the drive's writes through the journal, in both profiles. Kernels from before I59, host tools such as `mkimage.py`, and the original never write a journaled drive while a header is committed; the kernel integration (second part of #42) enforces this for the kernel's own paths.
+
+What the kernel does with each result, in the second part of #42: `Corrupt` and `Geometry` mount the drive read-only, with the reason in the log, and repair nothing; `Io` mounts it read-only and the next mount replays again. The kernel takes `start`, `len` and the window from `blk::drives`, which checks every partition against the device's real size before the journal sees it, and the id from the drive's RedSea boot block.
 
 ## Guarantees
 
@@ -104,5 +117,7 @@ A transaction larger than its capacity is committed in parts as the blocks arriv
 | `replay_counts_and_validates` | A committed journal is replayed; header fields resealed with a valid CRC give `Corrupt("header")`, flipped payload bytes give `Corrupt("payload")`, a damaged magic or header CRC counts as no commit; nothing is written in any of these cases |
 | `bad_descriptors` | Descriptors with a valid payload CRC that name blocks outside the drive, out of order, or carry trailing bytes are refused, nothing written |
 | `io_errors` | A failed read during recovery is reported; a failed flush during a commit keeps the blocks held |
+| `failed_commit_poisons` | A device error at each request of a commit makes the journal refuse later writes and commits without touching the device; reopening replays or discards that commit |
+| `header_bound_to_volume` | A committed header opened with another window or volume id is `Corrupt("header")`, nothing written |
 
-`crash_points` uses a simulated disk on which writes stay volatile until a flush. A transaction of 73 blocks in three home runs (two descriptor blocks) is cut off before each of its requests in turn. For each cut, every subset of the unflushed writes is applied, and the last of each subset is also torn halfway into its first block, after its first block and before its last block. Recovery then runs on each resulting disk. A cut before the commit flush was submitted must leave the old state, a cut after it completed the new state, and a cut with only the header unflushed either. For each cut whose recovery replays, the recovery itself is cut off before each of its requests, with the same subsets and tears, and the next recovery must give the new state. Removing the flush after the journal data, or the one before the header is cleared, makes this test fail.
+`crash_points` uses a simulated disk on which writes stay volatile until a flush. A transaction of 73 blocks in three home runs (two descriptor blocks) is cut off before each of its requests in turn. For each cut, every subset of the unflushed writes is applied, and the last of each subset is also torn halfway into its first block, after its first block and before its last block. Recovery then runs on each resulting disk. A cut before the commit flush was submitted must leave the old state, a cut after it completed the new state, and a cut with only the header unflushed either. For every resulting disk whose recovery replays, the recovery itself is cut off before each of its requests, with the same subsets and tears, and the next recovery must give the new state. Removing the flush after the journal data, or the one before the header is cleared, makes this test fail.

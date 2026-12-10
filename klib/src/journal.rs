@@ -15,7 +15,8 @@
 //! Layout, from the journal partition's first block `start`:
 //! * `start`: the header. All zero when no transaction is committed. Otherwise the magic
 //!   `TOSJRNL1`, `start`, `len` and `n` as `u64`, the CRC-32 of the payload as `u32` at 32,
-//!   zero up to 508, and the CRC-32 of bytes 0 to 507 at 508. All little-endian.
+//!   zero to 40, the drive's window `home` as two `u64` at 40 and 48, the volume's `id` as
+//!   `u64` at 56, zero up to 508, and the CRC-32 of bytes 0 to 507 at 508. All little-endian.
 //! * `start + 1`: `ceil(n / 64)` descriptor blocks, the home block of each data block as a
 //!   `u64`, strictly ascending, zero after the last.
 //! * then the `n` data blocks in the order of their homes.
@@ -53,6 +54,9 @@ pub enum Error<E> {
     Geometry,
     /// A block outside the drive was written.
     Outside,
+    /// An earlier commit failed: what is on the media is unknown until the journal is
+    /// opened again, which replays or discards that commit.
+    Failed,
     NoMemory,
 }
 
@@ -77,23 +81,28 @@ fn zeroed(len: usize) -> Option<Vec<u8>> {
 }
 
 /// The journal of one drive: blocks `start` to `start + len` hold it, `home` is the drive's
-/// window, and `pending` the blocks written since the last commit.
+/// window, `id` the volume's, and `pending` the blocks written since the last commit.
 pub struct Journal {
     start: u64,
     len: u64,
     home: (u64, u64),
+    id: u64,
     pending: BTreeMap<u64, [u8; BLK]>,
+    /// A commit failed on the device; nothing more is written (review M1 of #223).
+    failed: bool,
 }
 
 impl Journal {
     /// The journal at `start`, `len` blocks, for the drive at blocks `home.0` up to
-    /// `home.1`. Replays a committed transaction first; returns the journal and the number
-    /// of blocks replayed. On an error nothing was written, unless it is `Io`, after which
-    /// the next mount replays again.
+    /// `home.1` whose volume carries `id` (RedSea's `unique_id`). Replays a committed
+    /// transaction first; returns the journal and the number of blocks replayed. On an error
+    /// nothing was written, unless it is `Io`, after which the next mount replays again. A
+    /// committed header written for another window or volume is `Corrupt("header")`.
     pub fn open<E>(
         start: u64,
         len: u64,
         home: (u64, u64),
+        id: u64,
         mut io: impl FnMut(Io) -> Result<(), E>,
     ) -> Result<(Journal, usize), Error<E>> {
         let len = len.min(MAX_BLKS);
@@ -105,7 +114,9 @@ impl Journal {
             start,
             len,
             home,
+            id,
             pending: BTreeMap::new(),
+            failed: false,
         };
         let mut h = [0; BLK];
         io(Io::Read(start, &mut h)).map_err(Error::Io)?;
@@ -116,7 +127,9 @@ impl Journal {
         let n = le64(&h, 24);
         if le64(&h, 8) != start
             || le64(&h, 16) != len
-            || h[36..508].iter().any(|&b| b != 0)
+            || (le64(&h, 40), le64(&h, 48)) != home
+            || le64(&h, 56) != id
+            || h[36..40].iter().chain(&h[64..508]).any(|&b| b != 0)
             || n == 0
             || n > capacity(len) as u64
         {
@@ -153,6 +166,9 @@ impl Journal {
         b: &[u8; BLK],
         io: impl FnMut(Io) -> Result<(), E>,
     ) -> Result<(), Error<E>> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
         if lba < self.home.0 || lba >= self.home.1 {
             return Err(Error::Outside);
         }
@@ -175,10 +191,19 @@ impl Journal {
         self.pending.is_empty()
     }
 
-    /// Makes the staged blocks durable as one transaction. On an error the blocks stay
-    /// staged; what is durable is the old state or the new one, which the next mount sorts
-    /// out.
-    pub fn commit<E>(&mut self, mut io: impl FnMut(Io) -> Result<(), E>) -> Result<(), Error<E>> {
+    /// Makes the staged blocks durable as one transaction. After a device error the
+    /// journal refuses every further write and commit with `Failed`: the header may be
+    /// valid, and a new payload under it could be torn. The next `open` replays or discards.
+    pub fn commit<E>(&mut self, io: impl FnMut(Io) -> Result<(), E>) -> Result<(), Error<E>> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
+        let r = self.commit_now(io);
+        self.failed = matches!(r, Err(Error::Io(_)));
+        r
+    }
+
+    fn commit_now<E>(&mut self, mut io: impl FnMut(Io) -> Result<(), E>) -> Result<(), Error<E>> {
         let n = self.pending.len();
         if n == 0 {
             return Ok(());
@@ -192,7 +217,14 @@ impl Journal {
         }
         let mut h = [0; BLK];
         h[..8].copy_from_slice(MAGIC);
-        for (at, v) in [(8, self.start), (16, self.len), (24, n as u64)] {
+        for (at, v) in [
+            (8, self.start),
+            (16, self.len),
+            (24, n as u64),
+            (40, self.home.0),
+            (48, self.home.1),
+            (56, self.id),
+        ] {
             h[at..at + 8].copy_from_slice(&v.to_le_bytes());
         }
         h[32..36].copy_from_slice(&crc32(&[&buf]).to_le_bytes());
@@ -238,6 +270,19 @@ mod tests {
     const DISK: u64 = 400;
     const START: u64 = 300;
     const HOME: (u64, u64) = (10, 290);
+    const ID: u64 = 0x1234_5678_9ABC;
+
+    /// A journal holding the test transaction, as `write` leaves it.
+    fn staged() -> Journal {
+        Journal {
+            start: START,
+            len: DISK - START,
+            home: HOME,
+            id: ID,
+            pending: j_pending(),
+            failed: false,
+        }
+    }
 
     /// A disk whose writes are volatile until a flush. `crash_after` fails every request
     /// from that index on, as a power cut there would.
@@ -329,7 +374,7 @@ mod tests {
     }
 
     fn open(d: &mut Disk) -> Result<(Journal, usize), Error<()>> {
-        Journal::open(START, DISK - START, HOME, |r| d.io(r))
+        Journal::open(START, DISK - START, HOME, ID, |r| d.io(r))
     }
 
     /// The blocks a transaction writes: runs at both ends of the drive and enough blocks
@@ -397,7 +442,7 @@ mod tests {
     #[test]
     fn full_transaction_commits_first() {
         let mut d = old();
-        let (mut j, _) = Journal::open(START, 4, HOME, |r| d.io(r)).unwrap();
+        let (mut j, _) = Journal::open(START, 4, HOME, ID, |r| d.io(r)).unwrap();
         assert_eq!(capacity(4), 2);
         for l in [20, 21, 20] {
             j.write(l, &[1; BLK], |r| d.io(r)).unwrap();
@@ -424,10 +469,10 @@ mod tests {
             (START, 10, (20, 20)),
             (u64::MAX - 2, 10, HOME),
         ] {
-            let r = Journal::open(start, len, home, |r| d.io(r));
+            let r = Journal::open(start, len, home, ID, |r| d.io(r));
             assert_eq!(r.err(), Some(Error::Geometry), "{start} {len}");
         }
-        assert!(Journal::open(4, 6, HOME, |r| d.io(r)).is_ok());
+        assert!(Journal::open(4, 6, HOME, ID, |r| d.io(r)).is_ok());
     }
 
     /// Every crash point of a commit, with every set of unflushed writes landing and the
@@ -452,14 +497,9 @@ mod tests {
         for k in base..=total.reqs {
             let mut d = clean.clone();
             d.crash_after = k;
-            let mut j2 = Journal {
-                start: START,
-                len: DISK - START,
-                home: HOME,
-                pending: j_pending(),
-            };
+            let mut j2 = staged();
             assert_eq!(j2.commit(|r| d.io(r)).is_ok(), k == total.reqs);
-            for (i, pre) in d.after_crash().into_iter().enumerate() {
+            for pre in d.after_crash() {
                 cases += 1;
                 let mut c = pre.clone();
                 let (_, n) = open(&mut c).unwrap();
@@ -473,7 +513,7 @@ mod tests {
                     assert!(home == old_home || home == new_home, "crash at {k}");
                 }
                 // The recovery itself cut off at each of its requests, then run again.
-                if n > 0 && i == 0 {
+                if n > 0 {
                     for r in 0..c.reqs {
                         let mut g = pre.clone();
                         g.crash_after = r;
@@ -496,12 +536,7 @@ mod tests {
 
     fn committed() -> Disk {
         let mut d = old();
-        let mut j = Journal {
-            start: START,
-            len: DISK - START,
-            home: HOME,
-            pending: j_pending(),
-        };
+        let mut j = staged();
         // Stop after the commit point: journal, flush, header, flush.
         d.crash_after = d.reqs + 4;
         assert!(j.commit(|r| d.io(r)).is_err());
@@ -596,5 +631,50 @@ mod tests {
         d.crash_after = d.reqs + 1;
         assert_eq!(j.commit(|r| d.io(r)), Err(Error::Io(())));
         assert!(!j.is_empty(), "a failed commit keeps its blocks");
+    }
+
+    /// Review M1 of #223: a commit that fails after its header is durable leaves the header
+    /// valid. A retried commit would overwrite the payload under it, so the journal refuses
+    /// every write and commit until it is opened again, which replays the first commit.
+    #[test]
+    fn failed_commit_poisons() {
+        let new = new_home();
+        // Each request of a commit fails in turn: journal, flush, header, flush, three home
+        // runs, flush, cleared header, flush.
+        for fail_at in 0..10 {
+            let mut d = old();
+            let mut j = staged();
+            d.crash_after = d.reqs + fail_at;
+            assert_eq!(j.commit(|r| d.io(r)), Err(Error::Io(())), "{fail_at}");
+            d.crash_after = usize::MAX;
+            let reqs = d.reqs;
+            assert_eq!(j.write(50, &[9; BLK], |r| d.io(r)), Err(Error::Failed));
+            assert_eq!(j.commit(|r| d.io(r)), Err(Error::Failed));
+            assert_eq!(d.reqs, reqs, "nothing more reaches the device");
+            // What a power cut leaves of the unflushed writes is the next mount's to sort out;
+            // with all of them landed, the reopened journal gives the old or the new state.
+            let (_, n) = open(&mut d).unwrap();
+            let home = d.home().to_vec();
+            if fail_at >= 4 {
+                // The last flush failing finds the cleared header landed: nothing to replay.
+                let replayed = if fail_at == 9 { 0 } else { txn().len() };
+                assert_eq!((home == new, n), (true, replayed), "{fail_at}");
+            } else {
+                assert!(home == old().home() || home == new, "{fail_at}");
+            }
+        }
+    }
+
+    /// Review M2 of #223: a committed header is bound to the drive's window and volume id,
+    /// so a header left from an earlier volume never replays over a new one.
+    #[test]
+    fn header_bound_to_volume() {
+        for (home, id) in [((10, 289), ID), ((11, 290), ID), (HOME, ID + 1)] {
+            let mut d = committed();
+            let image = d.durable.clone();
+            let r = Journal::open(START, DISK - START, home, id, |r| d.io(r));
+            assert_eq!(r.err(), Some(Error::Corrupt("header")), "{home:?} {id}");
+            assert_eq!(d.durable, image);
+        }
     }
 }
