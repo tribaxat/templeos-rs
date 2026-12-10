@@ -68,23 +68,28 @@ INPUT = ''.join([
     keys('tab', 'up', 'ret'), PAUSE,                      # build.txt
     keys('ctrl-g'),                                       # "error[E0425]: ...": no location
     keys('down', 'ctrl-g'), PAUSE,                        # " --> /w/b.txt:7:5"
-    'x', keys('esc'),                                     # unsaved: a warning
+    'x', keys('shift-right', 'ctrl-x'),                   # "line x7", then cut the "7"
+    keys('tab', 'ret'),                                   # open build.txt: unsaved, a warning
+    keys('tab', 'esc'),                                   # Tab withdrew it: Esc warns again
     keys('esc'), WAIT,                                    # again: the change is dropped
-    keys('ctrl-g'),                                       # the second editor, at hits.txt:2; it stays
+    keys('ctrl-g'), PAUSE,                                # the second editor, at hits.txt:2: b.txt line 3
+    keys(*['alt-shift-left'] * 3, *['alt-shift-up'] * 3), PAUSE,  # shrink it by 24 by 24
+    keys('ctrl-g'),                                       # "line 3": no location; the editor stays
 ])
 
 # In order, per boot; {e} is the first editor's pid and {f} the second's.
 STEPS = [
     'shell launch Edit', 'proc 1: launched Edit', 'win 1 open: proc {e}',
-    'proc {e}: cannot open /Big.TXT: over 64 KiB or out of resources',
+    'proc {e}: cannot open /Big.TXT: io-error: over 64 KiB or out of resources',
     'proc {e}: open /w/a.txt line 1 col 1', 'proc {e}: copy 5: 0', 'proc {e}: paste 5', 'proc {e}: undo',
     'proc {e}: saved /w/a.txt 22 bytes',
     'proc {e}: open /w/hits.txt line 1 col 1', 'proc {e}: open /w/b.txt line 3 col 1',
     'proc {e}: open /w/build.txt line 1 col 1', 'proc {e}: no location', 'proc {e}: open /w/b.txt line 7 col 5',
+    'proc {e}: cut 1: 0', 'proc {e}: unsaved /w/b.txt: again to discard',
     'proc {e}: unsaved /w/b.txt: again to discard', 'proc {e}: bye', 'win 1 closed', 'proc 1: edit exit 0',
     'test\tedit.saved\tpass', 'test\tedit.discarded\tpass',
     'proc 1: launched Edit hits.txt:2', 'win 2 open: proc {f}', 'proc {f}: open /w/hits.txt line 2 col 1',
-    'proc {f}: open /w/b.txt line 3 col 1', 'win screen hash',
+    'proc {f}: open /w/b.txt line 3 col 1', 'size 456x236', 'proc {f}: no location', 'win screen hash',
 ]
 
 
@@ -137,7 +142,7 @@ def judge(log, shot, size):
             fails.append(f'{s!r} missing or out of order')
             break
         pos = at + len(s)
-    for bad in ('halted', 'panic'):
+    for bad in ('halted', 'panic', 'draw failed'):
         if bad in log:
             fails.append(f'the log has {bad!r}')
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)

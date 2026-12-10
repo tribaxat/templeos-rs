@@ -58,14 +58,26 @@ fn main() -> u32 {
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
         return 1;
     };
-    let m = [b"name=Edit\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n"].concat();
+    let m = [
+        b"name=Edit\nabi=1\nversion=1\nsize=",
+        size,
+        b"\ncrc=",
+        crc,
+        b"\n",
+    ]
+    .concat();
     let installed = matches!(project_create(b"Edit"), 0 | E_EXIST)
         && put(b"Edit/App.TXT", &m)
         && matches!(app_install(b"Edit", EDIT), 0 | E_EXIST);
     let files = matches!(project_create(b"w"), 0 | E_EXIST)
-        && [(&b"w/a.txt"[..], A), (b"w/b.txt", B), (b"w/hits.txt", HITS), (b"w/build.txt", BUILD)]
-            .iter()
-            .all(|(n, d)| put(n, d));
+        && [
+            (&b"w/a.txt"[..], A),
+            (b"w/b.txt", B),
+            (b"w/hits.txt", HITS),
+            (b"w/build.txt", BUILD),
+        ]
+        .iter()
+        .all(|(n, d)| put(n, d));
     verdict(b"edit.setup", installed && files);
     // A stage name no earlier line holds: before the first event the runner counts plain text.
     debug(b"ready editor");

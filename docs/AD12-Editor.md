@@ -9,11 +9,12 @@ Status: issue #52 (`AD12-editor`). Implemented and tested: the editor model `kli
 | Start | Behaviour |
 |---|---|
 | From the launcher, without arguments | Browses `/`, or the current directory `app_launch` gave |
+| `Edit <dir>` | Browses that directory, resolved against the current directory |
 | `Edit <path>` or `Edit <path>:<line>[:<column>]` (from the shell or with `app_launch`) | Opens that file at that line and column, resolved against the current directory, and browses its directory. A file that does not exist opens empty (`new <path>`) and is made at the first save; a missing file opened from the browser or a location is `cannot open <path>: not-found` |
 
 | Keys | Effect |
 |---|---|
-| Tab, Shift+Tab | Move the keyboard focus between the browser and the editor; the focused one has the 2-pixel amber outline of `klib::ui` |
+| Tab, Shift+Tab | Move the keyboard focus between the browser and the editor, which takes it only once a file is open; the focused one has the 2-pixel amber outline of `klib::ui` |
 | Up, Down, Enter (browser) | Select and open an entry: a directory (shown with `/`), `..` or a file, which opens at its first line and takes the focus. A click opens the entry under the pointer |
 | Printable keys, Enter, Backspace, arrows | Edit and move; Shift with an arrow selects; a left press and a drag select with the pointer |
 | Ctrl+Left, Ctrl+Right, Ctrl+Up, Ctrl+Down | The line's start and end, a page up and down (the keyboard decoder of AD11 has no Home, End or page keys) |
@@ -22,8 +23,9 @@ Status: issue #52 (`AD12-editor`). Implemented and tested: the editor model `kli
 | Ctrl+S | Saves: the file is replaced on the disk at the close of one write handle, whole or not at all |
 | Ctrl+G | Opens the source location at the start of the cursor's line, resolved against the open file's directory |
 | Esc | Ends the application |
+| Alt+Shift+arrow (the window service's resize) | The browser and the editor are laid out to the new size |
 
-Opening another file, following a location or Esc while the text has unsaved changes only warns, `unsaved <path>: again to discard`; the same action asked for again discards them, and any other key or click withdraws it. Save feedback: the status line and the top line show the result, and every status message is also the kernel log's `proc <pid>: <message>`: `open <path> line <l> col <c>`, `new <path>`, `saved <path> <n> bytes`, `save failed <path>: <class>`, `cannot open <path>: <class>`, `cannot list <dir>: <class>`, `no location`, `unsaved <path>: again to discard`, `copy <n>: <result>`, `cut <n>: <result>`, `paste <n>` (the clipboard's length or its error), `paste refused: no text or no room` and `undo`; Esc logs `bye`. The classes are those of `files.rs`.
+Opening another file, following a location or Esc while the text has unsaved changes only warns, `unsaved <path>: again to discard`; the same action asked for again discards them, and any other key or click withdraws it. Save feedback: the status line and the top line show the result, and every status message is also the kernel log's `proc <pid>: <message>`: `open <path> line <l> col <c>`, `new <path>`, `saved <path> <n> bytes`, `save failed <path>: <class>`, `no file to save`, `cannot open <path>: <class>`, `cannot list <dir>: <class>`, `no location`, `unsaved <path>: again to discard`, `copy <n>: <result>`, `cut <n>: <result>`, `paste <n>` (the bytes inserted), `paste refused: <class>` for a refused clipboard read, `paste refused: no text or no room` and `undo`; Esc logs `bye`, and a draw the window service refuses logs `draw failed <result>`. The classes are those of `files.rs`: `not-found`, `exists`, `invalid-name`, `permission-denied`, `io-error: over 64 KiB or out of resources` and `io-error`.
 
 ## Source locations
 
@@ -35,7 +37,7 @@ Opening another file, following a location or Esc while the text has unsaved cha
 | A compiler's diagnostic, an AD7 diagnostic's location | `path:line:column: text` | `src/main.rs:4:5: error: ...` |
 | rustc's location line | `--> path:line:column` | ` --> /w/b.txt:7:5` |
 
-The path ends at the first colon, as no name of the file service holds one; the line is 1 to 9 digits and not 0. A line without that form (`error[E0425]: ...`, or `grep -n` on one file, which prints no path) is `no location`. When a `grep -n` match's own text starts with digits and a colon, those digits are read as a column; the line is still right. Search results and diagnostics are opened as ordinary files: the shell's redirection saves them (`grep -rn x . > hits.txt`), and Ctrl+G on a line opens its file at its line. A location's path and text are data: nothing runs them, and they are drawn with the 8x8 font byte for byte.
+The path ends at the first colon, as no name of the file service holds one; the line is 1 to 9 digits and not 0. A line without that form (`error[E0425]: ...`, or `grep -n` on one file, which prints no path) is `no location`. When a `grep -n` match's own text starts with digits and a colon, those digits are read as a column; the line is still right. Search results and diagnostics are opened as ordinary files: the shell's redirection saves them (`grep -rn x . > hits.txt`), and Ctrl+G on a line opens its file at its line. A relative path is resolved against the directory of the file that holds it, while `grep` and compilers print paths relative to the directory they ran in: the two agree when the results are saved in that directory, as above. Results saved elsewhere (`grep -rn x /w > /out.txt` prints `/w/...`, absolute) or relative paths from another directory resolve differently, and a wrong one is `cannot open <path>: not-found`. A location's path and text are data: nothing runs them, and they are drawn with the 8x8 font byte for byte.
 
 ## Scenario
 
@@ -44,15 +46,16 @@ The path ends at the first colon, as no name of the file service holds one; the 
 | Step | Keys | Oracle in the log, in order |
 |---|---|---|
 | Launch | Alt+Space, Enter | `shell launch Edit`, `launched Edit`, window 1 opens |
-| A file over 64 KiB | Down, Down, Enter | `cannot open /Big.TXT: over 64 KiB or out of resources` |
+| A file over 64 KiB | Down, Down, Enter | `cannot open /Big.TXT: io-error: over 64 KiB or out of resources` |
 | Browse and open | Up, Enter (`w/`), Down, Enter | `open /w/a.txt line 1 col 1` |
 | Selection, clipboard, undo | Shift+Right five times, Ctrl+C; Down three times, Ctrl+V; `!`, Ctrl+Z | `copy 5: 0`, `paste 5`, `undo` |
 | Save | Ctrl+S | `saved /w/a.txt 22 bytes` |
 | A search result | Tab, Down three times, Enter; Down, Ctrl+G | `open /w/hits.txt line 1 col 1`, `open /w/b.txt line 3 col 1` |
 | A diagnostic | Tab, Up, Enter; Ctrl+G; Down, Ctrl+G | `open /w/build.txt line 1 col 1`, `no location`, `open /w/b.txt line 7 col 5` |
-| Unsaved changes | `x`, Esc, Esc | `unsaved /w/b.txt: again to discard`, `bye`, `win 1 closed`, the supervisor's `edit exit 0` |
+| Cut and unsaved changes | `x`, Shift+Right, Ctrl+X; Tab, Enter (open `build.txt`); Tab, Esc; Esc | `cut 1: 0`, `unsaved /w/b.txt: again to discard` for the open and again for the Esc (the Tab withdrew the first), `bye`, `win 1 closed`, the supervisor's `edit exit 0` |
 | The files | | `edit.saved`: `a.txt` is `alpha\nbeta\ngamma\nalpha`; `edit.discarded`: `b.txt` is unchanged |
-| A location argument | the supervisor launches `Edit hits.txt:2` in `/w`; Ctrl+G | `open /w/hits.txt line 2 col 1`, `open /w/b.txt line 3 col 1`; this editor stays open for the screen dump |
+| A location argument | the supervisor launches `Edit hits.txt:2` in `/w`; Ctrl+G | `open /w/hits.txt line 2 col 1`, `open /w/b.txt line 3 col 1` |
+| Resize | Alt+Shift+Left and Alt+Shift+Up three times each; Ctrl+G | `size 456x236`, `no location`: the editor still runs and draws at its new size (no `draw failed`); it stays open for the screen dump |
 
 The supervisor's `edit.setup`, `edit.saved` and `edit.discarded` pass. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged. Nothing in the run needs a network, an agent or a model: every step is a manual operation.
 
@@ -67,4 +70,6 @@ The supervisor's `edit.setup`, `edit.saved` and `edit.discarded` pass. Each boot
 - Up on the first line and Down on the last keep the cursor on that line. A failed allocation ends the application (the SDK's allocator returns null, which Rust's `alloc` treats as fatal), as for `ui::TextField`; the file on the disk is unchanged until a save completes.
 - Tab moves the focus, so it cannot be typed; a tab can be pasted. There is no redo, search inside the editor, Save As, new-file command in the browser, or removal and renaming (the AD10 commands do those).
 - Locations open as files: results are saved with the shell's redirection first. Compiler diagnostics come from text files, as no compiler runs in the guest before AD17; a later build service can write the same forms. A `grep -n` over one file prints no path and has no location.
-- The browser reaches what the file service holds: projects at depth 1 and their files.
+- The browser reaches what the file service holds: projects at depth 1 and their files. Each entry is its own allocation, and the SDK's allocator maps a page for each (a shortcut recorded in `tools/sdk/tos.rs`), so a directory of more than about a thousand entries can exhaust the application's memory; the file service's directories hold far fewer. Undo keeps at most 256 changes, each holding the bytes it replaced and inserted, so a long session of whole-file pastes can hold several MiB.
+- There is no Delete key (AD11's decoder has none); Backspace deletes. The listing is not refreshed after a save that makes a new file: browsing the directory again shows it.
+- Not tested in the guest: the pointer (clicks in the browser and the editor, drag selection), which the host tests of `klib::ui` and `klib::edit` cover; the screen is checked by its hash against the kernel's composition, not by its content.

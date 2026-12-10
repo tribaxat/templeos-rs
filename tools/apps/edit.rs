@@ -15,9 +15,11 @@
 //!
 //! The status line shows what happened, and each message is also the kernel log's
 //! `proc <pid>: <message>`: `open <path> line <l> col <c>`, `new <path>`, `saved <path> <n>
-//! bytes`, `save failed <path>: <class>`, `cannot open <path>: <class>`, `no location`,
-//! `unsaved <path>: again to discard`, `copy <n>: <result>`, `cut <n>: <result>`, `paste <n>`,
-//! `paste refused: no text or no room`, `undo` and `bye`.
+//! bytes`, `save failed <path>: <class>`, `no file to save`, `cannot open <path>: <class>`,
+//! `cannot list <dir>: <class>`, `no location`, `unsaved <path>: again to discard`,
+//! `copy <n>: <result>`, `cut <n>: <result>`, `paste <n>` (the bytes inserted), `paste refused:
+//! <class>`, `undo` and `bye`; a refused draw logs `draw failed <result>`. The window follows
+//! a resize (Alt+Shift+arrow): the browser and the editor are laid out to the new size.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -44,29 +46,32 @@ use shell::expand::join;
 use tos::*;
 use ui::{Canvas, Edit, List, Rect};
 
+/// The window's size at start.
 const W: usize = 480;
 const H: usize = 260;
 /// A listing's bytes at most, as in `files.rs`.
 const LIST_MAX: usize = 2 * 4096 * 39;
 const ESC: u32 = 0x1B;
 
-fn list_rect() -> Rect {
-    Rect::new(4, 16, 128, H as i64 - 32)
+fn list_rect(h: usize) -> Rect {
+    Rect::new(4, 16, 128, h as i64 - 32)
 }
 
-fn area_rect() -> Rect {
-    Rect::new(136, 16, W as i64 - 140, H as i64 - 32)
+fn area_rect(w: usize, h: usize) -> Rect {
+    Rect::new(136, 16, w as i64 - 140, h as i64 - 32)
 }
 
-/// An action that would drop unsaved changes, held until it is asked for again.
+/// An action that would discard unsaved changes, held until it is asked for again.
 #[derive(Clone, PartialEq)]
-enum Drop {
+enum Discard {
     Quit,
     Open(Vec<u8>, u32, u32),
 }
 
 struct App {
     h: u64,
+    /// The content's width and height, and its pixels.
+    size: (usize, usize),
     px: Vec<u32>,
     /// The directory the browser shows, an absolute path.
     dir: Vec<u8>,
@@ -81,7 +86,7 @@ struct App {
     active: bool,
     buttons: u32,
     status: Vec<u8>,
-    pending: Option<Drop>,
+    pending: Option<Discard>,
 }
 
 /// The file service's name of an absolute path: without its leading `/`.
@@ -97,12 +102,14 @@ fn parent(p: &[u8]) -> Vec<u8> {
     }
 }
 
+/// The error class of a service error, as `files.rs` prints it.
 fn class(e: i64) -> &'static [u8] {
     match e {
         E_NOENT => b"not-found",
+        E_EXIST => b"exists",
         E_INVAL => b"invalid-name",
         E_RIGHTS => b"permission-denied",
-        E_LIMIT => b"over 64 KiB or out of resources",
+        E_LIMIT => b"io-error: over 64 KiB or out of resources",
         _ => b"io-error",
     }
 }
@@ -141,12 +148,13 @@ impl App {
         debug(&self.status);
     }
 
-    /// Lists `dir` in the browser: directories first, each in byte order.
-    fn browse(&mut self, dir: Vec<u8>) {
+    /// Lists `dir` in the browser: directories first, each in byte order; 0, or the error, and
+    /// then the browser is unchanged.
+    fn browse(&mut self, dir: Vec<u8>) -> i64 {
         let mut buf = vec![0u8; LIST_MAX];
         let n = dir_list(service(&dir), &mut buf);
         if n < 0 {
-            return self.say(&[b"cannot list ", &dir, b": ", class(n)]);
+            return n;
         }
         let mut e: Vec<(Vec<u8>, bool)> = buf[..n as usize]
             .split(|&c| c == 0)
@@ -159,17 +167,40 @@ impl App {
         }
         let rows = e
             .iter()
-            .map(|(n, d)| if *d { [&n[..], b"/"].concat() } else { n.clone() })
+            .map(|(n, d)| {
+                if *d {
+                    [&n[..], b"/"].concat()
+                } else {
+                    n.clone()
+                }
+            })
             .collect();
-        self.list = List::new(list_rect(), rows);
+        self.list = List::new(list_rect(self.size.1), rows);
         self.entries = e;
         self.dir = dir;
+        0
+    }
+
+    /// `browse`, reporting a failure.
+    fn browse_or_say(&mut self, dir: Vec<u8>) {
+        let r = self.browse(dir.clone());
+        if r < 0 {
+            self.say(&[b"cannot list ", &dir, b": ", class(r)]);
+        }
+    }
+
+    /// Lays the window out to its new content size.
+    fn resize(&mut self, w: usize, h: usize) {
+        self.size = (w, h);
+        self.px = vec![0; w * h];
+        self.list.r = list_rect(h);
+        self.area.r = area_rect(w, h);
     }
 
     /// Opens the file `path` at `line` and `col` (from 1; 0 for the start), unless that drops
     /// unsaved changes the first time it is asked. With `create`, a missing file opens empty.
     fn open(&mut self, path: Vec<u8>, line: u32, col: u32, create: bool) {
-        if self.guard(Drop::Open(path.clone(), line, col)) {
+        if self.guard(Discard::Open(path.clone(), line, col)) {
             return;
         }
         let (text, new) = match slurp(service(&path)) {
@@ -189,11 +220,18 @@ impl App {
         }
         let (l, c) = self.area.position();
         let p = self.path.clone();
-        self.say(&[b"open ", &p, b" line ", &num(l as i64), b" col ", &num(c as i64)]);
+        self.say(&[
+            b"open ",
+            &p,
+            b" line ",
+            &num(l as i64),
+            b" col ",
+            &num(c as i64),
+        ]);
     }
 
     /// Whether `d` must wait: the first time it would drop unsaved changes.
-    fn guard(&mut self, d: Drop) -> bool {
+    fn guard(&mut self, d: Discard) -> bool {
         if !self.area.modified() || self.pending.as_ref() == Some(&d) {
             self.pending = None;
             return false;
@@ -214,7 +252,13 @@ impl App {
             return self.say(&[b"save failed ", &p, b": ", class(r)]);
         }
         self.area.mark_saved();
-        self.say(&[b"saved ", &p, b" ", &num(self.area.text().len() as i64), b" bytes"]);
+        self.say(&[
+            b"saved ",
+            &p,
+            b" ",
+            &num(self.area.text().len() as i64),
+            b" bytes",
+        ]);
     }
 
     /// Opens the location at the start of the cursor's line.
@@ -233,7 +277,7 @@ impl App {
         let target = join(&self.dir, &name);
         if is_dir {
             self.pending = None;
-            self.browse(target);
+            self.browse_or_say(target);
         } else {
             self.open(target, 1, 1, false);
         }
@@ -255,10 +299,15 @@ impl App {
             Edit::Paste => {
                 let mut buf = vec![0u8; CLIP_MAX];
                 let n = clip_get(&mut buf);
-                if n > 0 && !self.area.insert(&buf[..(n as usize).min(buf.len())]) {
+                let kept = self.area.text().len() - self.area.selection().len();
+                if n < 0 {
+                    return self.say(&[b"paste refused: ", class(n)]);
+                }
+                if n == 0 || !self.area.insert(&buf[..(n as usize).min(buf.len())]) {
                     return self.say(&[b"paste refused: no text or no room"]);
                 }
-                self.say(&[b"paste ", &num(n)]);
+                let added = self.area.text().len() - kept;
+                self.say(&[b"paste ", &num(added as i64)]);
             }
             _ => {}
         }
@@ -269,14 +318,16 @@ impl App {
         let pending = self.pending.take();
         if code == ESC {
             self.pending = pending;
-            if self.guard(Drop::Quit) {
+            if self.guard(Discard::Quit) {
                 return;
             }
             debug(b"bye");
             exit(0);
         }
         if code == u32::from(b'\t') {
-            self.focus = ui::next_focus(self.focus, &[true, true], mods & MOD_SHIFT != 0);
+            // The editor takes the focus only once a file is open.
+            let enabled = [true, !self.path.is_empty()];
+            self.focus = ui::next_focus(self.focus, &enabled, mods & MOD_SHIFT != 0);
             return;
         }
         if self.focus == 0 {
@@ -313,7 +364,7 @@ impl App {
                 self.activate(i);
             } else {
                 self.pending = None;
-                if area_rect().contains(x, y) {
+                if !self.path.is_empty() && self.area.r.contains(x, y) {
                     self.focus = 1;
                 }
             }
@@ -322,24 +373,36 @@ impl App {
 
     fn draw(&mut self) {
         self.px.fill(ui::BG);
-        let Some(mut c) = Canvas::new(&mut self.px, W) else {
+        let (w, h) = self.size;
+        let Some(mut c) = Canvas::new(&mut self.px, w) else {
             return;
         };
         let f = |i: usize| self.active && self.focus == i;
         self.list.draw(&mut c, f(0));
         self.area.draw(&mut c, f(1));
-        let cols = W / 8 - 1;
+        let cols = (w / 8).saturating_sub(1);
         c.text(4, 4, &self.dir, 16, ui::DIM);
         let (l, col) = self.area.position();
         let title = if self.path.is_empty() {
             b"(no file)".to_vec()
         } else {
             let mark: &[u8] = if self.area.modified() { b" *" } else { b"" };
-            [&self.path[..], mark, b"  ", &num(l as i64), b":", &num(col as i64)].concat()
+            [
+                &self.path[..],
+                mark,
+                b"  ",
+                &num(l as i64),
+                b":",
+                &num(col as i64),
+            ]
+            .concat()
         };
-        c.text(140, 4, &title, cols - 18, ui::FG);
-        c.text(4, H as i64 - 12, &self.status, cols, ui::FG);
-        window_draw(self.h, 0, 0, W as u32, &self.px);
+        c.text(140, 4, &title, cols.saturating_sub(18), ui::FG);
+        c.text(4, h as i64 - 12, &self.status, cols, ui::FG);
+        let r = window_draw(self.h, 0, 0, w as u32, &self.px);
+        if r < 0 {
+            debug(&[&b"draw failed "[..], &num(r)].concat());
+        }
     }
 }
 
@@ -350,12 +413,13 @@ fn main() -> u32 {
     let cwd = cwd().unwrap_or(b"/").to_vec();
     let mut app = App {
         h,
+        size: (W, H),
         px: vec![0; W * H],
         dir: Vec::new(),
         entries: Vec::new(),
-        list: List::new(list_rect(), Vec::new()),
+        list: List::new(list_rect(H), Vec::new()),
         path: Vec::new(),
-        area: TextArea::new(area_rect(), FILE_MAX),
+        area: TextArea::new(area_rect(W, H), FILE_MAX),
         focus: 0,
         active: true,
         buttons: 0,
@@ -365,15 +429,19 @@ fn main() -> u32 {
     match args().nth(1) {
         Some(a) => {
             // A plain path, or one with a line (and column) as a result or diagnostic gives it.
+            // A directory is browsed.
             let (p, line, col) = match location(a) {
                 Some((p, l, c)) => (p, l, c),
+                None if app.browse(join(&cwd, a)) == 0 => (&b""[..], 0, 0),
                 None => (a, 1, 1),
             };
-            let target = join(&cwd, p);
-            app.browse(parent(&target));
-            app.open(target, line, col, true);
+            if !p.is_empty() {
+                let target = join(&cwd, p);
+                app.browse_or_say(parent(&target));
+                app.open(target, line, col, true);
+            }
         }
-        None => app.browse(cwd),
+        None => app.browse_or_say(cwd),
     }
     loop {
         app.draw();
@@ -390,6 +458,7 @@ fn main() -> u32 {
             EV_KEY => app.key(ev[1], ev[2]),
             EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
             EV_FOCUS => app.active = ev[1] == 1,
+            EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
             _ => {}
         }
     }
