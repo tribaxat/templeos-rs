@@ -1,8 +1,9 @@
-//! AD14 remote builds (#57, docs/AD14-Remote-Build.md): the request a guest adapter sends to a
+//! AD14 remote builds (#57, decision I80, docs/AD14-Remote-Build-Contract.md): the request a guest adapter sends to a
 //! build service, the replies it reads and the signed result manifest it binds to the request.
 //! No I/O and no cryptography: the adapter computes SHA-256 digests and verifies the manifest's
-//! signature with the `tls` crate, then calls these checks. It uses `alloc` only, so the
-//! application `tools/apps/rbuild.rs` includes it by `#[path]`.
+//! signature with the `tls` crate, then calls these checks. It uses `alloc` and the file
+//! service's name rule `crate::app::name` only, so an application includes it by `#[path]`
+//! beside `app.rs` and the modules that one names (`sys`, `gpt`, `elf`).
 //!
 //! Every message is LF-terminated text lines of `key value`, in a fixed order; anything else
 //! (an unknown, missing, repeated or reordered line, a carriage return, a missing final LF) is
@@ -90,7 +91,7 @@ impl Class {
                 "Remote artifact verification failed. Nothing was installed."
             }
             Class::Incomplete => "Remote artifact download is incomplete. Nothing was installed.",
-            Class::Limit => "Remote build limit reached: output size. Nothing was installed.",
+            Class::Limit => "Remote build limit reached. Nothing was installed.",
             Class::BuildFailed => "Remote compilation failed. Nothing was installed.",
             Class::Timeout => {
                 "Remote build timed out. Nothing was installed; remote cancellation may be unconfirmed."
@@ -149,6 +150,22 @@ pub fn unhex(s: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// A name the file service admits (`crate::app::name`): files, the entry and the application.
+fn name(s: &str) -> bool {
+    crate::app::name(s.as_bytes()).is_ok()
+}
+
+/// The configured origin: `https://` and one word without userinfo, query or fragment.
+fn origin(s: &str) -> bool {
+    s.strip_prefix("https://")
+        .is_some_and(|h| word(h) && !h.contains(['@', '?', '#', '/']))
+}
+
+/// A job id: 1 to 64 letters, digits and hyphens.
+fn job_id(j: &str) -> bool {
+    (1..=64).contains(&j.len()) && j.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Exactly 64 lowercase hex digits.
 fn sha(s: &str) -> bool {
     s.len() == 64 && unhex(s.as_bytes()).is_some()
@@ -178,18 +195,14 @@ impl Request<'_> {
     /// whose SHA-256 the manifest must name. `InvalidInput` when a field or the snapshot is
     /// outside the bounds, or the entry is not one of its files.
     pub fn text(&self) -> Result<String, Class> {
-        let fields = [
-            self.id,
-            self.service,
-            self.origin,
-            self.target,
-            self.app,
-            self.entry,
-        ];
+        let fields = [self.id, self.service, self.target];
         let tool: Vec<&str> = self.toolchain.split(' ').collect();
         let ok = self.id.len() == 32
             && unhex(self.id.as_bytes()).is_some()
             && fields.iter().all(|f| word(f))
+            && origin(self.origin)
+            && name(self.app)
+            && name(self.entry)
             && tool.len() == 3
             && word(tool[0])
             && word(tool[1])
@@ -200,7 +213,7 @@ impl Request<'_> {
             && self
                 .files
                 .iter()
-                .all(|f| word(f.name) && f.size <= FILE_MAX)
+                .all(|f| name(f.name) && f.size <= FILE_MAX)
             && self.files.iter().any(|f| f.name == self.entry);
         if !ok {
             return Err(Class::InvalidInput);
@@ -223,15 +236,21 @@ impl Request<'_> {
         Ok(t)
     }
 
-    /// Checks the signed result manifest against this request, whose text hashed to
-    /// `request_sha256`, and the job the service acknowledged. Returns each output's size and
-    /// SHA-256, in [`OUTPUTS`] order. The signature must already have been verified.
+    /// Checks the signed result manifest against this request, whose [`Request::text`] hashed
+    /// to `request_sha256`, and the job the service acknowledged. Returns each output's size and
+    /// SHA-256, in [`OUTPUTS`] order. The signature must already have been verified. A request
+    /// that `text` refuses, or a job id outside the [`job`] rule, is `InvalidInput`.
     pub fn bind(
         &self,
         manifest: &[u8],
-        request_sha256: &str,
+        request_sha256: &[u8; 32],
         job: &str,
     ) -> Result<[(u64, [u8; 32]); 2], Class> {
+        self.text()?;
+        if !job_id(job) {
+            return Err(Class::InvalidInput);
+        }
+        let request_sha256 = hex(request_sha256);
         let want = format!(
             "rbuild-result 1\n{}request_sha256 {request_sha256}\njob {job}\ntoolchain {}\ntarget {}\napp {} {}\n",
             self.identity(),
@@ -257,24 +276,26 @@ impl Request<'_> {
             return Err(Class::Protocol);
         }
         let mut out = [(0, [0; 32]); 2];
+        let mut names = [""; 2];
         for (i, l) in got[got.len() - 2..].iter().enumerate() {
             let f: Vec<&str> = l.split(' ').collect();
             let (size, digest) = match f[..] {
                 [_, _, size, digest] if sha(digest) => (decimal(size, u64::MAX), digest),
                 _ => return Err(Class::Protocol),
             };
-            let size = size.ok_or(Class::Protocol)?;
-            if f[1] != OUTPUTS[i] {
-                return Err(Class::Binding);
-            }
-            if size > OUTPUT_MAX {
-                return Err(Class::Limit);
-            }
             let d = unhex(digest.as_bytes()).ok_or(Class::Protocol)?;
-            out[i] = (size, d.try_into().map_err(|_| Class::Protocol)?);
+            out[i] = (
+                size.ok_or(Class::Protocol)?,
+                d.try_into().map_err(|_| Class::Protocol)?,
+            );
+            names[i] = f[1];
         }
-        if got.iter().zip(want.lines()).any(|(g, w)| *g != w) {
+        // Then the values: every identity line and the exact output set, then the size cap.
+        if got.iter().zip(want.lines()).any(|(g, w)| *g != w) || names != OUTPUTS {
             return Err(Class::Binding);
+        }
+        if out.iter().any(|&(size, _)| size > OUTPUT_MAX) {
+            return Err(Class::Limit);
         }
         Ok(out)
     }
@@ -311,8 +332,7 @@ pub fn job(body: &[u8]) -> Result<&str, Class> {
     match lines(body, TEXT_MAX)?[..] {
         [l] => l
             .strip_prefix("job ")
-            .filter(|j| (1..=64).contains(&j.len()))
-            .filter(|j| j.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .filter(|j| job_id(j))
             .ok_or(Class::Protocol),
         _ => Err(Class::Protocol),
     }
@@ -352,6 +372,10 @@ pub fn result(body: &[u8]) -> Result<(Vec<u8>, &[u8]), Class> {
         .iter()
         .position(|&b| b == b'\n')
         .ok_or(Class::Protocol)?;
+    // Before decoding: a longer line is refused without an allocation of its size.
+    if n > 2 * SIG_MAX {
+        return Err(Class::Protocol);
+    }
     let sig = unhex(&body[..n]).filter(|s| (1..=SIG_MAX).contains(&s.len()));
     let manifest = &body[n + 1..];
     match sig {
@@ -363,8 +387,9 @@ pub fn result(body: &[u8]) -> Result<(Vec<u8>, &[u8]), Class> {
 /// The head of an HTTP/1.1 response at the start of `buf`: `Ok(None)` until its blank line
 /// has arrived, then its status, `Content-Length` and the head's length. A head over
 /// [`TEXT_MAX`], a status line other than `HTTP/1.1 <3 digits> ...`, a missing or repeated
-/// `Content-Length`, a `Transfer-Encoding` or a `Content-Encoding` is `Protocol`: bodies are
-/// raw bytes of a declared length.
+/// `Content-Length`, a `Transfer-Encoding` or a `Content-Encoding`, and a header row that is
+/// not a token name, a colon and a value (an empty name, a space before the colon, a folded
+/// row, a bare CR or LF) is `Protocol`: bodies are raw bytes of a declared length.
 pub fn head(buf: &[u8]) -> Result<Option<(u16, u64, usize)>, Class> {
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
         return if buf.len() > TEXT_MAX {
@@ -377,6 +402,9 @@ pub fn head(buf: &[u8]) -> Result<Option<(u16, u64, usize)>, Class> {
         return Err(Class::Protocol);
     }
     let text = core::str::from_utf8(&buf[..end]).map_err(|_| Class::Protocol)?;
+    if text.split("\r\n").any(|r| r.contains(['\r', '\n'])) {
+        return Err(Class::Protocol);
+    }
     let mut rows = text.split("\r\n");
     let status = rows
         .next()
@@ -390,6 +418,10 @@ pub fn head(buf: &[u8]) -> Result<Option<(u16, u64, usize)>, Class> {
     let mut len = None;
     for row in rows {
         let (k, v) = row.split_once(':').ok_or(Class::Protocol)?;
+        let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+        if k.is_empty() || !k.bytes().all(tchar) {
+            return Err(Class::Protocol);
+        }
         let k = k.to_ascii_lowercase();
         if k == "transfer-encoding" || k == "content-encoding" {
             return Err(Class::Protocol);
@@ -398,7 +430,8 @@ pub fn head(buf: &[u8]) -> Result<Option<(u16, u64, usize)>, Class> {
             if len.is_some() {
                 return Err(Class::Protocol);
             }
-            len = Some(decimal(v.trim(), u32::MAX.into()).ok_or(Class::Protocol)?);
+            let v = v.trim_matches([' ', '\t']);
+            len = Some(decimal(v, u32::MAX.into()).ok_or(Class::Protocol)?);
         }
     }
     Ok(Some((status as u16, len.ok_or(Class::Protocol)?, end + 4)))
@@ -433,15 +466,16 @@ mod tests {
         }
     }
 
-    const RSHA: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    const RSHA: &[u8; 32] = &[0x44; 32];
 
     fn manifest() -> String {
         let r = req();
         format!(
             "rbuild-result 1\nservice fixture-builder\norigin https://tls.test:443\nrequest {}\n\
-             request_sha256 {RSHA}\njob job-1\ntoolchain {}\ntarget x86_64-unknown-none\napp Hello 1\n\
+             request_sha256 {}\njob job-1\ntoolchain {}\ntarget x86_64-unknown-none\napp Hello 1\n\
              output App.ELF 3 {}\noutput App.TXT 2 {}\n",
             r.id,
+            hex(RSHA),
             r.toolchain,
             hex(&[0xab; 32]),
             hex(&[4; 32])
@@ -467,11 +501,31 @@ mod tests {
 
     #[test]
     fn request_refusals() {
-        let bad: [fn(&mut Request<'static>); 11] = [
+        let bad: [fn(&mut Request<'static>); 31] = [
             |r| r.id = "0123456789abcdef0123456789abcdeF",
             |r| r.id = "0123",
             |r| r.service = "two words",
             |r| r.origin = "",
+            |r| r.origin = "http://tls.test",
+            |r| r.origin = "https://",
+            |r| r.origin = "https://u@tls.test",
+            |r| r.origin = "https://tls.test?q",
+            |r| r.origin = "https://tls.test#f",
+            |r| r.origin = "https://tls.test/p",
+            |r| r.files[0].name = "../x",
+            |r| r.files[0].name = "/etc/p",
+            |r| r.files[0].name = "a\\b",
+            |r| r.files[0].name = "a*",
+            |r| r.files[0].name = "~x",
+            |r| r.files[0].name = ".hidden",
+            |r| r.files[0].name = "x.Z",
+            |r| r.files[0].name = "a b",
+            |r| r.files[0].name = "abcdefghijabcdefghijabcdefghijabcdefgh",
+            |r| r.entry = "../main.rs",
+            |r| r.app = "../Hello",
+            |r| r.app = ".Hello",
+            |r| r.app = "Hello.Z",
+            |r| r.target = "",
             |r| r.toolchain = "rustc 1.0.0",
             |r| r.toolchain = "rustc 1.0.0 latest",
             |r| r.version = 0,
@@ -485,14 +539,27 @@ mod tests {
             f(&mut r);
             assert_eq!(r.text(), Err(Class::InvalidInput), "case {i}");
         }
+        // FILES_MAX files of distinct, longest names fit; one more is refused.
+        let names: Vec<String> = (0..=FILES_MAX)
+            .map(|i| format!("{i:02}{}", "x".repeat(35)))
+            .collect();
         let mut r = req();
-        r.files = (0..=FILES_MAX)
-            .map(|_| File {
-                name: "a",
-                size: 0,
+        r.files = names[..FILES_MAX]
+            .iter()
+            .map(|n| File {
+                name: n,
+                size: FILE_MAX,
                 sha256: [0; 32],
             })
             .collect();
+        r.entry = names[0].as_str();
+        let t = r.text().unwrap();
+        assert!(t.len() <= TEXT_MAX);
+        r.files.push(File {
+            name: &names[FILES_MAX],
+            size: 0,
+            sha256: [0; 32],
+        });
         assert_eq!(r.text(), Err(Class::InvalidInput));
     }
 
@@ -500,6 +567,30 @@ mod tests {
     fn bind_good() {
         let out = req().bind(manifest().as_bytes(), RSHA, "job-1").unwrap();
         assert_eq!(out, [(3, [0xab; 32]), (2, [4; 32])]);
+    }
+
+    #[test]
+    fn bind_refuses_bad_arguments() {
+        let m = manifest();
+        // A job id outside the rule, and a request text() refuses, never bind.
+        for job in ["", "a/b", "job 1"] {
+            assert_eq!(
+                req().bind(m.as_bytes(), RSHA, job),
+                Err(Class::InvalidInput)
+            );
+        }
+        let mut r = req();
+        r.entry = "../main.rs";
+        assert_eq!(
+            r.bind(m.as_bytes(), RSHA, "job-1"),
+            Err(Class::InvalidInput)
+        );
+        // An empty digest in the manifest is no match for any request.
+        let empty = m.replace(&format!("request_sha256 {}", hex(RSHA)), "request_sha256 ");
+        assert_ne!(
+            req().bind(empty.as_bytes(), RSHA, "job-1").map(|_| ()),
+            Ok(())
+        );
     }
 
     #[test]
@@ -525,6 +616,26 @@ mod tests {
                 RSHA,
                 "job-1",
             ),
+            (
+                &m.replace("service fixture-builder", "service other"),
+                RSHA,
+                "job-1",
+            ),
+            (
+                &m.replace("target x86_64-unknown-none", "target x86_64-unknown-uefi"),
+                RSHA,
+                "job-1",
+            ),
+            (&m.replace("app Hello 1", "app Hello 2"), RSHA, "job-1"),
+            // A differing output name wins over an output over the cap.
+            (
+                &m.replace(
+                    "output App.TXT 2",
+                    &format!("output App.BIN {}", OUTPUT_MAX + 1),
+                ),
+                RSHA,
+                "job-1",
+            ),
         ]
         .iter()
         .enumerate()
@@ -536,7 +647,7 @@ mod tests {
             );
         }
         assert_eq!(
-            req().bind(m.as_bytes(), &RSHA.replace('4', "5"), "job-1"),
+            req().bind(m.as_bytes(), &[0x55; 32], "job-1"),
             Err(Class::Binding)
         );
     }
@@ -638,12 +749,17 @@ mod tests {
             Ok((alloc::vec![10, 11], &b"rbuild-result 1\n"[..]))
         );
         let long = format!("{}\nm\n", "00".repeat(SIG_MAX + 1));
+        // A 4 MiB first line is refused before it is decoded.
+        let huge = [&[b'0'; 4 << 20][..], b"\nm\n"].concat();
+        let big = format!("0a\n{}", "m".repeat(TEXT_MAX + 1));
         for b in [
             &b"0a0\nm\n"[..],
             b"\nm\n",
             b"0A\nm\n",
             b"0a",
             long.as_bytes(),
+            &huge,
+            big.as_bytes(),
         ] {
             assert_eq!(result(b), Err(Class::Protocol));
         }
@@ -658,6 +774,10 @@ mod tests {
             Ok(Some((200, 0, 34)))
         );
         assert_eq!(head(b"HTTP/1.1 200 OK\r\nContent-Len"), Ok(None));
+        assert_eq!(
+            head(b"HTTP/1.1 200 OK\r\nContent-Length:\t5 \t\r\n\r\n"),
+            Ok(Some((200, 5, 40)))
+        );
         for h in [
             &b"HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n"[..],
             b"HTTP/1.1 20 OK\r\nContent-Length: 1\r\n\r\n",
@@ -669,6 +789,14 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 1\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nBroken\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\n: x\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length : 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX: a\r\n b\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX: a\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\nX: a\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX: a\rb\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\x0b\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length:\u{a0}1\r\n\r\n".as_bytes(),
         ] {
             assert_eq!(
                 head(h),

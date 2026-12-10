@@ -172,6 +172,17 @@ F declares `app` at `out/app.bin` and `manifest` at `out/install.json`. The app 
 | Fresh-result time and signature order | F success, independently: missing signature; clock missing after authenticated submit; completion at `2030-01-01T02:00:00Z` with expiry one hour later; trusted clock exactly at expiry. | Respectively `untrusted_signature`, `verification_time_unavailable`, `result_time_invalid`, `result_expired`; no artifact download/install. Missing signature wins if combined with missing clock. |
 | Failure cleanup across classes | Independently: final HTTP 503 retry, malformed status JSON, or expired credential during polling, all for acknowledged `job-1`. | Keep respectively `service_unavailable`, `protocol_error`, `auth_expired`. First two attempt one safe DELETE; auth failure skips it without reuse/refresh. Every unconfirmed case warns; no retry or cleanup response changes the terminal result. |
 
+## Version 1 as implemented (I80)
+
+`klib::rbuild` implements version 1 of the wire protocol, with these differences from the proposal above. Decision I80 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) gives the reasons.
+
+- Messages are LF-terminated `key value` text lines in a fixed order, not JSON. The request text ends with an empty line and is followed by the files' bytes; `request_sha256` covers the text exactly.
+- The result manifest is signed with ECDSA P-256 (DER signature) under a key the service profile pins as an uncompressed point. SHA-256 and the verifier come from the RustCrypto provider of D17 (`tls::sha256`, `tls::verify_p256`). That use beyond HTTPS awaits the user's acknowledgement under decision 2.
+- Limits: at most 32 snapshot files of at most 64 KiB each, two outputs (`App.ELF` and `App.TXT`) of at most 64 KiB each, and 8 KiB for the request text, a response head, a control body and the manifest.
+- The status body carries only the state. The binding to the request, the job, the origin, the toolchain, the target, the application and the outputs is in the signed manifest only.
+- The manifest has no `completed_at` or `expires_at`, so there is no `result_time_invalid`, `result_expired` or cached-result recheck. A fresh random request id binds each result to one build, and no result is kept.
+- Check order: the signature first, then the manifest's line keys (`protocol_error`), then every value against the request and the exact output set (`binding_mismatch`), then the output size cap (`limit_exceeded`).
+
 ## Reconciliation and remaining gates
 
 | Prerequisite / owner | Contract to reconcile after accepted outcome merges | Required implementation evidence |

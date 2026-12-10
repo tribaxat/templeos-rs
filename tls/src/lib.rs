@@ -127,7 +127,9 @@ pub fn sha256() -> Box<dyn Context> {
 
 /// Whether `sig`, an ASN.1 DER ECDSA signature as TLS carries it, signs `msg` with SHA-256
 /// under `key`, a P-256 public key as an uncompressed point of 65 bytes (AD14 result
-/// manifests). The provider's verifier does the work; nothing here is cryptography.
+/// manifests). The provider's verifier does the work; nothing here is cryptography. Each call
+/// builds the provider value (static tables and one small suite list), which is cheap next to
+/// a signature check, so nothing is cached.
 pub fn verify_p256(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     if key.len() != 65 || key[0] != 4 {
         return false;

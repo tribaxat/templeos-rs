@@ -539,4 +539,18 @@ fn p256_signatures() {
     assert!(!tls::verify_p256(&key[..64], msg, &sig));
     assert!(!tls::verify_p256(&point(&cert("rogue.der")), msg, &sig));
     assert!(!tls::verify_p256(&key, msg, &[]));
+    // A compressed key (33 bytes, or 65 bytes not starting with 4), a point off the curve, and
+    // bytes after the DER signature.
+    let mut compressed = key[..33].to_vec();
+    compressed[0] = 2 | (key[64] & 1);
+    assert!(!tls::verify_p256(&compressed, msg, &sig));
+    let mut not4 = key.clone();
+    not4[0] = 3;
+    assert!(!tls::verify_p256(&not4, msg, &sig));
+    let mut off = vec![4u8];
+    off.extend_from_slice(&[1; 64]);
+    assert!(!tls::verify_p256(&off, msg, &sig));
+    let mut trailing = sig.clone();
+    trailing.push(0);
+    assert!(!tls::verify_p256(&key, msg, &trailing));
 }
