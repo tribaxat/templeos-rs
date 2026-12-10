@@ -59,7 +59,7 @@ impl Prs<'_> {
     /// (`ICAdd`, PrsLib.HC:87-90).
     fn line(&self) -> Stmt {
         let trace = self.back.as_ref().is_some_and(|b| b.svc.pass_trace != 0);
-        Stmt::Line(self.lex.pos().1 as u32, trace)
+        Stmt::Line(self.lex.stmt_line() as u32, trace)
     }
 
     fn owner_size(&mut self, o: Owner) -> &mut i64 {

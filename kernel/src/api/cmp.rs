@@ -534,7 +534,7 @@ pub fn ExeFile(name: *mut u8, ccf_flags: i64) -> i64 {
     // exception is thrown once `text` is dropped.
     let r = job::exe_catch(&text, Some(s(name)), ccf_flags & CCF_JUST_LOAD != 0);
     drop(text);
-    Free(name2);
+    Free(name2); // 5.03 leaks it on an exception it passes on (CMain.HC:618-621)
     r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 

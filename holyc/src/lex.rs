@@ -228,6 +228,17 @@ impl Lexer {
         f.or(self.ended.as_ref()).or(self.frames.first())
     }
 
+    /// The line of the innermost input that is not a `#define` body, for statement line
+    /// markers: `last_line_num` is taken before a body is pushed (Lex.HC:447,
+    /// PrsLib.HC:94); a statement that starts with a body's token keeps the file's line
+    /// (reference machine, 2026-12-10).
+    pub fn stmt_line(&self) -> usize {
+        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        f.or(self.ended.as_ref())
+            .or(self.frames.first())
+            .map_or(0, |f| f.line)
+    }
+
     /// The text of the innermost file, as `pos` names it.
     fn file_text(&self) -> &[u8] {
         self.file().map_or(&[][..], |f| &f.text[..])
@@ -743,6 +754,18 @@ mod tests {
 
     fn op(c: char) -> Tok {
         Tok::Op(c as u16)
+    }
+
+    /// Inside a `#define` body, errors name the body from line 1 but statement line
+    /// markers keep the file's line (#266, reference machine, 2026-12-10).
+    #[test]
+    fn define_pos_and_stmt_line() {
+        let mut l = Lexer::new(b"");
+        l.push(String::from("/T.HC"), b"\n\nx y".to_vec(), Vec::new());
+        assert_eq!(l.lex().unwrap(), Tok::Ident(b"x".to_vec()));
+        l.push(String::new(), b"a b".to_vec(), Vec::new());
+        assert_eq!(l.lex().unwrap(), Tok::Ident(b"a".to_vec()));
+        assert_eq!((l.pos(), l.stmt_line()), ((TMP, 1), 3));
     }
 
     #[test]

@@ -979,7 +979,9 @@ pub(crate) mod tests {
     /// The name and line of an error in a `#define` body (reference machine, 2026-12-10,
     /// #266): the body's own, `~/Tmp.DD.Z` from line 1, while it is read; the enclosing
     /// file's once the look-ahead after its last token has popped it. `__FILE__` and
-    /// `__LINE__` read in a body answer the same way.
+    /// `__LINE__` read in a body answer the same way. Every case below, the
+    /// backslash-continued bodies and `__LINE__` included, was run on 5.03 through
+    /// `ExePutS`; `probes/ErrName.HC` keeps the `__FILE__` ones.
     #[test]
     fn define_error_name() {
         let e = |src: &str| {
