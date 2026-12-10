@@ -169,7 +169,23 @@ fn main() -> u32 {
     }
     verdict(b"ad16.flood", flood_ok && untouched());
 
+    // Quota: the confined probe fills `ws` until drive C refuses it; the reserve (I77) is still
+    // free, so the supervisor writes a whole file after it.
+    let big = alloc::vec![b's'; FILE_MAX];
+    let quota_ok = run(b"fill", LAUNCH_CONFINE)
+        && untouched()
+        && put(b"other/big.bin", &big)
+        && remove(b"other/big.bin") == 0;
+    verdict(b"ad16.quota", quota_ok);
+
     // Leave drive C as the set-up found it but for the installed probe.
+    for prefix in ["b", "s"] {
+        for n in 0.. {
+            if remove(alloc::format!("ws/{prefix}{n}").as_bytes()) != 0 {
+                break;
+            }
+        }
+    }
     for f in [&b"ws/a.txt"[..], b"ws", b"other/Key.TXT", b"other", b"Key.TXT"] {
         remove(f);
     }
