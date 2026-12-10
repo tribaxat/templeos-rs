@@ -73,14 +73,14 @@ fn real_service_streams_a_reply() {
         messages: &msgs,
         max_tokens: 1024,
     };
-    let bytes = anthropic::request(&req, anthropic::HOST, &key).unwrap();
+    let mut bytes = anthropic::request(&req, anthropic::HOST, &key).unwrap();
     let tcp = TcpStream::connect((anthropic::HOST, 443)).expect("connect");
     tcp.set_read_timeout(Some(Duration::from_secs(120)))
         .unwrap();
     let cfg = tls::config(tls::mozilla_roots(), clock).expect("tls config");
     let mut c = tls::Client::connect(cfg, anthropic::HOST, Tcp(tcp)).expect("handshake");
     c.write(&bytes).expect("send");
-    drop(bytes);
+    bytes.fill(0); // it holds the key's header line
     let mut resp = anthropic::Response::new();
     let (mut text, mut end) = (String::new(), None);
     let result = loop {

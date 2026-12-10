@@ -81,25 +81,30 @@ pub const LINE_MAX: usize = 1 << 20;
 pub const ERROR_MAX: usize = 64 << 10;
 /// Nesting of JSON values at most.
 const DEPTH_MAX: usize = 32;
+/// Values in one JSON text at most, so a hostile event cannot inflate a 1 MiB line into many
+/// times its size in parsed values.
+const VALUES_MAX: usize = 4096;
 /// What `Credential::redact` writes in place of the secret.
 pub const REDACTED: &str = "[redacted]";
 
-/// A secret that authenticates requests: printable ASCII without spaces, so it cannot end a
-/// header line or add one. It never prints (`Debug` shows `[redacted]`), and its bytes are
-/// overwritten when it is dropped.
+/// A secret that authenticates requests: printable ASCII without spaces, quotes or
+/// backslashes, so it cannot end a header line or add one, and `Debug` and JSON escaping leave
+/// it unchanged, where `redact` finds it. It never prints (`Debug` shows `[redacted]`), and its
+/// bytes are overwritten when it is dropped.
 pub struct Credential(Vec<u8>);
 
 impl Credential {
     /// The secret in `bytes`, as a credential file holds it: trailing whitespace (a final line
     /// end) is dropped. `Invalid` for an empty secret, one over `KEY_MAX` bytes, or one with a
-    /// byte that is not printable ASCII.
+    /// byte that is not printable ASCII or is `"`, `'` or `\`.
     pub fn new(bytes: &[u8]) -> Result<Self, Error> {
         let end = bytes
             .iter()
             .rposition(|c| !c.is_ascii_whitespace())
             .map_or(0, |i| i + 1);
         let key = &bytes[..end];
-        if key.is_empty() || key.len() > KEY_MAX || !key.iter().all(|c| c.is_ascii_graphic()) {
+        let plain = |c: &u8| c.is_ascii_graphic() && !matches!(c, b'"' | b'\'' | b'\\');
+        if key.is_empty() || key.len() > KEY_MAX || !key.iter().all(plain) {
             return Err(Error::Invalid("credential"));
         }
         Ok(Self(key.to_vec()))
@@ -140,14 +145,17 @@ pub mod anthropic {
     pub const VERSION: &str = "2026-10-21";
 
     /// The HTTP/1.1 request for `req` to `host`, authenticated by `key`. The connection closes
-    /// after the response (`Connection: close`). `Invalid` for a host that is not a DNS name or
-    /// address, an empty conversation, or a `max_tokens` of 0.
+    /// after the response (`Connection: close`) and the service listens on its default port
+    /// (443). `Invalid` for a host that is not a DNS name or IPv4 address (labels of 1 to 63
+    /// letters, digits and inner hyphens), an empty conversation, or a `max_tokens` of 0.
     pub fn request(req: &Request, host: &str, key: &Credential) -> Result<Vec<u8>, Error> {
-        let host_ok = !host.is_empty()
-            && host.len() <= 253
-            && host
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-');
+        let label = |l: &str| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        };
+        let host_ok = host.len() <= 253 && host.split('.').all(label);
         if !host_ok {
             return Err(Error::Invalid("host"));
         }
@@ -460,7 +468,10 @@ pub mod anthropic {
         /// Body bytes: the error body, or lines of the event stream.
         fn content(&mut self, mut data: &[u8]) -> Result<(), Error> {
             if self.status != 200 {
-                return push(&mut self.error, data, ERROR_MAX);
+                // Past its bound the error body is dropped: the status still becomes `Refused`.
+                let room = ERROR_MAX - self.error.len();
+                self.error.extend_from_slice(&data[..data.len().min(room)]);
+                return Ok(());
             }
             while !data.is_empty() && !self.done {
                 let Some(i) = data.iter().position(|&c| c == b'\n') else {
@@ -631,7 +642,7 @@ pub fn quote(out: &mut String, s: &str) {
 /// A bounded JSON reader (RFC 8259) for the events and error bodies: strings are kept, numbers
 /// are checked and dropped.
 pub mod json {
-    use super::DEPTH_MAX;
+    use super::{DEPTH_MAX, VALUES_MAX};
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -664,7 +675,11 @@ pub mod json {
 
     /// The single value of `text` with optional white space around it, or `None`.
     pub fn parse(text: &[u8]) -> Option<Value> {
-        let mut p = Parser { s: text, i: 0 };
+        let mut p = Parser {
+            s: text,
+            i: 0,
+            values: 0,
+        };
         let v = p.value(0)?;
         p.ws();
         (p.i == text.len()).then_some(v)
@@ -673,6 +688,7 @@ pub mod json {
     struct Parser<'a> {
         s: &'a [u8],
         i: usize,
+        values: usize,
     }
 
     impl Parser<'_> {
@@ -694,7 +710,8 @@ pub mod json {
         }
 
         fn value(&mut self, depth: usize) -> Option<Value> {
-            if depth > DEPTH_MAX {
+            self.values += 1;
+            if depth > DEPTH_MAX || self.values > VALUES_MAX {
                 return None;
             }
             self.ws();
@@ -945,7 +962,18 @@ mod tests {
             ..req
         };
         assert_eq!(request(&zero, "h", &key), Err(Error::Invalid("request")));
-        for host in ["", "a b", "h\r\nx: y", "h/x"] {
+        for host in [
+            "",
+            "a b",
+            "h\r\nx: y",
+            "h/x",
+            "..",
+            "a..b",
+            "-a",
+            "a-",
+            "a.",
+            "h:443",
+        ] {
             assert_eq!(request(&req, host, &key), Err(Error::Invalid("host")));
         }
     }
@@ -958,6 +986,9 @@ mod tests {
             b"a b",
             b"a\r\nx-evil: 1",
             b"a\x00",
+            b"a\"b",
+            b"a'b",
+            b"a\\b",
             "\u{e9}".as_bytes(),
             &[b'a'; KEY_MAX + 1],
         ] {
@@ -1208,8 +1239,21 @@ mod tests {
             run(line.as_bytes(), 1 << 16, false).2,
             Some(Error::TooLarge)
         );
-        let err = format!("HTTP/1.1 500 x\r\n\r\n{}", "a".repeat(ERROR_MAX + 1));
-        assert_eq!(run(err.as_bytes(), 1 << 12, false).2, Some(Error::TooLarge));
+        // An error body past its bound still reports its status.
+        let err = format!("HTTP/1.1 502 x\r\n\r\n{}", "a".repeat(ERROR_MAX + 5000));
+        assert_eq!(
+            run(err.as_bytes(), 1 << 12, true).2,
+            Some(Error::Refused {
+                status: 502,
+                kind: String::new(),
+                message: String::new()
+            })
+        );
+        // Many small values in one event.
+        let many = format!("{{\"type\":\"x\",\"a\":[{}0]}}", "0,".repeat(5000));
+        assert!(json::parse(many.as_bytes()).is_none());
+        let few = format!("{{\"type\":\"x\",\"a\":[{}0]}}", "0,".repeat(4000));
+        assert!(json::parse(few.as_bytes()).is_some());
         let chunk_line = format!(
             "{}{}",
             core::str::from_utf8(stream_head()).unwrap(),
