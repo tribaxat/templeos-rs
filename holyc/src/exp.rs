@@ -97,6 +97,19 @@ fn apply(vals: &mut Vec<Expr>, o: Op) {
     });
 }
 
+/// Whether 5.03 would have left an `IST_DEREF` code for `e`. `x++=3` passes there
+/// (reference machine, 2026-12-10, #271), so increments are kept too.
+fn lval_shape(e: &Expr) -> bool {
+    match e {
+        Expr::Var(_) | Expr::Member(..) | Expr::Index(..) | Expr::Post(..) => true,
+        Expr::Unary(op, _) => {
+            *op == u16::from(b'*') || matches!(*op, lex::TK_PLUS_PLUS | lex::TK_MINUS_MINUS)
+        }
+        Expr::Cast(a, _) => lval_shape(a),
+        _ => false,
+    }
+}
+
 impl Prs<'_> {
     fn op(&self) -> Option<u16> {
         match self.tok {
@@ -177,6 +190,12 @@ impl Prs<'_> {
                 break;
             };
             self.advance()?;
+            // An assignment needs its left term to be a load (PrsExp.HC:200-206). Like
+            // 5.03 this checks only the last term, so `x+y=2` passes here; the class
+            // check and other shapes stay in code generation.
+            if prec == 0x3C && !vals.last().is_some_and(lval_shape) {
+                return self.err("Invalid lval at ");
+            }
             let mut chain = false;
             while let Some(top) = ops.last() {
                 if prec == top.prec {
