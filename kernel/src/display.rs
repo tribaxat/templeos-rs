@@ -89,7 +89,7 @@ pub fn show(d: Display) {
     let lines: [&[u8]; 3] = [
         geometry.text(),
         b"text: 8x8 font, printable ASCII; other characters show as ?",
-        b"protected processes are not implemented; nothing runs",
+        b"protected processes: see the serial log",
     ];
     let st = kd::status_screen(&mut s, scale, b"TempleOS modern profile", &lines);
     let mut redraw = Redraw::new(0);

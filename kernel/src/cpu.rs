@@ -2,6 +2,8 @@
 //! descriptor tables.
 //! Originals: `Kernel/KStart16.HC:39-49` (GDT), `Kernel/KInts.HC:97-213` (IDT and fault stubs),
 //! `Kernel/KUtils.HC:432-456` (segment bases).
+pub mod ring3;
+
 use crate::{apic, console, log, serial, task};
 use core::arch::{asm, global_asm, naked_asm};
 use core::fmt::Write;

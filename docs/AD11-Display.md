@@ -22,7 +22,7 @@ The kernel lists at most 64 GOP modes. A mode is usable when its pixel format is
 2. Otherwise the mode the firmware had set, if it is usable.
 3. Otherwise the usable mode with the most pixels, the lowest index among equals.
 
-When no mode is usable, a mode fails to set, the frame buffer differs from the chosen mode afterwards, or the back buffer does not fit in memory, the kernel logs `modern display: <reason>; no status screen` and boots the modern profile without a screen: it still logs its profile lines, emits `diagnostic error profile.modern` and halts. Keeping the firmware's mode by default avoids a mode switch the user did not ask for; under OVMF with QEMU's standard VGA it is 1280x800 BGR.
+When no mode is usable, a mode fails to set, the frame buffer differs from the chosen mode afterwards, or the back buffer does not fit in memory, the kernel logs `modern display: <reason>; no status screen` and boots the modern profile without a screen: it still logs its profile lines and starts the protected runtime. Keeping the firmware's mode by default avoids a mode switch the user did not ask for; under OVMF with QEMU's standard VGA it is 1280x800 BGR.
 
 `Display.TXT` holds `WIDTHxHEIGHT` in decimal, for example `1920x1080`, each number 1 to 8192 and at most four digits, at most 64 bytes in all. Trailing spaces, tabs, CR and LF are ignored, as in `Profile.TXT`. Unlike `Profile.TXT`, a bad request never stops the boot: a file that does not parse or cannot be read is logged as `modern display: Display.TXT <reason>; ignored`, and a resolution no usable mode has is logged as `modern display: Display.TXT <W>x<H> is not offered`; both continue with rules 2 and 3. A wrong screen size is recoverable by editing the file; a wrong profile is not, which is why the two files differ. The compatibility profile does not read `Display.TXT`.
 
@@ -69,14 +69,14 @@ The text service is `Surface::draw_text(x, y, cols, scale, text, colour)`, with 
 
 ## The status screen
 
-Until processes exist, the modern profile shows a status screen and halts: a title bar with `TempleOS modern profile`, then the display geometry and text scale, the text policy in one line, and `protected processes are not implemented; nothing runs`. The kernel logs, after `boot profile: modern` and the existing modern-profile line:
+Before it starts the protected runtime (AD6, #38), the modern profile shows a status screen: a title bar with `TempleOS modern profile`, then the display geometry and text scale, the text policy in one line, and `protected processes: see the serial log`. The kernel logs, after `boot profile: modern`:
 
 ```
 modern display: mode <index> of <offered> offered (<usable> usable), requested|current|largest
 modern display: <W>x<H> stride <S> RGB|BGR scale <n>, <cells> cells, <pixels> pixels presented, hash <16 hex digits>
 ```
 
-The hash is 64-bit FNV-1a over the visible pixels as R, G, B bytes, row by row, which is exactly the pixel data of a binary PPM of the screen. A QEMU screen dump of the presented frame buffer therefore has the logged hash, and that is the oracle of `test_display.py`. The guest event `diagnostic error profile.modern` and the halt are unchanged.
+The hash is 64-bit FNV-1a over the visible pixels as R, G, B bytes, row by row, which is exactly the pixel data of a binary PPM of the screen. A QEMU screen dump of the presented frame buffer therefore has the logged hash, and that is the oracle of `test_display.py`. The screen stays while the runtime runs; without `/Modern/Run.TXT` it emits `diagnostic error profile.modern` and halts.
 
 ## Tests and evidence
 

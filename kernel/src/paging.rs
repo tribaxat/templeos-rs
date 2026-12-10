@@ -1,5 +1,8 @@
-//! Identity-mapped page tables with 2 MB pages. Only this module writes CR3.
+//! Identity-mapped page tables with 2 MB pages. Only this module writes CR3; `user` holds the
+//! modern profile's tables (AD6).
 //! Original: `Kernel/Mem/PageTables.HC`.
+pub mod user;
+
 use crate::boot::BootInfo;
 use crate::log;
 use core::arch::global_asm;
@@ -148,6 +151,14 @@ pub fn prepare_ap_page(
     Ok(())
 }
 
+/// The end of the identity map: RAM, the frame buffer and at least the low 4 GB.
+fn top(boot: &BootInfo) -> u64 {
+    (4 * GB)
+        .max(boot.ram_top)
+        .max(boot.fb.base + boot.fb.size)
+        .next_multiple_of(MB2)
+}
+
 /// Builds the tables and switches to them. Returns the end of the mapped space.
 ///
 /// The map covers address 0 up to the end of RAM and of the frame buffer, and at least the low
@@ -155,10 +166,7 @@ pub fn prepare_ap_page(
 /// The tables come out of a conventional-memory descriptor, which shrinks, so the memory
 /// map never offers them to the heap.
 pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
-    let top = (4 * GB)
-        .max(boot.ram_top)
-        .max(boot.fb.base + boot.fb.size)
-        .next_multiple_of(MB2);
+    let top = top(boot);
     let dirs = top.div_ceil(GB); // page directories, 1 GB each
     let pdpts = dirs.div_ceil(512);
     if pdpts > 512 {

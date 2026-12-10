@@ -19,9 +19,29 @@ pub fn check(base: u64, len: u64) -> Result<(), i64> {
     }
 }
 
+/// True for the single-step trap a `syscall` run with TF set raises on the entry's first
+/// instructions, `entry`, before it has left the user's stack: ring 0, vector 1 (#DB). The
+/// kernel drops it; any other exception there is a kernel failure.
+pub fn entry_trap(vector: u64, cs: u64, rip: u64, entry: core::ops::Range<u64>) -> bool {
+    vector == 1 && cs & 3 == 0 && entry.contains(&rip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_traps() {
+        let e = 0x1000..0x100C;
+        assert!(entry_trap(1, 0x08, 0x1000, e.clone()));
+        assert!(entry_trap(1, 0x08, 0x100B, e.clone()));
+        assert!(!entry_trap(1, 0x08, 0x100C, e.clone())); // stack already switched
+        assert!(!entry_trap(1, 0x08, 0x0FFF, e.clone()));
+        assert!(!entry_trap(1, 0x23, 0x1000, e.clone())); // ring 3
+        for v in [0, 2, 3, 8, 13, 14, 18] {
+            assert!(!entry_trap(v, 0x08, 0x1000, e.clone()), "{v}");
+        }
+    }
 
     #[test]
     fn uaccess_ranges() {

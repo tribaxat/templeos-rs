@@ -8,11 +8,15 @@ pub const VERSION: u32 = 1;
 pub const EXIT: u64 = 0;
 pub const DEBUG_WRITE: u64 = 1;
 pub const HANDLE_CLOSE: u64 = 2;
+pub const YIELD: u64 = 3;
 pub const CHANNEL_CREATE: u64 = 4;
 pub const CHANNEL_SEND: u64 = 5;
 pub const CHANNEL_RECV: u64 = 6;
 pub const PROCESS_WAIT: u64 = 7;
+pub const PROCESS_CANCEL: u64 = 8;
 pub const PROCESS_SPAWN: u64 = 9;
+pub const MAP_ANON: u64 = 10;
+pub const UNMAP: u64 = 11;
 
 /// A number with no call.
 pub const E_NOSYS: i64 = -1;
@@ -30,6 +34,8 @@ pub const E_INVAL: i64 = -8;
 
 /// `process_wait` of a process that faulted returns this minus the vector.
 pub const FAULT_BASE: i64 = -100;
+/// `process_wait` of a cancelled process returns this.
+pub const CANCELLED: i64 = -200;
 
 /// Bytes `debug_write` copies at most.
 pub const DEBUG_MAX: usize = 256;
@@ -79,6 +85,37 @@ impl StartBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Version 1 of the interface, as docs/AD6-Process-Contract.md numbers it.
+    #[test]
+    fn abi_values() {
+        let calls = [
+            EXIT,
+            DEBUG_WRITE,
+            HANDLE_CLOSE,
+            YIELD,
+            CHANNEL_CREATE,
+            CHANNEL_SEND,
+            CHANNEL_RECV,
+            PROCESS_WAIT,
+            PROCESS_CANCEL,
+            PROCESS_SPAWN,
+            MAP_ANON,
+            UNMAP,
+        ];
+        assert_eq!(calls, core::array::from_fn(|i| i as u64));
+        let errors = [
+            E_NOSYS,
+            E_FAULT,
+            E_BADHANDLE,
+            E_RIGHTS,
+            E_LIMIT,
+            E_CLOSED,
+            E_INVAL,
+        ];
+        assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8]);
+        assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
+    }
 
     #[test]
     fn start_block_layout() {
