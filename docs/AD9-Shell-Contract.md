@@ -1,6 +1,6 @@
 # AD9 shell contract (preparation)
 
-This document proposes the grammar and the observable behaviour of the modern profile's command shell, task AD9 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (issue #44). It is a specification only. No parser, runtime or test exists for it yet, and the test vectors below have not been executed. The shell's implementation language is not chosen here; it follows the application stack that AD5 selects. No process, stream or storage interface (system call, handle layout, binary format) is selected by this document: section "Required services" states what the shell needs from AD7 (issue #41) and AD8 (issue #43) in terms of behaviour only.
+This document proposes the grammar and the observable behaviour of the modern profile's command shell, task AD9 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (issue #44). Phases 2 to 5 below (tokenize, classify, expand, check limits) are implemented in `klib::shell` (`klib/src/shell/mod.rs`, `klib/src/shell/expand.rs`) and tested on the host by `cargo test -p klib --lib shell` against the test vectors that need no running command; resolution, redirection, launching, pipelines and cancellation are not implemented yet. The shell's implementation language is not chosen here; it follows the application stack that AD5 selects. No process, stream or storage interface (system call, handle layout, binary format) is selected by this document: section "Required services" states what the shell needs from AD7 (issue #41) and AD8 (issue #43) in terms of behaviour only.
 
 ## Source requirements
 
@@ -125,7 +125,7 @@ Lexical `..` handling is correct only if the file system has no symbolic links, 
 
 ## Built-ins
 
-Only commands that must change the shell's own state are built in: `cd` and `unset`. A built-in cannot be part of a multi-stage pipeline (syntax error, status 2), because a change made there would have to be either visible or silently lost, and both are surprising. A built-in accepts the redirections of section "Redirection"; its diagnostics go to its standard error. Closing the session is a terminal action (AD12) and needs no `exit` built-in.
+Only commands that must change the shell's own state are built in: `cd` and `unset`. A stage is a built-in when its expanded command name is one of them, so `'cd'` and `$C` with `C=cd` are the built-in too. A built-in cannot be part of a multi-stage pipeline (syntax error, status 2), because a change made there would have to be either visible or silently lost, and both are surprising. A built-in accepts the redirections of section "Redirection"; its diagnostics go to its standard error. Closing the session is a terminal action (AD12) and needs no `exit` built-in.
 
 ## Command resolution
 
@@ -285,7 +285,7 @@ Limits are checked on the expanded results, so the diagnostic can name the limit
 
 ## Test vectors
 
-These vectors are the acceptance oracle for the parser and expander, and they have not been executed: no implementation exists. `p` stands for any external command that exists; the expected value is the argument list it receives, written with `[` `]` around arguments, so `["p",""]` is `p` and one empty argument. Unless stated otherwise the shell has `HOME=/home`, `E` set to the empty string, `V` set to `a b`, `P` set to `*.txt`, and no variable `UNSET`. The status shown is the shell's own status for errors; for successful parses it is whatever `p` returns.
+These vectors are the acceptance oracle for the parser and expander. `cargo test -p klib --lib shell` runs those of "Words, quotes and escapes", "Variables and assignments", "Globs" (on a fixture listing of `/w`) and the parse part of "Redirection and pipelines"; the vectors that need a running command, a file or a launch are for the runtime. `p` stands for any external command that exists; the expected value is the argument list it receives, written with `[` `]` around arguments, so `["p",""]` is `p` and one empty argument. Unless stated otherwise the shell has `HOME=/home`, `E` set to the empty string, `V` set to `a b`, `P` set to `*.txt`, and no variable `UNSET`. The status shown is the shell's own status for errors; for successful parses it is whatever `p` returns.
 
 ### Words, quotes and escapes
 
