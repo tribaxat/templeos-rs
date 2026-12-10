@@ -1,6 +1,6 @@
 # AD6: boot profiles and the protected-process contract
 
-Status: issue #37 (`AD6-profile`). The boot-profile selection described in "Boot profiles" is implemented and tested. Everything after it is the contract that issues #38 (`AD6-memory`), #39 (`AD6-sched`) and #40 (`AD7-loader`) implement; none of it exists in the kernel yet. Decision I54 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records it. An implementing issue may change a clause only by recording the change and its evidence in section 10 and here, in the same change as the code.
+Status: issue #37 (`AD6-profile`). The boot-profile selection described in "Boot profiles" is implemented and tested. Everything after it is the contract that issues #38 (`AD6-memory`), #39 (`AD6-sched`) and #40 (`AD7-loader`) implement; none of it exists in the kernel yet. The hardware-free rules of #38 are in `klib`: `sys` (call numbers, errors, the start block), `uaccess::check`, the handle table `handle` and the channel queues `chan`, each with the host tests the scenarios below name. Decision I54 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records it. An implementing issue may change a clause only by recording the change and its evidence in section 10 and here, in the same change as the code.
 
 Sources: [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (product boundaries, AD6, AD7), decisions D12 and D15, [AD5-Prototype.md](AD5-Prototype.md) (the selected application format and the ring-0 runner), and the original `Doc/Charter.DD` (ring 0 only, one identity-mapped address map), `Kernel/Mem/PageTables.HC:102-147` (every entry user-accessible) and `Kernel/Sched.HC:8-22` (tasks run until they yield).
 
@@ -73,8 +73,8 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 
 ## Handles (#38, #39)
 
-- A handle is a `u64`: a 32-bit slot index in the low half and a 32-bit generation in the high half. 0 is never valid. A process holds at most 64 handles. A slot's generation increases on every close, so a stale value never names the slot's next object; a slot whose generation would wrap is never reused.
-- Each slot holds an object type (process, channel send end, channel receive end), a rights mask (send, receive, wait, cancel) and a counted reference to the object. Every use checks the index, generation, type and right, in that order, and returns `E_BADHANDLE` or `E_RIGHTS` on failure.
+- A handle is a `u64`: the low half holds the slot index in bits 0 to 5 and the owning process's id in bits 6 to 31, and the high half holds the slot's 32-bit generation (I55). 0 is never valid. A process holds at most 64 handles. A slot's generation starts at 1 and increases on every close, so a stale value never names the slot's next object; a slot whose generation would wrap is never reused. The process id in the value means another process's value never names a slot of the caller, and a process that wears out its own generations harms only itself. Process ids are therefore below 2^26: `process_spawn` returns `E_LIMIT` once they are used up.
+- Each slot holds an object type (process, channel send end, channel receive end), a rights mask (send, receive, wait, cancel) and a counted reference to the object. Every use checks the index, generation, type and right, in that order, and returns `E_BADHANDLE` or `E_RIGHTS` on failure. The type compared is the object's class, process or channel; which end of a channel a handle names is its send or receive right. So a channel handle used as a process returns `E_BADHANDLE`, and a receive handle used to send returns `E_RIGHTS`.
 - Handles are not inherited or transferred in version 1. A process starts with the handles listed in its start block: a spawned child holds its two channel handles to its parent, and the parent receives the child's handles from `process_spawn`. Duplication and transfer through channels are later additions with their own scenarios.
 - Exit, fault and cancellation close every handle of the process in slot order. An object lives as long as some handle or wait refers to it.
 
@@ -85,7 +85,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 - A channel has one send end and one receive end and a queue of at most 16 messages of at most 4,096 bytes each. The kernel copies the bytes in at send and out at receive; no memory is shared between processes in version 1.
 - The queue space is reserved before the copy; a failed copy releases it, and the message is either fully queued or not at all. Messages are delivered in send order, each once.
 - Closing the last receive handle discards queued messages and wakes blocked senders with `E_CLOSED`; later sends return `E_CLOSED`. Closing the last send handle lets the receiver drain what was queued, then `channel_recv` returns `E_CLOSED`.
-- Each process may own at most 16 channels, and the kernel as a whole at most 256 channels and 4 MiB of queued bytes. Reaching a limit returns `E_LIMIT`; nothing grows without a bound.
+- Each process may own at most 16 channels, and the kernel as a whole at most 256 channels and 4 MiB of queued bytes. A channel is owned by the process that made it with `channel_create`; the two channels `process_spawn` makes are owned by the child (I55). A channel counts against its owner until both of its ends are closed. Reaching a limit returns `E_LIMIT`; nothing grows without a bound.
 
 ## Preemption, lifecycle and cancellation (#39)
 
