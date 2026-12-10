@@ -3,9 +3,12 @@
 //! project), sends streamed Messages API requests with `klib::model` over the `tls` crate and
 //! `tcp_connect` (call 35) to the host's fixture server at 10.0.2.2, trusting only the test root
 //! and verifying the name `tls.test`.
-//! Arguments: pairs of a case and the server's port. Each case logs one line through the
+//! Arguments: pairs of a case and the server's port, or the single argument `nokey`, which
+//! reads a key file that does not exist and exits with 1. Each case logs one line through the
 //! credential's redaction, `model <case> ok <stop reason> <text>` or `model <case> err <error>`;
-//! the case `cancel` cancels after three text events. The script compares the lines.
+//! the case `cancel` cancels after three text events, and `wronghost` verifies the name
+//! `other.test`. Every request ends within `DEADLINE` seconds of its connection (`Transport`
+//! "deadline" otherwise). The script compares the lines.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -18,6 +21,7 @@ mod tos;
 
 use alloc::format;
 use alloc::string::String;
+use core::sync::atomic::{AtomicBool, Ordering};
 use model::{Credential, Error, Event, Message, Request, Role, anthropic};
 use tls::rustls;
 
@@ -28,10 +32,16 @@ const HOST: [u8; 4] = [10, 0, 2, 2];
 const KEY_FILE: &[u8] = b"Model.KEY";
 /// Text events after which the case `cancel` cancels.
 const CANCEL_AFTER: usize = 3;
+/// Seconds a request may take from its connection to its end. Deadlines are the caller's
+/// (docs/AD14-Model.md): this bound keeps a silent server from holding the fixture forever.
+const DEADLINE: u64 = 15;
+/// Set when a receive gave up at the deadline, so the error says so.
+static PAST_DEADLINE: AtomicBool = AtomicBool::new(false);
 
-/// The connection's two channel ends; `recv` maps the peer's FIN to the end of the stream.
-/// Dropping it closes both, which aborts a connection that is still open.
-struct Tcp([u64; 2]);
+/// The connection's two channel ends and the request's deadline (RTC seconds); `recv` maps
+/// the peer's FIN to the end of the stream. Dropping it closes both, which aborts a
+/// connection that is still open.
+struct Tcp([u64; 2], u64);
 
 impl tls::Transport for Tcp {
     fn send(&mut self, data: &[u8]) -> Result<(), tls::Error> {
@@ -44,6 +54,14 @@ impl tls::Transport for Tcp {
     }
 
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize, tls::Error> {
+        // `recv` blocks without a timeout: poll until a message or the deadline.
+        while tos::wait_poll(&self.0[1..]) != 0 {
+            if tos::clock_time().is_none_or(|now| now >= self.1) {
+                PAST_DEADLINE.store(true, Ordering::Relaxed);
+                return Err(tls::Error::Io);
+            }
+            tos::yield_now();
+        }
         let mut m = [0; tos::CHUNK];
         let cap = buf.len().min(m.len());
         match tos::recv(self.0[1], &mut m[..cap]) {
@@ -65,9 +83,9 @@ impl Drop for Tcp {
     }
 }
 
-/// The credential from `KEY_FILE`; the read buffer is cleared afterwards.
-fn credential() -> Result<Credential, i64> {
-    let h = tos::open(KEY_FILE, tos::OPEN_READ)?;
+/// The credential from `file`; the read buffer is cleared afterwards.
+fn credential(file: &[u8]) -> Result<Credential, i64> {
+    let h = tos::open(file, tos::OPEN_READ)?;
     // Room for the key, a CRLF and one byte more, which marks a file too long to be a key.
     let mut buf = [0u8; model::KEY_MAX + 3];
     let n = tos::read(h, &mut buf);
@@ -81,9 +99,15 @@ fn credential() -> Result<Credential, i64> {
     key
 }
 
-fn tls_error(e: tls::Error) -> Error {
+/// The contract's error for a TLS error: a cut response is `Disconnected`; a failed
+/// connection or handshake (`connected` false), a deadline and certificate errors are
+/// `Transport`.
+fn tls_error(e: tls::Error, connected: bool) -> Error {
+    if PAST_DEADLINE.swap(false, Ordering::Relaxed) {
+        return Error::Transport("deadline".into());
+    }
     match e {
-        tls::Error::Truncated | tls::Error::Io => Error::Disconnected,
+        tls::Error::Truncated | tls::Error::Io if connected => Error::Disconnected,
         e => Error::Transport(format!("{e:?}")),
     }
 }
@@ -93,6 +117,7 @@ fn tls_error(e: tls::Error) -> Error {
 fn ask(
     cfg: &alloc::sync::Arc<rustls::ClientConfig>,
     key: &Credential,
+    name: &str,
     port: u16,
     cancel: Option<usize>,
 ) -> Result<(String, String), (Error, String)> {
@@ -112,16 +137,17 @@ fn ask(
             Err(e) => return Err((Error::Transport(format!("tcp_connect {e}")), String::new())),
         }
     };
-    let sent = tls::Client::connect(cfg.clone(), "tls.test", Tcp(h)).and_then(|mut c| c.write(&bytes).map(|()| c));
+    let deadline = tos::clock_time().unwrap_or(0) + DEADLINE;
+    let sent = tls::Client::connect(cfg.clone(), name, Tcp(h, deadline)).and_then(|mut c| c.write(&bytes).map(|()| c));
     model::wipe(&mut bytes);
-    let mut c = sent.map_err(|e| (tls_error(e), String::new()))?;
+    let mut c = sent.map_err(|e| (tls_error(e, false), String::new()))?;
     let mut resp = anthropic::Response::new();
     let (mut text, mut texts, mut stop) = (String::new(), 0, None);
     loop {
         let r = match c.read() {
             Ok(Some(part)) => resp.feed(&part),
             Ok(None) => resp.finish(),
-            Err(e) => Err(tls_error(e)),
+            Err(e) => Err(tls_error(e, true)),
         };
         while let Some(ev) = resp.next() {
             match ev {
@@ -147,7 +173,9 @@ fn ask(
 }
 
 fn main() -> u32 {
-    let key = match credential() {
+    let mut args = tos::args().peekable();
+    let file: &[u8] = if args.peek() == Some(&&b"nokey"[..]) { b"NoSuch.KEY" } else { KEY_FILE };
+    let key = match credential(file) {
         Ok(k) => k,
         Err(e) => {
             tos::debug(format!("model key err {e}").as_bytes());
@@ -158,9 +186,15 @@ fn main() -> u32 {
     let msgs = [Message { role: Role::User, text: "-" }];
     let req = Request { model: "m", system: None, messages: &msgs, max_tokens: 1 };
     if let Ok(mut r) = anthropic::request(&req, "tls.test", &key) {
-        let head = String::from_utf8_lossy(&r[..r.iter().position(|&c| c == b'\r').unwrap_or(0)]).into_owned();
-        let key_line = String::from_utf8_lossy(&r).lines().find(|l| l.starts_with("x-api-key")).map(String::from);
-        tos::debug(key.redact(&format!("model request {head} {}", key_line.unwrap_or_default())).as_bytes());
+        // The request line and the key's header line, joined in one buffer that is wiped
+        // after the redacted text is logged: no unwiped copy of the key is made.
+        let mut line = b"model request".to_vec();
+        for l in r.split(|&c| c == b'\n').filter(|l| l.starts_with(b"POST ") || l.starts_with(b"x-api-key:")) {
+            line.push(b' ');
+            line.extend_from_slice(l.strip_suffix(b"\r").unwrap_or(l));
+        }
+        tos::debug(key.redact(core::str::from_utf8(&line).unwrap_or("model request ?")).as_bytes());
+        model::wipe(&mut line);
         model::wipe(&mut r);
     }
     let mut roots = rustls::RootCertStore::empty();
@@ -174,12 +208,20 @@ fn main() -> u32 {
             return 1;
         }
     };
-    let mut args = tos::args();
     while let (Some(case), Some(port)) = (args.next(), args.next()) {
         let port = core::str::from_utf8(port).ok().and_then(|p| p.parse().ok()).unwrap_or(0);
         let case = core::str::from_utf8(case).unwrap_or("?");
         let cancel = (case == "cancel").then_some(CANCEL_AFTER);
-        let line = match ask(&cfg, &key, port, cancel) {
+        if case == "nokey" {
+            // The second image of Run.TXT is this application with the argument `nokey`.
+            let mut c = [0u64; 4];
+            let code = if tos::spawn(1, 0, &mut c) == 0 { tos::wait(c[0]) } else { -1 };
+            c[..3].iter().for_each(|&h| _ = tos::close(h));
+            tos::debug(format!("model nokey exit {code}").as_bytes());
+            continue;
+        }
+        let name = if case == "wronghost" { "other.test" } else { "tls.test" };
+        let line = match ask(&cfg, &key, name, port, cancel) {
             Ok((text, stop)) => format!("model {case} ok {stop} {text:?}"),
             Err((e, text)) => format!("model {case} err {e:?} after {text:?}"),
         };

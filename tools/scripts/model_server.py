@@ -16,6 +16,8 @@ message); a request that fails a check gets 400 invalid_request_error naming the
   garbage   200, an event whose data is not JSON
   slow      200, up to 400 text deltas 50 ms apart, for a client that cancels; the log records
             "cancelled" when the client goes away before the end, "completed" otherwise
+  silent    reads the request, then sends nothing until the client goes away ("silent") or
+            TIMEOUT passes ("timeout")
 The guest reaches 127.0.0.1 as 10.0.2.2 through QEMU's user network. The server never logs the
 x-api-key it receives, only whether it matched. --selftest checks every mode with a small client.
 """
@@ -33,9 +35,11 @@ import https_server  # noqa: E402
 # A fixture credential, not a real one: the QEMU test stores it on drive C and checks that it
 # reaches the server and never the serial log.
 KEY = 'sk-fixture-ad14-0f3c9a27d1e84b56'
+# The anthropic-version the adapter sends (klib::model::anthropic::VERSION), from the API's
+# versioning page (platform.claude.com/docs/en/api/versioning); keep the two equal.
 VERSION = '2026-10-21'
 TEXT = 'Hello é\U0001f600 from the fixture.\n'
-MODES = ['good', 'auth', 'overload', 'midstream', 'drop', 'early', 'garbage', 'slow']
+MODES = ['good', 'auth', 'overload', 'midstream', 'drop', 'early', 'garbage', 'slow', 'silent']
 
 
 def sse(obj):
@@ -180,6 +184,14 @@ class Server:
             send(STREAM_HEAD + chunk(b''.join(START + text_events('ends early '))))
         elif mode == 'garbage':
             send(STREAM_HEAD + chunk(b''.join(START) + b'data: {not json}\n\n') + b'0\r\n\r\n')
+        elif mode == 'silent':
+            try:
+                sock.recv(1)  # the client's close or reset ends the wait
+            except socket.timeout:
+                return 'timeout'
+            except OSError:
+                pass
+            return 'silent'
         elif mode == 'slow':
             send(STREAM_HEAD + chunk(b''.join(START)))
             try:
@@ -195,7 +207,7 @@ class Server:
         return 'served'
 
 
-def get(port, key=KEY, cancel_after=None):
+def get(port, key=KEY, cancel_after=None, timeout=https_server.TIMEOUT):
     """A small client trusting only the test root: (status, events or error text, end)."""
     ctx = ssl.create_default_context(cadata=open(os.path.join(https_server.CERTS, 'ca.der'), 'rb').read())
     body = json.dumps({'model': 'fixture', 'max_tokens': 64, 'stream': True,
@@ -205,7 +217,7 @@ def get(port, key=KEY, cancel_after=None):
            b'content-length: %d\r\nconnection: close\r\n\r\n' % len(body) + body)
     got = b''
     try:
-        with socket.create_connection(('127.0.0.1', port), https_server.TIMEOUT) as raw:
+        with socket.create_connection(('127.0.0.1', port), timeout) as raw:
             with ctx.wrap_socket(raw, server_hostname='tls.test', suppress_ragged_eofs=False) as s:
                 s.sendall(req)
                 while True:
@@ -247,12 +259,15 @@ def selftest():
         ('early', get(p['early']), lambda r: r[1] == 'eof' and b'message_stop' not in r[0]),
         ('garbage', get(p['garbage']), lambda r: b'{not json}' in r[0]),
         ('slow', get(p['slow'], cancel_after=3), lambda r: r[1] == 'cancelled'),
+        ('silent', get(p['silent'], timeout=2), lambda r: r[1] in ('TimeoutError', 'timeout') and not r[0]),
     ]
     time.sleep(1)  # the slow server notices the cancel at its next write
     bad = [name for name, r, ok in checks if not ok(r)]
     for name, r, _ in checks:
         print(f'{name}: {r[1]} {r[0][:90]!r}')
     print('server:', srv.log)
+    if ('silent', 'silent') not in srv.log:
+        bad.append('silent did not see the close')
     if ('slow', 'cancelled') not in srv.log:
         bad.append('slow not cancelled')
     if any(KEY in str(entry) for entry in srv.log):

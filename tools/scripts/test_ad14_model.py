@@ -14,9 +14,13 @@ Usage: py -I tools/scripts/test_ad14_model.py
 3. Boots the modern profile of a KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https kernel with
    the disk on QEMU's NVMe device and QEMU's modern virtio-net on a user network with restrict=off
    (the guest reaches the host's loopback as 10.0.2.2), -cpu host for RDRAND. The application reads
-   the credential through the file service and runs eight cases in order: good, auth, overload,
-   midstream, drop, early, garbage and cancel (against the slow mode, cancelled after three text
-   events by closing the connection's channels).
+   the credential through the file service and runs twelve cases in order: good, auth, overload,
+   midstream, drop, early, garbage, cancel (against the slow mode, cancelled after three text
+   events by closing the connection's channels), wronghost (the good server verified as
+   other.test), refused (a loopback port with no listener) and silent (a server that never
+   answers; both end at the fixture's 15 s deadline, since QEMU's user network does not pass the
+   host's refusal on), and nokey, which starts the second Run.TXT image, the same application with
+   the argument nokey, that reads a key file that does not exist and exits with 1.
 The oracle is the serial log: the request line with the credential redacted, one line per case as
 WANT has it, the credential nowhere in the log, the kernel's counts at the start and the end equal,
 every process ended, the NIC stopped and drive C mounted; and the server's own log of what it
@@ -26,6 +30,7 @@ Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, and the x86_64-unknown-non
 """
 import os
 import re
+import socket
 import subprocess
 import sys
 
@@ -41,7 +46,8 @@ OUT = os.path.join(ROOT, 'target', 'ad14model')
 DISK = 'target/ad14model/disk.img'
 DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad14m0,drive=nv0'
 CASES = [('good', 'good'), ('auth', 'auth'), ('overload', 'overload'), ('midstream', 'midstream'),
-         ('drop', 'drop'), ('early', 'early'), ('garbage', 'garbage'), ('cancel', 'slow')]
+         ('drop', 'drop'), ('early', 'early'), ('garbage', 'garbage'), ('cancel', 'slow'),
+         ('wronghost', 'good'), ('refused', None), ('silent', 'silent'), ('nokey', None)]
 WANT = {
     'good': 'model good ok end_turn "Hello ',
     'auth': 'model auth err Refused { status: 401, kind: "authentication_error", message: "invalid x-api-key" }',
@@ -51,8 +57,15 @@ WANT = {
     'early': 'model early err Disconnected after "ends early "',
     'garbage': 'model garbage err Protocol("event json") after ""',
     'cancel': 'model cancel err Cancelled after "tick 0 tick 1 tick 2 "',
+    'wronghost': 'model wronghost err Transport("Tls(InvalidCertificate(NotValidForName',
+    'refused': 'model refused err Transport("deadline") after ""',
+    'nokey': 'model nokey exit 1',
+    'silent': 'model silent err Transport("deadline") after ""',
 }
-SERVED = [(m, {'drop': 'dropped', 'slow': 'cancelled'}.get(m, 'served')) for _, m in CASES]
+# What the server logs per case, as a prefix: the refused case never reaches it.
+SERVED = [(m, {'drop': 'dropped', 'slow': 'cancelled', 'silent': 'silent'}.get(m, 'served')) for _, m in CASES
+          if m]
+SERVED[-2] = ('good', 'error ')  # wronghost: the client leaves during the handshake
 PREP = f'"key=%d\\n",FileWrite("C:/Modern/Files/Model.KEY","{model_server.KEY}\\n",{len(model_server.KEY) + 1})>0;\n'
 
 
@@ -99,13 +112,17 @@ def judge(log, served):
               (re.match(r'modern counts (\S+): (.*)', l) for l in lines) if m}
     if 'start' not in counts or counts.get('start') != counts.get('end'):
         bad.append(f'counts differ at the start and the end: {counts}')
+    if not any(t == 'model key err -9' for t in text) or not any(re.fullmatch(r'proc \d+ exit 1', l) for l in lines):
+        bad.append('nokey: want "model key err -9" (E_NOENT) and exit 1')
     for need in ('nvme: 1 of 3 partitions mounted', 'net: admitted QEMU 1af4:1041', 'net: lease addr=[10, 0, 2, 15]',
                  'modern: every process has ended', 'net: stopped status=0', 'net: pass case=https'):
         if not any(need in l for l in lines):
             bad.append(f'missing: {need}')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         bad.append('the kernel halted or dumped a fault')
-    if served != SERVED:
+    # Order-free: a cancelled stream is logged when the server's next write fails.
+    got, want = sorted(served), sorted(SERVED)
+    if len(got) != len(want) or any(s[0] != m or not s[1].startswith(o) for s, (m, o) in zip(got, want)):
         bad.append(f'server log: {served}')
     return bad
 
@@ -118,8 +135,11 @@ def main():
     install(base)
     net = https.QEMU.format(legacy='on')
     env = {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}
-    args = ' '.join(f'{case} {srv.ports[mode]}' for case, mode in CASES)
-    img = https.image([(f'Model.ELF {args}', None)], 'Model.ELF')
+    with socket.socket() as s:  # a loopback port that nothing listens on
+        s.bind(('127.0.0.1', 0))
+        free = s.getsockname()[1]
+    args = ' '.join(f'{case} {srv.ports[mode] if mode else free}' for case, mode in CASES)
+    img = https.image([(f'Model.ELF {args}', None), ('Model.ELF nokey', None)], 'Model.ELF')
     log = boot(env, net + DRIVE, timeout=300, image=img, boot_profile=b'modern', ready=('modern', 1))
     with open(os.path.join(OUT, 'serial.log'), 'w', newline='\n') as f:
         f.write(log)
