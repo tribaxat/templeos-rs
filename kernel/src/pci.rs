@@ -238,6 +238,22 @@ impl Device {
         }
     }
 
+    /// Read-only copy of the whole conventional configuration space, for a driver
+    /// that walks its capability list (virtio-net). One lock hold, no callbacks.
+    pub fn config(&self) -> Result<[u8; 256], Error> {
+        with_config(|cfg| {
+            let mut bytes = [0; 256];
+            for (i, word) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let selector = self
+                    .bdf
+                    .config_address(i as u16 * 4)
+                    .map_err(Error::Config)?;
+                word.copy_from_slice(&cfg.read(selector).to_le_bytes());
+            }
+            Ok(bytes)
+        })
+    }
+
     fn identity(&self) -> u32 {
         u32::from(self.header.vendor) | (u32::from(self.header.device) << 16)
     }
