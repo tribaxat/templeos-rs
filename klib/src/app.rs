@@ -13,14 +13,17 @@ fn plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')
 }
 
-/// Checks a name the file service is given: 1 to 37 bytes of `A-Z a-z 0-9 _ . -`, not starting
-/// with a dot and not ending in `.Z` in either case. One name, no directory: no separator,
-/// drive, `..`, wildcard or `~` can reach a file outside the service's directory, and no name
-/// selects the `.Z` compression of `klib::dsk`. `E_INVAL` otherwise.
+/// Checks a name the file service is given: 1 to 37 bytes of `A-Z a-z 0-9 _ . -` and space,
+/// not starting with a dot or a space, not ending in a space (`DirNameAbs` strips both) and
+/// not ending in `.Z` in either case. One name, no directory: no separator, drive, `..`,
+/// wildcard or `~` can reach a file outside the service's directory, and no name selects the
+/// `.Z` compression of `klib::dsk`. `E_INVAL` otherwise.
 pub fn name(n: &[u8]) -> Result<(), i64> {
     let ok = (1..=NAME_MAX).contains(&n.len())
         && n[0] != b'.'
-        && n.iter().all(|&c| plain(c))
+        && n[0] != b' '
+        && n[n.len() - 1] != b' '
+        && n.iter().all(|&c| plain(c) || c == b' ')
         && !(n.len() >= 2 && n[n.len() - 2..].eq_ignore_ascii_case(b".z"));
     if ok { Ok(()) } else { Err(E_INVAL) }
 }
@@ -195,6 +198,8 @@ mod tests {
             b"Z",
             b"a.Zz",
             b"A.z.TXT",
+            b"a b",
+            b"with space.txt",
         ] {
             assert_eq!(name(good), Ok(()), "{good:?}");
         }
@@ -208,7 +213,10 @@ mod tests {
             b"../a",
             b"C:a",
             b"/a",
-            b"a b",
+            b" a",
+            b"a ",
+            b" ",
+            b"a	b",
             b"a*",
             b"a?",
             b"~",

@@ -1,0 +1,380 @@
+//! The AD10 session (#46), image 0 of `test_ad10_files.py`'s `/Modern/Run.TXT`, with the
+//! arguments `<files size> <files crc> <tool size> <tool crc>` of images 2
+//! (`tools/apps/files.rs`) and 3 (`tools/fixtures/ad9/tool.rs`). It installs the file commands
+//! under their names and the AD9 tool as `args` and `cat`, makes the tree below, checks the
+//! refusals of calls 32 and 33, starts the shell (image 1) and types `SCRIPT` into it a line
+//! per prompt. Every line it sends and every line the shell writes is logged as
+//! `[NN] line|out|err <text>`, NN the number of the line last sent, except that a counted
+//! line logs `[NN] count <lines of standard output>`; the test compares the log with its
+//! expectations. Ends with `shell exit <status>`.
+//!
+//! The tree: `/w` holds `a.txt`, `b.bin` and `with space.txt`; `/sub` holds `c.txt` and
+//! `d.txt`; `/empty` is empty; `/t0` to `/t7` hold 50 files `f00` to `f49` of 4,000 bytes each.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../sdk/tos.rs"]
+mod tos;
+use alloc::format;
+use alloc::vec::Vec;
+use tos::*;
+
+const SHELL: u64 = 1;
+const FILES: u64 = 2;
+const TOOL: u64 = 3;
+const COMMANDS: [&[u8]; 7] = [b"pwd", b"ls", b"find", b"cp", b"mv", b"rm", b"mkdir"];
+const TREES: usize = 8;
+const PER: usize = 50;
+
+/// What the session does after sending a line.
+#[derive(PartialEq)]
+enum Then {
+    Nothing,
+    /// Logs the number of output lines instead of the lines.
+    Count,
+    /// Sends the cancel byte at once, so it waits for the shell before the command runs.
+    CancelNow,
+    /// Sends the cancel byte once the project `c0` holds a file: the copy is under way.
+    CancelCopy,
+}
+use Then::*;
+
+const SCRIPT: &[(&[u8], Then)] = &[
+    (b"pwd", Nothing),
+    (b"cd w", Nothing),
+    (b"pwd", Nothing),
+    (b"ls", Nothing),
+    (b"ls ../empty", Nothing),
+    (b"ls missing a.txt", Nothing),
+    (b"args $?", Nothing),
+    (b"ls -ld \"with space.txt\" ../empty", Nothing),
+    (b"ls ../sub a.txt ../empty", Nothing),
+    (b"ls -l b.bin", Nothing),
+    (b"find ../sub", Nothing),
+    (b"find /w -name '*?t'", Nothing),
+    (b"find ../empty", Nothing),
+    (b"find missing .", Nothing),
+    (b"find /t3 -type f -name 'f1?'", Count),
+    (b"find / -type f -name 'f*'", Count),
+    (b"find / -maxdepth 1 -type d", Nothing),
+    (b"find . -name 'a\\.tx?' -type f", Nothing),
+    (b"cp a.txt new.txt", Nothing),
+    (b"cat <new.txt", Nothing),
+    (b"cp b.bin ../sub", Nothing),
+    (b"ls ../sub", Nothing),
+    (b"cp a.txt ./a.txt", Nothing),
+    (b"cp ../sub dst", Nothing),
+    (b"cp -r ../sub /copy", Nothing),
+    (b"ls /copy", Nothing),
+    (b"cp -r ../sub ..", Nothing),
+    (b"cp -r ../sub .", Nothing),
+    (b"cp a.txt ../sub/c.txt", Nothing),
+    (b"cp -n b.bin ../sub/c.txt", Nothing),
+    (b"cat <../sub/c.txt", Nothing),
+    (b"cp a.txt b.bin new.txt", Nothing),
+    (b"mv \"with space.txt\" \"two words.txt\"", Nothing),
+    (b"ls", Nothing),
+    (b"mv new.txt ../empty", Nothing),
+    (b"ls ../empty", Nothing),
+    (b"mv ../copy ../renamed", Nothing),
+    (b"ls ../renamed", Nothing),
+    (b"mv ../renamed ../renamed", Nothing),
+    (b"mv ../sub ../empty", Nothing),
+    (b"mv \"two words.txt\" ../sub/b.bin", Nothing),
+    (b"cat <../sub/b.bin", Nothing),
+    (b"rm ../empty", Nothing),
+    (b"rm -r ../empty ../renamed", Nothing),
+    (b"ls ../empty", Nothing),
+    (b"rm missing", Nothing),
+    (b"rm -f missing new.txt b.bin", Nothing),
+    (b"ls", Nothing),
+    (b"rm -r / .. /w ./", Nothing),
+    (b"mkdir ../sub", Nothing),
+    (b"mkdir -p ../sub ../made", Nothing),
+    (b"ls -d ../made", Nothing),
+    (b"mkdir inner", Nothing),
+    (b"mkdir ../nope/inner", Nothing),
+    (
+        b"mkdir \"../bad*name\" ../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        Nothing,
+    ),
+    (b"mkdir ../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Nothing),
+    (b"ls -x", Nothing),
+    (b"args $?", Nothing),
+    (b"cp a.txt /p/q/r", Nothing),
+    (b"ls /w/a/b", Nothing),
+    (b"rm -r /x/y/z", Nothing),
+    (b"args $?", Nothing),
+    (b"rm -r /t1", CancelNow),
+    (b"args $?", Nothing),
+    (b"find /t1 -type f", Count),
+    (b"cp -r /t0 /c0", CancelCopy),
+    (b"args $?", Nothing),
+    (b"pwd extra", Nothing),
+    (b"args $?", Nothing),
+];
+
+fn log(step: usize, kind: &str, text: &[u8]) {
+    let head = format!("[{step:02}] {kind} ");
+    debug(&[head.as_bytes(), text].concat());
+}
+
+/// Replaces the file `name` with `bytes`.
+fn put(name: &[u8], bytes: &[u8]) -> bool {
+    match open(name, OPEN_WRITE) {
+        Ok(h) => write(h, bytes) == bytes.len() as i64 && close(h) == 0,
+        Err(_) => false,
+    }
+}
+
+/// The whole file `name`, None when it cannot be read.
+fn get(name: &[u8]) -> Option<Vec<u8>> {
+    let h = open(name, OPEN_READ).ok()?;
+    let mut data = alloc::vec![0u8; FILE_MAX];
+    let n = read(h, &mut data);
+    close(h);
+    data.truncate(usize::try_from(n).ok()?);
+    Some(data)
+}
+
+/// The content of file `i` of a large tree: 4,000 bytes that name it.
+fn content(i: usize) -> Vec<u8> {
+    format!("f{i:02} ").into_bytes().repeat(1000)
+}
+
+/// Installs image `index` as `name` from the project `Pkg`.
+fn install(name: &[u8], index: u64, size: &[u8], crc: &[u8]) -> bool {
+    let m = [
+        b"name=",
+        name,
+        b"\nabi=1\nversion=1\nsize=",
+        size,
+        b"\ncrc=",
+        crc,
+        b"\n",
+    ]
+    .concat();
+    put(b"Pkg/App.TXT", &m) && app_install(b"Pkg", index) == 0
+}
+
+/// The shell's streams: lines in progress, and whether each is still open.
+struct Shell {
+    out: Vec<u8>,
+    err: Vec<u8>,
+    open: [bool; 2],
+    h: [u64; 4],
+    /// Output lines counted instead of logged.
+    count: Option<usize>,
+}
+
+impl Shell {
+    /// Reads the shell's output until a prompt (true) or until both streams end (false),
+    /// logging each line.
+    fn read(&mut self, step: usize) -> bool {
+        let mut buf = [0u8; CHUNK];
+        while self.open[0] || self.open[1] {
+            // Standard error first: the shell writes a diagnostic before its next prompt.
+            let hs: Vec<u64> = [1, 0]
+                .into_iter()
+                .filter(|&i| self.open[i])
+                .map(|i| self.h[2 + i])
+                .collect();
+            let i = wait_any(&hs);
+            if i < 0 {
+                return false;
+            }
+            let s = if hs[i as usize] == self.h[2] { 0 } else { 1 };
+            let n = recv(self.h[2 + s], &mut buf);
+            if n < 0 {
+                self.open[s] = false;
+                continue;
+            }
+            let m = &buf[..n as usize];
+            if s == 0 && m == b"$ " {
+                self.flush(step);
+                return true;
+            }
+            let (acc, kind) = if s == 0 {
+                (&mut self.out, "out")
+            } else {
+                (&mut self.err, "err")
+            };
+            acc.extend_from_slice(m);
+            while let Some(p) = acc.iter().position(|&c| c == b'\n') {
+                let line: Vec<u8> = acc.drain(..=p).collect();
+                match (&mut self.count, s) {
+                    (Some(n), 0) => *n += 1,
+                    _ => log(step, kind, &line[..p]),
+                }
+            }
+        }
+        self.flush(step);
+        false
+    }
+
+    /// Logs what is left of a line without its newline, and a count.
+    fn flush(&mut self, step: usize) {
+        for (acc, kind) in [(&mut self.out, "out"), (&mut self.err, "err")] {
+            if !acc.is_empty() {
+                log(step, kind, acc);
+                acc.clear();
+            }
+        }
+        if let Some(n) = self.count.take() {
+            log(step, "count", format!("{n}").as_bytes());
+        }
+    }
+}
+
+/// User memory nothing maps.
+const UNMAPPED: u64 = 0x0000_0090_0000_0000;
+
+/// The refusals of calls 32 and 33 on the scratch project `k`, which is gone afterwards:
+/// logged as `ad10 calls ok` or the first that differs.
+fn calls() {
+    let ok = project_create(b"k") == 0 && put(b"k/f", b"1") && put(b"g", b"2");
+    let got = [
+        sc(32, UNMAPPED, 4, 0, 0),
+        remove(b"nope"),
+        remove(b"k/nope"),
+        remove(b"../x"),
+        remove(b"a/b/c"),
+        remove(b"k"),
+        sc(33, b"g".as_ptr() as u64, 1, UNMAPPED, 1),
+        rename(b"nope", b"x"),
+        rename(b"g", b"nope/g"),
+        rename(b"g", b"k"),
+        rename(b"k", b"g"),
+        rename(b"k", b"w/k"),
+        rename(b"g", b".g"),
+        rename(b"g", b"k/f"),
+        rename(b"k/f", b"k/f"),
+        rename(b"k/f", b"k/two words"),
+        rename(b"k/two words", b"k2"),
+        rename(b"k2", b"k/f"),
+        (get(b"k/f") != Some(b"2".to_vec())) as i64,
+        remove(b"k/f"),
+        remove(b"k"),
+        remove(b"k"),
+    ];
+    let want = [
+        E_FAULT, E_NOENT, E_NOENT, E_INVAL, E_INVAL, E_EXIST, E_FAULT, E_NOENT, E_NOENT, E_EXIST,
+        E_EXIST, E_INVAL, E_INVAL, 0, 0, 0, 0, 0, 0, 0, 0, E_NOENT,
+    ];
+    // `g` replaced `k/f`, which became `k/two words`, then `k2` in the service's directory
+    // and `k/f` again, holding `g`'s byte; then everything is removed.
+    let ok = ok && get(b"g").is_none() && get(b"k/f").is_none();
+    match (0..want.len()).find(|&i| got[i] != want[i]) {
+        None if ok => debug(b"ad10 calls ok"),
+        None => debug(b"ad10 calls bad: contents"),
+        Some(i) => debug(format!("ad10 calls bad {i}: {} not {}", got[i], want[i]).as_bytes()),
+    };
+}
+
+/// After the cancelled `cp -r /t0 /c0`: `c0` holds some but not all of `t0`'s files, each
+/// whole. Logged as `ad10 partial ok <n>` or `ad10 partial bad`.
+fn partial() {
+    let mut buf = alloc::vec![0u8; 64 << 10];
+    let n = dir_list(b"c0", &mut buf);
+    let names: Vec<&[u8]> = buf[..n.max(0) as usize]
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .collect();
+    let whole = names.iter().all(|e| {
+        let i: usize = core::str::from_utf8(&e[2..])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(PER);
+        e[0] == b'f' && i < PER && get(&[b"c0/", &e[1..]].concat()) == Some(content(i))
+    });
+    if n > 0 && whole && names.len() < PER {
+        debug(format!("ad10 partial ok {}", names.len()).as_bytes());
+    } else {
+        debug(format!("ad10 partial bad: {} entries", names.len()).as_bytes());
+    }
+}
+
+fn main() -> u32 {
+    let a: Vec<&[u8]> = args().collect();
+    if a.len() < 4 {
+        debug(b"ad10: needs <files size> <files crc> <tool size> <tool crc>");
+        return 1;
+    }
+    let mut ok = project_create(b"Pkg") == 0;
+    for name in COMMANDS {
+        ok &= install(name, FILES, a[0], a[1]);
+    }
+    ok &= install(b"args", TOOL, a[2], a[3]) && install(b"cat", TOOL, a[2], a[3]);
+    ok &= remove(b"Pkg/App.TXT") == 0 && remove(b"Pkg") == 0;
+    for p in [&b"w"[..], b"sub", b"empty"] {
+        ok &= project_create(p) == 0;
+    }
+    ok &= put(b"w/a.txt", b"alpha\n")
+        && put(b"w/b.bin", b"\x00\xff\n")
+        && put(b"w/with space.txt", b"x\n")
+        && put(b"sub/c.txt", b"c\n")
+        && put(b"sub/d.txt", b"d\n");
+    for t in 0..TREES {
+        let p = format!("t{t}");
+        ok &= project_create(p.as_bytes()) == 0;
+        for i in 0..PER {
+            ok &= put(format!("{p}/f{i:02}").as_bytes(), &content(i));
+        }
+    }
+    debug(if ok {
+        b"ad10 setup ok"
+    } else {
+        b"ad10 setup failed"
+    });
+    calls();
+    let mut h = [0u64; 4];
+    if !ok || spawn(SHELL, SPAWN_STDERR, &mut h) != 0 {
+        return 1;
+    }
+    let mut sh = Shell {
+        out: Vec::new(),
+        err: Vec::new(),
+        open: [true, true],
+        h,
+        count: None,
+    };
+    for (i, (line, then)) in SCRIPT.iter().enumerate() {
+        let step = i + 1;
+        if !sh.read(step - 1) {
+            debug(b"ad10: the shell ended early");
+            break;
+        }
+        if step > 1 && SCRIPT[i - 1].1 == CancelCopy {
+            partial();
+        }
+        log(step, "line", line);
+        if *then == Count {
+            sh.count = Some(0);
+        }
+        send(h[1], line);
+        match then {
+            CancelNow => {
+                send(h[1], &[3]);
+            }
+            CancelCopy => {
+                let mut buf = [0u8; 256];
+                // The copy makes `c0`, then writes its files one by one, a transaction each.
+                while dir_list(b"c0", &mut buf) <= 0 {
+                    yield_now();
+                }
+                send(h[1], &[3]);
+            }
+            _ => {}
+        }
+    }
+    close(h[1]);
+    let n = SCRIPT.len();
+    while sh.read(n) {}
+    let status = wait(h[0]);
+    close(h[0]);
+    close(h[2]);
+    close(h[3]);
+    debug(format!("shell exit {status}").as_bytes());
+    0
+}

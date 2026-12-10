@@ -691,6 +691,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         CLIP_GET => window::clip_get(a[0], a[1]),
         SHELL_TAKE => window::shell_take(a[0], a[1]),
         SHELL_NOTICE => window::shell_notice(a[0], a[1]),
+        FILE_REMOVE => workspace::file_remove(a[0], a[1]),
+        FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
         _ => Err(E_NOSYS),
     };
     f.rax = r.unwrap_or_else(|e| e) as u64;

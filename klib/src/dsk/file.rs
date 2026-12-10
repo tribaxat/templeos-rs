@@ -637,6 +637,20 @@ pub unsafe fn del(
     }
 }
 
+/// Not in the original, whose `Move` copies and deletes (`Adam/ABlkDev/ADskA.HC:94`): gives
+/// the file or directory `filename` the name `new_name` in its own directory, in place, so
+/// its blocks and a directory's entries stay where they are and one directory block is
+/// written (AD10). False when there is no such entry, or `new_name` is invalid or taken.
+pub unsafe fn rename(cx: &Ctx, filename: &[u8], new_name: &[u8]) -> Result<bool, Throw> {
+    // SAFETY: see the parent module.
+    unsafe {
+        let dirc = dir_context_new(cx, filename, false, false, false)?;
+        with_dir(cx, dirc, |dirc, cur_dir, mask| {
+            red_sea_rename(cx, (*dirc).dv, cur_dir, mask, new_name)
+        })
+    }
+}
+
 /// `CopySingleZ` (DskCopy.HC:1): copies a file by reading and writing it whole, so that
 /// it is compressed or expanded as the new name asks.
 unsafe fn copy_single_z(cx: &Ctx, f1: &[u8], f2: &[u8]) -> Result<bool, Throw> {

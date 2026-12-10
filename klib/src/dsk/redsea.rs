@@ -705,6 +705,40 @@ pub unsafe fn red_sea_files_del(
     Ok(res)
 }
 
+/// Not in the original: renames the entry `old` of `cur_dir` to `new` in place (`rename`).
+/// False when `old` is missing or `new` is invalid or names an entry already.
+pub unsafe fn red_sea_rename(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir: &[u8],
+    old: &[u8],
+    new: &[u8],
+) -> Result<bool, Throw> {
+    let (Some(new), Some(_), false) = (
+        cfile_name(new),
+        cfile_name(old),
+        matches!(new, b"." | b".."),
+    ) else {
+        return Ok(false);
+    };
+    // SAFETY: the block written is a whole block of the buffer.
+    unsafe {
+        let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
+        let mut buf = dir_read_dot(cx, dv, cur_dir_clus)?;
+        let live = |e: &[u8]| ent_attr(e) & RS_ATTR_DELETED == 0;
+        if entries(&buf).any(|e| live(e) && ent_name(e) == name_of(&new)) {
+            return Ok(false);
+        }
+        let Some(i) = entries(&buf).position(|e| live(e) && e[NAME] != b'.' && ent_name(e) == old)
+        else {
+            return Ok(false);
+        };
+        buf[i * CDIR + NAME..i * CDIR + NAME + new.len()].copy_from_slice(&new);
+        dir_write(cx, dv, &buf, cur_dir_clus, i)?;
+    }
+    Ok(true)
+}
+
 /// `RedSeaFileWrite` (FileSysRedSea.HC:509): replaces the file `name` in `cur_dir` by
 /// `buf`; returns its first block, -1 for an empty file, 0 for an invalid name. The
 /// original writes whole blocks from the caller's buffer; here the rest of the last
