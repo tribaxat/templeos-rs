@@ -61,6 +61,7 @@ No exported HolyC ABI, generated bindings or reference sources change.
 | Rust panic handler | `diagnostic/error/kernel.panic` | Fixed bounded message alongside the existing full legacy panic text. |
 | Boot-profile choice, modern or refused (I54) | `diagnostic/error/profile.modern`, `diagnostic/error/profile.invalid` | The modern profile could not start its supervisor (no `/Modern/Run.TXT`, a release build, a bad image), or `Profile.TXT` was refused. Emitted before the halt's `termination.halt`. |
 | Modern profile (#38, #39) | `diagnostic/error/profile.cpu`; `diagnostic/info/proc.start` and `proc.end` with the process number; `diagnostic/error/proc.deadlock` | A missing CPU feature halted the modern profile; a modern process started or ended (exit, fault or cancellation), with its terminal record in the log line before `proc.end`; every process left is blocked. See `docs/AD6-Process-Contract.md`. |
+| Modern application diagnostic (#41) | `diagnostic`, `info`/`warning`/`error`, `app.source`, `proc <pid> <path>:<line>:<column>: <text>` | An application's own claim through `diagnose`, validated and bounded to 64 a process plus one error; never evidence of how it ended. See `docs/AD7-Services.md`. |
 | `qemu_exit` / HolyC `Reboot` | `diagnostic/info/termination.halt` or `termination.reboot` | Intent only, not proof that QEMU exited or reset succeeded. Host termination can have no guest event. |
 
 Bundle names keep their existing source identity; result tokens must satisfy the 64-byte wire

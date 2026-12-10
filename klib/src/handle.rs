@@ -16,12 +16,16 @@ pub const TAGS: u32 = 1 << 26;
 pub enum Kind {
     Process,
     Channel,
+    /// An open file of the AD7 file service; read or write is a right.
+    File,
 }
 
 pub const SEND: u8 = 1;
 pub const RECV: u8 = 2;
 pub const WAIT: u8 = 4;
 pub const CANCEL: u8 = 8;
+pub const READ: u8 = 16;
+pub const WRITE: u8 = 32;
 
 /// What a slot holds: the class, the rights and the kernel's index of the object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

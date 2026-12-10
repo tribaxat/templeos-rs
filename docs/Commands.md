@@ -93,6 +93,12 @@ py -I tools/scripts/test_ad6_sched.py
 # equal counts around the refusals and at the start and the end, the arguments and exit status 42, the map_anon
 # refusal at the 16 MiB bound, and no halt (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad7_loader.py
+# AD7 application services (#41, docs/AD7-Services.md): installs onto target/ad7svc/disk.img with a
+# KERNEL_NVME=qemu compatibility boot, then boots the modern profile with that disk on QEMU NVMe: standard
+# streams, exit status 7, a file round trip through the journal of drive C, source-linked diagnostics, a
+# crash of one of two applications, equal counts, and a host read of the disk (about 2 minutes). Exit 2 means
+# not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+py -I tools/scripts/test_ad7_services.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

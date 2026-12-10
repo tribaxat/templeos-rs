@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
 use klib::sys::*;
-use klib::{elf, uaccess};
+use klib::{app, dsk, elf, uaccess};
 
 /// Processes, ended ones included until their record is freed.
 const MAX_PROCS: usize = 32;
@@ -38,6 +38,20 @@ const MAX_IMAGES: usize = 16;
 const LOAD_STACK: usize = 0x1_0000;
 /// Timer ticks of 1 ms a process runs before the next runnable one gets the CPU.
 const SLICE: u32 = 10;
+/// The file service's directory on drive C (AD7): every name lies directly in it.
+const FILES_DIR: &[u8] = b"C:/Modern/Files/";
+/// Files open at once, all processes together: with `FILE_MAX`, 1 MiB of kernel heap.
+const FILES: usize = 16;
+/// Diagnostics one process may report: the host's AD2 decoder keeps 4,096 events a run.
+const DIAGS: u32 = 64;
+
+/// An open file of the service: its path on drive C, its content and the read position. A
+/// file opened to write reaches the disk only when its handle is closed (`handle_close`).
+struct File {
+    path: Vec<u8>,
+    data: Vec<u8>,
+    pos: usize,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Wait {
@@ -68,6 +82,8 @@ struct Proc {
     refs: u32,
     /// Its `map_anon` regions as (address, pages), in address order.
     anon: Vec<(u64, u64)>,
+    /// Diagnostics it reported.
+    diags: u32,
 }
 
 /// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
@@ -80,6 +96,7 @@ struct Img {
 struct Kernel {
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
+    files: [Option<File>; FILES],
     next_pid: u32,
     images: Vec<Img>,
     current: usize,
@@ -218,6 +235,13 @@ fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
 /// entry, starts the supervisor and schedules. No HolyC runs.
 pub fn run(mut boot: boot::BootInfo) -> ! {
     check_cpu();
+    // A `KERNEL_NVME=qemu` build mounts QEMU's NVMe disk as drive C, the file service's store
+    // (AD7); its DMA pages leave the memory map before the frame pool and the heap take theirs.
+    if crate::nvme::INSTALL
+        && let Err(e) = crate::dma::init(&mut boot)
+    {
+        refuse("profile.modern", e);
+    }
     let top = vm::init(&mut boot).unwrap_or_else(|e| refuse("profile.modern", e));
     let (lo, hi) = crate::mem::image();
     log!("modern: page tables active, SMEP and SMAP on; kernel image {lo:#x}..{hi:#x}");
@@ -232,6 +256,12 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         Some(Ok(())) => {}
         _ => refuse("profile.modern", "no RAM disk"),
     }
+    if crate::nvme::INSTALL {
+        // Polled with HPET deadlines, so interrupts may stay off; the journal of drive C is
+        // replayed before it is mounted (I59). Without a disk the file service answers `E_IO`.
+        crate::nvme::attach(&boot);
+        crate::nvme::start();
+    }
     let images = images();
     ring3::init();
     // SAFETY: no process exists yet; this is the only write.
@@ -239,6 +269,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         (&raw mut K).write(Some(Kernel {
             procs: Default::default(),
             chans: Chans::default(),
+            files: Default::default(),
             next_pid: 1,
             images,
             current: 0,
@@ -265,8 +296,9 @@ fn log_counts(when: &str) {
     let k = state();
     let handles: usize = k.procs.iter().flatten().map(|p| p.handles.held()).sum();
     let (chans, queued) = k.chans.counts();
+    let files = k.files.iter().flatten().count();
     log!(
-        "modern counts {when}: free frames {} heap {} handles {handles} channels {chans} queued {queued}",
+        "modern counts {when}: free frames {} heap {} files {files} handles {handles} channels {chans} queued {queued}",
         vm::free_frames(),
         crate::mem::heap_used()
     );
@@ -353,6 +385,7 @@ fn new_proc(
         code: 0,
         refs: 0,
         anon: Vec::new(),
+        diags: 0,
     }))
 }
 
@@ -489,6 +522,8 @@ fn release(k: &mut Kernel, e: Entry) {
                 }
             }
         }
+        // A file not closed by its owner: what was written is discarded, the disk unchanged.
+        Kind::File => k.files[e.obj as usize] = None,
     }
 }
 
@@ -577,9 +612,13 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         CHANNEL_RECV => channel_recv(a[0], a[1], a[2]),
         PROCESS_WAIT => process_wait(a[0]),
         PROCESS_CANCEL => process_cancel(a[0]),
-        PROCESS_SPAWN => process_spawn(a[0], a[1]),
+        PROCESS_SPAWN => process_spawn(a[0], a[1], a[2]),
         MAP_ANON => map_anon(a[0]),
         UNMAP => unmap(a[0], a[1]),
+        FILE_OPEN => file_open(a[0], a[1], a[2], a[3]),
+        FILE_READ => file_read(a[0], a[1], a[2]),
+        FILE_WRITE => file_write(a[0], a[1], a[2]),
+        DIAGNOSE => diagnose(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
     f.rax = r.unwrap_or_else(|e| e) as u64;
@@ -650,10 +689,172 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     Ok(n as i64)
 }
 
+/// Closes a handle. Closing a file opened to write replaces the file on drive C with what was
+/// written, as one journal transaction; `E_IO` when that fails (the handle is closed anyway).
 fn handle_close(h: u64) -> Result<i64, i64> {
     let k = state();
     let e = cur(k).handles.close(h)?;
+    if e.kind == Kind::File && e.rights & handle::WRITE != 0 {
+        let Some(f) = k.files[e.obj as usize].take() else {
+            return Ok(0); // a held handle keeps its file; never here
+        };
+        disk(|cx| {
+            // SAFETY: `disk`'s context; the slice is kernel memory.
+            match unsafe { dsk::file_write(cx, &f.path, &f.data, 0, 0) }? {
+                0 => Err(dsk::Throw::File), // the write failed; -1 is an empty file
+                _ => Ok(()),
+            }
+        })?;
+        return Ok(0);
+    }
     release(k, e);
+    Ok(0)
+}
+
+/// Runs a `klib::dsk` operation for the file service under the disk lock, in Adam's context
+/// (no task is current in the modern profile), and commits what it wrote to a journaled drive
+/// as one transaction (I59). A failed operation commits nothing: what it wrote is discarded
+/// and the drive becomes read-only for the boot (`journal::abandon`), so the file stays as it
+/// was. `E_IO` on any failure.
+fn disk<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64> {
+    let cx = crate::ramdisk::cx_for(crate::task::adam());
+    crate::api::dsk::locked(|| match f(&cx) {
+        Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
+        Err(_) => {
+            crate::journal::abandon();
+            Err(E_IO)
+        }
+    })
+}
+
+/// Opens the file `name` (`len` bytes) of the service's directory to read (`OPEN_READ`, the
+/// whole file is read now) or to write (`OPEN_WRITE`, an empty content) and writes the handle
+/// to `out`. Every check comes before anything is made.
+fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
+    let write = match mode {
+        OPEN_READ => false,
+        OPEN_WRITE => true,
+        _ => return Err(E_INVAL),
+    };
+    if len > app::NAME_MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; app::NAME_MAX];
+    let name = &mut buf[..len as usize];
+    copy_in(ptr, name)?;
+    app::name(name)?;
+    let k = state();
+    writable(k, out, 8)?;
+    let slot = k.files.iter().position(Option::is_none).ok_or(E_LIMIT)?;
+    if cur(k).handles.free() == 0 {
+        return Err(E_LIMIT);
+    }
+    let path = [FILES_DIR, name].concat();
+    let data = if write { Vec::new() } else { read_file(&path)? };
+    let rights = if write { handle::WRITE } else { handle::READ };
+    let e = Entry {
+        kind: Kind::File,
+        rights,
+        obj: slot as u32,
+    };
+    let h = cur(k).handles.insert(e)?; // a slot is free
+    k.files[slot] = Some(File { path, data, pos: 0 });
+    copy_out(out, &h.to_le_bytes())?;
+    Ok(0)
+}
+
+/// The whole file at `path` on drive C: exactly that name, no `.Z` twin and no directory
+/// above (`file_read_exact`), at most `FILE_MAX` bytes, refused by its directory entry before
+/// anything is allocated, and not compressed.
+fn read_file(path: &[u8]) -> Result<Vec<u8>, i64> {
+    let (p, size, attr) = disk(|cx| {
+        // SAFETY: `disk`'s context, with drive C mounted at boot or absent, which `klib::dsk`
+        // refuses.
+        unsafe { dsk::file_read_exact(cx, path, FILE_MAX as i64) }
+    })?;
+    if p.is_null() {
+        return Err(if size > FILE_MAX as i64 {
+            E_LIMIT
+        } else {
+            E_NOENT
+        });
+    }
+    let mut data = Vec::new();
+    let plain = attr & klib::hc::RS_ATTR_COMPRESSED == 0;
+    let fits = (0..=FILE_MAX as i64).contains(&size);
+    let r = if !plain || !fits || data.try_reserve_exact(size as usize).is_err() {
+        Err(E_LIMIT)
+    } else {
+        // SAFETY: the allocation holds `size` bytes.
+        data.extend_from_slice(unsafe { core::slice::from_raw_parts(p, size as usize) });
+        Ok(data)
+    };
+    crate::mem::free(p);
+    r
+}
+
+/// Copies up to `cap` bytes from the read position of the file `h` names to `ptr`; 0 at the end.
+fn file_read(h: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
+    let k = state();
+    let f = cur(k).handles.get(h, Kind::File, handle::READ)?.obj as usize;
+    uaccess::check(ptr, cap)?;
+    let Some(file) = k.files[f].as_ref() else {
+        return Err(E_BADHANDLE); // a held handle keeps its file; never here
+    };
+    let n = (file.data.len() - file.pos).min(usize::try_from(cap).unwrap_or(usize::MAX));
+    writable(k, ptr, n as u64)?;
+    let Some(file) = k.files[f].as_mut() else {
+        return Err(E_BADHANDLE);
+    };
+    copy_out(ptr, &file.data[file.pos..file.pos + n])?;
+    file.pos += n;
+    Ok(n as i64)
+}
+
+/// Appends `len` bytes at `ptr` to the file `h` names; `E_LIMIT`, appending nothing, past
+/// `FILE_MAX` bytes.
+fn file_write(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
+    let k = state();
+    let f = cur(k).handles.get(h, Kind::File, handle::WRITE)?.obj as usize;
+    uaccess::check(ptr, len)?;
+    let Some(file) = k.files[f].as_mut() else {
+        return Err(E_BADHANDLE);
+    };
+    let old = file.data.len();
+    if len > (FILE_MAX - old) as u64 {
+        return Err(E_LIMIT);
+    }
+    file.data
+        .try_reserve_exact(len as usize)
+        .map_err(|_| E_LIMIT)?;
+    file.data.resize(old + len as usize, 0);
+    if let Err(e) = copy_in(ptr, &mut file.data[old..]) {
+        file.data.truncate(old);
+        return Err(e);
+    }
+    Ok(len as i64)
+}
+
+/// Reports a diagnostic record (`klib::app::diag`) as the AD2 event `diagnostic <level>
+/// app.source "proc <pid> <file>:<line>:<column>: <text>"` and the same log line.
+fn diagnose(ptr: u64, len: u64) -> Result<i64, i64> {
+    const MAX: usize = app::DIAG_HEADER + app::DIAG_FILE_MAX + app::DIAG_TEXT_MAX;
+    if len > MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; MAX];
+    let rec = &mut buf[..len as usize];
+    copy_in(ptr, rec)?;
+    let d = app::diag(rec)?;
+    let p = cur(state());
+    // One slot past the bound is kept for an error, so a panic's report still arrives.
+    if p.diags >= DIAGS + u32::from(d.level == "error") {
+        return Err(E_LIMIT);
+    }
+    p.diags += 1;
+    let msg = d.message(p.pid);
+    log!("{msg}");
+    serial::event("diagnostic", &[d.level, "app.source", &msg]);
     Ok(0)
 }
 
@@ -845,7 +1046,15 @@ fn unmap(addr: u64, len: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-fn process_spawn(index: u64, out: u64) -> Result<i64, i64> {
+/// Closes both ends of channels `process_spawn` made.
+fn close_chans(k: &mut Kernel, chans: &[u32]) {
+    for &c in chans {
+        k.chans.close(c, true);
+        k.chans.close(c, false);
+    }
+}
+
+fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
     let k = state();
     if k.current != 0 || cur(k).pid != 1 {
         return Err(E_RIGHTS);
@@ -854,8 +1063,11 @@ fn process_spawn(index: u64, out: u64) -> Result<i64, i64> {
         .ok()
         .filter(|&i| i > 0 && i < k.images.len());
     let index = index.ok_or(E_INVAL)?;
-    writable(k, out, 24)?;
-    if cur(k).handles.free() < 3 {
+    // Exactly `SPAWN_STDERR` adds a third channel for the child's standard error (AD7); any
+    // other value is AD6's spawn, since callers before #41 left `rdx` unset.
+    let n = if flags == SPAWN_STDERR { 3 } else { 2 };
+    writable(k, out, 8 * (n as u64 + 1))?;
+    if cur(k).handles.free() < n + 1 {
         return Err(E_LIMIT);
     }
     let slot = k.procs.iter().position(Option::is_none).ok_or(E_LIMIT)?;
@@ -863,38 +1075,40 @@ fn process_spawn(index: u64, out: u64) -> Result<i64, i64> {
     if k.next_pid >= handle::TAGS {
         return Err(E_LIMIT);
     }
-    // Parent to child, then child to parent; both count against the child.
+    // Parent to child, child to parent, then standard error; all count against the child.
     let child_pid = k.next_pid;
-    let down = k.chans.create(child_pid)?;
-    let up = match k.chans.create(child_pid) {
-        Ok(c) => c,
-        Err(e) => {
-            k.chans.close(down, true);
-            k.chans.close(down, false);
-            return Err(e);
+    let mut chans = [0u32; 3];
+    for i in 0..n {
+        match k.chans.create(child_pid) {
+            Ok(c) => chans[i] = c,
+            Err(e) => {
+                close_chans(k, &chans[..i]);
+                return Err(e);
+            }
         }
-    };
-    let undo = |k: &mut Kernel| {
-        for c in [down, up] {
-            k.chans.close(c, true);
-            k.chans.close(c, false);
-        }
-    };
+    }
+    let [down, up, err] = chans;
     // A fresh table has 64 free slots.
     let Some(mut child_handles) = Table::new(child_pid) else {
-        undo(k);
+        close_chans(k, &chans[..n]);
         return Err(E_LIMIT);
     };
-    let cs = child_handles
+    let mut start = [0u64; 4];
+    start[STDOUT] = child_handles
         .insert(chan_end(up, handle::SEND))
         .unwrap_or(0);
-    let cr = child_handles
+    start[STDIN] = child_handles
         .insert(chan_end(down, handle::RECV))
         .unwrap_or(0);
-    let mut child = match load(k, slot, index, [cs, cr, 0, 0]) {
+    if n == 3 {
+        start[STDERR] = child_handles
+            .insert(chan_end(err, handle::SEND))
+            .unwrap_or(0);
+    }
+    let mut child = match load(k, slot, index, start) {
         Ok(c) => c,
         Err(e) => {
-            undo(k);
+            close_chans(k, &chans[..n]);
             return Err(e);
         }
     };
@@ -906,11 +1120,16 @@ fn process_spawn(index: u64, out: u64) -> Result<i64, i64> {
         rights: handle::WAIT | handle::CANCEL,
         obj: slot as u32,
     };
-    // Three slots were free, so these succeed.
+    // `n + 1` slots were free, so these succeed.
     let hp = p.handles.insert(wait).unwrap_or(0);
     let hs = p.handles.insert(chan_end(down, handle::SEND)).unwrap_or(0);
     let hr = p.handles.insert(chan_end(up, handle::RECV)).unwrap_or(0);
+    let he = if n == 3 {
+        p.handles.insert(chan_end(err, handle::RECV)).unwrap_or(0)
+    } else {
+        0
+    };
     k.procs[slot] = Some(child);
-    copy_out(out, &words(&[hp, hs, hr]))?;
+    copy_out(out, &words(&[hp, hs, hr, he][..n + 1]))?;
     Ok(0)
 }

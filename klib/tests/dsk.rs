@@ -250,7 +250,7 @@ fn exact_read_stays_in_its_directory() {
     let exact = |name: &str| -> Result<Option<(Vec<u8>, i64)>, Throw> {
         // SAFETY: the machine is set up; a result holds `size` bytes.
         unsafe {
-            let (p, size, attr) = file_read_exact(&m.cx, name.as_bytes())?;
+            let (p, size, attr) = file_read_exact(&m.cx, name.as_bytes(), i64::MAX)?;
             if p.is_null() {
                 return Ok(None);
             }
@@ -276,6 +276,16 @@ fn exact_read_stays_in_its_directory() {
         (&files["/Sub/Packed.DD.Z"][..], true)
     );
     assert_eq!(exact("/NoDir/A.HC").map(|r| r.is_none()), Ok(true));
+    // Over the bound: null with the size from the directory entry, and nothing allocated.
+    let before = unsafe { (*(*m.cx.fs).data_heap).used_u8s }; // SAFETY: the task's heap
+    // SAFETY: the machine is set up.
+    let (p, size, _) = unsafe { file_read_exact(&m.cx, b"/Big.BIN", 69_999) }.unwrap();
+    assert_eq!((p.is_null(), size), (true, 70_000));
+    assert_eq!(unsafe { (*(*m.cx.fs).data_heap).used_u8s }, before); // SAFETY: as above
+    // SAFETY: the machine is set up; the result holds 70,000 bytes.
+    let (p, size, _) = unsafe { file_read_exact(&m.cx, b"/Big.BIN", 70_000) }.unwrap();
+    assert_eq!((p.is_null(), size), (false, 70_000));
+    unsafe { free(p) }; // SAFETY: allocated above
     assert_eq!(m.cur_dir(), "/");
     // The service's pattern, a whole-file write then an exact read, leaves nothing allocated
     // once the directory exists.

@@ -227,6 +227,22 @@ pub fn commit() -> Result<(), Throw> {
     res
 }
 
+/// Discards, instead of committing, what a failed disk call of the modern file service wrote
+/// (AD7), and makes each such device's drives read-only for the boot: the disk keeps its state
+/// from before the call, and the in-memory RedSea structures, which may hold the call's
+/// half-made changes, write nothing more. The next mount decides from the disk alone.
+pub fn abandon() {
+    for slot in devs().iter_mut() {
+        if let Some((bd, j)) = slot
+            && !j.is_empty()
+        {
+            log!("journal: a failed call's writes are discarded; drive read-only for this boot");
+            ramdisk::read_only(*bd);
+            *slot = None;
+        }
+    }
+}
+
 /// Commits what `bd`'s journal still holds, then drops it: the device is being deleted.
 pub fn forget(bd: *mut CBlkDev) {
     for slot in devs().iter_mut() {

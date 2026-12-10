@@ -565,8 +565,13 @@ pub unsafe fn file_read(
 
 /// The file of exactly this name, for the modern file service (AD7): unlike [`file_read`], no
 /// name with or without `.Z`, no directory above and no expansion. Returns the allocation with
-/// a zero behind it, or null when there is no such file, with its size and attributes.
-pub unsafe fn file_read_exact(cx: &Ctx, filename: &[u8]) -> Result<(*mut u8, i64, i64), Throw> {
+/// a zero behind it, or null when there is no such file, with its size and attributes. A file
+/// over `max` bytes is not read: null with its size, so nothing is allocated for it.
+pub unsafe fn file_read_exact(
+    cx: &Ctx,
+    filename: &[u8],
+    max: i64,
+) -> Result<(*mut u8, i64, i64), Throw> {
     // SAFETY: see the parent module.
     unsafe {
         let absname = file_name_abs_vec(cx, filename, 0)?;
@@ -574,6 +579,14 @@ pub unsafe fn file_read_exact(cx: &Ctx, filename: &[u8]) -> Result<(*mut u8, i64
         let (mut size, mut attr) = (0, 0);
         let res = with_dir(cx, dirc, |dirc, _, mask| {
             let dv = (*dirc).dv;
+            if (*drv_chk(dv)?).fs_type as i64 == FSt_REDSEA {
+                let dir = name2dir_clus(cx, dv, &cx.cur_dir())?;
+                let mut de = de_zero();
+                if red_sea_file_find(cx, dv, dir, mask, &mut de, FUF_JUST_FILES)? && de.size > max {
+                    size = de.size;
+                    return Ok(Ptr(null_mut()));
+                }
+            }
             let p = red_sea_file_read(cx, dv, &cx.cur_dir(), mask, &mut size, &mut attr)?;
             Ok(Ptr(p))
         })?;

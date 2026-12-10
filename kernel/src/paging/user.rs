@@ -27,6 +27,12 @@ const POOL_PAGES: u64 = 16384;
 pub const PROC_FRAMES: u64 = (16 << 20) / PAGE;
 /// The kernel stacks: the last 2 MiB of PML4 entry 0, by 4 KiB pages, above the identity map.
 const KSTACKS: u64 = uaccess::START - MB2;
+/// Device registers (`map_mmio`): the 2 MiB below the kernel stacks, uncached 4 KiB pages.
+const MMIO: u64 = KSTACKS - MB2;
+/// PWT and PCD: PAT index 3, uncached.
+const UC: u64 = 0x18;
+/// The next free page of the MMIO window.
+static MMIO_NEXT: AtomicU64 = AtomicU64::new(MMIO);
 /// Each slot: an unmapped guard page, then the 16 KiB stack.
 const KSTACK_SLOT: u64 = 0x8000;
 const KSTACK_PAGES: u64 = 4;
@@ -113,8 +119,8 @@ fn code_ranges() -> Result<[(u64, u64); 16], &'static str> {
 /// firmware's identity map is active. Returns the top of the identity map.
 pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
     let top = super::top(boot);
-    if top > KSTACKS {
-        return Err("the mapped space reaches the kernel stacks below 512 GiB");
+    if top > MMIO {
+        return Err("the mapped space reaches the MMIO window below 512 GiB");
     }
     let base = crate::dma::carve(boot, POOL_PAGES, u64::MAX)
         .ok_or("no 64 MiB of free memory for the frame pool")?;
@@ -200,6 +206,42 @@ unsafe fn write_cr3(root: u64) {
     let frame = PhysFrame::containing_address(PhysAddr::new(root));
     // SAFETY: as the caller promises; the kernel half maps all code and data in use.
     unsafe { Cr3::write(frame, Cr3Flags::empty()) }
+}
+
+/// Maps the device registers at physical `base`, `size` bytes, uncached, supervisor-only and
+/// no-execute in the MMIO window of the kernel half, which every address space shares, and
+/// returns their address there. A BAR may lie above the identity map, even in the user range
+/// (QEMU's NVMe BAR is at 768 GiB under OVMF). Runs at boot, before any process exists; the
+/// window's pages are never unmapped.
+pub fn map_mmio(base: u64, size: u64) -> Result<*mut u8, &'static str> {
+    let lo = base & !(PAGE - 1);
+    let end = base.checked_add(size).ok_or("MMIO extent wraps")?;
+    let pages = (end.next_multiple_of(PAGE) - lo) / PAGE;
+    let at = MMIO_NEXT.load(Ordering::Relaxed);
+    if base == 0 || size == 0 || end > 1 << 52 || pages > (KSTACKS - at) / PAGE {
+        return Err("MMIO extent is empty, too large or past the 2 MiB window");
+    }
+    // SAFETY: an architectural MSR, present since the leaf-1 PAT bit, which every CPU the
+    // modern profile admits (SMEP, SMAP) has. Index 3 must be the firmware's strong UC.
+    if unsafe { x86_64::registers::model_specific::Msr::new(0x277).read() } >> 24 & 0xff != 0 {
+        return Err("PAT index 3 is not UC");
+    }
+    let pdpt = KERNEL_ENTRY.load(Ordering::Relaxed) & ADDR;
+    // SAFETY: the kernel half's tables, built by `init`, which made the PD of the kernel-stack
+    // gigabyte, which also holds the window; the window's table is made here once.
+    unsafe {
+        let pd = table(pdpt)[(MMIO / GB) as usize] & ADDR;
+        let e = &mut table(pd)[(MMIO >> 21 & 511) as usize];
+        if *e == 0 {
+            *e = frame().ok_or("no frame for the MMIO window")? | P | W;
+        }
+        let pt = table(*e & ADDR);
+        for i in 0..pages {
+            pt[((at - MMIO) / PAGE + i) as usize] = (lo + i * PAGE) | P | W | NX | UC;
+        }
+    }
+    MMIO_NEXT.store(at + pages * PAGE, Ordering::Relaxed);
+    Ok((at + (base - lo)) as *mut u8)
 }
 
 /// Maps a 16 KiB kernel stack in window slot `slot`, below which the guard page stays

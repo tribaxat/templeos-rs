@@ -160,6 +160,10 @@ mod tests {
         ];
         assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8, -9, -10]);
         assert_eq!((STDOUT, STDIN, STDERR), (0, 1, 2));
+        assert_eq!(
+            (OPEN_READ, OPEN_WRITE, SPAWN_STDERR, FILE_MAX),
+            (1, 2, 1, 65536)
+        );
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
     }
 

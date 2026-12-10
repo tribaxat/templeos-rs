@@ -25,8 +25,14 @@ fn now() -> i64 {
 
 /// What `klib::dsk` takes from globals, for the running task.
 pub fn cx() -> Ctx {
+    cx_for(cpu::fs())
+}
+
+/// What `klib::dsk` takes, for task `fs`: the modern profile's file service names Adam's,
+/// since its system calls run where `cpu::fs` names nothing (`ring3::init`).
+pub fn cx_for(fs: *mut CTask) -> Ctx {
     Ctx {
-        fs: cpu::fs(),
+        fs,
         adam: task::adam(),
         blkdev: &raw mut BLKDEV,
         now,

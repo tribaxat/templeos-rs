@@ -169,8 +169,21 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     let ok = same(
         b"S3",
         &r[..n],
-        // `map_anon` of a length past every bound, `unmap` of a range it never mapped (#40).
-        &[E_LIMIT, E_INVAL, E_NOSYS, E_NOSYS, E_NOSYS, E_RIGHTS],
+        // `map_anon` of a length past every bound, `unmap` of a range it never mapped (#40),
+        // `file_open` of an unknown mode, `file_read` and `file_write` of a forged handle and
+        // `diagnose` of an overlong record (#41).
+        &[
+            E_LIMIT,
+            E_INVAL,
+            E_INVAL,
+            E_BADHANDLE,
+            E_BADHANDLE,
+            E_INVAL,
+            E_NOSYS,
+            E_NOSYS,
+            E_NOSYS,
+            E_RIGHTS,
+        ],
     );
     verdict(b"S3", ok && p.alive());
 
