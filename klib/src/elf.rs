@@ -1,7 +1,8 @@
 //! Static position-independent ELF images of decision D15: ELF64 little-endian x86-64
 //! `ET_DYN`, no interpreter, no needed libraries, `R_X86_64_RELATIVE` relocations only.
-//! EXPERIMENTAL: the AD5 prototype runner (`kernel/src/ad5.rs`) is the only user. AD7 owns the
-//! application loader; these rules are D15's, not a reviewed loader contract.
+//! EXPERIMENTAL: the AD5 prototype runner (`kernel/src/ad5.rs`) and the fixed-base fixture loading
+//! of AD6 (`kernel/src/proc.rs`, until #40) are the users. AD7 owns the application loader; these
+//! rules are D15's, not a reviewed loader contract.
 //! Runtime metadata is read through the program headers only (`PT_DYNAMIC`); section headers
 //! are ignored. Every offset, size and address is checked before use, so a hostile image is
 //! rejected with a reason instead of reading or writing outside the file or the destination.
@@ -17,6 +18,7 @@ const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
 const PT_TLS: u32 = 7;
 const PF_X: u32 = 1;
+const PF_W: u32 = 2;
 const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
 const DT_RELAENT: u64 = 9;
@@ -183,6 +185,16 @@ pub fn check(f: &[u8]) -> R<Image> {
     Ok(parse(f)?.image)
 }
 
+/// The `PT_LOAD` segments of a checked image as (address, memory size, executable, writable),
+/// in ascending order, for a loader that maps each page with its segment's access.
+pub fn segments(f: &[u8]) -> R<impl Iterator<Item = (u64, u64, bool, bool)>> {
+    let p = parse(f)?;
+    Ok(p.loads
+        .into_iter()
+        .flatten()
+        .map(|s| (s.vaddr, s.memsz, s.flags & PF_X != 0, s.flags & PF_W != 0)))
+}
+
 /// Lays `f` out in `dest`, which the image will run at address `base`: zeroes it, copies each
 /// `PT_LOAD`'s file data and applies every relocation. Returns the number of relocations.
 pub fn load(f: &[u8], dest: &mut [u8], base: u64) -> R<usize> {
@@ -289,6 +301,8 @@ mod tests {
         assert_eq!(&d[SLOT..SLOT + 8], &0x10_0040u64.to_le_bytes());
         assert_eq!(d[ENTRY], 0xC3);
         assert!(d[LEN..].iter().all(|&b| b == 0));
+        let segs: Vec<_> = segments(&f).unwrap().collect();
+        assert_eq!(segs, [(0, (LEN + BSS) as u64, true, true)]);
         let mut small = std::vec![0u8; LEN];
         assert!(load(&f, &mut small, 0x10_0000).is_err());
         let mut dest = std::vec![0u8; LEN + BSS];

@@ -109,8 +109,12 @@ impl Chans {
         }
     }
 
-    /// Queues `msg` on its reservation. Discarded when the receive end closed meanwhile.
-    pub fn commit(&mut self, c: u32, msg: Vec<u8>) {
+    /// Queues `msg` on the reservation of `len` bytes. Discarded when the receive end closed
+    /// meanwhile, and refused (the reservation released) when `msg` is not `len` bytes long.
+    pub fn commit(&mut self, c: u32, len: usize, msg: Vec<u8>) {
+        if msg.len() != len {
+            return self.release(c, len);
+        }
         let Some(ch) = self.get(c) else { return };
         ch.reserved = ch.reserved.saturating_sub(1);
         if ch.recv_open {
@@ -181,7 +185,7 @@ mod tests {
     fn send(k: &mut Chans, c: u32, msg: &[u8]) -> Result<bool, i64> {
         let ok = k.reserve(c, msg.len())?;
         if ok {
-            k.commit(c, msg.to_vec());
+            k.commit(c, msg.len(), msg.to_vec());
         }
         Ok(ok)
     }
@@ -222,7 +226,7 @@ mod tests {
         // The receive end closes while a copy is under way: the message is dropped.
         assert_eq!(k.reserve(c, 10), Ok(true));
         k.close(c, false);
-        k.commit(c, vec![1; 10]);
+        k.commit(c, 10, vec![1; 10]);
         assert_eq!(k.counts(), (1, 0));
         assert_eq!(k.reserve(c, 1), Err(E_CLOSED));
         assert!(k.ready(c, true));
@@ -241,7 +245,7 @@ mod tests {
         k.close(c, true);
         assert!(!k.ready(c, false));
         assert_eq!(k.peek(c), Ok(None));
-        k.commit(c, vec![7; 2]);
+        k.commit(c, 2, vec![7; 2]);
         assert!(k.ready(c, false));
         assert_eq!(k.pop(c), [7, 7]);
         assert_eq!(k.peek(c), Err(E_CLOSED));
@@ -253,7 +257,16 @@ mod tests {
         k.close(c, false);
         k.close(c, true);
         assert_eq!(k.counts(), (1, 5));
-        k.commit(c, vec![0; 5]);
+        k.commit(c, 5, vec![0; 5]);
+        assert_eq!(k.counts(), (0, 0));
+        // A message of another length than reserved is refused.
+        let c = k.create(1).unwrap();
+        assert_eq!(k.reserve(c, 4), Ok(true));
+        k.commit(c, 4, vec![0; 3]);
+        assert_eq!(k.counts(), (1, 0));
+        assert_eq!(k.peek(c), Ok(None));
+        k.close(c, true);
+        k.close(c, false);
         assert_eq!(k.counts(), (0, 0));
     }
 

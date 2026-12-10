@@ -59,8 +59,8 @@ No exported HolyC ABI, generated bindings or reference sources change.
 | Bundle program returns | `test`, program name, `pass` or `fail` | `pass` means no compilation error or uncaught throw; program assertions/output remain a separate oracle. |
 | Compilation error / uncaught throw | `diagnostic/error/test.compile` and/or `test ... fail` | A throw emits failure after the existing guarded call returns. A hang or terminal fault supplies no fabricated test end. |
 | Rust panic handler | `diagnostic/error/kernel.panic` | Fixed bounded message alongside the existing full legacy panic text. |
-| Boot-profile choice, modern or refused (I54) | `diagnostic/error/profile.modern`, `diagnostic/error/profile.invalid` | The modern profile halted because protected processes are not implemented, or `Profile.TXT` was refused. Emitted before the halt's `termination.halt`. |
-| Modern profile, specified by I54, not yet emitted | `diagnostic/error/profile.cpu`; `diagnostic/info/proc.start` and `proc.end` with the process number | A missing CPU feature halted the modern profile; a modern process started or ended. Specified in `docs/AD6-Process-Contract.md` for #38 and #39. |
+| Boot-profile choice, modern or refused (I54) | `diagnostic/error/profile.modern`, `diagnostic/error/profile.invalid` | The modern profile could not start its supervisor (no `/Modern/Run.TXT`, a release build, a bad image), or `Profile.TXT` was refused. Emitted before the halt's `termination.halt`. |
+| Modern profile (#38) | `diagnostic/error/profile.cpu`; `diagnostic/info/proc.start` and `proc.end` with the process number; `diagnostic/error/proc.deadlock` | A missing CPU feature halted the modern profile; a modern process started or ended, with its terminal record in the log line before `proc.end`; every process left is blocked. See `docs/AD6-Process-Contract.md`. |
 | `qemu_exit` / HolyC `Reboot` | `diagnostic/info/termination.halt` or `termination.reboot` | Intent only, not proof that QEMU exited or reset succeeded. Host termination can have no guest event. |
 
 Bundle names keep their existing source identity; result tokens must satisfy the 64-byte wire
@@ -94,7 +94,7 @@ message text. An emitter must reject or sanitize delimiters before writing a mes
 
 | Kind | Remaining fields | Meaning |
 | --- | --- | --- |
-| `ready` | `stage` | Guest-reported milestone; `prompt` is implemented, while `desktop` remains only a parser fixture. `modern`, once the modern profile's supervisor is loaded, is specified by I54 and not yet emitted. |
+| `ready` | `stage` | Guest-reported milestone; `prompt` is implemented, while `desktop` remains only a parser fixture. `modern` is emitted once the modern profile's supervisor is loaded (#38). |
 | `diagnostic` | `level`, `code`, `message` | `level` is `info`, `warning` or `error`; code identifies a diagnostic. |
 | `test` | `name`, `outcome` | Explicit guest-reported result: `pass`, `fail` or `skip`. No suite completion is implied. |
 

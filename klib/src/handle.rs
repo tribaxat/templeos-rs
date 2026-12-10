@@ -44,15 +44,16 @@ pub struct Table {
 }
 
 impl Table {
-    /// An empty table whose handles carry `tag`, which is below [`TAGS`].
-    pub fn new(tag: u32) -> Table {
-        Table {
-            tag: tag & (TAGS - 1),
+    /// An empty table whose handles carry `tag`; `None` when `tag` is not below [`TAGS`],
+    /// which would alias another table's tag.
+    pub fn new(tag: u32) -> Option<Table> {
+        (tag < TAGS).then_some(Table {
+            tag,
             slots: [Slot {
                 generation: 1,
                 entry: None,
             }; MAX],
-        }
+        })
     }
 
     fn open(s: &Slot) -> bool {
@@ -105,9 +106,14 @@ impl Table {
         Ok(e)
     }
 
-    /// Empties every slot in slot order, for the end of a process.
+    /// Empties every slot in slot order, as `close` does, for the end of a process. Lazy: a
+    /// slot is emptied when the iterator reaches it, so the caller consumes the whole iterator.
     pub fn drain(&mut self) -> impl Iterator<Item = Entry> + '_ {
-        self.slots.iter_mut().filter_map(|s| s.entry.take())
+        self.slots.iter_mut().filter_map(|s| {
+            let e = s.entry.take()?;
+            s.generation = s.generation.checked_add(1).unwrap_or(0);
+            Some(e)
+        })
     }
 
     /// Handles held.
@@ -133,7 +139,7 @@ mod tests {
 
     #[test]
     fn handle_checks() {
-        let mut t = Table::new(3);
+        let mut t = Table::new(3).unwrap();
         let h = t.insert(CH).unwrap();
         assert_eq!(h, 1 << 32 | 3 << 6);
         assert_eq!(t.get(h, Kind::Channel, RECV), Ok(CH));
@@ -153,7 +159,7 @@ mod tests {
             assert_eq!(t.close(forged), Err(E_BADHANDLE));
         }
         // Another table's value names nothing here, even in the same slot and generation.
-        let mut other = Table::new(4);
+        let mut other = Table::new(4).unwrap();
         let theirs = other.insert(CH).unwrap();
         assert_eq!((theirs & 63, theirs >> 32), (h & 63, h >> 32));
         assert_eq!(t.get(theirs, Kind::Channel, RECV), Err(E_BADHANDLE));
@@ -169,14 +175,14 @@ mod tests {
 
     #[test]
     fn handle_bounds() {
-        let mut t = Table::new(1);
+        let mut t = Table::new(1).unwrap();
         let hs: [u64; MAX] = core::array::from_fn(|_| t.insert(CH).unwrap());
         assert_eq!((t.free(), t.held()), (0, MAX));
         assert_eq!(t.insert(CH), Err(E_LIMIT));
         assert_eq!(t.close(hs[9]), Ok(CH));
         assert_eq!(t.insert(PR).map(|h| h & 63), Ok(9));
         // Slot order on drain.
-        let mut t = Table::new(1);
+        let mut t = Table::new(1).unwrap();
         for obj in [3, 2, 1] {
             t.insert(Entry { obj, ..CH }).unwrap();
         }
@@ -186,6 +192,7 @@ mod tests {
         };
         assert_eq!(got, [Some(3), Some(2), Some(1), None]);
         assert_eq!((t.free(), t.held()), (MAX, 0));
+        assert!(Table::new(TAGS).is_none() && Table::new(TAGS - 1).is_some());
         // A slot whose generation would wrap is retired; the others stay usable.
         t.slots[0].generation = u32::MAX;
         let last = t.insert(CH).unwrap();
@@ -193,7 +200,5 @@ mod tests {
         assert_eq!(t.close(last), Ok(CH));
         assert_eq!(t.free(), MAX - 1);
         assert_eq!(t.insert(CH).map(|h| h & 63), Ok(1));
-        // The tag keeps 26 bits.
-        assert_eq!(Table::new(TAGS + 5).tag, 5);
     }
 }

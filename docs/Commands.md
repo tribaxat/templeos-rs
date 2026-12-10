@@ -70,14 +70,18 @@ py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 # environment value and build command in run.json. Only the exact value 1 enables it; default unchanged.
 TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 # Boot profile (I54): TOS_PROFILE is written to Profile.TXT of the boot volume. compatibility, or no file, boots as
-# always; modern logs that protected processes are not implemented and halts; any other value is refused.
+# always; modern starts the protected runtime (#38) and halts when /Modern/Run.TXT is missing; any other value is refused.
 TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
-# Five boots under -accel whpx: no file, compatibility, modern, an invalid name and a 65-byte file (about 1 minute).
+# Five boots under -accel whpx: no file, compatibility, modern (with -cpu host), an invalid name and a 65-byte file (about 1 minute).
 py -I tools/scripts/test_profile.py
 # Modern display (AD11, I57): TOS_DISPLAY is written to Display.TXT, the resolution the modern profile asks for.
 TOS_PROFILE=modern TOS_DISPLAY=1920x1080 py -I tools/scripts/run_kernel.py 25 target/modern.ppm
 # Six boots: five modern ones whose screen dumps must match the logged size and hash, one compatibility (about 3 minutes).
 py -I tools/scripts/test_display.py
+# AD6 protected processes (#38): builds the debug kernel and the tools/fixtures/ad6 programs (rustc, x86_64-unknown-none),
+# boots the modern profile once under "-accel whpx -cpu host" and checks the supervisor's S2 to S6 and S13 test events,
+# equal start and end counts, and no halt (about 30 seconds). Exit 2 means not run: the CPU lacks SMEP, SMAP, NX or syscall.
+py -I tools/scripts/test_ad6_memory.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

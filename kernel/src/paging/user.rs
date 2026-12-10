@@ -1,0 +1,340 @@
+//! The modern profile's page tables (AD6, I54, docs/AD6-Process-Contract.md "Address spaces"):
+//! a supervisor-only identity map of address 0 to the mapped top in PML4 entry 0, which every
+//! address space shares, user pages in entries 1 to 255, and the frame pool all of them come
+//! from. The compatibility tables of `paging::init` are never built in this profile.
+use crate::boot::BootInfo;
+use core::sync::atomic::{AtomicU64, Ordering};
+use klib::sys::{E_INVAL, E_LIMIT};
+use klib::uaccess;
+use x86_64::instructions::tlb;
+use x86_64::registers::control::{Cr0, Cr3, Cr3Flags, Cr4};
+use x86_64::registers::model_specific::Efer;
+use x86_64::structures::paging::PhysFrame;
+use x86_64::{PhysAddr, VirtAddr};
+
+const PAGE: u64 = 4096;
+const MB2: u64 = 2 << 20;
+const GB: u64 = 1 << 30;
+const P: u64 = 1;
+const W: u64 = 2;
+const U: u64 = 4;
+const PS: u64 = 0x80;
+const NX: u64 = 1 << 63;
+const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
+/// Frames of the pool: user pages, page tables and kernel stacks, 64 MiB.
+const POOL_PAGES: u64 = 16384;
+/// Frames one process may hold: user pages and page-table pages together, 16 MiB.
+pub const PROC_FRAMES: u64 = (16 << 20) / PAGE;
+/// The kernel stacks: the last 2 MiB of PML4 entry 0, by 4 KiB pages, above the identity map.
+const KSTACKS: u64 = uaccess::START - MB2;
+/// Each slot: an unmapped guard page, then the 16 KiB stack.
+const KSTACK_SLOT: u64 = 0x8000;
+const KSTACK_PAGES: u64 = 4;
+
+/// The head of the free frames, each holding the address of the next; 0 ends the list.
+static FREE: AtomicU64 = AtomicU64::new(0);
+static FREE_COUNT: AtomicU64 = AtomicU64::new(0);
+/// The kernel's PML4, with entry 0 only, and that entry, which every address space copies.
+static ROOT: AtomicU64 = AtomicU64::new(0);
+static KERNEL_ENTRY: AtomicU64 = AtomicU64::new(0);
+/// The page table of the kernel-stack window.
+static KSTACK_TABLE: AtomicU64 = AtomicU64::new(0);
+
+/// A page table by its address.
+///
+/// # Safety
+/// `addr` is a page-table frame of this module, identity-mapped, and no other reference to it
+/// is alive.
+unsafe fn table<'a>(addr: u64) -> &'a mut [u64; 512] {
+    // SAFETY: as the caller promises; frames are page aligned.
+    unsafe { &mut *(addr as *mut [u64; 512]) }
+}
+
+/// A zeroed frame of the pool. Interrupts are off in the modern profile, so the list does
+/// not change under it.
+fn frame() -> Option<u64> {
+    let f = FREE.load(Ordering::Relaxed);
+    if f == 0 {
+        return None;
+    }
+    // SAFETY: a free frame of the pool, identity-mapped, holds the next one's address and
+    // belongs to nobody until it leaves the list here.
+    unsafe {
+        FREE.store((f as *const u64).read(), Ordering::Relaxed);
+        (f as *mut u8).write_bytes(0, PAGE as usize);
+    }
+    FREE_COUNT.fetch_sub(1, Ordering::Relaxed);
+    Some(f)
+}
+
+fn free_frame(f: u64) {
+    // SAFETY: `f` is a pool frame its last owner gave up; nothing maps it for a process now.
+    unsafe { (f as *mut u64).write(FREE.load(Ordering::Relaxed)) };
+    FREE.store(f, Ordering::Relaxed);
+    FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Frames left in the pool.
+pub fn free_frames() -> u64 {
+    FREE_COUNT.load(Ordering::Relaxed)
+}
+
+/// The kernel image's executable pages, from its PE section table: up to 16 ranges.
+fn code_ranges() -> Result<[(u64, u64); 16], &'static str> {
+    let (base, end) = crate::mem::image();
+    let mut ranges = [(0, 0); 16];
+    // SAFETY: the firmware loaded the whole image, headers included; every offset below stays
+    // inside the headers, whose size the loader checked.
+    unsafe {
+        let b = base as *const u8;
+        let u16_at = |o: usize| b.add(o).cast::<u16>().read_unaligned() as usize;
+        let u32_at = |o: usize| b.add(o).cast::<u32>().read_unaligned() as u64;
+        let nt = u32_at(0x3C) as usize;
+        let (count, opt) = (u16_at(nt + 6), u16_at(nt + 20));
+        if u32_at(nt + 24 + 32) != PAGE || count > ranges.len() {
+            return Err("the kernel image's sections are not page aligned");
+        }
+        for (i, r) in ranges.iter_mut().enumerate().take(count) {
+            let s = nt + 24 + opt + 40 * i;
+            if u32_at(s + 36) & 0x2000_0000 != 0 {
+                let start = base + u32_at(s + 12);
+                *r = (
+                    start,
+                    (start + u32_at(s + 8)).next_multiple_of(PAGE).min(end),
+                );
+            }
+        }
+    }
+    Ok(ranges)
+}
+
+/// Builds the kernel half and the frame pool, then turns on NX, `syscall`, SMEP, SMAP and
+/// write protection and switches to the kernel's PML4. Runs once, interrupts off, while the
+/// firmware's identity map is active.
+pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
+    let top = super::top(boot);
+    if top > KSTACKS {
+        return Err("the mapped space reaches the kernel stacks below 512 GiB");
+    }
+    let base = crate::dma::carve(boot, POOL_PAGES, u64::MAX)
+        .ok_or("no 64 MiB of free memory for the frame pool")?;
+    for i in (0..POOL_PAGES).rev() {
+        free_frame(base + i * PAGE);
+    }
+    let code = code_ranges()?;
+    let (lo, hi) = crate::mem::image();
+    let no = "the frame pool is too small for the kernel tables";
+    let (root, pdpt) = (frame().ok_or(no)?, frame().ok_or(no)?);
+    // SAFETY: fresh pool frames, each borrowed once at a time.
+    unsafe {
+        table(root)[0] = pdpt | P | W;
+        for g in 0..top.div_ceil(GB) {
+            let pd = frame().ok_or(no)?;
+            table(pdpt)[g as usize] = pd | P | W;
+            for (i, e) in table(pd).iter_mut().enumerate() {
+                let a = g * GB + i as u64 * MB2;
+                if a >= top {
+                    break;
+                }
+                if a < hi && lo < a + MB2 {
+                    // The image's pages: code read and execute, everything else no-execute.
+                    let pt = frame().ok_or(no)?;
+                    for (j, e) in table(pt).iter_mut().enumerate() {
+                        let va = a + j as u64 * PAGE;
+                        let x = code.iter().any(|&(s, e)| s <= va && va < e);
+                        *e = va | P | if x { 0 } else { W | NX };
+                    }
+                    *e = pt | P | W;
+                } else {
+                    *e = a | P | W | PS | NX;
+                }
+            }
+        }
+        let g = (KSTACKS / GB) as usize;
+        let pd = match table(pdpt)[g] {
+            0 => {
+                let pd = frame().ok_or(no)?;
+                table(pdpt)[g] = pd | P | W;
+                pd
+            }
+            e => e & ADDR,
+        };
+        let pt = frame().ok_or(no)?;
+        table(pd)[(KSTACKS >> 21 & 511) as usize] = pt | P | W;
+        KSTACK_TABLE.store(pt, Ordering::Relaxed);
+    }
+    ROOT.store(root, Ordering::Relaxed);
+    KERNEL_ENTRY.store(pdpt | P | W, Ordering::Relaxed);
+    // SAFETY: the new tables map everything in use (this image with its code executable, the
+    // stack, the heap's memory and the pool) at the same addresses as the firmware's. NXE goes
+    // first, because the new entries use the no-execute bit. CR4 then sets PAE, PSE, PGE,
+    // OSFXSR and OSXMMEXCPT as `paging::init` does, plus SMEP and SMAP; CR0 adds WP to the
+    // compatibility value, so read-only pages bind the kernel too.
+    unsafe {
+        Efer::write_raw(Efer::read_raw() | 1 << 11 | 1); // NXE, SCE
+        write_cr3(root);
+        Cr4::write_raw(0x6B0 | 1 << 20 | 1 << 21);
+        Cr0::write_raw(0x8001_0031);
+    }
+    Ok(())
+}
+
+/// The kernel's own PML4, which maps no user page.
+pub fn kernel_root() -> u64 {
+    ROOT.load(Ordering::Relaxed)
+}
+
+/// Switches to the address space whose PML4 is `root`.
+pub fn activate(root: u64) {
+    // SAFETY: `root` is the kernel's PML4 or a process's, whose entry 0 is the kernel half.
+    unsafe { write_cr3(root) }
+}
+
+/// # Safety
+/// `root` is a PML4 of this module, whose entry 0 is the kernel half.
+unsafe fn write_cr3(root: u64) {
+    let frame = PhysFrame::containing_address(PhysAddr::new(root));
+    // SAFETY: as the caller promises; the kernel half maps all code and data in use.
+    unsafe { Cr3::write(frame, Cr3Flags::empty()) }
+}
+
+/// Maps a 16 KiB kernel stack in window slot `slot`, below which the guard page stays
+/// unmapped, and returns its top.
+pub fn kstack(slot: usize) -> Result<u64, i64> {
+    let pt = KSTACK_TABLE.load(Ordering::Relaxed);
+    let first = slot * (KSTACK_SLOT / PAGE) as usize + 1;
+    let mut got = 0;
+    for i in 0..KSTACK_PAGES as usize {
+        let Some(f) = frame() else { break };
+        // SAFETY: the window's page table, entries of this slot, which is unused.
+        unsafe { table(pt)[first + i] = f | P | W | NX };
+        got += 1;
+    }
+    let base = KSTACKS + slot as u64 * KSTACK_SLOT;
+    if got < KSTACK_PAGES {
+        kstack_free(slot);
+        return Err(E_LIMIT);
+    }
+    Ok(base + PAGE + KSTACK_PAGES * PAGE)
+}
+
+/// Unmaps the stack of `slot` and returns its frames. Never the running stack.
+pub fn kstack_free(slot: usize) {
+    let pt = KSTACK_TABLE.load(Ordering::Relaxed);
+    let first = slot * (KSTACK_SLOT / PAGE) as usize + 1;
+    let base = KSTACKS + slot as u64 * KSTACK_SLOT;
+    for i in 0..KSTACK_PAGES as usize {
+        // SAFETY: the window's page table, entries of this slot.
+        let e = unsafe { core::mem::take(&mut table(pt)[first + i]) };
+        if e & P != 0 {
+            tlb::flush(VirtAddr::new(base + PAGE * (1 + i as u64)));
+            free_frame(e & ADDR);
+        }
+    }
+}
+
+/// One process's address space: its PML4 and how many frames it holds.
+pub struct Space {
+    pub root: u64,
+    frames: u64,
+}
+
+impl Space {
+    pub fn new() -> Result<Space, i64> {
+        let root = frame().ok_or(E_LIMIT)?;
+        // SAFETY: a fresh frame.
+        unsafe { table(root)[0] = KERNEL_ENTRY.load(Ordering::Relaxed) };
+        Ok(Space { root, frames: 1 })
+    }
+
+    fn take(&mut self) -> Result<u64, i64> {
+        if self.frames >= PROC_FRAMES {
+            return Err(E_LIMIT);
+        }
+        let f = frame().ok_or(E_LIMIT)?;
+        self.frames += 1;
+        Ok(f)
+    }
+
+    /// Maps a zeroed user page at `va`, writable or executable or neither, and returns its
+    /// frame for the kernel to fill through the identity map. `va` is a free user page.
+    pub fn map(&mut self, va: u64, write: bool, exec: bool) -> Result<u64, i64> {
+        if !va.is_multiple_of(PAGE) || uaccess::check(va, PAGE).is_err() || write && exec {
+            return Err(E_INVAL);
+        }
+        let mut t = self.root;
+        for shift in [39, 30, 21] {
+            let i = (va >> shift & 511) as usize;
+            // SAFETY: `t` is a table of this space.
+            let e = unsafe { table(t)[i] };
+            t = if e & P != 0 {
+                e & ADDR
+            } else {
+                let n = self.take()?;
+                // SAFETY: as above.
+                unsafe { table(t)[i] = n | P | W | U };
+                n
+            };
+        }
+        let i = (va >> 12 & 511) as usize;
+        // SAFETY: `t` is the page table of `va` in this space.
+        if unsafe { table(t)[i] } != 0 {
+            return Err(E_INVAL);
+        }
+        let f = self.take()?;
+        let leaf = f | P | U | if write { W } else { 0 } | if exec { 0 } else { NX };
+        // SAFETY: as above.
+        unsafe { table(t)[i] = leaf };
+        Ok(f)
+    }
+
+    /// Whether every page of `va..va + len` is a present user page, writable if `write`.
+    /// Reads only this space's tables, never user memory.
+    pub fn allows(&self, va: u64, len: u64, write: bool) -> bool {
+        if len == 0 {
+            return true;
+        }
+        let need = P | U | if write { W } else { 0 };
+        let Some(end) = va.checked_add(len - 1) else {
+            return false;
+        };
+        let (first, last) = (va & !(PAGE - 1), end & !(PAGE - 1));
+        (first..=last).step_by(PAGE as usize).all(|a| {
+            let mut t = self.root;
+            for shift in [39, 30, 21, 12] {
+                // SAFETY: `t` is a table of this space; user entries never set PS.
+                let e = unsafe { table(t)[(a >> shift & 511) as usize] };
+                if e & need != need {
+                    return false;
+                }
+                t = e & ADDR;
+            }
+            true
+        })
+    }
+
+    /// Frames this space holds, page tables included.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Returns every user page and table page to the pool. The space is not active.
+    pub fn free(self) {
+        fn walk(t: u64, level: u32) {
+            // SAFETY: `t` is a table of the dying space; nothing else refers to it.
+            for &e in unsafe { table(t) }.iter().filter(|&&e| e & P != 0) {
+                if level > 0 {
+                    walk(e & ADDR, level - 1);
+                }
+                free_frame(e & ADDR);
+            }
+        }
+        // SAFETY: the root of this space; entry 0 is the shared kernel half and stays.
+        let user = unsafe { &table(self.root)[1..256] };
+        for &e in user.iter().filter(|&&e| e & P != 0) {
+            walk(e & ADDR, 2);
+            free_frame(e & ADDR);
+        }
+        free_frame(self.root);
+    }
+}

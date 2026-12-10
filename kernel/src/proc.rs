@@ -1,0 +1,693 @@
+//! Protected processes of the modern profile (AD6, issue #38, docs/AD6-Process-Contract.md):
+//! the profile's boot, the fixed-base fixture loading, the system calls #38 owns, fault
+//! containment, and a scheduler on the boot stack that runs another process when one blocks or
+//! ends. Preemption, `yield` and `process_cancel` are #39's; the loader, `map_anon` and `unmap`
+//! #40's, and until they land their numbers return `E_NOSYS`.
+//!
+//! Interrupts stay off in this profile, in ring 3 too (`ring3::USER_RFLAGS`), and one core runs,
+//! so kernel state is touched by one flow at a time. The state lives in `K`; a reference to it
+//! (`state`) is never used across `ring3::switch`.
+use crate::cpu::ring3::{self, SysFrame};
+use crate::paging::user::{self as vm, Space};
+use crate::{boot, cpu, log, serial};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::vec::Vec;
+use klib::chan::Chans;
+use klib::handle::{self, Entry, Kind, Table};
+use klib::sys::*;
+use klib::{elf, uaccess};
+
+/// Processes, ended ones included until their record is freed.
+const MAX_PROCS: usize = 32;
+/// Where every fixture is loaded until #40's loader chooses bases.
+const BASE: u64 = 0x0000_0080_0010_0000;
+const PAGE: u64 = 4096;
+/// The start block: the last user page. The 64 KiB stack lies below it, one unmapped guard page
+/// below that.
+const BLOCK: u64 = uaccess::END - PAGE;
+const STACK: u64 = 0x1_0000;
+/// Lines of `/Modern/Run.TXT`.
+const MAX_IMAGES: usize = 16;
+/// Bytes of the stack images are loaded on.
+const LOAD_STACK: usize = 0x1_0000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    Send(u32),
+    Recv(u32),
+    Proc(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Runnable,
+    Blocked(Wait),
+    Ended,
+}
+
+struct Proc {
+    pid: u32,
+    state: State,
+    /// `None` once the scheduler has freed it after the end.
+    space: Option<Space>,
+    ktop: u64,
+    /// The kernel stack pointer while switched out.
+    ksp: u64,
+    handles: Table,
+    /// The terminal record code once ended.
+    code: i64,
+    /// Process handles that name it.
+    refs: u32,
+}
+
+struct Kernel {
+    procs: [Option<Box<Proc>>; MAX_PROCS],
+    chans: Chans,
+    next_pid: u32,
+    images: Vec<Vec<u8>>,
+    current: usize,
+    /// The scheduler's stack pointer while a process runs.
+    sched_sp: u64,
+    /// The top of the stack images are loaded on (`load`).
+    load_top: u64,
+}
+
+static mut K: Option<Kernel> = None;
+
+/// The kernel state.
+fn state() -> &'static mut Kernel {
+    // SAFETY: `run` sets it before any process exists; one core with interrupts off runs this
+    // code, and no caller keeps the reference across a switch, so no two references are used
+    // at once.
+    match unsafe { (&raw mut K).as_mut().and_then(Option::as_mut) } {
+        Some(k) => k,
+        None => cpu::halt(),
+    }
+}
+
+fn cur(k: &mut Kernel) -> &mut Proc {
+    match k.procs[k.current].as_deref_mut() {
+        Some(p) => p,
+        None => cpu::halt(), // a process runs only from a filled slot
+    }
+}
+
+/// A refusal before any process ran: logged, reported as `code` and halted.
+fn refuse(code: &str, why: &str) -> ! {
+    log!("modern profile refused: {why}");
+    serial::event("diagnostic", &["error", code, "modern profile refused"]);
+    cpu::halt()
+}
+
+/// The CPUID check of the contract: SMEP, SMAP, NX and `syscall`, after the leaves exist.
+fn check_cpu() {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let (basic, ext) = (__cpuid(0).eax, __cpuid(0x8000_0000).eax);
+    let b7 = if basic >= 7 {
+        __cpuid_count(7, 0).ebx
+    } else {
+        0
+    };
+    let e1 = if ext >= 0x8000_0001 {
+        __cpuid(0x8000_0001).edx
+    } else {
+        0
+    };
+    let bits = [
+        ("SMEP", b7 >> 7 & 1),
+        ("SMAP", b7 >> 20 & 1),
+        ("NX", e1 >> 20 & 1),
+        ("syscall", e1 >> 11 & 1),
+    ];
+    log!(
+        "modern CPU: SMEP {} SMAP {} NX {} syscall {}",
+        bits[0].1,
+        bits[1].1,
+        bits[2].1,
+        bits[3].1
+    );
+    if let Some((name, _)) = bits.iter().find(|b| b.1 == 0) {
+        refuse("profile.cpu", &format!("CPU lacks {name}"));
+    }
+}
+
+/// The images of `/Modern/Run.TXT`, each checked by `klib::elf`; the first is the supervisor.
+/// Only a development build reads the file (`dev-guest-events`), until AD7 and AD8.
+fn images() -> Vec<Vec<u8>> {
+    if !cfg!(dev_guest_events) {
+        refuse(
+            "profile.modern",
+            "a release build has no supervisor until AD7 provides the loader",
+        );
+    }
+    let Some(list) = crate::ramdisk::read(b"/Modern/Run.TXT") else {
+        refuse("profile.modern", "/Modern/Run.TXT is missing; nothing runs");
+    };
+    let mut out = Vec::new();
+    for line in list.split(|&c| c == b'\n') {
+        let path = line.trim_ascii();
+        if path.is_empty() {
+            continue;
+        }
+        let name = core::str::from_utf8(path).unwrap_or("?");
+        if out.len() == MAX_IMAGES {
+            refuse("profile.modern", "/Modern/Run.TXT lists over 16 images");
+        }
+        let Some(img) = crate::ramdisk::read(path) else {
+            refuse("profile.modern", &format!("{name} cannot be read"));
+        };
+        if let Err(e) = elf::check(&img) {
+            refuse("profile.modern", &format!("{name}: {e}"));
+        }
+        out.push(img);
+    }
+    if out.is_empty() {
+        refuse("profile.modern", "/Modern/Run.TXT lists no image");
+    }
+    out
+}
+
+/// The modern profile from the boot (I54): checks the CPU, switches to its own page tables,
+/// mounts the RAM disk to read the fixtures, loads its GDT, IDT and `syscall` entry, starts the
+/// supervisor and schedules. No HolyC runs.
+pub fn run(mut boot: boot::BootInfo) -> ! {
+    check_cpu();
+    if let Err(e) = vm::init(&mut boot) {
+        refuse("profile.modern", e);
+    }
+    let (lo, hi) = crate::mem::image();
+    log!("modern: page tables active, SMEP and SMAP on; kernel image {lo:#x}..{hi:#x}");
+    if let Err(e) = crate::mem::init(&boot) {
+        refuse("profile.modern", e);
+    }
+    crate::task::init(); // the RAM disk's file functions name the running task
+    match boot.image.take().map(crate::ramdisk::init) {
+        Some(Ok(())) => {}
+        _ => refuse("profile.modern", "no RAM disk"),
+    }
+    let images = images();
+    ring3::init();
+    // SAFETY: no process exists yet; this is the only write.
+    unsafe {
+        (&raw mut K).write(Some(Kernel {
+            procs: Default::default(),
+            chans: Chans::default(),
+            next_pid: 1,
+            images,
+            current: 0,
+            sched_sp: 0,
+            load_top: alloc::vec![0u8; LOAD_STACK].leak().as_ptr_range().end as u64,
+        }))
+    };
+    log_counts("start");
+    let k = state();
+    match load(k, 0, 0, [0; 4]) {
+        Ok(p) => k.procs[0] = Some(p),
+        Err(e) => refuse(
+            "profile.modern",
+            &format!("the supervisor cannot start: {e}"),
+        ),
+    }
+    serial::event("ready", &["modern"]);
+    schedule()
+}
+
+/// What the oracle compares at the start and the end of a run.
+fn log_counts(when: &str) {
+    let k = state();
+    let handles: usize = k.procs.iter().flatten().map(|p| p.handles.held()).sum();
+    let (chans, queued) = k.chans.counts();
+    log!(
+        "modern counts {when}: free frames {} handles {handles} channels {chans} queued {queued}",
+        vm::free_frames()
+    );
+}
+
+/// A new process from image `index` in slot `slot`, runnable, with `handles` in its start block.
+fn new_proc(
+    k: &mut Kernel,
+    slot: usize,
+    index: usize,
+    handles: [u64; 4],
+) -> Result<Box<Proc>, i64> {
+    let pid = k.next_pid;
+    let img = &k.images[index];
+    let info = elf::check(img).map_err(|_| E_INVAL)?;
+    let mut data = alloc::vec![0u8; info.size];
+    elf::load(img, &mut data, BASE).map_err(|_| E_INVAL)?;
+    let segs: Vec<_> = elf::segments(img).map_err(|_| E_INVAL)?.collect();
+    let mut space = Space::new()?;
+    let fill = |space: &mut Space| -> Result<(), i64> {
+        for (i, page) in data.chunks(PAGE as usize).enumerate() {
+            let (lo, hi) = (i as u64 * PAGE, (i as u64 + 1) * PAGE);
+            let on = segs.iter().filter(|s| s.0 < hi && lo < s.0 + s.1);
+            let (x, w) = on.fold((None, false), |(x, w), s| {
+                (Some(x.unwrap_or(false) | s.2), w | s.3)
+            });
+            let Some(x) = x else { continue }; // a gap between segments stays unmapped
+            if x && w {
+                return Err(E_INVAL); // W^X: no page is both
+            }
+            let f = space.map(BASE + lo, w, x)?;
+            // SAFETY: `f` is a fresh, identity-mapped frame of this space; `page` is at most 4 KiB.
+            unsafe { core::ptr::copy_nonoverlapping(page.as_ptr(), f as *mut u8, page.len()) };
+        }
+        for va in (BLOCK - STACK..BLOCK).step_by(PAGE as usize) {
+            space.map(va, true, false)?;
+        }
+        let f = space.map(BLOCK, false, false)?;
+        let block = StartBlock::new(pid, handles).bytes();
+        // SAFETY: as above; the block is 48 bytes.
+        unsafe { core::ptr::copy_nonoverlapping(block.as_ptr(), f as *mut u8, block.len()) };
+        Ok(())
+    };
+    let ktop = fill(&mut space).and_then(|()| vm::kstack(slot));
+    let ktop = match ktop {
+        Ok(t) => t,
+        Err(e) => {
+            space.free();
+            return Err(e);
+        }
+    };
+    k.next_pid += 1;
+    let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
+    log!("proc {pid} start: image {index}, {} frames", space.frames());
+    serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
+    Ok(Box::new(Proc {
+        pid,
+        state: State::Runnable,
+        space: Some(space),
+        ktop,
+        ksp,
+        handles: Table::new(pid).ok_or(E_LIMIT)?,
+        code: 0,
+        refs: 0,
+    }))
+}
+
+/// `new_proc` on a stack of its own: checking an ELF image takes more than the 16 KiB process
+/// stack in a debug build.
+fn load(k: &mut Kernel, slot: usize, index: usize, handles: [u64; 4]) -> Result<Box<Proc>, i64> {
+    let mut made = Err(E_LIMIT);
+    let top = k.load_top;
+    // SAFETY: the load stack is heap memory used by nothing else, and one load runs at a time:
+    // interrupts are off and a load never switches processes.
+    unsafe { ring3::call_on(top, || made = new_proc(k, slot, index, handles)) };
+    made
+}
+
+fn runnable(k: &Kernel, s: usize) -> bool {
+    let Some(p) = &k.procs[s] else { return false };
+    match p.state {
+        State::Runnable => true,
+        State::Ended => false,
+        State::Blocked(Wait::Send(c)) => k.chans.ready(c, true),
+        State::Blocked(Wait::Recv(c)) => k.chans.ready(c, false),
+        State::Blocked(Wait::Proc(t)) => {
+            k.procs[t].as_ref().is_none_or(|t| t.state == State::Ended)
+        }
+    }
+}
+
+/// Round robin over the slots, on the boot stack. A process runs until it blocks or ends;
+/// back here, an ended process's address space and kernel stack are freed, and its record too
+/// when no handle names it.
+fn schedule() -> ! {
+    loop {
+        let k = state();
+        let next = (1..=MAX_PROCS)
+            .map(|i| (k.current + i) % MAX_PROCS)
+            .find(|&s| runnable(k, s));
+        let Some(s) = next else { finish() };
+        k.current = s;
+        let p = cur(k);
+        p.state = State::Runnable;
+        let (Some(space), ktop, ksp) = (&p.space, p.ktop, p.ksp) else {
+            cpu::halt() // a runnable process has its space
+        };
+        ring3::set_kstack(ktop);
+        vm::activate(space.root);
+        let save = &raw mut k.sched_sp;
+        // SAFETY: `ksp` is the process's saved or first stack, on which nothing runs.
+        unsafe { ring3::switch(save, ksp) };
+        vm::activate(vm::kernel_root());
+        let k = state();
+        let Some(p) = k.procs[s].as_deref_mut() else {
+            continue;
+        };
+        if p.state == State::Ended {
+            if let Some(space) = p.space.take() {
+                space.free();
+                vm::kstack_free(s);
+            }
+            if p.refs == 0 {
+                k.procs[s] = None;
+            }
+        }
+    }
+}
+
+/// No process can run: every one has ended, or the rest wait on each other.
+fn finish() -> ! {
+    let blocked = state()
+        .procs
+        .iter()
+        .flatten()
+        .any(|p| p.state != State::Ended);
+    log_counts("end");
+    log!(
+        "modern: syscall entry traps dropped {}",
+        ring3::ENTRY_TRAPS.load(core::sync::atomic::Ordering::Relaxed)
+    );
+    if blocked {
+        log!("modern: every process left is blocked");
+        serial::event(
+            "diagnostic",
+            &["error", "proc.deadlock", "every process is blocked"],
+        );
+    } else {
+        log!("modern: every process has ended");
+    }
+    serial::qemu_exit();
+    loop {
+        x86_64::instructions::hlt();
+    }
+}
+
+/// Gives the CPU to the scheduler until `w` may have changed.
+fn block(w: Wait) {
+    let k = state();
+    let load = k.sched_sp;
+    let p = cur(k);
+    p.state = State::Blocked(w);
+    let save = &raw mut p.ksp;
+    // SAFETY: the scheduler's stack waits in its own `switch`.
+    unsafe { ring3::switch(save, load) }
+}
+
+/// Lets go of what a handle named.
+fn release(k: &mut Kernel, e: Entry) {
+    match e.kind {
+        Kind::Channel => k.chans.close(e.obj, e.rights & handle::SEND != 0),
+        Kind::Process => {
+            let t = e.obj as usize;
+            if let Some(p) = k.procs[t].as_deref_mut() {
+                p.refs -= 1;
+                if p.refs == 0 && p.state == State::Ended && p.space.is_none() {
+                    k.procs[t] = None;
+                }
+            }
+        }
+    }
+}
+
+enum Cause {
+    Exit(u32),
+    Fault {
+        vector: u64,
+        err: u64,
+        rip: u64,
+        cr2: u64,
+    },
+}
+
+/// Ends the running process with its terminal record, closes its handles in slot order and
+/// leaves its kernel stack for good; the scheduler frees the rest.
+fn end(cause: Cause) -> ! {
+    let k = state();
+    let p = cur(k);
+    let pid = p.pid;
+    p.code = match cause {
+        Cause::Exit(status) => {
+            log!("proc {pid} exit {status}");
+            status as i64
+        }
+        Cause::Fault {
+            vector,
+            err,
+            rip,
+            cr2,
+        } => {
+            log!("proc {pid} fault {vector} err {err:#x} rip {rip:#x} cr2 {cr2:#x}");
+            FAULT_BASE - vector as i64
+        }
+    };
+    p.state = State::Ended;
+    let held: Vec<Entry> = p.handles.drain().collect();
+    for e in held {
+        release(k, e);
+    }
+    serial::event("diagnostic", &["info", "proc.end", &format!("{pid}")]);
+    let load = k.sched_sp;
+    let save = &raw mut cur(k).ksp;
+    // SAFETY: the scheduler's stack waits in its own `switch`; an ended process is never
+    // switched to again, so this stack is abandoned and freed by the scheduler.
+    unsafe { ring3::switch(save, load) };
+    cpu::halt()
+}
+
+/// An exception in ring 3 (`ring3::fault`), on the process's kernel stack, or for #DB on the
+/// shared exception stack, which nothing resumes once this switches away.
+pub fn user_fault(vector: u64, err: u64, rip: u64, cr2: u64) -> ! {
+    end(Cause::Fault {
+        vector,
+        err,
+        rip,
+        cr2,
+    })
+}
+
+/// The `syscall` handler: the number decides before any argument is read.
+pub extern "sysv64" fn syscall(f: &mut SysFrame) {
+    let a = [f.rdi, f.rsi, f.rdx, f.r10];
+    let r = match f.rax {
+        EXIT => end(Cause::Exit(a[0] as u32)),
+        DEBUG_WRITE => debug_write(a[0], a[1]),
+        HANDLE_CLOSE => handle_close(a[0]),
+        CHANNEL_CREATE => channel_create(a[0]),
+        CHANNEL_SEND => channel_send(a[0], a[1], a[2]),
+        CHANNEL_RECV => channel_recv(a[0], a[1], a[2]),
+        PROCESS_WAIT => process_wait(a[0]),
+        PROCESS_SPAWN => process_spawn(a[0], a[1]),
+        _ => Err(E_NOSYS),
+    };
+    f.rax = r.unwrap_or_else(|e| e) as u64;
+}
+
+/// Copies the user bytes at `user` into `buf`, once.
+fn copy_in(user: u64, buf: &mut [u8]) -> Result<(), i64> {
+    uaccess::check(user, buf.len() as u64)?;
+    // SAFETY: `buf` is kernel memory of that length; the user side is in the user range, and a
+    // fault there returns false.
+    if buf.is_empty() || unsafe { ring3::copy(buf.as_mut_ptr(), user as *const u8, buf.len()) } {
+        Ok(())
+    } else {
+        Err(E_FAULT)
+    }
+}
+
+/// `E_FAULT` unless `user..user + len` is user memory the running process may write. Checked
+/// before a call changes anything, so a refused output leaves no trace.
+fn writable(k: &mut Kernel, user: u64, len: u64) -> Result<(), i64> {
+    uaccess::check(user, len)?;
+    match &cur(k).space {
+        Some(s) if s.allows(user, len, true) => Ok(()),
+        _ => Err(E_FAULT),
+    }
+}
+
+/// Copies `data` to `user`, which `writable` accepted.
+fn copy_out(user: u64, data: &[u8]) -> Result<(), i64> {
+    // SAFETY: as in `copy_in`, the other way.
+    if data.is_empty() || unsafe { ring3::copy(user as *mut u8, data.as_ptr(), data.len()) } {
+        Ok(())
+    } else {
+        Err(E_FAULT)
+    }
+}
+
+fn words(w: &[u64]) -> Vec<u8> {
+    w.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
+    uaccess::check(ptr, len)?;
+    let n = (len as usize).min(DEBUG_MAX);
+    let mut buf = [0u8; DEBUG_MAX];
+    copy_in(ptr, &mut buf[..n])?;
+    for c in &mut buf[..n] {
+        if !(0x20..=0x7E).contains(c) {
+            *c = b'?';
+        }
+    }
+    let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+    let k = state();
+    let supervisor = k.current == 0 && cur(k).pid == 1;
+    log!("proc {}: {text}", cur(k).pid);
+    // The supervisor's verdicts become AD2 test events; nobody else's do.
+    if supervisor
+        && let ["test", name, verdict @ ("pass" | "fail")] =
+            text.split(' ').collect::<Vec<_>>().as_slice()
+    {
+        serial::event("test", &[name, verdict]);
+    }
+    Ok(n as i64)
+}
+
+fn handle_close(h: u64) -> Result<i64, i64> {
+    let k = state();
+    let e = cur(k).handles.close(h)?;
+    release(k, e);
+    Ok(0)
+}
+
+fn channel_create(out: u64) -> Result<i64, i64> {
+    let k = state();
+    writable(k, out, 16)?;
+    let p = cur(k);
+    if p.handles.free() < 2 {
+        return Err(E_LIMIT);
+    }
+    let pid = p.pid;
+    let c = k.chans.create(pid)?;
+    // Two slots are free, so both inserts succeed.
+    let p = cur(k);
+    let s = p.handles.insert(chan_end(c, handle::SEND)).unwrap_or(0);
+    let r = p.handles.insert(chan_end(c, handle::RECV)).unwrap_or(0);
+    copy_out(out, &words(&[s, r]))?;
+    Ok(0)
+}
+
+fn chan_end(c: u32, right: u8) -> Entry {
+    Entry {
+        kind: Kind::Channel,
+        rights: right,
+        obj: c,
+    }
+}
+
+fn channel_send(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
+    let c = cur(state())
+        .handles
+        .get(h, Kind::Channel, handle::SEND)?
+        .obj;
+    uaccess::check(ptr, len)?;
+    let len = usize::try_from(len).map_err(|_| E_LIMIT)?;
+    while !state().chans.reserve(c, len)? {
+        block(Wait::Send(c));
+    }
+    let mut buf = alloc::vec![0u8; len];
+    if let Err(e) = copy_in(ptr, &mut buf) {
+        state().chans.release(c, len);
+        return Err(e);
+    }
+    state().chans.commit(c, len, buf);
+    Ok(0)
+}
+
+fn channel_recv(h: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
+    let c = cur(state())
+        .handles
+        .get(h, Kind::Channel, handle::RECV)?
+        .obj;
+    uaccess::check(ptr, cap)?;
+    let len = loop {
+        match state().chans.peek(c)? {
+            Some(n) => break n,
+            None => block(Wait::Recv(c)),
+        }
+    };
+    if len as u64 > cap {
+        return Err(E_LIMIT); // the message stays queued
+    }
+    let k = state();
+    writable(k, ptr, len as u64)?;
+    let m = k.chans.pop(c);
+    copy_out(ptr, &m)?;
+    Ok(len as i64)
+}
+
+fn process_wait(h: u64) -> Result<i64, i64> {
+    let t = cur(state())
+        .handles
+        .get(h, Kind::Process, handle::WAIT)?
+        .obj as usize;
+    loop {
+        match state().procs[t].as_deref() {
+            Some(p) if p.state == State::Ended => return Ok(p.code),
+            Some(_) => block(Wait::Proc(t)),
+            None => return Err(E_BADHANDLE), // a held handle keeps its record; never here
+        }
+    }
+}
+
+fn process_spawn(index: u64, out: u64) -> Result<i64, i64> {
+    let k = state();
+    if k.current != 0 || cur(k).pid != 1 {
+        return Err(E_RIGHTS);
+    }
+    let index = usize::try_from(index)
+        .ok()
+        .filter(|&i| i > 0 && i < k.images.len());
+    let index = index.ok_or(E_INVAL)?;
+    writable(k, out, 24)?;
+    if cur(k).handles.free() < 3 {
+        return Err(E_LIMIT);
+    }
+    let slot = k.procs.iter().position(Option::is_none).ok_or(E_LIMIT)?;
+    // A handle carries its owner's pid in 26 bits (I55).
+    if k.next_pid >= handle::TAGS {
+        return Err(E_LIMIT);
+    }
+    // Parent to child, then child to parent; both count against the child.
+    let child_pid = k.next_pid;
+    let down = k.chans.create(child_pid)?;
+    let up = match k.chans.create(child_pid) {
+        Ok(c) => c,
+        Err(e) => {
+            k.chans.close(down, true);
+            k.chans.close(down, false);
+            return Err(e);
+        }
+    };
+    let undo = |k: &mut Kernel| {
+        for c in [down, up] {
+            k.chans.close(c, true);
+            k.chans.close(c, false);
+        }
+    };
+    // A fresh table has 64 free slots.
+    let Some(mut child_handles) = Table::new(child_pid) else {
+        undo(k);
+        return Err(E_LIMIT);
+    };
+    let cs = child_handles
+        .insert(chan_end(up, handle::SEND))
+        .unwrap_or(0);
+    let cr = child_handles
+        .insert(chan_end(down, handle::RECV))
+        .unwrap_or(0);
+    let mut child = match load(k, slot, index, [cs, cr, 0, 0]) {
+        Ok(c) => c,
+        Err(e) => {
+            undo(k);
+            return Err(e);
+        }
+    };
+    child.handles = child_handles;
+    child.refs = 1;
+    let p = cur(k);
+    let wait = Entry {
+        kind: Kind::Process,
+        rights: handle::WAIT | handle::CANCEL,
+        obj: slot as u32,
+    };
+    // Three slots were free, so these succeed.
+    let hp = p.handles.insert(wait).unwrap_or(0);
+    let hs = p.handles.insert(chan_end(down, handle::SEND)).unwrap_or(0);
+    let hr = p.handles.insert(chan_end(up, handle::RECV)).unwrap_or(0);
+    k.procs[slot] = Some(child);
+    copy_out(out, &words(&[hp, hs, hr]))?;
+    Ok(0)
+}
