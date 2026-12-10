@@ -385,6 +385,25 @@ pub fn set_gs_base(cpu: *mut CCPU) {
     GsBase::write(VirtAddr::from_ptr(cpu));
 }
 
+/// 64 bits from RDRAND, or `None` when CPUID.1:ECX bit 30 is clear or ten tries fail
+/// (Intel's DRNG guide, 5.2.1).
+pub fn rdrand64() -> Option<u64> {
+    if core::arch::x86_64::__cpuid(1).ecx & (1 << 30) == 0 {
+        return None;
+    }
+    for _ in 0..10 {
+        let (v, ok): (u64, u8);
+        // SAFETY: CPUID says RDRAND exists; it writes only the two named registers.
+        unsafe {
+            asm!("rdrand {v}", "setc {ok}", v = out(reg) v, ok = out(reg_byte) ok, options(nomem, nostack))
+        };
+        if ok == 1 {
+            return Some(v);
+        }
+    }
+    None
+}
+
 /// Stops this core for good. Under QEMU it also ends the run.
 pub fn halt() -> ! {
     interrupts::disable();

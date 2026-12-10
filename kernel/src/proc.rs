@@ -119,6 +119,9 @@ struct Kernel {
     load_top: u64,
     /// Ticks left in the running process's slice.
     slice: u32,
+    /// The one `tcp_connect` connection's relay (AD13, docs/AD13-TLS.md); klib::net holds
+    /// one TCP connection.
+    relay: Option<klib::net::Relay>,
 }
 
 static mut K: Option<Kernel> = None;
@@ -294,6 +297,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             sched_sp: 0,
             load_top: alloc::vec![0u8; LOAD_STACK].leak().as_ptr_range().end as u64,
             slice: SLICE,
+            relay: None,
         }))
     };
     log_counts("start");
@@ -463,10 +467,25 @@ fn schedule() -> ! {
     loop {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         let k = state();
+        if let Some(r) = &mut k.relay {
+            let done =
+                crate::net::with_stack(|s, _| s.tcp().is_none_or(|t| r.pump(&mut k.chans, t)));
+            if done.is_none() {
+                // The network went away: the process sees both directions end.
+                k.chans.close(r.up, false);
+                k.chans.close(r.down, true);
+            }
+            if done != Some(false) {
+                k.relay = None;
+            }
+        }
         let next = (1..=MAX_PROCS)
             .map(|i| (k.current + i) % MAX_PROCS)
             .find(|&s| runnable(k, s));
         let Some(s) = next else {
+            if k.procs.iter().flatten().all(|p| p.state == State::Ended) {
+                crate::net::end_service();
+            }
             if crate::net::step() {
                 continue; // the NIC run ends (and stops the device) before the machine does
             }
@@ -705,6 +724,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         SHELL_NOTICE => window::shell_notice(a[0], a[1]),
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
+        TCP_CONNECT => tcp_connect(a[0], a[1], a[2]),
         CLOCK_TIME => {
             let (reg, reg_b) = crate::timer::cmos_time();
             klib::date::unix_time(reg, reg_b)
@@ -1010,6 +1030,60 @@ fn channel_create(out: u64) -> Result<i64, i64> {
     let p = cur(k);
     let s = p.handles.insert(chan_end(c, handle::SEND)).unwrap_or(0);
     let r = p.handles.insert(chan_end(c, handle::RECV)).unwrap_or(0);
+    copy_out(out, &words(&[s, r]))?;
+    Ok(0)
+}
+
+/// `tcp_connect(ip, port, out)` (AD13): opens the TCP connection to the IPv4 address in the
+/// low 32 bits of `ip` (big-endian) and writes a send handle and a receive handle (two `u64`)
+/// that the kernel relays to it. `E_RIGHTS` for a confined process without `LAUNCH_NET`,
+/// `E_IO` without a network, `E_LIMIT` while there is no lease yet, the one connection is in
+/// use or in TIME-WAIT, or the caller lacks two handles or channels; `E_INVAL` for port 0 or
+/// an address the stack refuses.
+fn tcp_connect(ip: u64, port: u64, out: u64) -> Result<i64, i64> {
+    let k = state();
+    if cur(k).confine.as_ref().is_some_and(|c| !c.net) {
+        return Err(E_RIGHTS);
+    }
+    let (Ok(ip), Ok(port)) = (u32::try_from(ip), u16::try_from(port)) else {
+        return Err(E_INVAL);
+    };
+    writable(k, out, 16)?;
+    if !crate::net::ENABLED {
+        return Err(E_IO);
+    }
+    if k.relay.is_some() || cur(k).handles.free() < 2 {
+        return Err(E_LIMIT);
+    }
+    let r = crate::net::with_stack(|s, _| s.connect((ip.to_be_bytes(), port)));
+    match r {
+        None | Some(Err(klib::net::Error::State | klib::net::Error::NoAddress)) => {
+            return Err(E_LIMIT);
+        }
+        Some(Err(_)) => return Err(E_INVAL),
+        Some(Ok(())) => {}
+    }
+    let pid = cur(k).pid;
+    let made = k
+        .chans
+        .create(pid)
+        .and_then(|up| match k.chans.create(pid) {
+            Ok(down) => Ok((up, down)),
+            Err(e) => {
+                k.chans.close(up, true);
+                k.chans.close(up, false);
+                Err(e)
+            }
+        });
+    let Ok((up, down)) = made else {
+        crate::net::with_stack(|s, now| s.abort(now));
+        return made.map(|_| 0);
+    };
+    // Two slots are free, so both inserts succeed.
+    let p = cur(k);
+    let s = p.handles.insert(chan_end(up, handle::SEND)).unwrap_or(0);
+    let r = p.handles.insert(chan_end(down, handle::RECV)).unwrap_or(0);
+    k.relay = Some(klib::net::Relay::new(up, down));
     copy_out(out, &words(&[s, r]))?;
     Ok(0)
 }
