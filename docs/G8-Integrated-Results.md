@@ -44,15 +44,15 @@ The review of `373e423` found that the same overflow remained for an explicit `[
 
 A bounded probe on 5.03 settled 33 cases ([ZeroInit.HC](evidence/g8-integrated/repair1/ZeroInit.HC) and its [output](evidence/g8-integrated/repair1/ZeroInit.out), 2026-12-08, `tos_ref.py run` under WHPX, 13 seconds). They are listed in [04-Compiler.md](reverse-engineering/04-Compiler.md) under "Results that the optimiser changes". The host regression in `holyc/tests/unsized_init.rs` adds the rejected global, nested, computed-zero, static and local forms. It also adds the accepted `{}`, `{{},{}}`, computed-zero `{}`, byte-string, `U8 z5[100][0]` byte-string and static forms, each with `0xA5` sentinels that prove no store. A sized `U8 cut[2]` with a twelve-byte string keeps six sentinel bytes intact. A mutation that wrote 64 string bytes made the regression fail.
 
-### Deferred low findings
+### Low findings F4a to F4c
 
-These keep the core acceptance intact: every form is either rejected before storage or accepted with no store past the array. Owner: #13, through the coordinator's follow-up list.
+F4a to F4c were deferred here and are resolved by #175. A probe on 5.03 on 2026-12-10 ([Init175.HC](evidence/issue175/Init175.HC) and its [output](evidence/issue175/Init175.out)) settled them, and `holyc/tests/unsized_init.rs` asserts each result.
 
-| ID | Evidence | Impact | Reason deferred |
-|---|---|---|---|
-| F4a | The port reports "Unspecified array size in initializer" for a `[]` whose initialiser list has elements. 5.03 reports "Missing ';'" for a global or static, and "No arrays in fun args" in a function's argument list (`PrsVar.HC:256-257`). An initialised `[]` class member also gets the port's text; the 5.03 text was not probed. | Only the diagnostic text differs; both reject the code. | Diagnostic wording only; no stored data or run-time behaviour depends on it. |
-| F4b | A local `I64 b[]={}` reports "Missing expression" at `]` and "Compiler Parse Error" on 5.03. The port rejects it with "Unspecified array size in initializer". The local `[0]` forms `{1,2}` and `{}` report "Missing expression" in both, as the regression asserts. | Only the diagnostic text differs; both reject the code. | Diagnostic wording only. |
-| F4c | A local `U8 l[0]="abc"` compiles on both. The probe did not run it on 5.03, so whether the original writes the stack there is unmeasured. The port writes nothing. | Unknown divergence in uninitialised stack bytes of a zero-sized local. | Running the original could corrupt the reference task's stack; no program in the tree uses the form. |
+| ID | Finding | Resolution |
+|---|---|---|
+| F4a | The port reported "Unspecified array size in initializer" for a `[]` whose initialiser list has elements. | `[]` is now a count of 0, as in `PrsArrayDims` (`PrsVar.HC:258-259`). A global, static or class member reports "Missing ';'", and an argument reports "No arrays in fun args" (`:256-257`), as on 5.03. |
+| F4b | A local `I64 b[]={}` reported the port's own text instead of "Missing expression". | A local's initialiser is the expression `name[dims]=...` (`:607-612`), so `b[]=` reports "Missing expression", as on 5.03. |
+| F4c | Whether a local `U8 l[0]="abc"` writes the stack on 5.03 was unmeasured. | It does: the expression `l[0]="abc"` stores one byte past the zero-sized array. The probe guarded the store with an `I64 noreg` local declared first. The port now compiles the same assignment, which also changes sized local arrays: `U8 l[4]=0x33` stores `l[4]`. No program in the tree initialises a local array. |
 
 ## Validation and retention
 

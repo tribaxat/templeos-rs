@@ -1,0 +1,43 @@
+&LexExcept PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"INT:1" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 ga[]={1,2};
+glist ok 0
+&LexExcept PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"{" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ class CA {I64 x;}; CA gc[]={{1},{2}};
+gclass ok 0
+&LexExcept PrsVarLst PrsStmt PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"INT:1" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 SA() {static I64 s[]={1,2}; return 0;}
+slist ok 0
+&LexExcept PrsVarLst PrsClass PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing ';' at"=" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ class CM {I64 a[]={1,2};};
+mlist ok 0
+mnone ok 8
+&LexExcept PrsArrayDims PrsType PrsVarLst $FG,12$$BK,1$ERROR:$FG$$BK,0$ No arrays in fun args at "[" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ U0 FA(I64 a[]={1}) {}
+margs ok 0
+&LexExcept PrsArrayDims PrsType PrsVarLst $FG,12$$BK,1$ERROR:$FG$$BK,0$ No arrays in fun args at "[" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ U0 FB(I64 a[]) {}
+margnone ok 0
+&LexExcept PrsUnaryTerm PrsExpression2 PrsExpression $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing expression at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 LS() {U8 l[]="abc"; return 0;}
+&LexExcept PrsExpression PrsVarLst PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Compiler Parse Error at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 LS() {U8 l[]="abc"; return 0;}
+lstr ok 0
+&LexExcept PrsUnaryTerm PrsExpression2 PrsExpression $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing expression at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 LL() {I64 l[]={1,2}; return 0;}
+&LexExcept PrsExpression PrsVarLst PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Compiler Parse Error at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 LL() {I64 l[]={1,2}; return 0;}
+llist ok 0
+&LexExcept PrsUnaryTerm PrsExpression2 PrsExpression $FG,12$$BK,1$ERROR:$FG$$BK,0$ Missing expression at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 LE() {I64 b[]={}; return 0;}
+&LexExcept PrsExpression PrsVarLst PrsStmt $FG,12$$BK,1$ERROR:$FG$$BK,0$ Compiler Parse Error at "]" $LK,"C:/Home/Tmp.DD.Z,0001",A="FL:C:/Home/Tmp.DD.Z,1"$ I64 LE() {I64 b[]={}; return 0;}
+lempty ok 0
+PrsFun PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,4$$BK,1$WARNING:$FG$$BK,0$ Unused var
+ $LK,"FL:C:/Home/Tmp.DD.Z,1"$ 'l' in 'L0'
+l0int ok 0
+l0intrun ok 4386
+PrsFun PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,4$$BK,1$WARNING:$FG$$BK,0$ Unused var
+ $LK,"FL:C:/Home/Tmp.DD.Z,1"$ 'l' in 'L1'
+l0str ok 0
+l0strrun ok 1
+PrsFun PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,4$$BK,1$WARNING:$FG$$BK,0$ Unused var
+ $LK,"FL:C:/Home/Tmp.DD.Z,1"$ 'l' in 'L2'
+l4str ok 0
+l4strrun ok 1
+PrsFun PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,4$$BK,1$WARNING:$FG$$BK,0$ Unused var
+ $LK,"FL:C:/Home/Tmp.DD.Z,1"$ 'l' in 'L3'
+l4int ok 0
+l4intrun ok 4403
+PrsFun PrsGlblVarLst PrsStmt &LexStmt2Bin $FG,4$$BK,1$WARNING:$FG$$BK,0$ Unused var
+ $LK,"FL:C:/Home/Tmp.DD.Z,1"$ 'l' in 'L4'
+l23int ok 0
+l23intrun ok 17408
+probe done
