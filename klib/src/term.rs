@@ -124,7 +124,9 @@ impl Term {
                 self.sel = None;
             }
         }
-        self.scroll = self.scroll.min(self.lines.len());
+        self.scroll = self
+            .scroll
+            .min(self.lines.len().saturating_sub(self.rows()));
     }
 
     /// Appends output of standard output, or of standard error with `err`. A newline ends a
@@ -477,8 +479,13 @@ mod tests {
         assert_eq!(t.top(), 5);
         t.scroll(100, true);
         assert_eq!(t.top(), 0);
+        // At the oldest line, more output keeps the view there without piling up scroll.
+        t.push(b"12\n13\n", false);
+        assert_eq!((t.top(), t.scroll), (0, 11));
+        t.scroll(1, false);
+        assert_eq!(t.top(), 1);
         t.scroll(100, false);
-        assert_eq!(t.top(), 9);
+        assert_eq!(t.top(), 11);
     }
 
     #[test]
