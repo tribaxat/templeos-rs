@@ -105,8 +105,18 @@ impl Prs<'_> {
         }
     }
 
-    /// `PrsExpression`: the precedence machine of PrsExp.HC:65-262.
+    /// `PrsExpression` without a parse stack: an error inside it gets a second line,
+    /// `Compiler Parse Error at` (PrsExp.HC:280-289).
     pub fn expr(&mut self) -> R<Expr> {
+        self.expr2().map_err(|mut e| {
+            e.parse_error = e.throw.is_none();
+            e
+        })
+    }
+
+    /// `PrsExpression2`: the precedence machine of PrsExp.HC:65-262. Nested expressions
+    /// share the outer one's parse stack, so their errors get no second line.
+    fn expr2(&mut self) -> R<Expr> {
         let mut ops: Vec<Op> = Vec::new();
         let mut vals: Vec<Expr> = Vec::new();
         'term: loop {
@@ -231,7 +241,7 @@ impl Prs<'_> {
                 {
                     return self.err("Use TempleOS postfix typecasting at ");
                 }
-                let e = self.expr()?;
+                let e = self.expr2()?;
                 self.expect(b')', "Missing ')' at ")?;
                 return self.mods(e, inc);
             }
@@ -300,7 +310,7 @@ impl Prs<'_> {
                 Some(c) if c == u16::from(b'(') => e = self.paren_mod(e)?,
                 Some(c) if c == u16::from(b'[') => {
                     self.advance()?;
-                    let i = self.expr()?;
+                    let i = self.expr2()?;
                     self.expect(b']', "Missing ']' at ")?;
                     e = Expr::Index(Box::new(e), Box::new(i));
                 }
@@ -344,7 +354,7 @@ impl Prs<'_> {
             if self.is_op(b',') || self.is_op(b')') {
                 args.push(None);
             } else {
-                args.push(Some(self.expr()?));
+                args.push(Some(self.expr2()?));
             }
             if !self.is_op(b',') {
                 break;
@@ -389,7 +399,7 @@ impl Prs<'_> {
             if *dft && (self.is_op(b')') || self.is_op(b',') || !paren) {
                 args.push(None);
             } else {
-                args.push(Some(self.expr()?));
+                args.push(Some(self.expr2()?));
             }
         }
         let end = if print { b';' } else { b')' };
@@ -400,7 +410,7 @@ impl Prs<'_> {
                     self.expect(b',', "Expecting ',' at ")?;
                 }
                 first = false;
-                args.push(Some(self.expr()?));
+                args.push(Some(self.expr2()?));
                 if !self.is_op(b',') {
                     break;
                 }
@@ -697,14 +707,14 @@ mod tests {
         p.advance().unwrap();
         let e = p.expr().unwrap_err();
         assert_eq!(
-            (e.msg.as_str(), e.tok.as_str()),
-            ("Invalid lval at ", "\"Nope\" ")
+            (e.msg.as_str(), &e.tok[..]),
+            ("Invalid lval at ", &b"\"Nope\" "[..])
         );
         let mut p = with("");
         p.lex
             .push("/E.HC".to_string(), b"1+;".to_vec(), alloc::vec::Vec::new());
         p.advance().unwrap();
-        assert_eq!(p.expr().unwrap_err().tok, "\";\" ");
+        assert_eq!(p.expr().unwrap_err().tok, b"\";\" ");
     }
 
     #[test]

@@ -389,7 +389,7 @@ pub fn init() -> Result<(), String> {
                  #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
     exe(Some("/StartOS.HC"), start.as_bytes(), false)
         .map(|_| ())
-        .map_err(|e| alloc::format!("{}:{}: {}{}", e.file, e.line, e.msg, e.tok))?;
+        .map_err(|e| String::from_utf8_lossy(e.text().trim_ascii_end()).into_owned())?;
     op(bind_call_stk_grow);
     Ok(())
 }
