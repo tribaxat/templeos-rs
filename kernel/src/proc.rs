@@ -466,7 +466,12 @@ fn schedule() -> ! {
         let next = (1..=MAX_PROCS)
             .map(|i| (k.current + i) % MAX_PROCS)
             .find(|&s| runnable(k, s));
-        let Some(s) = next else { finish() };
+        let Some(s) = next else {
+            if crate::net::step() {
+                continue; // the NIC run ends (and stops the device) before the machine does
+            }
+            finish()
+        };
         k.current = s;
         k.slice = SLICE;
         let p = cur(k);

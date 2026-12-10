@@ -194,7 +194,9 @@ pub fn attach(boot: &crate::boot::BootInfo) {
 
 /// Compatibility profile: the whole run, on Adam before any HolyC code.
 pub fn start() {
-    while step() {}
+    while step() {
+        crate::task::yield_now();
+    }
 }
 
 /// One bounded step of the run; false once it has ended (or nothing is attached). The
@@ -232,8 +234,9 @@ pub fn step() -> bool {
             d.mem.is_some()
         );
     }
-    // SAFETY: as above; `d` is not used after this.
-    unsafe { (&raw mut ATTACHED).write(None) };
+    // SAFETY: as above; `d` is not used after this. Dropping it frees the stack; a region
+    // still held is quarantined by its own drop.
+    drop(unsafe { (&raw mut ATTACHED).replace(None) });
     false
 }
 
@@ -602,6 +605,7 @@ impl Net {
 
     /// Transport reset: stop both ledgers, reset the device, require status 0.
     fn reset(&mut self) -> Result<()> {
+        self.inject = false; // an unconsumed fault must not corrupt the rebuilt queue
         let mut queues = self.queues.take().ok_or("no queues")?;
         for q in &mut queues {
             q.begin_reset();
