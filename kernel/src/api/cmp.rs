@@ -379,6 +379,12 @@ pub fn LexExpression(cc: *mut CCmpCtrl) -> i64 {
     }
 }
 
+/// `PassTrace` (CMisc.HC:50-56): sets which passes the compiler lists, in its
+/// `pass_trace`, and returns the old value (decision I65).
+pub fn PassTrace(i: i64) -> i64 {
+    crate::hc::pass_trace(i)
+}
+
 /// `LexExpression2Bin` (PrsExp.HC:1117): the expression compiled into a block of the
 /// task's code heap, which the caller runs with `Call` and frees.
 pub fn LexExpression2Bin(cc: *mut CCmpCtrl, _type: *mut i64) -> *mut u8 {

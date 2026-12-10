@@ -302,6 +302,11 @@ pub fn table_gone(table: *mut klib::hc::CHashTable) {
     })
 }
 
+/// `PassTrace` (CMisc.HC:50-56), on the compiler's services (`Svc::pass_trace`).
+pub fn pass_trace(i: i64) -> i64 {
+    op(|| state().map_or(0, |(_, back)| back.svc.pass_trace(i)))
+}
+
 /// A define made by running code (`DefineLoad`): the compiler expands it from now on.
 pub fn define(name: &[u8], text: &[u8]) {
     op(|| {

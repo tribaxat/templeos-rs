@@ -75,6 +75,15 @@ impl Svc {
         }
     }
 
+    /// `PassTrace` (CMisc.HC:50-56): sets which passes list their code and returns the old
+    /// value; `saved_pass_trace` keeps the last nonzero one.
+    pub fn pass_trace(&mut self, i: i64) -> i64 {
+        if i != 0 {
+            self.saved_pass_trace = i;
+        }
+        core::mem::replace(&mut self.pass_trace, i)
+    }
+
     /// The text of a define.
     fn lookup(&self, name: &[u8]) -> Option<Vec<u8>> {
         match self.table()?.find(name)? {
@@ -595,14 +604,9 @@ extern "win64" fn get_option(a: *const i64, s: *mut Svc) -> i64 {
     with(s, a, 1, false, |s, f, _| (s.opts >> (f[0] & 63) & 1) as i64)
 }
 
-/// `PassTrace` (CMisc.HC:50-56): sets which passes list their code, returns the old value.
+/// `PassTrace`, where the system has no function of that name.
 extern "win64" fn pass_trace(a: *const i64, s: *mut Svc) -> i64 {
-    with(s, a, 1, false, |s, f, _| {
-        if f[0] != 0 {
-            s.saved_pass_trace = f[0];
-        }
-        core::mem::replace(&mut s.pass_trace, f[0])
-    })
+    with(s, a, 1, false, |s, f, _| s.pass_trace(f[0]))
 }
 
 extern "win64" fn define_load(a: *const i64, s: *mut Svc) -> i64 {

@@ -451,6 +451,7 @@ PrsKeyWord
 LexExpression
 LexExpressionI64
 LexExpression2Bin
+PassTrace
 LexExpressionF64
 LexD2I32
 LexD3I32
