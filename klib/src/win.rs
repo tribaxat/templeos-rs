@@ -656,6 +656,10 @@ impl Desk {
             self.focus = None;
             self.set_focus(self.z.last().copied());
         }
+        // A panel element past the shorter task list becomes the last element, `Agent`.
+        if let Some(Chrome::Panel(i)) = self.chrome {
+            self.chrome = Some(Chrome::Panel(i.min(self.tasks().len() + 1)));
+        }
     }
 
     /// Copies `src`, `w` by `h` pixels of `0xRRGGBB` line by line, into the content of `slot`
@@ -1571,6 +1575,19 @@ mod tests {
         d.key(0x1B, 0);
         assert_eq!(d.focus(), Some(a));
         assert_eq!(d.tasks(), [(a, 1)]);
+        // A focused task button whose window closes leaves the panel on `Agent`.
+        let c = d.create(3, 40, 20).unwrap();
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_RIGHT, 0);
+        d.key(K_RIGHT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(2)));
+        d.close(c);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(2)));
+        d.key(K_LEFT, 0);
+        d.close(a);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(1)));
+        d.key(0x1B, 0);
+        let a = d.create(1, 40, 20).unwrap();
         // No window: Esc leaves the shell with nobody focused.
         d.close(a);
         d.key(u32::from(b'p'), ALT);

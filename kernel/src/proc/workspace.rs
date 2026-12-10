@@ -316,7 +316,10 @@ pub(super) fn refresh_apps() {
             }
             list(cx, APPS, true)
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            log!("shell apps: drive C unreadable ({e}), none listed");
+            Vec::new()
+        })
     } else {
         Vec::new()
     };

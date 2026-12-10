@@ -1,7 +1,8 @@
 //! The application SDK of the modern profile, version 1 (AD7, docs/AD7-Services.md): the ABI
 //! note, the start block and its arguments, the system calls, the standard streams, files,
 //! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), the clipboard and the
-//! shell's launcher calls (AD12, docs/AD12-Shell.md; widgets: `klib/src/ui.rs`), a global allocator over
+//! shell's launcher calls (AD12, docs/AD12-Shell.md; widgets: `klib/src/ui.rs`), a global
+//! allocator over
 //! `map_anon` and a panic handler that reports the panic's source location. A `no_std`
 //! application for `x86_64-unknown-none`
 //! includes it with `#[path = ".../tools/sdk/tos.rs"] mod tos;`, defines `fn main() -> u32`
@@ -339,7 +340,7 @@ pub fn clip_get(buf: &mut [u8]) -> i64 {
 }
 
 /// Supervisor only: the name of the next application the launcher asked for, its length; 0
-/// when none is queued.
+/// when none is queued. A buffer of 37 bytes holds every name.
 pub fn shell_take(buf: &mut [u8]) -> i64 {
     sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }

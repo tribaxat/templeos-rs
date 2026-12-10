@@ -6,7 +6,8 @@
 //! (`shell_take`) with `app_spawn`, logs `launched <name>`, and shows a failure in the panel
 //! (`shell_notice`). Before it starts `Gone` it removes it, the race of an entry removed after
 //! it was chosen, so that launch fails with `E_NOENT`; once that failure is shown it logs the
-//! screen's hash 20 times, a while apart. A started application's handles are closed at once: it runs on by itself.
+//! screen's hash 20 times, a while apart. A started application's handles are closed at once:
+//! it runs on by itself.
 #![no_std]
 #![no_main]
 extern crate alloc;

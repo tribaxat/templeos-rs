@@ -306,7 +306,8 @@ pub fn clip_get(ptr: u64, cap: u64) -> Result<i64, i64> {
 
 /// `shell_take(ptr, cap)`, the supervisor only: the name of the next application the
 /// launcher queued, copied to `ptr`; its length, 0 when none waits, `E_LIMIT` when `cap` is
-/// too small (the launch stays queued). The first call shows the desktop: a session serves it.
+/// too small (the launch stays queued: a buffer of `app::NAME_MAX` bytes holds every name).
+/// The first call shows the desktop: a session serves it.
 pub fn shell_take(ptr: u64, cap: u64) -> Result<i64, i64> {
     supervisor()?;
     let s = svc().ok_or(E_IO)?;
