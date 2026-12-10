@@ -1,12 +1,15 @@
-//! A modern process's handle table (AD6, docs/AD6-Process-Contract.md "Handles"). A handle is
-//! a `u64`: the slot index in the low half and the slot's generation in the high half. Every
-//! table draws generations from one counter the kernel owns, so a generation is never given
-//! out twice: a closed, stale or forged value, and another process's value, name no live
-//! handle of the caller. When the counter would wrap, no slot is filled again.
+//! A modern process's handle table (AD6, docs/AD6-Process-Contract.md "Handles"). A handle is a
+//! `u64`. The low half holds the slot index in bits 0 to 5 and the owning table's tag, the
+//! process id, in bits 6 to 31, so another process's value never names a slot of the caller.
+//! The high half is the slot's generation, which starts at 1 and grows on every close, so a
+//! closed or stale value names nothing; a slot whose generation would wrap is never filled
+//! again. 0 is never a handle.
 use crate::sys::{E_BADHANDLE, E_LIMIT, E_RIGHTS};
 
 /// Handles a process may hold.
 pub const MAX: usize = 64;
+/// Tags a table may have: process ids below this.
+pub const TAGS: u32 = 1 << 26;
 
 /// The class of object a handle names. Which end of a channel it is, is a right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,58 +33,58 @@ pub struct Entry {
 
 #[derive(Clone, Copy)]
 struct Slot {
+    /// The current or next generation; 0 when the slot is retired.
     generation: u32,
     entry: Option<Entry>,
 }
 
 pub struct Table {
+    tag: u32,
     slots: [Slot; MAX],
 }
 
-impl Default for Table {
-    fn default() -> Self {
+impl Table {
+    /// An empty table whose handles carry `tag`, which is below [`TAGS`].
+    pub fn new(tag: u32) -> Table {
         Table {
+            tag: tag & (TAGS - 1),
             slots: [Slot {
-                generation: 0,
+                generation: 1,
                 entry: None,
             }; MAX],
         }
     }
-}
 
-impl Table {
-    /// Handles still free.
-    pub fn free(&self) -> usize {
-        self.slots.iter().filter(|s| s.entry.is_none()).count()
+    fn open(s: &Slot) -> bool {
+        s.entry.is_none() && s.generation != 0
     }
 
-    /// Puts `e` into the lowest free slot under generation `*gens`, which then advances.
-    /// `*gens` is the kernel's counter: it starts at 1 and 0 means it is used up.
-    pub fn insert(&mut self, gens: &mut u32, e: Entry) -> Result<u64, i64> {
-        let slot = self.slots.iter().position(|s| s.entry.is_none());
-        let (Some(i), generation @ 1..) = (slot, *gens) else {
-            return Err(E_LIMIT);
-        };
-        *gens = generation.wrapping_add(1);
-        self.slots[i] = Slot {
-            generation,
-            entry: Some(e),
-        };
-        Ok(u64::from(generation) << 32 | i as u64)
+    /// Handles that `insert` can still create.
+    pub fn free(&self) -> usize {
+        self.slots.iter().filter(|s| Self::open(s)).count()
+    }
+
+    /// Puts `e` into the lowest free slot. Fails only when `free` is 0.
+    pub fn insert(&mut self, e: Entry) -> Result<u64, i64> {
+        let i = self.slots.iter().position(Self::open).ok_or(E_LIMIT)?;
+        self.slots[i].entry = Some(e);
+        Ok(u64::from(self.slots[i].generation) << 32 | u64::from(self.tag) << 6 | i as u64)
     }
 
     fn slot(&self, h: u64) -> Result<(usize, Entry), i64> {
-        let (i, generation) = (h as u32 as usize, (h >> 32) as u32);
-        match self.slots.get(i) {
-            Some(&Slot {
+        let (low, generation) = (h as u32, (h >> 32) as u32);
+        let i = (low & 63) as usize;
+        match self.slots[i] {
+            Slot {
                 generation: g,
                 entry: Some(e),
-            }) if g == generation => Ok((i, e)),
+            } if low >> 6 == self.tag && g == generation => Ok((i, e)),
             _ => Err(E_BADHANDLE),
         }
     }
 
-    /// The entry `h` names, checked in the contract's order: index, generation, class, right.
+    /// The entry `h` names, checked in the contract's order: index (with the tag), generation,
+    /// class, right.
     pub fn get(&self, h: u64, kind: Kind, right: u8) -> Result<Entry, i64> {
         let (_, e) = self.slot(h)?;
         if e.kind != kind {
@@ -96,13 +99,20 @@ impl Table {
     /// Empties the slot `h` names and returns what it held.
     pub fn close(&mut self, h: u64) -> Result<Entry, i64> {
         let (i, e) = self.slot(h)?;
-        self.slots[i].entry = None;
+        let s = &mut self.slots[i];
+        s.entry = None;
+        s.generation = s.generation.checked_add(1).unwrap_or(0);
         Ok(e)
     }
 
     /// Empties every slot in slot order, for the end of a process.
     pub fn drain(&mut self) -> impl Iterator<Item = Entry> + '_ {
         self.slots.iter_mut().filter_map(|s| s.entry.take())
+    }
+
+    /// Handles held.
+    pub fn held(&self) -> usize {
+        self.slots.iter().filter(|s| s.entry.is_some()).count()
     }
 }
 
@@ -123,61 +133,67 @@ mod tests {
 
     #[test]
     fn handle_checks() {
-        let (mut t, mut gens) = (Table::default(), 1);
-        let h = t.insert(&mut gens, CH).unwrap();
-        assert_eq!(h, 1 << 32);
+        let mut t = Table::new(3);
+        let h = t.insert(CH).unwrap();
+        assert_eq!(h, 1 << 32 | 3 << 6);
         assert_eq!(t.get(h, Kind::Channel, RECV), Ok(CH));
         assert_eq!(t.get(h, Kind::Channel, SEND), Err(E_RIGHTS));
         assert_eq!(t.get(h, Kind::Process, WAIT), Err(E_BADHANDLE));
-        for forged in [0, 1, h + 1, h | 63, h ^ 1 << 40, u64::MAX, 64 | 1 << 32] {
+        for forged in [
+            0,
+            1,
+            h + 1,
+            h | 63,
+            h ^ 1 << 40,
+            u64::MAX,
+            3 << 6,
+            h ^ 1 << 6,
+        ] {
             assert_eq!(t.get(forged, Kind::Channel, RECV), Err(E_BADHANDLE));
             assert_eq!(t.close(forged), Err(E_BADHANDLE));
         }
-        // Another table's value names nothing here, even in the same slot.
-        let mut other = Table::default();
-        let theirs = other.insert(&mut gens, CH).unwrap();
-        assert_eq!(theirs as u32, h as u32);
+        // Another table's value names nothing here, even in the same slot and generation.
+        let mut other = Table::new(4);
+        let theirs = other.insert(CH).unwrap();
+        assert_eq!((theirs & 63, theirs >> 32), (h & 63, h >> 32));
         assert_eq!(t.get(theirs, Kind::Channel, RECV), Err(E_BADHANDLE));
         // Closed twice; stale after the slot is reused.
         assert_eq!(t.close(h), Ok(CH));
         assert_eq!(t.close(h), Err(E_BADHANDLE));
-        let p = t.insert(&mut gens, PR).unwrap();
-        assert_eq!(p as u32, h as u32);
-        assert_ne!(p, h);
+        let p = t.insert(PR).unwrap();
+        assert_eq!(p & 63, h & 63);
+        assert_eq!(p >> 32, 2);
         assert_eq!(t.get(h, Kind::Channel, RECV), Err(E_BADHANDLE));
         assert_eq!(t.get(p, Kind::Process, CANCEL), Ok(PR));
     }
 
     #[test]
     fn handle_bounds() {
-        let (mut t, mut gens) = (Table::default(), 1);
-        let hs: [u64; MAX] = core::array::from_fn(|_| t.insert(&mut gens, CH).unwrap());
-        assert_eq!(t.free(), 0);
-        let before = gens;
-        assert_eq!(t.insert(&mut gens, CH), Err(E_LIMIT));
-        assert_eq!(gens, before, "a refused insert uses no generation");
+        let mut t = Table::new(1);
+        let hs: [u64; MAX] = core::array::from_fn(|_| t.insert(CH).unwrap());
+        assert_eq!((t.free(), t.held()), (0, MAX));
+        assert_eq!(t.insert(CH), Err(E_LIMIT));
         assert_eq!(t.close(hs[9]), Ok(CH));
-        assert_eq!(t.insert(&mut gens, PR).map(|h| h as u32), Ok(9));
+        assert_eq!(t.insert(PR).map(|h| h & 63), Ok(9));
         // Slot order on drain.
-        let objs: [u32; 3] = [1, 2, 3];
-        let mut t = Table::default();
-        for obj in objs.into_iter().rev() {
-            t.insert(&mut gens, Entry { obj, ..CH }).unwrap();
+        let mut t = Table::new(1);
+        for obj in [3, 2, 1] {
+            t.insert(Entry { obj, ..CH }).unwrap();
         }
-        let mut got = t.drain().map(|e| e.obj);
-        assert_eq!(
-            [got.next(), got.next(), got.next()],
-            [Some(3), Some(2), Some(1)]
-        );
-        assert_eq!(got.next(), None);
-        drop(got);
-        assert_eq!(t.free(), MAX);
-        // The generation counter's last value is used once; then nothing is filled.
-        let mut gens = u32::MAX;
-        let last = t.insert(&mut gens, CH).unwrap();
-        assert_eq!(last >> 32, u32::MAX as u64);
-        assert_eq!(gens, 0);
-        assert_eq!(t.insert(&mut gens, CH), Err(E_LIMIT));
-        assert_eq!(t.get(last, Kind::Channel, RECV), Ok(CH));
+        let got: [Option<u32>; 4] = {
+            let mut d = t.drain().map(|e| e.obj);
+            [d.next(), d.next(), d.next(), d.next()]
+        };
+        assert_eq!(got, [Some(3), Some(2), Some(1), None]);
+        assert_eq!((t.free(), t.held()), (MAX, 0));
+        // A slot whose generation would wrap is retired; the others stay usable.
+        t.slots[0].generation = u32::MAX;
+        let last = t.insert(CH).unwrap();
+        assert_eq!(last >> 32, u64::from(u32::MAX));
+        assert_eq!(t.close(last), Ok(CH));
+        assert_eq!(t.free(), MAX - 1);
+        assert_eq!(t.insert(CH).map(|h| h & 63), Ok(1));
+        // The tag keeps 26 bits.
+        assert_eq!(Table::new(TAGS + 5).tag, 5);
     }
 }

@@ -32,9 +32,10 @@ pub struct Chans {
 }
 
 impl Chans {
-    fn get(&mut self, c: u32) -> &mut Channel {
-        // Indexes come from `create` and live until both ends are dropped.
-        self.slots[c as usize].as_mut().expect("live channel")
+    /// The live channel `c`. Indexes come from `create` and live until both ends are closed;
+    /// a missing one behaves as closed at both ends.
+    fn get(&mut self, c: u32) -> Option<&mut Channel> {
+        self.slots.get_mut(c as usize)?.as_mut()
     }
 
     /// A new channel owned by process `owner`, both ends open.
@@ -64,7 +65,8 @@ impl Chans {
         })
     }
 
-    /// Whether a sender (`send`) or a receiver would stop blocking now.
+    /// Whether a sender (`send`) or a receiver would stop blocking now. A receiver keeps
+    /// waiting while a copy holds a reservation, since that message may still arrive.
     pub fn ready(&self, c: u32, send: bool) -> bool {
         let Some(Some(ch)) = self.slots.get(c as usize) else {
             return true;
@@ -72,7 +74,7 @@ impl Chans {
         if send {
             !ch.recv_open || ch.q.len() + ch.reserved < MSGS
         } else {
-            !ch.q.is_empty() || !ch.send_open
+            !ch.q.is_empty() || !ch.send_open && ch.reserved == 0
         }
     }
 
@@ -83,7 +85,7 @@ impl Chans {
             return Err(E_LIMIT);
         }
         let bytes = self.bytes;
-        let ch = self.get(c);
+        let ch = self.get(c).ok_or(E_CLOSED)?;
         if !ch.recv_open {
             return Err(E_CLOSED);
         }
@@ -100,59 +102,67 @@ impl Chans {
 
     /// Gives a reservation back: the copy failed. `len` is the reserved length.
     pub fn release(&mut self, c: u32, len: usize) {
-        self.get(c).reserved -= 1;
-        self.bytes -= len;
-        self.reap(c);
+        if let Some(ch) = self.get(c) {
+            ch.reserved = ch.reserved.saturating_sub(1);
+            self.bytes = self.bytes.saturating_sub(len);
+            self.reap(c);
+        }
     }
 
     /// Queues `msg` on its reservation. Discarded when the receive end closed meanwhile.
     pub fn commit(&mut self, c: u32, msg: Vec<u8>) {
-        let ch = self.get(c);
-        ch.reserved -= 1;
+        let Some(ch) = self.get(c) else { return };
+        ch.reserved = ch.reserved.saturating_sub(1);
         if ch.recv_open {
             ch.q.push_back(msg);
         } else {
-            self.bytes -= msg.len();
+            self.bytes = self.bytes.saturating_sub(msg.len());
         }
         self.reap(c);
     }
 
-    /// The length of the next message; `None` when the queue is empty and the sender may
-    /// still send (the receiver blocks), `E_CLOSED` when it is empty for good.
+    /// The length of the next message; `None` when the queue is empty and a message may still
+    /// come (the receiver blocks), `E_CLOSED` when it is empty for good.
     pub fn peek(&mut self, c: u32) -> Result<Option<usize>, i64> {
-        let ch = self.get(c);
+        let ch = self.get(c).ok_or(E_CLOSED)?;
         match ch.q.front() {
             Some(m) => Ok(Some(m.len())),
-            None if ch.send_open => Ok(None),
+            None if ch.send_open || ch.reserved > 0 => Ok(None),
             None => Err(E_CLOSED),
         }
     }
 
-    /// The next message; `peek` said there is one.
+    /// The next message, or an empty one when `peek` said there is none.
     pub fn pop(&mut self, c: u32) -> Vec<u8> {
-        let m = self.get(c).q.pop_front().unwrap_or_default();
-        self.bytes -= m.len();
+        let m = self
+            .get(c)
+            .and_then(|ch| ch.q.pop_front())
+            .unwrap_or_default();
+        self.bytes = self.bytes.saturating_sub(m.len());
         m
     }
 
     /// Closes one end. Closing the receive end discards what is queued; the channel is freed
     /// once both ends are closed.
     pub fn close(&mut self, c: u32, send: bool) {
-        let ch = self.get(c);
+        let Some(ch) = self.get(c) else { return };
         if send {
             ch.send_open = false;
         } else {
             ch.recv_open = false;
             let dropped: usize = ch.q.drain(..).map(|m| m.len()).sum();
-            self.bytes -= dropped;
+            self.bytes = self.bytes.saturating_sub(dropped);
         }
         self.reap(c);
     }
 
     /// Frees the channel once both ends are closed and no copy holds a reservation.
     fn reap(&mut self, c: u32) {
-        let ch = self.get(c);
-        if !ch.send_open && !ch.recv_open && ch.reserved == 0 {
+        if let Some(ch) = self.get(c)
+            && !ch.send_open
+            && !ch.recv_open
+            && ch.reserved == 0
+        {
             self.slots[c as usize] = None;
         }
     }
@@ -217,6 +227,25 @@ mod tests {
         assert_eq!(k.reserve(c, 1), Err(E_CLOSED));
         assert!(k.ready(c, true));
         k.close(c, true);
+        assert_eq!(k.counts(), (0, 0));
+        // A closed channel's index is refused, never a panic.
+        assert_eq!(k.reserve(c, 1), Err(E_CLOSED));
+        assert_eq!(k.peek(c), Err(E_CLOSED));
+        assert!(k.ready(c, false));
+        k.close(c, true);
+        k.release(c, 1);
+        assert_eq!(k.pop(c), b"");
+        // The sender closes during its copy: the receiver waits for the message.
+        let c = k.create(1).unwrap();
+        assert_eq!(k.reserve(c, 2), Ok(true));
+        k.close(c, true);
+        assert!(!k.ready(c, false));
+        assert_eq!(k.peek(c), Ok(None));
+        k.commit(c, vec![7; 2]);
+        assert!(k.ready(c, false));
+        assert_eq!(k.pop(c), [7, 7]);
+        assert_eq!(k.peek(c), Err(E_CLOSED));
+        k.close(c, false);
         assert_eq!(k.counts(), (0, 0));
         // Both ends close during a copy: the commit frees the channel.
         let c = k.create(1).unwrap();
