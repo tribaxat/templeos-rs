@@ -35,7 +35,7 @@ pub const EDGE: u32 = 0x60_6870;
 /// Height of a list row: the 8x8 font and a pixel above and below.
 pub const ROW: i64 = 10;
 /// Inner margin of a widget: the outline and a pixel.
-const PAD: i64 = 3;
+pub const PAD: i64 = 3;
 
 /// The largest magnitude of a rectangle's position or size, so the arithmetic of the widgets
 /// cannot overflow whatever rectangle an owner passes.
@@ -59,6 +59,11 @@ impl Rect {
             w: c(w),
             h: c(h),
         }
+    }
+
+    /// Position and size: x, y, width, height.
+    pub fn parts(&self) -> (i64, i64, i64, i64) {
+        (self.x, self.y, self.w, self.h)
     }
 
     pub fn contains(&self, x: i64, y: i64) -> bool {

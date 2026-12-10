@@ -16,6 +16,7 @@ pub mod date;
 pub mod display;
 pub mod dma;
 pub mod dsk;
+pub mod edit;
 pub mod elf;
 pub mod font;
 pub mod gpt;
