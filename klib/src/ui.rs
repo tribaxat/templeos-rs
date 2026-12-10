@@ -718,6 +718,7 @@ mod tests {
         f.pointer(10 + 3 + 17, 5, 0);
         f.pointer(10 + 3 + 17, 5, 1);
         assert_eq!((f.cursor(), f.selected()), (6, &b""[..]));
+        f.key(K_LEFT, SHIFT);
         let mut px = vec![0u32; 60 * 14];
         f.draw(&mut Canvas::new(&mut px, 60).unwrap(), true);
         assert!(px.contains(&SEL) && px.contains(&FOCUS));
