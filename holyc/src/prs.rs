@@ -295,7 +295,7 @@ impl<'a> Prs<'a> {
     }
 
     pub fn error(&self, msg: String) -> Error {
-        let (file, line) = self.lex.pos();
+        let (file, line) = self.lex.put_pos();
         Error {
             file: String::from(file),
             line,
@@ -343,8 +343,12 @@ impl<'a> Prs<'a> {
         self.warnings.push(w);
     }
 
+    /// A lexer error is raised inside its token, before any read-ahead: the line is the
+    /// lexer's own (reference machine, 2026-12-10).
     fn lex_err(&self, e: LexError) -> Error {
-        self.error(String::from(e.msg))
+        let mut r = self.error(String::from(e.msg));
+        r.line = self.lex.pos().1;
+        r
     }
 
     pub fn is_op(&self, c: u8) -> bool {
@@ -977,6 +981,41 @@ pub(crate) mod tests {
         let mut p = prs(&[("/B.HC.Z", "1;")]);
         let e = p.text("/T.HC", b"#include \"/B\"\n1+;").unwrap_err();
         assert_eq!((&e.file[..], e.line), ("/T.HC", 2));
+    }
+
+    /// The line an error names counts a newline right after the token (#282). Each case
+    /// was run on 5.03 through `ExePutS` (reference machine, 2026-12-10).
+    #[test]
+    fn error_line_after_token() {
+        for (src, line, tok) in [
+            ("#if 1+\n#endif\n", 3, "\"T:120\" "),
+            ("#if 1+\n\n#endif\n", 4, "\"T:120\" "),
+            ("#if 1+\n#else\n#endif\n", 3, "\"T:121\" "),
+            ("#if (1\n#endif\n", 3, "\"T:120\" "),
+            ("#if 1+\n#ifdef X\n#endif\n#endif\n", 2, "\"T:11C\" "),
+            ("#if\n#endif\n", 3, "\"T:120\" "),
+            ("#if 1+", 1, "\"T:0\" "),
+            ("#if 1+\nendif\n", 3, "\"endif\" "),
+            ("#ifdef 1\n#endif\n", 3, "\"T:0\" "),
+            ("#if 1+2 3\n#endif\n", 3, "\"T:0\" "),
+            ("I64 x=y\n;", 2, "\"y\" "),
+            ("I64 x=1+\n)\n;", 3, "\")\" "),
+            ("I64 x=1+z\n)\n;", 2, "\"z\" "),
+            ("I64 x=1+2\n)\n;", 3, "\")\" "),
+        ] {
+            let e = with("").text("/T.HC", src.as_bytes()).unwrap_err();
+            assert_eq!((e.line, &e.tok[..]), (line, tok.as_bytes()), "{src:?}");
+        }
+        assert!(with("").text("/T.HC", b"#ifdef\n#endif\n").is_ok());
+        // Errors inside a token name its own line (Lex.HC:476, :682).
+        let long = format!("{}\n;\n", "a".repeat(144));
+        for src in ["I64 x='abcdefghi\n;\n", &long] {
+            let e = with("").text("/T.HC", src.as_bytes()).unwrap_err();
+            assert_eq!(e.line, 1, "{src:?}");
+        }
+        // A local `name[]=` error counts the newline after its `]`, as at any token.
+        let e = with("").text("/T.HC", b"U0 F() {\nI64 b[]\n={};\n}\n");
+        assert_eq!(e.unwrap_err().line, 3);
     }
 
     /// The name and line of an error in a `#define` body (reference machine, 2026-12-10,

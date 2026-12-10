@@ -51,7 +51,8 @@ pub struct Decl {
     pub fun: Option<FunId>,
     /// The size expressions, which a local's initialiser evaluates again; `[]` has none.
     dim_exprs: Vec<Expr>,
-    unspecified: bool,
+    /// For `[]`, the line an error names at its `]`.
+    unspecified: Option<usize>,
 }
 
 impl Prs<'_> {
@@ -641,12 +642,12 @@ impl Prs<'_> {
         }
         let mut dims = Vec::new();
         let mut dim_exprs = Vec::new();
-        let mut unspecified = false;
+        let mut unspecified = None;
         while self.is_op(b'[') {
             self.advance()?;
             // `[]` is a count of 0, as `PrsArrayDims` gives it (PrsVar.HC:258-259).
             let n = if self.is_op(b']') && dims.is_empty() {
-                unspecified = true;
+                unspecified = Some(self.lex.put_pos().1);
                 0
             } else {
                 let e = self.expr()?;
@@ -1050,10 +1051,10 @@ impl Prs<'_> {
                         // `PrsVarLst` parses the initialiser again from the name, as the
                         // expression `name[dims]=...` (PrsVar.HC:607-612): an array stores one
                         // element at its count, past its end, and `[]` has no index.
-                        if d.unspecified {
+                        if let Some(line) = d.unspecified {
                             // 5.03 stops at the `]` of `name[]`, inside that expression.
                             let mut e = self.error("Missing expression at ".into());
-                            (e.tok, e.parse_error) = (b"\"]\" ".to_vec(), true);
+                            (e.line, e.tok, e.parse_error) = (line, b"\"]\" ".to_vec(), true);
                             return Err(e);
                         }
                         self.advance()?;
