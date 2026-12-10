@@ -38,6 +38,7 @@ Phases 5 to 8 retain their existing acceptance criteria. Phase 6 adds multicore,
 | 11: connectivity and native agent | AD13 to AD16 | Phase 9 isolation and storage; phase 10 UI | Agent in the guest reads, edits, builds, tests and launches an application |
 | 12: native builds and recovery | AD17 to AD19 | Phase 11; selected toolchain port | Application builds without the build host and a bad update is recoverable |
 | 13: integrated release | AD20 to AD21 | Phases 9 to 12 | Repeatable end-to-end acceptance in QEMU, followed by the explicitly supported hardware |
+| 14: agent-written drivers | AD22 to AD24 | Phase 13 in QEMU; hardware runs also need phase 8 and AD21 | The guest agent writes a driver for a device the kernel lacks, and it runs as an isolated process behind an IOMMU |
 
 Multicore improves capacity but is not required for desktop prototypes. Phase 7's complete driver scope need not block experiments; a durable storage path is required for installation and reboot acceptance. Networking is new phase 11 work, not an existing phase 7 deliverable.
 
@@ -95,6 +96,16 @@ Done when application development works without a build host and an intentionall
 
 - [ ] **AD20 — Run the product scenario.** Boot a fresh modern-profile VM, create a workspace and ask the native agent to build a small file-search application. Inspect its diff, build with the guest toolchain, run automated checks, launch it from the desktop, and use it to open a matching source line. Reboot and launch it again. Ask for a deliberately failing change, inspect the diagnostics and restore the last working version. Repeat with model failure and without the build host. Save the source revision, image identity, logs and screenshots. A deterministic model fixture tests orchestration in CI; a real model smoke test verifies the adapter without making all tests dependent on live inference.
 - [ ] **AD21 — Validate the modern profile on supported hardware.** After QEMU acceptance and phase 8 compatibility validation, name the hardware and modern-profile capabilities actually supported. Test storage persistence, USB input, display, multicore behavior, network connectivity and recovery on authorized test media. Do not infer modern-profile support from a successful original desktop boot. Development never writes the host's physical disks or EFI partition.
+
+## Phase 14: agent-written drivers
+
+Proposed on 2026-12-10 at the user's request. Feasibility, sources and limits are in [AD22-Driver-Agent.md](AD22-Driver-Agent.md). Today every driver is kernel code with unrestricted DMA, so no agent-written driver runs before AD22.
+
+- [ ] **AD22 — Run drivers as isolated processes.** Add device grants to the modern profile: the BARs of one PCI function mapped into a driver process, its MSI or MSI-X interrupts delivered on a channel, and DMA buffers mapped only into the device's IOMMU domain (VT-d or AMD-Vi). A machine without an enabled IOMMU refuses grants. Ending a driver disables bus mastering, resets the function where supported and tears down its domain. Move the HD Audio driver into a process; in QEMU with `-machine q35 -device intel-iommu`, a deliberately bad DMA address and a driver crash leave the kernel and other processes running.
+- [ ] **AD23 — Give the agent a driver workbench.** PCI enumeration by vendor, device and class ID; a register trace mode for driver processes; driver templates over the AD22 grants; a QEMU test harness for devices QEMU models. Open drivers of other systems are read as documentation and summarized, and the driver is written from the summary, never by copying GPL code. Read-only probing of an unknown device is allowed; any write to an unknown register needs the user's approval. Tracing a closed vendor driver needs a separate Linux machine with VFIO, which the user authorizes.
+- [ ] **AD24 — Prove it on a device the kernel lacks.** The guest agent writes a driver for a device with a QEMU model the kernel does not support, such as Intel `e1000e` or Realtek `rtl8139`, from its datasheet and open-driver summaries, and it passes in QEMU behind the IOMMU. After phase 8 and AD21, the same driver runs on one user-authorized machine.
+
+Done when the guest agent, asked for support of a named device, produces a driver that passes its QEMU acceptance as an isolated process, with the sources it learned from recorded. Wi-Fi, Bluetooth and GPU acceleration are out of scope (closed firmware and stack size); drivers never write device firmware.
 
 ## Decisions still requiring implementation evidence
 

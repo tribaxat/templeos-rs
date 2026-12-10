@@ -4,7 +4,7 @@ Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](Rust
 
 Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6, 7, 9 and 10 are done; phase 8 is postponed (D16) and phases 11 to 13 follow.
 
-The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD21 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
+The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD24 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
 
 ## Change from the first plan
 
@@ -171,7 +171,7 @@ P7-close ([issue #30](https://github.com/AMisljenovic/templeos-rs/issues/30)): P
 | 7 Drivers (done) | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, installer that writes to the EFI partition | Installs to and boots from an NVMe image with USB input in QEMU |
 | 8 Hardware | Three physical machines; never the development machine's own disk | Boots, input and disk work, test suite passes |
 
-## Phases 9 to 13: agent-first modern environment
+## Phases 9 to 14: agent-first modern environment
 
 These extend the project without changing the compatibility gates of phases 0 to 8. New tools and desktop components may use the language that fits best; the kernel and HolyC compiler remain Rust.
 
@@ -183,6 +183,7 @@ These extend the project without changing the compatibility gates of phases 0 to
 | 11 Native agent | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |
 | 12 Native builds and recovery | AD17 to AD19: guest toolchain, packaging and recoverable updates | Local application compilation works without the build host; a bad update is recoverable |
 | 13 Integrated release | AD20 to AD21: full product scenario and modern-profile hardware validation | Recorded end-to-end acceptance in QEMU and on the explicitly supported hardware |
+| 14 Agent-written drivers (proposed) | AD22 to AD24: drivers as isolated processes behind an IOMMU, an agent driver workbench, and one new driver written by the guest agent ([AD22-Driver-Agent.md](AD22-Driver-Agent.md)) | The guest agent writes a driver for a device the kernel lacks, and it passes in QEMU as an isolated process |
 
 See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, acceptance tests, decisions and non-goals. Do not mark these phases complete from compatibility-profile test results.
 
