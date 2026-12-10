@@ -15,8 +15,9 @@ const USER_CS: u64 = 0x23;
 const USER_SS: u64 = 0x1B;
 /// The user's RFLAGS at entry: interrupts off until #39 schedules by the timer, IOPL 0.
 const USER_RFLAGS: u64 = 0x2;
-/// RFLAGS bits `syscall` clears: IF, TF, DF and AC.
-const SFMASK: u64 = 0x4_0700;
+/// RFLAGS bits `syscall` clears: IF, TF, DF, NT and AC. A user-set NT left in the kernel
+/// would make the next `iretq` fault.
+const SFMASK: u64 = 0x4_4700;
 
 /// The 64-bit TSS. The I/O map offset lies past the limit, so ring 3 reaches no port.
 #[repr(C, packed(4))]
@@ -121,6 +122,7 @@ ring3_syscall_stacked:
     sub rsp, 512
     and rsp, -16
     fxsave64 [rsp]
+    call ring3_fpu_reset
     mov rdi, rbp
     call {syscall}
     fxrstor64 [rsp]
@@ -138,8 +140,18 @@ ring3_syscall_stacked:
     swapgs
     mov rsp, [rsp]
     sysretq
+    // Reached only for a non-canonical user `rip`, which `proc` never sets; `rcx` and `r11`
+    // then hold the user's values popped above, not kernel ones.
 2:  swapgs
     iretq
+
+// The kernel's x87 control word and MXCSR, whatever the interrupted code left.
+ring3_fpu_reset:
+    fninit
+    push 0x1F80
+    ldmxcsr [rsp]
+    add rsp, 8
+    ret
 
 .altmacro
 .macro ring3_stub n
@@ -160,6 +172,7 @@ ring3_stubs:
 .endr
 
 ring3_fault_common:
+    clac
     test byte ptr [rsp + 24], 3
     jz 1f
     swapgs
@@ -171,6 +184,7 @@ ring3_fault_common:
     and rsp, -16
     fxsave64 [rsp]
     cld
+    call ring3_fpu_reset
     call {fault}
     fxrstor64 [rsp]
     mov rsp, rbp
@@ -261,7 +275,7 @@ pub static ENTRY_TRAPS: AtomicU64 = AtomicU64::new(0);
 /// and halt.
 extern "sysv64" fn fault(r: &mut Regs) {
     let entry = &raw const ring3_syscall as u64..&raw const ring3_syscall_stacked as u64;
-    if r.vector == 1 && r.cs & 3 == 0 && entry.contains(&r.rip) {
+    if klib::uaccess::entry_trap(r.vector, r.cs, r.rip, entry) {
         ENTRY_TRAPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -361,6 +375,8 @@ pub fn init() {
     // these statics; they are static, so they outlive their loading. The selectors name the
     // descriptors written here, and the MSRs are architectural on every CPU `proc` admitted.
     unsafe {
+        // shortcut: no guard page below DF_STACK; every user of it but the ring-3 #DB path
+        // halts, and that path runs `proc::end`, which the process stack's 16 KiB also bounds.
         (&raw mut TSS.ist1).write_unaligned(&raw const DF_STACK as u64 + 0x4000);
         let gdt = &raw mut GDT;
         (*gdt)[5] = limit | (tss & 0xFF_FFFF) << 16 | 0x89 << 40 | (tss >> 24 & 0xFF) << 56;

@@ -149,10 +149,17 @@ fn s6(p: &mut Peer) -> bool {
         }
         ok &= p.alive();
     }
+    // NT set before a normal exit (status 0). The second culprit is already runnable, so the
+    // scheduler goes from that exit straight to its first `iretq`, which a kept NT would fault.
+    let Some(nt) = culprit([5, 8, 0, 0]) else {
+        return false;
+    };
     let Some(h) = culprit([0, 7, 0, 0]) else {
         return false;
     };
+    ok &= wait(nt[0]) == 0;
     ok &= wait(h[0]) == 7;
+    close3(nt);
     close3(h);
     ok
 }

@@ -59,8 +59,11 @@ fn fault(kind: u64) {
             // TF armed by `popfq` traps after the next instruction, `syscall`, at the kernel's
             // entry on some CPUs (dropped there) or after `sysret`; either way the restored TF
             // ends this process with #DB.
-            _ => asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "syscall", "nop",
+            7 => asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "syscall", "nop",
                       inout("rax") 10u64 => _, lateout("rcx") _, lateout("r11") _),
+            // NT set, then a normal exit: `syscall` must clear it, or the next process's first
+            // `iretq` faults in the kernel.
+            _ => asm!("pushfq", "or qword ptr [rsp], 0x4000", "popfq"),
         }
     }
 }

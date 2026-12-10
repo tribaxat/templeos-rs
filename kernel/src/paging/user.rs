@@ -168,12 +168,14 @@ pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
     // SAFETY: the new tables map everything in use (this image with its code executable, the
     // stack, the heap's memory and the pool) at the same addresses as the firmware's. NXE goes
     // first, because the new entries use the no-execute bit. CR4 then sets PAE, PSE, PGE,
-    // OSFXSR and OSXMMEXCPT as `paging::init` does, plus SMEP and SMAP; CR0 adds WP to the
-    // compatibility value, so read-only pages bind the kernel too.
+    // OSFXSR and OSXMMEXCPT as `paging::init` does, plus SMEP, SMAP and, where CPUID has it,
+    // UMIP (ring 3 cannot read the table addresses); CR0 adds WP to the compatibility value,
+    // so read-only pages bind the kernel too. `proc` checked that leaf 7 exists.
     unsafe {
+        let umip = (core::arch::x86_64::__cpuid_count(7, 0).ecx >> 2 & 1) as u64;
         Efer::write_raw(Efer::read_raw() | 1 << 11 | 1); // NXE, SCE
         write_cr3(root);
-        Cr4::write_raw(0x6B0 | 1 << 20 | 1 << 21);
+        Cr4::write_raw(0x6B0 | umip << 11 | 1 << 20 | 1 << 21);
         Cr0::write_raw(0x8001_0031);
     }
     Ok(())

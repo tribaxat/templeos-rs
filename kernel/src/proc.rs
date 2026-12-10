@@ -232,6 +232,7 @@ fn new_proc(
     handles: [u64; 4],
 ) -> Result<Box<Proc>, i64> {
     let pid = k.next_pid;
+    let table = Table::new(pid).ok_or(E_LIMIT)?;
     let img = &k.images[index];
     let info = elf::check(img).map_err(|_| E_INVAL)?;
     let mut data = alloc::vec![0u8; info.size];
@@ -280,7 +281,7 @@ fn new_proc(
         space: Some(space),
         ktop,
         ksp,
-        handles: Table::new(pid).ok_or(E_LIMIT)?,
+        handles: table,
         code: 0,
         refs: 0,
     }))
