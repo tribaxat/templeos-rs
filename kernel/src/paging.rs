@@ -238,6 +238,9 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
 /// device/user may access the affected region during the cache transition.
 #[allow(dead_code)] // Called by the PCI owner when controller integration lands.
 pub unsafe fn map_mmio(base: u64, size: u64, boot: &BootInfo) -> Result<*mut u8, &'static str> {
+    if user::kernel_root() != 0 {
+        return user::map_mmio(base, size); // the modern profile's own tables
+    }
     if AP_TABLE_USERS.load(Ordering::Acquire) {
         return Err("MMIO cache changes are sealed while APs share the page tables");
     }

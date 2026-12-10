@@ -1,0 +1,263 @@
+//! The application SDK of the modern profile, version 1 (AD7, docs/AD7-Services.md): the ABI
+//! note, the start block and its arguments, the system calls, the standard streams, files,
+//! source-linked diagnostics, a global allocator over `map_anon` and a panic handler that
+//! reports the panic's source location. A `no_std` application for `x86_64-unknown-none`
+//! includes it with `#[path = ".../tools/sdk/tos.rs"] mod tos;`, defines `fn main() -> u32`
+//! (its exit status) and is built as a static PIE (D15); no crate is involved.
+#![allow(dead_code)]
+use core::arch::asm;
+use core::fmt::Write;
+
+pub const E_NOSYS: i64 = -1;
+pub const E_FAULT: i64 = -2;
+pub const E_BADHANDLE: i64 = -3;
+pub const E_RIGHTS: i64 = -4;
+pub const E_LIMIT: i64 = -5;
+pub const E_CLOSED: i64 = -6;
+pub const E_INVAL: i64 = -8;
+pub const E_NOENT: i64 = -9;
+pub const E_IO: i64 = -10;
+
+pub const SPAWN_STDERR: u64 = 1;
+pub const OPEN_READ: u64 = 1;
+pub const OPEN_WRITE: u64 = 2;
+pub const FILE_MAX: usize = 64 << 10;
+/// Bytes of one channel message, so of one stream write.
+pub const CHUNK: usize = 4096;
+pub const INFO: u32 = 0;
+pub const WARNING: u32 = 1;
+pub const ERROR: u32 = 2;
+
+/// The ABI note the loader requires (I62): name `TempleOS`, type 1, ABI version 1.
+#[repr(C, align(4))]
+pub struct AbiNote {
+    namesz: u32,
+    descsz: u32,
+    ty: u32,
+    name: [u8; 12],
+    version: u32,
+}
+
+#[used]
+#[unsafe(link_section = ".note.templeos.abi")]
+pub static ABI_NOTE: AbiNote = AbiNote {
+    namesz: 9,
+    descsz: 4,
+    ty: 1,
+    name: *b"TempleOS\0\0\0\0",
+    version: 1,
+};
+
+/// The start block, version 1: the handles are standard output, input and error, then 0.
+#[repr(C)]
+pub struct StartBlock {
+    pub version: u32,
+    pub size: u32,
+    pub pid: u32,
+    pub syscall_version: u32,
+    pub handles: [u64; 4],
+    pub argc: u32,
+    pub args_len: u32,
+}
+
+static mut BLOCK: *const StartBlock = core::ptr::null();
+
+pub fn block() -> &'static StartBlock {
+    // SAFETY: `_start` sets it once to the kernel's read-only page, before `main` runs.
+    unsafe { &*BLOCK }
+}
+
+/// The arguments, each without its NUL; none when the block is too short to hold them.
+pub fn args() -> impl Iterator<Item = &'static [u8]> {
+    let b = block();
+    let ok = b.version == 1 && b.size as usize >= 56 + b.args_len as usize && b.args_len <= 4040;
+    let len = if ok { b.args_len as usize } else { 0 };
+    // SAFETY: `size` covers the arguments, which lie in the block's 4 KiB page after byte 56.
+    let bytes = unsafe { core::slice::from_raw_parts((b as *const StartBlock as *const u8).add(56), len) };
+    bytes.split(|&c| c == 0).take(if ok { b.argc as usize } else { 0 })
+}
+
+/// A system call with up to four arguments; `rcx` and `r11` are clobbered.
+pub fn sc(n: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
+    let r: i64;
+    // SAFETY: `syscall` changes only rax, rcx and r11 and touches only the memory the
+    // arguments name, which each wrapper passes valid.
+    unsafe {
+        asm!("syscall", inlateout("rax") n => r, in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d,
+             lateout("rcx") _, lateout("r11") _, options(nostack));
+    }
+    r
+}
+
+pub fn exit(status: u32) -> ! {
+    sc(0, status as u64, 0, 0, 0);
+    loop {}
+}
+
+/// A line in the kernel's log, `proc <pid>: <text>`.
+pub fn debug(text: &[u8]) -> i64 {
+    sc(1, text.as_ptr() as u64, text.len() as u64, 0, 0)
+}
+
+pub fn close(h: u64) -> i64 {
+    sc(2, h, 0, 0, 0)
+}
+
+pub fn send(h: u64, m: &[u8]) -> i64 {
+    sc(5, h, m.as_ptr() as u64, m.len() as u64, 0)
+}
+
+/// The next message, its length; `E_CLOSED` once the sender is gone and nothing is queued.
+pub fn recv(h: u64, buf: &mut [u8]) -> i64 {
+    sc(6, h, buf.as_mut_ptr() as u64, buf.len() as u64, 0)
+}
+
+pub fn wait(h: u64) -> i64 {
+    sc(7, h, 0, 0, 0)
+}
+
+/// Supervisor only: `out` gets the process handle, its standard input's send end, its
+/// standard output's receive end and, with `SPAWN_STDERR`, its standard error's.
+pub fn spawn(index: u64, flags: u64, out: &mut [u64; 4]) -> i64 {
+    sc(9, index, out.as_mut_ptr() as u64, flags, 0)
+}
+
+/// Writes all of `bytes` to stream `h` in messages of at most [`CHUNK`] bytes; 0 or an error.
+pub fn write_all(h: u64, bytes: &[u8]) -> i64 {
+    for c in bytes.chunks(CHUNK) {
+        let r = send(h, c);
+        if r < 0 {
+            return r;
+        }
+    }
+    0
+}
+
+pub fn stdout(bytes: &[u8]) -> i64 {
+    write_all(block().handles[0], bytes)
+}
+
+pub fn stderr(bytes: &[u8]) -> i64 {
+    write_all(block().handles[2], bytes)
+}
+
+/// The next chunk of standard input; `E_CLOSED` at its end.
+pub fn stdin(buf: &mut [u8; CHUNK]) -> i64 {
+    recv(block().handles[1], buf)
+}
+
+/// Opens `name` in the file service's directory; the handle or an error.
+pub fn open(name: &[u8], mode: u64) -> Result<u64, i64> {
+    let mut h = 0u64;
+    let r = sc(12, name.as_ptr() as u64, name.len() as u64, mode, &mut h as *mut u64 as u64);
+    if r < 0 { Err(r) } else { Ok(h) }
+}
+
+/// Reads from the position on; 0 at the end.
+pub fn read(h: u64, buf: &mut [u8]) -> i64 {
+    sc(13, h, buf.as_mut_ptr() as u64, buf.len() as u64, 0)
+}
+
+/// Appends; the file is written when its handle is closed, and only then.
+pub fn write(h: u64, bytes: &[u8]) -> i64 {
+    sc(14, h, bytes.as_ptr() as u64, bytes.len() as u64, 0)
+}
+
+/// Reports a diagnostic at `file:line:column`. The path loses a drive and its separators become
+/// `/`; other bytes the record refuses become `_` in the path and `?` in the text, which is cut
+/// at 256 bytes.
+pub fn diagnose(level: u32, file: &str, line: u32, column: u32, text: &[u8]) -> i64 {
+    let mut rec = [0u8; 20 + 128 + 256];
+    let file = file.as_bytes();
+    let file = match file.iter().position(|&c| c == b':') {
+        Some(i) => &file[i + 1..],
+        None => file,
+    };
+    let file = match &file[file.len().saturating_sub(128)..] {
+        [] => b"unknown",
+        f => f,
+    };
+    let text = match &text[..text.len().min(256)] {
+        [] => b"?",
+        t => t,
+    };
+    for (i, v) in [1, level, line, column].into_iter().enumerate() {
+        rec[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    rec[16..18].copy_from_slice(&(file.len() as u16).to_le_bytes());
+    rec[18..20].copy_from_slice(&(text.len() as u16).to_le_bytes());
+    for (d, &c) in rec[20..].iter_mut().zip(file) {
+        *d = match c {
+            b'\\' => b'/',
+            c if c.is_ascii_alphanumeric() || b"_.-/".contains(&c) => c,
+            _ => b'_',
+        };
+    }
+    for (d, &c) in rec[20 + file.len()..].iter_mut().zip(text) {
+        *d = if (0x20..=0x7E).contains(&c) { c } else { b'?' };
+    }
+    let n = 20 + file.len() + text.len();
+    sc(15, rec.as_ptr() as u64, n as u64, 0, 0)
+}
+
+/// [`diagnose`] at the caller's source location.
+#[track_caller]
+pub fn report(level: u32, text: &[u8]) -> i64 {
+    let at = core::panic::Location::caller();
+    diagnose(level, at.file(), at.line(), at.column(), text)
+}
+
+/// The global allocator: every allocation is its own `map_anon` region and every free its
+/// `unmap`. shortcut: a page per allocation and at most 4 KiB alignment, so at most 4,096
+/// live allocations in the 16 MiB bound; a heap inside larger regions when an application
+/// needs many small ones.
+pub struct Pages;
+
+unsafe impl core::alloc::GlobalAlloc for Pages {
+    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
+        if l.align() > 4096 {
+            return core::ptr::null_mut();
+        }
+        let a = sc(10, l.size().max(1) as u64, 0, 0, 0);
+        if a < 0 { core::ptr::null_mut() } else { a as *mut u8 }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
+        sc(11, p as u64, l.size().max(1) as u64, 0, 0);
+    }
+}
+
+#[global_allocator]
+static ALLOC: Pages = Pages;
+
+/// A panic ends the application with status 101 after reporting its message at its source
+/// location as an error diagnostic.
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    struct Buf([u8; 256], usize);
+    impl Write for Buf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            for &c in s.as_bytes() {
+                if self.1 < self.0.len() {
+                    self.0[self.1] = c;
+                    self.1 += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut b = Buf([0; 256], 0);
+    let _ = write!(b, "panic: {}", info.message());
+    match info.location() {
+        Some(at) => diagnose(ERROR, at.file(), at.line(), at.column(), &b.0[..b.1]),
+        None => diagnose(ERROR, "unknown", 0, 0, &b.0[..b.1]),
+    };
+    exit(101)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start(block: *const StartBlock) -> ! {
+    // SAFETY: the only write, before anything reads it.
+    unsafe { BLOCK = block };
+    exit(crate::main())
+}

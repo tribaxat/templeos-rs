@@ -113,6 +113,7 @@ mod tests {
             &[b'a'; NAME_MAX],
             b"Z",
             b"a.Zz",
+            b"A.z.TXT",
         ] {
             assert_eq!(name(good), Ok(()), "{good:?}");
         }
@@ -133,6 +134,7 @@ mod tests {
             b"a\0",
             b"x.Z",
             b"x.z",
+            b"A.z",
             b"TXT.DD.Z",
             b"\xC3\xA9",
         ] {
@@ -160,6 +162,7 @@ mod tests {
         assert_eq!(d.message(7), "proc 7 src/main.rs:12:5: index out of bounds");
         assert_eq!(diag(&rec(1, 0, b"a", b"b")).unwrap().level, "info");
         assert_eq!(diag(&rec(1, 1, b"a", b"b")).unwrap().level, "warning");
+        assert_eq!(diag(&rec(1, 1, b"a", b" ~")).unwrap().text, b" ~"); // 0x20 and 0x7E
         let longest = rec(1, 2, &[b'f'; DIAG_FILE_MAX], &[b'~'; DIAG_TEXT_MAX]);
         assert!(diag(&longest).unwrap().message(u32::MAX).len() <= 432);
         for bad in [
@@ -174,6 +177,8 @@ mod tests {
             rec(1, 0, b"a", b"tab\there"),
             rec(1, 0, b"a", b"line\n"),
             rec(1, 0, b"a", b"\xC3\xA9"),
+            rec(1, 0, b"a", b"\x1F"),
+            rec(1, 0, b"a", b"\x7F"),
         ] {
             assert_eq!(diag(&bad), Err(E_INVAL));
         }
