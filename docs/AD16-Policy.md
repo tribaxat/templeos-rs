@@ -26,8 +26,8 @@ new flags are unconfined, as before AD16. A launcher confines a child with `app_
 | `LAUNCH_CONFINE` | 4 | Confine the child to the project that the request's current directory names. The directory must be exactly `/<project>` with a project name (`app::name`); otherwise the launch is `E_INVAL` |
 | `LAUNCH_READ_ONLY` | 8 | With `LAUNCH_CONFINE` only: the child may read but change nothing. Alone it is `E_INVAL` |
 
-Both combine with `SPAWN_STDERR`. `LAUNCH_CHECK` stays a value of its own. Any other bit is
-`E_INVAL`. A confined launcher's children inherit its confinement whatever its request says. A
+Both combine with `SPAWN_STDERR`. `LAUNCH_CHECK` stays a value of its own: combined with any
+other flag it is `E_INVAL`. Any other bit is `E_INVAL` too. `Confine::child` holds these rules. A confined launcher's children inherit its confinement whatever its request says. A
 confined launcher that asks for another project gets `E_RIGHTS`, and a read-only launcher's
 children stay read-only. No call widens a confinement, so a process never holds more authority
 than its launcher gave it.
@@ -36,27 +36,35 @@ The project need not exist at launch. If it does not exist, every file call of t
 
 ## What a confined process may do
 
-The check comes after the path's spelling is validated (`E_INVAL`) and before the disk is read.
-A refused call therefore tells the process nothing about files outside its workspace and changes
-nothing.
+The check comes after the path's spelling is validated (`E_INVAL`) and before the disk is read
+(`Confine::path`, `Confine::dir`). The answer depends only on the spelling, so a refused call
+returns the same `E_RIGHTS` whether or not the outside file exists. It tells the process nothing
+about files outside its workspace and changes nothing.
 
 | Calls | Confined process |
 |---|---|
 | `file_open` (12) | Only a path `<project>/<name>` of its own project. `OPEN_WRITE` needs write. Otherwise `E_RIGHTS` |
 | `file_remove` (32), `file_rename` (33) | Both paths must name files of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS` |
-| `dir_list` (23) | Only its own project. The service's top level and other projects are `E_RIGHTS` |
+| `dir_list` (23) | Only its own project (`Confine::dir`). The service's top level and other projects are `E_RIGHTS` |
 | `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. They create projects or write `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |
 | `app_install` (19), `app_spawn` (20), `app_remove` (21), `process_spawn` (9), `shell_take` (30), `shell_notice` (31) | `E_RIGHTS`, as for every process but the supervisor |
 | `app_launch` (22) | Allowed: the child is confined as above |
-| Streams, channels, waits, memory, windows, clipboard, diagnostics, `debug_write`, `exit` | Unchanged. They name no file. The clipboard needs a focused window, which only the user's input gives (AD12) |
+| Streams, channels, waits, memory, windows, clipboard, diagnostics, `debug_write`, `exit` | Unchanged. They name no file. See "Known limits" for what they still allow |
 
 ## System installation and boot activation
 
 Installation is `app_install` and `app_remove`, which only the supervisor may call. No call of the
 modern profile selects a boot image or kernel: the NVMe installer (I52) and the boot-profile choice
-(I54) run only in the compatibility profile or on the host. A future call that installs, activates
-a boot image or touches `C:/Modern/Apps/` must refuse every confined process and add a row to the
-scenario below.
+(I54) run only in the compatibility profile or on the host.
+
+## New calls
+
+Confinement is closed by default. Every call added after I75 that names or reaches a resource
+outside the workspace returns `E_RIGHTS` to a confined process unless its own contract says
+otherwise. This covers network sockets and devices (AD13, including the virtio-net transport of
+#265), other devices, installation, boot-image or kernel activation, `C:/Modern/Apps/`,
+`C:/Modern/History/` and host files. The issue that adds such a call also adds a row for it to
+the scenario below.
 
 ## Text is data
 
@@ -77,6 +85,30 @@ Drive C is RedSea. RedSea has no symbolic links, junctions, reparse points or ha
 is one directory entry and one run of blocks. A name that the file service admits names exactly one
 entry of its directory, so the containment obligations of the host contract reduce to the path
 check above. A file system with links would need those obligations again.
+
+## Known limits
+
+These are not enforced by the kernel. AD15 must account for them.
+
+- **Windows.** A confined process may open windows. It can draw something that looks like a system
+  dialog. A user confirmation must therefore come from desktop input that the runtime owns, never
+  from a window that a tool drew.
+- **`debug_write`.** A confined process may write lines to the serial log. They appear as
+  `proc <pid>: <text>`, and only the supervisor's lines become AD2 events. A host reader must not
+  trust a line by its text alone.
+- **Clipboard.** A confined process with the focused window may read and replace the clipboard
+  (AD12). Focus comes only from the user's input, but anything the user copied is then readable.
+  Never copy a credential while a tool's window has focus.
+- **Start block.** The arguments, current directory and environment of a launch are visible to the
+  child. The runtime must never put a credential there.
+- **`Execute` and `Network`.** These grants in the host model are advisory against a hostile tool.
+  The kernel lets a confined process launch any installed application (confined in turn). No
+  network call exists yet; when one comes, "New calls" applies.
+- **Space.** A confinement has no byte quota. A confined tool can fill drive C with files in its own
+  project, and then other writers fail with `E_IO` (#269).
+- **Names, not handles.** A confinement names its project. If an unconfined process renames or
+  removes the project and makes another one of that name, the confined process then reaches the
+  new one. Only the launcher and other unconfined processes can do that.
 
 ## Deny, cancel and output limit
 
