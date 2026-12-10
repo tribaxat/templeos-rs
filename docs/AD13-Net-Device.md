@@ -94,15 +94,15 @@ The modern profile's applications cannot reach the network yet: the driver has n
 
 ## Validation
 
-Validation on 2026-12-10 on branch `backlog/issue53-ad13-virtio-net-1`, at commit `1117877`, under WHPX on lane 2, with `TOS_TREE` pointing to the main checkout's read-only extracted tree. `py -I tools/scripts/test_ad13_net.py` ran all six cases in about 3 minutes:
+Validation on 2026-12-10 on branch `backlog/issue53-ad13-virtio-net-1`, at commit `f02aea5`, under WHPX on lane 2, with `TOS_TREE` pointing to the main checkout's read-only extracted tree. `py -I tools/scripts/test_ad13_net.py` ran all six cases in about 3 minutes:
 
 | Case | Run | Result |
 |---|---|---|
-| `ping` | `20261210-171309-12212-0` | Lease `10.0.2.15/24`, echo 1 and 2 from `10.0.2.2`, `reset status=0 outstanding=0`, echo 3, `stopped status=0 bme=0`, `pass case=ping rx=6 tx=6 freed=25` |
-| `badhead` | `20261210-171342-12212-0` | Injected `[e7, 03, 00, 00, 48, 00, 00, 00]`; `rejected RX element id=999 len=72 err=Invalid`; reset, echo 3, `pass case=badhead rx=5 tx=6 freed=25` |
-| `oversize` | `20261210-171415-12212-0` | `rejected RX element id=4 len=1527 err=Invalid`; reset, echo 3, `pass case=oversize rx=5 tx=6 freed=25` |
-| `transitional` | `20261210-171446-12212-0` | `found 1af4:1000 sub=00011af4`, `refused unsupported controller` |
-| `absent` | `20261210-171519-12212-0` | `refused absent controller` |
-| `default` | `20261210-171549-12212-0` | No `net:` line; the default build never touches the NIC |
+| `ping` | `20261210-172957-25304-0` | Lease `10.0.2.15/24`, echo 1 and 2 from `10.0.2.2`, `reset status=0 outstanding=0`, echo 3, `stopped status=0 bme=0`, `pass case=ping rx=6 tx=6 freed=25` |
+| `badhead` | `20261210-173028-25304-0` | Injected `[e7, 03, 00, 00, 48, 00, 00, 00]`; `rejected RX element id=999 len=72 err=Invalid`; reset, echo 3, `pass case=badhead rx=5 tx=6 freed=25` |
+| `oversize` | `20261210-173100-25304-0` | `rejected RX element id=4 len=1527 err=Invalid`; reset, echo 3, `pass case=oversize rx=5 tx=6 freed=25` |
+| `transitional` | `20261210-173132-25304-0` | `found 1af4:1000 sub=00011af4`, `refused unsupported controller` |
+| `absent` | `20261210-173204-25304-0` | `refused absent controller` |
+| `default` | `20261210-173234-25304-0` | No `net:` line; the default build never touches the NIC |
 
-Every case reached the desktop prompt and rebooted. The first run of the driver showed QEMU 11.1 leaving RX `num_buffers` at zero, which the earlier host check refused (`err=Unsupported hdr=[00, ...]`); `klib::virtio_net::receive` now accepts zero or one. The host tests (`cargo test -p klib virtio_net`, 29 tests) cover the relaxed header check and `admit_decoded`. At the same commit, `test_kernel.py` passed all fifteen set-ups (first run `20261210-165142-20464-0`), `test_kernel_ref.py` matched 54 facts (`20261210-171208-17560-0`) and `test_kernel_diff.py` passed 46 programs under WHPX (`20261210-171059-12880-0`); its default TCG run stalled as in the open issue #233.
+Every case reached the desktop prompt and rebooted. The first run of the driver showed QEMU 11.1 leaving RX `num_buffers` at zero, which the earlier host check refused (`err=Unsupported hdr=[00, ...]`); `klib::virtio_net::receive` now accepts zero or one. The host tests (`cargo test -p klib virtio_net`, 29 tests) cover the relaxed header check and `admit_decoded`. At commit `1117877`, before the review repair, `test_kernel.py` passed all fifteen set-ups (first run `20261210-165142-20464-0`), `test_kernel_ref.py` matched 54 facts (`20261210-171208-17560-0`) and `test_kernel_diff.py` passed 46 programs under WHPX (`20261210-171059-12880-0`); its default TCG run stalled as in the open issue #233. At `f02aea5` one WHPX `test_kernel_diff.py` boot passed again (`20261210-172904-5168-0`).
