@@ -24,6 +24,10 @@ pub const E_EXIST: i64 = -11;
 
 pub const SPAWN_STDERR: u64 = 1;
 pub const LAUNCH_CHECK: u64 = 2;
+/// [`launch`] flags of AD16 (docs/AD16-Policy.md): confine the child to the project its current
+/// directory `/<project>` names, and with the second, read-only.
+pub const LAUNCH_CONFINE: u64 = 4;
+pub const LAUNCH_READ_ONLY: u64 = 8;
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
 pub const FILE_MAX: usize = 64 << 10;

@@ -1,11 +1,11 @@
 # AD16 tool policy: contract and host core
 
-This is a host-testable preparation slice of [issue #58](https://github.com/AMisljenovic/templeos-rs/issues/58)
-and AD16 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). `klib/src/policy.rs` implements the
-decisions below as pure values: path resolution, capability checks and tool outcomes. Nothing in
-the guest calls it yet. No process, file system, network or model integration exists, and no VM
-was booted for this slice. AD16 remains incomplete until the reconciliation items at the end are
-settled and AD15 consumes the policy.
+This is the host model of [issue #58](https://github.com/AMisljenovic/templeos-rs/issues/58)
+and AD16 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) that the agent runtime (AD15, #59) will use
+for its own decisions. `klib/src/policy.rs` implements it as pure values: path resolution, grants
+and tool outcomes. The kernel side is [AD16-Policy.md](AD16-Policy.md) (I75). It holds against an
+application that ignores the runtime: each modern-profile process is confined to one workspace,
+read-write or read-only, and the kernel checks every file service call against it.
 
 The policy binds only the modern profile. Ring-0 HolyC in the compatibility profile can read and
 write any memory, so none of these boundaries hold there; that profile stays separate (decision 12).
@@ -113,7 +113,7 @@ offered bytes to keep, and counts the rest as dropped. `finish(cancelled, exit)`
 ## Test matrix
 
 The host tests in `klib/src/policy.rs` cover these rows (`cargo test -p klib --lib policy`).
-Rows marked AD15 need the guest runtime and are not covered by this slice.
+Rows marked AD15 need the guest runtime. Rows marked I75 run in the guest in `test_ad16_policy.py` ([AD16-Policy.md](AD16-Policy.md)).
 
 | Case | Expected | Covered by |
 |---|---|---|
@@ -128,47 +128,45 @@ Rows marked AD15 need the guest runtime and are not covered by this slice.
 | Credential access by any route | `Deny::Credential` | `credentials_never_reach_tools` |
 | Output over the limit, with success or failure | `OutputLimit` | `output_limit_and_cancel` |
 | Cancel with or without output over the limit | `Cancelled` | `output_limit_and_cancel` |
+| A confined process names another project, the top level or the workspace itself | `E_RIGHTS`, nothing read or changed | I75 `ad16.confine` |
+| A confined process's child asks for a wider workspace or none | Inherits the confinement; a wider one is `E_RIGHTS` | I75 `ad16.inherit` |
+| A read-only process writes, removes or renames | `E_RIGHTS` | I75 `ad16.readonly` |
+| A confined process creates projects, checkpoints, restores or installs | `E_RIGHTS` | I75 `ad16.confine` |
+| A tool cancelled while it holds a file open to write; a tool flooding its output | -200, file unchanged; at most 64 KiB queued | I75 `ad16.cancel`, `ad16.flood` |
 | Malicious instruction in a workspace file reaches the model and the next tool call | Request tagged `Repo`/`Model`, grant unchanged | AD15 |
 | Repeated tool failures, model disconnect | Run stops as incomplete, desktop usable | AD15 |
 | Cancellation of a running process | Process ends, outcome `Cancelled` | AD15 with #39 |
 | Credential text in tool output or a generated program | Redacted, never logged | AD14 and AD15 |
-| Intermediate link: `link/secret.txt` with `link` pointing outside | Refused, target not opened | #43 file layer |
-| Final link: `alias.txt` pointing outside, for read, write and delete | Refused; delete never removes the target | #43 file layer |
-| A component replaced by a link between validation and open | Refused, or opens the original; never the link target | #43 file layer |
-| Hard link inside the workspace to a file outside it | Refused or reported as outside; never read or written as workspace data | #43 file layer |
-| Tool output written to a path that is or becomes a link | Refused | #43 file layer with AD15 |
+| Intermediate link: `link/secret.txt` with `link` pointing outside | Refused, target not opened | None on RedSea, which has no links; again for a file system with links |
+| Final link: `alias.txt` pointing outside, for read, write and delete | Refused; delete never removes the target | None on RedSea, which has no links; again for a file system with links |
+| A component replaced by a link between validation and open | Refused, or opens the original; never the link target | None on RedSea, which has no links; again for a file system with links |
+| Hard link inside the workspace to a file outside it | Refused or reported as outside; never read or written as workspace data | None on RedSea, which has no links; again for a file system with links |
+| Tool output written to a path that is or becomes a link | Refused | None on RedSea, which has no links; again for a file system with links |
 
-## Reconciliation with prerequisites
+## Settled with the prerequisites
 
-Issues [#39](https://github.com/AMisljenovic/templeos-rs/issues/39) (AD6 process lifecycle) and
-[#43](https://github.com/AMisljenovic/templeos-rs/issues/43) (AD8 installs and persistence) are
-not merged. This slice assumes nothing of them; these points must be settled when they land.
+Issues #39 (AD6) and #43 (AD8) have landed, and I75 settles what this model left to them.
 
-- **#39, capabilities.** A grant here is a value. AD6 must bind it to a process, so that a tool
-  process holds only handles for its workspace and the operations in its grant, and a child
-  process cannot hold more than its parent. Whether `Execute` and `Network` become handles or
-  syscall checks is AD6's choice.
-- **#39, cancellation.** `Output::finish` takes `cancelled` as a flag. AD6 must define how user
-  cancellation reaches a CPU-bound tool process, and that the flag is set by the user's action,
-  never by the tool.
-- **#39, origin.** The origin tag must come from the IPC channel a request arrives on.
-- **#43, workspace root and names.** AD8 picks the writable file system. If it is not RedSea, the
-  37-byte name limit and the name set must be revisited; if it compares names without case, the
-  case rule above applies to protected names.
-- **#43, containment gate.** AD8 must state whether its file system has symbolic links,
-  junctions, reparse points or hard links, implement the "Containment" obligations above, and pass
-  the link rows of the matrix before any tool uses `check_path` results to open files.
-- **#39, root handle.** AD6 must provide the workspace-root handle that relative opens start
-  from, and must not give a tool process a handle above that root.
-- **#43, install and activation.** `Install` and `BootActivate` map onto AD8's staged installation
-  and onto boot-image selection. AD8 must route both through `authorize_system` and keep their
-  targets outside every workspace root.
-- **#43, checkpoints.** Restoring a checkpoint is an ordinary workspace write unless AD8 makes it
-  touch installed applications, in which case it is a system operation.
+- **Capabilities and the root.** A workspace is a project of the file service. The kernel binds a
+  confinement to a process at `app_launch`, and a child cannot hold more than its launcher. `Read`
+  maps to a read-only confinement and `Write`, `Create` and `Delete` to a read-write one. `Execute`
+  is `app_launch` of an installed application, whose child inherits the confinement. No network
+  call exists yet. When AD13 adds one, it must refuse confined processes unless a grant allows it.
+- **Install and activation.** `app_install` and `app_remove` are supervisor-only, and no modern call
+  activates a boot image. The runtime still routes the user's confirmation through
+  `authorize_system` before it asks the supervisor.
+- **Checkpoints.** A confined process may not restore a checkpoint; the runtime restores on its
+  behalf.
+- **Containment.** Drive C is RedSea, which has no links of any kind, so the kernel's path check is
+  the whole containment there. The link rows of the matrix apply again only to a file system with
+  links.
+- **Names.** RedSea keeps the 37-byte names. The kernel compares the workspace prefix byte for byte
+  and refuses every other spelling.
+- **Cancellation and origin.** `process_cancel` ends a tool and drops a file it held open to write.
+  The origin tag still comes from the channel a request arrived on, which AD15 implements.
 
 ## Remaining gates
 
-AD16 is complete only when AD15 dispatches tools through this policy inside a protected process
-(#39), installs go through #43, the file layer enforces containment, and the AD15 and #43 rows
-of the matrix pass in the guest. Until then this
-module is host evidence only.
+AD15 must dispatch its tools through this model and launch each tool confined. The AD15 rows of
+the matrix (malicious instructions, repeated failures, model disconnect, credential redaction) run
+with it.
