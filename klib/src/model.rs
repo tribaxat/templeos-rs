@@ -1,0 +1,1313 @@
+//! The model contract of AD14 (#56, docs/AD14-Model.md, decision I79): a provider-neutral
+//! request, the streamed events of its response, cancellation and errors, the credential that
+//! authenticates it, and one adapter, Anthropic's Messages API with server-sent events.
+//!
+//! The module does no input or output: a caller sends `anthropic::request`'s bytes over its
+//! own connection (TLS in the guest, `tls` crate), hands every received byte to
+//! `Response::feed`, takes the events with `Response::next`, and calls `Response::finish` when
+//! the connection ended cleanly. Cancelling is the caller's: it stops reading, closes the
+//! connection and reports `Error::Cancelled`. It holds no `crate::` path, so guest applications
+//! include it with `#[path]` as they include `shell`.
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Who wrote a message of the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// One message of the conversation: its text only.
+#[derive(Clone, Copy, Debug)]
+pub struct Message<'a> {
+    pub role: Role,
+    pub text: &'a str,
+}
+
+/// A request: the model, an optional system prompt, the conversation and the most tokens the
+/// model may produce. The response always streams.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub model: &'a str,
+    pub system: Option<&'a str>,
+    pub messages: &'a [Message<'a>],
+    pub max_tokens: u32,
+}
+
+/// What a response delivers, in order: text as it is produced, then once `End` with the
+/// provider's reason for stopping (`end_turn`, `max_tokens`, `refusal` and others, passed on
+/// unchanged).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Text(String),
+    End(String),
+}
+
+/// Why a request produced no complete response. Text delivered before an error is part of an
+/// incomplete response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The service refused the request: its HTTP status, error type and message.
+    Refused {
+        status: u16,
+        kind: String,
+        message: String,
+    },
+    /// The service reported an error inside the stream: its error type and message.
+    Failed { kind: String, message: String },
+    /// The connection ended before the response did.
+    Disconnected,
+    /// The caller cancelled the request.
+    Cancelled,
+    /// The connection failed below HTTP (TLS, certificate, transport): the caller's text.
+    Transport(String),
+    /// The bytes break the protocol: which rule.
+    Protocol(&'static str),
+    /// A part of the response exceeds its bound.
+    TooLarge,
+    /// The request cannot be sent: a credential, host or bound it refuses.
+    Invalid(&'static str),
+}
+
+/// Bytes of a credential at most.
+pub const KEY_MAX: usize = 512;
+/// Bytes of the response's status line and headers at most.
+pub const HEAD_MAX: usize = 16 << 10;
+/// Bytes of one line of the event stream at most, and of one event's data.
+pub const LINE_MAX: usize = 1 << 20;
+/// Bytes of an error response's body at most.
+pub const ERROR_MAX: usize = 64 << 10;
+/// Nesting of JSON values at most.
+const DEPTH_MAX: usize = 32;
+/// Values in one JSON text at most, so a hostile event cannot inflate a 1 MiB line into many
+/// times its size in parsed values.
+const VALUES_MAX: usize = 4096;
+/// What `Credential::redact` writes in place of the secret.
+pub const REDACTED: &str = "[redacted]";
+
+/// A secret that authenticates requests: printable ASCII without spaces, quotes or
+/// backslashes, so it cannot end a header line or add one, and `Debug` and JSON escaping leave
+/// it unchanged, where `redact` finds it. It never prints (`Debug` shows `[redacted]`), and its
+/// bytes are overwritten when it is dropped.
+pub struct Credential(Vec<u8>);
+
+impl Credential {
+    /// The secret in `bytes`, as a credential file holds it: trailing whitespace (a final line
+    /// end) is dropped. `Invalid` for an empty secret, one over `KEY_MAX` bytes, or one with a
+    /// byte that is not printable ASCII or is `"`, `'` or `\`.
+    pub fn new(bytes: &[u8]) -> Result<Self, Error> {
+        let end = bytes
+            .iter()
+            .rposition(|c| !c.is_ascii_whitespace())
+            .map_or(0, |i| i + 1);
+        let key = &bytes[..end];
+        let plain = |c: &u8| c.is_ascii_graphic() && !matches!(c, b'"' | b'\'' | b'\\');
+        if key.is_empty() || key.len() > KEY_MAX || !key.iter().all(plain) {
+            return Err(Error::Invalid("credential"));
+        }
+        Ok(Self(key.to_vec()))
+    }
+
+    /// `text` with every occurrence of the secret replaced by `REDACTED`.
+    pub fn redact(&self, text: &str) -> String {
+        // The secret is ASCII, so it is valid UTF-8 and every match lies on char boundaries.
+        let key = core::str::from_utf8(&self.0).unwrap_or(REDACTED);
+        text.replace(key, REDACTED)
+    }
+}
+
+impl core::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "Credential({REDACTED})")
+    }
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// Overwrites `bytes` with zeros in a way the compiler keeps, for buffers that held a secret
+/// (a credential, a request with its header) and are freed or reused next.
+pub fn wipe(bytes: &mut [u8]) {
+    for b in bytes {
+        // SAFETY: `b` is a valid, aligned byte of the slice; the volatile write keeps the
+        // compiler from removing a store to memory that is not read again.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+}
+
+/// Anthropic's Messages API, `POST /v1/messages` with `"stream": true`, as documented at
+/// platform.claude.com (API version `VERSION`).
+pub mod anthropic {
+    use super::*;
+
+    /// The service's host name; the guest reaches it at an address the caller resolves.
+    pub const HOST: &str = "api.anthropic.com";
+    /// The `anthropic-version` header.
+    pub const VERSION: &str = "2026-10-21";
+
+    /// The HTTP/1.1 request for `req` to `host`, authenticated by `key`. The connection closes
+    /// after the response (`Connection: close`) and the service listens on its default port
+    /// (443). `Invalid` for a host that is not a DNS name or IPv4 address (labels of 1 to 63
+    /// letters, digits and inner hyphens), an empty conversation, or a `max_tokens` of 0.
+    pub fn request(req: &Request, host: &str, key: &Credential) -> Result<Vec<u8>, Error> {
+        let label = |l: &str| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        };
+        let host_ok = host.len() <= 253 && host.split('.').all(label);
+        if !host_ok {
+            return Err(Error::Invalid("host"));
+        }
+        if req.messages.is_empty() || req.max_tokens == 0 {
+            return Err(Error::Invalid("request"));
+        }
+        let mut body = String::from("{\"model\":");
+        quote(&mut body, req.model);
+        body.push_str(&alloc::format!(
+            ",\"max_tokens\":{},\"stream\":true",
+            req.max_tokens
+        ));
+        if let Some(s) = req.system {
+            body.push_str(",\"system\":");
+            quote(&mut body, s);
+        }
+        body.push_str(",\"messages\":[");
+        for (i, m) in req.messages.iter().enumerate() {
+            if i > 0 {
+                body.push(',');
+            }
+            body.push_str(match m.role {
+                Role::User => "{\"role\":\"user\",\"content\":",
+                Role::Assistant => "{\"role\":\"assistant\",\"content\":",
+            });
+            quote(&mut body, m.text);
+            body.push('}');
+        }
+        body.push_str("]}");
+        let mut out = alloc::format!("POST /v1/messages HTTP/1.1\r\nHost: {host}\r\nx-api-key: ")
+            .into_bytes();
+        out.extend_from_slice(&key.0);
+        out.extend_from_slice(
+            alloc::format!(
+                "\r\nanthropic-version: {VERSION}\r\ncontent-type: application/json\r\n\
+                 accept: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(body.as_bytes());
+        Ok(out)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Body {
+        /// Bytes left of a `Content-Length` body.
+        Length(usize),
+        /// `Transfer-Encoding: chunked`.
+        Chunked(Chunk),
+        /// Neither header: the body ends with the connection.
+        Close,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Chunk {
+        /// Reading a chunk-size line.
+        Size,
+        /// Bytes left of a chunk's data.
+        Data(usize),
+        /// The line end after a chunk's data.
+        DataEnd,
+        /// Reading trailer lines after the last chunk.
+        Trailer,
+    }
+
+    /// The decoder of one response: status and headers, the body's framing, then either the
+    /// event stream (status 200) or the error body.
+    #[derive(Debug, Default)]
+    pub struct Response {
+        /// Bytes of the head, then of the current line of the event stream.
+        buf: Vec<u8>,
+        /// Bytes of the current chunk-size or trailer line.
+        chunk: Vec<u8>,
+        status: u16,
+        body: Option<Body>,
+        /// The error body of a status other than 200.
+        error: Vec<u8>,
+        /// The event's `data` lines, joined by line ends.
+        data: Vec<u8>,
+        has_data: bool,
+        stop: Option<String>,
+        events: VecDeque<Event>,
+        done: bool,
+        failed: Option<Error>,
+    }
+
+    impl Response {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// The next event, in order.
+        #[allow(clippy::should_implement_trait)] // events can arrive after `None`
+        pub fn next(&mut self) -> Option<Event> {
+            self.events.pop_front()
+        }
+
+        /// Whether the response ended (`End` is queued); further bytes are ignored.
+        pub fn done(&self) -> bool {
+            self.done
+        }
+
+        /// The HTTP status, 0 before the head is complete.
+        pub fn status(&self) -> u16 {
+            self.status
+        }
+
+        /// Takes received bytes. An error is final: every later call returns it again.
+        pub fn feed(&mut self, mut data: &[u8]) -> Result<(), Error> {
+            if let Some(e) = &self.failed {
+                return Err(e.clone());
+            }
+            let r = (|| {
+                if self.body.is_none() {
+                    let take = self.head(data)?;
+                    data = &data[take..];
+                }
+                self.framed(data)
+            })();
+            if let Err(e) = &r {
+                self.failed = Some(e.clone());
+            }
+            r
+        }
+
+        /// The connection ended cleanly (TLS `close_notify`, or the end of a plain stream).
+        /// `Ok` only if the response is complete; an error body read to the end of the
+        /// connection becomes its `Refused` here.
+        pub fn finish(&mut self) -> Result<(), Error> {
+            if let Some(e) = &self.failed {
+                return Err(e.clone());
+            }
+            if self.done {
+                return Ok(());
+            }
+            let e = match self.body {
+                Some(Body::Close) if self.status != 200 => self.refused(),
+                _ => Error::Disconnected,
+            };
+            self.failed = Some(e.clone());
+            Err(e)
+        }
+
+        /// Collects the head; returns how many bytes of `data` it used.
+        fn head(&mut self, data: &[u8]) -> Result<usize, Error> {
+            let old = self.buf.len();
+            let room = HEAD_MAX + 4 - old;
+            self.buf.extend_from_slice(&data[..data.len().min(room)]);
+            // The end may straddle the previous piece: search from three bytes before it.
+            let from = old.saturating_sub(3);
+            let Some(end) = find(&self.buf[from..], b"\r\n\r\n").map(|i| i + from) else {
+                return if self.buf.len() >= HEAD_MAX + 4 {
+                    Err(Error::TooLarge)
+                } else {
+                    Ok(data.len())
+                };
+            };
+            if end > HEAD_MAX {
+                return Err(Error::TooLarge);
+            }
+            let head = core::mem::take(&mut self.buf);
+            let mut lines = head[..end]
+                .split(|&c| c == b'\n')
+                .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+            let status = lines.next().unwrap_or(b"");
+            let code = status
+                .strip_prefix(b"HTTP/1.1 ")
+                .or_else(|| status.strip_prefix(b"HTTP/1.0 "))
+                .filter(|s| s.len() >= 3 && (s.len() == 3 || s[3] == b' '))
+                .map(|s| &s[..3])
+                .filter(|s| s.iter().all(u8::is_ascii_digit) && s[0] != b'0')
+                .ok_or(Error::Protocol("status line"))?;
+            self.status = code.iter().fold(0, |n, d| n * 10 + u16::from(d - b'0'));
+            if self.status < 200 {
+                // An interim response (100 Continue) is not expected without asking for it.
+                return Err(Error::Protocol("interim status"));
+            }
+            let mut body = Body::Close;
+            let mut length = None;
+            let mut stream = false;
+            for line in lines {
+                let colon = line
+                    .iter()
+                    .position(|&c| c == b':')
+                    .ok_or(Error::Protocol("header"))?;
+                let (name, value) = (&line[..colon], trim(&line[colon + 1..]));
+                if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                    if !value.eq_ignore_ascii_case(b"chunked") {
+                        return Err(Error::Protocol("transfer-encoding"));
+                    }
+                    body = Body::Chunked(Chunk::Size);
+                } else if name.eq_ignore_ascii_case(b"content-length") {
+                    let n = decimal(value).ok_or(Error::Protocol("content-length"))?;
+                    if length.is_some_and(|l| l != n) {
+                        return Err(Error::Protocol("content-length"));
+                    }
+                    length = Some(n);
+                } else if name.eq_ignore_ascii_case(b"content-type") {
+                    stream =
+                        value.len() >= 17 && value[..17].eq_ignore_ascii_case(b"text/event-stream");
+                }
+            }
+            if let (Body::Close, Some(n)) = (body, length) {
+                body = Body::Length(n);
+            }
+            if self.status == 200 && !stream {
+                return Err(Error::Protocol("content-type"));
+            }
+            self.body = Some(body);
+            // The bytes of `data` after the head: the head ended at `end + 4` of the
+            // collected bytes, of which `old` came from earlier calls.
+            let used = end + 4 - old;
+            if body == Body::Length(0) {
+                self.body_end()?;
+            }
+            Ok(used)
+        }
+
+        /// Undoes the body's framing.
+        fn framed(&mut self, mut data: &[u8]) -> Result<(), Error> {
+            while !data.is_empty() && !self.done {
+                let Some(body) = self.body else { return Ok(()) };
+                match body {
+                    Body::Close => return self.content(data),
+                    Body::Length(0) => return Ok(()), // anything after the body is ignored
+                    Body::Length(n) => {
+                        let k = n.min(data.len());
+                        self.body = Some(Body::Length(n - k));
+                        self.content(&data[..k])?;
+                        data = &data[k..];
+                        if n == k {
+                            self.body_end()?;
+                        }
+                    }
+                    Body::Chunked(Chunk::Data(n)) => {
+                        let k = n.min(data.len());
+                        self.body = Some(Body::Chunked(if n == k {
+                            Chunk::DataEnd
+                        } else {
+                            Chunk::Data(n - k)
+                        }));
+                        self.content(&data[..k])?;
+                        data = &data[k..];
+                    }
+                    Body::Chunked(state) => {
+                        let Some(i) = data.iter().position(|&c| c == b'\n') else {
+                            push(&mut self.chunk, data, 1024)?;
+                            return Ok(());
+                        };
+                        push(&mut self.chunk, &data[..i], 1024)?;
+                        data = &data[i + 1..];
+                        let line = core::mem::take(&mut self.chunk);
+                        let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                        match state {
+                            Chunk::DataEnd if line.is_empty() => {
+                                self.body = Some(Body::Chunked(Chunk::Size))
+                            }
+                            Chunk::DataEnd => return Err(Error::Protocol("chunk end")),
+                            Chunk::Size => {
+                                let size = line.split(|&c| c == b';').next().unwrap_or(b"");
+                                let n = hex(trim(size)).ok_or(Error::Protocol("chunk size"))?;
+                                self.body = Some(Body::Chunked(if n == 0 {
+                                    Chunk::Trailer
+                                } else {
+                                    Chunk::Data(n)
+                                }));
+                            }
+                            Chunk::Trailer if line.is_empty() => {
+                                self.body = Some(Body::Length(0));
+                                self.body_end()?;
+                            }
+                            Chunk::Trailer => {}
+                            Chunk::Data(_) => unreachable!(),
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        /// The body ended by its framing: an error body becomes `Refused`, an event stream
+        /// without its end becomes `Disconnected`.
+        fn body_end(&mut self) -> Result<(), Error> {
+            if self.status != 200 {
+                return Err(self.refused());
+            }
+            if !self.done {
+                return Err(Error::Disconnected);
+            }
+            Ok(())
+        }
+
+        /// Body bytes: the error body, or lines of the event stream.
+        fn content(&mut self, mut data: &[u8]) -> Result<(), Error> {
+            if self.status != 200 {
+                // Past its bound the error body is dropped: the status still becomes `Refused`.
+                let room = ERROR_MAX - self.error.len();
+                self.error.extend_from_slice(&data[..data.len().min(room)]);
+                return Ok(());
+            }
+            while !data.is_empty() && !self.done {
+                let Some(i) = data.iter().position(|&c| c == b'\n') else {
+                    return push(&mut self.buf, data, LINE_MAX);
+                };
+                push(&mut self.buf, &data[..i], LINE_MAX)?;
+                data = &data[i + 1..];
+                let line = core::mem::take(&mut self.buf);
+                self.line(line.strip_suffix(b"\r").unwrap_or(&line))?;
+            }
+            Ok(())
+        }
+
+        /// One line of the event stream (the WHATWG server-sent events format, with lines
+        /// ended by LF or CRLF).
+        fn line(&mut self, line: &[u8]) -> Result<(), Error> {
+            if line.is_empty() {
+                if self.has_data {
+                    let data = core::mem::take(&mut self.data);
+                    self.has_data = false;
+                    self.event(&data)?;
+                }
+                return Ok(());
+            }
+            let (field, value) = match line.iter().position(|&c| c == b':') {
+                Some(0) => return Ok(()), // a comment
+                Some(i) => (
+                    &line[..i],
+                    line[i + 1..].strip_prefix(b" ").unwrap_or(&line[i + 1..]),
+                ),
+                None => (line, &b""[..]),
+            };
+            if field == b"data" {
+                if self.has_data {
+                    push(&mut self.data, b"\n", LINE_MAX)?;
+                }
+                push(&mut self.data, value, LINE_MAX)?;
+                self.has_data = true;
+            }
+            // `event`, `id`, `retry` and unknown fields: the data's own `type` names the event.
+            Ok(())
+        }
+
+        /// One event's data: a JSON object whose `type` names it. Unknown types are ignored,
+        /// as the documentation asks of clients.
+        fn event(&mut self, data: &[u8]) -> Result<(), Error> {
+            let v = json::parse(data).ok_or(Error::Protocol("event json"))?;
+            let text = |v: Option<&json::Value>| v.and_then(json::Value::str).map(String::from);
+            match v.get("type").and_then(json::Value::str) {
+                Some("content_block_start") => {
+                    let b = v.get("content_block");
+                    if b.and_then(|b| b.get("type")).and_then(json::Value::str) == Some("text")
+                        && let Some(t) =
+                            text(b.and_then(|b| b.get("text"))).filter(|t| !t.is_empty())
+                    {
+                        self.events.push_back(Event::Text(t));
+                    }
+                }
+                Some("content_block_delta") => {
+                    let d = v.get("delta");
+                    if d.and_then(|d| d.get("type")).and_then(json::Value::str)
+                        == Some("text_delta")
+                    {
+                        let t = text(d.and_then(|d| d.get("text")))
+                            .ok_or(Error::Protocol("text_delta"))?;
+                        self.events.push_back(Event::Text(t));
+                    }
+                }
+                Some("message_delta") => {
+                    if let Some(s) = text(v.get("delta").and_then(|d| d.get("stop_reason"))) {
+                        self.stop = Some(s);
+                    }
+                }
+                Some("message_stop") => {
+                    self.events
+                        .push_back(Event::End(self.stop.take().unwrap_or_default()));
+                    self.done = true;
+                }
+                Some("error") => {
+                    let e = v.get("error");
+                    return Err(Error::Failed {
+                        kind: text(e.and_then(|e| e.get("type"))).unwrap_or_default(),
+                        message: text(e.and_then(|e| e.get("message"))).unwrap_or_default(),
+                    });
+                }
+                Some(_) => {} // message_start, ping, content_block_stop and later additions
+                None => return Err(Error::Protocol("event type")),
+            }
+            Ok(())
+        }
+
+        /// The error body as `Refused`; a body that is not the documented error object keeps
+        /// the status with an empty type.
+        fn refused(&self) -> Error {
+            let v = json::parse(&self.error);
+            let e = v.as_ref().and_then(|v| v.get("error"));
+            let s = |k| {
+                e.and_then(|e| e.get(k))
+                    .and_then(json::Value::str)
+                    .map(String::from)
+            };
+            Error::Refused {
+                status: self.status,
+                kind: s("type").unwrap_or_default(),
+                message: s("message").unwrap_or_default(),
+            }
+        }
+    }
+
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    fn trim(v: &[u8]) -> &[u8] {
+        let s = v
+            .iter()
+            .position(|c| !matches!(c, b' ' | b'\t'))
+            .unwrap_or(v.len());
+        let e = v
+            .iter()
+            .rposition(|c| !matches!(c, b' ' | b'\t'))
+            .map_or(s, |i| i + 1);
+        &v[s..e]
+    }
+
+    fn decimal(v: &[u8]) -> Option<usize> {
+        if v.is_empty() || v.len() > 12 || !v.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(v.iter().fold(0, |n, d| n * 10 + usize::from(d - b'0')))
+    }
+
+    fn hex(v: &[u8]) -> Option<usize> {
+        if v.is_empty() || v.len() > 8 {
+            return None;
+        }
+        v.iter()
+            .try_fold(0, |n, &d| Some(n * 16 + (d as char).to_digit(16)? as usize))
+    }
+}
+
+/// Appends `data` to `buf` while it stays within `max` bytes.
+fn push(buf: &mut Vec<u8>, data: &[u8], max: usize) -> Result<(), Error> {
+    if buf.len() + data.len() > max {
+        return Err(Error::TooLarge);
+    }
+    buf.extend_from_slice(data);
+    Ok(())
+}
+
+/// `s` as a JSON string (RFC 8259): quotes, backslashes and control characters escaped.
+pub fn quote(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&alloc::format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// A bounded JSON reader (RFC 8259) for the events and error bodies: strings are kept, numbers
+/// are checked and dropped.
+pub mod json {
+    use super::{DEPTH_MAX, VALUES_MAX};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    #[derive(Debug, PartialEq)]
+    pub enum Value {
+        Null,
+        Bool(bool),
+        Num,
+        Str(String),
+        Arr(Vec<Value>),
+        Obj(Vec<(String, Value)>),
+    }
+
+    impl Value {
+        /// The member `k` of an object; the first, if it repeats.
+        pub fn get(&self, k: &str) -> Option<&Value> {
+            match self {
+                Value::Obj(m) => m.iter().find(|(n, _)| n == k).map(|(_, v)| v),
+                _ => None,
+            }
+        }
+
+        pub fn str(&self) -> Option<&str> {
+            match self {
+                Value::Str(s) => Some(s),
+                _ => None,
+            }
+        }
+    }
+
+    /// The single value of `text` with optional white space around it, or `None`.
+    pub fn parse(text: &[u8]) -> Option<Value> {
+        let mut p = Parser {
+            s: text,
+            i: 0,
+            values: 0,
+        };
+        let v = p.value(0)?;
+        p.ws();
+        (p.i == text.len()).then_some(v)
+    }
+
+    struct Parser<'a> {
+        s: &'a [u8],
+        i: usize,
+        values: usize,
+    }
+
+    impl Parser<'_> {
+        fn ws(&mut self) {
+            while matches!(self.s.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.i += 1;
+            }
+        }
+
+        fn eat(&mut self, c: u8) -> Option<()> {
+            (self.s.get(self.i) == Some(&c)).then(|| self.i += 1)
+        }
+
+        fn word(&mut self, w: &[u8], v: Value) -> Option<Value> {
+            self.s[self.i..].starts_with(w).then(|| {
+                self.i += w.len();
+                v
+            })
+        }
+
+        fn value(&mut self, depth: usize) -> Option<Value> {
+            self.values += 1;
+            if depth > DEPTH_MAX || self.values > VALUES_MAX {
+                return None;
+            }
+            self.ws();
+            match *self.s.get(self.i)? {
+                b'{' => {
+                    self.i += 1;
+                    let mut m = Vec::new();
+                    self.ws();
+                    if self.eat(b'}').is_some() {
+                        return Some(Value::Obj(m));
+                    }
+                    loop {
+                        self.ws();
+                        let k = self.string()?;
+                        self.ws();
+                        self.eat(b':')?;
+                        m.push((k, self.value(depth + 1)?));
+                        self.ws();
+                        if self.eat(b'}').is_some() {
+                            return Some(Value::Obj(m));
+                        }
+                        self.eat(b',')?;
+                    }
+                }
+                b'[' => {
+                    self.i += 1;
+                    let mut a = Vec::new();
+                    self.ws();
+                    if self.eat(b']').is_some() {
+                        return Some(Value::Arr(a));
+                    }
+                    loop {
+                        a.push(self.value(depth + 1)?);
+                        self.ws();
+                        if self.eat(b']').is_some() {
+                            return Some(Value::Arr(a));
+                        }
+                        self.eat(b',')?;
+                    }
+                }
+                b'"' => self.string().map(Value::Str),
+                b't' => self.word(b"true", Value::Bool(true)),
+                b'f' => self.word(b"false", Value::Bool(false)),
+                b'n' => self.word(b"null", Value::Null),
+                _ => self.number(),
+            }
+        }
+
+        fn digits(&mut self) -> usize {
+            let s = self.i;
+            while self.s.get(self.i).is_some_and(u8::is_ascii_digit) {
+                self.i += 1;
+            }
+            self.i - s
+        }
+
+        fn number(&mut self) -> Option<Value> {
+            let _ = self.eat(b'-');
+            if self.eat(b'0').is_none() && self.digits() == 0 {
+                return None;
+            }
+            if self.eat(b'.').is_some() && self.digits() == 0 {
+                return None;
+            }
+            if matches!(self.s.get(self.i), Some(b'e' | b'E')) {
+                self.i += 1;
+                if matches!(self.s.get(self.i), Some(b'+' | b'-')) {
+                    self.i += 1;
+                }
+                if self.digits() == 0 {
+                    return None;
+                }
+            }
+            Some(Value::Num)
+        }
+
+        fn hex4(&mut self) -> Option<u32> {
+            let h = self.s.get(self.i..self.i + 4)?;
+            self.i += 4;
+            h.iter()
+                .try_fold(0, |n, &d| Some(n * 16 + (d as char).to_digit(16)?))
+        }
+
+        fn string(&mut self) -> Option<String> {
+            self.eat(b'"')?;
+            let mut out = Vec::new();
+            loop {
+                let c = *self.s.get(self.i)?;
+                self.i += 1;
+                match c {
+                    b'"' => return String::from_utf8(out).ok(),
+                    b'\\' => {
+                        let e = *self.s.get(self.i)?;
+                        self.i += 1;
+                        let ch = match e {
+                            b'"' => '"',
+                            b'\\' => '\\',
+                            b'/' => '/',
+                            b'b' => '\u{8}',
+                            b'f' => '\u{c}',
+                            b'n' => '\n',
+                            b'r' => '\r',
+                            b't' => '\t',
+                            b'u' => {
+                                let hi = self.hex4()?;
+                                let code = if (0xd800..0xdc00).contains(&hi) {
+                                    self.eat(b'\\')?;
+                                    self.eat(b'u')?;
+                                    let lo = self.hex4()?;
+                                    if !(0xdc00..0xe000).contains(&lo) {
+                                        return None;
+                                    }
+                                    0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)
+                                } else {
+                                    hi
+                                };
+                                char::from_u32(code)? // a lone low surrogate fails here
+                            }
+                            _ => return None,
+                        };
+                        let mut b = [0; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
+                    }
+                    0..0x20 => return None,
+                    c => out.push(c),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::anthropic::{Response, request};
+    use super::*;
+    use alloc::format;
+    use alloc::string::ToString;
+    use alloc::vec;
+
+    const KEY: &str = "sk-test-0123456789abcdef";
+
+    fn sse(events: &[&str]) -> String {
+        events
+            .iter()
+            .map(|d| format!("event: x\ndata: {d}\n\n"))
+            .collect()
+    }
+
+    fn good_events() -> String {
+        sse(&[
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"ping"}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hel"}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"lo é😀 \"q\"\n"}}"#,
+            r#"{"type":"content_block_stop","index":1}"#,
+            r#"{"type":"some_future_event","x":[1,2.5e3,-0,true,false,null]}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}"#,
+            r#"{"type":"message_stop"}"#,
+        ])
+    }
+
+    const GOOD_TEXT: &str = "Hello \u{e9}\u{1f600} \"q\"\n";
+
+    fn chunked(body: &[u8], size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for c in body.chunks(size) {
+            out.extend_from_slice(format!("{:x};ext=1\r\n", c.len()).as_bytes());
+            out.extend_from_slice(c);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"0\r\nx-trailer: 1\r\n\r\n");
+        out
+    }
+
+    fn stream_head() -> &'static [u8] {
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nrequest-id: req_1\r\n\r\n"
+    }
+
+    /// Feeds `bytes` in pieces of `step`, then `finish` when `clean`: the text, the stop
+    /// reason and the error.
+    fn run(bytes: &[u8], step: usize, clean: bool) -> (String, Option<String>, Option<Error>) {
+        let mut r = Response::new();
+        let (mut text, mut end, mut err) = (String::new(), None, None);
+        for part in bytes.chunks(step.max(1)) {
+            if let Err(e) = r.feed(part) {
+                err = Some(e);
+                break;
+            }
+        }
+        if err.is_none() && clean {
+            err = r.finish().err();
+        }
+        while let Some(e) = r.next() {
+            match e {
+                Event::Text(t) => text.push_str(&t),
+                Event::End(s) => end = Some(s),
+            }
+        }
+        (text, end, err)
+    }
+
+    fn good_response(size: usize) -> Vec<u8> {
+        [stream_head(), &chunked(good_events().as_bytes(), size)].concat()
+    }
+
+    #[test]
+    fn request_bytes() {
+        let key = Credential::new(format!("{KEY}\r\n").as_bytes()).unwrap();
+        let msgs = [
+            Message {
+                role: Role::User,
+                text: "hi \"there\"\n\u{1}",
+            },
+            Message {
+                role: Role::Assistant,
+                text: "\u{e9}",
+            },
+        ];
+        let req = Request {
+            model: "claude-opus-5-5",
+            system: Some("be\\brief"),
+            messages: &msgs,
+            max_tokens: 64,
+        };
+        let got = String::from_utf8(request(&req, "api.anthropic.com", &key).unwrap()).unwrap();
+        let body = "{\"model\":\"claude-opus-5-5\",\"max_tokens\":64,\"stream\":true,\"system\":\"be\\\\brief\",\
+                    \"messages\":[{\"role\":\"user\",\"content\":\"hi \\\"there\\\"\\n\\u0001\"},\
+                    {\"role\":\"assistant\",\"content\":\"\u{e9}\"}]}";
+        let want = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nx-api-key: {KEY}\r\n\
+             anthropic-version: 2026-10-21\r\ncontent-type: application/json\r\naccept: text/event-stream\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(got, want);
+        assert!(json::parse(body.as_bytes()).is_some());
+        let none = Request {
+            messages: &[],
+            ..req
+        };
+        assert_eq!(request(&none, "h", &key), Err(Error::Invalid("request")));
+        let zero = Request {
+            max_tokens: 0,
+            ..req
+        };
+        assert_eq!(request(&zero, "h", &key), Err(Error::Invalid("request")));
+        for host in [
+            "",
+            "a b",
+            "h\r\nx: y",
+            "h/x",
+            "..",
+            "a..b",
+            "-a",
+            "a-",
+            "a.",
+            "h:443",
+        ] {
+            assert_eq!(request(&req, host, &key), Err(Error::Invalid("host")));
+        }
+    }
+
+    #[test]
+    fn credential_rules() {
+        for bad in [
+            &b""[..],
+            b"\n",
+            b"a b",
+            b"a\r\nx-evil: 1",
+            b"a\x00",
+            b"a\"b",
+            b"a'b",
+            b"a\\b",
+            "\u{e9}".as_bytes(),
+            &[b'a'; KEY_MAX + 1],
+        ] {
+            assert_eq!(
+                Credential::new(bad).err(),
+                Some(Error::Invalid("credential")),
+                "{bad:?}"
+            );
+        }
+        let k = Credential::new(format!("{KEY} \n").as_bytes()).unwrap();
+        assert_eq!(format!("{k:?}"), "Credential([redacted])");
+        assert_eq!(
+            k.redact(&format!("a {KEY}{KEY} b")),
+            "a [redacted][redacted] b"
+        );
+        assert_eq!(k.redact("nothing"), "nothing");
+        assert!(Credential::new(&[b'a'; KEY_MAX]).is_ok());
+    }
+
+    #[test]
+    fn stream_at_every_split() {
+        let bytes = good_response(7);
+        for step in [1, 2, 3, 5, 13, 64, bytes.len()] {
+            let (text, end, err) = run(&bytes, step, true);
+            assert_eq!(
+                (text.as_str(), end.as_deref(), err),
+                (GOOD_TEXT, Some("end_turn"), None),
+                "step {step}"
+            );
+        }
+        // Content-Length and read-to-close framing, and CRLF event lines.
+        let body = good_events().replace('\n', "\r\n");
+        let len = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(run(len.as_bytes(), 9, true).0, GOOD_TEXT);
+        let close = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n{body}");
+        assert_eq!(
+            run(close.as_bytes(), 9, true),
+            (GOOD_TEXT.to_string(), Some("end_turn".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn data_lines_join_and_comments() {
+        let body = ": comment\nid: 1\nretry: 5\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\ndata: \"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n\
+                    data:{\"type\":\"message_stop\"}\n\n";
+        let r = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n{body}");
+        assert_eq!(
+            run(r.as_bytes(), 4, true),
+            ("a".to_string(), Some(String::new()), None)
+        );
+    }
+
+    #[test]
+    fn disconnects() {
+        let bytes = good_response(4096); // one chunk, so the event names stay whole
+        // Cut anywhere before message_stop's line: the text so far, then Disconnected.
+        let stop = find_sub(&bytes, b"message_stop").unwrap();
+        for cut in [0, 10, stream_head().len(), stop - 20, stop] {
+            let (text, end, err) = run(&bytes[..cut], 3, true);
+            assert_eq!((end, err), (None, Some(Error::Disconnected)), "cut {cut}");
+            assert!(GOOD_TEXT.starts_with(&text));
+        }
+        // A chunked body that ends with its last chunk but without message_stop.
+        let events =
+            sse(&[r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}"#]);
+        let r = [stream_head(), &chunked(events.as_bytes(), 5)].concat();
+        assert_eq!(
+            run(&r, 4, false),
+            ("x".to_string(), None, Some(Error::Disconnected))
+        );
+    }
+
+    fn find_sub(h: &[u8], n: &[u8]) -> Option<usize> {
+        h.windows(n.len()).position(|w| w == n)
+    }
+
+    #[test]
+    fn refusals() {
+        let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_2"}"#;
+        let want = Error::Refused {
+            status: 401,
+            kind: "authentication_error".into(),
+            message: "invalid x-api-key".into(),
+        };
+        let len = format!(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(run(len.as_bytes(), 5, false).2, Some(want.clone()));
+        let ch = [
+            &b"HTTP/1.1 401 x\r\nTransfer-Encoding: chunked\r\n\r\n"[..],
+            &chunked(body.as_bytes(), 10),
+        ]
+        .concat();
+        assert_eq!(run(&ch, 5, false).2, Some(want.clone()));
+        let close = format!("HTTP/1.1 401 x\r\n\r\n{body}");
+        assert_eq!(run(close.as_bytes(), 5, true).2, Some(want));
+        // An overloaded service, and a body that is not the error object.
+        let o = r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+        let r = format!("HTTP/1.1 529 x\r\ncontent-length: {}\r\n\r\n{o}", o.len());
+        assert!(
+            matches!(run(r.as_bytes(), 64, false).2, Some(Error::Refused { status: 529, kind, .. }) if kind == "overloaded_error")
+        );
+        let r = "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 4\r\n\r\n<h1>";
+        assert_eq!(
+            run(r.as_bytes(), 64, false).2,
+            Some(Error::Refused {
+                status: 502,
+                kind: String::new(),
+                message: String::new()
+            })
+        );
+        let r = "HTTP/1.1 500 x\r\ncontent-length: 0\r\n\r\n";
+        assert!(matches!(
+            run(r.as_bytes(), 64, false).2,
+            Some(Error::Refused { status: 500, .. })
+        ));
+    }
+
+    #[test]
+    fn error_in_stream() {
+        let events = sse(&[
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"pa"}}"#,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        let r = [stream_head(), &chunked(events.as_bytes(), 11)].concat();
+        let (text, end, err) = run(&r, 6, true);
+        assert_eq!((text.as_str(), end), ("pa", None));
+        assert_eq!(
+            err,
+            Some(Error::Failed {
+                kind: "overloaded_error".into(),
+                message: "Overloaded".into()
+            })
+        );
+        // The error is final.
+        let mut resp = Response::new();
+        assert!(resp.feed(&r).is_err());
+        assert!(resp.feed(b"more").is_err());
+        assert!(resp.finish().is_err());
+    }
+
+    #[test]
+    fn protocol_errors() {
+        let ev = |d: &str| {
+            format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {d}\n\n")
+        };
+        let cases: Vec<(String, Error)> = vec![
+            ("HTTP/2 200\r\n\r\n".into(), Error::Protocol("status line")),
+            (
+                "HTTP/1.1 20 OK\r\n\r\n".into(),
+                Error::Protocol("status line"),
+            ),
+            (
+                "HTTP/1.1 2000 OK\r\n\r\n".into(),
+                Error::Protocol("status line"),
+            ),
+            (
+                "HTTP/1.1 100 Continue\r\n\r\n".into(),
+                Error::Protocol("interim status"),
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nbad header\r\n\r\n".into(),
+                Error::Protocol("header"),
+            ),
+            (
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n".into(),
+                Error::Protocol("content-type"),
+            ),
+            (
+                "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\n".into(),
+                Error::Protocol("transfer-encoding"),
+            ),
+            (
+                "HTTP/1.1 400 x\r\ncontent-length: 1\r\ncontent-length: 2\r\n\r\n".into(),
+                Error::Protocol("content-length"),
+            ),
+            (
+                "HTTP/1.1 400 x\r\ncontent-length: -1\r\n\r\n".into(),
+                Error::Protocol("content-length"),
+            ),
+            (ev("{not json}"), Error::Protocol("event json")),
+            (ev("{\"no\":1}"), Error::Protocol("event type")),
+            (
+                ev(r#"{"type":"content_block_delta","delta":{"type":"text_delta"}}"#),
+                Error::Protocol("text_delta"),
+            ),
+            (
+                ev(r#"{"type":"x","s":"\ud800"}"#),
+                Error::Protocol("event json"),
+            ),
+            (
+                ev(r#"{"type":"x","s":"\udc00"}"#),
+                Error::Protocol("event json"),
+            ),
+            (
+                ev("{\"type\":\"x\",\"s\":\"\t\"}"),
+                Error::Protocol("event json"),
+            ),
+            (ev(r#"{"type":"x"} x"#), Error::Protocol("event json")),
+            (ev(r#"{"type":"x","n":01}"#), Error::Protocol("event json")),
+            (ev(r#"{"type":"x","n":1.}"#), Error::Protocol("event json")),
+            (
+                format!("{}zz\r\n", core::str::from_utf8(stream_head()).unwrap()),
+                Error::Protocol("chunk size"),
+            ),
+            (
+                format!(
+                    "{}123456789\r\n",
+                    core::str::from_utf8(stream_head()).unwrap()
+                ),
+                Error::Protocol("chunk size"),
+            ),
+            (
+                format!(
+                    "{}1\r\naXY\r\n",
+                    core::str::from_utf8(stream_head()).unwrap()
+                ),
+                Error::Protocol("chunk end"),
+            ),
+        ];
+        for (bytes, want) in cases {
+            assert_eq!(run(bytes.as_bytes(), 3, false).2, Some(want), "{bytes:?}");
+        }
+        let deep = format!("{}{}", "[".repeat(40), "]".repeat(40));
+        assert!(json::parse(deep.as_bytes()).is_none());
+        let ok = format!("{}{}", "[".repeat(20), "]".repeat(20));
+        assert!(json::parse(ok.as_bytes()).is_some());
+    }
+
+    #[test]
+    fn bounds() {
+        let head = format!("HTTP/1.1 200 OK\r\nx: {}\r\n\r\n", "a".repeat(HEAD_MAX));
+        assert_eq!(run(head.as_bytes(), 4096, false).2, Some(Error::TooLarge));
+        assert_eq!(
+            run(&vec![b'a'; HEAD_MAX + 100], 1000, false).2,
+            Some(Error::TooLarge)
+        );
+        let line = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {}",
+            "a".repeat(LINE_MAX)
+        );
+        assert_eq!(
+            run(line.as_bytes(), 1 << 16, false).2,
+            Some(Error::TooLarge)
+        );
+        // An error body past its bound still reports its status.
+        let err = format!("HTTP/1.1 502 x\r\n\r\n{}", "a".repeat(ERROR_MAX + 5000));
+        assert_eq!(
+            run(err.as_bytes(), 1 << 12, true).2,
+            Some(Error::Refused {
+                status: 502,
+                kind: String::new(),
+                message: String::new()
+            })
+        );
+        // Many small values in one event.
+        let many = format!("{{\"type\":\"x\",\"a\":[{}0]}}", "0,".repeat(5000));
+        assert!(json::parse(many.as_bytes()).is_none());
+        let few = format!("{{\"type\":\"x\",\"a\":[{}0]}}", "0,".repeat(4000));
+        assert!(json::parse(few.as_bytes()).is_some());
+        let chunk_line = format!(
+            "{}{}",
+            core::str::from_utf8(stream_head()).unwrap(),
+            "1".repeat(2000)
+        );
+        assert_eq!(
+            run(chunk_line.as_bytes(), 100, false).2,
+            Some(Error::TooLarge)
+        );
+    }
+
+    #[test]
+    fn bytes_after_the_end_are_ignored() {
+        let mut bytes = good_response(50);
+        bytes.extend_from_slice(b"garbage that is not a chunk");
+        assert_eq!(
+            run(&bytes, 7, true),
+            (GOOD_TEXT.to_string(), Some("end_turn".to_string()), None)
+        );
+    }
+
+    /// Mutated and random responses never panic, and any error is final.
+    #[test]
+    fn mutation() {
+        let base = good_response(9);
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for i in 0..4000 {
+            let mut b = if i % 4 == 0 {
+                (0..(rnd() % 600) as usize).map(|_| rnd() as u8).collect()
+            } else {
+                base.clone()
+            };
+            for _ in 0..1 + rnd() % 6 {
+                if b.is_empty() {
+                    break;
+                }
+                let at = (rnd() % b.len() as u64) as usize;
+                match rnd() % 4 {
+                    0 => b[at] = rnd() as u8,
+                    1 => b[at] = b"\r\n\":{}[]\\0123456789abcdef"[(rnd() % 24) as usize],
+                    2 => drop(b.remove(at)),
+                    _ => b.insert(at, rnd() as u8),
+                }
+            }
+            let step = 1 + (rnd() % 40) as usize;
+            let mut r = Response::new();
+            let mut failed = None;
+            for part in b.chunks(step) {
+                if let Err(e) = r.feed(part) {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            let fin = r.finish();
+            if let Some(e) = failed {
+                assert_eq!(fin, Err(e));
+            }
+            while r.next().is_some() {}
+        }
+    }
+}

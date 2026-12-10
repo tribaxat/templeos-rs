@@ -55,6 +55,12 @@ cargo build -p tls --release --target x86_64-unknown-none
 # a protected application through virtio-net and call 35 to the host server (docs/AD13-TLS.md).
 py -I tools/scripts/https_server.py --selftest
 py -I tools/scripts/test_ad13_https.py
+# AD14 model contract and Anthropic adapter (docs/AD14-Model.md): host tests of klib::model.
+cargo test -p klib --lib -- model::
+# AD14 real-service smoke test, ignored by default: one streamed request to api.anthropic.com through the tls crate
+# on the host. The credential is read at run time from TOS_MODEL_KEY_FILE (a file outside the repository) or
+# ANTHROPIC_API_KEY, never written anywhere; set one of them first. Needs the network; a few seconds.
+cargo test -p tls --test model_live -- --ignored
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
