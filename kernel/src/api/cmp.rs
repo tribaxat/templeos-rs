@@ -181,7 +181,7 @@ fn except_lines(cc: *mut CCmpCtrl, msgs: &[&[u8]], tok: Option<&[u8]>) -> ! {
                     push(&t[..t.len().min(96)]);
                 }
             }
-            let (file, line) = p.lex.pos();
+            let (file, line) = p.lex.put_pos();
             push(file.as_bytes());
             push(b",");
             let mut digits = [0u8; 20];

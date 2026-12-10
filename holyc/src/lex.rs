@@ -294,6 +294,26 @@ impl Lexer {
         self.pos().1 + usize::from(self.use_last && self.last == b'\n')
     }
 
+    /// The position `LexPutPos` names after an error (Compiler/CExcept.HC:50). 5.03's `Lex`
+    /// ends by reading the character after the token and giving it back (Lex.HC:1191), and
+    /// a newline given back stays counted, so a token at a line's end names the next line
+    /// (reference machine, 2026-12-10, #282).
+    pub fn put_pos(&self) -> (&str, usize) {
+        let (name, line) = self.pos();
+        let next = self
+            .frames
+            .last()
+            .filter(|f| self.file().is_some_and(|g| core::ptr::eq(*f, g)))
+            .and_then(|f| {
+                if self.use_last {
+                    Some(self.last)
+                } else {
+                    f.text.get(f.pos).copied()
+                }
+            });
+        (name, line + usize::from(next == Some(b'\n')))
+    }
+
     /// True while a `#define` body is being read (`LFSF_DEFINE`).
     pub fn in_define(&self) -> bool {
         self.frames.len() > 1 && self.frames.last().is_some_and(|f| f.name.is_empty())
