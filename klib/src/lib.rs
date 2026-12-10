@@ -43,6 +43,7 @@ pub mod scan;
 pub mod shell;
 pub mod str;
 pub mod sys;
+pub mod term;
 pub mod text;
 pub mod uaccess;
 pub mod ui;
