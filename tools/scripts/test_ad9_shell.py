@@ -103,14 +103,19 @@ EXPECT = [
 ]
 
 
-def build():
-    """The four images; returns the bytes of the tool and of big."""
-    for elf, src in IMAGES:
+def compile(images):
+    """Builds each (elf, source) of `images` into OUT with rustc for x86_64-unknown-none (D15)."""
+    for elf, src in images:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'opt-level=1',
                '-C', 'link-arg=--entry=_start', '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
                '-C', 'strip=debuginfo', '-o', os.path.join(OUT, elf), src]
         subprocess.run(cmd, check=True, cwd=ROOT)
+
+
+def build():
+    """The four images; returns the bytes of the tool and of big."""
+    compile(IMAGES)
     return [open(os.path.join(OUT, e), 'rb').read() for e in ('Tool.ELF', 'Big.ELF')]
 
 
@@ -130,13 +135,14 @@ def image(tool, big):
     return path
 
 
-def boot(base, tool, big):
+def boot(base, img):
+    """Boots the modern profile from the image `img` with DISK on QEMU's NVMe model."""
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
     os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad9sh0,drive=nv0'
-    return run_kernel.run(keys=None, timeout=240, image=image(tool, big), boot_profile=b'modern',
+    return run_kernel.run(keys=None, timeout=240, image=img, boot_profile=b'modern',
                           ready=('modern', 1))
 
 
@@ -173,6 +179,12 @@ def judge(log):
     extra = {k: v for k, v in steps.items() if k == 0 or k > len(EXPECT)}
     if extra:
         fails.append(f'output outside the script: {extra}')
+    return fails + leftovers(lines), None
+
+
+def leftovers(lines):
+    """The kernel's counts equal at the start and the end, nothing left open, no halt or fault."""
+    fails = []
     counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
               (re.match(r'modern counts (\w+): (.*)', l) for l in lines) if m}
     if 'start' not in counts or counts['start'] != counts.get('end'):
@@ -181,7 +193,7 @@ def judge(log):
         fails.append(f'counts at the end: {counts.get("end")}')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         fails.append('the kernel halted or dumped a fault')
-    return fails, None
+    return fails
 
 
 def main():
@@ -190,7 +202,7 @@ def main():
     ad7.OUT, ad7.DISK = OUT, DISK
     ad7.install(base)
     tool, big = build()
-    log = boot(base, tool, big)
+    log = boot(base, image(tool, big))
     with open(os.path.join(OUT, 'serial.log'), 'w', newline='\n') as f:
         f.write(log)
     fails, not_run = judge(log)

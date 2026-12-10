@@ -123,6 +123,13 @@ py -I tools/scripts/test_ad9_shell.py
 # with equal counts. Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 # The in-place rename alone: cargo test -p klib --test dsk renames
 py -I tools/scripts/test_ad10_files.py
+# AD10 text commands (#47, docs/AD10-Text-Contract.md): installs onto target/ad10text/disk.img, then one
+# modern-profile boot where a session installs tools/apps/text.rs as cat, grep, head, tail, wc, sort, uniq and diff
+# and types 39 lines into the shell: the reference pipeline cat | grep | sort | uniq, recursion, errors, empty and
+# large input, a 1 MiB middle stage, typed input and a cancel, each stream compared line by line, with equal counts
+# (about 2 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The commands
+# alone, against the contract's vectors: cargo test -p klib --lib text
+py -I tools/scripts/test_ad10_text.py
 # AD11 windows, focus and input (#49, docs/AD11-Windows.md): two modern-profile boots, at 1280x800 and
 # 1920x1080, in which a culprit makes malformed window calls and faults, and the host types keys and moves and
 # clicks the PS/2 mouse through the QEMU monitor; each boot ends at its 90 s timeout with a screen dump whose

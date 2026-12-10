@@ -1,25 +1,37 @@
-# AD10 text commands: independent behavior proposal
+# AD10 text commands
 
-Status: preparation only for [issue #47](https://github.com/AMisljenovic/templeos-rs/issues/47).
-This document proposes observable behavior and finite acceptance vectors for
-`cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq`, and `diff`. None of these
-modern utilities or vectors is implemented or guest-validated by this change.
-The current [desktop plan](Agent-Desktop-Plan.md), AD10 and the phase 10 exit
-condition, require literal search, ordinary pipe text, and eventually
-`cat notes.txt | grep error | sort | uniq`. Full GNU compatibility and regular
-expressions are not promised. No external standard conformance is claimed.
+Status: implemented for [issue #47](https://github.com/AMisljenovic/templeos-rs/issues/47)
+(decision I71 in [RustPort-Plan.md](RustPort-Plan.md)). This document defines the observable
+behavior and the acceptance vectors of `cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq` and
+`diff` in the modern profile. `klib/src/text.rs` implements them over an I/O trait and its tests
+recompute the vectors below on the host; `tools/apps/text.rs` is the application, one image
+installed under the eight names; `tools/scripts/test_ad10_text.py` runs the reference pipeline
+`cat notes.txt | grep error | sort | uniq` and 38 other shell lines in QEMU. Full GNU
+compatibility and regular expressions are not promised. The HolyC compatibility profile is
+unchanged.
 
-All rules below, except the explicitly identified source observations, are
-proposed modern-profile project policy. They leave the HolyC compatibility
-profile unchanged. They need acceptance and reconciliation with merged
-prerequisites before implementation; they do not amend the shared roadmap.
-This proposal is reconciled with the merged [Shell contract](AD9-Shell-Contract.md),
-[Pipes preparation](AD9-Pipes-Prototype.md), and [Files contract](AD10-Files-Contract.md)
-on main at `e76282a18db62e79642e67fe6e2b01e433106e0a`
-([Files PR #107](https://github.com/AMisljenovic/templeos-rs/pull/107)).
-The current text preparation is [PR #106](https://github.com/AMisljenovic/templeos-rs/pull/106),
-branch `backlog/ad10-text-prep-1`; its published head and validation are recorded
-in the PR body so this file need not embed its own commit hash.
+### What the guest narrows
+
+The commands follow every rule below. The version-1 file service (AD7, AD8) gives some rules
+no case on the guest, and one rule is met by the kernel instead of the commands:
+
+- Cancellation ends the process (I61). The commands make no cooperative checks and write no
+  `cancelled` line; the shell reports 130, and the kernel reclaims every handle and page.
+  B10, B11, B14 and P04 therefore have empty command stderr on the guest.
+- The service has no symbolic links, permissions or special files, so R02, R12, R18's link
+  and the `permission-denied` and `unsupported-type` cases cannot arise.
+- Names are 1 to 37 bytes of `A-Z a-z 0-9 _ . -`, and a file's name may also hold spaces
+  inside it (`app::file`, #46); any other name is `invalid-name`. Names with control or
+  non-ASCII bytes, and so the escaped-name vectors, run on the host only.
+- Its directories are `/` and the projects below it, so `grep -r` descends at most one level
+  on the guest; depth, path-length and width bounds are tested on the host.
+- A file holds at most 64 KiB (a larger one is `io-error: resource-limit`) and an
+  intermediate pipeline stage at most 1 MiB (shell status 132), so the 64 MiB, 8 MiB and
+  1 MiB bounds are reached on the host; the guest shows a 64 KiB file and 1 MiB streams.
+- A directory listing past 64 KiB of names is refused with `io-error: resource-limit`.
+
+Standard output is held up to 4 KiB and written before every read, so a command reading
+typed input answers line by line.
 
 ## Evidence and reuse boundaries
 
@@ -28,7 +40,7 @@ The original source was inspected read-only at
 inside that directory, with one-based source lines. These are static source
 observations, not results from a reference boot.
 
-| Original source | Confirmed source observation | Consequence for this proposal |
+| Original source | Confirmed source observation | Consequence for these commands |
 | --- | --- | --- |
 | `Adam/DolDoc/DocFile.HC:300`, `:325` (`DocType`, `Type`) | Reads a document for text masks, also handles graphics, and by default adds a trailing newline after successful output. | Useful display equivalent, but modern `cat` must copy bytes without document interpretation or added newlines. |
 | `Adam/Opt/Utils/Find.HC:26`, `:145` (`FindFile`, `Find`) | Searches with `StrFind`; `+r` and `+i` are documented recursion and ignore-case flags. Default flags include both. Search output uses file links and `doc_e->y+1`; the return counts occurrences, with first-on-line output suppression. The source explicitly excludes regex. | Reuse literal-search reasoning and one-based numbering; modern `grep` instead defaults to case-sensitive, nonrecursive matching, emits each selected line once, and returns a status rather than an occurrence count. |
@@ -179,7 +191,7 @@ these policies, not a completed guest stream service.
 
 ## Minimal commands
 
-| Delivered argument shape (command name omitted) | Proposed behavior |
+| Delivered argument shape (command name omitted) | Behavior |
 | --- | --- |
 | `cat [FILE ...]` | Copy inputs in operand order exactly, with no headers or separators. No operands means stdin; `-` is allowed at most once. Earlier files' bytes survive a later failure. |
 | `grep [-r] [-i] [-n] PATTERN [FILE ...]` | Literal substring search, case-sensitive by default. `-i` folds ASCII A–Z to a–z in pattern and candidate only; emit original text. `-n` prefixes a decimal one-based line number and `:` with no padding, reset per input. Select each matching record once, even with repeated matches. Empty pattern selects every existing record, including an empty one; empty input still selects nothing. Pattern must satisfy text mode and contain no LF. |
@@ -218,7 +230,7 @@ underlying identity; this does not permit symbolic-link traversal.
 A disappearing entry or changing input produces the service's first reported
 failure, or the bytes actually read if all reads succeed: no snapshot guarantee.
 
-## Proposed finite limits and cancellation
+## Finite limits and cancellation
 
 These numbers are initial acceptance bounds, not measurements of a working
 runtime. They favor a small, predictable first toolset over silent truncation.
@@ -227,7 +239,7 @@ the affected input with `io-error: resource-limit`, own exit 1. Depth follows th
 Files contract's exclusive directory boundary below. Counters use checked
 arithmetic; allocation refusal is a diagnostic, not a panic.
 
-| Resource | Proposed bound and reason |
+| Resource | Bound and reason |
 | --- | --- |
 | Arguments | Adopt Shell's 256 arguments including command name, 4096 bytes per argument, 64 KiB total including one terminator byte per argument. The shell checks expanded results before launch (shell status 2); no lower utility count limit. A direct non-shell caller must supply the same limits; invalid invocation is usage/own exit 2. Arguments and paths are byte strings. |
 | Input work | At most 64 MiB raw bytes and 1,048,576 text records per regular-file/stdin input, resetting for each new file, not across the whole tree. `cat` and `wc -c` have only the input byte bound. This bounds work on one input, not aggregate output; early `head` consumption can be smaller than file size. |
@@ -254,7 +266,7 @@ is asserted to satisfy protected-process cancellation.
 
 ## Exact fixture notation
 
-The tables are declarative test vectors, not implemented command tests. `b"..."`
+The tables are the test vectors `klib/src/text.rs` recomputes. `b"..."`
 denotes exact bytes: `\n` = 0A, `\r` = 0D, `\t` = 09, `\\` = 5C,
 `\"` = 22, `\xHH` = one byte. Other characters inside a byte literal are ASCII.
 `b""` is empty. `X * K` means K exact concatenated copies; `+` concatenates.
@@ -344,7 +356,7 @@ The disposable logical tree `tree` has regular files `.hidden`=`b"hit\n"`,
 links `loop` to `tree`, `outside` to a file outside the selected root, and
 `dangling` to a missing target. The sole real subdirectory is `sub`. Service
 fixtures must model links if the eventual filesystem has no native link type.
-No host link or permission mutation is needed for this proposal.
+No host link or permission mutation is needed for these vectors.
 
 | ID | Argv / condition | Exact stdout | Status; stderr if nonempty |
 | --- | --- | --- | --- |
@@ -435,7 +447,7 @@ traversal, long-line comparison, and stalled output, not only between reads.
 
 ## Reference pipeline and dependency checkpoint
 
-The required eventual guest acceptance uses `notes.txt` above and the displayed
+The guest acceptance (`test_ad10_text.py`) uses `notes.txt` above and the displayed
 shell text `cat notes.txt | grep error | sort | uniq`. Exact stage outcomes are:
 
 | Stage | Exact stdout | Own status |
@@ -480,73 +492,3 @@ its overflow result 132 discards collected bytes, unlike an ordinary command
 exit 1, which passes the accepted prefix to the next stage. Cancellation's late
 race after all stages have already exited remains a Shell/runtime question,
 not a normal command exit 130 or a decision of this text contract.
-
-Implementation stops at these remaining integration obligations:
-
-- [#44](https://github.com/AMisljenovic/templeos-rs/issues/44)'s merged Shell
-  contract owns grammar, quoting, expansion, redirection, environment, current
-  directory, last-stage aggregate and per-stage termination records. It was read
-  and adopted in this repair; its document is unchanged. Its implementation and
-  accepted service integration still remain to be demonstrated.
-- [#45](https://github.com/AMisljenovic/templeos-rs/issues/45)'s merged Pipes
-  preparation is a bounded host model, not guest acceptance. Real EOF/error,
-  short writes, endpoint closure, interruption and cleanup still need #41/#43
-  services; streaming additionally needs blocked-reader/writer release and
-  backpressure evidence. No mock interface or small experiment constants become
-  the guest ABI through this document.
-- [#41](https://github.com/AMisljenovic/templeos-rs/issues/41) and the application
-  runtime owners must settle invocation/lifetime, protected execution,
-  interruptible I/O, accounting and teardown, exact-path file access,
-  enumeration, link/type metadata and failure mapping.
-- [#43](https://github.com/AMisljenovic/templeos-rs/issues/43) must settle real
-  writable name/link rules and persistence; no spill file is introduced here.
-  [#51](https://github.com/AMisljenovic/templeos-rs/issues/51)'s usable terminal,
-  output rendering and real cancellation acceptance remain downstream gates;
-  this text proposal cannot establish them.
-
-After those outcomes integrate, reconcile the proposed limits/status vocabulary,
-add feature tests through the accepted project test seam, run applicable Rust and
-kernel gates, and demonstrate the real guest pipeline. VM/reference boots require
-the coordinator's #14 lease. A doc PR does not complete #45 or #47, satisfy runtime
-isolation/persistence, or authorize a worker merge. Retain this owner/worktree in
-dependency-wait; a fresh opposite-profile Opus review is coordinator-owned.
-
-Static review for this preparation must check byte lengths, counts, sorting and
-uniqueness, prefix formatting, recursion counts, exact source citations, relative
-links, LF/UTF-8, and that the diff contains this file only. Such checks can find
-internal inconsistencies; they cannot demonstrate utility correctness, bounded
-guest allocations, cancellation latency, or a working pipe.
-
-## Review response and preparation validation
-
-Repair 1 keeps the same owner/worktree and changes only this document. The
-coordinator accepted F1 and F2 as medium integration blockers against reviewed
-head `54fa3ae026eaf6e6a6cb1c0cd89b0ac1c8466575`; fresh Opus recheck is
-coordinator-owned. These responses describe this revised proposal, not guest code.
-
-| Finding | Response / evidence | Remaining owner |
-| --- | --- | --- |
-| F1, medium | Adopt Files bundles, byte-name escaping, diagnostic structure/classes, operand failure/continuation, directory depth 256, and no utility stdout cap. Recompute T/R/B/P results; R14–R18, B09/B15/B16 and P01/P02 exercise the formerly conflicting cases. Keep explicit input/record/sort/memory bounds as proposed work/storage limits, not an output budget. | This text owner; coordinator verifies repair at the new published PR head. |
-| F2, medium | Cancellation is service termination; own exit unused, shell-observed 130. Adopt Shell's last-stage aggregate, no pipefail, per-stage records and cancellation timing. B10/B11/B14/P04 distinguish cancellation from normal exit 130 (which maps to 125). | This text owner; runtime #41/#45 must provide termination reports. |
-| F3, low | Adopt Shell's 256 arguments including name and terminator-inclusive 64 KiB accounting; no text-only 64-argument limit. | This text owner; shell/service validation remains pending. |
-| F4, low | Keep both the exact four-line AD9 reference fixture and the six-record edge-case fixture, with both sets of stage bytes and aggregate outcomes. | This text owner; guest integration remains pending. |
-| F5, low | Link merged Shell/Pipes/Files documents and current PR/branch/base metadata. Remove obsolete claims that #44 was not consumed or that aggregate policy is undecided. | This text owner; published head is recorded in the PR body. |
-
-Static validation uses disposable `py -I` host assertions for fixture bytes,
-all T/R stdout/status/stderr triples, B/P arithmetic and status distinctions,
-GFM table widths, unique IDs, local links/anchors, source declaration anchors,
-UTF-8 and LF. Source evidence remains the original 13 HolyC and 13 Rust anchors
-above; no reference boot or original behavior oracle was regenerated. The
-checker is a disposable consistency aid, not a committed utility implementation
-or a new test framework. Actual pass counts are recorded in the updated PR body.
-
-The scope check and `git diff --cached --check` cover the single owned Markdown
-file. A direct source/diff self-review checked the behavior proposals and their
-dependency boundary; the fresh opposite-profile review remains pending. Cargo
-tests, formatting, clippy, kernel builds, original-reference comparisons, and
-QEMU boots were not run: no Rust, generated files, exports, harness, or guest
-behavior changed. No unsafe/parser/JIT change requires a security-code review;
-no phase is being completed, so phase-end audit gates do not apply. The shared
-plans, findings index, README, and CLAUDE.md were left untouched as required by
-the bounded task card; these proposals do not declare an accepted shared design
-decision or a completed roadmap item.
