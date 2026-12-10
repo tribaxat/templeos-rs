@@ -1,0 +1,1020 @@
+//! `Agent`, the AD15 guest agent runtime (#59, docs/AD15-Agent.md, decision I81): it holds the
+//! conversation with a remote model, parses the tool calls of its replies (`klib::agent`),
+//! runs every tool in the guest with a deadline, cancellation and an output bound, and keeps a
+//! work record on drive C that a restart resumes from.
+//!
+//! `Agent <project>` runs the agent on the workspace `C:/Modern/Files/<project>/`. It reads
+//! the model and build-service profiles from the file service's top-level `Agent.CFG` and the
+//! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
+//! the top-level `<project>.WRK`. Standard input carries the user's lines: a task or more
+//! text for the model, `continue` (resume stopped work), `cancel` (stop the running exchange or
+//! tool), `stop` (end the applications it launched), `quit`, and `install <status>`, the
+//! launcher's answer to an `agent install? <project>` request. Every line it writes to standard
+//! output starts `agent `.
+//!
+//! `Agent tool <list|read|search|patch> ...` is the confined child that does a file tool: the
+//! runtime launches its own installed image confined to the workspace (AD16), read-only except
+//! for patch, so the kernel enforces the workspace whatever the call says. Its first output line
+//! is `ok <summary>` or `<status> <detail>`; the result's data follows.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../klib/src/agent.rs"]
+mod agent;
+#[allow(dead_code)]
+#[path = "../../klib/src/model.rs"]
+mod model;
+#[path = "../sdk/tos.rs"]
+mod tos;
+
+use agent::{Call, Msg, Record, Status, Tool, Work, WorkStatus};
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering};
+use model::{Credential, Message, Request, Role, anthropic};
+use tls::rustls;
+
+#[cfg(agent_test_root)]
+const TEST_ROOT: &[u8] = include_bytes!("../../tls/tests/certs/ca.der");
+const KEY_FILE: &[u8] = b"Model.KEY";
+const CONFIG: &[u8] = b"Agent.CFG";
+/// The installed names of the agent's own image and of the build adapter (AD14).
+const SELF: &[u8] = b"Agent";
+const BUILDER: &[u8] = b"RBuild";
+/// A project name leaves room for `.WRK` within the 37-byte name rule.
+const PROJECT_MAX: usize = 33;
+/// Seconds a build adapter gets to confirm a cancel before it is ended without grace.
+const BUILD_GRACE: u64 = 10;
+/// Exit status of a process ended by `process_cancel`.
+const CANCELLED: i64 = -200;
+/// Why the model connection's receive gave up: 1 the user cancelled, 2 the deadline passed.
+static STOP: AtomicU8 = AtomicU8::new(0);
+
+fn now() -> u64 {
+    // A clock that stops working ends every deadline at once (fails closed).
+    tos::clock_time().unwrap_or(u64::MAX)
+}
+
+fn text(b: &[u8]) -> &str {
+    core::str::from_utf8(b).unwrap_or("?")
+}
+
+/// One line of standard output, `agent ` first.
+fn say(s: &str) {
+    for l in s.split('\n') {
+        tos::stdout(format!("agent {l}\n").as_bytes());
+    }
+}
+
+/// A file of the file service; None when it does not exist.
+fn get(name: &[u8]) -> Result<Option<Vec<u8>>, i64> {
+    let h = match tos::open(name, tos::OPEN_READ) {
+        Ok(h) => h,
+        Err(tos::E_NOENT) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut data = alloc::vec![0; tos::FILE_MAX];
+    let n = tos::read(h, &mut data);
+    tos::close(h);
+    data.truncate(usize::try_from(n).map_err(|_| n)?);
+    Ok(Some(data))
+}
+
+/// Replaces a file; the journal makes the new bytes durable when the close succeeds.
+fn put(name: &[u8], data: &[u8]) -> i64 {
+    let h = match tos::open(name, tos::OPEN_WRITE) {
+        Ok(h) => h,
+        Err(e) => return e,
+    };
+    let w = tos::write(h, data);
+    let c = tos::close(h);
+    if w < 0 {
+        w
+    } else if w != data.len() as i64 {
+        tos::E_IO
+    } else {
+        c
+    }
+}
+
+// ---- The confined file tools ----
+
+type ToolResult = Result<(String, String), (Status, String)>;
+
+fn denied(e: i64) -> (Status, String) {
+    match e {
+        tos::E_RIGHTS => (Status::Refused, String::from("outside the workspace or not permitted")),
+        tos::E_NOENT => (Status::Failed, String::from("no such file")),
+        e => (Status::Failed, format!("file service error {e}")),
+    }
+}
+
+fn files(proj: &[u8]) -> Result<Vec<String>, (Status, String)> {
+    let mut buf = alloc::vec![0; 8192];
+    let n = tos::dir_list(proj, &mut buf);
+    let n = usize::try_from(n).map_err(|_| denied(n))?;
+    Ok(buf[..n]
+        .split(|&c| c == 0)
+        .filter_map(|e| e.strip_prefix(b"f"))
+        .map(|e| text(e).to_string())
+        .collect())
+}
+
+fn path(proj: &[u8], name: &str) -> Vec<u8> {
+    [proj, b"/", name.as_bytes()].concat()
+}
+
+fn list(proj: &[u8]) -> ToolResult {
+    let mut out = String::new();
+    let names = files(proj)?;
+    for n in &names {
+        match get(&path(proj, n)) {
+            Ok(Some(d)) => out.push_str(&format!("{n} {} {}\n", d.len(), agent::version_text(agent::version(&d)))),
+            _ => out.push_str(&format!("{n} unreadable\n")),
+        }
+    }
+    Ok((format!("{} files", names.len()), out))
+}
+
+fn read(proj: &[u8], args: &[&str]) -> ToolResult {
+    let num = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+    let (off, len) = (num(1, 0), num(2, 4096).min(agent::OUTPUT_MAX - 1024));
+    let data = get(&path(proj, args[0])).map_err(denied)?.ok_or((Status::Failed, String::from("no such file")))?;
+    let start = off.min(data.len());
+    let win = &data[start..(start + len).min(data.len())];
+    let win = match core::str::from_utf8(win) {
+        Ok(t) => t,
+        // A window may cut a character at its end; one invalid inside is not text.
+        Err(e) if e.error_len().is_none() => text(&win[..e.valid_up_to()]),
+        Err(_) => return Err((Status::Failed, format!("not UTF-8 text; size {}", data.len()))),
+    };
+    let summary = format!(
+        "size {} version {} offset {start} length {} eof {}",
+        data.len(),
+        agent::version_text(agent::version(&data)),
+        win.len(),
+        start + win.len() == data.len()
+    );
+    Ok((summary, win.into()))
+}
+
+fn search(proj: &[u8], needle: &str) -> ToolResult {
+    let (mut hits, mut matches, mut skipped) = (Vec::new(), 0, 0);
+    let names = files(proj)?;
+    for n in &names {
+        match get(&path(proj, n)) {
+            Ok(Some(d)) => match agent::search(n, &d, needle, &mut hits) {
+                Some(k) => matches += k,
+                None => skipped += 1,
+            },
+            _ => skipped += 1,
+        }
+    }
+    // Shown hits stay within the output bound, with room for the summary line.
+    let mut room = agent::OUTPUT_MAX - 1024;
+    let shown = hits.iter().take_while(|h| room.checked_sub(h.len() + 1).map(|r| room = r).is_some()).count();
+    hits.truncate(shown);
+    let complete = skipped == 0 && hits.len() == matches;
+    let summary =
+        format!("files {} skipped {skipped} matches {matches} shown {} complete {complete}", names.len(), hits.len());
+    Ok((summary, hits.join("\n")))
+}
+
+fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
+    let mut body = Vec::new();
+    let mut m = [0; tos::CHUNK];
+    loop {
+        match tos::stdin(&mut m) {
+            n if n < 0 => break,
+            n => body.extend_from_slice(&m[..n as usize]),
+        }
+        if body.len() > agent::BODY_MAX {
+            return Err((Status::Limited, String::from("patch body too large")));
+        }
+    }
+    let body = core::str::from_utf8(&body).map_err(|_| (Status::Failed, String::from("body is not UTF-8")))?;
+    let name = path(proj, args[0]);
+    let cur = get(&name).map_err(denied)?;
+    let new = agent::patch(cur.as_deref(), args.get(1).copied(), body).map_err(|e| match e {
+        agent::PatchError::Conflict(w) => (Status::Conflict, w.into()),
+        agent::PatchError::Invalid(w) => (Status::Failed, w.into()),
+    })?;
+    if new.len() > tos::FILE_MAX {
+        return Err((Status::Failed, String::from("result is over the 64 KiB file limit")));
+    }
+    match put(&name, &new) {
+        0 => {}
+        tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
+        e => return Err((Status::Failed, format!("write failed ({e}); the file is unchanged"))),
+    }
+    let before = cur.as_deref().map_or(String::from("absent"), |c| agent::version_text(agent::version(c)));
+    let summary = format!("version {before} -> {}", agent::version_text(agent::version(&new)));
+    Ok((summary, agent::diff(args[0], cur.as_deref(), body)))
+}
+
+fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
+    let op = a.next().unwrap_or_default();
+    let args: Vec<&str> = a.map(text).collect();
+    let r = match tos::cwd().and_then(|c| c.strip_prefix(b"/")) {
+        None => Err((Status::Refused, String::from("no workspace"))),
+        Some(proj) => match (op, args.len()) {
+            (b"list", _) => list(proj),
+            (b"read", 1..) => read(proj, &args),
+            (b"search", 1) => search(proj, args[0]),
+            (b"patch", 1..) => patch(proj, &args),
+            _ => Err((Status::Failed, String::from("bad tool request"))),
+        },
+    };
+    let (head, body, code) = match r {
+        Ok((s, b)) => (format!("ok {s}"), b, 0),
+        Err((st, d)) => (format!("{} {d}", st.label()), String::new(), 1),
+    };
+    tos::stdout(format!("{head}\n{body}").as_bytes());
+    code
+}
+
+// ---- The user's input ----
+
+/// Standard input as lines, read without blocking while work runs.
+struct Input {
+    h: u64,
+    open: bool,
+    held: Vec<u8>,
+    lines: VecDeque<String>,
+    /// Set while the rest of an overlong line arrives; it is dropped, never read as a command.
+    discard: bool,
+}
+
+impl Input {
+    fn pump(&mut self) {
+        let mut m = [0; tos::CHUNK];
+        while self.open && tos::wait_poll(&[self.h]) == 0 {
+            let n = tos::recv(self.h, &mut m);
+            if n < 0 {
+                self.open = false;
+                break;
+            }
+            self.held.extend_from_slice(&m[..n as usize]);
+            while let Some(i) = self.held.iter().position(|&c| c == b'\n') {
+                let l = String::from(text(&self.held[..i]).trim());
+                self.held.drain(..=i);
+                if !core::mem::take(&mut self.discard) {
+                    self.lines.push_back(l);
+                }
+            }
+            // A line longer than a message is not a command; keep the input bounded.
+            if self.held.len() > tos::CHUNK {
+                self.held.clear();
+                self.discard = true;
+            }
+        }
+    }
+
+    /// Takes the first waiting line that `f` accepts.
+    fn take(&mut self, f: impl Fn(&str) -> bool) -> Option<String> {
+        self.pump();
+        let i = self.lines.iter().position(|l| f(l))?;
+        self.lines.remove(i)
+    }
+
+    fn cancel(&mut self) -> bool {
+        self.take(|l| l == "cancel").is_some()
+    }
+
+    /// The next line, waiting for it; None once input has ended.
+    fn next(&mut self) -> Option<String> {
+        loop {
+            self.pump();
+            if let Some(l) = self.lines.pop_front() {
+                return Some(l);
+            }
+            if !self.open {
+                return None;
+            }
+            tos::wait_any(&[self.h]);
+        }
+    }
+}
+
+// ---- The model connection ----
+
+/// The connection's channel ends, the exchange's deadline and the user's input, which a
+/// `cancel` line ends the exchange through. Dropping it closes both ends, which aborts an
+/// open connection.
+struct Tcp<'a> {
+    h: [u64; 2],
+    deadline: u64,
+    input: &'a mut Input,
+}
+
+impl Tcp<'_> {
+    /// Fails once the user cancelled or the deadline passed, recording which in `STOP`.
+    fn check(&mut self) -> Result<(), tls::Error> {
+        let why = if self.input.cancel() {
+            1
+        } else if now() >= self.deadline {
+            2
+        } else {
+            return Ok(());
+        };
+        STOP.store(why, Ordering::Relaxed);
+        Err(tls::Error::Io)
+    }
+}
+
+impl tls::Transport for Tcp<'_> {
+    fn send(&mut self, data: &[u8]) -> Result<(), tls::Error> {
+        self.check()?;
+        for c in data.chunks(tos::CHUNK) {
+            if tos::send(self.h[0], c) < 0 {
+                return Err(tls::Error::Io);
+            }
+        }
+        Ok(())
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, tls::Error> {
+        // Checked on every call, so a server that drips bytes cannot outlast either.
+        self.check()?;
+        while tos::wait_poll(&self.h[1..]) != 0 {
+            self.check()?;
+            tos::yield_now();
+        }
+        let mut m = [0; tos::CHUNK];
+        let cap = buf.len().min(m.len());
+        match tos::recv(self.h[1], &mut m[..cap]) {
+            tos::E_CLOSED => Ok(0),
+            n if n < 0 => Err(tls::Error::Io),
+            n => {
+                buf[..n as usize].copy_from_slice(&m[..n as usize]);
+                Ok(n as usize)
+            }
+        }
+    }
+}
+
+impl Drop for Tcp<'_> {
+    fn drop(&mut self) {
+        tos::close(self.h[0]);
+        tos::close(self.h[1]);
+    }
+}
+
+struct ModelCfg {
+    ip: [u8; 4],
+    port: u16,
+    host: String,
+    name: String,
+}
+
+fn ip(s: &str) -> Option<[u8; 4]> {
+    let v: Vec<u8> = s.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
+
+/// One exchange: the reply's text, at most `REPLY_MAX` bytes.
+fn exchange(
+    cfg: &ModelCfg,
+    tls_cfg: &Arc<rustls::ClientConfig>,
+    key: &Credential,
+    work: &Work,
+    input: &mut Input,
+) -> Result<String, model::Error> {
+    let conv = work.messages();
+    let msgs: Vec<Message> = conv
+        .iter()
+        .map(|(user, t)| Message { role: if *user { Role::User } else { Role::Assistant }, text: t })
+        .collect();
+    let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: 4096 };
+    let mut bytes = anthropic::request(&req, &cfg.host, key)?;
+    let deadline = now().saturating_add(agent::EXCHANGE_SECS);
+    // klib::net holds one connection; while it is in use or in TIME-WAIT, E_LIMIT: retry.
+    let h = loop {
+        match tos::tcp_connect(cfg.ip, cfg.port) {
+            Ok(h) => break h,
+            Err(tos::E_LIMIT) if now() < deadline => {
+                if input.cancel() {
+                    model::wipe(&mut bytes);
+                    return Err(model::Error::Cancelled);
+                }
+                tos::yield_now();
+            }
+            Err(e) => {
+                model::wipe(&mut bytes);
+                return Err(model::Error::Transport(format!("tcp_connect {e}")));
+            }
+        }
+    };
+    STOP.store(0, Ordering::Relaxed);
+    let fail = |e: tls::Error, connected: bool| match (STOP.swap(0, Ordering::Relaxed), e) {
+        (1, _) => model::Error::Cancelled,
+        (2, _) => model::Error::Transport("deadline".into()),
+        (_, tls::Error::Truncated | tls::Error::Io) if connected => model::Error::Disconnected,
+        (_, e) => model::Error::Transport(format!("{e:?}")),
+    };
+    let conn = tls::Client::connect(tls_cfg.clone(), &cfg.host, Tcp { h, deadline, input });
+    let sent = conn.and_then(|mut c| c.write(&bytes).map(|()| c));
+    model::wipe(&mut bytes);
+    let mut c = sent.map_err(|e| fail(e, false))?;
+    let mut resp = anthropic::Response::new();
+    let mut text = String::new();
+    loop {
+        let r = match c.read() {
+            Ok(Some(part)) => resp.feed(&part),
+            Ok(None) => resp.finish(),
+            Err(e) => Err(fail(e, true)),
+        };
+        while let Some(ev) = resp.next() {
+            match ev {
+                model::Event::Text(t) => {
+                    text.push_str(&t);
+                    if text.len() > agent::REPLY_MAX {
+                        return Err(model::Error::TooLarge);
+                    }
+                }
+                model::Event::End(_) => {
+                    let _ = c.close();
+                    return Ok(text);
+                }
+            }
+        }
+        r?;
+    }
+}
+
+// ---- The runtime ----
+
+/// What a tool process did.
+#[derive(Default)]
+struct Ran {
+    /// Set when a deadline, a cancel or the output limit stopped it: the first one wins.
+    stopped: Option<Status>,
+    exit: Option<i64>,
+    out: String,
+    kept: u32,
+    dropped: u32,
+    /// The handles of a launched application that is still running.
+    alive: Option<[u64; 4]>,
+}
+
+struct Rt {
+    project: String,
+    work: Work,
+    input: Input,
+    model: Result<(ModelCfg, Credential, Arc<rustls::ClientConfig>), String>,
+    build: Option<Vec<String>>,
+    session_end: u64,
+    launched: Vec<[u64; 4]>,
+}
+
+fn config() -> (Result<ModelCfg, String>, Option<Vec<String>>) {
+    let cfg = match get(CONFIG) {
+        Ok(Some(c)) => String::from(text(&c)),
+        _ => return (Err(String::from("no Agent.CFG")), None),
+    };
+    let mut model = Err(String::from("no model line in Agent.CFG"));
+    let mut build = None;
+    for l in cfg.lines() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.as_slice() {
+            ["model", a, port, host, name] => {
+                model = match (ip(a), port.parse()) {
+                    (Some(ip), Ok(port)) => Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into() }),
+                    _ => Err(String::from("bad model line in Agent.CFG")),
+                }
+            }
+            ["build", rest @ ..] if rest.len() == 9 => build = Some(rest.iter().map(|s| String::from(*s)).collect()),
+            _ => {}
+        }
+    }
+    (model, build)
+}
+
+fn credential() -> Result<Credential, String> {
+    let h = tos::open(KEY_FILE, tos::OPEN_READ).map_err(|e| format!("no credential ({e})"))?;
+    let mut buf = [0u8; model::KEY_MAX + 3];
+    let n = tos::read(h, &mut buf);
+    tos::close(h);
+    let key = match n {
+        n if n < 0 || n as usize == buf.len() => Err(String::from("credential unreadable")),
+        n => Credential::new(&buf[..n as usize]).map_err(|_| String::from("credential invalid")),
+    };
+    model::wipe(&mut buf);
+    key
+}
+
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    #[cfg(agent_test_root)]
+    let roots = {
+        let mut r = rustls::RootCertStore::empty();
+        r.add(rustls::pki_types::CertificateDer::from(TEST_ROOT)).map_err(|_| String::from("test root"))?;
+        r
+    };
+    #[cfg(not(agent_test_root))]
+    let roots = tls::mozilla_roots();
+    tls::config(roots, tos::clock_time).map_err(|e| format!("tls {e:?}"))
+}
+
+/// An `app_launch` request: the arguments, the current directory and no environment.
+fn request(args: &[&[u8]], cwd: &[u8]) -> Vec<u8> {
+    let mut r = (args.len() as u32).to_le_bytes().to_vec();
+    for a in args {
+        r.extend_from_slice(a);
+        r.push(0);
+    }
+    r.extend_from_slice(cwd);
+    r.push(0);
+    r
+}
+
+impl Rt {
+    fn state_name(&self) -> Vec<u8> {
+        format!("{}.WRK", self.project).into_bytes()
+    }
+
+    /// Stores the work record; whether it was stored. A failure is shown, never hidden.
+    fn save(&mut self) -> bool {
+        let name = self.state_name();
+        match self.work.save() {
+            Some(bytes) => {
+                let r = put(&name, &bytes);
+                if r != 0 {
+                    say(&format!("state not saved: error {r}"));
+                }
+                r == 0
+            }
+            None => {
+                say("state not saved: the record is over its bound");
+                false
+            }
+        }
+    }
+
+    fn set(&mut self, status: WorkStatus, reason: &str) {
+        self.work.status = status;
+        self.work.reason = reason.into();
+    }
+
+    /// Runs one tool process to its end, its deadline, a cancel or the output limit.
+    /// `until_ready` returns once it wrote its first line and leaves it running.
+    fn child(&mut self, args: &[&[u8]], flags: u64, feed: Option<&[u8]>, tool: Tool, until_ready: bool) -> Ran {
+        let mut ran = Ran::default();
+        let cwd = format!("/{}", self.project);
+        let mut h = [0u64; 4];
+        let req = request(args, cwd.as_bytes());
+        let r = tos::launch(&req, flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
+        if r != 0 {
+            ran.stopped = Some(if r == tos::E_NOENT { Status::Unavailable } else { Status::Refused });
+            ran.out = format!("launch of {} failed: {r}", text(args[0]));
+            return ran;
+        }
+        let soft = tool == Tool::Build;
+        if let Some(f) = feed {
+            tos::write_all(h[1], f);
+        }
+        if !soft {
+            tos::close(h[1]);
+        }
+        let deadline = now().saturating_add(tool.deadline());
+        let mut out = agent::OUTPUT_MAX;
+        let mut bytes = Vec::new();
+        let mut open = [true, true];
+        let mut grace: Option<u64> = None;
+        let mut ready: Option<u64> = None;
+        let mut m = [0; tos::CHUNK];
+        loop {
+            for (k, &s) in [h[2], h[3]].iter().enumerate() {
+                while open[k] && tos::wait_poll(&[s]) == 0 {
+                    let n = tos::recv(s, &mut m);
+                    if n < 0 {
+                        open[k] = false;
+                        break;
+                    }
+                    let keep = (n as usize).min(out);
+                    out -= keep;
+                    bytes.extend_from_slice(&m[..keep]);
+                    ran.kept += keep as u32;
+                    ran.dropped = ran.dropped.saturating_add((n as usize - keep) as u32);
+                }
+            }
+            let ended = tos::wait_poll(&[h[0]]) == 0;
+            // Ready once it wrote a line; a process that ends within a second after is reported
+            // with its exit status instead of as running.
+            if until_ready && !ended && bytes.contains(&b'\n') && ran.stopped.is_none() {
+                let t = *ready.get_or_insert(now().saturating_add(1));
+                if now() >= t {
+                    ran.alive = Some(h);
+                    break;
+                }
+            }
+            if ended && !open[0] && !open[1] {
+                break;
+            }
+            if ended && grace.is_none() {
+                // Its streams may be held open by nothing else; give them a moment to drain.
+                grace = Some(now().saturating_add(1));
+            }
+            let stop = if ran.dropped > 0 {
+                Some(Status::Limited)
+            } else if self.input.cancel() {
+                Some(Status::Cancelled)
+            } else if now() >= deadline {
+                Some(Status::Deadline)
+            } else {
+                None
+            };
+            if let (Some(s), None) = (stop, ran.stopped) {
+                ran.stopped = Some(s);
+                if soft && s == Status::Cancelled {
+                    tos::send(h[1], b"cancel\n");
+                    grace = Some(now().saturating_add(BUILD_GRACE));
+                } else {
+                    tos::cancel(h[0]);
+                    grace = Some(now().saturating_add(agent::GRACE_SECS));
+                }
+            }
+            if grace.is_some_and(|g| now() >= g) {
+                if !ended {
+                    tos::cancel(h[0]);
+                }
+                break;
+            }
+            tos::yield_now();
+        }
+        ran.out = String::from_utf8_lossy(&bytes).into_owned();
+        if ran.alive.is_none() {
+            ran.exit = Some(tos::wait(h[0]));
+            for x in h {
+                if x != 0 {
+                    tos::close(x);
+                }
+            }
+        }
+        if ran.dropped > 0 && ran.stopped.is_none() {
+            ran.stopped = Some(Status::Limited);
+        }
+        if ran.exit == Some(CANCELLED) && ran.stopped.is_none() {
+            ran.stopped = Some(Status::Incomplete);
+        }
+        ran
+    }
+
+    /// Runs one call; whether automatic work must stop.
+    fn dispatch(&mut self, call: Call) -> bool {
+        let line = call.line();
+        let Some(id) = self.work.next_id() else {
+            self.set(WorkStatus::Limited, "the invocation bound is used up");
+            return true;
+        };
+        if self.work.repeated_failure(&line) {
+            self.set(WorkStatus::Incomplete, "the same call failed twice on unchanged files; waiting for the user");
+            return true;
+        }
+        let location = match call.tool {
+            Tool::Build => format!("remote {}", self.build.as_ref().map_or("none", |b| b[0].as_str())),
+            Tool::Install => String::from("supervisor"),
+            _ => String::from("guest"),
+        };
+        self.work.records.push(Record {
+            id,
+            tool: call.tool,
+            call: line.clone(),
+            status: Status::Started,
+            exit: None,
+            secs: 0,
+            kept: 0,
+            dropped: 0,
+            rev: self.work.rev,
+            location: location.clone(),
+            detail: String::new(),
+            payload: String::new(),
+            omitted: false,
+        });
+        self.work.msgs.push(Msg::Result(id));
+        // The started mark is durable before any effect, so a restart knows it ran; without
+        // it nothing runs.
+        let marked = self.save();
+        say(&format!("tool {id} {line} location {location} deadline {}s", call.tool.deadline()));
+        let t0 = now();
+        let (status, detail, ran) = if marked {
+            self.run(&call)
+        } else {
+            (Status::Refused, String::from("the work record could not be stored; nothing ran"), Ran::default())
+        };
+        let r = self.work.records.last_mut().unwrap_or_else(|| unreachable!());
+        r.status = status;
+        r.detail = detail;
+        r.exit = ran.exit;
+        r.kept = ran.kept;
+        r.dropped = ran.dropped;
+        r.payload = ran.out;
+        r.secs = now().saturating_sub(t0);
+        let shown = r.render();
+        if status == Status::Success && matches!(call.tool, Tool::Patch | Tool::Build) {
+            self.work.rev += 1;
+        }
+        for l in shown.lines() {
+            say(&format!("| {l}"));
+        }
+        say(&format!("result {id} {}", status.label()));
+        self.save();
+        if status == Status::Cancelled {
+            self.set(WorkStatus::Cancelled, "the user cancelled a tool");
+            return true;
+        }
+        false
+    }
+
+    /// The tool's terminal status, its one-line detail and what its process did.
+    fn run(&mut self, call: &Call) -> (Status, String, Ran) {
+        let a: Vec<&[u8]> = call.args.iter().map(|s| s.as_bytes()).collect();
+        let ro = tos::LAUNCH_READ_ONLY;
+        match call.tool {
+            Tool::List | Tool::Read | Tool::Search | Tool::Patch => {
+                let mut args = alloc::vec![SELF, b"tool", call.tool.name().as_bytes()];
+                args.extend_from_slice(&a);
+                let flags = if call.tool.writes() { 0 } else { ro };
+                let feed = (call.tool == Tool::Patch).then_some(call.body.as_bytes());
+                let mut ran = self.child(&args, flags, feed, call.tool, false);
+                let (head, rest) = ran.out.split_once('\n').unwrap_or((ran.out.as_str(), ""));
+                let (word, detail) = head.split_once(' ').unwrap_or((head, ""));
+                let (status, detail) = match (ran.stopped, word) {
+                    (Some(s), _) if ran.exit.is_none() => (s, ran.out.clone()),
+                    (Some(s), _) => (s, format!("stopped: {}", s.label())),
+                    (None, "ok") => (Status::Success, detail.to_string()),
+                    (None, w) => match Status::parse(w) {
+                        Some(s) if s != Status::Success && s != Status::Started => (s, detail.to_string()),
+                        _ => (Status::Failed, format!("tool process exit {:?}", ran.exit)),
+                    },
+                };
+                ran.out = if matches!(status, Status::Success | Status::Limited) { rest.to_string() } else { String::new() };
+                (status, detail, ran)
+            }
+            Tool::Run => {
+                let ran = self.child(&a, 0, None, Tool::Run, false);
+                let st = ran.stopped.unwrap_or(if ran.exit == Some(0) { Status::Success } else { Status::Failed });
+                (st, format!("exit {:?}", ran.exit), ran)
+            }
+            Tool::Test => {
+                let ran = self.child(&[a[0], b"test"], ro, None, Tool::Test, false);
+                let t = agent::Tests::parse(&ran.out);
+                let st = ran.stopped.unwrap_or_else(|| t.status(ran.exit.unwrap_or(-1)));
+                let d = format!("passed {} failed {:?} declared {:?} exit {:?}", t.passed, t.failed, t.declared, ran.exit);
+                (st, d, ran)
+            }
+            Tool::Build => {
+                let Some(profile) = self.build.clone() else {
+                    return (Status::Unavailable, String::from("no build service in Agent.CFG"), Ran::default());
+                };
+                let project = self.project.clone();
+                let mut args: Vec<&[u8]> = alloc::vec![BUILDER];
+                args.extend(profile.iter().map(|s| s.as_bytes()));
+                args.extend([project.as_bytes(), a[0], a[1]]);
+                let ran = self.child(&args, tos::LAUNCH_NET, None, Tool::Build, false);
+                let last = ran.out.lines().rev().find(|l| l.starts_with("rbuild ")).unwrap_or("no adapter output");
+                let st = ran.stopped.unwrap_or(match ran.exit {
+                    Some(0) => Status::Success,
+                    Some(3) => Status::Cancelled,
+                    _ => Status::Failed,
+                });
+                (st, last.to_string(), ran)
+            }
+            Tool::Install => self.install(),
+            Tool::Diagnostics => {
+                let id = call.args[0].parse().unwrap_or(0);
+                let Some(r) = self.work.record(id) else {
+                    return (Status::Failed, format!("no invocation {id}"), Ran::default());
+                };
+                let diags = agent::diagnostics(&r.payload);
+                let mut ran = Ran::default();
+                ran.out = diags.iter().map(|d| format!("{}:{}:{}: {}\n", d.file, d.line, d.column, d.text)).collect();
+                let stale = if r.rev != self.work.rev { "; files changed since: locations may be stale" } else { "" };
+                let st = if r.omitted { Status::Incomplete } else { Status::Success };
+                let d = format!("{} records of invocation {id} ({}, {}){stale}", diags.len(), r.call, r.status.label());
+                (st, d, ran)
+            }
+            Tool::Launch => {
+                let mut ran = self.child(&a, 0, None, Tool::Launch, true);
+                let first = ran.out.lines().next().unwrap_or("").to_string();
+                if let Some(h) = ran.alive.take() {
+                    // Nothing reads its output any more: close the receive ends, so its later
+                    // writes fail instead of filling the queues.
+                    tos::close(h[2]);
+                    tos::close(h[3]);
+                    self.launched.push([h[0], h[1], 0, 0]);
+                    let d = format!("ready: {first:?}; running, owned by this agent session (stop ends it)");
+                    return (Status::Success, d, ran);
+                }
+                match (ran.stopped, ran.exit) {
+                    (Some(s), _) => (s, format!("not ready: {}", s.label()), ran),
+                    (None, Some(0)) if !first.is_empty() => (Status::Success, format!("ready: {first:?}; exited 0"), ran),
+                    (None, e) => (Status::Failed, format!("exited {e:?} before it was ready"), ran),
+                }
+            }
+        }
+    }
+
+    /// Asks the launcher to install the project's verified build: a system operation that
+    /// only the user's side performs (AD16), answered by a line `install <status>`.
+    fn install(&mut self) -> (Status, String, Ran) {
+        say(&format!("install? {}", self.project));
+        let deadline = now().saturating_add(Tool::Install.deadline());
+        loop {
+            if let Some(l) = self.input.take(|l| l.starts_with("install ")) {
+                return match &l[8..] {
+                    "0" => (Status::Success, String::from("installed by the launcher"), Ran::default()),
+                    "refused" => (Status::Refused, String::from("the user refused the install"), Ran::default()),
+                    e => (Status::Failed, format!("install failed: {e}"), Ran::default()),
+                };
+            }
+            if self.input.cancel() {
+                return (Status::Cancelled, String::from("cancelled while waiting"), Ran::default());
+            }
+            if now() >= deadline {
+                return (Status::Deadline, String::from("no answer from the launcher"), Ran::default());
+            }
+            if !self.input.open {
+                return (Status::Unavailable, String::from("no launcher to answer"), Ran::default());
+            }
+            tos::yield_now();
+        }
+    }
+
+    /// Exchanges and tools until the model waits for the user, claims completion, or a bound,
+    /// a failure or a cancel stops the work.
+    fn turns(&mut self) {
+        self.set(WorkStatus::Active, "running");
+        self.save();
+        loop {
+            if now() >= self.session_end {
+                self.set(WorkStatus::Limited, "the session deadline passed");
+                break;
+            }
+            if self.work.exchanges >= agent::EXCHANGES_MAX {
+                self.set(WorkStatus::Limited, "the exchange bound is used up");
+                break;
+            }
+            let (cfg, key, tls_cfg) = match &self.model {
+                Ok(m) => m,
+                Err(e) => {
+                    let e = format!("model unavailable: {e}");
+                    self.set(WorkStatus::Incomplete, &e);
+                    break;
+                }
+            };
+            self.work.exchanges += 1;
+            say(&format!(
+                "exchange {} inference remote model {} at {}:{}",
+                self.work.exchanges, cfg.name, cfg.host, cfg.port
+            ));
+            let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input).map_err(|e| key.redact(&format!("{e:?}")));
+            let text = match reply {
+                Ok(t) => t,
+                Err(e) if e == "Cancelled" => {
+                    self.set(WorkStatus::Cancelled, "the user cancelled the exchange");
+                    break;
+                }
+                Err(e) => {
+                    let e = format!("model error {e}; manual use is unaffected");
+                    self.set(WorkStatus::Incomplete, &e);
+                    break;
+                }
+            };
+            self.work.msgs.push(Msg::Assistant(text.clone()));
+            for l in text.lines() {
+                say(&format!("say {l}"));
+            }
+            match agent::parse_reply(&text) {
+                Err(e) => {
+                    let m = format!("@error the reply broke the tool protocol: {e:?}; nothing ran");
+                    say(&m);
+                    self.work.msgs.push(Msg::User(m));
+                }
+                Ok(r) => {
+                    if let Some(call) = r.call {
+                        if self.dispatch(call) {
+                            break;
+                        }
+                    } else if r.done.is_some() {
+                        match self.work.verify() {
+                            Ok(()) => self.set(WorkStatus::Done, "complete; the records prove it"),
+                            Err(why) => self.set(WorkStatus::Unverified, &format!("the model claims completion, but {why}")),
+                        }
+                        break;
+                    } else {
+                        self.set(WorkStatus::Waiting, "the model waits for the user");
+                        break;
+                    }
+                }
+            }
+            self.save();
+        }
+        self.save();
+        say(&format!("work {} {}", self.work.status.label(), self.work.reason));
+    }
+
+    fn stop_launched(&mut self) {
+        for h in self.launched.drain(..) {
+            tos::cancel(h[0]);
+            tos::wait(h[0]);
+            for x in h {
+                if x != 0 {
+                    tos::close(x);
+                }
+            }
+        }
+    }
+}
+
+fn runtime(project: &[u8]) -> u32 {
+    let project = text(project);
+    if project.len() > PROJECT_MAX || !agent::name_ok(project) {
+        say("bad project name");
+        return 2;
+    }
+    // Every deadline is counted on this clock; without it none could be enforced.
+    if tos::clock_time().is_none() {
+        say("no valid clock: deadlines cannot be enforced; nothing was started");
+        return 4;
+    }
+    let (cfg, build) = config();
+    let model = cfg.and_then(|c| Ok((c, credential()?, tls_config()?)));
+    let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
+    let mut rt = Rt {
+        project: project.into(),
+        work: Work::new(project),
+        input,
+        model,
+        build,
+        session_end: now().saturating_add(agent::SESSION_SECS),
+        launched: Vec::new(),
+    };
+    match get(&rt.state_name()) {
+        Ok(None) => say(&format!("work new {project}")),
+        Ok(Some(b)) => match Work::load(&b) {
+            Ok(w) if w.project == project => {
+                rt.work = w;
+                let n = rt.work.interrupted();
+                say(&format!(
+                    "resume {project}: {} invocations, {} exchanges, {n} interrupted",
+                    rt.work.records.len(),
+                    rt.work.exchanges
+                ));
+                for r in &rt.work.records {
+                    say(&format!("resume {} {} {}: {}", r.id, r.call, r.status.label(), r.detail));
+                }
+                rt.save();
+            }
+            Ok(_) => {
+                say("retained state names another project; nothing was changed");
+                return 4;
+            }
+            Err(e) => {
+                say(&format!("retained state unusable: {}; nothing was changed", e.0));
+                return 4;
+            }
+        },
+        Err(e) => {
+            say(&format!("retained state unreadable: {e}"));
+            return 4;
+        }
+    }
+    say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
+    if let Err(e) = &rt.model {
+        say(&format!("model unavailable: {e}; manual use is unaffected"));
+    }
+    while let Some(l) = rt.input.next() {
+        match l.as_str() {
+            "" => {}
+            "quit" => break,
+            "cancel" => say("nothing to cancel"),
+            "stop" => rt.stop_launched(),
+            l if l.starts_with("install ") => say("no install was requested"),
+            l => {
+                rt.work.msgs.push(Msg::User(l.into()));
+                rt.turns();
+            }
+        }
+    }
+    rt.stop_launched();
+    rt.save();
+    say(&format!("end {} {}", rt.work.status.label(), rt.work.reason));
+    0
+}
+
+fn main() -> u32 {
+    // `app_launch` gives the installed name as the first argument; a Run.TXT image has none.
+    let mut a = tos::args().skip(tos::cwd().is_some() as usize);
+    match a.next() {
+        Some(b"tool") => tool_main(a),
+        Some(p) => runtime(p),
+        None => {
+            say("usage: Agent <project>");
+            2
+        }
+    }
+}

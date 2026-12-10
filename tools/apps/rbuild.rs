@@ -493,7 +493,9 @@ fn check(project: &str, key: &[u8]) -> Result<(), Class> {
 }
 
 fn main() -> u32 {
-    let args: Vec<&'static str> = tos::args().map(|a| core::str::from_utf8(a).unwrap_or("")).collect();
+    // `app_launch` gives the installed name as the first argument; a Run.TXT image has none.
+    let named = tos::cwd().is_some() as usize;
+    let args: Vec<&'static str> = tos::args().skip(named).map(|a| core::str::from_utf8(a).unwrap_or("")).collect();
     if let &["check", project, key] = &args[..] {
         let r = rbuild::unhex(key.as_bytes()).ok_or(Class::InvalidInput).and_then(|k| check(project, &k));
         return match r {

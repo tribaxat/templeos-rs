@@ -18,6 +18,8 @@ message); a request that fails a check gets 400 invalid_request_error naming the
             "cancelled" when the client goes away before the end, "completed" otherwise
   silent    reads the request, then sends nothing until the client goes away ("silent") or
             TIMEOUT passes ("timeout")
+  agent     (only with a script, AD15's test) 200 with the text the script returns for the request,
+            or 200, part of a reply and a TCP close when it returns None
 The guest reaches 127.0.0.1 as 10.0.2.2 through QEMU's user network. The server never logs the
 x-api-key it receives, only whether it matched. --selftest checks every mode with a small client.
 """
@@ -115,12 +117,13 @@ def check(head, body):
 class Server:
     """One listening socket per mode, each served by a thread; `log` records (mode, outcome)."""
 
-    def __init__(self):
+    def __init__(self, script=None):
+        self.script = script
         self.tmp = https_server.tempfile.TemporaryDirectory()
         self.ctx = https_server.context(self.tmp.name, 'good')
         self.log = []
         self.ports = {}
-        for mode in MODES:
+        for mode in MODES + (['agent'] if script else []):
             s = socket.socket()
             s.bind(('127.0.0.1', 0))
             s.listen(4)
@@ -169,6 +172,14 @@ class Server:
             send(error_response(400, b'Bad Request', 'invalid_request_error', f'fixture check failed: {bad}'))
             close_notify()
             return f'rejected {bad}'
+        if mode == 'agent':
+            text, note = self.script(json.loads(body))
+            if text is None:
+                send(STREAM_HEAD + chunk(b''.join(START + text_events('cut short '))))
+                return f'dropped {note}'
+            send(STREAM_HEAD + chunk(b''.join(START + text_events(text, 4) + END), 512) + b'0\r\n\r\n')
+            close_notify()
+            return f'served {note}'
         if mode == 'auth':
             send(error_response(401, b'Unauthorized', 'authentication_error', 'invalid x-api-key'))
         elif mode == 'overload':

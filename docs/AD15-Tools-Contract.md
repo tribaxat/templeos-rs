@@ -1,5 +1,7 @@
 # AD15 guest tools: behavior and evidence preparation
 
+The implementation is described in [AD15-Agent.md](AD15-Agent.md), whose last section lists which proposals below this version leaves out. This document remains the wider proposal.
+
 This is the documentation-only preparation slice of [issue #59](https://github.com/AMisljenovic/templeos-rs/issues/59), stable key `AMisljenovic/templeos-rs:roadmap-2026-12:AD15-tools`. It proposes observable acceptance criteria and dummy fixtures for the guest-owned conversation and workspace tools. No tool, runner, service, process boundary or durable state is implemented here. All fixture execution and measurements in this document are **unrun**.
 
 The source baseline is `origin/main` at `d866c66344365925973946881f6721255296258f`, inspected on 2026-12-08 after rebasing the preparation. The independent preparation branch is `backlog/ad15-tools-contract-prep-1`. The selected boundary is deliberately small: observable behavior can be prepared without consuming unfinished adapters, policy enforcement or storage interfaces. Numeric budgets below are proposed, unmeasured fixture inputs; they are neither accepted platform limits nor evidence of performance.
