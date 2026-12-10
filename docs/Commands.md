@@ -1,0 +1,173 @@
+# Commands
+
+Every build, test and run command of the project. `CLAUDE.md` keeps only the everyday ones. Add or change a command here, in the same change as the script.
+
+```sh
+# Extract a RedSea ISO or MBR disk image; an optional third argument picks the MBR slot (0-3)
+py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
+# Build a RedSea data ISO from a directory
+py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
+# Host tool tests
+py -I tools/scripts/test_redsea.py
+py -I tools/scripts/test_guest_events.py
+# Recovery: deterministic host fixtures, then real WHPX acceptance (requires VM/cargo leases).
+# Set TOS_TREE to a read-only extracted tree; the evidence directory must be new.
+py -I tools/scripts/test_dev_recovery.py
+py -I tools/scripts/test_dev_recovery_vm.py target/evidence/ad4-recovery
+# Check a recorded recovery sample against its event/output/no-timeout specification.
+py -I tools/scripts/test_dev_recovery_vm.py --check <recorded-run-directory>
+# AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows, x86_64-unknown-uefi and x86_64-unknown-none
+# with rustc, runs the Windows control's cases, checks the map, inspects the PE32+ image with dumpbin and checks
+# the ELF header against the loader rules of D15 (output in target/ad5/)
+py -I tools/prototypes/ad5/run.py
+# AD5 prototype in the kernel: run.py, then a debug kernel built with KERNEL_AD5=qemu boots three RAM disk images
+# (normal with key a and a screenshot, missing Proto.TXT, broken ELF magic) under -accel whpx; the serial lines
+# "ad5 text", "ad5 exit" and "ad5 load" are the oracle (about 2 minutes). Needs TOS_TREE or extracted/TempleOS.
+py -I tools/scripts/test_ad5.py
+# Pure guest event formatter tests (after cargo creates target/; no VM).
+rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
+./target/test-serial-events.exe
+# Rust: tests (the corpus test needs extracted/TempleOS), lint, no_std build
+cargo test
+# Host-only production AP mailbox and deadline tests; no VM.
+cargo test -p klib --test ap_startup
+# Static check of the copied AP bytes after building the kernel; no VM.
+py -I tools/scripts/test_ap_trampoline.py
+# Reference-comparator boundary fixtures only; no VM.
+py -I tools/scripts/test_kernel_ref_host.py
+# Suite and multicore result parsers (skips, core-count warning, MPAdd sums, required demos); no VM.
+py -I tools/scripts/test_suite_host.py
+cargo fmt && cargo clippy --all-targets
+cargo build --target x86_64-unknown-uefi
+# Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
+# Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
+# types "Reboot;", which ends the run (about 20 seconds with -accel whpx). With a screenshot path nothing is typed by default and the
+# screen is saved at the timeout. In typed keys, bytes 0x14, 0x03 and 0x04 are <CTRL-ALT-T>, -C and -D, and 0x01 waits
+# two seconds; after 0x14 the rest waits until the terminal it opened prompts (the prompt.task of the task its ctrlaltt.task event names),
+# and without that prompt, or past the deadline, the run fails at stage keys and run() raises. The debugger logs "dbg prompt" when it waits
+# for a line. The whole edit, build, boot, accept, evidence, keep-or-revert loop is docs/AD3-Development-Recipe.md.
+# test_kernel.py boots it fifteen times (six deliberate faults, seven machine set-ups, one of them with
+# -accel whpx, tools/scripts/test_jobs.HC, and the debugger driven on the desktop under -accel whpx); on the
+# desktop it types RawPrint lines into a terminal and finds their output in the log (about 6 minutes).
+# test_kernel_ref.py runs probes/CpuState.HC on the reference machine and compares its "ref key=value" lines
+# with the kernel's (about 40 seconds). Needs vm/ref-base.img.
+# Built with KERNEL_TRACE set, the kernel logs each HolyC function's address and every throw; the linker
+# writes target/kernel.map, which names the Rust function a fault dump's rip lies in.
+# Every boot is recorded in target/runs/<id>/: its own esp/ (kernel, RAM disk image, Test.HC), ovmf-vars.fd,
+# serial.log, kernel.map, source.diff and run.json (source revision and dirty state, toolchain versions, build
+# settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
+# run.json also holds guest_events: bounded decoded serial events, counters, limits and recording errors,
+# recorded after the VM stops. The runner's dev-guest-events build emits bounded events; release does not.
+# Once a protocol marker appears, key injection waits for validated ready/prompt counts instead of text.
+# --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
+# refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
+# that ended last are kept, failed runs included; a run without a result is never removed.
+# In a worktree without extracted/, TOS_TREE names a read-only extracted tree, for example the main checkout's
+# (run_kernel.py and test_kernel_suite.py). test_run_kernel.py tests the run records without booting.
+cargo clippy -p kernel --target x86_64-unknown-uefi
+py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+# Optional Ctrl-Alt-D development trace; adds dev-debugkey-trace to dev-guest-events and records the
+# environment value and build command in run.json. Only the exact value 1 enables it; default unchanged.
+TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+# Boot profile (I54): TOS_PROFILE is written to Profile.TXT of the boot volume. compatibility, or no file, boots as
+# always; modern logs that protected processes are not implemented and halts; any other value is refused.
+TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
+# Five boots under -accel whpx: no file, compatibility, modern, an invalid name and a 65-byte file (about 1 minute).
+py -I tools/scripts/test_profile.py
+# The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
+# TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
+cargo build -p kernel --target x86_64-unknown-uefi --release
+TOS_RELEASE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
+py -I tools/scripts/run_kernel.py --replay target/runs/<id>
+py -I tools/scripts/test_run_kernel.py
+py -I tools/scripts/test_kernel.py
+py -I tools/scripts/test_kernel_ref.py
+# Multicore. TOS_SMP=<n> gives every boot of test_kernel.py "-smp <n>"; test_kernel_ref.py takes -smp from
+# TOS_QEMU_ARGS for both machines. test_mp.HC (jobs, Spawn, Kill, ticks and lock{} on every core) runs as
+# TOS_TEST_HC and with tos_ref.py run under the same -smp, with identical output. test_multicore.py runs every
+# Demo/MultiCore program on both desktops at each core count and compares them (about 10 minutes a count).
+TOS_SMP=4 py -I tools/scripts/test_kernel.py
+TOS_QEMU_ARGS="-accel whpx -smp 4" TOS_TEST_HC=tools/scripts/test_mp.HC py -I tools/scripts/run_kernel.py 120
+py -I tools/scripts/test_multicore.py [cores ...]
+# The multicore fault and cancellation paths, one KERNEL_FAULT build each under WHPX: cmp_pause (Kill of a task inside a
+# compiler operation waits for its end), ap_slow, ap_stuck and ap_noack (the Seth hand-over's fence, NMI and fail-closed
+# panic); about 2 minutes.
+py -I tools/scripts/test_mp_faults.py [cmp_pause|ap_slow|ap_stuck|ap_noack ...]
+# Reset and power-off under -accel whpx: Reboot on -M pc and -M q35, PowerOff on both, and PowerOff refused
+# with SCI_EN clear; checks the logged path and QEMU's exit code (five boots, about 2 minutes).
+py -I tools/scripts/test_power.py
+# NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
+# admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
+# image, persistence in a second QEMU process, a blank disk, a default build refused at admission, a corrupt table, and
+# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline, debug builds only), about 3 minutes.
+# mknvme_fixture.py makes the 64 MiB GPT and RedSea image (or a corrupt one) and checks it afterwards.
+py -I tools/scripts/test_nvme.py
+py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
+# Install onto QEMU NVMe images under target/install only (KERNEL_NVME=qemu KERNEL_USB=qemu, WHPX, about 4 minutes):
+# an install stopped before the MBR (KERNEL_INSTALL_FAULT=stop), its recovery, refusals with unchanged hashes, and two boots
+# of the installed image alone (run_kernel.run(esp=False)) with USB input, writing C:/P7Persist.TXT gen1 then gen2.
+# check_install.py reads an installed image independently (GPT, FAT32 ESP files, RedSea data) or reports blank/installed.
+py -I tools/scripts/test_install.py
+py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir] | state <img>
+# AHCI on QEMU's ich9-ahci with an ide-hd image under target/ahci only, WHPX: read, write+flush, a 300 KiB multi-chunk
+# file, persistence in a second QEMU process (normal); default-build refusal, corrupt GPT, blank disk, non-QEMU disk model (refusal); five
+# injected faults and a failed flush via KERNEL_AHCI_FAULT=timeout|frozen|status|short|offline|flush, debug builds (faults); compat runs the
+# kernel, reference and differential gates under WHPX. No argument runs normal, refusal and faults (about 6 minutes).
+py -I tools/scripts/test_ahci.py [normal|refusal|faults|compat]
+# QEMU-only USB enumeration, hotplug, descriptor/timeout/STALL faults and refusal; WHPX, one VM at a time.
+# Requires the owner's VM and cargo leases. hid boots without an i8042 and drives the desktop, key repeat,
+# <CTRL-ALT-C>, and keyboard and mouse reconnects through QMP input events to the USB devices; hid-fault
+# (KERNEL_USB_FAULT=hid-error) fails the first keyboard report and types on the re-enumerated keyboard.
+py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault]
+# Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
+py -I tools/scripts/test_usb.py compat
+# QEMU-only HD Audio tone: one WHPX boot per case with a WAV audiodev under target/hda/, checked by hda_wav.py;
+# square, sine, silence, early stop, absent codec, default build, and injected timeout, frozen clock and stop faults.
+py -I tools/scripts/test_hda.py [case ...]
+# Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).
+# After a late rebase: whether the gate run finished at <sha> still stands. --gates lists the gates the
+# branch's changed files need. --test is its self-check.
+py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]
+# The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
+sh tools/scripts/gen.sh
+# Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
+py -I tools/scripts/gap.py [-v]
+# The RAM disk image: the original tree with overlay directories laid over it. run_kernel.py builds the cache
+# target/esp/TempleOS.IMG when it is missing and copies it into each run; TOS_IMAGE=new rebuilds it.
+py -I tools/scripts/mkimage.py [--free MB] <out.img> <tree> [overlay ...]
+# HolyC inside the kernel: TOS_TEST_HC names a file the kernel compiles and runs instead of StartOS.HC.
+# test_kernel_diff.py runs the differential programs that way and compares (one boot, about 40 seconds).
+# Compile errors reach the serial log only in this mode; on the desktop they appear only on screen, so
+# code that needs Adam (GetI64 and the like) is checked with a screenshot instead.
+TOS_TEST_HC=Prog.HC py -I tools/scripts/run_kernel.py [timeout-seconds]
+py -I tools/scripts/test_kernel_diff.py [Name ...]
+# HolyC back end: the differential test (DIFF=Name runs one program; outputs go to target/tmp/diff/),
+# and reference outputs for programs whose .txt is missing or stale (about 15 seconds each; --all redoes all)
+cargo test -p holyc --test diff
+py -I tools/scripts/diff_ref.py [Name ...|--all]
+# Reference machine. make-base installs the original into vm/ref-base.img once (about 4 minutes).
+# run executes a HolyC file there and prints its output as DolDoc text (about 12 seconds).
+py -I tools/scripts/tos_ref.py make-base
+# With a shots directory, each "shot <name>" line the program writes to port 0xE9 saves the screen there.
+py -I tools/scripts/tos_ref.py run Prog.HC [timeout-seconds] [shots-dir]
+# Extra QEMU arguments for the reference machine come from TOS_QEMU_ARGS, for example "-accel whpx".
+# The original OS test suite, split over parallel reference machines (about 15 minutes with WHPX)
+TOS_QEMU_ARGS="-accel whpx -m 1024" py -I tools/scripts/tos_suite.py <workdir>
+# The same chunks on the Rust kernel, one boot each (-accel whpx by default, built with KERNEL_TRACE).
+# Prints each test's outcome and the throws and unbound functions logged in it; target/suite/ keeps the
+# logs, result.md, the table, and shots/chunk<k>/, a screen at each closing point of each test (tos_suite.py saves the
+# same under <workdir>/shots/ for comparison by eye, about 2 MB a screen). Up to about two hours; chunk numbers pick chunks (0-5, 6 is Titanium).
+# TOS_SUITE_JOBS=N boots N chunks at once, each a QEMU that counts as one VM lane.
+py -I tools/scripts/test_kernel_suite.py [chunk ...]
+# New terminals spawned, sent text and keys, and ended in a loop, each wait with a deadline; a missed one logs the
+# terminal's flags and job queues (docs/G8-Terminal-Stall.md). --ref runs it on the reference machine, --exe the
+# TaskExe-before-keys case, --battle the suite's BattleLines test with the terminal's document dumped around Exit.
+py -I tools/scripts/test_terminal_stall.py [--ref] [--exe|--battle] [cycles]
+# --battle-suite repeats the suite's DoBattleLines step for step (with the runner's second before each DeathWait) for
+# [cycles] (default 10); a stall dumps what Exit; left in the terminal's document and the job queues (issue #177).
+py -I tools/scripts/test_terminal_stall.py [--ref] --battle-suite [cycles]
+# The original ISO as a live CD, BIOS mode, with a window. It stops at "Install onto hard drive (y or n)?"
+"C:/Program Files/qemu/qemu-system-x86_64.exe" -m 2048 -cdrom TempleOS_v5-03.ISO -boot d
+```
+
+When the kernel resets without a message, set `TOS_QEMU_ARGS="-d int,cpu_reset"` before `run_kernel.py`.

@@ -14,7 +14,7 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 - **Merged**: on `main`. Merged host logic is not driver acceptance; every row below says which part is merged.
 - **PR open**: an unmerged pull request. Its contents are pending evidence, never accepted behaviour. The head SHA is the one seen on 2026-12-08.
 - **Not started**: no merged code and no open pull request.
-- **Existing command**: listed in "Commands" of [CLAUDE.md](../CLAUDE.md) and present in `tools/scripts/`.
+- **Existing command**: listed in [Commands.md](Commands.md) and present in `tools/scripts/`.
 - **Proposed command**: written in a merged or open document, never run. Proposed commands depend on files or guest code that do not exist yet; each row names what is missing.
 
 ## Matrix
