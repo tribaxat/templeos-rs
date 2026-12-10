@@ -151,7 +151,7 @@ def judge(log, bad):
     for i, (name, _, reason) in enumerate(bad, start=3):
         if f'proc load refused: image {i}: {reason}' not in lines:
             fails.append(f'{name} (image {i}): no refusal "{reason}"')
-        if any(re.match(rf'proc \d+ start: image {i} ', l) for l in lines):
+        if any(re.match(rf'proc \d+ start: image {i},', l) for l in lines):
             fails.append(f'{name} (image {i}) started a process')
     counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
               (re.match(r'modern counts (\w+): (.*)', l) for l in lines) if m}
