@@ -4,12 +4,13 @@
 //! transaction (I59): after a crash the drive holds the state before the call or after it.
 //! Each call reads what it needs first and writes only once every check has passed.
 use super::{
-    FILES_DIR, Img, copy_in, copy_out, disk, read_exact, read_file, ring3, spawn, state,
-    supervisor, writable,
+    FILES_DIR, Img, allowed, copy_in, copy_out, cur, disk, listable, read_exact, read_file, ring3,
+    spawn, state, supervisor, unconfined, writable,
 };
 use crate::log;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
+use klib::policy::Confine;
 use klib::sys::*;
 use klib::{app, dsk};
 
@@ -214,6 +215,7 @@ pub(super) unsafe fn writable_in(
 /// `project_create(name, len)`: makes the project `name`, a directory of the file service.
 /// `E_EXIST` when a file or directory of that name exists.
 pub(super) fn project_create(ptr: u64, len: u64) -> Result<i64, i64> {
+    unconfined()?;
     let p = name_in(ptr, len)?;
     let dir = [FILES_DIR, &p, b"/"].concat();
     // SAFETY: `disk`'s context.
@@ -242,6 +244,7 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 /// `checkpoint(project, len)`: copies the project's files into its next checkpoint and
 /// returns its number, from 1. A checkpoint is never changed or removed.
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
+    unconfined()?;
     let p = name_in(ptr, len)?;
     let dir = [FILES_DIR, &p, b"/"].concat();
     let hist = [HISTORY, &p, b"/"].concat();
@@ -266,6 +269,7 @@ pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
 /// `restore(project, len, n)`: the project's files become those of its checkpoint `n`; files
 /// the checkpoint lacks are deleted. `E_NOENT` without the project or the checkpoint.
 pub(super) fn restore(ptr: u64, len: u64, n: u64) -> Result<i64, i64> {
+    unconfined()?;
     let p = name_in(ptr, len)?;
     let dir = [FILES_DIR, &p, b"/"].concat();
     let from = [HISTORY, &p, b"/", alloc::format!("{n}/").as_bytes()].concat();
@@ -393,25 +397,33 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         args: Vec::new(),
         argc: 0,
     };
-    spawn(Some(&img), 0, out, flags, false)
+    spawn(Some(&img), 0, out, flags, false, None)
 }
 
 /// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
 /// application its request names, with the request's arguments, current directory and
-/// environment in the child's start block (`klib::sys::launch`). `flags` is 0 or
-/// `SPAWN_STDERR`; `LAUNCH_CHECK` only checks that the application is installed and returns 0.
-/// `E_INVAL` for a malformed request or another flag, `E_NOENT` for a name the service
-/// refuses, then as `app_spawn`. A launched process ends with its launcher (`terminate`).
+/// environment in the child's start block (`klib::sys::launch`). `flags` combines
+/// `SPAWN_STDERR`, `LAUNCH_CONFINE` and `LAUNCH_READ_ONLY`, which confine the child to the
+/// project of the request's current directory (AD16, `Confine::child`; a confined caller's
+/// child inherits its confinement); `LAUNCH_CHECK` alone only checks that the application is
+/// installed and returns 0. `E_INVAL` for a malformed request or another flag, `E_RIGHTS` for
+/// a confinement wider than the caller's, `E_NOENT` for a name the service refuses, then as
+/// `app_spawn`. A launched process ends with its launcher (`terminate`).
 pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
-    if !(4..=4 + ARGS_MAX as u64).contains(&len)
-        || !matches!(flags, 0 | SPAWN_STDERR | LAUNCH_CHECK)
-    {
+    let other = flags & !(SPAWN_STDERR | LAUNCH_CONFINE | LAUNCH_READ_ONLY);
+    if !(4..=4 + ARGS_MAX as u64).contains(&len) || (other != 0 && flags != LAUNCH_CHECK) {
         return Err(E_INVAL);
     }
     // On the heap: the process's kernel stack is small.
     let mut req = alloc::vec![0u8; len as usize];
     copy_in(ptr, &mut req)?;
-    let (argc, _, name) = launch(&req)?;
+    let (argc, area, name) = launch(&req)?;
+    // `launch` found more entries than arguments, so the current directory is there.
+    let cwd = area
+        .split(|&c| c == 0)
+        .nth(argc as usize)
+        .unwrap_or_default();
+    let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
     let (_, elf) = installed(name)?;
@@ -423,7 +435,7 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         args: req.split_off(4),
         argc,
     };
-    spawn(Some(&img), 0, out, flags, true)
+    spawn(Some(&img), 0, out, flags & SPAWN_STDERR, true, confine)
 }
 
 /// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`
@@ -432,8 +444,15 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
 /// `E_NOENT` without the project, `E_LIMIT` when they pass `cap` (nothing is written).
 pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
     let dir = match len {
-        0 => FILES_DIR.to_vec(),
-        _ => [FILES_DIR, &name_in(ptr, len)?, b"/"].concat(),
+        0 => {
+            unconfined()?;
+            FILES_DIR.to_vec()
+        }
+        _ => {
+            let n = name_in(ptr, len)?;
+            listable(&n)?;
+            [FILES_DIR, &n, b"/"].concat()
+        }
     };
     // SAFETY: `disk`'s context.
     let entries = disk(|cx| unsafe {
@@ -510,6 +529,8 @@ fn path_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
     let p = &mut buf[..len as usize];
     copy_in(ptr, p)?;
     app::path(p)?;
+    // Both of its callers change the file service (AD16, I75).
+    allowed(p, true)?;
     Ok([FILES_DIR, p].concat())
 }
 

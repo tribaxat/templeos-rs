@@ -161,6 +161,13 @@ py -I tools/scripts/test_ad12_editor.py
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term
 py -I tools/scripts/test_ad12_terminal.py
+# AD16 workspace confinement (#58, docs/AD16-Policy.md): one modern-profile boot of a KERNEL_NVME=qemu kernel on
+# target/ad16policy/disk.img installed afresh. The supervisor launches the probe confined to the project ws and
+# checks refused launch flags, every route out of ws, inheritance by its children, read-only confinement,
+# cancellation of a tool holding a file open to write, and a flooding tool's bounded queue; the counts at the
+# start and the end must match (about 2 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
+# "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib policy
+py -I tools/scripts/test_ad16_policy.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

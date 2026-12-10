@@ -18,6 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
+use klib::policy::Confine;
 use klib::sys::*;
 use klib::{app, dsk, elf, uaccess};
 
@@ -94,6 +95,8 @@ struct Proc {
     waits: [Wait; WAIT_MAX],
     /// The slot and pid of the process that started it with `app_launch`: it ends with that one.
     launcher: Option<(usize, u32)>,
+    /// The workspace it is confined to (AD16, I75); None when unconfined. Set at its start.
+    confine: Option<Confine>,
 }
 
 /// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
@@ -402,6 +405,7 @@ fn new_proc(
         diags: 0,
         waits: [Wait::Proc(0); WAIT_MAX],
         launcher: None,
+        confine: None,
     }))
 }
 
@@ -839,6 +843,7 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
     let name = &mut buf[..len as usize];
     copy_in(ptr, name)?;
     app::path(name)?;
+    allowed(name, write)?;
     let k = state();
     writable(k, out, 8)?;
     let slot = k.files.iter().position(Option::is_none).ok_or(E_LIMIT)?;
@@ -1211,6 +1216,29 @@ fn supervisor() -> Result<(), i64> {
     Ok(())
 }
 
+/// `E_RIGHTS` unless the running process may name the file service path `path` (which
+/// `app::path` admitted), and change it with `change`: anything for an unconfined process, only
+/// its workspace's files for a confined one (AD16, I75). Decided before any disk access.
+fn allowed(path: &[u8], change: bool) -> Result<(), i64> {
+    match &cur(state()).confine {
+        Some(c) => c.path(path, change),
+        None => Ok(()),
+    }
+}
+
+/// `E_RIGHTS` for a confined process unless `project` is its workspace (AD16, I75).
+fn listable(project: &[u8]) -> Result<(), i64> {
+    match &cur(state()).confine {
+        Some(c) if c.project != project => Err(E_RIGHTS),
+        _ => Ok(()),
+    }
+}
+
+/// `E_RIGHTS` for a confined process: the call reaches outside every workspace (AD16, I75).
+fn unconfined() -> Result<(), i64> {
+    listable(b"")
+}
+
 /// Image `index` of `/Modern/Run.TXT` other than the supervisor's; `E_INVAL` otherwise.
 fn image(index: u64) -> Result<usize, i64> {
     let n = state().images.len();
@@ -1220,7 +1248,7 @@ fn image(index: u64) -> Result<usize, i64> {
 
 fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    spawn(None, image(index)?, out, flags, false)
+    spawn(None, image(index)?, out, flags, false, None)
 }
 
 /// Starts a child of the caller (the supervisor, or any process for `app_launch`) from `app`
@@ -1232,6 +1260,7 @@ fn spawn(
     out: u64,
     flags: u64,
     launched: bool,
+    confine: Option<Confine>,
 ) -> Result<i64, i64> {
     let k = state();
     // Exactly `SPAWN_STDERR` adds a third channel for the child's standard error (AD7); any
@@ -1286,6 +1315,7 @@ fn spawn(
     child.handles = child_handles;
     child.refs = 1;
     child.launcher = launched.then(|| (k.current, cur(k).pid));
+    child.confine = confine;
     let p = cur(k);
     let wait = Entry {
         kind: Kind::Process,
