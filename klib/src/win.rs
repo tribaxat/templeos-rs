@@ -317,7 +317,7 @@ impl Desk {
             queue: VecDeque::new(),
             dropped: 0,
         });
-        self.next_id += 1;
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
         self.z.push(slot);
         self.set_focus(Some(slot));
@@ -409,8 +409,8 @@ impl Desk {
         let (sw, sh) = (self.w, self.h);
         self.damage_window(slot);
         if let Some(win) = self.wins[slot].as_mut() {
-            let ow = win.outer().2;
-            win.x = x.clamp(24 - ow, (sw - 24).max(0));
+            let lo = 24 - win.outer().2;
+            win.x = x.clamp(lo, (sw - 24).max(lo));
             win.y = y.clamp(0, (sh - TITLE).max(0));
         }
         self.damage_window(slot);
@@ -612,7 +612,7 @@ impl Desk {
             };
             s.fill(x * k, y * k, w * k, h * k, FRAME);
             s.fill(x * k, y * k, w * k, TITLE * k, bar);
-            let mut title = [0u8; 24];
+            let mut title = [0u8; 32];
             let n = title_text(&mut title, win.id, win.owner);
             let cols = ((w - 2 * BORDER) / 8).clamp(0, n as i64) as usize;
             if cols > 0 {
@@ -647,8 +647,8 @@ fn grab_slot(g: Grab) -> usize {
     }
 }
 
-/// `win <id> proc <owner>` into `buf`; its length.
-fn title_text(buf: &mut [u8; 24], id: u32, owner: u32) -> usize {
+/// `win <id> proc <owner>` into `buf`; its length, at most 30.
+fn title_text(buf: &mut [u8; 32], id: u32, owner: u32) -> usize {
     let mut n = 0;
     let mut put = |b: &[u8]| {
         buf[n..n + b.len()].copy_from_slice(b);
@@ -974,8 +974,10 @@ mod tests {
         .record();
         assert_eq!(r, [2, 0, 0, 0, 255, 255, 255, 255, 2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(Event::Focus(true).record()[..8], [3, 0, 0, 0, 1, 0, 0, 0]);
-        let mut t = [0; 24];
+        let mut t = [0; 32];
         let n = title_text(&mut t, 12, 3);
         assert_eq!(&t[..n], b"win 12 proc 3");
+        let n = title_text(&mut t, u32::MAX, u32::MAX);
+        assert_eq!(&t[..n], b"win 4294967295 proc 4294967295");
     }
 }
