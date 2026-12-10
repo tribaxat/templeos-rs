@@ -103,6 +103,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Modern display, windows and input (AD11) | I57, I58, I67 | `docs/AD11-Display.md`, `docs/AD11-Windows.md` |
 | Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12) | I68, I72, I73 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
 | Networking (AD13) | I60 | `docs/AD13-IP-Stack.md` |
+| Tool authority and workspaces (AD16) | I75 | `docs/AD16-Policy.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 
 The compatibility profile retains the TempleOS charter's ring 0 execution, one identity-mapped address space, cooperative scheduling and no networking. The modern profile explicitly revises those constraints through the new roadmap. Keep implementations small in both profiles. Existing kernel behavior and HolyC-boundary rules remain in force until the relevant changes are implemented and tested.

@@ -1,0 +1,112 @@
+# AD16 policy: tool authority and workspaces in the kernel
+
+This is the contract of [issue #58](https://github.com/AMisljenovic/templeos-rs/issues/58) for the
+modern profile's kernel, decision I75 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
+[AD16-Policy-Contract.md](AD16-Policy-Contract.md) holds the host model that the agent runtime
+(AD15, #59) will use for its own decisions: path spelling, grants, origins and tool outcomes. This
+document states what the kernel enforces, so that the boundary holds against an application that
+ignores the runtime. The compatibility profile runs HolyC in ring 0 and enforces none of it
+(decision 12).
+
+Status: `klib::policy::Confine` and the flag values are implemented with host tests. The kernel
+checks, the probe and the scenario script are not yet merged.
+
+## Confinement
+
+A process is either unconfined or confined to one workspace. A workspace is a project of the file
+service (AD8): the directory `C:/Modern/Files/<project>/`. A confined process may also be read-only.
+The kernel keeps the confinement in the process record (`klib::policy::Confine`); the process
+cannot read or change it.
+
+The supervisor (process 1), the images of `/Modern/Run.TXT` and every process started without the
+new flags are unconfined, as before AD16. A launcher confines a child with `app_launch` (call 22):
+
+| Flag | Value | Meaning |
+|---|---|---|
+| `LAUNCH_CONFINE` | 4 | Confine the child to the project that the request's current directory names. The directory must be exactly `/<project>` with a project name (`app::name`); otherwise the launch is `E_INVAL` |
+| `LAUNCH_READ_ONLY` | 8 | With `LAUNCH_CONFINE` only: the child may read but change nothing. Alone it is `E_INVAL` |
+
+Both combine with `SPAWN_STDERR`. `LAUNCH_CHECK` stays a value of its own. Any other bit is
+`E_INVAL`. A confined launcher's children inherit its confinement whatever its request says. A
+confined launcher that asks for another project gets `E_RIGHTS`, and a read-only launcher's
+children stay read-only. No call widens a confinement, so a process never holds more authority
+than its launcher gave it.
+
+The project need not exist at launch. If it does not exist, every file call of the child fails.
+
+## What a confined process may do
+
+The check comes after the path's spelling is validated (`E_INVAL`) and before the disk is read.
+A refused call therefore tells the process nothing about files outside its workspace and changes
+nothing.
+
+| Calls | Confined process |
+|---|---|
+| `file_open` (12) | Only a path `<project>/<name>` of its own project. `OPEN_WRITE` needs write. Otherwise `E_RIGHTS` |
+| `file_remove` (32), `file_rename` (33) | Both paths must name files of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS` |
+| `dir_list` (23) | Only its own project. The service's top level and other projects are `E_RIGHTS` |
+| `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. They create projects or write `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |
+| `app_install` (19), `app_spawn` (20), `app_remove` (21), `process_spawn` (9), `shell_take` (30), `shell_notice` (31) | `E_RIGHTS`, as for every process but the supervisor |
+| `app_launch` (22) | Allowed: the child is confined as above |
+| Streams, channels, waits, memory, windows, clipboard, diagnostics, `debug_write`, `exit` | Unchanged. They name no file. The clipboard needs a focused window, which only the user's input gives (AD12) |
+
+## System installation and boot activation
+
+Installation is `app_install` and `app_remove`, which only the supervisor may call. No call of the
+modern profile selects a boot image or kernel: the NVMe installer (I52) and the boot-profile choice
+(I54) run only in the compatibility profile or on the host. A future call that installs, activates
+a boot image or touches `C:/Modern/Apps/` must refuse every confined process and add a row to the
+scenario below.
+
+## Text is data
+
+The kernel decides confinement only from the launcher's flags, its current directory field and the
+launcher's own confinement. The current directory field is chosen by the launcher, and a confined
+launcher cannot widen it. The content of files, the output of tools and text from a model never
+reach the decision. A confined process can write any text it likes into its workspace or onto its
+streams, and none of it changes what the kernel allows.
+
+## Credentials and containment
+
+Every file service path lies under `C:/Modern/Files/`, and a confined process reaches only its own
+project there. Credentials (AD14) must be stored outside the projects of every workspace: outside
+`C:/Modern/Files/`, or at its top level, which no confined process can name. The scenario places a
+stand-in key at the top level and in another project and checks that the probe reads neither.
+
+Drive C is RedSea. RedSea has no symbolic links, junctions, reparse points or hard links: each file
+is one directory entry and one run of blocks. A name that the file service admits names exactly one
+entry of its directory, so the containment obligations of the host contract reduce to the path
+check above. A file system with links would need those obligations again.
+
+## Deny, cancel and output limit
+
+These are the behaviours that the agent tools (AD15) rely on.
+
+- **Deny.** A refused call returns `E_RIGHTS` and changes nothing. The process keeps running and
+  may try other calls. A launch with bad flags returns `E_INVAL` and starts nothing.
+- **Cancel.** The launcher cancels a tool with `process_cancel` (call 8). The tool ends without
+  running more code, its record is `CANCELLED` (-200), and a file it held open to write is dropped
+  without writing, so the file stays as it was. What the tool launched ends with it.
+- **Output limit.** Each stream queues at most 16 messages of 4 KiB. A tool that writes faster than
+  its reader blocks; it cannot use more kernel memory. The runtime counts what it reads with
+  `klib::policy::Output`. At its limit, it stops reading, cancels the tool and reports
+  `OutputLimit`, never a complete result.
+
+## Test
+
+`py -I tools/scripts/test_ad16_policy.py` boots the modern profile under QEMU on an NVMe disk. Its
+supervisor (`tools/fixtures/ad16/sup.rs`) installs the probe `tools/fixtures/ad16/probe.rs` and makes
+the projects `ws` and `other` and the top-level file `Key.TXT`. Every row reports
+`test <name> pass|fail`, and the script needs every row to pass.
+
+| Row | Scenario | Oracle |
+|---|---|---|
+| `ad16.flags` | Launches with `LAUNCH_READ_ONLY` alone, `LAUNCH_CONFINE` with the directory `/`, `/ws/a.txt` or `/..`, and an unknown flag | `E_INVAL`, no process |
+| `ad16.confine` | The probe is launched confined to `ws`. It reads and writes `ws`, then tries `other/Key.TXT`, `Key.TXT`, `ws` as a file, the listings of the top level and of `other`, removing and renaming into and out of `other`, `project_create`, `checkpoint`, `restore` and `app_install` | Its own files succeed; every other call is `E_RIGHTS`; afterwards `other` and `Key.TXT` hold what they held |
+| `ad16.inherit` | The confined probe launches itself without flags and the directory `/other`, and with `LAUNCH_CONFINE` and `/other` | The child cannot read `other/Key.TXT`; the second launch is `E_RIGHTS` |
+| `ad16.readonly` | The probe launched with `LAUNCH_CONFINE` and `LAUNCH_READ_ONLY` reads `ws/a.txt` and tries to write, remove and rename it | The read succeeds; the rest is `E_RIGHTS`; `ws/a.txt` is unchanged |
+| `ad16.cancel` | A confined probe opens `ws/held.txt` to write, writes it and spins; the supervisor cancels it | `process_wait` gives -200; `ws/held.txt` does not exist |
+| `ad16.flood` | A confined probe writes to standard output without end; the supervisor reads 64 KiB, logs the kernel's counts and cancels it | At most 65,536 bytes are queued at the count; -200; the counts at the start and the end are equal |
+
+The script fails when a row reports `fail` or is missing, when the counts at the start and the end
+differ, or when the kernel halts.
