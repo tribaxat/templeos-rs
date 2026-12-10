@@ -11,7 +11,7 @@ Status: issue [#43](https://github.com/AMisljenovic/templeos-rs/issues/43) (`AD8
 | `C:/Modern/History/<project>/<n>/` | Checkpoint `n` of a project, from 1, a copy of its files |
 | `C:/Modern/Apps/<app>/App.ELF`, `App.TXT` | An installed application: its image and its manifest |
 
-Every name in these paths follows AD7's rule (`klib::app::name`): 1 to 37 bytes of `A-Z a-z 0-9 _ . -` and space, no leading dot, no leading or trailing space, no `.Z`. An application never names a path beyond `<project>/<name>` (`klib::app::path`), so nothing outside these directories is reachable, and only the kernel builds the `History` and `Apps` paths.
+Every name in these paths follows AD7's rule (`klib::app::name`): 1 to 37 bytes of `A-Z a-z 0-9 _ . -`, no leading dot, no `.Z`. An application never names a path beyond `<project>/<name>` (`klib::app::path`), so nothing outside these directories is reachable, and only the kernel builds the `History` and `Apps` paths.
 
 ## Calls
 

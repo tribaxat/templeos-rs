@@ -118,8 +118,8 @@ py -I tools/scripts/test_ad8_install.py
 py -I tools/scripts/test_ad9_shell.py
 # AD10 file commands (#46, docs/AD10-Files-Contract.md): installs onto target/ad10files/disk.img, then one
 # modern-profile boot where a session installs pwd, ls, find, cp, mv, rm and mkdir (tools/apps/files.rs), makes
-# a tree with 400 files in eight projects, checks calls 32 and 33 and types 69 lines into the AD9 shell: empty
-# directories, names with spaces, large traversals, denied paths and two cancellations, compared line by line,
+# a tree with 400 files in eight projects, checks calls 32 and 33 and types 78 lines into the AD9 shell: empty
+# directories, names with spaces, large traversals, denied paths and three cancellations, compared line by line,
 # with equal counts. Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 # The in-place rename alone: cargo test -p klib --test dsk renames
 py -I tools/scripts/test_ad10_files.py

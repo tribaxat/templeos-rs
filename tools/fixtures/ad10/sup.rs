@@ -35,8 +35,10 @@ enum Then {
     Count,
     /// Sends the cancel byte at once, so it waits for the shell before the command runs.
     CancelNow,
-    /// Sends the cancel byte once the project `c0` holds a file: the copy is under way.
+    /// Sends the cancel byte once the project `c0` exists: the copy is under way.
     CancelCopy,
+    /// Sends the cancel byte once the project `t2` holds fewer than its 50 files.
+    CancelRm,
 }
 use Then::*;
 
@@ -75,6 +77,9 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"cp a.txt b.bin new.txt", Nothing),
     (b"mv \"with space.txt\" \"two words.txt\"", Nothing),
     (b"ls", Nothing),
+    (b"cp \"two words.txt\" \"copy two.txt\"", Nothing),
+    (b"cat <\"copy two.txt\"", Nothing),
+    (b"rm \"copy two.txt\" \"no such.txt\"", Nothing),
     (b"mv new.txt ../empty", Nothing),
     (b"ls ../empty", Nothing),
     (b"mv ../copy ../renamed", Nothing),
@@ -96,7 +101,7 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"mkdir inner", Nothing),
     (b"mkdir ../nope/inner", Nothing),
     (
-        b"mkdir \"../bad*name\" ../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        b"mkdir \"../bad*name\" \"../two words\" ../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         Nothing,
     ),
     (b"mkdir ../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Nothing),
@@ -105,12 +110,18 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"cp a.txt /p/q/r", Nothing),
     (b"ls /w/a/b", Nothing),
     (b"rm -r /x/y/z", Nothing),
+    (b"rm -r /h", Nothing),
     (b"args $?", Nothing),
     (b"rm -r /t1", CancelNow),
     (b"args $?", Nothing),
     (b"find /t1 -type f", Count),
     (b"cp -r /t0 /c0", CancelCopy),
     (b"args $?", Nothing),
+    (b"rm -r /t2", CancelRm),
+    (b"args $?", Nothing),
+    (b"rm -r /t2", Nothing),
+    (b"args $?", Nothing),
+    (b"ls /t2", Nothing),
     (b"pwd extra", Nothing),
     (b"args $?", Nothing),
 ];
@@ -234,6 +245,8 @@ const UNMAPPED: u64 = 0x0000_0090_0000_0000;
 /// logged as `ad10 calls ok` or the first that differs.
 fn calls() {
     let ok = project_create(b"k") == 0 && put(b"k/f", b"1") && put(b"g", b"2");
+    // `h` is empty but has a checkpoint, which is never removed (AD8).
+    let ok = ok && project_create(b"h") == 0 && checkpoint(b"h") == 1;
     let got = [
         sc(32, UNMAPPED, 4, 0, 0),
         remove(b"nope"),
@@ -247,6 +260,8 @@ fn calls() {
         rename(b"g", b"k"),
         rename(b"k", b"g"),
         rename(b"k", b"w/k"),
+        rename(b"k", b"k k"),
+        project_create(b"k k"),
         rename(b"g", b".g"),
         rename(b"g", b"k/f"),
         rename(b"k/f", b"k/f"),
@@ -257,10 +272,13 @@ fn calls() {
         remove(b"k/f"),
         remove(b"k"),
         remove(b"k"),
+        remove(b"h"),
+        rename(b"h", b"h2"),
     ];
     let want = [
         E_FAULT, E_NOENT, E_NOENT, E_INVAL, E_INVAL, E_EXIST, E_FAULT, E_NOENT, E_NOENT, E_EXIST,
-        E_EXIST, E_INVAL, E_INVAL, 0, 0, 0, 0, 0, 0, 0, 0, E_NOENT,
+        E_EXIST, E_INVAL, E_INVAL, E_INVAL, E_INVAL, 0, 0, 0, 0, 0, 0, 0, 0, E_NOENT, E_RIGHTS,
+        E_RIGHTS,
     ];
     // `g` replaced `k/f`, which became `k/two words`, then `k2` in the service's directory
     // and `k/f` again, holding `g`'s byte; then everything is removed.
@@ -272,11 +290,11 @@ fn calls() {
     };
 }
 
-/// After the cancelled `cp -r /t0 /c0`: `c0` holds some but not all of `t0`'s files, each
-/// whole. Logged as `ad10 partial ok <n>` or `ad10 partial bad`.
-fn partial() {
+/// After a cancelled `cp -r /t0 /c0` or `rm -r /t2`: the project `p` still exists and holds
+/// fewer than 50 files, each whole. Logged as `ad10 partial ok <p> <n>` or `ad10 partial bad`.
+fn partial(p: &[u8]) {
     let mut buf = alloc::vec![0u8; 64 << 10];
-    let n = dir_list(b"c0", &mut buf);
+    let n = dir_list(p, &mut buf);
     let names: Vec<&[u8]> = buf[..n.max(0) as usize]
         .split(|&c| c == 0)
         .filter(|e| !e.is_empty())
@@ -286,10 +304,11 @@ fn partial() {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(PER);
-        e[0] == b'f' && i < PER && get(&[b"c0/", &e[1..]].concat()) == Some(content(i))
+        e[0] == b'f' && i < PER && get(&[p, b"/", &e[1..]].concat()) == Some(content(i))
     });
-    if n > 0 && whole && names.len() < PER {
-        debug(format!("ad10 partial ok {}", names.len()).as_bytes());
+    if n >= 0 && whole && names.len() < PER {
+        let p = core::str::from_utf8(p).unwrap_or("?");
+        debug(format!("ad10 partial ok {p} {}", names.len()).as_bytes());
     } else {
         debug(format!("ad10 partial bad: {} entries", names.len()).as_bytes());
     }
@@ -345,8 +364,10 @@ fn main() -> u32 {
             debug(b"ad10: the shell ended early");
             break;
         }
-        if step > 1 && SCRIPT[i - 1].1 == CancelCopy {
-            partial();
+        match SCRIPT.get(i.wrapping_sub(1)).map(|s| &s.1) {
+            Some(CancelCopy) => partial(b"c0"),
+            Some(CancelRm) => partial(b"t2"),
+            _ => {}
         }
         log(step, "line", line);
         if *then == Count {
@@ -359,8 +380,21 @@ fn main() -> u32 {
             }
             CancelCopy => {
                 let mut buf = [0u8; 256];
-                // The copy makes `c0`, then writes its files one by one, a transaction each.
-                while dir_list(b"c0", &mut buf) <= 0 {
+                // The copy makes `c0`, then writes its 50 files one by one, a transaction each:
+                // cancelling once `c0` exists leaves all 50 writes as margin.
+                while dir_list(b"c0", &mut buf) < 0 {
+                    yield_now();
+                }
+                send(h[1], &[3]);
+            }
+            CancelRm => {
+                // `rm -r` removes the 50 files one by one, a transaction each, then the project.
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = dir_list(b"t2", &mut buf);
+                    if n < 0 || buf[..n as usize].iter().filter(|&&c| c == 0).count() < PER {
+                        break;
+                    }
                     yield_now();
                 }
                 send(h[1], &[3]);

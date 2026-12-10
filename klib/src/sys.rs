@@ -240,6 +240,7 @@ mod tests {
             (APP_LAUNCH, DIR_LIST, HANDLE_WAIT, LAUNCH_CHECK, WAIT_MAX),
             (22, 23, 24, 2, 8)
         );
+        assert_eq!((FILE_REMOVE, FILE_RENAME), (32, 33));
     }
 
     #[test]

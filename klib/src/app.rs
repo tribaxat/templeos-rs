@@ -13,12 +13,23 @@ fn plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')
 }
 
-/// Checks a name the file service is given: 1 to 37 bytes of `A-Z a-z 0-9 _ . -` and space,
-/// not starting with a dot or a space, not ending in a space (`DirNameAbs` strips both) and
-/// not ending in `.Z` in either case. One name, no directory: no separator, drive, `..`,
-/// wildcard or `~` can reach a file outside the service's directory, and no name selects the
-/// `.Z` compression of `klib::dsk`. `E_INVAL` otherwise.
+/// Checks an application's or a project's name, or a name the file service is given: 1 to 37
+/// bytes of `A-Z a-z 0-9 _ . -`, not starting with a dot and not ending in `.Z` in either case.
+/// One name, no directory: no separator, drive, `..`, wildcard or `~` can reach a file outside
+/// the service's directory, and no name selects the `.Z` compression of `klib::dsk`. `E_INVAL`
+/// otherwise.
 pub fn name(n: &[u8]) -> Result<(), i64> {
+    file(n)?;
+    if n.contains(&b' ') {
+        Err(E_INVAL)
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks a file's name (AD10): as `name`, and spaces are admitted inside it, not at its start
+/// or end, where `DirNameAbs` would strip them. Applications and projects keep `name`.
+pub fn file(n: &[u8]) -> Result<(), i64> {
     let ok = (1..=NAME_MAX).contains(&n.len())
         && n[0] != b'.'
         && n[0] != b' '
@@ -31,12 +42,12 @@ pub fn name(n: &[u8]) -> Result<(), i64> {
 /// Bytes of a file service path: a project, a `/` and a name (AD8).
 pub const PATH_MAX: usize = 2 * NAME_MAX + 1;
 
-/// Checks a path the file service is given: a `name`, or a project's name and a file's name
-/// joined by one `/` (AD8, docs/AD8-Install.md). `E_INVAL` otherwise.
+/// Checks a path the file service is given: a `file` name, or a project's `name` and a file's
+/// name joined by one `/` (AD8, docs/AD8-Install.md). `E_INVAL` otherwise.
 pub fn path(p: &[u8]) -> Result<(), i64> {
     match p.iter().position(|&c| c == b'/') {
-        None => name(p),
-        Some(i) => name(&p[..i]).and(name(&p[i + 1..])),
+        None => file(p),
+        Some(i) => name(&p[..i]).and(file(&p[i + 1..])),
     }
 }
 
@@ -198,10 +209,13 @@ mod tests {
             b"Z",
             b"a.Zz",
             b"A.z.TXT",
-            b"a b",
-            b"with space.txt",
         ] {
             assert_eq!(name(good), Ok(()), "{good:?}");
+            assert_eq!(file(good), Ok(()), "{good:?}");
+        }
+        // Spaces inside a file's name only: applications and projects keep `name`.
+        for spaced in [&b"a b"[..], b"with space.txt"] {
+            assert_eq!((file(spaced), name(spaced)), (Ok(()), Err(E_INVAL)));
         }
         for bad in [
             &b""[..],
@@ -216,7 +230,7 @@ mod tests {
             b" a",
             b"a ",
             b" ",
-            b"a	b",
+            b"a\tb",
             b"a*",
             b"a?",
             b"~",
@@ -228,6 +242,7 @@ mod tests {
             b"\xC3\xA9",
         ] {
             assert_eq!(name(bad), Err(E_INVAL), "{bad:?}");
+            assert_eq!(file(bad), Err(E_INVAL), "{bad:?}");
         }
     }
 
@@ -235,7 +250,8 @@ mod tests {
     fn paths() {
         let long = [&[b'a'; NAME_MAX][..], b"/", &[b'b'; NAME_MAX]].concat();
         assert_eq!(long.len(), PATH_MAX);
-        for good in [&b"a"[..], b"Proj/Main.rs", &long] {
+        assert_eq!(path(b"a b/c"), Err(E_INVAL));
+        for good in [&b"a"[..], b"Proj/Main.rs", &long, b"a b", b"P/a b.txt"] {
             assert_eq!(path(good), Ok(()), "{good:?}");
         }
         for bad in [

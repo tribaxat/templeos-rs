@@ -38,7 +38,7 @@ OUT = os.path.join(ROOT, 'target', 'ad10files')
 DISK = 'target/ad10files/disk.img'
 IMAGES = [('Ad10Sup.ELF', 'tools/fixtures/ad10/sup.rs'), ('Shell.ELF', 'tools/apps/shell.rs'),
           ('Files.ELF', 'tools/apps/files.rs'), ('Tool.ELF', 'tools/fixtures/ad9/tool.rs')]
-ROOTS = ['/', '/empty', '/sub'] + [f'/t{i}' for i in range(8)] + ['/w']
+ROOTS = ['/', '/empty', '/h', '/sub'] + [f'/t{i}' for i in range(8)] + ['/w']
 A37, A38 = 'a' * 37, 'a' * 38
 
 
@@ -87,6 +87,9 @@ EXPECT = [
     ('cp a.txt b.bin new.txt', e('cp: new.txt: not-a-directory')),
     ('mv "with space.txt" "two words.txt"', []),
     ('ls', o('a.txt', 'b.bin', 'new.txt', 'two words.txt')),
+    ('cp "two words.txt" "copy two.txt"', []),
+    ('cat <"copy two.txt"', o('x')),
+    ('rm "copy two.txt" "no such.txt"', e('rm: no such.txt: not-found')),
     ('mv new.txt ../empty', []),
     ('ls ../empty', o('new.txt')),
     ('mv ../copy ../renamed', []),
@@ -107,19 +110,26 @@ EXPECT = [
     ('ls -d ../made', o('../made')),
     ('mkdir inner', e('mkdir: inner: permission-denied')),
     ('mkdir ../nope/inner', e('mkdir: ../nope/inner: not-found')),
-    (f'mkdir "../bad*name" ../{A38}', e('mkdir: ../bad*name: invalid-name', f'mkdir: ../{A38}: invalid-name')),
+    (f'mkdir "../bad*name" "../two words" ../{A38}',
+     e('mkdir: ../bad*name: invalid-name', 'mkdir: ../two words: invalid-name', f'mkdir: ../{A38}: invalid-name')),
     (f'mkdir ../{A37}', []),
     ('ls -x', e('ls: usage: ls [-a] [-l] [-d] [PATH...]')),
     ('args $?', o('[2]')),
     ('cp a.txt /p/q/r', e('cp: /p/q/r: permission-denied')),
     ('ls /w/a/b', e('ls: /w/a/b: permission-denied')),
     ('rm -r /x/y/z', e('rm: /x/y/z: permission-denied')),
+    ('rm -r /h', e('rm: /h: permission-denied')),
     ('args $?', o('[1]')),
     ('rm -r /t1', []),
     ('args $?', o('[130]')),
     ('find /t1 -type f', [('count', '50')]),
     ('cp -r /t0 /c0', []),
     ('args $?', o('[130]')),
+    ('rm -r /t2', []),
+    ('args $?', o('[130]')),
+    ('rm -r /t2', []),
+    ('args $?', o('[0]')),
+    ('ls /t2', e('ls: /t2: not-found')),
     ('pwd extra', e('pwd: usage: pwd')),
     ('args $?', o('[2]')),
 ]
@@ -184,7 +194,7 @@ def judge(log):
     if 'refused: CPU lacks' in log:
         return [], next((x for x in lines if x.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'proc 1: ad10 setup ok',
-                                             'proc 1: ad10 calls ok', 'proc 1: ad10 partial ok',
+                                             'proc 1: ad10 calls ok', 'proc 1: ad10 partial ok c0', 'proc 1: ad10 partial ok t2',
                                              'proc 1: shell exit 0', 'modern: every process has ended')
              if not any(need in x for x in lines)]
     steps, sent = transcript(log)
