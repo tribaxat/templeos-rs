@@ -146,10 +146,14 @@ impl App {
         if sh.out.len() >= OUT_MAX {
             return self.say(b"input waiting: the line stays in the field");
         }
-        sh.out.push_back(line.clone());
+        // With its newline, so a running command reads it as a line; the shell strips it.
+        let line_nl = [&line[..], b"\n"].concat();
+        sh.out.push_back(line_nl.clone());
         sh.running = true;
         self.history.push(&line);
-        self.term.push(&[&line[..], b"\n"].concat(), false);
+        self.term.push(&line_nl, false);
+        // A selection left over from before would turn the next Ctrl+C into a copy.
+        self.term.clear_selection();
         self.field = TextField::new(field_rect(), 240);
     }
 
@@ -166,8 +170,10 @@ impl App {
             self.note(b"restart");
             return self.start_shell();
         }
-        // Ahead of waiting lines, so it reaches the command line that runs now.
-        sh.out.push_front(vec![CANCEL]);
+        // Ahead of waiting lines, so it reaches the command line that runs now; one at most.
+        if sh.out.front().is_none_or(|m| m[..] != [CANCEL]) {
+            sh.out.push_front(vec![CANCEL]);
+        }
         sh.cancelled = sh.running;
         self.field = TextField::new(field_rect(), 240);
         self.term.push(b"^C\n", false);
@@ -200,7 +206,9 @@ impl App {
                 return self.cancel();
             }
             (0x64, true) => {
-                if let Some(sh) = &mut self.shell {
+                if let Some(sh) = &mut self.shell
+                    && sh.out.len() < OUT_MAX
+                {
                     sh.out.push_back(vec![EOF]);
                 }
                 return;

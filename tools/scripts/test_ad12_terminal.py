@@ -100,6 +100,7 @@ def inputs():
         'x\n' * 16, '\x01',                                               # the shell holds 16 lines
         key('ctrl-c'), '\x01', key('ctrl-c'), WAIT,                       # unread, so a restart
         typed('args ok\n'), '\x01',
+        typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
         key('ctrl-q'), WAIT,                                              # Term ends
     ])
@@ -121,6 +122,9 @@ STEPS = [
     'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term restart', 'proc {t}: term shell started',
     'proc {t}: term out ^C', 'proc {t}: term err [shell restarted]', 'proc {t}: term out $ args ok',
     'proc {t}: term out [ok]',
+    # sort reads the typed lines, as lines, until Ctrl+D: the echo, then the sorted output.
+    'proc {t}: term out $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
+    'proc {t}: term out b',
     'proc {n}: bye', 'win 2 closed', 'proc {t}: term bye', 'win 1 closed',
     'proc 1: counts after', 'win screen hash',
 ]
