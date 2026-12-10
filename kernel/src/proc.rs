@@ -484,9 +484,7 @@ fn schedule() -> ! {
                 done
             });
             if done.is_none() {
-                // The network went away: the process sees both directions end.
-                k.chans.close(r.up, false);
-                k.chans.close(r.down, true);
+                r.end(&mut k.chans); // the network went away: both directions end
             }
             if done != Some(false) {
                 k.relay = None;
@@ -497,9 +495,8 @@ fn schedule() -> ! {
             .find(|&s| runnable(k, s));
         let Some(s) = next else {
             if k.procs.iter().flatten().all(|p| p.state == State::Ended) {
-                if let Some(r) = k.relay.take() {
-                    k.chans.close(r.up, false);
-                    k.chans.close(r.down, true);
+                if let Some(mut r) = k.relay.take() {
+                    r.end(&mut k.chans);
                 }
                 crate::net::end_service();
             }

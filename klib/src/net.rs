@@ -1138,7 +1138,23 @@ impl Relay {
                 }
             }
         }
-        self.up_done && (self.down_done || self.reader_gone)
+        if self.up_done && self.reader_gone {
+            self.end(chans);
+        }
+        self.up_done && self.down_done
+    }
+
+    /// Closes the kernel's ends not yet closed, once: a closed and reaped channel's index may
+    /// already belong to another channel.
+    pub fn end(&mut self, chans: &mut Chans) {
+        if !self.up_done {
+            chans.close(self.up, false);
+            self.up_done = true;
+        }
+        if !self.down_done {
+            chans.close(self.down, true);
+            self.down_done = true;
+        }
     }
 }
 
@@ -2196,6 +2212,7 @@ mod tests {
         c.close(up, true);
         assert!(r.pump(&mut c, &mut t));
         assert_eq!(t.state, State::FinWait1);
+        assert_eq!(c.counts(), (0, 0)); // both channels freed, none closed twice
     }
 
     #[test]
