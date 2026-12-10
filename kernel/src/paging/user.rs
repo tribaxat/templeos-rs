@@ -292,6 +292,30 @@ impl Space {
         Ok(f)
     }
 
+    /// Unmaps the user page at `va`, if mapped, and returns its frame to the pool. Its page
+    /// tables stay, still counted. The caller passes a page-aligned user address (PML4 entries
+    /// 1 to 255, never the shared kernel half), and the space is active or `va` was never used
+    /// in it.
+    pub fn unmap(&mut self, va: u64) {
+        debug_assert!(va.is_multiple_of(PAGE) && uaccess::check(va, PAGE).is_ok());
+        let mut t = self.root;
+        for shift in [39, 30, 21] {
+            // SAFETY: `t` is a table of this space; user entries never set PS.
+            let e = unsafe { table(t)[(va >> shift & 511) as usize] };
+            if e & P == 0 {
+                return;
+            }
+            t = e & ADDR;
+        }
+        // SAFETY: `t` is the page table of `va` in this space.
+        let e = unsafe { core::mem::take(&mut table(t)[(va >> 12 & 511) as usize]) };
+        if e & P != 0 {
+            tlb::flush(VirtAddr::new(va));
+            free_frame(e & ADDR);
+            self.frames -= 1;
+        }
+    }
+
     /// Whether every page of `va..va + len` is a present user page, writable if `write`.
     /// Reads only this space's tables, never user memory.
     pub fn allows(&self, va: u64, len: u64, write: bool) -> bool {

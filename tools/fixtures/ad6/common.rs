@@ -1,6 +1,7 @@
 //! What the AD6 fixtures share: the version-1 system calls of docs/AD6-Process-Contract.md,
-//! the start block and four-word messages. Included by `sup.rs`, `peer.rs` and `culprit.rs`
-//! with `#[path]`; built by tools/scripts/test_ad6_memory.py for x86_64-unknown-none.
+//! the start block, the ABI note and four-word messages. Included with `#[path]` by the AD6
+//! fixtures and those of tools/fixtures/ad7; built by the AD6 and AD7 tests for
+//! x86_64-unknown-none.
 #![allow(dead_code)]
 use core::arch::asm;
 
@@ -17,6 +18,27 @@ pub const USER_START: u64 = 0x0000_0080_0000_0000;
 pub const BLOCK: u64 = 0x0000_7FFF_FFFF_E000;
 /// The unmapped page below the 64 KiB stack.
 pub const GUARD: u64 = BLOCK - 0x1_0000 - 0x1000;
+
+/// The ABI note the loader requires (I62): name `TempleOS`, type 1, ABI version 1. A section
+/// whose name starts with `.note` becomes a `PT_NOTE` segment.
+#[repr(C, align(4))]
+pub struct AbiNote {
+    namesz: u32,
+    descsz: u32,
+    ty: u32,
+    name: [u8; 12],
+    version: u32,
+}
+
+#[used]
+#[unsafe(link_section = ".note.templeos.abi")]
+pub static ABI_NOTE: AbiNote = AbiNote {
+    namesz: 9,
+    descsz: 4,
+    ty: 1,
+    name: *b"TempleOS\0\0\0\0",
+    version: 1,
+};
 
 #[repr(C)]
 pub struct StartBlock {
