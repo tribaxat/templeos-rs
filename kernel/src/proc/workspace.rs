@@ -305,6 +305,33 @@ fn installed(name: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i64> {
     Ok((text, image))
 }
 
+/// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
+/// manifest and image check (`installed`), in name order. None without drive C.
+pub(super) fn refresh_apps() {
+    let names = if crate::nvme::INSTALL {
+        // SAFETY: `disk`'s context.
+        disk(|cx| unsafe {
+            if !dsk::is_dir(cx, &APPS[..APPS.len() - 1])? {
+                return Ok(Vec::new());
+            }
+            // Room for some directories that fail the checks below; each is read in full.
+            list(cx, APPS, true, 4 * klib::win::APPS_MAX)
+        })
+        .unwrap_or_else(|e| {
+            log!("shell apps: drive C unreadable ({e}), none listed");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    let mut ok: Vec<Vec<u8>> = names
+        .into_iter()
+        .filter(|n| app::name(n).is_ok() && installed(n).is_ok())
+        .collect();
+    ok.sort();
+    super::window::set_apps(ok);
+}
+
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of
 /// `/Modern/Run.TXT` as the application the project's `App.TXT` describes, which must name
 /// that image exactly and a version above the one installed (`E_EXIST` otherwise, so a
@@ -350,6 +377,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     })??;
     let name = core::str::from_utf8(m.name).unwrap_or("?");
     log!("app install: {name} version {}", m.version);
+    refresh_apps();
     Ok(0)
 }
 
@@ -449,7 +477,7 @@ pub(super) fn app_remove(ptr: u64, len: u64) -> Result<i64, i64> {
     let name = name_in(ptr, len)?;
     let dir = [APPS, &name].concat();
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe {
+    let r = disk(|cx| unsafe {
         if !dsk::is_dir(cx, &dir)? {
             return Ok(Err(E_NOENT));
         }
@@ -464,5 +492,9 @@ pub(super) fn app_remove(ptr: u64, len: u64) -> Result<i64, i64> {
         dsk::del(cx, &[&dir[..], b"/*"].concat(), false, false)?;
         dsk::del(cx, &dir, false, true)?;
         Ok(Ok(0))
-    })?
+    })?;
+    if r.is_ok() {
+        refresh_apps();
+    }
+    r
 }

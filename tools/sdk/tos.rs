@@ -1,6 +1,8 @@
 //! The application SDK of the modern profile, version 1 (AD7, docs/AD7-Services.md): the ABI
 //! note, the start block and its arguments, the system calls, the standard streams, files,
-//! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), a global allocator over
+//! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), the clipboard and the
+//! shell's launcher calls (AD12, docs/AD12-Shell.md; widgets: `klib/src/ui.rs`), a global
+//! allocator over
 //! `map_anon` and a panic handler that reports the panic's source location. A `no_std`
 //! application for `x86_64-unknown-none`
 //! includes it with `#[path = ".../tools/sdk/tos.rs"] mod tos;`, defines `fn main() -> u32`
@@ -281,7 +283,8 @@ pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
 pub const EV_FOCUS: u32 = 3;
 pub const EV_RESIZE: u32 = 4;
-/// Modifier bits of a key event, and the arrow codes.
+/// Modifier bits of a key event, and the arrow codes: copies of `klib/src/ui.rs`'s, which
+/// `tools/fixtures/ad12/notes.rs` checks at build time.
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;
 pub const MOD_ALT: u32 = 4;
@@ -319,6 +322,32 @@ pub fn window_event(h: u64) -> Result<Option<[u32; 4]>, i64> {
         0 => Ok(None),
         _ => Ok(Some(rec)),
     }
+}
+
+/// Bytes the clipboard holds at most.
+pub const CLIP_MAX: usize = 64 << 10;
+
+/// Puts a copy of `bytes` on the clipboard (AD12, docs/AD12-Shell.md); 0, `E_RIGHTS` unless a
+/// window of the caller has the focus, `E_LIMIT` past [`CLIP_MAX`] (the clipboard is unchanged).
+pub fn clip_set(bytes: &[u8]) -> i64 {
+    sc(28, bytes.as_ptr() as u64, bytes.len() as u64, 0, 0)
+}
+
+/// Copies as much of the clipboard as `buf` holds; the clipboard's length, `E_RIGHTS` unless a
+/// window of the caller has the focus.
+pub fn clip_get(buf: &mut [u8]) -> i64 {
+    sc(29, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Supervisor only: the name of the next application the launcher asked for, its length; 0
+/// when none is queued. A buffer of 37 bytes holds every name.
+pub fn shell_take(buf: &mut [u8]) -> i64 {
+    sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Supervisor only: shows `text` in the panel, at most 64 printable bytes.
+pub fn shell_notice(text: &[u8]) -> i64 {
+    sc(31, text.as_ptr() as u64, text.len() as u64, 0, 0)
 }
 
 /// Reports a diagnostic at `file:line:column`. The path loses a drive and its separators become

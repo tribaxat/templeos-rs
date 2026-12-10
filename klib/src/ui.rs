@@ -90,6 +90,7 @@ impl<'a> Canvas<'a> {
         Some(Canvas { px, w, h })
     }
 
+    #[cfg(test)]
     pub fn get(&self, x: usize, y: usize) -> u32 {
         self.px[y * self.w + x]
     }
@@ -166,6 +167,10 @@ pub fn activates(code: u32) -> bool {
 /// ones and wrapping; `cur` when no other is enabled.
 pub fn next_focus(cur: usize, enabled: &[bool], back: bool) -> usize {
     let n = enabled.len();
+    if n == 0 {
+        return cur;
+    }
+    let cur = cur % n;
     for i in 1..n {
         let j = if back {
             (cur + n - i) % n
@@ -196,10 +201,6 @@ impl List {
             sel: 0,
             top: 0,
         }
-    }
-
-    pub fn items(&self) -> &[Vec<u8>] {
-        &self.items
     }
 
     /// The selected row, `None` when the list is empty.
@@ -370,16 +371,16 @@ impl TextField {
     }
 
     /// Replaces the selection with the printable bytes of `b`, as many as `max` leaves room
-    /// for; whether the text changed.
+    /// for; whether the text changed. Without a printable byte nothing changes, so a paste of
+    /// control bytes keeps the selection.
     pub fn insert(&mut self, b: &[u8]) -> bool {
+        let printable = |c: &u8| (0x20..=0x7E).contains(c);
+        if !b.iter().any(printable) {
+            return false;
+        }
         let gone = self.delete_selection();
         let room = self.max.saturating_sub(self.text.len());
-        let add: Vec<u8> = b
-            .iter()
-            .copied()
-            .filter(|c| (0x20..=0x7E).contains(c))
-            .take(room)
-            .collect();
+        let add: Vec<u8> = b.iter().copied().filter(printable).take(room).collect();
         let at = self.cur;
         self.text.splice(at..at, add.iter().copied());
         self.go(at + add.len(), false);
@@ -391,15 +392,15 @@ impl TextField {
     pub fn key(&mut self, code: u32, mods: u32) -> Edit {
         let changed = |b: bool| if b { Edit::Changed } else { Edit::None };
         if mods & (CTRL | ALT) == CTRL {
-            let sel = self.selected().to_vec();
+            let some = !self.selection().is_empty();
             return match code | 0x20 {
                 0x61 => {
                     self.anchor = 0;
                     self.go(self.text.len(), true);
                     Edit::None
                 }
-                0x63 if !sel.is_empty() => Edit::Copy(sel),
-                0x78 if !sel.is_empty() => Edit::Cut(sel),
+                0x63 if some => Edit::Copy(self.selected().to_vec()),
+                0x78 if some => Edit::Cut(self.selected().to_vec()),
                 0x76 => Edit::Paste,
                 _ => Edit::None,
             };
@@ -415,6 +416,15 @@ impl TextField {
                 self.text.remove(self.cur - 1);
                 self.go(self.cur - 1, false);
                 Edit::Changed
+            }
+            // Without Shift, a selection collapses to the edge the arrow points to.
+            K_LEFT if !shift && !self.selection().is_empty() => {
+                self.go(self.selection().start, false);
+                Edit::None
+            }
+            K_RIGHT if !shift && !self.selection().is_empty() => {
+                self.go(self.selection().end, false);
+                Edit::None
             }
             K_LEFT => {
                 self.go(self.cur.saturating_sub(1), shift);
@@ -442,8 +452,8 @@ impl TextField {
             self.press = Some(self.r.contains(x, y));
         }
         if self.press == Some(true) {
-            let col = ((x - self.r.x - PAD).max(0) / 8) as usize;
-            self.go(self.scroll + col, !first);
+            let col = (x.saturating_sub(self.r.x).saturating_sub(PAD).max(0) / 8) as usize;
+            self.go(self.scroll.saturating_add(col), !first);
         }
     }
 
@@ -532,6 +542,52 @@ mod tests {
         f.insert(b"WW");
         f.draw(&mut c, true);
         assert!(px[..40 * 10].iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn edge_cases() {
+        // One row: keys stay on it, Enter returns it.
+        let mut l = List::new(Rect::new(0, 0, 60, 16), vec![b"x".to_vec()]);
+        l.key(K_DOWN);
+        l.key(K_UP);
+        assert_eq!(l.key(u32::from(b' ')), Some(0));
+        assert_eq!(l.click(10, 4), Some(0));
+        // Ctrl+Alt is no shortcut and types nothing.
+        let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
+        assert_eq!(f.key(u32::from(b'v'), CTRL | ALT), Edit::None);
+        assert_eq!(f.key(u32::from(b'a'), CTRL | ALT), Edit::None);
+        assert_eq!(f.text(), b"");
+        // Select all on empty text selects nothing.
+        f.key(u32::from(b'a'), CTRL);
+        assert!(f.selection().is_empty());
+        assert_eq!(f.key(u32::from(b'x'), CTRL), Edit::None);
+        // A cut at the end, then its deletion.
+        typed(&mut f, b"abc");
+        f.key(K_LEFT, SHIFT);
+        assert_eq!(f.key(u32::from(b'x'), CTRL), Edit::Cut(b"c".to_vec()));
+        f.delete_selection();
+        assert_eq!((f.text(), f.cursor()), (&b"ab"[..], 2));
+        // Without Shift, an arrow collapses a selection to its edge.
+        f.key(u32::from(b'a'), CTRL);
+        f.key(K_LEFT, 0);
+        assert_eq!((f.cursor(), f.selection().is_empty()), (0, true));
+        f.key(u32::from(b'a'), CTRL);
+        f.key(K_RIGHT, 0);
+        assert_eq!((f.cursor(), f.selection().is_empty()), (2, true));
+        // A paste of control bytes alone keeps the selection.
+        f.key(u32::from(b'a'), CTRL);
+        assert!(!f.insert(b"\n\x01"));
+        assert_eq!(f.selected(), b"ab");
+        // Pointer positions at the far ends of i64 neither overflow nor select.
+        let mut g = TextField::new(Rect::new(0, 0, 60, 14), 8);
+        g.insert(b"abc");
+        g.pointer(5, 5, 1);
+        g.pointer(i64::MIN, 5, 1);
+        g.pointer(i64::MAX, 5, 1);
+        assert_eq!(g.selected(), b"abc");
+        // A current index past the end wraps.
+        assert_eq!(next_focus(usize::MAX, &[true, true, true], false), 1);
+        assert_eq!(next_focus(usize::MAX, &[true, true, true], true), 2);
     }
 
     #[test]

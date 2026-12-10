@@ -1,13 +1,16 @@
 //! The modern profile's window service without the hardware (AD11, docs/AD11-Windows.md): the
 //! windows with their content, stacking order and focus, the keyboard and pointer rules that
 //! switch, move and resize them, each window's bounded event queue, and the composition of the
-//! damaged area onto a `display::Surface`. Geometry is in logical pixels; the screen shows each
-//! one as `scale` by `scale` pixels (`display::ui_scale`). The kernel owns the devices, the
-//! handles and the processes; a window here is a slot index and an owner id.
+//! damaged area onto a `display::Surface`, with the desktop shell of AD12 (docs/AD12-Shell.md):
+//! the panel, the launcher and the agent-panel placeholder, drawn with `klib::ui`. Geometry is
+//! in logical pixels; the screen shows each one as `scale` by `scale` pixels
+//! (`display::ui_scale`). The kernel owns the devices, the handles, the processes and the
+//! installed applications; a window here is a slot index and an owner id.
 use crate::display::{self, Area, Surface};
 use crate::hc::SCF_SHIFT;
 use crate::kbd::scan_code2char;
 use crate::sys::{E_INVAL, E_LIMIT};
+use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -39,6 +42,40 @@ pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT};
 
 const FRAME: u32 = 0x50_5050;
 const IDLE_BAR: u32 = 0x40_4850;
+
+/// The panel's height at the bottom of the screen.
+pub const PANEL: i64 = 16;
+/// The first task button's left edge and the step from one task button to the next.
+const TASK_X: i64 = 50;
+const TASK_W: i64 = 78;
+const AGENT_W: i64 = 52;
+/// Installed applications the launcher lists.
+pub const APPS_MAX: usize = 16;
+/// Launches waiting for the session to take them.
+pub const LAUNCH_MAX: usize = 4;
+/// Bytes of the panel's notice.
+pub const NOTICE_MAX: usize = 64;
+const LAUNCHER_W: i64 = 164;
+/// Rows the launcher shows at once; more scroll.
+const LAUNCHER_ROWS: i64 = 8;
+/// The launcher's title above its list.
+const HEADER: i64 = 12;
+const AGENT_BOX: (i64, i64) = (236, 56);
+/// The agent area's text: before AD15 the agent is not installed (docs/AD12-Shell.md).
+pub const AGENT_TEXT: [&[u8]; 3] = [
+    b"Agent: not available",
+    b"Reason: not installed",
+    b"Manual use is unaffected.",
+];
+
+/// The shell element with the keyboard focus, which then no window has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chrome {
+    /// An element of the panel: 0 the launcher's button, then the task buttons, then the agent's.
+    Panel(usize),
+    Launcher,
+    Agent,
+}
 
 /// What a window's owner reads from its queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +274,15 @@ pub struct Desk {
     /// The logical area to compose again, as x0, y0, x1, y1.
     damage: Option<(i64, i64, i64, i64)>,
     keys: Keys,
+    /// See `engaged`.
+    engaged: bool,
+    chrome: Option<Chrome>,
+    /// The window that had the focus before the shell took it, given it back after.
+    back: Option<usize>,
+    apps: Vec<Vec<u8>>,
+    launcher: List,
+    launches: VecDeque<Vec<u8>>,
+    notice: Vec<u8>,
 }
 
 impl Desk {
@@ -259,6 +305,13 @@ impl Desk {
             next_id: 1,
             damage: Some((0, 0, w, h)),
             keys: Keys::default(),
+            engaged: false,
+            chrome: None,
+            back: None,
+            apps: Vec::new(),
+            launcher: List::new(launcher_list(0), Vec::new()),
+            launches: VecDeque::new(),
+            notice: Vec::new(),
         }
     }
 
@@ -273,6 +326,271 @@ impl Desk {
 
     pub fn focus(&self) -> Option<usize> {
         self.focus
+    }
+
+    pub fn chrome(&self) -> Option<Chrome> {
+        self.chrome
+    }
+
+    pub fn apps(&self) -> &[Vec<u8>] {
+        &self.apps
+    }
+
+    pub fn notice(&self) -> &[u8] {
+        &self.notice
+    }
+
+    /// The installed applications the launcher lists, at most `APPS_MAX`.
+    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>) {
+        apps.truncate(APPS_MAX);
+        self.damage_shell();
+        self.apps = apps;
+        self.launcher.r = launcher_list(self.apps.len());
+        self.launcher.set_items(self.apps.clone());
+        self.damage_shell();
+    }
+
+    /// The panel's notice, cut to `NOTICE_MAX` bytes.
+    pub fn set_notice(&mut self, text: &[u8]) {
+        self.notice = text[..text.len().min(NOTICE_MAX)].to_vec();
+        self.damage_shell();
+    }
+
+    /// Removes and returns the oldest launch the launcher queued.
+    pub fn take_launch(&mut self) -> Option<Vec<u8>> {
+        self.launches.pop_front()
+    }
+
+    /// The next launch without removing it.
+    pub fn next_launch(&self) -> Option<&[u8]> {
+        self.launches.front().map(Vec::as_slice)
+    }
+
+    /// The task list: the windows by id, so in creation order, with their slots; as many as the
+    /// panel has room for.
+    pub fn tasks(&self) -> Vec<(usize, u32)> {
+        let mut t: Vec<(usize, u32)> = self.stack().map(|(s, w)| (s, w.id)).collect();
+        t.sort_by_key(|&(_, id)| id);
+        let room = (self.w - AGENT_W - 4 - TASK_X) / TASK_W;
+        t.truncate(room.max(0) as usize);
+        t
+    }
+
+    /// The panel's element `i` (`Chrome::Panel`) of a panel with `n` task buttons, in the
+    /// panel's own coordinates.
+    fn element(&self, i: usize, n: usize) -> Rect {
+        if i == 0 {
+            Rect::new(2, 1, 44, PANEL - 2)
+        } else if i <= n {
+            Rect::new(TASK_X + (i as i64 - 1) * TASK_W, 1, TASK_W - 2, PANEL - 2)
+        } else {
+            Rect::new(self.w - 2 - AGENT_W, 1, AGENT_W, PANEL - 2)
+        }
+    }
+
+    /// The open launcher or agent area on the screen, as x, y, width and height.
+    fn popup(&self) -> Option<(i64, i64, i64, i64)> {
+        let bottom = self.h - PANEL - 2;
+        match self.chrome? {
+            Chrome::Launcher => {
+                let h = launcher_h(self.apps.len());
+                Some((2, bottom - h, LAUNCHER_W, h))
+            }
+            Chrome::Agent => {
+                let (w, h) = AGENT_BOX;
+                Some((self.w - w - 2, bottom - h, w, h))
+            }
+            Chrome::Panel(_) => None,
+        }
+    }
+
+    fn damage_shell(&mut self) {
+        self.damage((0, self.h - PANEL, self.w, PANEL));
+        if let Some(p) = self.popup() {
+            self.damage(p);
+        }
+    }
+
+    /// Gives the keyboard focus to a shell element, or with `None` back to the window that had
+    /// it, else to the top window.
+    fn set_chrome(&mut self, c: Option<Chrome>) {
+        self.damage_shell();
+        match (self.chrome, c) {
+            (None, Some(_)) => {
+                self.back = self.focus;
+                self.chrome = c;
+                self.set_focus(None);
+            }
+            (Some(_), None) => {
+                self.chrome = None;
+                let back = self.back.take().filter(|&s| self.window(s).is_some());
+                self.set_focus(back.or(self.z.last().copied()));
+            }
+            _ => self.chrome = c,
+        }
+        if c == Some(Chrome::Launcher) {
+            self.launcher.select(0);
+        }
+        self.damage_shell();
+    }
+
+    /// Activates the panel's element `i`: the launcher, a window or the agent area.
+    fn activate(&mut self, i: usize) {
+        let tasks = self.tasks();
+        if i == 0 {
+            self.set_chrome(Some(Chrome::Launcher));
+        } else if let Some(&(slot, _)) = tasks.get(i - 1) {
+            self.set_focus(Some(slot));
+        } else {
+            self.set_chrome(Some(Chrome::Agent));
+        }
+    }
+
+    /// Queues the launcher's row `i` for the session and closes the launcher.
+    fn launch(&mut self, i: usize) {
+        if let Some(name) = self.apps.get(i) {
+            if self.launches.len() < LAUNCH_MAX {
+                self.launches.push_back(name.clone());
+            } else {
+                self.set_notice(b"launches are waiting");
+            }
+        }
+        self.set_chrome(None);
+    }
+
+    /// A key while a shell element has the focus.
+    fn chrome_key(&mut self, c: Chrome, code: u32, mods: u32) {
+        let esc = code == 0x1B;
+        match c {
+            Chrome::Panel(i) => {
+                let n = self.tasks().len() + 2;
+                let back = code == K_LEFT || (code == u32::from(b'\t') && mods & SHIFT != 0);
+                if esc {
+                    self.set_chrome(None);
+                } else if ui::activates(code) {
+                    self.activate(i);
+                } else if back {
+                    self.set_chrome(Some(Chrome::Panel((i + n - 1) % n)));
+                } else if code == K_RIGHT || code == u32::from(b'\t') {
+                    self.set_chrome(Some(Chrome::Panel((i + 1) % n)));
+                }
+            }
+            Chrome::Launcher if esc => self.set_chrome(None),
+            Chrome::Launcher => {
+                if let Some(i) = self.launcher.key(code) {
+                    self.launch(i);
+                }
+                self.damage_shell();
+            }
+            // The placeholder takes no input: its one button closes it.
+            Chrome::Agent if esc || ui::activates(code) => self.set_chrome(None),
+            Chrome::Agent => {}
+        }
+    }
+
+    /// A press of `ptr`'s buttons on the shell: whether the shell took it. A press outside an
+    /// open launcher or agent area closes it and goes on to the panel and the windows.
+    fn shell_press(&mut self) -> bool {
+        let (px, py) = self.ptr;
+        let was = self.chrome;
+        if let Some((x, y, w, h)) = self.popup() {
+            if Rect::new(x, y, w, h).contains(px, py) {
+                let (lx, ly) = (px - x, py - y);
+                if was == Some(Chrome::Launcher) {
+                    if let Some(i) = self.launcher.click(lx, ly) {
+                        self.launch(i);
+                    }
+                    self.damage_shell();
+                } else if agent_close().contains(lx, ly) {
+                    self.set_chrome(None);
+                }
+                return true;
+            }
+            self.set_chrome(None);
+        }
+        if py < self.h - PANEL {
+            return false;
+        }
+        let n = self.tasks().len();
+        let ly = py - (self.h - PANEL);
+        if let Some(i) = (0..n + 2).find(|&i| self.element(i, n).contains(px, ly)) {
+            let toggle = (i == 0 && was == Some(Chrome::Launcher))
+                || (i == n + 1 && was == Some(Chrome::Agent));
+            if !toggle {
+                self.activate(i);
+            }
+        }
+        true
+    }
+
+    /// Draws the panel, and the launcher or agent area when open, over the windows.
+    fn draw_shell(&self, s: &mut Surface) {
+        let tasks = self.tasks();
+        let n = tasks.len();
+        let at = match self.chrome {
+            Some(Chrome::Panel(i)) => Some(i),
+            _ => None,
+        };
+        self.draw_box(s, (0, self.h - PANEL, self.w, PANEL), |c| {
+            ui::button(c, self.element(0, n), b"Apps", at == Some(0), true);
+            for (i, &(slot, id)) in tasks.iter().enumerate() {
+                let r = self.element(i + 1, n);
+                let mut buf = [0u8; 32];
+                let owner = self.window(slot).map_or(0, |w| w.owner);
+                let len = title_text(&mut buf, id, owner);
+                let cut = buf[4..len]
+                    .iter()
+                    .position(|&b| b == b' ')
+                    .map_or(len, |p| p + 4);
+                ui::button(c, r, &buf[..cut], at == Some(i + 1), true);
+                if self.focus == Some(slot) {
+                    // The window with the keyboard focus: a bar under its task's name.
+                    let x = TASK_X + i as i64 * TASK_W;
+                    c.fill(Rect::new(x + 3, PANEL - 5, TASK_W - 8, 2), ui::FOCUS);
+                }
+            }
+            ui::button(c, self.element(n + 1, n), b"Agent", at == Some(n + 1), true);
+            let len = self.notice.len() as i64;
+            let x = (self.w - AGENT_W - 6 - len * 8).max(TASK_X + n as i64 * TASK_W);
+            let cols = ((self.w - AGENT_W - 6 - x) / 8).max(0) as usize;
+            c.text(x, 4, &self.notice, cols, ui::FG);
+        });
+        let Some(p) = self.popup() else { return };
+        if self.chrome == Some(Chrome::Launcher) {
+            self.draw_box(s, p, |c| {
+                c.text(4, 2, b"Applications", 20, ui::FG);
+                self.launcher.draw(c, true);
+            });
+        } else {
+            self.draw_box(s, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                for (i, line) in AGENT_TEXT.iter().enumerate() {
+                    c.text(6, 4 + 10 * i as i64, line, 28, ui::FG);
+                }
+                ui::button(c, agent_close(), b"Close", true, true);
+            });
+        }
+    }
+
+    /// Draws `f` into a box of `ui::BG` at `(x, y, w, h)` and blits it, scaled; nothing when the
+    /// heap has no room for it.
+    fn draw_box(
+        &self,
+        s: &mut Surface,
+        (x, y, w, h): (i64, i64, i64, i64),
+        f: impl FnOnce(&mut Canvas),
+    ) {
+        let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+        let mut px = Vec::new();
+        if w == 0 || px.try_reserve_exact(w * h).is_err() {
+            return;
+        }
+        px.resize(w * h, ui::BG);
+        if let Some(mut c) = Canvas::new(&mut px, w) {
+            f(&mut c);
+        }
+        let k = self.scale as i64;
+        s.blit(x * k, y * k, w, &px, self.scale);
     }
 
     fn damage(&mut self, (x, y, w, h): (i64, i64, i64, i64)) {
@@ -318,6 +636,7 @@ impl Desk {
         self.pixels += w * h;
         self.z.push(slot);
         self.set_focus(Some(slot));
+        self.damage_shell();
         Ok(slot)
     }
 
@@ -332,9 +651,17 @@ impl Desk {
         if self.grab.is_some_and(|g| grab_slot(g) == slot) {
             self.grab = None;
         }
+        if self.back == Some(slot) {
+            self.back = None;
+        }
+        self.damage_shell();
         if self.focus == Some(slot) {
             self.focus = None;
             self.set_focus(self.z.last().copied());
+        }
+        // A panel element past the shorter task list becomes the last element, `Agent`.
+        if let Some(Chrome::Panel(i)) = self.chrome {
+            self.chrome = Some(Chrome::Panel(i.min(self.tasks().len() + 1)));
         }
     }
 
@@ -383,14 +710,20 @@ impl Desk {
         self.damage_window(slot);
     }
 
-    /// Raises `slot` and gives it the focus; each side of a change gets a focus event.
+    /// Raises `slot` and gives it the focus, which a shell element then loses; each side of a
+    /// change gets a focus event.
     fn set_focus(&mut self, slot: Option<usize>) {
         if let Some(s) = slot {
             self.raise(s);
+            if self.chrome.is_some() {
+                self.damage_shell();
+                (self.chrome, self.back) = (None, None);
+            }
         }
         if self.focus == slot {
             return;
         }
+        self.damage_shell();
         if let Some(old) = self.focus {
             self.send(old, Event::Focus(false));
             self.damage_window(old);
@@ -399,16 +732,25 @@ impl Desk {
             self.send(s, Event::Focus(true));
         }
         self.focus = slot;
+        self.engaged = false;
     }
 
-    /// Moves the frame of `slot` to `(x, y)`, kept where its title bar can still be grabbed.
+    /// Whether the window with the focus has had a key or a button press from the user since
+    /// it took the focus: the clipboard's condition, so opening a window, which takes the
+    /// focus by itself, does not open the clipboard.
+    pub fn engaged(&self) -> bool {
+        self.focus.is_some() && self.engaged
+    }
+
+    /// Moves the frame of `slot` to `(x, y)`, kept where its title bar can still be grabbed,
+    /// above the panel.
     fn move_to(&mut self, slot: usize, x: i64, y: i64) {
         let (sw, sh) = (self.w, self.h);
         self.damage_window(slot);
         if let Some(win) = self.wins[slot].as_mut() {
             let lo = 24 - win.outer().2;
             win.x = x.clamp(lo, (sw - 24).max(lo));
-            win.y = y.clamp(0, (sh - TITLE).max(0));
+            win.y = y.clamp(0, (sh - PANEL - TITLE).max(0));
         }
         self.damage_window(slot);
     }
@@ -456,11 +798,28 @@ impl Desk {
         }
     }
 
-    /// A key press. With Alt held, Tab gives the focus to the bottom window (so repeated
-    /// presses visit every window), an arrow moves the focused window by `STEP`, and with
-    /// Shift too resizes it. Every other key goes to the focused window.
+    /// A key press. With Alt held, Space opens or closes the launcher, P gives the focus to the
+    /// panel, Tab gives the focus to the bottom window (so repeated presses visit every
+    /// window) and Shift+Tab puts the top window at the bottom and focuses the new top; an
+    /// arrow moves the focused window by `STEP`, and with Shift too resizes it. Every other key
+    /// goes to the shell element or the window with the focus.
     pub fn key(&mut self, code: u32, mods: u32) {
+        if mods & (ALT | CTRL) == ALT {
+            match code {
+                0x20 if self.chrome == Some(Chrome::Launcher) => return self.set_chrome(None),
+                0x20 => return self.set_chrome(Some(Chrome::Launcher)),
+                0x70 => return self.set_chrome(Some(Chrome::Panel(0))),
+                _ => {}
+            }
+        }
         if mods & ALT != 0 {
+            if code == u32::from(b'\t') && mods & SHIFT != 0 {
+                if let Some(top) = self.z.pop() {
+                    self.z.insert(0, top);
+                    self.damage_window(top);
+                }
+                return self.set_focus(self.z.last().copied());
+            }
             if code == u32::from(b'\t') {
                 return self.set_focus(self.z.first().copied());
             }
@@ -483,13 +842,25 @@ impl Desk {
                 return;
             }
         }
+        if let Some(c) = self.chrome {
+            return self.chrome_key(c, code, mods);
+        }
         if let Some(f) = self.focus {
+            self.engaged = true;
             self.send(f, Event::Key { code, mods });
         }
     }
 
-    /// The topmost window whose frame holds the pointer.
+    /// The topmost window whose frame holds the pointer, unless the panel or an open launcher
+    /// or agent area covers it.
     fn hit(&self) -> Option<usize> {
+        let (px, py) = self.ptr;
+        let popup = self
+            .popup()
+            .is_some_and(|(x, y, w, h)| Rect::new(x, y, w, h).contains(px, py));
+        if py >= self.h - PANEL || popup {
+            return None;
+        }
         self.z
             .iter()
             .rev()
@@ -528,11 +899,15 @@ impl Desk {
         }
         let pressed = buttons & !self.buttons;
         self.buttons = buttons;
+        if pressed != 0 && self.grab.is_none() && self.shell_press() {
+            return;
+        }
         if pressed != 0
             && self.grab.is_none()
             && let Some(s) = self.hit()
         {
             self.set_focus(Some(s));
+            self.engaged = true;
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
                 let (w, h) = (win.w, win.h);
@@ -613,12 +988,13 @@ impl Desk {
         s.fill(0, 0, sw, sh, display::BACKGROUND);
         for (slot, win) in self.stack() {
             let (x, y, w, h) = win.outer();
-            let bar = if self.focus == Some(slot) {
-                display::TITLE_BAR
+            // The focused window: its title bar's colour and a bright frame.
+            let (bar, frame) = if self.focus == Some(slot) {
+                (display::TITLE_BAR, ui::FOCUS)
             } else {
-                IDLE_BAR
+                (IDLE_BAR, FRAME)
             };
-            s.fill(x * k, y * k, w * k, h * k, FRAME);
+            s.fill(x * k, y * k, w * k, h * k, frame);
             s.fill(x * k, y * k, w * k, TITLE * k, bar);
             let mut title = [0u8; 32];
             let n = title_text(&mut title, win.id, win.owner);
@@ -635,6 +1011,7 @@ impl Desk {
                 self.scale,
             );
         }
+        self.draw_shell(s);
         let (px, py) = self.ptr;
         s.fill(px * k, py * k, POINTER * k, POINTER * k, 0);
         s.fill(
@@ -647,6 +1024,21 @@ impl Desk {
         s.set_clip(None);
         Some(a)
     }
+}
+
+/// The launcher's height with `n` applications: its title and a list of 1 to 8 rows.
+fn launcher_h(n: usize) -> i64 {
+    HEADER + 6 + ui::ROW * (n as i64).clamp(1, LAUNCHER_ROWS)
+}
+
+/// The launcher's list inside the launcher.
+fn launcher_list(n: usize) -> Rect {
+    Rect::new(0, HEADER, LAUNCHER_W, launcher_h(n) - HEADER)
+}
+
+/// The agent area's `Close` button inside it.
+fn agent_close() -> Rect {
+    Rect::new(6, AGENT_BOX.1 - 18, 60, 14)
 }
 
 fn grab_slot(g: Grab) -> usize {
@@ -1084,8 +1476,258 @@ mod tests {
                 s.get(wa.x as usize * k + 1, wa.y as usize * k + 1),
                 IDLE_BAR
             );
-            assert_eq!(s.get(w - 1, h - 1), display::BACKGROUND);
+            assert_eq!(
+                s.get(w - 1, h - PANEL as usize * k - 1),
+                display::BACKGROUND
+            );
+            assert_eq!(s.get(w - 1, h - 1), ui::BG, "the panel");
         }
+    }
+
+    fn names(v: &[&[u8]]) -> Vec<Vec<u8>> {
+        v.iter().map(|n| n.to_vec()).collect()
+    }
+
+    /// A desk with the launcher's three applications and windows a (owner 1) and b (owner 2).
+    fn shell_desk() -> (Desk, usize, usize) {
+        let mut d = desk();
+        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]));
+        let a = d.create(1, 40, 20).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        events(&mut d, a);
+        events(&mut d, b);
+        (d, a, b)
+    }
+
+    #[test]
+    fn engagement_needs_user_input() {
+        let (mut d, a, b) = shell_desk();
+        assert!(!d.engaged(), "a new window took the focus by itself");
+        d.key(u32::from(b'x'), 0);
+        assert!(d.engaged());
+        let c = d.create(3, 40, 20).unwrap();
+        assert!(!d.engaged() && d.focus() == Some(c));
+        d.key(u32::from(b'\t'), ALT); // focus to a: no input yet
+        assert!(!d.engaged() && d.focus() == Some(a));
+        let wb = d.window(b).map(|w| (w.x, w.y)).unwrap();
+        d.pointer(-2000, -2000, 0);
+        d.pointer(wb.0 + BORDER + 2, wb.1 + TITLE + 2, 0);
+        assert!(!d.engaged(), "motion alone");
+        d.pointer(0, 0, 1);
+        assert!(d.engaged() && d.focus() == Some(b));
+        d.pointer(0, 0, 0);
+        d.key(u32::from(b'p'), ALT);
+        assert!(!d.engaged());
+        d.key(0x1B, 0);
+        assert!(!d.engaged() && d.focus() == Some(b));
+    }
+
+    #[test]
+    fn launcher_keys() {
+        let (mut d, a, b) = shell_desk();
+        d.key(u32::from(b' '), ALT);
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::Launcher), None));
+        assert_eq!(events(&mut d, b), [Event::Focus(false)]);
+        d.key(K_DOWN, 0);
+        d.key(K_DOWN, 0);
+        d.key(K_DOWN, 0);
+        d.key(u32::from(b'\n'), 0);
+        assert_eq!(d.take_launch().as_deref(), Some(&b"Pad"[..]));
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        assert_eq!(events(&mut d, b), [Event::Focus(true)]);
+        // Each opening starts at the first row; Esc and a second Alt+Space close it.
+        d.key(u32::from(b' '), ALT);
+        d.key(u32::from(b'\n'), 0);
+        assert_eq!(d.take_launch().as_deref(), Some(&b"Gone"[..]));
+        d.key(u32::from(b' '), ALT);
+        d.key(0x1B, 0);
+        d.key(u32::from(b' '), ALT);
+        d.key(u32::from(b' '), ALT);
+        assert_eq!(
+            (d.chrome(), d.focus(), d.take_launch()),
+            (None, Some(b), None)
+        );
+        assert!(events(&mut d, a).is_empty());
+        // The queue holds LAUNCH_MAX; one more is refused with a notice.
+        for _ in 0..=LAUNCH_MAX {
+            d.key(u32::from(b' '), ALT);
+            d.key(u32::from(b'\n'), 0);
+        }
+        assert_eq!(d.next_launch(), Some(&b"Gone"[..]));
+        assert_eq!(core::iter::from_fn(|| d.take_launch()).count(), LAUNCH_MAX);
+        assert_eq!(d.notice(), b"launches are waiting");
+        // No applications: Enter launches nothing.
+        d.set_apps(Vec::new());
+        d.key(u32::from(b' '), ALT);
+        d.key(u32::from(b'\n'), 0);
+        assert_eq!(d.take_launch(), None);
+        d.set_notice(&[b'x'; 100]);
+        assert_eq!(d.notice().len(), NOTICE_MAX);
+        d.set_apps(vec![b"x".to_vec(); 40]);
+        assert_eq!(d.apps().len(), APPS_MAX);
+    }
+
+    #[test]
+    fn panel_keys_agent_and_reverse_switching() {
+        let (mut d, a, b) = shell_desk();
+        d.key(u32::from(b'p'), ALT);
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::Panel(0)), None));
+        d.key(K_RIGHT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(1)));
+        d.key(u32::from(b'\n'), 0); // task 1: window a, the first created
+        assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
+        // From the first element, Left wraps to the agent's button: elements Apps, a, b, Agent.
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_LEFT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(3)));
+        d.key(u32::from(b'\t'), SHIFT);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(2)));
+        d.key(u32::from(b'\t'), 0);
+        d.key(u32::from(b' '), 0);
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
+        events(&mut d, a);
+        events(&mut d, b);
+        // The placeholder takes no key, and no key reaches a window.
+        for k in [u32::from(b'x'), K_DOWN, u32::from(b'v')] {
+            d.key(k, 0);
+        }
+        d.key(u32::from(b'v'), CTRL);
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
+        assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
+        d.key(0x1B, 0);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
+        // Alt+Tab with the panel focused leaves it for the bottom window.
+        d.key(u32::from(b'p'), ALT);
+        d.key(u32::from(b'\t'), ALT);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        // Alt+Shift+Tab goes the other way.
+        d.key(u32::from(b'\t'), ALT | SHIFT);
+        assert_eq!(d.focus(), Some(a));
+        d.key(u32::from(b'\t'), ALT | SHIFT);
+        assert_eq!(d.focus(), Some(b));
+        // The window to go back to closed meanwhile: the top window takes the focus.
+        d.key(u32::from(b'p'), ALT);
+        d.close(b);
+        d.key(0x1B, 0);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!(d.tasks(), [(a, 1)]);
+        // A focused task button whose window closes leaves the panel on `Agent`.
+        let c = d.create(3, 40, 20).unwrap();
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_RIGHT, 0);
+        d.key(K_RIGHT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(2)));
+        d.close(c);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(2)));
+        d.key(K_LEFT, 0);
+        d.close(a);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(1)));
+        d.key(0x1B, 0);
+        let a = d.create(1, 40, 20).unwrap();
+        // No window: Esc leaves the shell with nobody focused.
+        d.close(a);
+        d.key(u32::from(b'p'), ALT);
+        d.key(0x1B, 0);
+        assert_eq!((d.chrome(), d.focus()), (None, None));
+        d.key(u32::from(b'\t'), ALT | SHIFT);
+        assert_eq!(d.focus(), None);
+    }
+
+    #[test]
+    fn panel_and_popup_pointer() {
+        let (mut d, a, b) = shell_desk();
+        let y = 480 - PANEL / 2;
+        let to = |d: &mut Desk, x: i64, y: i64, buttons: u32| {
+            d.pointer(-2000, -2000, buttons);
+            d.pointer(x, y, buttons);
+        };
+        let click = |d: &mut Desk, x: i64, y: i64| {
+            to(d, x, y, 0);
+            d.pointer(0, 0, 1);
+            d.pointer(0, 0, 0);
+        };
+        click(&mut d, TASK_X + 10, y); // task a
+        assert_eq!(d.focus(), Some(a));
+        click(&mut d, TASK_X + TASK_W + 10, y); // task b
+        assert_eq!(d.focus(), Some(b));
+        click(&mut d, 10, y); // Apps
+        assert_eq!(d.chrome(), Some(Chrome::Launcher));
+        click(&mut d, 10, y); // Apps again closes it
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        click(&mut d, 10, y);
+        let (px, py, _, _) = d.popup().unwrap();
+        click(&mut d, px + 10, py + HEADER + 3 + ui::ROW + 2); // row 1
+        assert_eq!(d.take_launch().as_deref(), Some(&b"Notes"[..]));
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        click(&mut d, 640 - 10, y); // Agent
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
+        let (px, py, _, _) = d.popup().unwrap();
+        click(&mut d, px + 5, py + 5); // inside, not on Close
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
+        click(&mut d, px + 10, py + AGENT_BOX.1 - 10); // Close
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        // A press on a window outside an open launcher closes it and focuses the window.
+        click(&mut d, 10, y);
+        let (ax, ay) = d.window(a).map(|w| (w.x, w.y)).unwrap();
+        click(&mut d, ax + BORDER + 2, ay + TITLE + 2);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
+        // A window moved down stops with its title bar above the panel, and the pointer over
+        // the panel sends it nothing.
+        for _ in 0..80 {
+            d.key(K_DOWN, ALT);
+        }
+        let (ax, ay) = d.window(a).map(|w| (w.x, w.y)).unwrap();
+        assert_eq!(ay, 480 - PANEL - TITLE);
+        events(&mut d, a);
+        to(&mut d, ax + BORDER + 2, 480 - PANEL + 2, 0);
+        assert!(events(&mut d, a).is_empty());
+    }
+
+    #[test]
+    fn shell_composition() {
+        let (w, h) = (640, 480);
+        let mut px = vec![0; w * h];
+        let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+        let (mut d, a, b) = shell_desk();
+        d.compose(&mut s);
+        // The panel: its background, the focused task's bar, the Apps and Agent outlines.
+        assert_eq!(
+            s.get(TASK_X as usize + 3 * TASK_W as usize, 480 - 1),
+            ui::BG
+        );
+        let bar = (480 - PANEL + 1 + PANEL - 5 - 1) as usize;
+        let tb = TASK_X as usize + TASK_W as usize + 10;
+        assert_eq!(s.get(tb, bar + 1), ui::FOCUS, "b's task has the focus bar");
+        assert_ne!(s.get(TASK_X as usize + 10, bar + 1), ui::FOCUS);
+        assert_eq!(s.get(2, 480 - PANEL as usize + 1), ui::EDGE);
+        // The focused window's frame is bright, the other's is not.
+        let (wa, wb) = (d.window(a).unwrap(), d.window(b).unwrap());
+        let frame = |w: &Window| (w.x as usize + 1, (w.y + TITLE + 2) as usize);
+        let (fa, fb) = (frame(wa), frame(wb));
+        assert_eq!(s.get(fb.0, fb.1), ui::FOCUS);
+        assert_eq!(s.get(fa.0, fa.1), FRAME);
+        // With the launcher open, the panel's damage equals a full composition.
+        d.key(u32::from(b' '), ALT);
+        d.key(K_DOWN, 0);
+        d.set_notice(b"launch Gone failed: not installed");
+        d.compose(&mut s);
+        let (lx, ly, _, lh) = d.popup().unwrap();
+        assert_eq!(s.get(lx as usize + 1, (ly + lh - 1) as usize), ui::FOCUS);
+        let mut fresh = vec![0; w * h];
+        let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+        d.damage((0, 0, d.w, d.h));
+        d.compose(&mut f).unwrap();
+        assert_eq!(s.hash(), f.hash());
+        // Closing it redraws what was under it.
+        d.key(0x1B, 0);
+        d.compose(&mut s);
+        d.damage((0, 0, d.w, d.h));
+        d.compose(&mut f).unwrap();
+        assert_eq!(s.hash(), f.hash());
+        assert_eq!(
+            s.get(lx as usize + 1, (ly + lh - 1) as usize),
+            display::BACKGROUND
+        );
     }
 
     #[test]

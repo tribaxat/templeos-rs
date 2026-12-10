@@ -292,6 +292,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         }))
     };
     log_counts("start");
+    workspace::refresh_apps();
     let k = state();
     match load(k, 0, None, 0, [0; 4]) {
         Ok(p) => k.procs[0] = Some(p),
@@ -686,6 +687,10 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         WINDOW_CREATE => window::create(a[0], a[1], a[2]),
         WINDOW_DRAW => window::draw(a[0], a[1], a[2], a[3]),
         WINDOW_EVENT => window::event(a[0], a[1]),
+        CLIP_SET => window::clip_set(a[0], a[1]),
+        CLIP_GET => window::clip_get(a[0], a[1]),
+        SHELL_TAKE => window::shell_take(a[0], a[1]),
+        SHELL_NOTICE => window::shell_notice(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
     f.rax = r.unwrap_or_else(|e| e) as u64;

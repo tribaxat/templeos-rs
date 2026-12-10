@@ -158,7 +158,7 @@ pub fn close3(h: [u64; 3]) {
 }
 
 /// Runs `cmd` in a culprit that must exit 0, and collects its results.
-pub fn results(cmd: [u64; 4], out: &mut [i64; 24]) -> usize {
+pub fn results(cmd: [u64; 4], out: &mut [i64]) -> usize {
     let Some(h) = culprit(cmd) else { return 0 };
     let mut n = 0;
     let mut m = [0u64; 4];
