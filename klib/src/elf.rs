@@ -1,11 +1,11 @@
 //! Static position-independent ELF images of decision D15: ELF64 little-endian x86-64
 //! `ET_DYN`, no interpreter, no needed libraries, `R_X86_64_RELATIVE` relocations only.
-//! EXPERIMENTAL: the AD5 prototype runner (`kernel/src/ad5.rs`) and the fixed-base fixture loading
-//! of AD6 (`kernel/src/proc.rs`, until #40) are the users. AD7 owns the application loader; these
-//! rules are D15's, not a reviewed loader contract.
-//! Runtime metadata is read through the program headers only (`PT_DYNAMIC`); section headers
-//! are ignored. Every offset, size and address is checked before use, so a hostile image is
-//! rejected with a reason instead of reading or writing outside the file or the destination.
+//! The application loader of AD7 (#40, decision I62) admits an image with `check_app`; the
+//! experimental AD5 runner (`kernel/src/ad5.rs`) uses `check` and `load` without the ABI note.
+//! Runtime metadata is read through the program headers only (`PT_DYNAMIC`, `PT_NOTE`);
+//! section headers are ignored. Every offset, size and address is checked before use, so a
+//! hostile image is rejected with a reason instead of reading or writing outside the file or
+//! the destination. Every rule is checked by `check`; `load` only lays out a checked image.
 
 /// Largest image `check` accepts, in bytes of memory.
 pub const MAX_SIZE: u64 = 16 << 20;
@@ -16,15 +16,21 @@ const MAX_PHDRS: u64 = 16;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
+const PT_NOTE: u32 = 4;
 const PT_TLS: u32 = 7;
+const PT_GNU_STACK: u32 = 0x6474_E551;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
+const PF_R: u32 = 4;
 const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
 const DT_RELAENT: u64 = 9;
 const DT_FLAGS: u64 = 30;
 const DF_TEXTREL: u64 = 4;
 const R_X86_64_RELATIVE: u64 = 8;
+/// The ABI note: name `TempleOS`, this type, and a 4-byte version as its descriptor.
+const NOTE_NAME: &[u8] = b"TempleOS\0";
+const NT_ABI: u64 = 1;
 
 /// What a loader must reserve for an image.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +39,8 @@ pub struct Image {
     pub size: usize,
     /// Offset of the entry point from the load address.
     pub entry: usize,
+    /// The version its ABI note names, if it has one.
+    pub abi: Option<u32>,
 }
 
 type R<T> = Result<T, &'static str>;
@@ -62,6 +70,33 @@ struct Parsed {
     rela: (u64, u64),
 }
 
+/// The ABI note among the notes at `off..off + len` of `f`, which lies inside the file, or
+/// `abi` when there is none. Other notes are skipped.
+fn abi_note(f: &[u8], off: u64, len: u64, abi: Option<u32>) -> R<Option<u32>> {
+    let (mut o, mut abi) = (0, abi);
+    while o < len {
+        if len - o < 12 {
+            return Err("malformed note");
+        }
+        let at = off + o;
+        let (name, desc, ty) = (num(f, at, 4)?, num(f, at + 4, 4)?, num(f, at + 8, 4)?);
+        // Both sizes are below 2^32, so this cannot overflow.
+        let size = 12 + name.next_multiple_of(4) + desc.next_multiple_of(4);
+        if size > len - o {
+            return Err("malformed note");
+        }
+        let n = name as usize; // at most the note's length, which lies in the file
+        if ty == NT_ABI && f.get(at as usize + 12..at as usize + 12 + n) == Some(NOTE_NAME) {
+            if desc != 4 || abi.is_some() {
+                return Err("malformed or repeated ABI note");
+            }
+            abi = Some(num(f, at + 12 + name.next_multiple_of(4), 4)? as u32);
+        }
+        o += size;
+    }
+    Ok(abi)
+}
+
 fn parse(f: &[u8]) -> R<Parsed> {
     if f.get(..4) != Some(b"\x7fELF".as_slice()) || f.len() < 64 {
         return Err("not an ELF file");
@@ -78,7 +113,9 @@ fn parse(f: &[u8]) -> R<Parsed> {
         return Err("bad program header table");
     }
     let mut loads: [Option<Phdr>; MAX_PHDRS as usize] = Default::default();
-    let (mut size, mut entry_ok, mut dynamic) = (0, false, None);
+    let (mut size, mut entry_ok, mut dynamic, mut abi) = (0, false, None, None);
+    // The write and execute flags of the last `PT_LOAD`.
+    let mut access = None;
     for i in 0..phnum {
         let o = phoff
             .checked_add(56 * i)
@@ -102,8 +139,10 @@ fn parse(f: &[u8]) -> R<Parsed> {
         match p.ty {
             PT_INTERP => return Err("PT_INTERP present"),
             PT_TLS => return Err("PT_TLS present"),
+            PT_GNU_STACK if p.flags & PF_X != 0 => return Err("executable stack requested"),
             PT_DYNAMIC if dynamic.is_some() => return Err("two PT_DYNAMIC"),
             PT_DYNAMIC => dynamic = Some((p.off, p.filesz)),
+            PT_NOTE => abi = abi_note(f, p.off, p.filesz, abi)?,
             PT_LOAD => {
                 let end = p.vaddr.checked_add(p.memsz).ok_or("image too large")?;
                 if p.filesz > p.memsz || end > MAX_SIZE {
@@ -113,10 +152,21 @@ fn parse(f: &[u8]) -> R<Parsed> {
                 if align > ALIGN || (align > 1 && !align.is_power_of_two()) {
                     return Err("segment alignment over 4096 or not a power of two");
                 }
+                if p.flags & PF_R == 0 {
+                    return Err("segment without read access");
+                }
+                if p.flags & (PF_W | PF_X) == PF_W | PF_X {
+                    return Err("writable and executable segment");
+                }
                 if p.vaddr < size {
                     return Err("PT_LOAD segments overlap or are out of order");
                 }
-                size = end;
+                // Each page is mapped with one access, so segments that differ share none.
+                let a = p.flags & (PF_W | PF_X);
+                if size.next_multiple_of(ALIGN) > p.vaddr && access.is_some_and(|b| b != a) {
+                    return Err("segments of different access share a page");
+                }
+                (size, access) = (end, Some(a));
                 // Not in the zero-filled tail, which holds no code.
                 entry_ok |= p.flags & PF_X != 0 && p.vaddr <= entry && entry < p.vaddr + p.filesz;
                 loads[i as usize] = Some(p);
@@ -170,10 +220,28 @@ fn parse(f: &[u8]) -> R<Parsed> {
         }
         _ => return Err("DT_RELA, DT_RELASZ and DT_RELAENT 24 are required together"),
     };
+    for i in 0..rela.1 {
+        let e = rela.0 + 24 * i;
+        if num(f, e + 8, 8)? != R_X86_64_RELATIVE {
+            return Err("relocation other than R_X86_64_RELATIVE");
+        }
+        // The eight bytes it writes lie in one PT_LOAD.
+        let at = num(f, e, 8)?;
+        let inside = |s: &&Phdr| {
+            s.vaddr <= at
+                && at
+                    .checked_add(8)
+                    .is_some_and(|end| end <= s.vaddr + s.memsz)
+        };
+        if !loads.iter().flatten().any(|s| inside(&s)) {
+            return Err("relocation outside the image's segments");
+        }
+    }
     Ok(Parsed {
         image: Image {
             size: size as usize,
             entry: entry as usize,
+            abi,
         },
         loads,
         rela,
@@ -183,6 +251,17 @@ fn parse(f: &[u8]) -> R<Parsed> {
 /// Checks `f` against the rules above and says how much memory it needs.
 pub fn check(f: &[u8]) -> R<Image> {
     Ok(parse(f)?.image)
+}
+
+/// `check` for an application of the modern profile, whose ABI note must name the version of
+/// `sys` (I62).
+pub fn check_app(f: &[u8]) -> R<Image> {
+    let image = check(f)?;
+    match image.abi {
+        Some(crate::sys::VERSION) => Ok(image),
+        Some(_) => Err("unsupported ABI version"),
+        None => Err("no ABI note"),
+    }
 }
 
 /// The `PT_LOAD` segments of a checked image as (address, memory size, executable, writable),
@@ -211,17 +290,9 @@ pub fn load(f: &[u8], dest: &mut [u8], base: u64) -> R<usize> {
     let (table, count) = p.rela;
     for i in 0..count {
         let e = table + 24 * i;
-        let (at, info, addend) = (num(f, e, 8)?, num(f, e + 8, 8)?, num(f, e + 16, 8)?);
-        if info != R_X86_64_RELATIVE {
-            return Err("relocation other than R_X86_64_RELATIVE");
-        }
-        let at = usize::try_from(at).map_err(|_| "relocation outside the image")?;
-        let slot = at
-            .checked_add(8)
-            .filter(|&end| end <= p.image.size)
-            .map(|end| &mut dest[at..end])
-            .ok_or("relocation outside the image")?;
-        slot.copy_from_slice(&base.wrapping_add(addend).to_le_bytes());
+        // `parse` checked the entry and that its target lies in a segment, so in `dest`.
+        let (at, addend) = (num(f, e, 8)? as usize, num(f, e + 16, 8)?);
+        dest[at..at + 8].copy_from_slice(&base.wrapping_add(addend).to_le_bytes());
     }
     Ok(count as usize)
 }
@@ -232,19 +303,32 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
-    const DYN: usize = 176;
-    const RELA: usize = 240;
-    const SLOT: usize = 264;
-    const ENTRY: usize = 272;
-    const LEN: usize = 280;
+    const DYN: usize = 232;
+    const RELA: usize = 296;
+    const NOTE: usize = 320;
+    const SLOT: usize = 352;
+    const ENTRY: usize = 360;
+    const LEN: usize = 368;
     const BSS: usize = 32;
+    /// Where each program header starts: `PT_LOAD`, `PT_DYNAMIC`, `PT_NOTE`.
+    const PH: [usize; 3] = [64, 120, 176];
 
     fn put(f: &mut [u8], o: usize, v: u64, n: usize) {
         f[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]);
     }
 
-    /// One RWX `PT_LOAD` over the whole file plus `BSS` bytes, a `PT_DYNAMIC` and one relocation
-    /// that puts base + 0x40 at `SLOT`.
+    fn ph(f: &mut [u8], o: usize, ty: u64, flags: u64, off: u64, sz: u64, mem: u64) {
+        put(f, o, ty, 4);
+        put(f, o + 4, flags, 4);
+        put(f, o + 8, off, 8);
+        put(f, o + 16, off, 8);
+        put(f, o + 32, sz, 8);
+        put(f, o + 40, mem, 8);
+        put(f, o + 48, 4096, 8);
+    }
+
+    /// One read-and-execute `PT_LOAD` over the whole file plus `BSS` bytes, a `PT_DYNAMIC`
+    /// with one relocation that puts base + 0x40 at `SLOT`, and a `PT_NOTE` naming ABI 1.
     fn good() -> Vec<u8> {
         let mut f = std::vec![0u8; LEN];
         f[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\x00");
@@ -254,18 +338,10 @@ mod tests {
         put(&mut f, 32, 64, 8);
         put(&mut f, 52, 64, 2);
         put(&mut f, 54, 56, 2);
-        put(&mut f, 56, 2, 2);
-        let ph = |f: &mut [u8], o, ty, flags, off, sz, mem| {
-            put(f, o, ty, 4);
-            put(f, o + 4, flags, 4);
-            put(f, o + 8, off, 8);
-            put(f, o + 16, off, 8);
-            put(f, o + 32, sz, 8);
-            put(f, o + 40, mem, 8);
-            put(f, o + 48, 4096, 8);
-        };
-        ph(&mut f, 64, 1, 7, 0, LEN as u64, (LEN + BSS) as u64);
-        ph(&mut f, 120, 2, 6, DYN as u64, 64, 64);
+        put(&mut f, 56, 3, 2);
+        ph(&mut f, PH[0], 1, 5, 0, LEN as u64, (LEN + BSS) as u64);
+        ph(&mut f, PH[1], 2, 6, DYN as u64, 64, 64);
+        ph(&mut f, PH[2], 4, 4, NOTE as u64, 28, 28);
         for (i, (tag, val)) in [(7, RELA as u64), (8, 24), (9, 24), (0, 0)]
             .into_iter()
             .enumerate()
@@ -276,6 +352,11 @@ mod tests {
         put(&mut f, RELA, SLOT as u64, 8);
         put(&mut f, RELA + 8, 8, 8);
         put(&mut f, RELA + 16, 0x40, 8);
+        for (i, v) in [9, 4, 1].into_iter().enumerate() {
+            put(&mut f, NOTE + 4 * i, v, 4);
+        }
+        f[NOTE + 12..NOTE + 21].copy_from_slice(NOTE_NAME);
+        put(&mut f, NOTE + 24, 1, 4);
         f[ENTRY] = 0xC3;
         f
     }
@@ -290,19 +371,19 @@ mod tests {
     #[test]
     fn loads_and_relocates() {
         let f = good();
-        assert_eq!(
-            check(&f),
-            Ok(Image {
-                size: LEN + BSS,
-                entry: ENTRY
-            })
-        );
+        let want = Image {
+            size: LEN + BSS,
+            entry: ENTRY,
+            abi: Some(1),
+        };
+        assert_eq!(check(&f), Ok(want));
+        assert!(check_app(&f).is_ok());
         let d = try_load(&f).unwrap();
         assert_eq!(&d[SLOT..SLOT + 8], &0x10_0040u64.to_le_bytes());
         assert_eq!(d[ENTRY], 0xC3);
         assert!(d[LEN..].iter().all(|&b| b == 0));
         let segs: Vec<_> = segments(&f).unwrap().collect();
-        assert_eq!(segs, [(0, (LEN + BSS) as u64, true, true)]);
+        assert_eq!(segs, [(0, (LEN + BSS) as u64, true, false)]);
         let mut small = std::vec![0u8; LEN];
         assert!(load(&f, &mut small, 0x10_0000).is_err());
         let mut dest = std::vec![0u8; LEN + BSS];
@@ -312,7 +393,7 @@ mod tests {
     #[test]
     fn rejects_with_reason() {
         type Edit = fn(&mut Vec<u8>);
-        let cases: [(Edit, &str); 5] = [
+        let cases: [(Edit, &str); 20] = [
             (|f| put(f, 56, 17, 2), "bad program header table"),
             (|f| f.copy_within(120..176, 64), "two PT_DYNAMIC"),
             (
@@ -324,21 +405,109 @@ mod tests {
                 "DT_RELA, DT_RELASZ and DT_RELAENT 24 are required together",
             ),
             (
-                |f| put(f, 64 + 48, 24, 8),
+                |f| put(f, PH[0] + 48, 24, 8),
                 "segment alignment over 4096 or not a power of two",
             ),
+            (
+                |f| put(f, PH[0] + 4, 7, 4),
+                "writable and executable segment",
+            ),
+            (|f| put(f, PH[0] + 4, 1, 4), "segment without read access"),
+            (|f| put(f, PH[0] + 4, 0, 4), "segment without read access"),
+            (
+                |f| put(f, PH[0] + 4, 6, 4),
+                "entry not in an executable PT_LOAD",
+            ),
+            // A second segment, read and write, on the first one's last page.
+            (
+                |f| ph(f, PH[1], 1, 6, DYN as u64, 64, 64),
+                "PT_LOAD segments overlap or are out of order",
+            ),
+            (
+                |f| {
+                    ph(f, PH[1], 1, 6, DYN as u64, 64, 64);
+                    put(f, PH[1] + 16, (LEN + BSS) as u64, 8);
+                },
+                "segments of different access share a page",
+            ),
+            (
+                |f| ph(f, PH[1], PT_GNU_STACK as u64, 7, 0, 0, 0),
+                "executable stack requested",
+            ),
+            (
+                |f| put(f, RELA + 8, 1, 8),
+                "relocation other than R_X86_64_RELATIVE",
+            ),
+            (
+                |f| put(f, RELA, (LEN + BSS - 4) as u64, 8),
+                "relocation outside the image's segments",
+            ),
+            (
+                |f| put(f, RELA, u64::MAX - 3, 8),
+                "relocation outside the image's segments",
+            ),
+            (|f| put(f, PH[2] + 32, 11, 8), "malformed note"),
+            (|f| put(f, NOTE, 0xFFFF_FFFF, 4), "malformed note"),
+            (|f| put(f, NOTE + 4, 8, 4), "malformed note"),
+            (|f| put(f, PH[2] + 32, 13, 8), "malformed note"),
+            (|f| put(f, NOTE + 4, 0, 4), "malformed or repeated ABI note"),
         ];
         for (edit, want) in cases {
             let mut f = good();
             edit(&mut f);
-            assert_eq!(check(&f), Err(want));
+            assert_eq!(check(&f), Err(want), "{want}");
         }
+    }
+
+    /// A segment of the same access may share the previous one's last page.
+    #[test]
+    fn same_access_shares_a_page() {
+        let mut f = good();
+        ph(&mut f, PH[1], 1, 5, DYN as u64, 64, 64);
+        put(&mut f, PH[1] + 16, (LEN + BSS) as u64, 8);
+        let segs: Vec<_> = segments(&f).unwrap().collect();
+        assert_eq!(segs[1], ((LEN + BSS) as u64, 64, true, false));
+    }
+
+    #[test]
+    fn abi_versions() {
+        let version = |v: Option<u32>| {
+            let mut f = good();
+            match v {
+                Some(v) => put(&mut f, NOTE + 24, v as u64, 4),
+                None => put(&mut f, PH[2], 0, 4), // PT_NULL
+            }
+            check_app(&f).map(|i| i.abi)
+        };
+        assert_eq!(version(Some(1)), Ok(Some(1)));
+        for v in [0, 2, u32::MAX] {
+            assert_eq!(version(Some(v)), Err("unsupported ABI version"));
+        }
+        assert_eq!(version(None), Err("no ABI note"));
+        // Another owner's note of the same type is skipped.
+        let mut f = good();
+        f[NOTE + 12] = b't';
+        assert_eq!(check(&f).map(|i| i.abi), Ok(None));
+        // A second ABI note, in a second PT_NOTE over the same bytes.
+        let mut f = good();
+        f.copy_within(PH[2]..PH[2] + 56, PH[1]);
+        assert_eq!(check(&f), Err("malformed or repeated ABI note"));
+        // The ABI note after another owner's note in the same segment, past the last PT_LOAD.
+        let mut f = good();
+        let note = f[NOTE..NOTE + 28].to_vec();
+        f.extend_from_slice(&note);
+        f.extend_from_slice(&note);
+        f[LEN + 12] = b'G';
+        put(&mut f, LEN + 52, 1, 4);
+        put(&mut f, PH[2] + 8, LEN as u64, 8);
+        put(&mut f, PH[2] + 32, 56, 8);
+        assert_eq!(check_app(&f).map(|i| i.abi), Ok(Some(1)));
     }
 
     #[test]
     fn rejects_bad_images() {
         type Edit = fn(&mut Vec<u8>);
-        let cases: [(&str, Edit); 23] = [
+        let cases: [(&str, Edit); 22] = [
             ("magic", |f| f[0] = 0),
             ("class 32", |f| f[4] = 1),
             ("big-endian", |f| f[5] = 2),
@@ -347,22 +516,19 @@ mod tests {
             ("phentsize", |f| put(f, 54, 32, 2)),
             ("phnum 0", |f| put(f, 56, 0, 2)),
             ("phoff outside", |f| put(f, 32, LEN as u64, 8)),
-            ("segment outside", |f| put(f, 64 + 32, LEN as u64 + 1, 8)),
-            ("filesz over memsz", |f| put(f, 64 + 40, 8, 8)),
-            ("too large", |f| put(f, 64 + 40, MAX_SIZE + 1, 8)),
-            ("PT_INTERP", |f| put(f, 120, 3, 4)),
-            ("PT_TLS", |f| put(f, 120, 7, 4)),
+            ("phoff wraps", |f| put(f, 32, u64::MAX - 8, 8)),
+            ("segment outside", |f| put(f, PH[0] + 32, LEN as u64 + 1, 8)),
+            ("offset wraps", |f| put(f, PH[0] + 8, u64::MAX, 8)),
+            ("filesz over memsz", |f| put(f, PH[0] + 40, 8, 8)),
+            ("too large", |f| put(f, PH[0] + 40, MAX_SIZE + 1, 8)),
+            ("vaddr wraps", |f| put(f, PH[0] + 16, u64::MAX - 8, 8)),
+            ("PT_INTERP", |f| put(f, PH[1], 3, 4)),
+            ("PT_TLS", |f| put(f, PH[1], 7, 4)),
             ("entry outside", |f| put(f, 24, (LEN + BSS) as u64, 8)),
             ("entry in zero fill", |f| put(f, 24, LEN as u64, 8)),
-            ("overlapping PT_LOAD", |f| put(f, 120, 1, 4)),
             ("DT_INIT", |f| put(f, DYN, 12, 8)),
-            ("not executable", |f| put(f, 64 + 4, 6, 4)),
             ("DT_NEEDED", |f| put(f, DYN, 1, 8)),
             ("DT_REL", |f| put(f, DYN, 17, 8)),
-            ("R_X86_64_64", |f| put(f, RELA + 8, 1, 8)),
-            ("relocation outside", |f| {
-                put(f, RELA, (LEN + BSS - 4) as u64, 8)
-            }),
             ("RELAENT 16", |f| put(f, DYN + 40, 16, 8)),
         ];
         for (name, edit) in cases {
@@ -376,8 +542,27 @@ mod tests {
         assert!(try_load(&f).is_err(), "DF_TEXTREL accepted");
     }
 
-    /// Every truncation is rejected; every byte changed to a few values gives an error or a
-    /// load, never a panic.
+    /// What every image `check` accepts holds, whatever its bytes: segments in order, apart,
+    /// each readable and never writable and executable, and inside `size`; the entry in one.
+    fn holds(f: &[u8]) {
+        let Ok(img) = check(f) else { return };
+        let segs: Vec<_> = segments(f).unwrap().collect();
+        let mut end = 0;
+        for &(va, mem, x, w) in &segs {
+            assert!(va >= end && !(x && w), "{segs:?}");
+            end = va + mem;
+        }
+        assert!(end as usize == img.size && img.size as u64 <= MAX_SIZE);
+        let entry = img.entry as u64;
+        assert!(
+            segs.iter()
+                .any(|&(va, mem, x, _)| x && va <= entry && entry < va + mem)
+        );
+        try_load(f).unwrap();
+    }
+
+    /// Every truncation is rejected; every bit of the file flipped, and every byte changed to
+    /// a few values, gives an error or an image that keeps the rules, never a panic.
     #[test]
     fn mutations_never_panic() {
         let f = good();
@@ -385,10 +570,15 @@ mod tests {
             assert!(try_load(&f[..n]).is_err(), "{n} bytes accepted");
         }
         for i in 0..f.len() {
+            for bit in 0..8 {
+                let mut g = f.clone();
+                g[i] ^= 1 << bit;
+                holds(&g);
+            }
             for v in [0, 1, 0x7F, 0xFF] {
                 let mut g = f.clone();
                 g[i] = v;
-                let _ = try_load(&g);
+                holds(&g);
             }
         }
     }
