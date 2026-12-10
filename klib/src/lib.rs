@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 pub mod acpi;
 pub mod ahci;
+pub mod app;
 pub mod blk;
 pub mod chan;
 pub mod compress;

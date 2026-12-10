@@ -563,6 +563,24 @@ pub unsafe fn file_read(
     }
 }
 
+/// The file of exactly this name, for the modern file service (AD7): unlike [`file_read`], no
+/// name with or without `.Z`, no directory above and no expansion. Returns the allocation with
+/// a zero behind it, or null when there is no such file, with its size and attributes.
+pub unsafe fn file_read_exact(cx: &Ctx, filename: &[u8]) -> Result<(*mut u8, i64, i64), Throw> {
+    // SAFETY: see the parent module.
+    unsafe {
+        let absname = file_name_abs_vec(cx, filename, 0)?;
+        let dirc = dir_context_new(cx, &absname, false, false, false)?;
+        let (mut size, mut attr) = (0, 0);
+        let res = with_dir(cx, dirc, |dirc, _, mask| {
+            let dv = (*dirc).dv;
+            let p = red_sea_file_read(cx, dv, &cx.cur_dir(), mask, &mut size, &mut attr)?;
+            Ok(Ptr(p))
+        })?;
+        Ok((res.0, size, attr))
+    }
+}
+
 /// `FileWrite` (DskFile.HC:79): writes a whole file, compressed when its name ends in
 /// `.Z`, and makes the directories of its path. A date of 0 is now. Returns the first
 /// block, -1 for an empty file, 0 on failure.
