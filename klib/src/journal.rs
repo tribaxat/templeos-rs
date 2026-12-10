@@ -128,7 +128,6 @@ impl Journal {
         if le64(&h, 8) != start
             || le64(&h, 16) != len
             || (le64(&h, 40), le64(&h, 48)) != home
-            || le64(&h, 56) != id
             || h[36..40].iter().chain(&h[64..508]).any(|&b| b != 0)
             || n == 0
             || n > capacity(len) as u64
@@ -153,6 +152,12 @@ impl Journal {
         }
         if descs[n * 8..].iter().any(|&b| b != 0) {
             return Err(Error::Corrupt("descriptor"));
+        }
+        // The header carries the id from before the transaction. A transaction that formats
+        // the drive carries the new id in its boot block, which may already be home.
+        let formats = j.pending.get(&home.0).is_some_and(|b| le64(b, 40) == id);
+        if le64(&h, 56) != id && !formats {
+            return Err(Error::Corrupt("header"));
         }
         j.apply(&mut io)?;
         Ok((j, n))
@@ -199,7 +204,8 @@ impl Journal {
             return Err(Error::Failed);
         }
         let r = self.commit_now(io);
-        self.failed = matches!(r, Err(Error::Io(_)));
+        // Any failure: once the header may be durable, no other payload may go under it.
+        self.failed = r.is_err();
         r
     }
 
@@ -378,6 +384,13 @@ mod tests {
         }
     }
 
+    /// As the kernel opens it: with the id the disk's boot block holds now, which a cut in
+    /// the middle of the test transaction's home writes has already replaced (review R1).
+    fn open_as_mounted(d: &mut Disk) -> Result<(Journal, usize), Error<()>> {
+        let id = le64(&d.durable, HOME.0 as usize * BLK + 40);
+        Journal::open(START, DISK - START, HOME, id, |r| d.io(r))
+    }
+
     fn open(d: &mut Disk) -> Result<(Journal, usize), Error<()>> {
         Journal::open(START, DISK - START, HOME, ID, |r| d.io(r))
     }
@@ -394,6 +407,8 @@ mod tests {
         for l in HOME.0..HOME.1 {
             d.durable[l as usize * BLK..][..BLK].fill(l as u8);
         }
+        // The drive's id, as a RedSea boot block holds it; the test transaction replaces it.
+        d.durable[HOME.0 as usize * BLK + 40..][..8].copy_from_slice(&ID.to_le_bytes());
         d
     }
 
@@ -507,7 +522,7 @@ mod tests {
             for pre in d.after_crash() {
                 cases += 1;
                 let mut c = pre.clone();
-                let (_, n) = open(&mut c).unwrap();
+                let (_, n) = open_as_mounted(&mut c).unwrap();
                 let home = c.home().to_vec();
                 if k < commit_flush {
                     assert_eq!(home, old_home, "crash at {k}");
@@ -522,10 +537,10 @@ mod tests {
                     for r in 0..c.reqs {
                         let mut g = pre.clone();
                         g.crash_after = r;
-                        assert!(open(&mut g).is_err());
+                        assert!(open_as_mounted(&mut g).is_err());
                         for mut g2 in g.after_crash() {
                             cases += 1;
-                            open(&mut g2).unwrap();
+                            open_as_mounted(&mut g2).unwrap();
                             assert_eq!(g2.home(), new_home, "crash at {k}, recovery at {r}");
                         }
                     }

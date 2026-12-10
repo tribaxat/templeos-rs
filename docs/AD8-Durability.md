@@ -54,7 +54,7 @@ The header of a committed transaction:
 | 36 to 39 | | Zero |
 | 40 | 8 | First block of the drive's window (`home.0`) |
 | 48 | 8 | Block past the drive's window (`home.1`) |
-| 56 | 8 | The volume's id: RedSea's `unique_id` (`CRedSeaBoot`, `Kernel/KernelA.HH:2335`), bytes 40 to 47 of the drive's first block. A transaction that rewrites that block, a format, sets the id the following headers carry once it is home |
+| 56 | 8 | The volume's id: RedSea's `unique_id` (`CRedSeaBoot`, `Kernel/KernelA.HH:2335`), bytes 40 to 47 of the drive's first block. A transaction that rewrites that block, a format, sets the id the following headers carry once it is home. Its own header carries the old id; recovery also accepts the new id its payload's boot block holds, because a cut can leave that block home already |
 | 64 to 507 | | Zero |
 | 508 | 4 | CRC-32 of bytes 0 to 507 |
 
@@ -71,7 +71,7 @@ A transaction holds at most `capacity(len)` data blocks, the largest `n` with `n
 
 Step 4 matters: a valid header always means "not yet fully at home", so the next transaction's step 1, which overwrites the journal's data, can never meet a header that still names it. Four flushes per operation is the cost; operations are serialized, so there is no group commit.
 
-A device error anywhere in a commit leaves its outcome unknown: the header may already be durable. The journal then refuses every further `write` and `commit` with `Failed`, because a new payload written under a valid header could be torn by the next cut. Only a new `Journal::open`, at the next mount, replays or discards that commit.
+A failure anywhere in a commit, a device error or no memory, leaves its outcome unknown: the header may already be durable. The journal then refuses every further `write` and `commit` with `Failed`, because a new payload written under a valid header could be torn by the next cut. Only a new `Journal::open`, at the next mount, replays or discards that commit.
 
 ## Recovery
 
@@ -121,4 +121,4 @@ A transaction larger than its capacity is committed in parts as the blocks arriv
 | `format_moves_id` | After a committed format with a new `unique_id`, a later transaction cut after its commit point replays under the new id |
 | `header_bound_to_volume` | A committed header opened with another window or volume id is `Corrupt("header")`, nothing written |
 
-`crash_points` uses a simulated disk on which writes stay volatile until a flush. A transaction of 73 blocks in three home runs (two descriptor blocks) is cut off before each of its requests in turn. For each cut, every subset of the unflushed writes is applied, and the last of each subset is also torn halfway into its first block, after its first block and before its last block. Recovery then runs on each resulting disk. A cut before the commit flush was submitted must leave the old state, a cut after it completed the new state, and a cut with only the header unflushed either. For every resulting disk whose recovery replays, the recovery itself is cut off before each of its requests, with the same subsets and tears, and the next recovery must give the new state. Removing the flush after the journal data, or the one before the header is cleared, makes this test fail.
+`crash_points` uses a simulated disk on which writes stay volatile until a flush. A transaction of 73 blocks in three home runs (two descriptor blocks) is cut off before each of its requests in turn. For each cut, every subset of the unflushed writes is applied, and the last of each subset is also torn halfway into its first block, after its first block and before its last block. Recovery then runs on each resulting disk. Each disk is opened with the id its boot block holds at that point, as the kernel does; the transaction replaces the boot block, so cuts during its home writes leave the new id. A cut before the commit flush was submitted must leave the old state, a cut after it completed the new state, and a cut with only the header unflushed either. For every resulting disk whose recovery replays, the recovery itself is cut off before each of its requests, with the same subsets and tears, and the next recovery must give the new state. Removing the flush after the journal data, or the one before the header is cleared, makes this test fail.
