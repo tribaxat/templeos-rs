@@ -59,6 +59,8 @@ EXPECT = [
     ('args one two >out.txt', []),
     ('args three >>out.txt', []),
     ('cat <out.txt', [('out', '[one][two]'), ('out', '[three]')]),
+    ('x:y >out.txt', [('err', 'shell: x:y: command not found')]),
+    ('cat <out.txt', [('out', '[one][two]'), ('out', '[three]')]),
     ('warn oops 2>err.txt', []),
     ('cat <err.txt', [('out', '[oops]')]),
     ('warn both >o2.txt 2>&1', []),
@@ -80,6 +82,7 @@ EXPECT = [
     ('big', [('err', 'shell: big: out of resources')]),
     ('args $?', [('out', '[126]')]),
     ('cd /w | args', [('err', 'shell: built-in in a pipeline (stage 1): cd')]),
+    ('launch spin', [('out', 'launched 0')]),
     ('cat', [('out', 'typed')]),
     ('spin', [('out', 'spinning')]),
     ('args $?', [('out', '[130]')]),
@@ -148,7 +151,8 @@ def judge(log):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'proc 1: ad9 setup ok',
+    fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'proc 1: ad9 setup ok', 'proc 1: ad9 calls ok',
+                                             'ends: cancelling what it launched',
                                              'proc 1: shell exit 0', 'modern: every process has ended')
              if not any(need in l for l in lines)]
     steps, sent = transcript(log)

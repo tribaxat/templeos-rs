@@ -6,7 +6,9 @@
 //! - `cat`: copies standard input to standard output;
 //! - `status N`: exits with N;
 //! - `spin`: writes `spinning` and loops until it is cancelled;
-//! - `fault`: writes to address 0.
+//! - `fault`: writes to address 0;
+//! - `launch NAME`: starts the installed application NAME and exits 0 at once, leaving it
+//!   running; the kernel ends it with its launcher.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -60,6 +62,12 @@ fn main() -> u32 {
             stdout(b"spinning\n");
             #[allow(clippy::empty_loop)]
             loop {}
+        }
+        b"launch" => {
+            let name = args().nth(1).unwrap_or(b"spin");
+            let req = [&1u32.to_le_bytes()[..], name, b"\0/\0"].concat();
+            let mut out = [0u64; 4];
+            stdout(alloc::format!("launched {}\n", launch(&req, 0, &mut out)).as_bytes());
         }
         b"fault" => {
             // SAFETY: none; the write faults on purpose, and the kernel ends the process.

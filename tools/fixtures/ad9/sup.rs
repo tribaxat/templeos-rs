@@ -19,8 +19,8 @@ use tos::*;
 const SHELL: u64 = 1;
 const TOOL: u64 = 2;
 const BIG: u64 = 3;
-const COMMANDS: [&[u8]; 7] = [
-    b"args", b"warn", b"env", b"cat", b"status", b"spin", b"fault",
+const COMMANDS: [&[u8]; 8] = [
+    b"args", b"warn", b"env", b"cat", b"status", b"spin", b"fault", b"launch",
 ];
 
 /// What the session does after sending a line.
@@ -56,6 +56,8 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"args one two >out.txt", Nothing),
     (b"args three >>out.txt", Nothing),
     (b"cat <out.txt", Nothing),
+    (b"x:y >out.txt", Nothing),
+    (b"cat <out.txt", Nothing),
     (b"warn oops 2>err.txt", Nothing),
     (b"cat <err.txt", Nothing),
     (b"warn both >o2.txt 2>&1", Nothing),
@@ -77,6 +79,7 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"big", Nothing),
     (b"args $?", Nothing),
     (b"cd /w | args", Nothing),
+    (b"launch spin", Nothing),
     (b"cat", Type),
     (b"spin", Cancel),
     (b"args $?", Nothing),
@@ -182,6 +185,68 @@ impl Shell {
     }
 }
 
+/// User memory nothing maps.
+const UNMAPPED: u64 = 0x0000_0090_0000_0000;
+
+/// An `app_launch` request for `name` alone, in `/`.
+fn req(name: &[u8]) -> Vec<u8> {
+    [&1u32.to_le_bytes()[..], name, b"\0/\0"].concat()
+}
+
+/// The refusals of calls 22 to 24, logged as `ad9 calls ok` or the first that differs. No
+/// call gives a process handle without the wait right, so that case of `handle_wait` has no
+/// test.
+fn calls() {
+    let mut out = [0u64; 4];
+    let o = out.as_mut_ptr() as u64;
+    let mut buf = [0u8; 64];
+    let r = req(b"args");
+    let file = open(b"w/a.txt", OPEN_READ).unwrap_or(0);
+    let got = [
+        sc(22, UNMAPPED, 8, o, 0),
+        launch(&req(b"../x"), 0, &mut out),
+        launch(&req(b"a/b"), 0, &mut out),
+        launch(&req(b"nope"), 0, &mut out),
+        launch(&r, 3, &mut out),
+        sc(22, r.as_ptr() as u64, r.len() as u64, UNMAPPED, 0),
+        launch(&[0, 0, 0, 0, b'/', 0], 0, &mut out),
+        dir_list(b"", &mut buf[..1]),
+        dir_list(b"nope", &mut buf),
+        dir_list(b".x", &mut buf),
+        sc(23, 0, 0, UNMAPPED, 4096),
+        sc(24, o, 0, 0, 0),
+        sc(24, o, 9, 0, 0),
+        sc(24, UNMAPPED, 1, 0, 0),
+        wait_any(&[12345]),
+        wait_any(&[file]),
+        launch(&r, LAUNCH_CHECK, &mut out),
+    ];
+    close(file);
+    let want = [
+        E_FAULT,
+        E_NOENT,
+        E_NOENT,
+        E_NOENT,
+        E_INVAL,
+        E_FAULT,
+        E_INVAL,
+        E_LIMIT,
+        E_NOENT,
+        E_INVAL,
+        E_FAULT,
+        E_INVAL,
+        E_INVAL,
+        E_FAULT,
+        E_BADHANDLE,
+        E_BADHANDLE,
+        0,
+    ];
+    match (0..want.len()).find(|&i| got[i] != want[i]) {
+        None => debug(b"ad9 calls ok"),
+        Some(i) => debug(format!("ad9 calls bad {i}: {} not {}", got[i], want[i]).as_bytes()),
+    };
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
     if a.len() < 4 {
@@ -199,6 +264,7 @@ fn main() -> u32 {
     } else {
         b"ad9 setup failed"
     });
+    calls();
     let mut h = [0u64; 4];
     if !ok || spawn(SHELL, SPAWN_STDERR, &mut h) != 0 {
         return 1;

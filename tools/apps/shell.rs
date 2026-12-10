@@ -27,6 +27,10 @@ const CANCEL: &[u8] = &[3];
 const EOF: &[u8] = &[4];
 /// Collected output of one stage in a sequential pipeline.
 const PIPE_MAX: usize = 1 << 20;
+/// Terminal input waiting for a stage, and lines waiting for the shell: past these the shell
+/// stops reading its input, so the session's channel holds the rest (backpressure).
+const FEED_MAX: usize = 64 << 10;
+const LINES_MAX: usize = 16;
 /// Bytes of an `app_launch` request: its count and the start block's argument area.
 const REQ_MAX: usize = 4 + 4040;
 
@@ -67,7 +71,10 @@ enum End {
 fn main() -> u32 {
     let mut sh = Sh {
         vars: Vars::new(),
-        cwd: cwd().map_or(Vec::from(&b"/"[..]), |d| d.to_vec()),
+        cwd: match cwd() {
+            Some(d) if d.first() == Some(&b'/') => d.to_vec(),
+            _ => Vec::from(&b"/"[..]),
+        },
         status: 0,
         lines: VecDeque::new(),
         open: true,
@@ -113,10 +120,13 @@ fn list(path: &[u8]) -> Option<Entries> {
     if name.contains(&b'/') {
         return None;
     }
-    // shortcut: a listing past 64 KiB (about 1,700 names) reads as no directory; grow the
-    // buffer on E_LIMIT when a directory can hold that many.
+    // shortcut: a listing past 64 KiB (about 1,700 names) is refused with a diagnostic; grow
+    // the buffer on E_LIMIT when a directory can hold that many.
     let mut buf = alloc::vec![0u8; 64 << 10];
     let n = dir_list(name, &mut buf);
+    if n == E_LIMIT {
+        say(&[path, b": directory listing exceeds 64 KiB"].concat());
+    }
     if n < 0 {
         return None;
     }
@@ -436,11 +446,17 @@ impl Sh {
             let mut hs = [0u64; 5];
             let mut what = [0u8; 5];
             let mut n = 0;
+            if fed == feed.len() {
+                feed.clear();
+                fed = 0;
+            }
+            let room = feed.len() < FEED_MAX && self.lines.len() < LINES_MAX;
+            // The shell's input first, so a cancel is read while output floods in.
             for (on, hh, w) in [
+                (self.open && room, block().handles[1], b'i'),
                 (out_open, from, b'o'),
                 (err_open, errs, b'e'),
                 (code.is_none(), proc, b'p'),
-                (self.open, block().handles[1], b'i'),
                 (to_open && fed < feed.len(), to, b'f'),
             ] {
                 if on {

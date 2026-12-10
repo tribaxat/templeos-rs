@@ -301,7 +301,13 @@ pub fn window_create(w: u64, h: u64) -> Result<u64, i64> {
 pub fn window_draw(h: u64, x: u32, y: u32, w: u32, px: &[u32]) -> i64 {
     let rows = if w == 0 { 0 } else { px.len() / w as usize };
     let rect = [x, y, w, rows as u32];
-    sc(26, h, rect.as_ptr() as u64, px.as_ptr() as u64, (px.len() * 4) as u64)
+    sc(
+        26,
+        h,
+        rect.as_ptr() as u64,
+        px.as_ptr() as u64,
+        (px.len() * 4) as u64,
+    )
 }
 
 /// The window's next event as kind and three fields (key: code, modifiers; pointer: x, y as
