@@ -241,6 +241,59 @@ fn check_reads(m: &Machine, files: &Tree) {
     }
 }
 
+/// `file_read_exact`, the modern file service's read (AD7): the name itself only, never its
+/// `.Z` twin or a file of that name in a directory above.
+#[test]
+fn exact_read_stays_in_its_directory() {
+    let files = small_tree();
+    let m = machine(image("exact", &files, "1"), 0).unwrap();
+    let exact = |name: &str| -> Result<Option<(Vec<u8>, i64)>, Throw> {
+        // SAFETY: the machine is set up; a result holds `size` bytes.
+        unsafe {
+            let (p, size, attr) = file_read_exact(&m.cx, name.as_bytes())?;
+            if p.is_null() {
+                return Ok(None);
+            }
+            let data = std::slice::from_raw_parts(p, size as usize).to_vec();
+            free(p);
+            Ok(Some((data, attr)))
+        }
+    };
+    assert_eq!(exact("/Sub/Deep/C.TXT").unwrap().unwrap().0, b"deep");
+    assert_eq!(exact("/Empty.DD").unwrap().unwrap().0, b"");
+    // `file_read` finds these through the directories above or the other form of the name.
+    assert_eq!(
+        m.read("/Sub/Deep/A.HC").unwrap().as_ref(),
+        files.get("/A.HC")
+    );
+    assert_eq!(exact("/Sub/Deep/A.HC").unwrap(), None);
+    assert_eq!(exact("/A.HC.Z").unwrap(), None);
+    assert_eq!(exact("/Sub/Packed.DD").unwrap(), None);
+    // A compressed file is returned as stored, its attribute set; the service refuses it.
+    let (raw, attr) = exact("/Sub/Packed.DD.Z").unwrap().unwrap();
+    assert_eq!(
+        (raw.as_slice(), attr & RS_ATTR_COMPRESSED != 0),
+        (&files["/Sub/Packed.DD.Z"][..], true)
+    );
+    assert_eq!(exact("/NoDir/A.HC").map(|r| r.is_none()), Ok(true));
+    assert_eq!(m.cur_dir(), "/");
+    // The service's pattern, a whole-file write then an exact read, leaves nothing allocated
+    // once the directory exists.
+    let used = || unsafe { (*(*m.cx.fs).data_heap).used_u8s }; // SAFETY: the task's heap
+    let mut after_first = 0;
+    for i in 0..100u32 {
+        let data = i.to_le_bytes().repeat(300);
+        // SAFETY: the machine is set up.
+        let first = unsafe { file_write(&m.cx, b"/Svc/F.BIN", &data, 0, 0) }.unwrap();
+        assert!(first > 0);
+        assert_eq!(exact("/Svc/F.BIN").unwrap().unwrap().0, data);
+        if i == 0 {
+            after_first = used();
+        }
+    }
+    assert_eq!(used(), after_first);
+}
+
 #[test]
 fn reads_a_small_image() {
     let files = small_tree();

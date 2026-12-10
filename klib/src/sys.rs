@@ -17,6 +17,23 @@ pub const PROCESS_CANCEL: u64 = 8;
 pub const PROCESS_SPAWN: u64 = 9;
 pub const MAP_ANON: u64 = 10;
 pub const UNMAP: u64 = 11;
+/// The services of AD7 (#41, docs/AD7-Services.md), appended to version 1.
+pub const FILE_OPEN: u64 = 12;
+pub const FILE_READ: u64 = 13;
+pub const FILE_WRITE: u64 = 14;
+pub const DIAGNOSE: u64 = 15;
+
+/// `process_spawn`'s third argument: also make a standard error channel.
+pub const SPAWN_STDERR: u64 = 1;
+/// `file_open` modes: read a file that exists, or write a new content that replaces it at close.
+pub const OPEN_READ: u64 = 1;
+pub const OPEN_WRITE: u64 = 2;
+/// Bytes of a file the service reads or writes at most.
+pub const FILE_MAX: usize = 64 << 10;
+/// The start block's `handles` slots of the standard streams.
+pub const STDOUT: usize = 0;
+pub const STDIN: usize = 1;
+pub const STDERR: usize = 2;
 
 /// A number with no call.
 pub const E_NOSYS: i64 = -1;
@@ -31,6 +48,10 @@ pub const E_LIMIT: i64 = -5;
 pub const E_CLOSED: i64 = -6;
 /// Any other bad argument.
 pub const E_INVAL: i64 = -8;
+/// No file of that name.
+pub const E_NOENT: i64 = -9;
+/// The disk failed, or no drive serves the file service.
+pub const E_IO: i64 = -10;
 
 /// `process_wait` of a process that faulted returns this minus the vector.
 pub const FAULT_BASE: i64 = -100;
@@ -120,6 +141,10 @@ mod tests {
             PROCESS_SPAWN,
             MAP_ANON,
             UNMAP,
+            FILE_OPEN,
+            FILE_READ,
+            FILE_WRITE,
+            DIAGNOSE,
         ];
         assert_eq!(calls, core::array::from_fn(|i| i as u64));
         let errors = [
@@ -130,8 +155,11 @@ mod tests {
             E_LIMIT,
             E_CLOSED,
             E_INVAL,
+            E_NOENT,
+            E_IO,
         ];
-        assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8]);
+        assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8, -9, -10]);
+        assert_eq!((STDOUT, STDIN, STDERR), (0, 1, 2));
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
     }
 
