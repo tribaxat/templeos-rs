@@ -263,11 +263,12 @@ pub fn set_apps(apps: Vec<Vec<u8>>) {
     }
 }
 
-/// Whether a window of `pid` has the focus: the clipboard's guard, so a process in the
-/// background can neither read nor replace what the user copied.
+/// Whether a window of `pid` has the focus and the user has used it since (`Desk::engaged`):
+/// the clipboard's guard, so a process in the background, or one that only opened a window,
+/// can neither read nor replace what the user copied.
 fn focused(s: &Service, pid: u32) -> bool {
     let f = s.desk.focus().and_then(|f| s.desk.window(f));
-    f.is_some_and(|w| w.owner == pid)
+    s.desk.engaged() && f.is_some_and(|w| w.owner == pid)
 }
 
 /// `clip_set(ptr, len)`: the clipboard becomes a copy of the `len` bytes at `ptr`. `E_RIGHTS`
@@ -300,6 +301,7 @@ pub fn clip_get(ptr: u64, cap: u64) -> Result<i64, i64> {
         return Err(E_RIGHTS);
     }
     let n = s.clip.len().min(usize::try_from(cap).unwrap_or(usize::MAX));
+    writable(state(), ptr, n as u64)?;
     copy_out(ptr, &s.clip[..n])?;
     Ok(s.clip.len() as i64)
 }
@@ -318,6 +320,7 @@ pub fn shell_take(ptr: u64, cap: u64) -> Result<i64, i64> {
     if cap < name.len() as u64 {
         return Err(E_LIMIT);
     }
+    writable(state(), ptr, name.len() as u64)?;
     copy_out(ptr, name)?;
     let name = s.desk.take_launch().unwrap_or_default();
     log!("shell launch {}", text(&name));

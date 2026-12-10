@@ -99,8 +99,8 @@ def inputs(w, h):
 # In order, per boot; {a} is the supervisor's pid, {p} Pad's and {n} Notes'.
 STEPS = [
     'shell launcher: Gone Notes Pad', 'shell launch Pad', 'proc {a}: launched Pad', 'win 1 open: proc {p}',
-    'proc {p}: copy lo: 0',
-    'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: paste 2', 'proc {n}: text lo!',
+    'proc {p}: clip at start -4', 'proc {p}: copy lo: 0',
+    'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: clip at start -4', 'proc {n}: paste 2', 'proc {n}: text lo!',
     'win focus 1', 'win focus 2',
     'shell focus panel', 'win focus 0', 'win focus 1', 'win focus 2',
     'shell focus agent', 'win focus 0', 'shell focus none', 'win focus 2', 'proc {n}: text lo!',

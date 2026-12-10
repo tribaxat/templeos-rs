@@ -274,6 +274,8 @@ pub struct Desk {
     /// The logical area to compose again, as x0, y0, x1, y1.
     damage: Option<(i64, i64, i64, i64)>,
     keys: Keys,
+    /// See `engaged`.
+    engaged: bool,
     chrome: Option<Chrome>,
     /// The window that had the focus before the shell took it, given it back after.
     back: Option<usize>,
@@ -303,6 +305,7 @@ impl Desk {
             next_id: 1,
             damage: Some((0, 0, w, h)),
             keys: Keys::default(),
+            engaged: false,
             chrome: None,
             back: None,
             apps: Vec::new(),
@@ -729,6 +732,14 @@ impl Desk {
             self.send(s, Event::Focus(true));
         }
         self.focus = slot;
+        self.engaged = false;
+    }
+
+    /// Whether the window with the focus has had a key or a button press from the user since
+    /// it took the focus: the clipboard's condition, so opening a window, which takes the
+    /// focus by itself, does not open the clipboard.
+    pub fn engaged(&self) -> bool {
+        self.focus.is_some() && self.engaged
     }
 
     /// Moves the frame of `slot` to `(x, y)`, kept where its title bar can still be grabbed,
@@ -835,6 +846,7 @@ impl Desk {
             return self.chrome_key(c, code, mods);
         }
         if let Some(f) = self.focus {
+            self.engaged = true;
             self.send(f, Event::Key { code, mods });
         }
     }
@@ -895,6 +907,7 @@ impl Desk {
             && let Some(s) = self.hit()
         {
             self.set_focus(Some(s));
+            self.engaged = true;
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
                 let (w, h) = (win.w, win.h);
@@ -1484,6 +1497,29 @@ mod tests {
         events(&mut d, a);
         events(&mut d, b);
         (d, a, b)
+    }
+
+    #[test]
+    fn engagement_needs_user_input() {
+        let (mut d, a, b) = shell_desk();
+        assert!(!d.engaged(), "a new window took the focus by itself");
+        d.key(u32::from(b'x'), 0);
+        assert!(d.engaged());
+        let c = d.create(3, 40, 20).unwrap();
+        assert!(!d.engaged() && d.focus() == Some(c));
+        d.key(u32::from(b'\t'), ALT); // focus to a: no input yet
+        assert!(!d.engaged() && d.focus() == Some(a));
+        let wb = d.window(b).map(|w| (w.x, w.y)).unwrap();
+        d.pointer(-2000, -2000, 0);
+        d.pointer(wb.0 + BORDER + 2, wb.1 + TITLE + 2, 0);
+        assert!(!d.engaged(), "motion alone");
+        d.pointer(0, 0, 1);
+        assert!(d.engaged() && d.focus() == Some(b));
+        d.pointer(0, 0, 0);
+        d.key(u32::from(b'p'), ALT);
+        assert!(!d.engaged());
+        d.key(0x1B, 0);
+        assert!(!d.engaged() && d.focus() == Some(b));
     }
 
     #[test]

@@ -4,7 +4,8 @@
 //! disabled `Save` button, in that focus order (Tab, Shift+Tab; `Save` is skipped). The field's
 //! Ctrl+C, Ctrl+X and Ctrl+V use the clipboard calls and log `copy <bytes>: <result>`,
 //! `cut <bytes>: <result>` and `paste <length>`; Enter logs `text <field>`, `Clear` logs
-//! `cleared`, and Esc logs `bye` and exits 0. Every line is the kernel log's `proc <pid>: ...`.
+//! `cleared`, and Esc logs `bye` and exits 0. Right after opening its window it logs
+//! `clip at start <result>`. Every line is the kernel log's `proc <pid>: ...`.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -151,6 +152,8 @@ fn main() -> u32 {
         buttons: 0,
     };
     app.draw();
+    // The window has the focus, but the user has not used it yet: no clipboard (E_RIGHTS).
+    log(b"clip at start ", &num(clip_get(&mut [0u8; 8])), b"");
     loop {
         let ev = match window_event(h) {
             Ok(Some(ev)) => ev,

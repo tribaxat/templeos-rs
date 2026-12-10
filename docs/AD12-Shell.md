@@ -28,7 +28,7 @@ Focus indicators: the focused window's frame is amber and its title bar blue, wh
 
 ## Clipboard
 
-The kernel holds one clipboard of at most 64 KiB of bytes (text, as AD10 has not settled an encoding). Copy places a snapshot: later changes to the source, or its end, leave it as it was. Only a process with a window that has the keyboard focus may set or read it, so a process in the background can neither read what the user copied nor replace it, and the supervisor or the shell's areas never can. Selection belongs to the application: `klib::ui::TextField` selects with the keyboard and the pointer and returns copy, cut and paste for the application to perform with the calls below.
+The kernel holds one clipboard of at most 64 KiB of bytes (text, as AD10 has not settled an encoding). Copy places a snapshot: later changes to the source, or its end, leave it as it was. Only a process whose window has the keyboard focus, and has had a key or a button press from the user since it took the focus (`Desk::engaged`), may set or read it. A process in the background therefore can neither read what the user copied nor replace it, and neither can one that only opened a window, although a new window takes the focus by itself; the supervisor and the shell's areas never can. Selection belongs to the application: `klib::ui::TextField` selects with the keyboard and the pointer and returns copy, cut and paste for the application to perform with the calls below.
 
 ## Calls
 
@@ -36,8 +36,8 @@ Version 1 of the call table gains four numbers; an application that does not use
 
 | No. | Call | Meaning |
 |---|---|---|
-| 28 | `clip_set(ptr, len)` | The clipboard becomes a copy of the `len` bytes at `ptr`. `E_RIGHTS` unless a window of the caller has the focus (checked first), `E_LIMIT` past 64 KiB or when the kernel heap has no room, `E_FAULT` for unreadable bytes; on any error the clipboard is unchanged |
-| 29 | `clip_get(ptr, cap)` | Copies as much of the clipboard as `cap` bytes hold to `ptr` and returns the clipboard's length, so a caller learns when its buffer was short. `E_RIGHTS` as above, `E_FAULT` for an unwritable buffer |
+| 28 | `clip_set(ptr, len)` | The clipboard becomes a copy of the `len` bytes at `ptr`. `E_RIGHTS` unless a window of the caller has the focus and the user's input since (checked first), `E_LIMIT` past 64 KiB or when the kernel heap has no room, `E_FAULT` for unreadable bytes; on any error the clipboard is unchanged |
+| 29 | `clip_get(ptr, cap)` | Copies as much of the clipboard as `cap` bytes hold to `ptr` and returns the clipboard's length, so a caller learns when its buffer was short. `E_RIGHTS` as above, `E_FAULT` when the bytes it would write are not user memory the caller may write (checked before anything is copied) |
 | 30 | `shell_take(ptr, cap)` | The supervisor only (`E_RIGHTS` otherwise): copies the name of the oldest queued launch to `ptr` and returns its length, or 0 when none waits; `E_LIMIT` when `cap` is too small, and the launch stays queued. The first call shows the desktop: until a session serves the launcher, the status screen of AD11-Display stays until a window opens, as before |
 | 31 | `shell_notice(ptr, len)` | The supervisor only: shows at most 64 bytes in the panel, bytes that are not printable ASCII as `?`; `E_INVAL` for more |
 
@@ -60,6 +60,36 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 
 `klib::win` takes its key codes (`K_UP`, `K_DOWN`, `K_LEFT`, `K_RIGHT`) and modifier bits (`SHIFT`, `CTRL`, `ALT`) from `klib::ui`, so the events a window reads are the codes the widgets expect. Ctrl with a letter arrives as the letter with the `CTRL` bit, which is what `TextField` matches.
 
+## Scenario
+
+`test_ad12_shell.py` installs onto a QEMU NVMe image and boots the modern profile of a `KERNEL_NVME=qemu` kernel twice on it, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, so no network exists. `/Modern/Run.TXT` lists the supervisor `tools/fixtures/ad12/shell_sup.rs` and the application `notes.rs`, which includes `klib/src/ui.rs` and draws a text field, a `Clear` button and a disabled `Save` button. The supervisor installs it as `Notes`, `Pad` and `Gone`, checks that it cannot use the clipboard itself, reports `ready ad12`, then serves the launcher. The host types and moves the mouse through the QEMU monitor:
+
+| Step | Input | Oracle in the log, in order |
+|---|---|---|
+| Launch | Alt+Space, Down, Down, Enter | `shell launcher: Gone Notes Pad`, `shell launch Pad`, `launched Pad`, window 1 opens with the focus; Pad's `clip at start -4` (`E_RIGHTS`: the user has not used it yet) |
+| Copy | `hello`, Shift+Left twice, Ctrl+C | Pad: `copy lo: 0` |
+| Paste in another application | Alt+Space, Down, Enter; Ctrl+V, `!`, Enter | window 2 (Notes) opens with the focus; Notes: `clip at start -4`, `paste 2`, `text lo!` |
+| Task switching | Alt+Tab, Alt+Shift+Tab | `win focus 1`, `win focus 2` |
+| Panel by keyboard | Alt+P, Right, Enter | `shell focus panel`, `win focus 0`, then `win focus 1` |
+| Panel by pointer | a click on task button 2 | `win focus 2` |
+| Agent placeholder | a click on `Agent`, `x`, Esc, Enter | `shell focus agent`, `win focus 0`, `shell focus none`, `win focus 2`, and Notes logs `text lo!` again: the `x` reached nobody |
+| Focus order | Tab, Enter, Tab, `z`, Enter | Notes: `cleared`, then `text z` (`Save` was skipped) |
+| End of an application | Esc | Notes: `bye`; `win 2 closed`; `shell tasks 1` |
+| Failed launch | Alt+Space, Enter | `shell launch Gone`; the supervisor removes `Gone` first, so `shell apps: Notes Pad` and `shell notice launch Gone failed: not installed` |
+
+The supervisor's `shell.install` and `shell.clipboard_guard` events pass; the second boot lists `Notes Pad` from the disk before the supervisor installs anything, the installs of the first boot. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged.
+
 ## Tests
 
+`cargo test -p klib --lib win` adds to AD11's tests: the launcher's keys, its reset to the first row, the launch queue's bound and the notice; the panel's keys, wrapping, task activation, the agent area that takes no key, Alt+Shift+Tab, the focus given back after the shell, also when that window closed, and a stale panel element after a close; pointer presses on task buttons, `Apps`, launcher rows, `Agent` and `Close`, a press outside an open area, the panel's edge for moves and pointer events; engagement only from the user's keys and presses; the panel's pixels, the focus bar and frame, and composition by damage with the launcher open and closed against a full composition.
+
 `cargo test -p klib --lib ui`: clipping of fills, text and widgets hanging off every side, extreme rectangles, and short widgets that would put text over their neighbours; Ctrl+C decoded by `klib::win::Keys`; text against the font's bits; the focus indicator's shape and the disabled colour; the focus order with disabled widgets; list keys, scrolling, clicks, cut selections, the empty state and the drawn selection and scroll bar; text field typing, selection, copy, cut, paste with filtering and the length bound, Backspace, Enter, scrolling, pointer selection and a drag that began outside the field.
+
+## Limitations
+
+- The terminal, editor, file browser, undo, save feedback and source navigation of AD12 are not part of this issue.
+- The shell is claimed for QEMU only (D16), with the polled PS/2 input of AD11.
+- The launcher shows names, not icons, and has no search; the panel has no clock or tray. Windows still have no minimise or maximise, and task buttons that do not fit are not shown (Alt+Tab reaches them).
+- The clipboard holds bytes of one kind, text; other content types wait for a later decision. It is lost at a reboot.
+- A launch needs a session supervisor that serves `shell_take`; without one the launcher queues up to 4 names and starts nothing.
+- The agent placeholder states one reason, `not installed`, until AD15 provides an agent whose state can be read.
