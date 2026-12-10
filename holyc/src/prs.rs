@@ -948,6 +948,10 @@ pub(crate) mod tests {
         }
         let e = prs(&[]).text("/T.HC", b"1+").unwrap_err();
         assert_eq!((&e.file[..], e.line, &e.tok[..]), ("/T.HC", 1, "\"T:0\" "));
+        // A file the outer one included has ended: the outer file is still named.
+        let mut p = prs(&[("/B.HC.Z", "1;")]);
+        let e = p.text("/T.HC", b"#include \"/B\"\n1+;").unwrap_err();
+        assert_eq!((&e.file[..], e.line), ("/T.HC", 2));
     }
 
     #[test]
