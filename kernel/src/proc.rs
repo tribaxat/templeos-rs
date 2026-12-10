@@ -62,6 +62,8 @@ enum Wait {
     Send(u32),
     Recv(u32),
     Proc(usize),
+    /// `handle_wait`: the first `n` of the process's `waits`.
+    Any(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,6 +90,10 @@ struct Proc {
     anon: Vec<(u64, u64)>,
     /// Diagnostics it reported.
     diags: u32,
+    /// What a `handle_wait` in progress watches (`Wait::Any`).
+    waits: [Wait; WAIT_MAX],
+    /// The slot and pid of the process that started it with `app_launch`: it ends with that one.
+    launcher: Option<(usize, u32)>,
 }
 
 /// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
@@ -393,6 +399,8 @@ fn new_proc(
         refs: 0,
         anon: Vec::new(),
         diags: 0,
+        waits: [Wait::Proc(0); WAIT_MAX],
+        launcher: None,
     }))
 }
 
@@ -426,11 +434,18 @@ fn runnable(k: &Kernel, s: usize) -> bool {
     match p.state {
         State::Runnable => true,
         State::Ended => false,
-        State::Blocked(Wait::Send(c)) => k.chans.ready(c, true),
-        State::Blocked(Wait::Recv(c)) => k.chans.ready(c, false),
-        State::Blocked(Wait::Proc(t)) => {
-            k.procs[t].as_ref().is_none_or(|t| t.state == State::Ended)
-        }
+        State::Blocked(Wait::Any(n)) => p.waits[..n].iter().any(|&w| ready(k, w)),
+        State::Blocked(w) => ready(k, w),
+    }
+}
+
+/// Whether a process blocked on `w` would stop waiting now.
+fn ready(k: &Kernel, w: Wait) -> bool {
+    match w {
+        Wait::Send(c) => k.chans.ready(c, true),
+        Wait::Recv(c) => k.chans.ready(c, false),
+        Wait::Proc(t) => k.procs[t].as_ref().is_none_or(|t| t.state == State::Ended),
+        Wait::Any(_) => false, // never nested
     }
 }
 
@@ -564,6 +579,23 @@ enum Cause {
 /// Commits the terminal record of the process in `slot` for `cause` and closes its handles in
 /// slot order. The caller has checked that it has not ended: the first cause committed stands.
 fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
+    let Some(pid) = k.procs[slot].as_deref().map(|p| p.pid) else {
+        return;
+    };
+    // What it launched ends first: its handles are the only ones that can cancel them (I66).
+    for c in 0..MAX_PROCS {
+        let launched = k.procs[c].as_deref().is_some_and(|p| {
+            p.launcher == Some((slot, pid)) && p.state != State::Ended && c != k.current
+        });
+        if launched {
+            log!("proc {pid} ends: cancelling what it launched");
+            terminate(k, c, Cause::Cancel);
+            if let Some(space) = k.procs[c].as_deref_mut().and_then(|p| p.space.take()) {
+                space.free();
+                vm::kstack_free(c);
+            }
+        }
+    }
     let Some(p) = k.procs[slot].as_deref_mut() else {
         return;
     };
@@ -648,6 +680,9 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         APP_INSTALL => workspace::app_install(a[0], a[1], a[2]),
         APP_SPAWN => workspace::app_spawn(a[0], a[1], a[2], a[3]),
         APP_REMOVE => workspace::app_remove(a[0], a[1]),
+        APP_LAUNCH => workspace::app_launch(a[0], a[1], a[2], a[3]),
+        DIR_LIST => workspace::dir_list(a[0], a[1], a[2], a[3]),
+        HANDLE_WAIT => handle_wait(a[0], a[1]),
         WINDOW_CREATE => window::create(a[0], a[1], a[2]),
         WINDOW_DRAW => window::draw(a[0], a[1], a[2], a[3]),
         WINDOW_EVENT => window::event(a[0], a[1]),
@@ -1011,6 +1046,38 @@ fn process_wait(h: u64) -> Result<i64, i64> {
     }
 }
 
+/// `handle_wait(ptr, n)`: blocks until one of the `n` handles at `ptr` (1 to `WAIT_MAX`
+/// `u64`) is ready and returns the index of the first ready one. A channel's receive end is
+/// ready when a message is queued or its sender is gone, a send end when the queue has room
+/// or its receiver is gone, a process (wait right) when it has ended. Every handle is checked
+/// before anything blocks, and again after each wake.
+fn handle_wait(ptr: u64, n: u64) -> Result<i64, i64> {
+    let n = usize::try_from(n)
+        .ok()
+        .filter(|n| (1..=WAIT_MAX).contains(n))
+        .ok_or(E_INVAL)?;
+    let mut raw = [0u8; 8 * WAIT_MAX];
+    copy_in(ptr, &mut raw[..8 * n])?;
+    loop {
+        let k = state();
+        let mut waits = [Wait::Proc(0); WAIT_MAX];
+        for (w, h) in waits.iter_mut().zip(raw[..8 * n].chunks(8)) {
+            let h = u64::from_le_bytes(h.try_into().map_err(|_| E_INVAL)?);
+            let t = &cur(k).handles;
+            *w = match t.get(h, Kind::Channel, handle::SEND | handle::RECV) {
+                Ok(e) if e.rights & handle::SEND != 0 => Wait::Send(e.obj),
+                Ok(e) => Wait::Recv(e.obj),
+                Err(_) => Wait::Proc(t.get(h, Kind::Process, handle::WAIT)?.obj as usize),
+            };
+        }
+        if let Some(i) = waits[..n].iter().position(|&w| ready(k, w)) {
+            return Ok(i as i64);
+        }
+        cur(k).waits = waits;
+        block(Wait::Any(n));
+    }
+}
+
 /// Ends the process `h` names, unless it has ended already, and returns at once. One core runs
 /// processes, so the target is off the CPU while its canceller runs: runnable or blocked, it is
 /// ended here without running any more of its code, and its address space and kernel stack are
@@ -1145,12 +1212,19 @@ fn image(index: u64) -> Result<usize, i64> {
 
 fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    spawn(None, image(index)?, out, flags)
+    spawn(None, image(index)?, out, flags, false)
 }
 
-/// Starts a child of the supervisor from `app` or else image `index`, with its channels, and
-/// writes the parent's handles to `out` (AD6 `process_spawn`); all or nothing.
-fn spawn(app: Option<&Img>, index: usize, out: u64, flags: u64) -> Result<i64, i64> {
+/// Starts a child of the caller (the supervisor, or any process for `app_launch`) from `app`
+/// or else image `index`, with its channels, and writes the parent's handles to `out` (AD6
+/// `process_spawn`); all or nothing.
+fn spawn(
+    app: Option<&Img>,
+    index: usize,
+    out: u64,
+    flags: u64,
+    launched: bool,
+) -> Result<i64, i64> {
     let k = state();
     // Exactly `SPAWN_STDERR` adds a third channel for the child's standard error (AD7); any
     // other value is AD6's spawn, since callers before #41 left `rdx` unset.
@@ -1203,6 +1277,7 @@ fn spawn(app: Option<&Img>, index: usize, out: u64, flags: u64) -> Result<i64, i
     };
     child.handles = child_handles;
     child.refs = 1;
+    child.launcher = launched.then(|| (k.current, cur(k).pid));
     let p = cur(k);
     let wait = Entry {
         kind: Kind::Process,

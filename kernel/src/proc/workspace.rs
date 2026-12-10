@@ -4,7 +4,8 @@
 //! transaction (I59): after a crash the drive holds the state before the call or after it.
 //! Each call reads what it needs first and writes only once every check has passed.
 use super::{
-    FILES_DIR, Img, copy_in, disk, read_exact, read_file, ring3, spawn, state, supervisor,
+    FILES_DIR, Img, copy_in, copy_out, disk, read_exact, read_file, ring3, spawn, state,
+    supervisor, writable,
 };
 use crate::log;
 use alloc::vec::Vec;
@@ -21,6 +22,8 @@ const MANIFEST: &[u8] = b"App.TXT";
 /// Files of a project a checkpoint or a restore copies: with `FILE_MAX` each, 2 MiB, which
 /// keeps the call one transaction (the journal holds 16,131 blocks, AD8-Durability.md).
 const PROJECT_FILES: usize = 32;
+/// Entries `dir_list` returns at most, each kind.
+const DIR_ENTRIES: usize = 4096;
 /// Bytes of an installed image.
 const APP_MAX: usize = 1 << 20;
 
@@ -39,11 +42,17 @@ fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
 }
 
 /// The names of the files (or, with `dirs`, the directories but `.` and `..`) directly in
-/// `dir`, which ends in `/`; none when it does not exist.
+/// `dir`, which ends in `/`; none when it does not exist. At most `max + 1` are kept, so a
+/// caller that refuses more than `max` holds no more than that.
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
-unsafe fn list(cx: &dsk::Ctx, dir: &[u8], dirs: bool) -> Result<Vec<Vec<u8>>, dsk::Throw> {
+unsafe fn list(
+    cx: &dsk::Ctx,
+    dir: &[u8],
+    dirs: bool,
+    max: usize,
+) -> Result<Vec<Vec<u8>>, dsk::Throw> {
     // SAFETY: the caller's; the list's nodes are live until `dir_tree_del`.
     unsafe {
         let all = dsk::files_find(cx, &[dir, b"*"].concat(), 0)?;
@@ -52,7 +61,7 @@ unsafe fn list(cx: &dsk::Ctx, dir: &[u8], dirs: bool) -> Result<Vec<Vec<u8>>, ds
             let is_dir = (*e).attr as i64 & klib::hc::RS_ATTR_DIR != 0;
             let n = &(*e).name;
             let n = &n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())];
-            if is_dir == dirs && n.first() != Some(&b'.') {
+            if is_dir == dirs && n.first() != Some(&b'.') && out.len() <= max {
                 out.push(n.to_vec());
             }
             e = (*e).next;
@@ -73,7 +82,7 @@ unsafe fn read_all(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<Files, i64>, dsk:
         if !dsk::is_dir(cx, &dir[..dir.len() - 1])? {
             return Ok(Err(E_NOENT));
         }
-        let names = list(cx, dir, false)?;
+        let names = list(cx, dir, false, PROJECT_FILES)?;
         if names.len() > PROJECT_FILES {
             return Ok(Err(E_LIMIT));
         }
@@ -164,7 +173,7 @@ pub(super) fn project_create(ptr: u64, len: u64) -> Result<i64, i64> {
 /// `cx` is `disk`'s context.
 unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
     // SAFETY: the caller's.
-    let names = unsafe { list(cx, hist, true) }?;
+    let names = unsafe { list(cx, hist, true, usize::MAX) }?;
     let n = names
         .iter()
         .filter_map(|n| core::str::from_utf8(n).ok()?.parse::<u32>().ok());
@@ -293,7 +302,78 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         args: Vec::new(),
         argc: 0,
     };
-    spawn(Some(&img), 0, out, flags)
+    spawn(Some(&img), 0, out, flags, false)
+}
+
+/// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
+/// application its request names, with the request's arguments, current directory and
+/// environment in the child's start block (`klib::sys::launch`). `flags` is 0 or
+/// `SPAWN_STDERR`; `LAUNCH_CHECK` only checks that the application is installed and returns 0.
+/// `E_INVAL` for a malformed request or another flag, `E_NOENT` for a name the service
+/// refuses, then as `app_spawn`. A launched process ends with its launcher (`terminate`).
+pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
+    if !(4..=4 + ARGS_MAX as u64).contains(&len)
+        || !matches!(flags, 0 | SPAWN_STDERR | LAUNCH_CHECK)
+    {
+        return Err(E_INVAL);
+    }
+    // On the heap: the process's kernel stack is small.
+    let mut req = alloc::vec![0u8; len as usize];
+    copy_in(ptr, &mut req)?;
+    let (argc, _, name) = launch(&req)?;
+    // No application has a name the service refuses: the shell reports it as not found.
+    app::name(name).map_err(|_| E_NOENT)?;
+    let (_, elf) = installed(name)?;
+    if flags == LAUNCH_CHECK {
+        return Ok(0);
+    }
+    let img = Img {
+        elf,
+        args: req.split_off(4),
+        argc,
+    };
+    spawn(Some(&img), 0, out, flags, true)
+}
+
+/// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`
+/// 0) or of the project `name`, each a kind byte (`d` a project, `f` a file), the name and a
+/// NUL, written to `buf`; returns their length. Only names the service admits are listed.
+/// `E_NOENT` without the project, `E_LIMIT` when they pass `cap` (nothing is written).
+pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
+    let dir = match len {
+        0 => FILES_DIR.to_vec(),
+        _ => [FILES_DIR, &name_in(ptr, len)?, b"/"].concat(),
+    };
+    // SAFETY: `disk`'s context.
+    let entries = disk(|cx| unsafe {
+        let mut out = Vec::new();
+        if !dsk::is_dir(cx, &dir[..dir.len() - 1])? {
+            // The service's directory appears with its first file; a project must exist.
+            return Ok(if len == 0 { Ok(out) } else { Err(E_NOENT) });
+        }
+        // Each entry takes at least 3 bytes, so `cap` bounds what is kept, and so does DIR_ENTRIES.
+        let max = DIR_ENTRIES.min(cap as usize / 3);
+        for (dirs, kind) in [(true, b'd'), (false, b'f')] {
+            let names = list(cx, &dir, dirs, max)?;
+            if names.len() > max {
+                return Ok(Err(E_LIMIT));
+            }
+            for n in names {
+                if app::name(&n).is_ok() {
+                    out.push(kind);
+                    out.extend_from_slice(&n);
+                    out.push(0);
+                }
+                if out.len() as u64 > cap {
+                    return Ok(Err(E_LIMIT)); // nothing more is kept than `cap` allows
+                }
+            }
+        }
+        Ok(Ok(out))
+    })??;
+    writable(state(), buf, entries.len() as u64)?;
+    copy_out(buf, &entries)?;
+    Ok(entries.len() as i64)
 }
 
 /// `app_remove(name, len)`, the supervisor only: removes the installed application `name`,

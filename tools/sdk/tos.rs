@@ -21,6 +21,7 @@ pub const E_IO: i64 = -10;
 pub const E_EXIST: i64 = -11;
 
 pub const SPAWN_STDERR: u64 = 1;
+pub const LAUNCH_CHECK: u64 = 2;
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
 pub const FILE_MAX: usize = 64 << 10;
@@ -69,17 +70,38 @@ pub fn block() -> &'static StartBlock {
     unsafe { &*BLOCK }
 }
 
-/// The arguments, each without its NUL; none when the block is too short to hold them.
-pub fn args() -> impl Iterator<Item = &'static [u8]> {
+/// The start block's argument area, split at NUL: the arguments, then for a process that
+/// `app_launch` started its current directory and environment; empty when the block is too
+/// short to hold them.
+fn area() -> (impl Iterator<Item = &'static [u8]>, usize) {
     let b = block();
     let ok = b.version == 1 && b.size as usize >= 56 + b.args_len as usize && b.args_len <= 4040;
     let len = if ok { b.args_len as usize } else { 0 };
     // SAFETY: `size` covers the arguments, which lie in the block's 4 KiB page after byte 56.
     let bytes =
         unsafe { core::slice::from_raw_parts((b as *const StartBlock as *const u8).add(56), len) };
-    bytes
-        .split(|&c| c == 0)
-        .take(if ok { b.argc as usize } else { 0 })
+    (
+        bytes.split(|&c| c == 0),
+        if ok { b.argc as usize } else { 0 },
+    )
+}
+
+/// The arguments, each without its NUL.
+pub fn args() -> impl Iterator<Item = &'static [u8]> {
+    let (all, argc) = area();
+    all.take(argc)
+}
+
+/// The current directory `app_launch` gave; None for a process started otherwise.
+pub fn cwd() -> Option<&'static [u8]> {
+    let (mut all, argc) = area();
+    all.nth(argc).filter(|d| !d.is_empty())
+}
+
+/// The environment `app_launch` gave, `NAME=value` each.
+pub fn env() -> impl Iterator<Item = &'static [u8]> {
+    let (all, argc) = area();
+    all.skip(argc + 1).filter(|e| !e.is_empty())
 }
 
 /// A system call with up to four arguments; `rcx` and `r11` are clobbered.
@@ -119,6 +141,17 @@ pub fn recv(h: u64, buf: &mut [u8]) -> i64 {
 
 pub fn wait(h: u64) -> i64 {
     sc(7, h, 0, 0, 0)
+}
+
+/// Ends the process `h` names (needs the cancel right); 0 at once.
+pub fn cancel(h: u64) -> i64 {
+    sc(8, h, 0, 0, 0)
+}
+
+/// Blocks until one of `handles` is ready (a message or a closed sender to receive, room or
+/// a closed receiver to send, an ended process) and returns the index of the first such.
+pub fn wait_any(handles: &[u64]) -> i64 {
+    sc(24, handles.as_ptr() as u64, handles.len() as u64, 0, 0)
 }
 
 /// Supervisor only: `out` gets the process handle, its standard input's send end, its
@@ -207,6 +240,32 @@ pub fn app_spawn(name: &[u8], flags: u64, out: &mut [u64; 4]) -> i64 {
     )
 }
 
+/// Starts the installed application named by the request's first argument (AD9): `req` is
+/// `argc: u32` and then the arguments, the current directory and the `NAME=value` environment,
+/// each ending in NUL. `out` as for [`spawn`]; with `LAUNCH_CHECK` it only checks that the
+/// application is installed.
+pub fn launch(req: &[u8], flags: u64, out: &mut [u64; 4]) -> i64 {
+    sc(
+        22,
+        req.as_ptr() as u64,
+        req.len() as u64,
+        out.as_mut_ptr() as u64,
+        flags,
+    )
+}
+
+/// The entries of the file service's directory (`name` empty) or of the project `name`: a
+/// kind byte (`d` or `f`), the name and a NUL each. Their length, or an error.
+pub fn dir_list(name: &[u8], buf: &mut [u8]) -> i64 {
+    sc(
+        23,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    )
+}
+
 /// Supervisor only: removes the installed application `name`.
 pub fn app_remove(name: &[u8]) -> i64 {
     sc(21, name.as_ptr() as u64, name.len() as u64, 0, 0)
@@ -242,7 +301,13 @@ pub fn window_create(w: u64, h: u64) -> Result<u64, i64> {
 pub fn window_draw(h: u64, x: u32, y: u32, w: u32, px: &[u32]) -> i64 {
     let rows = if w == 0 { 0 } else { px.len() / w as usize };
     let rect = [x, y, w, rows as u32];
-    sc(26, h, rect.as_ptr() as u64, px.as_ptr() as u64, (px.len() * 4) as u64)
+    sc(
+        26,
+        h,
+        rect.as_ptr() as u64,
+        px.as_ptr() as u64,
+        (px.len() * 4) as u64,
+    )
 }
 
 /// The window's next event as kind and three fields (key: code, modifiers; pointer: x, y as
