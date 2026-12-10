@@ -1,6 +1,6 @@
 # AD11: the modern display and text service
 
-Status: issue #48 (`AD11-display`). This document describes what the modern profile's display does today: it chooses and sets a GOP mode before `ExitBootServices`, draws into a bounded software surface, schedules redraws by damage, and draws text with a documented coverage and fallback policy. Decisions I55 and I56 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) record the choices. Window behaviour (focus, pointer, moving, resizing, keyboard navigation) is the rest of AD11 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) and is not implemented; the draft contract for it is open in PR #119. The host prototype that preceded this work is described in [AD11-Display-Prototype.md](AD11-Display-Prototype.md).
+Status: issue #48 (`AD11-display`). This document describes what the modern profile's display does today: it chooses and sets a GOP mode before `ExitBootServices`, draws into a bounded software surface, schedules redraws by damage, and draws text with a documented coverage and fallback policy. Decisions I57 and I58 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) record the choices. Window behaviour (focus, pointer, moving, resizing, keyboard navigation) is the rest of AD11 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) and is not implemented; the draft contract for it is open in PR #119. The host prototype that preceded this work is described in [AD11-Display-Prototype.md](AD11-Display-Prototype.md).
 
 The compatibility profile is unchanged. It keeps the firmware's GOP mode, the 640x480 16-colour image scaled onto it, and `kernel/src/console.rs` as the only writer of the frame buffer (decision 4). The modern profile never runs `console.rs`, and the compatibility profile never runs the modern display; one boot runs one profile ([AD6-Process-Contract.md](AD6-Process-Contract.md)).
 
@@ -60,7 +60,7 @@ The text scale of a screen is `ui_scale(w, h)`: the number of whole 640x480 step
 
 The text service is `Surface::draw_text(x, y, cols, scale, text, colour)`, with `glyph(ch)` exposing the per-character decision. It takes UTF-8 bytes and returns how many cells it laid out, how many of them fell back, and the area it changed.
 
-- Font: the 8x8 bitmap font of TempleOS 5.03 (`Kernel/FontStd.HC`), the font the compatibility profile also uses, scaled by whole numbers. No other font file, font format or crate is used (I56).
+- Font: the 8x8 bitmap font of TempleOS 5.03 (`Kernel/FontStd.HC`), the font the compatibility profile also uses, scaled by whole numbers. No other font file, font format or crate is used (I58).
 - Coverage: printable ASCII, U+0020 to U+007E, each with its own glyph.
 - Fallback: every other Unicode scalar value, control characters and tab included, takes one cell drawn as `?`, identical to a literal `?`, and counts as one fallback. Each invalid UTF-8 sequence also takes one fallback cell. The TempleOS glyphs at codes 0x80 to 0xFF are not Unicode characters and are never used for one. There is no second font to fall back to.
 - Layout: one cell per scalar value, left to right. A line feed starts a new line at the starting column; after `cols` cells the text wraps the same way. There is no word wrapping.
