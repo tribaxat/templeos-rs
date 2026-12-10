@@ -5,7 +5,11 @@
 //! - `env`: writes `cwd=<directory>`, then each `NAME=value` of its environment, a line each;
 //! - `cat`: copies standard input to standard output;
 //! - `status N`: exits with N;
-//! - `spin`: writes `spinning` and loops until it is cancelled;
+//! - `spin`: writes `spinning` to standard error, which is not piped, and loops until it is
+//!   cancelled;
+//! - `flood [N]`: writes N bytes `x` to standard output in full messages, without N for ever
+//!   (#45);
+//! - `count`: reads standard input to its end and writes the number of bytes;
 //! - `fault`: writes to address 0;
 //! - `launch NAME`: starts the installed application NAME and exits 0 at once, leaving it
 //!   running; the kernel ends it with its launcher.
@@ -25,6 +29,12 @@ fn bracketed() -> Vec<u8> {
     }
     out.push(b'\n');
     out
+}
+
+fn number(digits: &[u8]) -> u64 {
+    digits.iter().fold(0u64, |v, &d| {
+        v.wrapping_mul(10).wrapping_add((d - b'0') as u64)
+    })
 }
 
 fn main() -> u32 {
@@ -52,14 +62,32 @@ fn main() -> u32 {
                 stdout(&buf[..n as usize]);
             }
         }
-        b"status" => {
-            let n = args().nth(1).unwrap_or(b"0");
-            return n.iter().fold(0u32, |v, &d| {
-                v.wrapping_mul(10).wrapping_add((d - b'0') as u32)
-            });
+        b"status" => return number(args().nth(1).unwrap_or(b"0")) as u32,
+        b"flood" => {
+            let chunk = [b'x'; CHUNK];
+            let mut left = args().nth(1).map_or(u64::MAX, number);
+            while left > 0 {
+                let n = left.min(CHUNK as u64) as usize;
+                if stdout(&chunk[..n]) < 0 {
+                    break;
+                }
+                left -= n as u64;
+            }
+        }
+        b"count" => {
+            let mut buf = [0u8; CHUNK];
+            let mut total = 0;
+            loop {
+                let n = stdin(&mut buf);
+                if n < 0 {
+                    break;
+                }
+                total += n;
+            }
+            stdout(alloc::format!("{total}\n").as_bytes());
         }
         b"spin" => {
-            stdout(b"spinning\n");
+            stderr(b"spinning\n");
             #[allow(clippy::empty_loop)]
             loop {}
         }
