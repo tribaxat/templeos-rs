@@ -30,6 +30,7 @@ pub mod kbd;
 pub mod madt;
 pub mod math;
 pub mod mem;
+pub mod net;
 pub mod nvme;
 pub mod pci;
 pub mod policy;
