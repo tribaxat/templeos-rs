@@ -295,7 +295,7 @@ impl Lexer {
     }
 
     /// The position `LexPutPos` names after an error (Compiler/CExcept.HC:50). 5.03's `Lex`
-    /// ends by reading the character after the token and giving it back (Lex.HC:1191), and
+    /// ends by reading the character after the token and giving it back (Lex.HC:1192), and
     /// a newline given back stays counted, so a token at a line's end names the next line
     /// (reference machine, 2026-12-10, #282).
     pub fn put_pos(&self) -> (&str, usize) {
