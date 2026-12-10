@@ -6,7 +6,7 @@ Accepted direction on 2026-12-07: expand the existing host-assisted development 
 
 The kernel and HolyC compiler remain Rust. The language, GUI toolkit and runtime for new tools and applications are selected by demonstrated fit, not a Rust-only or HolyC-only requirement. No new dependency, toolkit, model provider or application ABI is selected by this document.
 
-Current baseline: phases 0 to 4 are complete and phase 5 is underway. Host agents already edit, build and test through the existing repository tools. The guest boots the original Adam desktop, runs on one core, and uses a volatile RAM disk. It does not yet have the modern desktop, protected application runtime, networking, guest agent or native Rust development toolchain described below. All unchecked items are future work.
+Current baseline: phases 0 to 7 are complete; phase 8 is postponed (D16). Host agents already edit, build and test through the existing repository tools. The guest boots the original Adam desktop on several cores, and in QEMU development builds it installs to and boots from an NVMe disk with USB input. It does not yet have the modern desktop, protected application runtime, networking, guest agent or native Rust development toolchain described below. All unchecked items are future work.
 
 This extends [RustPort-Plan.md](RustPort-Plan.md), decisions D10 to D14. [Implementation-Plan.md](Implementation-Plan.md) remains the phase index; the stable AD task IDs below are the source of truth for this track's detailed completion status.
 
