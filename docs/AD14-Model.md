@@ -4,7 +4,7 @@ This document describes the model service of the modern profile ([issue #56](htt
 
 ## Status
 
-Implemented and host-tested: `klib::model`, the contract and the adapter as code without input or output, and the real-service smoke test `tls/tests/model_live.rs`, which waits for a credential. The guest application, the credential file of drive C and the QEMU fixture test are not implemented yet.
+Implemented: `klib::model`, the contract and the adapter as code without input or output, with host tests; the credential file on drive C; the fixture application `tools/fixtures/ad14/model.rs`, which streams requests from a protected process through the `tls` crate and call 35 in the debug `KERNEL_NET=qemu KERNEL_NET_CASE=https` build; and the QEMU test `tools/scripts/test_ad14_model.py` against the host fixture server, which passes. The real-service smoke test `tls/tests/model_live.rs` runs on the host and waits for the user's credential. The agent runtime that uses the service is AD15's; the build-service adapter of AD14 is not started.
 
 ## The contract
 
@@ -26,6 +26,8 @@ Text that arrived before an error belongs to an incomplete response; a caller mu
 
 Cancellation belongs to the caller, because only the caller owns the connection: it stops feeding the decoder, closes the connection (in the guest, by closing its channel handles, which ends the TCP connection) and reports `Cancelled`. The decoder holds nothing that needs releasing.
 
+Deadlines also belong to the caller. The decoder never waits, and call 6 `recv` of the guest has no timeout, so a server that accepts the connection and then stays silent, or sends only `ping` events, holds a caller that only reads. Each caller bounds its requests itself: the agent runtime of AD15 sets its own, and the fixture below gives every request 15 seconds from its connection. A request past its deadline ends as `Transport("deadline")`; like a cancel, the caller then closes the connection.
+
 ## The Anthropic adapter
 
 `klib::model::anthropic` implements `POST /v1/messages` on `api.anthropic.com` with `"stream": true`, from Anthropic's API documentation (platform.claude.com): the headers `x-api-key`, `anthropic-version: 2026-10-21` and `content-type: application/json`, and the server-sent events `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`, `ping` and `error`. The request asks for `Connection: close`, so one connection carries one request.
@@ -45,8 +47,51 @@ Cancellation belongs to the caller, because only the caller owns the connection:
 
 The credential never appears in a request body, an event or an error, only in the request's header line.
 
+### Where the credential is kept
+
+In the guest, the credential is the file `Model.KEY` at the top level of the file service, `C:/Modern/Files/Model.KEY` on drive C, one key with an optional final line end. It lies outside every project: a confined process cannot name the top level (AD16, [AD16-Policy.md](AD16-Policy.md), whose scenario checks that a confined probe reads neither a top-level stand-in key nor one in another project), checkpoints copy projects only, and installed images come from a validated manifest of a project. So no workspace, checkpoint, generated program or tool output carries it. A process reads it with `file_open` and `read` (calls 12 and 13), passes the bytes to `Credential::new` and clears its own buffer; the fixture refuses a file longer than a key and its line end.
+
+The modern profile has no call that creates the file. The user stores it from the compatibility profile or the host, as the QEMU test does with `FileWrite`; a store command for the agent runtime belongs to AD15.
+
+### At-rest protection
+
+The file is stored in plain text. The protection is access control, not encryption:
+
+- Confined processes, the tools that the agent runtime runs on a workspace, cannot open, list, rename or remove it (AD16).
+- Every unconfined process can read it: the supervisor, the images of `/Modern/Run.TXT`, the shell and the commands it starts unconfined (for example `cat Model.KEY`), and the desktop applications. The modern profile has no user accounts or per-file permissions that could narrow this further.
+- Anyone who can read the disk image or the drive outside the guest (the host, a compatibility boot, which runs HolyC in ring 0 with no protection at all, or a copy of the disk) reads the key. There is no disk encryption and no hardware key store.
+- RedSea and the journal do not scrub freed blocks: after the file is replaced or removed, earlier contents can stay in free blocks and in the journal partition until they are overwritten.
+- While a process reads it, the kernel holds the file's bytes in its heap until the handle is closed, and frees them without clearing them; the process keeps the key in its own memory for as long as it uses it, and in the request it builds. The fixture wipes its read buffer, each request after sending it and the buffer it redacts its log line from; Rust's `String` copies made by `redact` never hold the key.
+
+A credential that must not be readable in these ways should not be stored in the guest: revoke and replace it at the provider when a disk or image leaves the user's control.
+
+## The guest application
+
+`tools/fixtures/ad14/model.rs` is a protected application, built like AD13's HTTPS fixture with `rustc --extern tls=...`, that includes `klib/src/model.rs` with `#[path]`. It reads the credential, logs the request's first line and its `x-api-key` header through `redact` (`x-api-key: [redacted]`), and runs one request per case argument against `10.0.2.2` with the name `tls.test`, trusting only the test root. Transport errors map to the contract: after the handshake, `tls::Error::Truncated` and a failed channel are `Disconnected`; a connection that fails before or during the handshake (no listener, a reset), certificate errors, other TLS errors and a passed deadline are `Transport`. Its receive polls the channel (`wait_poll`) and gives up at the request's deadline, 15 seconds after the connection. The case `wronghost` verifies the name `other.test`; the single argument `nokey` reads a key file that does not exist, logs `model key err -9` (`E_NOENT`) and exits with 1, and the case `nokey` starts that process and logs its exit status. It cancels the case `cancel` after three text events by dropping the TLS client, which closes both channel handles of call 35; the kernel then aborts the TCP connection with RST, because a process closed both of its handles while the connection was open ([AD13-TLS.md](AD13-TLS.md)). Every line it logs passes through `redact`.
+
+Name resolution is not part of the guest yet (AD13 has no DNS call for applications), so a guest client must be given the service's address; certificate verification against the name does not depend on it.
+
 ## Tests
 
 `cargo test -p klib --lib -- model::` runs the host tests. They check the request's exact bytes with escaping, refused hosts and requests; the credential rules, its `Debug` output and redaction; a response with thinking blocks, pings, an unknown event and multi-byte text fed at every split size from 1 byte upward, under chunked, length and read-to-close framing with CRLF lines; joined `data` lines and comments; cuts before the end and a chunked body that ends without `message_stop` (`Disconnected`); refusals with status 401, 529, 502 and 500 under each framing; an error event after text; 21 protocol violations; each bound; bytes after the end; and 4,000 mutated or random responses fed in random pieces, which must not panic and must keep an error final.
+
+`py -I tools/scripts/test_ad14_model.py` runs the deterministic fixtures in QEMU under WHPX with `-cpu host`, in three boots. Two compatibility boots of a `KERNEL_NVME=qemu` kernel install onto `target/ad14model/disk.img` and store the fixture credential `model_server.KEY` (a made-up value, not a real key) as `Model.KEY`. The modern boot of a `KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https` kernel then runs the fixture application against `tools/scripts/model_server.py`. That server (Python standard library, its own `--selftest`) stands in for the Messages API over HTTPS with the test PKI of `tls/tests/certs/` and checks every request's line, `x-api-key`, `anthropic-version`, `content-type` and JSON body, answering 400 when a check fails; it never logs the key it receives. Its modes and the lines the oracle wants:
+
+| Case (server mode) | The server sends | The application logs |
+|---|---|---|
+| good | Status 200 in 5-byte chunks: a thinking block, a comment, `ping`, text with multi-byte characters, an unknown event, `end_turn` | `ok end_turn` and the text |
+| auth | 401 `authentication_error` with `Content-Length` | `Refused { status: 401, kind: "authentication_error", ... }` |
+| overload | 529 `overloaded_error`, chunked | `Refused { status: 529, kind: "overloaded_error", ... }` |
+| midstream | 200, text, then an `error` event | `Failed { kind: "overloaded_error", ... }` after the text |
+| drop | 200, text, then a TCP close without `close_notify` | `Disconnected` after the text |
+| early | 200, text, then `close_notify` before `message_stop` and the last chunk | `Disconnected` after the text |
+| garbage | 200 with an event whose data is not JSON | `Protocol("event json")` |
+| cancel (slow) | 200, then up to 400 text deltas 50 ms apart | `Cancelled` after three deltas; the server records `cancelled` |
+| wronghost (good) | The good server's certificate, verified as `other.test` | `Transport("Tls(InvalidCertificate(NotValidForName ...` |
+| refused (no server) | Nothing: no process listens on the port; QEMU's user network does not pass the host's refusal on, so the guest sees silence | `Transport("deadline")` after 15 s |
+| silent (silent) | Reads the request, then sends nothing | `Transport("deadline")` after 15 s; the server records `silent` when the guest aborts |
+| nokey (a second process) | Nothing: the fixture starts the second image of `Run.TXT`, itself with the argument `nokey`, which reads a key file that does not exist | The child logs `model key err -9` and exits with 1, which the parent logs as `model nokey exit 1` |
+
+The oracle also wants the redacted request line, the fixture credential nowhere in the serial log, drive C mounted, the lease, the kernel's counts equal at the start and the end with no file, handle, channel or queued byte left, every process ended, the NIC stopped, and the server's log in order: the seven served or dropped responses, the cancelled one, the handshake the wronghost case left, and the silent one. The unavailable-service cases (refused, silent, nokey) end with the same checks as the others: every process ended, counts equal, no fault. Since every mode refuses a wrong key with 400, the good case also shows that the key read from drive C reached the server unchanged. 
 
 `tls/tests/model_live.rs` is the real-service smoke test. It is ignored by default because it needs the network and a credential: it reads the credential at run time from the file `TOS_MODEL_KEY_FILE` names, which must lie outside the repository, or from `ANTHROPIC_API_KEY`, and writes it nowhere. It sends one streamed request to `api.anthropic.com` through the `tls` crate on the host with Mozilla's roots, and wants status 200, the stop reason `end_turn` and a reply that contains `pong`. Every line it prints passes through `redact`. The command is in [Commands.md](Commands.md). On 2026-12-10, run with a deliberately invalid key, it completed the handshake with the real service and decoded its answer as `Refused { status: 401, kind: "authentication_error", message: "invalid x-api-key" }`; the passing run waits for the user's credential.

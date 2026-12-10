@@ -56,7 +56,10 @@ fn credential() -> Credential {
             .expect("set TOS_MODEL_KEY_FILE or ANTHROPIC_API_KEY")
             .into_bytes(),
     };
-    Credential::new(&bytes).unwrap_or_else(|_| panic!("the credential is not printable ASCII"))
+    let mut bytes = bytes;
+    let key = Credential::new(&bytes);
+    model::wipe(&mut bytes);
+    key.unwrap_or_else(|_| panic!("the credential is not printable ASCII"))
 }
 
 #[test]
