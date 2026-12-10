@@ -79,6 +79,14 @@ fn fill(addrs: &mut [u64; 32], size: u64) -> (u64, i64) {
 /// S13's `map_anon` part, results in order; see `loader.rs` for what each must be.
 fn s13(to: u64) {
     let put = |v: i64| send(to, &[0, v as u64, 0, 0]);
+    // A region split by unmapping its middle page: both ends stay mapped and unmap alone.
+    let r = map(3 * 4096) as u64;
+    poke(r, 1);
+    poke(r + 2 * 4096, 2);
+    put(unmap(r + 4096, 4096));
+    put((peek(r) == 1 && peek(r + 2 * 4096) == 2) as i64);
+    put(unmap(r, 2 * 4096));
+    put(unmap(r, 4096) + unmap(r + 2 * 4096, 4096));
     let mut a = [0u64; 32];
     let (n, last) = fill(&mut a, MB);
     put(n as i64);

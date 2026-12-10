@@ -87,8 +87,9 @@ py -I tools/scripts/test_ad6_memory.py
 # the start and the end and after S10's first and last cycle, and no halt (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad6_sched.py
 # AD7 application loader (#40): the same build with tools/fixtures/ad7/loader.rs as the supervisor, the AD6 peer, the
-# application tools/fixtures/ad7/app.rs with three arguments and eight malformed copies of it; one modern boot under
-# "-accel whpx -cpu host". Checks the S11 and S13 test events, each copy refused with its klib::elf reason and no process,
+# application tools/fixtures/ad7/app.rs with three arguments and nine malformed copies of it; one modern boot under
+# "-accel whpx -cpu host". Checks the S11 and S13 test events, each copy refused with its klib::elf reason (the last,
+# too large to map, with its mapping failure) and no process,
 # equal counts around the refusals and at the start and the end, the arguments and exit status 42, the map_anon
 # refusal at the 16 MiB bound, and no halt (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad7_loader.py

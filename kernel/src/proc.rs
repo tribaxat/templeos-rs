@@ -294,7 +294,16 @@ fn new_proc(
     let block = StartBlock::new(pid, handles)
         .with_args(args, *argc)
         .ok_or(E_INVAL)?;
-    let mut data = alloc::vec![0u8; info.size];
+    // Up to 16 MiB from an untrusted image: a heap that cannot hold it refuses, never aborts.
+    let mut data = Vec::new();
+    data.try_reserve_exact(info.size).map_err(|_| {
+        log!(
+            "proc load refused: image {index}: no heap for its {} bytes",
+            info.size
+        );
+        E_LIMIT
+    })?;
+    data.resize(info.size, 0);
     elf::load(img, &mut data, BASE).map_err(|_| E_INVAL)?;
     let segs: Vec<_> = elf::segments(img).map_err(|_| E_INVAL)?.collect();
     let mut space = Space::new()?;
@@ -325,6 +334,7 @@ fn new_proc(
     let ktop = match ktop {
         Ok(t) => t,
         Err(e) => {
+            log!("proc load refused: image {index}: mapping failed with {e}");
             space.free();
             return Err(e);
         }

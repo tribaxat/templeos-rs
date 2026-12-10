@@ -293,8 +293,11 @@ impl Space {
     }
 
     /// Unmaps the user page at `va`, if mapped, and returns its frame to the pool. Its page
-    /// tables stay, still counted. The space is active or `va` was never used in it.
+    /// tables stay, still counted. The caller passes a page-aligned user address (PML4 entries
+    /// 1 to 255, never the shared kernel half), and the space is active or `va` was never used
+    /// in it.
     pub fn unmap(&mut self, va: u64) {
+        debug_assert!(va.is_multiple_of(PAGE) && uaccess::check(va, PAGE).is_ok());
         let mut t = self.root;
         for shift in [39, 30, 21] {
             // SAFETY: `t` is a table of this space; user entries never set PS.

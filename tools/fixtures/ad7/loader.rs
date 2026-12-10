@@ -1,8 +1,8 @@
 //! AD7 loader supervisor (#40): S11 and the `map_anon` part of S13 of
 //! docs/AD6-Process-Contract.md. Image 1 is the AD6 peer P, image 2 the application `app.rs`
 //! with its arguments, and images 3 onward the malformed copies `test_ad7_loader.py` makes, as
-//! many as AD7_BAD says. Each malformed image must be refused by `process_spawn` with `E_INVAL`
-//! while P keeps answering; the kernel logs the reason and its counts around the refusals.
+//! many as AD7_BAD says. Each malformed image must be refused by `process_spawn` with `E_INVAL`,
+//! the last, too large to map, with `E_LIMIT`, while P keeps answering; the kernel logs the reason and its counts around the refusals.
 #![no_std]
 #![no_main]
 
@@ -31,7 +31,9 @@ fn s11(p: &mut Peer) -> bool {
     for i in 3..3 + BAD {
         let mut h = [0u64; 3];
         let r = spawn(i, &mut h);
-        if r != E_INVAL {
+        // The last copy passes the checks and fails mapping at the 16 MiB bound.
+        let want = if i == 2 + BAD { E_LIMIT } else { E_INVAL };
+        if r != want {
             write_hex(b"S11 spawn result ", r as u64);
             ok = false;
         }
@@ -53,9 +55,9 @@ fn s11(p: &mut Peer) -> bool {
 fn s13(p: &mut Peer) -> bool {
     let mut r = [0i64; 24];
     let n = results([1, 0, 0, 0], &mut r);
-    let fit = r[0];
+    let fit = r[4];
     let want = [
-        fit, E_LIMIT, fit, fit, E_LIMIT, 1, 0, E_INVAL, E_INVAL, 1, E_INVAL, E_INVAL, E_INVAL,
+        0, 1, E_INVAL, 0, fit, E_LIMIT, fit, fit, E_LIMIT, 1, 0, E_INVAL, E_INVAL, 1, E_INVAL, E_INVAL, E_INVAL,
         E_INVAL, E_LIMIT, 1,
     ];
     write_hex(b"S13 1 MiB regions ", fit as u64);

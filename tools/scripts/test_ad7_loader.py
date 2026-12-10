@@ -8,8 +8,9 @@ Usage: py -I tools/scripts/test_ad7_loader.py
    the AD6 peer and the application tools/fixtures/ad7/app.rs. Each carries the ABI note (I62).
 2. Writes malformed copies of the application (malformed()): cut inside the ELF header and one
    byte short of its last segment's file data, a bad class or machine,
-   a writable and executable segment, ABI version 2, no ABI note and a segment beyond the image
-   bound, which would reach outside the process's image range.
+   a writable and executable segment, ABI version 2, no ABI note, a segment beyond the image
+   bound, which would reach outside the process's image range, and, last, a valid image whose
+   16 MiB of memory with the stack passes the per-process frame bound (refused with E_LIMIT).
 3. Lays Modern/Run.TXT (supervisor, peer, application with the arguments ARGS, the malformed
    copies) over the original tree and patches/, writes Profile.TXT "modern" and boots with
    TOS_QEMU_ARGS, default "-accel whpx -cpu host".
@@ -87,6 +88,11 @@ def malformed(good):
         o = [o for o, ty, _, _, _ in phdrs(d) if ty == 1][-1]
         struct.pack_into('<Q', d, o + 16, 1 << 47)
 
+    def big(d):
+        o = [o for o, ty, _, _, _ in phdrs(d) if ty == 1][-1]
+        vaddr, = struct.unpack_from('<Q', d, o + 16)
+        struct.pack_into('<Q', d, o + 40, (16 << 20) - vaddr)
+
     return [
         ('Short.ELF', good[:63], 'not an ELF file'),
         ('Cut.ELF', good[:max(off + size for _, ty, _, off, size in phdrs(good) if ty == 1) - 1],
@@ -98,12 +104,14 @@ def malformed(good):
          'unsupported ABI version'),
         ('NoNote.ELF', edit(lambda d: ptype(d, 4, 0)), 'no ABI note'),
         ('Far.ELF', edit(far), 'bad or too large PT_LOAD'),
+        # Last: passes every check, but its 16 MiB with the stack pass the frame bound.
+        ('Big.ELF', edit(big), 'mapping failed with -5'),
     ]
 
 
 def build():
     os.makedirs(OUT, exist_ok=True)
-    bad_count = '8'  # the length of malformed()'s list, which needs the built application
+    bad_count = '9'  # the length of malformed()'s list, which needs the built application
     for elf, src in IMAGES:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
