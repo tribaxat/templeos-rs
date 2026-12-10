@@ -346,7 +346,7 @@ pub fn compile_error(e: holyc::prs::Error) -> ! {
 /// Prints a compile error as `LexExcept` does. `e` is dropped first: printing runs the
 /// key devices, which can throw.
 pub fn print_error(e: holyc::prs::Error) {
-    let text = alloc::format!("{}:{}: {}{}\n", e.file, e.line, e.msg, e.tok);
+    let text = e.text();
     drop(e);
     crate::api::out(text);
 }

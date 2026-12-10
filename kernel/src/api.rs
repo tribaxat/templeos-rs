@@ -97,8 +97,8 @@ fn lto() -> i64 {
 }
 
 /// Text to the running task's output, through the key devices as `Print` sends it.
-pub(crate) fn out(text: alloc::string::String) {
-    strs::puts_vec(text.into_bytes())
+pub(crate) fn out(text: alloc::vec::Vec<u8>) {
+    strs::puts_vec(text)
 }
 
 /// A string argument: empty for NULL.

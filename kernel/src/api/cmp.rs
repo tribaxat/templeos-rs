@@ -168,7 +168,7 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
         let p = prs(cc);
         // `LexPutPos` (`Compiler/CExcept.HC:50`); cut, so a long string leaves room for the position.
         let t = p.token_text();
-        push(&t.as_bytes()[..t.len().min(96)]);
+        push(&t[..t.len().min(96)]);
         let (file, line) = p.lex.pos();
         push(file.as_bytes());
         push(b",");

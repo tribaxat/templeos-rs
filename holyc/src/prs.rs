@@ -16,11 +16,29 @@ pub struct Error {
     pub file: String,
     pub line: usize,
     pub msg: String,
-    /// The token the error stopped at, as `LexPutToken` prints it: `"Copy" `.
-    pub tok: String,
+    /// The token the error stopped at, as `LexPutToken` prints it: `"Copy" `. Bytes, as
+    /// an identifier or string can hold any byte and infinity prints as 0xEC.
+    pub tok: Vec<u8>,
     /// An exception compiler output threw (`Host::put`), which ended the compilation. The
     /// owner of the compilation throws it once its own buffers are dropped.
     pub throw: Option<u64>,
+    /// Whether the error is inside an expression, after which `PrsExpression` prints
+    /// `Compiler Parse Error at` and the same token (PrsExp.HC:280-289).
+    pub parse_error: bool,
+}
+
+impl Error {
+    /// The error as the kernel prints it, one line per `LexExcept`.
+    pub fn text(&self) -> Vec<u8> {
+        let second = self.parse_error.then_some("Compiler Parse Error at ");
+        let mut t = Vec::new();
+        for msg in core::iter::once(&self.msg[..]).chain(second) {
+            t.extend_from_slice(format!("{}:{}: {msg}", self.file, self.line).as_bytes());
+            t.extend_from_slice(&self.tok);
+            t.push(b'\n');
+        }
+        t
+    }
 }
 
 pub type R<T> = Result<T, Error>;
@@ -281,35 +299,36 @@ impl<'a> Prs<'a> {
             msg,
             tok: self.token_text(),
             throw: None,
+            parse_error: false,
         }
     }
 
     /// The current token as `LexPutToken` prints it after an error (`Compiler/CExcept.HC:1`).
-    pub fn token_text(&self) -> String {
+    pub fn token_text(&self) -> Vec<u8> {
         let t = match &self.tok {
-            Tok::Ident(s) | Tok::Str(s) => String::from_utf8_lossy(s).into_owned(),
-            Tok::I64(i) => format!("INT:{i:X}"),
-            Tok::Char(c) => format!("U8:{c:X}"),
+            Tok::Ident(s) | Tok::Str(s) => s.clone(),
+            Tok::I64(i) => format!("INT:{i:X}").into_bytes(),
+            Tok::Char(c) => format!("U8:{c:X}").into_bytes(),
             Tok::F64(f) => {
                 // SAFETY: `%e` reads no string argument.
                 let e = unsafe { klib::str_print_join(b"%e", &[f.to_bits() as i64], &|_| None, 0) };
-                format!("FLOAT:{}", String::from_utf8_lossy(&e.unwrap_or_default()))
+                [&b"FLOAT:"[..], &e.unwrap_or_default()].concat()
             }
-            Tok::Op(10) => String::from("<NEW_LINE>"),
+            Tok::Op(10) => b"<NEW_LINE>".to_vec(),
             Tok::Op(c) => match u8::try_from(*c) {
                 Ok(b)
                     if klib::str::CHAR_BMP_DISPLAYABLE[usize::from(b >> 5)] >> (b & 31) & 1
                         != 0 =>
                 {
-                    String::from(char::from(b))
+                    alloc::vec![b]
                 }
-                _ => format!("T:{c:X}"),
+                _ => format!("T:{c:X}").into_bytes(),
             },
-            Tok::Eof => String::from("T:0"),
-            Tok::InsBin(_) => String::from("T:125"),
-            Tok::InsBinSize(_) => String::from("T:126"),
+            Tok::Eof => b"T:0".to_vec(),
+            Tok::InsBin(_) => b"T:125".to_vec(),
+            Tok::InsBinSize(_) => b"T:126".to_vec(),
         };
-        format!("\"{t}\" ")
+        [&b"\""[..], &t, b"\" "].concat()
     }
 
     pub fn err<T>(&self, msg: &str) -> R<T> {
@@ -944,14 +963,69 @@ pub(crate) mod tests {
         ] {
             p.advance().unwrap();
             let want = format!("\"FLOAT:{want}\" ");
-            assert_eq!(p.token_text(), want);
+            assert_eq!(p.token_text(), want.as_bytes());
         }
         let e = prs(&[]).text("/T.HC", b"1+").unwrap_err();
-        assert_eq!((&e.file[..], e.line, &e.tok[..]), ("/T.HC", 1, "\"T:0\" "));
+        assert_eq!(
+            (&e.file[..], e.line, &e.tok[..]),
+            ("/T.HC", 1, &b"\"T:0\" "[..])
+        );
         // A file the outer one included has ended: the outer file is still named.
         let mut p = prs(&[("/B.HC.Z", "1;")]);
         let e = p.text("/T.HC", b"#include \"/B\"\n1+;").unwrap_err();
         assert_eq!((&e.file[..], e.line), ("/T.HC", 2));
+    }
+
+    /// Whole error text as 5.03 prints it (reference machine, 2026-12-10, #263): tokens
+    /// keep their bytes (infinity is 11 spaces and 0xEC), and an error inside an
+    /// expression gets one `Compiler Parse Error` line, however deep it is nested.
+    #[test]
+    fn error_lines() {
+        let text = |src: &[u8]| {
+            let mut p = with("U8i ToUpper(U8i ch);");
+            p.text("/T.HC", src).unwrap_err().text()
+        };
+        let one =
+            |msg: &str, tok: &[u8]| [format!("/T.HC:1: {msg}").as_bytes(), tok, b"\n"].concat();
+        let two =
+            |msg: &str, tok: &[u8]| [one(msg, tok), one("Compiler Parse Error at ", tok)].concat();
+        let inf = [&b"\"FLOAT:"[..], &[b' '; 11], b"\xEC\" "].concat();
+        assert_eq!(text(b"1 1.5e400;"), one("Missing ';' at", &inf));
+        assert_eq!(
+            text(b"1 \"A\xE9B\";"),
+            one("Missing ';' at", b"\"A\xE9B\" ")
+        );
+        assert_eq!(text(b"1 \xE9x;"), one("Missing ';' at", b"\"\xE9x\" "));
+        assert_eq!(text(b"1 2;"), one("Missing ';' at", b"\"INT:2\" "));
+        for (src, msg, tok) in [
+            (&b"1+;"[..], "Missing expression at ", &b"\";\" "[..]),
+            (b"1+", "Missing expression at ", b"\"T:0\" "),
+            (b"I64 x=1+;", "Missing expression at ", b"\";\" "),
+            (b"if (1+) 2;", "Missing expression at ", b"\")\" "),
+            (b"(1+2;", "Missing ')' at ", b"\";\" "),
+            (b"U0 F() { 1+; }", "Missing expression at ", b"\";\" "),
+            (b"ToUpper(1+);", "Missing expression at ", b"\")\" "),
+            (b"1+Nope;", "Invalid lval at ", b"\"Nope\" "),
+            (b"1+(2+);", "Missing expression at ", b"\")\" "),
+            (b"I64 x=(1+(2+));", "Missing expression at ", b"\")\" "),
+            (
+                b"U0 F() { I64 b[]={}; }",
+                "Missing expression at ",
+                b"\"]\" ",
+            ),
+            (
+                b"U0 G() { I64 l[0]={1,2}; }",
+                "Missing expression at ",
+                b"\"{\" ",
+            ),
+            (
+                b"U0 H() { I64 c[]=5; }",
+                "Missing expression at ",
+                b"\"]\" ",
+            ),
+        ] {
+            assert_eq!(text(src), two(msg, tok), "{}", String::from_utf8_lossy(src));
+        }
     }
 
     #[test]

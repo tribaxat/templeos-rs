@@ -1051,7 +1051,10 @@ impl Prs<'_> {
                         // expression `name[dims]=...` (PrsVar.HC:607-612): an array stores one
                         // element at its count, past its end, and `[]` has no index.
                         if d.unspecified {
-                            return self.err("Missing expression at ");
+                            // 5.03 stops at the `]` of `name[]`, inside that expression.
+                            let mut e = self.error("Missing expression at ".into());
+                            (e.tok, e.parse_error) = (b"\"]\" ".to_vec(), true);
+                            return Err(e);
                         }
                         self.advance()?;
                         let v = self.expr()?;
