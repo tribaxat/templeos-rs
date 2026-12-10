@@ -623,37 +623,44 @@ pub unsafe fn call(addr: u64, args: &[i64]) -> i64 {
 }
 
 /// `TaskStkNew` (`KTask.HC:100`): a stack record of at least `size` bytes in `heap`. With
-/// `whole`, the stack is every whole page of the block the heap gave, as the original's
-/// `MSize` is (`KTask.HC:104`); otherwise it is `size` rounded up to pages (decision I37).
-fn stk_new(size: i64, heap: *mut CHeapCtrl, whole: bool) -> *mut CTaskStk {
+/// `grown`, it is the original's layout: the record at the block `MAlloc` gives and the
+/// stack its whole `MSize` (`KTask.HC:101-104`), so a `CallStkGrow` stack takes 5.03's
+/// bucket and span. Otherwise the record and the stack's top are on 4 KiB pages (I37).
+fn stk_new(size: i64, heap: *mut CHeapCtrl, grown: bool) -> *mut CTaskStk {
     let base = offset_of!(CTaskStk, stk_base) as i64;
-    // The heap uses 512-byte blocks. Neither stack edge may share a 4 KiB page
-    // with JIT code: TCG treats stack writes there as self-modifying code.
+    // The heap uses 512-byte blocks. Neither edge of an initial stack may share a 4 KiB
+    // page with JIT code: TCG treats stack writes there as self-modifying code.
     const PAGE: i64 = 4096;
     if !(0..=i64::MAX - base - 2 * PAGE).contains(&size) {
         throw(u64::from_le_bytes(*b"OutMem\0\0"));
     }
-    let reserved = (size + base + PAGE - 1) & !(PAGE - 1);
-    // Inline MAllocAligned's offset header (MAllocFree.HC:423-432): its extra Rust
-    // call frames exhaust the 0x800-byte growth threshold used by StkGrow.
-    let raw = mem::malloc(reserved + PAGE + 7, heap);
-    let stk = ((raw as usize + PAGE as usize + 7) & !(PAGE as usize - 1)) as *mut CTaskStk;
-    // SAFETY: [stk-8, stk+reserved) lies in the allocation. The negative offset
-    // lets Free recover `raw`; the stack itself owns whole hardware pages. MSize
-    // counts from `raw`, the live allocation, so `raw + msize` ends the block, and its
-    // last whole page is at or above `stk + reserved`.
-    unsafe {
-        let top = if whole {
-            (raw as i64 + klib::mem::msize(raw)) & !(PAGE - 1)
-        } else {
-            stk as i64 + reserved
+    let (stk, stk_size) = if grown {
+        let stk = mem::malloc(size + base, heap);
+        // SAFETY: `stk` is a live allocation of `malloc`.
+        (
+            stk.cast::<CTaskStk>(),
+            unsafe { klib::mem::msize(stk) } - base,
+        )
+    } else {
+        let reserved = (size + base + PAGE - 1) & !(PAGE - 1);
+        // Inline MAllocAligned's offset header (MAllocFree.HC:423-432): its extra Rust
+        // call frames exhaust the 0x800-byte growth threshold used by StkGrow.
+        let raw = mem::malloc(reserved + PAGE + 7, heap);
+        let stk = ((raw as usize + PAGE as usize + 7) & !(PAGE as usize - 1)) as *mut CTaskStk;
+        // SAFETY: [stk-8, stk+reserved) lies in the allocation. The negative offset
+        // lets Free recover `raw`; the stack itself owns whole hardware pages.
+        unsafe {
+            stk.cast::<i64>()
+                .sub(1)
+                .write_unaligned(raw as i64 - stk as i64)
         };
-        stk.cast::<i64>()
-            .sub(1)
-            .write_unaligned(raw as i64 - stk as i64);
+        (stk, reserved - base)
+    };
+    // SAFETY: `stk` starts at least `base + stk_size` bytes of the allocation.
+    unsafe {
         (*stk).next_stk = null_mut();
         (*stk).stk_ptr = 0;
-        (*stk).stk_size = top - stk as i64 - base;
+        (*stk).stk_size = stk_size;
     }
     stk
 }
@@ -676,14 +683,6 @@ pub unsafe fn call_stk_grow(threshold: i64, size: i64, addr: u64, args: &[i64]) 
         return unsafe { call(addr, args) };
     }
     let task = cpu::fs();
-    // The original's grown stack is the whole block `TaskStkNew` got, its `MSize`
-    // (KTask.HC:101-105): about twice a big request. StkGrow's exact grows rely on it.
-    // A negative or unallocatable size stays as it is, for `stk_new` to refuse.
-    let base = offset_of!(CTaskStk, stk_base) as i64;
-    let size = match size.checked_add(base).and_then(klib::mem::msize_for) {
-        Some(m) if size >= 0 => m - base,
-        _ => size,
-    };
     // SAFETY: `Fs` is the running task; the new record goes on its list of stacks while
     // the call runs on it, so `UnusedStk` measures the right one.
     unsafe {

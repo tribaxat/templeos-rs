@@ -159,7 +159,8 @@ Decision I35 now matches the original: an `argpop` function removes its own argu
 - 164 entries ran, BattleLines among them, and 6 were skipped on one core. Titanium stalled, which decision I31 allows.
 - StkGrow and Prof threw nothing.
 - The throws are the seven classified for `c951df2` above (ToTheFront, Strut, MorseCode, Exceptions, Hanoi, WebLog, GlblVars), each the same as on 5.03.
-- With the suite's RAM disk image, the largest free run of the code pool is 610,476 KB; StkGrow now needs about 448 MB of it.
+- With the suite's RAM disk image, the largest free run of the code pool is 610,476 KB; StkGrow then needed about 448 MB of it.
+- Since #173, a grown stack keeps the original's layout (I37) and takes 5.03's heap block: 32 MiB + 1 KiB for each of `Recurse`'s grows, 64 MiB + 1 KiB and 128 MiB + 1 KiB for the exact grows, whose `stk_size` matches 5.03's byte for byte (`tools/scripts/probes/StkSpanRef.HC`). From those blocks, three for the first recursion, StkGrow needs about 288 MiB (302 MB), computed rather than measured in the pool. Chunk 5 ran StkGrow without a throw at 1024 MiB under WHPX on 2026-12-10.
 - Two earlier runs of the change gave the same result: on main `989781c` (01:37 to 02:04 UTC, Titanium stalled) and on `e2fd707` before the slow-path fix (02:16 to 02:28 UTC, Titanium ran).
 
 ## Screens of the acceptance run
