@@ -149,8 +149,8 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
 }
 
 /// `except` with one `LexExcept` line per message, all at the same position, and at
-/// `tok` when given, else at the current token.
-fn except_lines(cc: *mut CCmpCtrl, msgs: &[&[u8]], tok: Option<&[u8]>) -> ! {
+/// the token and line of `at` when given, else at the current token.
+fn except_lines(cc: *mut CCmpCtrl, msgs: &[&[u8]], at: Option<(&[u8], usize)>) -> ! {
     // The message is put together under the compiler lock, in a buffer on this stack, and
     // printed outside it and caught: printing runs the key devices' HolyC code, which may
     // wait for another task's compile. Nothing owned lives across that call.
@@ -174,14 +174,15 @@ fn except_lines(cc: *mut CCmpCtrl, msgs: &[&[u8]], tok: Option<&[u8]>) -> ! {
             push(msg);
             let p = prs(cc);
             // `LexPutPos` (`Compiler/CExcept.HC:50`); cut, so a long string leaves room for the position.
-            match tok {
-                Some(t) => push(t),
+            match at {
+                Some((t, _)) => push(t),
                 None => {
                     let t = p.token_text();
                     push(&t[..t.len().min(96)]);
                 }
             }
             let (file, line) = p.lex.put_pos();
+            let line = at.map_or(line, |a| a.1);
             push(file.as_bytes());
             push(b",");
             let mut digits = [0u8; 20];
@@ -220,19 +221,19 @@ fn except_err(cc: *mut CCmpCtrl, e: holyc::prs::Error) -> ! {
     let mut msg = [0u8; 64];
     let n = e.msg.len().min(msg.len());
     msg[..n].copy_from_slice(&e.msg.as_bytes()[..n]);
-    // The token the parser stopped at, which can differ from the current one (`I64 b[]={}`
+    // The token and line the parser stopped at, which can differ from the current one (`I64 b[]={}`
     // stops at `]`, stmt.rs); cut as in `except`.
     let mut tok = [0u8; 96];
     let k = e.tok.len().min(tok.len());
     tok[..k].copy_from_slice(&e.tok[..k]);
-    let second = e.parse_error;
+    let (second, line) = (e.parse_error, e.line);
     drop(e);
     let msgs: &[&[u8]] = if second {
         &[&msg[..n], b"Compiler Parse Error at "]
     } else {
         &[&msg[..n]]
     };
-    except_lines(cc, msgs, Some(&tok[..k]))
+    except_lines(cc, msgs, Some((&tok[..k], line)))
 }
 
 /// Gives back the last character when HolyC code set `CCF_USE_LAST_U16`, and reads
