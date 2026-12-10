@@ -58,7 +58,7 @@ fn cont(c: u8) -> bool {
     c & 0xC0 == 0x80
 }
 
-/// Drops a UTF-8 sequence that `cut` left incomplete at the end of `b`.
+/// Drops a UTF-8 sequence left incomplete at the end of a truncated `b`.
 fn whole(b: &mut Vec<u8>) {
     let Some(i) = b.iter().rposition(|&c| !cont(c)) else {
         return;
@@ -140,15 +140,21 @@ impl TextArea {
             .map_or(0, |i| i + 1)
     }
 
-    /// The start of the character before `pos`: a UTF-8 sequence is stepped over whole.
-    fn prev(&self, pos: usize) -> usize {
-        let mut p = pos.saturating_sub(1);
+    /// The start of the character holding `pos`: back over at most three continuation bytes,
+    /// so a stray continuation byte joins the character before it.
+    fn start(&self, pos: usize) -> usize {
+        let mut p = pos.min(self.text.len());
         for _ in 0..3 {
-            if p > 0 && cont(self.text[p]) {
+            if p > 0 && p < self.text.len() && cont(self.text[p]) {
                 p -= 1;
             }
         }
         p
+    }
+
+    /// The start of the character before `pos`: a UTF-8 sequence is stepped over whole.
+    fn prev(&self, pos: usize) -> usize {
+        self.start(pos.saturating_sub(1))
     }
 
     /// The start of the character after `pos`.
@@ -203,6 +209,7 @@ impl TextArea {
     }
 
     /// Puts the cursor at `line`, `col` (both from 1, cut to the text) with the line in view.
+    /// The column counts bytes; one inside a UTF-8 character goes to the character's start.
     pub fn goto(&mut self, line: usize, col: usize) {
         let p = self.at(line.saturating_sub(1), col.saturating_sub(1));
         self.go(p, false);
@@ -220,7 +227,7 @@ impl TextArea {
 
     /// Moves the cursor to `pos`, cut to the text; the anchor follows unless `extend`.
     fn go(&mut self, pos: usize, extend: bool) {
-        self.cur = pos.min(self.text.len());
+        self.cur = self.start(pos);
         if !extend {
             self.anchor = self.cur;
         }
@@ -312,12 +319,18 @@ impl TextArea {
         }
         let s = self.selection();
         let room = self.max.saturating_sub(self.text.len() - s.len());
-        let mut add: Vec<u8> = b.iter().copied().filter(kept).take(room + 1).collect();
+        let mut add: Vec<u8> = b
+            .iter()
+            .copied()
+            .filter(kept)
+            .take(room.saturating_add(1))
+            .collect();
         if add.len() > room {
             add.truncate(room);
             whole(&mut add);
         }
-        if add.is_empty() && s.is_empty() {
+        // Nothing fits: the selection stays rather than being deleted.
+        if add.is_empty() {
             return false;
         }
         self.replace(s, &add);
@@ -582,6 +595,22 @@ mod tests {
         assert!(!u.insert(b"\xE2\x82\xAC"));
         assert!(u.insert(b"\xC3\xA9"));
         assert_eq!(u.text(), b"ab\xC3\xA9");
+        // A column or a move into a character lands on its start.
+        let mut e = area(b"\xC3\xA9\xC3\xA9");
+        e.goto(1, 2);
+        typed(&mut e, b"x");
+        assert_eq!(e.text(), b"x\xC3\xA9\xC3\xA9");
+        let mut e = area(b"\xC3\xA9\xC3\xA9\nabc");
+        e.goto(2, 2);
+        e.key(K_UP, 0);
+        assert_eq!(e.cursor(), 0);
+        // A character that does not fit leaves the selection in place.
+        let mut f = TextArea::new(Rect::new(0, 0, 200, 46), 4);
+        f.insert(b"abcd");
+        f.goto(1, 2);
+        f.key(K_RIGHT, SHIFT);
+        assert!(!f.insert(b"\xE2\x82\xAC"));
+        assert_eq!((f.text(), f.selected()), (&b"abcd"[..], &b"b"[..]));
         assert_eq!(p.key(u32::from(b'q'), CTRL | ALT), Edit::None);
         assert_eq!(p.key(9, 0), Edit::None);
     }
