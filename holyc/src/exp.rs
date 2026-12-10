@@ -102,11 +102,34 @@ fn apply(vals: &mut Vec<Expr>, o: Op) {
 fn lval_shape(e: &Expr) -> bool {
     match e {
         Expr::Var(_) | Expr::Member(..) | Expr::Index(..) | Expr::Post(..) => true,
-        Expr::Unary(op, _) => {
-            *op == u16::from(b'*') || matches!(*op, lex::TK_PLUS_PLUS | lex::TK_MINUS_MINUS)
-        }
+        Expr::Unary(op, _) => *op == u16::from(b'*') || is_inc(*op),
         Expr::Cast(a, _) => lval_shape(a),
         _ => false,
+    }
+}
+
+fn is_inc(op: u16) -> bool {
+    matches!(op, lex::TK_PLUS_PLUS | lex::TK_MINUS_MINUS)
+}
+
+/// 5.03 replaces the code of the last term by a no-op (PrsExp.HC:206), which also drops
+/// an increment of it: `x++=3` sets x to 3.
+fn no_inc(e: Expr) -> Expr {
+    match e {
+        Expr::Post(_, a) => *a,
+        Expr::Unary(op, a) if is_inc(op) => *a,
+        e => e,
+    }
+}
+
+/// `e` with its last term's address in place of its value, as an integer.
+fn addr_last(e: Expr, i64t: Ty) -> Expr {
+    match e {
+        Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(addr_last(*b, i64t))),
+        e => Expr::Cast(
+            Box::new(Expr::Unary(u16::from(b'&'), Box::new(no_inc(e)))),
+            i64t,
+        ),
     }
 }
 
@@ -132,8 +155,10 @@ impl Prs<'_> {
     fn expr2(&mut self) -> R<Expr> {
         let mut ops: Vec<Op> = Vec::new();
         let mut vals: Vec<Expr> = Vec::new();
+        let mut rax;
         'term: loop {
             let mut inc = None;
+            let mut paren = false;
             let e = loop {
                 let Some(c) = self.op() else {
                     break self.term(&mut inc)?;
@@ -160,11 +185,16 @@ impl Prs<'_> {
                         });
                         continue;
                     }
-                    _ => break self.term(&mut inc)?,
+                    _ => {
+                        paren = c == u16::from(b'(');
+                        break self.term(&mut inc)?;
+                    }
                 }
                 self.advance()?;
             };
             vals.push(e);
+            // Only a parenthesised term sets it; nested expressions may have left it.
+            rax = core::mem::take(&mut self.rax) && paren;
             let cur = self.op().and_then(|c| Some((c, binary(c)?)));
             while let Some(top) = ops.last().filter(|o| o.unary) {
                 if top.op == u16::from(b'-') && cur.is_some_and(|c| c.0 == u16::from(b'`')) {
@@ -190,10 +220,14 @@ impl Prs<'_> {
                 break;
             };
             self.advance()?;
-            // An assignment needs its left term to be a load (PrsExp.HC:200-206). Like
-            // 5.03 this checks only the last term, so `x+y=2` passes here; the class
-            // check and other shapes stay in code generation.
-            if prec == 0x3C && !vals.last().is_some_and(lval_shape) {
+            // An assignment needs its left term to be a load of a pointer or an internal
+            // type (PrsExp.HC:200-206). Like 5.03 this checks only the last term, so
+            // `x+y=2` passes. A typecast right after a parenthesised value adds no load.
+            if prec == 0x3C
+                && !vals.last().is_some_and(|e| {
+                    lval_shape(e) && !(rax && matches!(e, Expr::Cast(..))) && self.lval_class(e)
+                })
+            {
                 return self.err("Invalid lval at ");
             }
             let mut chain = false;
@@ -212,6 +246,25 @@ impl Prs<'_> {
                     apply(&mut vals, o);
                 }
             }
+            if prec == 0x3C {
+                // The last term is now an address: `x+y=2` stores 8 bytes at x+&y
+                // (reference machine, 2026-12-10, #281).
+                let l = vals.pop().unwrap_or(Expr::Int(0));
+                let i64t = self.syms.internal(sym::RT_I64);
+                vals.push(match l {
+                    Expr::Bin(..) => Expr::Unary(
+                        u16::from(b'*'),
+                        Box::new(Expr::Cast(
+                            Box::new(addr_last(l, i64t)),
+                            Ty {
+                                class: i64t.class,
+                                stars: 1,
+                            },
+                        )),
+                    ),
+                    l => no_inc(l),
+                });
+            }
             ops.push(Op {
                 op,
                 prec,
@@ -222,6 +275,7 @@ impl Prs<'_> {
         while let Some(o) = ops.pop() {
             apply(&mut vals, o);
         }
+        self.rax = rax;
         vals.pop()
             .map_or_else(|| self.err("Missing expression at "), Ok)
     }
@@ -261,8 +315,25 @@ impl Prs<'_> {
                     return self.err("Use TempleOS postfix typecasting at ");
                 }
                 let e = self.expr2()?;
+                let rax = self.rax;
                 self.expect(b')', "Missing ')' at ")?;
-                return self.mods(e, inc);
+                // A parenthesised value is in RAX (PrsExp.HC:746): a typecast straight
+                // after it adds no load (PrsExp.HC:1046), and `(x)(I32)=1` fails on 5.03.
+                let inner = self.is_op(b'(').then(|| e.clone());
+                let r = self.mods(e, inc)?;
+                self.rax = match inner {
+                    Some(inner) => {
+                        let mut t = &r;
+                        let mut cast = false;
+                        while let Expr::Cast(a, _) = t {
+                            cast |= **a == inner;
+                            t = a;
+                        }
+                        cast
+                    }
+                    None => rax,
+                };
+                return Ok(r);
             }
             Tok::Ident(n) => {
                 if self.asm && (self.aotc.has(&n) || self.local(&n).is_some()) {
@@ -282,7 +353,7 @@ impl Prs<'_> {
                     }
                     Some(Sym::Fun(f)) => {
                         self.advance()?;
-                        let e = self.call(f, false)?;
+                        let e = self.call(f, false, false)?;
                         return self.mods(e, inc);
                     }
                     Some(Sym::Export(_)) => Expr::Var(n),
@@ -386,8 +457,10 @@ impl Prs<'_> {
 
     /// `PrsFunCall` for a named function, after its name. Without parentheses the
     /// declaration decides how many arguments follow. `print` is the string or
-    /// character statement form (PrsExp.HC:383-591).
-    pub fn call(&mut self, f: FunId, print: bool) -> R<Expr> {
+    /// character statement form (PrsExp.HC:383-591). `stmt`: called from a statement,
+    /// with no parse stack, so an error in an argument gets a second line (PrsStmt.HC:1202).
+    pub fn call(&mut self, f: FunId, print: bool, stmt: bool) -> R<Expr> {
+        let arg = |p: &mut Self| if stmt { p.expr() } else { p.expr2() };
         let fun = &self.syms.funs[f];
         let dfts: Vec<bool> = fun.members[..fun.arg_cnt]
             .iter()
@@ -418,7 +491,7 @@ impl Prs<'_> {
             if *dft && (self.is_op(b')') || self.is_op(b',') || !paren) {
                 args.push(None);
             } else {
-                args.push(Some(self.expr2()?));
+                args.push(Some(arg(self)?));
             }
         }
         let end = if print { b';' } else { b')' };
@@ -429,7 +502,7 @@ impl Prs<'_> {
                     self.expect(b',', "Expecting ',' at ")?;
                 }
                 first = false;
-                args.push(Some(self.expr2()?));
+                args.push(Some(arg(self)?));
                 if !self.is_op(b',') {
                     break;
                 }
@@ -480,6 +553,58 @@ impl Prs<'_> {
             Some(Sym::Class(c)) => Ok(Ty { class: c, stars: 0 }),
             Some(Sym::Glbl(g)) => Ok(self.syms.glbls[g].var.ty),
             _ => self.err("Invalid class at "),
+        }
+    }
+
+    /// The class check of an assignment's left term (PrsExp.HC:204): a pointer or an
+    /// internal type, not a class or an array. A term whose type only code generation
+    /// knows passes here and is checked there.
+    fn lval_class(&self, e: &Expr) -> bool {
+        self.term_ty(e).is_none_or(|(t, dims)| {
+            let t = self.syms.fwd(t);
+            dims == 0 && (t.stars > 0 || self.syms.classes[t.class].raw.is_some())
+        })
+    }
+
+    /// The type of a left term and how many array dimensions are left on it.
+    fn term_ty(&self, e: &Expr) -> Option<(Ty, usize)> {
+        let deref = |(t, dims): (Ty, usize)| match (dims, t.stars) {
+            (0, 0) => None,
+            (0, s) => Some((Ty { stars: s - 1, ..t }, 0)),
+            (d, _) => Some((t, d - 1)),
+        };
+        match e {
+            Expr::Var(n) => {
+                if let Some(i) = self.local(n) {
+                    let m = &self.syms.funs[self.fun?].members[i];
+                    return Some((m.ty, m.dims.len()));
+                }
+                match self.sym(n)? {
+                    Sym::Glbl(g) => {
+                        let v = &self.syms.glbls[g].var;
+                        Some((v.ty, v.dims.len()))
+                    }
+                    _ => None,
+                }
+            }
+            Expr::Member(a, m, arrow) => {
+                let mut b = self.term_ty(a)?;
+                if *arrow {
+                    b = deref(b)?;
+                }
+                let t = self.syms.fwd(b.0);
+                if b.1 > 0 || t.stars > 0 {
+                    return None;
+                }
+                let m = self.syms.member(t.class, m)?;
+                Some((m.ty, m.dims.len()))
+            }
+            Expr::Index(a, _) => deref(self.term_ty(a)?),
+            Expr::Unary(op, a) if *op == u16::from(b'*') => deref(self.term_ty(a)?),
+            Expr::Unary(op, a) if is_inc(*op) => self.term_ty(a),
+            Expr::Post(_, a) => self.term_ty(a),
+            Expr::Cast(_, t) => Some((*t, 0)),
+            _ => None,
         }
     }
 

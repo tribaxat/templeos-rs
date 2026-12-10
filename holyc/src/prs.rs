@@ -112,6 +112,8 @@ pub struct Prs<'a> {
     pub(crate) dol: Option<i64>,
     /// Inside a loop or switch, where `break` has a target (`lb_break`).
     pub(crate) brk: bool,
+    /// The last term parsed is a typecast of a value in RAX (`CCF_RAX`), which is no lval.
+    pub(crate) rax: bool,
     /// With a back end, each top-level statement is compiled and run before the next
     /// one is parsed (Track-D-Back-End.md 4.4).
     pub back: Option<Shared<crate::run::Back>>,
@@ -148,6 +150,7 @@ impl<'a> Prs<'a> {
             fun: None,
             dol: None,
             brk: false,
+            rax: false,
             back: None,
             res: 0,
             just_load: false,
@@ -1021,7 +1024,7 @@ pub(crate) mod tests {
     #[test]
     fn error_lines() {
         let text = |src: &[u8]| {
-            let mut p = with("U8i ToUpper(U8i ch);");
+            let mut p = with("U8i ToUpper(U8i ch); U0 Print(U8 *fmt,...);");
             p.text("/T.HC", src).unwrap_err().text()
         };
         let one =
@@ -1055,6 +1058,19 @@ pub(crate) mod tests {
             (b"I64 x;&x=3;", "Invalid lval at ", b"\"INT:3\" "),
             (b"I64 x;x=1=2;", "Invalid lval at ", b"\"INT:2\" "),
             (b"I64 *p;*p+1=4;", "Invalid lval at ", b"\"INT:4\" "),
+            // The class check, typecasts of a value in RAX and nested cases (#281).
+            (
+                b"class S{I64 m;}; S s,t;s=t;",
+                "Invalid lval at ",
+                b"\"t\" ",
+            ),
+            (b"I64 a[4];a=1;", "Invalid lval at ", b"\"INT:1\" "),
+            (b"I64 a[4];a+=1;", "Invalid lval at ", b"\"INT:1\" "),
+            (b"I64 x;(x)(I32)=1;", "Invalid lval at ", b"\"INT:1\" "),
+            (b"5(I32)=1;", "Invalid lval at ", b"\"INT:1\" "),
+            (b"\"a\"=2;", "Invalid lval at ", b"\"INT:2\" "),
+            (b"ToUpper(1=2);", "Invalid lval at ", b"\"INT:2\" "),
+            (b"I64 a[4];a[1=2];", "Invalid lval at ", b"\"INT:2\" "),
             (b"1+(2+);", "Missing expression at ", b"\")\" "),
             (b"I64 x=(1+(2+));", "Missing expression at ", b"\")\" "),
             (
@@ -1089,6 +1105,11 @@ pub(crate) mod tests {
             "x=y=1;",
             "x++=3;",
             "x+x=2;",
+            "++x=3;",
+            "x++ +=3;",
+            "a[1]+a[2]=3;",
+            "(p)(I32 *)[1]=1;",
+            "p[(x)(I32)](I32)=1;",
         ] {
             let mut p = with(decls);
             assert!(p.text("/T.HC", src.as_bytes()).is_ok(), "{src}");
