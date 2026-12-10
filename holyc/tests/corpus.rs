@@ -115,7 +115,7 @@ fn every_source_file_lexes() {
 /// ahead of time, `StartOS.HC` for Adam, then every other file on top of Adam's
 /// symbols, as programs are run from the command line. A file counts once it has been
 /// read to its end without an error, on its own or through an `#include`.
-/// Unsupported initialized unsized arrays are reported as rejected, not parsed;
+/// Nonempty `[]` initialiser lists, which 5.03 rejects, are reported as rejected, not parsed;
 /// the same declaration rule applies to every file, without filename exceptions.
 #[test]
 fn every_source_file_parses() {
@@ -169,7 +169,21 @@ fn every_source_file_parses() {
                     errors.remove(name);
                 }
                 Err(e) => {
-                    if e.msg == holyc::stmt::UNSIZED_INIT {
+                    // 5.03 stops a nonempty `[]` list at its first element with "Missing ';'"
+                    // (`[]` is a count of 0, PrsVar.HC:191-197 and :258-259).
+                    // The statement is the text from the last ';' to the end of its line.
+                    let empty_dim = std::fs::read(root.join(e.file.trim_start_matches('/')))
+                        .is_ok_and(|t| {
+                            let lines = t.split_inclusive(|&b| b == b'\n').take(e.line);
+                            let text: Vec<u8> = lines
+                                .flatten()
+                                .copied()
+                                .filter(|b| !b.is_ascii_whitespace())
+                                .collect();
+                            let stmt = text.rsplit(|&b| b == b';').next().unwrap_or_default();
+                            stmt.windows(3).any(|w| w == b"[]=")
+                        });
+                    if e.msg == "Missing ';' at" && empty_dim {
                         rejected.insert(name.clone(), format!("{}:{}: {}", e.file, e.line, e.msg));
                     }
                     errors.insert(name.clone(), format!("{}:{}: {}", e.file, e.line, e.msg));

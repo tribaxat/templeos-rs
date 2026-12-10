@@ -6,9 +6,6 @@ use crate::sym::{self, ClassId, Dft, Fun, FunId, Glbl, Link, Member, Reg, Sym, T
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-/// A declaration the 5.03 compiler rejects before an initializer can write storage.
-pub const UNSIZED_INIT: &str = "Unspecified array size in initializer at ";
-
 /// What a member list belongs to and how it is laid out (`PRS1B_*`).
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -52,6 +49,8 @@ pub struct Decl {
     pub ty: Ty,
     pub dims: Vec<i64>,
     pub fun: Option<FunId>,
+    /// The size expressions, which a local's initialiser evaluates again; `[]` has none.
+    dim_exprs: Vec<Expr>,
     unspecified: bool,
 }
 
@@ -634,15 +633,17 @@ impl Prs<'_> {
             };
         }
         let mut dims = Vec::new();
+        let mut dim_exprs = Vec::new();
         let mut unspecified = false;
         while self.is_op(b'[') {
             self.advance()?;
+            // `[]` is a count of 0, as `PrsArrayDims` gives it (PrsVar.HC:258-259).
             let n = if self.is_op(b']') && dims.is_empty() {
                 unspecified = true;
                 0
             } else {
                 let e = self.expr()?;
-                match self
+                let n = match self
                     .eval(&e)
                     .map(Ok)
                     .or_else(|| self.run_expr(&e))
@@ -656,7 +657,9 @@ impl Prs<'_> {
                         self.warn("Array size is not constant; taken as 0 ");
                         0
                     }
-                }
+                };
+                dim_exprs.push(e);
+                n
             };
             dims.push(n);
             self.expect(b']', "Missing ']' at ")?;
@@ -666,34 +669,9 @@ impl Prs<'_> {
             ty,
             dims,
             fun,
+            dim_exprs,
             unspecified,
         })
-    }
-
-    fn check_unsized_init(&mut self, d: &Decl, local: bool) -> R<()> {
-        if d.unspecified && self.is_op(b'=') {
-            self.advance()?;
-            let t = self.syms.fwd(d.ty);
-            // 5.03 accepts global/static byte strings and empty lists, without stores.
-            let bytes = t.stars == 0
-                && matches!(
-                    self.syms.classes[t.class].raw,
-                    Some(sym::RT_I8 | sym::RT_U8)
-                );
-            let empty = if self.is_op(b'{') {
-                self.advance()?;
-                let empty = self.is_op(b'}');
-                self.unread(Tok::Op(b'{'.into()));
-                empty
-            } else {
-                false
-            };
-            if local || !(empty || bytes && matches!(self.tok, Tok::Str(_))) {
-                return self.err(UNSIZED_INIT);
-            }
-            self.unread(Tok::Op(b'='.into()));
-        }
-        Ok(())
     }
 
     /// `PrsClass`, PrsStmt.HC:1-60, with the class name current.
@@ -794,7 +772,6 @@ impl Prs<'_> {
     fn glbl_list(&mut self, base: ClassId, link: Link, flags: u32, out: &mut Vec<Stmt>) -> R<()> {
         loop {
             let d = self.decl_type(base, true, false)?;
-            self.check_unsized_init(&d, false)?;
             let Some(name) = d.name else {
                 return Ok(());
             };
@@ -992,7 +969,6 @@ impl Prs<'_> {
                     self.reg_prefix(&mut m_reg)?;
                 }
                 let d = self.decl_type(base, true, true)?;
-                self.check_unsized_init(&d, mode == Mode::Local)?;
                 if mode == Mode::FunArg && !d.dims.is_empty() {
                     return self.err("No arrays in fun args at ");
                 }
@@ -1004,6 +980,7 @@ impl Prs<'_> {
                 if dup && !matches!(&name[..], b"pad" | b"reserved" | b"_anon_") {
                     return self.err("Duplicate member at ");
                 }
+                let dim_exprs = d.dim_exprs;
                 let mut m = Member::new(name, d.ty);
                 m.dims = d.dims;
                 m.fun = d.fun;
@@ -1054,6 +1031,7 @@ impl Prs<'_> {
                 members.push(m);
                 let idx = members.len() - 1;
                 let mut init = None;
+                let mut assign = None;
                 match mode {
                     Mode::StaticLocal if self.is_op(b'=') => {
                         self.advance()?;
@@ -1062,8 +1040,24 @@ impl Prs<'_> {
                         init = Some(self.init(ty, &dims)?);
                     }
                     Mode::Local if self.is_op(b'=') => {
+                        // `PrsVarLst` parses the initialiser again from the name, as the
+                        // expression `name[dims]=...` (PrsVar.HC:607-612): an array stores one
+                        // element at its count, past its end, and `[]` has no index.
+                        if d.unspecified {
+                            return self.err("Missing expression at ");
+                        }
                         self.advance()?;
-                        init = Some(Init::Expr(self.expr()?));
+                        let v = self.expr()?;
+                        if !dim_exprs.is_empty() {
+                            let name = Expr::Var(self.owner_members(o)[idx].name.clone());
+                            let element = dim_exprs
+                                .into_iter()
+                                .fold(name, |e, i| Expr::Index(Box::new(e), Box::new(i)));
+                            let op = u16::from(b'=');
+                            assign = Some(Expr::Bin(op, Box::new(element), Box::new(v)));
+                        } else {
+                            init = Some(Init::Expr(v));
+                        }
                     }
                     Mode::FunArg if self.is_op(b'=') => {
                         self.advance()?;
@@ -1095,6 +1089,7 @@ impl Prs<'_> {
                 if local {
                     out.push(Stmt::Local(idx, init));
                 }
+                out.extend(assign.map(Stmt::Expr));
                 // PrsVar.HC:691-715
                 if self.is_op(b',') {
                     if mode == Mode::FunArg && union.is_none() {
