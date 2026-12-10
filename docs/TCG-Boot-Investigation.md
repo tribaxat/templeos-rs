@@ -85,7 +85,7 @@ All diagnostic kernel/compiler edits were restored before the allocation fix. Th
 - Passed on the repaired source: `test_kernel.py` (424.46 seconds, all 15 boots) and `test_kernel_ref.py` (38 facts, 57.41 seconds).
 - Passed: `TOS_QEMU_ARGS='-accel whpx' py -I tools/scripts/test_kernel_diff.py`, all 45 programs.
 - The default TCG differential run reaches its unchanged 300-second timeout in `Carry`, leaving 38 of 45 programs incomplete, on clean main `ba282b9` as well as the first aligned-stack build. The repaired-source repeat reaches `Flow` before the same timeout, leaving 26 programs incomplete. No failed result is reported as a successful default-TCG differential gate; the WHPX run validates all 45 outputs.
-- The jobs gate checks page boundaries on both an initial stack and a forced grown stack, executes the profiler callback, retains the line-table checks and recursive stack-growth tests. The desktop debugger gate still exercises faults, breakpoints, single step and resume.
+- The jobs gate checks page boundaries on an initial stack and, since #173, that a forced grown stack keeps the original unaligned layout (I37), executes the profiler callback, retains the line-table checks and recursive stack-growth tests. The desktop debugger gate still exercises faults, breakpoints, single step and resume.
 - The measured main was subsequently rebased onto `ba282b9` (including the merged #32/PR69 isolated-run harness). Final timings and gates use that harness, which records the kernel, image, map, source diff, arguments and outcome in each run directory.
 
 Manual connected-code and unsafe-boundary review found no remaining issue after the stack-growth repair. Independent PR review is pending; no phase-wide audit is claimed.
