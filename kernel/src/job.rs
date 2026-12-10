@@ -287,21 +287,23 @@ fn exe_caught(text: &[u8]) -> i64 {
 /// `ExePutS` (`Compiler/CMain.HC:621`): compiles and runs text in the running task. A
 /// compile error is printed and ends it, as `LexExcept` does through `throw('Compiler')`.
 pub fn exe(text: &[u8]) -> i64 {
-    exe_value(text).unwrap_or_else(|ch| task::throw(ch))
+    exe_value(text, None).unwrap_or_else(|ch| task::throw(ch))
 }
 
 /// `exe` for a caller that owns buffers: the value, or the exception to throw once they
-/// are dropped. A compile error is printed and becomes `'Compiler'`.
-pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
-    hc::exe(None, text, false).map_err(error_ch)
+/// are dropped. A compile error is printed and becomes `'Compiler'`. `name` is the file
+/// name errors show, as in `hc::exe`.
+pub fn exe_value(text: &[u8], name: Option<&[u8]>) -> Result<i64, u64> {
+    hc::exe(name, text, false).map_err(error_ch)
 }
 
 /// `ExePutS` (`Compiler/CMain.HC:571`): compiles and runs `text` inside a try. A
 /// `'Compiler'` or `'Break'`, thrown or returned, gives 0 (`:590-594`); any other
 /// exception comes back for the caller to throw once it has dropped its buffers.
-pub fn exe_catch(text: &[u8], just_load: bool) -> Result<i64, u64> {
+/// `name` is the file name errors show, as in `hc::exe`.
+pub fn exe_catch(text: &[u8], name: Option<&[u8]>, just_load: bool) -> Result<i64, u64> {
     let mut r = Ok(0);
-    if tried(|| r = hc::exe(None, text, just_load).map_err(error_ch)) {
+    if tried(|| r = hc::exe(name, text, just_load).map_err(error_ch)) {
         // SAFETY: `Fs` is the running task; `tried` left the exception in `except_ch`.
         r = Err(unsafe { (*cpu::fs()).except_ch } as u64);
     }
@@ -614,7 +616,7 @@ pub fn in_str(text: &[u8]) -> Result<(), u64> {
     let fs = cpu::fs();
     // SAFETY: `Fs` is the running task.
     if unsafe { bt(&raw const (*fs).task_flags, TASKf_INPUT_FILTER_TASK) } {
-        exe_value(text).map(|_| ())
+        exe_value(text, None).map(|_| ())
     } else {
         task_text(fs, null_mut(), text, 1 << JOBf_HIGHEST_PRIORITY);
         Ok(())

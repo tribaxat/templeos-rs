@@ -25,6 +25,27 @@ I64 ec_f=ExeFile("EcBad.HC"),ec_m=ExeFile("EcNone.HC"),ec_p=ExePutS("I64 ( ;"),
 try ExePutS("throw('EcFoo');"); catch {ec_o=Fs->except_ch; Fs->catch_except=TRUE;}
 try ExePutS2("I64 ( ;"); catch {ec_2=Fs->except_ch; Fs->catch_except=TRUE;}
 "execatch:%d %d %d %d %d %d %c %c\n",ec_f,ec_m,ec_p,ec_b,ec_r,ec_q,ec_o,ec_2;
+//The file name compile errors show (#266), read through __FILE__. Same lines as
+//probes/ErrName.HC, which prints "errname:EnX.HC EnY.HC EnF ~/Tmp.DD.Z ~/Tmp.DD.Z"
+//on the reference machine.
+U8 *EnRel(U8 *n)
+{
+  I64 l=StrLen(Fs->cur_dir);
+  if (n[1]==':') n+=2;
+  if (!StrNCmp(n,Fs->cur_dir,l)) {
+    n+=l;
+    if (*n=='/') n++;
+  }
+  return n;
+}
+U8 *en_p,*en_2,*en_f,*en_e,*en_d,*en="U8 *en_f=__FILE__";
+FileWrite("EnF.HC",en,StrLen(en));
+ExePutS("en_p=__FILE__;","EnX.HC");
+ExePutS2("en_2=__FILE__;","EnY.HC");
+ExeFile("EnF");
+ExePutS("en_e=#exe{StreamPrint(\"__FILE__ \");};","EnE.HC");
+ExePutS("#define EN_D __FILE__ \nen_d=EN_D;","EnD.HC");
+"errname:%s %s %s %s %s\n",EnRel(en_p),EnRel(en_2),EnRel(en_f),en_e,en_d;
 //A HeapLog hook that throws inside a kernel string function reaches the caller once the
 //kernel has dropped its own buffer (#174). This covers the throw route of the allocation
 //hook, not the free hook's. The count is the port's: the first allocation

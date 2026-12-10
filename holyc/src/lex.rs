@@ -4,6 +4,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// The name of text that is not a file, `#define` bodies and `#exe` blocks:
+/// `blkdev.tmp_filename` as `LexIncludeStr` copies it, not made absolute (Lex.HC:300).
+pub const TMP: &str = "~/Tmp.DD.Z";
+
 // Multi-character tokens use the original codes (Kernel/KernelA.HH:2088-2119).
 // A one-character token is its ASCII code.
 pub const TK_PLUS_PLUS: u16 = 0x105;
@@ -206,15 +210,33 @@ impl Lexer {
         self.last_was_dot = false;
     }
 
-    /// The innermost file and line, for messages.
+    /// The innermost input and its line, for messages (`lex_include_stk`). A `#define`
+    /// body is named `TMP`, as `LexIncludeStr` names it (Lex.HC:300).
     pub fn pos(&self) -> (&str, usize) {
-        self.file().map_or(("", 0), |f| (&f.name, f.line))
+        self.file().map_or(("", 0), |f| {
+            (if f.name.is_empty() { TMP } else { &f.name }, f.line)
+        })
     }
 
-    /// The innermost file, else the last one read to its end, else the outermost input.
+    /// The innermost input, else the last file read to its end, else the outermost input.
+    /// The outermost input of `new` is unnamed, and 5.03 has no such frame.
     fn file(&self) -> Option<&Frame> {
-        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        let f = self
+            .frames
+            .last()
+            .filter(|f| self.frames.len() > 1 || !f.name.is_empty());
         f.or(self.ended.as_ref()).or(self.frames.first())
+    }
+
+    /// The line of the innermost input that is not a `#define` body, for statement line
+    /// markers: `last_line_num` is taken before a body is pushed (Lex.HC:447,
+    /// PrsLib.HC:94); a statement that starts with a body's token keeps the file's line
+    /// (reference machine, 2026-12-10).
+    pub fn stmt_line(&self) -> usize {
+        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        f.or(self.ended.as_ref())
+            .or(self.frames.first())
+            .map_or(0, |f| f.line)
     }
 
     /// The text of the innermost file, as `pos` names it.
@@ -732,6 +754,18 @@ mod tests {
 
     fn op(c: char) -> Tok {
         Tok::Op(c as u16)
+    }
+
+    /// Inside a `#define` body, errors name the body from line 1 but statement line
+    /// markers keep the file's line (#266, reference machine, 2026-12-10).
+    #[test]
+    fn define_pos_and_stmt_line() {
+        let mut l = Lexer::new(b"");
+        l.push(String::from("/T.HC"), b"\n\nx y".to_vec(), Vec::new());
+        assert_eq!(l.lex().unwrap(), Tok::Ident(b"x".to_vec()));
+        l.push(String::new(), b"a b".to_vec(), Vec::new());
+        assert_eq!(l.lex().unwrap(), Tok::Ident(b"a".to_vec()));
+        assert_eq!((l.pos(), l.stmt_line()), ((TMP, 1), 3));
     }
 
     #[test]

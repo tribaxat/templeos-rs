@@ -181,33 +181,38 @@ pub fn User(fmt: *mut u8, argc: i64, argv: *const i64) -> *mut CTask {
     task
 }
 
-// shortcut: `filename` and `ccf_flags` are ignored and the "2" forms compile in the
-// task's own table like the others; the original's give Adam's table. Upgrade when a
-// caller depends on either.
+/// `ExePutS`'s `filename`: NULL gives `blkdev.tmp_filename` (`Compiler/CMain.HC:578`).
+fn exe_name<'a>(filename: *mut u8) -> Option<&'a [u8]> {
+    (!filename.is_null()).then(|| s(filename))
+}
+
+// shortcut: `ccf_flags` is ignored and the "2" forms compile in the task's own table
+// like the others; the original's give Adam's table. Upgrade when a caller depends on
+// either.
 pub fn ExePutS(
     buf: *mut u8,
-    _filename: *mut u8,
+    filename: *mut u8,
     _ccf_flags: i64,
     _htc: *mut CLexHashTableContext,
 ) -> i64 {
-    job::exe_catch(s(buf), false).unwrap_or_else(|ch| crate::task::throw(ch))
+    job::exe_catch(s(buf), exe_name(filename), false).unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
-pub fn ExePutS2(buf: *mut u8, _filename: *mut u8, _ccf_flags: i64) -> i64 {
-    job::exe(s(buf))
+pub fn ExePutS2(buf: *mut u8, filename: *mut u8, _ccf_flags: i64) -> i64 {
+    job::exe_value(s(buf), exe_name(filename)).unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn ExePrint(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
     // The text is dropped before an exception other than `'Compiler'` or `'Break'` is thrown.
     let text = format(fmt, argc, argv);
-    let r = job::exe_catch(&text, false);
+    let r = job::exe_catch(&text, None, false);
     drop(text);
     r.unwrap_or_else(|ch| crate::task::throw(ch))
 }
 
 pub fn ExePrint2(fmt: *mut u8, argc: i64, argv: *const i64) -> i64 {
     // The text is dropped before any exception of the compile or the run is thrown.
-    job::holding(format(fmt, argc, argv), |t| job::exe_value(t))
+    job::holding(format(fmt, argc, argv), |t| job::exe_value(t, None))
         .unwrap_or_else(|ch| crate::task::throw(ch))
 }
 

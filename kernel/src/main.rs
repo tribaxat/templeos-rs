@@ -332,7 +332,7 @@ static mut TEST: Option<&'static [u8]> = None;
 /// compile error. An exception the code throws passes to the caller's try; one its
 /// output threw is returned, for the caller to throw once its buffers are dropped.
 fn exe(name: &str, text: &[u8]) -> Result<bool, u64> {
-    if let Err(e) = hc::exe(Some(name), text, false) {
+    if let Err(e) = hc::exe(Some(name.as_bytes()), text, false) {
         if let Some(ch) = e.throw {
             return Err(ch);
         }
