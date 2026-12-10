@@ -164,8 +164,8 @@ impl StartBlock {
 
 /// An `app_launch` request: `argc: u32`, then the area `with_args` puts in the start block,
 /// which holds the `argc` arguments, the current directory and then the environment
-/// (`NAME=value` each), every entry ending in NUL. Returns `argc`, the area and the first
-/// argument, the application's name; `E_INVAL` for anything else.
+/// (`NAME=value` each), every entry ending in NUL. Returns `argc`, the first argument (the
+/// application's name) and the current directory; `E_INVAL` for anything else.
 pub fn launch(req: &[u8]) -> Result<(u32, &[u8], &[u8]), i64> {
     let (Some(n), Some(area)) = (req.get(..4), req.get(4..)) else {
         return Err(E_INVAL);
@@ -175,8 +175,11 @@ pub fn launch(req: &[u8]) -> Result<(u32, &[u8], &[u8]), i64> {
     if argc == 0 || area.len() > ARGS_MAX || area.last() != Some(&0) || entries <= argc as usize {
         return Err(E_INVAL);
     }
-    let name = area.split(|&c| c == 0).next().unwrap_or_default();
-    Ok((argc, area, name))
+    let mut entries = area.split(|&c| c == 0);
+    let name = entries.next().unwrap_or_default();
+    // More entries than arguments, so the current directory is there.
+    let cwd = entries.nth(argc as usize - 1).unwrap_or_default();
+    Ok((argc, name, cwd))
 }
 
 #[cfg(test)]
@@ -187,9 +190,14 @@ mod tests {
     fn launch_requests() {
         let req = |argc: u32, area: &[u8]| [&argc.to_le_bytes()[..], area].concat();
         let ok = req(2, b"cat\0-n\0/w\0X=1\0");
-        assert_eq!(launch(&ok), Ok((2, &ok[4..], &b"cat"[..])));
+        assert_eq!(launch(&ok), Ok((2, &b"cat"[..], &b"/w"[..])));
         let ok = req(1, b"cat\0/\0");
-        assert_eq!(launch(&ok).map(|r| r.2), Ok(&b"cat"[..]));
+        assert_eq!(
+            launch(&ok).map(|r| (r.1, r.2)),
+            Ok((&b"cat"[..], &b"/"[..]))
+        );
+        let ok = req(1, b"cat\0\0X=1\0");
+        assert_eq!(launch(&ok).map(|r| r.2), Ok(&b""[..]));
         for bad in [
             req(0, b"/\0"),
             req(1, b"cat\0"),    // no directory

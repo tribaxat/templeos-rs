@@ -1226,17 +1226,21 @@ fn allowed(path: &[u8], change: bool) -> Result<(), i64> {
     }
 }
 
-/// `E_RIGHTS` for a confined process unless `project` is its workspace (AD16, I75).
-fn listable(project: &[u8]) -> Result<(), i64> {
+/// `E_RIGHTS` for a confined process unless `dir_list` names its workspace; `None` is the
+/// service's top level (AD16, I75).
+fn listable(project: Option<&[u8]>) -> Result<(), i64> {
     match &cur(state()).confine {
-        Some(c) if c.project != project => Err(E_RIGHTS),
-        _ => Ok(()),
+        Some(c) => c.dir(project),
+        None => Ok(()),
     }
 }
 
 /// `E_RIGHTS` for a confined process: the call reaches outside every workspace (AD16, I75).
 fn unconfined() -> Result<(), i64> {
-    listable(b"")
+    match cur(state()).confine {
+        Some(_) => Err(E_RIGHTS),
+        None => Ok(()),
+    }
 }
 
 /// Image `index` of `/Modern/Run.TXT` other than the supervisor's; `E_INVAL` otherwise.

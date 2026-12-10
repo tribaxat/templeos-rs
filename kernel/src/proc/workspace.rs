@@ -410,19 +410,14 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
 /// a confinement wider than the caller's, `E_NOENT` for a name the service refuses, then as
 /// `app_spawn`. A launched process ends with its launcher (`terminate`).
 pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
-    let other = flags & !(SPAWN_STDERR | LAUNCH_CONFINE | LAUNCH_READ_ONLY);
-    if !(4..=4 + ARGS_MAX as u64).contains(&len) || (other != 0 && flags != LAUNCH_CHECK) {
+    if !(4..=4 + ARGS_MAX as u64).contains(&len) {
         return Err(E_INVAL);
     }
     // On the heap: the process's kernel stack is small.
     let mut req = alloc::vec![0u8; len as usize];
     copy_in(ptr, &mut req)?;
-    let (argc, area, name) = launch(&req)?;
-    // `launch` found more entries than arguments, so the current directory is there.
-    let cwd = area
-        .split(|&c| c == 0)
-        .nth(argc as usize)
-        .unwrap_or_default();
+    let (argc, name, cwd) = launch(&req)?;
+    // Checks the flags too: any bit but these four, or `LAUNCH_CHECK` with another, is `E_INVAL`.
     let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
@@ -445,12 +440,12 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
 pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
     let dir = match len {
         0 => {
-            unconfined()?;
+            listable(None)?;
             FILES_DIR.to_vec()
         }
         _ => {
             let n = name_in(ptr, len)?;
-            listable(&n)?;
+            listable(Some(&n))?;
             [FILES_DIR, &n, b"/"].concat()
         }
     };

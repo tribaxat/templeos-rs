@@ -39,17 +39,24 @@ fn request(mode: &[u8], cwd: &[u8]) -> Vec<u8> {
     [&2u32.to_le_bytes()[..], b"probe\0", mode, b"\0", cwd, b"\0"].concat()
 }
 
-/// Standard output of a launched child until it ends, and its status.
-fn collect(h: &[u64; 4]) -> (Vec<u8>, i64) {
+/// Everything a stream holds until its sender ends.
+fn drain(h: u64) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; CHUNK];
     loop {
-        let n = recv(h[2], &mut buf);
+        let n = recv(h, &mut buf);
         if n < 0 {
-            break;
+            return out;
         }
         out.extend_from_slice(&buf[..n as usize]);
     }
+}
+
+/// Standard output and error (empty without one) of a launched child until it ends, and its
+/// status.
+fn collect(h: &[u64; 4]) -> (Vec<u8>, Vec<u8>, i64) {
+    let out = drain(h[2]);
+    let err = if h[3] != 0 { drain(h[3]) } else { Vec::new() };
     for x in &h[1..] {
         if *x != 0 {
             close(*x);
@@ -57,19 +64,23 @@ fn collect(h: &[u64; 4]) -> (Vec<u8>, i64) {
     }
     let status = wait(h[0]);
     close(h[0]);
-    (out, status)
+    (out, err, status)
 }
 
 /// Runs `probe <mode>` confined to `ws` with `flags` and logs what it wrote; whether it wrote
-/// `<mode> ok` and exited 0.
+/// `<mode> ok` and exited 0, and with `SPAWN_STDERR`, wrote `<mode> err` to standard error.
 fn run(mode: &[u8], flags: u64) -> bool {
     let mut h = [0u64; 4];
     if launch(&request(mode, b"/ws"), flags, &mut h) != 0 {
         return false;
     }
-    let (out, status) = collect(&h);
+    let (out, err, status) = collect(&h);
     debug(&[b"probe ", mode, b": ", out.strip_suffix(b"\n").unwrap_or(&out)].concat());
-    out == [mode, b" ok\n"].concat() && status == 0
+    let want_err = match flags & SPAWN_STDERR {
+        0 => Vec::new(),
+        _ => [mode, b" err\n"].concat(),
+    };
+    out == [mode, b" ok\n"].concat() && err == want_err && status == 0
 }
 
 /// What lies outside `ws` is as the set-up left it.
@@ -110,8 +121,12 @@ fn main() -> u32 {
         (LAUNCH_CONFINE, b"/"),
         (LAUNCH_CONFINE, b"/ws/a.txt"),
         (LAUNCH_CONFINE, b"/.."),
+        (LAUNCH_CONFINE, b"/ws/"),
         (16, b"/ws"),
+        (1 << 63, b"/ws"),
+        (LAUNCH_CONFINE | 16, b"/ws"),
         (LAUNCH_CONFINE | LAUNCH_CHECK, b"/ws"),
+        (SPAWN_STDERR | LAUNCH_CHECK, b"/ws"),
     ] {
         flags_ok &= launch(&request(b"confine", cwd), flags, &mut h) == E_INVAL;
     }

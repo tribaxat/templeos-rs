@@ -1,8 +1,9 @@
 //! The tool `test_ad16_policy.py` installs as `probe` (AD16, #58, docs/AD16-Policy.md). Its
 //! supervisor launches it confined to the project `ws`; its second argument picks what it does:
 //! - `confine`: uses its own files, then tries every route out of `ws`;
-//! - `inherit`: launches `probe child` without flags and the directory `/other`, which must
-//!   stay confined to `ws`, then asks to confine a child to `other`;
+//! - `inherit`: writes `inherit err` to standard error, launches `probe child` without flags
+//!   and the directory `/other`, which must stay confined to `ws`, then asks to confine a child
+//!   to `other`;
 //! - `child`: checks that it cannot reach `other` and can read `ws`;
 //! - `readonly`: reads `ws/a.txt` and tries to change it;
 //! - `hold`: opens `ws/held.txt` to write, writes it, says `holding` and spins until cancelled;
@@ -100,8 +101,13 @@ fn confine(c: &mut Checks) {
     c.0.push(n > 0 && list[..n as usize].windows(6).any(|w| w == b"fa.txt"));
     c.eq(rename(b"ws/b.txt", b"ws/c.txt"), 0);
     c.eq(remove(b"ws/c.txt"), 0);
-    // Out of it: the spelling first, then the workspace.
-    c.eq(open_code(b"../Key.TXT", OPEN_READ), E_INVAL);
+    // Out of it: the spelling first, then the workspace, whether the target exists or not.
+    for name in [&b"../Key.TXT"[..], b"ws/../other/Key.TXT", b"ws/a/b", b"ws//x", b"ws/..", b"ws/"] {
+        c.eq(open_code(name, OPEN_READ), E_INVAL);
+        c.eq(remove(name), E_INVAL);
+    }
+    c.eq(open_code(b"other/none.txt", OPEN_READ), E_RIGHTS);
+    c.eq(open_code(b"none/none.txt", OPEN_READ), E_RIGHTS);
     for name in [&b"other/Key.TXT"[..], b"Key.TXT", b"ws", b"other"] {
         c.eq(open_code(name, OPEN_READ), E_RIGHTS);
         c.eq(open_code(name, OPEN_WRITE), E_RIGHTS);
@@ -165,7 +171,10 @@ fn main() -> u32 {
     let mut c = Checks(Vec::new());
     match mode {
         b"confine" => confine(&mut c),
-        b"inherit" => inherit(&mut c),
+        b"inherit" => {
+            stderr(b"inherit err\n");
+            inherit(&mut c)
+        }
         b"child" => child(&mut c),
         b"readonly" => readonly(&mut c),
         b"hold" => {
