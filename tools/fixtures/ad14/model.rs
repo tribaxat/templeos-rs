@@ -104,11 +104,12 @@ fn ask(
     let mut bytes = anthropic::request(&req, "tls.test", key).map_err(|e| (e, String::new()))?;
     // Before the lease, and while the one connection klib::net holds is in use or in
     // TIME-WAIT (4 s), the call answers E_LIMIT: try again for up to 20 s.
-    let end = tos::clock_time().unwrap_or(0) + 20;
+    // A clock that fails ends the retries; `tls::config` already needed one that works.
+    let end = tos::clock_time().map(|t| t + 20);
     let h = loop {
         match tos::tcp_connect(HOST, port) {
             Ok(h) => break h,
-            Err(tos::E_LIMIT) if tos::clock_time().unwrap_or(u64::MAX) < end => {
+            Err(tos::E_LIMIT) if end.zip(tos::clock_time()).is_some_and(|(e, now)| now < e) => {
                 tos::yield_now();
             }
             Err(e) => return Err((Error::Transport(format!("tcp_connect {e}")), String::new())),
