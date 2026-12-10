@@ -293,7 +293,7 @@ pub fn exe(text: &[u8]) -> i64 {
 /// `exe` for a caller that owns buffers: the value, or the exception to throw once they
 /// are dropped. A compile error is printed and becomes `'Compiler'`.
 pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
-    hc::exe("/ExePutS.HC", text, false).map_err(error_ch)
+    hc::exe(None, text, false).map_err(error_ch)
 }
 
 /// `ExePutS` (`Compiler/CMain.HC:571`): compiles and runs `text` inside a try. A
@@ -301,7 +301,7 @@ pub fn exe_value(text: &[u8]) -> Result<i64, u64> {
 /// exception comes back for the caller to throw once it has dropped its buffers.
 pub fn exe_catch(text: &[u8], just_load: bool) -> Result<i64, u64> {
     let mut r = Ok(0);
-    if tried(|| r = hc::exe("/ExePutS.HC", text, just_load).map_err(error_ch)) {
+    if tried(|| r = hc::exe(None, text, just_load).map_err(error_ch)) {
         // SAFETY: `Fs` is the running task; `tried` left the exception in `except_ch`.
         r = Err(unsafe { (*cpu::fs()).except_ch } as u64);
     }

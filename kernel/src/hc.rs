@@ -244,17 +244,31 @@ pub fn prs() -> Option<Prs<'static>> {
     Some(p)
 }
 
+/// `blkdev.tmp_filename`, the name `ExePutS` gives its text (`Compiler/CMain.HC:578`),
+/// copied at once; `~/Tmp.DD.Z` (`KMain.HC:14`) when it is empty or not UTF-8.
+fn tmp_filename() -> String {
+    // SAFETY: a string or NULL, as `KernelA.HH` declares it. It is copied before any
+    // call into HolyC code, which could free or replace it.
+    let name =
+        unsafe { klib::cstr((&raw const crate::ramdisk::BLKDEV.tmp_filename).read_unaligned()) };
+    let name = core::str::from_utf8(name).ok().filter(|s| !s.is_empty());
+    String::from(name.unwrap_or("~/Tmp.DD.Z"))
+}
+
 /// `ExePutS` (`Compiler/CMain.HC:621`): compiles and runs `text` in the running task, one
-/// statement at a time. `name` is the file name errors show. Code that throws leaves
-/// through the caller's try. With `just_load` (`CCF_JUST_LOAD`) nothing is called and
-/// the value is 1 (`ExeCmdLine`, `KTask.HC:359`).
-pub fn exe(name: &str, text: &[u8], just_load: bool) -> Result<i64, Error> {
+/// statement at a time. `name` (`ExePutS`'s default, `blkdev.tmp_filename`, when `None`),
+/// made absolute as `CmpCtrlNew` does (`Lex.HC:48`), is the file name errors show. Code
+/// that throws leaves through the caller's try. With `just_load` (`CCF_JUST_LOAD`)
+/// nothing is called and the value is 1 (`ExeCmdLine`, `KTask.HC:359`).
+pub fn exe(name: Option<&str>, text: &[u8], just_load: bool) -> Result<i64, Error> {
     op(|| {
+        let name = name.map_or_else(tmp_filename, String::from);
         let Some(mut p) = prs() else {
             return Ok(0);
         };
         p.just_load = just_load;
-        p.text(name, text)?;
+        let name = p.abs_name(&name);
+        p.text(&name, text)?;
         Ok(if just_load { 1 } else { p.res })
     })
 }
@@ -373,7 +387,7 @@ pub fn init() -> Result<(), String> {
                  #include \"/Kernel/KernelA.HH\"\n#include \"/Compiler/CompilerA.HH\"\n\
                  #include \"/Kernel/KernelB.HH\"\n#include \"/Kernel/KernelC.HH\"\n\
                  #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
-    exe("/StartOS.HC", start.as_bytes(), false)
+    exe(Some("/StartOS.HC"), start.as_bytes(), false)
         .map(|_| ())
         .map_err(|e| alloc::format!("{}:{}: {}{}", e.file, e.line, e.msg, e.tok))?;
     op(bind_call_stk_grow);
