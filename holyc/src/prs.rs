@@ -1045,6 +1045,16 @@ pub(crate) mod tests {
             (b"U0 F() { 1+; }", "Missing expression at ", b"\";\" "),
             (b"ToUpper(1+);", "Missing expression at ", b"\")\" "),
             (b"1+Nope;", "Invalid lval at ", b"\"Nope\" "),
+            // An assignment's left term is checked at the operator (#271).
+            (b"1=2;", "Invalid lval at ", b"\"INT:2\" "),
+            (b"1=2", "Invalid lval at ", b"\"INT:2\" "),
+            (b"1+=2;", "Invalid lval at ", b"\"INT:2\" "),
+            (b"(1)=2;", "Invalid lval at ", b"\"INT:2\" "),
+            (b"I64 x;x+1=2;", "Invalid lval at ", b"\"INT:2\" "),
+            (b"I64 x;-x=3;", "Invalid lval at ", b"\"INT:3\" "),
+            (b"I64 x;&x=3;", "Invalid lval at ", b"\"INT:3\" "),
+            (b"I64 x;x=1=2;", "Invalid lval at ", b"\"INT:2\" "),
+            (b"I64 *p;*p+1=4;", "Invalid lval at ", b"\"INT:4\" "),
             (b"1+(2+);", "Missing expression at ", b"\")\" "),
             (b"I64 x=(1+(2+));", "Missing expression at ", b"\")\" "),
             (
@@ -1064,6 +1074,24 @@ pub(crate) mod tests {
             ),
         ] {
             assert_eq!(text(src), two(msg, tok), "{}", String::from_utf8_lossy(src));
+        }
+        // Left terms that still parse; `x++=3` and `x+x=2` also compile on 5.03.
+        let decls = "class S {I64 m;}; I64 x,y,*p,a[4]; S s,*q;";
+        for src in [
+            "x=1;",
+            "x+=1;",
+            "*p=1;",
+            "a[1]=2;",
+            "s.m=3;",
+            "q->m=3;",
+            "(x)=1;",
+            "x(I32)=1;",
+            "x=y=1;",
+            "x++=3;",
+            "x+x=2;",
+        ] {
+            let mut p = with(decls);
+            assert!(p.text("/T.HC", src.as_bytes()).is_ok(), "{src}");
         }
     }
 
