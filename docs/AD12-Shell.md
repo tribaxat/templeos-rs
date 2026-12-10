@@ -11,7 +11,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Panel | A strip of 16 logical pixels along the bottom of the screen, drawn over every window. Left to right: `Apps` (the launcher), one task button `win <id>` per window in creation order (as many as fit; Alt+Tab reaches the rest), the panel's notice, and `Agent` at the right edge. The task of the window with the keyboard focus has an amber bar under its name. A window cannot be moved below the top of the panel, and pointer motion over the panel reaches no window |
 | Launcher | A list titled `Applications` above `Apps`, of the installed applications in name order (at most 16; 8 rows show at once and the rest scroll), or `(empty)`. Up and Down select, Enter or a click launches, Esc closes. Each opening starts on the first row |
 | Launching | The launcher queues the chosen name (at most 4 wait; a fifth shows `launches are waiting`) and closes. The session supervisor takes it with `shell_take`, starts it with `app_spawn` and reports a failure with `shell_notice`; the new window takes the focus when it opens |
-| Installed applications | Each directory of `C:/Modern/Apps/` whose manifest and image check as `app_spawn` checks them. The kernel reads the list at start-up and again after each `app_install` and `app_remove`, so an install shows without a restart and a removed application leaves the list. A launch of an entry removed after it was chosen fails in `app_spawn` with `E_NOENT`, which the supervisor shows |
+| Installed applications | Each directory of `C:/Modern/Apps/` whose manifest and image check as `app_spawn` checks them. The kernel reads the list at start-up and again after each `app_install` and `app_remove`, so an install shows without a restart and a removed application leaves the list. Past 16 applications the panel shows `more apps than the launcher lists`. A launch of an entry removed after it was chosen fails in `app_spawn` with `E_NOENT`, which the supervisor shows |
 | Agent placeholder | `Agent` opens an area above the panel's right end with the fixed text `Agent: not available`, `Reason: not installed` and `Manual use is unaffected.`, and a `Close` button that has the focus. It accepts no other key, sends nothing anywhere and never opens by itself. Before AD15 the agent is always unavailable, and nothing else in the shell depends on it, the network or a model |
 
 | Keys | Effect |
@@ -28,7 +28,7 @@ Focus indicators: the focused window's frame is amber and its title bar blue, wh
 
 ## Clipboard
 
-The kernel holds one clipboard of at most 64 KiB of bytes (text, as AD10 has not settled an encoding). Copy places a snapshot: later changes to the source, or its end, leave it as it was. Only a process whose window has the keyboard focus, and has had a key or a button press from the user since it took the focus (`Desk::engaged`), may set or read it. A process in the background therefore can neither read what the user copied nor replace it, and neither can one that only opened a window, although a new window takes the focus by itself; the supervisor and the shell's areas never can. Selection belongs to the application: `klib::ui::TextField` selects with the keyboard and the pointer and returns copy, cut and paste for the application to perform with the calls below.
+The kernel holds one clipboard of at most 64 KiB of bytes (text, as AD10 has not settled an encoding). Copy places a snapshot: later changes to the source, or its end, leave it as it was. Only a process whose window has the keyboard focus, and has had a key or a button press from the user since it took the focus (`Desk::engaged`), may set or read it. A process in the background therefore can neither read what the user copied nor replace it, and neither can one that only opened a window, although a new window takes the focus by itself. The supervisor cannot use it without a focused, engaged window of its own, and the shell's areas never can. The guarantee is only as strong as the focus: a process that opens a window takes the focus away from the user, and if the user then types into that window, the window may read the clipboard. Selection belongs to the application: `klib::ui::TextField` selects with the keyboard and the pointer and returns copy, cut and paste for the application to perform with the calls below.
 
 ## Calls
 
@@ -68,8 +68,8 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 |---|---|---|
 | Launch | Alt+Space, Down, Down, Enter | `shell launcher: Gone Notes Pad`, `shell launch Pad`, `launched Pad`, window 1 opens with the focus; Pad's `clip at start -4` (`E_RIGHTS`: the user has not used it yet) |
 | Copy | `hello`, Shift+Left twice, Ctrl+C | Pad: `copy lo: 0` |
-| Paste in another application | Alt+Space, Down, Enter; Ctrl+V, `!`, Enter | window 2 (Notes) opens with the focus; Notes: `clip at start -4`, `paste 2`, `text lo!` |
-| Task switching | Alt+Tab, Alt+Shift+Tab | `win focus 1`, `win focus 2` |
+| Paste in another application | Alt+Space, Down, Enter; Ctrl+V, `!`, Enter | window 2 (Notes) opens with the focus; Notes: `clip at start -4`, `paste 2`, `text lo!`, then `probe -2 -2 -5 2`: `clip_get` and `clip_set` with a kernel-half buffer give `E_FAULT`, a copy of 64 KiB + 1 bytes gives `E_LIMIT`, and the clipboard still holds 2 bytes. The supervisor's first `shell_take` into a kernel-half buffer gives `E_FAULT` and the launch stays queued (`shell.take_fault`) |
+| Task switching | Alt+Tab, Alt+Shift+Tab | `win focus 1`, `win focus 2`; Pad, in the background again, logs `clip in background -4` (`E_RIGHTS`), as every window does at each loss of the focus |
 | Panel by keyboard | Alt+P, Right, Enter | `shell focus panel`, `win focus 0`, then `win focus 1` |
 | Panel by pointer | a click on task button 2 | `win focus 2` |
 | Agent placeholder | a click on `Agent`, `x`, Esc, Enter | `shell focus agent`, `win focus 0`, `shell focus none`, `win focus 2`, and Notes logs `text lo!` again: the `x` reached nobody |
@@ -77,7 +77,7 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 | End of an application | Esc | Notes: `bye`; `win 2 closed`; `shell tasks 1` |
 | Failed launch | Alt+Space, Enter | `shell launch Gone`; the supervisor removes `Gone` first, so `shell apps: Notes Pad` and `shell notice launch Gone failed: not installed` |
 
-The supervisor's `shell.install` and `shell.clipboard_guard` events pass; the second boot lists `Notes Pad` from the disk before the supervisor installs anything, the installs of the first boot. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged.
+The supervisor's `shell.install`, `shell.clipboard_guard` and `shell.take_fault` events pass; the second boot lists `Notes Pad` from the disk before the supervisor installs anything, the installs of the first boot. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged.
 
 ## Tests
 

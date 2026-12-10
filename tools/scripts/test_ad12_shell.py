@@ -15,7 +15,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    monitor (INPUT below), waiting two seconds where an application starts.
 4. The oracle is the serial log and the screen dump (STEPS): the launcher's list, each launch,
    the focus moves of Alt+Tab, Alt+Shift+Tab, the panel's keyboard focus and its task buttons,
-   copy in Pad and paste in Notes, the agent placeholder that takes no key, the focus order inside
+   copy in Pad and paste in Notes, the clipboard's refusals (a new window, a background window, kernel-half
+   buffers, an oversized copy, a kernel-half shell_take buffer), the agent placeholder that takes no key, the focus order inside
    Notes, the task list after Notes ends, a failed launch shown in the panel, and the second boot's
    launcher listing what the first installed; the screen dump has the frame buffer's size and the
    hash of the kernel's last composition; no "halted" or "panic" line.
@@ -101,6 +102,7 @@ STEPS = [
     'shell launcher: Gone Notes Pad', 'shell launch Pad', 'proc {a}: launched Pad', 'win 1 open: proc {p}',
     'proc {p}: clip at start -4', 'proc {p}: copy lo: 0',
     'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: clip at start -4', 'proc {n}: paste 2', 'proc {n}: text lo!',
+    'proc {n}: probe -2 -2 -5 2',   # E_FAULT, E_FAULT, E_LIMIT, and the clipboard kept its 2 bytes
     'win focus 1', 'win focus 2',
     'shell focus panel', 'win focus 0', 'win focus 1', 'win focus 2',
     'shell focus agent', 'win focus 0', 'shell focus none', 'win focus 2', 'proc {n}: text lo!',
@@ -142,7 +144,7 @@ def judge(log, shot, size, boot):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clipboard_guard')
+    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clipboard_guard', 'shell.take_fault')
              if f'test\t{t}\tpass' not in log]
     for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 3 partitions mounted'):
         if need not in log:
@@ -165,6 +167,13 @@ def judge(log, shot, size, boot):
             fails.append(f'{s!r} missing or out of order')
             break
         pos = at + len(s)
+    # Pad, in the background while Notes has the focus (after Alt+Tab and back), gets E_RIGHTS.
+    after = log.split(f'proc {pids["n"]}: text lo!', 1)[-1]
+    if f'proc {pids["p"]}: clip in background -4' not in after:
+        fails.append('Pad in the background did not get E_RIGHTS from the clipboard')
+    other = re.search(r'^proc \d+: clip in background (?!-4\r?$)', log, re.M)
+    if other:
+        fails.append(f'a background window read the clipboard: {other[0]!r}')
     leaked = re.search(rf'^proc {pids["n"]}: text [^\r\n]*x', log, re.M)
     if leaked:
         fails.append(f'a key typed into the agent placeholder reached Notes: {leaked[0]!r}')

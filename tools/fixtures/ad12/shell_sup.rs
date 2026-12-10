@@ -2,7 +2,8 @@
 //! arguments `<size> <crc>` of image 1 (`notes.rs`). It installs image 1 as the applications
 //! `Notes`, `Pad` and `Gone` (an install already there is kept), checks that the clipboard
 //! refuses a process without a focused window (`shell.clipboard_guard`), reports `ready ad12`
-//! and then serves the panel's launcher for good: it starts each name the launcher queues
+//! and then serves the panel's launcher for good (the first queued launch is also asked for
+//! into a kernel-half buffer: `shell.take_fault`): it starts each name the launcher queues
 //! (`shell_take`) with `app_spawn`, logs `launched <name>`, and shows a failure in the panel
 //! (`shell_notice`). Before it starts `Gone` it removes it, the race of an entry removed after
 //! it was chosen, so that launch fails with `E_NOENT`; once that failure is shown it logs the
@@ -18,6 +19,8 @@ use alloc::vec::Vec;
 use tos::*;
 
 const NOTES: u64 = 1;
+/// An address in the kernel half, which no call may write for a process.
+const KERNEL_HALF: u64 = 0xFFFF_8000_0000_1000;
 
 /// Writes the project `name` with a manifest of image 1 and installs it.
 fn install(name: &[u8], size: &[u8], crc: &[u8]) -> bool {
@@ -68,8 +71,15 @@ fn main() -> u32 {
     // event the runner counts plain text.
     debug(b"ready ad12");
     let mut name = [0u8; 64];
+    let mut probed = false;
     loop {
+        // With a launch queued, a kernel-half buffer is refused and the launch stays queued.
+        let k = sc(30, KERNEL_HALF, 64, 0, 0);
         let n = shell_take(&mut name);
+        if k != 0 && !probed {
+            probed = true;
+            verdict(b"shell.take_fault", k == E_FAULT && n > 0);
+        }
         if n <= 0 {
             yield_now();
             continue;

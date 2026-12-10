@@ -5,7 +5,8 @@
 //! Ctrl+C, Ctrl+X and Ctrl+V use the clipboard calls and log `copy <bytes>: <result>`,
 //! `cut <bytes>: <result>` and `paste <length>`; Enter logs `text <field>`, `Clear` logs
 //! `cleared`, and Esc logs `bye` and exits 0. Right after opening its window it logs
-//! `clip at start <result>`. Every line is the kernel log's `proc <pid>: ...`.
+//! `clip at start <result>`, at each loss of the focus `clip in background <result>`, and after
+//! its first Enter the refusals of `probe`. Every line is the kernel log's `proc <pid>: ...`.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -59,6 +60,22 @@ struct App {
     /// Whether the window has the focus: widgets show theirs only then.
     active: bool,
     buttons: u32,
+    probed: bool,
+}
+
+/// An address in the kernel half, which no call may read or write for a process.
+const KERNEL_HALF: u64 = 0xFFFF_8000_0000_1000;
+
+/// With its window focused and used, and the clipboard holding bytes: a kernel-half buffer
+/// to `clip_get` and `clip_set` and 64 KiB + 1 bytes to `clip_set` are refused, and the
+/// clipboard keeps its length. Logs `probe <get> <set> <big> <len>`.
+fn probe() {
+    let get = sc(29, KERNEL_HALF, 8, 0, 0);
+    let set = sc(28, KERNEL_HALF, 8, 0, 0);
+    let big = clip_set(&vec![b'x'; CLIP_MAX + 1]);
+    let len = clip_get(&mut [0u8; 8]);
+    let r: Vec<Vec<u8>> = [get, set, big, len].iter().map(|&v| num(v)).collect();
+    log(b"probe ", &r.join(&b' '), b"");
 }
 
 /// `what` and `bytes` as one log line.
@@ -120,7 +137,13 @@ impl App {
                 }
                 log(b"paste ", &num(n), b"");
             }
-            Edit::Enter => log(b"text ", self.field.text(), b""),
+            Edit::Enter => {
+                log(b"text ", self.field.text(), b"");
+                if !self.probed {
+                    self.probed = true;
+                    probe();
+                }
+            }
             Edit::None | Edit::Changed => {}
         }
     }
@@ -150,6 +173,7 @@ fn main() -> u32 {
         focus: 0,
         active: true,
         buttons: 0,
+        probed: false,
     };
     app.draw();
     // The window has the focus, but the user has not used it yet: no clipboard (E_RIGHTS).
@@ -166,7 +190,13 @@ fn main() -> u32 {
         match ev[0] {
             EV_KEY => app.key(ev[1], ev[2]),
             EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
-            EV_FOCUS => app.active = ev[1] == 1,
+            EV_FOCUS => {
+                app.active = ev[1] == 1;
+                if !app.active {
+                    // Another window or the shell has the focus: no clipboard here.
+                    log(b"clip in background ", &num(clip_get(&mut [0u8; 8])), b"");
+                }
+            }
             _ => {}
         }
         app.draw();

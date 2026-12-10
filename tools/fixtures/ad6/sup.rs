@@ -164,7 +164,7 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     let ok = s2(&mut p, sentinel);
     verdict(b"S2", ok);
 
-    let mut r = [0i64; 24];
+    let mut r = [0i64; 32];
     let n = results([2, 0, 0, 0], &mut r);
     let ok = same(
         b"S3",
@@ -175,7 +175,9 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         // `checkpoint` and `restore`, and `app_install`, `app_spawn` and `app_remove` from a
         // process that is not the supervisor (#43); `app_launch` of an overlong request, `dir_list`
         // of an overlong name and `handle_wait` of too many handles (#44); `window_create` with an
-        // unmapped output, and `window_draw` and `window_event` of a forged handle (#49).
+        // unmapped output, and `window_draw` and `window_event` of a forged handle (#49);
+        // `clip_set` and `clip_get` without a focused window, and `shell_take` and
+        // `shell_notice` from a process that is not the supervisor (#50).
         &[
             E_LIMIT,
             E_INVAL,
@@ -195,6 +197,10 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
             E_FAULT,
             E_BADHANDLE,
             E_BADHANDLE,
+            E_RIGHTS,
+            E_RIGHTS,
+            E_RIGHTS,
+            E_RIGHTS,
             E_NOSYS,
             E_NOSYS,
             E_NOSYS,
