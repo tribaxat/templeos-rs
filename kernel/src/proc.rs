@@ -1,9 +1,8 @@
-//! Protected processes of the modern profile (AD6, issues #38 and #39,
-//! docs/AD6-Process-Contract.md): the profile's boot, the fixed-base fixture loading, the system
+//! Protected processes of the modern profile (AD6 and AD7, issues #38 to #40,
+//! docs/AD6-Process-Contract.md): the profile's boot, the application loader (I62), the system
 //! calls, fault containment, cancellation, and a round-robin scheduler on the boot stack that
 //! runs another process when one blocks, yields, ends or uses up its 10 ms slice of local APIC
-//! timer ticks. The loader, `map_anon` and `unmap` are #40's, and until they land their numbers
-//! return `E_NOSYS`.
+//! timer ticks.
 //!
 //! Interrupts are on only in ring 3 (`ring3::USER_RFLAGS`); the kernel always runs with them
 //! off, and one core runs, so kernel state is touched by one flow at a time. The state lives in
@@ -23,8 +22,11 @@ use klib::{elf, uaccess};
 
 /// Processes, ended ones included until their record is freed.
 const MAX_PROCS: usize = 32;
-/// Where every fixture is loaded until #40's loader chooses bases.
+/// Where the loader places every image: each process has its own address space (I62).
 const BASE: u64 = 0x0000_0080_0010_0000;
+/// The window `map_anon` places regions in: PML4 entry 2, apart from the image and the stack.
+const ANON: u64 = 0x0000_0100_0000_0000;
+const ANON_END: u64 = ANON + (1 << 39);
 const PAGE: u64 = 4096;
 /// The start block: the last user page. The 64 KiB stack lies below it, one unmapped guard page
 /// below that.
@@ -64,13 +66,22 @@ struct Proc {
     code: i64,
     /// Process handles that name it.
     refs: u32,
+    /// Its `map_anon` regions as (address, pages), in address order.
+    anon: Vec<(u64, u64)>,
+}
+
+/// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
+struct Img {
+    elf: Vec<u8>,
+    args: Vec<u8>,
+    argc: u32,
 }
 
 struct Kernel {
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
     next_pid: u32,
-    images: Vec<Vec<u8>>,
+    images: Vec<Img>,
     current: usize,
     /// The scheduler's stack pointer while a process runs.
     sched_sp: u64,
@@ -139,9 +150,11 @@ fn check_cpu() {
     }
 }
 
-/// The images of `/Modern/Run.TXT`, each checked by `klib::elf`; the first is the supervisor.
-/// Only a development build reads the file (`dev-guest-events`), until AD7 and AD8.
-fn images() -> Vec<Vec<u8>> {
+/// The images of `/Modern/Run.TXT`, one per line, a path and then its arguments separated by
+/// spaces; the first is the supervisor, which must pass the loader's check here. The others are
+/// checked when spawned, so a malformed one costs only its spawn (S11). Only a development
+/// build reads the file (`dev-guest-events`), until AD8 provides storage.
+fn images() -> Vec<Img> {
     if !cfg!(dev_guest_events) {
         refuse(
             "profile.modern",
@@ -153,21 +166,35 @@ fn images() -> Vec<Vec<u8>> {
     };
     let mut out = Vec::new();
     for line in list.split(|&c| c == b'\n') {
-        let path = line.trim_ascii();
-        if path.is_empty() {
-            continue;
-        }
+        let mut words = line
+            .split(u8::is_ascii_whitespace)
+            .filter(|w| !w.is_empty());
+        let Some(path) = words.next() else { continue };
         let name = core::str::from_utf8(path).unwrap_or("?");
         if out.len() == MAX_IMAGES {
             refuse("profile.modern", "/Modern/Run.TXT lists over 16 images");
         }
-        let Some(img) = crate::ramdisk::read(path) else {
+        let Some(elf) = crate::ramdisk::read(path) else {
             refuse("profile.modern", &format!("{name} cannot be read"));
         };
-        if let Err(e) = elf::check(&img) {
+        if out.is_empty()
+            && let Err(e) = elf::check_app(&elf)
+        {
             refuse("profile.modern", &format!("{name}: {e}"));
         }
-        out.push(img);
+        let (mut args, mut argc) = (Vec::new(), 0);
+        for w in words {
+            args.extend_from_slice(w);
+            args.push(0);
+            argc += 1;
+        }
+        if args.len() > ARGS_MAX {
+            refuse(
+                "profile.modern",
+                &format!("{name}: arguments over {ARGS_MAX} bytes"),
+            );
+        }
+        out.push(Img { elf, args, argc });
     }
     if out.is_empty() {
         refuse("profile.modern", "/Modern/Run.TXT lists no image");
@@ -254,8 +281,19 @@ fn new_proc(
 ) -> Result<Box<Proc>, i64> {
     let pid = k.next_pid;
     let table = Table::new(pid).ok_or(E_LIMIT)?;
-    let img = &k.images[index];
-    let info = elf::check(img).map_err(|_| E_INVAL)?;
+    let Img {
+        elf: img,
+        args,
+        argc,
+    } = &k.images[index];
+    // Every rule is checked before anything is made for the process (S11).
+    let info = elf::check_app(img).map_err(|e| {
+        log!("proc load refused: image {index}: {e}");
+        E_INVAL
+    })?;
+    let block = StartBlock::new(pid, handles)
+        .with_args(args, *argc)
+        .ok_or(E_INVAL)?;
     let mut data = alloc::vec![0u8; info.size];
     elf::load(img, &mut data, BASE).map_err(|_| E_INVAL)?;
     let segs: Vec<_> = elf::segments(img).map_err(|_| E_INVAL)?.collect();
@@ -279,8 +317,7 @@ fn new_proc(
             space.map(va, true, false)?;
         }
         let f = space.map(BLOCK, false, false)?;
-        let block = StartBlock::new(pid, handles).bytes();
-        // SAFETY: as above; the block is 48 bytes.
+        // SAFETY: as above; `with_args` keeps the block within its 4 KiB page.
         unsafe { core::ptr::copy_nonoverlapping(block.as_ptr(), f as *mut u8, block.len()) };
         Ok(())
     };
@@ -305,6 +342,7 @@ fn new_proc(
         handles: table,
         code: 0,
         refs: 0,
+        anon: Vec::new(),
     }))
 }
 
@@ -530,6 +568,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         PROCESS_WAIT => process_wait(a[0]),
         PROCESS_CANCEL => process_cancel(a[0]),
         PROCESS_SPAWN => process_spawn(a[0], a[1]),
+        MAP_ANON => map_anon(a[0]),
+        UNMAP => unmap(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
     f.rax = r.unwrap_or_else(|e| e) as u64;
@@ -714,6 +754,84 @@ fn process_cancel(h: u64) -> Result<i64, i64> {
     }
     let us = crate::timer::us_since(start);
     log!("proc {pid} cancel: not running at the request, released in {us} us");
+    Ok(0)
+}
+
+/// Maps `len` bytes, rounded up to pages, read and write, zero-filled, at the lowest free
+/// address of the `ANON` window; all or nothing within the process's 16 MiB of frames.
+fn map_anon(len: u64) -> Result<i64, i64> {
+    if len == 0 {
+        return Err(E_INVAL);
+    }
+    let p = cur(state());
+    let Some(space) = p.space.as_mut() else {
+        return Err(E_INVAL); // a running process has its space
+    };
+    let pages = len.div_ceil(PAGE);
+    let refused = |held: u64| {
+        log!(
+            "proc {} map_anon {len:#x} refused: {held} frames held",
+            p.pid
+        );
+        Err(E_LIMIT)
+    };
+    if pages > vm::PROC_FRAMES - space.frames() {
+        return refused(space.frames());
+    }
+    // First fit between the regions, which are in address order.
+    let mut at = ANON;
+    let idx = p.anon.iter().position(|&(s, n)| {
+        let fits = s - at >= pages * PAGE;
+        if !fits {
+            at = s + n * PAGE;
+        }
+        fits
+    });
+    if ANON_END - at < pages * PAGE {
+        return refused(space.frames());
+    }
+    for i in 0..pages {
+        if space.map(at + i * PAGE, true, false).is_err() {
+            // The page tables it took count; the bound was reached on the way.
+            for j in 0..i {
+                space.unmap(at + j * PAGE);
+            }
+            return refused(space.frames());
+        }
+    }
+    p.anon.insert(idx.unwrap_or(p.anon.len()), (at, pages));
+    Ok(at as i64)
+}
+
+/// Unmaps `len` bytes, rounded up to pages, from `addr`, which must lie in one `map_anon`
+/// region; anything else returns `E_INVAL` and changes nothing.
+fn unmap(addr: u64, len: u64) -> Result<i64, i64> {
+    let end = len
+        .div_ceil(PAGE)
+        .checked_mul(PAGE)
+        .and_then(|n| addr.checked_add(n))
+        .filter(|_| len > 0 && addr.is_multiple_of(PAGE))
+        .ok_or(E_INVAL)?;
+    let p = cur(state());
+    let i = p
+        .anon
+        .iter()
+        .position(|&(s, n)| s <= addr && end <= s + n * PAGE)
+        .ok_or(E_INVAL)?;
+    let Some(space) = p.space.as_mut() else {
+        return Err(E_INVAL);
+    };
+    for va in (addr..end).step_by(PAGE as usize) {
+        space.unmap(va);
+    }
+    let (s, n) = p.anon.remove(i);
+    let after = (s + n * PAGE - end) / PAGE;
+    if after > 0 {
+        p.anon.insert(i, (end, after));
+    }
+    if addr > s {
+        p.anon.insert(i, (s, (addr - s) / PAGE));
+    }
     Ok(0)
 }
 

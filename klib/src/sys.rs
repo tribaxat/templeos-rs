@@ -55,6 +55,9 @@ pub struct StartBlock {
 }
 const _: () = assert!(size_of::<StartBlock>() == 48);
 
+/// Bytes of arguments a start block holds: the rest of its 4 KiB page.
+pub const ARGS_MAX: usize = 4096 - 56;
+
 impl StartBlock {
     pub fn new(pid: u32, handles: [u64; 4]) -> Self {
         StartBlock {
@@ -64,6 +67,21 @@ impl StartBlock {
             syscall_version: VERSION,
             handles,
         }
+    }
+
+    /// The block as the process reads it with its arguments appended (#40): `argc: u32` at 48,
+    /// the arguments' length in bytes (`u32`) at 52, and from 56 the `argc` arguments, each
+    /// ending in NUL; `size` covers them. None when they do not fit in the block's page.
+    pub fn with_args(mut self, args: &[u8], argc: u32) -> Option<alloc::vec::Vec<u8>> {
+        if args.len() > ARGS_MAX {
+            return None;
+        }
+        self.size = (56 + args.len()) as u32;
+        let mut b = self.bytes().to_vec();
+        b.extend_from_slice(&argc.to_le_bytes());
+        b.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        b.extend_from_slice(args);
+        Some(b)
     }
 
     /// The bytes of the block as the process reads them: little-endian, no padding.
@@ -124,5 +142,13 @@ mod tests {
         assert_eq!(&b[16..24], &0x1_0000_0002u64.to_le_bytes());
         assert_eq!(&b[24..32], &3u64.to_le_bytes());
         assert!(b[32..].iter().all(|&x| x == 0));
+        let block = StartBlock::new(7, [0; 4]);
+        let page = block.with_args(b"ab\0c\0", 2).unwrap();
+        assert_eq!(&page[4..8], &61u32.to_le_bytes());
+        assert_eq!(&page[48..56], &[2, 0, 0, 0, 5, 0, 0, 0]);
+        assert_eq!(&page[56..], b"ab\0c\0");
+        assert_eq!(block.with_args(&[], 0).unwrap().len(), 56);
+        assert_eq!(block.with_args(&[0; ARGS_MAX], 1).unwrap().len(), 4096);
+        assert!(block.with_args(&[0; ARGS_MAX + 1], 1).is_none());
     }
 }

@@ -70,7 +70,8 @@ fn fault(kind: u64) {
     }
 }
 
-/// S3: unassigned numbers with every argument on unmapped memory, and `process_spawn`.
+/// S3: `map_anon` and `unmap` (#40) and unassigned numbers with every argument on unmapped
+/// memory, and `process_spawn`.
 fn numbers(o: &mut Out) {
     for n in [10, 11, 12, 1 << 63, u64::MAX] {
         o.put(sc(n, UNMAPPED, UNMAPPED, UNMAPPED));

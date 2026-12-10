@@ -169,7 +169,8 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     let ok = same(
         b"S3",
         &r[..n],
-        &[E_NOSYS, E_NOSYS, E_NOSYS, E_NOSYS, E_NOSYS, E_RIGHTS],
+        // `map_anon` of a length past every bound, `unmap` of a range it never mapped (#40).
+        &[E_LIMIT, E_INVAL, E_NOSYS, E_NOSYS, E_NOSYS, E_RIGHTS],
     );
     verdict(b"S3", ok && p.alive());
 
