@@ -10,8 +10,7 @@ use klib::{
     net,
     pci::{Bar, BarKind},
     virtio_net::{
-        self as vn, Descriptor, Direction, MAX_PACKET, Queue, admission, layout,
-        layout::Layout,
+        self as vn, Descriptor, Direction, MAX_PACKET, Queue, admission, layout, layout::Layout,
     },
 };
 
@@ -305,13 +304,9 @@ impl Net {
                 copy[off..off + bytes].copy_from_slice(&v[..bytes]);
             }
         }
-        let a = admission::admit_decoded(
-            &self.config,
-            &self.bars,
-            offered,
-            [&copies[0], &copies[1]],
-        )
-        .map_err(|_| "admission")?;
+        let a =
+            admission::admit_decoded(&self.config, &self.bars, offered, [&copies[0], &copies[1]])
+                .map_err(|_| "admission")?;
         // The copies were read at offset 0; only that placement makes them valid.
         if [a.common, a.notify, a.isr, a.device]
             .iter()
@@ -341,8 +336,7 @@ impl Net {
         let mem = self.mem.as_ref().ok_or("no DMA")?;
         let (base, _) = dma::range();
         let first = ((mem.phys() - base) / layout::PAGE_BYTES as u64) as usize;
-        let l = layout::runtime_candidate(base, first, PAGES, 1 << 32, &a)
-            .map_err(|_| "layout")?;
+        let l = layout::runtime_candidate(base, first, PAGES, 1 << 32, &a).map_err(|_| "layout")?;
         // SAFETY: device status read back 0 above, so it no longer touches the
         // region; the whole region is ours and identity mapped.
         unsafe { (mem.phys() as *mut u8).write_bytes(0, mem.bytes()) };
@@ -392,10 +386,7 @@ impl Net {
     }
 
     fn queue(&mut self, i: usize) -> Result<&mut Queue> {
-        self.queues
-            .as_mut()
-            .map(|q| &mut q[i])
-            .ok_or("no queues")
+        self.queues.as_mut().map(|q| &mut q[i]).ok_or("no queues")
     }
 
     /// Post `d` and publish it: descriptor, ring slot, then index, then notify.
@@ -500,7 +491,10 @@ impl Net {
                 Ok(Some(c)) => c,
                 Ok(None) => return Ok(()),
                 Err(e) => {
-                    log!("net: rejected RX element id={id} len={length} err={e:?}");
+                    log!(
+                        "net: rejected RX element id={id} len={length} err={e:?} hdr={:02x?}",
+                        &buf[..12]
+                    );
                     return Err("RX used element");
                 }
             };

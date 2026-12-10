@@ -64,12 +64,14 @@ fn packet_bounds_padding_and_header() {
         assert_eq!(receive(&[0; HEADER_SIZE][..length]), Err(Error::Invalid));
     }
     let p = rx_packet(MIN_FRAME);
-    for (offset, value) in [(0, 1), (0, 2), (1, 1), (1, 0x80), (10, 0), (10, 2), (11, 1)] {
+    for (offset, value) in [(0, 1), (0, 2), (1, 1), (1, 0x80), (10, 2), (11, 1)] {
         let mut bad = p.clone();
         bad[offset] = value;
         assert_eq!(receive(&bad), Err(Error::Unsupported));
     }
     let mut p = p;
+    p[10] = 0; // QEMU 11.1 leaves num_buffers 0 without MRG_RXBUF.
+    assert_eq!(receive(&p), Ok(&p[HEADER_SIZE..]));
     p[0] = 0xf8; // Virtio requires ignoring unknown flag bits.
     p[2..10].fill(0xff); // Unused hints/offsets cannot enable offloads.
     assert!(receive(&p).is_ok());
