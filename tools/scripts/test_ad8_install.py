@@ -9,7 +9,8 @@ Usage: py -I tools/scripts/test_ad8_install.py
 2. Builds tools/fixtures/ad8/sup.rs (the supervisor) and hello.rs (the application to install)
    with rustc for x86_64-unknown-none as static PIE ELF images (D15), on the SDK tools/sdk/tos.rs.
    Modern/Run.TXT lists the supervisor with its phase and the size and CRC-32 of hello's image
-   and of image 2, Junk.BIN, a file that is no ELF image.
+   and of image 2, Junk.BIN, a file that is no ELF image; image 3, Large.BIN, is over 1 MiB.
+   A second compatibility boot seeds drive C with what the file service cannot write (SEED).
 3. Boots the modern profile once per phase, each on the disk the boot before left, under
    TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"):
      setup      tests ad8.project, ad8.checkpoint, ad8.manifest and ad8.install
@@ -48,6 +49,29 @@ OUT = os.path.join(ROOT, 'target', 'ad8inst')
 DISK = 'target/ad8inst/disk.img'
 SRC = 'tools/fixtures/ad8/'
 JUNK = b'not an ELF image\n' * 8
+LARGE = bytes((1 << 20) + 1)   # image 3, over app_install's 1 MiB
+# The seed boot (compatibility profile) puts on drive C what the file service cannot write: a
+# file over 64 KiB, a compressed file and a name with a leading dot in their own projects, and
+# installed applications whose manifest names another directory (Alias), whose image changed
+# after its manifest (Tamp), whose directory holds a directory (Sub) or a dot name (Dot); and
+# directories where a restore (Clash/A.TXT) or an install (Apps/Clash/App.ELF) would write a
+# file. B: is the RAM disk.
+SEED = ('U8 *b=CAlloc(70000),*s;\nI64 n=0,z;\n'
+        + ''.join(f'DirMk("C:/Modern/{d}");\n' for d in (
+            'Files/Large', 'Files/Packed', 'Files/Odd', 'Apps', 'Apps/Alias', 'Apps/Tamp', 'Apps/Sub', 'Apps/Sub/D',
+            'Apps/Dot', 'Apps/Clash', 'Apps/Clash/App.ELF', 'Files/Clash', 'Files/Clash/A.TXT', 'History',
+            'History/Clash', 'History/Clash/1'))
+        + 'n+=FileWrite("C:/Modern/Files/Large/Big.TXT",b,70000)>0;\n'
+        'n+=FileWrite("C:/Modern/Files/Packed/A.TXT.Z","zip",3)>0;\n'
+        'n+=FileWrite("C:/Modern/Files/Odd/.x","x",1)>0;\n'
+        'n+=FileWrite("C:/Modern/Apps/Sub/App.TXT","x",1)>0;\n'
+        'n+=FileWrite("C:/Modern/Apps/Dot/.x","x",1)>0;\n'
+        'n+=FileWrite("C:/Modern/History/Clash/1/A.TXT","a",1)>0;\n'
+        # FileRead and FileWrite, not Copy, which the port's compiler refuses here (#241)
+        + ''.join(f's=FileRead("B:/Modern/Seed/{s}",&z);n+=FileWrite("C:/Modern/Apps/{d}",s,z)>0;\n' for s, d in (
+            ('Hello.ELF', 'Alias/App.ELF'), ('Alias.TXT', 'Alias/App.TXT'),
+            ('Tamp.ELF', 'Tamp/App.ELF'), ('Tamp.TXT', 'Tamp/App.TXT')))
+        + '"seed=%d\\n",n;\n')
 CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
 # (phase, journal fault, test events that must pass, journal header after the boot)
 PHASES = [('setup', None, ['ad8.project', 'ad8.checkpoint', 'ad8.manifest', 'ad8.install'], None),
@@ -73,6 +97,21 @@ def build():
         return f.read()
 
 
+def manifest(name, elf):
+    return f'name={name}\nabi=1\nversion=1\nsize={len(elf)}\ncrc={zlib.crc32(elf):08x}\n'.encode()
+
+
+def seed(base, hello):
+    """The seed boot: what the service cannot write, onto drive C by HolyC code."""
+    test = os.path.join(OUT, 'Test.HC')
+    with open(test, 'w', newline='\n') as f:
+        f.write(SEED)
+    log = ad7.boot(base, timeout=180, test=test, image=image('seed', hello))
+    if 'seed=10' not in log:
+        sys.stdout.write(log[-3000:])
+        raise SystemExit('seed: missing seed=10')
+
+
 def image(phase, hello):
     """The RAM disk image of one phase."""
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
@@ -81,11 +120,16 @@ def image(phase, hello):
     os.makedirs(os.path.join(over, 'Modern'))
     for elf in ('Ad8Sup.ELF', 'Hello.ELF'):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    with open(os.path.join(over, 'Modern', 'Junk.BIN'), 'wb') as f:
-        f.write(JUNK)
+    tamp = hello[:-1] + bytes([hello[-1] ^ 1])
+    seed = {'Hello.ELF': hello, 'Tamp.ELF': tamp, 'Alias.TXT': manifest('Hello', hello),
+            'Tamp.TXT': manifest('Tamp', hello)}
+    os.makedirs(os.path.join(over, 'Modern', 'Seed'))
+    for name, data in [('Junk.BIN', JUNK), ('Large.BIN', LARGE)] + [('Seed/' + n, d) for n, d in seed.items()]:
+        with open(os.path.join(over, 'Modern', name), 'wb') as f:
+            f.write(data)
     args = f'{phase} {len(hello)} {zlib.crc32(hello):08x} {len(JUNK)} {zlib.crc32(JUNK):08x}'
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/Ad8Sup.ELF {args}\n/Modern/Hello.ELF\n/Modern/Junk.BIN\n')
+        f.write(f'/Modern/Ad8Sup.ELF {args}\n/Modern/Hello.ELF\n/Modern/Junk.BIN\n/Modern/Large.BIN\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -164,6 +208,7 @@ def main():
     ad7.OUT, ad7.DISK = OUT, DISK
     efi, img = ad7.install(base)
     hello = build()
+    seed(base, hello)
     fails = []
     for phase, fault, tests, header in PHASES:
         log = boot(base, phase, fault, hello)

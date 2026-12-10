@@ -26,6 +26,12 @@ const PROJECT_FILES: usize = 32;
 const DIR_ENTRIES: usize = 4096;
 /// Bytes of an installed image.
 const APP_MAX: usize = 1 << 20;
+/// Blocks a workspace call may give directories besides its files: three new one-block
+/// directories (`History/<project>/<n>/`), the new checkpoint's directory growing to hold 32
+/// files (runs of 2, 3, 4 and 5 blocks, `dir_grow`), and room for a parent's growth.
+/// shortcut: an estimate, not a count; a much larger directory that grows still fails the
+/// write after staging and makes drive C read-only for the boot. Count it if that is reached.
+const DIR_SLACK: i64 = 24;
 
 type Files = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -41,9 +47,31 @@ fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
     Ok(name.to_vec())
 }
 
+/// Refuses, before anything is written, a write of `blocks` blocks that drive C has no run
+/// of free blocks for (RedSea places a file contiguously), so a drive too full fails with
+/// nothing in the journal and stays writable (`journal::abandon` finds nothing to discard).
+/// Blocks of files the write replaces or deletes are not counted. `E_IO` through `disk`.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+pub(super) unsafe fn room(cx: &dsk::Ctx, blocks: i64) -> Result<(), dsk::Throw> {
+    // SAFETY: the caller's.
+    if blocks > unsafe { dsk::red_sea_free_run(cx, b'C') }? {
+        log!("file service: drive C has no run of {blocks} free blocks");
+        return Err(dsk::Throw::Drv);
+    }
+    Ok(())
+}
+
+/// Blocks of `len` bytes of file.
+pub(super) fn blocks(len: usize) -> i64 {
+    len.div_ceil(klib::hc::BLK_SIZE as usize) as i64
+}
+
 /// The names of the files (or, with `dirs`, the directories but `.` and `..`) directly in
 /// `dir`, which ends in `/`; none when it does not exist. At most `max + 1` are kept, so a
-/// caller that refuses more than `max` holds no more than that.
+/// caller that refuses more than `max` holds no more than that. Names outside the name rule,
+/// a leading dot included, are listed too, so the callers can refuse them.
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
@@ -61,7 +89,7 @@ unsafe fn list(
             let is_dir = (*e).attr as i64 & klib::hc::RS_ATTR_DIR != 0;
             let n = &(*e).name;
             let n = &n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())];
-            if is_dir == dirs && n.first() != Some(&b'.') && out.len() <= max {
+            if is_dir == dirs && n != b"." && n != b".." && out.len() <= max {
                 out.push(n.to_vec());
             }
             e = (*e).next;
@@ -102,20 +130,37 @@ unsafe fn read_all(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<Files, i64>, dsk:
     }
 }
 
-/// Writes `files` into `dir` (ending in `/`), making it and the directories above it.
+/// Writes `files` into `dir` (ending in `/`), making it and the directories above it; with
+/// `clear`, its files are deleted first. `room` for all of them, and `E_EXIST` when a name is
+/// a directory (which `file_write` would replace), come before anything is staged.
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
-unsafe fn write_all(cx: &dsk::Ctx, dir: &[u8], files: &Files) -> Result<(), dsk::Throw> {
+unsafe fn write_all(
+    cx: &dsk::Ctx,
+    dir: &[u8],
+    files: &Files,
+    clear: bool,
+) -> Result<Result<(), i64>, dsk::Throw> {
     // SAFETY: the caller's.
     unsafe {
+        for (n, _) in files {
+            if dsk::is_dir(cx, &[dir, n].concat())? {
+                return Ok(Err(E_EXIST));
+            }
+        }
+        let need: i64 = files.iter().map(|(_, d)| blocks(d.len())).sum();
+        room(cx, need + DIR_SLACK)?;
+        if clear {
+            dsk::del(cx, &[dir, b"*"].concat(), false, false)?;
+        }
         mkdirs(cx, dir)?;
         for (n, data) in files {
             if dsk::file_write(cx, &[dir, n].concat(), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 }
 
@@ -137,9 +182,22 @@ unsafe fn mkdirs(cx: &dsk::Ctx, dir: &[u8]) -> Result<(), dsk::Throw> {
 /// `file_open`'s check of a path to write: a file in a project needs the project, and no
 /// directory may be replaced by a file. `E_NOENT` or `E_EXIST`.
 pub(super) fn writable_path(path: &[u8]) -> Result<(), i64> {
-    let project = path[FILES_DIR.len()..].iter().position(|&c| c == b'/');
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe {
+    disk(|cx| unsafe { writable_in(cx, path) })?
+}
+
+/// `writable_path` inside `disk`. `handle_close` checks again: a project made since the open
+/// would otherwise be replaced by the file, its files orphaned (#240).
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+pub(super) unsafe fn writable_in(
+    cx: &dsk::Ctx,
+    path: &[u8],
+) -> Result<Result<(), i64>, dsk::Throw> {
+    let project = path[FILES_DIR.len()..].iter().position(|&c| c == b'/');
+    // SAFETY: the caller's.
+    unsafe {
         if let Some(i) = project
             && !dsk::is_dir(cx, &path[..FILES_DIR.len() + i])?
         {
@@ -150,7 +208,7 @@ pub(super) fn writable_path(path: &[u8]) -> Result<(), i64> {
         } else {
             Ok(())
         })
-    })?
+    }
 }
 
 /// `project_create(name, len)`: makes the project `name`, a directory of the file service.
@@ -163,6 +221,7 @@ pub(super) fn project_create(ptr: u64, len: u64) -> Result<i64, i64> {
         if dsk::file_find(cx, &dir[..dir.len() - 1], null_mut(), 0)? {
             return Ok(Err(E_EXIST));
         }
+        room(cx, DIR_SLACK)?;
         mkdirs(cx, &dir).map(|()| Ok(0))
     })?
 }
@@ -196,7 +255,7 @@ pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     }
     let to = [&hist[..], alloc::format!("{n}/").as_bytes()].concat();
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe { write_all(cx, &to, &files) })?;
+    disk(|cx| unsafe { write_all(cx, &to, &files, false) })??;
     log!(
         "checkpoint {n} of project {}",
         core::str::from_utf8(&p).unwrap_or("?")
@@ -218,10 +277,7 @@ pub(super) fn restore(ptr: u64, len: u64, n: u64) -> Result<i64, i64> {
         read_all(cx, &from)
     })??;
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe {
-        dsk::del(cx, &[&dir[..], b"*"].concat(), false, false)?;
-        write_all(cx, &dir, &files)
-    })?;
+    disk(|cx| unsafe { write_all(cx, &dir, &files, true) })??;
     Ok(0)
 }
 
@@ -278,13 +334,20 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     }
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        for (n, data) in [(&b"App.ELF"[..], image), (MANIFEST, &text[..])] {
+        let pair = [(&b"App.ELF"[..], image), (MANIFEST, &text[..])];
+        for (n, _) in pair {
+            if dsk::is_dir(cx, &[&dir[..], n].concat())? {
+                return Ok(Err(E_EXIST)); // `file_write` would replace the directory
+            }
+        }
+        room(cx, blocks(image.len()) + blocks(text.len()) + DIR_SLACK)?;
+        for (n, data) in pair {
             if dsk::file_write(cx, &[&dir[..], n].concat(), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
         }
-        Ok(())
-    })?;
+        Ok(Ok(()))
+    })??;
     let name = core::str::from_utf8(m.name).unwrap_or("?");
     log!("app install: {name} version {}", m.version);
     Ok(0)
@@ -378,7 +441,9 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
 
 /// `app_remove(name, len)`, the supervisor only: removes the installed application `name`,
 /// its directory and all, in one transaction. A running copy keeps running. `E_NOENT` when
-/// it is not installed.
+/// it is not installed, `E_LIMIT` when its directory holds a directory or a file outside the
+/// name rule (which compatibility code can make): `del` skips both, so removing the directory
+/// would orphan them.
 pub(super) fn app_remove(ptr: u64, len: u64) -> Result<i64, i64> {
     supervisor()?;
     let name = name_in(ptr, len)?;
@@ -387,6 +452,14 @@ pub(super) fn app_remove(ptr: u64, len: u64) -> Result<i64, i64> {
     disk(|cx| unsafe {
         if !dsk::is_dir(cx, &dir)? {
             return Ok(Err(E_NOENT));
+        }
+        let d = [&dir[..], b"/"].concat();
+        if !list(cx, &d, true, 0)?.is_empty()
+            || list(cx, &d, false, usize::MAX)?
+                .iter()
+                .any(|n| app::name(n).is_err())
+        {
+            return Ok(Err(E_LIMIT));
         }
         dsk::del(cx, &[&dir[..], b"/*"].concat(), false, false)?;
         dsk::del(cx, &dir, false, true)?;

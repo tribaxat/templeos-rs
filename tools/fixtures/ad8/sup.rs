@@ -1,7 +1,9 @@
 //! AD8 workspace and installation supervisor (#43), image 0 of `test_ad8_install.py`'s
 //! `/Modern/Run.TXT`, with the arguments `<phase> <size> <crc> <junk size> <junk crc>`: the
-//! size and CRC-32 of image 1 (`hello.rs`) and of image 2, a file that is no ELF image. Each
-//! boot of the test runs one phase on the same disk and reports `test <name> pass|fail`:
+//! size and CRC-32 of image 1 (`hello.rs`) and of image 2, a file that is no ELF image; image
+//! 3 is a file over 1 MiB. A compatibility boot before `setup` seeds the projects `Large`,
+//! `Packed`, `Odd` and `Clash` and the applications `Alias`, `Tamp`, `Sub`, `Dot` and `Clash`. Each boot of the test
+//! runs one phase on the same disk and reports `test <name> pass|fail`:
 //! - `setup`: `ad8.project`, `ad8.checkpoint`, `ad8.manifest` and `ad8.install`;
 //! - `reboot`: `ad8.survive`, then the project's manifest is raised to version 2;
 //! - `update`: installs version 2 as the boot's first write; the test cuts it in the journal;
@@ -18,6 +20,8 @@ use tos::*;
 
 const HELLO: u64 = 1;
 const JUNK: u64 = 2;
+/// Image 3: 1 MiB and one byte.
+const LARGE: u64 = 3;
 
 /// The concatenation of `parts`, at most 256 bytes.
 struct Buf {
@@ -51,6 +55,19 @@ fn put(name: &[u8], bytes: &[u8]) -> bool {
         Ok(h) => write(h, bytes) == bytes.len() as i64 && close(h) == 0,
         Err(_) => false,
     }
+}
+
+/// Writes `len` bytes of `fill` to the file `name`.
+fn put_n(name: &[u8], fill: u8, len: usize) -> bool {
+    let Ok(h) = open(name, OPEN_WRITE) else {
+        return false;
+    };
+    let buf = [fill; 4096];
+    let mut ok = true;
+    for _ in 0..len / buf.len() {
+        ok &= write(h, &buf) == buf.len() as i64;
+    }
+    close(h) == 0 && ok
 }
 
 /// Whether the file `name` holds exactly `want`.
@@ -108,6 +125,20 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && holds(b"Hello/Main.rs", b"v1\n")
         && put(b"Note.TXT", b"top\n")
         && project_create(b"Note.TXT") == E_EXIST;
+    // A name opened to write while free, then made a project: the close refuses to replace
+    // the directory, and the project's file survives.
+    let ok = ok
+        && match open(b"Race", OPEN_WRITE) {
+            Ok(h) => {
+                let made = write(h, b"file\n") == 5
+                    && project_create(b"Race") == 0
+                    && put(b"Race/In.rs", b"in\n");
+                close(h) == E_EXIST && made
+            }
+            Err(_) => false,
+        }
+        && holds(b"Race/In.rs", b"in\n")
+        && open(b"Race", OPEN_READ).is_err();
     verdict(b"ad8.project", ok);
 
     let ok = checkpoint(b"Hello") == 1
@@ -120,6 +151,40 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && restore(b"Hello", 9) == E_NOENT
         && restore(b"Nope", 1) == E_NOENT
         && checkpoint(b"Nope") == E_NOENT;
+    // The bounds: a file over 64 KiB, a compressed file and a name with a leading dot, put
+    // there by the seed boot, refuse a checkpoint; so do 33 files. 32 files of 64 KiB, the
+    // largest checkpoint, are copied and restored.
+    let mut ok = ok
+        && checkpoint(b"Large") == E_LIMIT
+        && checkpoint(b"Packed") == E_LIMIT
+        && checkpoint(b"Odd") == E_LIMIT
+        // A checkpoint file whose name is a directory in the project: never replaced.
+        && restore(b"Clash", 1) == E_EXIST
+        && project_create(b"Max") == 0;
+    for i in 0..32u8 {
+        ok &= put_n(&[b'M', b'a', b'x', b'/', b'F', b'0' + i / 10, b'0' + i % 10], i, 1 << 16);
+    }
+    ok = ok
+        && checkpoint(b"Max") == 1
+        && put(b"Max/F32", b"one more\n")
+        && checkpoint(b"Max") == E_LIMIT
+        && restore(b"Max", 1) == 0
+        && open(b"Max/F32", OPEN_READ) == Err(E_NOENT);
+    if let Ok(h) = open(b"Max/F31", OPEN_READ) {
+        let mut buf = [0u8; 4096];
+        let (mut n, mut same) = (0, true);
+        loop {
+            let r = read(h, &mut buf);
+            if r <= 0 {
+                break;
+            }
+            same &= buf[..r as usize].iter().all(|&c| c == 31);
+            n += r;
+        }
+        ok &= close(h) == 0 && same && n == 1 << 16;
+    } else {
+        ok = false;
+    }
     verdict(b"ad8.checkpoint", ok);
 
     let mut ok = project_create(b"Bad") == 0 && app_install(b"Bad", HELLO) == E_NOENT;
@@ -141,7 +206,10 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
     ok &= put(b"Bad/App.TXT", good.s())
         && app_install(b"Bad", 0) == E_INVAL
         && app_install(b"Bad", 9) == E_INVAL
-        && app_install(b"Bad", JUNK) == E_INVAL;
+        && app_install(b"Bad", JUNK) == E_INVAL
+        && app_install(b"Bad", LARGE) == E_LIMIT
+        && put(b"Bad/App.TXT", &[b'x'; 257])
+        && app_install(b"Bad", HELLO) == E_LIMIT;
     verdict(b"ad8.manifest", ok);
 
     let mut h = [0u64; 4];
@@ -150,7 +218,16 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && app_install(b"Hello", HELLO) == 0
         && app_install(b"Hello", HELLO) == E_EXIST
         && run_hello()
-        && app_remove(b"Nope") == E_NOENT;
+        && app_remove(b"Nope") == E_NOENT
+        // Installed by the seed boot: Hello's image whose manifest names another directory,
+        // an image changed after its manifest, and a directory that holds a directory.
+        && app_spawn(b"Alias", 0, &mut h) == E_INVAL
+        && app_spawn(b"Tamp", 0, &mut h) == E_INVAL
+        && app_remove(b"Sub") == E_LIMIT
+        && app_remove(b"Dot") == E_LIMIT
+        // `Apps/Clash/App.ELF` is a directory: the install never replaces it.
+        && put(b"Clash/App.TXT", cat(&[b"name=Clash\n", &good.s()[11..]]).s())
+        && app_install(b"Clash", HELLO) == E_EXIST;
     verdict(b"ad8.install", ok);
 }
 
