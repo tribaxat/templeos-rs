@@ -22,6 +22,14 @@ pub const FILE_OPEN: u64 = 12;
 pub const FILE_READ: u64 = 13;
 pub const FILE_WRITE: u64 = 14;
 pub const DIAGNOSE: u64 = 15;
+/// The workspace and installation services of AD8 (#43, docs/AD8-Install.md), appended to
+/// version 1.
+pub const PROJECT_CREATE: u64 = 16;
+pub const CHECKPOINT: u64 = 17;
+pub const RESTORE: u64 = 18;
+pub const APP_INSTALL: u64 = 19;
+pub const APP_SPAWN: u64 = 20;
+pub const APP_REMOVE: u64 = 21;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
@@ -52,6 +60,8 @@ pub const E_INVAL: i64 = -8;
 pub const E_NOENT: i64 = -9;
 /// The disk failed, or no drive serves the file service.
 pub const E_IO: i64 = -10;
+/// The project, checkpoint or installed version already exists.
+pub const E_EXIST: i64 = -11;
 
 /// `process_wait` of a process that faulted returns this minus the vector.
 pub const FAULT_BASE: i64 = -100;
