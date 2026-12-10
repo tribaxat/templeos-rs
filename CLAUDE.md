@@ -97,7 +97,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
 | Application services: streams, files, diagnostics (AD7) | I63 | `docs/AD7-Services.md` |
 | Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |
-| Command shell, launches and stream relay (AD9) | I66, I68 | `docs/AD9-Shell-Contract.md` |
+| Command shell, launches and stream relay (AD9) | I66, I69 | `docs/AD9-Shell-Contract.md` |
 | Modern display, windows and input (AD11) | I57, I58, I67 | `docs/AD11-Display.md`, `docs/AD11-Windows.md` |
 | Networking (AD13) | I60 | `docs/AD13-IP-Stack.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
