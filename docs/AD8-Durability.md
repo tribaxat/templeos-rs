@@ -1,6 +1,6 @@
 # AD8: durable writes and crash recovery on drive C
 
-Status: issue [#42](https://github.com/AMisljenovic/templeos-rs/issues/42) (`AD8-storage`). The journal format, the commit protocol and recovery are implemented in `klib::journal` with host tests. Kernel integration, the installer's journal partition and the QEMU crash runs follow in the next change of #42; until then no disk carries a journal and drive C behaves as [P7-Install.md](P7-Install.md) describes. Decision I56 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choice.
+Status: issue [#42](https://github.com/AMisljenovic/templeos-rs/issues/42) (`AD8-storage`). The journal format, the commit protocol and recovery are implemented in `klib::journal` with host tests. Kernel integration, the installer's journal partition and the QEMU crash runs follow in the next change of #42; until then no disk carries a journal and drive C behaves as [P7-Install.md](P7-Install.md) describes. Decision I59 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choice.
 
 ## Choice
 

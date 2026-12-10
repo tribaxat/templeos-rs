@@ -1,5 +1,5 @@
 //! Crash recovery for a RedSea drive on a hardware disk (AD8, docs/AD8-Durability.md,
-//! decision I56): a redo journal of whole blocks in its own GPT partition. RedSea itself is
+//! decision I59): a redo journal of whole blocks in its own GPT partition. RedSea itself is
 //! unchanged; the original was never crash-safe (`BlkWrite`, Kernel/BlkDev/DskBlk.HC:71).
 //!
 //! A transaction holds every block written to the drive during one file operation. Nothing
