@@ -101,7 +101,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | File commands, `file_remove` and `file_rename` (AD10) | I70 | `docs/AD10-Files-Contract.md` |
 | Text commands (AD10) | I71 | `docs/AD10-Text-Contract.md` |
 | Modern display, windows and input (AD11) | I57, I58, I67 | `docs/AD11-Display.md`, `docs/AD11-Windows.md` |
-| Desktop shell, widgets and clipboard (AD12) | I68 | `docs/AD12-Shell.md` |
+| Desktop shell, widgets, clipboard, editor and file browser (AD12) | I68, I72 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md` |
 | Networking (AD13) | I60 | `docs/AD13-IP-Stack.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 

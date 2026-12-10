@@ -143,6 +143,15 @@ py -I tools/scripts/test_ad11_windows.py
 # through the QEMU monitor; each boot ends at its 150 s timeout with a screen dump whose hash must equal the
 # logged one (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
+# AD12 editor and file browser (#52, docs/AD12-Editor.md): installs onto target/ad12edit/disk.img, then two
+# modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network
+# device: the supervisor installs tools/apps/edit.rs as Edit and writes the project w, and the host, by
+# keyboard only, browses, opens, edits, copies, pastes, undoes and saves, opens a grep -n result and a rustc
+# diagnostic at their lines and drops unsaved changes after the warning; a second editor starts with
+# "hits.txt:2", is resized and stays open. Each boot ends at its 150 s timeout with a screen dump whose
+# hash must equal the logged one
+# (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+py -I tools/scripts/test_ad12_editor.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release
