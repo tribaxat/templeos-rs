@@ -484,6 +484,10 @@ fn schedule() -> ! {
             .find(|&s| runnable(k, s));
         let Some(s) = next else {
             if k.procs.iter().flatten().all(|p| p.state == State::Ended) {
+                if let Some(r) = k.relay.take() {
+                    k.chans.close(r.up, false);
+                    k.chans.close(r.down, true);
+                }
                 crate::net::end_service();
             }
             if crate::net::step() {

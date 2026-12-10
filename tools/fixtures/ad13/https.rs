@@ -58,13 +58,13 @@ impl Drop for Tcp {
 /// One GET of `/` from `name` at `port`: the response bytes, read up to the server's
 /// close_notify.
 fn get(cfg: &alloc::sync::Arc<rustls::ClientConfig>, name: &str, port: u16) -> Result<Vec<u8>, Error> {
-    // klib::net holds one connection; the last one may still be in TIME-WAIT (4 s).
-    let mut tries = 0;
+    // Before the lease, and while the one connection klib::net holds is in use or in
+    // TIME-WAIT (4 s), the call answers E_LIMIT: try again for up to 20 s.
+    let end = tos::clock_time().unwrap_or(0) + 20;
     let h = loop {
         match tos::tcp_connect(HOST, port) {
             Ok(h) => break h,
-            Err(tos::E_LIMIT) if tries < 1000 => {
-                tries += 1;
+            Err(tos::E_LIMIT) if tos::clock_time().unwrap_or(u64::MAX) < end => {
                 tos::yield_now();
             }
             Err(_) => return Err(Error::Io),
@@ -97,7 +97,7 @@ fn main() -> u32 {
             return 1;
         }
     };
-    let mut args = tos::args().skip(1);
+    let mut args = tos::args();
     let mut failed = 0;
     while let (Some(case), Some(port)) = (args.next(), args.next()) {
         let port = core::str::from_utf8(port).ok().and_then(|p| p.parse().ok()).unwrap_or(0);
