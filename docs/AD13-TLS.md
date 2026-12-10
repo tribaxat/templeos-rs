@@ -42,9 +42,9 @@ Limits: there is no revocation check (no CRL, no OCSP stapling requirement) and 
 
 Guarantee: a configuration exists only if the clock reads a valid time at or after `tls::FLOOR`, 2026-12-01T00:00:00Z, and every certificate check reads the clock again and fails (`FailedToGetCurrentTime`) when that no longer holds. So a reset or unset clock never makes an expired certificate valid; at worst a clock that reads too early accepts a certificate that expired between `FLOOR` and the true time.
 
-Source: call 34 `clock_time()` returns the CMOS real-time clock as Unix seconds, read by `timer::cmos_time` under the date semaphore and converted by `klib::date::unix_time`. It returns `E_IO` (-10) for a reading that is no date: a field out of range or a day past its month's end, never clamped as the compatibility `Now` clamps. The SDK's `tos::clock_time()` returns `Option<u64>` and is the function `tls::config` takes.
+Source: call 34 `clock_time()` returns the CMOS real-time clock as Unix seconds, read by `timer::cmos_time` under the date semaphore and converted by `klib::date::unix_time`. It returns `E_IO` (-10) for a clock in 12-hour mode and for a reading that is no date: a BCD digit above 9, a field out of range or a day past its month's end, never clamped as the compatibility `Now` clamps. The SDK's `tos::clock_time()` returns `Option<u64>` and is the function `tls::config` takes.
 
-Limits: the RTC is read as UTC in 24-hour mode with the years 2000 to 2255, as QEMU's default `-rtc base=utc` and OVMF set it. The RTC is as trustworthy as the host that sets it: nothing authenticates it, there is no NTP, no leap second, and no monotonic guarantee between two calls. A host clock that is wrong after `FLOOR` makes validation wrong by the same amount.
+Limits: the RTC is read as UTC with the years 2000 to 2255, as QEMU's default `-rtc base=utc` sets it. The RTC is as trustworthy as the host that sets it: nothing authenticates it, there is no NTP, no leap second, and no monotonic guarantee between two calls. A host clock that is wrong after `FLOOR` makes validation wrong by the same amount.
 
 ## Entropy
 

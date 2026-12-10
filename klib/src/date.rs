@@ -155,10 +155,15 @@ pub fn now_date_time_struct(reg: [u8; 7], is_bcd: bool) -> CDateStruct {
     }
 }
 
-/// Unix seconds of a CMOS clock reading (see `now_date_time_struct`) taken as UTC in 24-hour
-/// mode, for the modern profile's `clock_time` (AD13, docs/AD13-TLS.md). Unlike `Now` it
-/// clamps nothing: a field out of range or a day past its month's end gives `None`.
-pub fn unix_time(reg: [u8; 7], is_bcd: bool) -> Option<u64> {
+/// Unix seconds of a CMOS clock reading (see `now_date_time_struct`; `reg_b` is register 0x0B)
+/// taken as UTC, for the modern profile's `clock_time` (AD13, docs/AD13-TLS.md). Unlike `Now`
+/// it clamps nothing: a clock in 12-hour mode, a BCD digit above 9, a field out of range or a
+/// day past its month's end gives `None`.
+pub fn unix_time(reg: [u8; 7], reg_b: u8) -> Option<u64> {
+    let is_bcd = reg_b & 4 == 0;
+    if reg_b & 2 == 0 || is_bcd && reg.iter().any(|&b| b & 0xF > 9 || b >> 4 > 9) {
+        return None;
+    }
     let v = |i: usize| {
         if is_bcd {
             bcd2bin(reg[i].into())
@@ -265,17 +270,20 @@ mod tests {
 
     #[test]
     fn unix() {
-        assert_eq!(unix_time([0, 0, 0, 6, 1, 1, 0], false), Some(946_684_800));
+        // Register 0x0B: 24-hour mode, binary (bit 2) or BCD.
+        const BIN: u8 = 6;
+        const BCD: u8 = 2;
+        assert_eq!(unix_time([0, 0, 0, 6, 1, 1, 0], BIN), Some(946_684_800));
         assert_eq!(
-            unix_time([0, 0, 0, 2, 0x01, 0x12, 0x26], true),
+            unix_time([0, 0, 0, 2, 0x01, 0x12, 0x26], BCD),
             Some(1_796_083_200)
         );
         assert_eq!(
-            unix_time([0x56, 0x34, 0x12, 4, 0x29, 0x02, 0x24], true),
+            unix_time([0x56, 0x34, 0x12, 4, 0x29, 0x02, 0x24], BCD),
             Some(1_709_210_096)
         );
         assert_eq!(
-            unix_time([59, 59, 23, 4, 31, 12, 99], false),
+            unix_time([59, 59, 23, 4, 31, 12, 99], BIN),
             Some(4_102_444_799)
         );
         for bad in [
@@ -289,12 +297,13 @@ mod tests {
             [0, 0, 0, 0, 29, 2, 100],
             [0, 0, 0, 0, 31, 4, 26],
         ] {
-            assert_eq!(unix_time(bad, false), None, "{bad:?}");
+            assert_eq!(unix_time(bad, BIN), None, "{bad:?}");
         }
-        assert_eq!(
-            unix_time([0, 0, 0, 0, 29, 2, 28], false),
-            Some(1_835_395_200)
-        );
+        assert_eq!(unix_time([0, 0, 0, 0, 29, 2, 28], BIN), Some(1_835_395_200));
+        // 12-hour mode, and BCD digits above 9 (0x0F would read as hour 15, 0xFF as year 2165).
+        assert_eq!(unix_time([0, 0, 0, 2, 1, 1, 26], 4), None);
+        assert_eq!(unix_time([0, 0, 0x0F, 2, 0x01, 0x12, 0x26], BCD), None);
+        assert_eq!(unix_time([0, 0, 0, 2, 0x01, 0x12, 0xFF], BCD), None);
     }
 
     #[test]

@@ -698,8 +698,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => {
-            let (reg, is_bcd) = crate::timer::cmos_time();
-            klib::date::unix_time(reg, is_bcd)
+            let (reg, reg_b) = crate::timer::cmos_time();
+            klib::date::unix_time(reg, reg_b)
                 .map(|s| s as i64)
                 .ok_or(E_IO)
         }

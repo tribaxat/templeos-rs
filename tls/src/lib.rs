@@ -233,7 +233,8 @@ impl<T: Transport> Client<T> {
                         self.plain
                             .extend_from_slice(rec.map_err(Error::Tls)?.payload);
                     }
-                    done = goal == Goal::Read;
+                    // Empty records are legal; `read` returns only data or the close.
+                    done = goal == Goal::Read && !self.plain.is_empty();
                 }
                 ConnectionState::PeerClosed => {
                     self.peer_closed = true;
