@@ -1,6 +1,6 @@
 # AD7: application services
 
-Status: issue #41 (`AD7-services`). Implemented and tested in a QEMU boot by `py -I tools/scripts/test_ad7_services.py`: standard streams, exit status, allocation, files on the journaled drive C and source-linked diagnostics, reached through protected handles, and two applications of which one crashes. Window binding belongs to AD11 (#49). Decision I63 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The services extend the protected-process contract of [AD6-Process-Contract.md](AD6-Process-Contract.md) (calls, handles, channels, loader): every rule there still holds, and its syscall table lists the calls below. They supersede the behaviour matrix of draft PR #136.
+Status: issue #41 (`AD7-services`). Implemented and tested in a QEMU boot by `py -I tools/scripts/test_ad7_services.py`: standard streams, exit status, allocation, files on the journaled drive C and source-linked diagnostics, reached through protected handles, and two applications of which one crashes. Windows are reached through the calls of [AD11-Windows.md](AD11-Windows.md). Decision I63 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The services extend the protected-process contract of [AD6-Process-Contract.md](AD6-Process-Contract.md) (calls, handles, channels, loader): every rule there still holds, and its syscall table lists the calls below. They supersede the behaviour matrix of draft PR #136.
 
 ## What an application gets
 

@@ -43,6 +43,7 @@ pub mod shell;
 pub mod str;
 pub mod sys;
 pub mod uaccess;
+pub mod ui;
 pub mod usb;
 pub mod virtio_net;
 pub mod win;
