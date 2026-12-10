@@ -65,7 +65,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07. Do not reopen them without the user asking.
 
 1. For the compatibility profile, Rust replaces `Kernel/` and `Compiler/` only. `Adam/`, `Apps/` and `Demo/` stay HolyC; Adam compiles at boot and apps/demos when loaded. The modern profile adds new desktop and tools without requiring a wholesale translation of the originals.
-2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`), and, for guest HTTPS and the signatures and digests of data from the same services, the TLS crates of D17. Drivers and the compiler are written in-house. Ask before adding any other dependency.
+2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`), and, for guest HTTPS and the signatures and digests of data from the same services, the TLS crates of D17, and, for the modern desktop's text and shapes, the font and drawing crates of D18. Drivers and the compiler are written in-house. Ask before adding any other dependency.
 3. Floating point uses SSE2. Bit-exact results against the original x87 code are not required.
 4. The compatibility display stays 640x480 in 16 colours, scaled onto GOP. The modern profile plans a separate high-resolution, full-colour display and text system.
 5. The first release target is phase 4: the original desktop running in QEMU under UEFI.
