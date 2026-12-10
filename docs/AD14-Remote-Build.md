@@ -10,7 +10,7 @@ Remote builds are the initial route of decision 10. They do not satisfy AD17's l
 |---|---|
 | `tools/apps/rbuild.rs` | The adapter, a protected application on the `tls` crate (D17) and call 35 `tcp_connect` |
 | `klib/src/rbuild.rs` | Its protocol rules, with host tests: the request text, the service's replies, HTTP/1.1 response heads, and the binding of the signed result manifest to the request. The adapter includes it by `#[path]` |
-| `tls::sha256`, `tls::verify_p256` | The provider's SHA-256 and ECDSA P-256 verifier ([AD13-TLS.md](AD13-TLS.md)); no cryptography of this project |
+| `tls::sha256`, `tls::verify_p256` | The provider's SHA-256 and ECDSA P-256 verifier ([AD13-TLS.md](AD13-TLS.md)); no cryptography of this project. This use beyond HTTPS was acknowledged by the user on 2026-12-10 (D17) |
 | `app_install(project, len, 0)` | AD8's install of the project's own `App.ELF`, beside the boot volume's images 1 and up ([AD8-Install.md](AD8-Install.md)) |
 | `tools/scripts/build_server.py` | The host fixture service: HTTPS with the AD13 test PKI, rustc with the D15 flags, manifests signed with an openssl key made at start. Its `--selftest` runs a build, a cancel and a cut download with Python's own client |
 | `tools/fixtures/ad14/` | The test's supervisor `sup.rs`, which acts for the user, and `main.rs`, the application built remotely |
