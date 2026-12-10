@@ -38,6 +38,7 @@ DolDoc inside source:
 - Statements: recursive descent (`PrsStmt.HC:904`).
 - Expressions: a table-driven precedence machine with an explicit stack (`CPrsStk`) and 13 states (`PrsExp.HC:1-262`). The precedence table is `cmp.binary_ops` (`CInit.HC:287-329`).
 - The parser emits intermediate code directly. There is no syntax tree.
+- A name that is neither a local nor in the hash table is "Invalid lval at" (`PrsExp.HC:812`), so an undefined function reads as that error, not as an unknown symbol. Every error then prints the current token in quotes and a space, `LexPutToken` (`CExcept.HC:1`), before the file and line: `ERROR: Invalid lval at "Nope" T:/Prog.HC,3` (reference machine, 2026-12-10). The port keeps the token in `prs::Error::tok` and prints it after the message (#241).
 
 ### Intermediate code
 

@@ -165,8 +165,9 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
             push(&st);
         }
         push(msg);
-        let (file, line) = prs(cc).lex.pos();
-        push(b" ");
+        let p = prs(cc);
+        push(p.token_text().as_bytes()); // `LexPutPos` (`Compiler/CExcept.HC:50`)
+        let (file, line) = p.lex.pos();
         push(file.as_bytes());
         push(b",");
         let mut digits = [0u8; 20];

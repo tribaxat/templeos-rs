@@ -684,6 +684,29 @@ mod tests {
         assert_eq!(ex(d, "zz"), "Invalid lval at ");
     }
 
+    /// An undefined function names itself after the message, as on 5.03 (#241):
+    /// `Invalid lval at "Nope" `.
+    #[test]
+    fn error_names_token() {
+        let mut p = with("I64 n;");
+        p.lex.push(
+            "/E.HC".to_string(),
+            b"n+=Nope(\"B:/x\",\"C:/y\")".to_vec(),
+            alloc::vec::Vec::new(),
+        );
+        p.advance().unwrap();
+        let e = p.expr().unwrap_err();
+        assert_eq!(
+            (e.msg.as_str(), e.tok.as_str()),
+            ("Invalid lval at ", "\"Nope\" ")
+        );
+        let mut p = with("");
+        p.lex
+            .push("/E.HC".to_string(), b"1+;".to_vec(), alloc::vec::Vec::new());
+        p.advance().unwrap();
+        assert_eq!(p.expr().unwrap_err().tok, "\";\" ");
+    }
+
     #[test]
     fn chained_comparisons() {
         let d = "I64 a,b,c;";

@@ -12,6 +12,8 @@ not typed, so the machine keeps running or stays halted; the screen is saved whe
 expires. Extra QEMU arguments come from the environment variable TOS_QEMU_ARGS, for example
 "-d int,cpu_reset" when the machine resets without a message. The environment variable
 TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of StartOS.HC.
+Such a file sees the Kernel and Compiler headers only: Adam is not compiled, so a call to an
+Adam function such as Copy fails with 'Invalid lval at "Copy"' (#241).
 TOS_PROFILE, when set, is written to Profile.TXT of the boot volume and selects the boot profile:
 "compatibility" (also the default without the file) or "modern", which today halts at once (I54).
 TOS_DISPLAY, when set, is written to Display.TXT of the boot volume: the resolution, as WIDTHxHEIGHT,

@@ -16,6 +16,8 @@ pub struct Error {
     pub file: String,
     pub line: usize,
     pub msg: String,
+    /// The token the error stopped at, as `LexPutToken` prints it: `"Copy" `.
+    pub tok: String,
     /// An exception compiler output threw (`Host::put`), which ended the compilation. The
     /// owner of the compilation throws it once its own buffers are dropped.
     pub throw: Option<u64>,
@@ -277,8 +279,34 @@ impl<'a> Prs<'a> {
             file: String::from(file),
             line,
             msg,
+            tok: self.token_text(),
             throw: None,
         }
+    }
+
+    /// The current token as `LexPutToken` prints it after an error (`Compiler/CExcept.HC:1`).
+    pub fn token_text(&self) -> String {
+        let t = match &self.tok {
+            Tok::Ident(s) | Tok::Str(s) => String::from_utf8_lossy(s).into_owned(),
+            Tok::I64(i) => format!("INT:{i:X}"),
+            Tok::Char(c) => format!("U8:{c:X}"),
+            // shortcut: Rust's `{:e}`, not `Print`'s `%e`; upgrade if a float token's error text matters.
+            Tok::F64(f) => format!("FLOAT:{f:e}"),
+            Tok::Op(10) => String::from("<NEW_LINE>"),
+            Tok::Op(c) => match u8::try_from(*c) {
+                Ok(b)
+                    if klib::str::CHAR_BMP_DISPLAYABLE[usize::from(b >> 5)] >> (b & 31) & 1
+                        != 0 =>
+                {
+                    String::from(char::from(b))
+                }
+                _ => format!("T:{c:X}"),
+            },
+            Tok::Eof => String::from("T:0"),
+            Tok::InsBin(_) => String::from("T:125"),
+            Tok::InsBinSize(_) => String::from("T:126"),
+        };
+        format!("\"{t}\" ")
     }
 
     pub fn err<T>(&self, msg: &str) -> R<T> {

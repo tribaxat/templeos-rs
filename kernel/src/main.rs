@@ -334,7 +334,7 @@ fn exe(name: &str, text: &[u8]) -> Result<bool, u64> {
         if let Some(ch) = e.throw {
             return Err(ch);
         }
-        print!("{}:{}: {}\n", e.file, e.line, e.msg);
+        print!("{}:{}: {}{}\n", e.file, e.line, e.msg, e.tok);
         serial::event(
             "diagnostic",
             &["error", "test.compile", "compilation failed"],
