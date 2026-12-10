@@ -98,18 +98,19 @@ fn unsized_initializers_cannot_allocate_or_execute() {
 
             // A local array's initialiser is the expression `l[count]=...`: it stores one
             // element past the array, here into the guard `g` declared before it. 5.03
-            // printed 4386 4403 1 1 (issue 175 probe of 2026-12-10).
+            // printed these values (issue 175 probe of 2026-12-10).
             let (output, errors) = host::run(
                 &mut p,
                 "/LocalInit.HC",
                 b"I64 L0() {I64 noreg g=0x1100; U8 l[0]=0x22; return g;} \
                   I64 L1() {I64 noreg g=0x1100; U8 l[4]=0x33; return g;} \
-                  I64 L2() {I64 noreg g=0; U8 l[0]=\"abc\"; return g!=0;} \
-                  I64 L3() {I64 noreg g=0; U8 l[4]=\"abc\"; return g!=0;} \
-                  \"%d %d %d %d\\n\",L0,L1,L2,L3;",
+                  I64 L2() {I64 noreg g=-1; U8 l[0]=\"abc\"; return g!=-1;} \
+                  I64 L3() {I64 noreg g=-1; U8 l[4]=\"abc\"; return g!=-1;} \
+                  I64 L4() {I64 noreg g=0x1100; U8 l[2][3]=0x44; return g;} \
+                  \"%d %d %d %d %d\\n\",L0,L1,L2,L3,L4;",
             );
             assert!(errors.is_empty(), "{errors:?}");
-            assert_eq!(output, b"4386 4403 1 1\n");
+            assert_eq!(output, b"4386 4403 1 1 17408\n");
 
             ALLOC.set(alloc).unwrap();
             back.host.alloc = marked_alloc;

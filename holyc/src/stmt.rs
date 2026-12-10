@@ -973,15 +973,6 @@ impl Prs<'_> {
                     return self.err("No arrays in fun args at ");
                 }
                 let name = d.name.unwrap_or_default();
-                // A local's initialiser is parsed again from its name as the expression
-                // `name[dims]=...` (PrsVar.HC:607-612): an array's stores one element at its
-                // count, past its end, and `[]` has no index.
-                let element = d
-                    .dim_exprs
-                    .into_iter()
-                    .fold(Expr::Var(name.clone()), |e, i| {
-                        Expr::Index(Box::new(e), Box::new(i))
-                    });
                 let dup = match o {
                     Owner::Class(c) => self.syms.member(c, &name).is_some(),
                     Owner::Fun(f) => self.syms.funs[f].members.iter().any(|m| m.name == name),
@@ -989,7 +980,7 @@ impl Prs<'_> {
                 if dup && !matches!(&name[..], b"pad" | b"reserved" | b"_anon_") {
                     return self.err("Duplicate member at ");
                 }
-                let array = !d.dims.is_empty();
+                let dim_exprs = d.dim_exprs;
                 let mut m = Member::new(name, d.ty);
                 m.dims = d.dims;
                 m.fun = d.fun;
@@ -1049,12 +1040,19 @@ impl Prs<'_> {
                         init = Some(self.init(ty, &dims)?);
                     }
                     Mode::Local if self.is_op(b'=') => {
+                        // `PrsVarLst` parses the initialiser again from the name, as the
+                        // expression `name[dims]=...` (PrsVar.HC:607-612): an array stores one
+                        // element at its count, past its end, and `[]` has no index.
                         if d.unspecified {
                             return self.err("Missing expression at ");
                         }
                         self.advance()?;
                         let v = self.expr()?;
-                        if array {
+                        if !dim_exprs.is_empty() {
+                            let name = Expr::Var(self.owner_members(o)[idx].name.clone());
+                            let element = dim_exprs
+                                .into_iter()
+                                .fold(name, |e, i| Expr::Index(Box::new(e), Box::new(i)));
                             let op = u16::from(b'=');
                             assign = Some(Expr::Bin(op, Box::new(element), Box::new(v)));
                         } else {

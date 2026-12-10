@@ -175,7 +175,11 @@ fn every_source_file_parses() {
                     let empty_dim = std::fs::read(root.join(e.file.trim_start_matches('/')))
                         .is_ok_and(|t| {
                             let lines = t.split_inclusive(|&b| b == b'\n').take(e.line);
-                            let text: Vec<u8> = lines.flatten().copied().collect();
+                            let text: Vec<u8> = lines
+                                .flatten()
+                                .copied()
+                                .filter(|b| !b.is_ascii_whitespace())
+                                .collect();
                             let stmt = text.rsplit(|&b| b == b';').next().unwrap_or_default();
                             stmt.windows(3).any(|w| w == b"[]=")
                         });
