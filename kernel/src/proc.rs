@@ -14,11 +14,14 @@ use crate::paging::user::{self as vm, Space};
 use crate::{boot, cpu, log, serial};
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
 use klib::sys::*;
 use klib::{app, dsk, elf, uaccess};
+
+mod workspace;
 
 /// Processes, ended ones included until their record is freed.
 const MAX_PROCS: usize = 32;
@@ -280,7 +283,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     let k = state();
-    match load(k, 0, 0, [0; 4]) {
+    match load(k, 0, None, 0, [0; 4]) {
         Ok(p) => k.procs[0] = Some(p),
         Err(e) => refuse(
             "profile.modern",
@@ -304,23 +307,24 @@ fn log_counts(when: &str) {
     );
 }
 
-/// A new process from image `index` in slot `slot`, runnable, with `handles` in its start block.
+/// A new process `pid` from `img` (named `label` in the log) in slot `slot`, runnable, with
+/// `handles` in its start block.
 fn new_proc(
-    k: &mut Kernel,
+    pid: u32,
     slot: usize,
-    index: usize,
+    img: &Img,
+    label: &str,
     handles: [u64; 4],
 ) -> Result<Box<Proc>, i64> {
-    let pid = k.next_pid;
     let table = Table::new(pid).ok_or(E_LIMIT)?;
     let Img {
         elf: img,
         args,
         argc,
-    } = &k.images[index];
+    } = img;
     // Every rule is checked before anything is made for the process (S11).
     let info = elf::check_app(img).map_err(|e| {
-        log!("proc load refused: image {index}: {e}");
+        log!("proc load refused: {label}: {e}");
         E_INVAL
     })?;
     let block = StartBlock::new(pid, handles)
@@ -330,7 +334,7 @@ fn new_proc(
     let mut data = Vec::new();
     data.try_reserve_exact(info.size).map_err(|_| {
         log!(
-            "proc load refused: image {index}: no heap for its {} bytes",
+            "proc load refused: {label}: no heap for its {} bytes",
             info.size
         );
         E_LIMIT
@@ -366,14 +370,13 @@ fn new_proc(
     let ktop = match ktop {
         Ok(t) => t,
         Err(e) => {
-            log!("proc load refused: image {index}: mapping failed with {e}");
+            log!("proc load refused: {label}: mapping failed with {e}");
             space.free();
             return Err(e);
         }
     };
-    k.next_pid += 1;
     let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
-    log!("proc {pid} start: image {index}, {} frames", space.frames());
+    log!("proc {pid} start: {label}, {} frames", space.frames());
     serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
         pid,
@@ -390,13 +393,27 @@ fn new_proc(
 }
 
 /// `new_proc` on a stack of its own: checking an ELF image takes more than the 16 KiB process
-/// stack in a debug build.
-fn load(k: &mut Kernel, slot: usize, index: usize, handles: [u64; 4]) -> Result<Box<Proc>, i64> {
+/// stack in a debug build. The image is `app`, an installed application (AD8), or else image
+/// `index` of `/Modern/Run.TXT`.
+fn load(
+    k: &mut Kernel,
+    slot: usize,
+    app: Option<&Img>,
+    index: usize,
+    handles: [u64; 4],
+) -> Result<Box<Proc>, i64> {
     let mut made = Err(E_LIMIT);
-    let top = k.load_top;
+    let (top, pid) = (k.load_top, k.next_pid);
+    let (img, label) = match app {
+        Some(img) => (img, String::from("an installed app")),
+        None => (&k.images[index], format!("image {index}")),
+    };
     // SAFETY: the load stack is heap memory used by nothing else, and one load runs at a time:
     // interrupts are off and a load never switches processes.
-    unsafe { ring3::call_on(top, || made = new_proc(k, slot, index, handles)) };
+    unsafe { ring3::call_on(top, || made = new_proc(pid, slot, img, &label, handles)) };
+    if made.is_ok() {
+        k.next_pid += 1;
+    }
     made
 }
 
@@ -619,6 +636,12 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILE_READ => file_read(a[0], a[1], a[2]),
         FILE_WRITE => file_write(a[0], a[1], a[2]),
         DIAGNOSE => diagnose(a[0], a[1]),
+        PROJECT_CREATE => workspace::project_create(a[0], a[1]),
+        CHECKPOINT => workspace::checkpoint(a[0], a[1]),
+        RESTORE => workspace::restore(a[0], a[1], a[2]),
+        APP_INSTALL => workspace::app_install(a[0], a[1], a[2]),
+        APP_SPAWN => workspace::app_spawn(a[0], a[1], a[2], a[3]),
+        APP_REMOVE => workspace::app_remove(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
     f.rax = r.unwrap_or_else(|e| e) as u64;
@@ -715,16 +738,26 @@ fn handle_close(h: u64) -> Result<i64, i64> {
 /// (no task is current in the modern profile), and commits what it wrote to a journaled drive
 /// as one transaction (I59). A failed operation commits nothing: what it wrote is discarded
 /// and the drive becomes read-only for the boot (`journal::abandon`), so the file stays as it
-/// was. `E_IO` on any failure.
+/// was. `E_IO` on any failure. It runs on the load stack: making a directory, as AD8's calls
+/// do, nests `klib::dsk` deeper than a process's 16 KiB kernel stack holds in a debug build.
 fn disk<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64> {
-    let cx = crate::ramdisk::cx_for(crate::task::adam());
-    crate::api::dsk::locked(|| match f(&cx) {
-        Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
-        Err(_) => {
-            crate::journal::abandon();
-            Err(E_IO)
-        }
-    })
+    let mut r = Err(E_IO);
+    let top = state().load_top;
+    let run = || {
+        let cx = crate::ramdisk::cx_for(crate::task::adam());
+        r = crate::api::dsk::locked(|| match f(&cx) {
+            Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
+            Err(_) => {
+                crate::journal::abandon();
+                Err(E_IO)
+            }
+        })
+    };
+    // SAFETY: the load stack is heap memory used by nothing else, and one load or disk call
+    // runs at a time: interrupts are off, neither switches processes, and neither runs the
+    // other.
+    unsafe { ring3::call_on(top, run) };
+    r
 }
 
 /// Opens the file `name` (`len` bytes) of the service's directory to read (`OPEN_READ`, the
@@ -736,13 +769,13 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
         OPEN_WRITE => true,
         _ => return Err(E_INVAL),
     };
-    if len > app::NAME_MAX as u64 {
+    if len > app::PATH_MAX as u64 {
         return Err(E_INVAL);
     }
-    let mut buf = [0u8; app::NAME_MAX];
+    let mut buf = [0u8; app::PATH_MAX];
     let name = &mut buf[..len as usize];
     copy_in(ptr, name)?;
-    app::name(name)?;
+    app::path(name)?;
     let k = state();
     writable(k, out, 8)?;
     let slot = k.files.iter().position(Option::is_none).ok_or(E_LIMIT)?;
@@ -750,7 +783,14 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
         return Err(E_LIMIT);
     }
     let path = [FILES_DIR, name].concat();
-    let data = if write { Vec::new() } else { read_file(&path)? };
+    if write {
+        workspace::writable_path(&path)?;
+    }
+    let data = if write {
+        Vec::new()
+    } else {
+        read_file(&path, FILE_MAX)?
+    };
     let rights = if write { handle::WRITE } else { handle::READ };
     let e = Entry {
         kind: Kind::File,
@@ -766,22 +806,29 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
 /// The whole file at `path` on drive C: exactly that name, no `.Z` twin and no directory
 /// above (`file_read_exact`), at most `FILE_MAX` bytes, refused by its directory entry before
 /// anything is allocated, and not compressed.
-fn read_file(path: &[u8]) -> Result<Vec<u8>, i64> {
-    let (p, size, attr) = disk(|cx| {
-        // SAFETY: `disk`'s context, with drive C mounted at boot or absent, which `klib::dsk`
-        // refuses.
-        unsafe { dsk::file_read_exact(cx, path, FILE_MAX as i64) }
-    })?;
+fn read_file(path: &[u8], max: usize) -> Result<Vec<u8>, i64> {
+    // SAFETY: `disk`'s context, with drive C mounted at boot or absent, which `klib::dsk`
+    // refuses.
+    disk(|cx| unsafe { read_exact(cx, path, max) })?
+}
+
+/// `read_file` inside `disk`: at most `max` bytes.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+unsafe fn read_exact(
+    cx: &dsk::Ctx,
+    path: &[u8],
+    max: usize,
+) -> Result<Result<Vec<u8>, i64>, dsk::Throw> {
+    // SAFETY: the caller's.
+    let (p, size, attr) = unsafe { dsk::file_read_exact(cx, path, max as i64) }?;
     if p.is_null() {
-        return Err(if size > FILE_MAX as i64 {
-            E_LIMIT
-        } else {
-            E_NOENT
-        });
+        return Ok(Err(if size > max as i64 { E_LIMIT } else { E_NOENT }));
     }
     let mut data = Vec::new();
     let plain = attr & klib::hc::RS_ATTR_COMPRESSED == 0;
-    let fits = (0..=FILE_MAX as i64).contains(&size);
+    let fits = (0..=max as i64).contains(&size);
     let r = if !plain || !fits || data.try_reserve_exact(size as usize).is_err() {
         Err(E_LIMIT)
     } else {
@@ -790,7 +837,7 @@ fn read_file(path: &[u8]) -> Result<Vec<u8>, i64> {
         Ok(data)
     };
     crate::mem::free(p);
-    r
+    Ok(r)
 }
 
 /// Copies up to `cap` bytes from the read position of the file `h` names to `ptr`; 0 at the end.
@@ -1054,15 +1101,31 @@ fn close_chans(k: &mut Kernel, chans: &[u32]) {
     }
 }
 
-fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
+/// `E_RIGHTS` unless the supervisor runs: only it spawns, installs and removes.
+fn supervisor() -> Result<(), i64> {
     let k = state();
     if k.current != 0 || cur(k).pid != 1 {
         return Err(E_RIGHTS);
     }
-    let index = usize::try_from(index)
-        .ok()
-        .filter(|&i| i > 0 && i < k.images.len());
-    let index = index.ok_or(E_INVAL)?;
+    Ok(())
+}
+
+/// Image `index` of `/Modern/Run.TXT` other than the supervisor's; `E_INVAL` otherwise.
+fn image(index: u64) -> Result<usize, i64> {
+    let n = state().images.len();
+    let index = usize::try_from(index).ok().filter(|&i| i > 0 && i < n);
+    index.ok_or(E_INVAL)
+}
+
+fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
+    supervisor()?;
+    spawn(None, image(index)?, out, flags)
+}
+
+/// Starts a child of the supervisor from `app` or else image `index`, with its channels, and
+/// writes the parent's handles to `out` (AD6 `process_spawn`); all or nothing.
+fn spawn(app: Option<&Img>, index: usize, out: u64, flags: u64) -> Result<i64, i64> {
+    let k = state();
     // Exactly `SPAWN_STDERR` adds a third channel for the child's standard error (AD7); any
     // other value is AD6's spawn, since callers before #41 left `rdx` unset.
     let n = if flags == SPAWN_STDERR { 3 } else { 2 };
@@ -1105,7 +1168,7 @@ fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
             .insert(chan_end(err, handle::SEND))
             .unwrap_or(0);
     }
-    let mut child = match load(k, slot, index, start) {
+    let mut child = match load(k, slot, app, index, start) {
         Ok(c) => c,
         Err(e) => {
             close_chans(k, &chans[..n]);

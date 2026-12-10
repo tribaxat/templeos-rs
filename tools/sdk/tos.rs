@@ -17,6 +17,7 @@ pub const E_CLOSED: i64 = -6;
 pub const E_INVAL: i64 = -8;
 pub const E_NOENT: i64 = -9;
 pub const E_IO: i64 = -10;
+pub const E_EXIST: i64 = -11;
 
 pub const SPAWN_STDERR: u64 = 1;
 pub const OPEN_READ: u64 = 1;
@@ -161,6 +162,38 @@ pub fn read(h: u64, buf: &mut [u8]) -> i64 {
 /// Appends; the file is written when its handle is closed, and only then.
 pub fn write(h: u64, bytes: &[u8]) -> i64 {
     sc(14, h, bytes.as_ptr() as u64, bytes.len() as u64, 0)
+}
+
+/// Makes the project `name`, a directory of the file service whose files are `name/<file>`
+/// (AD8, docs/AD8-Install.md); `E_EXIST` when the name is taken.
+pub fn project_create(name: &[u8]) -> i64 {
+    sc(16, name.as_ptr() as u64, name.len() as u64, 0, 0)
+}
+
+/// Copies the project's files into its next checkpoint; the checkpoint's number, from 1.
+pub fn checkpoint(project: &[u8]) -> i64 {
+    sc(17, project.as_ptr() as u64, project.len() as u64, 0, 0)
+}
+
+/// The project's files become those of its checkpoint `n`.
+pub fn restore(project: &[u8], n: u64) -> i64 {
+    sc(18, project.as_ptr() as u64, project.len() as u64, n, 0)
+}
+
+/// Supervisor only: installs image `index` of `/Modern/Run.TXT` as the application the
+/// project's `App.TXT` describes.
+pub fn app_install(project: &[u8], index: u64) -> i64 {
+    sc(19, project.as_ptr() as u64, project.len() as u64, index, 0)
+}
+
+/// Supervisor only: [`spawn`] of the installed application `name`.
+pub fn app_spawn(name: &[u8], flags: u64, out: &mut [u64; 4]) -> i64 {
+    sc(20, name.as_ptr() as u64, name.len() as u64, out.as_mut_ptr() as u64, flags)
+}
+
+/// Supervisor only: removes the installed application `name`.
+pub fn app_remove(name: &[u8]) -> i64 {
+    sc(21, name.as_ptr() as u64, name.len() as u64, 0, 0)
 }
 
 /// Reports a diagnostic at `file:line:column`. The path loses a drive and its separators become

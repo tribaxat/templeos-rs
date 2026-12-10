@@ -1,0 +1,199 @@
+"""AD8 projects, checkpoints and installed applications, issue #43 (docs/AD8-Install.md), in
+modern-profile boots of the debug kernel under QEMU on one NVMe disk image, across reboots and
+journal cuts.
+
+Usage: py -I tools/scripts/test_ad8_install.py
+
+1. Makes target/ad8inst/disk.img (256 MiB) and installs onto it with a compatibility boot of a
+   KERNEL_NVME=qemu kernel (NVMeInstall, docs/P7-Install.md): GPT, ESP, drive C and its journal.
+2. Builds tools/fixtures/ad8/sup.rs (the supervisor) and hello.rs (the application to install)
+   with rustc for x86_64-unknown-none as static PIE ELF images (D15), on the SDK tools/sdk/tos.rs.
+   Modern/Run.TXT lists the supervisor with its phase and the size and CRC-32 of hello's image
+   and of image 2, Junk.BIN, a file that is no ELF image.
+3. Boots the modern profile once per phase, each on the disk the boot before left, under
+   TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"):
+     setup      tests ad8.project, ad8.checkpoint, ad8.manifest and ad8.install
+     reboot     ad8.survive: the project, its checkpoints and the installed app after a reboot
+     update     a KERNEL_JOURNAL_FAULT=commit kernel: installing version 2 stops at the commit
+                point; the host finds a committed journal header
+     committed  the replay installs version 2 (ad8.recover)
+     update     a KERNEL_JOURNAL_FAULT=data kernel: installing version 3 stops before the commit
+                point; the host finds a clear header
+     discarded  version 2 is still installed and runs (ad8.recover), then ad8.remove
+   Each normal boot needs drive C mounted with its journal, its test events passing, the kernel's
+   counts equal at the start and the end with no file, handle, channel or queued byte left, and
+   no halt or fault dump.
+4. check_install.py reads the disk on the host: the journal header is clear; Modern/Files holds
+   the project's last files, Modern/History its three checkpoints, and Modern/Apps nothing.
+A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
+Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import mkimage  # noqa: E402
+import run_kernel  # noqa: E402
+import test_ad6_memory as ad6  # noqa: E402
+import test_ad7_services as ad7  # noqa: E402
+import test_durable  # noqa: E402
+from tos_ref import ROOT  # noqa: E402
+
+OUT = os.path.join(ROOT, 'target', 'ad8inst')
+DISK = 'target/ad8inst/disk.img'
+SRC = 'tools/fixtures/ad8/'
+JUNK = b'not an ELF image\n' * 8
+CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
+# (phase, journal fault, test events that must pass, journal header after the boot)
+PHASES = [('setup', None, ['ad8.project', 'ad8.checkpoint', 'ad8.manifest', 'ad8.install'], None),
+          ('reboot', None, ['ad8.survive'], None),
+          ('update', 'commit', [], 'committed'),
+          ('committed', None, ['ad8.recover'], None),
+          ('update', 'data', [], 'clear'),
+          ('discarded', None, ['ad8.recover', 'ad8.remove'], None)]
+# What the host must find at the end, under Modern/.
+FILES = {'Files/Note.TXT': b'top\n', 'Files/Hello/Main.rs': b'v2\n', 'Files/Hello/Extra.rs': b'x\n',
+         'History/Hello/1/Main.rs': b'v1\n', 'History/Hello/2/Main.rs': b'v2\n', 'History/Hello/2/Extra.rs': b'x\n',
+         'History/Hello/3/Main.rs': b'v2\n', 'History/Hello/3/Extra.rs': b'x\n'}
+
+
+def build():
+    for elf, src in (('Ad8Sup.ELF', 'sup.rs'), ('Hello.ELF', 'hello.rs')):
+        cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
+               '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
+               '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
+               '-o', os.path.join(OUT, elf), SRC + src]
+        subprocess.run(cmd, check=True, cwd=ROOT)
+    with open(os.path.join(OUT, 'Hello.ELF'), 'rb') as f:
+        return f.read()
+
+
+def image(phase, hello):
+    """The RAM disk image of one phase."""
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
+    over = os.path.join(OUT, 'overlay')
+    shutil.rmtree(over, ignore_errors=True)
+    os.makedirs(os.path.join(over, 'Modern'))
+    for elf in ('Ad8Sup.ELF', 'Hello.ELF'):
+        shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
+    with open(os.path.join(over, 'Modern', 'Junk.BIN'), 'wb') as f:
+        f.write(JUNK)
+    args = f'{phase} {len(hello)} {zlib.crc32(hello):08x} {len(JUNK)} {zlib.crc32(JUNK):08x}'
+    with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
+        f.write(f'/Modern/Ad8Sup.ELF {args}\n/Modern/Hello.ELF\n/Modern/Junk.BIN\n')
+    path = os.path.join(OUT, 'TempleOS.IMG')
+    with open(path, 'wb') as f:
+        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    return path
+
+
+def boot(base, phase, fault, hello):
+    for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
+              'KERNEL_AD5'):
+        os.environ.pop(k, None)
+    os.environ['KERNEL_NVME'] = 'qemu'
+    if fault:
+        os.environ['KERNEL_JOURNAL_FAULT'] = fault
+    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad8inst0,drive=nv0'
+    try:
+        return run_kernel.run(keys=None, timeout=240, image=image(phase, hello), boot_profile=b'modern',
+                              ready=('modern', 1))
+    finally:
+        os.environ.pop('KERNEL_JOURNAL_FAULT', None)
+
+
+def judge(log, tests, fault):
+    """(failures, not_run) of one boot."""
+    lines = log.splitlines()
+    if 'refused: CPU lacks' in log:
+        return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused')
+    fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'journal: partition')
+             if not any(need in l for l in lines)]
+    events = [l.split('\t')[2:] for l in lines if l.startswith('@TOS-EVENT\t1\t')]
+    verdicts = {}
+    for e in events:
+        if e[0] == 'test':
+            verdicts.setdefault(e[1], e[2])
+    fails += [f'test {t}: {verdicts.get(t, "missing")}' for t in tests if verdicts.get(t) != 'pass']
+    if fault:
+        if f'journal: fault {fault} stops the machine' not in log:
+            fails.append(f'no {fault} cut')
+        if 'update installed' in log or 'update refused' in log:
+            fails.append('the install went on after its cut')
+        return fails, None
+    if 'modern: every process has ended' not in log:
+        fails.append('missing: modern: every process has ended')
+    counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
+              (re.match(r'modern counts (\w+): (.*)', l) for l in lines) if m}
+    if 'start' not in counts or counts['start'] != counts.get('end'):
+        fails.append(f'counts start and end differ: {counts}')
+    if not counts.get('end', '').endswith('files 0 handles 0 channels 0 queued 0'):
+        fails.append(f'counts at the end: {counts.get("end")}')
+    if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
+        fails.append('the kernel halted or dumped a fault')
+    return fails, None
+
+
+def host_check(efi, img):
+    data = os.path.join(OUT, 'data')
+    shutil.rmtree(data, ignore_errors=True)
+    r = subprocess.run(CHECK + ['check', DISK, efi, img, data], capture_output=True, text=True)
+    if r.returncode:
+        return [f'check_install: {r.stdout[-1500:]}{r.stderr[-1500:]}']
+    fails = []
+    for name, want in FILES.items():
+        path = os.path.join(data, 'Modern', name)
+        got = open(path, 'rb').read() if os.path.exists(path) else None
+        if got != want:
+            fails.append(f'{name} on the disk: {got!r}, expected {want!r}')
+    if os.path.exists(os.path.join(data, 'Modern', 'Apps', 'Hello')):
+        fails.append('Modern/Apps/Hello is still on the disk')
+    if not fails:
+        print(f'ok   the host reads {len(FILES)} project and checkpoint files; Modern/Apps/Hello is gone')
+    return fails
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    ad7.OUT, ad7.DISK = OUT, DISK
+    efi, img = ad7.install(base)
+    hello = build()
+    fails = []
+    for phase, fault, tests, header in PHASES:
+        log = boot(base, phase, fault, hello)
+        f, not_run = judge(log, tests, fault)
+        if not_run:
+            print('not run:', not_run)
+            return 2
+        for l in log.splitlines():
+            if l.startswith(('journal: ', 'app install', 'checkpoint ', 'proc 1: ')) \
+                    or l.startswith('@TOS-EVENT\t1\ttest\t'):
+                print(f'  [{phase}]', l.replace('\t', ' '))
+        if header:
+            h = test_durable.journal_header(DISK)
+            got = 'committed' if h[:8] == b'TOSJRNL1' else 'clear' if h == bytes(512) else h[:16].hex()
+            print(f'  [{phase}] journal header after the {fault} cut: {got}')
+            if got != header:
+                f.append(f'journal header after the {fault} cut: {got}, expected {header}')
+        if not fault and 'replayed 0 blocks' in log and phase == 'committed':
+            f.append('the boot after the commit cut replayed nothing')
+        fails += [f'{phase}: {x}' for x in f]
+        print(f'{"FAIL" if f else "ok  "} phase {phase}' + (f' ({fault} cut)' if fault else ''))
+        if f:
+            break
+    if not fails:
+        fails += host_check(efi, img)
+    for f in fails:
+        print('FAIL', f)
+    print('test_ad8_install:', 'FAIL' if fails else 'ok')
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

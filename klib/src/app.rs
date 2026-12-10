@@ -25,6 +25,87 @@ pub fn name(n: &[u8]) -> Result<(), i64> {
     if ok { Ok(()) } else { Err(E_INVAL) }
 }
 
+/// Bytes of a file service path: a project, a `/` and a name (AD8).
+pub const PATH_MAX: usize = 2 * NAME_MAX + 1;
+
+/// Checks a path the file service is given: a `name`, or a project's name and a file's name
+/// joined by one `/` (AD8, docs/AD8-Install.md). `E_INVAL` otherwise.
+pub fn path(p: &[u8]) -> Result<(), i64> {
+    match p.iter().position(|&c| c == b'/') {
+        None => name(p),
+        Some(i) => name(&p[..i]).and(name(&p[i + 1..])),
+    }
+}
+
+/// Bytes of an application manifest at most.
+pub const MANIFEST_MAX: usize = 256;
+
+/// An application manifest (AD8): what it declares of the application and its image.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Manifest<'a> {
+    pub name: &'a [u8],
+    pub version: u32,
+    size: u32,
+    crc: &'a [u8],
+}
+
+/// A decimal `u32` without sign or leading zero.
+fn number(v: &[u8]) -> Result<u32, i64> {
+    let ok = !v.is_empty() && v.iter().all(u8::is_ascii_digit) && (v == b"0" || v[0] != b'0');
+    let n = core::str::from_utf8(v).ok().filter(|_| ok);
+    n.and_then(|n| n.parse().ok()).ok_or(E_INVAL)
+}
+
+/// Reads an application manifest, version 1 (AD8, docs/AD8-Install.md): exactly the lines
+/// `name=<name>`, `abi=1`, `version=<n>`, `size=<bytes of the image>` and `crc=<CRC-32 of the
+/// image, 8 lowercase hex digits>`, in this order, each ending in a line feed, at most 256
+/// bytes. The name follows `name` and the version is 1 to 4,294,967,295 in decimal without a
+/// leading zero. `E_INVAL` otherwise. [`Manifest::check`] binds it to an image.
+pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
+    if text.len() > MANIFEST_MAX {
+        return Err(E_INVAL);
+    }
+    let mut lines = text.split_inclusive(|&c| c == b'\n');
+    let mut field = |key: &[u8]| {
+        let l = lines.next().ok_or(E_INVAL)?;
+        let v = l.strip_prefix(key).and_then(|v| v.strip_suffix(b"\n"));
+        v.ok_or(E_INVAL)
+    };
+    let app = field(b"name=")?;
+    name(app)?;
+    let abi = field(b"abi=")?;
+    let version = number(field(b"version=")?)?;
+    let size = number(field(b"size=")?)?;
+    let crc = field(b"crc=")?;
+    let hex = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
+    if lines.next().is_some() || abi != b"1" || version == 0 || crc.len() != 8 {
+        return Err(E_INVAL);
+    }
+    if !crc.iter().all(hex) {
+        return Err(E_INVAL);
+    }
+    Ok(Manifest {
+        name: app,
+        version,
+        size,
+        crc,
+    })
+}
+
+impl Manifest<'_> {
+    /// Checks that `image` is the one the manifest describes, by its size and CRC-32, and that
+    /// it passes `elf::check_app`, whose ABI note version 1 is the manifest's `abi` line.
+    /// Nothing of the image runs. `E_INVAL` otherwise.
+    pub fn check(&self, image: &[u8]) -> Result<(), i64> {
+        let crc = format!("{:08x}", crate::gpt::crc32(&[image]));
+        if self.size as usize != image.len() || self.crc != crc.as_bytes() {
+            return Err(E_INVAL);
+        }
+        crate::elf::check_app(image).map_err(|_| E_INVAL)?;
+        Ok(())
+    }
+}
+
 /// The version of the diagnostic record.
 pub const DIAG_VERSION: u32 = 1;
 /// Bytes before the source path: version, level, line and column as `u32`, then the path's and
@@ -139,6 +220,97 @@ mod tests {
             b"\xC3\xA9",
         ] {
             assert_eq!(name(bad), Err(E_INVAL), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn paths() {
+        let long = [&[b'a'; NAME_MAX][..], b"/", &[b'b'; NAME_MAX]].concat();
+        assert_eq!(long.len(), PATH_MAX);
+        for good in [&b"a"[..], b"Proj/Main.rs", &long] {
+            assert_eq!(path(good), Ok(()), "{good:?}");
+        }
+        for bad in [
+            &b"/a"[..],
+            b"a/",
+            b"a/b/c",
+            b"a//b",
+            b"../a",
+            b"a/..",
+            b"C:/a",
+            b"a/.b",
+            b"a/b.Z",
+            b"~/a",
+        ] {
+            assert_eq!(path(bad), Err(E_INVAL), "{bad:?}");
+        }
+    }
+
+    fn text(name: &str, abi: &str, version: &str, image: &[u8]) -> Vec<u8> {
+        let crc = crate::gpt::crc32(&[image]);
+        format!(
+            "name={name}\nabi={abi}\nversion={version}\nsize={}\ncrc={crc:08x}\n",
+            image.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn manifests() {
+        let img = crate::elf::tests::good();
+        let m = text("Hello", "1", "7", &img);
+        fn check<'a>(t: &'a [u8], image: &[u8]) -> Result<Manifest<'a>, i64> {
+            manifest(t).and_then(|m| m.check(image).map(|()| m))
+        }
+        let m7 = check(&m, &img).unwrap();
+        assert_eq!((m7.name, m7.version), (&b"Hello"[..], 7));
+        let max = text("H", "1", "4294967295", &img);
+        assert_eq!(check(&max, &img).map(|m| m.version), Ok(u32::MAX));
+        let mut other = img.clone();
+        other[404] = 0xCC; // the entry byte: same size, another CRC
+        let mut broken = img.clone();
+        broken[0] = 0; // no ELF, with a manifest that names it exactly
+        let swap = |a: &str, b: &str| {
+            String::from_utf8(m.clone())
+                .unwrap()
+                .replacen(a, b, 1)
+                .into_bytes()
+        };
+        for (bad, image) in [
+            (text("Hello", "2", "7", &img), &img),
+            (text("Hello", "1", "0", &img), &img),
+            (text("Hello", "1", "07", &img), &img),
+            (text("Hello", "1", "4294967296", &img), &img),
+            (text("Hello", "1", "-1", &img), &img),
+            (text("Hello", "1", "", &img), &img),
+            (text("../Hello", "1", "7", &img), &img),
+            (text("Hello.Z", "1", "7", &img), &img),
+            (text("", "1", "7", &img), &img),
+            (m.clone(), &other),
+            (m.clone(), &img[..img.len() - 1].to_vec()),
+            (text("Hello", "1", "7", &broken), &broken),
+            (swap("crc=", "CRC="), &img),
+            (swap("\nabi=1", ""), &img),
+            (swap("version=7\n", "version=7\nversion=7\n"), &img),
+            (swap("version=7\n", "version=7\nextra=1\n"), &img),
+            (swap("name=Hello\nabi=1\n", "abi=1\nname=Hello\n"), &img),
+            (swap("version=7", "version= 7"), &img),
+            (swap("crc=", "crc=0"), &img),
+            ([&m[..], b"\n"].concat(), &img),
+            (m[..m.len() - 1].to_vec(), &img),
+            (swap("\n", "\r\n"), &img),
+            (swap("Hello", &"H".repeat(MANIFEST_MAX)), &img),
+        ] {
+            assert_eq!(
+                check(&bad, image).map(|m| m.version),
+                Err(E_INVAL),
+                "{}",
+                String::from_utf8_lossy(&bad)
+            );
+        }
+        // Every cut of a good manifest is refused.
+        for n in 0..m.len() {
+            assert_eq!(manifest(&m[..n]), Err(E_INVAL), "{n}");
         }
     }
 

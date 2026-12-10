@@ -99,6 +99,12 @@ py -I tools/scripts/test_ad7_loader.py
 # crash of one of two applications, equal counts, and a host read of the disk (about 2 minutes). Exit 2 means
 # not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad7_services.py
+# AD8 projects, checkpoints and installed applications (#43, docs/AD8-Install.md): installs onto
+# target/ad8inst/disk.img, then six modern-profile boots on that disk: projects, checkpoints and restore,
+# manifest refusals, install and launch, the same after a reboot, an install cut after and one cut before the
+# journal's commit point (KERNEL_JOURNAL_FAULT=commit and data kernels), removal, and a host read of the disk
+# (about 5 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+py -I tools/scripts/test_ad8_install.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

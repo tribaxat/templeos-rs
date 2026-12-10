@@ -311,7 +311,7 @@ pub fn load(f: &[u8], dest: &mut [u8], base: u64) -> R<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     extern crate std;
     use std::vec::Vec;
@@ -348,7 +348,7 @@ mod tests {
     /// A read-and-execute `PT_LOAD` over the file up to `DATA`, a read-and-write `PT_LOAD` of
     /// the rest at `DATA_VA` plus `BSS` bytes, a `PT_DYNAMIC` with one relocation that puts
     /// base + 0x40 at `DATA_VA`, and a `PT_NOTE` naming ABI 1.
-    fn good() -> Vec<u8> {
+    pub(crate) fn good() -> Vec<u8> {
         let mut f = std::vec![0u8; LEN];
         f[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\x00");
         put(&mut f, 16, 3, 2);

@@ -171,7 +171,9 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         &r[..n],
         // `map_anon` of a length past every bound, `unmap` of a range it never mapped (#40),
         // `file_open` of an unknown mode, `file_read` and `file_write` of a forged handle and
-        // `diagnose` of an overlong record (#41).
+        // `diagnose` of an overlong record (#41); the overlong names of `project_create`,
+        // `checkpoint` and `restore`, and `app_install`, `app_spawn` and `app_remove` from a
+        // process that is not the supervisor (#43).
         &[
             E_LIMIT,
             E_INVAL,
@@ -179,6 +181,12 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
             E_BADHANDLE,
             E_BADHANDLE,
             E_INVAL,
+            E_INVAL,
+            E_INVAL,
+            E_INVAL,
+            E_RIGHTS,
+            E_RIGHTS,
+            E_RIGHTS,
             E_NOSYS,
             E_NOSYS,
             E_NOSYS,
