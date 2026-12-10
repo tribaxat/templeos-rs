@@ -145,10 +145,15 @@ pub fn CmpCtrlSize(cc: *mut CCmpCtrl) -> i64 {
 /// Prints a lexer or parser error at the position of `p` and throws `'Compiler'`.
 /// The text is dropped before the throw, which skips destructors.
 fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
+    except_lines(cc, &[msg])
+}
+
+/// `except` with one `LexExcept` line per message, all at the same position.
+fn except_lines(cc: *mut CCmpCtrl, msgs: &[&[u8]]) -> ! {
     // The message is put together under the compiler lock, in a buffer on this stack, and
     // printed outside it and caught: printing runs the key devices' HolyC code, which may
     // wait for another task's compile. Nothing owned lives across that call.
-    let mut buf = [0u8; 256];
+    let mut buf = [0u8; 512];
     let mut n = 0;
     hc::op(|| {
         let mut push = |b: &[u8]| {
@@ -161,36 +166,38 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
         if super::IsRaw() && flags & RWF_IN_DOLLAR != 0 {
             push(b"$");
         }
-        if let Some(st) = super::strs::define_text(b"ST_ERR_ST") {
-            push(&st);
-        }
-        push(msg);
-        let p = prs(cc);
-        // `LexPutPos` (`Compiler/CExcept.HC:50`); cut, so a long string leaves room for the position.
-        let t = p.token_text();
-        push(&t[..t.len().min(96)]);
-        let (file, line) = p.lex.pos();
-        push(file.as_bytes());
-        push(b",");
-        let mut digits = [0u8; 20];
-        let mut i = digits.len();
-        let mut v = line;
-        loop {
-            i -= 1;
-            digits[i] = b'0' + (v % 10) as u8;
-            v /= 10;
-            if v == 0 {
-                break;
+        for msg in msgs {
+            if let Some(st) = super::strs::define_text(b"ST_ERR_ST") {
+                push(&st);
             }
+            push(msg);
+            let p = prs(cc);
+            // `LexPutPos` (`Compiler/CExcept.HC:50`); cut, so a long string leaves room for the position.
+            let t = p.token_text();
+            push(&t[..t.len().min(96)]);
+            let (file, line) = p.lex.pos();
+            push(file.as_bytes());
+            push(b",");
+            let mut digits = [0u8; 20];
+            let mut i = digits.len();
+            let mut v = line;
+            loop {
+                i -= 1;
+                digits[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+                if v == 0 {
+                    break;
+                }
+            }
+            push(&digits[i..]);
+            push(b"\n");
         }
-        push(&digits[i..]);
-        push(b"\n");
     });
     let ptr = buf.as_mut_ptr();
     let threw = hc::unlocked(|| job::tried(|| super::PutS(ptr)));
     // SAFETY: a record made by `CmpCtrlNew`; `Fs` is the running task.
     unsafe {
-        (*cc).error_cnt += 1;
+        (*cc).error_cnt += msgs.len() as i64;
         if threw {
             crate::task::throw((*cpu::fs()).except_ch as u64);
         }
@@ -198,7 +205,8 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
     job::compile_error_quiet()
 }
 
-/// `except` for an error of the parser, which it takes and drops before the throw.
+/// `except` for an error of the parser, which it takes and drops before the throw. An
+/// error inside an expression gets the second line of `PrsExpression` (PrsExp.HC:286-288).
 fn except_err(cc: *mut CCmpCtrl, e: holyc::prs::Error) -> ! {
     // An exception compiler output threw (`Error::throw`) passes on as it is: no message,
     // no error count.
@@ -206,8 +214,13 @@ fn except_err(cc: *mut CCmpCtrl, e: holyc::prs::Error) -> ! {
     let mut msg = [0u8; 64];
     let n = e.msg.len().min(msg.len());
     msg[..n].copy_from_slice(&e.msg.as_bytes()[..n]);
+    let second = e.parse_error;
     drop(e);
-    except(cc, &msg[..n])
+    if second {
+        except_lines(cc, &[&msg[..n], b"Compiler Parse Error at "])
+    } else {
+        except(cc, &msg[..n])
+    }
 }
 
 /// Gives back the last character when HolyC code set `CCF_USE_LAST_U16`, and reads

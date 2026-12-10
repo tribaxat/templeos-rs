@@ -46,6 +46,25 @@ ExeFile("EnF");
 ExePutS("en_e=#exe{StreamPrint(\"__FILE__ \");};","EnE.HC");
 ExePutS("#define EN_D __FILE__ \nen_d=EN_D;","EnD.HC");
 "errname:%s %s %s %s %s\n",EnRel(en_p),EnRel(en_2),EnRel(en_f),en_e,en_d;
+//An error inside an expression prints the second line "Compiler Parse Error at" on the
+//ExeCmdLine, LexExpression and Lex paths too, so error_cnt counts two (#274). Same lines
+//as probes/ExceptErr.HC, which prints "excepterr:2 1 2 2 0" on the reference machine.
+I64 EeRun(U8 *src,I64 how)
+{
+  I64 res;
+  CCmpCtrl *cc=CmpCtrlNew(src,CCF_DONT_FREE_BUF);
+  try {
+    Lex(cc);
+    if (how==0) ExeCmdLine(cc);
+    else if (how==1) LexExpression(cc);
+  } catch
+    Fs->catch_except=TRUE;
+  res=cc->error_cnt;
+  CmpCtrlDel(cc);
+  return res;
+}
+"excepterr:%d %d %d %d %d\n",EeRun("1+;",0),EeRun("I64 ( ;",0),EeRun("1+",1),
+      EeRun("#if 1+\n#endif\n",2),EeRun("2;",0);
 //A HeapLog hook that throws inside a kernel string function reaches the caller once the
 //kernel has dropped its own buffer (#174). This covers the throw route of the allocation
 //hook, not the free hook's. The count is the port's: the first allocation

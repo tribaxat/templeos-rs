@@ -1093,6 +1093,13 @@ pub(crate) mod tests {
             let mut p = with(decls);
             assert!(p.text("/T.HC", src.as_bytes()).is_ok(), "{src}");
         }
+        // With `]` and `=` on lines of their own, 5.03 names the `=` line (#274).
+        let e = with("").text("/T.HC", b"U0 F() {\nI64 b[\n]\n=\n{};\n}\n");
+        let e = e.unwrap_err();
+        assert_eq!(
+            (e.line, &e.tok[..], e.parse_error),
+            (4, &b"\"]\" "[..], true)
+        );
     }
 
     #[test]
