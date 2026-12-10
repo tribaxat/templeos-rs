@@ -175,7 +175,7 @@ F declares `app` at `out/app.bin` and `manifest` at `out/install.json`. The app 
 `klib::rbuild` implements version 1 of the wire protocol, with these differences from the proposal above. Decision I80 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) gives the reasons.
 
 - Messages are LF-terminated `key value` text lines in a fixed order, not JSON. The request text ends with an empty line and is followed by the files' bytes; `request_sha256` covers the text exactly.
-- The result manifest is signed with ECDSA P-256 (DER signature) under a key the service profile pins as an uncompressed point. SHA-256 and the verifier come from the RustCrypto provider of D17 (`tls::sha256`, `tls::verify_p256`). That use beyond HTTPS awaits the user's acknowledgement under decision 2.
+- The result manifest is signed with ECDSA P-256 (DER signature) under a key the service profile pins as an uncompressed point. SHA-256 and the verifier come from the RustCrypto provider of D17 (`tls::sha256`, `tls::verify_p256`). That use beyond HTTPS was acknowledged by the user on 2026-12-10 (D17).
 - Limits: at most 32 snapshot files of at most 64 KiB each, two outputs (`App.ELF` and `App.TXT`) of at most 64 KiB each, and 8 KiB for the request text, a response head, a control body and the manifest.
 - The status body carries only the state. The binding to the request, the job, the origin, the toolchain, the target, the application and the outputs is in the signed manifest only.
 - The manifest has no `completed_at` or `expires_at`, so there is no `result_time_invalid`, `result_expired` or cached-result recheck. A fresh random request id binds each result to one build, and no result is kept.
