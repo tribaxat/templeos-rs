@@ -45,6 +45,9 @@ pub const SHELL_TAKE: u64 = 30;
 pub const SHELL_NOTICE: u64 = 31;
 /// Bytes the clipboard holds at most.
 pub const CLIP_MAX: usize = 64 << 10;
+/// The file commands' calls of AD10 (#46, docs/AD10-Files-Contract.md), appended to version 1.
+pub const FILE_REMOVE: u64 = 32;
+pub const FILE_RENAME: u64 = 33;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
@@ -237,6 +240,7 @@ mod tests {
             (APP_LAUNCH, DIR_LIST, HANDLE_WAIT, LAUNCH_CHECK, WAIT_MAX),
             (22, 23, 24, 2, 8)
         );
+        assert_eq!((FILE_REMOVE, FILE_RENAME), (32, 33));
     }
 
     #[test]

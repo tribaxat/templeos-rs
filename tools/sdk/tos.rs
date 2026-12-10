@@ -268,6 +268,24 @@ pub fn dir_list(name: &[u8], buf: &mut [u8]) -> i64 {
     )
 }
 
+/// Removes the file `name` or the project `name` when it holds nothing (AD10); `E_EXIST`
+/// for a project that holds an entry.
+pub fn remove(name: &[u8]) -> i64 {
+    sc(32, name.as_ptr() as u64, name.len() as u64, 0, 0)
+}
+
+/// Gives the file or project `from` the path `to` in one transaction (AD10), replacing a file
+/// `to`; a project stays in the file service's directory.
+pub fn rename(from: &[u8], to: &[u8]) -> i64 {
+    sc(
+        33,
+        from.as_ptr() as u64,
+        from.len() as u64,
+        to.as_ptr() as u64,
+        to.len() as u64,
+    )
+}
+
 /// Supervisor only: removes the installed application `name`.
 pub fn app_remove(name: &[u8]) -> i64 {
     sc(21, name.as_ptr() as u64, name.len() as u64, 0, 0)

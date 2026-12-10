@@ -1,22 +1,12 @@
 # AD10 file commands: behavior contract
 
-This document is the preparation slice of issue #46 (AD10-files). It specifies, independently of implementation language and guest ABI, how the modern-profile commands `pwd`, `cd`, `ls`, `find`, `cp`, `mv`, `rm` and `mkdir` behave. It is a draft contract: nothing here is implemented, and it does not complete AD10.
+This document specifies how the modern-profile commands `pwd`, `cd`, `ls`, `find`, `cp`, `mv`, `rm` and `mkdir` behave, issue #46 (AD10-files). They are implemented as one Rust application, `tools/apps/files.rs`, on the SDK (D15), installed under each command name and acting by the name it was launched as; `cd` is the AD9 shell's built-in. Section "Version 1" lists where the implementation narrows the contract to what the file service of AD7 and AD8 holds, and decision I70 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. `py -I tools/scripts/test_ad10_files.py` tests them in a QEMU boot.
 
 The text commands of AD10 (`cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq`, `diff`) belong to issue #47 and are not specified here. Reading file contents is therefore covered only as far as `cp` and `mv` need it.
 
-## Status and gates
+## Relation to the services
 
-The commands run under the shell of [AD9-Shell-Contract.md](AD9-Shell-Contract.md) (issue #44), which is merged. That contract owns the command line, and this document does not restate it. Section "Relation to the shell contract" lists the shell rules the commands depend on.
-
-The contract may be refined, but implementation, integrated validation and completion of #46 wait for these gates:
-
-| Gate | What it settles for this contract |
-|---|---|
-| #41 (AD7-services) merged | The file service a command calls, the delivery of standard streams, arguments, current directory and cancellation, and the termination report the shell turns into a status. |
-| #43 (AD8-install) merged | The writable filesystem, its name rules, rename atomicity, file identity, flush semantics and crash recovery. Section "Durability" lists what this contract assumes from it. |
-| Runtime selection (AD5, AD6) | The application language, the executable format and the capability model behind `permission-denied`. The commands need not be HolyC. |
-
-No text from an unmerged pull request of #47 (the text commands) is relied on.
+The commands run under the shell of [AD9-Shell-Contract.md](AD9-Shell-Contract.md) (issue #44). That contract owns the command line, and this document does not restate it. Section "Relation to the shell contract" lists the shell rules the commands depend on. The file service of [AD7-Services.md](AD7-Services.md) and [AD8-Install.md](AD8-Install.md) is the filesystem: its name rules, its atomic replacement of a file at close and its journal (I59) settle what "Durability" below assumes.
 
 ## Evidence: the original commands and the current port
 
@@ -126,13 +116,13 @@ Cancellation reaches the command through the process service, and the shell repo
 
 ### Durability
 
-The commands have no durability of their own; they depend on AD8 for the following, and must be revalidated when AD8 is merged:
+The commands have no durability of their own; they depend on the file service of AD8 for the following:
 
 1. Rename of an entry within one filesystem is atomic: after a crash, the destination holds either its old or its new content. `mv` within a filesystem and the final step of `cp` rely on it.
 2. A command's success means its data reached the filesystem; whether it survives power loss is set by AD8's flush semantics. The commands do not call a flush unless AD8 requires one for that guarantee.
 3. Crash recovery after an interrupted `rm -r` or a cross-filesystem `mv` leaves no orphaned allocations.
 
-Until AD8 lands, the only writable store is the RAM disk (decision I22), whose writes are lost at power-off. Tests may run the commands against it, but must not report durability.
+In version 1 each holds through the journal (I59): `file_rename` and the close of a write handle are each one transaction, `file_remove` frees a file's blocks in the transaction that removes its entry, and a commit reaches the disk before the call returns. The QEMU scenario does not cut power during a command; the journal's own crash tests (AD8) cover the transactions these calls make.
 
 ## Commands
 
@@ -203,7 +193,7 @@ Until AD8 lands, the only writable store is the RAM disk (decision I22), whose w
 
 ## Fixtures
 
-These rows are acceptance tests to automate once the commands exist. Every row starts from the tree F0, with the current directory `/w`. Each command is one shell command line, written as the shell contract's syntax requires. Where a row has several lines, they are separated by `/` in the table and run in order. The status is the shell's `$?`. `<t>` stands for a modification time. The trees `/g` (F43, F44) and `/t` (F44a to F44c) are generated for their rows. `big` (F27b2, F41, F42) is a generated 64 MiB file in `/w`. `/m` (F27b to F27d, including F27b1 to F27b3) is a second, separately mounted filesystem, so those rows wait for AD8 to provide one. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
+These rows are the acceptance target; section "Version 1" says which run today and how. Every row starts from the tree F0, with the current directory `/w`. Each command is one shell command line, written as the shell contract's syntax requires. Where a row has several lines, they are separated by `/` in the table and run in order. The status is the shell's `$?`. `<t>` stands for a modification time. The trees `/g` (F43, F44) and `/t` (F44a to F44c) are generated for their rows. `big` (F27b2, F41, F42) is a generated 64 MiB file in `/w`. `/m` (F27b to F27d, including F27b1 to F27b3) is a second, separately mounted filesystem, so those rows wait for AD8 to provide one. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
 
 Tree F0 (contents in C-string notation):
 
@@ -279,6 +269,28 @@ Tree F0 (contents in C-string notation):
 | F44b | `find /t -maxdepth 10` | 11 lines | none | 0 | the limit is not reached |
 | F44c | `rm -r /t` | none | `too-deep` for the directory at depth 256 | 1 | `/t` and its directories at depths 1 to 256 remain |
 | F45 | `ls` in a directory holding a name with bytes `61 FF 62` (RedSea) | `a\xffb` (backslash, `x`, `ff`) | none | 0 | |
+
+## Version 1
+
+The implementation of #46 (decision I70) meets the contract with the services of AD6 to AD9 and two calls of its own, narrowed as follows. The fixtures above are the target; the QEMU scenario below is what runs today.
+
+| Subject | Version 1 |
+|---|---|
+| Image | `tools/apps/files.rs`, one image installed as `pwd`, `ls`, `find`, `cp`, `mv`, `rm` and `mkdir`; the first argument selects the command. It includes the shell's `klib::shell` by path for `join` (the lexical resolution of "Paths") and `matches` (the complete glob match `find -name` uses, with a backslash making the next byte literal) |
+| Tree | The file service's: `/` is its directory, `/<p>` a project (a directory) or a file, `/<p>/<name>` a file of a project. A directory exists only at depth 1, so a walk is at most two levels and `too-deep` and `name-too-long` within a tree never occur; a resolved path is still refused above 4,096 bytes |
+| Denied paths | A path with more than two components lies outside what the service reaches: `permission-denied`, before anything else. A directory that would lie at depth 2 (`mkdir /w/x`, `cp -r d /w`, `mv d /w`) is `permission-denied` too, and nothing is made |
+| Names | AD7's rule: 1 to 37 bytes of `A-Z a-z 0-9 _ . -`, no leading dot, no `.Z` (`klib::app::name`). A file's name may also hold spaces, not at its start or end (`klib::app::file`), so that names such as `with space.txt` work; a directory (a project) and an installed application keep the rule without spaces, so `mkdir "two words"` is `invalid-name`. A name the service refuses is `invalid-name` where a call is made with it (`mkdir`, `cp` and `mv` destinations), and `not-found` where it is only looked up (`ls`, `find`, sources), since no entry can have it. There are no hidden names on drive C, so `-a` changes nothing there; the code still follows the rule. Printed names are escaped as "Names, encoding and binary content" says, which on this service never applies |
+| `ls -l` | The size is the file's length, read through `file_open`; the service exposes no time, so the time is `-`. A file over 64 KiB, which only compatibility code can write, is `io-error` |
+| Files | A file is at most 64 KiB (`FILE_MAX`); a larger source is `io-error`. `cp` reads the source whole and writes the destination through one write handle, which the kernel puts on drive C at close in one journal transaction or not at all, so no temporary name is needed: a cancelled or failed copy leaves the destination old or absent |
+| Calls | 32 `file_remove(name, len)`: removes a file, or a project that holds no entry, in one transaction; `E_NOENT` without either, `E_EXIST` for a project that holds an entry, hidden ones included, so `rm -r` never leaves an entry allocated without its directory. 33 `file_rename(from, flen, to, tlen)`: gives a file or a project another path in one transaction. Within one directory the entry is renamed in place (`klib::dsk::rename`, a project with its files); a project with checkpoints is neither removed nor renamed (`E_RIGHTS`), since AD8 never removes a checkpoint and a later project of that name would otherwise restore them, so `rm -r` of such a project removes its files and reports `permission-denied` for the project itself; a file moved to another directory is written there and deleted here, at most 64 KiB. A file `to` is replaced; `E_NOENT` without `from` or `to`'s project, `E_EXIST` when `to` is a directory or a project would replace a file, `E_INVAL` for a project moved into a project. Both take `app::path` names, and the rows of the syscall table in [AD6-Process-Contract.md](AD6-Process-Contract.md) carry them. Both are open to every process, as `file_open` to write is: AD8 has no per-application authority yet |
+| `mv` | Always one `file_rename`, so atomic: there is one filesystem, and the two-phase move across filesystems (F27b to F27d) has no case. A directory replacing an empty directory cannot occur, since a directory destination makes the target `DEST/<name>`, at depth 2 |
+| `mkdir -p` | Makes depth-1 directories only; `mkdir -p x/y` is `permission-denied` and makes nothing |
+| Cancellation | The shell's cancel ends a command at once (`process_cancel`, AD9 "Version 1"), so the command's own cleanup never runs and every guarantee rests on the order of its writes: each file replaced in one transaction at close, each `file_remove` and `file_rename` one transaction, and `rm -r` removing a directory's files before the directory. `cp -r` cancelled keeps the files it completed, each whole |
+| Not implemented | Time stamps, links and attributes; a second filesystem (F27b to F27d); trees deeper than two levels (F43, F44a to F44c as written), files over 64 KiB (F27b2, F41, F42 with a 64 MiB `big`) |
+
+### Evidence
+
+`test_ad10_files.py` installs the commands, the AD9 tool as `args` and `cat`, and makes `/w` with `a.txt`, `b.bin` (`00 FF 0A`) and `with space.txt`, `/sub` with `c.txt` and `d.txt`, the empty `/empty`, and `/t0` to `/t7` with 50 files of 4,000 bytes each. The session first checks the refusals and results of calls 32 and 33 on a scratch project (unmapped buffers, missing names, a project with an entry, `..` and a three-part path, a project moved into a project or onto a file, a file onto a project, a dot name, a move across directories that replaces a file, a rename to the same path, a rename to a name with a space and back through the service's directory, a project renamed to a name with a space, a project with a checkpoint removed and renamed), then types 78 lines into the shell and compares everything it writes. The lines cover `pwd` before and after `cd`; `ls` of files, of an empty directory, of several operands with headers, `-ld` with a name with spaces, `-l` and a missing operand; `find` with `-name` (a backtracking match and an escaped dot), `-type`, `-maxdepth` and a missing start; large traversals of 400 files and 10 files counted by the session; `cp` of a file, into a directory, onto itself, of a directory without `-r`, with `-r`, into itself, to depth 2, onto a file with and without `-n`, and with several sources onto a file; `cp`, `cat` and `rm` of names with spaces; `mv` with spaces, into a directory, of a project, into itself, to depth 2 and across directories replacing a file; `rm` of a directory without `-r`, of two trees, of missing names with and without `-f`, and of `/`, `..`, the current directory and `./`; `mkdir` of an existing directory, with `-p`, at depth 2, under a missing parent, with a refused name and with names of 38 and 37 bytes; an unknown option (status 2); three denied paths and `rm -r` of a project with a checkpoint (status 1); `rm -r /t1` cancelled before it runs (status 130, all 50 files left); `cp -r /t0 /c0` cancelled once `/c0` exists (status 130; the session finds `c0` holding fewer than 50 files, each equal to its source); `rm -r /t2` cancelled once `/t2` holds fewer than 50 files (status 130; `t2` still exists and every file left is whole), then run again to the end (status 0, `t2` gone). The kernel's counts are equal at the start and the end of the boot, with no file, handle, channel or queued byte left.
 
 ## Relation to the shell contract
 

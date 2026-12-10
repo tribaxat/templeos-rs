@@ -264,6 +264,49 @@ fn free_run_bounds_a_write() {
     assert_eq!(m.read("/Sub/Fits.BIN").unwrap(), Some(fits));
 }
 
+/// `rename`, the modern file service's rename (AD10): in place, a directory with its
+/// entries, refused for a missing entry, a taken, dot or invalid name; names with spaces
+/// pass; the extractor reads the result.
+#[test]
+fn renames_in_place() {
+    let mut files = small_tree();
+    let m = machine(image("rename", &files, "1"), 0).unwrap();
+    let cx = &m.cx;
+    // SAFETY: the machine is set up.
+    unsafe {
+        assert_eq!(rename(cx, b"/A.HC", b"with space.HC"), Ok(true));
+        assert_eq!(rename(cx, b"/Sub", b"Moved"), Ok(true));
+        assert_eq!(rename(cx, b"/Moved/Deep/C.TXT", b"D.TXT"), Ok(true));
+        assert_eq!(rename(cx, b"/Missing", b"X"), Ok(false));
+        assert_eq!(rename(cx, b"/Empty.DD", b"Big.BIN"), Ok(false));
+        assert_eq!(rename(cx, b"/Empty.DD", b".."), Ok(false));
+        assert_eq!(rename(cx, b"/Empty.DD", b"a*b"), Ok(false));
+        assert_eq!(rename(cx, b"/Empty.DD", &[b'a'; 38]), Ok(false));
+        assert_eq!(rename(cx, b"/Many/..", b"X"), Ok(false));
+    }
+    let moved: Tree = files
+        .iter()
+        .map(|(n, d)| {
+            let n = n
+                .replacen("/A.HC", "/with space.HC", 1)
+                .replacen("/Sub/", "/Moved/", 1)
+                .replacen("/Deep/C.TXT", "/Deep/D.TXT", 1);
+            (n, d.clone())
+        })
+        .collect();
+    files = moved;
+    for (name, data) in &files {
+        if !name.ends_with(".Z") {
+            assert_eq!(m.read(name).unwrap().as_ref(), Some(data), "{name}");
+        }
+    }
+    // The extractor expands the `.Z` file under its name without `.Z`.
+    let (mut got, _) = extract(&m, "rename");
+    assert!(got.remove("/Moved/Packed.DD").is_some());
+    files.remove("/Moved/Packed.DD.Z");
+    assert!(got == files);
+}
+
 /// `file_read_exact`, the modern file service's read (AD7): the name itself only, never its
 /// `.Z` twin or a file of that name in a directory above.
 #[test]

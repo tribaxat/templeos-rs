@@ -306,7 +306,8 @@ fn glob(pat: &[(u8, bool)], cwd: &[u8], list: List) -> Result<Vec<Vec<u8>>, Erro
 }
 
 /// `*` any run of bytes, `?` one byte, everything else itself; the whole name must match.
-fn matches(p: &[(u8, bool)], n: &[u8]) -> bool {
+/// A byte whose flag is false is literal. AD10's `find -name` uses it too.
+pub fn matches(p: &[(u8, bool)], n: &[u8]) -> bool {
     let (mut i, mut j) = (0, 0);
     let mut back = None; // after the last `*`: its pattern index and the name index it took
     while j < n.len() {

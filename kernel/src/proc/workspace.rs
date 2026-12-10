@@ -118,7 +118,7 @@ unsafe fn read_all(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<Files, i64>, dsk:
         for n in names {
             // A name from the disk, which HolyC code can write: only one the service admits is
             // joined into a path, so no entry reaches outside the directories copied to.
-            if app::name(&n).is_err() {
+            if app::file(&n).is_err() {
                 return Ok(Err(E_LIMIT));
             }
             match read_exact(cx, &[dir, &n].concat(), FILE_MAX)? {
@@ -450,7 +450,9 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
                 return Ok(Err(E_LIMIT));
             }
             for n in names {
-                if app::name(&n).is_ok() {
+                // A project keeps the stricter rule of application names (`app::name`).
+                let ok = if dirs { app::name(&n) } else { app::file(&n) };
+                if ok.is_ok() {
                     out.push(kind);
                     out.extend_from_slice(&n);
                     out.push(0);
@@ -497,4 +499,109 @@ pub(super) fn app_remove(ptr: u64, len: u64) -> Result<i64, i64> {
         refresh_apps();
     }
     r
+}
+
+/// A file service path of `len` bytes at `ptr` (`app::path`), copied once, as a path on drive C.
+fn path_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
+    if len > app::PATH_MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; app::PATH_MAX];
+    let p = &mut buf[..len as usize];
+    copy_in(ptr, p)?;
+    app::path(p)?;
+    Ok([FILES_DIR, p].concat())
+}
+
+/// Whether the project at `path` (a file service path) has checkpoints. They are never changed
+/// or removed (AD8), so such a project is neither removed nor renamed: a project made later
+/// under its name would restore them, and a renamed one would lose them.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+unsafe fn has_history(cx: &dsk::Ctx, path: &[u8]) -> Result<bool, dsk::Throw> {
+    // SAFETY: the caller's.
+    unsafe { dsk::is_dir(cx, &[HISTORY, &path[FILES_DIR.len()..]].concat()) }
+}
+
+/// `file_remove(name, len)` (AD10, docs/AD10-Files-Contract.md): removes the file `name`, or
+/// the project `name` when it holds no entry at all, in one transaction. `E_NOENT` when there
+/// is neither, `E_EXIST` for a project that holds an entry (a hidden one included, which
+/// compatibility code can make), so nothing is ever left allocated without its directory, and
+/// `E_RIGHTS` for a project with checkpoints (`has_history`).
+pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
+    let path = path_in(ptr, len)?;
+    // SAFETY: `disk`'s context.
+    disk(|cx| unsafe {
+        if dsk::is_dir(cx, &path)? {
+            let d = [&path[..], b"/"].concat();
+            if !list(cx, &d, true, 0)?.is_empty() || !list(cx, &d, false, 0)?.is_empty() {
+                return Ok(Err(E_EXIST));
+            }
+            if has_history(cx, &path)? {
+                return Ok(Err(E_RIGHTS));
+            }
+            dsk::del(cx, &path, false, true)?;
+        } else if dsk::file_find(cx, &path, null_mut(), 0)? {
+            dsk::del(cx, &path, false, false)?;
+        } else {
+            return Ok(Err(E_NOENT));
+        }
+        Ok(Ok(0))
+    })?
+}
+
+/// `file_rename(from, flen, to, tlen)` (AD10): gives the file or project `from` the path `to`
+/// in one transaction, so after a crash it lies under one of the two. Within one directory
+/// the entry is renamed in place (`dsk::rename`), a project with its files; a file moved to
+/// another directory is written there and deleted here, at most `FILE_MAX` bytes (`E_LIMIT`).
+/// A file `to` is replaced. `E_NOENT` without `from` or `to`'s project, `E_EXIST` when `to`
+/// is a directory or a project would replace a file, `E_INVAL` for a project moved into one,
+/// `E_RIGHTS` for a project with checkpoints (`has_history`).
+pub(super) fn file_rename(from: u64, flen: u64, to: u64, tlen: u64) -> Result<i64, i64> {
+    let (a, b) = (path_in(from, flen)?, path_in(to, tlen)?);
+    let dir_of = |p: &[u8]| p[..p.iter().rposition(|&c| c == b'/').unwrap_or(0) + 1].to_vec();
+    let name_of = |p: &[u8]| p[dir_of(p).len()..].to_vec();
+    // SAFETY: `disk`'s context.
+    disk(|cx| unsafe {
+        let project = dsk::is_dir(cx, &a)?;
+        if !project && !dsk::file_find(cx, &a, null_mut(), 0)? {
+            return Ok(Err(E_NOENT));
+        }
+        if a == b {
+            return Ok(Ok(0));
+        }
+        if project && (dir_of(&b) != FILES_DIR || app::name(&b[FILES_DIR.len()..]).is_err()) {
+            return Ok(Err(E_INVAL)); // a project stays at the top and keeps `app::name`
+        }
+        if project && has_history(cx, &a)? {
+            return Ok(Err(E_RIGHTS));
+        }
+        if let Err(e) = writable_in(cx, &b)? {
+            return Ok(Err(e));
+        }
+        let taken = dsk::file_find(cx, &b, null_mut(), 0)?;
+        if project && taken {
+            return Ok(Err(E_EXIST));
+        }
+        if dir_of(&a) == dir_of(&b) {
+            if taken {
+                dsk::del(cx, &b, false, false)?;
+            }
+            return match dsk::rename(cx, &a, &name_of(&b))? {
+                true => Ok(Ok(0)),
+                false => Err(dsk::Throw::File), // checked above; abandon what `del` staged
+            };
+        }
+        let data = match read_exact(cx, &a, FILE_MAX)? {
+            Ok(d) => d,
+            Err(e) => return Ok(Err(e)),
+        };
+        room(cx, blocks(data.len()))?;
+        if dsk::file_write(cx, &b, &data, 0, 0)? == 0 {
+            return Err(dsk::Throw::File);
+        }
+        dsk::del(cx, &a, false, false)?;
+        Ok(Ok(0))
+    })?
 }

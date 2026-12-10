@@ -116,6 +116,13 @@ py -I tools/scripts/test_ad8_install.py
 # TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The parser and expander alone:
 # cargo test -p klib --lib shell
 py -I tools/scripts/test_ad9_shell.py
+# AD10 file commands (#46, docs/AD10-Files-Contract.md): installs onto target/ad10files/disk.img, then one
+# modern-profile boot where a session installs pwd, ls, find, cp, mv, rm and mkdir (tools/apps/files.rs), makes
+# a tree with 400 files in eight projects, checks calls 32 and 33 and types 78 lines into the AD9 shell: empty
+# directories, names with spaces, large traversals, denied paths and three cancellations, compared line by line,
+# with equal counts. Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+# The in-place rename alone: cargo test -p klib --test dsk renames
+py -I tools/scripts/test_ad10_files.py
 # AD11 windows, focus and input (#49, docs/AD11-Windows.md): two modern-profile boots, at 1280x800 and
 # 1920x1080, in which a culprit makes malformed window calls and faults, and the host types keys and moves and
 # clicks the PS/2 mouse through the QEMU monitor; each boot ends at its 90 s timeout with a screen dump whose
