@@ -107,7 +107,8 @@ I64 cc_ok=Cmp("CcOk.HC"),cc_bad=Cmp("CcBad.HC");
 "cmp:%d %d\n",cc_ok,cc_bad;
 "load:%d\n",Load("CcOk",LDF_JUST_LOAD);
 //Step 5.2: names the suite needed; the reference machine prints the same lines.
-//UEFI port: initial and grown stacks must own whole 4 KiB pages, apart from JIT code.
+//UEFI port: initial stacks must own whole 4 KiB pages, apart from JIT code. A grown stack
+//keeps TaskStkNew's layout, the record at the MAlloc block (KTask.HC:101-104, I37).
 I64 StkPages()
 {
   CTaskStk *s=Fs->stk;
