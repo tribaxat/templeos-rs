@@ -77,9 +77,12 @@ pub fn expand(
                 st.assigns.first().map_or(0, |a| a.start),
             ));
         }
+        let at = st.words.first().map_or(0, |w| w.start);
         let mut args = Vec::new();
         for w in &st.words {
             args.extend(word(w, vars, status, cwd, list)?);
+            // Each word adds at most 1024 arguments: stop at the first that passes a limit.
+            check_args(&args, at)?;
         }
         let mut redirs = Vec::new();
         for r in &st.redirs {
@@ -96,8 +99,6 @@ pub fn expand(
             };
             redirs.push((r.op, target));
         }
-        let at = st.words.first().map_or(0, |w| w.start);
-        check_args(&args, at)?;
         if args
             .first()
             .is_some_and(|a| BUILTINS.contains(&a.as_slice()))
