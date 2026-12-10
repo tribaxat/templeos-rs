@@ -2,7 +2,7 @@
 
 Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](RustPort-Plan.md) explains why; this file says what to do, in order. Tick a box when its task is done and verified.
 
-Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6 and 7 are done; phase 8 is postponed (D16) and phases 9 to 13 follow.
+Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6, 7, 9 and 10 are done; phase 8 is postponed (D16) and phases 11 to 13 follow.
 
 The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD21 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
 
@@ -179,7 +179,7 @@ These extend the project without changing the compatibility gates of phases 0 to
 |---|---|---|
 | Host workflow extension (complete) | AD1 to AD4: reproducible runs, [AD2 bounded guest test interface](AD2-Guest-Events.md), [AD3 development loop](AD3-Development-Recipe.md) and [AD4 failure recovery](AD4-Recovery.md) | Successful, failed and recovered runs have saved inputs and diagnostics; [AD4 acceptance](evidence/AD4-2026-12-09.md) verifies preservation and replay under WHPX |
 | 9 Application foundation (complete) | AD5 to AD8: stack selection, protected processes, executable loading, durable storage and installs ([AD8-Install.md](AD8-Install.md)) | A separately built application runs, faults safely, installs and survives reboot |
-| 10 Desktop and tools | AD9 to AD12: shell/streams, UNIX-style utilities, display services and desktop applications | The user can edit files, compose commands and launch an application |
+| 10 Desktop and tools (complete) | AD9 to AD12: shell/streams, UNIX-style utilities, display services and desktop applications | The user can edit files, compose commands and launch an application |
 | 11 Native agent | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |
 | 12 Native builds and recovery | AD17 to AD19: guest toolchain, packaging and recoverable updates | Local application compilation works without the build host; a bad update is recoverable |
 | 13 Integrated release | AD20 to AD21: full product scenario and modern-profile hardware validation | Recorded end-to-end acceptance in QEMU and on the explicitly supported hardware |
