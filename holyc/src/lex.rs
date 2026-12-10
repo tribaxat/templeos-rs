@@ -4,12 +4,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-// Multi-character tokens use the original codes (Kernel/KernelA.HH:2088-2119).
-// A one-character token is its ASCII code.
 /// The name of text that is not a file, `#define` bodies and `#exe` blocks:
 /// `blkdev.tmp_filename` as `LexIncludeStr` copies it, not made absolute (Lex.HC:300).
 pub const TMP: &str = "~/Tmp.DD.Z";
 
+// Multi-character tokens use the original codes (Kernel/KernelA.HH:2088-2119).
+// A one-character token is its ASCII code.
 pub const TK_PLUS_PLUS: u16 = 0x105;
 pub const TK_MINUS_MINUS: u16 = 0x106;
 pub const TK_DEREFERENCE: u16 = 0x107;
