@@ -25,6 +25,7 @@ pub mod hid;
 pub mod hc;
 pub mod hda;
 pub mod install;
+pub mod journal;
 pub mod kbd;
 pub mod madt;
 pub mod math;
