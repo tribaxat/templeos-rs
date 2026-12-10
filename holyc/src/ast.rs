@@ -77,7 +77,8 @@ pub enum Stmt {
     Class(ClassId),
     /// The source line of the next statement of a block, or of its closing `}`, for the
     /// function's line table (`CDbgInfo`, OptPass789A.HC:1075). Only inside functions.
-    Line(u32),
+    /// The flag: `PassTrace` was on when the statement began (`ICF_PASS_TRACE`).
+    Line(u32, bool),
 }
 
 /// Text of an operator token, for printing.

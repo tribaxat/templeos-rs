@@ -1742,11 +1742,6 @@ extern "C" fn LexExpression2Bin(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::LexExpression2Bin(a(0) as *mut CCmpCtrl, a(1) as *mut i64) as i64
 }
-extern "C" fn PassTrace(p: *const i64) -> i64 {
-    crate::api::frame(p);
-    let a = |i: usize| unsafe { *p.add(i) };
-    api::PassTrace(a(0) as i64) as i64
-}
 extern "C" fn LexExpressionF64(p: *const i64) -> i64 {
     crate::api::frame(p);
     let a = |i: usize| unsafe { *p.add(i) };
@@ -2523,7 +2518,6 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"LexExpression" => LexExpression,
         b"LexExpressionI64" => LexExpressionI64,
         b"LexExpression2Bin" => LexExpression2Bin,
-        b"PassTrace" => PassTrace,
         b"LexExpressionF64" => LexExpressionF64,
         b"LexD2I32" => LexD2I32,
         b"LexD3I32" => LexD3I32,

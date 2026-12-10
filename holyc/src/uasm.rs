@@ -561,6 +561,32 @@ impl Tables {
             jmp_dst,
         }
     }
+
+    /// `Un` (UAsm.HC:668-682) over `code`, which lies at `addr`, in the kernel's columns:
+    /// the address, the first 6 bytes and the instruction, and a second line for bytes 7
+    /// to 12. Addresses and branch targets print as plain hex, without symbols or links.
+    pub fn listing(&self, code: &[u8], addr: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut p = 0;
+        while p < code.len() {
+            let rip = addr.wrapping_add(p as u64);
+            let ins = self.ui(&code[p..], rip, 64, &mut |d| format!("{d:X}").into_bytes());
+            let n = ins.len.max(1);
+            let bytes = &code[p..(p + n).min(code.len())];
+            for (k, b) in bytes.chunks(6).take(2).enumerate() {
+                let hex: alloc::string::String = b.iter().map(|b| format!("{b:02X}")).collect();
+                let at = rip.wrapping_add(6 * k as u64);
+                out.extend(format!("{at:24X} {hex:<12}").bytes());
+                if k == 0 {
+                    out.push(b' ');
+                    out.extend(&ins.text);
+                }
+                out.push(b'\n');
+            }
+            p += n;
+        }
+        out
+    }
 }
 
 fn s(b: &[u8]) -> &str {
