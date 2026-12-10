@@ -3,6 +3,8 @@
 //! an ICMP echo to the gateway through `klib::net`, a transport reset, the echo again,
 //! then stop. It is a sequence of bounded steps: the compatibility profile runs them all
 //! on Adam; the modern profile's scheduler runs one between process slices. No HolyC export.
+//! The `https` case (#55, docs/AD13-TLS.md) instead takes a lease and then serves the
+//! applications' `tcp_connect` (`with_stack`) until the scheduler ends it (`end_service`).
 use crate::{dma, log, pci, timer};
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, compiler_fence};
@@ -80,6 +82,8 @@ enum Phase {
     Echo(u16),
     Reset,
     Reinit,
+    /// The `https` case: pump the stack for the applications' connections.
+    Serve,
     Done,
 }
 
@@ -238,6 +242,28 @@ pub fn step() -> bool {
     // still held is quarantined by its own drop.
     drop(unsafe { (&raw mut ATTACHED).replace(None) });
     false
+}
+
+/// The stack and its clock while the `https` case serves; `None` before the lease, after
+/// the run, or in any other build. The scheduler's syscalls and relay use it between steps.
+pub fn with_stack<R>(f: impl FnOnce(&mut net::Stack, u64) -> R) -> Option<R> {
+    // SAFETY: as in `step`: the scheduler loop and the syscalls it runs are one consumer.
+    let d = unsafe { (&raw mut ATTACHED).as_mut() }.and_then(Option::as_mut)?;
+    if d.phase != Phase::Serve {
+        return None;
+    }
+    let now = (timer::us_since(d.t0) / 1000) as u64;
+    Some(f(d.stack.as_mut()?, now))
+}
+
+/// Ends the `https` case's service: the next `step` stops the device and logs the result.
+pub fn end_service() {
+    // SAFETY: as in `step`.
+    if let Some(d) = unsafe { (&raw mut ATTACHED).as_mut() }.and_then(Option::as_mut)
+        && d.phase == Phase::Serve
+    {
+        d.phase = Phase::Done;
+    }
 }
 
 /// Polls `ready` until it holds, bounded by the HPET. Only short device waits (a reset,
@@ -636,7 +662,7 @@ impl Net {
     fn advance(&mut self, stack: &mut Option<net::Stack>) -> Result<()> {
         match self.phase {
             Phase::Init => {
-                if !matches!(CASE, "ping" | "badhead" | "oversize") {
+                if !matches!(CASE, "ping" | "badhead" | "oversize" | "https") {
                     return Err("unknown case");
                 }
                 self.init()?;
@@ -648,8 +674,14 @@ impl Net {
                     l.pages
                 );
                 self.t0 = timer::hpet();
-                // shortcut: the HPET seeds DHCP/DNS/TCP ids; entropy is AD13's own later task.
-                *stack = Some(net::Stack::new(self.mac, self.t0 as u64));
+                // The seed of DHCP, DNS and TCP identifiers: RDRAND, which the https case
+                // requires; the transport cases fall back to the guessable HPET.
+                let seed = match crate::cpu::rdrand64() {
+                    Some(s) => s,
+                    None if CASE == "https" => return Err("no RDRAND"),
+                    None => self.t0 as u64,
+                };
+                *stack = Some(net::Stack::new(self.mac, seed));
                 self.enter(Phase::Lease, 5_000_000);
             }
             Phase::Lease => {
@@ -662,7 +694,11 @@ impl Net {
                         lease.router,
                         lease.mask
                     );
-                    self.ping(s, 1)?;
+                    if CASE == "https" {
+                        self.phase = Phase::Serve;
+                    } else {
+                        self.ping(s, 1)?;
+                    }
                 }
             }
             Phase::Echo(seq) => {
@@ -703,6 +739,7 @@ impl Net {
                 let s = stack.as_mut().ok_or("no stack")?;
                 self.ping(s, 3)?;
             }
+            Phase::Serve => self.pump(stack.as_mut().ok_or("no stack")?)?,
             Phase::Done => {}
         }
         Ok(())

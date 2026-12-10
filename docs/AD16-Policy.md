@@ -26,11 +26,12 @@ new flags are unconfined, as before AD16. A launcher confines a child with `app_
 |---|---|---|
 | `LAUNCH_CONFINE` | 4 | Confine the child to the project that the request's current directory names. The directory must be exactly `/<project>` with a project name (`app::name`); otherwise the launch is `E_INVAL` |
 | `LAUNCH_READ_ONLY` | 8 | With `LAUNCH_CONFINE` only: the child may read but change nothing. Alone it is `E_INVAL` |
+| `LAUNCH_NET` | 16 | With `LAUNCH_CONFINE` only: the child may still open TCP connections (`tcp_connect`, AD13, [AD13-TLS.md](AD13-TLS.md)), if its launcher may. Without it a confined child gets `E_RIGHTS`. Alone it is `E_INVAL` |
 
 Both combine with `SPAWN_STDERR`. `LAUNCH_CHECK` stays a value of its own: combined with any
 other flag it is `E_INVAL`. Any other bit is `E_INVAL` too. `Confine::child` holds these rules. A confined launcher's children inherit its confinement whatever its request says. A
-confined launcher that asks for another project gets `E_RIGHTS`, and a read-only launcher's
-children stay read-only. No call widens a confinement, so a process never holds more authority
+confined launcher that asks for another project gets `E_RIGHTS`, a read-only launcher's
+children stay read-only, and one without the network stays without it. No call widens a confinement, so a process never holds more authority
 than its launcher gave it.
 
 The project need not exist at launch. If it does not exist, every file call of the child fails.
@@ -151,7 +152,7 @@ the projects `ws` and `other` and the top-level file `Key.TXT`. Every row report
 
 | Row | Scenario | Oracle |
 |---|---|---|
-| `ad16.flags` | Launches with `LAUNCH_READ_ONLY` alone, `LAUNCH_CONFINE` with the directory `/`, `/ws/`, `/ws/a.txt` or `/..`, the unknown bits 16 and 1<<63 alone and with `LAUNCH_CONFINE`, and `LAUNCH_CHECK` with `LAUNCH_CONFINE` or `SPAWN_STDERR` | `E_INVAL`, no process |
+| `ad16.flags` | Launches with `LAUNCH_READ_ONLY` alone, `LAUNCH_CONFINE` with the directory `/`, `/ws/`, `/ws/a.txt` or `/..`, `LAUNCH_NET` alone, the unknown bits 32 and 1<<63 alone and with `LAUNCH_CONFINE`, and `LAUNCH_CHECK` with `LAUNCH_CONFINE` or `SPAWN_STDERR` | `E_INVAL`, no process |
 | `ad16.confine` | The probe is launched confined to `ws`. It reads and writes `ws`, then tries the spellings `../Key.TXT`, `ws/../other/Key.TXT`, `ws/a/b`, `ws//x`, `ws/..` and `ws/` (`E_INVAL`), missing files of `other` and of a missing project, and `other/Key.TXT`, `Key.TXT`, `ws` as a file, the listings of the top level and of `other`, removing and renaming into and out of `other`, `project_create`, `checkpoint`, `restore` and `app_install` | Its own files succeed; every other call is `E_RIGHTS`; afterwards `other` and `Key.TXT` hold what they held |
 | `ad16.inherit` | Launched with `LAUNCH_CONFINE` and `SPAWN_STDERR`, the probe writes a line to standard error, then launches itself without flags and the directory `/other`, with `LAUNCH_CONFINE` and `/other`, and read-only with `/ws` | The line arrives on standard error; the first child cannot read `other/Key.TXT`; the second launch is `E_RIGHTS`; the third child cannot write |
 | `ad16.readonly` | The probe launched with `LAUNCH_CONFINE` and `LAUNCH_READ_ONLY` reads `ws/a.txt` and tries to write, remove and rename it | The read succeeds; the rest is `E_RIGHTS`; `ws/a.txt` is unchanged |

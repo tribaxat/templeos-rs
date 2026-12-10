@@ -90,7 +90,7 @@ The driver touches only its own function, its BAR and its 25 DMA pages. In the c
 
 The fixture trusts QEMU's device model and has no IOMMU: the device can write any physical address its descriptors name, so the driver's guarantees hold only while QEMU honours the Virtio ownership contract. The driver gives the device only addresses inside its own DMA pages. Before admission it writes only the status and select registers at QEMU's fixed BAR4 offsets, and it refuses any admission that does not confirm that layout. It requires PCI revision 1 (non-transitional) beside the subsystem check. QEMU has no property to change the virtio subsystem ID, so that refusal has no test case. Ring indices are read and written as single aligned 16-bit accesses, queue size and enable are read back, and the RX queue is notified only after DRIVER_OK. Every phase is bounded: 5 s for the lease, 2 s per echo and 100 ms per reset. In the compatibility profile a missing network costs at most about 11 s of boot in this debug fixture; in the modern profile it costs only the step time between slices.
 
-The modern profile's applications cannot reach the network yet: the driver has no system call or service, and the stack's identifiers are seeded from the HPET, which is guessable. Both a service interface and an entropy source belong to the rest of AD13.
+In the `KERNEL_NET_CASE=https` build the driver takes the lease and then serves the applications' TCP connections until every process has ended; the stack is then seeded from RDRAND instead of the HPET. The service, call 35 `tcp_connect`, is described in [AD13-TLS.md](AD13-TLS.md).
 
 ## Validation
 

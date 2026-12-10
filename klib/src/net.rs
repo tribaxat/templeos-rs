@@ -4,6 +4,8 @@
 //! Time is a millisecond counter the caller passes in. Packets are byte slices in and
 //! `Vec<u8>` out; no device, timer or entropy source here. Wire formats: RFC 826, 791,
 //! 792, 768, 1071, 2131, 2132, 1035 and 9293. Scope and limits: `docs/AD13-IP-Stack.md`.
+use crate::chan::{Chans, MSG_MAX};
+use crate::sys::E_LIMIT;
 use alloc::vec::Vec;
 
 mod stack;
@@ -1046,6 +1048,123 @@ impl Tcp {
     }
 }
 
+/// Relays one process's channel pair and the stack's TCP connection (`tcp_connect`, AD13,
+/// docs/AD13-TLS.md). The kernel holds the receive end of `up`, which the process sends into,
+/// and the send end of `down`, which it receives from.
+pub struct Relay {
+    pub up: u32,
+    pub down: u32,
+    /// A message from `up` that TCP has not taken whole, and how much it took.
+    out: Vec<u8>,
+    sent: usize,
+    /// Bytes read from TCP that `down` had no room for yet.
+    held: Vec<u8>,
+    up_done: bool,
+    down_done: bool,
+    /// The process closed its receive end.
+    reader_gone: bool,
+}
+
+impl Relay {
+    pub fn new(up: u32, down: u32) -> Relay {
+        Relay {
+            up,
+            down,
+            out: Vec::new(),
+            sent: 0,
+            held: Vec::new(),
+            up_done: false,
+            down_done: false,
+            reader_gone: false,
+        }
+    }
+
+    /// Moves what can move now, without blocking. The process's close of its send end
+    /// becomes FIN after the bytes queued before it. The peer's FIN, or the connection's
+    /// failure, closes `down` once its bytes are delivered, so the process reads `E_CLOSED`;
+    /// a failure also closes `up`, so its sends fail. A process that closed its receive end
+    /// gets nothing more. True once both directions are done, and then the caller drops the
+    /// relay; the connection still sends what is queued and its FIN. Also true once the process
+    /// has closed both of its ends (`orphaned`): the caller then aborts the connection.
+    pub fn pump(&mut self, chans: &mut Chans, tcp: &mut Tcp) -> bool {
+        while !self.up_done {
+            if self.sent == self.out.len() {
+                match chans.peek(self.up) {
+                    Ok(Some(_)) => {
+                        self.out = chans.pop(self.up);
+                        self.sent = 0;
+                        continue;
+                    }
+                    Ok(None) => break,
+                    Err(_) => tcp.close(),
+                }
+            } else {
+                match tcp.write(&self.out[self.sent..]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        self.sent += n;
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
+            // The process closed its end, or the connection can send no more.
+            chans.close(self.up, false);
+            self.up_done = true;
+        }
+        while !self.down_done {
+            if self.held.is_empty() {
+                let mut buf = [0; MSG_MAX];
+                let n = tcp.read(&mut buf);
+                if n == 0 {
+                    if !matches!(
+                        tcp.state,
+                        State::SynSent | State::Established | State::FinWait1 | State::FinWait2
+                    ) {
+                        chans.close(self.down, true);
+                        self.down_done = true;
+                    }
+                    break;
+                }
+                self.held = buf[..n].to_vec();
+            }
+            let n = self.held.len();
+            match chans.reserve(self.down, n) {
+                Ok(true) => chans.commit(self.down, n, core::mem::take(&mut self.held)),
+                // Full, or the kernel's byte bound: the process reads first.
+                Ok(false) | Err(E_LIMIT) => break,
+                Err(_) => {
+                    self.held.clear();
+                    self.reader_gone = true;
+                }
+            }
+        }
+        if self.up_done && self.reader_gone {
+            self.end(chans);
+        }
+        self.up_done && self.down_done
+    }
+
+    /// Whether the process closed both of its ends while the connection could still carry
+    /// data: the caller aborts the connection instead of letting it finish.
+    pub fn orphaned(&self) -> bool {
+        self.reader_gone
+    }
+
+    /// Closes the kernel's ends not yet closed, once: a closed and reaped channel's index may
+    /// already belong to another channel.
+    pub fn end(&mut self, chans: &mut Chans) {
+        if !self.up_done {
+            chans.close(self.up, false);
+            self.up_done = true;
+        }
+        if !self.down_done {
+            chans.close(self.down, true);
+            self.down_done = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2028,5 +2147,119 @@ mod tests {
         t.write(&[2; 100]).unwrap();
         let (h, d) = out(&mut t, 40).unwrap();
         assert_eq!((h.seq, h.ack, d.len()), (1101, 5004, 100));
+    }
+
+    use crate::sys::E_CLOSED;
+
+    /// A process's channel pair for a relay: (up, down).
+    fn pair(c: &mut Chans) -> (u32, u32) {
+        (c.create(1).unwrap(), c.create(1).unwrap())
+    }
+
+    fn put(c: &mut Chans, ch: u32, m: &[u8]) {
+        assert_eq!(c.reserve(ch, m.len()), Ok(true));
+        c.commit(ch, m.len(), m.to_vec());
+    }
+
+    fn take(c: &mut Chans, ch: u32) -> Result<Vec<u8>, i64> {
+        match c.peek(ch)? {
+            Some(_) => Ok(c.pop(ch)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn relay_both_ways_and_close() {
+        let (mut t, mut c) = (open(), Chans::default());
+        let (up, down) = pair(&mut c);
+        let mut r = Relay::new(up, down);
+        put(&mut c, up, b"GET");
+        assert!(!r.pump(&mut c, &mut t));
+        let (h, d) = out(&mut t, 20).unwrap();
+        assert_eq!((h.seq, d.as_slice()), (1001, &b"GET"[..]));
+        send(&mut t, peer(5001, 1004, ACK | PSH, 4096, b"reply"), 30);
+        assert!(!r.pump(&mut c, &mut t));
+        assert_eq!(take(&mut c, down), Ok(b"reply".to_vec()));
+        assert_eq!(take(&mut c, down), Ok(Vec::new()));
+        // The process closes its send end: FIN after the queued byte.
+        put(&mut c, up, b"!");
+        c.close(up, true);
+        assert!(!r.pump(&mut c, &mut t));
+        assert_eq!(t.state, State::FinWait1);
+        let (_, d) = out(&mut t, 40).unwrap();
+        assert_eq!(d, b"!");
+        // The peer's FIN closes `down` once its data is delivered.
+        send(&mut t, peer(5006, 1005, FIN | ACK | PSH, 4096, b"end"), 50);
+        assert!(r.pump(&mut c, &mut t));
+        assert_eq!(take(&mut c, down), Ok(b"end".to_vec()));
+        assert_eq!(take(&mut c, down), Err(E_CLOSED));
+    }
+
+    #[test]
+    fn relay_peer_fin_first_still_sends_queued_data_and_fin() {
+        let (mut t, mut c) = (open(), Chans::default());
+        let (up, down) = pair(&mut c);
+        let mut r = Relay::new(up, down);
+        send(&mut t, peer(5001, 1001, FIN | ACK | PSH, 4096, b"resp"), 10);
+        assert!(!r.pump(&mut c, &mut t));
+        assert_eq!(take(&mut c, down), Ok(b"resp".to_vec()));
+        assert_eq!(take(&mut c, down), Err(E_CLOSED));
+        // The process answers (its close_notify) and closes its send end.
+        put(&mut c, up, b"bye");
+        c.close(up, true);
+        assert!(r.pump(&mut c, &mut t));
+        assert!(!r.orphaned());
+        assert_eq!(t.state, State::LastAck);
+        let mut sent = Vec::new();
+        let mut fin = false;
+        while let Some((h, d)) = out(&mut t, 20) {
+            sent.extend(d);
+            fin |= h.flags & FIN != 0;
+            assert_eq!(h.flags & RST, 0);
+        }
+        assert_eq!((sent.as_slice(), fin), (&b"bye"[..], true));
+    }
+
+    #[test]
+    fn relay_waits_for_room_and_survives_a_closed_reader() {
+        let (mut t, mut c) = (open(), Chans::default());
+        let (up, down) = pair(&mut c);
+        let mut r = Relay::new(up, down);
+        for i in 0..crate::chan::MSGS {
+            put(&mut c, down, &[i as u8]); // the process has not read these
+        }
+        send(&mut t, peer(5001, 1001, ACK | PSH, 4096, b"later"), 10);
+        assert!(!r.pump(&mut c, &mut t));
+        for _ in 0..crate::chan::MSGS {
+            take(&mut c, down).unwrap();
+        }
+        assert!(!r.pump(&mut c, &mut t));
+        assert_eq!(take(&mut c, down), Ok(b"later".to_vec()));
+        // A process that stops reading drops further bytes instead of stalling the relay.
+        c.close(down, false);
+        send(&mut t, peer(5006, 1001, ACK | PSH, 4096, b"lost"), 20);
+        assert!(!r.pump(&mut c, &mut t));
+        assert!(r.held.is_empty());
+        // Once it closes its send end too, the relay is done though TCP is still open.
+        c.close(up, true);
+        assert!(r.pump(&mut c, &mut t));
+        assert!(r.orphaned());
+        assert_eq!(t.state, State::FinWait1);
+        assert_eq!(c.counts(), (0, 0)); // both channels freed, none closed twice
+    }
+
+    #[test]
+    fn relay_connection_failure_closes_both() {
+        let (mut t, mut c) = (open(), Chans::default());
+        let (up, down) = pair(&mut c);
+        let mut r = Relay::new(up, down);
+        send(&mut t, peer(5001, 1001, ACK | PSH, 4096, b"part"), 10);
+        send(&mut t, peer(5005, 1001, RST, 0, &[]), 20);
+        put(&mut c, up, b"x");
+        assert!(r.pump(&mut c, &mut t));
+        // What arrived before the reset is still delivered, then the end; sends fail.
+        assert_eq!(take(&mut c, down), Ok(b"part".to_vec()));
+        assert_eq!(take(&mut c, down), Err(E_CLOSED));
+        assert_eq!(c.reserve(up, 1), Err(E_CLOSED));
     }
 }

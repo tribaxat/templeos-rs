@@ -28,6 +28,8 @@ pub const LAUNCH_CHECK: u64 = 2;
 /// directory `/<project>` names, and with the second, read-only.
 pub const LAUNCH_CONFINE: u64 = 4;
 pub const LAUNCH_READ_ONLY: u64 = 8;
+/// With `LAUNCH_CONFINE`: the confined child keeps [`tcp_connect`], if the launcher has it.
+pub const LAUNCH_NET: u64 = 16;
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
 pub const FILE_MAX: usize = 64 << 10;
@@ -310,6 +312,15 @@ pub fn yield_now() -> i64 {
 /// valid date (docs/AD13-TLS.md). The type `tls::config` takes as its clock.
 pub fn clock_time() -> Option<u64> {
     u64::try_from(sc(34, 0, 0, 0, 0)).ok()
+}
+
+/// `tcp_connect` (35): a TCP connection to `ip:port`, as a channel pair the kernel relays
+/// (docs/AD13-TLS.md): [`send`] to the first handle writes to the peer, [`recv`] from the
+/// second reads, `E_CLOSED` after the peer's FIN, and [`close`] of the first sends FIN.
+pub fn tcp_connect(ip: [u8; 4], port: u16) -> Result<[u64; 2], i64> {
+    let mut out = [0u64; 2];
+    let r = sc(35, u32::from_be_bytes(ip).into(), port.into(), out.as_mut_ptr() as u64, 0);
+    if r < 0 { Err(r) } else { Ok(out) }
 }
 
 /// Window event kinds, the first `u32` of a record.
