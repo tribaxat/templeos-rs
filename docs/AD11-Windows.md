@@ -1,6 +1,6 @@
 # AD11: windows, focus and input
 
-Status: issue #49 (`AD11-windows`). The hardware-free window service is implemented and tested on the host: `klib::win`, with the clip area and the scaled copy it adds to `klib::display::Surface`. The kernel's part (the system calls, the PS/2 input of the modern profile, composition onto the frame buffer) and its QEMU test are not implemented yet; until they are, no application can open a window. The display it builds on is described in [AD11-Display.md](AD11-Display.md).
+Status: issue #49 (`AD11-windows`). Implemented and tested: the hardware-free window service `klib::win` on the host, and in QEMU boots of the modern profile the window calls of protected processes, the polled PS/2 keyboard and mouse, and composition onto the frame buffer (`kernel/src/proc/window.rs`), tested by `tools/scripts/test_ad11_windows.py` at two resolutions and scales. Decision I67 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The display it builds on is described in [AD11-Display.md](AD11-Display.md); the calls extend the protected-process contract of [AD6-Process-Contract.md](AD6-Process-Contract.md), whose rules all still hold.
 
 ## The desk
 
@@ -45,6 +45,47 @@ An event is copied out as a record of four little-endian `u32`: the kind (1 key,
 
 Every change records the logical area it touched. `compose` takes that area once, scales it to the screen, sets it as the surface's clip area (`Surface::set_clip`) and redraws all of it: the background, each window from the bottom up (frame, title bar in the focused or the idle colour, title, content through `Surface::blit`), then the pointer, a 6 by 6 square. Nothing outside the area is written. The host test composes after each of five groups of changes and compares the result with one composition of the whole screen, at scales 1 and 2, by hash; it also checks content, title bar and background pixels at their computed places.
 
+## Calls
+
+Version 1 of the call table gains three numbers; a version-1 application that does not use them sees no change. A window is named by a handle of class window, with the read right (events) and the write right (drawing), checked like every other handle (slot, generation, class, right): another process's window, a channel used as a window, a forged or closed value give `E_BADHANDLE`. Handles are not transferred in version 1, so only the creator reaches its window. Closing the handle closes the window; the end of the process, by exit, fault or cancellation, closes its handles and with them its windows, and the focus passes on.
+
+| No. | Call | Meaning |
+|---|---|---|
+| 25 | `window_create(w, h, out)` | A window whose content is `w` by `h` logical pixels, on top and focused; writes its handle (a `u64`) to `out`. `E_FAULT` for an `out` the caller cannot write, checked first; `E_LIMIT` when the caller's handles are used up or a bound of "The desk" is reached; `E_INVAL` for a size out of range; `E_IO` when the modern profile has no screen |
+| 26 | `window_draw(h, rect, ptr, len)` | Copies `len` bytes at `ptr`, pixels of `0xRRGGBB` in little-endian `u32`, line by line, into the rectangle `rect` names (four `u32`: x, y, width, height) of the content. The rectangle must lie inside the content and `len` be four times its pixels, else `E_INVAL`; this is checked against the window before the kernel allocates the copy, which is therefore bounded by the window's size. The pixels are copied once into kernel memory and then into the content, so nothing changes on any error (`E_FAULT` for an unreadable rectangle or pixel buffer, `E_LIMIT` when the kernel heap has no room). Needs the write right |
+| 27 | `window_event(h, out)` | Copies the next event of the window as a 16-byte record to `out` and returns 1, or returns 0 when none is queued. It never blocks: an application yields and asks again. `E_FAULT` for an `out` it cannot write, checked before an event is taken. Needs the read right |
+
+The SDK (`tools/sdk/tos.rs`) wraps them as `window_create`, `window_draw` and `window_event`, with the event kinds, modifier bits and arrow codes as constants, and adds `yield_now`.
+
+## Input and composition in the kernel
+
+The modern profile routes no ISA interrupt, so the window service polls. At start-up, when the FADT reports an i8042, `kbd::modern_init` enables the keyboard and the mouse port with their interrupts off and translation on, selects scan code set 2 (translated to set 1), sets the mouse's defaults and enables its reports; it logs `modern input: PS/2 keyboard and mouse polled` or `absent`. Each timer tick taken in ring 3 (1 ms) reads at most 64 bytes from the controller: keyboard bytes go to `Keys`, mouse bytes are assembled into 3-byte packets (a byte without bit 3 set out of step is dropped) whose 9-bit motion, y negated, and three buttons go to `Desk::pointer`, one count to one logical pixel. USB input is not attached in this profile.
+
+Composition runs in the tick too, at most every 16 ticks, once a window has been opened: until then the status screen of AD11-Display stays. The kernel composes the damaged area into the back buffer and presents that area (`display::compose`), so a process that spins without system calls does not stop input or drawing: the tick preempts it. A desk whose processes all block takes no tick, since the kernel waits for no interrupt in this profile; every window application of version 1 polls.
+
+The kernel logs `win <id> open: proc <pid> <w>x<h>`, `win <id> closed`, `win focus <id>` (0 for none) when the focus changes and `win <id> at <x>,<y> size <w>x<h>` when a window's geometry changes, checked at each tick. The supervisor may also write `screen`, which composes at once and logs `win screen hash <16 hex digits>`, the FNV-1a hash of the whole screen as `AD11-Display.md` defines it, and `ready <stage>`, which the kernel emits as the AD2 event `ready <stage>`; `counts <name>` adds the line `win counts <name>: windows <n> pixels <p>`.
+
+## Scenario
+
+`test_ad11_windows.py` boots the modern profile with five images in `/Modern/Run.TXT`: the supervisor `tools/fixtures/ad11/win_sup.rs`, the application `win_app.rs` as `a` and as `b`, the culprit `win_bad.rs` and the application as `spin`. a and b each open a 160 by 100 window (ids 1 and 2, at 16,16 and 40,40), paint it and report `ready <handle>`.
+
+| ID | Scenario | Oracle |
+|---|---|---|
+| W1 | Malformed surfaces and isolation: the culprit gets b's handle value and calls `window_create` with 2,048 by 2,048 (the pixel bound, since a and b hold pixels), 0 by 5, 5 by 2,049 and 2^63 by 1; opens four 32 by 16 windows and a fifth; draws validly, with a length that is not four bytes a pixel, past the right edge, below the content, with x + w overflowing 32 bits, with w * h far too big, with an unmapped rectangle, pixels in the kernel half and unmapped pixels; draws with a forged handle, its standard-output channel and b's handle; asks for an event into unmapped memory, the kernel half and with b's handle; closes a window, draws with it and closes it again; opens another and reads its first event; then writes to a kernel address while it holds four windows | `windows.malformed`: the results are `E_LIMIT`, `E_INVAL` three times, success, `E_LIMIT`, 0, `E_INVAL` five times, `E_FAULT` three times, `E_BADHANDLE` three times, `E_FAULT` twice, `E_BADHANDLE`, 0, `E_BADHANDLE` twice, success and a focus event; the culprit ends with fault 14; its windows 3, 4, 5 and 7 are closed; the kernel's counts before and after it (frames, files, handles, channels, queued bytes, windows and pixels) are equal |
+| W2 | Keyboard, focus, pointer, move, resize: with the spinner's window (id 8) focused and spinning without system calls, the host types `x`, Alt+Tab, `y`, Alt+Right, Alt+Down, Alt+Shift+Right; moves the mouse to 0,0 and then to b's content below a and clicks; drags b's title bar by 100,50 and its bottom right corner by 40,20; types `z` and `q`, waits, and types `q` | `windows.input`: b reports `keys zq focus +-+-+ press 57,93 size 200x120` and a `keys yq focus +-+-+ press none size 168x100`, and both exit 0; the log has `win 1 at 24,24 size 160x100`, `win 1 at 24,24 size 168x100`, `win 2 at 140,90 size 160x100`, `win 2 at 140,90 size 200x120`, `win 2 closed` and `win 1 closed` in that order |
+| W3 | Scaling: W1 and W2 at the firmware's 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2) | The same results and geometry at both scales; after a and b end, the supervisor logs the screen's hash, and the screen dump at the end of the run has the frame buffer's size and that hash |
+
+The spinner's window stays until the host ends the run; the supervisor waits for it forever. The host's timeout ends the run, as the screen dump needs; it is not a guest cancellation.
+
 ## Tests
 
-`cargo test -p klib --lib win`: the creation limits and the pixel bound; malformed draws that change nothing, including overflowing rectangles; focus events, Alt+Tab, keyboard moves and resizes with their clamps; the scan-code decoder; pointer focus, title-bar moves, border resizes, content events while held and hover events; the queue bound and closing with a grab and the focus; composition by damage against a full composition; the event record. `cargo test -p klib --lib display` adds `clip_and_blit`.
+`cargo test -p klib --lib win`: the creation limits and the pixel bound; malformed draws that change nothing, including overflowing rectangles; focus events, Alt+Tab, keyboard moves and resizes with their clamps; the scan-code decoder; pointer focus, title-bar moves, border resizes, content events while held and hover events; the queue bound and closing with a grab and the focus; composition by damage against a full composition; the event record. `cargo test -p klib --lib display` adds `clip_and_blit`. `py -I tools/scripts/test_ad11_windows.py` runs W1 to W3 in two boots under `-accel whpx -cpu host` (`TOS_QEMU_ARGS_BASE` overrides); `test_ad6_memory.py`'s S3 also calls 25 to 27 with arguments on unmapped memory (`E_FAULT`, `E_BADHANDLE`, `E_BADHANDLE`). The runs and results of the gates are listed in the pull request.
+
+## Limitations
+
+- `window_event` never blocks; an application polls and yields. A blocking wait needs a wake-up from the tick.
+- PS/2 only: the modern profile attaches no USB keyboard or mouse, and the mouse wheel and extra buttons are not read. A packet with an overflow bit is dropped.
+- The controller is read only at ticks taken in ring 3. It holds one byte, so input that arrives during a long system call (a file write, an install) can be lost; a lost mouse byte costs packets until one starts with bit 3 set again.
+- Text in windows is the application's own pixels; the 8x8 text service of AD11-Display is not a call yet, and titles are `win <id> proc <pid>`.
+- Windows have no close button, minimise or maximise; an application ends its window by closing the handle or ending.
+- One screen, composed in software in the timer tick of core 0.

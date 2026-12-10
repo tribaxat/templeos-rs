@@ -398,6 +398,7 @@ pub const TEXT: u32 = 0xF0_F0F0;
 /// The modern profile's status screen: a title bar and `lines` below it, wrapped to the
 /// screen. Returns the text statistics with the whole surface as the changed area.
 pub fn status_screen(s: &mut Surface, scale: usize, title: &[u8], lines: &[&[u8]]) -> TextStats {
+    let scale = scale.clamp(1, MAX_SCALE);
     let (w, h) = (s.width as i64, s.height as i64);
     let cell = 8 * scale as i64;
     let cols = (s.width / (8 * scale)).saturating_sub(2).max(1);

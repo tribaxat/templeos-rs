@@ -104,6 +104,51 @@ pub(crate) fn cmd_flush() {
     }
 }
 
+/// The modern profile's set-up (AD11, docs/AD11-Windows.md): the keyboard and the mouse
+/// enabled with their interrupts off, since that profile routes no ISA interrupt and polls
+/// (`modern_poll`); translation to scan code set 1 on, the mouse reporting 3-byte packets.
+/// False without a controller or when a step is not acknowledged.
+pub fn modern_init(ps2: bool) -> bool {
+    PS2.store(ps2, Ordering::Relaxed);
+    let acked = || cmd_read() == Ok(0xFA);
+    let set_up = || -> Result<bool, ()> {
+        cmd_send(KBD_CTRL, 0xAD)?; // both ports off while the controller is set up
+        cmd_send(KBD_CTRL, 0xA7)?;
+        cmd_flush();
+        cmd_send(KBD_CTRL, 0x20)?;
+        let cfg = cmd_read()?;
+        cmd_send(KBD_CTRL, 0x60)?;
+        // No interrupts (bits 0 and 1), both clocks running (4 and 5), translation (6).
+        cmd_send(KBD_PORT, cfg & !0x33 | 0x40)?;
+        cmd_send(KBD_CTRL, 0xAE)?;
+        cmd_send(KBD_CTRL, 0xA8)?;
+        cmd_send(KBD_PORT, 0xF0)?; // scan code set 2, which the controller translates
+        let mut ok = acked();
+        cmd_send(KBD_PORT, 0x02)?;
+        ok &= acked();
+        for b in [0xF6, 0xF4] {
+            // the mouse's defaults, then its reports
+            cmd_send(KBD_CTRL, 0xD4)?;
+            cmd_send(KBD_PORT, b)?;
+            ok &= acked();
+        }
+        Ok(ok)
+    };
+    // A controller that failed its set-up is left alone: nothing polls it.
+    let ok = ps2 && set_up() == Ok(true);
+    PS2.store(ok, Ordering::Relaxed);
+    ok
+}
+
+/// A byte the controller holds in the modern profile, and whether it came from the mouse.
+pub fn modern_poll() -> Option<(bool, u8)> {
+    if !ps2() {
+        return None;
+    }
+    let st = status();
+    (st & 1 != 0).then(|| (st & 0x20 != 0, data()))
+}
+
 /// `KbdLEDsSet` (`Keyboard.HC:50`).
 fn leds_set(sc: i64) {
     let lock = |flag, bit| ((sc & flag != 0) as u8) << bit;

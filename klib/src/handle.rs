@@ -18,6 +18,8 @@ pub enum Kind {
     Channel,
     /// An open file of the AD7 file service; read or write is a right.
     File,
+    /// A window of the AD11 window service: drawing needs the write right, events the read.
+    Window,
 }
 
 pub const SEND: u8 = 1;

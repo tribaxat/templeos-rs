@@ -173,7 +173,8 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         // `file_open` of an unknown mode, `file_read` and `file_write` of a forged handle and
         // `diagnose` of an overlong record (#41); the overlong names of `project_create`,
         // `checkpoint` and `restore`, and `app_install`, `app_spawn` and `app_remove` from a
-        // process that is not the supervisor (#43).
+        // process that is not the supervisor (#43); 22 to 24 unassigned; `window_create` with an
+        // unmapped output, and `window_draw` and `window_event` of a forged handle (#49).
         &[
             E_LIMIT,
             E_INVAL,
@@ -187,6 +188,12 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
             E_RIGHTS,
             E_RIGHTS,
             E_RIGHTS,
+            E_NOSYS,
+            E_NOSYS,
+            E_NOSYS,
+            E_FAULT,
+            E_BADHANDLE,
+            E_BADHANDLE,
             E_NOSYS,
             E_NOSYS,
             E_NOSYS,

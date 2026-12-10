@@ -274,7 +274,7 @@ impl Desk {
     }
 
     /// The windows from the bottom of the stack to the top, with their slots.
-    pub fn stack(&self) -> impl Iterator<Item = (usize, &Window)> {
+    pub fn stack(&self) -> impl Iterator<Item = (usize, &Window)> + Clone {
         self.z.iter().filter_map(|&s| Some((s, self.window(s)?)))
     }
 

@@ -108,6 +108,12 @@ py -I tools/scripts/test_ad7_services.py
 # journal's commit point (KERNEL_JOURNAL_FAULT=commit and data kernels), removal, and a host read of the disk
 # (about 5 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad8_install.py
+# AD11 windows, focus and input (#49, docs/AD11-Windows.md): two modern-profile boots, at 1280x800 and
+# 1920x1080, in which a culprit makes malformed window calls and faults, and the host types keys and moves and
+# clicks the PS/2 mouse through the QEMU monitor; each boot ends at its 90 s timeout with a screen dump whose
+# hash must equal the logged one (about 4 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
+# "-accel whpx -cpu host".
+py -I tools/scripts/test_ad11_windows.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

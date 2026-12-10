@@ -95,7 +95,7 @@ message text. An emitter must reject or sanitize delimiters before writing a mes
 
 | Kind | Remaining fields | Meaning |
 | --- | --- | --- |
-| `ready` | `stage` | Guest-reported milestone; `prompt` is implemented, while `desktop` remains only a parser fixture. `modern` is emitted once the modern profile's supervisor is loaded (#38). |
+| `ready` | `stage` | Guest-reported milestone; `prompt` is implemented, while `desktop` remains only a parser fixture. `modern` is emitted once the modern profile's supervisor is loaded (#38). The modern supervisor may emit other stages with `ready <stage>`; `windows` tells `test_ad11_windows.py` to start typing (#49). |
 | `diagnostic` | `level`, `code`, `message` | `level` is `info`, `warning` or `error`; code identifies a diagnostic. |
 | `test` | `name`, `outcome` | Explicit guest-reported result: `pass`, `fail` or `skip`. No suite completion is implied. |
 
