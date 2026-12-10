@@ -266,14 +266,14 @@ pub struct Confine {
 impl Confine {
     /// The confinement of a child that `app_launch` starts with `flags` and the request's
     /// current directory `cwd`, for a launcher confined to `parent` or not. `LAUNCH_CONFINE`
-    /// confines the child to the project `cwd` names, exactly `/<project>`, with
-    /// `LAUNCH_READ_ONLY` without changes, and keeps the network only with `LAUNCH_NET`.
-    /// Without it the child gets the launcher's
-    /// confinement. A child never gets more than its launcher: another project is `E_RIGHTS`,
-    /// a read-only launcher's children stay read-only and one without the network stays without. `LAUNCH_CHECK` alone starts nothing
-    /// and gets the launcher's confinement. `E_INVAL` for any other bit, `LAUNCH_CHECK` with
-    /// another flag, `LAUNCH_READ_ONLY` or `LAUNCH_NET` without `LAUNCH_CONFINE`, or a `cwd` that names no
-    /// project.
+    /// confines the child to the project `cwd` names, exactly `/<project>`; with it,
+    /// `LAUNCH_READ_ONLY` allows no changes, and only `LAUNCH_NET` keeps the network
+    /// (`tcp_connect`). Without `LAUNCH_CONFINE` the child gets the launcher's confinement, and
+    /// `LAUNCH_READ_ONLY` or `LAUNCH_NET` is `E_INVAL`, even from a launcher with the network.
+    /// A child never gets more than its launcher: another project is `E_RIGHTS`, a read-only
+    /// launcher's children stay read-only and one without the network stays without.
+    /// `LAUNCH_CHECK` alone starts nothing and gets the launcher's confinement. `E_INVAL` for
+    /// any other bit, `LAUNCH_CHECK` with another flag, or a `cwd` that names no project.
     pub fn child(parent: Option<&Confine>, flags: u64, cwd: &[u8]) -> Result<Option<Self>, i64> {
         if flags == LAUNCH_CHECK {
             return Ok(parent.cloned());

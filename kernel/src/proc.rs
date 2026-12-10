@@ -468,8 +468,21 @@ fn schedule() -> ! {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         let k = state();
         if let Some(r) = &mut k.relay {
-            let done =
-                crate::net::with_stack(|s, _| s.tcp().is_none_or(|t| r.pump(&mut k.chans, t)));
+            let done = crate::net::with_stack(|s, now| {
+                let done = s.tcp().is_none_or(|t| r.pump(&mut k.chans, t));
+                // An orphaned connection must not hold the one TCP slot; TIME-WAIT stays.
+                if done
+                    && s.tcp().is_some_and(|t| {
+                        !matches!(
+                            t.state,
+                            klib::net::State::TimeWait | klib::net::State::Closed
+                        )
+                    })
+                {
+                    s.abort(now);
+                }
+                done
+            });
             if done.is_none() {
                 // The network went away: the process sees both directions end.
                 k.chans.close(r.up, false);
@@ -1040,7 +1053,8 @@ fn channel_create(out: u64) -> Result<i64, i64> {
 
 /// `tcp_connect(ip, port, out)` (AD13): opens the TCP connection to the IPv4 address in the
 /// low 32 bits of `ip` (big-endian) and writes a send handle and a receive handle (two `u64`)
-/// that the kernel relays to it. `E_RIGHTS` for a confined process without `LAUNCH_NET`,
+/// that the kernel relays to it. Unconfined processes may connect, as they may make every
+/// other call (AD16). `E_RIGHTS` for a confined process without `LAUNCH_NET`,
 /// `E_IO` without a network, `E_LIMIT` while there is no lease yet, the one connection is in
 /// use or in TIME-WAIT, or the caller lacks two handles or channels; `E_INVAL` for port 0 or
 /// an address the stack refuses.

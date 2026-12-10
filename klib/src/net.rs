@@ -1061,6 +1061,8 @@ pub struct Relay {
     held: Vec<u8>,
     up_done: bool,
     down_done: bool,
+    /// The process closed its receive end.
+    reader_gone: bool,
 }
 
 impl Relay {
@@ -1073,6 +1075,7 @@ impl Relay {
             held: Vec::new(),
             up_done: false,
             down_done: false,
+            reader_gone: false,
         }
     }
 
@@ -1080,7 +1083,8 @@ impl Relay {
     /// becomes FIN after the bytes queued before it. The peer's FIN, or the connection's
     /// failure, closes `down` once its bytes are delivered, so the process reads `E_CLOSED`;
     /// a failure also closes `up`, so its sends fail. A process that closed its receive end
-    /// gets nothing more. True once both directions are done: the caller drops the relay.
+    /// gets nothing more. True once both directions are done, or once the process has closed
+    /// both of its ends: the caller then drops the relay and aborts a connection still open.
     pub fn pump(&mut self, chans: &mut Chans, tcp: &mut Tcp) -> bool {
         while !self.up_done {
             if self.sent == self.out.len() {
@@ -1109,7 +1113,7 @@ impl Relay {
         }
         while !self.down_done {
             if self.held.is_empty() {
-                let mut buf = alloc::vec![0; MSG_MAX];
+                let mut buf = [0; MSG_MAX];
                 let n = tcp.read(&mut buf);
                 if n == 0 {
                     if !matches!(
@@ -1121,18 +1125,20 @@ impl Relay {
                     }
                     break;
                 }
-                buf.truncate(n);
-                self.held = buf;
+                self.held = buf[..n].to_vec();
             }
             let n = self.held.len();
             match chans.reserve(self.down, n) {
                 Ok(true) => chans.commit(self.down, n, core::mem::take(&mut self.held)),
                 // Full, or the kernel's byte bound: the process reads first.
                 Ok(false) | Err(E_LIMIT) => break,
-                Err(_) => self.held.clear(),
+                Err(_) => {
+                    self.held.clear();
+                    self.reader_gone = true;
+                }
             }
         }
-        self.up_done && self.down_done
+        self.up_done && (self.down_done || self.reader_gone)
     }
 }
 
@@ -2186,6 +2192,10 @@ mod tests {
         send(&mut t, peer(5006, 1001, ACK | PSH, 4096, b"lost"), 20);
         assert!(!r.pump(&mut c, &mut t));
         assert!(r.held.is_empty());
+        // Once it closes its send end too, the relay is done though TCP is still open.
+        c.close(up, true);
+        assert!(r.pump(&mut c, &mut t));
+        assert_eq!(t.state, State::FinWait1);
     }
 
     #[test]
