@@ -165,8 +165,11 @@ fn except(cc: *mut CCmpCtrl, msg: &[u8]) -> ! {
             push(&st);
         }
         push(msg);
-        let (file, line) = prs(cc).lex.pos();
-        push(b" ");
+        let p = prs(cc);
+        // `LexPutPos` (`Compiler/CExcept.HC:50`); cut, so a long string leaves room for the position.
+        let t = p.token_text();
+        push(&t.as_bytes()[..t.len().min(96)]);
+        let (file, line) = p.lex.pos();
         push(file.as_bytes());
         push(b",");
         let mut digits = [0u8; 20];

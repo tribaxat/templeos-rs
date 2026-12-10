@@ -375,7 +375,7 @@ pub fn init() -> Result<(), String> {
                  #include \"/Compiler/CompilerB.HH\"\n#include \"/Kernel/KernelUEFI.HH\"\n";
     exe("/StartOS.HC", start.as_bytes(), false)
         .map(|_| ())
-        .map_err(|e| alloc::format!("{}:{}: {}", e.file, e.line, e.msg))?;
+        .map_err(|e| alloc::format!("{}:{}: {}{}", e.file, e.line, e.msg, e.tok))?;
     op(bind_call_stk_grow);
     Ok(())
 }
