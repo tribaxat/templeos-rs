@@ -175,6 +175,12 @@ pub fn log_use() {
     }
 }
 
+/// Bytes in use in Adam's data heap, which Rust's allocator uses.
+pub fn heap_used() -> i64 {
+    // SAFETY: `init` set the heap up; one flow reads the counter in the modern profile.
+    unsafe { (*adam_heaps().1).used_u8s }
+}
+
 /// `Mem32DevInit` (`Kernel/Mem/MemPhysical.HC:30`): the list of 32-bit device memory that
 /// `MemBIOSRep` walks (`Adam/DevInfo.HC:183`), with the one unused range the original
 /// starts with. The original then adds the BIOS E820 ranges; this kernel has no E820 table

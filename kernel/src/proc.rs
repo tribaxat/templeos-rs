@@ -1,12 +1,15 @@
-//! Protected processes of the modern profile (AD6, issue #38, docs/AD6-Process-Contract.md):
-//! the profile's boot, the fixed-base fixture loading, the system calls #38 owns, fault
-//! containment, and a scheduler on the boot stack that runs another process when one blocks or
-//! ends. Preemption, `yield` and `process_cancel` are #39's; the loader, `map_anon` and `unmap`
-//! #40's, and until they land their numbers return `E_NOSYS`.
+//! Protected processes of the modern profile (AD6, issues #38 and #39,
+//! docs/AD6-Process-Contract.md): the profile's boot, the fixed-base fixture loading, the system
+//! calls, fault containment, cancellation, and a round-robin scheduler on the boot stack that
+//! runs another process when one blocks, yields, ends or uses up its 10 ms slice of local APIC
+//! timer ticks. The loader, `map_anon` and `unmap` are #40's, and until they land their numbers
+//! return `E_NOSYS`.
 //!
-//! Interrupts stay off in this profile, in ring 3 too (`ring3::USER_RFLAGS`), and one core runs,
-//! so kernel state is touched by one flow at a time. The state lives in `K`; a reference to it
-//! (`state`) is never used across `ring3::switch`.
+//! Interrupts are on only in ring 3 (`ring3::USER_RFLAGS`); the kernel always runs with them
+//! off, and one core runs, so kernel state is touched by one flow at a time. The state lives in
+//! `K`; a reference to it (`state`) is never used across `ring3::switch`. A process switches out
+//! holding no owned value and no channel reservation, so an ended one's kernel stack is dropped
+//! without unwinding.
 use crate::cpu::ring3::{self, SysFrame};
 use crate::paging::user::{self as vm, Space};
 use crate::{boot, cpu, log, serial};
@@ -31,6 +34,8 @@ const STACK: u64 = 0x1_0000;
 const MAX_IMAGES: usize = 16;
 /// Bytes of the stack images are loaded on.
 const LOAD_STACK: usize = 0x1_0000;
+/// Timer ticks of 1 ms a process runs before the next runnable one gets the CPU.
+const SLICE: u32 = 10;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Wait {
@@ -71,6 +76,8 @@ struct Kernel {
     sched_sp: u64,
     /// The top of the stack images are loaded on (`load`).
     load_top: u64,
+    /// Ticks left in the running process's slice.
+    slice: u32,
 }
 
 static mut K: Option<Kernel> = None;
@@ -168,17 +175,29 @@ fn images() -> Vec<Vec<u8>> {
     out
 }
 
+/// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked and no ISA
+/// interrupt routed, and the other local interrupt sources masked. The tick is taken only in
+/// ring 3, where interrupts are on; this runs before `ring3::init` loads the IDT that handles
+/// it, which is safe only because IF stays clear until the first entry to ring 3.
+fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
+    let tables = crate::acpi::read(boot.acpi_rsdp, top)?;
+    crate::apic::init(&tables.madt, top, &[])?;
+    crate::apic::mask_lvts();
+    crate::timer::init(tables.hpet?, top)
+}
+
 /// The modern profile from the boot (I54): checks the CPU, switches to its own page tables,
-/// mounts the RAM disk to read the fixtures, loads its GDT, IDT and `syscall` entry, starts the
-/// supervisor and schedules. No HolyC runs.
+/// starts the timer, mounts the RAM disk to read the fixtures, loads its GDT, IDT and `syscall`
+/// entry, starts the supervisor and schedules. No HolyC runs.
 pub fn run(mut boot: boot::BootInfo) -> ! {
     check_cpu();
-    if let Err(e) = vm::init(&mut boot) {
-        refuse("profile.modern", e);
-    }
+    let top = vm::init(&mut boot).unwrap_or_else(|e| refuse("profile.modern", e));
     let (lo, hi) = crate::mem::image();
     log!("modern: page tables active, SMEP and SMAP on; kernel image {lo:#x}..{hi:#x}");
     if let Err(e) = crate::mem::init(&boot) {
+        refuse("profile.modern", e);
+    }
+    if let Err(e) = start_timer(&boot, top) {
         refuse("profile.modern", e);
     }
     crate::task::init(); // the RAM disk's file functions name the running task
@@ -198,6 +217,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             current: 0,
             sched_sp: 0,
             load_top: alloc::vec![0u8; LOAD_STACK].leak().as_ptr_range().end as u64,
+            slice: SLICE,
         }))
     };
     log_counts("start");
@@ -219,8 +239,9 @@ fn log_counts(when: &str) {
     let handles: usize = k.procs.iter().flatten().map(|p| p.handles.held()).sum();
     let (chans, queued) = k.chans.counts();
     log!(
-        "modern counts {when}: free frames {} handles {handles} channels {chans} queued {queued}",
-        vm::free_frames()
+        "modern counts {when}: free frames {} heap {} handles {handles} channels {chans} queued {queued}",
+        vm::free_frames(),
+        crate::mem::heap_used()
     );
 }
 
@@ -311,9 +332,9 @@ fn runnable(k: &Kernel, s: usize) -> bool {
     }
 }
 
-/// Round robin over the slots, on the boot stack. A process runs until it blocks or ends;
-/// back here, an ended process's address space and kernel stack are freed, and its record too
-/// when no handle names it.
+/// Round robin over the slots, on the boot stack. A process runs until it blocks, yields, ends
+/// or its slice runs out; back here, an ended process's address space and kernel stack are
+/// freed, and its record too when no handle names it.
 fn schedule() -> ! {
     loop {
         let k = state();
@@ -322,6 +343,7 @@ fn schedule() -> ! {
             .find(|&s| runnable(k, s));
         let Some(s) = next else { finish() };
         k.current = s;
+        k.slice = SLICE;
         let p = cur(k);
         p.state = State::Runnable;
         let (Some(space), ktop, ksp) = (&p.space, p.ktop, p.ksp) else {
@@ -361,6 +383,10 @@ fn finish() -> ! {
         "modern: syscall entry traps dropped {}",
         ring3::ENTRY_TRAPS.load(core::sync::atomic::Ordering::Relaxed)
     );
+    log!(
+        "modern: stray interrupts {}",
+        ring3::STRAYS.load(core::sync::atomic::Ordering::Relaxed)
+    );
     if blocked {
         log!("modern: every process left is blocked");
         serial::event(
@@ -376,15 +402,30 @@ fn finish() -> ! {
     }
 }
 
-/// Gives the CPU to the scheduler until `w` may have changed.
-fn block(w: Wait) {
+/// Gives the CPU to the scheduler in state `s`: blocked until its wait may have changed, or
+/// runnable at the end of the round.
+fn leave(s: State) {
     let k = state();
     let load = k.sched_sp;
     let p = cur(k);
-    p.state = State::Blocked(w);
+    p.state = s;
     let save = &raw mut p.ksp;
     // SAFETY: the scheduler's stack waits in its own `switch`.
     unsafe { ring3::switch(save, load) }
+}
+
+fn block(w: Wait) {
+    leave(State::Blocked(w))
+}
+
+/// A timer tick taken in ring 3 (`ring3::fault`), on the process's kernel stack: a process
+/// whose slice is used up goes to the end of the round, and the tick returns when it runs again.
+pub fn tick() {
+    let k = state();
+    k.slice = k.slice.saturating_sub(1);
+    if k.slice == 0 {
+        leave(State::Runnable);
+    }
 }
 
 /// Lets go of what a handle named.
@@ -411,13 +452,15 @@ enum Cause {
         rip: u64,
         cr2: u64,
     },
+    Cancel,
 }
 
-/// Ends the running process with its terminal record, closes its handles in slot order and
-/// leaves its kernel stack for good; the scheduler frees the rest.
-fn end(cause: Cause) -> ! {
-    let k = state();
-    let p = cur(k);
+/// Commits the terminal record of the process in `slot` for `cause` and closes its handles in
+/// slot order. The caller has checked that it has not ended: the first cause committed stands.
+fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
+    let Some(p) = k.procs[slot].as_deref_mut() else {
+        return;
+    };
     let pid = p.pid;
     p.code = match cause {
         Cause::Exit(status) => {
@@ -433,6 +476,10 @@ fn end(cause: Cause) -> ! {
             log!("proc {pid} fault {vector} err {err:#x} rip {rip:#x} cr2 {cr2:#x}");
             FAULT_BASE - vector as i64
         }
+        Cause::Cancel => {
+            log!("proc {pid} cancelled");
+            CANCELLED
+        }
     };
     p.state = State::Ended;
     let held: Vec<Entry> = p.handles.drain().collect();
@@ -440,6 +487,13 @@ fn end(cause: Cause) -> ! {
         release(k, e);
     }
     serial::event("diagnostic", &["info", "proc.end", &format!("{pid}")]);
+}
+
+/// Ends the running process with its terminal record and leaves its kernel stack for good;
+/// the scheduler frees the rest.
+fn end(cause: Cause) -> ! {
+    let k = state();
+    terminate(k, k.current, cause);
     let load = k.sched_sp;
     let save = &raw mut cur(k).ksp;
     // SAFETY: the scheduler's stack waits in its own `switch`; an ended process is never
@@ -466,10 +520,15 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         EXIT => end(Cause::Exit(a[0] as u32)),
         DEBUG_WRITE => debug_write(a[0], a[1]),
         HANDLE_CLOSE => handle_close(a[0]),
+        YIELD => {
+            leave(State::Runnable);
+            Ok(0)
+        }
         CHANNEL_CREATE => channel_create(a[0]),
         CHANNEL_SEND => channel_send(a[0], a[1], a[2]),
         CHANNEL_RECV => channel_recv(a[0], a[1], a[2]),
         PROCESS_WAIT => process_wait(a[0]),
+        PROCESS_CANCEL => process_cancel(a[0]),
         PROCESS_SPAWN => process_spawn(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
@@ -526,12 +585,17 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let k = state();
     let supervisor = k.current == 0 && cur(k).pid == 1;
     log!("proc {}: {text}", cur(k).pid);
-    // The supervisor's verdicts become AD2 test events; nobody else's do.
-    if supervisor
-        && let ["test", name, verdict @ ("pass" | "fail")] =
-            text.split(' ').collect::<Vec<_>>().as_slice()
-    {
-        serial::event("test", &[name, verdict]);
+    // The supervisor's verdicts become AD2 test events, and its `counts <name>` logs the
+    // kernel's counts for the oracle (S10); nobody else's do.
+    if supervisor {
+        match text.split(' ').collect::<Vec<_>>().as_slice() {
+            ["test", name, verdict @ ("pass" | "fail")] => serial::event("test", &[name, verdict]),
+            ["counts", name] => log_counts(name),
+            // A self-IPI at vector 0x40, which arrives in ring 3 after this call returns: the
+            // test that a stray vector ends no process.
+            ["stray"] => crate::apic::ipi(0, 0x4_4040),
+            _ => {}
+        }
     }
     Ok(n as i64)
 }
@@ -621,6 +685,36 @@ fn process_wait(h: u64) -> Result<i64, i64> {
             None => return Err(E_BADHANDLE), // a held handle keeps its record; never here
         }
     }
+}
+
+/// Ends the process `h` names, unless it has ended already, and returns at once. One core runs
+/// processes, so the target is off the CPU while its canceller runs: runnable or blocked, it is
+/// ended here without running any more of its code, and its address space and kernel stack are
+/// freed before the call returns.
+fn process_cancel(h: u64) -> Result<i64, i64> {
+    let k = state();
+    let t = cur(k).handles.get(h, Kind::Process, handle::CANCEL)?.obj as usize;
+    let start = crate::timer::hpet();
+    match k.procs[t].as_deref() {
+        Some(p) if p.state == State::Ended => return Ok(0), // the first cause stands
+        Some(_) => {}
+        None => return Err(E_BADHANDLE), // a held handle keeps its record; never here
+    }
+    if t == k.current {
+        end(Cause::Cancel); // a process never holds its own handle; kept for safety
+    }
+    terminate(k, t, Cause::Cancel);
+    let Some(p) = k.procs[t].as_deref_mut() else {
+        return Ok(0);
+    };
+    let pid = p.pid;
+    if let Some(space) = p.space.take() {
+        space.free();
+        vm::kstack_free(t);
+    }
+    let us = crate::timer::us_since(start);
+    log!("proc {pid} cancel: not running at the request, released in {us} us");
+    Ok(0)
 }
 
 fn process_spawn(index: u64, out: u64) -> Result<i64, i64> {

@@ -50,7 +50,7 @@ unsafe fn table<'a>(addr: u64) -> &'a mut [u64; 512] {
     unsafe { &mut *(addr as *mut [u64; 512]) }
 }
 
-/// A zeroed frame of the pool. Interrupts are off in the modern profile, so the list does
+/// A zeroed frame of the pool. The modern kernel runs with interrupts off, so the list does
 /// not change under it.
 fn frame() -> Option<u64> {
     let f = FREE.load(Ordering::Relaxed);
@@ -110,8 +110,8 @@ fn code_ranges() -> Result<[(u64, u64); 16], &'static str> {
 
 /// Builds the kernel half and the frame pool, then turns on NX, `syscall`, SMEP, SMAP and
 /// write protection and switches to the kernel's PML4. Runs once, interrupts off, while the
-/// firmware's identity map is active.
-pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
+/// firmware's identity map is active. Returns the top of the identity map.
+pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
     let top = super::top(boot);
     if top > KSTACKS {
         return Err("the mapped space reaches the kernel stacks below 512 GiB");
@@ -146,6 +146,8 @@ pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
                     }
                     *e = pt | P | W;
                 } else {
+                    // No PCD or PWT: the local APIC and HPET pages rely on the firmware's MTRRs
+                    // for uncached accesses; the compatibility tables set PCD and PWT on MMIO.
                     *e = a | P | W | PS | NX;
                 }
             }
@@ -178,7 +180,7 @@ pub fn init(boot: &mut BootInfo) -> Result<(), &'static str> {
         Cr4::write_raw(0x6B0 | umip << 11 | 1 << 20 | 1 << 21);
         Cr0::write_raw(0x8001_0031);
     }
-    Ok(())
+    Ok(top)
 }
 
 /// The kernel's own PML4, which maps no user page.

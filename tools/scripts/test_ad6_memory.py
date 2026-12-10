@@ -62,9 +62,9 @@ def build_kernel():
     return base + secs['.text'], base + secs['.data']
 
 
-def build_fixtures(env):
+def build_fixtures(env, images=IMAGES):
     os.makedirs(OUT, exist_ok=True)
-    for elf, src in IMAGES:
+    for elf, src in images:
         cmd = [RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
@@ -72,15 +72,15 @@ def build_fixtures(env):
         subprocess.run(cmd, check=True, env={**os.environ, **env})
 
 
-def image():
+def image(images=IMAGES):
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
-    for elf, _ in IMAGES:
+    for elf, _ in images:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(''.join(f'/Modern/{elf}\n' for elf, _ in IMAGES))
+        f.write(''.join(f'/Modern/{elf}\n' for elf, _ in images))
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -99,7 +99,8 @@ def judge(log, code, data, fb):
             _, _, _, name, verdict = l.split('\t')
             events[name] = verdict
     bad = [f'test {t}: {events.get(t, "missing")}' for t in TESTS if events.get(t) != 'pass']
-    counts = {m.group(1): m.group(2) for m in
+    # The heap holds the image list and grown tables between the start and the end.
+    counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
               (re.match(r'modern counts (start|end): (.*)', l) for l in lines) if m}
     if 'start' not in counts or counts.get('start') != counts.get('end'):
         bad.append(f'counts differ: {counts}')

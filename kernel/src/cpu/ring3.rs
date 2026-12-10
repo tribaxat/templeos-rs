@@ -13,8 +13,12 @@ use x86_64::structures::gdt::SegmentSelector;
 
 const USER_CS: u64 = 0x23;
 const USER_SS: u64 = 0x1B;
-/// The user's RFLAGS at entry: interrupts off until #39 schedules by the timer, IOPL 0.
-const USER_RFLAGS: u64 = 0x2;
+/// The user's RFLAGS at entry: interrupts on, so the timer preempts it (#39), IOPL 0. The
+/// kernel itself always runs with them off: `syscall` clears IF and so does every gate.
+const USER_RFLAGS: u64 = 0x202;
+/// The local APIC timer's vector (I13), and the spurious vector `apic::init` programs.
+const TIMER: u64 = klib::hc::I_TIMER as u64;
+const SPURIOUS: usize = crate::apic::SPURIOUS_VECTOR as usize;
 /// RFLAGS bits `syscall` clears: IF, TF, DF, NT and AC. A user-set NT left in the kernel
 /// would make the next `iretq` fault.
 const SFMASK: u64 = 0x4_4700;
@@ -54,7 +58,7 @@ static mut GDT: [u64; 7] = [
     0,                     // TSS, set by `init`
     0,
 ];
-static mut IDT: [[u64; 2]; 32] = [[0; 2]; 32];
+static mut IDT: [[u64; 2]; 256] = [[0; 2]; 256];
 #[repr(C, align(4096))]
 struct Stack([u8; 0x4000]);
 static mut DF_STACK: Stack = Stack([0; 0x4000]);
@@ -97,11 +101,13 @@ pub struct SysFrame {
 
 // `syscall`: switch to the process's kernel stack through the per-CPU area, save every user
 // register and the FPU state, call the handler, and return by `sysret` when the saved `rip` is
-// in the lower canonical half, otherwise by `iretq`. Exceptions 0 to 31: one stub each, as
-// `fault_stubs` in `cpu.rs`, entering `swapgs` only from ring 3. `ring3_copy` is the one place
-// the kernel touches user memory, between `stac` and `clac`; a fault there resumes at the
-// fixup. `ring3_switch` swaps kernel stacks; `ring3_enter` starts a process in ring 3 with clean
-// registers.
+// in the lower canonical half, otherwise by `iretq`. Exceptions 0 to 31, the timer at vector 32
+// and every other vector up to 254: one stub each, as `fault_stubs` in `cpu.rs`, with `swapgs` on entry from and return to
+// ring 3; an interrupt gate has cleared IF, TF and NT, and the common path clears AC and DF and
+// saves the user's FPU state before Rust runs. The spurious vector returns at once and touches
+// nothing. `ring3_copy` is the one place the kernel touches user memory, between `stac` and
+// `clac`; a fault there resumes at the fixup. `ring3_switch` swaps kernel stacks; `ring3_enter`
+// starts a process in ring 3 with clean registers.
 global_asm!(
     r#"
 .global ring3_syscall
@@ -156,7 +162,7 @@ ring3_fpu_reset:
 .altmacro
 .macro ring3_stub n
     .balign 16
-    .if ((0x60227D00 >> \n) & 1) == 0
+    .if (\n > 31) || (((0x60227D00 >> \n) & 1) == 0)
     push 0
     .endif
     push \n
@@ -166,10 +172,14 @@ ring3_fpu_reset:
 .global ring3_stubs
 ring3_stubs:
 .set ring3_vector, 0
-.rept 32
+.rept 255
     ring3_stub %ring3_vector
     .set ring3_vector, ring3_vector + 1
 .endr
+
+.global ring3_spurious
+ring3_spurious:
+    iretq
 
 ring3_fault_common:
     clac
@@ -191,7 +201,10 @@ ring3_fault_common:
     pop rax; pop rbx; pop rcx; pop rdx; pop rsi; pop rdi; pop rbp
     pop r8; pop r9; pop r10; pop r11; pop r12; pop r13; pop r14; pop r15
     add rsp, 16
-    iretq
+    test byte ptr [rsp + 8], 3
+    jz 1f
+    swapgs
+1:  iretq
 
 .global ring3_copy
 ring3_copy:
@@ -256,6 +269,7 @@ unsafe extern "sysv64" {
     static ring3_syscall: u8;
     static ring3_syscall_stacked: u8;
     static ring3_stubs: u8;
+    static ring3_spurious: u8;
     static ring3_copy_insn: u8;
     static ring3_copy_fixup: u8;
     static ring3_enter: u8;
@@ -266,14 +280,34 @@ unsafe extern "sysv64" {
 
 /// Single-step traps dropped at the `syscall` entry, before its stack switch.
 pub static ENTRY_TRAPS: AtomicU64 = AtomicU64::new(0);
+/// Interrupts at vectors 33 to 254, which nothing in this profile routes.
+pub static STRAYS: AtomicU64 = AtomicU64::new(0);
 
-/// An exception. One taken in ring 3 ends that process (`proc::user_fault`, never returns);
-/// a page or protection fault on the copy instruction resumes at its fixup. A `syscall` run with
+/// An exception or a timer tick. A tick is acknowledged and, in ring 3, counted against the
+/// process's slice (`proc::tick`). An exception taken in ring 3 ends that process
+/// (`proc::user_fault`, never returns); a page or protection fault on the copy instruction
+/// resumes at its fixup. A `syscall` run with
 /// TF set traps at CPL 0 on the entry's first instructions, still on the user's `rsp` and GS;
 /// #DB has its own stack, and the trap is dropped (`syscall` already cleared TF). Anything
 /// else, and a double fault, NMI or machine check from either ring, is a kernel failure: dump
 /// and halt.
 extern "sysv64" fn fault(r: &mut Regs) {
+    if r.vector == TIMER {
+        crate::apic::eoi();
+        // Only ring 3 runs with interrupts on; a tick there may switch to another process and
+        // return here when this one runs again.
+        if r.cs & 3 == 3 {
+            crate::proc::tick();
+        }
+        return;
+    }
+    if r.vector > TIMER {
+        // Nothing should send another vector; one that comes is counted and acknowledged (an
+        // EOI with nothing in service does nothing), never blamed on the interrupted process.
+        STRAYS.fetch_add(1, Ordering::Relaxed);
+        crate::apic::eoi();
+        return;
+    }
     let entry = &raw const ring3_syscall as u64..&raw const ring3_syscall_stacked as u64;
     if klib::uaccess::entry_trap(r.vector, r.cs, r.rip, entry) {
         ENTRY_TRAPS.fetch_add(1, Ordering::Relaxed);
@@ -390,10 +424,15 @@ pub fn init() {
         GS::set_reg(SegmentSelector(0));
         load_tss(SegmentSelector(0x28));
         let idt = &raw mut IDT;
+        let spurious = &raw const ring3_spurious as u64;
         for (v, e) in (*idt).iter_mut().enumerate() {
-            let h = stubs + 16 * v as u64;
+            let h = match v {
+                SPURIOUS => spurious,
+                _ => stubs + 16 * v as u64,
+            };
             // #DB, NMI, #DF and #MC can arrive with no usable stack (a #DB at the `syscall`
             // entry is still on the user's `rsp`); every one but that #DB halts, so they share.
+            // The timer takes the process's own kernel stack from `RSP0`, never this one.
             let ist = matches!(v, 1 | 2 | 8 | 18) as u64;
             *e = [
                 h & 0xFFFF | 0x08 << 16 | ist << 32 | 0x8E << 40 | (h >> 16 & 0xFFFF) << 48,
@@ -401,7 +440,10 @@ pub fn init() {
             ];
         }
         lidt(&super::table_pointer(idt));
-        Msr::new(0xC000_0081).write(0x0010_0008 << 32); // STAR: sysret base 0x10, syscall 0x08
+        // STAR: syscall base 0x08; sysret base 0x13, so CS 0x23 and SS 0x1B. The RPL 3 in the
+        // base matters on AMD, whose `sysret` does not force it on SS: an SS of 0x18 made the
+        // next `iretq` to ring 3, after a timer tick, fault.
+        Msr::new(0xC000_0081).write(0x0013_0008 << 32);
         Msr::new(0xC000_0082).write(&raw const ring3_syscall as u64); // LSTAR
         Msr::new(0xC000_0084).write(SFMASK);
         Msr::new(0xC000_0101).write(&raw const PERCPU as u64); // GS base, the kernel's

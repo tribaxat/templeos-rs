@@ -86,7 +86,16 @@ pub fn init_secondary(expected_id: u32) -> Result<(), &'static str> {
     }
     write(TPR, 0xFF);
     write(SPURIOUS, 0x100 | SPURIOUS_VECTOR as u32);
-    for reg in [LVT_TIMER, 0x350, 0x360, 0x370] {
+    write(LVT_TIMER, 1 << 16);
+    mask_lvts();
+    write(TIMER_INIT, 0);
+    Ok(())
+}
+
+/// Masks every local interrupt source but the timer: LINT0, LINT1, error, and the performance
+/// counter, thermal and corrected machine-check entries where the APIC has them.
+pub fn mask_lvts() {
+    for reg in [0x350, 0x360, 0x370] {
         write(reg, 1 << 16);
     }
     let max_lvt = read(0x30) >> 16 & 0xFF;
@@ -99,8 +108,6 @@ pub fn init_secondary(expected_id: u32) -> Result<(), &'static str> {
     if max_lvt >= 6 {
         write(0x2F0, 1 << 16); // corrected machine-check interrupt
     }
-    write(TIMER_INIT, 0);
-    Ok(())
 }
 
 /// `MPInt`'s ICR sequence (`MultiProc.HC:140-146`): waits for the previous command to be
