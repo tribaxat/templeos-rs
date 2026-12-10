@@ -136,7 +136,7 @@ Each phase ends with something that can be run and checked. The task-level break
 | 4 | **TempleOS on UEFI** (done) | Compiler inside the kernel; assembler for `asm{}` blocks (Adam's `Gr/GrAsm.HC` and `Gr/GrTextBase.HC` need it at boot); RedSea image loaded from the EFI partition into a RAM disk; `.Z` support; PS/2 input; display path of 5.5; patches of 5.6 | `StartOS.HC` compiles Adam and the original desktop appears in QEMU with no BIOS |
 | 5 | Tools (done) | Unassembler, debugger, line tables, `Cmp` as a compile check (I30) | `Demo/Asm/*` run; every `OSTestSuite` test runs to its end on one core, Titanium aside (I31) |
 | 6 | Multicore (done) | Core start-up from MADT, Seth tasks, job queue | `Demo/MultiCore/*` run |
-| 7 | Modern drivers | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, UEFI installer | Installs to and boots from an NVMe disk with USB input in QEMU |
+| 7 | Modern drivers (done) | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, UEFI installer | Installs to and boots from an NVMe disk with USB input in QEMU |
 | 8 | Real hardware (postponed, D16) | Test on at least three physical machines | Boots, input and disk work, test suite passes |
 | 9 | Modern application foundation | Application SDK/ABI, protected processes, executable loading, durable workspaces | A separately built application runs, faults safely, installs and survives reboot |
 | 10 | Modern desktop and tools | Command shell, streams, UNIX-style utilities, compositor, widgets, terminal, editor, file browser | The desktop supports file editing, command pipelines and application launch |
@@ -145,6 +145,8 @@ Each phase ends with something that can be run and checked. The task-level break
 | 13 | Integrated modern release | Repeatable agent-driven development and modern-profile hardware validation | AD20 and AD21 acceptance evidence exists |
 
 The host workflow extension AD1 to AD4 is complete: recorded runs, bounded guest events, the development recipe and [controlled failure recovery](AD4-Recovery.md) have repeatable acceptance evidence. Phases 9 to 13 have detailed tasks and dependencies in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). QEMU prototypes can proceed before phase 8; installation gates require durable phase 7 storage. Phase 8 validates the compatibility profile, not automatically the modern one. Networking is phase 11 work. Original phase 0 to 8 completion criteria remain unchanged.
+
+Phase 7 closed on 2026-12-10 (#30, [P7-Acceptance.md](P7-Acceptance.md)): on the integrated `main` at `c36e9b6`, under WHPX, a fresh install onto a QEMU NVMe image booted twice from that disk alone with USB input only, and the NVMe, AHCI, xHCI, HID, HD Audio and power tests, the three kernel gates and the suite (163 ran, 7 skipped of 171, Titanium stalled as I31 allows) passed. Every driver admits only QEMU's model in its development build; hardware is phase 8.
 
 Phase 4 is the milestone that proves the approach. It needs no new disk or USB driver, because the RAM disk and QEMU's PS/2 cover both.
 
