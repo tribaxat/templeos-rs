@@ -4,7 +4,8 @@
 //! transaction (I59): after a crash the drive holds the state before the call or after it.
 //! Each call reads what it needs first and writes only once every check has passed.
 use super::{
-    FILES_DIR, Img, copy_in, disk, read_exact, read_file, ring3, spawn, state, supervisor,
+    FILES_DIR, Img, copy_in, copy_out, disk, read_exact, read_file, ring3, spawn, state,
+    supervisor, writable,
 };
 use crate::log;
 use alloc::vec::Vec;
@@ -294,6 +295,69 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         argc: 0,
     };
     spawn(Some(&img), 0, out, flags)
+}
+
+/// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
+/// application its request names, with the request's arguments, current directory and
+/// environment in the child's start block (`klib::sys::launch`). `flags` is 0 or
+/// `SPAWN_STDERR`; `LAUNCH_CHECK` only checks that the application is installed and returns 0.
+/// `E_INVAL` for a malformed request or another flag, then as `app_spawn`.
+pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
+    if !(4..=4 + ARGS_MAX as u64).contains(&len)
+        || !matches!(flags, 0 | SPAWN_STDERR | LAUNCH_CHECK)
+    {
+        return Err(E_INVAL);
+    }
+    // On the heap: the process's kernel stack is small.
+    let mut req = alloc::vec![0u8; len as usize];
+    copy_in(ptr, &mut req)?;
+    let (argc, area, name) = launch(&req)?;
+    app::name(name)?;
+    let (_, elf) = installed(name)?;
+    if flags == LAUNCH_CHECK {
+        return Ok(0);
+    }
+    let img = Img {
+        elf,
+        args: area.to_vec(),
+        argc,
+    };
+    spawn(Some(&img), 0, out, flags)
+}
+
+/// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`
+/// 0) or of the project `name`, each a kind byte (`d` a project, `f` a file), the name and a
+/// NUL, written to `buf`; returns their length. Only names the service admits are listed.
+/// `E_NOENT` without the project, `E_LIMIT` when they pass `cap` (nothing is written).
+pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
+    let dir = match len {
+        0 => FILES_DIR.to_vec(),
+        _ => [FILES_DIR, &name_in(ptr, len)?, b"/"].concat(),
+    };
+    // SAFETY: `disk`'s context.
+    let entries = disk(|cx| unsafe {
+        let mut out = Vec::new();
+        if !dsk::is_dir(cx, &dir[..dir.len() - 1])? {
+            // The service's directory appears with its first file; a project must exist.
+            return Ok(if len == 0 { Ok(out) } else { Err(E_NOENT) });
+        }
+        for (dirs, kind) in [(true, b'd'), (false, b'f')] {
+            for n in list(cx, &dir, dirs)? {
+                if app::name(&n).is_ok() {
+                    out.push(kind);
+                    out.extend_from_slice(&n);
+                    out.push(0);
+                }
+                if out.len() as u64 > cap {
+                    return Ok(Err(E_LIMIT)); // nothing more is kept than `cap` allows
+                }
+            }
+        }
+        Ok(Ok(out))
+    })??;
+    writable(state(), buf, entries.len() as u64)?;
+    copy_out(buf, &entries)?;
+    Ok(entries.len() as i64)
 }
 
 /// `app_remove(name, len)`, the supervisor only: removes the installed application `name`,

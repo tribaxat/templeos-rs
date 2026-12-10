@@ -30,6 +30,10 @@ pub const RESTORE: u64 = 18;
 pub const APP_INSTALL: u64 = 19;
 pub const APP_SPAWN: u64 = 20;
 pub const APP_REMOVE: u64 = 21;
+/// The shell's calls of AD9 (#44, docs/AD9-Shell-Contract.md), appended to version 1.
+pub const APP_LAUNCH: u64 = 22;
+pub const DIR_LIST: u64 = 23;
+pub const HANDLE_WAIT: u64 = 24;
 /// The window service of AD11 (#49, docs/AD11-Windows.md), appended to version 1.
 pub const WINDOW_CREATE: u64 = 25;
 pub const WINDOW_DRAW: u64 = 26;
@@ -37,6 +41,11 @@ pub const WINDOW_EVENT: u64 = 27;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
+/// `app_launch`'s flags: `SPAWN_STDERR`, and this one, which only checks that the
+/// application is installed and starts nothing.
+pub const LAUNCH_CHECK: u64 = 2;
+/// Handles one `handle_wait` watches at most.
+pub const WAIT_MAX: usize = 8;
 /// `file_open` modes: read a file that exists, or write a new content that replaces it at close.
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
@@ -135,9 +144,47 @@ impl StartBlock {
     }
 }
 
+/// An `app_launch` request: `argc: u32`, then the area `with_args` puts in the start block,
+/// which holds the `argc` arguments, the current directory and then the environment
+/// (`NAME=value` each), every entry ending in NUL. Returns `argc`, the area and the first
+/// argument, the application's name; `E_INVAL` for anything else.
+pub fn launch(req: &[u8]) -> Result<(u32, &[u8], &[u8]), i64> {
+    let (Some(n), Some(area)) = (req.get(..4), req.get(4..)) else {
+        return Err(E_INVAL);
+    };
+    let argc = u32::from_le_bytes([n[0], n[1], n[2], n[3]]);
+    let entries = area.iter().filter(|&&c| c == 0).count();
+    if argc == 0 || area.len() > ARGS_MAX || area.last() != Some(&0) || entries <= argc as usize {
+        return Err(E_INVAL);
+    }
+    let name = area.split(|&c| c == 0).next().unwrap_or_default();
+    Ok((argc, area, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_requests() {
+        let req = |argc: u32, area: &[u8]| [&argc.to_le_bytes()[..], area].concat();
+        let ok = req(2, b"cat\0-n\0/w\0X=1\0");
+        assert_eq!(launch(&ok), Ok((2, &ok[4..], &b"cat"[..])));
+        let ok = req(1, b"cat\0/\0");
+        assert_eq!(launch(&ok).map(|r| r.2), Ok(&b"cat"[..]));
+        for bad in [
+            req(0, b"/\0"),
+            req(1, b"cat\0"),    // no directory
+            req(2, b"cat\0/\0"), // too few entries
+            req(1, b"cat\0/"),   // no final NUL
+            req(1, b""),
+            b"\x01\0\0".to_vec(),
+            req(1, &[0; ARGS_MAX + 1]),
+        ] {
+            assert_eq!(launch(&bad), Err(E_INVAL), "{bad:?}");
+        }
+        assert!(launch(&req(1, &[0; ARGS_MAX])).is_ok());
+    }
 
     /// Version 1 of the interface, as docs/AD6-Process-Contract.md numbers it.
     #[test]
@@ -179,6 +226,10 @@ mod tests {
             (1, 2, 1, 65536)
         );
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
+        assert_eq!(
+            (APP_LAUNCH, DIR_LIST, HANDLE_WAIT, LAUNCH_CHECK, WAIT_MAX),
+            (22, 23, 24, 2, 8)
+        );
     }
 
     #[test]

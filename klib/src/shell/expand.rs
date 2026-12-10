@@ -9,7 +9,9 @@ use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 pub type Vars = BTreeMap<Vec<u8>, Vec<u8>>;
 
 /// The entries of the directory at an absolute, normalized path, each a name and whether it
-/// is a directory, without `.` and `..`; `None` when the path names no directory.
+/// is a directory, without `.` and `..`; `None` when the path names no directory. `glob`
+/// counts every listing against `DIR_READS` as it returns, so the caller bounds one listing
+/// (the shell application by its 64 KiB `dir_list` buffer, the kernel by the directory).
 pub type List<'a> = &'a mut dyn FnMut(&[u8]) -> Option<Entries>;
 /// Directory entries: each name, and whether it is a directory.
 pub type Entries = Vec<(Vec<u8>, bool)>;
@@ -46,8 +48,8 @@ pub struct Cmd {
 /// character (it came unquoted from the line).
 type Text = Vec<(u8, bool)>;
 
-/// Expands every stage, in order; the first error stops it. `status` is `$?`, `cwd` the
-/// shell's absolute current directory.
+/// Expands every stage, in order; the first error stops it, naming its stage. `status` is
+/// `$?`, `cwd` the shell's absolute current directory.
 pub fn expand(
     stages: &[Stage],
     vars: &Vars,
@@ -56,31 +58,49 @@ pub fn expand(
     list: List,
 ) -> Result<Vec<Cmd>, Error> {
     let mut cmds = Vec::new();
-    for st in stages {
-        let mut env = vars.clone();
+    for (k, st) in stages.iter().enumerate() {
+        let x = Expander { vars, status, cwd };
+        let cmd = x.stage(st, stages.len(), list).map_err(|mut e| {
+            e.stage = k + 1;
+            e
+        })?;
+        cmds.push(cmd);
+    }
+    Ok(cmds)
+}
+
+struct Expander<'a> {
+    vars: &'a Vars,
+    status: u8,
+    cwd: &'a [u8],
+}
+
+impl Expander<'_> {
+    fn stage(&self, st: &Stage, n: usize, list: List) -> Result<Cmd, Error> {
+        let mut env = self.vars.clone();
         for a in &st.assigns {
-            let value = plain(&subst(&a.value, &env, status, a.start)?);
-            if a.name.len() > NAME_MAX || value.len() > VALUE_MAX {
-                return Err(Error::new(ErrorKind::VarLimit, a.start));
+            let limit = Error::new(ErrorKind::VarLimit, a.start).naming(&a.name);
+            if a.name.len() > NAME_MAX {
+                return Err(limit);
             }
-            env.insert(a.name.clone(), value);
+            let value = subst(&a.value, &env, self.status, a.start, VALUE_MAX).map_err(|e| {
+                if e.kind == ErrorKind::Unset {
+                    e
+                } else {
+                    limit.clone()
+                }
+            })?;
+            env.insert(a.name.clone(), plain(&value));
         }
-        if env.len() > VARS_MAX
-            || env
-                .iter()
-                .map(|(n, v)| n.len() + v.len() + 2)
-                .sum::<usize>()
-                > ENV_BYTES
-        {
-            return Err(Error::new(
-                ErrorKind::VarLimit,
-                st.assigns.first().map_or(0, |a| a.start),
-            ));
+        let env_bytes: usize = env.iter().map(|(n, v)| n.len() + v.len() + 2).sum();
+        if env.len() > VARS_MAX || env_bytes > ENV_BYTES {
+            let at = st.assigns.first().map_or(0, |a| a.start);
+            return Err(Error::new(ErrorKind::VarLimit, at));
         }
         let at = st.words.first().map_or(0, |w| w.start);
         let mut args = Vec::new();
         for w in &st.words {
-            args.extend(word(w, vars, status, cwd, list)?);
+            args.extend(self.word(w, list)?);
             // Each word adds at most 1024 arguments: stop at the first that passes a limit.
             check_args(&args, at)?;
         }
@@ -89,30 +109,52 @@ pub fn expand(
             let target = match &r.target {
                 None => Vec::new(),
                 Some(w) => {
-                    let mut got = word(w, vars, status, cwd, list)?;
+                    let mut got = self.word(w, list)?;
+                    let shown = &source(w)[..];
                     match (got.len(), got.first().map(Vec::len)) {
-                        (1, Some(0)) => return Err(Error::new(ErrorKind::EmptyTarget, r.at)),
+                        (1, Some(0)) => {
+                            return Err(Error::new(ErrorKind::EmptyTarget, r.at).naming(shown));
+                        }
                         (1, _) => got.remove(0),
-                        _ => return Err(Error::new(ErrorKind::Ambiguous, r.at)),
+                        _ => return Err(Error::new(ErrorKind::Ambiguous, r.at).naming(shown)),
                     }
                 }
             };
             redirs.push((r.op, target));
         }
-        if args
-            .first()
-            .is_some_and(|a| BUILTINS.contains(&a.as_slice()))
-        {
-            if stages.len() > 1 {
-                return Err(Error::new(ErrorKind::BuiltinInPipeline, at));
+        if let Some(a) = args.first().filter(|a| BUILTINS.contains(&a.as_slice())) {
+            if n > 1 {
+                return Err(Error::new(ErrorKind::BuiltinInPipeline, at).naming(a));
             }
             if !st.assigns.is_empty() {
-                return Err(Error::new(ErrorKind::AssignBuiltin, at));
+                return Err(Error::new(ErrorKind::AssignBuiltin, at).naming(a));
             }
         }
-        cmds.push(Cmd { env, args, redirs });
+        Ok(Cmd { env, args, redirs })
     }
-    Ok(cmds)
+
+    /// One word: a pattern gives its sorted matches, anything else exactly one argument.
+    fn word(&self, w: &Word, list: List) -> Result<Vec<Vec<u8>>, Error> {
+        let text = subst(&w.parts, self.vars, self.status, w.start, ARG_MAX)?;
+        if !text.iter().any(|&(c, g)| g && (c == b'*' || c == b'?')) {
+            return Ok(vec![plain(&text)]);
+        }
+        glob(&text, self.cwd, list).map_err(|kind| Error::new(kind, w.start).naming(&plain(&text)))
+    }
+}
+
+/// The source text of a word with its quotes removed and variables as `$NAME`, for a
+/// diagnostic.
+fn source(w: &Word) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in &w.parts {
+        match p {
+            Part::Lit { bytes, .. } => out.extend_from_slice(bytes),
+            Part::Var(n) => out.extend_from_slice(&[b"$", &n[..]].concat()),
+            Part::Status => out.extend_from_slice(b"$?"),
+        }
+    }
+    out
 }
 
 fn check_args(args: &[Vec<u8>], at: usize) -> Result<(), Error> {
@@ -128,26 +170,25 @@ fn check_args(args: &[Vec<u8>], at: usize) -> Result<(), Error> {
     Err(Error::new(kind, at))
 }
 
-/// One word: a pattern gives its sorted matches, anything else exactly one argument.
-fn word(w: &Word, vars: &Vars, status: u8, cwd: &[u8], list: List) -> Result<Vec<Vec<u8>>, Error> {
-    let text = subst(&w.parts, vars, status, w.start)?;
-    if !text.iter().any(|&(c, g)| g && (c == b'*' || c == b'?')) {
-        return Ok(vec![plain(&text)]);
-    }
-    glob(&text, cwd, list).map_err(|kind| Error::new(kind, w.start))
-}
-
-fn subst(parts: &[Part], vars: &Vars, status: u8, at: usize) -> Result<Text, Error> {
+/// Substitutes the variables and `$?` of `parts`; `ArgTooLong` before the result would pass
+/// `cap` bytes, so a long value repeated is never built.
+fn subst(parts: &[Part], vars: &Vars, status: u8, at: usize, cap: usize) -> Result<Text, Error> {
     let mut out = Text::new();
+    let num = format!("{status}");
     for p in parts {
-        match p {
-            Part::Lit { bytes, quoted } => out.extend(bytes.iter().map(|&c| (c, !quoted))),
-            Part::Var(name) => {
-                let v = vars.get(name).ok_or(Error::new(ErrorKind::Unset, at))?;
-                out.extend(v.iter().map(|&c| (c, false)));
-            }
-            Part::Status => out.extend(format!("{status}").bytes().map(|c| (c, false))),
+        let (bytes, glob): (&[u8], bool) = match p {
+            Part::Lit { bytes, quoted } => (bytes, !quoted),
+            Part::Var(name) => (
+                vars.get(name)
+                    .ok_or_else(|| Error::new(ErrorKind::Unset, at).naming(name))?,
+                false,
+            ),
+            Part::Status => (num.as_bytes(), false),
+        };
+        if out.len() + bytes.len() > cap {
+            return Err(Error::new(ErrorKind::ArgTooLong, at));
         }
+        out.extend(bytes.iter().map(|&c| (c, glob)));
     }
     Ok(out)
 }
@@ -215,6 +256,9 @@ fn glob(pat: &[(u8, bool)], cwd: &[u8], list: List) -> Result<Vec<Vec<u8>>, Erro
                 if globbed && !matches!(&lit[..], b"" | b"." | b"..") {
                     let entries = list(&real).unwrap_or_default();
                     reads += entries.len();
+                    if reads > DIR_READS {
+                        return Err(ErrorKind::DirLimit);
+                    }
                     if !entries.iter().any(|(n, d)| *n == lit && (*d || !more)) {
                         continue;
                     }
@@ -246,9 +290,6 @@ fn glob(pat: &[(u8, bool)], cwd: &[u8], list: List) -> Result<Vec<Vec<u8>>, Erro
                 push(&mut r, &name);
                 next.push((s, r));
             }
-        }
-        if reads > DIR_READS {
-            return Err(ErrorKind::DirLimit);
         }
         globbed |= meta;
         cands = next;
@@ -554,5 +595,98 @@ mod tests {
         assert_eq!(glob(&pat, b"/", &mut big(1024)).unwrap().len(), 1024);
         assert_eq!(glob(&pat, b"/", &mut big(1025)), Err(TooManyMatches));
         assert_eq!(glob(&pat, b"/", &mut big(16385)), Err(DirLimit));
+    }
+
+    /// Expands `line` with only the variables `v`, in `/w` of the fixture.
+    fn with(v: &[(&str, String)], line: &str) -> Result<Vec<Cmd>, Error> {
+        let vars: Vars = v
+            .iter()
+            .map(|(n, x)| (n.as_bytes().to_vec(), x.clone().into_bytes()))
+            .collect();
+        expand(&parse(line.as_bytes())?, &vars, 0, b"/w", &mut fixture)
+    }
+
+    #[test]
+    fn exact_limits() {
+        let n64 = "N".repeat(NAME_MAX);
+        assert!(with(&[], &alloc::format!("{n64}=1 p")).is_ok());
+        let e = with(&[], &alloc::format!("{n64}N=1 p")).unwrap_err();
+        assert_eq!((e.kind, e.detail.len()), (VarLimit, NAME_MAX + 1));
+        // Seven variables of 4,099 bytes and one of 4,075 fill the 32 KiB exactly.
+        let full: Vec<(&str, String)> = ["A", "B", "C", "D", "E", "F", "G"]
+            .into_iter()
+            .map(|n| (n, "v".repeat(VALUE_MAX)))
+            .chain([("H", "v".repeat(4072))])
+            .collect();
+        assert!(with(&full, "p").is_ok());
+        assert_eq!(with(&full, "I= p").unwrap_err().kind, VarLimit);
+        // `p`, 15 arguments of 4,096 bytes and one of 4,078: 65,536 bytes with terminators.
+        let v = [("M", "y".repeat(ARG_MAX)), ("N", "z".repeat(4078))];
+        let line = alloc::format!("p{} $N", " $M".repeat(15));
+        assert!(with(&v, &line).is_ok());
+        let over = [("M", "y".repeat(ARG_MAX)), ("N", "z".repeat(4079))];
+        assert_eq!(with(&over, &line).unwrap_err().kind, ArgBytes);
+        // A long value repeated stops at the first byte past 4,096, not after the whole word.
+        let line = alloc::format!("p {}", "$M".repeat(2000));
+        assert_eq!(with(&v, &line).unwrap_err().kind, ArgTooLong);
+    }
+
+    #[test]
+    fn diagnostics_name_what_failed() {
+        let e = run_err("p $NOPE");
+        assert_eq!((e.kind, &e.detail[..], e.stage), (Unset, &b"NOPE"[..], 1));
+        let e = run_err("p | p *.md");
+        assert_eq!(
+            (e.kind, &e.detail[..], e.stage),
+            (Unmatched, &b"*.md"[..], 2)
+        );
+        let e = run_err("p >*.txt");
+        assert_eq!((e.kind, &e.detail[..]), (Ambiguous, &b"*.txt"[..]));
+        let e = run_err("p >$E");
+        assert_eq!((e.kind, &e.detail[..]), (EmptyTarget, &b"$E"[..]));
+        assert_eq!(run_err("cd /w | p").detail, b"cd");
+        assert_eq!(Unset.message(), "unset variable");
+        assert_eq!(
+            DirLimit.message(),
+            "pattern reads more than 16384 directory entries"
+        );
+    }
+
+    fn run_err(line: &str) -> Error {
+        let st = parse(line.as_bytes()).unwrap();
+        expand(&st, &vars(), 0, b"/w", &mut fixture).unwrap_err()
+    }
+
+    #[test]
+    fn reads_stop_at_the_bound() {
+        // `/*/x`: 20 directories of 1,000 entries each; the literal `x` reads each one.
+        let mut read = 0;
+        let mut many = |p: &[u8]| {
+            let n = if p == b"/" { 20 } else { 1000 };
+            read += n;
+            Some(
+                (0..n)
+                    .map(|i| (alloc::format!("d{i}").into_bytes(), true))
+                    .collect(),
+            )
+        };
+        let pat: Vec<(u8, bool)> = b"/*/x".iter().map(|&c| (c, c == b'*')).collect();
+        assert_eq!(glob(&pat, b"/", &mut many), Err(DirLimit));
+        assert!(read <= DIR_READS + 1000, "{read} entries read");
+    }
+
+    #[test]
+    fn pathological_pattern() {
+        let p: Vec<(u8, bool)> = "a*"
+            .repeat(30)
+            .bytes()
+            .chain(*b"b")
+            .map(|c| (c, true))
+            .collect();
+        assert!(!matches(&p, "a".repeat(4000).as_bytes()));
+        assert!(matches(
+            &p,
+            alloc::format!("{}b", "a".repeat(4000)).as_bytes()
+        ));
     }
 }

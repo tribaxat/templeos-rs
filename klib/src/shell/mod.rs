@@ -135,20 +135,35 @@ impl ErrorKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A shell error: its kind, the byte of the line it is found at, and for the diagnostic what
+/// it names (a variable, a pattern, a target) and the stage, from 1, of an expansion error.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
     pub at: usize,
+    pub detail: Vec<u8>,
+    pub stage: usize,
 }
 
 impl Error {
     pub fn new(kind: ErrorKind, at: usize) -> Self {
-        Self { kind, at }
+        Self {
+            kind,
+            at,
+            detail: Vec::new(),
+            stage: 0,
+        }
+    }
+
+    /// The error naming `what`.
+    pub fn naming(mut self, what: &[u8]) -> Self {
+        self.detail = what.to_vec();
+        self
     }
 }
 
 fn err<T>(kind: ErrorKind, at: usize) -> Result<T, Error> {
-    Err(Error { kind, at })
+    Err(Error::new(kind, at))
 }
 
 enum Tok {
@@ -225,7 +240,7 @@ fn stage(toks: Vec<Tok>, k: usize, n: usize, end: usize) -> Result<Stage, Error>
     let mut it = toks.into_iter();
     while let Some(t) = it.next() {
         match t {
-            Tok::Pipe(_) => unreachable!(),
+            Tok::Pipe(_) => unreachable!(), // `parse` split the stages at every pipe
             Tok::Redir(op, at) => {
                 let target = match op {
                     Op::ErrToOut => None,
@@ -875,10 +890,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse(line.as_bytes()),
-                Err(Error {
-                    kind: EmptyStage,
-                    at
-                }),
+                Err(Error::new(EmptyStage, at)),
                 "{line}"
             );
         }

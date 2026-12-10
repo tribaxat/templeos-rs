@@ -1,6 +1,6 @@
-# AD9 shell contract (preparation)
+# AD9 shell contract
 
-This document proposes the grammar and the observable behaviour of the modern profile's command shell, task AD9 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (issue #44). Phases 2 to 5 below (tokenize, classify, expand, check limits) are implemented in `klib::shell` (`klib/src/shell/mod.rs`, `klib/src/shell/expand.rs`) and tested on the host by `cargo test -p klib --lib shell` against the test vectors that need no running command; resolution, redirection, launching, pipelines and cancellation are not implemented yet. The shell's implementation language is not chosen here; it follows the application stack that AD5 selects. No process, stream or storage interface (system call, handle layout, binary format) is selected by this document: section "Required services" states what the shell needs from AD7 (issue #41) and AD8 (issue #43) in terms of behaviour only.
+This document defines the grammar and the observable behaviour of the modern profile's command shell, task AD9 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (issue #44). It is implemented with bounded sequential pipelines: phases 2 to 5 below (tokenize, classify, expand, check limits) in `klib::shell` (`klib/src/shell/mod.rs`, `klib/src/shell/expand.rs`), tested on the host by `cargo test -p klib --lib shell` against the test vectors that need no running command; phases 6 to 9 in the shell application `tools/apps/shell.rs`, a Rust application on the SDK (D15), with calls 22 to 24 of the protected runtime; and the whole tested in a QEMU boot by `py -I tools/scripts/test_ad9_shell.py`. Section "Version 1" lists where the implementation narrows this contract, and decision I66 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. Streaming pipes with backpressure are issue #45.
 
 ## Source requirements
 
@@ -457,7 +457,7 @@ Fixture: the current directory `/w` holds the files `a.txt`, `b.txt`, `.hidden.t
 
 ## Required services
 
-The shell needs the following from AD7 (issue #41, process streams and files) and AD8 (issue #43, persistence and installs). They are stated as behaviour; the interfaces are for those tasks to define. Neither issue has merged an accepted contract as of this document, so none of these is satisfied yet.
+The shell needs the following from AD7 (issue #41, process streams and files) and AD8 (issue #43, persistence and installs). They are stated as behaviour; the interfaces are for those tasks to define. Section "Version 1" says how the implementation meets each of them with the calls of AD6 to AD8 and calls 22 to 24.
 
 From #41:
 
@@ -485,6 +485,27 @@ From #43:
 - The proposed limits, the 500-millisecond grace period and the 2-second cancellation bound are to be confirmed or changed with measurements once the services exist.
 - The terminal's interrupt key in the modern profile is chosen with AD12; `<CTRL-ALT-C>` remains the compatibility profile's key.
 
-## Dependency checkpoint and stop boundary
+## Version 1
 
-This preparation ends with this document. Implementation of the parser and expander may start once AD5 has selected the application language, as a host-testable component whose tests are the vectors above. Launching commands, streams, redirection and cancellation wait until the accepted contracts of #41 and #43 are merged into `main`; at that point the "Required services" lists are checked against them, any mismatch is resolved in this document first, and only then is runtime code written. AD9 is not complete, and its plan item stays unticked, until the vectors pass and the reference pipeline runs in the guest with the AD10 commands.
+The implementation of #44 (decision I66) meets the contract with the services of AD6 to AD8, narrowed as follows.
+
+| Subject | Version 1 |
+|---|---|
+| Commands | A name resolves to an installed application of AD8 (`C:/Modern/Apps/<name>/`), checked in phase 6 with `app_launch`'s `LAUNCH_CHECK` flag; a missing one is 127. `PATH` is an ordinary variable and is not searched, and a name containing `/` is not found (127): the file service holds no executables. Other refusals (a manifest that no longer matches its image) show at launch |
+| Paths | The current directory and every path map onto the file service of AD7 and AD8: `/` is its directory `C:/Modern/Files/`, `/<project>` a project and `/<project>/<name>` a file; a deeper path names nothing. Names follow AD7's rule, 1 to 37 bytes of `A-Z a-z 0-9 _ . -` without a leading dot, so drive C holds no hidden name: the hidden-name rules run on the host only |
+| Globs | Directory reads use call 23, `dir_list`, which lists the file service's directory or a project, kind and name, only names the service admits. A path that maps to no directory matches nothing |
+| Launch | Call 22, `app_launch`, starts the application named by the first argument with the arguments, the current directory and the environment in the child's start block (AD6), so together they must fit its 4,040 bytes: a line past that is status 2 before anything runs. Any process may call it; the 32-process and 16 MiB bounds apply. A refusal for memory or handles is 126, as is one by the loader; a launch that finds no application is 127 |
+| Streams | The shell relays every stream. A stage's standard input, output and error are its channels to the shell (AD7, `SPAWN_STDERR`); the shell sends it the file's or the previous stage's bytes, and writes its output and error messages to its own streams (the terminal), a redirection's file or the pipe buffer. A file opened by `>` or `2>` is written when the command line ends, as one replacement (AD7), at most 64 KiB; more output is dropped with a `shell: ` diagnostic. `>>` reads the file first and writes it back before the new output, since the service has no append. `<` reads the whole file, at most 64 KiB |
+| Terminal | The shell's standard input carries one command line per message, without or with one final newline. Before reading each line it writes the prompt `$ ` to standard output as one message. While a stage reads the terminal, every message is that stage's input; a message of the single byte 4 ends that input, and the single byte 3 cancels the command line in any stage. Messages that arrive while a stage reads a file or a pipe wait as the next command lines. The shell exits with `$?` when its standard input ends |
+| Waiting | Call 24, `handle_wait`, blocks until one of up to 8 handles is ready: the stage's output and error, its process, the shell's input and, while bytes wait to be sent, the stage's input. Nothing polls |
+| Cancellation | `process_cancel` (AD6) ends the stage at once, so the grace period of "Cancellation" is not used; the status is 130 and no further stage starts. A request is read while a stage runs; one sent during phases 1 to 7 cancels the first stage as it starts |
+| Built-ins | `cd` checks the target with `dir_list`; `unset` as specified |
+| Not implemented | Streaming pipes (#45), the same-file check, a `PATH` search, and the reference pipeline, whose commands are AD10's |
+
+Call 22 is `app_launch(req, len, out, flags)`: `req` holds `argc` as a `u32`, then the arguments, the current directory and the `NAME=value` environment entries, each ending in NUL (`klib::sys::launch` checks it; `E_INVAL` otherwise); `out` and `flags` are those of `app_spawn` (AD8), and `LAUNCH_CHECK` (2) only checks that the application is installed. The start block's argument area holds the same bytes after the `argc` arguments, which a process started otherwise lacks; the SDK reads them with `cwd()` and `env()`. Call 23 is `dir_list(name, len, buf, cap)`: the entries of the file service's directory (`len` 0) or of a project, each a kind byte (`d` or `f`), the name and a NUL; `E_NOENT` without the project, `E_LIMIT` when they pass `cap`. Call 24 is `handle_wait(ptr, n)`: `n` handles from 1 to 8 at `ptr`, the index of the first ready one; a channel's receive end is ready with a message or without a sender, a send end with room or without a receiver, a process when it has ended. The rows of the syscall table in [AD6-Process-Contract.md](AD6-Process-Contract.md) carry them.
+
+### Evidence
+
+`test_ad9_shell.py` installs a fixture command image under the names `args`, `warn`, `env`, `cat`, `status`, `spin` and `fault`, and an image too large to start as `big`; makes the project `w` with `a.txt` and `b.txt`; and types 51 lines into the shell, a line per prompt, comparing everything the shell writes with its expectations. The lines cover words, quotes and escapes; variables, `$?`, assignments before a command and alone, and `unset`; `cd`; globs with `*`, `?`, quoted and escaped stars, `*/`, `..`, absolute patterns and an unmatched pattern; reserved syntax; `<`, `>`, `>>`, `2>`, `>f 2>&1` and `2>&1 >f`; a missing input file; a three-stage pipeline and standard error into a pipe; exit values 7 and 300; a fault (131); a command not found in stage 2 (127, the first stage not started); a launch refused for lack of memory (126); a built-in in a pipeline; terminal input ended with byte 4; a spinning command cancelled with byte 3 (130); blank lines. The kernel's counts are equal at the start and the end of the boot, with no file, handle, channel or queued byte left.
+
+The compatibility profile keeps the HolyC REPL: nothing of this runs there, and `test_kernel.py` boots it unchanged.

@@ -69,7 +69,7 @@ Nothing more is claimed: a sequence of calls, such as writing a manifest and the
 | `discarded` | normal | `ad8.recover`: version 2 still runs and version 3 installs (so 3 was not), then `ad8.remove`: remove, `E_NOENT` on spawning or removing again, `E_INVAL` for a bad name, the project untouched | test events pass; equal counts |
 | host | | `check_install.py` reads the disk | journal header clear; `Modern/Files` holds the project's last files, `Modern/History/Hello/1` to `3` the checkpoints, `Modern/Apps/Hello` is gone |
 
-AD6's S3 (`test_ad6_memory.py`) calls 16 to 21 from a process that is not the supervisor with arguments on unmapped memory: `E_INVAL` for the three overlong names, `E_RIGHTS` for the three supervisor calls, and `E_NOSYS` for 22. `cargo test -p klib --lib app` tests the path and manifest rules, every cut of a manifest included.
+AD6's S3 (`test_ad6_memory.py`) calls 16 to 21 from a process that is not the supervisor with arguments on unmapped memory: `E_INVAL` for the three overlong names, `E_RIGHTS` for the three supervisor calls, and `E_NOSYS` for 28 (AD9 assigns 22 to 24, AD11 25 to 27). `cargo test -p klib --lib app` tests the path and manifest rules, every cut of a manifest included.
 
 The runs of the gate are listed in the pull request.
 

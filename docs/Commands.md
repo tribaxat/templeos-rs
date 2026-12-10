@@ -108,6 +108,13 @@ py -I tools/scripts/test_ad7_services.py
 # journal's commit point (KERNEL_JOURNAL_FAULT=commit and data kernels), removal, and a host read of the disk
 # (about 5 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad8_install.py
+# AD9 command shell (#44, docs/AD9-Shell-Contract.md): installs onto target/ad9shell/disk.img, then one
+# modern-profile boot where a session installs fixture commands and types 51 lines into tools/apps/shell.rs:
+# quoting, variables, globs, redirection, pipelines, exit statuses, launch failures, terminal input and
+# cancellation, compared line by line, with equal counts (about 2 minutes). Exit 2 means not run.
+# TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The parser and expander alone:
+# cargo test -p klib --lib shell
+py -I tools/scripts/test_ad9_shell.py
 # AD11 windows, focus and input (#49, docs/AD11-Windows.md): two modern-profile boots, at 1280x800 and
 # 1920x1080, in which a culprit makes malformed window calls and faults, and the host types keys and moves and
 # clicks the PS/2 mouse through the QEMU monitor; each boot ends at its 90 s timeout with a screen dump whose
