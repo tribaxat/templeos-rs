@@ -100,6 +100,8 @@ Done when application development works without a build host and an intentionall
 
 Before the relevant task begins, record its choice and evidence in section 10 of the main plan: application language and executable ABI (AD5, D15), modern scheduling and protection model (AD6, I54), filesystem durability (AD8), font/toolkit stack (AD11), network/TLS components (AD13), provider and credential handling (AD14), and the native toolchain bootstrap route (AD17). Evaluate current official documentation and minimal prototypes at that point. Existing dependency approval rules remain in force.
 
+A breakdown of AD15, AD17 to AD20 and the limits they share is in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md). The user chose AD17's bootstrap route (D19: a wasm-hosted `rustc` probed first) and AD19's disk layout (D20) from it on 2026-12-10; its steps are proposals until dispatched.
+
 Do not postpone all work for these decisions. The immediate next work is AD1 to AD4, followed by the AD5 application proof of concept. Existing phase 5 completion work continues independently. No time or line-count estimate for the original compatibility port covers this additional scope.
 
 ## Verification and maintenance
