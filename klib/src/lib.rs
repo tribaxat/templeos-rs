@@ -45,6 +45,7 @@ pub mod sys;
 pub mod uaccess;
 pub mod usb;
 pub mod virtio_net;
+pub mod win;
 
 const PAD_ZERO: u32 = 0x001;
 const LEFT_JUSTIFY: u32 = 0x002;

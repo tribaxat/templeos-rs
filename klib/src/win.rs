@@ -1,0 +1,981 @@
+//! The modern profile's window service without the hardware (AD11, docs/AD11-Windows.md): the
+//! windows with their content, stacking order and focus, the keyboard and pointer rules that
+//! switch, move and resize them, each window's bounded event queue, and the composition of the
+//! damaged area onto a `display::Surface`. Geometry is in logical pixels; the screen shows each
+//! one as `scale` by `scale` pixels (`display::ui_scale`). The kernel owns the devices, the
+//! handles and the processes; a window here is a slot index and an owner id.
+use crate::display::{self, Area, Surface};
+use crate::hc::SCF_SHIFT;
+use crate::kbd::scan_code2char;
+use crate::sys::{E_INVAL, E_LIMIT};
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+
+/// Windows on the desk, all owners together.
+pub const MAX_WINDOWS: usize = 16;
+/// Windows one owner may have.
+pub const PER_OWNER: usize = 4;
+/// The largest content width or height, in logical pixels.
+pub const MAX_SIDE: usize = 2048;
+/// Content pixels of all windows together: 16 MiB of `u32`.
+pub const MAX_PIXELS: usize = 4 << 20;
+/// The smallest content a resize leaves.
+pub const MIN_W: usize = 16;
+pub const MIN_H: usize = 8;
+/// Events a window queues before new ones are dropped and counted.
+pub const QUEUE: usize = 64;
+/// The frame: a border on the left, right and bottom, and a title bar on top.
+pub const BORDER: i64 = 3;
+pub const TITLE: i64 = 12;
+/// Logical pixels a keyboard move or resize takes.
+pub const STEP: i64 = 8;
+/// The pointer's square.
+const POINTER: i64 = 6;
+/// Bytes of an event record (`Event::record`).
+pub const EVENT_SIZE: usize = 16;
+
+/// Modifier bits of a key event.
+pub const SHIFT: u32 = 1;
+pub const CTRL: u32 = 2;
+pub const ALT: u32 = 4;
+/// Key codes beyond ASCII.
+pub const K_UP: u32 = 0x100;
+pub const K_DOWN: u32 = 0x101;
+pub const K_LEFT: u32 = 0x102;
+pub const K_RIGHT: u32 = 0x103;
+
+const FRAME: u32 = 0x50_5050;
+const IDLE_BAR: u32 = 0x40_4850;
+
+/// What a window's owner reads from its queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A key pressed while the window had the focus: ASCII or a `K_` code, and the modifiers.
+    Key {
+        code: u32,
+        mods: u32,
+    },
+    /// The pointer over the content, or anywhere while a press that began in it is held, in
+    /// content coordinates, with the buttons held (bit 0 left, 1 right, 2 middle).
+    Pointer {
+        x: i32,
+        y: i32,
+        buttons: u32,
+    },
+    Focus(bool),
+    /// The user resized the window; the content is kept from the top left, the rest is black.
+    Resize {
+        w: u32,
+        h: u32,
+    },
+}
+
+impl Event {
+    /// The record the kernel copies out: four little-endian `u32`, the kind (1 key, 2 pointer,
+    /// 3 focus, 4 resize) and its fields in the order above.
+    pub fn record(self) -> [u8; EVENT_SIZE] {
+        let f = match self {
+            Event::Key { code, mods } => [1, code, mods, 0],
+            Event::Pointer { x, y, buttons } => [2, x as u32, y as u32, buttons],
+            Event::Focus(on) => [3, on as u32, 0, 0],
+            Event::Resize { w, h } => [4, w, h, 0],
+        };
+        let mut r = [0; EVENT_SIZE];
+        for (d, v) in r.as_chunks_mut::<4>().0.iter_mut().zip(f) {
+            *d = v.to_le_bytes();
+        }
+        r
+    }
+}
+
+pub struct Window {
+    /// Numbered from 1 in creation order; shown in the title bar and the kernel's log.
+    pub id: u32,
+    pub owner: u32,
+    /// The frame's top left corner.
+    pub x: i64,
+    pub y: i64,
+    /// The content's size.
+    pub w: usize,
+    pub h: usize,
+    px: Vec<u32>,
+    queue: VecDeque<Event>,
+    /// Events dropped because the queue was full.
+    pub dropped: u32,
+}
+
+impl Window {
+    /// The frame as x, y, width and height.
+    fn outer(&self) -> (i64, i64, i64, i64) {
+        let (w, h) = (self.w as i64, self.h as i64);
+        (self.x, self.y, w + 2 * BORDER, h + TITLE + BORDER)
+    }
+
+    fn contains(&self, (px, py): (i64, i64)) -> bool {
+        let (x, y, w, h) = self.outer();
+        (x..x + w).contains(&px) && (y..y + h).contains(&py)
+    }
+
+    /// The point relative to the content's top left.
+    fn local(&self, (px, py): (i64, i64)) -> (i64, i64) {
+        (px - self.x - BORDER, py - self.y - TITLE)
+    }
+
+    pub fn pixels(&self) -> &[u32] {
+        &self.px
+    }
+
+    /// Queues `e`; a pointer event replaces a queued last one with the same buttons, so motion
+    /// costs one slot.
+    fn push(&mut self, e: Event) {
+        if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
+            (e, self.queue.back_mut())
+            && matches!(last, Event::Pointer { buttons: b, .. } if *b == buttons)
+        {
+            *last = e;
+        } else if self.queue.len() == QUEUE {
+            self.dropped += 1;
+        } else {
+            self.queue.push_back(e);
+        }
+    }
+}
+
+/// A content of `w` by `h` black pixels, or `E_LIMIT` when the heap has no room.
+fn content(w: usize, h: usize) -> Result<Vec<u32>, i64> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(w * h).map_err(|_| E_LIMIT)?;
+    v.resize(w * h, 0);
+    Ok(v)
+}
+
+/// The scan-code decoder of the modern profile: set 1 bytes, as the i8042 translates them, to
+/// key presses with their modifiers.
+#[derive(Default)]
+pub struct Keys {
+    e0: bool,
+    mods: u32,
+}
+
+impl Keys {
+    /// A key press, or `None` for a release, a modifier or a key without a code.
+    pub fn scan(&mut self, b: u8) -> Option<(u32, u32)> {
+        if b == 0xE0 {
+            self.e0 = true;
+            return None;
+        }
+        let e0 = core::mem::take(&mut self.e0);
+        let (code, up) = (b & 0x7F, b & 0x80 != 0);
+        let m = match code {
+            0x2A | 0x36 if e0 => return None, // the fake shifts around an extended key
+            0x2A | 0x36 => SHIFT,
+            0x1D => CTRL,
+            0x38 => ALT,
+            _ => 0,
+        };
+        if m != 0 {
+            self.mods = if up { self.mods & !m } else { self.mods | m };
+            return None;
+        }
+        if up {
+            return None;
+        }
+        let key = match (e0, code) {
+            (true, 0x48) => K_UP,
+            (true, 0x50) => K_DOWN,
+            (true, 0x4B) => K_LEFT,
+            (true, 0x4D) => K_RIGHT,
+            (true, _) => return None,
+            _ => {
+                let shift = if self.mods & SHIFT != 0 { SCF_SHIFT } else { 0 };
+                match scan_code2char(i64::from(code) | shift) {
+                    c @ (0x20..=0x7E | b'\t' | b'\n' | 8 | 0x1B) => u32::from(c),
+                    _ => return None,
+                }
+            }
+        };
+        Some((key, self.mods))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    /// The title bar, held at this offset from the frame's corner.
+    Move {
+        slot: usize,
+        dx: i64,
+        dy: i64,
+    },
+    /// The right or bottom border, pressed at this point with the content at this size.
+    Resize {
+        slot: usize,
+        px: i64,
+        py: i64,
+        w: usize,
+        h: usize,
+    },
+    Content(usize),
+}
+
+/// The windows of one screen.
+pub struct Desk {
+    /// The screen in logical pixels.
+    w: i64,
+    h: i64,
+    scale: usize,
+    wins: [Option<Window>; MAX_WINDOWS],
+    /// Slots from the bottom of the stack to the top.
+    z: Vec<usize>,
+    focus: Option<usize>,
+    ptr: (i64, i64),
+    buttons: u32,
+    grab: Option<Grab>,
+    /// Content pixels held by all windows.
+    pixels: usize,
+    next_id: u32,
+    /// The logical area to compose again, as x0, y0, x1, y1.
+    damage: Option<(i64, i64, i64, i64)>,
+    keys: Keys,
+}
+
+impl Desk {
+    /// An empty desk on a screen of `width` by `height` pixels at `scale` (at least 1), with the
+    /// pointer in the middle and everything to be drawn.
+    pub fn new(width: usize, height: usize, scale: usize) -> Desk {
+        let scale = scale.max(1);
+        let (w, h) = ((width / scale) as i64, (height / scale) as i64);
+        Desk {
+            w,
+            h,
+            scale,
+            wins: Default::default(),
+            z: Vec::with_capacity(MAX_WINDOWS),
+            focus: None,
+            ptr: (w / 2, h / 2),
+            buttons: 0,
+            grab: None,
+            pixels: 0,
+            next_id: 1,
+            damage: Some((0, 0, w, h)),
+            keys: Keys::default(),
+        }
+    }
+
+    pub fn window(&self, slot: usize) -> Option<&Window> {
+        self.wins.get(slot)?.as_ref()
+    }
+
+    /// The windows from the bottom of the stack to the top, with their slots.
+    pub fn stack(&self) -> impl Iterator<Item = (usize, &Window)> {
+        self.z.iter().filter_map(|&s| Some((s, self.window(s)?)))
+    }
+
+    pub fn focus(&self) -> Option<usize> {
+        self.focus
+    }
+
+    pub fn pointer_at(&self) -> (i64, i64) {
+        self.ptr
+    }
+
+    fn damage(&mut self, (x, y, w, h): (i64, i64, i64, i64)) {
+        let r = (x, y, x + w, y + h);
+        self.damage = Some(match self.damage {
+            Some(d) => (d.0.min(r.0), d.1.min(r.1), d.2.max(r.2), d.3.max(r.3)),
+            None => r,
+        });
+    }
+
+    fn damage_window(&mut self, slot: usize) {
+        if let Some(o) = self.window(slot).map(Window::outer) {
+            self.damage(o);
+        }
+    }
+
+    /// A new `w` by `h` window of `owner`, on top and focused; its slot. `E_INVAL` for a side
+    /// of 0 or over `MAX_SIDE`; `E_LIMIT` when the owner has `PER_OWNER`, the desk
+    /// `MAX_WINDOWS`, the pixels would pass `MAX_PIXELS` or the heap has no room.
+    pub fn create(&mut self, owner: u32, w: usize, h: usize) -> Result<usize, i64> {
+        if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
+            return Err(E_INVAL);
+        }
+        let owned = self.wins.iter().flatten().filter(|x| x.owner == owner);
+        if owned.count() >= PER_OWNER || self.pixels + w * h > MAX_PIXELS {
+            return Err(E_LIMIT);
+        }
+        let slot = self.wins.iter().position(Option::is_none).ok_or(E_LIMIT)?;
+        let px = content(w, h)?;
+        let at = 16 + i64::from((self.next_id - 1) % 8) * 24;
+        self.wins[slot] = Some(Window {
+            id: self.next_id,
+            owner,
+            x: at,
+            y: at,
+            w,
+            h,
+            px,
+            queue: VecDeque::new(),
+            dropped: 0,
+        });
+        self.next_id += 1;
+        self.pixels += w * h;
+        self.z.push(slot);
+        self.set_focus(Some(slot));
+        Ok(slot)
+    }
+
+    /// Removes the window in `slot`; the focus passes to the top window left.
+    pub fn close(&mut self, slot: usize) {
+        self.damage_window(slot);
+        let Some(win) = self.wins.get_mut(slot).and_then(Option::take) else {
+            return;
+        };
+        self.pixels -= win.w * win.h;
+        self.z.retain(|&s| s != slot);
+        if self.grab.is_some_and(|g| grab_slot(g) == slot) {
+            self.grab = None;
+        }
+        if self.focus == Some(slot) {
+            self.focus = None;
+            self.set_focus(self.z.last().copied());
+        }
+    }
+
+    /// Copies `src`, `w` by `h` pixels of `0xRRGGBB` line by line, into the content of `slot`
+    /// at `(x, y)`. `E_INVAL` when the rectangle is not inside the content or `src` does not
+    /// hold exactly its pixels; nothing changes then.
+    pub fn draw(
+        &mut self,
+        slot: usize,
+        (x, y, w, h): (usize, usize, usize, usize),
+        src: &[u32],
+    ) -> Result<(), i64> {
+        let win = self
+            .wins
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or(E_INVAL)?;
+        let fits = |p: usize, n: usize, max: usize| p.checked_add(n).is_some_and(|e| e <= max);
+        if !fits(x, w, win.w) || !fits(y, h, win.h) || w.checked_mul(h) != Some(src.len()) {
+            return Err(E_INVAL);
+        }
+        if w > 0 {
+            for (r, line) in src.chunks_exact(w).enumerate() {
+                win.px[(y + r) * win.w + x..][..w].copy_from_slice(line);
+            }
+        }
+        let (cx, cy) = (win.x + BORDER, win.y + TITLE);
+        self.damage((cx + x as i64, cy + y as i64, w as i64, h as i64));
+        Ok(())
+    }
+
+    /// The next event of `slot`'s queue.
+    pub fn event(&mut self, slot: usize) -> Option<Event> {
+        self.wins.get_mut(slot)?.as_mut()?.queue.pop_front()
+    }
+
+    fn send(&mut self, slot: usize, e: Event) {
+        if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut) {
+            w.push(e);
+        }
+    }
+
+    fn raise(&mut self, slot: usize) {
+        self.z.retain(|&s| s != slot);
+        self.z.push(slot);
+        self.damage_window(slot);
+    }
+
+    /// Raises `slot` and gives it the focus; each side of a change gets a focus event.
+    fn set_focus(&mut self, slot: Option<usize>) {
+        if let Some(s) = slot {
+            self.raise(s);
+        }
+        if self.focus == slot {
+            return;
+        }
+        if let Some(old) = self.focus {
+            self.send(old, Event::Focus(false));
+            self.damage_window(old);
+        }
+        if let Some(s) = slot {
+            self.send(s, Event::Focus(true));
+        }
+        self.focus = slot;
+    }
+
+    /// Moves the frame of `slot` to `(x, y)`, kept where its title bar can still be grabbed.
+    fn move_to(&mut self, slot: usize, x: i64, y: i64) {
+        let (sw, sh) = (self.w, self.h);
+        self.damage_window(slot);
+        if let Some(win) = self.wins[slot].as_mut() {
+            let ow = win.outer().2;
+            win.x = x.clamp(24 - ow, (sw - 24).max(0));
+            win.y = y.clamp(0, (sh - TITLE).max(0));
+        }
+        self.damage_window(slot);
+    }
+
+    /// Resizes the content of `slot`, within `MIN_W` by `MIN_H`, `MAX_SIDE` and the pixel
+    /// bound; the content is kept from the top left. Nothing changes when the heap has no room.
+    fn resize(&mut self, slot: usize, w: i64, h: i64) {
+        let Some(win) = self.wins[slot].as_ref() else {
+            return;
+        };
+        let w = w.clamp(MIN_W as i64, MAX_SIDE as i64) as usize;
+        let h = h.clamp(MIN_H as i64, MAX_SIDE as i64) as usize;
+        let (ow, oh) = (win.w, win.h);
+        if (w, h) == (ow, oh) || self.pixels - ow * oh + w * h > MAX_PIXELS {
+            return;
+        }
+        let Ok(mut px) = content(w, h) else {
+            return;
+        };
+        let (cw, ch) = (w.min(ow), h.min(oh));
+        for r in 0..ch {
+            px[r * w..][..cw].copy_from_slice(&win.px[r * ow..][..cw]);
+        }
+        self.damage_window(slot);
+        if let Some(win) = self.wins[slot].as_mut() {
+            (win.w, win.h, win.px) = (w, h, px);
+        }
+        self.pixels = self.pixels - ow * oh + w * h;
+        self.damage_window(slot);
+        self.send(
+            slot,
+            Event::Resize {
+                w: w as u32,
+                h: h as u32,
+            },
+        );
+    }
+
+    /// A key byte from the controller.
+    pub fn scan(&mut self, b: u8) {
+        if let Some((code, mods)) = self.keys.scan(b) {
+            self.key(code, mods);
+        }
+    }
+
+    /// A key press. With Alt held, Tab gives the focus to the bottom window (so repeated
+    /// presses visit every window), an arrow moves the focused window by `STEP`, and with
+    /// Shift too resizes it. Every other key goes to the focused window.
+    pub fn key(&mut self, code: u32, mods: u32) {
+        if mods & ALT != 0 {
+            if code == u32::from(b'\t') {
+                return self.set_focus(self.z.first().copied());
+            }
+            let d = match code {
+                K_LEFT => (-STEP, 0),
+                K_RIGHT => (STEP, 0),
+                K_UP => (0, -STEP),
+                K_DOWN => (0, STEP),
+                _ => (0, 0),
+            };
+            if d != (0, 0) {
+                let Some(f) = self.focus else { return };
+                let Some(win) = self.window(f) else { return };
+                let (x, y, w, h) = (win.x, win.y, win.w as i64, win.h as i64);
+                if mods & SHIFT != 0 {
+                    self.resize(f, w + d.0, h + d.1);
+                } else {
+                    self.move_to(f, x + d.0, y + d.1);
+                }
+                return;
+            }
+        }
+        if let Some(f) = self.focus {
+            self.send(f, Event::Key { code, mods });
+        }
+    }
+
+    /// The topmost window whose frame holds the pointer.
+    fn hit(&self) -> Option<usize> {
+        self.z
+            .iter()
+            .rev()
+            .copied()
+            .find(|&s| self.window(s).is_some_and(|w| w.contains(self.ptr)))
+    }
+
+    fn pointer_event(&mut self, slot: usize) {
+        let Some(win) = self.window(slot) else { return };
+        let (x, y) = win.local(self.ptr);
+        let clamp = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        let buttons = self.buttons;
+        self.send(
+            slot,
+            Event::Pointer {
+                x: clamp(x),
+                y: clamp(y),
+                buttons,
+            },
+        );
+    }
+
+    /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
+    /// A left press on a frame raises and focuses its window and grabs the title bar (move),
+    /// the right or bottom border (resize) or the content (its pointer events); any press
+    /// focuses. Without a grab the window whose content is under the pointer gets the events.
+    pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
+        let old = self.ptr;
+        self.ptr = (
+            old.0.saturating_add(dx).clamp(0, (self.w - 1).max(0)),
+            old.1.saturating_add(dy).clamp(0, (self.h - 1).max(0)),
+        );
+        if self.ptr != old {
+            self.damage((old.0, old.1, POINTER, POINTER));
+            self.damage((self.ptr.0, self.ptr.1, POINTER, POINTER));
+        }
+        let pressed = buttons & !self.buttons;
+        self.buttons = buttons;
+        if pressed != 0
+            && self.grab.is_none()
+            && let Some(s) = self.hit()
+        {
+            self.set_focus(Some(s));
+            if let Some(win) = self.window(s) {
+                let (lx, ly) = win.local(self.ptr);
+                let (w, h) = (win.w, win.h);
+                self.grab = if pressed & 1 == 0 {
+                    None
+                } else if ly < 0 {
+                    Some(Grab::Move {
+                        slot: s,
+                        dx: self.ptr.0 - win.x,
+                        dy: self.ptr.1 - win.y,
+                    })
+                } else if lx >= w as i64 || ly >= h as i64 {
+                    Some(Grab::Resize {
+                        slot: s,
+                        px: self.ptr.0,
+                        py: self.ptr.1,
+                        w,
+                        h,
+                    })
+                } else if lx >= 0 {
+                    Some(Grab::Content(s))
+                } else {
+                    None
+                };
+            }
+        }
+        match self.grab {
+            Some(Grab::Move { slot, dx, dy }) => {
+                self.move_to(slot, self.ptr.0 - dx, self.ptr.1 - dy)
+            }
+            Some(Grab::Resize { slot, px, py, w, h }) => {
+                self.resize(slot, w as i64 + self.ptr.0 - px, h as i64 + self.ptr.1 - py)
+            }
+            Some(Grab::Content(slot)) => self.pointer_event(slot),
+            None => {
+                let over = self.hit().filter(|&s| {
+                    self.window(s).is_some_and(|w| {
+                        let (x, y) = w.local(self.ptr);
+                        (0..w.w as i64).contains(&x) && (0..w.h as i64).contains(&y)
+                    })
+                });
+                if let Some(s) = over {
+                    self.pointer_event(s);
+                }
+            }
+        }
+        if buttons & 1 == 0 {
+            self.grab = None;
+        }
+    }
+
+    /// Composes the damaged area onto `s`, a surface of the screen's size: the background, the
+    /// windows from the bottom up with their frames and contents, then the pointer. Returns the
+    /// area changed, `None` when nothing was damaged.
+    pub fn compose(&mut self, s: &mut Surface) -> Option<Area> {
+        let (x0, y0, x1, y1) = self.damage.take()?;
+        let k = self.scale as i64;
+        let (sw, sh) = (s.width() as i64, s.height() as i64);
+        let a = Area {
+            x0: (x0 * k).clamp(0, sw) as usize,
+            y0: (y0 * k).clamp(0, sh) as usize,
+            x1: (x1 * k).clamp(0, sw) as usize,
+            y1: (y1 * k).clamp(0, sh) as usize,
+        };
+        if a.x0 >= a.x1 || a.y0 >= a.y1 {
+            return None;
+        }
+        s.set_clip(Some(a));
+        s.fill(0, 0, sw, sh, display::BACKGROUND);
+        for (slot, win) in self.stack() {
+            let (x, y, w, h) = win.outer();
+            let bar = if self.focus == Some(slot) {
+                display::TITLE_BAR
+            } else {
+                IDLE_BAR
+            };
+            s.fill(x * k, y * k, w * k, h * k, FRAME);
+            s.fill(x * k, y * k, w * k, TITLE * k, bar);
+            let mut title = [0u8; 24];
+            let n = title_text(&mut title, win.id, win.owner);
+            let cols = ((w - 2 * BORDER) / 8).clamp(0, n as i64) as usize;
+            if cols > 0 {
+                let (tx, ty) = ((x + BORDER) * k, (y + 2) * k);
+                let _ = s.draw_text(tx, ty, cols, self.scale, &title[..cols], display::TEXT);
+            }
+            s.blit(
+                (x + BORDER) * k,
+                (y + TITLE) * k,
+                win.w,
+                &win.px,
+                self.scale,
+            );
+        }
+        let (px, py) = self.ptr;
+        s.fill(px * k, py * k, POINTER * k, POINTER * k, 0);
+        s.fill(
+            (px + 1) * k,
+            (py + 1) * k,
+            (POINTER - 2) * k,
+            (POINTER - 2) * k,
+            0xFF_FFFF,
+        );
+        s.set_clip(None);
+        Some(a)
+    }
+}
+
+fn grab_slot(g: Grab) -> usize {
+    match g {
+        Grab::Move { slot, .. } | Grab::Resize { slot, .. } | Grab::Content(slot) => slot,
+    }
+}
+
+/// `win <id> proc <owner>` into `buf`; its length.
+fn title_text(buf: &mut [u8; 24], id: u32, owner: u32) -> usize {
+    let mut n = 0;
+    let mut put = |b: &[u8]| {
+        buf[n..n + b.len()].copy_from_slice(b);
+        n += b.len();
+    };
+    let num = |v: u32, d: &mut [u8; 10]| {
+        let mut i = d.len();
+        let mut v = v;
+        loop {
+            i -= 1;
+            d[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                return i;
+            }
+        }
+    };
+    let (mut a, mut b) = ([0; 10], [0; 10]);
+    let (i, j) = (num(id, &mut a), num(owner, &mut b));
+    put(b"win ");
+    put(&a[i..]);
+    put(b" proc ");
+    put(&b[j..]);
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::E_INVAL;
+    use alloc::vec;
+
+    fn desk() -> Desk {
+        Desk::new(640, 480, 1)
+    }
+
+    fn events(d: &mut Desk, slot: usize) -> Vec<Event> {
+        core::iter::from_fn(|| d.event(slot)).collect()
+    }
+
+    #[test]
+    fn create_limits() {
+        let mut d = desk();
+        assert_eq!(d.create(1, 0, 5), Err(E_INVAL));
+        assert_eq!(d.create(1, 5, MAX_SIDE + 1), Err(E_INVAL));
+        assert_eq!(d.create(1, usize::MAX, 1), Err(E_INVAL));
+        for _ in 0..PER_OWNER {
+            d.create(1, 10, 10).unwrap();
+        }
+        assert_eq!(d.create(1, 10, 10), Err(E_LIMIT));
+        for o in 2..5 {
+            for _ in 0..PER_OWNER {
+                d.create(o, 1, 1).unwrap();
+            }
+        }
+        assert_eq!(d.create(9, 1, 1), Err(E_LIMIT)); // 16 windows
+        let mut d = desk();
+        d.create(1, MAX_SIDE, MAX_SIDE).unwrap(); // the whole pixel budget
+        assert_eq!(d.create(2, 1, 1), Err(E_LIMIT));
+        d.close(0);
+        assert_eq!(d.create(2, 1, 1), Ok(0));
+    }
+
+    #[test]
+    fn malformed_draws_change_nothing() {
+        let mut d = desk();
+        let s = d.create(1, 4, 3).unwrap();
+        let all = vec![0x11; 12];
+        d.draw(s, (0, 0, 4, 3), &all).unwrap();
+        for (rect, n) in [
+            ((1, 0, 4, 3), 12),             // past the right edge
+            ((0, 3, 1, 1), 1),              // below the content
+            ((0, 0, 2, 2), 3),              // a length that is not w * h
+            ((usize::MAX, 0, 2, 1), 2),     // overflow
+            ((0, 0, usize::MAX, 2), 2),     // overflow of w * h
+            ((0, usize::MAX - 1, 1, 3), 3), // overflow of y + h
+        ] {
+            assert_eq!(d.draw(s, rect, &vec![0x22; n]), Err(E_INVAL), "{rect:?}");
+        }
+        assert_eq!(d.draw(5, (0, 0, 1, 1), &[0]), Err(E_INVAL)); // an empty slot
+        assert_eq!(d.draw(99, (0, 0, 1, 1), &[0]), Err(E_INVAL));
+        assert!(d.window(s).unwrap().pixels().iter().all(|&p| p == 0x11));
+        d.draw(s, (1, 1, 2, 2), &[1, 2, 3, 4]).unwrap();
+        d.draw(s, (3, 2, 0, 0), &[]).unwrap();
+        let px = d.window(s).unwrap().pixels();
+        assert_eq!(&px[4..8], &[0x11, 1, 2, 0x11]);
+        assert_eq!(&px[8..12], &[0x11, 3, 4, 0x11]);
+    }
+
+    #[test]
+    fn keyboard_focus_and_navigation() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        let b = d.create(2, 100, 50).unwrap();
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(events(&mut d, a), [Event::Focus(true), Event::Focus(false)]);
+        assert_eq!(events(&mut d, b), [Event::Focus(true)]);
+        d.key(u32::from(b'x'), 0);
+        assert_eq!(events(&mut d, b), [Event::Key { code: 120, mods: 0 }]);
+        // Alt+Tab gives the focus to the bottom window, which comes on top.
+        d.key(9, ALT);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!(d.stack().map(|w| w.0).collect::<Vec<_>>(), [b, a]);
+        assert_eq!(events(&mut d, a), [Event::Focus(true)]);
+        assert_eq!(events(&mut d, b), [Event::Focus(false)]);
+        d.key(9, ALT);
+        assert_eq!(d.focus(), Some(b));
+        // Alt+arrows move the focused window, Alt+Shift+arrows resize it.
+        let (x, y) = (d.window(b).unwrap().x, d.window(b).unwrap().y);
+        d.key(K_RIGHT, ALT);
+        d.key(K_DOWN, ALT);
+        assert_eq!(
+            (d.window(b).unwrap().x, d.window(b).unwrap().y),
+            (x + 8, y + 8)
+        );
+        d.draw(b, (0, 0, 1, 1), &[7]).unwrap();
+        events(&mut d, b);
+        d.key(K_RIGHT, ALT | SHIFT);
+        d.key(K_UP, ALT | SHIFT);
+        let w = d.window(b).unwrap();
+        assert_eq!((w.w, w.h, w.pixels()[0]), (108, 42, 7));
+        assert_eq!(
+            events(&mut d, b),
+            [
+                Event::Resize { w: 108, h: 50 },
+                Event::Resize { w: 108, h: 42 }
+            ]
+        );
+        // The size stops at the minimum, the position at the screen.
+        for _ in 0..100 {
+            d.key(K_LEFT, ALT | SHIFT);
+            d.key(K_UP, ALT);
+        }
+        let w = d.window(b).unwrap();
+        assert_eq!((w.w, w.y), (MIN_W, 0));
+        // Other keys with Alt go to the window.
+        d.key(u32::from(b'q'), ALT);
+        assert_eq!(
+            events(&mut d, b).last(),
+            Some(&Event::Key {
+                code: 113,
+                mods: ALT
+            })
+        );
+    }
+
+    #[test]
+    fn scan_codes() {
+        let mut k = Keys::default();
+        let mut keys = |bytes: &[u8]| bytes.iter().filter_map(|&b| k.scan(b)).collect::<Vec<_>>();
+        assert_eq!(keys(&[0x1E, 0x9E]), [(u32::from(b'a'), 0)]);
+        assert_eq!(
+            keys(&[0x2A, 0x1E, 0x9E, 0xAA, 0x1E]),
+            [(65, SHIFT), (97, 0)]
+        );
+        assert_eq!(keys(&[0x38, 0x0F, 0x8F, 0xB8]), [(9, ALT)]);
+        // An extended arrow with the fake shifts some keyboards send around it.
+        assert_eq!(
+            keys(&[0xE0, 0x2A, 0xE0, 0x4D, 0xE0, 0xCD, 0xE0, 0xAA]),
+            [(K_RIGHT, 0)]
+        );
+        assert_eq!(keys(&[0x1D, 0x2E, 0x9D]), [(u32::from(b'c'), CTRL)]);
+        assert_eq!(keys(&[0x3B, 0xE0, 0x5B]), []); // F1 and a Windows key have no code
+    }
+
+    #[test]
+    fn pointer_focus_move_resize_and_content() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap(); // frame at 16,16
+        let b = d.create(2, 100, 50).unwrap(); // frame at 40,40, on top
+        events(&mut d, a);
+        events(&mut d, b);
+        d.pointer(-1000, -1000, 0);
+        assert_eq!(d.pointer_at(), (0, 0));
+        // Press on a's title bar where b does not cover it: a comes on top with the focus.
+        d.pointer(20, 20, 1);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!(d.stack().last().map(|w| w.0), Some(a));
+        // Dragging moves it; releasing ends the move.
+        d.pointer(30, 5, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!((d.window(a).unwrap().x, d.window(a).unwrap().y), (46, 21));
+        d.pointer(10, 10, 0);
+        assert_eq!(d.window(a).unwrap().x, 46);
+        // The bottom right corner of a's frame: 46 + 106 - 1, 21 + 65 - 1.
+        let at = d.pointer_at();
+        d.pointer(151 - at.0, 85 - at.1, 1);
+        d.pointer(20, 10, 1);
+        d.pointer(0, 0, 0);
+        let w = d.window(a).unwrap();
+        assert_eq!((w.w, w.h), (120, 60));
+        // A press in a's content: pointer events in content coordinates, also past the edge
+        // while held, then the release.
+        events(&mut d, a);
+        let at = d.pointer_at();
+        let (cx, cy) = (46 + BORDER, 21 + TITLE);
+        d.pointer(cx + 5 - at.0, cy + 7 - at.1, 1);
+        d.pointer(-10, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(
+            events(&mut d, a),
+            [
+                Event::Pointer {
+                    x: -5,
+                    y: 7,
+                    buttons: 1
+                }, // the press, coalesced with the motion
+                Event::Pointer {
+                    x: -5,
+                    y: 7,
+                    buttons: 0
+                },
+            ]
+        );
+        assert_eq!(events(&mut d, b), [Event::Focus(false)]);
+        // Hovering over b's content goes to b without focusing it; motion is coalesced.
+        let bw = d.window(b).unwrap();
+        let (bx, by) = (
+            bw.x + BORDER + bw.w as i64 - 2,
+            bw.y + TITLE + bw.h as i64 - 2,
+        );
+        let at = d.pointer_at();
+        d.pointer(bx - at.0, by - at.1, 0);
+        d.pointer(-1, 0, 0);
+        assert_eq!(
+            events(&mut d, b),
+            [Event::Pointer {
+                x: 97,
+                y: 48,
+                buttons: 0
+            }]
+        );
+        assert_eq!(d.focus(), Some(a));
+    }
+
+    #[test]
+    fn queue_bound_and_close() {
+        let mut d = desk();
+        let a = d.create(1, 10, 10).unwrap();
+        let b = d.create(2, 10, 10).unwrap();
+        events(&mut d, b);
+        for _ in 0..QUEUE + 6 {
+            d.key(u32::from(b'k'), 0);
+        }
+        assert_eq!(d.window(b).unwrap().dropped, 6);
+        assert_eq!(events(&mut d, b).len(), QUEUE);
+        events(&mut d, a);
+        // A grab on the closed window ends; the focus passes to the window left.
+        d.pointer(0, 0, 1);
+        d.close(b);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!(events(&mut d, a), [Event::Focus(true)]);
+        d.close(b);
+        assert_eq!(d.event(b), None);
+        assert_eq!(d.create(2, MAX_SIDE, MAX_SIDE - 1), Ok(b));
+    }
+
+    /// Composing only the damaged areas after each change gives the same screen as composing
+    /// everything at the end, at scales 1 and 2; the pixels land where the geometry says.
+    #[test]
+    fn compose_damage_equals_full() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            let mut frames = 0;
+            let mut step = |d: &mut Desk, s: &mut Surface| frames += d.compose(s).is_some() as u32;
+            step(&mut d, &mut s);
+            let a = d.create(1, 64, 32).unwrap();
+            let pattern: Vec<u32> = (0..64 * 32).map(|i| i * 0x0103).collect();
+            d.draw(a, (0, 0, 64, 32), &pattern).unwrap();
+            step(&mut d, &mut s);
+            let b = d.create(2, 40, 40).unwrap();
+            d.draw(b, (0, 0, 40, 40), &vec![0x00_FF00; 1600]).unwrap();
+            step(&mut d, &mut s);
+            d.pointer(-1000, -1000, 0);
+            d.pointer(17, 17, 1); // a's title bar, left of b
+            d.pointer(100, 3, 1);
+            d.pointer(0, 0, 0);
+            step(&mut d, &mut s);
+            d.key(9, ALT);
+            d.key(K_DOWN, ALT | SHIFT);
+            d.pointer(-1000, -1000, 0);
+            step(&mut d, &mut s);
+            assert_eq!(frames, 5);
+            assert_eq!(d.compose(&mut s), None); // nothing damaged
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            let (hs, hf) = (s.hash(), f.hash());
+            assert_eq!(hs, hf, "scale {scale}");
+            // a's first content pixel and b's, on screen.
+            let k = scale;
+            let wa = d.window(a).unwrap();
+            let (ax, ay) = ((wa.x + BORDER) as usize * k, (wa.y + TITLE) as usize * k);
+            assert_eq!(s.get(ax + 2 * k, ay), pattern[2]);
+            assert_eq!(s.get(ax + 2 * k + k - 1, ay + k - 1), pattern[2]);
+            let wb = d.window(b).unwrap();
+            let (bx, by) = ((wb.x + BORDER) as usize * k, (wb.y + TITLE) as usize * k);
+            assert_eq!(s.get(bx, by), 0x00_FF00);
+            // b has the focus (Alt+Tab), so its title bar is the focused colour.
+            assert_eq!(d.focus(), Some(b));
+            assert_eq!(
+                s.get(wb.x as usize * k + 1, wb.y as usize * k + 1),
+                display::TITLE_BAR
+            );
+            assert_eq!(
+                s.get(wa.x as usize * k + 1, wa.y as usize * k + 1),
+                IDLE_BAR
+            );
+            assert_eq!(s.get(w - 1, h - 1), display::BACKGROUND);
+        }
+    }
+
+    #[test]
+    fn event_records() {
+        let r = Event::Pointer {
+            x: -1,
+            y: 2,
+            buttons: 1,
+        }
+        .record();
+        assert_eq!(r, [2, 0, 0, 0, 255, 255, 255, 255, 2, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(Event::Focus(true).record()[..8], [3, 0, 0, 0, 1, 0, 0, 0]);
+        let mut t = [0; 24];
+        let n = title_text(&mut t, 12, 3);
+        assert_eq!(&t[..n], b"win 12 proc 3");
+    }
+}
