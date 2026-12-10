@@ -5,7 +5,11 @@
 //!   with its arguments, and its file checks passed (`files ok`);
 //! - `services.exit`: `process_wait` gives the worker's status 7;
 //! - `services.crash`: a second worker keeps answering while the crasher panics (status 101)
-//!   and faults (-114), then ends with status 0, having found no `Crash.TXT`.
+//!   and faults (-114), then ends with status 0, having found no `Crash.TXT`;
+//! - `services.handles`: the handle-table bounds of `file_open` and `SPAWN_STDERR`.
+//!
+//! With an argument (`nodrive`, `fault`) it runs only `services.broken`: the worker's checks of
+//! a missing or failed drive C (#235).
 //!
 //! The kernel's counts before and after these are logged for the test to compare.
 #![no_std]
@@ -37,7 +41,11 @@ fn drain(h: u64, buf: &mut [u8]) -> usize {
 fn verdict(name: &[u8], ok: bool) {
     let mut buf = [0u8; 48];
     let mut n = 0;
-    for part in [b"test " as &[u8], name, if ok { b" pass" } else { b" fail" }] {
+    for part in [
+        b"test " as &[u8],
+        name,
+        if ok { b" pass" } else { b" fail" },
+    ] {
         buf[n..n + part.len()].copy_from_slice(part);
         n += part.len();
     }
@@ -69,7 +77,77 @@ fn crash(index: u64) -> i64 {
     code
 }
 
+/// `services.handles`: with 16 channels (32 handles), a file and seven spawns with standard
+/// error (28) the table of 64 has three slots free, so `SPAWN_STDERR` is `E_LIMIT` and a
+/// plain spawn still succeeds; then the table is full and `file_open` is `E_LIMIT` with 15 of
+/// the kernel's 16 files free. Everything is closed and every child waited for (status 3:
+/// its input ends unread).
+fn handles() -> bool {
+    let mut held = [0u64; 64];
+    let mut n = 0;
+    let mut ok = true;
+    for _ in 0..16 {
+        let mut c = [0u64; 2];
+        ok &= sc(4, c.as_mut_ptr() as u64, 0, 0, 0) == 0;
+        held[n..n + 2].copy_from_slice(&c);
+        n += 2;
+    }
+    match open(b"Svc.TXT", OPEN_READ) {
+        Ok(f) => (held[n], n) = (f, n + 1),
+        Err(_) => ok = false,
+    }
+    let mut kids = [[0u64; 4]; 8];
+    for k in &mut kids[..7] {
+        ok &= spawn(WORKER, SPAWN_STDERR, k) == 0;
+    }
+    let mut spare = [0u64; 4];
+    ok &= spawn(WORKER, SPAWN_STDERR, &mut spare) == E_LIMIT;
+    ok &= spawn(WORKER, 0, &mut kids[7]) == 0;
+    ok &= open(b"Svc.TXT", OPEN_READ) == Err(E_LIMIT);
+    for k in &kids {
+        close(k[1]);
+        ok &= wait(k[0]) == 3;
+        close_all(&[k[0], k[2]]);
+        if k[3] != 0 {
+            close(k[3]);
+        }
+    }
+    close_all(&held[..n]);
+    ok
+}
+
+/// `services.broken` (`nodrive`, `fault`): the worker's failed-disk checks exit 0.
+fn broken(mode: &[u8]) -> u32 {
+    let mut h = [0u64; 4];
+    let ok = spawn(WORKER, 0, &mut h) == 0 && send(h[1], mode) == 0;
+    close(h[1]);
+    let code = wait(h[0]);
+    close_all(&[h[0], h[2]]);
+    // The worker's step, for the log: `worker <two digits>`, 99 for anything else.
+    let c = if (0..99).contains(&code) {
+        code as u8
+    } else {
+        99
+    };
+    debug(&[
+        b'w',
+        b'o',
+        b'r',
+        b'k',
+        b'e',
+        b'r',
+        b' ',
+        b'0' + c / 10,
+        b'0' + c % 10,
+    ]);
+    verdict(b"services.broken", ok && code == 0);
+    0
+}
+
 fn main() -> u32 {
+    if let Some(mode) = args().next() {
+        return broken(mode);
+    }
     debug(b"counts before");
     let mut h = [0u64; 4];
     let mut out = [0u8; 256];
@@ -80,7 +158,8 @@ fn main() -> u32 {
     let code = wait(h[0]);
     close_all(&[h[0], h[2], h[3]]);
     debug(&out[..o]);
-    let streams = &out[..o] == b"args alpha beta\nfiles ok\n" && &err[..e] == b"warning on stderr\n";
+    let streams =
+        &out[..o] == b"args alpha beta\nfiles ok\n" && &err[..e] == b"warning on stderr\n";
     verdict(b"services.streams", started && streams);
     verdict(b"services.exit", code == 7);
 
@@ -92,6 +171,7 @@ fn main() -> u32 {
     ok &= wait(a[0]) == 0;
     close_all(&[a[0], a[2]]);
     verdict(b"services.crash", ok);
+    verdict(b"services.handles", handles());
     debug(b"counts after");
     0
 }

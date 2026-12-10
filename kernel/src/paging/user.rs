@@ -213,7 +213,7 @@ unsafe fn write_cr3(root: u64) {
 /// returns their address there. A BAR may lie above the identity map, even in the user range
 /// (QEMU's NVMe BAR is at 768 GiB under OVMF). Runs at boot, before any process exists; the
 /// window's pages are never unmapped.
-pub fn map_mmio(base: u64, size: u64) -> Result<*mut u8, &'static str> {
+pub(super) fn map_mmio(base: u64, size: u64) -> Result<*mut u8, &'static str> {
     let lo = base & !(PAGE - 1);
     let end = base.checked_add(size).ok_or("MMIO extent wraps")?;
     let pages = (end.next_multiple_of(PAGE) - lo) / PAGE;

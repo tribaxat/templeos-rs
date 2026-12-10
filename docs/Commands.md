@@ -94,10 +94,13 @@ py -I tools/scripts/test_ad6_sched.py
 # refusal at the 16 MiB bound, and no halt (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad7_loader.py
 # AD7 application services (#41, docs/AD7-Services.md): installs onto target/ad7svc/disk.img with a
-# KERNEL_NVME=qemu compatibility boot, then boots the modern profile with that disk on QEMU NVMe: standard
-# streams, exit status 7, a file round trip through the journal of drive C, source-linked diagnostics, a
-# crash of one of two applications, equal counts, and a host read of the disk (about 2 minutes). Exit 2 means
-# not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+# KERNEL_NVME=qemu compatibility boot and puts an oversized and a compressed file on drive C with a second
+# one, then boots the modern profile with that disk on QEMU NVMe: standard streams, exit status 7, a file
+# round trip through the journal of drive C, the file, handle and diagnostic bounds, source-linked
+# diagnostics, a crash of one of two applications, equal counts; then a modern boot without the disk and one
+# of a KERNEL_JOURNAL_FAULT=io kernel (writes fail with E_IO, drive C turns read-only), and a host read of
+# the disk (five boots, about 5 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
+# "-accel whpx -cpu host".
 py -I tools/scripts/test_ad7_services.py
 # AD8 projects, checkpoints and installed applications (#43, docs/AD8-Install.md): installs onto
 # target/ad8inst/disk.img, then six modern-profile boots on that disk: projects, checkpoints and restore,

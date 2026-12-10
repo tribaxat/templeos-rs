@@ -23,13 +23,14 @@ fn devs() -> &'static mut [Option<(*mut CBlkDev, Journal)>] {
 /// Development fault injection (`KERNEL_JOURNAL_FAULT`, debug builds only): the first commit
 /// stops QEMU as a power cut would, after the journal data is flushed (`data`), after the
 /// commit header is flushed (`commit`), or after the first run of home blocks is written
-/// and flushed (`home`).
+/// and flushed (`home`); or its first write request fails as a device error would, before
+/// anything reaches the disk, and the machine keeps running (`io`).
 const FAULT: Option<&str> = if cfg!(debug_assertions) {
     option_env!("KERNEL_JOURNAL_FAULT")
 } else {
     None
 };
-const FAULTS: [&str; 3] = ["data", "commit", "home"];
+const FAULTS: [&str; 4] = ["data", "commit", "home", "io"];
 
 // An unknown `KERNEL_JOURNAL_FAULT` fails the build instead of injecting nothing.
 const _: () = if let Some(f) = FAULT {
@@ -72,6 +73,10 @@ fn commit_io(bd: *mut CBlkDev) -> impl FnMut(Io) -> Result<(), Throw> {
                 .then_some(armed);
         }
         let (write, flush) = (matches!(r, Io::Write(..)), matches!(r, Io::Flush));
+        if write && fault == Some("io") {
+            log!("journal: fault io fails a write");
+            return Err(Throw::BlkDev);
+        }
         io(r)?;
         flushes += usize::from(flush);
         let stop = match fault {

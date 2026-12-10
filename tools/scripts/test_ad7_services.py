@@ -6,6 +6,8 @@ Usage: py -I tools/scripts/test_ad7_services.py
 
 1. Makes target/ad7svc/disk.img (256 MiB) and installs onto it with a compatibility boot of a
    KERNEL_NVME=qemu kernel (NVMeInstall, docs/P7-Install.md): GPT, ESP, drive C and its journal.
+   A second compatibility boot writes Modern/Files/Big.TXT (70,000 bytes), which the worker must be
+   refused, and Zip.TXT, marked compressed under a name without .Z, which it must read as stored (#235).
 2. Builds the fixtures with rustc for x86_64-unknown-none as static PIE ELF images (D15), from the
    repository root so that source locations read tools/fixtures/ad7/<file>.rs: the supervisor
    svc_sup.rs, the worker svc_app.rs (arguments "alpha beta") and the crasher svc_crash.rs twice
@@ -13,13 +15,18 @@ Usage: py -I tools/scripts/test_ad7_services.py
 3. Boots the modern profile with Modern/Run.TXT listing them and the installed disk on QEMU's NVMe
    device, TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host".
 4. The oracle is the serial log: drive C mounted with its journal; the test events
-   services.streams, services.exit and services.crash pass; the worker's info diagnostic and the
+   services.streams, services.exit, services.crash and services.handles pass; the worker's info diagnostic and the
    crasher's panic arrive as AD2 diagnostic events at the source lines marked LINE-OF-REPORT and
    LINE-OF-PANIC; the records exit 7, exit 101 and fault 14; the kernel's counts before and after
    the services, and at the start and the end, are equal, with no file, handle, channel or queued
    byte left; every process ended; no "halted" line.
-5. check_install.py reads the disk on the host: the journal header is clear, Modern/Files/Svc.TXT
-   holds the worker's 5,000 bytes and Other.TXT the peer's line, and Crash.TXT does not exist.
+5. Boots the modern profile twice more with the supervisor's argument "nodrive" (no disk) and
+   "fault" (a KERNEL_JOURNAL_FAULT=io kernel: the first commit's first write fails); the worker's
+   writes fail with E_IO at close and services.broken passes; in the fault boot drive C turns
+   read-only and Svc.TXT is still read whole.
+6. check_install.py reads the disk on the host: the journal header is clear, Modern/Files/Svc.TXT
+   holds the worker's 5,000 bytes, Other.TXT the peer's line and Empty.TXT nothing, and Crash.TXT
+   and New.TXT do not exist.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
@@ -44,9 +51,21 @@ SRC = 'tools/fixtures/ad7/'
 # Run.TXT: (image, source, arguments)
 IMAGES = [('SvcSup.ELF', 'svc_sup.rs', ''), ('SvcApp.ELF', 'svc_app.rs', 'alpha beta'),
           ('Crash.ELF', 'svc_crash.rs', 'panic'), ('Crash.ELF', 'svc_crash.rs', 'fault')]
-TESTS = ['services.streams', 'services.exit', 'services.crash']
+TESTS = ['services.streams', 'services.exit', 'services.crash', 'services.handles']
 SVC = bytes(b'AD7 services '[i % 13] for i in range(5000))
 OTHER = b'the peer of a crash\n'
+# The compatibility boot after the install puts on drive C a file over FILE_MAX, which the service
+# refuses, and one marked compressed under a name without .Z, read as stored: its directory entry gets the
+# Z attribute as Touch(...,"+Z") would set it (Adam/ABlkDev/ADskA.HC:207; Touch is Adam's, not loaded here).
+PREP = ('U8 *b=CAlloc(70000);\n'
+        'CDirEntry de;\n'
+        '"big=%d\\n",FileWrite("C:/Modern/Files/Big.TXT",b,70000)>0;\n'
+        '"zip=%d\\n",FileWrite("C:/Modern/Files/Zip.TXT","zip",3)>0;\n'
+        'FileFind("C:/Modern/Files/Zip.TXT",&de,FUF_JUST_FILES);\n'
+        'de.attr|=RS_ATTR_COMPRESSED;\n'
+        'DirNew(Let2Drv(\'C\'),"/Modern/Files",&de,FALSE);\n'
+        'de.attr=0;\n'
+        '"z=%d\\n",FileFind("C:/Modern/Files/Zip.TXT",&de,FUF_JUST_FILES) && (de.attr&RS_ATTR_COMPRESSED)!=0;\n')
 
 
 def marker(src, tag):
@@ -64,28 +83,34 @@ def build():
         subprocess.run(cmd, check=True, cwd=ROOT)
 
 
-def image():
+def image(mode=''):
+    """The boot image; `mode` is the supervisor's argument (nodrive, fault)."""
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
     for elf, _, _ in IMAGES:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
+    args = [mode] + [a for _, _, a in IMAGES[1:]]
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(''.join(f'/Modern/{elf} {args}'.rstrip() + '\n' for elf, _, args in IMAGES))
+        f.write(''.join(f'/Modern/{elf} {a}'.rstrip() + '\n' for (elf, _, _), a in zip(IMAGES, args)))
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
 
 
-def boot(base, **kw):
-    """One boot of a KERNEL_NVME=qemu kernel with the disk on QEMU's NVMe device."""
+def boot(base, fault=None, disk=True, **kw):
+    """One boot of a KERNEL_NVME=qemu kernel with the disk on QEMU's NVMe device, or with no disk;
+    `fault` is a KERNEL_JOURNAL_FAULT."""
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad7svc0,drive=nv0'
+    if fault:
+        os.environ['KERNEL_JOURNAL_FAULT'] = fault
+    drive = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad7svc0,drive=nv0' if disk else ''
+    os.environ['TOS_QEMU_ARGS'] = base + drive
     return run_kernel.run(keys=None, **kw)
 
 
@@ -109,6 +134,13 @@ def install(base):
             sys.stdout.write(log[-3000:])
             raise SystemExit(f'install: missing {line!r}')
     src = latest_run()
+    with open(test, 'w', newline='\n') as f:
+        f.write(PREP)
+    log = boot(base, timeout=180, test=test)
+    for line in ('big=1', 'zip=1', 'z=1'):
+        if line not in log:
+            sys.stdout.write(log[-3000:])
+            raise SystemExit(f'prepare: missing {line!r}')
     return os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'), os.path.join(src, 'esp/TempleOS.IMG')
 
 
@@ -146,6 +178,23 @@ def judge(log):
     return fails, None
 
 
+def judge_broken(log, mode):
+    """The nodrive and fault boots: (failures)."""
+    lines = log.splitlines()
+    need = ['modern: every process has ended', '@TOS-EVENT\t1\ttest\tservices.broken\tpass']
+    if mode == 'fault':
+        need += ['nvme: 1 of 3 partitions mounted', 'journal: fault io fails a write',
+                 'drive read-only for this boot']
+    else:
+        need += ['proc 1: worker 00']
+    fails = [f'{mode}: missing {n!r}' for n in need if not any(n in l for l in lines)]
+    if mode == 'nodrive' and any('partitions mounted' in l for l in lines):
+        fails.append('nodrive: a drive was mounted')
+    if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
+        fails.append(f'{mode}: the kernel halted or dumped a fault')
+    return fails
+
+
 def host_check(efi, img):
     """The disk as the host reads it: (failures)."""
     data = os.path.join(OUT, 'data')
@@ -155,7 +204,8 @@ def host_check(efi, img):
         return [f'check_install: {r.stdout[-1500:]}{r.stderr[-1500:]}']
     files = os.path.join(data, 'Modern', 'Files')
     fails = []
-    for name, want in (('Svc.TXT', SVC), ('Other.TXT', OTHER), ('Crash.TXT', None)):
+    for name, want in (('Svc.TXT', SVC), ('Other.TXT', OTHER), ('Crash.TXT', None), ('Empty.TXT', b''),
+                       ('New.TXT', None)):
         path = os.path.join(files, name)
         got = open(path, 'rb').read() if os.path.exists(path) else None
         if got != want:
@@ -164,6 +214,13 @@ def host_check(efi, img):
         else:
             print(f'ok   the host reads {name}: {"absent" if want is None else f"{len(want)} bytes"}')
     return fails
+
+
+def show(log):
+    for l in log.splitlines():
+        if l.startswith(('modern counts', 'modern CPU:', 'nvme: ', 'journal: ', 'file service: ', 'proc ',
+                         '@TOS-EVENT\t1\ttest\t', '@TOS-EVENT\t1\tdiagnostic\t')) and ': bound' not in l:
+            print(' ', l.replace('\t', ' '))  # the 63 reports up to the bound are left out
 
 
 def main():
@@ -176,10 +233,12 @@ def main():
     if not_run:
         print('not run:', not_run)
         return 2
-    for l in log.splitlines():
-        if l.startswith(('modern counts', 'modern CPU:', 'nvme: ', 'journal: ', 'proc ')) \
-                or l.startswith(('@TOS-EVENT\t1\ttest\t', '@TOS-EVENT\t1\tdiagnostic\t')):
-            print(' ', l.replace('\t', ' '))
+    show(log)
+    # Without the disk, then with a commit that fails: drive C read-only, Svc.TXT unchanged.
+    for mode, kw in (('nodrive', {'disk': False}), ('fault', {'fault': 'io'})):
+        log = boot(base, timeout=240, image=image(mode), boot_profile=b'modern', ready=('modern', 1), **kw)
+        show(log)
+        fails += judge_broken(log, mode)
     fails += host_check(efi, img)
     for f in fails:
         print('FAIL', f)
