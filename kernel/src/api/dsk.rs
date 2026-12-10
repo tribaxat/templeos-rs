@@ -29,11 +29,16 @@ fn te<T>(r: Result<T, Throw>, except: bool, none: T) -> T {
 }
 
 /// Runs a disk function with interrupts off: it uses heaps and the drive's structures.
+/// What it wrote to a journaled drive is committed before the lock is released (AD8).
 /// Like the original's `DrvUnlock`, which ends in `BlkDevUnlock`'s `Yield`
 /// (`BlkDev/DskBlkDev.HC:25`), it lets the core's other tasks run afterwards: a task that
 /// only reads files and compiles, as LoadTest's on core 1, would keep its core otherwise.
 fn d<T: Copy>(f: impl FnOnce(&dsk::Ctx) -> Result<T, Throw>) -> T {
-    let r = locked(|| f(&cx()));
+    let r = locked(|| {
+        let r = f(&cx());
+        let c = crate::journal::commit();
+        r.and_then(|v| c.map(|()| v))
+    });
     mem::heaplog_deliver();
     task::yield_now();
     t(r)
@@ -77,6 +82,9 @@ pub fn BlkWrite(dv: *mut CDrv, buf: *mut u8, blk: i64, cnt: i64) -> bool {
 pub fn BlkDevDel(bd: *mut CBlkDev) {
     let r = mem::logged(|| unsafe { dsk::blk_dev_del(&cx(), bd) });
     // Even after a failure: `blk_dev_del` deletes the drives and bounds before it can fail.
+    // The journal first: it commits what `blk_dev_del` wrote (its `fclose`). Its I/O goes to
+    // the drivers, which still own `bd`; `blk_dev_del` zeroed the structure, not the device.
+    locked(|| crate::journal::forget(bd));
     crate::nvme::forget(bd);
     crate::ahci::forget(bd);
     t(r);

@@ -570,7 +570,7 @@ pub fn start() {
     let found = blk::drives(&dev, |lba, buf| {
         d.rw(false, lba, buf.len() / 512, buf.as_mut_ptr()).is_ok()
     });
-    let drives = match found {
+    let mut drives = match found {
         Ok(v) => v,
         Err(e) => {
             log!("ahci: no drives {e:?}");
@@ -591,6 +591,7 @@ pub fn start() {
             (*bd).max_blk = blocks as i64 - 1;
             (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
             (&raw mut BD).write(bd);
+            crate::journal::attach(bd, &mut drives);
             dsk::gpt_drvs_add(&cx, bd, &drives)
         }
     });

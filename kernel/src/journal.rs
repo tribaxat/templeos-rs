@@ -1,0 +1,242 @@
+//! Durable writes for drive C (AD8, docs/AD8-Durability.md, decision I59): a hardware
+//! disk with a journal partition and one RedSea drive gets `klib::journal`. [`attach`]
+//! replays it before the drive is mounted; [`io`] holds every block a disk call writes,
+//! and [`commit`] makes them durable as one transaction when the call ends.
+//!
+//! Everything here runs on CPU0 with interrupts off: the mount paths before other disk
+//! users, and the rest under `api::dsk::locked`, never re-entered.
+use crate::{log, ramdisk};
+use core::ptr::null_mut;
+use klib::blk::{Drive, Fs};
+use klib::dsk::{Op, Throw};
+use klib::hc::*;
+use klib::journal::{self, BLK, Io, Journal};
+
+/// The journaled devices: the NVMe disk and the AHCI disk.
+static mut DEVS: [Option<(*mut CBlkDev, Journal)>; 2] = [None, None];
+
+fn devs() -> &'static mut [Option<(*mut CBlkDev, Journal)>] {
+    // SAFETY: see the module: one caller at a time, and no caller keeps the reference.
+    unsafe { core::slice::from_raw_parts_mut((&raw mut DEVS).cast(), 2) }
+}
+
+/// Development fault injection (`KERNEL_JOURNAL_FAULT`, debug builds only): the first commit
+/// stops QEMU as a power cut would, after the journal data is flushed (`data`), after the
+/// commit header is flushed (`commit`), or after the first run of home blocks is written
+/// and flushed (`home`).
+const FAULT: Option<&str> = if cfg!(debug_assertions) {
+    option_env!("KERNEL_JOURNAL_FAULT")
+} else {
+    None
+};
+const FAULTS: [&str; 3] = ["data", "commit", "home"];
+
+// An unknown `KERNEL_JOURNAL_FAULT` fails the build instead of injecting nothing.
+const _: () = if let Some(f) = FAULT {
+    let mut i = 0;
+    while i < FAULTS.len() && !crate::nvme::same(f, FAULTS[i]) {
+        i += 1;
+    }
+    assert!(i < FAULTS.len(), "unknown KERNEL_JOURNAL_FAULT");
+};
+
+/// The device's own I/O for the journal's requests on `bd`.
+fn dev_io(bd: *mut CBlkDev) -> impl FnMut(Io) -> Result<(), Throw> {
+    move |r| {
+        let (op, lba, buf, len) = match r {
+            Io::Read(lba, b) => (Op::Read, lba, b.as_mut_ptr(), b.len()),
+            Io::Write(lba, b) => (Op::Write, lba, b.as_ptr().cast_mut(), b.len()),
+            Io::Flush => (Op::Flush, 0, null_mut(), 0),
+        };
+        // SAFETY: `buf` holds `len` bytes of whole blocks the journal owns, and `lba` lies
+        // on the device: in its journal partition or its drive, both inside the device and
+        // below `i64::MAX` (`blk::drives`).
+        unsafe { ramdisk::device_io(bd, op, lba as i64, (len / BLK) as i64, buf) }
+    }
+}
+
+/// [`dev_io`] that stops at the [`FAULT`] point, once a boot. Without a fault, a release
+/// build among them, it is `dev_io`: the rest is behind the constant `FAULT`.
+fn commit_io(bd: *mut CBlkDev) -> impl FnMut(Io) -> Result<(), Throw> {
+    static ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+    let mut io = dev_io(bd);
+    let (mut fault, mut flushes) = (None, 0);
+    move |r| {
+        let Some(armed) = FAULT else {
+            return io(r);
+        };
+        if flushes == 0 && fault.is_none() {
+            // Taken at a commit's first request, not when a write merely holds a block.
+            fault = ARMED
+                .swap(false, core::sync::atomic::Ordering::Relaxed)
+                .then_some(armed);
+        }
+        let (write, flush) = (matches!(r, Io::Write(..)), matches!(r, Io::Flush));
+        io(r)?;
+        flushes += usize::from(flush);
+        let stop = match fault {
+            Some("data") => flushes == 1,
+            Some("commit") => flushes == 2,
+            Some("home") if write && flushes == 2 => {
+                io(Io::Flush)?;
+                true
+            }
+            _ => false,
+        };
+        if stop {
+            log!("journal: fault {} stops the machine", fault.unwrap_or(""));
+            crate::serial::qemu_exit();
+            loop {
+                x86_64::instructions::hlt();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replays the journal of `bd`'s RedSea drive, if the device has one, and keeps it for the
+/// drive's writes. A journal that cannot be replayed makes the drive read-only.
+pub fn attach(bd: *mut CBlkDev, drives: &mut [Drive]) {
+    let Some(jp) = drives.iter().find(|d| d.fs == Fs::Journal).copied() else {
+        return;
+    };
+    let mut data = drives.iter_mut().filter(|d| d.fs == Fs::RedSea);
+    let (Some(d), None) = (data.next(), data.next()) else {
+        log!("journal: not exactly one RedSea drive beside it; drives read-only");
+        drives.iter_mut().for_each(|d| d.read_only = true);
+        return;
+    };
+    let Some(slot) = devs().iter_mut().find(|s| s.is_none()) else {
+        log!("journal: no slot for another journaled disk; drive read-only");
+        d.read_only = true;
+        return;
+    };
+    if d.read_only || jp.read_only {
+        log!("journal: read-only disk, not replayed; its last operation may be partly applied");
+        d.read_only = true;
+        return;
+    }
+    // `blk::drives` checked that both partitions lie on the device, inside i64.
+    let home = (d.offset as u64, (d.offset + d.size) as u64);
+    // The volume's id: `unique_id` of its RedSea boot block (`CRedSeaBoot`, KernelA.HH:2335).
+    let mut boot = [0u8; BLK];
+    if let Err(e) = dev_io(bd)(Io::Read(home.0, &mut boot)) {
+        log!("journal: boot block unreadable: {e:?}; drive read-only");
+        d.read_only = true;
+        return;
+    }
+    let mut id = [0; 8];
+    id.copy_from_slice(&boot[40..48]);
+    match Journal::open(
+        jp.offset as u64,
+        jp.size as u64,
+        home,
+        u64::from_le_bytes(id),
+        dev_io(bd),
+    ) {
+        Ok((j, n)) => {
+            log!(
+                "journal: partition {} at {} for drive at {}, replayed {} blocks",
+                jp.index,
+                jp.offset,
+                d.offset,
+                n
+            );
+            *slot = Some((bd, j));
+        }
+        Err(e) => {
+            log!("journal: recovery refused: {e:?}; drive read-only");
+            d.read_only = true;
+        }
+    }
+}
+
+/// The exception of a journal error, after which the device's drives are read-only for
+/// the boot: what reached the media is decided at the next mount.
+fn fail(bd: *mut CBlkDev, e: journal::Error<Throw>) -> Throw {
+    log!("journal: {e:?}; drive read-only for this boot");
+    ramdisk::read_only(bd);
+    match e {
+        journal::Error::Io(t) => t,
+        journal::Error::Outside => Throw::Drv,
+        _ => Throw::BlkDev,
+    }
+}
+
+/// The request through `bd`'s journal, or `None` for a device without one. A write is
+/// held, a read sees what is held, a flush waits for [`commit`].
+///
+/// # Safety
+/// `dsk::Hw`'s contract: `buf` holds `cnt` blocks.
+pub unsafe fn io(
+    bd: *mut CBlkDev,
+    op: Op,
+    blk: i64,
+    cnt: i64,
+    buf: *mut u8,
+) -> Option<Result<(), Throw>> {
+    let slot = devs()
+        .iter_mut()
+        .find(|s| s.as_ref().is_some_and(|(b, _)| *b == bd))?;
+    let (_, j) = slot.as_mut()?;
+    if blk < 0 || cnt < 0 {
+        return Some(Err(Throw::Drv));
+    }
+    let r = match op {
+        Op::Flush => Ok(()),
+        Op::Read => {
+            // SAFETY: the caller's contract, forwarded.
+            if let Err(t) = unsafe { ramdisk::device_io(bd, op, blk, cnt, buf) } {
+                return Some(Err(t));
+            }
+            for (i, b) in j.staged(blk as u64, cnt as u64) {
+                crate::api::MemCpy(buf.wrapping_add(i * BLK), b.as_ptr().cast_mut(), BLK as i64);
+            }
+            Ok(())
+        }
+        Op::Write => (0..cnt as u64).try_for_each(|i| {
+            let mut b = [0; BLK];
+            let src = buf.wrapping_add(i as usize * BLK);
+            crate::api::MemCpy(b.as_mut_ptr(), src, BLK as i64);
+            j.write(blk as u64 + i, &b, commit_io(bd))
+        }),
+    };
+    Some(r.map_err(|e| match e {
+        // A block outside the drive: blocks of this request before it may be held; they
+        // stay, with the journal, and are committed or not with the rest of the call.
+        journal::Error::Outside => Throw::Drv,
+        e => {
+            *slot = None;
+            fail(bd, e)
+        }
+    }))
+}
+
+/// Makes what the disk call wrote durable on every journaled device. Called at the end of
+/// every disk call; the first failure is returned after all devices were tried.
+pub fn commit() -> Result<(), Throw> {
+    let mut res = Ok(());
+    for slot in devs().iter_mut() {
+        let Some((bd, j)) = slot else { continue };
+        let bd = *bd;
+        if let Err(e) = j.commit(commit_io(bd)) {
+            *slot = None;
+            res = res.and(Err(fail(bd, e)));
+        }
+    }
+    res
+}
+
+/// Commits what `bd`'s journal still holds, then drops it: the device is being deleted.
+pub fn forget(bd: *mut CBlkDev) {
+    for slot in devs().iter_mut() {
+        if let Some((b, j)) = slot
+            && *b == bd
+        {
+            if let Err(e) = j.commit(commit_io(bd)) {
+                log!("journal: {e:?} at device deletion; the next mount decides");
+            }
+            *slot = None;
+        }
+    }
+}

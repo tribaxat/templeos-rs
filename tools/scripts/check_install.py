@@ -4,8 +4,9 @@ Usage:
   py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir]
   py -I tools/scripts/check_install.py state <img>
 
-check verifies the protective MBR, both GPT headers and entry arrays (zlib's CRC32), the two
-partitions (EFI system type, then the project's RedSea data type), the FAT32 boot sector, reads
+check verifies the protective MBR, both GPT headers and entry arrays (zlib's CRC32), the three
+partitions (EFI system type, the project's RedSea data type, then the AD8 journal type, whose
+first block must be all zero: no transaction left to replay), the FAT32 boot sector, reads
 \\EFI\\BOOT\\BOOTX64.EFI and \\TEMPLEOS.IMG through the FAT and compares them with the given files
 (BOOTX64.EFI must be byte-identical; TEMPLEOS.IMG must have the same size and is reported with the
 number of 512-byte blocks that differ, since the installer copies drive B as the running system has
@@ -32,6 +33,7 @@ import redsea_extract   # noqa: E402
 BLK = 512
 ESP_TYPE = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
 DATA_TYPE = 'e124aedc-6858-4106-96d9-5db68fafdb4c'
+JOURNAL_TYPE = '813610ab-182b-41a9-a0ba-9d3018503091'
 
 
 def guid(b):
@@ -122,6 +124,12 @@ def fat_read(f, start):
     return find
 
 
+def journal_header(f, start):
+    """The first block of the AD8 journal partition: all zero when no transaction is committed."""
+    f.seek(start * BLK)
+    return f.read(BLK)
+
+
 def check(img, efi_path, image_path, out=None):
     blocks = os.path.getsize(img) // BLK
     with open(img, 'rb') as f:
@@ -134,10 +142,10 @@ def check(img, efi_path, image_path, out=None):
             fail('the GPT copies differ')
         parts = primary['parts']
         print('gpt ok:', parts)
-        if [p[0] for p in parts] != [ESP_TYPE, DATA_TYPE]:
+        if [p[0] for p in parts] != [ESP_TYPE, DATA_TYPE, JOURNAL_TYPE]:
             fail(f'partition types {parts}')
-        (_, es, ee), (_, ds, de) = parts
-        if es != 2048 or ds != ee + 1 or de > primary['last']:
+        (_, es, ee), (_, ds, de), (_, js, je) = parts
+        if es != 2048 or ds != ee + 1 or js != de + 1 or je > primary['last']:
             fail('partition bounds')
         find = fat_read(f, es)
         for path, want_path in (([b'EFI        ', b'BOOT       ', b'BOOTX64 EFI'], efi_path),
@@ -159,6 +167,9 @@ def check(img, efi_path, image_path, out=None):
         if hdr[3] != 0x88 or hdr[510:] != b'\x55\xaa' or drv_offset != ds or sects != de - ds + 1:
             fail('data partition has no RedSea boot block at its offset')
         print(f'data RedSea ok: drv_offset={drv_offset} sects={sects} root={root} bitmap={bitmap}')
+        if journal_header(f, js) != bytes(BLK):
+            fail('the journal holds a transaction: the drive was not recovered')
+        print(f'journal ok: blocks {js} to {je}, header clear')
         if out:
             f.seek(root * BLK)
             size = struct.unpack_from('<q', f.read(64), 48)[0]

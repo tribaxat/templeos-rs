@@ -35,9 +35,29 @@ pub fn cx() -> Ctx {
     }
 }
 
+/// `dsk::Hw`: through the device's journal when it has one (AD8), else straight to it.
+///
 /// # Safety
 /// Same CPU0/interrupt-off and buffer contract as dsk::Hw.
 unsafe fn hardware_io(
+    bd: *mut CBlkDev,
+    op: dsk::Op,
+    blk: i64,
+    cnt: i64,
+    buf: *mut u8,
+) -> Result<(), Throw> {
+    // SAFETY: forwarded unchanged from the serialized dsk dispatch.
+    unsafe {
+        crate::journal::io(bd, op, blk, cnt, buf)
+            .unwrap_or_else(|| device_io(bd, op, blk, cnt, buf))
+    }
+}
+
+/// The NVMe or AHCI driver's I/O for `bd`.
+///
+/// # Safety
+/// Same CPU0/interrupt-off and buffer contract as dsk::Hw.
+pub unsafe fn device_io(
     bd: *mut CBlkDev,
     op: dsk::Op,
     blk: i64,
@@ -51,6 +71,23 @@ unsafe fn hardware_io(
         } else {
             crate::nvme::io(bd, op, blk, cnt, buf)
         }
+    }
+}
+
+/// Makes every drive of `bd` read-only for the rest of the boot, as a read-only bound and
+/// `BDF_READ_ONLY` (a failed journal commit).
+pub fn read_only(bd: *mut CBlkDev) {
+    // SAFETY: under the disk lock with interrupts off; `bd` is the live device whose
+    // drives these bounds serve.
+    unsafe {
+        let bounds = core::slice::from_raw_parts_mut(
+            (&raw mut BOUNDS).cast::<dsk::Bound>(),
+            DRVS_NUM as usize,
+        );
+        for b in bounds.iter_mut().filter(|b| b.bd == bd) {
+            b.read_only = true;
+        }
+        (*bd).flags |= BDF_READ_ONLY as u32;
     }
 }
 

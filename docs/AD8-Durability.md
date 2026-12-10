@@ -1,6 +1,6 @@
 # AD8: durable writes and crash recovery on drive C
 
-Status: issue [#42](https://github.com/AMisljenovic/templeos-rs/issues/42) (`AD8-storage`). The journal format, the commit protocol and recovery are implemented in `klib::journal` with host tests. Kernel integration, the installer's journal partition and the QEMU crash runs follow in the next change of #42; until then no disk carries a journal and drive C behaves as [P7-Install.md](P7-Install.md) describes. Decision I59 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choice.
+Status: issue [#42](https://github.com/AMisljenovic/templeos-rs/issues/42) (`AD8-storage`). Implemented: the journal format, the commit protocol and recovery in `klib::journal` with host tests, the installer's journal partition, and the kernel integration for NVMe and AHCI disks. The QEMU crash runs of `tools/scripts/test_durable.py` cover the NVMe path and one commit cut on the AHCI path. Decision I59 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choice; it supersedes the directory-block design of draft PR #110.
 
 ## Choice
 
@@ -83,12 +83,14 @@ A failure anywhere in a commit, a device error or no memory, leaves its outcome 
 * The descriptor and data blocks are read and must match the header's payload CRC (`Corrupt("payload")`). Each home block must lie inside the drive and the list must be strictly ascending (`Corrupt("home block")`), with zero bytes after it (`Corrupt("descriptor")`).
 * Only then are the blocks written home, flushed, and the header cleared and flushed, exactly as steps 3 and 4 of a commit. A crash during recovery leaves the header valid, so the next mount replays again; replaying is idempotent.
 
-On `Corrupt`, nothing was written. A committed header must name the journal's current `len`, so a journal partition resized, or a build with another `MAX_BLKS`, refuses to replay a transaction left by the old size. The journal sends its data and each home run as one request of up to 8 MiB; the caller's I/O function must split requests larger than its device takes. Recovery reads at most `1 + d + n` blocks and writes at most `n + 1`, with two flushes.
+On `Corrupt`, nothing was written. A committed header must name the journal's current `len`, so a journal partition resized, or a build with another `MAX_BLKS`, refuses to replay a transaction left by the old size. The journal writes its descriptors, its data and each run of home blocks in requests of at most 64 KiB (`CHUNK`, 128 blocks), below every driver's transfer limit. Recovery reads the payload in one request of up to 8 MiB; the drivers split reads. Recovery reads at most `1 + d + n` blocks and writes at most `n + 1`, with two flushes.
 
 Two rules keep a stale committed header from replaying old blocks over newer ones, which the id alone cannot catch when the same volume was written in between:
 
 * The installer clears the journal's first block when it formats the drive.
 * Nothing writes a journaled drive except through its journal. Every kernel from I59 on replays before it mounts the drive and sends all of the drive's writes through the journal, in both profiles. Kernels from before I59, host tools such as `mkimage.py`, and the original never write a journaled drive while a header is committed; the kernel integration (second part of #42) enforces this for the kernel's own paths.
+
+A format that a cut tears in the drive's boot block leaves a block `blk::drives` does not recognise as RedSea, so `attach` finds no RedSea drive beside the journal, mounts nothing writable and does not replay. No kernel path formats drive C today, so this is not reachable yet; a future format command must keep the boot block intact or replay first.
 
 What the kernel does with each result, in the second part of #42: `Corrupt` and `Geometry` mount the drive read-only, with the reason in the log, and repair nothing; `Io` mounts it read-only and the next mount replays again. The kernel takes `start`, `len` and the window from `blk::drives`, which checks every partition against the device's real size before the journal sees it, and the id from the drive's RedSea boot block.
 
@@ -102,6 +104,48 @@ What the kernel does with each result, in the second part of #42: `Corrupt` and 
 | During a recovery | The state after, at the following mount |
 
 A transaction larger than its capacity is committed in parts as the blocks arrive (`Journal::write` commits a full transaction before it holds another block), each part atomic. A crash between parts leaves the state after one of the parts, which can be a partly written operation, as on the original.
+
+## Kernel integration
+
+* **Partition.** `blk::drives` reports a GPT partition of the journal type as `Fs::Journal`; it is never mounted. The installer ([P7-Install.md](P7-Install.md)) puts a 16,384-block journal partition after the data partition and clears its first block.
+* **Mount.** Before `gpt_drvs_add` mounts the drives of an NVMe or AHCI disk, `journal::attach` looks for a journal partition. With exactly one RedSea drive beside it, `Journal::open` replays the journal and the device is registered as journaled; the log says `journal: partition <i> at <lba> for drive at <lba>, replayed <n> blocks`. If recovery refuses, there is not exactly one RedSea drive, or the disk is read-only, the drive is mounted read-only with the reason in the log, and nothing is written. A disk without a journal partition, such as one installed before I59, behaves as before: every write is flushed, nothing is atomic.
+* **Writes.** All hardware I/O of `klib::dsk` goes through `ramdisk::hardware_io`. For a journaled device, a write is held by the journal instead of reaching the disk, a read is patched with the held blocks, and a flush does nothing. HolyC buffers are copied with `MemCpy`, never through a Rust slice.
+* **Commit.** Every disk function HolyC code calls runs inside `api::dsk::d`, under the disk lock with interrupts off. At its end, before the lock is released, `journal::commit` commits what it wrote, so one call of `FileWrite`, `Del`, `CopySingle`, `DirMk`, `FBlkWrite`, `BlkWrite` and the like is one transaction. A call that throws half way commits what it wrote before the throw, as the original leaves it on disk. A failed commit throws `'BlkDev'`, drops the journal and makes every drive of the device read-only for the rest of the boot (`ramdisk::read_only`); the next mount decides what is durable. `BlkDevDel`, which runs outside `d`, commits what the journal still holds before it drops it. With two journaled devices, each is committed even when the other fails.
+* **Fault injection.** A debug kernel built with `KERNEL_JOURNAL_FAULT=data`, `commit` or `home` stops QEMU through the debug-exit port at the first commit of the boot: after the journal data is flushed, after the commit header is flushed, or after the first run of home blocks is written and flushed. It logs `journal: fault <point> stops the machine` first. Release builds ignore the variable.
+
+## Compatibility profile
+
+The compatibility profile is the only one that writes files today (the modern profile runs nothing, I54), so drive C's journal serves it. Its HolyC code sees the same functions with the same results; the difference is only what a power cut leaves. The RAM disk B is not journaled and stays volatile (I32). The RedSea format, `redsea_extract.py` and `mkimage.py` are unchanged.
+
+## Limitations
+
+* An operation larger than the journal capacity (16,131 blocks, just under 8 MiB) is committed in parts, each atomic but not the whole: a crash between parts can leave a file deleted, partly written or with its old content, as on the original.
+* Atomicity is per HolyC disk call. A HolyC function that makes several calls, such as `Move` (`Adam/ABlkDev/ADskA.HC:94`, a copy then a delete), is several transactions.
+* Every write of drive C costs its journal copy and four flushes per call. There is no write-back cache or group commit.
+* Held blocks live in the kernel heap until the call ends: at most 16,131 blocks of 520 bytes each (the block and its number), about 8.4 MiB, plus one 64 KiB chunk buffer and the descriptor blocks while a commit runs. Recovery holds the payload it read and the same blocks once more, about 17 MiB at most. Staging allocates with `try_reserve`, so running out of memory makes the drive read-only for the boot instead of stopping the kernel.
+* A corrupt committed journal, or one on a read-only disk, leaves the drive read-only with its last operation possibly partly applied. There is no repair tool.
+* Directory and data blocks carry no checksum of their own; silent media corruption outside the journal is not detected.
+* One journaled disk per controller, NVMe and AHCI, each with exactly one RedSea drive.
+
+## QEMU evidence
+
+`py -I tools/scripts/test_durable.py` passed on 2026-12-10 under `-accel whpx`, QEMU 11.1.0 with its bundled OVMF, with debug kernels built with `KERNEL_NVME=qemu` or `KERNEL_AHCI=qemu` (and `KERNEL_JOURNAL_FAULT` for the cut runs), on the 256 MiB raw images `target/durable/disk.img` and, for AHCI, its copy `target/durable/ahci.img`. The journal partition is partition 2 at block 507,871; drive C starts at 264,192. Each boot writes `C:/Dur.TXT`, 3,000 bytes of one letter, through `FileWrite`; a commit of that call holds 8 blocks. Its runs, in order, were `20261210-060837-2416-0` to `20261210-061210-2416-0` under `target/runs/`, and it passed again after the rebase onto `47b7210` (runs `20261210-063827-2808-0` to `20261210-064200-2808-0`):
+
+| Step | Result |
+|---|---|
+| Install onto a blank disk (NVMe) | `install: done`, `r=1` |
+| First boot of the installed disk | `nvme: 1 of 3 partitions mounted`, `replayed 0 blocks`, `dur=none`, `wrote=A` |
+| Cut `data`: after the journal data flush | Read `A`, then `journal: fault data stops the machine`; the host finds the journal header clear |
+| Next boot | `replayed 0 blocks`, `dur=A`: the old version, nothing replayed |
+| Cut `commit`: after the commit header flush | `journal: fault commit stops the machine`; the host finds a committed header |
+| Next boot | `replayed 8 blocks`, `dur=C`: the new version |
+| Cut `home`: after the first home run is written and flushed | `journal: fault home stops the machine`; the host finds a committed header |
+| Next boot | `replayed 8 blocks`, `dur=D` |
+| (host) `check_install.py check` | GPT with the three partitions, the journal header clear, `Dur.TXT` extracted as 3,000 bytes of `D` by `redsea_extract` |
+| The copy on `ich9-ahci`, cut `commit` | `ahci: 1 of 3 partitions mounted`, read `D`, `journal: fault commit stops the machine`; the host finds a committed header |
+| Next AHCI boot | `ahci: 1 of 3 partitions mounted`, the journal replayed, `dur=E` |
+
+In the same gate run, `test_install.py` passed with the three-partition layout (the interrupted install and its recovery, the refusals, and two installed boots writing `C:/P7Persist.TXT` through the journal), and `test_nvme.py` and `test_ahci.py` passed on their own fixtures, which carry no journal partition.
 
 ## Host tests
 
@@ -118,6 +162,7 @@ A transaction larger than its capacity is committed in parts as the blocks arriv
 | `bad_descriptors` | Descriptors with a valid payload CRC that name blocks outside the drive, out of order, or carry trailing bytes are refused, nothing written |
 | `io_errors` | A failed read during recovery is reported; a failed flush during a commit keeps the blocks held |
 | `failed_commit_poisons` | A device error at each request of a commit makes the journal refuse later writes and commits without touching the device; reopening replays or discards that commit |
+| `chunked_transaction` | A transaction of 264 blocks goes to the journal and home in 64 KiB requests, with the request count stated, and replays correctly after a cut at its commit point |
 | `format_moves_id` | After a committed format with a new `unique_id`, a later transaction cut after its commit point replays under the new id |
 | `header_bound_to_volume` | A committed header opened with another window or volume id is `Corrupt("header")`, nothing written |
 

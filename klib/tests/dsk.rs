@@ -1811,13 +1811,13 @@ fn hw_replacement_device_is_refused() {
 /// `red_sea_fmt` makes at the data partition's offset, and mounts.
 #[test]
 fn install_data_matches_red_sea_fmt() {
-    use klib::install::{BLK, DATA_START, Data, Layout};
+    use klib::install::{BLK, DATA_START, Data, JOURNAL_BLKS, Layout};
     let data_blks = 40_000;
     let disk = vec![0u8; (DATA_START + data_blks) as usize * BLK];
     // `BlkDevInit` formats the blank RAM drive with `RedSeaFmt` (quick).
     let m = machine(disk, DATA_START as i64).unwrap();
     let d = Data::new(
-        &Layout::new(DATA_START + data_blks + 33).unwrap(),
+        &Layout::new(DATA_START + data_blks + JOURNAL_BLKS + 33).unwrap(),
         737_017 << 32,
     );
     let mut b = [0u8; BLK];
