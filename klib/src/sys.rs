@@ -265,7 +265,7 @@ mod tests {
             ),
             (22, 23, 24, 2, 8, 1)
         );
-        assert_eq!((FILE_REMOVE, FILE_RENAME), (32, 33));
+        assert_eq!((FILE_REMOVE, FILE_RENAME, CLOCK_TIME), (32, 33, 34));
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY), (4, 8));
     }
 

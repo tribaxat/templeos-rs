@@ -42,10 +42,12 @@ cargo fmt && cargo clippy --all-targets
 # clocks; the test PKI in tls/tests/certs/ is regenerated with openssl 3.4 or later by gen.py.
 cargo test -p tls
 py -I tls/tests/certs/gen.py
-# Guest build of the tls crate. .cargo/config.toml gives x86_64-unknown-none builds only (no other target) the D15
+# Guest build of the tls crate. .cargo/config.toml gives x86_64-unknown-none builds the D15
 # code and relocation models and these --cfg flags: aes_backend, chacha20_backend, poly1305_backend, polyval_backend
 # and sha2_backend="soft" and curve25519_dalek_backend="serial" (the target has no SSE, so the SIMD backends do not
-# compile), and getrandom_backend="rdrand" (RDRAND, no fallback). An application links
+# compile), and getrandom_backend="rdrand" (RDRAND, no fallback). x86_64-unknown-uefi builds get the same --cfg flags without the models, only so that
+# cargo build --target x86_64-unknown-uefi of the default members still builds tls; no UEFI image links it.
+# An application links
 # it with rustc --extern tls=target/x86_64-unknown-none/release/libtls.rlib plus one -L dependency=<dir> per
 # target/x86_64-unknown-none/release/build/*/*/out and target/release/build/*/*/out directory.
 cargo build -p tls --release --target x86_64-unknown-none

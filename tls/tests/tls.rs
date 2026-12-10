@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tls::{Client, Error, Transport};
 
 const CA: &[u8] = include_bytes!("certs/ca.der");
@@ -304,7 +305,41 @@ fn tampered_record() {
         echo(&mut c, b"x");
         fault.set(Fault::Flip(i));
         c.write(b"hello").unwrap();
-        assert!(matches!(c.read(), Err(Error::Tls(_))), "byte {i}");
+        let want = if i == 0 {
+            // TLS 1.3 records carry application data as type 23; anything else is refused.
+            rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType)
+        } else {
+            rustls::Error::DecryptError
+        };
+        assert_eq!(c.read().err(), Some(Error::Tls(want)), "byte {i}");
+    }
+}
+
+/// What `late_clock` reads: 0 a good time, 1 nothing, 2 a time before the floor.
+static LATE: AtomicU8 = AtomicU8::new(0);
+
+fn late_clock() -> Option<u64> {
+    match LATE.load(Ordering::SeqCst) {
+        0 => y2027(),
+        1 => None,
+        _ => y2020(),
+    }
+}
+
+#[test]
+fn clock_reread_at_each_check() {
+    // A clock that works when the configuration is made and fails by the time the server's
+    // certificate is checked fails that check.
+    LATE.store(0, Ordering::SeqCst);
+    let cfg = tls::config(roots(CA), late_clock).unwrap();
+    for state in [1, 2] {
+        LATE.store(state, Ordering::SeqCst);
+        let r = Client::connect(cfg.clone(), "tls.test", Pipe::new(server("good", false)).0);
+        assert_eq!(
+            r.err(),
+            Some(Error::Tls(rustls::Error::FailedToGetCurrentTime)),
+            "state {state}"
+        );
     }
 }
 
