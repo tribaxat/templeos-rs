@@ -1,0 +1,675 @@
+//! The editor model of the modern profile (AD12, issue #52): `TextArea`, a
+//! multi-line text widget of the shared set `ui` with line numbers, a selection, the
+//! clipboard's actions, undo and a modified state against the saved file, and `location`, which
+//! reads the source location at the start of a search result or a compiler diagnostic. Like
+//! `ui`, it needs only `alloc`, calls nothing and touches no hardware; an application includes
+//! it with `#[path]` beside `ui.rs` and `font.rs`, and performs what a key returns.
+use crate::ui::{
+    ALT, CTRL, Canvas, DIM, Edit, FG, FIELD, FOCUS, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect,
+    SEL, SHIFT,
+};
+use alloc::vec::Vec;
+use core::ops::Range;
+
+/// Columns of the line-number gutter: five digits and a space.
+const GUTTER: usize = 6;
+/// Undo records kept; past this the oldest is dropped.
+pub const UNDO_MAX: usize = 256;
+
+/// One change: at `at`, the bytes `gone` were replaced by `added`, with the cursor and anchor
+/// as they were before it.
+struct Undo {
+    at: usize,
+    gone: Vec<u8>,
+    added: Vec<u8>,
+    cur: usize,
+    anchor: usize,
+}
+
+/// Lines of text, at most `max` bytes, with a cursor and a selection between the cursor and
+/// its anchor, scrolled to keep the cursor in view.
+pub struct TextArea {
+    pub r: Rect,
+    text: Vec<u8>,
+    max: usize,
+    cur: usize,
+    anchor: usize,
+    /// The column Up and Down keep across shorter lines.
+    want: Option<usize>,
+    /// The first line and the first column shown.
+    top: usize,
+    left: usize,
+    undo: Vec<Undo>,
+    /// The undo depth at which the text is the saved one; `None` once that state is lost.
+    clean: Option<usize>,
+    /// Whether a typed byte may join the last undo record.
+    join: bool,
+    /// While the left button is held: whether its press began inside the area.
+    press: Option<bool>,
+}
+
+/// Whether `insert` keeps the byte: printable ASCII, tab, line feed and bytes of UTF-8.
+fn kept(c: &u8) -> bool {
+    matches!(*c, b'\t' | b'\n' | 0x20..=0x7E | 0x80..=0xFF)
+}
+
+impl TextArea {
+    pub fn new(r: Rect, max: usize) -> TextArea {
+        TextArea {
+            r,
+            text: Vec::new(),
+            max,
+            cur: 0,
+            anchor: 0,
+            want: None,
+            top: 0,
+            left: 0,
+            undo: Vec::new(),
+            clean: Some(0),
+            join: false,
+            press: None,
+        }
+    }
+
+    /// Replaces the text with `t`, unmodified, with the cursor at the start and no undo; false,
+    /// and nothing changes, when `t` is longer than the bound.
+    pub fn load(&mut self, t: Vec<u8>) -> bool {
+        if t.len() > self.max {
+            return false;
+        }
+        *self = TextArea {
+            text: t,
+            ..TextArea::new(self.r, self.max)
+        };
+        true
+    }
+
+    pub fn text(&self) -> &[u8] {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cur
+    }
+
+    /// The selection as a range of bytes, empty when there is none.
+    pub fn selection(&self) -> Range<usize> {
+        self.cur.min(self.anchor)..self.cur.max(self.anchor)
+    }
+
+    pub fn selected(&self) -> &[u8] {
+        &self.text[self.selection()]
+    }
+
+    /// Whether the text differs from the one loaded or last saved.
+    pub fn modified(&self) -> bool {
+        self.clean != Some(self.undo.len())
+    }
+
+    /// The current text is the saved one.
+    pub fn mark_saved(&mut self) {
+        self.clean = Some(self.undo.len());
+        self.join = false;
+    }
+
+    fn line_start(&self, pos: usize) -> usize {
+        self.text[..pos]
+            .iter()
+            .rposition(|&c| c == b'\n')
+            .map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self, pos: usize) -> usize {
+        self.text[pos..]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(self.text.len(), |i| pos + i)
+    }
+
+    fn line_of(&self, pos: usize) -> usize {
+        self.text[..pos].iter().filter(|&&c| c == b'\n').count()
+    }
+
+    /// The start of line `n` (from 0), or of the last line when there are fewer.
+    fn start_of(&self, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        let mut lf = self.text.iter().enumerate().filter(|&(_, &c)| c == b'\n');
+        match lf.nth(n - 1) {
+            Some((i, _)) => i + 1,
+            None => self.line_start(self.text.len()),
+        }
+    }
+
+    /// The position in line `n`, column `col` (both from 0), cut to the line.
+    fn at(&self, n: usize, col: usize) -> usize {
+        let s = self.start_of(n);
+        s + col.min(self.line_end(s) - s)
+    }
+
+    /// The cursor's line and column, both from 1.
+    pub fn position(&self) -> (usize, usize) {
+        let s = self.line_start(self.cur);
+        (self.line_of(self.cur) + 1, self.cur - s + 1)
+    }
+
+    /// The line the cursor is on, without its line feed.
+    pub fn current_line(&self) -> &[u8] {
+        &self.text[self.line_start(self.cur)..self.line_end(self.cur)]
+    }
+
+    /// Puts the cursor at `line`, `col` (both from 1, cut to the text) with the line in view.
+    pub fn goto(&mut self, line: usize, col: usize) {
+        let p = self.at(line.saturating_sub(1), col.saturating_sub(1));
+        self.go(p, false);
+    }
+
+    fn rows(&self) -> usize {
+        ((self.r.parts().3 - 2 * PAD) / ROW).max(1) as usize
+    }
+
+    fn cols(&self) -> usize {
+        (((self.r.parts().2 - 2 * PAD) / 8).max(0) as usize)
+            .saturating_sub(GUTTER)
+            .max(1)
+    }
+
+    /// Moves the cursor to `pos`, cut to the text; the anchor follows unless `extend`.
+    fn go(&mut self, pos: usize, extend: bool) {
+        self.cur = pos.min(self.text.len());
+        if !extend {
+            self.anchor = self.cur;
+        }
+        self.want = None;
+        self.join = false;
+        let (line, col) = (self.line_of(self.cur), self.cur - self.line_start(self.cur));
+        let (rows, cols) = (self.rows(), self.cols());
+        if line < self.top {
+            self.top = line;
+        } else if line >= self.top + rows {
+            self.top = line + 1 - rows;
+        }
+        if col < self.left {
+            self.left = col;
+        } else if col >= self.left + cols {
+            self.left = col + 1 - cols;
+        }
+    }
+
+    /// Moves the cursor `d` lines down (up when negative), keeping its column.
+    fn vertical(&mut self, d: isize, extend: bool) {
+        let col = self.want.unwrap_or(self.cur - self.line_start(self.cur));
+        let line = self.line_of(self.cur).saturating_add_signed(d);
+        let last = self.line_of(self.text.len());
+        self.go(self.at(line.min(last), col), extend);
+        self.want = Some(col);
+    }
+
+    /// Replaces `s` with `add`, recording the change for undo; typed bytes join one record.
+    fn replace(&mut self, s: Range<usize>, add: &[u8]) {
+        let saved_here = self.clean == Some(self.undo.len());
+        let joins = self.join
+            && s.is_empty()
+            && add.len() == 1
+            && !saved_here
+            && matches!(self.undo.last(), Some(u) if u.gone.is_empty() && u.at + u.added.len() == s.start);
+        match self.undo.last_mut() {
+            Some(u) if joins => u.added.push(add[0]),
+            _ => {
+                // Without redo, the saved state above this depth can never come back.
+                if self.clean.is_some_and(|c| c > self.undo.len()) {
+                    self.clean = None;
+                }
+                if self.undo.len() == UNDO_MAX {
+                    self.undo.remove(0);
+                    self.clean = self.clean.and_then(|c| c.checked_sub(1));
+                }
+                self.undo.push(Undo {
+                    at: s.start,
+                    gone: self.text[s.clone()].to_vec(),
+                    added: add.to_vec(),
+                    cur: self.cur,
+                    anchor: self.anchor,
+                });
+            }
+        }
+        self.text.splice(s.clone(), add.iter().copied());
+        self.go(s.start + add.len(), false);
+        self.join = add.len() == 1 && add[0] != b'\n';
+    }
+
+    /// Takes back the last change; whether there was one.
+    pub fn undo(&mut self) -> bool {
+        let Some(u) = self.undo.pop() else {
+            return false;
+        };
+        let end = (u.at + u.added.len()).min(self.text.len());
+        self.text.splice(u.at.min(end)..end, u.gone);
+        self.go(u.anchor, false);
+        self.go(u.cur, true);
+        true
+    }
+
+    /// Removes the selection; whether there was one.
+    pub fn delete_selection(&mut self) -> bool {
+        let s = self.selection();
+        if s.is_empty() {
+            return false;
+        }
+        self.replace(s, b"");
+        true
+    }
+
+    /// Replaces the selection with the bytes of `b` that `kept` admits, as many as the bound
+    /// leaves room for; whether the text changed. Without such a byte nothing changes.
+    pub fn insert(&mut self, b: &[u8]) -> bool {
+        if !b.iter().any(kept) {
+            return false;
+        }
+        let s = self.selection();
+        let room = self.max.saturating_sub(self.text.len() - s.len());
+        let add: Vec<u8> = b.iter().copied().filter(kept).take(room).collect();
+        if add.is_empty() && s.is_empty() {
+            return false;
+        }
+        self.replace(s, &add);
+        true
+    }
+
+    /// Printable keys and Enter type; Backspace deletes; the arrows move, and with Shift
+    /// select; Ctrl+Left and Ctrl+Right go to the line's start and end, Ctrl+Up and Ctrl+Down
+    /// a page; Ctrl+A selects all, Ctrl+Z undoes; Ctrl+C, Ctrl+X and Ctrl+V ask for the
+    /// clipboard as `ui::TextField` does. Tab and Esc are the owner's.
+    pub fn key(&mut self, code: u32, mods: u32) -> Edit {
+        let changed = |b: bool| if b { Edit::Changed } else { Edit::None };
+        let shift = mods & SHIFT != 0;
+        let page = self.rows() as isize;
+        if mods & (CTRL | ALT) == CTRL {
+            let some = !self.selection().is_empty();
+            match code {
+                K_LEFT => self.go(self.line_start(self.cur), shift),
+                K_RIGHT => self.go(self.line_end(self.cur), shift),
+                K_UP => self.vertical(-page, shift),
+                K_DOWN => self.vertical(page, shift),
+                0x41 | 0x61 => {
+                    self.go(0, false);
+                    self.go(self.text.len(), true);
+                }
+                0x43 | 0x63 if some => return Edit::Copy(self.selected().to_vec()),
+                0x58 | 0x78 if some => return Edit::Cut(self.selected().to_vec()),
+                0x56 | 0x76 => return Edit::Paste,
+                0x5A | 0x7A => return changed(self.undo()),
+                _ => {}
+            }
+            return Edit::None;
+        }
+        if mods & ALT != 0 {
+            return Edit::None;
+        }
+        match code {
+            0x20..=0x7E | 0x0A => return changed(self.insert(&[code as u8])),
+            8 if self.delete_selection() => return Edit::Changed,
+            8 if self.cur > 0 => {
+                self.replace(self.cur - 1..self.cur, b"");
+                return Edit::Changed;
+            }
+            // Without Shift, a selection collapses to the edge the arrow points to.
+            K_LEFT if !shift && !self.selection().is_empty() => {
+                self.go(self.selection().start, false)
+            }
+            K_RIGHT if !shift && !self.selection().is_empty() => {
+                self.go(self.selection().end, false)
+            }
+            K_LEFT => self.go(self.cur.saturating_sub(1), shift),
+            K_RIGHT => self.go(self.cur + 1, shift),
+            K_UP => self.vertical(-1, shift),
+            K_DOWN => self.vertical(1, shift),
+            _ => {}
+        }
+        Edit::None
+    }
+
+    /// Every pointer event of the window, at `(x, y)` with `buttons`: a left press inside the
+    /// area puts the cursor under it, and moving with that press held selects up to the
+    /// pointer. A press that began elsewhere changes nothing until it is released.
+    pub fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        if buttons & 1 == 0 {
+            self.press = None;
+            return;
+        }
+        let first = self.press.is_none();
+        if first {
+            self.press = Some(self.r.contains(x, y));
+        }
+        if self.press == Some(true) {
+            let (rx, ry, _, _) = self.r.parts();
+            let off = |p: i64, o: i64, pad: i64, unit: i64| {
+                (p.saturating_sub(o).saturating_sub(pad).max(0) / unit) as usize
+            };
+            let row = self.top.saturating_add(off(y, ry, PAD, ROW));
+            let col = self
+                .left
+                .saturating_add(off(x, rx, PAD + GUTTER as i64 * 8, 8));
+            let last = self.line_of(self.text.len());
+            self.go(self.at(row.min(last), col), !first);
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        c.chrome(self.r, FIELD, focused);
+        let (rx, ry, _, _) = self.r.parts();
+        let (cols, sel) = (self.cols(), self.selection());
+        let tx = rx + PAD + GUTTER as i64 * 8;
+        let cur_line = self.line_of(self.cur);
+        let mut start = self.start_of(self.top);
+        for n in 0..self.rows() {
+            let li = self.top + n;
+            let end = self.line_end(start);
+            let y = ry + PAD + n as i64 * ROW;
+            let mut num = [b' '; 5];
+            let mut v = li + 1;
+            for d in num.iter_mut().rev() {
+                *d = b'0' + (v % 10) as u8;
+                v /= 10;
+                if v == 0 {
+                    break;
+                }
+            }
+            let fg = if li == cur_line { FG } else { DIM };
+            c.text(rx + PAD + 1, y + 1, &num, 5, fg);
+            // The line's bytes from column `left`, and its line feed as one cell.
+            let shown = (start + self.left..=end).take(cols);
+            for (i, p) in shown.enumerate() {
+                let cx = tx + i as i64 * 8;
+                if sel.contains(&p) {
+                    c.fill(Rect::new(cx, y, 8, ROW), SEL);
+                }
+                if p < end {
+                    c.text(cx, y + 1, &self.text[p..p + 1], 1, FG);
+                }
+                if focused && p == self.cur {
+                    c.fill(Rect::new(cx, y, 1, ROW), FOCUS);
+                }
+            }
+            if end == self.text.len() {
+                break;
+            }
+            start = end + 1;
+        }
+    }
+}
+
+/// A decimal number of 1 to 9 digits at the start of `s`, and the rest.
+fn number(s: &[u8]) -> Option<(u32, &[u8])> {
+    let n = s.iter().take_while(|c| c.is_ascii_digit()).count();
+    if n == 0 || n > 9 {
+        return None;
+    }
+    let v = s[..n]
+        .iter()
+        .fold(0u32, |v, &d| v * 10 + u32::from(d - b'0'));
+    Some((v, &s[n..]))
+}
+
+/// The source location at the start of `line`: `grep -n`'s `path:line:` (docs/AD10-Text-
+/// Contract.md) or a compiler's `path:line:column:`, either after leading blanks and rustc's
+/// `--> `, which may end the line after the line or column. The path (without a colon, as no
+/// name holds one), the line from 1 and the column, 0 when absent. A match whose text begins
+/// with digits and a colon reads them as a column; the line is right either way.
+pub fn location(line: &[u8]) -> Option<(&[u8], u32, u32)> {
+    let s = line.trim_ascii_start();
+    let s = s.strip_prefix(b"--> ").unwrap_or(s);
+    let colon = s.iter().position(|&c| c == b':')?;
+    let (path, rest) = (&s[..colon], &s[colon + 1..]);
+    let (ln, rest) = number(rest)?;
+    if path.is_empty() || ln == 0 {
+        return None;
+    }
+    match rest {
+        [] => Some((path, ln, 0)),
+        [b':', tail @ ..] => match number(tail) {
+            Some((col, [] | [b':', ..])) => Some((path, ln, col)),
+            _ => Some((path, ln, 0)),
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn area(text: &[u8]) -> TextArea {
+        let mut t = TextArea::new(Rect::new(0, 0, 200, 46), 64);
+        assert!(t.load(text.to_vec()));
+        t
+    }
+
+    fn typed(t: &mut TextArea, s: &[u8]) {
+        for &b in s {
+            t.key(u32::from(b), 0);
+        }
+    }
+
+    #[test]
+    fn locations_of_results_and_diagnostics() {
+        type Case = (&'static [u8], Option<(&'static [u8], u32, u32)>);
+        let cases: [Case; 14] = [
+            (b"w/a.txt:12:hit", Some((b"w/a.txt", 12, 0))),
+            (
+                b"tree/sub/b space.txt:2:hit B",
+                Some((b"tree/sub/b space.txt", 2, 0)),
+            ),
+            (b"w/a.txt:3:", Some((b"w/a.txt", 3, 0))),
+            (b"src/main.rs:4:5: error: x", Some((b"src/main.rs", 4, 5))),
+            (b"  --> src/main.rs:4:5", Some((b"src/main.rs", 4, 5))),
+            (b"--> /w/b.txt:7", Some((b"/w/b.txt", 7, 0))),
+            (b"w/a.txt:12:3 apples", Some((b"w/a.txt", 12, 0))),
+            (b"w/a.txt:12:34:x", Some((b"w/a.txt", 12, 34))),
+            (b"error[E0308]: mismatched types", None),
+            (b"12:only a line", None),
+            (b":3:x", None),
+            (b"a.txt:0:x", None),
+            (b"a.txt:1234567890:x", None),
+            (b"", None),
+        ];
+        for (line, want) in cases {
+            assert_eq!(location(line), want, "{:?}", core::str::from_utf8(line));
+        }
+        assert_eq!(location(b"a.txt:x"), None);
+        assert_eq!(location(b"C:/x.rs:3:1"), None);
+    }
+
+    #[test]
+    fn typing_moving_and_lines() {
+        let mut t = area(b"");
+        typed(&mut t, b"ab\ncde\nf");
+        assert_eq!(t.text(), b"ab\ncde\nf");
+        assert_eq!(t.position(), (3, 2));
+        t.key(K_UP, 0);
+        assert_eq!(t.position(), (2, 2));
+        t.key(K_RIGHT, CTRL);
+        assert_eq!((t.position(), t.current_line()), ((2, 4), &b"cde"[..]));
+        // Up keeps the column across a shorter line.
+        t.key(K_UP, 0);
+        assert_eq!(t.position(), (1, 3));
+        t.key(K_DOWN, 0);
+        assert_eq!(t.position(), (2, 4));
+        t.key(K_LEFT, CTRL);
+        assert_eq!(t.position(), (2, 1));
+        t.key(K_DOWN, CTRL);
+        assert_eq!(t.position(), (3, 1));
+        t.key(K_UP, CTRL);
+        assert_eq!(t.position(), (1, 1));
+        t.goto(2, 3);
+        assert_eq!(t.cursor(), 5);
+        t.goto(99, 99);
+        assert_eq!(t.cursor(), 8);
+        t.goto(0, 0);
+        assert_eq!(t.cursor(), 0);
+        // Backspace joins lines; the bound stops typing.
+        t.goto(2, 1);
+        t.key(8, 0);
+        assert_eq!(t.text(), b"abcde\nf");
+        let mut s = TextArea::new(Rect::new(0, 0, 200, 46), 3);
+        typed(&mut s, b"abcd");
+        assert_eq!(s.text(), b"abc");
+        assert!(!s.load(b"abcd".to_vec()));
+        assert_eq!(s.text(), b"abc");
+        // Control bytes other than tab and line feed are dropped from a paste.
+        let mut p = area(b"");
+        assert!(!p.insert(b"\r\x01"));
+        assert!(p.insert(b"a\r\n\tb\xC3\xA9"));
+        assert_eq!(p.text(), b"a\n\tb\xC3\xA9");
+        assert_eq!(p.key(u32::from(b'q'), CTRL | ALT), Edit::None);
+        assert_eq!(p.key(9, 0), Edit::None);
+    }
+
+    #[test]
+    fn selection_and_clipboard_actions() {
+        let mut t = area(b"one\ntwo");
+        assert_eq!(t.key(u32::from(b'c'), CTRL), Edit::None);
+        t.key(K_RIGHT, SHIFT);
+        t.key(K_DOWN, SHIFT);
+        assert_eq!(t.selected(), b"one\nt");
+        assert_eq!(t.key(u32::from(b'c'), CTRL), Edit::Copy(b"one\nt".to_vec()));
+        assert_eq!(t.key(u32::from(b'x'), CTRL), Edit::Cut(b"one\nt".to_vec()));
+        // The owner deletes after its copy succeeded.
+        assert_eq!(t.text(), b"one\ntwo");
+        assert!(t.delete_selection());
+        assert_eq!(t.text(), b"wo");
+        assert_eq!(t.key(u32::from(b'v'), CTRL), Edit::Paste);
+        t.key(u32::from(b'a'), CTRL);
+        assert_eq!(t.selected(), b"wo");
+        // Typing replaces the selection; an arrow collapses one.
+        typed(&mut t, b"Z");
+        assert_eq!(t.text(), b"Z");
+        t.key(u32::from(b'a'), CTRL);
+        t.key(K_LEFT, 0);
+        assert_eq!((t.cursor(), t.selection().is_empty()), (0, true));
+        t.key(u32::from(b'a'), CTRL);
+        t.key(K_RIGHT, 0);
+        assert_eq!((t.cursor(), t.selection().is_empty()), (1, true));
+    }
+
+    #[test]
+    fn undo_and_the_saved_state() {
+        let mut t = area(b"base");
+        assert!(!t.modified());
+        assert_eq!(t.key(u32::from(b'z'), CTRL), Edit::None);
+        t.key(K_RIGHT, CTRL);
+        typed(&mut t, b" one");
+        typed(&mut t, b"\n");
+        typed(&mut t, b"two");
+        assert!(t.modified());
+        // Typing joins one record per run, a line feed ends it.
+        assert_eq!(t.key(u32::from(b'z'), CTRL), Edit::Changed);
+        assert_eq!(t.text(), b"base one\n");
+        t.undo();
+        t.undo();
+        assert_eq!((t.text(), t.cursor()), (&b"base"[..], 4));
+        assert!(!t.modified());
+        // A save marks the state; undo past it and back is modified, a new edit after undoing
+        // below the save never comes back clean.
+        typed(&mut t, b"!");
+        t.mark_saved();
+        assert!(!t.modified());
+        typed(&mut t, b"?");
+        assert!(t.modified());
+        t.undo();
+        assert!(!t.modified());
+        t.undo();
+        assert!(t.modified());
+        typed(&mut t, b"!");
+        assert_eq!(t.text(), b"base!");
+        assert!(t.modified());
+        // The selection comes back with an undone cut.
+        let mut c = area(b"abc");
+        c.key(K_RIGHT, SHIFT);
+        c.key(K_RIGHT, SHIFT);
+        c.delete_selection();
+        c.undo();
+        assert_eq!((c.text(), c.selected()), (&b"abc"[..], &b"ab"[..]));
+        // The oldest record goes past the bound; the saved state with it.
+        let mut b = TextArea::new(Rect::new(0, 0, 200, 46), 4096);
+        for _ in 0..UNDO_MAX + 2 {
+            typed(&mut b, b"x\n");
+        }
+        assert_eq!(b.undo.len(), UNDO_MAX);
+        while b.undo() {}
+        assert_eq!(b.text().len(), 4);
+        assert!(b.modified());
+    }
+
+    #[test]
+    fn pointer_selects_and_scrolls() {
+        let text: Vec<u8> = (0..20).flat_map(|i| vec![b'a' + i, b'\n']).collect();
+        let mut t = area(&text);
+        // Four rows show; the cursor at line 10 scrolls them.
+        t.goto(10, 1);
+        assert_eq!(t.top, 6);
+        // A press on the second row, column 1, then a drag to the next row.
+        let x = PAD + GUTTER as i64 * 8 + 8 + 1;
+        t.pointer(x, PAD + ROW + 1, 1);
+        assert_eq!(t.position(), (8, 2));
+        t.pointer(x - 8, PAD + 2 * ROW + 1, 1);
+        assert_eq!(t.selected(), b"\n");
+        t.pointer(0, 0, 0);
+        // A press outside, dragged in, changes nothing; extreme positions do not overflow.
+        t.pointer(500, 500, 1);
+        t.pointer(x, PAD + 1, 1);
+        assert_eq!(t.selected(), b"\n");
+        t.pointer(0, 0, 0);
+        t.pointer(5, 5, 1);
+        t.pointer(i64::MAX, i64::MAX, 1);
+        t.pointer(i64::MIN, i64::MIN, 1);
+        t.pointer(0, 0, 0);
+        // Columns scroll too.
+        let mut w = area(b"");
+        typed(&mut w, &[b'w'; 40]);
+        assert_eq!(w.left, 40 + 1 - w.cols());
+    }
+
+    #[test]
+    fn drawing() {
+        let mut px = vec![0u32; 200 * 46];
+        let mut c = Canvas::new(&mut px, 200).unwrap();
+        let mut t = area(b"ab\ncd");
+        t.key(K_RIGHT, SHIFT);
+        t.draw(&mut c, true);
+        let text_x = (PAD + GUTTER as i64 * 8) as usize;
+        let y = PAD as usize;
+        // The selected byte, the cursor after it, the gutter's number and the focus outline.
+        assert_eq!(c.get(text_x + 7, y), SEL);
+        assert_eq!(c.get(text_x + 8, y), FOCUS);
+        assert_eq!(c.get(0, 0), FOCUS);
+        let digit = |c: &Canvas, row: usize, colour: u32| {
+            (0..8).any(|dy| {
+                (0..8).any(|dx| c.get(PAD as usize + 1 + 32 + dx, row + 1 + dy) == colour)
+            })
+        };
+        assert!(digit(&c, y, FG));
+        assert!(digit(&c, y + ROW as usize, DIM));
+        // Without the focus: no cursor and the thin outline.
+        let mut px = vec![0u32; 200 * 46];
+        let mut c = Canvas::new(&mut px, 200).unwrap();
+        t.draw(&mut c, false);
+        assert_eq!(c.get(text_x + 8, y), FIELD);
+        assert_ne!(c.get(1, 1), FOCUS);
+        // Extreme rectangles draw nothing and do not overflow.
+        let mut px = vec![0u32; 20 * 10];
+        let mut c = Canvas::new(&mut px, 20).unwrap();
+        for r in [
+            Rect::new(i64::MAX - 3, 0, 100, 10),
+            Rect::new(i64::MIN, i64::MIN, i64::MAX, 5),
+        ] {
+            let mut t = TextArea::new(r, 8);
+            t.insert(b"ab\ncd");
+            t.key(K_DOWN, 0);
+            t.draw(&mut c, true);
+        }
+        assert!(px.iter().all(|&p| p == 0));
+    }
+}
