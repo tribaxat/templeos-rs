@@ -1,0 +1,223 @@
+"""AD12 desktop shell, issue #50 (docs/AD12-Shell.md): the panel, the launcher of installed
+applications, task switching, focus, the shared widgets, the clipboard and the agent-panel
+placeholder, in modern-profile boots of the debug KERNEL_NVME=qemu kernel under QEMU.
+
+Usage: py -I tools/scripts/test_ad12_shell.py
+
+1. Makes target/ad12shell/disk.img and installs onto it with a compatibility boot (as
+   test_ad7_services.py does): drive C on QEMU's NVMe disk.
+2. Builds tools/fixtures/ad12/shell_sup.rs (the session supervisor) and notes.rs (the application,
+   which includes klib/src/ui.rs and klib/src/font.rs beside the SDK) as static PIE ELF images (D15).
+3. Boots the modern profile twice on that disk, at the firmware's 1280x800 (scale 1) and with
+   Display.TXT asking for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host",
+   with no network device. The supervisor installs notes.rs as Notes, Pad and Gone and reports
+   "ready shell"; the runner then types keys and moves and clicks QEMU's PS/2 mouse through the
+   monitor (INPUT below), waiting two seconds where an application starts.
+4. The oracle is the serial log and the screen dump (STEPS): the launcher's list, each launch,
+   the focus moves of Alt+Tab, Alt+Shift+Tab, the panel's keyboard focus and its task buttons,
+   copy in Pad and paste in Notes, the agent placeholder that takes no key, the focus order inside
+   Notes, the task list after Notes ends, a failed launch shown in the panel, and the second boot's
+   launcher listing what the first installed; the screen dump has the frame buffer's size and the
+   hash of the kernel's last composition; no "halted" or "panic" line.
+A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
+Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import mkimage  # noqa: E402
+import run_kernel  # noqa: E402
+import test_ad6_memory as ad6  # noqa: E402
+import test_ad7_services as ad7  # noqa: E402
+from test_display import fnv, ppm  # noqa: E402
+from tos_ref import ROOT  # noqa: E402
+
+OUT = os.path.join(ROOT, 'target', 'ad12shell')
+DISK = 'target/ad12shell/disk.img'
+SRC = 'tools/fixtures/ad12/'
+BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs')]
+CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
+PANEL = 16          # the panel's height in logical pixels (klib::win::PANEL)
+TASK_X, TASK_W = 50, 78    # the first task button's left edge and the step between buttons
+AGENT_W = 52
+
+
+def mon(cmd):
+    return '\x02' + cmd + '\n'
+
+
+def key(name):
+    return mon(f'sendkey {name}')
+
+
+def move(dx, dy):
+    """Pointer motion in steps of at most 127 a side (see test_ad11_windows.py)."""
+    out = ''
+    while dx or dy:
+        sx, sy = max(-127, min(127, dx)), max(-127, min(127, dy))
+        out += mon(f'mouse_move {sx} {sy}')
+        dx, dy = dx - sx, dy - sy
+    return out
+
+
+def click():
+    return mon('mouse_button 1') + mon('mouse_button 0')
+
+
+WAIT = '\x01\x01'   # four seconds: an application starts and opens its window
+
+
+def inputs(w, h):
+    """The keys and pointer moves on a screen of w by h logical pixels. The launcher lists Gone,
+    Notes and Pad; Pad becomes window 1 and Notes window 2."""
+    y = h - PANEL // 2
+    task2 = TASK_X + TASK_W + 30
+    agent = w - 2 - AGENT_W // 2
+    return ''.join([
+        key('alt-spc'), key('down'), key('down'), key('ret'), WAIT,        # launch Pad: window 1
+        'hello', key('shift-left'), key('shift-left'), key('ctrl-c'),      # Pad copies "lo"
+        key('alt-spc'), key('down'), key('ret'), WAIT,                     # launch Notes: window 2
+        key('ctrl-v'), '!', '\n',                                          # Notes: "text lo!"
+        key('alt-tab'), key('alt-shift-tab'),                              # focus 1, then 2
+        key('alt-p'), key('right'), key('ret'),                            # the panel, task 1: focus 1
+        move(-4000, -4000), move(task2, y), click(),                       # task button 2: focus 2
+        move(agent - task2, 0), click(),                                   # the agent placeholder
+        'x', key('esc'),                                                   # no key reaches a window
+        '\n',                                                              # Notes: "text lo!" again
+        key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
+        key('esc'), '\x01',                                                # Notes ends
+        key('alt-spc'), key('ret'), WAIT,                                  # Gone fails
+    ])
+
+
+# In order, per boot; {a} is the supervisor's pid, {p} Pad's and {n} Notes'.
+STEPS = [
+    'shell launcher: Gone Notes Pad', 'shell launch Pad', 'proc {a}: launched Pad', 'win 1 open: proc {p}',
+    'proc {p}: copy lo: 0',
+    'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: paste 2', 'proc {n}: text lo!',
+    'win focus 1', 'win focus 2',
+    'shell focus panel', 'win focus 0', 'win focus 1', 'win focus 2',
+    'shell focus agent', 'win focus 0', 'shell focus none', 'win focus 2', 'proc {n}: text lo!',
+    'proc {n}: cleared', 'proc {n}: text z', 'proc {n}: bye', 'win 2 closed', 'shell tasks 1',
+    'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
+    'shell notice launch Gone failed: not installed', 'win screen hash',
+]
+
+
+def build():
+    os.makedirs(OUT, exist_ok=True)
+    for elf, src in BUILDS:
+        cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
+               '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
+               '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
+               '-o', os.path.join(OUT, elf), SRC + src]
+        subprocess.run(cmd, check=True, cwd=ROOT)
+    with open(os.path.join(OUT, 'Notes.ELF'), 'rb') as f:
+        return f.read()
+
+
+def image(notes):
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
+    over = os.path.join(OUT, 'overlay')
+    shutil.rmtree(over, ignore_errors=True)
+    os.makedirs(os.path.join(over, 'Modern'))
+    for elf, _ in BUILDS:
+        shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
+    with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
+        f.write(f'/Modern/ShellSup.ELF {len(notes)} {zlib.crc32(notes):08x}\n/Modern/Notes.ELF\n')
+    path = os.path.join(OUT, 'TempleOS.IMG')
+    with open(path, 'wb') as f:
+        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    return path
+
+
+def judge(log, shot, size, boot):
+    """(failures, not_run)."""
+    lines = log.splitlines()
+    if 'refused: CPU lacks' in log:
+        return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
+    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clipboard_guard')
+             if f'test\t{t}\tpass' not in log]
+    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 3 partitions mounted'):
+        if need not in log:
+            fails.append(f'missing {need!r}')
+    if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tshell')[0]:
+        fails.append('the second boot did not list the installed applications before the installs')
+    pids = {'a': '1'}
+    for name, tag in (('Pad', 'p'), ('Notes', 'n')):
+        m = re.search(rf'^proc 1: launched {name}\r?$', log, re.M)
+        opened = re.search(rf'proc 1: launched {name}.*?^win \d+ open: proc (\d+)', log, re.M | re.S)
+        if not m or not opened:
+            fails.append(f'{name} was not launched')
+            return fails, None
+        pids[tag] = opened[1]
+    pos = 0
+    for step in STEPS:
+        s = step.format(**pids)
+        at = log.find(s, pos)
+        if at < 0:
+            fails.append(f'{s!r} missing or out of order')
+            break
+        pos = at + len(s)
+    leaked = re.search(rf'^proc {pids["n"]}: text [^\r\n]*x', log, re.M)
+    if leaked:
+        fails.append(f'a key typed into the agent placeholder reached Notes: {leaked[0]!r}')
+    for bad in ('halted', 'panic'):
+        if bad in log:
+            fails.append(f'the log has {bad!r}')
+    m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
+    if not m:
+        fails.append('no screen hash')
+    elif not os.path.exists(shot):
+        fails.append('no screen dump')
+    else:
+        w, h, px = ppm(shot)
+        if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
+            fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
+    return fails, None
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    ad7.OUT, ad7.DISK = OUT, DISK
+    ad7.install(base)
+    img = image(build())
+    for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
+              'KERNEL_AD5'):
+        os.environ.pop(k, None)
+    os.environ['KERNEL_NVME'] = 'qemu'
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
+                                   '-device nvme,serial=ad12shell0,drive=nv0')
+    failed = False
+    for boot, (name, display, size, scale) in enumerate(CASES):
+        shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
+        if os.path.exists(shot):
+            os.remove(shot)
+        keys = inputs(size[0] // scale, size[1] // scale)
+        log = run_kernel.run(timeout=150, shot=shot, keys=keys, ready=('shell', 1), image=img,
+                             boot_profile=b'modern\n', boot_display=display)
+        fails, not_run = judge(log, shot, size, boot)
+        if not_run:
+            print(f'not run: {not_run}')
+            sys.exit(2)
+        for line in log.splitlines():
+            if line.startswith(('shell ', 'win focus', 'proc 1: launch')):
+                print(f'  [{name}] {line}')
+        if fails:
+            failed = True
+            sys.stdout.write(log[-4000:])
+            print(f'FAILED [{name}]: ' + '; '.join(fails))
+        else:
+            print(f'ok   {name}')
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    main()

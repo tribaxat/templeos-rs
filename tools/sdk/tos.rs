@@ -321,6 +321,32 @@ pub fn window_event(h: u64) -> Result<Option<[u32; 4]>, i64> {
     }
 }
 
+/// Bytes the clipboard holds at most.
+pub const CLIP_MAX: usize = 64 << 10;
+
+/// Puts a copy of `bytes` on the clipboard (AD12, docs/AD12-Shell.md); 0, `E_RIGHTS` unless a
+/// window of the caller has the focus, `E_LIMIT` past [`CLIP_MAX`] (the clipboard is unchanged).
+pub fn clip_set(bytes: &[u8]) -> i64 {
+    sc(28, bytes.as_ptr() as u64, bytes.len() as u64, 0, 0)
+}
+
+/// Copies as much of the clipboard as `buf` holds; the clipboard's length, `E_RIGHTS` unless a
+/// window of the caller has the focus.
+pub fn clip_get(buf: &mut [u8]) -> i64 {
+    sc(29, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Supervisor only: the name of the next application the launcher asked for, its length; 0
+/// when none is queued.
+pub fn shell_take(buf: &mut [u8]) -> i64 {
+    sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Supervisor only: shows `text` in the panel, at most 64 printable bytes.
+pub fn shell_notice(text: &[u8]) -> i64 {
+    sc(31, text.as_ptr() as u64, text.len() as u64, 0, 0)
+}
+
 /// Reports a diagnostic at `file:line:column`. The path loses a drive and its separators become
 /// `/`; other bytes the record refuses become `_` in the path and `?` in the text, which is cut
 /// at 256 bytes.

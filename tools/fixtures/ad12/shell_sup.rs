@@ -1,0 +1,94 @@
+//! AD12 session supervisor (#50), image 0 of `test_ad12_shell.py`'s `/Modern/Run.TXT`, with the
+//! arguments `<size> <crc>` of image 1 (`notes.rs`). It installs image 1 as the applications
+//! `Notes`, `Pad` and `Gone` (an install already there is kept), checks that the clipboard
+//! refuses a process without a focused window (`shell.clipboard_guard`), reports `ready shell`
+//! and then serves the panel's launcher for good: it starts each name the launcher queues
+//! (`shell_take`) with `app_spawn`, logs `launched <name>`, and shows a failure in the panel
+//! (`shell_notice`). Before it starts `Gone` it removes it, the race of an entry removed after
+//! it was chosen, so that launch fails with `E_NOENT`; once that failure is shown it logs the
+//! screen's hash. A started application's handles are closed at once: it runs on by itself.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../sdk/tos.rs"]
+mod tos;
+use alloc::vec::Vec;
+use tos::*;
+
+const NOTES: u64 = 1;
+
+/// Writes the project `name` with a manifest of image 1 and installs it.
+fn install(name: &[u8], size: &[u8], crc: &[u8]) -> bool {
+    let r = project_create(name);
+    if r != 0 && r != E_EXIST {
+        return false;
+    }
+    let m = [b"name=", name, b"\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n"].concat();
+    let path = [name, b"/App.TXT"].concat();
+    let Ok(h) = open(&path, OPEN_WRITE) else {
+        return false;
+    };
+    if write(h, &m) != m.len() as i64 || close(h) != 0 {
+        return false;
+    }
+    matches!(app_install(name, NOTES), 0 | E_EXIST)
+}
+
+fn verdict(name: &[u8], ok: bool) {
+    let v: &[u8] = if ok { b" pass" } else { b" fail" };
+    debug(&[b"test ", name, v].concat());
+}
+
+fn error_name(e: i64) -> &'static [u8] {
+    match e {
+        E_NOENT => b"not installed",
+        E_INVAL => b"damaged",
+        E_LIMIT => b"no room",
+        _ => b"error",
+    }
+}
+
+fn main() -> u32 {
+    let mut a = args();
+    let (Some(size), Some(crc)) = (a.next(), a.next()) else {
+        return 1;
+    };
+    let ok = [&b"Notes"[..], b"Pad", b"Gone"]
+        .iter()
+        .all(|n| install(n, size, crc));
+    verdict(b"shell.install", ok);
+    let mut buf = [0u8; 8];
+    verdict(
+        b"shell.clipboard_guard",
+        clip_get(&mut buf) == E_RIGHTS && clip_set(b"x") == E_RIGHTS,
+    );
+    debug(b"ready shell");
+    let mut name = [0u8; 64];
+    loop {
+        let n = shell_take(&mut name);
+        if n <= 0 {
+            yield_now();
+            continue;
+        }
+        let name: Vec<u8> = name[..n as usize].to_vec();
+        if name == b"Gone" {
+            app_remove(&name);
+        }
+        let mut out = [0u64; 4];
+        let r = app_spawn(&name, 0, &mut out);
+        if r == 0 {
+            for h in &out[..3] {
+                close(*h);
+            }
+            debug(&[b"launched ", &name[..]].concat());
+        } else {
+            let text = [b"launch ", &name[..], b" failed: ", error_name(r)].concat();
+            shell_notice(&text);
+            debug(&text);
+            if name == b"Gone" {
+                debug(b"screen");
+            }
+        }
+    }
+}
