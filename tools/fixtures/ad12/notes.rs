@@ -22,6 +22,18 @@ use alloc::vec::Vec;
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
 
+// The SDK's copies of the key codes and modifier bits must be the ones the widgets match; this
+// build, run by test_ad12_shell.py, checks them.
+const _: () = assert!(
+    K_UP == ui::K_UP
+        && K_DOWN == ui::K_DOWN
+        && K_LEFT == ui::K_LEFT
+        && K_RIGHT == ui::K_RIGHT
+        && MOD_SHIFT == ui::SHIFT
+        && MOD_CTRL == ui::CTRL
+        && MOD_ALT == ui::ALT
+);
+
 const W: usize = 200;
 const H: usize = 44;
 /// The field, `Clear` and `Save`: only the first two take the focus.

@@ -282,7 +282,8 @@ pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
 pub const EV_FOCUS: u32 = 3;
 pub const EV_RESIZE: u32 = 4;
-/// Modifier bits of a key event, and the arrow codes.
+/// Modifier bits of a key event, and the arrow codes: copies of `klib/src/ui.rs`'s, which
+/// `tools/fixtures/ad12/notes.rs` checks at build time.
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;
 pub const MOD_ALT: u32 = 4;
