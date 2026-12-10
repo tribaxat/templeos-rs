@@ -61,6 +61,11 @@ cargo test -p klib --lib -- model::
 # on the host. The credential is read at run time from TOS_MODEL_KEY_FILE (a file outside the repository) or
 # ANTHROPIC_API_KEY, never written anywhere; set one of them first. Needs the network; a few seconds.
 cargo test -p tls --test model_live -- --ignored
+# AD14 in QEMU (WHPX, -cpu host, three boots): the fixture server's own check, then the install onto
+# target/ad14model/disk.img with the fixture credential as C:/Modern/Files/Model.KEY, and eight streamed cases
+# (good, auth, overload, midstream, drop, early, garbage, cancel) from a protected application (docs/AD14-Model.md).
+py -I tools/scripts/model_server.py --selftest
+py -I tools/scripts/test_ad14_model.py
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
