@@ -1,0 +1,16 @@
+# Guest builds of the tls crate (docs/AD13-TLS.md): `cargo build -p tls --release --target
+# x86_64-unknown-none`. That target has no SSE, so the RustCrypto crates use their portable
+# backends, and getrandom reads RDRAND (it checks CPUID and fails without it). Other targets
+# are unaffected; applications themselves are linked with plain rustc (D15).
+[target.x86_64-unknown-none]
+rustflags = [
+  "-C", "code-model=small",
+  "-C", "relocation-model=pie",
+  "--cfg", "aes_backend=\"soft\"",
+  "--cfg", "chacha20_backend=\"soft\"",
+  "--cfg", "poly1305_backend=\"soft\"",
+  "--cfg", "polyval_backend=\"soft\"",
+  "--cfg", "sha2_backend=\"soft\"",
+  "--cfg", "curve25519_dalek_backend=\"serial\"",
+  "--cfg", "getrandom_backend=\"rdrand\"",
+]
