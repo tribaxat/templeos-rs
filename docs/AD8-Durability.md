@@ -77,7 +77,7 @@ Step 4 matters: a valid header always means "not yet fully at home", so the next
 * The descriptor and data blocks are read and must match the header's payload CRC (`Corrupt("payload")`). Each home block must lie inside the drive and the list must be strictly ascending (`Corrupt("home block")`), with zero bytes after it (`Corrupt("descriptor")`).
 * Only then are the blocks written home, flushed, and the header cleared and flushed, exactly as steps 3 and 4 of a commit. A crash during recovery leaves the header valid, so the next mount replays again; replaying is idempotent.
 
-On `Corrupt`, nothing was written. Recovery reads at most `1 + d + n` blocks and writes at most `n + 1`, with two flushes.
+On `Corrupt`, nothing was written. A committed header must name the journal's current `len`, so a journal partition resized, or a build with another `MAX_BLKS`, refuses to replay a transaction left by the old size. The journal sends its data and each home run as one request of up to 8 MiB; the caller's I/O function must split requests larger than its device takes. Recovery reads at most `1 + d + n` blocks and writes at most `n + 1`, with two flushes.
 
 ## Guarantees
 
