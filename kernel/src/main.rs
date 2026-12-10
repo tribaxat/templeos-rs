@@ -18,10 +18,10 @@ mod console;
 mod cpu;
 #[cfg(dev_debugkey_trace)]
 mod debugkey_trace;
+mod display;
 mod dma;
 #[rustfmt::skip]
 mod exports;
-mod font;
 mod hc;
 mod hda;
 mod install;
@@ -90,7 +90,7 @@ fn main() -> Status {
 
     cpu::init();
     log!("GDT, TSS and IDT loaded");
-    select_profile(boot.profile);
+    select_profile(boot.profile, boot.display.take());
 
     // Before paging::init and mem::init: see dma.rs.
     match dma::init(&mut boot) {
@@ -211,10 +211,11 @@ fn main() -> Status {
     task::run_on_adam_stack(adam)
 }
 
-/// Returns for the compatibility profile. The modern profile has no protected runtime yet
+/// Returns for the compatibility profile. The modern profile shows its status screen
+/// (`display`, AD11) and has no protected runtime yet
 /// (#38 to #40), and running HolyC or the AD5 ring-0 runner under its name would claim an
 /// isolation that does not exist, so it halts here, as does an unknown profile (I54).
-fn select_profile(file: Result<Option<&[u8]>, &'static str>) {
+fn select_profile(file: Result<Option<&[u8]>, &'static str>, screen: Option<boot::Display>) {
     match file.and_then(klib::profile::select) {
         Ok(klib::profile::Profile::Compatibility) => {
             let how = if file == Ok(None) {
@@ -227,6 +228,9 @@ fn select_profile(file: Result<Option<&[u8]>, &'static str>) {
         Ok(klib::profile::Profile::Modern) => {
             log!("boot profile: modern");
             log!("modern profile: protected processes are not implemented; nothing runs");
+            if let Some(d) = screen {
+                display::show(d);
+            }
             serial::event(
                 "diagnostic",
                 &[

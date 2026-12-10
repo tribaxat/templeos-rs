@@ -74,6 +74,10 @@ TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screen
 TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
 # Five boots under -accel whpx: no file, compatibility, modern, an invalid name and a 65-byte file (about 1 minute).
 py -I tools/scripts/test_profile.py
+# Modern display (AD11, I57): TOS_DISPLAY is written to Display.TXT, the resolution the modern profile asks for.
+TOS_PROFILE=modern TOS_DISPLAY=1920x1080 py -I tools/scripts/run_kernel.py 25 target/modern.ppm
+# Six boots: five modern ones whose screen dumps must match the logged size and hash, one compatibility (about 3 minutes).
+py -I tools/scripts/test_display.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

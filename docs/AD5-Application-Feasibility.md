@@ -23,7 +23,7 @@ Facts checked in the current tree and on the development host on 2026-12-08:
 | Program loading | Only HolyC source, compiled in the guest by the `holyc` crate into the code heap. `Load` of a `.BIN` module is unbound (I30) | `kernel/src/api/cmp.rs:502` |
 | Address space and privilege | One identity map with 2 MB pages; everything runs in ring 0 | `kernel/src/paging.rs:1`, charter |
 | Scheduling | Cooperative tasks on one core | `kernel/src/task.rs:1` |
-| Text output | 640x480, 16 colours, 8x8 font with 256 glyphs, scaled onto GOP | `kernel/src/console.rs:1`, `kernel/src/font.rs:1` |
+| Text output | 640x480, 16 colours, 8x8 font with 256 glyphs, scaled onto GOP | `kernel/src/console.rs:1`, `klib/src/font.rs:1` |
 | Input | PS/2 keyboard and mouse through task messages; USB input is phase 7 work | `kernel/src/kbd.rs:1`, `kernel/src/ms.rs` |
 | Files | RAM disk drive B, read by name; lost at power-off (I32) | `kernel/src/ramdisk.rs:81` |
 | Debugging | Fault dumps on serial, `target/kernel.map`, `KERNEL_TRACE`, and the HolyC debugger (HolyC code only, I34) | `CLAUDE.md` "Commands" |

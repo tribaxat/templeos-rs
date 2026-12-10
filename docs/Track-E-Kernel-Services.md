@@ -50,7 +50,7 @@ Check: host tests allocate, free and reuse through every path (hash bucket, free
 
 Read first: `Kernel/Display.HC:1-86`, `Kernel/FontStd.HC`, `Kernel/KMain.HC:65-87`.
 
-- `kernel/src/font.rs` holds `sys_font_std`, converted once from `FontStd.HC`.
+- `klib/src/font.rs` holds `sys_font_std`, converted once from `FontStd.HC`.
 - `kernel::console`: `RawPutChar` with the original's column counter, tab, backspace, newline, scroll and `$` handling, drawn 80 by 60 on a 640x480 area that is scaled by a whole number and centred. Every character also goes to the serial log, which is what the tests read.
 - The fault dump is printed on the screen as well.
 

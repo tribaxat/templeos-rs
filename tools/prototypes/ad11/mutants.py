@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-FONT = (HERE / "../../../kernel/src/font.rs").resolve()
+FONT = (HERE / "../../../klib/src/font.rs").resolve()
 
 MUTANTS = [
     ("bgr-as-rgb", "Order::Bgr => [b, g, r, 0],", "Order::Bgr => [r, g, b, 0],"),
@@ -52,7 +52,7 @@ def main():
     work = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "target/ad11/mutants").resolve()
     work.mkdir(parents=True, exist_ok=True)
     base = (HERE / "ad11.rs").read_text(encoding="utf-8")
-    base = base.replace('#[path = "../../../kernel/src/font.rs"]', f'#[path = "{FONT.as_posix()}"]')
+    base = base.replace('#[path = "../../../klib/src/font.rs"]', f'#[path = "{FONT.as_posix()}"]')
     ok = passes(base, work, "original") is True
     print(f"original: {'pass' if ok else 'FAIL'}")
     for name, old, new in MUTANTS:

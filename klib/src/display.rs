@@ -1,0 +1,651 @@
+//! The modern profile's display and text service (AD11, docs/AD11-Display.md): the GOP mode
+//! rule, bounded 32-bit software surfaces over a caller's buffer, clipped fills, text from the
+//! 8x8 font with a fixed fallback, and damage-based redraw scheduling. Nothing here touches
+//! hardware or allocates; the kernel's `display` module owns the frame buffer.
+use crate::font::FONT;
+
+/// Largest width, height or stride of a surface or an accepted GOP mode.
+pub const MAX_DIM: usize = 8192;
+/// Largest pixel buffer, stride padding included: 64 MiB.
+pub const MAX_BYTES: usize = 64 << 20;
+/// Largest text scale.
+pub const MAX_SCALE: usize = 8;
+
+/// One GOP mode as the firmware describes it. `bgr` is `None` for a format the service does
+/// not draw: `PixelBitMask` and `PixelBltOnly`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mode {
+    pub width: usize,
+    pub height: usize,
+    /// Pixels per scan line.
+    pub stride: usize,
+    pub bgr: Option<bool>,
+}
+
+/// Why `choose` took a mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The resolution `Display.TXT` asked for.
+    Requested,
+    /// The mode the firmware had set.
+    Current,
+    /// The usable mode with the most pixels.
+    Largest,
+}
+
+/// Bytes of a `width` x `height` surface with `stride` pixels per line, or why it is refused.
+/// Every limit is checked before any caller allocates.
+pub fn bytes(width: usize, height: usize, stride: usize) -> Result<usize, &'static str> {
+    if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM || stride > MAX_DIM {
+        return Err("dimension out of range");
+    }
+    if stride < width {
+        return Err("stride below width");
+    }
+    let n = stride
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("size overflows")?;
+    if n > MAX_BYTES {
+        return Err("larger than the allocation limit");
+    }
+    Ok(n)
+}
+
+/// Whether the service can draw on `m`: 32-bit RGB or BGR within the surface limits.
+pub fn usable(m: &Mode) -> bool {
+    m.bgr.is_some() && bytes(m.width, m.height, m.stride).is_ok()
+}
+
+/// The mode to set: the first usable mode of the requested resolution, else the current mode
+/// if usable, else the usable mode with the most pixels (the lowest index among equals).
+/// `None` when no mode is usable.
+pub fn choose(
+    modes: &[Mode],
+    current: Option<usize>,
+    want: Option<(usize, usize)>,
+) -> Option<(usize, Pick)> {
+    if let Some((w, h)) = want
+        && let Some(i) = modes
+            .iter()
+            .position(|m| usable(m) && (m.width, m.height) == (w, h))
+    {
+        return Some((i, Pick::Requested));
+    }
+    if let Some(c) = current.filter(|&c| modes.get(c).is_some_and(usable)) {
+        return Some((c, Pick::Current));
+    }
+    let mut best: Option<(usize, usize)> = None;
+    for (i, m) in modes.iter().enumerate().filter(|(_, m)| usable(m)) {
+        if best.is_none_or(|(_, area)| m.width * m.height > area) {
+            best = Some((i, m.width * m.height));
+        }
+    }
+    best.map(|(i, _)| (i, Pick::Largest))
+}
+
+/// The resolution `\Display.TXT` asks for: `WIDTHxHEIGHT` in decimal, each 1 to `MAX_DIM`.
+/// Trailing spaces, tabs, CR and LF are ignored, as in `Profile.TXT`.
+pub fn parse_request(text: &[u8]) -> Result<(usize, usize), &'static str> {
+    const BAD: &str = "is not WIDTHxHEIGHT";
+    let end = text
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .map_or(0, |i| i + 1);
+    let mut parts = text[..end].split(|&b| b == b'x');
+    let mut num = || -> Result<usize, &'static str> {
+        let p = parts
+            .next()
+            .filter(|p| (1..=4).contains(&p.len()))
+            .ok_or(BAD)?;
+        let n = p.iter().try_fold(0, |n, &b| {
+            b.is_ascii_digit().then(|| n * 10 + usize::from(b - b'0'))
+        });
+        n.filter(|n| (1..=MAX_DIM).contains(n)).ok_or(BAD)
+    };
+    let (w, h) = (num()?, num()?);
+    if parts.next().is_some() {
+        return Err(BAD);
+    }
+    Ok((w, h))
+}
+
+/// The text scale for a screen: whole 640x480 steps that fit, 1 to `MAX_SCALE`.
+pub fn ui_scale(width: usize, height: usize) -> usize {
+    (width / 640).min(height / 480).clamp(1, MAX_SCALE)
+}
+
+/// A clipped, non-empty pixel area `[x0, x1)` by `[y0, y1)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x0: usize,
+    pub y0: usize,
+    pub x1: usize,
+    pub y1: usize,
+}
+
+impl Area {
+    pub fn pixels(&self) -> usize {
+        (self.x1 - self.x0) * (self.y1 - self.y0)
+    }
+
+    fn union(self, o: Area) -> Area {
+        Area {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+}
+
+/// The span `[lo, hi)` of `[pos, pos + len)` inside `[0, limit)`, or `None` when empty.
+fn clip(pos: i64, len: i64, limit: usize) -> Option<(usize, usize)> {
+    let lo = pos.max(0);
+    let hi = pos.saturating_add(len.max(0)).min(limit as i64);
+    (lo < hi).then_some((lo as usize, hi as usize))
+}
+
+fn join(a: Option<Area>, b: Option<Area>) -> Option<Area> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        _ => a.or(b),
+    }
+}
+
+/// What `draw_text` did: character cells laid out, how many of them fell back to `?`, and
+/// the area it changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextStats {
+    pub cells: usize,
+    pub fallback: usize,
+    pub area: Option<Area>,
+}
+
+/// The glyph for one character and whether it is the fallback: printable ASCII has its own,
+/// everything else is `?` (docs/AD11-Display.md, "Text").
+pub fn glyph(ch: char) -> (u64, bool) {
+    match ch {
+        ' '..='~' => (FONT[ch as usize], false),
+        _ => (FONT[b'?' as usize], true),
+    }
+}
+
+/// A 32-bit software surface over the caller's buffer. Colours are `0xRRGGBB`; pixels are
+/// stored in the frame buffer's byte order so that presenting is a plain copy.
+pub struct Surface<'a> {
+    width: usize,
+    height: usize,
+    stride: usize,
+    bgr: bool,
+    px: &'a mut [u32],
+}
+
+impl<'a> Surface<'a> {
+    /// Checks the geometry against the limits and the buffer's length.
+    pub fn new(
+        width: usize,
+        height: usize,
+        stride: usize,
+        bgr: bool,
+        px: &'a mut [u32],
+    ) -> Result<Self, &'static str> {
+        if px.len() * 4 < bytes(width, height, stride)? {
+            return Err("buffer smaller than the surface");
+        }
+        Ok(Surface {
+            width,
+            height,
+            stride,
+            bgr,
+            px,
+        })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// `0xRRGGBB` as a stored pixel: bytes B, G, R, 0 for BGR, R, G, B, 0 for RGB.
+    pub fn pack(&self, rgb: u32) -> u32 {
+        let rgb = rgb & 0xFF_FFFF;
+        if self.bgr {
+            rgb
+        } else {
+            (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16
+        }
+    }
+
+    /// Pixel `(x, y)` as `0xRRGGBB`. Panics outside the surface.
+    pub fn get(&self, x: usize, y: usize) -> u32 {
+        assert!(x < self.width && y < self.height);
+        self.pack(self.px[y * self.stride + x]) // the swap is its own inverse
+    }
+
+    /// The stored pixels of line `y` from `x0` to `x1`, as `present` copies them.
+    pub fn row(&self, y: usize, x0: usize, x1: usize) -> &[u32] {
+        &self.px[y * self.stride..][x0..x1]
+    }
+
+    /// Fills the part of the rectangle inside the surface; any position or size is accepted.
+    pub fn fill(&mut self, x: i64, y: i64, w: i64, h: i64, rgb: u32) -> Option<Area> {
+        let (x0, x1) = clip(x, w, self.width)?;
+        let (y0, y1) = clip(y, h, self.height)?;
+        let p = self.pack(rgb);
+        for row in y0..y1 {
+            self.px[row * self.stride + x0..row * self.stride + x1].fill(p);
+        }
+        Some(Area { x0, y0, x1, y1 })
+    }
+
+    /// Draws UTF-8 `text` at `(x, y)` with the 8x8 font scaled by `scale`. A line feed or
+    /// `cols` cells start a new line at `x`. Each invalid UTF-8 sequence takes one fallback
+    /// cell. Pixels outside the surface are clipped.
+    pub fn draw_text(
+        &mut self,
+        x: i64,
+        y: i64,
+        cols: usize,
+        scale: usize,
+        text: &[u8],
+        rgb: u32,
+    ) -> Result<TextStats, &'static str> {
+        if !(1..=MAX_SCALE).contains(&scale) || cols == 0 {
+            return Err("text scale or width out of range");
+        }
+        let (s, step) = (scale as i64, 8 * scale as i64);
+        let mut st = TextStats::default();
+        let (mut cx, mut cy, mut col) = (x, y, 0);
+        let mut cell = |this: &mut Self, ch: Option<char>, st: &mut TextStats| {
+            if ch == Some('\n') {
+                (cx, cy, col) = (x, cy.saturating_add(step), 0);
+                return;
+            }
+            if col == cols {
+                (cx, cy, col) = (x, cy.saturating_add(step), 0);
+            }
+            let (bits, fallback) = ch.map_or((FONT[b'?' as usize], true), glyph);
+            st.cells += 1;
+            st.fallback += usize::from(fallback);
+            for (row, line) in bits.to_le_bytes().into_iter().enumerate() {
+                for c in (0..8).filter(|c| line >> c & 1 != 0) {
+                    let (px, py) = (cx.saturating_add(c * s), cy.saturating_add(row as i64 * s));
+                    st.area = join(st.area, this.fill(px, py, s, s, rgb));
+                }
+            }
+            cx = cx.saturating_add(step);
+            col += 1;
+        };
+        for chunk in text.utf8_chunks() {
+            for ch in chunk.valid().chars() {
+                cell(self, Some(ch), &mut st);
+            }
+            if !chunk.invalid().is_empty() {
+                cell(self, None, &mut st);
+            }
+        }
+        Ok(st)
+    }
+
+    /// 64-bit FNV-1a of the visible pixels as R, G, B bytes, row by row: the hash of a binary
+    /// PPM's pixel data, so a screen dump of the presented frame buffer gives the same value.
+    pub fn hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for y in 0..self.height {
+            for &p in self.row(y, 0, self.width) {
+                for b in &self.pack(p).to_be_bytes()[1..] {
+                    h = (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        h
+    }
+}
+
+/// Redraw scheduling: damage accumulates as one bounding area and is handed out at most once
+/// per `period` ticks, so a burst of drawing costs one present.
+pub struct Redraw {
+    dirty: Option<Area>,
+    next: u64,
+    period: u64,
+}
+
+impl Redraw {
+    pub fn new(period: u64) -> Self {
+        Redraw {
+            dirty: None,
+            next: 0,
+            period,
+        }
+    }
+
+    pub fn damage(&mut self, area: Option<Area>) {
+        self.dirty = join(self.dirty, area);
+    }
+
+    /// The area to present at tick `now`, if anything is dirty and the period has passed.
+    pub fn take(&mut self, now: u64) -> Option<Area> {
+        if now < self.next {
+            return None;
+        }
+        let a = self.dirty.take()?;
+        self.next = now.saturating_add(self.period);
+        Some(a)
+    }
+}
+
+/// Colours of the status screen.
+pub const BACKGROUND: u32 = 0x10_1828;
+pub const TITLE_BAR: u32 = 0x30_60A0;
+pub const TEXT: u32 = 0xF0_F0F0;
+
+/// The modern profile's status screen: a title bar and `lines` below it, wrapped to the
+/// screen. Returns the text statistics with the whole surface as the changed area.
+pub fn status_screen(s: &mut Surface, scale: usize, title: &[u8], lines: &[&[u8]]) -> TextStats {
+    let (w, h) = (s.width as i64, s.height as i64);
+    let cell = 8 * scale as i64;
+    let cols = (s.width / (8 * scale)).saturating_sub(2).max(1);
+    let mut area = s.fill(0, 0, w, h, BACKGROUND);
+    area = join(area, s.fill(0, 0, w, 2 * cell, TITLE_BAR));
+    let mut st = TextStats {
+        area,
+        ..TextStats::default()
+    };
+    let mut y = 3 * cell;
+    for (i, line) in core::iter::once(&title).chain(lines).enumerate() {
+        let at = if i == 0 { cell / 2 } else { y };
+        let t = s
+            .draw_text(cell, at, cols, scale, line, TEXT)
+            .unwrap_or_default();
+        st.cells += t.cells;
+        st.fallback += t.fallback;
+        if i > 0 {
+            let used = t.cells.div_ceil(cols).max(1) as i64;
+            y = y.saturating_add(used * cell * 3 / 2);
+        }
+    }
+    st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::vec;
+
+    fn buf(stride: usize, h: usize) -> std::vec::Vec<u32> {
+        vec![0xA5A5_A5A5; stride * h]
+    }
+
+    fn padding_intact(px: &[u32], w: usize, stride: usize) -> bool {
+        px.chunks(stride)
+            .all(|line| line[w..].iter().all(|&p| p == 0xA5A5_A5A5))
+    }
+
+    #[test]
+    fn limits_before_allocation() {
+        assert!(bytes(0, 1, 1).is_err());
+        assert!(bytes(1, 0, 1).is_err());
+        assert!(bytes(MAX_DIM + 1, 1, MAX_DIM + 1).is_err());
+        assert!(bytes(1, usize::MAX, 1).is_err());
+        assert!(bytes(1, 1, usize::MAX).is_err());
+        assert_eq!(bytes(10, 10, 9), Err("stride below width"));
+        assert_eq!(
+            bytes(MAX_DIM, MAX_DIM, MAX_DIM),
+            Err("larger than the allocation limit")
+        );
+        assert_eq!(bytes(4096, 4096, 4096), Ok(MAX_BYTES));
+        assert!(bytes(4096, 4097, 4096).is_err());
+        let mut small = buf(4, 4);
+        assert_eq!(
+            Surface::new(4, 5, 4, true, &mut small).err(),
+            Some("buffer smaller than the surface")
+        );
+    }
+
+    #[test]
+    fn mode_rule() {
+        let m = |width, height, bgr| Mode {
+            width,
+            height,
+            stride: width,
+            bgr,
+        };
+        let modes = [
+            m(640, 480, Some(true)),
+            m(1280, 800, Some(true)),
+            m(2560, 1600, None),
+            m(1920, 1080, Some(false)),
+            m(1080, 1920, Some(true)),
+            m(4096, 4097, Some(true)),
+        ];
+        assert_eq!(
+            choose(&modes, Some(1), Some((1920, 1080))),
+            Some((3, Pick::Requested))
+        );
+        // A requested mode that is unusable or missing leaves the current one.
+        assert_eq!(
+            choose(&modes, Some(1), Some((2560, 1600))),
+            Some((1, Pick::Current))
+        );
+        assert_eq!(choose(&modes, Some(1), None), Some((1, Pick::Current)));
+        // No usable current mode: the most pixels, lowest index among equals.
+        assert_eq!(choose(&modes, Some(2), None), Some((3, Pick::Largest)));
+        assert_eq!(choose(&modes, None, None), Some((3, Pick::Largest)));
+        assert_eq!(choose(&modes[2..3], Some(0), None), None);
+        assert_eq!(choose(&[], None, Some((640, 480))), None);
+    }
+
+    #[test]
+    fn requests() {
+        assert_eq!(parse_request(b"1024x768"), Ok((1024, 768)));
+        assert_eq!(parse_request(b"1920x1080\r\n "), Ok((1920, 1080)));
+        for bad in [
+            &b""[..],
+            b"1024",
+            b"1024x",
+            b"x768",
+            b"1024X768",
+            b" 1024x768",
+            b"1024x768x1",
+            b"0x480",
+            b"8193x480",
+            b"99999x1",
+            b"-1x5",
+            b"10 x5",
+        ] {
+            assert!(parse_request(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn scales() {
+        assert_eq!(ui_scale(640, 480), 1);
+        assert_eq!(ui_scale(1280, 800), 1);
+        assert_eq!(ui_scale(1920, 1080), 2);
+        assert_eq!(ui_scale(2560, 1600), 3);
+        assert_eq!(ui_scale(320, 200), 1);
+        assert_eq!(ui_scale(8192, 8192), MAX_SCALE);
+    }
+
+    #[test]
+    fn byte_order() {
+        for (bgr, stored) in [(true, 0x00C8_1402), (false, 0x0002_14C8)] {
+            let mut px = buf(2, 1);
+            let mut s = Surface::new(2, 1, 2, bgr, &mut px).unwrap();
+            s.fill(0, 0, 1, 1, 0xC8_1402);
+            assert_eq!(s.get(0, 0), 0xC8_1402);
+            assert_eq!(px[0], stored);
+            // Stored little-endian, BGR is bytes B, G, R, 0.
+            if bgr {
+                assert_eq!(px[0].to_le_bytes(), [0x02, 0x14, 0xC8, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn clipping_and_padding() {
+        let mut px = buf(20, 8);
+        let mut s = Surface::new(16, 8, 20, true, &mut px).unwrap();
+        let a = s.fill(-10, -10, 15, 13, 0x010203).unwrap();
+        assert_eq!(
+            (a, a.pixels()),
+            (
+                Area {
+                    x0: 0,
+                    y0: 0,
+                    x1: 5,
+                    y1: 3
+                },
+                15
+            )
+        );
+        assert_eq!(s.fill(16, 0, 5, 5, 9), None);
+        assert_eq!(s.fill(0, -100, 16, 50, 9), None);
+        assert_eq!(s.fill(3, 3, -4, 2, 9), None);
+        assert_eq!(s.fill(i64::MAX - 1, 0, i64::MAX, 1, 9), None);
+        assert_eq!(s.fill(i64::MIN, i64::MIN, i64::MAX, i64::MAX, 9), None);
+        assert_eq!(s.fill(10, 6, i64::MAX, i64::MAX, 7).unwrap().pixels(), 12);
+        assert_eq!(s.get(4, 2), 0x010203);
+        assert_eq!(s.get(15, 7), 7);
+        assert!(padding_intact(&px, 16, 20));
+    }
+
+    fn lit(s: &Surface) -> usize {
+        (0..s.height())
+            .flat_map(|y| (0..s.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| s.get(x, y) != 0)
+            .count()
+    }
+
+    #[test]
+    fn text_glyphs_scale_and_clip() {
+        let bits = FONT[b'A' as usize].count_ones() as usize;
+        let mut px = vec![0; 64];
+        let mut s = Surface::new(8, 8, 8, false, &mut px).unwrap();
+        let st = s.draw_text(0, 0, 80, 1, b"A", 0xFFFFFF).unwrap();
+        assert_eq!((st.cells, st.fallback, lit(&s)), (1, 0, bits));
+        // Row 1 of 'A' is 0x66: columns 1, 2, 5 and 6, bit 0 leftmost.
+        let row1: std::vec::Vec<bool> = (0..8).map(|x| s.get(x, 1) != 0).collect();
+        assert_eq!(row1, [false, true, true, false, false, true, true, false]);
+
+        for scale in [2, 3] {
+            let n = 8 * scale;
+            let mut px = buf(n + 4, n);
+            let mut s = Surface::new(n, n, n + 4, true, &mut px).unwrap();
+            s.fill(0, 0, n as i64, n as i64, 0);
+            s.draw_text(0, 0, 80, scale, b"A", 0xFFFFFF).unwrap();
+            assert_eq!(lit(&s), bits * scale * scale);
+            assert!(padding_intact(&px, n, n + 4));
+        }
+
+        // Half the glyph lies left of the surface: only columns 4 to 7 survive.
+        let mut px = vec![0; 64];
+        let mut s = Surface::new(8, 8, 8, false, &mut px).unwrap();
+        s.draw_text(-4, 0, 80, 1, b"A", 0xFFFFFF).unwrap();
+        let right: usize = FONT[b'A' as usize]
+            .to_le_bytes()
+            .iter()
+            .map(|b| (b >> 4).count_ones() as usize)
+            .sum();
+        assert_eq!(lit(&s), right);
+        let far = s
+            .draw_text(i64::MAX - 3, i64::MIN, 80, 8, b"far\naway", 1)
+            .unwrap();
+        assert_eq!((far.cells, far.area), (7, None));
+        assert!(s.draw_text(0, 0, 80, 0, b"A", 1).is_err());
+        assert!(s.draw_text(0, 0, 80, MAX_SCALE + 1, b"A", 1).is_err());
+        assert!(s.draw_text(0, 0, 0, 1, b"A", 1).is_err());
+    }
+
+    #[test]
+    fn fallback_policy() {
+        let mut px = vec![0; 8 * 64];
+        let mut s = Surface::new(64, 8, 64, true, &mut px).unwrap();
+        // e-acute, a control byte, a CJK character, a tab, two invalid sequences.
+        let text = "\u{e9}\u{1}\u{4e2d}\t".as_bytes();
+        let st = s.draw_text(0, 0, 80, 1, text, 1).unwrap();
+        assert_eq!((st.cells, st.fallback), (4, 4));
+        let st = s.draw_text(0, 0, 80, 1, b"a\xFFb\xE4\xB8", 1).unwrap();
+        assert_eq!((st.cells, st.fallback), (4, 2));
+        // A fallback cell is drawn exactly as '?'.
+        let mut q = vec![0; 64];
+        let mut a = Surface::new(8, 8, 8, true, &mut q).unwrap();
+        a.draw_text(0, 0, 80, 1, "\u{4e2d}".as_bytes(), 1).unwrap();
+        let mut r = vec![0; 64];
+        let mut b = Surface::new(8, 8, 8, true, &mut r).unwrap();
+        b.draw_text(0, 0, 80, 1, b"?", 1).unwrap();
+        assert_eq!(q, r);
+    }
+
+    #[test]
+    fn wrapping() {
+        let mut px = vec![0; 32 * 24];
+        let mut s = Surface::new(32, 24, 32, true, &mut px).unwrap();
+        // Two cells per line: "abcde" takes three lines, the line feed a fourth that is clipped.
+        let st = s.draw_text(0, 0, 2, 1, b"abcde\nf", 1).unwrap();
+        assert_eq!(st.cells, 6);
+        let a = st.area.unwrap();
+        assert!(a.x1 <= 16 && a.y1 > 16 && a.y1 <= 24, "{a:?}");
+    }
+
+    #[test]
+    fn redraw_schedule() {
+        let mut r = Redraw::new(16);
+        assert_eq!(r.take(0), None);
+        let a = |x0, y0, x1, y1| Some(Area { x0, y0, x1, y1 });
+        r.damage(a(10, 10, 20, 20));
+        r.damage(None);
+        r.damage(a(0, 15, 12, 30));
+        assert_eq!(r.take(5), a(0, 10, 20, 30));
+        r.damage(a(1, 1, 2, 2));
+        // Within the period nothing is handed out; the damage waits, then comes once.
+        assert_eq!(r.take(20), None);
+        assert_eq!(r.take(21), a(1, 1, 2, 2));
+        assert_eq!(r.take(40), None);
+        let mut r = Redraw::new(u64::MAX);
+        r.damage(a(0, 0, 1, 1));
+        assert!(r.take(u64::MAX).is_some());
+    }
+
+    /// The status screen at several resolutions, strides, byte orders and scales: the hashes
+    /// pin every visible pixel, and stride padding is never written.
+    #[test]
+    fn status_screens() {
+        let lines: [&[u8]; 3] = [
+            b"display 0x0 stride 0, scale 0",
+            "text: ASCII; fallback ? for \u{e9} \u{4e2d}".as_bytes(),
+            b"protected processes are not implemented; nothing runs",
+        ];
+        let cases = [
+            (640, 480, 640, false, 0x8bf4_5dcb_0b8d_6c55),
+            (1280, 800, 1280, true, 0x4a03_3fbe_87c7_8c55),
+            (1920, 1080, 1984, false, 0x04b1_b15b_38b4_2685),
+            (2560, 1600, 2560, true, 0x889c_5d3d_12c6_55a5),
+        ];
+        for (w, h, stride, bgr, want) in cases {
+            let mut px = buf(stride, h);
+            let mut s = Surface::new(w, h, stride, bgr, &mut px).unwrap();
+            let scale = ui_scale(w, h);
+            let st = status_screen(&mut s, scale, b"TempleOS modern profile", &lines);
+            assert_eq!(st.fallback, 2, "{w}x{h}");
+            assert_eq!(
+                st.area,
+                Some(Area {
+                    x0: 0,
+                    y0: 0,
+                    x1: w,
+                    y1: h
+                })
+            );
+            assert_eq!(s.get(0, 0), TITLE_BAR);
+            assert_eq!(s.get(w - 1, h - 1), BACKGROUND);
+            assert_eq!(s.hash(), want, "{w}x{h} stride {stride} bgr {bgr}");
+            assert!(padding_intact(&px, w, stride));
+        }
+    }
+}
