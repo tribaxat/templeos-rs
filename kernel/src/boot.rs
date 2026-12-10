@@ -211,6 +211,8 @@ fn modern_display(
     )
     .map_err(|_| "no memory for the display's back buffer")?;
     // SAFETY: the pages were just allocated for this, are page aligned, writable and never freed.
+    // Nothing reuses them because the modern profile halts before `mem::init`; a modern
+    // runtime (#38) must reserve them before it hands out LOADER_DATA memory.
     let back = unsafe { core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4) };
     Ok(Display {
         fb,
@@ -284,7 +286,10 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
         let request = load(uefi::cstr16!("Display.TXT"), 64)
             .and_then(|f| f.map(|t| display::parse_request(t)).transpose());
-        Some(modern_display(request)?)
+        // A display failure costs the status screen, never the profile's own diagnostic.
+        modern_display(request)
+            .inspect_err(|e| log!("modern display: {e}; no status screen"))
+            .ok()
     } else {
         None
     };
