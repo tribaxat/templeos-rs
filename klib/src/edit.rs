@@ -53,6 +53,27 @@ fn kept(c: &u8) -> bool {
     matches!(*c, b'\t' | b'\n' | 0x20..=0x7E | 0x80..=0xFF)
 }
 
+/// Whether `c` continues a UTF-8 sequence.
+fn cont(c: u8) -> bool {
+    c & 0xC0 == 0x80
+}
+
+/// Drops a UTF-8 sequence that `cut` left incomplete at the end of `b`.
+fn whole(b: &mut Vec<u8>) {
+    let Some(i) = b.iter().rposition(|&c| !cont(c)) else {
+        return;
+    };
+    let need = match b[i] {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    };
+    if b.len() - i < need {
+        b.truncate(i);
+    }
+}
+
 impl TextArea {
     pub fn new(r: Rect, max: usize) -> TextArea {
         TextArea {
@@ -117,6 +138,28 @@ impl TextArea {
             .iter()
             .rposition(|&c| c == b'\n')
             .map_or(0, |i| i + 1)
+    }
+
+    /// The start of the character before `pos`: a UTF-8 sequence is stepped over whole.
+    fn prev(&self, pos: usize) -> usize {
+        let mut p = pos.saturating_sub(1);
+        for _ in 0..3 {
+            if p > 0 && cont(self.text[p]) {
+                p -= 1;
+            }
+        }
+        p
+    }
+
+    /// The start of the character after `pos`.
+    fn next(&self, pos: usize) -> usize {
+        let mut p = (pos + 1).min(self.text.len());
+        for _ in 0..3 {
+            if p < self.text.len() && cont(self.text[p]) {
+                p += 1;
+            }
+        }
+        p
     }
 
     fn line_end(&self, pos: usize) -> usize {
@@ -269,7 +312,11 @@ impl TextArea {
         }
         let s = self.selection();
         let room = self.max.saturating_sub(self.text.len() - s.len());
-        let add: Vec<u8> = b.iter().copied().filter(kept).take(room).collect();
+        let mut add: Vec<u8> = b.iter().copied().filter(kept).take(room + 1).collect();
+        if add.len() > room {
+            add.truncate(room);
+            whole(&mut add);
+        }
         if add.is_empty() && s.is_empty() {
             return false;
         }
@@ -311,7 +358,7 @@ impl TextArea {
             0x20..=0x7E | 0x0A => return changed(self.insert(&[code as u8])),
             8 if self.delete_selection() => return Edit::Changed,
             8 if self.cur > 0 => {
-                self.replace(self.cur - 1..self.cur, b"");
+                self.replace(self.prev(self.cur)..self.cur, b"");
                 return Edit::Changed;
             }
             // Without Shift, a selection collapses to the edge the arrow points to.
@@ -321,8 +368,8 @@ impl TextArea {
             K_RIGHT if !shift && !self.selection().is_empty() => {
                 self.go(self.selection().end, false)
             }
-            K_LEFT => self.go(self.cur.saturating_sub(1), shift),
-            K_RIGHT => self.go(self.cur + 1, shift),
+            K_LEFT => self.go(self.prev(self.cur), shift),
+            K_RIGHT => self.go(self.next(self.cur), shift),
             K_UP => self.vertical(-1, shift),
             K_DOWN => self.vertical(1, shift),
             _ => {}
@@ -523,6 +570,18 @@ mod tests {
         assert!(!p.insert(b"\r\x01"));
         assert!(p.insert(b"a\r\n\tb\xC3\xA9"));
         assert_eq!(p.text(), b"a\n\tb\xC3\xA9");
+        // A UTF-8 character moves and deletes whole, and a paste never ends inside one.
+        p.key(K_LEFT, 0);
+        assert_eq!(p.cursor(), 4);
+        p.key(K_RIGHT, 0);
+        assert_eq!(p.cursor(), 6);
+        p.key(8, 0);
+        assert_eq!(p.text(), b"a\n\tb");
+        let mut u = TextArea::new(Rect::new(0, 0, 200, 46), 4);
+        u.insert(b"ab");
+        assert!(!u.insert(b"\xE2\x82\xAC"));
+        assert!(u.insert(b"\xC3\xA9"));
+        assert_eq!(u.text(), b"ab\xC3\xA9");
         assert_eq!(p.key(u32::from(b'q'), CTRL | ALT), Edit::None);
         assert_eq!(p.key(9, 0), Edit::None);
     }
