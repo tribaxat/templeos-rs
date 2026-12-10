@@ -80,7 +80,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 19 | `app_install(project, len, index)` | #43 | Supervisor only: installs image `index` as the application the project's manifest describes, in one transaction |
 | 20 | `app_spawn(name, len, out, flags)` | #43 | Supervisor only: `process_spawn` of an installed application |
 | 21 | `app_remove(name, len)` | #43 | Supervisor only: removes an installed application in one transaction |
-| 22 | `app_launch(req, len, out, flags)` | #44 | Any process: `process_spawn` of the installed application the request's first argument names, with the request's arguments, current directory and environment in the start block; `LAUNCH_CHECK` (2) only checks that it is installed ([AD9-Shell-Contract.md](AD9-Shell-Contract.md), "Version 1") |
+| 22 | `app_launch(req, len, out, flags)` | #44 | Any process: `process_spawn` of the installed application the request's first argument names, with the request's arguments, current directory and environment in the start block; it ends with the caller; `LAUNCH_CHECK` (2) only checks that it is installed ([AD9-Shell-Contract.md](AD9-Shell-Contract.md), "Version 1") |
 | 23 | `dir_list(name, len, buf, cap)` | #44 | Lists the file service's directory or a project: a kind byte, the name and a NUL per entry |
 | 24 | `handle_wait(ptr, n)` | #44 | Blocks until one of 1 to 8 channel ends or processes is ready and returns the first ready one's index |
 | 25 | `window_create(w, h, out)` | #49 | A window of `w` by `h` logical pixels, on top and focused; writes its handle to `out` ([AD11-Windows.md](AD11-Windows.md)) |

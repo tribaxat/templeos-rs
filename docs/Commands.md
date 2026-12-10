@@ -109,7 +109,7 @@ py -I tools/scripts/test_ad7_services.py
 # (about 5 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad8_install.py
 # AD9 command shell (#44, docs/AD9-Shell-Contract.md): installs onto target/ad9shell/disk.img, then one
-# modern-profile boot where a session installs fixture commands and types 51 lines into tools/apps/shell.rs:
+# modern-profile boot where a session installs fixture commands and types 54 lines into tools/apps/shell.rs:
 # quoting, variables, globs, redirection, pipelines, exit statuses, launch failures, terminal input and
 # cancellation, compared line by line, with equal counts (about 2 minutes). Exit 2 means not run.
 # TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The parser and expander alone:
