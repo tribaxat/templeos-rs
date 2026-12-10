@@ -1,8 +1,9 @@
 //! Opt-in QEMU virtio-net-pci transport (AD13, decision I74, docs/AD13-Net-Device.md).
-//! Modern 1af4:1041 only, split queues, polling, one buffer per packet. Attach before
-//! the APs; on Adam, run once: DHCP and an ICMP echo to the gateway through
-//! `klib::net`, a transport reset, the echo again, then stop. No HolyC export.
-use crate::{dma, log, pci, task, timer};
+//! Modern 1af4:1041 only, split queues, polling, one buffer per packet. One run: DHCP and
+//! an ICMP echo to the gateway through `klib::net`, a transport reset, the echo again,
+//! then stop. It is a sequence of bounded steps: the compatibility profile runs them all
+//! on Adam; the modern profile's scheduler runs one between process slices. No HolyC export.
+use crate::{dma, log, pci, timer};
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, compiler_fence};
 use klib::{
@@ -64,7 +65,23 @@ const DRIVER_OK: u32 = 4;
 const FEATURES_OK: u32 = 8;
 const NEEDS_RESET: u32 = 64;
 const FAILED: u32 = 128;
+/// Whether this build attaches the NIC; the modern profile reserves DMA pages for it.
+pub const ENABLED: bool = cfg!(debug_assertions)
+    && match option_env!("KERNEL_NET") {
+        Some(v) => matches!(v.as_bytes(), b"qemu"),
+        None => false,
+    };
 static mut ATTACHED: Option<Net> = None;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Init,
+    Lease,
+    Echo(u16),
+    Reset,
+    Reinit,
+    Done,
+}
 
 struct Net {
     dev: pci::Device,
@@ -85,13 +102,18 @@ struct Net {
     /// One-shot device-data fault of the `badhead`/`oversize` cases.
     inject: bool,
     frames: [u32; 2],
+    phase: Phase,
+    stack: Option<net::Stack>,
+    /// HPET at stack creation (the stack's clock) and the current phase's deadline.
+    t0: i64,
+    deadline: i64,
 }
 
 /// Development fixture only: fresh QEMU/OVMF with the exact device line of
 /// docs/AD13-Net-Device.md (`vectors=0`: no MSI-X; romfile empty). OVMF's own
 /// VirtioNetDxe resets the device at ExitBootServices; `init` resets it again.
 pub fn attach(boot: &crate::boot::BootInfo) {
-    if !cfg!(debug_assertions) || option_env!("KERNEL_NET") != Some("qemu") {
+    if !ENABLED {
         return;
     }
     let result = (|| {
@@ -154,6 +176,10 @@ pub fn attach(boot: &crate::boot::BootInfo) {
             mac: [0; 6],
             inject: false,
             frames: [0; 2],
+            phase: Phase::Init,
+            stack: None,
+            t0: 0,
+            deadline: 0,
         })
     })();
     match result {
@@ -166,13 +192,24 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     }
 }
 
-/// Runs synchronously on Adam with interrupts enabled, before any HolyC calls.
+/// Compatibility profile: the whole run, on Adam before any HolyC code.
 pub fn start() {
-    // SAFETY: single Adam consumer, no interrupt or other task touches ATTACHED.
-    let Some(mut d) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
-        return;
+    while step() {}
+}
+
+/// One bounded step of the run; false once it has ended (or nothing is attached). The
+/// modern profile's scheduler calls it between process slices, on the boot stack.
+pub fn step() -> bool {
+    // SAFETY: single consumer: Adam in the compatibility profile, the scheduler loop in
+    // the modern one; no interrupt handler touches ATTACHED.
+    let Some(d) = unsafe { (&raw mut ATTACHED).as_mut() }.and_then(Option::as_mut) else {
+        return false;
     };
-    let result = d.run();
+    let result = match d.step() {
+        Ok(false) => return true,
+        Ok(true) => Ok(()),
+        Err(e) => Err(e),
+    };
     let stop = d.stop();
     if stop.is_ok()
         && let Some(mem) = d.mem.take()
@@ -195,9 +232,13 @@ pub fn start() {
             d.mem.is_some()
         );
     }
+    // SAFETY: as above; `d` is not used after this.
+    unsafe { (&raw mut ATTACHED).write(None) };
+    false
 }
 
-/// Polls `ready` until it holds, yielding to other tasks; bounded by the HPET.
+/// Polls `ready` until it holds, bounded by the HPET. Only short device waits (a reset,
+/// one TX completion) use it; nothing yields, so it is safe in both profiles.
 fn wait(us: i64, mut ready: impl FnMut() -> Result<bool>) -> Result<()> {
     let end = timer::hpet_after(us);
     loop {
@@ -207,7 +248,7 @@ fn wait(us: i64, mut ready: impl FnMut() -> Result<bool>) -> Result<()> {
         if timer::hpet() >= end {
             return Err("timeout");
         }
-        task::yield_now();
+        core::hint::spin_loop();
     }
 }
 
@@ -538,32 +579,25 @@ impl Net {
         Ok(())
     }
 
-    /// Run the stack until `done`, sending what it queues and feeding what arrives.
-    fn exchange(
-        &mut self,
-        stack: &mut net::Stack,
-        t0: i64,
-        us: i64,
-        mut done: impl FnMut(&mut net::Stack) -> bool,
-    ) -> Result<()> {
-        wait(us, || {
-            let now = (timer::us_since(t0) / 1000) as u64;
-            while let Some(f) = stack.poll(now) {
-                self.send(&f)?;
-            }
-            self.receive(stack, now)?;
-            Ok(done(stack))
-        })
+    /// One pass: send what the stack queues and feed it what has arrived.
+    fn pump(&mut self, stack: &mut net::Stack) -> Result<()> {
+        let now = (timer::us_since(self.t0) / 1000) as u64;
+        while let Some(f) = stack.poll(now) {
+            self.send(&f)?;
+        }
+        self.receive(stack, now)
     }
 
-    fn echo(&mut self, stack: &mut net::Stack, t0: i64, seq: u16) -> Result<()> {
-        let now = (timer::us_since(t0) / 1000) as u64;
+    fn ping(&mut self, stack: &mut net::Stack, seq: u16) -> Result<()> {
+        let now = (timer::us_since(self.t0) / 1000) as u64;
         stack.ping(GATEWAY, 0xad13, seq, now).map_err(|_| "ping")?;
-        self.exchange(stack, t0, 2_000_000, |s| {
-            s.pong() == Some((GATEWAY, 0xad13, seq))
-        })?;
-        log!("net: echo seq={seq} from 10.0.2.2");
+        self.enter(Phase::Echo(seq), 2_000_000);
         Ok(())
+    }
+
+    fn enter(&mut self, phase: Phase, us: i64) {
+        self.phase = phase;
+        self.deadline = timer::hpet_after(us);
     }
 
     /// Transport reset: stop both ledgers, reset the device, require status 0.
@@ -580,42 +614,93 @@ impl Net {
         Ok(())
     }
 
-    fn run(&mut self) -> Result<()> {
-        if !matches!(CASE, "ping" | "badhead" | "oversize") {
-            return Err("unknown case");
+    /// One phase action or one pump; Ok(true) when the run has passed.
+    fn step(&mut self) -> Result<bool> {
+        let mut stack = self.stack.take();
+        let r = self.advance(&mut stack);
+        self.stack = stack;
+        r?;
+        if self.phase == Phase::Done {
+            return Ok(true);
         }
-        self.init()?;
-        let l = self.plan()?;
-        log!(
-            "net: up mac={:02x?} queues={} pages={}",
-            self.mac,
-            l.queue_size,
-            l.pages
-        );
-        let t0 = timer::hpet();
-        // shortcut: the HPET seeds DHCP/DNS/TCP ids; entropy is AD13's own later task.
-        let mut stack = net::Stack::new(self.mac, t0 as u64);
-        self.exchange(&mut stack, t0, 5_000_000, |s| s.lease().is_some())?;
-        let lease = stack.lease().ok_or("no lease")?;
-        log!(
-            "net: lease addr={:?} router={:?} mask={:?}",
-            lease.addr,
-            lease.router,
-            lease.mask
-        );
-        self.echo(&mut stack, t0, 1)?;
-        // ping: reset on purpose. Fault cases: corrupt the next RX used element as a
-        // device would; the driver must refuse it and recover through a reset.
-        self.inject = CASE != "ping";
-        match self.echo(&mut stack, t0, 2) {
-            Ok(()) if CASE == "ping" => {}
-            Err("RX used element") if CASE != "ping" => {}
-            other => return other.and(Err("fault not detected")),
+        if matches!(self.phase, Phase::Lease | Phase::Echo(_)) && timer::hpet() >= self.deadline {
+            return Err("timeout");
         }
-        self.reset()?;
-        self.init()?;
-        self.echo(&mut stack, t0, 3)?;
-        log!("net: recovered after reset");
+        Ok(false)
+    }
+
+    fn advance(&mut self, stack: &mut Option<net::Stack>) -> Result<()> {
+        match self.phase {
+            Phase::Init => {
+                if !matches!(CASE, "ping" | "badhead" | "oversize") {
+                    return Err("unknown case");
+                }
+                self.init()?;
+                let l = self.plan()?;
+                log!(
+                    "net: up mac={:02x?} queues={} pages={}",
+                    self.mac,
+                    l.queue_size,
+                    l.pages
+                );
+                self.t0 = timer::hpet();
+                // shortcut: the HPET seeds DHCP/DNS/TCP ids; entropy is AD13's own later task.
+                *stack = Some(net::Stack::new(self.mac, self.t0 as u64));
+                self.enter(Phase::Lease, 5_000_000);
+            }
+            Phase::Lease => {
+                let s = stack.as_mut().ok_or("no stack")?;
+                self.pump(s)?;
+                if let Some(lease) = s.lease() {
+                    log!(
+                        "net: lease addr={:?} router={:?} mask={:?}",
+                        lease.addr,
+                        lease.router,
+                        lease.mask
+                    );
+                    self.ping(s, 1)?;
+                }
+            }
+            Phase::Echo(seq) => {
+                let s = stack.as_mut().ok_or("no stack")?;
+                match self.pump(s) {
+                    // Fault cases: the corrupted element must be refused, then reset.
+                    Err("RX used element") if seq == 2 && CASE != "ping" => {
+                        self.phase = Phase::Reset;
+                        return Ok(());
+                    }
+                    r => r?,
+                }
+                if s.pong() != Some((GATEWAY, 0xad13, seq)) {
+                    return Ok(());
+                }
+                log!("net: echo seq={seq} from 10.0.2.2");
+                match seq {
+                    1 => {
+                        // ping: reset on purpose after echo 2. Fault cases: corrupt the
+                        // next RX used element as a device would.
+                        self.inject = CASE != "ping";
+                        self.ping(s, 2)?;
+                    }
+                    2 if CASE != "ping" => return Err("fault not detected"),
+                    2 => self.phase = Phase::Reset,
+                    _ => {
+                        log!("net: recovered after reset");
+                        self.phase = Phase::Done;
+                    }
+                }
+            }
+            Phase::Reset => {
+                self.reset()?;
+                self.phase = Phase::Reinit;
+            }
+            Phase::Reinit => {
+                self.init()?;
+                let s = stack.as_mut().ok_or("no stack")?;
+                self.ping(s, 3)?;
+            }
+            Phase::Done => {}
+        }
         Ok(())
     }
 
