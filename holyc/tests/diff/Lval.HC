@@ -1,5 +1,6 @@
 //Assignments whose left side is not a plain lval (#281). 5.03 turns the last term
-//into its address: x+y=v stores 8 bytes at x+&y, and x++=v drops the increment.
+//into its address: x+y=v stores 8 bytes at &y+x*sizeof(y) (x+&y for an index y),
+//and x++=v drops the increment.
 I64 x=0,*b=CAlloc(256);
 U8 *c=CAlloc(256);
 x+x=2;
@@ -46,12 +47,51 @@ x+c4.q=0x1122334455667788;
 "c3 %X %X %X %X\n",c3.q,c3.a[0],c3.a[1],c3.a[2];
 "c4 %X %X %X %X\n",c4.q,c4.a[0],c4.a[1],c4.a[2];
 
+//So does the address of any variable, member or *p: x is scaled by the size of the
+//last term, while an index stays unscaled (#294). The store is always 8 bytes.
+class C5{I64 a,b,c; I32 i,j; U8 u,v,pad[6]; F64 f,g;};
+C5 c5,*p5=&c5;
+I64 *q5=&c5;
+U0 D5(U8 *s)
+{
+  I64 i;
+  "%s",s;
+  for (i=0;i<sizeof(C5)/8;i++)
+    " %X",q5[i];
+  "\n";
+  MemSet(&c5,0,sizeof(C5));
+}
+D5("c5");
+x=1;
+x+c5.a=0x1122334455667788;
+D5("a");
+x+c5.i=0x1122334455667788;
+D5("i");
+x+c5.u=0x1122334455667788;
+D5("u");
+x+c5.f=0x1122334455667788;
+D5("f");
+x+p5->a=0x1122334455667788;
+D5("->");
+x+*q5=0x1122334455667788;
+D5("*q");
+x+q5[1]=0x1122334455667788;
+D5("[]");
+c5.a=1;
+c5.a+c5.b=7;
+D5("ab");
+
 U0 Loc()
 {
   I64 i=0,j=4;
+  C5 l;
   i+i=6;
   j++=7;
   "i %d j %d\n",i,j;
+  MemSet(&l,0,sizeof(C5));
+  l.a=2;
+  l.a+l.a=9;
+  "l %d %d %d\n",l.a,l.b,l.c;
 }
 Loc;
 

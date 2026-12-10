@@ -237,7 +237,7 @@ impl Prs<'_> {
             }
             if prec == 0x3C {
                 // The last term is now an address: `x+y=2` stores 8 bytes at x+&y
-                // (reference machine, 2026-12-10, #281).
+                // (reference machine, 2026-12-10, #281, #294; see `addr_last`).
                 let l = vals.pop().unwrap_or(Expr::Int(0));
                 let i64t = self.syms.internal(sym::RT_I64);
                 vals.push(match l {
@@ -567,16 +567,22 @@ impl Prs<'_> {
         })
     }
 
-    /// `e` with its last term's address in place of its value. The address of a pointer
-    /// keeps its class, so the left operand is scaled by 8: `x+p=v` stores at `&p+8*x`
-    /// for `U8 *p` too; any other address is an integer (reference machine, 2026-12-10).
+    /// `e` with its last term's address in place of its value. The address of a variable,
+    /// member or `*p` keeps its class, so the left operand is scaled by the term's size:
+    /// `x+y=v` stores at `&y+8*x` for an I64, F64 or pointer y, `&y+4*x` for an I32 and
+    /// `&y+x` for a U8. The address of an index is an integer (reference machine,
+    /// 2026-12-10, #294).
     fn addr_last(&self, e: Expr, i64t: Ty) -> Expr {
         match e {
             Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(self.addr_last(*b, i64t))),
             Expr::Chain(op, a, b) => Expr::Chain(op, a, Box::new(self.addr_last(*b, i64t))),
             e => {
                 let e = no_inc(e);
-                let ptr = self.term_ty(&e).is_some_and(|(t, d)| d == 0 && t.stars > 0);
+                let ptr = match (&e, self.term_ty(&e)) {
+                    (Expr::Index(..), _) | (_, None) => false,
+                    (Expr::Cast(..), Some((t, d))) => d == 0 && t.stars > 0,
+                    (_, Some((_, d))) => d == 0,
+                };
                 let a = Expr::Unary(u16::from(b'&'), Box::new(e));
                 if ptr {
                     a
@@ -899,17 +905,11 @@ mod tests {
     #[test]
     fn lval_chains() {
         let d = "I64 a,b,c;";
-        assert_eq!(
-            ex(d, "a&&b=3"),
-            "(= (* (cast (&& a (cast (& b) #13)) #13*)) 3)"
-        );
-        assert_eq!(
-            ex(d, "a||b=3"),
-            "(= (* (cast (|| a (cast (& b) #13)) #13*)) 3)"
-        );
+        assert_eq!(ex(d, "a&&b=3"), "(= (* (cast (&& a (& b)) #13*)) 3)");
+        assert_eq!(ex(d, "a||b=3"), "(= (* (cast (|| a (& b)) #13*)) 3)");
         assert_eq!(
             ex(d, "a<b<c=3"),
-            "(= (* (cast (chain < (< a b) (cast (& c) #13)) #13*)) 3)"
+            "(= (* (cast (chain < (< a b) (& c)) #13*)) 3)"
         );
     }
 
