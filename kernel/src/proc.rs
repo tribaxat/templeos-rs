@@ -1050,7 +1050,7 @@ fn process_wait(h: u64) -> Result<i64, i64> {
     }
 }
 
-/// `handle_wait(ptr, n)`: blocks until one of the `n` handles at `ptr` (1 to `WAIT_MAX`
+/// `handle_wait(ptr, n, flags)`: blocks until one of the `n` handles at `ptr` (1 to `WAIT_MAX`
 /// `u64`) is ready and returns the index of the first ready one. A channel's receive end is
 /// ready when a message is queued or its sender is gone, a send end when the queue has room
 /// or its receiver is gone, a process (wait right) when it has ended. Every handle is checked

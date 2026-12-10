@@ -12,22 +12,23 @@
 //! Ctrl+Q ends the terminal and with it the shell. A left drag over the output selects.
 //!
 //! The terminal never blocks: it polls its window and, with `wait_poll`, the shell's streams,
-//! and sends to the shell only when its channel has room. With the argument `log` it writes
+//! and sends to the shell only when its channel has room. After a resize the scrollback and the
+//! field follow the window's height; a refused draw logs `draw failed <result>`. With the argument `log` it writes
 //! each finished line of output and its own events to the kernel's log as `term ...`.
 #![no_std]
 #![no_main]
 extern crate alloc;
 
-#[path = "../sdk/tos.rs"]
-mod tos;
 #[path = "../../klib/src/font.rs"]
 mod font;
 #[allow(dead_code)]
-#[path = "../../klib/src/ui.rs"]
-mod ui;
-#[allow(dead_code)]
 #[path = "../../klib/src/term.rs"]
 mod term;
+#[path = "../sdk/tos.rs"]
+mod tos;
+#[allow(dead_code)]
+#[path = "../../klib/src/ui.rs"]
+mod ui;
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -105,10 +106,15 @@ struct App {
     /// Lines before this one are in the log.
     logged: u64,
     dirty: bool,
+    /// The window's content size: the height follows it, the width is drawn up to `W`.
+    size: (usize, usize),
+    /// Which stream is read first next, so a flood on one cannot starve the other.
+    errs_first: bool,
 }
 
-fn field_rect() -> Rect {
-    Rect::new(4, H as i64 - 20, W as i64 - 8, 16)
+/// The field along the bottom of a content `h` pixels high.
+fn field_rect(h: usize) -> Rect {
+    Rect::new(4, h as i64 - 20, W as i64 - 8, 16)
 }
 
 impl App {
@@ -140,7 +146,7 @@ impl App {
     fn submit(&mut self) {
         let line = self.field.text().to_vec();
         let Some(sh) = &mut self.shell else {
-            self.field = TextField::new(field_rect(), 240);
+            self.field = TextField::new(field_rect(self.size.1), 240);
             return self.start_shell();
         };
         if sh.out.len() >= OUT_MAX {
@@ -154,7 +160,7 @@ impl App {
         self.term.push(&line_nl, false);
         // A selection left over from before would turn the next Ctrl+C into a copy.
         self.term.clear_selection();
-        self.field = TextField::new(field_rect(), 240);
+        self.field = TextField::new(field_rect(self.size.1), 240);
     }
 
     /// Ctrl+C without a selection.
@@ -175,7 +181,7 @@ impl App {
             sh.out.push_front(vec![CANCEL]);
         }
         sh.cancelled = sh.running;
-        self.field = TextField::new(field_rect(), 240);
+        self.field = TextField::new(field_rect(self.size.1), 240);
         self.term.push(b"^C\n", false);
         self.note(b"cancel");
     }
@@ -231,7 +237,7 @@ impl App {
                     self.history.forward()
                 };
                 if let Some(l) = l.map(<[u8]>::to_vec) {
-                    self.field = TextField::new(field_rect(), 240);
+                    self.field = TextField::new(field_rect(self.size.1), 240);
                     self.field.insert(&l);
                 }
             }
@@ -266,7 +272,13 @@ impl App {
         let mut changed = false;
         let mut buf = [0u8; CHUNK];
         for _ in 0..READS {
-            let hs: Vec<u64> = [sh.from, sh.errs].into_iter().flatten().collect();
+            let order = if self.errs_first {
+                [sh.errs, sh.from]
+            } else {
+                [sh.from, sh.errs]
+            };
+            self.errs_first = !self.errs_first;
+            let hs: Vec<u64> = order.into_iter().flatten().collect();
             let i = if hs.is_empty() { -1 } else { wait_poll(&hs) };
             if i < 0 || i as usize >= hs.len() {
                 break;
@@ -326,14 +338,26 @@ impl App {
         self.logged = done;
     }
 
+    /// A resize (Alt+Shift+arrow): the scrollback and the field follow the height; the width
+    /// stays the columns the scrollback wraps at, cut on the right when the window is narrower.
+    fn resize(&mut self, w: usize, h: usize) {
+        self.size = (w, h);
+        self.term.set_height(h as i64 - 28);
+        self.field.r = field_rect(h);
+    }
+
     fn draw(&self) {
-        let mut px = vec![ui::BG; W * H];
-        let Some(mut c) = Canvas::new(&mut px, W) else {
+        let (w, h) = (self.size.0.min(W), self.size.1);
+        let mut px = vec![ui::BG; w * h];
+        let Some(mut c) = Canvas::new(&mut px, w) else {
             return;
         };
         self.term.draw(&mut c, false);
         self.field.draw(&mut c, self.active);
-        window_draw(self.h, 0, 0, W as u32, &px);
+        let r = window_draw(self.h, 0, 0, w as u32, &px);
+        if r < 0 {
+            debug(format!("draw failed {r}").as_bytes());
+        }
     }
 }
 
@@ -344,13 +368,15 @@ fn main() -> u32 {
     let mut app = App {
         h,
         term: Term::new(4, 4, W as i64 - 8, H as i64 - 28),
-        field: TextField::new(field_rect(), 240),
+        field: TextField::new(field_rect(H), 240),
         history: History::default(),
         shell: None,
         active: true,
         log: args().nth(1) == Some(b"log"),
         logged: 0,
         dirty: true,
+        size: (W, H),
+        errs_first: false,
     };
     app.start_shell();
     loop {
@@ -365,6 +391,7 @@ fn main() -> u32 {
                             app.field.pointer(x, y, ev[3]);
                         }
                         EV_FOCUS => app.active = ev[1] == 1,
+                        EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
                         _ => {}
                     }
                     app.dirty = true;

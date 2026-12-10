@@ -51,7 +51,11 @@ fn main() -> u32 {
         ok &= install(name, i, size, crc);
     }
     ok &= put(b"t/notes.txt", b"error b\nok\nerror a\nerror b\n");
-    debug(if ok { b"session setup ok" } else { b"session setup failed" });
+    debug(if ok {
+        b"session setup ok"
+    } else {
+        b"session setup failed"
+    });
     debug(b"counts before");
     debug(b"ready ad12term");
     let mut name = [0u8; 64];
@@ -63,7 +67,11 @@ fn main() -> u32 {
             let name = &name[..n as usize];
             let mut out = [0u64; 4];
             let r = if name == b"Term" {
-                launch(&[&2u32.to_le_bytes()[..], b"Term\0log\0/\0"].concat(), 0, &mut out)
+                launch(
+                    &[&2u32.to_le_bytes()[..], b"Term\0log\0/\0"].concat(),
+                    0,
+                    &mut out,
+                )
             } else {
                 app_spawn(name, 0, &mut out)
             };

@@ -8,8 +8,9 @@
 //!   and faults (-114), then ends with status 0, having found no `Crash.TXT`;
 //! - `services.handles`: the handle-table bounds of `file_open` and `SPAWN_STDERR`;
 //! - `services.poll`: `handle_wait` with `WAIT_POLL` returns the handle count while the serving
-//!   worker is silent and the index of its output once it answers, without blocking; any other
-//!   third argument still waits; a count of 0 is still `E_INVAL` (I73).
+//!   worker is silent and the index of its output once it answers, without blocking; a third
+//!   argument of 2, right after the ping and before anything has waited, still blocks until the
+//!   answer (a kernel that polled for it would return 2); a count of 0 is still `E_INVAL` (I73).
 //!
 //! With an argument (`nodrive`, `fault`) it runs only `services.broken`: the worker's checks of
 //! a missing or failed drive C (#235).
@@ -74,9 +75,10 @@ fn poll(h: &[u64; 4]) -> bool {
     let hs = [h[2], h[0]];
     let idle = wait_poll(&hs) == 2;
     let sent = send(h[1], b"ping 9") == 0;
-    let ready = wait_any(&hs) == 0;
-    let polled = wait_poll(&hs) == 0;
+    // Not a poll: it waits for the answer, which has not come yet.
     let other = sc(24, hs.as_ptr() as u64, 2, 2, 0) == 0;
+    let polled = wait_poll(&hs) == 0;
+    let ready = wait_any(&hs) == 0;
     let mut m = [0u8; 16];
     let got = recv(h[2], &mut m) == 6 && m[..6] == *b"pong 9";
     let bad = sc(24, hs.as_ptr() as u64, 0, 1, 0) == E_INVAL;

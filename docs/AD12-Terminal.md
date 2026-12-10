@@ -8,7 +8,7 @@ The terminal is an installed application with a 480 by 300 window. At start it l
 
 The window has two parts. The scrollback (`klib::term::Term`) shows what the shell writes. Below it, a `klib::ui::TextField` edits the command line and carries the window's focus indicator. Enter appends the line to the scrollback after the shell's prompt and clears any selection there. It sends the line to the shell as one message that ends in a line feed, which the shell strips from a command line. While a command runs, the line is that command's input, as AD9 defines. Nothing typed is sent before Enter.
 
-The terminal never blocks. It polls its window's events. It reads the shell's output and error, at most 16 messages each turn, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal; past that, Enter leaves the line in the field and shows `[input waiting: the line stays in the field]`, and Ctrl+D is dropped. One cancel more may wait, at the front. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
+The terminal never blocks. It polls its window's events. It reads the shell's output and error, at most 16 messages each turn and the two streams in turn, so a flood on one does not hold off the other, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal; past that, Enter leaves the line in the field and shows `[input waiting: the line stays in the field]`, and Ctrl+D is dropped. One cancel more may wait, at the front. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
 
 | Key | Effect |
 |---|---|
@@ -36,13 +36,13 @@ The shell reads a cancel only while it has room for more input: 16 waiting lines
 
 ## Calls
 
-`handle_wait` (call 24) takes a third argument. When it is exactly `WAIT_POLL` (1), the call does not block: it returns the index of the first ready handle, or `n` when none is ready. Any other value waits as before. Applications written before this change may leave `rdx` unset, as `process_spawn`'s flag already allows. Every other rule of the call is unchanged, including `E_INVAL` for a count outside 1 to 8. The SDK wraps it as `wait_poll`. `test_ad7_services.py`'s `services.poll` checks it: a silent worker gives `n`, its answer gives index 0 without blocking, another third argument still waits, and a count of 0 stays `E_INVAL`.
+`handle_wait` (call 24) takes a third argument. When it is exactly `WAIT_POLL` (1), the call does not block: it returns the index of the first ready handle, or `n` when none is ready. Any other value waits as before. Applications written before this change may leave `rdx` unset, as `process_spawn`'s flag already allows. Every other rule of the call is unchanged, including `E_INVAL` for a count outside 1 to 8. The SDK wraps it as `wait_poll`. `test_ad7_services.py`'s `services.poll` checks it: a silent worker gives `n`, its answer gives index 0 without blocking, a third argument of 2 sent right after the ping still waits for the answer (a kernel that polled for it would return `n`), and a count of 0 stays `E_INVAL`.
 
-With the argument `log`, the terminal writes its transcript to the kernel's log: each finished line as `term out <line>` or `term err <line>`. It also writes its events: `term shell started`, `term cancel`, `term restart`, `term copy <bytes>: <result>`, `term paste <result>` and `term bye`. Without the argument it writes nothing there.
+With the argument `log`, the terminal writes its transcript to the kernel's log: each finished line as `term out <line>` or `term err <line>`. It also writes its events: `term shell started`, `term cancel`, `term restart`, `term copy <bytes>: <result>`, `term paste <result>` and `term bye`. A draw the window service refuses logs `draw failed <result>` in either mode. Without the argument it writes nothing there.
 
 ## Scenario
 
-`test_ad12_terminal.py` installs onto a QEMU NVMe image. It boots the modern profile of a `KERNEL_NVME=qemu` kernel at 1280x800 with `-nic none`. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It writes `t/notes.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor:
+`test_ad12_terminal.py` boots the modern profile of a `KERNEL_NVME=qemu` kernel twice, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, each time on a freshly installed QEMU NVMe image. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It writes `t/notes.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor:
 
 | Step | Input | Oracle in the log, in order |
 |---|---|---|
@@ -55,10 +55,12 @@ With the argument `log`, the terminal writes its transcript to the kernel's log:
 | Paste in the terminal | `args `, Ctrl+V, Enter | `term paste 7`, `term out $ args error a`, `term out [error][a]` |
 | Paste in another application | Alt+Tab, Ctrl+V, Enter | Notes: `paste 7`, `text hierror a` |
 | Forced restart | Alt+Tab; `spin <notes.txt`; `x` and Enter 16 times; Ctrl+C twice; `args ok` | 16 `term out x`, `term cancel`, `term restart`, `term shell started`, `term err [shell restarted]`, `term out [ok]` |
+| Recall | Up, Enter | `term out $ args ok` and `term out [ok]` again |
 | Typed input | `sort`; `b`, Enter, `a`, Enter, Ctrl+D | `term out $ sort`, the echoes `b` and `a`, then `term out a`, `term out b` |
+| Resize | Alt+Shift+Left three times, Alt+Shift+Up five times; `args small` | the window's size becomes 456x260, then `term out [small]`; no `draw failed` |
 | End | Alt+Tab, Esc (Notes ends and the terminal has the focus again), Ctrl+Q | Notes `bye`, `win 2 closed`, `term bye`, `win 1 closed` |
 
-Once both applications have ended, the supervisor logs the counts again. The files, handles, channels, queued bytes and windows must equal those logged before the terminal started. This shows that both `spin` processes and both shells were reclaimed. The boot ends at the host's timeout with a screen dump whose size and hash must equal the last hash logged. The script also saves `target/ad12term/session.ppm`, a dump taken after the paste, for a reader to look at; that dump is not judged.
+Once both applications have ended, the supervisor logs the counts again. The files, handles, channels, queued bytes and windows must equal those logged before the terminal started. This shows that both `spin` processes and both shells were reclaimed. Each boot ends at the host's timeout with a screen dump whose size and hash must equal the last hash logged. Two more dumps are judged by their pixels. The first, taken after the paste, must show white text and the red `spinning` line in the scrollback. The second, taken after the resize, must show the field's amber focus outline at the window's new bottom. They are kept as `target/ad12term/<size>-session.ppm` and `<size>-resized.ppm`.
 
 ## Tests
 
@@ -66,9 +68,9 @@ Once both applications have ended, the supervisor logs the counts again. The fil
 
 ## Limitations
 
-- The terminal is claimed for QEMU only (D16), with the polled PS/2 input of AD11. The scenario runs at scale 1 only.
+- The terminal is claimed for QEMU only (D16), with the polled PS/2 input of AD11. The scenario runs at scales 1 and 2.
 - Output is printable ASCII: there are no escape sequences, colours other than the error mark, cursor movement or Unicode (AD10 has not settled an encoding).
-- The window's size is fixed: Alt+Shift+arrow resizes the frame, but the terminal keeps drawing 480 by 300. Lines wrap at the column count when they arrive and do not reflow.
+- A resize (Alt+Shift+arrow) changes the rows: the scrollback and the field follow the window's height. The columns stay those of the first width, 58: a narrower window cuts the text on the right, and a wider one leaves the rest of its width black. Lines wrap at the column count when they arrive and do not reflow.
 - The terminal decides that a command line has ended when it reads the shell's prompt `$ ` as one message from standard output. Two cases make it think so while a command still runs. One is a command that writes exactly those two bytes as one message. The other is lines sent during a command that read a file, which the shell then runs one after another. In both cases Ctrl+C still sends the cancel, which works whenever the shell reads it. Only the forced restart is missed: a second Ctrl+C sends another cancel instead. Ctrl+Q still ends the terminal and everything it started. The shell's protocol does not tell a command line from a running command's input, so the terminal cannot count command lines exactly.
 - Up and Down replace the field. The line being typed is not kept as a draft.
 - A forced restart loses the shell's current directory and variables. The scrollback is kept.
