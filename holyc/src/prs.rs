@@ -1025,6 +1025,8 @@ pub(crate) mod tests {
     fn error_lines() {
         let text = |src: &[u8]| {
             let mut p = with("U8i ToUpper(U8i ch); U0 Print(U8 *fmt,...);");
+            // An exported assembler label, as `asm {_LV:: ...}` leaves it.
+            p.syms.add(b"_LV".to_vec(), crate::sym::Sym::Export(0x1000));
             p.text("/T.HC", src).unwrap_err().text()
         };
         let one =
@@ -1068,6 +1070,8 @@ pub(crate) mod tests {
             (b"I64 a[4];a+=1;", "Invalid lval at ", b"\"INT:1\" "),
             (b"I64 x;(x)(I32)=1;", "Invalid lval at ", b"\"INT:1\" "),
             (b"5(I32)=1;", "Invalid lval at ", b"\"INT:1\" "),
+            (b"_LV=1;", "Invalid lval at ", b"\"INT:1\" "),
+            (b"_LV(I32)=1;", "Invalid lval at ", b"\"INT:1\" "),
             (b"\"a\"=2;", "Invalid lval at ", b"\"INT:2\" "),
             (b"ToUpper(1=2);", "Invalid lval at ", b"\"INT:2\" "),
             (b"I64 a[4];a[1=2];", "Invalid lval at ", b"\"INT:2\" "),

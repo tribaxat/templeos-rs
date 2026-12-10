@@ -122,17 +122,6 @@ fn no_inc(e: Expr) -> Expr {
     }
 }
 
-/// `e` with its last term's address in place of its value, as an integer.
-fn addr_last(e: Expr, i64t: Ty) -> Expr {
-    match e {
-        Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(addr_last(*b, i64t))),
-        e => Expr::Cast(
-            Box::new(Expr::Unary(u16::from(b'&'), Box::new(no_inc(e)))),
-            i64t,
-        ),
-    }
-}
-
 impl Prs<'_> {
     fn op(&self) -> Option<u16> {
         match self.tok {
@@ -255,7 +244,7 @@ impl Prs<'_> {
                     Expr::Bin(..) => Expr::Unary(
                         u16::from(b'*'),
                         Box::new(Expr::Cast(
-                            Box::new(addr_last(l, i64t)),
+                            Box::new(self.addr_last(l, i64t)),
                             Ty {
                                 class: i64t.class,
                                 stars: 1,
@@ -560,10 +549,41 @@ impl Prs<'_> {
     /// internal type, not a class or an array. A term whose type only code generation
     /// knows passes here and is checked there.
     fn lval_class(&self, e: &Expr) -> bool {
+        // An exported label is a constant address (PE_MAYBE_MODIFIERS, PrsExp.HC:861),
+        // so `_LBL=1;` and `_LBL(I32)=1;` fail (reference machine, 2026-12-10, #281).
+        let mut b = e;
+        while let Expr::Cast(a, _) = b {
+            b = a;
+        }
+        if let Expr::Var(n) = b
+            && self.local(n).is_none()
+            && matches!(self.sym(n), Some(Sym::Export(_)))
+        {
+            return false;
+        }
         self.term_ty(e).is_none_or(|(t, dims)| {
             let t = self.syms.fwd(t);
             dims == 0 && (t.stars > 0 || self.syms.classes[t.class].raw.is_some())
         })
+    }
+
+    /// `e` with its last term's address in place of its value. The address of a pointer
+    /// keeps its class, so the left operand is scaled by 8: `x+p=v` stores at `&p+8*x`
+    /// for `U8 *p` too; any other address is an integer (reference machine, 2026-12-10).
+    fn addr_last(&self, e: Expr, i64t: Ty) -> Expr {
+        match e {
+            Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(self.addr_last(*b, i64t))),
+            e => {
+                let e = no_inc(e);
+                let ptr = self.term_ty(&e).is_some_and(|(t, d)| d == 0 && t.stars > 0);
+                let a = Expr::Unary(u16::from(b'&'), Box::new(e));
+                if ptr {
+                    a
+                } else {
+                    Expr::Cast(Box::new(a), i64t)
+                }
+            }
+        }
     }
 
     /// The type of a left term and how many array dimensions are left on it.
