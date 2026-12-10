@@ -13,7 +13,7 @@ The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInsta
 
 ## Supported layout
 
-Every number is a 512-byte block. `N` is the disk's last block. The disk must have at least `DATA_START + DATA_MIN + 33` = 296,993 blocks (about 145 MiB); a smaller disk is refused before any write.
+Every number is a 512-byte block. `N` is the disk's last block. The disk must have at least `DATA_START + DATA_MIN + JOURNAL_BLKS + 33` = 313,377 blocks (about 153 MiB); a smaller disk is refused before any write.
 
 | Blocks | Content |
 |---|---|
@@ -22,7 +22,8 @@ Every number is a 512-byte block. `N` is the disk's last block. The disk must ha
 | 2 to 33 | Primary entry array: 128 entries of 128 bytes |
 | 34 to 2047 | Unused |
 | 2048 to 264,191 | EFI system partition, 128 MiB, type `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`, name "EFI system" |
-| 264,192 to N - 33 | Data partition, the rest of the disk, type `E124AEDC-6858-4106-96D9-5DB68FAFDB4C` (this project's RedSea data type, generated for it), name "TempleOS" |
+| 264,192 to N - 16,417 | Data partition, the rest of the disk, type `E124AEDC-6858-4106-96D9-5DB68FAFDB4C` (this project's RedSea data type, generated for it), name "TempleOS" |
+| N - 16,416 to N - 33 | Journal partition of drive C, 16,384 blocks (8 MiB), type `813610AB-182B-41A9-A0BA-9D3018503091`, name "Journal"; the installer clears its first block ([AD8-Durability.md](AD8-Durability.md)) |
 | N - 32 to N - 1 | Backup entry array |
 | N | Backup GPT header |
 
@@ -30,7 +31,7 @@ The disk GUID and the two partition GUIDs are random version-4 GUIDs from the ti
 
 **ESP: FAT32, written once.** One sector per cluster, 32 reserved sectors (boot sector at 0 and 6, FSInfo at 1 and 7), two FATs, root directory at cluster 2. It holds `\EFI\BOOT\BOOTX64.EFI`, the boot volume's own copy of the kernel, and `\TEMPLEOS.IMG`, the bytes of drive B as the running system has them. Names are 8.3 only; the firmware matches them without regard to case, so the kernel's `TempleOS.IMG` lookup finds `TEMPLEOS.IMG`. Each file is contiguous. 128 MiB gives 258,016 clusters, above FAT32's 65,525 minimum, and room for the current 56 MiB RAM disk image. The free count in FSInfo is "unknown". Nothing in the kernel writes the ESP after the install, so there is no general FAT writer: the format is the pure function `klib::install::Esp`.
 
-**Data: RedSea, the writable file system.** The durable file system is RedSea, the original's own, because `klib::dsk` already reads and writes it on NVMe and AHCI disks through the hardware dispatch, with a flush after every write (P7-Block-Readiness.md). The installer formats it as `RedSeaFmt` (`Kernel/BlkDev/FileSysRedSea.HC:94`) does at the partition's offset: the boot block, the bitmap, and a one-block root directory after the last bitmap block (`klib::install::Data`). At the next boot `blk::drives` sees the ESP as unknown and the data partition as RedSea, and `gpt_drvs_add` mounts it as drive C. RedSea has no journal; a write cut short can leave a file or the bitmap inconsistent, as on the original.
+**Data: RedSea, the writable file system.** The durable file system is RedSea, the original's own, because `klib::dsk` already reads and writes it on NVMe and AHCI disks through the hardware dispatch, with a flush after every write (P7-Block-Readiness.md). The installer formats it as `RedSeaFmt` (`Kernel/BlkDev/FileSysRedSea.HC:94`) does at the partition's offset: the boot block, the bitmap, and a one-block root directory after the last bitmap block (`klib::install::Data`). At the next boot `blk::drives` sees the ESP as unknown, the data partition as RedSea and the journal partition as its journal; the kernel replays the journal if needed and `gpt_drvs_add` mounts the data partition as drive C. Each disk operation on drive C is then one atomic transaction through the journal ([AD8-Durability.md](AD8-Durability.md), decision I59); the RedSea format itself is the original's.
 
 The boot drive stays the RAM disk B loaded from the ESP's `TEMPLEOS.IMG`; writes to B are still lost at power-off (decision I32). What must survive goes on C.
 
@@ -39,7 +40,7 @@ The boot drive stays the RAM disk B loaded from the ESP's `TEMPLEOS.IMG`; writes
 `NVMeInstall()` (declared in `patches/Kernel/KernelUEFI.HH`, implemented in `kernel/src/install.rs`) runs on core 0 under the disk lock with interrupts off, so no file function changes drive B while it is copied. In order:
 
 1. Checks: an admitted, online, 512-byte QEMU NVMe disk whose LBA 0 reads back all zero; a disk large enough; `\EFI\BOOT\BOOTX64.EFI`, which `boot` loads from the boot volume before `ExitBootServices` in a `KERNEL_NVME=qemu` build; the files fit the ESP. A failed check writes nothing.
-2. The ESP's used sectors (metadata, directories and files), then the data partition's boot block, bitmap and root directory, in 64 KiB commands; then a flush.
+2. The ESP's used sectors (metadata, directories and files), then the data partition's boot block, bitmap and root directory, and the journal partition's cleared first block, in 64 KiB commands; then a flush.
 3. The backup array and header, the primary array and header, a flush.
 4. The protective MBR, a flush.
 
@@ -70,7 +71,7 @@ Evidence of the accepted run is under "Evidence" below.
 * QEMU only. Hardware NVMe is refused (no firmware-takeover route, phase 8), and so is every disk that is not blank.
 * No update in place: reinstalling needs a blank disk. No repair of a damaged GPT or ESP.
 * `TEMPLEOS.IMG` is drive B at the moment of the install, including what the running system changed on B.
-* RedSea has no crash consistency beyond the flush after each write.
+* Crash consistency is per disk operation, through the journal; its limits are in [AD8-Durability.md](AD8-Durability.md).
 * The ESP size is fixed at 128 MiB; a RAM disk image that does not fit is refused.
 
 ## Evidence

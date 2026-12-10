@@ -161,7 +161,7 @@ pub fn start() {
     let fail = d.offline;
     // SAFETY: see the statics.
     unsafe { (&raw mut NVME).write(Some(d)) };
-    let drives = match found {
+    let mut drives = match found {
         Ok(ds) => {
             for d in &ds {
                 log!(
@@ -200,6 +200,7 @@ pub fn start() {
             (*bd).max_blk = ns.blocks as i64 - 1;
             (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
             (&raw mut BD).write(bd);
+            crate::journal::attach(bd, &mut drives);
             dsk::gpt_drvs_add(&cx, bd, &drives)
         }
     });

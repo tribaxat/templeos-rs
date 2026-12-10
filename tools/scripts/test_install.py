@@ -65,7 +65,7 @@ def last_run():
 
 
 def env(nvme='qemu', fault=None):
-    for k in ('KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_USB_FAULT'):
+    for k in ('KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB_FAULT'):
         os.environ.pop(k, None)
     os.environ['KERNEL_USB'] = 'qemu'
     if nvme:
@@ -117,7 +117,7 @@ def persist(write, read_first=None):
              'RawPrint(500,"persist=%s\\n",FileRead("C:/P7Persist.TXT"));\n\x01Reboot;\n')
     log = installed_boot(DISK, keys)
     need(log, 'keyboard: no PS/2 controller', 'usb: hid Keyboard', 'nvme: admitted by the QEMU development route',
-         'nvme: 1 of 2 partitions mounted', 'RAM disk mounted', f'persist={write}')
+         'nvme: 1 of 3 partitions mounted', 'RAM disk mounted', f'persist={write}')
     if read_first:
         need(log, f'persist={read_first}')
         if log.index(f'persist={read_first}') > log.index(f'persist={write}'):
@@ -159,7 +159,7 @@ if __name__ == '__main__':
     efi_sha = hashlib.sha256(open(efi, 'rb').read()).hexdigest()
 
     log = source_boot(DISK)
-    need(log, 'nvme: 1 of 2 partitions mounted', 'install: refused or failed: no blank NVMe disk', 'r=0')
+    need(log, 'nvme: 1 of 3 partitions mounted', 'install: refused or failed: no blank NVMe disk', 'r=0')
     unchanged(DISK, installed)
     blank(SMALL, '128M')
     before = sha(SMALL)

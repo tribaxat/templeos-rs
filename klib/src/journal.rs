@@ -23,7 +23,6 @@
 //!
 //! The payload CRC covers the descriptor and data blocks. CRC-32 is `gpt::crc32`'s.
 use crate::gpt::crc32;
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub const BLK: usize = 512;
@@ -36,6 +35,9 @@ pub const MAX_BLKS: u64 = 16384;
 const MAGIC: &[u8; 8] = b"TOSJRNL1";
 /// Home block numbers per descriptor block.
 const PER_DESC: usize = BLK / 8;
+/// Blocks per write request: 64 KiB, below every driver's transfer limit, and the only
+/// buffer a commit needs beside the held blocks.
+const CHUNK: usize = 128;
 
 /// A request to the device, absolute blocks. A buffer is whole blocks.
 pub enum Io<'a> {
@@ -87,7 +89,8 @@ pub struct Journal {
     len: u64,
     home: (u64, u64),
     id: u64,
-    pending: BTreeMap<u64, [u8; BLK]>,
+    /// Sorted by block number, each block once.
+    pending: Vec<(u64, [u8; BLK])>,
     /// A commit failed on the device; nothing more is written (review M1 of #223).
     failed: bool,
 }
@@ -115,7 +118,7 @@ impl Journal {
             len,
             home,
             id,
-            pending: BTreeMap::new(),
+            pending: Vec::new(),
             failed: false,
         };
         let mut h = [0; BLK];
@@ -141,6 +144,9 @@ impl Journal {
             return Err(Error::Corrupt("payload"));
         }
         let (descs, data) = buf.split_at(d * BLK);
+        j.pending
+            .try_reserve_exact(n)
+            .map_err(|_| Error::NoMemory)?;
         let mut prev = None;
         for (i, b) in data.as_chunks::<BLK>().0.iter().enumerate() {
             let lba = le64(descs, i * 8);
@@ -148,14 +154,14 @@ impl Journal {
                 return Err(Error::Corrupt("home block"));
             }
             prev = Some(lba);
-            j.pending.insert(lba, *b);
+            j.pending.push((lba, *b));
         }
         if descs[n * 8..].iter().any(|&b| b != 0) {
             return Err(Error::Corrupt("descriptor"));
         }
         // The header carries the id from before the transaction. A transaction that formats
         // the drive carries the new id in its boot block, which may already be home.
-        let formats = j.pending.get(&home.0).is_some_and(|b| le64(b, 40) == id);
+        let formats = j.held(home.0).is_some_and(|b| le64(b, 40) == id);
         if le64(&h, 56) != id && !formats {
             return Err(Error::Corrupt("header"));
         }
@@ -177,19 +183,35 @@ impl Journal {
         if lba < self.home.0 || lba >= self.home.1 {
             return Err(Error::Outside);
         }
-        if self.pending.len() >= capacity(self.len) && !self.pending.contains_key(&lba) {
-            self.commit(io)?;
+        let mut at = self.pending.binary_search_by_key(&lba, |e| e.0);
+        if let Ok(i) = at {
+            self.pending[i].1 = *b;
+            return Ok(());
         }
-        self.pending.insert(lba, *b);
+        if self.pending.len() >= capacity(self.len) {
+            self.commit(io)?;
+            at = Err(0);
+        }
+        // Out of memory is an error, never an abort: the caller makes the drive read-only.
+        self.pending.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        self.pending.insert(at.unwrap_err(), (lba, *b));
         Ok(())
+    }
+
+    fn held(&self, lba: u64) -> Option<&[u8; BLK]> {
+        let i = self.pending.binary_search_by_key(&lba, |e| e.0).ok()?;
+        Some(&self.pending[i].1)
     }
 
     /// The staged blocks from `lba` to `lba + cnt`, with their index from `lba`: a read
     /// copies them over what the device returned.
     pub fn staged(&self, lba: u64, cnt: u64) -> impl Iterator<Item = (usize, &[u8; BLK])> {
-        self.pending
-            .range(lba..lba.saturating_add(cnt))
-            .map(move |(&k, b)| ((k - lba) as usize, b))
+        let end = lba.saturating_add(cnt);
+        let from = self.pending.partition_point(|e| e.0 < lba);
+        self.pending[from..]
+            .iter()
+            .take_while(move |e| e.0 < end)
+            .map(move |(k, b)| ((k - lba) as usize, b))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -215,12 +237,18 @@ impl Journal {
             return Ok(());
         }
         let d = n.div_ceil(PER_DESC);
-        let mut buf = zeroed((d + n) * BLK).ok_or(Error::NoMemory)?;
-        let (descs, data) = buf.split_at_mut(d * BLK);
-        for (i, (lba, b)) in self.pending.iter().enumerate() {
+        let mut descs = zeroed(d * BLK).ok_or(Error::NoMemory)?;
+        for (i, (lba, _)) in self.pending.iter().enumerate() {
             descs[i * 8..i * 8 + 8].copy_from_slice(&lba.to_le_bytes());
-            data[i * BLK..(i + 1) * BLK].copy_from_slice(b);
         }
+        let mut parts = Vec::new();
+        parts
+            .try_reserve_exact(n + 1)
+            .map_err(|_| Error::NoMemory)?;
+        parts.push(&descs[..]);
+        parts.extend(self.pending.iter().map(|(_, b)| &b[..]));
+        let crc = crc32(&parts);
+        drop(parts);
         let mut h = [0; BLK];
         h[..8].copy_from_slice(MAGIC);
         for (at, v) in [
@@ -233,31 +261,43 @@ impl Journal {
         ] {
             h[at..at + 8].copy_from_slice(&v.to_le_bytes());
         }
-        h[32..36].copy_from_slice(&crc32(&[&buf]).to_le_bytes());
+        h[32..36].copy_from_slice(&crc.to_le_bytes());
         let c = crc32(&[&h[..508]]);
         h[508..].copy_from_slice(&c.to_le_bytes());
-        io(Io::Write(self.start + 1, &buf)).map_err(Error::Io)?;
+        let mut chunk = zeroed(CHUNK * BLK).ok_or(Error::NoMemory)?;
+        for (k, c) in descs.chunks(CHUNK * BLK).enumerate() {
+            io(Io::Write(self.start + 1 + (k * CHUNK) as u64, c)).map_err(Error::Io)?;
+        }
+        let data = self.start + 1 + d as u64;
+        for (k, blks) in self.pending.chunks(CHUNK).enumerate() {
+            for (i, (_, b)) in blks.iter().enumerate() {
+                chunk[i * BLK..(i + 1) * BLK].copy_from_slice(b);
+            }
+            let w = &chunk[..blks.len() * BLK];
+            io(Io::Write(data + (k * CHUNK) as u64, w)).map_err(Error::Io)?;
+        }
+        drop(chunk);
         io(Io::Flush).map_err(Error::Io)?;
         io(Io::Write(self.start, &h)).map_err(Error::Io)?;
         io(Io::Flush).map_err(Error::Io)?;
         self.apply(&mut io)
     }
 
-    /// Writes the staged blocks home, a run of consecutive blocks per request, then clears
-    /// the header, each step flushed.
+    /// Writes the staged blocks home, a run of consecutive blocks per request of at most
+    /// `CHUNK` blocks, then clears the header, each step flushed.
     fn apply<E>(&mut self, io: &mut impl FnMut(Io) -> Result<(), E>) -> Result<(), Error<E>> {
-        let mut run: Vec<u8> = Vec::new();
-        let mut first = 0;
+        let mut run = zeroed(CHUNK * BLK).ok_or(Error::NoMemory)?;
+        let (mut first, mut k) = (0, 0);
         let mut blks = self.pending.iter().peekable();
-        while let Some((&lba, b)) = blks.next() {
-            if run.is_empty() {
+        while let Some(&(lba, ref b)) = blks.next() {
+            if k == 0 {
                 first = lba;
             }
-            run.try_reserve(BLK).map_err(|_| Error::NoMemory)?;
-            run.extend_from_slice(b);
-            if blks.peek().is_none_or(|&(&next, _)| next != lba + 1) {
-                io(Io::Write(first, &run)).map_err(Error::Io)?;
-                run.clear();
+            run[k * BLK..(k + 1) * BLK].copy_from_slice(b);
+            k += 1;
+            if k == CHUNK || blks.peek().is_none_or(|e| e.0 != lba + 1) {
+                io(Io::Write(first, &run[..k * BLK])).map_err(Error::Io)?;
+                k = 0;
             }
         }
         io(Io::Flush).map_err(Error::Io)?;
@@ -265,7 +305,7 @@ impl Journal {
         io(Io::Flush).map_err(Error::Io)?;
         // A transaction that rewrote the boot block (a format) gave the volume a new id,
         // which the next mount reads and the next header must carry.
-        if let Some(b) = self.pending.get(&self.home.0) {
+        if let Some(b) = self.held(self.home.0) {
             self.id = le64(b, 40);
         }
         self.pending.clear();
@@ -278,7 +318,7 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    const DISK: u64 = 400;
+    const DISK: u64 = 700;
     const START: u64 = 300;
     const HOME: (u64, u64) = (10, 290);
     const ID: u64 = 0x1234_5678_9ABC;
@@ -453,8 +493,9 @@ mod tests {
                 .iter()
                 .all(|&b| b == 0)
         );
-        // The read of the header; the journal, header, three home runs and cleared header; four flushes.
-        assert_eq!(d.reqs, 1 + 6 + 4);
+        // The read of the header; descriptors, data, header, three home runs, cleared header;
+        // four flushes.
+        assert_eq!(d.reqs, 1 + 7 + 4);
         assert_eq!(j.write(9, &[0; BLK], |r| d.io(r)), Err(Error::Outside));
         assert_eq!(j.write(290, &[0; BLK], |r| d.io(r)), Err(Error::Outside));
     }
@@ -510,9 +551,9 @@ mod tests {
         let base = clean.reqs;
         let mut total = clean.clone();
         j.commit(|r| total.io(r)).unwrap();
-        // Requests from `base`: journal, flush, header, flush (the commit point), the home
+        // Requests from `base`: descriptors, data, flush, header, flush (the commit point), the home
         // runs, flush, cleared header, flush.
-        let commit_flush = base + 3;
+        let commit_flush = base + 4;
         let mut cases = 0;
         for k in base..=total.reqs {
             let mut d = clean.clone();
@@ -550,15 +591,15 @@ mod tests {
         assert!(cases > 100, "{cases}");
     }
 
-    fn j_pending() -> BTreeMap<u64, [u8; BLK]> {
+    fn j_pending() -> Vec<(u64, [u8; BLK])> {
         txn().into_iter().collect()
     }
 
     fn committed() -> Disk {
         let mut d = old();
         let mut j = staged();
-        // Stop after the commit point: journal, flush, header, flush.
-        d.crash_after = d.reqs + 4;
+        // Stop after the commit point: descriptors, data, flush, header, flush.
+        d.crash_after = d.reqs + 5;
         assert!(j.commit(|r| d.io(r)).is_err());
         d.crash_after = usize::MAX;
         d.volatile.clear();
@@ -659,9 +700,9 @@ mod tests {
     #[test]
     fn failed_commit_poisons() {
         let new = new_home();
-        // Each request of a commit fails in turn: journal, flush, header, flush, three home
+        // Each request of a commit fails in turn: descriptors, data, flush, header, flush, three home
         // runs, flush, cleared header, flush.
-        for fail_at in 0..10 {
+        for fail_at in 0..11 {
             let mut d = old();
             let mut j = staged();
             d.crash_after = d.reqs + fail_at;
@@ -675,12 +716,46 @@ mod tests {
             // with all of them landed, the reopened journal gives the old or the new state.
             let (_, n) = open(&mut d).unwrap();
             let home = d.home().to_vec();
-            if fail_at >= 4 {
+            if fail_at >= 5 {
                 // The last flush failing finds the cleared header landed: nothing to replay.
-                let replayed = if fail_at == 9 { 0 } else { txn().len() };
+                let replayed = if fail_at == 10 { 0 } else { txn().len() };
                 assert_eq!((home == new, n), (true, replayed), "{fail_at}");
             } else {
                 assert!(home == old().home() || home == new, "{fail_at}");
+            }
+        }
+    }
+
+    /// A transaction over several `CHUNK`s: journal data and home runs go in 64 KiB requests,
+    /// and a replay after the commit point finds every block where the commit put it.
+    #[test]
+    fn chunked_transaction() {
+        let blks: Vec<u64> = (20..20 + 2 * CHUNK as u64 + 7).chain([285]).collect();
+        let block = |l: u64| [(l * 3) as u8; BLK];
+        for cut in [false, true] {
+            let mut d = old();
+            let (mut j, _) = open(&mut d).unwrap();
+            for &l in blks.iter().rev() {
+                j.write(l, &block(l), |r| d.io(r)).unwrap();
+            }
+            let before = d.reqs;
+            if cut {
+                // Descriptors, three data chunks, flush, header, flush: the commit point.
+                d.crash_after = d.reqs + 7;
+                assert!(j.commit(|r| d.io(r)).is_err());
+                d.crash_after = usize::MAX;
+                assert_eq!(open(&mut d).unwrap().1, blks.len());
+            } else {
+                j.commit(|r| d.io(r)).unwrap();
+                // Plus four home runs (three chunks and block 285), flush, header, flush.
+                assert_eq!(d.reqs - before, 7 + 4 + 3);
+            }
+            for &l in &blks {
+                assert_eq!(
+                    d.durable[l as usize * BLK..][..BLK],
+                    block(l),
+                    "{l} cut={cut}"
+                );
             }
         }
     }
@@ -696,8 +771,8 @@ mod tests {
         j.write(HOME.0, &boot, |r| d.io(r)).unwrap();
         j.commit(|r| d.io(r)).unwrap();
         j.write(50, &[3; BLK], |r| d.io(r)).unwrap();
-        // Cut after the commit point: journal, flush, header, flush.
-        d.crash_after = d.reqs + 4;
+        // Cut after the commit point: descriptors, data, flush, header, flush.
+        d.crash_after = d.reqs + 5;
         assert!(j.commit(|r| d.io(r)).is_err());
         d.crash_after = usize::MAX;
         let r = Journal::open(START, DISK - START, HOME, ID + 7, |r| d.io(r));

@@ -76,6 +76,8 @@ pub fn read_mem(dev: &Dev, img: &[u8], lba: u64, buf: &mut [u8]) -> Result<(), E
 pub enum Fs {
     /// A RedSea boot block that fits its partition and was formatted in place.
     RedSea,
+    /// The AD8 journal of the device's RedSea drive (`journal::TYPE`). It is not mounted.
+    Journal,
     /// Anything else, a damaged RedSea boot block included. It is not mounted.
     Unknown,
 }
@@ -132,7 +134,9 @@ pub fn drives(
             index: p.index,
             offset,
             size,
-            fs: if redsea(&b, offset, size) {
+            fs: if p.type_guid == crate::journal::TYPE {
+                Fs::Journal
+            } else if redsea(&b, offset, size) {
                 Fs::RedSea
             } else {
                 Fs::Unknown

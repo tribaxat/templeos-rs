@@ -26,6 +26,7 @@ mod hc;
 mod hda;
 mod install;
 mod job;
+mod journal;
 mod kbd;
 mod mem;
 mod mp;

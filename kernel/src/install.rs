@@ -2,7 +2,7 @@
 //! system onto the blank QEMU NVMe disk that `nvme` admitted, in the layout of
 //! `klib::install`. The ESP gets the boot volume's `\EFI\BOOT\BOOTX64.EFI` and drive B as
 //! `TempleOS.IMG`; the data partition gets an empty RedSea file system, drive C at the
-//! next boot.
+//! next boot, and the journal partition a clear header (docs/AD8-Durability.md).
 //!
 //! Write order makes an interrupted install a blank disk again: the partitions' contents,
 //! a flush, both GPT copies, a flush, and last the protective MBR and a flush. Until the
@@ -60,8 +60,8 @@ fn write(lba: u64, n: u64, mut fill: impl FnMut(u64, &mut [u8])) -> Result<(), &
     Ok(())
 }
 
-/// Three random, distinct version-4 GUIDs: the disk's and the two partitions'.
-fn guids() -> [[u8; 16]; 3] {
+/// Four random, distinct version-4 GUIDs: the disk's and the three partitions'.
+fn guids() -> [[u8; 16]; 4] {
     // SAFETY: RDTSC has no side effects.
     let mut x = unsafe { core::arch::x86_64::_rdtsc() } ^ crate::api::Now() as u64;
     let mut next = || {
@@ -102,17 +102,20 @@ pub fn run() -> Result<(), &'static str> {
         let g = Gpt::new(&l, guids());
         nvme::take_blank();
         log!(
-            "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, efi {} bytes, image {} bytes",
+            "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes",
             blocks,
             ESP_START,
             esp.used(),
             DATA_START,
             l.data_blks(),
+            l.journal_start(),
             efi.len(),
             ramdisk::image().len()
         );
         write(ESP_START, esp.used(), |s, b| esp.sector(s, b))?;
         write(DATA_START, data.used(), |i, b| data.sector(i, b))?;
+        // A clear journal header: no transaction to replay (docs/AD8-Durability.md).
+        write(l.journal_start(), 1, |_, b| b.fill(0))?;
         nvme::install_write(0, &[], true)?;
         log!("install: partitions written and flushed");
         nvme::install_write(Gpt::backup_array_lba(&l), &g.array, false)?;

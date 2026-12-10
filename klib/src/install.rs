@@ -1,8 +1,9 @@
 //! What the installer writes to a blank disk of 512-byte blocks (docs/P7-Install.md): a
 //! GPT with a FAT32 EFI system partition holding `\EFI\BOOT\BOOTX64.EFI` and
-//! `\TempleOS.IMG`, and a data partition holding an empty RedSea file system that becomes
-//! drive C. No I/O: the caller asks for each block's bytes and writes them itself. The
-//! original installs onto MBR partitions with a BIOS boot loader (Misc/OSInstall.HC); none
+//! `\TempleOS.IMG`, a data partition holding an empty RedSea file system that becomes
+//! drive C, and the journal partition of drive C (`klib::journal`, docs/AD8-Durability.md).
+//! No I/O: the caller asks for each block's bytes and writes them itself. The original
+//! installs onto MBR partitions with a BIOS boot loader (Misc/OSInstall.HC); none
 //! of that applies under UEFI.
 //!
 //! The ESP is write-once: it is formatted with every file contiguous and is never changed
@@ -18,6 +19,8 @@ pub const ESP_BLKS: u64 = 128 << 11;
 pub const DATA_START: u64 = ESP_START + ESP_BLKS;
 /// The smallest data partition the installer makes: 16 MiB.
 pub const DATA_MIN: u64 = 16 << 11;
+/// The journal partition after the data partition: as much as `klib::journal` uses.
+pub const JOURNAL_BLKS: u64 = crate::journal::MAX_BLKS;
 /// The GPT's protective MBR, header and 128-entry array at each end.
 const ARRAY_BLKS: u64 = 32;
 const ENTRIES: u32 = 128;
@@ -33,14 +36,14 @@ const fn guid(v: u128) -> [u8; 16] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// The disk has no room for both partitions.
+    /// The disk has no room for the partitions.
     TooSmall,
     /// The files do not fit the ESP, or the disk has more blocks than `i64::MAX`.
     TooBig,
 }
 
-/// The partitions of a disk of `blocks` blocks. The data partition takes the rest of the
-/// usable blocks after the ESP.
+/// The partitions of a disk of `blocks` blocks. The data partition takes the usable
+/// blocks between the ESP and the journal partition, which ends the usable blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     blocks: u64,
@@ -56,7 +59,7 @@ impl Layout {
         }
         // The backup array and header take the last 33 blocks.
         let data_end = blocks
-            .checked_sub(ARRAY_BLKS + 1)
+            .checked_sub(ARRAY_BLKS + 1 + JOURNAL_BLKS)
             .filter(|&e| e >= DATA_START + DATA_MIN)
             .ok_or(Error::TooSmall)?;
         Ok(Layout { blocks, data_end })
@@ -64,6 +67,11 @@ impl Layout {
 
     pub fn data_blks(&self) -> u64 {
         self.data_end - DATA_START
+    }
+
+    /// The journal partition's first block.
+    pub fn journal_start(&self) -> u64 {
+        self.data_end
     }
 
     fn last(&self) -> u64 {
@@ -77,7 +85,7 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
 
 /// The GPT of `l`: the protective MBR for LBA 0, the entry array (written at LBA 2 and
 /// at `blocks - 33`) and the two headers (LBA 1 and the last LBA). `guids` are the disk's,
-/// the ESP's and the data partition's unique GUIDs.
+/// the ESP's, the data partition's and the journal partition's unique GUIDs.
 pub struct Gpt {
     pub mbr: [u8; BLK],
     pub array: [u8; ARRAY_BLKS as usize * BLK],
@@ -86,7 +94,7 @@ pub struct Gpt {
 }
 
 impl Gpt {
-    pub fn new(l: &Layout, guids: [[u8; 16]; 3]) -> Gpt {
+    pub fn new(l: &Layout, guids: [[u8; 16]; 4]) -> Gpt {
         let last = l.last();
         let mut mbr = [0; BLK];
         // One protective record from LBA 1 over the whole disk (UEFI 2.10 table 5.5).
@@ -107,6 +115,12 @@ impl Gpt {
         let parts = [
             (ESP_TYPE, ESP_START, DATA_START - 1, "EFI system"),
             (DATA_TYPE, DATA_START, l.data_end - 1, "TempleOS"),
+            (
+                crate::journal::TYPE,
+                l.data_end,
+                l.data_end + JOURNAL_BLKS - 1,
+                "Journal",
+            ),
         ];
         for (i, (ty, start, end, name)) in parts.into_iter().enumerate() {
             let e = &mut array[i * 128..(i + 1) * 128];
@@ -465,7 +479,9 @@ mod tests {
             data.sector(i, &mut b);
             d.write(DATA_START + i, &b);
         }
-        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16]]);
+        // The journal's header is cleared, as the kernel's installer does.
+        d.write(l.journal_start(), &[0; BLK]);
+        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16], [4; 16]]);
         d.write(Gpt::backup_array_lba(&l), &g.array);
         d.write(blocks - 1, &g.backup);
         d.write(2, &g.array);
@@ -515,7 +531,7 @@ mod tests {
 
     #[test]
     fn layout_bounds() {
-        let min = DATA_START + DATA_MIN + 33;
+        let min = DATA_START + DATA_MIN + JOURNAL_BLKS + 33;
         assert_eq!(Layout::new(min - 1), Err(Error::TooSmall));
         assert_eq!(Layout::new(0), Err(Error::TooSmall));
         let l = Layout::new(min).unwrap();
@@ -547,7 +563,7 @@ mod tests {
     #[test]
     fn protective_mbr() {
         let l = Layout::new(1 << 40).unwrap();
-        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16]]);
+        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16], [4; 16]]);
         assert_eq!(
             &g.mbr[446..462],
             &[
@@ -566,14 +582,22 @@ mod tests {
         let d = install(blocks, &efi, &img);
         let g = gpt::parse(BLK, blocks - 1, |lba, b| d.read(lba, b)).unwrap();
         assert!(!g.degraded);
-        assert_eq!(g.parts.len(), 2);
+        assert_eq!(g.parts.len(), 3);
         assert_eq!(
             (g.parts[0].type_guid, g.parts[0].start, g.parts[0].end),
             (ESP_TYPE, ESP_START, DATA_START - 1)
         );
         assert_eq!(
             (g.parts[1].type_guid, g.parts[1].start, g.parts[1].end),
-            (DATA_TYPE, DATA_START, blocks - 34)
+            (DATA_TYPE, DATA_START, blocks - 34 - JOURNAL_BLKS)
+        );
+        assert_eq!(
+            (g.parts[2].type_guid, g.parts[2].start, g.parts[2].end),
+            (
+                crate::journal::TYPE,
+                blocks - 33 - JOURNAL_BLKS,
+                blocks - 34
+            )
         );
         let dev = blk::Dev {
             blk_size: BLK,
@@ -583,7 +607,7 @@ mod tests {
         let drives = blk::drives(&dev, |lba, b| d.read(lba, b)).unwrap();
         assert_eq!(
             drives.iter().map(|d| d.fs).collect::<Vec<_>>(),
-            [Fs::Unknown, Fs::RedSea]
+            [Fs::Unknown, Fs::RedSea, Fs::Journal]
         );
         assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), img);
         assert_eq!(
@@ -605,7 +629,7 @@ mod tests {
 
     #[test]
     fn empty_and_oversized_files() {
-        let d = install(DATA_START + DATA_MIN + 33, &[], &[9; 513]);
+        let d = install(DATA_START + DATA_MIN + JOURNAL_BLKS + 33, &[], &[9; 513]);
         assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), [9; 513]);
         assert!(fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]).is_empty());
         let big = vec![0u8; ESP_BLKS as usize * BLK];
@@ -614,7 +638,7 @@ mod tests {
 
     #[test]
     fn data_volume_matches_redsea_fmt() {
-        let l = Layout::new(DATA_START + 100_000 + 33).unwrap();
+        let l = Layout::new(DATA_START + 100_000 + JOURNAL_BLKS + 33).unwrap();
         let d = Data::new(&l, 7);
         let mut b = [0; BLK];
         d.sector(0, &mut b);

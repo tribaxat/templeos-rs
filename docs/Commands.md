@@ -117,6 +117,11 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # check_install.py reads an installed image independently (GPT, FAT32 ESP files, RedSea data) or reports blank/installed.
 py -I tools/scripts/test_install.py
 py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir] | state <img>
+# AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
+# install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
+# check the journal header on the host and what the next boot replays and reads, then check_install.py reads the image;
+# a copy of the disk on ich9-ahci (KERNEL_AHCI=qemu) gets one commit cut and must replay it (ten boots, about 4 minutes).
+py -I tools/scripts/test_durable.py
 # AHCI on QEMU's ich9-ahci with an ide-hd image under target/ahci only, WHPX: read, write+flush, a 300 KiB multi-chunk
 # file, persistence in a second QEMU process (normal); default-build refusal, corrupt GPT, blank disk, non-QEMU disk model (refusal); five
 # injected faults and a failed flush via KERNEL_AHCI_FAULT=timeout|frozen|status|short|offline|flush, debug builds (faults); compat runs the
