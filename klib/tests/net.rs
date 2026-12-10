@@ -394,9 +394,58 @@ fn dhcp_nak_while_renewing_drops_the_lease() {
     let mut s = bound(100);
     teach(&mut s, GW, 49000);
     let (xid, _) = dhcp_sent(&drain(&mut s, 50000)[0]);
+    // A NAK from another server ends nothing.
+    assert_eq!(
+        s.receive(&frame_dhcp_from(DHCP_NAK, xid, 0, OTHER), 50000),
+        Err(Error::Invalid)
+    );
+    assert!(s.lease().is_some());
     s.receive(&frame_dhcp(DHCP_NAK, xid, 0), 50000).unwrap();
     assert_eq!(s.lease(), None);
     assert_eq!(dhcp_sent(&drain(&mut s, 50000)[0]).1, DHCP_DISCOVER);
+}
+
+const OTHER: Ip = [10, 0, 2, 9];
+
+/// A reply naming `server` in its server identifier option.
+fn frame_dhcp_from(kind: u8, xid: u32, secs: u32, server: Ip) -> Vec<u8> {
+    let mut p = dhcp_reply(kind, xid, ADDR, secs);
+    p[245..249].copy_from_slice(&server);
+    frame_udp((server, 67), (ALL, 68), &p)
+}
+
+#[test]
+fn dhcp_requesting_answers_only_from_the_chosen_server() {
+    let mut s = Stack::new(MAC, 7);
+    let (xid, _) = dhcp_sent(&drain(&mut s, 0)[0]);
+    s.receive(&frame_dhcp(DHCP_OFFER, xid, 100), 0).unwrap();
+    drain(&mut s, 0);
+    for kind in [DHCP_ACK, DHCP_NAK] {
+        assert_eq!(
+            s.receive(&frame_dhcp_from(kind, xid, 100, OTHER), 0),
+            Err(Error::Invalid)
+        );
+    }
+    assert!(drain(&mut s, 0).is_empty());
+    s.receive(&frame_dhcp(DHCP_ACK, xid, 100), 0).unwrap();
+    assert_eq!(s.lease().unwrap().server, GW);
+}
+
+#[test]
+fn dhcp_without_a_mask_routes_through_the_router() {
+    let mut s = Stack::new(MAC, 7);
+    let (xid, _) = dhcp_sent(&drain(&mut s, 0)[0]);
+    s.receive(&frame_dhcp(DHCP_OFFER, xid, 100), 0).unwrap();
+    drain(&mut s, 0);
+    let mut ack = dhcp_reply(DHCP_ACK, xid, ADDR, 100);
+    assert_eq!(ack[249], 1);
+    ack[249] = 250; // the mask option becomes one the client ignores
+    s.receive(&frame_udp((GW, 67), (ALL, 68), &ack), 0).unwrap();
+    assert_eq!(s.lease().unwrap().mask, [255; 4]);
+    s.ping([10, 0, 2, 50], 1, 1, 0).unwrap();
+    let f = drain(&mut s, 0);
+    assert_eq!(f.len(), 1);
+    assert_eq!(arp(&f[0]).tpa, GW);
 }
 
 #[test]
@@ -769,6 +818,28 @@ fn tcp_is_not_stalled_by_echo_replies_waiting_for_arp() {
     }
     assert_eq!(s.tcp().unwrap().write(b"hello"), Ok(5));
     let f = drain(&mut s, 0);
+    assert_eq!(f.len(), 1);
+    let (h, data) = tcp(&f[0]);
+    assert_eq!((h.seq, &data[..]), (iss.wrapping_add(1), &b"hello"[..]));
+}
+
+#[test]
+fn tcp_asks_for_an_expired_router_while_pending_is_full() {
+    let mut s = bound(1000);
+    teach(&mut s, GW, 0);
+    let (_, iss) = open(&mut s, 0);
+    // The router's entry expires; then echo replies to absent hosts fill `pending`.
+    assert!(drain(&mut s, ARP_TTL).is_empty());
+    let mut asked = Vec::new();
+    for k in 0..PENDING_MAX as u8 {
+        s.receive(&frame_echo([10, 0, 2, 100 + k], ADDR, false, b"x"), ARP_TTL)
+            .unwrap();
+        asked.extend(drain(&mut s, ARP_TTL).iter().map(|f| arp(f).tpa));
+    }
+    assert!(asked.contains(&GW));
+    s.receive(&frame_arp(ARP_REPLY, GW, ADDR), ARP_TTL).unwrap();
+    assert_eq!(s.tcp().unwrap().write(b"hello"), Ok(5));
+    let f = drain(&mut s, ARP_TTL);
     assert_eq!(f.len(), 1);
     let (h, data) = tcp(&f[0]);
     assert_eq!((h.seq, &data[..]), (iss.wrapping_add(1), &b"hello"[..]));

@@ -375,7 +375,14 @@ impl Stack {
     }
 
     fn dhcp_input(&mut self, p: &[u8], now: u64) -> Result<(), Error> {
-        let l = dhcp_parse(p, self.xid, self.mac)?;
+        let mut l = dhcp_parse(p, self.xid, self.mac)?;
+        // No mask (or a zero one) would put every address on-link; take /32 so the
+        // router carries everything else.
+        if l.mask == [0; 4] {
+            l.mask = [255; 4];
+        }
+        // Only the chosen server may answer a REQUEST (RFC 2131 4.3.2), or end a lease.
+        let ours = l.server == self.offer.server;
         match (self.dhcp, l.kind) {
             (Dhcp::Selecting, DHCP_OFFER) if usable(l.addr) => {
                 self.offer = l;
@@ -385,7 +392,9 @@ impl Stack {
                 self.dhcp_tries = 0;
             }
             (Dhcp::Requesting | Dhcp::Renewing, DHCP_ACK)
-                if l.addr == self.offer.addr && l.secs > 0 =>
+                if l.addr == self.offer.addr
+                    && l.secs > 0
+                    && (ours || self.dhcp == Dhcp::Renewing) =>
             {
                 let ms = l.secs as u64 * 1000;
                 self.offer = l;
@@ -393,8 +402,8 @@ impl Stack {
                 self.dhcp_at = now.saturating_add(ms / 2);
                 self.expiry = now.saturating_add(ms);
             }
-            (Dhcp::Requesting, DHCP_NAK) => self.dhcp_restart(now),
-            (Dhcp::Renewing, DHCP_NAK) => self.lease_lost(now),
+            (Dhcp::Requesting, DHCP_NAK) if ours => self.dhcp_restart(now),
+            (Dhcp::Renewing, DHCP_NAK) if ours => self.lease_lost(now),
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -509,14 +518,17 @@ impl Stack {
         // `Tcp::poll` counts a segment as sent, so it runs only while there is room. A full
         // `pending` stops it only while its own hop is unresolved, so other traffic waiting
         // for ARP (echo replies or RSTs to spoofed sources) cannot stall the connection.
+        // The hop's ARP request starts here then, since no packet of its own can wait.
         while self.out.len() < OUT_MAX {
-            let Some(remote) = self.tcp.as_ref().map(|t| t.remote.0) else {
+            let Some(t) = self.tcp.as_ref().filter(|t| t.state != State::Closed) else {
                 return;
             };
-            let resolved = self
-                .hop(remote)
-                .is_some_and(|h| self.arp.iter().any(|e| e.ip == h && e.mac.is_some()));
-            if !resolved && self.pending.len() >= PENDING_MAX {
+            let hop = self.hop(t.remote.0);
+            let entry = hop.and_then(|h| self.arp.iter().find(|e| e.ip == h).map(|e| e.mac));
+            if !matches!(entry, Some(Some(_))) && self.pending.len() >= PENDING_MAX {
+                if let (Some(h), None) = (hop, entry) {
+                    self.arp_insert(h, None, now);
+                }
                 return;
             }
             let Some(t) = &mut self.tcp else {

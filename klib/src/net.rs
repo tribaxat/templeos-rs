@@ -694,6 +694,9 @@ pub struct Tcp {
     /// Highest sequence number sent; go-back-N lowers `snd_nxt` below it.
     snd_max: u32,
     snd_wnd: u16,
+    /// Sequence and acknowledgment numbers of the segment `snd_wnd` came from.
+    snd_wl1: u32,
+    snd_wl2: u32,
     mss: u16,
     rcv_nxt: u32,
     /// Unacknowledged and unsent data, from `snd_una`.
@@ -723,6 +726,8 @@ impl Tcp {
             snd_nxt: iss,
             snd_max: iss,
             snd_wnd: 0,
+            snd_wl1: 0,
+            snd_wl2: 0,
             mss: TCP_MSS,
             rcv_nxt: 0,
             tx: Vec::new(),
@@ -785,8 +790,11 @@ impl Tcp {
     }
 
     fn fail(&mut self, e: Error) {
+        // TIME-WAIT has already closed cleanly; an RST or a lost lease only ends it early.
+        if self.state != State::TimeWait {
+            self.error = Some(e);
+        }
         self.state = State::Closed;
-        self.error = Some(e);
         self.timer = None;
     }
 
@@ -828,6 +836,8 @@ impl Tcp {
                     self.snd_nxt = h.ack;
                     self.snd_max = h.ack;
                     self.snd_wnd = h.window;
+                    self.snd_wl1 = h.seq;
+                    self.snd_wl2 = h.ack;
                     self.mss = h.mss.unwrap_or(536).clamp(1, TCP_MSS);
                     self.state = State::Established;
                     self.ack_now = true;
@@ -898,10 +908,21 @@ impl Tcp {
                 };
             }
         }
-        if h.ack == self.snd_una {
+        // RFC 9293 3.10.7.4: only a segment no older than the last window's (SND.WL1,
+        // SND.WL2) updates it, so a reordered old segment cannot shrink it.
+        if h.ack == self.snd_una
+            && (seq_lt(self.snd_wl1, h.seq)
+                || (self.snd_wl1 == h.seq && !seq_lt(h.ack, self.snd_wl2)))
+        {
             self.snd_wnd = h.window;
+            self.snd_wl1 = h.seq;
+            self.snd_wl2 = h.ack;
             if h.window > 0 && self.snd_max == self.snd_una {
                 self.progress(now); // stop the persist timer
+            } else if h.window == 0 {
+                // RFC 1122 4.2.2.17: an acknowledged probe keeps the connection open;
+                // the backoff stays.
+                self.retries = 0;
             }
         }
         if !matches!(
@@ -954,7 +975,8 @@ impl Tcp {
     /// The next segment to send, or `None`.
     pub fn poll(&mut self, now: u64) -> Option<Vec<u8>> {
         if matches!(self.state, State::FinWait2 | State::TimeWait) && now >= self.deadline {
-            self.state = State::Closed;
+            // The peer never closed its side in FIN-WAIT-2; TIME-WAIT ends cleanly.
+            self.fail(Error::Timeout);
         }
         if self.state == State::Closed {
             return None;
@@ -1957,6 +1979,54 @@ mod tests {
         t.poll(30 + FIN_WAIT2 - 1);
         assert_eq!(t.state, State::FinWait2);
         t.poll(30 + FIN_WAIT2);
-        assert_eq!(t.state, State::Closed);
+        assert_eq!((t.state, t.error), (State::Closed, Some(Error::Timeout)));
+        // An exact RST in TIME-WAIT ends it early but keeps the clean close.
+        let mut t = open();
+        t.close();
+        out(&mut t, 20).unwrap();
+        send(&mut t, peer(5001, 1002, FIN | ACK, 4096, &[]), 30);
+        assert_eq!(t.state, State::TimeWait);
+        send(&mut t, peer(5002, 0, RST, 0, &[]), 40);
+        assert_eq!((t.state, t.error), (State::Closed, None));
+    }
+
+    #[test]
+    fn tcp_acknowledged_probes_keep_the_connection() {
+        let mut t = open();
+        send(&mut t, peer(5001, 1001, ACK, 0, &[]), 20);
+        t.write(b"x").unwrap();
+        // The peer answers every probe with a zero window, for longer than the timeout.
+        let mut now = 20;
+        while now < 200_000 {
+            if let Some((h, d)) = out(&mut t, now) {
+                assert_eq!((h.seq, d), (1001, b"x".to_vec()));
+                send(&mut t, peer(5001, 1001, ACK, 0, &[]), now);
+            }
+            now += 500;
+        }
+        assert_eq!((t.state, t.error), (State::Established, None));
+        // The backoff stayed at its maximum; once the answers stop, it times out.
+        while t.state != State::Closed && now < 400_000 {
+            t.poll(now);
+            now += 500;
+        }
+        assert_eq!(t.error, Some(Error::Timeout));
+        assert!(now < 200_000 + (MAX_RETRIES as u64 + 1) * RTO_MAX + 500);
+    }
+
+    #[test]
+    fn tcp_send_window_ignores_older_segments() {
+        let mut t = open();
+        t.write(&[1; 100]).unwrap();
+        out(&mut t, 20).unwrap();
+        // Two newer segments keep the window open. A delayed older segment that starts
+        // before them but still carries one new byte is taken, but its window is not.
+        send(&mut t, peer(5001, 1101, ACK, 4096, b"a"), 30);
+        send(&mut t, peer(5002, 1101, ACK, 4096, b"b"), 30);
+        send(&mut t, peer(5001, 1101, ACK, 0, b"abc"), 31);
+        assert_eq!(t.read(&mut [0; 8]), 3);
+        t.write(&[2; 100]).unwrap();
+        let (h, d) = out(&mut t, 40).unwrap();
+        assert_eq!((h.seq, h.ack, d.len()), (1101, 5004, 100));
     }
 }
