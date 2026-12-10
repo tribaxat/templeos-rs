@@ -67,6 +67,20 @@ cargo test -p tls --test model_live -- --ignored
 # and a child process without a key file, from protected applications (docs/AD14-Model.md). About 2 minutes.
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
+# AD14 Claude Code bridge (docs/AD14-Bridge.md). Its own check (needs openssl; about 10 seconds): init and serve in a
+# temporary directory against the CLI stand-in claude_standin.py with Python's TLS client. Then the QEMU test
+# (WHPX, -cpu host, three boots, about 3 minutes): the fixture in the guest against the bridge and an impostor bridge,
+# both with the stand-in, so no subscription is used: good, badkey, fail, crash, timeout, cancel, impostor.
+py -I tools/scripts/claude_bridge.py --selftest
+py -I tools/scripts/test_ad14_bridge.py
+# The user's manual check against the real subscription, never run by tests or agents: sign in to Claude Code first
+# (`claude` once, interactively), then run the same QEMU test with the real `claude` from PATH and the one case live.
+# It spends a little of the subscription's usage and wants a reply that ends with end_turn and contains "pong".
+py -I tools/scripts/test_ad14_bridge.py --live
+# Using the bridge by hand: make the bridge directory (default %LOCALAPPDATA%/TempleOS/claude-bridge; --dir to change),
+# copy its guest/Bridge.KEY and guest/Bridge.CA to C:/Modern/Files/ on drive C, then serve on 127.0.0.1:47821.
+py -I tools/scripts/claude_bridge.py init
+py -I tools/scripts/claude_bridge.py serve
 # AD14 remote build in QEMU (WHPX, -cpu host, needs openssl; about 7 minutes): the fixture build service's own check,
 # then drive C installed by two compatibility boots and one modern boot with eight adapter cases and the install check (docs/AD14-Remote-Build.md).
 py -I tools/scripts/build_server.py --selftest

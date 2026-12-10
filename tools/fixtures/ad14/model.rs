@@ -9,6 +9,10 @@
 //! the case `cancel` cancels after three text events, and `wronghost` verifies the name
 //! `other.test`. Every request ends within `DEADLINE` seconds of its connection (`Transport`
 //! "deadline" otherwise). The script compares the lines.
+//! With the first argument `bridge`, the provider is AD14's Claude Code bridge (#292,
+//! docs/AD14-Bridge.md): the token from `Bridge.KEY`, only the root in `Bridge.CA` trusted, the
+//! name `claude-bridge.internal`, the user text "Reply with the one word pong. (case <case>)",
+//! `BRIDGE_DEADLINE` seconds per request, and the case `badkey` sends a wrong token.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -22,7 +26,7 @@ mod tos;
 use alloc::format;
 use alloc::string::String;
 use core::sync::atomic::{AtomicBool, Ordering};
-use model::{Credential, Error, Event, Message, Request, Role, anthropic};
+use model::{Credential, Error, Event, Message, Request, Role, anthropic, bridge};
 use tls::rustls;
 
 const CA: &[u8] = include_bytes!("../../../tls/tests/certs/ca.der");
@@ -35,6 +39,8 @@ const CANCEL_AFTER: usize = 3;
 /// Seconds a request may take from its connection to its end. Deadlines are the caller's
 /// (docs/AD14-Model.md): this bound keeps a silent server from holding the fixture forever.
 const DEADLINE: u64 = 15;
+/// The same bound for the bridge, whose CLI starts on each request and may use tools.
+const BRIDGE_DEADLINE: u64 = 300;
 /// Set when a receive gave up at the deadline, so the error says so.
 static PAST_DEADLINE: AtomicBool = AtomicBool::new(false);
 
@@ -83,20 +89,32 @@ impl Drop for Tcp {
     }
 }
 
-/// The credential from `file`; the read buffer is cleared afterwards.
-fn credential(file: &[u8]) -> Result<Credential, i64> {
+/// `file`'s bytes in `buf`: `E_INVAL` when they fill it, which marks a file too long.
+fn slurp(file: &[u8], buf: &mut [u8]) -> Result<usize, i64> {
     let h = tos::open(file, tos::OPEN_READ)?;
-    // Room for the key, a CRLF and one byte more, which marks a file too long to be a key.
-    let mut buf = [0u8; model::KEY_MAX + 3];
-    let n = tos::read(h, &mut buf);
+    let n = tos::read(h, buf);
     tos::close(h);
-    let key = match n {
+    match n {
         n if n < 0 => Err(n),
         n if n as usize == buf.len() => Err(tos::E_INVAL),
-        n => Credential::new(&buf[..n as usize]).map_err(|_| tos::E_INVAL),
-    };
+        n => Ok(n as usize),
+    }
+}
+
+/// The credential from `file`; the read buffer is cleared afterwards.
+fn credential(file: &[u8]) -> Result<Credential, i64> {
+    // Room for the key, a CRLF and one byte more, which marks a file too long to be a key.
+    let mut buf = [0u8; model::KEY_MAX + 3];
+    let key = slurp(file, &mut buf).and_then(|n| Credential::new(&buf[..n]).map_err(|_| tos::E_INVAL));
     model::wipe(&mut buf);
     key
+}
+
+/// The bridge's root certificate from `Bridge.CA`.
+fn bridge_root() -> Result<alloc::vec::Vec<u8>, i64> {
+    let mut buf = [0u8; 2 * bridge::CA_MAX + 3];
+    let n = slurp(bridge::CA_FILE, &mut buf)?;
+    bridge::root(&buf[..n]).map_err(|_| tos::E_INVAL)
 }
 
 /// The contract's error for a TLS error: a cut response is `Disconnected`; a failed
@@ -112,18 +130,18 @@ fn tls_error(e: tls::Error, connected: bool) -> Error {
     }
 }
 
-/// One streamed request to the server at `port`: the text and the stop reason. `cancel` stops
-/// after that many text events.
+/// One streamed request with the user text `text` and the `Host` header `host` to the server at
+/// `port`, verified as `name`, within `deadline` seconds: the text and the stop reason. `cancel` stops after that many text
+/// events.
 fn ask(
     cfg: &alloc::sync::Arc<rustls::ClientConfig>,
     key: &Credential,
-    name: &str,
-    port: u16,
+    (name, host, port, text, deadline): (&str, &str, u16, &str, u64),
     cancel: Option<usize>,
 ) -> Result<(String, String), (Error, String)> {
-    let msgs = [Message { role: Role::User, text: "Say hello." }];
+    let msgs = [Message { role: Role::User, text }];
     let req = Request { model: "claude-opus-5-5", system: Some("You are a test fixture."), messages: &msgs, max_tokens: 256 };
-    let mut bytes = anthropic::request(&req, "tls.test", key).map_err(|e| (e, String::new()))?;
+    let mut bytes = anthropic::request(&req, host, key).map_err(|e| (e, String::new()))?;
     // Before the lease, and while the one connection klib::net holds is in use or in
     // TIME-WAIT (4 s), the call answers E_LIMIT: try again for up to 20 s.
     // A clock that fails ends the retries; `tls::config` already needed one that works.
@@ -137,7 +155,7 @@ fn ask(
             Err(e) => return Err((Error::Transport(format!("tcp_connect {e}")), String::new())),
         }
     };
-    let deadline = tos::clock_time().unwrap_or(0) + DEADLINE;
+    let deadline = tos::clock_time().unwrap_or(0) + deadline;
     let sent = tls::Client::connect(cfg.clone(), name, Tcp(h, deadline)).and_then(|mut c| c.write(&bytes).map(|()| c));
     model::wipe(&mut bytes);
     let mut c = sent.map_err(|e| (tls_error(e, false), String::new()))?;
@@ -174,7 +192,12 @@ fn ask(
 
 fn main() -> u32 {
     let mut args = tos::args().peekable();
-    let file: &[u8] = if args.peek() == Some(&&b"nokey"[..]) { b"NoSuch.KEY" } else { KEY_FILE };
+    let via_bridge = args.next_if(|a| *a == b"bridge").is_some();
+    let file: &[u8] = match args.peek() {
+        Some(&b"nokey") => b"NoSuch.KEY",
+        _ if via_bridge => bridge::KEY_FILE,
+        _ => KEY_FILE,
+    };
     let key = match credential(file) {
         Ok(k) => k,
         Err(e) => {
@@ -198,7 +221,12 @@ fn main() -> u32 {
         model::wipe(&mut r);
     }
     let mut roots = rustls::RootCertStore::empty();
-    if roots.add(rustls::pki_types::CertificateDer::from(CA)).is_err() {
+    let ca = if via_bridge { bridge_root() } else { Ok(CA.into()) };
+    let added = ca.map_err(|e| format!("read {e}")).and_then(|ca| {
+        roots.add(rustls::pki_types::CertificateDer::from(ca)).map_err(|e| format!("{e:?}"))
+    });
+    if let Err(e) = added {
+        tos::debug(format!("model root err {e}").as_bytes());
         return 1;
     }
     let cfg = match tls::config(roots, tos::clock_time) {
@@ -220,8 +248,16 @@ fn main() -> u32 {
             tos::debug(format!("model nokey exit {code}").as_bytes());
             continue;
         }
-        let name = if case == "wronghost" { "other.test" } else { "tls.test" };
-        let line = match ask(&cfg, &key, name, port, cancel) {
+        let line = if via_bridge {
+            let text = format!("Reply with the one word pong. (case {case})");
+            let wrong = Credential::new(&[b'0'; 64]).ok();
+            let k = wrong.as_ref().filter(|_| case == "badkey").unwrap_or(&key);
+            ask(&cfg, k, (bridge::NAME, bridge::NAME, port, &text, BRIDGE_DEADLINE), cancel)
+        } else {
+            let name = if case == "wronghost" { "other.test" } else { "tls.test" };
+            ask(&cfg, &key, (name, "tls.test", port, "Say hello.", DEADLINE), cancel)
+        };
+        let line = match line {
             Ok((text, stop)) => format!("model {case} ok {stop} {text:?}"),
             Err((e, text)) => format!("model {case} err {e:?} after {text:?}"),
         };
