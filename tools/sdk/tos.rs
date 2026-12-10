@@ -156,6 +156,12 @@ pub fn wait_any(handles: &[u64]) -> i64 {
     sc(24, handles.as_ptr() as u64, handles.len() as u64, 0, 0)
 }
 
+/// [`wait_any`] without blocking: the index of the first ready handle, or `handles.len()` when
+/// none is ready (AD12 terminal).
+pub fn wait_poll(handles: &[u64]) -> i64 {
+    sc(24, handles.as_ptr() as u64, handles.len() as u64, 1, 0)
+}
+
 /// Supervisor only: `out` gets the process handle, its standard input's send end, its
 /// standard output's receive end and, with `SPAWN_STDERR`, its standard error's.
 pub fn spawn(index: u64, flags: u64, out: &mut [u64; 4]) -> i64 {

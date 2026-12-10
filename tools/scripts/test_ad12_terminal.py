@@ -1,0 +1,316 @@
+"""AD12 desktop terminal, issue #51 (docs/AD12-Terminal.md): the terminal application runs the AD9
+shell, a pipeline of the AD10 text commands, a runaway command that it cancels while another
+application stays usable, a copy and paste through the clipboard, a forced restart of a shell that
+does not act on a cancel, line recall, typed input and a resize, in modern-profile boots of the debug
+KERNEL_NVME=qemu kernel.
+
+Usage: py -I tools/scripts/test_ad12_terminal.py
+
+1. Builds tools/fixtures/ad12/term_sup.rs (the session supervisor), tools/apps/shell.rs,
+   tools/apps/term.rs, tools/apps/text.rs, tools/fixtures/ad9/tool.rs and tools/fixtures/ad12/notes.rs
+   as static PIE ELF images (D15).
+2. For each of two boots, at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
+   1920x1080 (scale 2): makes target/ad12term/disk.img afresh and installs onto it with a
+   compatibility boot (as test_ad7_services.py does), then boots the modern profile under
+   TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"), with no network device. The supervisor
+   installs the images and reports "ready ad12term"; the runner then types keys and moves and clicks
+   QEMU's PS/2 mouse through the monitor (inputs below).
+3. The oracle is the serial log (STEPS, in order, each a whole line or, ending in "*", the start of
+   one): the terminal's transcript (`term out|err <line>`) and events, Notes' lines, the focus moves,
+   `spin` still spinning while Notes answers, the cancel, the copy and both pastes, the restart,
+   recall, typed input, the resize and both applications ending; no `draw failed`; the kernel's
+   files, handles, channels, queued bytes and windows equal before and after, so the shell and every
+   stage were reclaimed. Two screen dumps taken during the session must show the terminal's
+   rendering: white text and the red error line in the scrollback, then, after the resize, the
+   field's focus outline at the new bottom. The final dump has the size and the hash the
+   supervisor logged last. No "halted", "panic" or fault dump.
+A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
+Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import mkimage  # noqa: E402
+import run_kernel  # noqa: E402
+import test_ad6_memory as ad6  # noqa: E402
+import test_ad7_services as ad7  # noqa: E402
+from test_display import fnv, ppm  # noqa: E402
+from tos_ref import ROOT  # noqa: E402
+
+OUT = os.path.join(ROOT, 'target', 'ad12term')
+DISK = 'target/ad12term/disk.img'
+IMAGES = [('TermSup.ELF', 'tools/fixtures/ad12/term_sup.rs'), ('Shell.ELF', 'tools/apps/shell.rs'),
+          ('Term.ELF', 'tools/apps/term.rs'), ('Text.ELF', 'tools/apps/text.rs'),
+          ('Tool.ELF', 'tools/fixtures/ad9/tool.rs'), ('Notes.ELF', 'tools/fixtures/ad12/notes.rs')]
+CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
+# The terminal is window 1, at 16,16 with a border of 3 and a title bar of 12: its content starts at
+# 19,28 (logical pixels). Its scrollback starts 4 pixels in, and text 3 more, in rows of 10 pixels.
+CONTENT = (19, 28)
+TEXT_X, TEXT_Y = 19 + 4 + 3, 28 + 4 + 3
+SIZE = (480, 300)
+RESIZED = (480 - 3 * 8, 300 - 5 * 8)
+PIPELINE = 'cat notes.txt | grep error | sort | uniq'
+CHARS = {'|': 'shift-backslash', '$': 'shift-4', '?': 'shift-slash'}
+FG, ERR, FOCUS = b'\xf0\xf0\xf0', b'\xf0\x70\x70', b'\xf0\xc0\x40'   # klib::ui FG, klib::term ERR, ui FOCUS
+
+
+def mon(cmd):
+    return '\x02' + cmd + '\n'
+
+
+def key(name):
+    return mon(f'sendkey {name}')
+
+
+def typed(text):
+    """Text for the runner, with the characters it has no name for sent as keys."""
+    return ''.join(key(CHARS[c]) if c in CHARS else c for c in text)
+
+
+def move(dx, dy):
+    """Pointer motion in steps of at most 127 a side (see test_ad11_windows.py)."""
+    out = ''
+    while dx or dy:
+        sx, sy = max(-127, min(127, dx)), max(-127, min(127, dy))
+        out += mon(f'mouse_move {sx} {sy}')
+        dx, dy = dx - sx, dy - sy
+    return out
+
+
+def dump(path):
+    return mon('screendump ' + path.replace(os.sep, '/'))
+
+
+WAIT = '\x01\x01'   # four seconds: an application starts, or a command gets going
+
+
+def inputs(session, resized):
+    """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
+    row2 = TEXT_Y + 2 * 10 + 4   # the scrollback's third line: "error a"
+    return ''.join([
+        key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
+        typed('cd t\n'), typed(PIPELINE + '\n'), '\x01',
+        typed('spin\n'), WAIT,                                            # runs for ever
+        key('alt-spc'), key('ret'), WAIT,                                 # Notes: window 2
+        'hi\n',                                                           # Notes answers
+        key('alt-tab'), key('ctrl-c'), '\x01',                            # back to Term: cancel
+        typed('args $?\n'), '\x01',                                       # [130]
+        move(-4000, -4000), move(TEXT_X + 1, row2),
+        mon('mouse_button 1'), move(7 * 8, 0), mon('mouse_button 0'),     # select "error a"
+        key('ctrl-c'),                                                    # copy
+        typed('args '), key('ctrl-v'), '\n', '\x01',                      # [error][a]
+        dump(session),
+        key('alt-tab'), key('ctrl-v'), '\n',                              # Notes: "text hierror a"
+        key('alt-tab'),
+        typed('spin <notes.txt\n'), WAIT,                                 # its input is a file
+        'x\n' * 16, '\x01',                                               # the shell holds 16 lines
+        key('ctrl-c'), '\x01', key('ctrl-c'), WAIT,                       # unread, so a restart
+        typed('args ok\n'), '\x01',
+        key('up'), '\n', '\x01',                                          # recall: args ok again
+        typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
+        key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
+        typed('args small\n'), '\x01', dump(resized),
+        key('alt-tab'), key('esc'), '\x01',                               # Notes ends
+        key('ctrl-q'), WAIT,                                              # Term ends
+    ])
+
+
+# In order; {t} is the terminal's pid, {n} Notes'. A step ending in "*" is the start of a line.
+STEPS = [
+    'proc 1: session setup ok', 'proc 1: launched Term', 'win 1 open: proc {t}*', 'proc {t}: term shell started',
+    'proc {t}: term out $ cd t', f'proc {{t}}: term out $ {PIPELINE}', 'proc {t}: term out error a',
+    'proc {t}: term out error b', 'proc {t}: term out $ spin', 'proc {t}: term err spinning',
+    'proc 1: launched Notes', 'win 2 open: proc {n}*', 'proc {n}: text hi',
+    'win focus 1', 'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term out $ args $?',
+    'proc {t}: term out [130]',
+    'proc {t}: term copy 7: 0', 'proc {t}: term paste 7', 'proc {t}: term out $ args error a',
+    'proc {t}: term out [error][a]',
+    'win focus 2', 'proc {n}: paste 7', 'proc {n}: text hierror a', 'win focus 1',
+    'proc {t}: term out $ spin <notes.txt', 'proc {t}: term err spinning',
+    # The events are logged at once, the scrollback's lines after the keys of that turn.
+    'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term restart', 'proc {t}: term shell started',
+    'proc {t}: term out ^C', 'proc {t}: term err [shell restarted]', 'proc {t}: term out $ args ok',
+    'proc {t}: term out [ok]', 'proc {t}: term out $ args ok', 'proc {t}: term out [ok]',
+    # sort reads the typed lines, as lines, until Ctrl+D: the echo, then the sorted output.
+    'proc {t}: term out $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
+    'proc {t}: term out b',
+    f'win 1 at 16,16 size {RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out $ args small',
+    'proc {t}: term out [small]',
+    'proc {n}: bye', 'win 2 closed', 'proc {t}: term bye', 'win 1 closed',
+    'proc 1: counts after', 'win screen hash *',
+]
+
+
+def build():
+    os.makedirs(OUT, exist_ok=True)
+    for elf, src in IMAGES:
+        cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
+               '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'opt-level=1',
+               '-C', 'link-arg=--entry=_start', '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
+               '-C', 'strip=debuginfo', '-o', os.path.join(OUT, elf), src]
+        subprocess.run(cmd, check=True, cwd=ROOT)
+
+
+def image():
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
+    over = os.path.join(OUT, 'overlay')
+    shutil.rmtree(over, ignore_errors=True)
+    os.makedirs(os.path.join(over, 'Modern'))
+    args = []
+    for elf, _ in IMAGES:
+        shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
+        with open(os.path.join(OUT, elf), 'rb') as f:
+            data = f.read()
+        args.append(f'{len(data)} {zlib.crc32(data):08x}')
+    with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
+        f.write(f'/Modern/{IMAGES[0][0]} {" ".join(args[1:])}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
+    path = os.path.join(OUT, 'TempleOS.IMG')
+    with open(path, 'wb') as f:
+        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    return path
+
+
+def counts(log, name):
+    """The kernel's counts that must return: files, handles, channels, queued bytes and windows."""
+    m = re.search(rf'^modern counts {name}: .*?(files .*)$', log, re.M)
+    w = re.search(rf'^win counts {name}: (.*)$', log, re.M)
+    return (m[1].strip() if m else None, w[1].strip() if w else None)
+
+
+def pixel(shot, x, y, scale):
+    """The colour of logical pixel (x, y) of a screen dump, as 3 bytes."""
+    w, _, px = shot
+    i = (y * scale * w + x * scale) * 3
+    return px[i:i + 3]
+
+
+def colours(shot, rect, scale):
+    """The set of colours in the logical rectangle (x, y, w, h) of a screen dump."""
+    x0, y0, rw, rh = rect
+    return {pixel(shot, x, y, scale) for y in range(y0, y0 + rh) for x in range(x0, x0 + rw)}
+
+
+def rendering(session, resized, scale):
+    """Failures of the two dumps taken during the session."""
+    fails = []
+    for path in (session, resized):
+        if not os.path.exists(path):
+            return [f'no screen dump {os.path.basename(path)}']
+    s = ppm(session)
+    scroll = (CONTENT[0] + 4, CONTENT[1] + 4, SIZE[0] - 8, SIZE[1] - 28)
+    seen = colours(s, scroll, scale)
+    for name, c in (('white text', FG), ('the red error line', ERR)):
+        if c not in seen:
+            fails.append(f'the scrollback shows no {name}')
+    # Line 5 is "spinning", from standard error: red at its row.
+    row5 = colours(s, (TEXT_X, TEXT_Y + 5 * 10, 8 * 8, 9), scale)
+    if ERR not in row5:
+        fails.append('the "spinning" line is not drawn red')
+    r = ppm(resized)
+    x, y = CONTENT[0] + 4, CONTENT[1] + RESIZED[1] - 20 + 8   # the field's left outline, at the new bottom
+    if pixel(r, x, y, scale) != FOCUS:
+        fails.append(f'after the resize no field outline at {x},{y}: {pixel(r, x, y, scale).hex()}')
+    return fails
+
+
+def judge(log, shot, size, scale, session, resized):
+    """(failures, not_run)."""
+    lines = log.splitlines()
+    if 'refused: CPU lacks' in log:
+        return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
+    fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse polled',
+                                              'nvme: 1 of 3 partitions mounted') if need not in log]
+    pids = {}
+    for name, tag in (('Term', 't'), ('Notes', 'n')):
+        opened = re.search(rf'proc 1: launched {name}.*?^win \d+ open: proc (\d+)', log, re.M | re.S)
+        if not opened:
+            return fails + [f'{name} was not launched'], None
+        pids[tag] = opened[1]
+    pos = 0
+    for step in STEPS:
+        s = step.format(**pids)
+        tail = '' if s.endswith('*') else r'\r?$'
+        m = re.compile('^' + re.escape(s.rstrip('*')) + tail, re.M).search(log, pos)
+        if not m:
+            fails.append(f'{s!r} missing or out of order')
+            break
+        pos = m.end()
+    # spin still ran while Notes took its line: the cancel comes after.
+    if not re.search(rf'term err spinning.*proc {pids["n"]}: text hi.*term cancel', log, re.S):
+        fails.append('Notes did not answer while spin ran')
+    # 16 typed lines echoed while the second spin held the shell.
+    restart = log.split(f'proc {pids["t"]}: term out $ spin <notes.txt', 1)[-1].split('term restart', 1)[0]
+    if len(re.findall(rf'^proc {pids["t"]}: term out x\r?$', restart, re.M)) != 16:
+        fails.append('the 16 lines typed during the second spin were not all echoed')
+    if 'draw failed' in log:
+        fails.append('the window service refused a draw')
+    before, after = counts(log, 'before'), counts(log, 'after')
+    if None in before or before != after:
+        fails.append(f'counts before {before} and after {after} differ: the shell or a stage was not reclaimed')
+    for bad in ('halted', 'panic'):
+        if bad in log:
+            fails.append(f'the log has {bad!r}')
+    if any(line.startswith('fault 0x') for line in lines):
+        fails.append('the kernel dumped a fault')
+    fails += rendering(session, resized, scale)
+    m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
+    if not m:
+        fails.append('no screen hash')
+    elif not os.path.exists(shot):
+        fails.append('no screen dump')
+    else:
+        w, h, px = ppm(shot)
+        if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
+            fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
+    return fails, None
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    build()
+    failed = False
+    for name, display, size, scale in CASES:
+        ad7.OUT, ad7.DISK = OUT, DISK
+        ad7.install(base)   # a fresh drive C, so the supervisor's installs start from nothing
+        img = image()
+        for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
+                  'KERNEL_AD5'):
+            os.environ.pop(k, None)
+        os.environ['KERNEL_NVME'] = 'qemu'
+        os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
+                                       '-device nvme,serial=tosterm0,drive=nv0')
+        tag = f'{size[0]}x{size[1]}'
+        shot, session, resized = (os.path.join(OUT, f'{tag}{s}.ppm') for s in ('', '-session', '-resized'))
+        for p in (shot, session, resized):
+            if os.path.exists(p):
+                os.remove(p)
+        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized), ready=('ad12term', 1),
+                             image=img, boot_profile=b'modern\n', boot_display=display)
+        with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
+            f.write(log)
+        fails, not_run = judge(log, shot, size, scale, session, resized)
+        if not_run:
+            print(f'not run: {not_run}')
+            sys.exit(2)
+        for line in log.splitlines():
+            if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
+                print(f'  [{name}] {line}')
+        if fails:
+            failed = True
+            print(f'FAILED [{name}]: ' + '; '.join(fails))
+        else:
+            print(f'ok   {name}')
+    if failed:
+        sys.exit(1)
+    print('test_ad12_terminal: ok')
+
+
+if __name__ == '__main__':
+    main()

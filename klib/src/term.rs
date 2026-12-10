@@ -1,5 +1,5 @@
-//! The desktop terminal's text (AD12, #51): a scrollback of at most `LINES` lines of at most
-//! `cols` bytes, with each line marked by the stream that wrote it, a
+//! The desktop terminal's text (AD12, #51, docs/AD12-Terminal.md): a scrollback of at most
+//! `LINES` lines of at most `cols` bytes, with each line marked by the stream that wrote it, a
 //! selection that stays on its text while output arrives and is cleared when that text is
 //! evicted, the copy text of the selection, and a bounded recall of submitted command lines.
 //! Like `ui`, it calls nothing: `tools/apps/term.rs` includes it with `#[path]` beside
@@ -88,6 +88,15 @@ impl Term {
 
     pub fn cols(&self) -> usize {
         self.cols
+    }
+
+    /// Gives the view `h` pixels: more or fewer rows show, the columns stay, and the view
+    /// stays within the scrollback.
+    pub fn set_height(&mut self, h: i64) {
+        self.h = h.clamp(0, LIMIT);
+        self.scroll = self
+            .scroll
+            .min(self.lines.len().saturating_sub(self.rows()));
     }
 
     /// The number one past the last line that a newline has ended.
@@ -592,6 +601,23 @@ mod tests {
         t.push(b"new\n", false);
         assert_eq!(t.first(), 1);
         assert_eq!(t.first() + t.top() as u64, shown);
+    }
+
+    #[test]
+    fn set_height_changes_the_rows_only() {
+        let mut t = small();
+        for i in 0..10 {
+            t.push(alloc::format!("{i}\n").as_bytes(), false);
+        }
+        t.scroll(100, true);
+        assert_eq!((t.rows(), t.top()), (3, 0));
+        t.set_height(76);
+        assert_eq!((t.rows(), t.cols(), t.top()), (7, 10, 0));
+        assert_eq!(t.scroll, 3);
+        t.set_height(-5);
+        assert_eq!(t.rows(), 1);
+        let mut px = vec![0u32; 86 * 36];
+        t.draw(&mut Canvas::new(&mut px, 86).unwrap(), true);
     }
 
     #[test]

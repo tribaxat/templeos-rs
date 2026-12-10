@@ -1,0 +1,411 @@
+//! The desktop terminal of the modern profile (AD12, #51, docs/AD12-Terminal.md): a window
+//! that runs the AD9 shell (`tools/apps/shell.rs`, installed as `shell`) as its child through
+//! `app_launch`, shows its standard output and error in the scrollback of `klib/src/term.rs`
+//! and sends it the command lines typed into a `klib::ui::TextField`. The shell does the rest:
+//! parsing, launches, pipelines, redirections, status and the cancellation of a stage.
+//!
+//! Keys: Enter sends the line (also as a running command's input); Up and Down recall earlier
+//! lines; Shift+Up and Shift+Down scroll; Ctrl+C copies the output's selection, else the
+//! field's, else cancels the command line (byte 3 to the shell); a second cancel before the
+//! shell has shown its prompt again ends the shell, which ends everything it started, and
+//! starts a new one; Ctrl+D ends a command's input (byte 4); Ctrl+V pastes into the field;
+//! Ctrl+Q ends the terminal and with it the shell. A left drag over the output selects.
+//!
+//! The terminal never blocks: it polls its window and, with `wait_poll`, the shell's streams,
+//! and sends to the shell only when its channel has room. After a resize the scrollback and the
+//! field follow the window's height; a refused draw logs `draw failed <result>`. With the argument `log` it writes
+//! each finished line of output and its own events to the kernel's log as `term ...`.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../klib/src/font.rs"]
+mod font;
+#[allow(dead_code)]
+#[path = "../../klib/src/term.rs"]
+mod term;
+#[path = "../sdk/tos.rs"]
+mod tos;
+#[allow(dead_code)]
+#[path = "../../klib/src/ui.rs"]
+mod ui;
+
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+use term::{History, Term};
+use tos::*;
+use ui::{Canvas, Edit, Rect, TextField};
+
+const W: usize = 480;
+const H: usize = 300;
+/// Command lines and input waiting for room in the shell's channel; past this Enter keeps the
+/// line in the field.
+const OUT_MAX: usize = 16;
+/// Messages read from the shell per turn, so a flood of output cannot hold off the window.
+const READS: usize = 16;
+const CANCEL: u8 = 3;
+const EOF: u8 = 4;
+
+/// The running shell: its process and its standard input, output and error.
+struct Shell {
+    proc: u64,
+    to: u64,
+    from: Option<u64>,
+    errs: Option<u64>,
+    /// Command lines and input not yet sent.
+    out: VecDeque<Vec<u8>>,
+    /// A line was submitted at the prompt and the prompt has not come back.
+    running: bool,
+    /// A cancel went to the running command line and the prompt has not come back.
+    cancelled: bool,
+}
+
+impl Shell {
+    fn start() -> Result<Shell, i64> {
+        let req = [&1u32.to_le_bytes()[..], b"shell\0/\0"].concat();
+        let mut h = [0u64; 4];
+        let r = launch(&req, SPAWN_STDERR, &mut h);
+        if r < 0 {
+            return Err(r);
+        }
+        Ok(Shell {
+            proc: h[0],
+            to: h[1],
+            from: Some(h[2]),
+            errs: Some(h[3]),
+            out: VecDeque::new(),
+            running: false,
+            cancelled: false,
+        })
+    }
+
+    /// Ends the shell, and so everything it launched, and closes its handles: nothing it
+    /// wrote after this reaches the terminal.
+    fn end(self) {
+        cancel(self.proc);
+        for h in [Some(self.proc), Some(self.to), self.from, self.errs]
+            .into_iter()
+            .flatten()
+        {
+            close(h);
+        }
+    }
+}
+
+struct App {
+    h: u64,
+    term: Term,
+    field: TextField,
+    history: History,
+    shell: Option<Shell>,
+    /// Whether the window has the focus.
+    active: bool,
+    log: bool,
+    /// Lines before this one are in the log.
+    logged: u64,
+    dirty: bool,
+    /// The window's content size: the height follows it, the width is drawn up to `W`.
+    size: (usize, usize),
+    /// Which stream is read first next, so a flood on one cannot starve the other.
+    errs_first: bool,
+}
+
+/// The field along the bottom of a content `h` pixels high.
+fn field_rect(h: usize) -> Rect {
+    Rect::new(4, h as i64 - 20, W as i64 - 8, 16)
+}
+
+impl App {
+    fn note(&mut self, text: &[u8]) {
+        if self.log {
+            debug(&[b"term ", text].concat());
+        }
+    }
+
+    /// Shows a line of the terminal's own in the scrollback.
+    fn say(&mut self, text: &[u8]) {
+        self.term.push(&[b"[", text, b"]\n"].concat(), true);
+    }
+
+    fn start_shell(&mut self) {
+        match Shell::start() {
+            Ok(s) => {
+                self.shell = Some(s);
+                self.note(b"shell started");
+            }
+            Err(e) => {
+                let m = format!("shell: cannot start ({e}); Enter tries again");
+                self.say(m.as_bytes());
+                self.note(m.as_bytes());
+            }
+        }
+    }
+
+    fn submit(&mut self) {
+        let line = self.field.text().to_vec();
+        let Some(sh) = &mut self.shell else {
+            self.field = TextField::new(field_rect(self.size.1), 240);
+            return self.start_shell();
+        };
+        if sh.out.len() >= OUT_MAX {
+            return self.say(b"input waiting: the line stays in the field");
+        }
+        // With its newline, so a running command reads it as a line; the shell strips it.
+        let line_nl = [&line[..], b"\n"].concat();
+        sh.out.push_back(line_nl.clone());
+        sh.running = true;
+        self.history.push(&line);
+        self.term.push(&line_nl, false);
+        // A selection left over from before would turn the next Ctrl+C into a copy.
+        self.term.clear_selection();
+        self.field = TextField::new(field_rect(self.size.1), 240);
+    }
+
+    /// Ctrl+C without a selection.
+    fn cancel(&mut self) {
+        let Some(sh) = &mut self.shell else { return };
+        if sh.running && sh.cancelled {
+            // The shell did not act on the first: end it and everything it runs.
+            if let Some(sh) = self.shell.take() {
+                sh.end();
+            }
+            self.term.push(b"^C\n", false);
+            self.say(b"shell restarted");
+            self.note(b"restart");
+            return self.start_shell();
+        }
+        // Ahead of waiting lines, so it reaches the command line that runs now; one at most.
+        if sh.out.front().is_none_or(|m| m[..] != [CANCEL]) {
+            sh.out.push_front(vec![CANCEL]);
+        }
+        sh.cancelled = sh.running;
+        self.field = TextField::new(field_rect(self.size.1), 240);
+        self.term.push(b"^C\n", false);
+        self.note(b"cancel");
+    }
+
+    fn copy(&mut self, bytes: &[u8]) {
+        let r = clip_set(bytes);
+        let m = format!("copy {}: {r}", bytes.len());
+        self.note(m.as_bytes());
+        if r < 0 {
+            self.say(b"copy refused");
+        }
+    }
+
+    fn key(&mut self, code: u32, mods: u32) {
+        let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        let shift = mods & MOD_SHIFT != 0;
+        match (code | 0x20, ctrl) {
+            (0x63, true) => {
+                let out = self.term.selected();
+                if !out.is_empty() {
+                    self.term.clear_selection();
+                    return self.copy(&out);
+                }
+                if !self.field.selected().is_empty() {
+                    let f = self.field.selected().to_vec();
+                    return self.copy(&f);
+                }
+                return self.cancel();
+            }
+            (0x64, true) => {
+                if let Some(sh) = &mut self.shell
+                    && sh.out.len() < OUT_MAX
+                {
+                    sh.out.push_back(vec![EOF]);
+                }
+                return;
+            }
+            (0x71, true) => {
+                if let Some(sh) = self.shell.take() {
+                    sh.end();
+                }
+                self.note(b"bye");
+                exit(0);
+            }
+            _ => {}
+        }
+        match code {
+            K_UP | K_DOWN if shift => self.term.scroll(1, code == K_UP),
+            K_UP | K_DOWN if mods == 0 => {
+                let l = if code == K_UP {
+                    self.history.back()
+                } else {
+                    self.history.forward()
+                };
+                if let Some(l) = l.map(<[u8]>::to_vec) {
+                    self.field = TextField::new(field_rect(self.size.1), 240);
+                    self.field.insert(&l);
+                }
+            }
+            _ => match self.field.key(code, mods) {
+                Edit::Enter => self.submit(),
+                Edit::Copy(b) => self.copy(&b),
+                Edit::Cut(b) => {
+                    if clip_set(&b) == 0 {
+                        self.field.delete_selection();
+                    }
+                }
+                Edit::Paste => {
+                    let mut buf = vec![0u8; CLIP_MAX];
+                    let n = clip_get(&mut buf);
+                    if n > 0 {
+                        self.field.insert(&buf[..(n as usize).min(buf.len())]);
+                    }
+                    let m = format!("paste {n}");
+                    self.note(m.as_bytes());
+                }
+                Edit::None | Edit::Changed => {}
+            },
+        }
+    }
+
+    /// Reads what the shell wrote and sends what waits for it, without blocking; whether
+    /// anything changed.
+    fn pump(&mut self) -> bool {
+        let Some(sh) = &mut self.shell else {
+            return false;
+        };
+        let mut changed = false;
+        let mut buf = [0u8; CHUNK];
+        for _ in 0..READS {
+            let order = if self.errs_first {
+                [sh.errs, sh.from]
+            } else {
+                [sh.from, sh.errs]
+            };
+            self.errs_first = !self.errs_first;
+            let hs: Vec<u64> = order.into_iter().flatten().collect();
+            let i = if hs.is_empty() { -1 } else { wait_poll(&hs) };
+            if i < 0 || i as usize >= hs.len() {
+                break;
+            }
+            let h = hs[i as usize];
+            let err = Some(h) == sh.errs;
+            let n = recv(h, &mut buf);
+            changed = true;
+            if n < 0 {
+                if err {
+                    sh.errs = None;
+                } else {
+                    sh.from = None;
+                }
+                close(h);
+                continue;
+            }
+            let m = &buf[..n as usize];
+            if !err && m == b"$ " {
+                // The shell reads its next line: what ran has ended.
+                sh.running = false;
+                sh.cancelled = false;
+            }
+            self.term.push(m, err);
+        }
+        while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
+            if let Some(m) = sh.out.pop_front()
+                && send(sh.to, &m) < 0
+            {
+                sh.out.clear(); // the shell's input is gone
+            }
+        }
+        if sh.from.is_none() && sh.errs.is_none() && wait_poll(&[sh.proc]) == 0 {
+            let code = wait(sh.proc);
+            if let Some(sh) = self.shell.take() {
+                sh.end();
+            }
+            let m = format!("shell ended with {code}; Enter starts another");
+            self.say(m.as_bytes());
+            self.note(m.as_bytes());
+            changed = true;
+        }
+        changed
+    }
+
+    fn log_lines(&mut self) {
+        if !self.log {
+            return;
+        }
+        let done = self.term.done();
+        for n in self.logged.max(self.term.first())..done {
+            if let Some((t, err)) = self.term.line(n) {
+                let kind: &[u8] = if err { b"term err " } else { b"term out " };
+                debug(&[kind, t].concat());
+            }
+        }
+        self.logged = done;
+    }
+
+    /// A resize (Alt+Shift+arrow): the scrollback and the field follow the height; the width
+    /// stays the columns the scrollback wraps at, cut on the right when the window is narrower.
+    fn resize(&mut self, w: usize, h: usize) {
+        self.size = (w, h);
+        self.term.set_height(h as i64 - 28);
+        self.field.r = field_rect(h);
+    }
+
+    fn draw(&self) {
+        let (w, h) = (self.size.0.min(W), self.size.1);
+        let mut px = vec![ui::BG; w * h];
+        let Some(mut c) = Canvas::new(&mut px, w) else {
+            return;
+        };
+        self.term.draw(&mut c, false);
+        self.field.draw(&mut c, self.active);
+        let r = window_draw(self.h, 0, 0, w as u32, &px);
+        if r < 0 {
+            debug(format!("draw failed {r}").as_bytes());
+        }
+    }
+}
+
+fn main() -> u32 {
+    let Ok(h) = window_create(W as u64, H as u64) else {
+        return 1;
+    };
+    let mut app = App {
+        h,
+        term: Term::new(4, 4, W as i64 - 8, H as i64 - 28),
+        field: TextField::new(field_rect(H), 240),
+        history: History::default(),
+        shell: None,
+        active: true,
+        log: args().nth(1) == Some(b"log"),
+        logged: 0,
+        dirty: true,
+        size: (W, H),
+        errs_first: false,
+    };
+    app.start_shell();
+    loop {
+        loop {
+            match window_event(h) {
+                Ok(Some(ev)) => {
+                    match ev[0] {
+                        EV_KEY => app.key(ev[1], ev[2]),
+                        EV_POINTER => {
+                            let (x, y) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32));
+                            app.term.pointer(x, y, ev[3]);
+                            app.field.pointer(x, y, ev[3]);
+                        }
+                        EV_FOCUS => app.active = ev[1] == 1,
+                        EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
+                        _ => {}
+                    }
+                    app.dirty = true;
+                }
+                Ok(None) => break,
+                Err(_) => return 1,
+            }
+        }
+        app.dirty |= app.pump();
+        app.log_lines();
+        if app.dirty {
+            app.draw();
+            app.dirty = false;
+        }
+        yield_now();
+    }
+}

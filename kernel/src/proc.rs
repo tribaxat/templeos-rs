@@ -683,7 +683,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         APP_REMOVE => workspace::app_remove(a[0], a[1]),
         APP_LAUNCH => workspace::app_launch(a[0], a[1], a[2], a[3]),
         DIR_LIST => workspace::dir_list(a[0], a[1], a[2], a[3]),
-        HANDLE_WAIT => handle_wait(a[0], a[1]),
+        HANDLE_WAIT => handle_wait(a[0], a[1], a[2]),
         WINDOW_CREATE => window::create(a[0], a[1], a[2]),
         WINDOW_DRAW => window::draw(a[0], a[1], a[2], a[3]),
         WINDOW_EVENT => window::event(a[0], a[1]),
@@ -1050,12 +1050,13 @@ fn process_wait(h: u64) -> Result<i64, i64> {
     }
 }
 
-/// `handle_wait(ptr, n)`: blocks until one of the `n` handles at `ptr` (1 to `WAIT_MAX`
+/// `handle_wait(ptr, n, flags)`: blocks until one of the `n` handles at `ptr` (1 to `WAIT_MAX`
 /// `u64`) is ready and returns the index of the first ready one. A channel's receive end is
 /// ready when a message is queued or its sender is gone, a send end when the queue has room
 /// or its receiver is gone, a process (wait right) when it has ended. Every handle is checked
-/// before anything blocks, and again after each wake.
-fn handle_wait(ptr: u64, n: u64) -> Result<i64, i64> {
+/// before anything blocks, and again after each wake. With `flags` exactly `WAIT_POLL` it
+/// never blocks and returns `n` when no handle is ready (I73).
+fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {
     let n = usize::try_from(n)
         .ok()
         .filter(|n| (1..=WAIT_MAX).contains(n))
@@ -1076,6 +1077,9 @@ fn handle_wait(ptr: u64, n: u64) -> Result<i64, i64> {
         }
         if let Some(i) = waits[..n].iter().position(|&w| ready(k, w)) {
             return Ok(i as i64);
+        }
+        if flags == WAIT_POLL {
+            return Ok(n as i64);
         }
         cur(k).waits = waits;
         block(Wait::Any(n));
