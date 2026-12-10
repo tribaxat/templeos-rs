@@ -458,7 +458,7 @@ impl Prs<'_> {
         if matches!(&self.tok, Tok::Char(0)) || matches!(&self.tok, Tok::Str(s) if s.is_empty()) {
             self.advance()?;
         }
-        self.call(f, !putc)
+        self.call(f, !putc, true)
     }
 
     /// `switch`, PrsStmt.HC:578-789. Case values are computed here, as the original
