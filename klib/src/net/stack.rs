@@ -172,10 +172,8 @@ impl Stack {
         if dst == BROADCAST {
             return self.frame(BROADCAST_MAC, ETH_IPV4, &packet);
         }
-        let hop = match self.lease() {
-            Some(l) if (0..4).all(|i| (dst[i] ^ l.addr[i]) & l.mask[i] == 0) => dst,
-            Some(l) if usable(l.router) => l.router,
-            _ => return,
+        let Some(hop) = self.hop(dst) else {
+            return;
         };
         match self.arp.iter().find(|e| e.ip == hop).map(|e| e.mac) {
             Some(Some(mac)) => self.frame(mac, ETH_IPV4, &packet),
@@ -187,6 +185,15 @@ impl Stack {
                     self.pending.push((hop, packet));
                 }
             }
+        }
+    }
+
+    /// The next hop toward `dst`: `dst` itself when on-link, else the lease's router.
+    fn hop(&self, dst: Ip) -> Option<Ip> {
+        match self.lease() {
+            Some(l) if (0..4).all(|i| (dst[i] ^ l.addr[i]) & l.mask[i] == 0) => Some(dst),
+            Some(l) if usable(l.router) => Some(l.router),
+            _ => None,
         }
     }
 
@@ -499,8 +506,19 @@ impl Stack {
     }
 
     fn tcp_poll(&mut self, now: u64) {
-        // `Tcp::poll` counts a segment as sent, so it runs only while there is room.
-        while self.out.len() < OUT_MAX && self.pending.len() < PENDING_MAX {
+        // `Tcp::poll` counts a segment as sent, so it runs only while there is room. A full
+        // `pending` stops it only while its own hop is unresolved, so other traffic waiting
+        // for ARP (echo replies or RSTs to spoofed sources) cannot stall the connection.
+        while self.out.len() < OUT_MAX {
+            let Some(remote) = self.tcp.as_ref().map(|t| t.remote.0) else {
+                return;
+            };
+            let resolved = self
+                .hop(remote)
+                .is_some_and(|h| self.arp.iter().any(|e| e.ip == h && e.mac.is_some()));
+            if !resolved && self.pending.len() >= PENDING_MAX {
+                return;
+            }
             let Some(t) = &mut self.tcp else {
                 return;
             };

@@ -751,8 +751,12 @@ impl Tcp {
 
     pub fn read(&mut self, out: &mut [u8]) -> usize {
         let n = out.len().min(self.rx.len());
-        if n > 0 && self.rx.len() == TCP_BUF {
-            self.ack_now = true; // window update after a zero window
+        // Window update once the window reopens to a full segment (RFC 9293 receiver SWS
+        // avoidance); a sender will not send a full MSS into a smaller window.
+        let full = (TCP_MSS as usize).min(TCP_BUF / 2);
+        let before = TCP_BUF - self.rx.len();
+        if before < full && before + n >= full {
+            self.ack_now = true;
         }
         out[..n].copy_from_slice(&self.rx[..n]);
         self.rx.drain(..n);
@@ -1911,10 +1915,13 @@ mod tests {
         // A full buffer takes nothing more; the sender has to retransmit.
         send(&mut t, peer(seq, 1001, ACK, 4096, b"more"), 30);
         assert_eq!(out(&mut t, 30).unwrap().0.ack, seq);
-        let mut buf = [0; 100];
-        assert_eq!(t.read(&mut buf), 100);
+        // A window smaller than a segment is not announced (receiver SWS avoidance).
+        let mut buf = [0; TCP_MSS as usize];
+        assert_eq!(t.read(&mut buf[..100]), 100);
+        assert!(out(&mut t, 40).is_none());
+        assert_eq!(t.read(&mut buf[100..]), TCP_MSS as usize - 100);
         let (h, _) = out(&mut t, 40).unwrap();
-        assert_eq!((h.ack, h.window), (seq, 100));
+        assert_eq!((h.ack, h.window), (seq, TCP_MSS));
     }
 
     #[test]

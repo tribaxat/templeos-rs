@@ -732,6 +732,49 @@ fn tcp_exchange_close_and_reconnect() {
 }
 
 #[test]
+fn tcp_window_update_once_a_full_segment_fits() {
+    let mut s = bound(1000);
+    teach(&mut s, GW, 0);
+    let (port, iss) = open(&mut s, 0);
+    let ack = iss.wrapping_add(1);
+    for k in 0..5u32 {
+        s.receive(&seg(port, 5001 + k * 1460, ack, ACK, 4096, &[7; 1460]), 0)
+            .unwrap();
+        assert_eq!(drain(&mut s, 0).len(), 1);
+    }
+    let mut buf = [0; TCP_BUF];
+    // 892 + 500 bytes is still less than a segment: no update yet.
+    assert_eq!(s.tcp().unwrap().read(&mut buf[..500]), 500);
+    assert!(drain(&mut s, 0).is_empty());
+    assert_eq!(s.tcp().unwrap().read(&mut buf), 6800);
+    let f = drain(&mut s, 0);
+    assert_eq!(f.len(), 1);
+    let (h, _) = tcp(&f[0]);
+    assert_eq!(
+        (h.flags, h.ack, h.window),
+        (ACK, 5001 + 7300, TCP_BUF as u16)
+    );
+}
+
+#[test]
+fn tcp_is_not_stalled_by_echo_replies_waiting_for_arp() {
+    let mut s = bound(1000);
+    teach(&mut s, GW, 0);
+    let (_, iss) = open(&mut s, 0);
+    // Echo requests from absent on-link hosts fill `pending` with replies awaiting ARP.
+    for k in 0..PENDING_MAX as u8 {
+        s.receive(&frame_echo([10, 0, 2, 100 + k], ADDR, false, b"x"), 0)
+            .unwrap();
+        assert!(drain(&mut s, 0).iter().all(|f| is_arp(f)));
+    }
+    assert_eq!(s.tcp().unwrap().write(b"hello"), Ok(5));
+    let f = drain(&mut s, 0);
+    assert_eq!(f.len(), 1);
+    let (h, data) = tcp(&f[0]);
+    assert_eq!((h.seq, &data[..]), (iss.wrapping_add(1), &b"hello"[..]));
+}
+
+#[test]
 fn tcp_peer_closes_first() {
     let mut s = bound(1000);
     teach(&mut s, GW, 0);
