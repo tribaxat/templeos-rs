@@ -71,12 +71,38 @@ fn fault(kind: u64) {
 }
 
 /// S3: `map_anon` and `unmap` (#40), the AD7 services (#41), the AD8 services (#43), the
-/// AD9 calls (#44), the AD11 window calls (#49), the AD12 clipboard and shell calls (#50) and
-/// unassigned numbers with every argument on unmapped memory, and `process_spawn`.
+/// AD9 calls (#44), the AD11 window calls (#49), the AD12 clipboard and shell calls (#50), the
+/// AD10 file calls (#46) and unassigned numbers with every argument on unmapped memory, and
+/// `process_spawn`.
 fn numbers(o: &mut Out) {
     for n in [
-        10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 40,
-        1 << 63, u64::MAX,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        40,
+        1 << 63,
+        u64::MAX,
     ] {
         o.put(sc(n, UNMAPPED, UNMAPPED, UNMAPPED));
     }

@@ -177,7 +177,8 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         // of an overlong name and `handle_wait` of too many handles (#44); `window_create` with an
         // unmapped output, and `window_draw` and `window_event` of a forged handle (#49);
         // `clip_set` and `clip_get` without a focused window, and `shell_take` and
-        // `shell_notice` from a process that is not the supervisor (#50).
+        // `shell_notice` from a process that is not the supervisor (#50); `file_remove` and
+        // `file_rename` of an overlong name (#46).
         &[
             E_LIMIT,
             E_INVAL,
@@ -201,6 +202,8 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
             E_RIGHTS,
             E_RIGHTS,
             E_RIGHTS,
+            E_INVAL,
+            E_INVAL,
             E_NOSYS,
             E_NOSYS,
             E_NOSYS,
