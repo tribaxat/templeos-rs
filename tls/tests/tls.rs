@@ -11,6 +11,72 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use tls::{Client, Error, Transport};
 
+/// Counts the client's heap use on this thread while `on` is set, as the guest SDK's
+/// allocator would see it: one mapping of whole 4 KiB pages per allocation.
+struct Counting;
+
+#[derive(Clone, Copy, Default)]
+struct Use {
+    on: bool,
+    live: usize,
+    pages: usize,
+    peak_live: usize,
+    peak_pages: usize,
+}
+
+thread_local! {
+    static USE: Cell<Use> = const { Cell::new(Use { on: false, live: 0, pages: 0, peak_live: 0, peak_pages: 0 }) };
+}
+
+fn count(size: usize, add: bool) {
+    let _ = USE.try_with(|c| {
+        let mut u = c.get();
+        if !u.on {
+            return;
+        }
+        let pages = size.max(1).div_ceil(4096);
+        if add {
+            u.live += 1;
+            u.pages += pages;
+            u.peak_live = u.peak_live.max(u.live);
+            u.peak_pages = u.peak_pages.max(u.pages);
+        } else {
+            u.live = u.live.saturating_sub(1);
+            u.pages = u.pages.saturating_sub(pages);
+        }
+        c.set(u);
+    });
+}
+
+/// Turns counting on or off for this thread; returns the previous setting.
+fn counting(on: bool) -> bool {
+    USE.with(|c| {
+        let mut u = c.get();
+        let was = u.on;
+        u.on = on;
+        c.set(u);
+        was
+    })
+}
+
+// SAFETY: every call is passed to the system allocator unchanged; only counters change.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        count(l.size(), true);
+        // SAFETY: the caller's layout, as `GlobalAlloc::alloc` requires.
+        unsafe { std::alloc::System.alloc(l) }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        count(l.size(), false);
+        // SAFETY: `p` came from `alloc` with `l`.
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
 const CA: &[u8] = include_bytes!("certs/ca.der");
 const OTHER_CA: &[u8] = include_bytes!("certs/other_ca.der");
 
@@ -98,7 +164,24 @@ impl Pipe {
 }
 
 impl Transport for Pipe {
-    fn send(&mut self, mut data: &[u8]) -> Result<(), Error> {
+    fn send(&mut self, data: &[u8]) -> Result<(), Error> {
+        // The server's heap use is not the client's.
+        let was = counting(false);
+        let r = self.serve(data);
+        counting(was);
+        r
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let was = counting(false);
+        let r = self.deliver(buf);
+        counting(was);
+        r
+    }
+}
+
+impl Pipe {
+    fn serve(&mut self, mut data: &[u8]) -> Result<(), Error> {
         while !data.is_empty() {
             self.srv.read_tls(&mut data).map_err(|_| Error::Io)?;
             // A rejected client leaves only the server's alert to deliver.
@@ -121,7 +204,7 @@ impl Transport for Pipe {
         Ok(())
     }
 
-    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    fn deliver(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         let mut n = buf.len().min(self.to_client.len());
         match self.fault.get() {
             Fault::CutAfter(left) => {
@@ -364,4 +447,22 @@ fn close_notify_and_reconnect() {
     );
     let mut c = Client::connect(cfg, "tls.test", Pipe::new(server("good", false)).0).unwrap();
     echo(&mut c, b"again");
+}
+
+#[test]
+fn heap_fits_the_guest_allocator() {
+    // The guest SDK maps whole pages per allocation, at most 4,096 pages per process
+    // (tools/sdk/tos.rs, `Pages`), and its image takes about 300 of them.
+    counting(true);
+    let cfg = tls::config(roots(CA), y2027).unwrap();
+    let mut c = Client::connect(cfg, "tls.test", Pipe::new(server("good", false)).0).unwrap();
+    echo(&mut c, &[7; 4096]);
+    c.close().unwrap();
+    counting(false);
+    let u = USE.with(|c| c.get());
+    println!(
+        "peak live allocations {} pages {}",
+        u.peak_live, u.peak_pages
+    );
+    assert!(u.peak_pages < 2048, "{} pages", u.peak_pages);
 }
