@@ -24,6 +24,7 @@ DEVICE = ('virtio-net-pci,id=ad13nic,netdev=ad13net,mac=52:54:00:13:00:01,disabl
           'in_order=off,queue_reset=off,romfile=')
 FIXTURE = ('-machine pc-i440fx-11.1 -accel whpx -nic none -netdev user,id=ad13net,net=10.0.2.0/24,'
            'dhcpstart=10.0.2.15,ipv6=off,restrict=on -device ' + DEVICE)
+# restrict=on: slirp's DHCP omits the router and DNS options; 10.0.2.2 is reached on-link.
 UP = ['net: admitted QEMU 1af4:1041', 'net: up mac=[52, 54, 00, 13, 00, 01] queues=32 pages=25',
       'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0]', 'net: echo seq=1 from 10.0.2.2',
       'net: reset status=0 outstanding=0', 'net: echo seq=3 from 10.0.2.2',

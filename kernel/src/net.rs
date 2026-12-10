@@ -96,9 +96,10 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     }
     let result = (|| {
         let functions = pci::scan().map_err(|_| "PCI scan")?;
-        let f = functions
-            .iter()
-            .find(|f| f.header.class == [2, 0, 0])
+        let nics = || functions.iter().filter(|f| f.header.class == [2, 0, 0]);
+        let f = nics()
+            .find(|f| (f.header.vendor, f.header.device) == (0x1af4, 0x1041))
+            .or_else(|| nics().next())
             .ok_or("absent controller")?;
         let subsystem = pci::config_dword(f.bdf, 0x2c).map_err(|_| "PCI read")?;
         log!(
@@ -590,10 +591,12 @@ impl Net {
     }
 
     fn stop(&mut self) -> Result<()> {
-        if let Some(q) = self.queues.as_mut() {
-            q.iter_mut().for_each(Queue::begin_reset);
-        }
+        let mut queues = self.queues.take();
+        queues.iter_mut().flatten().for_each(Queue::begin_reset);
         let status = self.reset_device()?;
+        for q in queues.iter_mut().flatten() {
+            q.finish_reset(status).map_err(|_| "reset ledger")?;
+        }
         self.dev.disable_master().map_err(|_| "disable master")?;
         log!("net: stopped status={status} bme=0");
         Ok(())
