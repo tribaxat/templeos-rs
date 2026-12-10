@@ -12,8 +12,9 @@ use alloc::vec::Vec;
 pub const LINES: usize = 1000;
 /// The widest line; output wraps at the column count, which is cut to this.
 pub const COLS_MAX: usize = 256;
-/// Command lines the recall keeps.
+/// Command lines the recall keeps, and the bytes of one: a longer line keeps its start.
 pub const HISTORY: usize = 32;
+pub const HISTORY_LINE: usize = 256;
 /// Text of standard error.
 pub const ERR: u32 = 0xF0_7070;
 /// Inner margin: the outline and a pixel, as in `ui`.
@@ -147,12 +148,13 @@ impl Term {
                 }
                 b'\r' => {}
                 b'\t' => {
+                    // To the next multiple of 8 within the line: at its end a tab adds nothing.
                     let at = if self.open {
                         self.lines.back().map_or(0, |l| l.text.len())
                     } else {
                         0
                     };
-                    for _ in 0..(8 - at % 8).min(self.cols.saturating_sub(at).max(1)) {
+                    for _ in 0..(8 - at % 8).min(self.cols.saturating_sub(at)) {
                         self.put(b' ', err);
                     }
                 }
@@ -221,9 +223,17 @@ impl Term {
         }
     }
 
-    /// Selects from `a` to `b`; positions are cut to the text kept.
+    /// Selects from `a` to `b`, each cut to a kept line and to its length; nothing when the
+    /// scrollback is empty.
     pub fn select(&mut self, a: Pos, b: Pos) {
-        self.sel = Some((a, b));
+        self.sel = self.clamp(a).zip(self.clamp(b));
+    }
+
+    /// `p` cut to the lines kept and to its line's length.
+    fn clamp(&self, p: Pos) -> Option<Pos> {
+        let last = self.lines.len().checked_sub(1)?;
+        let i = (p.0.saturating_sub(self.first)).min(last as u64) as usize;
+        Some((self.first + i as u64, p.1.min(self.lines[i].text.len())))
     }
 
     pub fn clear_selection(&mut self) {
@@ -312,6 +322,7 @@ pub struct History {
 impl History {
     /// Keeps `line` unless it is empty or repeats the last; the place goes past the end.
     pub fn push(&mut self, line: &[u8]) {
+        let line = &line[..line.len().min(HISTORY_LINE)];
         if !line.is_empty() && self.items.back().is_none_or(|l| l != line) {
             if self.items.len() == HISTORY {
                 self.items.pop_front();
@@ -327,7 +338,9 @@ impl History {
         Some(&self.items[self.at])
     }
 
-    /// The line after the place (Down), empty past the newest; `None` already there.
+    /// The line after the place (Down); past the newest an empty line, and `None` when the
+    /// place is already there. No draft is kept: the caller keeps the line being typed if it
+    /// wants it back.
     pub fn forward(&mut self) -> Option<&[u8]> {
         if self.at >= self.items.len() {
             return None;
@@ -390,10 +403,14 @@ mod tests {
         t.push(b"ok ", false);
         t.push(b"bad\n", true);
         assert_eq!(t.line(2), Some((&b"ok bad"[..], true)));
-        // A tab at the last column moves one column, which wraps.
+        // A tab at the last column moves one column; at a full line it adds nothing.
         let mut t = small();
         t.push(b"123456789\t|\n", false);
         assert_eq!(texts(&t), vec![b"123456789 ".to_vec(), b"|".to_vec()]);
+        let mut t = small();
+        t.push(b"0123456789\t|\n", false);
+        assert_eq!(texts(&t), vec![b"0123456789".to_vec(), b"|".to_vec()]);
+        assert!(t.lines[1].cont);
     }
 
     #[test]
@@ -537,5 +554,56 @@ mod tests {
         }
         assert_eq!(h.len(), HISTORY);
         assert_eq!(h.back(), Some(alloc::format!("{}", HISTORY + 2).as_bytes()));
+    }
+
+    #[test]
+    fn select_cuts_to_the_text_kept() {
+        let mut t = small();
+        t.select((0, 0), (0, 5));
+        assert!(t.sel.is_none());
+        t.push(b"abc\nde\n", false);
+        // A column far past the text: cut to the line, and drawing does not overflow.
+        t.select((0, 0), (0, usize::MAX / 4));
+        assert_eq!(t.sel, Some(((0, 0), (0, 3))));
+        let mut px = vec![0u32; 86 * 36];
+        t.draw(&mut Canvas::new(&mut px, 86).unwrap(), true);
+        // The band ends after the third column (row 3 is above the glyphs).
+        assert!(px[3 * 86 + 3 + 8 * 2] == SEL && px[3 * 86 + 3 + 8 * 3] != SEL);
+        // A line past the last is the last line.
+        t.select((0, 1), (u64::MAX, usize::MAX));
+        assert_eq!(t.selected(), b"bc\nde".to_vec());
+        // A start already evicted is the oldest line kept.
+        for _ in 0..LINES + 1 {
+            t.push(b"x\n", false);
+        }
+        t.select((0, 0), (t.first() + 1, 1));
+        assert_eq!(t.sel.unwrap().0, (t.first(), 0));
+        assert_eq!(t.selected(), b"x\nx".to_vec());
+    }
+
+    #[test]
+    fn eviction_keeps_a_scrolled_view_on_its_text() {
+        let mut t = small();
+        for i in 0..LINES {
+            t.push(alloc::format!("{i}\n").as_bytes(), false);
+        }
+        t.scroll(5, true);
+        let shown = t.first() + t.top() as u64;
+        t.push(b"new\n", false);
+        assert_eq!(t.first(), 1);
+        assert_eq!(t.first() + t.top() as u64, shown);
+    }
+
+    #[test]
+    fn one_column() {
+        let mut t = Term::new(0, 0, 8, 36);
+        assert_eq!(t.cols(), 1);
+        t.push(b"ab\tc\n", false);
+        assert_eq!(texts(&t), vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
+        t.select((0, 0), (2, 1));
+        assert_eq!(t.selected(), b"abc".to_vec());
+        let mut h = History::default();
+        h.push(&vec![b'y'; 1 << 20]);
+        assert_eq!(h.back().map(<[u8]>::len), Some(HISTORY_LINE));
     }
 }
