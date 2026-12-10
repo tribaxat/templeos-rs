@@ -2,7 +2,7 @@
 
 Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](RustPort-Plan.md) explains why; this file says what to do, in order. Tick a box when its task is done and verified.
 
-Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phase 5 is broken down in detail and phase 6 is done; phases 7 and 8 are outlined and get their detail when the phase before them is done.
+Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6 and 7 are done; phase 8 is postponed (D16) and phases 9 to 13 follow.
 
 The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD21 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
 
@@ -147,7 +147,7 @@ P6-jobs ([issue #20](https://github.com/AMisljenovic/templeos-rs/issues/20)) run
 
 P7-pci ([shared #23 prerequisite](https://github.com/AMisljenovic/templeos-rs/issues/23)) has merged host decoders and a [shared PCI contract](P7-PCI-Host.md). The runtime slice adds serialized scan/probe ownership and restricted identity-MMIO cache handling; every driver below claims its controller through it.
 
-P7-block ([issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22)) has its [block-device and GPT contract](P7-Block-Readiness.md). Its host implementation is in `klib::gpt` (bounded GPT validation, 41 fixture tests), `klib::blk` (range and read-only checks, GPT compatibility drives) and `klib::dsk::gpt_drvs_add` (RedSea mounts with Rust-owned drive bounds that never auto-format a GPT disk). That document's "Acceptance status" records the evidence. The hardware dispatch, device side table, write and flush path and the virtual-disk fixture come with the first driver (P7-nvme, then P7-ahci). No kernel code mounts a GPT disk yet.
+P7-block ([issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22)) has its [block-device and GPT contract](P7-Block-Readiness.md). Its host implementation is in `klib::gpt` (bounded GPT validation, 41 fixture tests), `klib::blk` (range and read-only checks, GPT compatibility drives) and `klib::dsk::gpt_drvs_add` (RedSea mounts with Rust-owned drive bounds that never auto-format a GPT disk). That document's "Acceptance status" records the evidence. The hardware dispatch, device side table, write and flush path and the virtual-disk fixture come with the first driver (P7-nvme, then P7-ahci).
 
 P7-ahci ([issue #23](https://github.com/AMisljenovic/templeos-rs/issues/23)) has its command model in `klib::ahci` and the driver in `kernel::ahci` ([P7-AHCI-Host.md](P7-AHCI-Host.md)). In a `KERNEL_AHCI=qemu` build, QEMU's ICH9 AHCI controller is reset, one SATA disk is identified, and its GPT's RedSea partition is mounted as drive C through the same hardware dispatch as NVMe. Reads, writes with flush, a request split over several 128 KiB bounce transfers, persistence across two QEMU processes, refusal in the default build, a corrupt table, a blank disk and five injected faults pass on image files (`tools/scripts/test_ahci.py`). Every controller other than QEMU's model, and every controller in a default build, is refused; firmware-takeover on hardware is handed to phase 8 with NVMe's.
 

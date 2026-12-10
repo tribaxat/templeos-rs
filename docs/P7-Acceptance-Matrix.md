@@ -1,4 +1,4 @@
-# P7-close: modern-driver acceptance matrix (preparation)
+# P7-close: modern-driver acceptance matrix
 
 This is the acceptance matrix of [issue #30](https://github.com/AMisljenovic/templeos-rs/issues/30). It lists, for every phase 7 driver and outcome, the acceptance criteria, the command that proves it, the QEMU device arguments, the evidence to keep and the status. Every row passed on the integrated `main` at `c36e9b6` on 2026-12-10, under `-accel whpx`; the commands, run IDs, results and the supported device and limitation matrix are in [P7-Acceptance.md](P7-Acceptance.md). Support is for QEMU only (D16).
 
@@ -57,7 +57,7 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 | Proof | `py -I tools/scripts/test_nvme.py`: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the image, persistence in a second QEMU process, a blank disk, default-build refusal, a corrupt table, and five injected faults (`KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline`). |
 | QEMU devices | `-drive if=none,id=nvm0,format=raw,cache=writeback,file=target/p7-nvme/run-001/disk.img -device nvme,serial=p7nvme0,drive=nvm0,logical_block_size=512,physical_block_size=512,write-cache=on`. `cache=unsafe` is forbidden. |
 | Evidence | Serial lines `nvme: bdf=…`, `vs=1.4`, `mqes=2047 to=15 dstrd=0`, `sn=p7nvme0`, `mdts=7 max=262144`, `nn=256 vwc=1`, `ns1 blocks=131072 blk=512`, `flush ok (command)`; CRC32 of LBAs 0-1099 and 4096-4695; host CRC of the untouched ranges; both runs' `run.json` and image SHA-256 before and after. |
-| Status | Verified at `c36e9b6`, ten boots ([P7-Acceptance.md](P7-Acceptance.md)); design and earlier evidence in [P7-DMA-Integration.md](P7-DMA-Integration.md). The `write-cache=off`, `mdts=2` and 4096-byte variants were not run. |
+| Status | Verified at `c36e9b6`, ten boots ([P7-Acceptance.md](P7-Acceptance.md)); design and earlier evidence in [P7-DMA-Integration.md](P7-DMA-Integration.md). The `write-cache=off`, `mdts=2` and 4096-byte QEMU variants were not run; a controller without a volatile write cache and a 4096-byte namespace are covered by host tests only. |
 
 ### M5 AHCI
 
@@ -67,7 +67,7 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 | Criteria | "Discover and initialize an emulated AHCI controller"; "Bound commands, DMA buffers, transfer sizes and waits; expose read/write/flush and failures"; "Read/write/flush a disposable disk image and verify contents after reboot". |
 | Proof | `py -I tools/scripts/test_ahci.py`: the NVMe GPT/RedSea fixture on QEMU's `ich9-ahci`, with the two-boot oracle of M3 (write and flush, host check of the text and of every byte outside the partition, second QEMU process reads it back), a 300 KiB request split over 128 KiB bounce transfers, default-build refusal, corrupt and blank images, and five injected faults. |
 | QEMU devices | `-M pc -device ich9-ahci,id=ahci -drive file=<img>,format=raw,if=none,id=ahcidisk,cache=writeback -device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on`. The driver takes the first controller with a SATA disk. On `q35` the built-in controller carries the runner's ESP, so a `KERNEL_AHCI=qemu` boot on `q35` would choose it (reads only, no GPT) and not the fixture; the acceptance uses `pc`. |
-| Evidence | Serial lines `ahci: admitted QEMU`, `ahci: SATA port=...`, `ahci: 1 of 2 partitions mounted`, `ahci: offline reason=...`; host image comparison; `run.json` of every boot. Run IDs are in the PR. |
+| Evidence | Serial lines `ahci: admitted QEMU`, `ahci: SATA port=...`, `ahci: 1 of 2 partitions mounted`, `ahci: offline reason=...`; host image comparison; `run.json` of every boot. Run IDs are in [P7-Acceptance.md](P7-Acceptance.md). |
 | Status | Verified at `c36e9b6`, twelve boots ([P7-Acceptance.md](P7-Acceptance.md)); [P7-AHCI-Host.md](P7-AHCI-Host.md). DMA budget 33 pages. Hardware admission is phase 8. |
 
 ### M6 xHCI and USB enumeration
@@ -160,5 +160,5 @@ These run on the integrated `main` after the last driver merges, with no extra d
 - **G3 Guest evidence.** USB, HD Audio and storage oracles are serial lines, not AD2 events.
 - **G4 Admission.** Each driver admits only QEMU's model in its development build; firmware takeover on hardware is phase 8.
 - **G6 Input injection.** Closed: QMP `input-send-event` drives the USB keyboard and mouse.
-- **G7 Untestable in QEMU.** A controller without a volatile write cache, the triple-fault and PCI-configuration reset paths, physical No Snoop and real firmware takeover. These move to phase 8 ([#31](https://github.com/AMisljenovic/templeos-rs/issues/31), postponed by D16) or stay documented limitations.
-- **G8 4096-byte sectors.** A 4096-byte namespace is enumerated but gets no compatibility drive (`Unsupported`, block contract).
+- **G7 Not tested in QEMU.** A controller without a volatile write cache (QEMU's `write-cache=off`, host tests only), the triple-fault and PCI-configuration reset paths, physical No Snoop and real firmware takeover. These move to phase 8 ([#31](https://github.com/AMisljenovic/templeos-rs/issues/31), postponed by D16) or stay documented limitations.
+- **G8 4096-byte sectors.** A 4096-byte namespace gets no compatibility drive (`Unsupported`, block contract); this is checked by host tests only and was not enumerated in QEMU.

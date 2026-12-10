@@ -41,7 +41,7 @@ After a rebase onto `0ed56bc`, which changed gated files (the display and `holyc
 
 | Area | Supported in QEMU | Not supported or not tested |
 |---|---|---|
-| NVMe | QEMU's `nvme` model, 512-byte blocks, one namespace, GPT with a RedSea partition as drive C | Any other controller (refused, no firmware-quiescence proof), 4096-byte namespaces (enumerated, no compatibility drive, G8), a controller without a volatile write cache |
+| NVMe | QEMU's `nvme` model, 512-byte blocks, one namespace, GPT with a RedSea partition as drive C | Any other controller (refused, no firmware-quiescence proof), 4096-byte namespaces (no compatibility drive, G8) and a controller without a volatile write cache (G7): host tests only, not run in QEMU |
 | AHCI | QEMU's ICH9 AHCI (8086:2922, subsystem 1af4:1100), one SATA disk `QEMU HARDDISK`, under `-M pc` | Other controllers and disks, ATAPI, more than one disk; on `q35` the built-in controller carries the runner's ESP |
 | xHCI | QEMU's `qemu-xhci`, full- and high-speed keyboard and mouse ports, hotplug | SuperSpeed devices, hubs, explicit PSI, recovery of an offline controller, real controllers |
 | HID | USB boot keyboard and mouse into the existing key and mouse paths, key repeat, `<CTRL-ALT>` keys | Debugger input over USB, keyboard LEDs, Pause |
@@ -51,5 +51,5 @@ After a rebase onto `0ed56bc`, which changed gated files (the display and `holyc
 
 ## Not run
 
-- The reference suite (`tos_suite.py`) was not rerun. It starts seven reference VMs at once, beyond this task's single VM lane, and the original did not change; its saved run is [OSTestSuite-Reference.md](OSTestSuite-Reference.md). The suite's pass criterion (I31) is that each test runs to its end, which the Rust kernel's run above shows.
-- The host gates (`cargo test`, `cargo fmt`, both clippy lines) were not rerun for this record: the change is documentation only, and `gate_overlap.py --gates` lists no gate for it. Each merged driver ran them in its own pull request.
+- The reference suite (`tos_suite.py`) was not rerun. It starts seven reference VMs at once, beyond this task's single VM lane, and the original did not change; the reference results stand on its saved run, [OSTestSuite-Reference.md](OSTestSuite-Reference.md), not on a run at `c36e9b6`. The suite's pass criterion (I31) is that each test runs to its end, which the Rust kernel's run above shows.
+- The host gates (`cargo test`, `cargo fmt`, both clippy lines) were not rerun at `c36e9b6`. They stand on the runs and CI of the merged driver pull requests; this record changes documentation only, and `gate_overlap.py --gates` lists no gate for it.

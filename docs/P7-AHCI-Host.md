@@ -53,4 +53,4 @@ Subcommands `normal`, `refusal` and `faults` select these groups. `compat` runs 
 
 Host tests cover wire/status/lifecycle boundaries, malformed register snapshots, synthetic PCI BAR probes, sparse PI spans, layout alignment/extents/address widths, the dynamic owner budget, quarantine/fragmentation, IDENTIFY geometry/features and truncated input. PR75-F3 (low, owner #23) remains deferred: the generic builder validates then serializes each PRD; this is bounded duplicate work, with no wire difference. Reordering its tests is also cosmetic.
 
-Current validation results and exact run IDs are recorded in the PR. QEMU image persistence is not physical-hardware acceptance, and phase 7 remains broader than this driver.
+The phase 7 acceptance runs and their run IDs are in [P7-Acceptance.md](P7-Acceptance.md). QEMU image persistence is not physical-hardware acceptance, and phase 7 remains broader than this driver.
