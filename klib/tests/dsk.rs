@@ -241,6 +241,29 @@ fn check_reads(m: &Machine, files: &Tree) {
     }
 }
 
+/// `red_sea_free_run`, the modern file service's check before a write (AD7): a file of the
+/// whole run fits, one block more does not, and the failed write changes nothing.
+#[test]
+fn free_run_bounds_a_write() {
+    let m = machine(image("freerun", &small_tree(), "1"), 0).unwrap();
+    // SAFETY: the machine is set up.
+    let run = unsafe { red_sea_free_run(&m.cx, b'B') }.unwrap() as usize;
+    assert!(run > 0);
+    let (over, fits) = (
+        vec![1; (run + 1) * BLK_SIZE as usize],
+        vec![2; run * BLK_SIZE as usize],
+    );
+    // SAFETY: the machine is set up.
+    unsafe {
+        assert!(file_write(&m.cx, b"/Sub/Over.BIN", &over, 0, 0).is_err());
+        assert_eq!(red_sea_free_run(&m.cx, b'B'), Ok(run as i64));
+        assert!(file_write(&m.cx, b"/Sub/Fits.BIN", &fits, 0, 0).unwrap() > 0);
+        assert!(red_sea_free_run(&m.cx, b'B').unwrap() < run as i64);
+    }
+    assert_eq!(m.read("/Sub/Over.BIN").unwrap(), None);
+    assert_eq!(m.read("/Sub/Fits.BIN").unwrap(), Some(fits));
+}
+
 /// `file_read_exact`, the modern file service's read (AD7): the name itself only, never its
 /// `.Z` twin or a file of that name in a directory above.
 #[test]
@@ -269,7 +292,7 @@ fn exact_read_stays_in_its_directory() {
     assert_eq!(exact("/Sub/Deep/A.HC").unwrap(), None);
     assert_eq!(exact("/A.HC.Z").unwrap(), None);
     assert_eq!(exact("/Sub/Packed.DD").unwrap(), None);
-    // A compressed file is returned as stored, its attribute set; the service refuses it.
+    // A `.Z` file is returned as stored, its attribute set; the service refuses its name.
     let (raw, attr) = exact("/Sub/Packed.DD.Z").unwrap().unwrap();
     assert_eq!(
         (raw.as_slice(), attr & RS_ATTR_COMPRESSED != 0),

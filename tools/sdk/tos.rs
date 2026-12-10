@@ -74,8 +74,11 @@ pub fn args() -> impl Iterator<Item = &'static [u8]> {
     let ok = b.version == 1 && b.size as usize >= 56 + b.args_len as usize && b.args_len <= 4040;
     let len = if ok { b.args_len as usize } else { 0 };
     // SAFETY: `size` covers the arguments, which lie in the block's 4 KiB page after byte 56.
-    let bytes = unsafe { core::slice::from_raw_parts((b as *const StartBlock as *const u8).add(56), len) };
-    bytes.split(|&c| c == 0).take(if ok { b.argc as usize } else { 0 })
+    let bytes =
+        unsafe { core::slice::from_raw_parts((b as *const StartBlock as *const u8).add(56), len) };
+    bytes
+        .split(|&c| c == 0)
+        .take(if ok { b.argc as usize } else { 0 })
 }
 
 /// A system call with up to four arguments; `rcx` and `r11` are clobbered.
@@ -150,7 +153,13 @@ pub fn stdin(buf: &mut [u8; CHUNK]) -> i64 {
 /// Opens `name` in the file service's directory; the handle or an error.
 pub fn open(name: &[u8], mode: u64) -> Result<u64, i64> {
     let mut h = 0u64;
-    let r = sc(12, name.as_ptr() as u64, name.len() as u64, mode, &mut h as *mut u64 as u64);
+    let r = sc(
+        12,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        mode,
+        &mut h as *mut u64 as u64,
+    );
     if r < 0 { Err(r) } else { Ok(h) }
 }
 
@@ -188,7 +197,13 @@ pub fn app_install(project: &[u8], index: u64) -> i64 {
 
 /// Supervisor only: [`spawn`] of the installed application `name`.
 pub fn app_spawn(name: &[u8], flags: u64, out: &mut [u64; 4]) -> i64 {
-    sc(20, name.as_ptr() as u64, name.len() as u64, out.as_mut_ptr() as u64, flags)
+    sc(
+        20,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        out.as_mut_ptr() as u64,
+        flags,
+    )
 }
 
 /// Supervisor only: removes the installed application `name`.
@@ -246,13 +261,21 @@ pub fn report(level: u32, text: &[u8]) -> i64 {
 /// needs many small ones.
 pub struct Pages;
 
+// SAFETY: `map_anon` returns zero-filled pages of at least `size` bytes that no other
+// allocation shares, page-aligned, so any alignment up to 4 KiB holds; larger alignments
+// get null. `dealloc` unmaps exactly the length `alloc` mapped, and the kernel unmaps
+// whole pages only.
 unsafe impl core::alloc::GlobalAlloc for Pages {
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
         if l.align() > 4096 {
             return core::ptr::null_mut();
         }
         let a = sc(10, l.size().max(1) as u64, 0, 0, 0);
-        if a < 0 { core::ptr::null_mut() } else { a as *mut u8 }
+        if a < 0 {
+            core::ptr::null_mut()
+        } else {
+            a as *mut u8
+        }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {

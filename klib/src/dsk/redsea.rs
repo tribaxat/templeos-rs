@@ -540,6 +540,29 @@ pub unsafe fn red_sea_alloc_clus(cx: &Ctx, dv: *mut CDrv, cnt: i64) -> Result<i6
     }
 }
 
+/// Not in the original: the longest run of free blocks on the RedSea drive `drv_let`, the
+/// largest file `red_sea_file_write` can place, since it allocates contiguously. The modern
+/// file service (AD7) checks it first, so a full drive fails before anything is written.
+pub unsafe fn red_sea_free_run(cx: &Ctx, drv_let: u8) -> Result<i64, Throw> {
+    // SAFETY: the drive is checked; the free list is well formed, as in `red_sea_alloc_clus`.
+    unsafe {
+        let dv = drv_chk(let2drv(cx, drv_let)?)?;
+        if (*dv).fs_type as i64 != FSt_REDSEA {
+            return Err(Throw::Drv);
+        }
+        if (*dv).next_free.is_null() {
+            red_sea_free_lst_build(cx, dv)?;
+        }
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        let (mut tmpf, mut best) = ((*dv).next_free, 0);
+        while tmpf != head {
+            best = best.max((*tmpf).size);
+            tmpf = (*tmpf).next;
+        }
+        Ok(best)
+    }
+}
+
 /// `RedSeaDirNew` (FileSysRedSea.HC:350): writes `tmpde` into the directory `cur_dir`,
 /// over an entry of the same name, into a deleted slot or at the end. A full directory
 /// moves to a run one block longer. Always false, as in the original.

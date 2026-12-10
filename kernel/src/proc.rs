@@ -722,6 +722,15 @@ fn handle_close(h: u64) -> Result<i64, i64> {
             return Ok(0); // a held handle keeps its file; never here
         };
         disk(|cx| {
+            // A drive too full for the file fails here, before the journal holds anything, so
+            // drive C stays writable (`journal::abandon` finds nothing to discard). The blocks
+            // of a file this one replaces are not counted.
+            let blocks = f.data.len().div_ceil(klib::hc::BLK_SIZE as usize) as i64;
+            // SAFETY: `disk`'s context, as below.
+            if blocks > unsafe { dsk::red_sea_free_run(cx, b'C') }? {
+                log!("file service: drive C has no run of {blocks} free blocks");
+                return Err(dsk::Throw::Drv);
+            }
             // SAFETY: `disk`'s context; the slice is kernel memory.
             match unsafe { dsk::file_write(cx, &f.path, &f.data, 0, 0) }? {
                 0 => Err(dsk::Throw::File), // the write failed; -1 is an empty file
@@ -804,8 +813,9 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
 }
 
 /// The whole file at `path` on drive C: exactly that name, no `.Z` twin and no directory
-/// above (`file_read_exact`), at most `FILE_MAX` bytes, refused by its directory entry before
-/// anything is allocated, and not compressed.
+/// above (`file_read_exact`), at most `max` bytes, refused by its directory entry before
+/// anything is allocated. Its bytes are as stored: `klib::dsk` takes compression from the name
+/// alone (`file_attr`), and `app::name` refuses every `.Z` name.
 fn read_file(path: &[u8], max: usize) -> Result<Vec<u8>, i64> {
     // SAFETY: `disk`'s context, with drive C mounted at boot or absent, which `klib::dsk`
     // refuses.
@@ -822,14 +832,13 @@ unsafe fn read_exact(
     max: usize,
 ) -> Result<Result<Vec<u8>, i64>, dsk::Throw> {
     // SAFETY: the caller's.
-    let (p, size, attr) = unsafe { dsk::file_read_exact(cx, path, max as i64) }?;
+    let (p, size, _) = unsafe { dsk::file_read_exact(cx, path, max as i64) }?;
     if p.is_null() {
         return Ok(Err(if size > max as i64 { E_LIMIT } else { E_NOENT }));
     }
     let mut data = Vec::new();
-    let plain = attr & klib::hc::RS_ATTR_COMPRESSED == 0;
     let fits = (0..=max as i64).contains(&size);
-    let r = if !plain || !fits || data.try_reserve_exact(size as usize).is_err() {
+    let r = if !fits || data.try_reserve_exact(size as usize).is_err() {
         Err(E_LIMIT)
     } else {
         // SAFETY: the allocation holds `size` bytes.
@@ -844,7 +853,6 @@ unsafe fn read_exact(
 fn file_read(h: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
     let k = state();
     let f = cur(k).handles.get(h, Kind::File, handle::READ)?.obj as usize;
-    uaccess::check(ptr, cap)?;
     let Some(file) = k.files[f].as_ref() else {
         return Err(E_BADHANDLE); // a held handle keeps its file; never here
     };
@@ -871,8 +879,11 @@ fn file_write(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
     if len > (FILE_MAX - old) as u64 {
         return Err(E_LIMIT);
     }
+    // Doubling, as `try_reserve` would, but never past `FILE_MAX`, so appends are not each a
+    // reallocation and the 1 MiB bound of all buffers holds.
+    let want = (2 * old).clamp(old + len as usize, FILE_MAX);
     file.data
-        .try_reserve_exact(len as usize)
+        .try_reserve_exact(want - old)
         .map_err(|_| E_LIMIT)?;
     file.data.resize(old + len as usize, 0);
     if let Err(e) = copy_in(ptr, &mut file.data[old..]) {
