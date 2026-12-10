@@ -1,6 +1,6 @@
 # AD11 display prototype (host only)
 
-This document describes a small host prototype for the AD11 display work of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It measures four pieces of a future modern display service: bounded software surfaces, clipped rectangle fills, 8x8 text from the existing font, and whole-number scaled presentation onto a frame buffer model with padded lines and either RGB or BGR byte order. It is tracked by issue #48.
+This document describes a small host prototype for the AD11 display work of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It measures four pieces of a future modern display service: bounded software surfaces, clipped rectangle fills, 8x8 text from the existing font, and whole-number scaled presentation onto a frame buffer model with padded lines and either RGB or BGR byte order. It is tracked by issue #48, whose service in the kernel is described in [AD11-Display.md](AD11-Display.md).
 
 The prototype is not the AD11 display service. It does not select a GOP mode, does not run in the kernel, and does not touch a real frame buffer, MMIO or firmware. A host buffer render is not GOP mode selection and is not guest acceptance. It defines no application interface: the AD5 application ABI (#36) and the AD6 modern profile (#37) are not merged, so nothing here chooses or consumes a guest interface. It contains no composition, windows, widgets or toolkit.
 
@@ -8,7 +8,7 @@ The prototype is not the AD11 display service. It does not select a GOP mode, do
 
 | Path | Content |
 |---|---|
-| `tools/prototypes/ad11/ad11.rs` | The prototype and its tests, one standalone file built with `rustc`. It includes `kernel/src/font.rs` through `#[path]` so that the font is shared, not copied. |
+| `tools/prototypes/ad11/ad11.rs` | The prototype and its tests, one standalone file built with `rustc`. It includes `klib/src/font.rs` through `#[path]` so that the font is shared, not copied. |
 | `tools/prototypes/ad11/mutants.py` | Builds copies of `ad11.rs` with one deliberate mistake each and requires the tests to fail on every copy. |
 | `target/ad11/` | Build output, PPM images and mutant builds. Not in git. |
 
@@ -19,7 +19,7 @@ Only the Rust standard library and Python's standard library are used. No crate,
 - `kernel/src/boot.rs:87` (`frame_buffer`) accepts only `PixelFormat::Rgb` and `PixelFormat::Bgr`, and rejects a zero width or height, a stride below the width, and a frame buffer smaller than `stride * height * 4` bytes, using checked multiplication. The prototype's `Surface::new` applies the same checks and adds fixed dimension and byte limits, so the size is known to be bounded before anything is allocated.
 - `kernel/src/console.rs:39` (`init`) picks the scale as `min(fb.width / 640, fb.height / 480)`, refuses scale 0, and centres the image. `Surface::present` uses the same rule, capped at the prototype's scale limit of 8.
 - `kernel/src/console.rs:178` (`gr_update`) packs a pixel as the 32-bit value `r << 16 | g << 8 | b` when the frame buffer is BGR, which is bytes `b, g, r, 0` in memory, and the reverse for RGB. The prototype writes the same bytes.
-- `kernel/src/font.rs` is the 8x8 font converted from `Kernel/FontStd.HC` (original source): one `U64` per character, byte 0 the top row, bit 0 the leftmost pixel. The prototype reads it in that order. `kernel/src/console.rs:279` draws the same glyphs into the compatibility image.
+- `klib/src/font.rs` is the 8x8 font converted from `Kernel/FontStd.HC` (original source): one `U64` per character, byte 0 the top row, bit 0 the leftmost pixel. The prototype reads it in that order. `kernel/src/console.rs:279` draws the same glyphs into the compatibility image.
 
 `kernel/src/console.rs` remains the owner of all frame buffer writes in the kernel. The prototype does not change it, `boot.rs`, or any other kernel file.
 
@@ -103,13 +103,6 @@ It writes one binary PPM per case into `target/ad11/`. Both `clippy-driver` line
 
 No Cargo command, kernel build, kernel gate, QEMU boot or reference-machine run applies to this host prototype, and none was run for it.
 
-## Required before AD11 is accepted
+## What the service took from it
 
-The prototype answers none of the following. Each needs the real service and its own validation:
-
-1. GOP mode selection before `ExitBootServices`: enumerate the modes, choose a resolution and a supported pixel format by a documented rule, set it, and log the result. Handle `PixelBitMask` and `PixelBltOnly` explicitly; today `boot.rs` refuses them. Keep the compatibility profile's 640x480 image and `console.rs` path separate and unchanged.
-2. Kernel tests under QEMU at two or more GOP resolutions (OVMF's mode list, or QEMU display options) and with a padded stride, checking the logged geometry and rendered output through screenshots compared by hash.
-3. The modern profile boundary (#37) and the application ABI (#36): who owns a surface, how its memory is mapped and limited per process, and how drawing requests are validated. This prototype's `Surface` is an in-process host structure, not that interface.
-4. Redraw scheduling, damage tracking and composition, which AD11 requires and the prototype leaves out.
-5. The font and text decision: a font format, Unicode coverage beyond ASCII, a fallback font, shaping if any, and accessibility, recorded in section 10 of the main plan with evidence and with dependency approval where a crate or font file is involved.
-6. The kernel gates once kernel code changes: `cargo build --target x86_64-unknown-uefi`, `cargo clippy -p kernel --target x86_64-unknown-uefi`, `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py`.
+The kernel service of issue #48, [AD11-Display.md](AD11-Display.md), keeps the prototype's limits, clipping, byte orders and fallback glyph, selects the GOP mode before `ExitBootServices`, adds redraw scheduling, and is tested at several resolutions in QEMU. The prototype stays as the record of its own measurements; window behaviour remains open (draft PR #119).

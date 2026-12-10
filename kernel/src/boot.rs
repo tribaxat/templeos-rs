@@ -1,9 +1,10 @@
 //! Everything taken from the firmware before `ExitBootServices`.
 //! It replaces the BIOS calls of `Kernel/KStart16.HC:80-151`.
 use crate::log;
+use klib::display::{self, Mode, Pick};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
-use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::runtime::{self, Time};
 use uefi::table::cfg::ConfigTableEntry;
@@ -23,8 +24,25 @@ pub struct FrameBuffer {
     pub bgr: bool,
 }
 
+/// The modern profile's screen (AD11): the GOP mode chosen and set before `ExitBootServices`
+/// by `klib::display::choose`, and a back buffer of the frame buffer's geometry.
+pub struct Display {
+    pub fb: FrameBuffer,
+    /// `stride * height` pixels in pages of their own that stay allocated.
+    pub back: &'static mut [u32],
+    /// The mode set, why, the modes the firmware offered and how many of them were usable.
+    pub mode: usize,
+    pub pick: Pick,
+    pub offered: usize,
+    pub usable: usize,
+    /// `\Display.TXT`: the requested resolution, `Ok(None)` without the file.
+    pub request: Result<Option<(usize, usize)>, &'static str>,
+}
+
 pub struct BootInfo {
     pub fb: FrameBuffer,
+    /// Set in the modern profile only; the compatibility profile keeps the firmware's mode.
+    pub display: Option<Display>,
     /// The final firmware memory map. Every descriptor is page aligned and does not wrap.
     pub map: MemoryMapOwned,
     /// End of the highest RAM descriptor.
@@ -134,6 +152,77 @@ fn frame_buffer() -> Result<FrameBuffer, &'static str> {
     Ok(fb)
 }
 
+/// GOP modes past this many are not considered.
+const MAX_MODES: usize = 64;
+
+fn mode_of(info: &ModeInfo) -> Mode {
+    let (width, height) = info.resolution();
+    let bgr = match info.pixel_format() {
+        PixelFormat::Rgb => Some(false),
+        PixelFormat::Bgr => Some(true),
+        _ => None,
+    };
+    Mode {
+        width,
+        height,
+        stride: info.stride(),
+        bgr,
+    }
+}
+
+/// Chooses and sets the modern profile's GOP mode, then allocates its back buffer.
+fn modern_display(
+    request: Result<Option<(usize, usize)>, &'static str>,
+) -> Result<Display, &'static str> {
+    let handle = boot::get_handle_for_protocol::<GraphicsOutput>()
+        .map_err(|_| "no graphics output protocol")?;
+    let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle)
+        .map_err(|_| "cannot open graphics output")?;
+    let current = mode_of(&gop.current_mode_info());
+    let mut found = [None; MAX_MODES];
+    let mut modes = [Mode::default(); MAX_MODES];
+    let mut offered = 0;
+    for (i, m) in gop.modes().take(MAX_MODES).enumerate() {
+        modes[i] = mode_of(m.info());
+        found[i] = Some(m);
+        offered = i + 1;
+    }
+    let modes = &modes[..offered];
+    let usable = modes.iter().filter(|m| display::usable(m)).count();
+    let cur = modes.iter().position(|m| *m == current);
+    let want = request.ok().flatten();
+    let (mode, pick) = display::choose(modes, cur, want)
+        .ok_or("no GOP mode is 32-bit RGB or BGR within the display limits")?;
+    if Some(mode) != cur {
+        let m = found[mode].as_ref().ok_or("GOP mode vanished")?;
+        gop.set_mode(m).map_err(|_| "cannot set the GOP mode")?;
+    }
+    drop(gop);
+    let fb = frame_buffer()?;
+    let m = modes[mode];
+    if (fb.width, fb.height, fb.stride, Some(fb.bgr)) != (m.width, m.height, m.stride, m.bgr) {
+        return Err("the GOP mode set differs from the one chosen");
+    }
+    let bytes = display::bytes(fb.width, fb.height, fb.stride)?;
+    let mem = boot::allocate_pages(
+        AllocateType::AnyPages,
+        MemoryType::LOADER_DATA,
+        bytes.div_ceil(PAGE as usize),
+    )
+    .map_err(|_| "no memory for the display's back buffer")?;
+    // SAFETY: the pages were just allocated for this, are page aligned, writable and never freed.
+    let back = unsafe { core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4) };
+    Ok(Display {
+        fb,
+        back,
+        mode,
+        pick,
+        offered,
+        usable,
+        request,
+    })
+}
+
 fn acpi_rsdp() -> Result<u64, &'static str> {
     // SAFETY: a non-null configuration table address points at firmware memory that is mapped; 8 bytes are read.
     let signed =
@@ -190,6 +279,15 @@ fn load(name: &uefi::CStr16, max: usize) -> Result<Option<&'static mut [u8]>, &'
 /// Collects the boot information and leaves boot services.
 /// After an `Ok` nothing may call boot services or the firmware console.
 pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
+    let profile = load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b));
+    // Only the modern profile changes the firmware's mode; `main` reports the profile.
+    let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
+        let request = load(uefi::cstr16!("Display.TXT"), 64)
+            .and_then(|f| f.map(|t| display::parse_request(t)).transpose());
+        Some(modern_display(request)?)
+    } else {
+        None
+    };
     let fb = frame_buffer()?;
     let acpi_rsdp = acpi_rsdp()?;
     let time = runtime::get_time().ok().filter(|t| t.is_valid().is_ok());
@@ -206,7 +304,6 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         .ok()
         .flatten()
         .map(|b| &*b);
-    let profile = load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b));
     let image = load(uefi::cstr16!("TempleOS.IMG"), usize::MAX)
         .ok()
         .flatten();
@@ -245,6 +342,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     }
     Ok(BootInfo {
         fb,
+        display,
         map,
         ram_top,
         acpi_rsdp,

@@ -1,0 +1,111 @@
+//! The modern profile's screen (AD11, docs/AD11-Display.md): draws the status screen into the
+//! back buffer `boot` allocated with `klib::display`, and presents the damaged area onto the
+//! frame buffer. In the modern profile only this module writes to the frame buffer;
+//! `console` owns it in the compatibility profile, and the two never run in one boot.
+use crate::boot::{Display, FrameBuffer};
+use crate::log;
+use core::fmt::{self, Write};
+use klib::display::{self as kd, Area, Pick, Redraw, Surface};
+
+/// One formatted line on the stack: there is no heap in the modern profile yet.
+struct Line {
+    buf: [u8; 96],
+    len: usize,
+}
+
+impl Write for Line {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let room = self.buf.len() - self.len;
+        let n = s.len().min(room);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+fn line(args: fmt::Arguments) -> Line {
+    let mut l = Line {
+        buf: [0; 96],
+        len: 0,
+    };
+    let _ = l.write_fmt(args);
+    l
+}
+
+impl Line {
+    fn text(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+/// Copies `a` of the surface to the frame buffer.
+fn present(s: &Surface, fb: &FrameBuffer, a: Area) {
+    for y in a.y0..a.y1 {
+        for (x, &p) in (a.x0..a.x1).zip(s.row(y, a.x0, a.x1)) {
+            // SAFETY: `boot` checked that stride * height pixels fit in the frame buffer, and
+            // the surface has the frame buffer's geometry, so `a` lies inside it.
+            unsafe {
+                (fb.base as *mut u32)
+                    .add(y * fb.stride + x)
+                    .write_volatile(p)
+            }
+        }
+    }
+}
+
+/// Draws and presents the status screen, then logs its geometry and the hash of what it
+/// presented, which a screen dump of the frame buffer reproduces.
+pub fn show(d: Display) {
+    let fb = d.fb;
+    let order = if fb.bgr { "BGR" } else { "RGB" };
+    let pick = match d.pick {
+        Pick::Requested => "requested",
+        Pick::Current => "current",
+        Pick::Largest => "largest",
+    };
+    log!(
+        "modern display: mode {} of {} offered ({} usable), {}",
+        d.mode,
+        d.offered,
+        d.usable,
+        pick
+    );
+    match d.request {
+        Ok(Some((w, h))) if (w, h) != (fb.width, fb.height) => {
+            log!("modern display: Display.TXT {w}x{h} is not offered")
+        }
+        Err(e) => log!("modern display: Display.TXT {e}; ignored"),
+        _ => {}
+    }
+    let mut s = match Surface::new(fb.width, fb.height, fb.stride, fb.bgr, d.back) {
+        Ok(s) => s,
+        Err(e) => return log!("modern display: {e}"),
+    };
+    let scale = kd::ui_scale(fb.width, fb.height);
+    let geometry = line(format_args!(
+        "display {}x{} stride {} {order}, text scale {scale}",
+        fb.width, fb.height, fb.stride
+    ));
+    let lines: [&[u8]; 3] = [
+        geometry.text(),
+        b"text: 8x8 font, printable ASCII; other characters show as ?",
+        b"protected processes are not implemented; nothing runs",
+    ];
+    let st = kd::status_screen(&mut s, scale, b"TempleOS modern profile", &lines);
+    let mut redraw = Redraw::new(0);
+    redraw.damage(st.area);
+    let mut presented = 0;
+    if let Some(a) = redraw.take(0) {
+        present(&s, &fb, a);
+        presented = a.pixels();
+    }
+    log!(
+        "modern display: {}x{} stride {} {order} scale {scale}, {} cells, {} pixels presented, hash {:016x}",
+        fb.width,
+        fb.height,
+        fb.stride,
+        st.cells,
+        presented,
+        s.hash()
+    );
+}

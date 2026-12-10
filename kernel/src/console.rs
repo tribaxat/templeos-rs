@@ -4,9 +4,9 @@
 //! buffer.
 //! Original: `RawPutChar` (`Kernel/Display.HC:1-86`), which draws on VGA mode 12h.
 use crate::boot::FrameBuffer;
-use crate::font::FONT;
 use crate::serial;
 use core::fmt;
+use klib::font::FONT;
 use klib::hc::{
     CTextGlbls, FONT_HEIGHT, GR_HEIGHT, GR_WIDTH, RWF_IN_DOLLAR, RWF_LAST_DOLLAR, RWF_SCROLL,
     RWF_SHOW_DOLLAR, VGAM_GRAPHICS, VGAM_TEXT,

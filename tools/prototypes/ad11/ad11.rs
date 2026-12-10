@@ -8,7 +8,7 @@
 //!   target/ad11/ad11.exe target/ad11
 
 // The kernel's 8x8 font (Kernel/FontStd.HC), shared rather than copied.
-#[path = "../../../kernel/src/font.rs"]
+#[path = "../../../klib/src/font.rs"]
 mod font;
 
 use font::FONT;

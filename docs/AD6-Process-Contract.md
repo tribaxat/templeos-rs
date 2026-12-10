@@ -12,7 +12,7 @@ The kernel boots one of two profiles, named by the file `\Profile.TXT` on the vo
 |---|---|---|
 | missing | compatibility | Boots exactly as before: Adam, the HolyC compiler, `StartOS.HC` or `Test.HC`, and the AD5 runner in a `KERNEL_AD5=qemu` build. Logs `boot profile: compatibility (default)` |
 | `compatibility` | compatibility | The same; logs `boot profile: compatibility (Profile.TXT)` |
-| `modern` | modern | Logs `boot profile: modern` and `modern profile: protected processes are not implemented; nothing runs`, emits the guest event `diagnostic error profile.modern`, and halts |
+| `modern` | modern | Sets its GOP mode before leaving the firmware, logs `boot profile: modern` and `modern profile: protected processes are not implemented; nothing runs`, shows the status screen of [AD11-Display.md](AD11-Display.md), emits the guest event `diagnostic error profile.modern`, and halts |
 | anything else | none | Logs `boot profile refused: Profile.TXT names no known profile (compatibility or modern)`, emits `diagnostic error profile.invalid`, and halts |
 | present but unusable | none | A file over 64 bytes, a directory, or one the firmware fails to open or read: logs `boot profile refused: Profile.TXT is too large`, `is a directory`, `cannot be read` or `does not fit in memory`, emits `diagnostic error profile.invalid`, and halts |
 
