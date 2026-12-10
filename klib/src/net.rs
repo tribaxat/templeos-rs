@@ -1,9 +1,13 @@
-//! Host-only IPv4 protocols for AD13: Ethernet II, ARP, IPv4, ICMP echo, UDP, DHCP client
-//! messages, DNS A queries and one bounded client TCP connection driven by an injected
-//! millisecond clock. Packets are byte slices in and `Vec<u8>` out; no device, timer,
-//! entropy or socket table here. Wire formats: RFC 826, 791, 792, 768, 1071, 2131,
-//! 2132, 1035 and 9293. Scope and limits: `docs/AD13-IP-Stack.md`.
+//! Hardware-free IPv4 network stack for AD13. This file holds the codecs (Ethernet II,
+//! ARP, IPv4, ICMP echo, UDP, DHCP client messages, DNS A queries) and one bounded client
+//! TCP connection; `stack` joins them into the `Stack` object a driver feeds frames to.
+//! Time is a millisecond counter the caller passes in. Packets are byte slices in and
+//! `Vec<u8>` out; no device, timer or entropy source here. Wire formats: RFC 826, 791,
+//! 792, 768, 1071, 2131, 2132, 1035 and 9293. Scope and limits: `docs/AD13-IP-Stack.md`.
 use alloc::vec::Vec;
+
+mod stack;
+pub use stack::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -24,8 +28,10 @@ pub enum Error {
     Reset,
     /// Retransmission gave up.
     Timeout,
-    /// Not valid in the connection's state.
+    /// Not valid in the connection's state, or a request while one is in progress.
     State,
+    /// No DHCP lease (not yet, or it expired), or the lease names no DNS server.
+    NoAddress,
 }
 
 pub type Mac = [u8; 6];
@@ -372,6 +378,15 @@ pub fn dhcp_request(xid: u32, mac: Mac, addr: Ip, server: Ip) -> Vec<u8> {
     dhcp_msg(DHCP_REQUEST, xid, mac, Some((addr, server)))
 }
 
+/// Renews the lease on `addr` (RENEWING state, RFC 2131 4.3.2): `ciaddr` is filled, the
+/// requested-address and server options are absent, and the reply comes unicast.
+pub fn dhcp_renew(xid: u32, mac: Mac, addr: Ip) -> Vec<u8> {
+    let mut p = dhcp_msg(DHCP_REQUEST, xid, mac, None);
+    p[10] = 0;
+    p[12..16].copy_from_slice(&addr);
+    p
+}
+
 /// Parses a server reply to the client `mac` with transaction `xid`. Option overload
 /// (option 52) is not followed.
 pub fn dhcp_parse(p: &[u8], xid: u32, mac: Mac) -> Result<Lease, Error> {
@@ -641,7 +656,9 @@ pub const RTO_INIT: u64 = 1000;
 pub const RTO_MAX: u64 = 16000;
 /// Expiries of the retransmit or persist timer without progress before `Error::Timeout`.
 pub const MAX_RETRIES: u32 = 6;
-/// shortcut: 4 s instead of 2 MSL (RFC 9293 suggests 4 min); raise with a port allocator.
+/// shortcut: 4 s instead of 2 MSL (RFC 9293 suggests 4 min). `Stack` holds one connection,
+/// refuses a new one until this ends and then picks another port; raise it with a
+/// connection table.
 pub const TIME_WAIT: u64 = 4000;
 pub const FIN_WAIT2: u64 = 30000;
 
