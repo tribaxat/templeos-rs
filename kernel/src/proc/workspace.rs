@@ -364,16 +364,22 @@ pub(super) fn refresh_apps() {
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of
-/// `/Modern/Run.TXT` as the application the project's `App.TXT` describes, which must name
-/// that image exactly and a version above the one installed (`E_EXIST` otherwise, so a
+/// `/Modern/Run.TXT`, or with `index` 0 the project's own `App.ELF` (AD14's verified remote
+/// build), as the application the project's `App.TXT` describes, which must name that image
+/// exactly and a version above the one installed (`E_EXIST` otherwise, so a
 /// repeated install changes nothing). The image and the manifest replace the installed ones
 /// in one transaction.
 pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     supervisor()?;
     let p = name_in(ptr, len)?;
-    let index = super::image(index)?;
+    let own;
+    let image: &[u8] = if index == 0 {
+        own = read_file(&[FILES_DIR, &p, b"/App.ELF"].concat(), APP_MAX)?;
+        &own
+    } else {
+        &state().images[super::image(index)?].elf
+    };
     let text = read_file(&[FILES_DIR, &p, b"/", MANIFEST].concat(), app::MANIFEST_MAX)?;
-    let image: &[u8] = &state().images[index].elf;
     let m = app::manifest(&text).and_then(|m| {
         if image.len() > APP_MAX {
             return Err(E_LIMIT);

@@ -73,6 +73,18 @@ Installation is `app_install` and `app_remove`, which only the supervisor may ca
 modern profile selects a boot image or kernel: the NVMe installer (I52) and the boot-profile choice
 (I54) run only in the compatibility profile or on the host.
 
+`app_install(project, len, 0)` (AD14, I80) installs the project's own `App.ELF` instead of a boot
+image, so the supervisor can now install bytes that a process wrote into a project, a confined tool
+of that project included. The kernel does not check where those bytes came from; the supervisor
+does. It installs from a project only right after `rbuild check <project> <key>` (AD14) exits 0:
+`Build.SIG` must sign `Build.MAN` under the service's pinned key, and `App.ELF` and `App.TXT` must
+have the sizes and SHA-256 the signed manifest names, so a project no build has stored anything in,
+or one whose image changed after the build, is refused. A small window remains: a process that can
+write the project between the check's last read and the install's read could swap both files.
+AD8's manifest check then still requires an image that matches `App.TXT` and passes the ELF checks,
+but not the signed one. Closing the window needs the kernel to re-check the signature at install
+time.
+
 ## New calls
 
 Confinement is closed by default. Every call added after I75 that names or reaches a resource

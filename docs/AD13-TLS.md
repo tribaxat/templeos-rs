@@ -30,7 +30,7 @@ Errors are values, never panics, on everything the server sends:
 - `Clock` and `NoEntropy`: below.
 - `Io` from the transport, and `Closed` for a write after both sides closed.
 
-Two helpers expose the provider's primitives to applications without any cryptography of this project: `tls::sha256()` returns a SHA-256 context, and `tls::verify_p256(key, msg, sig)` checks an ASN.1 DER ECDSA P-256 SHA-256 signature under an uncompressed public point. AD14's remote-build adapter uses them for snapshot and artifact digests and for the signed result manifest.
+Three helpers expose the provider's primitives to applications without any cryptography of this project: `tls::random(buf)` fills a buffer from the provider's random source (RDRAND in the guest, `NoEntropy` when it fails), `tls::sha256()` returns a SHA-256 context, and `tls::verify_p256(key, msg, sig)` checks an ASN.1 DER ECDSA P-256 SHA-256 signature under an uncompressed public point. AD14's remote-build adapter uses them for snapshot and artifact digests and for the signed result manifest.
 
 A connection ends with its `Client`; a reconnect is a new `connect` with the same configuration. Without `std`, rustls keeps no session cache, so every guest connection is a full handshake; the host tests, built with `std`, may resume.
 

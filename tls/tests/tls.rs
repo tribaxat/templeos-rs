@@ -501,6 +501,14 @@ fn sign(name: &str, msg: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn random_fills() {
+    let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
+    tls::random(&mut a).unwrap();
+    tls::random(&mut b).unwrap();
+    assert_ne!(a, b);
+}
+
+#[test]
 fn sha256_vectors() {
     let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut h = tls::sha256();
