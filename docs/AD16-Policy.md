@@ -55,8 +55,11 @@ about files outside its workspace and changes nothing.
 ## Space
 
 Confined processes cannot use the last 4 MiB of drive C (decision I77, #269). When a confined
-process closes a file it wrote, the kernel needs a free run of the file's blocks plus `RESERVE`
-(8,192 blocks); otherwise the close is `E_IO` and nothing is written, as for a full drive. The
+process closes a file it wrote, the kernel needs one free run of the file's blocks, its project
+directory's blocks plus one (the directory may move to a longer run) and `RESERVE` (8,192 blocks).
+Otherwise the close is `E_IO` and nothing is written: the same error as a full drive, so a tool
+cannot tell the two apart. RedSea allocates best fit, so after any confined write a run of the
+reserve is still free. The
 supervisor and other unconfined processes write into the reserve as before, so a confined tool
 that fills drive C leaves room for a checkpoint of a full project and an installed image. The
 reserve is shared: it bounds all confined tools together, not each workspace. There is no

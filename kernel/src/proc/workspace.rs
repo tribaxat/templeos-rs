@@ -70,6 +70,25 @@ pub(super) unsafe fn room(cx: &dsk::Ctx, blocks: i64) -> Result<(), dsk::Throw> 
     Ok(())
 }
 
+/// Blocks of the directory `dir` (no final `/`); 0 when it does not exist.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+pub(super) unsafe fn dir_blocks(cx: &dsk::Ctx, dir: &[u8]) -> Result<i64, dsk::Throw> {
+    // SAFETY: the caller's; the entry is live until `dir_tree_del`.
+    unsafe {
+        let e = dsk::files_find(cx, dir, 0)?;
+        // A size from the disk, which HolyC code can write: a negative one counts as none.
+        let n = if e.is_null() {
+            0
+        } else {
+            blocks((*e).size.max(0) as usize)
+        };
+        dsk::dir_tree_del(e);
+        Ok(n)
+    }
+}
+
 /// Blocks of `len` bytes of file.
 pub(super) fn blocks(len: usize) -> i64 {
     len.div_ceil(klib::hc::BLK_SIZE as usize) as i64
