@@ -139,9 +139,9 @@ impl Area {
     }
 }
 
-/// The span `[lo, hi)` of `[pos, pos + len)` inside `[0, limit)`, or `None` when empty.
-fn clip(pos: i64, len: i64, limit: usize) -> Option<(usize, usize)> {
-    let lo = pos.max(0);
+/// The span `[lo, hi)` of `[pos, pos + len)` inside `[min, limit)`, or `None` when empty.
+fn clip(pos: i64, len: i64, min: usize, limit: usize) -> Option<(usize, usize)> {
+    let lo = pos.max(min as i64);
     let hi = pos.saturating_add(len.max(0)).min(limit as i64);
     (lo < hi).then_some((lo as usize, hi as usize))
 }
@@ -179,6 +179,8 @@ pub struct Surface<'a> {
     stride: usize,
     bgr: bool,
     px: &'a mut [u32],
+    /// Drawing writes only inside this area (`set_clip`); the whole surface by default.
+    clip: Area,
 }
 
 impl<'a> Surface<'a> {
@@ -199,7 +201,38 @@ impl<'a> Surface<'a> {
             stride,
             bgr,
             px,
+            clip: Area {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: height,
+            },
         })
+    }
+
+    /// Restricts every later drawing call to `a` within the surface, or with `None` to the
+    /// whole surface again. A compositor redraws a damaged area this way.
+    pub fn set_clip(&mut self, a: Option<Area>) {
+        let a = a.unwrap_or(Area {
+            x0: 0,
+            y0: 0,
+            x1: self.width,
+            y1: self.height,
+        });
+        self.clip = Area {
+            x0: a.x0.min(self.width),
+            y0: a.y0.min(self.height),
+            x1: a.x1.min(self.width),
+            y1: a.y1.min(self.height),
+        };
+    }
+
+    /// The part of the rectangle inside the clip area.
+    fn span(&self, x: i64, y: i64, w: i64, h: i64) -> Option<Area> {
+        let c = self.clip;
+        let (x0, x1) = clip(x, w, c.x0, c.x1)?;
+        let (y0, y1) = clip(y, h, c.y0, c.y1)?;
+        Some(Area { x0, y0, x1, y1 })
     }
 
     pub fn width(&self) -> usize {
@@ -233,13 +266,32 @@ impl<'a> Surface<'a> {
 
     /// Fills the part of the rectangle inside the surface; any position or size is accepted.
     pub fn fill(&mut self, x: i64, y: i64, w: i64, h: i64, rgb: u32) -> Option<Area> {
-        let (x0, x1) = clip(x, w, self.width)?;
-        let (y0, y1) = clip(y, h, self.height)?;
+        let a = self.span(x, y, w, h)?;
         let p = self.pack(rgb);
-        for row in y0..y1 {
-            self.px[row * self.stride + x0..row * self.stride + x1].fill(p);
+        for row in a.y0..a.y1 {
+            self.px[row * self.stride + a.x0..row * self.stride + a.x1].fill(p);
         }
-        Some(Area { x0, y0, x1, y1 })
+        Some(a)
+    }
+
+    /// Draws `src`, `w` pixels a line of `0xRRGGBB`, at `(x, y)` with each pixel `scale` by
+    /// `scale`; the part outside the clip area is skipped. `src` holds whole lines; any
+    /// position is accepted, and a `w` or `scale` of 0 draws nothing.
+    pub fn blit(&mut self, x: i64, y: i64, w: usize, src: &[u32], scale: usize) -> Option<Area> {
+        if w == 0 || scale == 0 {
+            return None;
+        }
+        let h = src.len() / w;
+        let (sw, sh) = (w.saturating_mul(scale), h.saturating_mul(scale));
+        let a = self.span(x, y, sw as i64, sh as i64)?;
+        for row in a.y0..a.y1 {
+            let line = &src[(row as i64 - y) as usize / scale * w..][..w];
+            for col in a.x0..a.x1 {
+                let p = self.pack(line[(col as i64 - x) as usize / scale]);
+                self.px[row * self.stride + col] = p;
+            }
+        }
+        Some(a)
     }
 
     /// Draws UTF-8 `text` at `(x, y)` with the 8x8 font scaled by `scale`. A line feed or
@@ -560,6 +612,64 @@ mod tests {
         assert!(s.draw_text(0, 0, 80, 0, b"A", 1).is_err());
         assert!(s.draw_text(0, 0, 80, MAX_SCALE + 1, b"A", 1).is_err());
         assert!(s.draw_text(0, 0, 0, 1, b"A", 1).is_err());
+    }
+
+    /// A clip area bounds fills and blits; a blit scales each source pixel and clips at
+    /// `i64` extremes; `set_clip(None)` restores the whole surface.
+    #[test]
+    fn clip_and_blit() {
+        let mut px = buf(12, 8);
+        let mut s = Surface::new(10, 8, 12, true, &mut px).unwrap();
+        s.fill(0, 0, 10, 8, 0);
+        s.set_clip(Some(Area {
+            x0: 2,
+            y0: 1,
+            x1: 50,
+            y1: 3,
+        }));
+        let a = s.fill(-1000, -1000, i64::MAX, i64::MAX, 5);
+        assert_eq!(
+            a,
+            Some(Area {
+                x0: 2,
+                y0: 1,
+                x1: 10,
+                y1: 3
+            })
+        );
+        assert_eq!((s.get(1, 1), s.get(2, 1), s.get(2, 3)), (0, 5, 0));
+        s.set_clip(None);
+        // Two by two pixels at scale 3, at 1,1: a 6 by 6 square.
+        let a = s.blit(1, 1, 2, &[1, 2, 3, 4], 3);
+        assert_eq!(
+            a,
+            Some(Area {
+                x0: 1,
+                y0: 1,
+                x1: 7,
+                y1: 7
+            })
+        );
+        assert_eq!(
+            (s.get(3, 3), s.get(4, 3), s.get(3, 4), s.get(6, 6)),
+            (1, 2, 3, 4)
+        );
+        assert_eq!(s.blit(i64::MAX, 0, 2, &[1, 2], 8), None);
+        assert_eq!(s.blit(0, 0, 0, &[1], 1), None);
+        let a = s.blit(-1, -1, 2, &[7, 8, 9, 6], 1);
+        assert_eq!(
+            (a, s.get(0, 0)),
+            (
+                Some(Area {
+                    x0: 0,
+                    y0: 0,
+                    x1: 1,
+                    y1: 1
+                }),
+                6
+            )
+        );
+        assert!(padding_intact(&px, 10, 12));
     }
 
     #[test]
