@@ -84,6 +84,7 @@ The spinner's window stays until the host ends the run; the supervisor waits for
 ## Limitations
 
 - `window_event` never blocks; an application polls and yields. A blocking wait needs a wake-up from the tick.
+- The polled PS/2 keyboard and mouse are claimed for QEMU's i8042 only (D16); no real controller has been tested.
 - PS/2 only: the modern profile attaches no USB keyboard or mouse, and the mouse wheel and extra buttons are not read. A packet with an overflow bit is dropped.
 - The controller is read only at ticks taken in ring 3. It holds one byte, so input that arrives during a long system call (a file write, an install) can be lost; a lost mouse byte costs packets until one starts with bit 3 set again.
 - Text in windows is the application's own pixels; the 8x8 text service of AD11-Display is not a call yet, and titles are `win <id> proc <pid>`.

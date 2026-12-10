@@ -34,15 +34,8 @@ const POINTER: i64 = 6;
 /// Bytes of an event record (`Event::record`).
 pub const EVENT_SIZE: usize = 16;
 
-/// Modifier bits of a key event.
-pub const SHIFT: u32 = 1;
-pub const CTRL: u32 = 2;
-pub const ALT: u32 = 4;
-/// Key codes beyond ASCII.
-pub const K_UP: u32 = 0x100;
-pub const K_DOWN: u32 = 0x101;
-pub const K_LEFT: u32 = 0x102;
-pub const K_RIGHT: u32 = 0x103;
+/// Modifier bits and key codes beyond ASCII of a key event.
+pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT};
 
 const FRAME: u32 = 0x50_5050;
 const IDLE_BAR: u32 = 0x40_4850;

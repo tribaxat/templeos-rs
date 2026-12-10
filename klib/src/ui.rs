@@ -1,0 +1,728 @@
+//! The shared widgets of the modern profile (AD12, docs/AD12-Shell.md): a canvas of `0xRRGGBB`
+//! pixels with the 8x8 font, a button, a scrolling list and a one-line text field with
+//! selection and the clipboard's actions, each with a keyboard focus indicator, and the focus
+//! order between them. The kernel's panel and launcher draw with them; an application includes
+//! this file and `font.rs` with `#[path]` beside `tools/sdk/tos.rs`, so both run the same code.
+//! Nothing here touches hardware or calls the kernel: a widget returns what the user asked for
+//! (an activation, a copy, a paste) and its owner performs it.
+use crate::font::FONT;
+use alloc::vec::Vec;
+
+/// Modifier bits of a key event, as `klib::win` queues them.
+pub const SHIFT: u32 = 1;
+pub const CTRL: u32 = 2;
+pub const ALT: u32 = 4;
+/// Key codes beyond ASCII.
+pub const K_UP: u32 = 0x100;
+pub const K_DOWN: u32 = 0x101;
+pub const K_LEFT: u32 = 0x102;
+pub const K_RIGHT: u32 = 0x103;
+
+pub const BG: u32 = 0x20_2830;
+pub const FG: u32 = 0xF0_F0F0;
+/// Text of a disabled widget.
+pub const DIM: u32 = 0x78_7878;
+/// Background of a list or text field.
+pub const FIELD: u32 = 0x08_0C10;
+/// The selected row or text.
+pub const SEL: u32 = 0x30_60A0;
+/// A selected row of a list without the focus.
+pub const SEL_IDLE: u32 = 0x40_4850;
+/// The focus indicator: a 2-pixel outline in this colour, where an unfocused widget has a
+/// 1-pixel `EDGE` outline, so the two differ in shape as well as colour.
+pub const FOCUS: u32 = 0xF0_C040;
+pub const EDGE: u32 = 0x60_6870;
+/// Height of a list row: the 8x8 font and a pixel above and below.
+pub const ROW: i64 = 10;
+/// Inner margin of a widget: the outline and a pixel.
+const PAD: i64 = 3;
+
+/// The largest magnitude of a rectangle's position or size, so the arithmetic of the widgets
+/// cannot overflow whatever rectangle an owner passes.
+const LIMIT: i64 = 1 << 24;
+
+/// A rectangle with each field cut to `-LIMIT..=LIMIT`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rect {
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+}
+
+impl Rect {
+    pub fn new(x: i64, y: i64, w: i64, h: i64) -> Rect {
+        let c = |v: i64| v.clamp(-LIMIT, LIMIT);
+        Rect {
+            x: c(x),
+            y: c(y),
+            w: c(w),
+            h: c(h),
+        }
+    }
+
+    pub fn contains(&self, x: i64, y: i64) -> bool {
+        let inside = |p: i64, o: i64, n: i64| p >= o && p.saturating_sub(o) < n;
+        inside(x, self.x, self.w) && inside(y, self.y, self.h)
+    }
+
+    /// Characters of the font that fit inside the outline.
+    fn cols(&self) -> usize {
+        ((self.w - 2 * PAD) / 8).max(0) as usize
+    }
+}
+
+/// Rows of `w` pixels; every write is clipped to it, so a widget cannot draw outside its
+/// window's content however its rectangle lies.
+pub struct Canvas<'a> {
+    px: &'a mut [u32],
+    w: usize,
+    h: usize,
+}
+
+impl<'a> Canvas<'a> {
+    /// `None` when `w` is 0 or does not divide the pixels into whole rows.
+    pub fn new(px: &'a mut [u32], w: usize) -> Option<Canvas<'a>> {
+        if w == 0 || !px.len().is_multiple_of(w) {
+            return None;
+        }
+        let h = px.len() / w;
+        Some(Canvas { px, w, h })
+    }
+
+    pub fn get(&self, x: usize, y: usize) -> u32 {
+        self.px[y * self.w + x]
+    }
+
+    /// The columns or rows of `pos..pos + len` inside `0..limit`.
+    fn span(pos: i64, len: i64, limit: usize) -> (usize, usize) {
+        let end = pos.saturating_add(len.max(0));
+        let c = |v: i64| v.clamp(0, limit as i64) as usize;
+        (c(pos), c(end))
+    }
+
+    pub fn fill(&mut self, r: Rect, c: u32) {
+        let (x0, x1) = Self::span(r.x, r.w, self.w);
+        let (y0, y1) = Self::span(r.y, r.h, self.h);
+        if x0 < x1 {
+            for y in y0..y1 {
+                self.px[y * self.w + x0..y * self.w + x1].fill(c);
+            }
+        }
+    }
+
+    /// An outline `t` pixels thick along the inside of `r`.
+    pub fn outline(&mut self, r: Rect, t: i64, c: u32) {
+        let t = t.clamp(0, LIMIT);
+        self.fill(Rect::new(r.x, r.y, r.w, t), c);
+        self.fill(Rect::new(r.x, r.y + r.h - t, r.w, t), c);
+        self.fill(Rect::new(r.x, r.y, t, r.h), c);
+        self.fill(Rect::new(r.x + r.w - t, r.y, t, r.h), c);
+    }
+
+    /// At most `cols` characters of `s` from `(x, y)`, 8 pixels each.
+    pub fn text(&mut self, x: i64, y: i64, s: &[u8], cols: usize, c: u32) {
+        let (x, y) = (x.clamp(-LIMIT, LIMIT), y.clamp(-LIMIT, LIMIT));
+        for (i, &b) in s.iter().take(cols).enumerate() {
+            let g = FONT[b as usize];
+            for row in 0..8i64 {
+                let bits = (g >> (row * 8)) as u8;
+                for col in 0..8i64 {
+                    if bits >> col & 1 != 0 {
+                        self.fill(Rect::new(x + i as i64 * 8 + col, y + row, 1, 1), c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A widget's background and outline: `FOCUS` and 2 pixels with the focus, else `EDGE`
+    /// and 1.
+    pub fn chrome(&mut self, r: Rect, bg: u32, focused: bool) {
+        self.fill(r, bg);
+        if focused {
+            self.outline(r, 2, FOCUS);
+        } else {
+            self.outline(r, 1, EDGE);
+        }
+    }
+}
+
+/// Draws a button: its text from the left, grey when disabled.
+pub fn button(c: &mut Canvas, r: Rect, text: &[u8], focused: bool, enabled: bool) {
+    c.chrome(r, BG, focused);
+    let fg = if enabled { FG } else { DIM };
+    if r.h >= 8 {
+        c.text(r.x + PAD + 1, r.y + (r.h - 8) / 2, text, r.cols(), fg);
+    }
+}
+
+/// Whether `code` activates a focused button: Enter or space.
+pub fn activates(code: u32) -> bool {
+    code == u32::from(b'\n') || code == u32::from(b' ')
+}
+
+/// The widget after `cur` in the focus order (before it with `back`), skipping disabled
+/// ones and wrapping; `cur` when no other is enabled.
+pub fn next_focus(cur: usize, enabled: &[bool], back: bool) -> usize {
+    let n = enabled.len();
+    for i in 1..n {
+        let j = if back {
+            (cur + n - i) % n
+        } else {
+            (cur + i) % n
+        };
+        if enabled[j] {
+            return j;
+        }
+    }
+    cur
+}
+
+/// A list of rows that scrolls to keep its selection in view; it shows `(empty)` with no rows.
+/// Its rectangle holds at least one row: `ROW + 6` pixels high, else rows overlap the outline.
+pub struct List {
+    pub r: Rect,
+    items: Vec<Vec<u8>>,
+    sel: usize,
+    top: usize,
+}
+
+impl List {
+    pub fn new(r: Rect, items: Vec<Vec<u8>>) -> List {
+        List {
+            r,
+            items,
+            sel: 0,
+            top: 0,
+        }
+    }
+
+    pub fn items(&self) -> &[Vec<u8>] {
+        &self.items
+    }
+
+    /// The selected row, `None` when the list is empty.
+    pub fn selected(&self) -> Option<usize> {
+        (self.sel < self.items.len()).then_some(self.sel)
+    }
+
+    /// Replaces the rows; the selection stays at its index, cut to the last row.
+    pub fn set_items(&mut self, items: Vec<Vec<u8>>) {
+        self.items = items;
+        self.select(self.sel);
+    }
+
+    /// Rows visible at once.
+    fn rows(&self) -> usize {
+        ((self.r.h - 2 * PAD) / ROW).max(1) as usize
+    }
+
+    /// Selects row `i`, cut to the last row, and scrolls it into view.
+    pub fn select(&mut self, i: usize) {
+        self.sel = i.min(self.items.len().saturating_sub(1));
+        if self.sel < self.top {
+            self.top = self.sel;
+        } else if self.sel >= self.top + self.rows() {
+            self.top = self.sel + 1 - self.rows();
+        }
+    }
+
+    /// Up and Down move the selection; Enter or space returns the selected row.
+    pub fn key(&mut self, code: u32) -> Option<usize> {
+        match code {
+            K_UP => self.select(self.sel.saturating_sub(1)),
+            K_DOWN => self.select(self.sel + 1),
+            c if activates(c) => return self.selected(),
+            _ => {}
+        }
+        None
+    }
+
+    /// A press at `(x, y)` selects the row under it and returns it.
+    pub fn click(&mut self, x: i64, y: i64) -> Option<usize> {
+        if !self.r.contains(x, y) || y < self.r.y + PAD {
+            return None;
+        }
+        let i = self.top + ((y - self.r.y - PAD) / ROW) as usize;
+        if i >= self.items.len() || i >= self.top + self.rows() {
+            return None;
+        }
+        self.select(i);
+        Some(i)
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        c.chrome(self.r, FIELD, focused);
+        let (x, cols) = (self.r.x + PAD, self.r.cols());
+        if self.items.is_empty() {
+            return c.text(x + 1, self.r.y + PAD + 1, b"(empty)", cols, DIM);
+        }
+        let bar = self.items.len() > self.rows();
+        // With a scroll bar, rows end a character before it.
+        let (cols, w) = if bar {
+            (cols.saturating_sub(1), self.r.w - 2 * PAD - 3)
+        } else {
+            (cols, self.r.w - 2 * PAD)
+        };
+        let end = self.items.len().min(self.top + self.rows());
+        for (n, i) in (self.top..end).enumerate() {
+            let y = self.r.y + PAD + n as i64 * ROW;
+            if i == self.sel {
+                let bg = if focused { SEL } else { SEL_IDLE };
+                c.fill(Rect::new(x, y, w, ROW), bg);
+            }
+            c.text(x + 1, y + 1, &self.items[i], cols, FG);
+        }
+        if bar {
+            // The scroll bar: its thumb's place and length show the visible part.
+            let track = self.r.h - 2 * PAD;
+            let n = self.items.len() as i64;
+            let y = self.r.y + PAD + track * self.top as i64 / n;
+            let h = (track * self.rows() as i64 / n).max(2);
+            c.fill(Rect::new(self.r.x + self.r.w - PAD - 2, y, 2, h), EDGE);
+        }
+    }
+}
+
+/// What a key did to a text field.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Edit {
+    None,
+    Changed,
+    Enter,
+    /// Ctrl+C with a selection: put these bytes on the clipboard.
+    Copy(Vec<u8>),
+    /// Ctrl+X with a selection: put these bytes on the clipboard and, when that succeeded,
+    /// call `delete_selection`; a refused copy then loses nothing.
+    Cut(Vec<u8>),
+    /// Ctrl+V: read the clipboard and `insert` it.
+    Paste,
+}
+
+/// One line of printable ASCII, at most `max` bytes, with a cursor and a selection between the
+/// cursor and its anchor.
+pub struct TextField {
+    pub r: Rect,
+    text: Vec<u8>,
+    max: usize,
+    cur: usize,
+    anchor: usize,
+    /// The first byte shown.
+    scroll: usize,
+    /// While the left button is held: whether its press began inside the field.
+    press: Option<bool>,
+}
+
+impl TextField {
+    pub fn new(r: Rect, max: usize) -> TextField {
+        TextField {
+            r,
+            text: Vec::new(),
+            max,
+            cur: 0,
+            anchor: 0,
+            scroll: 0,
+            press: None,
+        }
+    }
+
+    pub fn text(&self) -> &[u8] {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cur
+    }
+
+    /// The selection as a range of bytes, empty when there is none.
+    pub fn selection(&self) -> core::ops::Range<usize> {
+        self.cur.min(self.anchor)..self.cur.max(self.anchor)
+    }
+
+    pub fn selected(&self) -> &[u8] {
+        &self.text[self.selection()]
+    }
+
+    /// Moves the cursor to `pos`, cut to the text; the anchor follows unless `extend`.
+    fn go(&mut self, pos: usize, extend: bool) {
+        self.cur = pos.min(self.text.len());
+        if !extend {
+            self.anchor = self.cur;
+        }
+        let cols = self.r.cols().max(1);
+        if self.cur < self.scroll {
+            self.scroll = self.cur;
+        } else if self.cur >= self.scroll + cols {
+            self.scroll = self.cur + 1 - cols;
+        }
+    }
+
+    /// Removes the selection; whether there was one.
+    pub fn delete_selection(&mut self) -> bool {
+        let s = self.selection();
+        if s.is_empty() {
+            return false;
+        }
+        self.text.drain(s.clone());
+        self.go(s.start, false);
+        true
+    }
+
+    /// Replaces the selection with the printable bytes of `b`, as many as `max` leaves room
+    /// for; whether the text changed.
+    pub fn insert(&mut self, b: &[u8]) -> bool {
+        let gone = self.delete_selection();
+        let room = self.max.saturating_sub(self.text.len());
+        let add: Vec<u8> = b
+            .iter()
+            .copied()
+            .filter(|c| (0x20..=0x7E).contains(c))
+            .take(room)
+            .collect();
+        let at = self.cur;
+        self.text.splice(at..at, add.iter().copied());
+        self.go(at + add.len(), false);
+        gone || !add.is_empty()
+    }
+
+    /// Printable keys type; Backspace deletes; Left and Right move, and with Shift select;
+    /// Ctrl+A selects all; Ctrl+C, Ctrl+X and Ctrl+V ask for the clipboard; Enter is returned.
+    pub fn key(&mut self, code: u32, mods: u32) -> Edit {
+        let changed = |b: bool| if b { Edit::Changed } else { Edit::None };
+        if mods & (CTRL | ALT) == CTRL {
+            let sel = self.selected().to_vec();
+            return match code | 0x20 {
+                0x61 => {
+                    self.anchor = 0;
+                    self.go(self.text.len(), true);
+                    Edit::None
+                }
+                0x63 if !sel.is_empty() => Edit::Copy(sel),
+                0x78 if !sel.is_empty() => Edit::Cut(sel),
+                0x76 => Edit::Paste,
+                _ => Edit::None,
+            };
+        }
+        if mods & ALT != 0 {
+            return Edit::None;
+        }
+        let shift = mods & SHIFT != 0;
+        match code {
+            0x20..=0x7E => changed(self.insert(&[code as u8])),
+            8 if self.delete_selection() => Edit::Changed,
+            8 if self.cur > 0 => {
+                self.text.remove(self.cur - 1);
+                self.go(self.cur - 1, false);
+                Edit::Changed
+            }
+            K_LEFT => {
+                self.go(self.cur.saturating_sub(1), shift);
+                Edit::None
+            }
+            K_RIGHT => {
+                self.go(self.cur + 1, shift);
+                Edit::None
+            }
+            0x0A => Edit::Enter,
+            _ => Edit::None,
+        }
+    }
+
+    /// Every pointer event of the window, at `(x, y)` with `buttons`: a left press inside the
+    /// field puts the cursor under it, and moving with that press held selects up to the
+    /// pointer. A press that began elsewhere changes nothing until it is released.
+    pub fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        if buttons & 1 == 0 {
+            self.press = None;
+            return;
+        }
+        let first = self.press.is_none();
+        if first {
+            self.press = Some(self.r.contains(x, y));
+        }
+        if self.press == Some(true) {
+            let col = ((x - self.r.x - PAD).max(0) / 8) as usize;
+            self.go(self.scroll + col, !first);
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        c.chrome(self.r, FIELD, focused);
+        if self.r.h < 8 {
+            return;
+        }
+        let cols = self.r.cols();
+        let (x, y) = (self.r.x + PAD, self.r.y + (self.r.h - 8) / 2);
+        // The selection and the cursor span the height inside the focus outline.
+        let band = |cx: i64, w: i64| Rect::new(cx, self.r.y + 2, w, self.r.h - 4);
+        let shown = &self.text[self.scroll.min(self.text.len())..];
+        let s = self.selection();
+        for (i, &b) in shown.iter().take(cols).enumerate() {
+            let at = self.scroll + i;
+            let cx = x + i as i64 * 8;
+            if s.contains(&at) {
+                c.fill(band(cx, 8), SEL);
+            }
+            c.text(cx, y, &[b], 1, FG);
+        }
+        if focused {
+            let cx = x + (self.cur - self.scroll) as i64 * 8;
+            c.fill(band(cx, 1), FOCUS);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn count(c: &Canvas, colour: u32) -> usize {
+        c.px.iter().filter(|&&p| p == colour).count()
+    }
+
+    fn typed(f: &mut TextField, s: &[u8]) {
+        for &b in s {
+            f.key(u32::from(b), 0);
+        }
+    }
+
+    #[test]
+    fn canvas_clips_every_write() {
+        assert!(Canvas::new(&mut [0; 10], 3).is_none());
+        assert!(Canvas::new(&mut [0; 10], 0).is_none());
+        let mut px = vec![0u32; 20 * 10];
+        let mut c = Canvas::new(&mut px, 20).unwrap();
+        c.fill(Rect::new(-5, -5, 10, 10), 1);
+        assert_eq!(count(&c, 1), 25);
+        c.fill(Rect::new(15, 8, i64::MAX, i64::MAX), 2);
+        assert_eq!(count(&c, 2), 10);
+        c.fill(Rect::new(i64::MAX, i64::MIN, 4, 4), 3);
+        c.fill(Rect::new(3, 3, -4, 4), 3);
+        assert_eq!(count(&c, 3), 0);
+        // Text and widgets hanging off every side stay inside.
+        c.text(-4, -4, b"WWWWWW", 6, 4);
+        c.text(16, 6, b"WW", 2, 4);
+        assert!(count(&c, 4) > 0);
+        button(&mut c, Rect::new(-30, 5, 100, 30), b"OK", true, true);
+        assert_eq!(c.px.len(), 200);
+        // Extreme rectangles and positions neither overflow nor draw.
+        let mut px = vec![0u32; 20 * 10];
+        let mut c = Canvas::new(&mut px, 20).unwrap();
+        for r in [
+            Rect::new(i64::MAX - 3, 0, 100, 10),
+            Rect::new(i64::MIN, i64::MIN, i64::MAX, 5),
+        ] {
+            button(&mut c, r, b"OK", true, true);
+            c.outline(r, i64::MAX, 5);
+            List::new(r, vec![b"a".to_vec(); 9]).draw(&mut c, true);
+            let mut f = TextField::new(r, 4);
+            f.insert(b"abcd");
+            f.key(u32::from(b'a'), CTRL);
+            f.draw(&mut c, true);
+        }
+        c.text(i64::MAX, i64::MIN, b"W", 1, 5);
+        assert!(px.iter().all(|&p| p == 0));
+        // A short field or button draws no text over its neighbours.
+        let mut px = vec![0u32; 40 * 20];
+        let mut c = Canvas::new(&mut px, 40).unwrap();
+        button(&mut c, Rect::new(0, 10, 40, 4), b"WW", false, true);
+        let mut f = TextField::new(Rect::new(0, 10, 40, 4), 4);
+        f.insert(b"WW");
+        f.draw(&mut c, true);
+        assert!(px[..40 * 10].iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn ctrl_keys_as_the_window_service_decodes_them() {
+        // Ctrl down, C, Ctrl up, as klib::win's decoder queues them: the letter with CTRL.
+        let mut k = crate::win::Keys::default();
+        assert_eq!(k.scan(0x1D), None);
+        let (code, mods) = k.scan(0x2E).unwrap();
+        let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
+        f.insert(b"ab");
+        f.key(u32::from(b'a'), CTRL);
+        assert_eq!(f.key(code, mods), Edit::Copy(b"ab".to_vec()));
+    }
+
+    #[test]
+    fn text_matches_the_font() {
+        let mut px = vec![0u32; 16 * 8];
+        let mut c = Canvas::new(&mut px, 16).unwrap();
+        c.text(0, 0, b"AB", 1, 7);
+        let g = FONT[b'A' as usize];
+        for y in 0..8 {
+            for x in 0..16 {
+                let lit = x < 8 && (g >> (y * 8 + x)) & 1 != 0;
+                assert_eq!(c.get(x, y) == 7, lit, "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn focus_indicator_differs_in_shape() {
+        let r = Rect::new(2, 2, 40, 14);
+        let mut a = vec![0u32; 48 * 20];
+        let mut b = vec![0u32; 48 * 20];
+        button(&mut Canvas::new(&mut a, 48).unwrap(), r, b"Go", true, true);
+        button(&mut Canvas::new(&mut b, 48).unwrap(), r, b"Go", false, true);
+        // The second ring of pixels is outline only with the focus.
+        let ring = |px: &[u32]| px[3 * 48 + 3];
+        assert_eq!(ring(&a), FOCUS);
+        assert_eq!(ring(&b), BG);
+        assert_eq!(a[2 * 48 + 2], FOCUS);
+        assert_eq!(b[2 * 48 + 2], EDGE);
+        // Disabled text is grey, enabled text is not.
+        let mut d = vec![0u32; 48 * 20];
+        button(
+            &mut Canvas::new(&mut d, 48).unwrap(),
+            r,
+            b"Go",
+            false,
+            false,
+        );
+        assert!(d.contains(&DIM) && !d.contains(&FG));
+        assert!(b.contains(&FG) && !b.contains(&DIM));
+    }
+
+    #[test]
+    fn focus_order_skips_disabled() {
+        let en = [true, false, true, true];
+        assert_eq!(next_focus(0, &en, false), 2);
+        assert_eq!(next_focus(3, &en, false), 0);
+        assert_eq!(next_focus(0, &en, true), 3);
+        assert_eq!(next_focus(2, &en, true), 0);
+        assert_eq!(next_focus(1, &[false, true], false), 1);
+        assert_eq!(next_focus(0, &[], false), 0);
+        assert!(activates(u32::from(b'\n')) && activates(32) && !activates(u32::from(b'a')));
+    }
+
+    #[test]
+    fn list_keys_scroll_and_clicks() {
+        // Room for 3 rows: 36 - 6 = 30.
+        let items: Vec<Vec<u8>> = (0..5u8).map(|i| vec![b'a' + i]).collect();
+        let mut l = List::new(Rect::new(0, 0, 60, 36), items);
+        assert_eq!(l.selected(), Some(0));
+        assert_eq!(l.key(K_UP), None);
+        assert_eq!(l.selected(), Some(0));
+        for _ in 0..3 {
+            l.key(K_DOWN);
+        }
+        assert_eq!((l.selected(), l.top), (Some(3), 1));
+        for _ in 0..9 {
+            l.key(K_DOWN);
+        }
+        assert_eq!((l.selected(), l.top), (Some(4), 2));
+        assert_eq!(l.key(u32::from(b'\n')), Some(4));
+        // The rows shown are 2, 3 and 4: a click on the first shown selects 2.
+        assert_eq!(l.click(10, 4), Some(2));
+        assert_eq!(l.click(10, 1), None);
+        assert_eq!(l.click(70, 4), None);
+        l.key(K_UP);
+        l.key(K_UP);
+        assert_eq!((l.selected(), l.top), (Some(0), 0));
+        // Fewer rows cut the selection; none shows the empty state.
+        l.select(4);
+        l.set_items(vec![b"x".to_vec(), b"y".to_vec()]);
+        assert_eq!(l.selected(), Some(1));
+        l.set_items(Vec::new());
+        assert_eq!((l.selected(), l.key(u32::from(b'\n'))), (None, None));
+        assert_eq!(l.click(10, 4), None);
+        let mut px = vec![0u32; 60 * 36];
+        let mut c = Canvas::new(&mut px, 60).unwrap();
+        l.draw(&mut c, true);
+        assert!(px.contains(&DIM));
+    }
+
+    #[test]
+    fn list_draw_marks_selection_and_scroll() {
+        let items: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'0' + i]).collect();
+        let mut l = List::new(Rect::new(0, 0, 60, 36), items);
+        l.select(1);
+        let mut px = vec![0u32; 60 * 36];
+        l.draw(&mut Canvas::new(&mut px, 60).unwrap(), true);
+        // Row 1 is the selected one, from y 13 on; the thumb is at the right edge.
+        assert_eq!(px[14 * 60 + 4], SEL);
+        assert_eq!(px[4 * 60 + 4], FIELD);
+        assert_eq!(px[4 * 60 + 55], EDGE);
+        l.draw(&mut Canvas::new(&mut px, 60).unwrap(), false);
+        assert_eq!(px[14 * 60 + 4], SEL_IDLE);
+    }
+
+    #[test]
+    fn text_field_editing_and_selection() {
+        let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
+        typed(&mut f, b"hello");
+        assert_eq!((f.text(), f.cursor()), (&b"hello"[..], 5));
+        f.key(K_LEFT, SHIFT);
+        f.key(K_LEFT, SHIFT);
+        assert_eq!(f.selected(), b"lo");
+        assert_eq!(f.key(u32::from(b'c'), CTRL), Edit::Copy(b"lo".to_vec()));
+        assert_eq!(
+            f.key(u32::from(b'X'), CTRL | SHIFT),
+            Edit::Cut(b"lo".to_vec())
+        );
+        assert_eq!(f.text(), b"hello", "a cut deletes only when told");
+        assert!(f.delete_selection());
+        assert_eq!(f.text(), b"hel");
+        // No selection: copy and cut do nothing.
+        assert_eq!(f.key(u32::from(b'c'), CTRL), Edit::None);
+        assert_eq!(f.key(u32::from(b'x'), CTRL), Edit::None);
+        assert_eq!(f.key(u32::from(b'v'), CTRL), Edit::Paste);
+        // Paste replaces the selection, keeps printable bytes and the length bound.
+        f.key(u32::from(b'a'), CTRL);
+        assert_eq!(f.selected(), b"hel");
+        assert!(f.insert(b"ab\x01\ncdefghijk"));
+        assert_eq!((f.text(), f.cursor()), (&b"abcdefgh"[..], 8));
+        assert_eq!(f.key(u32::from(b'z'), 0), Edit::None);
+        assert!(!f.insert(b"z"));
+        // Backspace, moves that collapse the selection, Alt and Enter.
+        assert_eq!(f.key(8, 0), Edit::Changed);
+        assert_eq!(f.text(), b"abcdefg");
+        f.key(K_LEFT, 0);
+        f.key(K_RIGHT, SHIFT);
+        assert_eq!(f.selected(), b"g");
+        f.key(K_LEFT, 0);
+        assert!(f.selection().is_empty());
+        assert_eq!(f.key(u32::from(b'q'), ALT), Edit::None);
+        assert_eq!(f.key(10, 0), Edit::Enter);
+        let mut e = TextField::new(Rect::new(0, 0, 60, 14), 8);
+        assert_eq!(e.key(8, 0), Edit::None);
+        assert_eq!(e.key(K_LEFT, 0), Edit::None);
+    }
+
+    #[test]
+    fn text_field_scrolls_and_pointer_selects() {
+        // 40 wide: 4 columns inside the outline.
+        let mut f = TextField::new(Rect::new(10, 0, 40, 14), 32);
+        typed(&mut f, b"abcdefgh");
+        assert_eq!(f.scroll, 5);
+        f.key(K_LEFT, 0);
+        f.key(K_LEFT, 0);
+        f.key(K_LEFT, 0);
+        f.key(K_LEFT, 0);
+        assert_eq!((f.cursor(), f.scroll), (4, 4));
+        // Press at column 1 (byte 5), drag to column 3 (byte 7).
+        f.pointer(10 + 3 + 9, 5, 1);
+        assert_eq!(f.cursor(), 5);
+        f.pointer(10 + 3 + 25, 5, 1);
+        assert_eq!(f.selected(), b"fg");
+        f.pointer(0, 5, 0);
+        assert_eq!(f.selected(), b"fg", "a release keeps the selection");
+        // A press outside, then a drag across the field, changes nothing.
+        f.pointer(0, 5, 1);
+        f.pointer(10 + 3 + 1, 5, 1);
+        f.pointer(10 + 3 + 17, 5, 1);
+        assert_eq!(f.selected(), b"fg");
+        f.pointer(10 + 3 + 17, 5, 0);
+        f.pointer(10 + 3 + 17, 5, 1);
+        assert_eq!((f.cursor(), f.selected()), (6, &b""[..]));
+        f.key(K_LEFT, SHIFT);
+        let mut px = vec![0u32; 60 * 14];
+        f.draw(&mut Canvas::new(&mut px, 60).unwrap(), true);
+        assert!(px.contains(&SEL) && px.contains(&FOCUS));
+        f.draw(&mut Canvas::new(&mut px, 60).unwrap(), false);
+        assert!(!px.contains(&FOCUS));
+    }
+}
