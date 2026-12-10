@@ -2,7 +2,9 @@
 //! Pure values only. The contract is docs/AD16-Policy-Contract.md; the kernel enforces
 //! `Confine` for modern-profile processes (docs/AD16-Policy.md).
 use crate::app;
-use crate::sys::{E_INVAL, E_RIGHTS, LAUNCH_CHECK, LAUNCH_CONFINE, LAUNCH_READ_ONLY, SPAWN_STDERR};
+use crate::sys::{
+    E_INVAL, E_RIGHTS, LAUNCH_CHECK, LAUNCH_CONFINE, LAUNCH_NET, LAUNCH_READ_ONLY, SPAWN_STDERR,
+};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -257,27 +259,30 @@ impl Output {
 pub struct Confine {
     pub project: Vec<u8>,
     pub write: bool,
+    /// May open TCP connections (`tcp_connect`, AD13); never without `LAUNCH_NET`.
+    pub net: bool,
 }
 
 impl Confine {
     /// The confinement of a child that `app_launch` starts with `flags` and the request's
     /// current directory `cwd`, for a launcher confined to `parent` or not. `LAUNCH_CONFINE`
     /// confines the child to the project `cwd` names, exactly `/<project>`, with
-    /// `LAUNCH_READ_ONLY` without changes. Without it the child gets the launcher's
+    /// `LAUNCH_READ_ONLY` without changes, and keeps the network only with `LAUNCH_NET`.
+    /// Without it the child gets the launcher's
     /// confinement. A child never gets more than its launcher: another project is `E_RIGHTS`,
-    /// and a read-only launcher's children stay read-only. `LAUNCH_CHECK` alone starts nothing
+    /// a read-only launcher's children stay read-only and one without the network stays without. `LAUNCH_CHECK` alone starts nothing
     /// and gets the launcher's confinement. `E_INVAL` for any other bit, `LAUNCH_CHECK` with
-    /// another flag, `LAUNCH_READ_ONLY` without `LAUNCH_CONFINE`, or a `cwd` that names no
+    /// another flag, `LAUNCH_READ_ONLY` or `LAUNCH_NET` without `LAUNCH_CONFINE`, or a `cwd` that names no
     /// project.
     pub fn child(parent: Option<&Confine>, flags: u64, cwd: &[u8]) -> Result<Option<Self>, i64> {
         if flags == LAUNCH_CHECK {
             return Ok(parent.cloned());
         }
-        if flags & !(SPAWN_STDERR | LAUNCH_CONFINE | LAUNCH_READ_ONLY) != 0 {
+        if flags & !(SPAWN_STDERR | LAUNCH_CONFINE | LAUNCH_READ_ONLY | LAUNCH_NET) != 0 {
             return Err(E_INVAL);
         }
         if flags & LAUNCH_CONFINE == 0 {
-            return match flags & LAUNCH_READ_ONLY {
+            return match flags & (LAUNCH_READ_ONLY | LAUNCH_NET) {
                 0 => Ok(parent.cloned()),
                 _ => Err(E_INVAL),
             };
@@ -292,6 +297,7 @@ impl Confine {
         Ok(Some(Confine {
             project: project.to_vec(),
             write: flags & LAUNCH_READ_ONLY == 0 && parent.is_none_or(|c| c.write),
+            net: flags & LAUNCH_NET != 0 && parent.is_none_or(|c| c.net),
         }))
     }
 
@@ -330,6 +336,7 @@ mod tests {
             Some(Confine {
                 project: p.as_bytes().to_vec(),
                 write,
+                net: false,
             })
         };
         let (rw, ro) = (c("ws", true), c("ws", false));
@@ -356,14 +363,38 @@ mod tests {
             (LAUNCH_CONFINE, b"/.."),
             (LAUNCH_CONFINE, b"/C:"),
             (LAUNCH_CONFINE, b"/a b"),
-            (16, b"/ws"),
+            (32, b"/ws"),
+            (LAUNCH_NET, b"/ws"),
+            (LAUNCH_NET | LAUNCH_READ_ONLY, b"/ws"),
             (1 << 63, b"/ws"),
-            (LAUNCH_CONFINE | 16, b"/ws"),
+            (LAUNCH_CONFINE | 32, b"/ws"),
             (LAUNCH_CHECK | LAUNCH_CONFINE, b"/ws"),
             (LAUNCH_CHECK | SPAWN_STDERR, b"/ws"),
         ] {
             assert_eq!(Confine::child(None, flags, cwd), Err(E_INVAL), "{cwd:?}");
         }
+        // The network: only with LAUNCH_NET, and never more than the launcher has.
+        let net = Some(Confine {
+            net: true,
+            ..rw.clone().unwrap()
+        });
+        assert_eq!(
+            Confine::child(None, LAUNCH_CONFINE | LAUNCH_NET, b"/ws"),
+            Ok(net.clone())
+        );
+        assert_eq!(
+            Confine::child(net.as_ref(), LAUNCH_CONFINE | LAUNCH_NET, b"/ws"),
+            Ok(net.clone())
+        );
+        assert_eq!(Confine::child(net.as_ref(), 0, b"/"), Ok(net.clone()));
+        assert_eq!(
+            Confine::child(net.as_ref(), LAUNCH_CONFINE, b"/ws"),
+            Ok(rw.clone())
+        );
+        assert_eq!(
+            Confine::child(rw.as_ref(), LAUNCH_CONFINE | LAUNCH_NET, b"/ws"),
+            Ok(rw.clone())
+        );
         // A confined launcher's children: never more, whatever the request says.
         for p in [&rw, &ro] {
             let p = p.as_ref();
@@ -391,6 +422,7 @@ mod tests {
         let rw = Confine {
             project: b"ws".to_vec(),
             write: true,
+            net: false,
         };
         let ro = Confine {
             write: false,

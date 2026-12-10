@@ -28,6 +28,8 @@ pub const LAUNCH_CHECK: u64 = 2;
 /// directory `/<project>` names, and with the second, read-only.
 pub const LAUNCH_CONFINE: u64 = 4;
 pub const LAUNCH_READ_ONLY: u64 = 8;
+/// With `LAUNCH_CONFINE`: the confined child keeps [`tcp_connect`], if the launcher has it.
+pub const LAUNCH_NET: u64 = 16;
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
 pub const FILE_MAX: usize = 64 << 10;

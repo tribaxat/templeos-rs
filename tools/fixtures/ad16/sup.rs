@@ -122,9 +122,10 @@ fn main() -> u32 {
         (LAUNCH_CONFINE, b"/ws/a.txt"),
         (LAUNCH_CONFINE, b"/.."),
         (LAUNCH_CONFINE, b"/ws/"),
-        (16, b"/ws"),
+        (LAUNCH_NET, b"/ws"),
+        (32, b"/ws"),
         (1 << 63, b"/ws"),
-        (LAUNCH_CONFINE | 16, b"/ws"),
+        (LAUNCH_CONFINE | 32, b"/ws"),
         (LAUNCH_CONFINE | LAUNCH_CHECK, b"/ws"),
         (SPAWN_STDERR | LAUNCH_CHECK, b"/ws"),
     ] {
