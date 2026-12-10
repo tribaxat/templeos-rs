@@ -64,7 +64,8 @@ def modern_boot():
         if len(at) < 1:
             raise AssertionError(f'modern: missing {text!r}; tail={log[-3000:]}')
         marks.append(at[-1] if text == 'net: up ' else at[0])
-    spans = list(zip(marks, marks[1:] + [len(lines)]))
+    # attach..reset, reset..recovery, stop..end; recovery and stop share one scheduler step.
+    spans = [(marks[0], marks[1]), (marks[1], marks[2]), (marks[3], len(lines))]
     counts = [sum(a < i < b for i, _ in spins) for a, b in spans]
     if marks != sorted(marks) or 0 in counts:
         raise AssertionError(f'modern: process did not progress across the reset: marks={marks} counts={counts}')
@@ -86,12 +87,13 @@ def boot(case):
     log = modern_boot() if case == 'modern' else run_kernel.run(timeout=120)
     if case != 'modern' and 'prompt' not in log or 'panic' in log.lower() or 'fault:0x' in log.lower():
         raise AssertionError(f'{case}: no healthy desktop; tail={log[-3000:]}')
+    built = 'ping' if case == 'modern' else case  # the modern boot runs the ping sequence
     for text in needs:
-        if text.format(case) not in log:
-            raise AssertionError(f'{case}: missing {text.format(case)!r}; tail={log[-3000:]}')
+        if text.format(built) not in log:
+            raise AssertionError(f'{case}: missing {text.format(built)!r}; tail={log[-3000:]}')
     if case == 'default' and ('net:' in log or 'netdev user,id=ad13net' not in qemu):
         raise AssertionError('default build touched the NIC, or ran without it')
-    if case not in ('ping', 'default') and 'net: echo seq=2' in log:
+    if case in ('badhead', 'oversize') and 'net: echo seq=2' in log:
         raise AssertionError(f'{case}: the corrupted element was accepted')
     print('ok', case, flush=True)
 
