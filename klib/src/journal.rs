@@ -257,6 +257,11 @@ impl Journal {
         io(Io::Flush).map_err(Error::Io)?;
         io(Io::Write(self.start, &[0; BLK])).map_err(Error::Io)?;
         io(Io::Flush).map_err(Error::Io)?;
+        // A transaction that rewrote the boot block (a format) gave the volume a new id,
+        // which the next mount reads and the next header must carry.
+        if let Some(b) = self.pending.get(&self.home.0) {
+            self.id = le64(b, 40);
+        }
         self.pending.clear();
         Ok(())
     }
@@ -663,6 +668,26 @@ mod tests {
                 assert!(home == old().home() || home == new, "{fail_at}");
             }
         }
+    }
+
+    /// A format rewrites the boot block and its id: once that commit is home, later headers
+    /// carry the new id, so a cut after their commit point still replays at the next mount.
+    #[test]
+    fn format_moves_id() {
+        let mut d = old();
+        let (mut j, _) = open(&mut d).unwrap();
+        let mut boot = [0; BLK];
+        boot[40..48].copy_from_slice(&(ID + 7).to_le_bytes());
+        j.write(HOME.0, &boot, |r| d.io(r)).unwrap();
+        j.commit(|r| d.io(r)).unwrap();
+        j.write(50, &[3; BLK], |r| d.io(r)).unwrap();
+        // Cut after the commit point: journal, flush, header, flush.
+        d.crash_after = d.reqs + 4;
+        assert!(j.commit(|r| d.io(r)).is_err());
+        d.crash_after = usize::MAX;
+        let r = Journal::open(START, DISK - START, HOME, ID + 7, |r| d.io(r));
+        assert_eq!(r.map(|(_, n)| n), Ok(1));
+        assert_eq!(d.durable[50 * BLK], 3);
     }
 
     /// Review M2 of #223: a committed header is bound to the drive's window and volume id,
