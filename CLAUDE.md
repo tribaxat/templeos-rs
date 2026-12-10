@@ -42,11 +42,12 @@ Read the document for the area you are about to touch. Do not load all of them f
 |---|---|---|
 | `TempleOS_v5-03.ISO` | Original image | Never modify |
 | `extracted/TempleOS/` | Original HolyC source, 651 files | Read-only reference. Regenerate with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS` |
-| `Cargo.toml` | Cargo workspace | Members: `holyc`, `hcbindgen`, `klib`, `kernel`. All but `kernel` are default members, so plain `cargo test` and `cargo clippy` skip the kernel |
+| `Cargo.toml` | Cargo workspace | Members: `holyc`, `hcbindgen`, `klib`, `kernel`, `tls`. All but `kernel` are default members, so plain `cargo test` and `cargo clippy` skip the kernel |
 | `holyc/` | HolyC compiler, a `no_std` + `alloc` library crate. Front end: `lex`, `prs`, `exp`, `stmt`, `sym`. Back end: `enc` (encoder), `codegen`, `run` (code heap, slots, thunks, the `Host` interface), `svc` (compiler services HolyC calls). `uasm`: the unassembler | Must build for the host and for `x86_64-unknown-uefi`. `tests/corpus.rs` runs it over `extracted/TempleOS`; `tests/diff.rs` with `tests/host/` (Windows x86-64 only) runs `tests/diff/*.HC` and compares with `*.txt`; `tests/asm.rs` and `tests/uasm.rs` compare the assembler and unassembler with `tests/ref/`, printed by `tools/scripts/probes/AsmRef.HC` and `UAsmRef.HC` |
 | `klib/` | `no_std` + `alloc` kernel library ported from HolyC, everything that needs no hardware, with the generated structs in `src/hc.rs`. `README.md` lists the modules | Used by `holyc` and `kernel`. `src/hc.rs` is generated: never edit it, regenerate it (see "Commands"). Each module's tests recompute `tests/ref/*.txt`, printed on the reference machine by `tools/scripts/probes/*Ref.HC` |
 | `hcbindgen/` | Host binary and library: HolyC class definitions to `#[repr(C, packed)]` Rust structs and constants, with size and offset assertions | `tests/reference.rs` compares its layouts with `tests/ref_layouts.txt`, printed on the reference machine by `tests/ref_layouts.HC` |
 | `kernel/` | The Rust kernel, a `no_std` UEFI application: one module per device class in `kernel/src/`, and what HolyC code calls in `kernel/src/api/`. `README.md` lists the modules | Builds only with `-p kernel --target x86_64-unknown-uefi`. Port and control-register access stays inside the module that owns the device |
+| `tls/`, `.cargo/config.toml` | The TLS client crate of guest applications (D17), and the cargo settings of its `x86_64-unknown-none` build | Never a dependency of `kernel`. Applications still link with plain `rustc` (D15); see `docs/AD13-TLS.md` |
 | `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
 | `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
 | `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original. `guest_events.py` decodes bounded serial evidence; its contract is in `docs/AD2-Guest-Events.md` | |
@@ -64,7 +65,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07. Do not reopen them without the user asking.
 
 1. For the compatibility profile, Rust replaces `Kernel/` and `Compiler/` only. `Adam/`, `Apps/` and `Demo/` stay HolyC; Adam compiles at boot and apps/demos when loaded. The modern profile adds new desktop and tools without requiring a wholesale translation of the originals.
-2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`). Drivers and the compiler are written in-house. Ask before adding any other dependency.
+2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`), and, for guest HTTPS only, the TLS crates of D17. Drivers and the compiler are written in-house. Ask before adding any other dependency.
 3. Floating point uses SSE2. Bit-exact results against the original x87 code are not required.
 4. The compatibility display stays 640x480 in 16 colours, scaled onto GOP. The modern profile plans a separate high-resolution, full-colour display and text system.
 5. The first release target is phase 4: the original desktop running in QEMU under UEFI.
@@ -80,7 +81,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 15. Undefined behaviour in the original HolyC is made defined by a minimal patch in `patches/` that reproduces 5.03's observed result (I44).
 16. Every driver of phase 7 and every experimental runner admits only QEMU's model, in a build that sets its `KERNEL_<NAME>=qemu` variable. Any other build or device is refused.
 
-The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 to D16 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document:
+The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 to D17 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document:
 
 | Area | Decisions | Document |
 |---|---|---|
@@ -104,6 +105,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12) | I68, I72, I73 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
 | Networking (AD13) | I60, I74 | `docs/AD13-IP-Stack.md`, `docs/AD13-Net-Device.md` |
 | Tool authority and workspaces (AD16) | I75 | `docs/AD16-Policy.md` |
+| TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 
 The compatibility profile retains the TempleOS charter's ring 0 execution, one identity-mapped address space, cooperative scheduling and no networking. The modern profile explicitly revises those constraints through the new roadmap. Keep implementations small in both profiles. Existing kernel behavior and HolyC-boundary rules remain in force until the relevant changes are implemented and tested.

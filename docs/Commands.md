@@ -38,6 +38,14 @@ py -I tools/scripts/test_kernel_ref_host.py
 # Suite and multicore result parsers (skips, core-count warning, MPAdd sums, required demos); no VM.
 py -I tools/scripts/test_suite_host.py
 cargo fmt && cargo clippy --all-targets
+# AD13 TLS client (docs/AD13-TLS.md): host tests against a rustls server over an in-memory pipe, with pinned
+# clocks; the test PKI in tls/tests/certs/ is regenerated with openssl 3.4 or later by gen.py.
+cargo test -p tls
+py -I tls/tests/certs/gen.py
+# Guest build of the tls crate (portable crypto backends and RDRAND by .cargo/config.toml). An application links
+# it with rustc --extern tls=target/x86_64-unknown-none/release/libtls.rlib plus one -L dependency=<dir> per
+# target/x86_64-unknown-none/release/build/*/*/out and target/release/build/*/*/out directory.
+cargo build -p tls --release --target x86_64-unknown-none
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
