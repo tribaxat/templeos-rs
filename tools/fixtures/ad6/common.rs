@@ -68,6 +68,20 @@ pub fn wait(h: u64) -> i64 {
     sc(7, h, 0, 0)
 }
 
+pub fn yield_now() -> i64 {
+    sc(3, 0, 0, 0)
+}
+
+pub fn cancel(h: u64) -> i64 {
+    sc(8, h, 0, 0)
+}
+
+/// The time stamp counter; the test converts it with the kernel's logged frequency.
+pub fn tsc() -> u64 {
+    // SAFETY: `rdtsc` reads a counter; CR4.TSD is clear, so ring 3 may.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
 pub fn spawn(index: u64, out: &mut [u64; 3]) -> i64 {
     sc(9, index, out.as_mut_ptr() as u64, 0)
 }
@@ -82,6 +96,110 @@ pub fn write_hex(prefix: &[u8], v: u64) {
         buf[n + i] = if d < 10 { b'0' + d } else { b'a' + d - 10 };
     }
     write(&buf[..n + 16]);
+}
+
+/// The images of `/Modern/Run.TXT` a supervisor spawns, and the culprit's end-of-results mark.
+pub const PEER: u64 = 1;
+pub const CULPRIT: u64 = 2;
+pub const END: u64 = 99;
+
+/// The supervisor's view of the peer P.
+pub struct Peer {
+    pub to: u64,
+    pub from: u64,
+    pub hash: u64,
+    pub n: u64,
+}
+
+impl Peer {
+    /// A numbered challenge; true when P answers it with its sentinel unchanged.
+    pub fn alive(&mut self) -> bool {
+        self.n += 1;
+        let mut m = [0u64; 4];
+        send(self.to, &[1, self.n, 0, 0]) == 0
+            && recv(self.from, &mut m) == 32
+            && m[0] == self.n + 1
+            && m[1] == self.hash
+    }
+}
+
+/// A fresh culprit given `cmd`: its process handle, send and receive handles.
+pub fn culprit(cmd: [u64; 4]) -> Option<[u64; 3]> {
+    let mut h = [0u64; 3];
+    (spawn(CULPRIT, &mut h) == 0 && send(h[1], &cmd) == 0).then_some(h)
+}
+
+pub fn close3(h: [u64; 3]) {
+    for x in h {
+        close(x);
+    }
+}
+
+/// Runs `cmd` in a culprit that must exit 0, and collects its results.
+pub fn results(cmd: [u64; 4], out: &mut [i64; 24]) -> usize {
+    let Some(h) = culprit(cmd) else { return 0 };
+    let mut n = 0;
+    let mut m = [0u64; 4];
+    while recv(h[2], &mut m) == 32 && m[0] != END && n < out.len() {
+        out[n] = m[1] as i64;
+        n += 1;
+    }
+    let code = wait(h[0]);
+    close3(h);
+    if code != 0 {
+        write_hex(b"culprit record ", code as u64);
+        return 0;
+    }
+    n
+}
+
+pub fn same(name: &[u8], got: &[i64], want: &[i64]) -> bool {
+    let ok = got == want;
+    if !ok {
+        write(name);
+        for &v in got {
+            write_hex(b"  got ", v as u64);
+        }
+    }
+    ok
+}
+
+/// Writes `test <name> pass|fail`, which the kernel turns into an AD2 test event.
+pub fn verdict(name: &[u8], ok: bool) {
+    let mut buf = [0u8; 32];
+    let mut n = 0;
+    for part in [
+        b"test " as &[u8],
+        name,
+        if ok { b" pass" } else { b" fail" },
+    ] {
+        buf[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    }
+    write(&buf[..n]);
+}
+
+/// Spawns the peer and reads its sentinel's address and hash; None after a bad start block.
+pub fn start_peer(block: &StartBlock) -> Option<([u64; 3], u64, Peer)> {
+    let header = block.version == 1 && block.size >= 48 && block.syscall_version == 1;
+    let mut ph = [0u64; 3];
+    let mut m = [0u64; 4];
+    if !header || spawn(PEER, &mut ph) != 0 || recv(ph[2], &mut m) != 32 {
+        return None;
+    }
+    let p = Peer {
+        to: ph[1],
+        from: ph[2],
+        hash: m[1],
+        n: 0,
+    };
+    Some((ph, m[0], p))
+}
+
+/// Ends the peer and reports whether it exited 0.
+pub fn end_peer(ph: [u64; 3], p: &Peer) {
+    send(p.to, &[0, 0, 0, 0]);
+    verdict(b"peer", wait(ph[0]) == 0);
 }
 
 #[panic_handler]

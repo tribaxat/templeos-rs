@@ -1,8 +1,11 @@
 //! AD6 culprit C: waits for one command from the supervisor, carries it out and ends. A command
 //! is [op, a, b, 0]: 0 exits with status a; 1 reads (b = 0), writes (1) or executes (2) address
 //! a; 2, 3 and 4 run the system-call, buffer and handle cases of S3, S4 and S5 and send every
-//! result as [index, value] followed by [END]; 5 raises fault a of S6. A closed command channel
-//! ends it with status 0.
+//! result as [index, value] followed by [END]; 5 raises fault a of S6. For #39: 6 blocks in a
+//! second receive and exits with the error it returns, negated; 7 runs the channel cases of S9;
+//! 8 sends numbered messages until one fails and exits with the count plus the negated error
+//! shifted left 16; 9 sends [1] and spins with no system call. A closed command channel ends it
+//! with status 0.
 #![no_std]
 #![no_main]
 
@@ -11,7 +14,6 @@ mod common;
 use common::*;
 use core::arch::asm;
 
-pub const END: u64 = 99;
 /// A user address nothing maps.
 const UNMAPPED: u64 = 0x0000_0090_0000_0000;
 
@@ -138,6 +140,61 @@ fn handles(o: &mut Out, peers: u64) {
     o.put(last);
 }
 
+/// One byte more than a message may hold.
+static BIG: [u8; 4097] = [0x42; 4097];
+
+/// S9 on channels of C's own: the size bound, order and content of 16 queued messages, a short
+/// receive buffer, closing either end with messages queued, and the 16-channel bound.
+fn limits(o: &mut Out) {
+    let (mut a, mut b, mut m) = ([0u64; 2], [0u64; 2], [0u64; 4]);
+    o.put(channel(&mut a));
+    o.put(sc(5, a[0], BIG.as_ptr() as u64, 4097));
+    o.put(sc(5, a[0], BIG.as_ptr() as u64, 4096));
+    let mut big = [0u8; 4096];
+    o.put(sc(6, a[1], big.as_mut_ptr() as u64, 4096));
+    let mut ok = big == BIG[..4096];
+    for i in 0..16u64 {
+        ok &= send(a[0], &[i, i * 3, !i, 7]) == 0;
+    }
+    for i in 0..16u64 {
+        ok &= recv(a[1], &mut m) == 32 && m == [i, i * 3, !i, 7];
+    }
+    o.put(ok as i64);
+    send(a[0], &[1, 2, 3, 4]);
+    let mut short = [0u64; 2];
+    o.put(sc(6, a[1], short.as_mut_ptr() as u64, 16));
+    o.put(recv(a[1], &mut m));
+    o.put((m == [1, 2, 3, 4]) as i64);
+    for i in 0..3 {
+        send(a[0], &[i; 4]);
+    }
+    close(a[1]);
+    o.put(send(a[0], &[9; 4]));
+    close(a[0]);
+    o.put(channel(&mut b));
+    let mut ok = true;
+    for i in 0..3 {
+        ok &= send(b[0], &[i; 4]) == 0;
+    }
+    close(b[0]);
+    for i in 0..3 {
+        ok &= recv(b[1], &mut m) == 32 && m == [i; 4];
+    }
+    o.put(ok as i64);
+    o.put(recv(b[1], &mut m));
+    close(b[1]);
+    let mut made = 0;
+    let last = loop {
+        let r = channel(&mut a);
+        if r != 0 {
+            break r;
+        }
+        made += 1;
+    };
+    o.put(made);
+    o.put(last);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(block: &StartBlock) -> ! {
     let (to, from) = (block.handles[0], block.handles[1]);
@@ -152,7 +209,30 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         2 => numbers(&mut o),
         3 => buffers(&mut o),
         4 => handles(&mut o, m[1]),
-        _ => fault(m[1]),
+        5 => fault(m[1]),
+        6 => {
+            let r = recv(from, &mut m);
+            exit(if r < 0 { -r as u64 } else { 0x100 })
+        }
+        7 => limits(&mut o),
+        8 => {
+            let mut n = 0;
+            let r = loop {
+                let r = send(to, &[n, 0, 0, 0]);
+                if r != 0 {
+                    break r;
+                }
+                n += 1;
+            };
+            exit(n | (-r as u64) << 16)
+        }
+        9 => {
+            send(to, &[1, 0, 0, 0]);
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+        _ => {}
     }
     send(to, &[END, 0, 0, 0]);
     exit(0)

@@ -82,6 +82,10 @@ py -I tools/scripts/test_display.py
 # boots the modern profile once under "-accel whpx -cpu host" and checks the supervisor's S2 to S6 and S13 test events,
 # equal start and end counts, and no halt (about 30 seconds). Exit 2 means not run: the CPU lacks SMEP, SMAP, NX or syscall.
 py -I tools/scripts/test_ad6_memory.py
+# AD6 preemption and cancellation (#39): the same build with tools/fixtures/ad6/sched.rs as the supervisor, one modern
+# boot under "-accel whpx -cpu host"; checks the S7 to S10 test events, T_peer and T_clean under 50 ms, equal counts at
+# the start and the end and after S10's first and last cycle, and no halt (about 30 seconds). Exit 2 means not run.
+py -I tools/scripts/test_ad6_sched.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

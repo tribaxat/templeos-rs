@@ -1,0 +1,101 @@
+"""AD6 preemption, cancellation and channel limits, issue #39: scenarios S7 to S10 of
+docs/AD6-Process-Contract.md, in one modern-profile boot of the debug kernel under QEMU.
+
+Usage: py -I tools/scripts/test_ad6_sched.py
+
+1. Builds the debug kernel (dev-guest-events) and the fixtures of tools/fixtures/ad6 as
+   test_ad6_memory.py does, with sched.rs as the supervisor.
+2. Boots the modern profile with TOS_QEMU_ARGS, default "-accel whpx -cpu host".
+3. The oracle is the serial log: the supervisor's AD2 test events S7, S8, S9, S10 and peer all
+   pass; the kernel's counts at the start and the end match with no handle, channel or queued
+   byte left, and its counts after S10's first and last cycle match; every process ended; no
+   "halted" line. The bounds of the contract: the largest challenge round trip of S7, converted
+   with the kernel's logged time stamp counter frequency, is under T_peer (50 ms); every
+   cancellation released its process within T_clean (50 ms); the target is off the CPU at the
+   request on one core, so T_stop is 0.
+A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
+Needs TOS_TREE or extracted/TempleOS, rustc with the x86_64-unknown-none target.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import run_kernel  # noqa: E402
+import test_ad6_memory as mem  # noqa: E402
+
+IMAGES = [('Sched.ELF', 'sched.rs'), ('Peer.ELF', 'peer.rs'), ('Culprit.ELF', 'culprit.rs')]
+TESTS = ['S7', 'S8', 'S9', 'S10', 'peer']
+T_PEER_MS = 50
+T_CLEAN_US = 50_000
+
+
+def judge(log):
+    """(failures, not_run, measurements)."""
+    lines = log.splitlines()
+    if 'refused: CPU lacks' in log:
+        return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused'), []
+    events = {}
+    for l in lines:
+        if l.startswith('@TOS-EVENT\t1\ttest\t'):
+            _, _, _, name, verdict = l.split('\t')
+            events[name] = verdict
+    bad = [f'test {t}: {events.get(t, "missing")}' for t in TESTS if events.get(t) != 'pass']
+    counts = {m.group(1): m.group(2) for m in
+              (re.match(r'modern counts (\S+): (.*)', l) for l in lines) if m}
+    if 'start' not in counts or counts.get('start') != counts.get('end'):
+        bad.append(f'counts differ at the start and the end: {counts}')
+    elif not counts['end'].endswith('handles 0 channels 0 queued 0'):
+        bad.append(f'counts at the end: {counts["end"]}')
+    if 'S10.1' not in counts or counts.get('S10.1') != counts.get('S10.100'):
+        bad.append(f'counts differ after S10 cycles 1 and 100: {counts}')
+    if 'modern: every process has ended' not in lines:
+        bad.append('missing: modern: every process has ended')
+    if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
+        bad.append('the kernel halted or dumped a fault')
+    got = []
+    hz = re.search(r'time stamp counter: (\d+) Hz', log)
+    peer = re.search(r'S7 peer max tsc ([0-9a-f]{16})', log)
+    if not hz or not peer:
+        bad.append('missing: the time stamp counter frequency or S7 round trip')
+    else:
+        ms = int(peer.group(1), 16) * 1000 / int(hz.group(1))
+        got.append(f'T_peer max {ms:.2f} ms (bound {T_PEER_MS})')
+        if ms >= T_PEER_MS:
+            bad.append(f'T_peer {ms:.2f} ms')
+    clean = [int(u) for u in re.findall(r'cancel: not running at the request, released in (\d+) us', log)]
+    if not clean:
+        bad.append('missing: no cancellation was logged')
+    else:
+        got.append(f'T_stop 0 ms; T_clean max {max(clean)} us over {len(clean)} cancellations '
+                   f'(bound {T_CLEAN_US})')
+        if max(clean) >= T_CLEAN_US:
+            bad.append(f'T_clean {max(clean)} us')
+    return bad, None, got
+
+
+def main():
+    os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx -cpu host')
+    mem.build_kernel()
+    mem.build_fixtures({}, IMAGES)
+    log = run_kernel.run(300, keys=None, image=mem.image(IMAGES), boot_profile=b'modern',
+                         ready=('modern', 1))
+    bad, not_run, got = judge(log)
+    if not_run:
+        print('not run:', not_run)
+        return 2
+    for l in log.splitlines():
+        if (l.startswith(('modern counts', 'modern CPU:')) or 'S8 ' in l or 'S7 ' in l
+                or l.startswith('@TOS-EVENT\t1\ttest\t')):
+            print(' ', l.replace('\t', ' '))
+    for g in got:
+        print(' ', g)
+    for b in bad:
+        print('FAIL', b)
+    print('test_ad6_sched:', 'FAIL' if bad else 'ok')
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -10,10 +10,6 @@
 mod common;
 use common::*;
 
-const PEER: u64 = 1;
-const CULPRIT: u64 = 2;
-const END: u64 = 99;
-
 const fn hex(s: Option<&str>) -> u64 {
     let Some(s) = s else { return 0 };
     let b = s.as_bytes();
@@ -29,80 +25,6 @@ const fn hex(s: Option<&str>) -> u64 {
         i += 1;
     }
     v
-}
-
-struct Peer {
-    to: u64,
-    from: u64,
-    hash: u64,
-    n: u64,
-}
-
-impl Peer {
-    /// A numbered challenge; true when P answers it with its sentinel unchanged.
-    fn alive(&mut self) -> bool {
-        self.n += 1;
-        let mut m = [0u64; 4];
-        send(self.to, &[1, self.n, 0, 0]) == 0
-            && recv(self.from, &mut m) == 32
-            && m[0] == self.n + 1
-            && m[1] == self.hash
-    }
-}
-
-/// A fresh culprit given `cmd`: its process handle, send and receive handles.
-fn culprit(cmd: [u64; 4]) -> Option<[u64; 3]> {
-    let mut h = [0u64; 3];
-    (spawn(CULPRIT, &mut h) == 0 && send(h[1], &cmd) == 0).then_some(h)
-}
-
-fn close3(h: [u64; 3]) {
-    for x in h {
-        close(x);
-    }
-}
-
-/// Runs `cmd` in a culprit that must exit 0, and collects its results.
-fn results(cmd: [u64; 4], out: &mut [i64; 24]) -> usize {
-    let Some(h) = culprit(cmd) else { return 0 };
-    let mut n = 0;
-    let mut m = [0u64; 4];
-    while recv(h[2], &mut m) == 32 && m[0] != END && n < out.len() {
-        out[n] = m[1] as i64;
-        n += 1;
-    }
-    let code = wait(h[0]);
-    close3(h);
-    if code != 0 {
-        write_hex(b"culprit record ", code as u64);
-        return 0;
-    }
-    n
-}
-
-fn same(name: &[u8], got: &[i64], want: &[i64]) -> bool {
-    let ok = got == want;
-    if !ok {
-        write(name);
-        for &v in got {
-            write_hex(b"  got ", v as u64);
-        }
-    }
-    ok
-}
-
-fn verdict(name: &[u8], ok: bool) {
-    let mut buf = [0u8; 32];
-    let mut n = 0;
-    for part in [
-        b"test " as &[u8],
-        name,
-        if ok { b" pass" } else { b" fail" },
-    ] {
-        buf[n..n + part.len()].copy_from_slice(part);
-        n += part.len();
-    }
-    write(&buf[..n]);
 }
 
 /// S2: C reads, writes and executes P's sentinel, kernel code and data, the frame buffer and
@@ -137,7 +59,16 @@ fn s2(p: &mut Peer, sentinel: u64) -> bool {
 /// S6: one fault per fresh culprit, each with its vector; then a culprit that exits.
 fn s6(p: &mut Peer) -> bool {
     let mut ok = true;
-    for (kind, vector) in [(0, 6), (1, 0), (2, 13), (3, 13), (4, 13), (5, 14), (6, 14), (7, 1)] {
+    for (kind, vector) in [
+        (0, 6),
+        (1, 0),
+        (2, 13),
+        (3, 13),
+        (4, 13),
+        (5, 14),
+        (6, 14),
+        (7, 1),
+    ] {
         let Some(h) = culprit([5, kind, 0, 0]) else {
             return false;
         };
@@ -224,20 +155,11 @@ fn s13(p: &mut Peer) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(block: &StartBlock) -> ! {
-    let header = block.version == 1 && block.size >= 48 && block.syscall_version == 1;
-    let mut ph = [0u64; 3];
-    let mut m = [0u64; 4];
-    if !header || spawn(PEER, &mut ph) != 0 || recv(ph[2], &mut m) != 32 {
+    let Some((ph, sentinel, mut p)) = start_peer(block) else {
         write(b"supervisor: no peer");
         exit(1);
-    }
-    let sentinel = m[0];
-    let mut p = Peer {
-        to: ph[1],
-        from: ph[2],
-        hash: m[1],
-        n: 0,
     };
+    let mut m = [0u64; 4];
 
     let ok = s2(&mut p, sentinel);
     verdict(b"S2", ok);
@@ -285,8 +207,6 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     verdict(b"S6", s6(&mut p));
     verdict(b"S13", s13(&mut p));
 
-    send(p.to, &[0, 0, 0, 0]);
-    let peer_end = wait(ph[0]);
-    verdict(b"peer", peer_end == 0);
+    end_peer(ph, &p);
     exit(0)
 }
