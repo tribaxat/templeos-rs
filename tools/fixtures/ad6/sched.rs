@@ -160,6 +160,10 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     verdict(b"S8", s8(&mut p));
     verdict(b"S9", s9(&mut p));
     verdict(b"S10", s10(&mut p));
+    // The kernel sends itself vector 0x40, which lands while this process runs in ring 3; it
+    // must be counted and leave this process running.
+    write(b"stray");
+    verdict(b"stray", p.alive());
     end_peer(ph, &p);
     exit(0)
 }

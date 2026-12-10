@@ -99,7 +99,8 @@ def judge(log, code, data, fb):
             _, _, _, name, verdict = l.split('\t')
             events[name] = verdict
     bad = [f'test {t}: {events.get(t, "missing")}' for t in TESTS if events.get(t) != 'pass']
-    counts = {m.group(1): m.group(2) for m in
+    # The heap holds the image list and grown tables between the start and the end.
+    counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
               (re.match(r'modern counts (start|end): (.*)', l) for l in lines) if m}
     if 'start' not in counts or counts.get('start') != counts.get('end'):
         bad.append(f'counts differ: {counts}')

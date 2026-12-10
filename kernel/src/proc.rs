@@ -176,10 +176,13 @@ fn images() -> Vec<Vec<u8>> {
 }
 
 /// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked and no ISA
-/// interrupt routed. The tick is taken only in ring 3, where interrupts are on.
+/// interrupt routed, and the other local interrupt sources masked. The tick is taken only in
+/// ring 3, where interrupts are on; this runs before `ring3::init` loads the IDT that handles
+/// it, which is safe only because IF stays clear until the first entry to ring 3.
 fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     let tables = crate::acpi::read(boot.acpi_rsdp, top)?;
     crate::apic::init(&tables.madt, top, &[])?;
+    crate::apic::mask_lvts();
     crate::timer::init(tables.hpet?, top)
 }
 
@@ -236,8 +239,9 @@ fn log_counts(when: &str) {
     let handles: usize = k.procs.iter().flatten().map(|p| p.handles.held()).sum();
     let (chans, queued) = k.chans.counts();
     log!(
-        "modern counts {when}: free frames {} handles {handles} channels {chans} queued {queued}",
-        vm::free_frames()
+        "modern counts {when}: free frames {} heap {} handles {handles} channels {chans} queued {queued}",
+        vm::free_frames(),
+        crate::mem::heap_used()
     );
 }
 
@@ -378,6 +382,10 @@ fn finish() -> ! {
     log!(
         "modern: syscall entry traps dropped {}",
         ring3::ENTRY_TRAPS.load(core::sync::atomic::Ordering::Relaxed)
+    );
+    log!(
+        "modern: stray interrupts {}",
+        ring3::STRAYS.load(core::sync::atomic::Ordering::Relaxed)
     );
     if blocked {
         log!("modern: every process left is blocked");
@@ -583,6 +591,9 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
         match text.split(' ').collect::<Vec<_>>().as_slice() {
             ["test", name, verdict @ ("pass" | "fail")] => serial::event("test", &[name, verdict]),
             ["counts", name] => log_counts(name),
+            // A self-IPI at vector 0x40, which arrives in ring 3 after this call returns: the
+            // test that a stray vector ends no process.
+            ["stray"] => crate::apic::ipi(0, 0x4_4040),
             _ => {}
         }
     }

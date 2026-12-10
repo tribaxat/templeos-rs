@@ -101,8 +101,8 @@ pub struct SysFrame {
 
 // `syscall`: switch to the process's kernel stack through the per-CPU area, save every user
 // register and the FPU state, call the handler, and return by `sysret` when the saved `rip` is
-// in the lower canonical half, otherwise by `iretq`. Exceptions 0 to 31 and the timer, vector
-// 32: one stub each, as `fault_stubs` in `cpu.rs`, with `swapgs` on entry from and return to
+// in the lower canonical half, otherwise by `iretq`. Exceptions 0 to 31, the timer at vector 32
+// and every other vector up to 254: one stub each, as `fault_stubs` in `cpu.rs`, with `swapgs` on entry from and return to
 // ring 3; an interrupt gate has cleared IF, TF and NT, and the common path clears AC and DF and
 // saves the user's FPU state before Rust runs. The spurious vector returns at once and touches
 // nothing. `ring3_copy` is the one place the kernel touches user memory, between `stac` and
@@ -162,7 +162,7 @@ ring3_fpu_reset:
 .altmacro
 .macro ring3_stub n
     .balign 16
-    .if ((0x60227D00 >> \n) & 1) == 0
+    .if (\n > 31) || (((0x60227D00 >> \n) & 1) == 0)
     push 0
     .endif
     push \n
@@ -172,7 +172,7 @@ ring3_fpu_reset:
 .global ring3_stubs
 ring3_stubs:
 .set ring3_vector, 0
-.rept 33
+.rept 255
     ring3_stub %ring3_vector
     .set ring3_vector, ring3_vector + 1
 .endr
@@ -280,6 +280,8 @@ unsafe extern "sysv64" {
 
 /// Single-step traps dropped at the `syscall` entry, before its stack switch.
 pub static ENTRY_TRAPS: AtomicU64 = AtomicU64::new(0);
+/// Interrupts at vectors 33 to 254, which nothing in this profile routes.
+pub static STRAYS: AtomicU64 = AtomicU64::new(0);
 
 /// An exception or a timer tick. A tick is acknowledged and, in ring 3, counted against the
 /// process's slice (`proc::tick`). An exception taken in ring 3 ends that process
@@ -297,6 +299,13 @@ extern "sysv64" fn fault(r: &mut Regs) {
         if r.cs & 3 == 3 {
             crate::proc::tick();
         }
+        return;
+    }
+    if r.vector > TIMER {
+        // Nothing should send another vector; one that comes is counted and acknowledged (an
+        // EOI with nothing in service does nothing), never blamed on the interrupted process.
+        STRAYS.fetch_add(1, Ordering::Relaxed);
+        crate::apic::eoi();
         return;
     }
     let entry = &raw const ring3_syscall as u64..&raw const ring3_syscall_stacked as u64;
@@ -418,9 +427,8 @@ pub fn init() {
         let spurious = &raw const ring3_spurious as u64;
         for (v, e) in (*idt).iter_mut().enumerate() {
             let h = match v {
-                0..=32 => stubs + 16 * v as u64,
                 SPURIOUS => spurious,
-                _ => continue, // not present: nothing routes another vector here
+                _ => stubs + 16 * v as u64,
             };
             // #DB, NMI, #DF and #MC can arrive with no usable stack (a #DB at the `syscall`
             // entry is still on the user's `rsp`); every one but that #DB halts, so they share.

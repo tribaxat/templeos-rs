@@ -83,7 +83,7 @@ py -I tools/scripts/test_display.py
 # equal start and end counts, and no halt (about 30 seconds). Exit 2 means not run: the CPU lacks SMEP, SMAP, NX or syscall.
 py -I tools/scripts/test_ad6_memory.py
 # AD6 preemption and cancellation (#39): the same build with tools/fixtures/ad6/sched.rs as the supervisor, one modern
-# boot under "-accel whpx -cpu host"; checks the S7 to S10 test events, T_peer and T_clean under 50 ms, equal counts at
+# boot under "-accel whpx -cpu host"; checks the S7 to S10 and stray-interrupt test events, T_peer and T_clean under 50 ms, equal counts at
 # the start and the end and after S10's first and last cycle, and no halt (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad6_sched.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).

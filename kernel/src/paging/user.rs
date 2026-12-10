@@ -146,6 +146,8 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
                     }
                     *e = pt | P | W;
                 } else {
+                    // No PCD or PWT: the local APIC and HPET pages rely on the firmware's MTRRs
+                    // for uncached accesses; the compatibility tables set PCD and PWT on MMIO.
                     *e = a | P | W | PS | NX;
                 }
             }

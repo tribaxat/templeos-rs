@@ -26,7 +26,7 @@ import run_kernel  # noqa: E402
 import test_ad6_memory as mem  # noqa: E402
 
 IMAGES = [('Sched.ELF', 'sched.rs'), ('Peer.ELF', 'peer.rs'), ('Culprit.ELF', 'culprit.rs')]
-TESTS = ['S7', 'S8', 'S9', 'S10', 'peer']
+TESTS = ['S7', 'S8', 'S9', 'S10', 'stray', 'peer']
 T_PEER_MS = 50
 T_CLEAN_US = 50_000
 
@@ -44,6 +44,11 @@ def judge(log):
     bad = [f'test {t}: {events.get(t, "missing")}' for t in TESTS if events.get(t) != 'pass']
     counts = {m.group(1): m.group(2) for m in
               (re.match(r'modern counts (\S+): (.*)', l) for l in lines) if m}
+    # The heap may differ between the start and the end (tables grown once), never between S10's
+    # first and last cycle.
+    for k in ('start', 'end'):
+        if k in counts:
+            counts[k] = re.sub(r' heap \d+', '', counts[k])
     if 'start' not in counts or counts.get('start') != counts.get('end'):
         bad.append(f'counts differ at the start and the end: {counts}')
     elif not counts['end'].endswith('handles 0 channels 0 queued 0'):
@@ -52,6 +57,8 @@ def judge(log):
         bad.append(f'counts differ after S10 cycles 1 and 100: {counts}')
     if 'modern: every process has ended' not in lines:
         bad.append('missing: modern: every process has ended')
+    if 'modern: stray interrupts 1' not in lines:
+        bad.append('the stray self-IPI was not counted exactly once')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         bad.append('the kernel halted or dumped a fault')
     got = []
