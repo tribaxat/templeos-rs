@@ -584,8 +584,8 @@ pub fn Struct2Date(ds: *mut CDateStruct) -> i64 {
 }
 
 pub fn Now() -> i64 {
-    let (reg, is_bcd) = crate::timer::cmos_time();
-    klib::date::now(reg, is_bcd, lto())
+    let (reg, reg_b) = crate::timer::cmos_time();
+    klib::date::now(reg, reg_b & 4 == 0, lto())
 }
 
 pub fn YearStartDate(year: i64) -> i64 {

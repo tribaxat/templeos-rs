@@ -1,0 +1,69 @@
+# AD13: TLS client, wall clock and entropy
+
+This document describes the TLS client of the modern profile (#55): what it trusts, which guarantees it gives on time and entropy, how a guest application builds with it, and how it is tested. The dependency decision is D17 and the design decision is I76, both in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The network stack under it is [AD13-IP-Stack.md](AD13-IP-Stack.md); the device is [AD13-Net-Device.md](AD13-Net-Device.md).
+
+## Status
+
+Part 1 is implemented: the `tls` crate over an abstract byte transport, its host tests, the `clock_time` call and the entropy source. Part 2, an HTTPS request from a guest application through the virtio-net driver (`kernel/src/net.rs`, I74) to a host test server reachable through QEMU user networking, waits for applications to reach the network (#53's second part). Until then, no guest application makes a TLS connection, and the guest's RDRAND path and call 34 have run only in the kernel gates' builds, not in a connection.
+
+## Components (D17)
+
+The `tls` workspace crate (`tls/`) links three approved crates into guest applications; the kernel never links them.
+
+- `rustls` 0.23.48, `no_std` with `alloc` (default features off): the TLS 1.2 and 1.3 client and the webpki certificate verifier (`rustls-webpki` 0.103.17).
+- `rustls-rustcrypto` 0.1.0-pre.0 with `alloc`, `tls12` and `zeroize`: the pure-Rust RustCrypto provider. Key exchange X25519, P-256 and P-384; AES-GCM and ChaCha20-Poly1305; ECDSA, Ed25519 and RSA signature verification.
+- `webpki-roots` 1.0.12: Mozilla's root store, through `tls::mozilla_roots()`.
+
+The guest build compiles 68 crates besides `tls`; the host build adds five build-time procedural-macro crates (`curve25519-dalek-derive`, `proc-macro2`, `quote`, `syn`, `unicode-ident`) for the SIMD backend that the guest does not use. `cargo tree -p tls --target x86_64-unknown-none -e normal,build --format "{p} {l}"` prints the list with licenses. The licenses are MIT or Apache-2.0, ISC (`rustls-webpki`, `untrusted`), BSD-3-Clause (the dalek crates and `subtle`) and CDLA-Permissive-2.0 (`webpki-roots`). `Cargo.lock` also records crates of features nobody enables, such as `ring`, `serde` and `windows-sys`; none of them is compiled.
+
+No cryptography is written in this project. If the pure-Rust provider proves inadequate, D17 allows `ring` instead, after the coordinator is told, because `ring` may need a C cross-toolchain.
+
+## The client
+
+`tls::config(roots, clock)` returns a client configuration; `tls::Client::connect(config, host, transport)` completes a handshake over any `tls::Transport` (`send` all bytes, `recv` at least one byte or 0 at the end of the stream). `write` sends application data in records of at most 16 KiB, `read` returns what arrived, `None` after the server's `close_notify`, and `close` sends `close_notify` and returns the transport. The client uses rustls' unbuffered connection, the API rustls offers without `std`; its buffers hold two of the largest records a server may send.
+
+Errors are values, never panics, on everything the server sends:
+
+- `Tls(rustls::Error)`: a failed handshake or record, certificate errors included (`InvalidCertificate` with `UnknownIssuer`, `Expired`, `NotValidForName` and the others of rustls).
+- `Truncated`: the stream ended before the server's `close_notify`, during the handshake, inside a record, or after a whole record. A caller must treat data read before it as possibly incomplete.
+- `Name`: the host is neither a DNS name nor an IP address.
+- `Clock` and `NoEntropy`: below.
+- `Io` from the transport, and `Closed` for a write after both sides closed.
+
+A connection ends with its `Client`; a reconnect is a new `connect` with the same configuration. Without `std`, rustls keeps no session cache, so every guest connection is a full handshake; the host tests, built with `std`, may resume.
+
+## Certificate validation
+
+rustls' webpki verifier checks the chain to one of the given roots, every certificate's validity at the clock's time, the server's name (DNS names against the subject alternative names, IP addresses against IP entries), the server-authentication purpose and the signatures with the provider's algorithms. Applications pass `tls::mozilla_roots()`; tests pass their own root.
+
+Limits: there is no revocation check (no CRL, no OCSP stapling requirement) and no certificate pinning. A root removed from Mozilla's store after webpki-roots 1.0.12 stays trusted until the crate is updated.
+
+## Time
+
+Guarantee: a configuration exists only if the clock reads a valid time at or after `tls::FLOOR`, 2026-12-01T00:00:00Z, and every certificate check reads the clock again and fails (`FailedToGetCurrentTime`) when that no longer holds. So a reset or unset clock never makes an expired certificate valid; at worst a clock that reads too early accepts a certificate that expired between `FLOOR` and the true time.
+
+Source: call 34 `clock_time()` returns the CMOS real-time clock as Unix seconds, read by `timer::cmos_time` under the date semaphore and converted by `klib::date::unix_time`. It returns `E_IO` (-10) for a clock in 12-hour mode and for a reading that is no date: a BCD digit above 9, a field out of range or a day past its month's end, never clamped as the compatibility `Now` clamps. The SDK's `tos::clock_time()` returns `Option<u64>` and is the function `tls::config` takes.
+
+Limits: the RTC is read as UTC with the years 2000 to 2255, as QEMU's default `-rtc base=utc` sets it. The RTC is as trustworthy as the host that sets it: nothing authenticates it, there is no NTP, no leap second, and no monotonic guarantee between two calls. A host clock that is wrong after `FLOOR` makes validation wrong by the same amount.
+
+## Entropy
+
+Guarantee: `tls::config` draws 32 bytes from the provider's random source and refuses with `NoEntropy` when it fails, before any connection exists. The provider's random source and its key-exchange key generation both use the `getrandom` crate.
+
+Source: in the guest build, `.cargo/config.toml` sets `getrandom_backend="rdrand"`. That backend checks CPUID leaf 1 ECX bit 30 for RDRAND, rejects AMD parts known to return a constant, runs a self-test of eight reads that fails when more than two repeat the previous value (an AMD failure returns all ones), retries each read up to ten times as Intel's guide recommends, and returns an error otherwise; it never falls back to a weaker source. RDRAND reads the CPU's DRNG, an AES-CTR DRBG of NIST SP 800-90A reseeded from the hardware entropy source that RDSEED reads, so RDSEED adds nothing for this use and is not read. RDRAND and CPUID work in ring 3, so no call is needed. QEMU provides RDRAND with `-cpu max` under TCG and passes the host's through under WHPX; a CPU model without it leaves the guest without TLS.
+
+Limits: if RDRAND fails after the configuration check, during a handshake, the provider's key exchange panics, which ends the application; it never continues with weak keys. The HPET-seeded debug generator of #53's fixture is never used for TLS. On the host, the tests use the operating system's generator through the same crate.
+
+## Building a guest application with it
+
+The guest build of the crate uses cargo, while applications are still linked with plain `rustc` (D15):
+
+```sh
+cargo build -p tls --release --target x86_64-unknown-none
+```
+
+`.cargo/config.toml` gives that target the code model and relocation model of D15 and the `--cfg` flags that select the RustCrypto crates' portable backends, because `x86_64-unknown-none` has no SSE and their SIMD backends do not compile there. `x86_64-unknown-uefi` has no SSE either, so it gets the same `--cfg` flags, only so that `cargo build --target x86_64-unknown-uefi` of the default members still builds `tls`; the kernel never links it. An application then passes `--extern tls=target/x86_64-unknown-none/release/libtls.rlib` and one `-L dependency=<dir>` for each `target/x86_64-unknown-none/release/build/*/*/out` directory and each `target/release/build/*/*/out` directory (cargo's per-package build layout; the second set holds the procedural macros), in addition to the usual flags of `docs/Commands.md`. A minimal application that builds a configuration links as a 1.2 MB static PIE.
+
+## Tests
+
+`cargo test -p tls` runs the client against a rustls server in the same process over an in-memory pipe, with the test PKI in `tls/tests/certs/` (all ECDSA P-256, regenerated by `py -I tls/tests/certs/gen.py`). Every clock is pinned, so the outcome does not depend on the date. The cases: a valid chain under two names, with TLS 1.3 and TLS 1.2 and a 40,000-byte write; a wrong host name; an expired certificate, and a valid one at a clock past its end; an untrusted issuer, Mozilla's roots and a wrong root; a clock before `FLOOR` and a failing clock; a clock that works for the configuration and fails or reads before `FLOOR` by the certificate check (`FailedToGetCurrentTime`); a failing random source; an invalid host name; a handshake cut after 0, 3, 5, 60 and 200 bytes; a record cut in its header, in its body and after a whole record without `close_notify`; a flipped content type (`InvalidContentType`) and a flipped ciphertext byte (`DecryptError`); `close_notify` and three reconnects, and a reconnect after a cut handshake. `klib`'s `date::tests::unix` checks the clock conversion, its leap years and its refusals.
