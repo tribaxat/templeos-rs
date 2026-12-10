@@ -96,6 +96,9 @@ pub struct Lexer {
     frames: Vec<Frame>,
     /// Files whose text has been read to the end, in order.
     pub done: Vec<String>,
+    /// The last file read to its end. 5.03 never pops a compile's own file (Lex.HC:218), so
+    /// an error past its end still names it.
+    ended: Option<Frame>,
     /// Last character returned, and whether `getc` returns it again (`CCF_USE_LAST_U16`).
     last: u8,
     use_last: bool,
@@ -160,6 +163,7 @@ impl Lexer {
         let mut l = Lexer {
             frames: Vec::new(),
             done: Vec::new(),
+            ended: None,
             last: 0,
             use_last: false,
             last_was_dot: false,
@@ -204,18 +208,18 @@ impl Lexer {
 
     /// The innermost file and line, for messages.
     pub fn pos(&self) -> (&str, usize) {
-        self.frames
-            .iter()
-            .rev()
-            .find(|f| !f.name.is_empty())
-            .or(self.frames.first())
-            .map_or(("", 0), |f| (&f.name, f.line))
+        self.file().map_or(("", 0), |f| (&f.name, f.line))
+    }
+
+    /// The innermost file, else the last one read to its end, else the outermost input.
+    fn file(&self) -> Option<&Frame> {
+        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
+        f.or(self.ended.as_ref()).or(self.frames.first())
     }
 
     /// The text of the innermost file, as `pos` names it.
     fn file_text(&self) -> &[u8] {
-        let f = self.frames.iter().rev().find(|f| !f.name.is_empty());
-        f.or(self.frames.first()).map_or(&[][..], |f| &f.text[..])
+        self.file().map_or(&[][..], |f| &f.text[..])
     }
 
     /// Byte offset of 1-based `line` in the innermost file, for `line_text`; the end past it.
@@ -304,7 +308,8 @@ impl Lexer {
                         return 0;
                     }
                     if let Some(f) = self.frames.pop().filter(|f| !f.name.is_empty()) {
-                        self.done.push(f.name);
+                        self.done.push(f.name.clone());
+                        self.ended = Some(f);
                     }
                     if let Some(c) = self
                         .frames

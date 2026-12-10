@@ -245,16 +245,18 @@ pub fn prs() -> Option<Prs<'static>> {
 }
 
 /// `ExePutS` (`Compiler/CMain.HC:621`): compiles and runs `text` in the running task, one
-/// statement at a time. `name` is the file name errors show. Code that throws leaves
-/// through the caller's try. With `just_load` (`CCF_JUST_LOAD`) nothing is called and
-/// the value is 1 (`ExeCmdLine`, `KTask.HC:359`).
+/// statement at a time. `name`, made absolute as `CmpCtrlNew` does (`Lex.HC:48`), is the
+/// file name errors show. Code that throws leaves through the caller's try. With
+/// `just_load` (`CCF_JUST_LOAD`) nothing is called and the value is 1 (`ExeCmdLine`,
+/// `KTask.HC:359`).
 pub fn exe(name: &str, text: &[u8], just_load: bool) -> Result<i64, Error> {
     op(|| {
         let Some(mut p) = prs() else {
             return Ok(0);
         };
         p.just_load = just_load;
-        p.text(name, text)?;
+        let name = p.abs_name(name);
+        p.text(&name, text)?;
         Ok(if just_load { 1 } else { p.res })
     })
 }

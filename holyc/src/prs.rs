@@ -290,8 +290,11 @@ impl<'a> Prs<'a> {
             Tok::Ident(s) | Tok::Str(s) => String::from_utf8_lossy(s).into_owned(),
             Tok::I64(i) => format!("INT:{i:X}"),
             Tok::Char(c) => format!("U8:{c:X}"),
-            // shortcut: Rust's `{:e}`, not `Print`'s `%e`; upgrade if a float token's error text matters.
-            Tok::F64(f) => format!("FLOAT:{f:e}"),
+            Tok::F64(f) => {
+                // SAFETY: `%e` reads no string argument.
+                let e = unsafe { klib::str_print_join(b"%e", &[f.to_bits() as i64], &|_| None, 0) };
+                format!("FLOAT:{}", String::from_utf8_lossy(&e.unwrap_or_default()))
+            }
             Tok::Op(10) => String::from("<NEW_LINE>"),
             Tok::Op(c) => match u8::try_from(*c) {
                 Ok(b)
@@ -917,6 +920,34 @@ pub(crate) mod tests {
         p.push_file("/T.HC".to_string(), b"#include \"Nope\"")
             .unwrap();
         assert_eq!(p.advance().unwrap_err().msg, "File not found /Nope.HC.Z");
+    }
+
+    /// Error text as 5.03 prints it for `ExePutS("1 <float>;")` and `ExePutS("1+")`
+    /// (reference machine, 2026-12-10): `LexPutToken`'s `%e` (CExcept.HC:1), and the
+    /// file's name past its end.
+    #[test]
+    fn error_text() {
+        let mut p = prs(&[]);
+        let src = "2.5 3.0 0.0 0.0025 1e10 1e100 1e-300 123456789.0 9.999999999 0.1";
+        p.push_file("/T.HC".to_string(), src.as_bytes()).unwrap();
+        for want in [
+            "2.50000000e0",
+            "3.00000000e0",
+            "0.00000000e0",
+            "2.5000000e-3",
+            "1.0000000e10",
+            "1.000000e100",
+            "1.00000e-300",
+            "1.23456789e8",
+            "1.00000000e1",
+            "1.0000000e-1",
+        ] {
+            p.advance().unwrap();
+            let want = format!("\"FLOAT:{want}\" ");
+            assert_eq!(p.token_text(), want);
+        }
+        let e = prs(&[]).text("/T.HC", b"1+").unwrap_err();
+        assert_eq!((&e.file[..], e.line, &e.tok[..]), ("/T.HC", 1, "\"T:0\" "));
     }
 
     #[test]
