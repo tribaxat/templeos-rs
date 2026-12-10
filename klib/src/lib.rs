@@ -39,6 +39,7 @@ pub mod profile;
 pub mod qsort;
 pub mod que;
 pub mod scan;
+pub mod shell;
 pub mod str;
 pub mod sys;
 pub mod uaccess;
