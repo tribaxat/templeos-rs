@@ -210,10 +210,13 @@ fn modern_display(
         bytes.div_ceil(PAGE as usize),
     )
     .map_err(|_| "no memory for the display's back buffer")?;
-    // SAFETY: the pages were just allocated for this, are page aligned, writable and never freed.
-    // Nothing reuses them because the modern profile halts before `mem::init`; a modern
-    // runtime (#38) must reserve them before it hands out LOADER_DATA memory.
-    let back = unsafe { core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4) };
+    // SAFETY: the pages were just allocated for this, are page aligned, writable and never freed;
+    // they are zeroed before the slice is made, so every `u32` is initialised. Nothing reuses
+    // them: the modern profile's heap and frame pool take only CONVENTIONAL memory.
+    let back = unsafe {
+        mem.as_ptr().write_bytes(0, bytes);
+        core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4)
+    };
     Ok(Display {
         fb,
         back,

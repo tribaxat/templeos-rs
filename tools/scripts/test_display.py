@@ -62,7 +62,7 @@ def main():
     os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx')
     out = os.path.join(run_kernel.ROOT, 'target', 'display')
     os.makedirs(out, exist_ok=True)
-    failed, current_fb = 0, None
+    failed, current_fb, current_geometry = 0, None, None
     for name, request, want, pick, extra in CASES:
         shot = os.path.join(out, name + '.ppm')
         if os.path.exists(shot):
@@ -78,6 +78,10 @@ def main():
             w, h, scale, digest = int(m[1]), int(m[2]), int(m[5]), int(m[8], 16)
             if want and (w, h, scale) != want:
                 problems.append(f'chose {w}x{h} scale {scale}, wanted {want}')
+            if name == 'current':
+                current_geometry = (w, h, scale)
+            elif not want and (w, h, scale) != current_geometry:   # a refused request keeps the current mode
+                problems.append(f'chose {w}x{h} scale {scale}, unlike the current case {current_geometry}')
             if int(m[7]) != w * h:
                 problems.append(f'presented {m[7]} pixels of {w * h}')
             try:

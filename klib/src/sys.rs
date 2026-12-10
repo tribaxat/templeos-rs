@@ -30,6 +30,10 @@ pub const RESTORE: u64 = 18;
 pub const APP_INSTALL: u64 = 19;
 pub const APP_SPAWN: u64 = 20;
 pub const APP_REMOVE: u64 = 21;
+/// The window service of AD11 (#49, docs/AD11-Windows.md), appended to version 1.
+pub const WINDOW_CREATE: u64 = 25;
+pub const WINDOW_DRAW: u64 = 26;
+pub const WINDOW_EVENT: u64 = 27;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;

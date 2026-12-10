@@ -1,0 +1,100 @@
+//! AD11 windows supervisor (#49), image 0 of `test_ad11_windows.py`'s `/Modern/Run.TXT`: 1 and
+//! 2 are the window application `win_app.rs` as `a` and `b`, 3 the culprit `win_bad.rs`, 4 the
+//! application as `spin`. It starts a and b, then the culprit with b's window handle, and checks
+//! its refusals and that it ends with a page fault, with the kernel's counts logged before and
+//! after it; then it starts the spinner and reports `ready windows`, at which the host types and
+//! moves the mouse. When a and b have reported their input and ended it logs the screen's hash
+//! and waits for the spinner, which never ends; the host ends the run. Verdicts:
+//! - `windows.malformed`: the culprit's results are `MALFORMED` and its record is -114;
+//! - `windows.input`: a's and b's reports are `REPORT_A` and `REPORT_B`, and both exit 0.
+#![no_std]
+#![no_main]
+
+#[path = "../../sdk/tos.rs"]
+mod tos;
+use tos::*;
+
+/// The culprit's results, in its order.
+const MALFORMED: [i64; 26] = [
+    E_LIMIT, E_INVAL, E_INVAL, E_INVAL, 1, E_LIMIT, 0, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL,
+    E_FAULT, E_FAULT, E_FAULT, E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, E_FAULT, E_FAULT,
+    E_BADHANDLE, 0, E_BADHANDLE, E_BADHANDLE, 1, 3,
+];
+/// What the host's input leaves with a and b (docs/AD11-Windows.md, "Scenario").
+const REPORT_A: &[u8] = b"a keys yq focus +-+-+ press none size 168x100";
+const REPORT_B: &[u8] = b"b keys zq focus +-+-+ press 57,93 size 200x120";
+
+fn verdict(name: &[u8], ok: bool) {
+    let mut buf = [0u8; 48];
+    let mut n = 0;
+    for part in [b"test " as &[u8], name, if ok { b" pass" } else { b" fail" }] {
+        buf[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    }
+    debug(&buf[..n]);
+}
+
+/// Starts image `index`; its handles (process, send, receive) and the handle value it reports
+/// with `ready <handle>`, or `None` if it does not start or report.
+fn start(index: u64) -> Option<([u64; 4], [u8; 32], usize)> {
+    let mut h = [0u64; 4];
+    if spawn(index, 0, &mut h) != 0 {
+        return None;
+    }
+    let mut m = [0u8; CHUNK];
+    let n = recv(h[2], &mut m);
+    if n < 6 || &m[..6] != b"ready " {
+        return None;
+    }
+    let mut v = [0u8; 32];
+    let len = (n as usize - 6).min(32);
+    v[..len].copy_from_slice(&m[6..6 + len]);
+    Some((h, v, len))
+}
+
+/// Waits for an application's report and its exit status 0.
+fn report(h: &[u64; 4], want: &[u8]) -> bool {
+    let mut m = [0u8; CHUNK];
+    let n = recv(h[2], &mut m);
+    let ok = n >= 0 && &m[..n as usize] == want;
+    if !ok && n > 0 {
+        debug(&m[..(n as usize).min(200)]);
+    }
+    ok && wait(h[0]) == 0
+}
+
+fn main() -> u32 {
+    let (Some((a, _, _)), Some((b, bh, bn))) = (start(1), start(2)) else {
+        verdict(b"windows.start", false);
+        return 1;
+    };
+    debug(b"counts before");
+    let mut c = [0u64; 4];
+    let mut ok = spawn(3, 0, &mut c) == 0 && send(c[1], &bh[..bn]) == 0;
+    let mut m = [0u8; CHUNK];
+    let n = recv(c[2], &mut m);
+    ok &= n == 8 * MALFORMED.len() as i64;
+    for (i, want) in MALFORMED.iter().enumerate() {
+        let got = m[8 * i..8 * i + 8].try_into().map_or(0, i64::from_le_bytes);
+        if ok && got != *want {
+            debug(&[b'#', b'0' + (i / 10) as u8, b'0' + (i % 10) as u8]);
+            ok = false;
+        }
+    }
+    ok &= wait(c[0]) == -114;
+    for h in &c[..3] {
+        close(*h);
+    }
+    debug(b"counts after");
+    verdict(b"windows.malformed", ok);
+    let Some((spin, _, _)) = start(4) else {
+        verdict(b"windows.spin", false);
+        return 1;
+    };
+    debug(b"ready windows");
+    let ok = report(&b, REPORT_B) & report(&a, REPORT_A);
+    verdict(b"windows.input", ok);
+    debug(b"screen");
+    wait(spin[0]); // never returns: the spinner spins until the host ends the run
+    0
+}

@@ -21,6 +21,7 @@ use klib::handle::{self, Entry, Kind, Table};
 use klib::sys::*;
 use klib::{app, dsk, elf, uaccess};
 
+mod window;
 mod workspace;
 
 /// Processes, ended ones included until their record is freed.
@@ -230,7 +231,10 @@ fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     let tables = crate::acpi::read(boot.acpi_rsdp, top)?;
     crate::apic::init(&tables.madt, top, &[])?;
     crate::apic::mask_lvts();
-    crate::timer::init(tables.hpet?, top)
+    crate::timer::init(tables.hpet?, top)?;
+    // The window service polls the i8042 (AD11); its set-up times out with the HPET.
+    window::init(!tables.fadt.is_some_and(|f| !f.i8042));
+    Ok(())
 }
 
 /// The modern profile from the boot (I54): checks the CPU, switches to its own page tables,
@@ -519,6 +523,7 @@ fn block(w: Wait) {
 /// A timer tick taken in ring 3 (`ring3::fault`), on the process's kernel stack: a process
 /// whose slice is used up goes to the end of the round, and the tick returns when it runs again.
 pub fn tick() {
+    window::tick();
     let k = state();
     k.slice = k.slice.saturating_sub(1);
     if k.slice == 0 {
@@ -541,6 +546,7 @@ fn release(k: &mut Kernel, e: Entry) {
         }
         // A file not closed by its owner: what was written is discarded, the disk unchanged.
         Kind::File => k.files[e.obj as usize] = None,
+        Kind::Window => window::close(e.obj),
     }
 }
 
@@ -642,6 +648,9 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         APP_INSTALL => workspace::app_install(a[0], a[1], a[2]),
         APP_SPAWN => workspace::app_spawn(a[0], a[1], a[2], a[3]),
         APP_REMOVE => workspace::app_remove(a[0], a[1]),
+        WINDOW_CREATE => window::create(a[0], a[1], a[2]),
+        WINDOW_DRAW => window::draw(a[0], a[1], a[2], a[3]),
+        WINDOW_EVENT => window::event(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
     f.rax = r.unwrap_or_else(|e| e) as u64;
@@ -702,7 +711,13 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     if supervisor {
         match text.split(' ').collect::<Vec<_>>().as_slice() {
             ["test", name, verdict @ ("pass" | "fail")] => serial::event("test", &[name, verdict]),
-            ["counts", name] => log_counts(name),
+            ["counts", name] => {
+                log_counts(name);
+                window::log_counts(name);
+            }
+            // AD11: a readiness the host waits for before it types, and the screen's hash.
+            ["ready", stage] => serial::event("ready", &[stage]),
+            ["screen"] => window::screen(),
             // A self-IPI at vector 0x40, which arrives in ring 3 after this call returns: the
             // test that a stray vector ends no process.
             ["stray"] => crate::apic::ipi(0, 0x4_4040),

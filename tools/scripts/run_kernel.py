@@ -319,12 +319,24 @@ def replay_inputs(replay, abs_dir, manifest):
     return old
 
 
+def key_tokens(keys):
+    """The characters of `keys`, except that byte 0x02 and the text up to the next line feed make one."""
+    i = 0
+    while i < len(keys):
+        j = keys.find('\n', i) if keys[i] == '\x02' else i
+        if j < 0:
+            raise SystemExit(f'keys: monitor command {keys[i + 1:]!r} has no line feed')
+        yield keys[i:j] if j > i else keys[i]
+        i = j + 1
+
+
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None, boot_display=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
-    terminal's prompt, and byte 0x01 waits two seconds.
+    terminal's prompt, byte 0x01 waits two seconds, and byte 0x02 starts a QEMU monitor command that
+    runs to the next line feed, such as "sendkey alt-tab" or "mouse_move 10 -5".
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
@@ -420,7 +432,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             if shots and os.path.exists(log):
                 seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
             if typed and os.path.exists(log) and ready_for_keys(read_log(log), ready):
-                for key in typed:
+                for key in key_tokens(typed):
                     if key == '\x01':
                         time.sleep(2)
                         continue
@@ -429,7 +441,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                         raise SystemExit(f'keys: QEMU ended or the deadline passed before {key!r} was typed')
                     before = readiness(read_log(log), ready[0]) if key == '\x14' else None
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
-                    p.stdin.write(f'sendkey {name}\n')
+                    p.stdin.write(key[1:] + '\n' if key[0] == '\x02' else f'sendkey {name}\n')
                     p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms
                     # #184: keys typed before the new terminal prompts can be lost or garbled. A typing that

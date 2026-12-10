@@ -1,7 +1,8 @@
 //! The application SDK of the modern profile, version 1 (AD7, docs/AD7-Services.md): the ABI
 //! note, the start block and its arguments, the system calls, the standard streams, files,
-//! source-linked diagnostics, a global allocator over `map_anon` and a panic handler that
-//! reports the panic's source location. A `no_std` application for `x86_64-unknown-none`
+//! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), a global allocator over
+//! `map_anon` and a panic handler that reports the panic's source location. A `no_std`
+//! application for `x86_64-unknown-none`
 //! includes it with `#[path = ".../tools/sdk/tos.rs"] mod tos;`, defines `fn main() -> u32`
 //! (its exit status) and is built as a static PIE (D15); no crate is involved.
 #![allow(dead_code)]
@@ -209,6 +210,50 @@ pub fn app_spawn(name: &[u8], flags: u64, out: &mut [u64; 4]) -> i64 {
 /// Supervisor only: removes the installed application `name`.
 pub fn app_remove(name: &[u8]) -> i64 {
     sc(21, name.as_ptr() as u64, name.len() as u64, 0, 0)
+}
+
+/// Gives up the rest of the time slice.
+pub fn yield_now() -> i64 {
+    sc(3, 0, 0, 0, 0)
+}
+
+/// Window event kinds, the first `u32` of a record.
+pub const EV_KEY: u32 = 1;
+pub const EV_POINTER: u32 = 2;
+pub const EV_FOCUS: u32 = 3;
+pub const EV_RESIZE: u32 = 4;
+/// Modifier bits of a key event, and the arrow codes.
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_CTRL: u32 = 2;
+pub const MOD_ALT: u32 = 4;
+pub const K_UP: u32 = 0x100;
+pub const K_DOWN: u32 = 0x101;
+pub const K_LEFT: u32 = 0x102;
+pub const K_RIGHT: u32 = 0x103;
+
+/// A window of `w` by `h` logical pixels, on top and focused; its handle.
+pub fn window_create(w: u64, h: u64) -> Result<u64, i64> {
+    let mut hd = 0u64;
+    let r = sc(25, w, h, &mut hd as *mut u64 as u64, 0);
+    if r < 0 { Err(r) } else { Ok(hd) }
+}
+
+/// Copies `px`, `0xRRGGBB` pixels `w` a line, into the window's content at `(x, y)`.
+pub fn window_draw(h: u64, x: u32, y: u32, w: u32, px: &[u32]) -> i64 {
+    let rows = if w == 0 { 0 } else { px.len() / w as usize };
+    let rect = [x, y, w, rows as u32];
+    sc(26, h, rect.as_ptr() as u64, px.as_ptr() as u64, (px.len() * 4) as u64)
+}
+
+/// The window's next event as kind and three fields (key: code, modifiers; pointer: x, y as
+/// `i32`, buttons; focus: 1 or 0; resize: width, height); `Ok(None)` when none is queued.
+pub fn window_event(h: u64) -> Result<Option<[u32; 4]>, i64> {
+    let mut rec = [0u32; 4];
+    match sc(27, h, rec.as_mut_ptr() as u64, 0, 0) {
+        r if r < 0 => Err(r),
+        0 => Ok(None),
+        _ => Ok(Some(rec)),
+    }
 }
 
 /// Reports a diagnostic at `file:line:column`. The path loses a drive and its separators become

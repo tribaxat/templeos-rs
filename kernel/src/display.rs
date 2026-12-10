@@ -1,7 +1,8 @@
 //! The modern profile's screen (AD11, docs/AD11-Display.md): draws the status screen into the
-//! back buffer `boot` allocated with `klib::display`, and presents the damaged area onto the
-//! frame buffer. In the modern profile only this module writes to the frame buffer;
-//! `console` owns it in the compatibility profile, and the two never run in one boot.
+//! back buffer `boot` allocated with `klib::display`, presents the damaged area onto the
+//! frame buffer, and keeps both for the window service (`compose`, docs/AD11-Windows.md). In
+//! the modern profile only this module writes to the frame buffer; `console` owns it in the
+//! compatibility profile, and the two never run in one boot.
 use crate::boot::{Display, FrameBuffer};
 use crate::log;
 use core::fmt::{self, Write};
@@ -38,12 +39,16 @@ impl Line {
     }
 }
 
+/// The frame buffer and the back buffer once the status screen is shown.
+static mut SCREEN: Option<(FrameBuffer, &'static mut [u32])> = None;
+
 /// Copies `a` of the surface to the frame buffer.
 fn present(s: &Surface, fb: &FrameBuffer, a: Area) {
     for y in a.y0..a.y1 {
         for (x, &p) in (a.x0..a.x1).zip(s.row(y, a.x0, a.x1)) {
             // SAFETY: `boot` checked that stride * height pixels fit in the frame buffer, and
-            // the surface has the frame buffer's geometry, so `a` lies inside it.
+            // the surface has the frame buffer's geometry, so `a` lies inside it. GOP frame
+            // buffers are page aligned, so every pixel is a 4-byte aligned `u32`.
             unsafe {
                 (fb.base as *mut u32)
                     .add(y * fb.stride + x)
@@ -77,7 +82,7 @@ pub fn show(d: Display) {
         Err(e) => log!("modern display: Display.TXT {e}; ignored"),
         _ => {}
     }
-    let mut s = match Surface::new(fb.width, fb.height, fb.stride, fb.bgr, d.back) {
+    let mut s = match Surface::new(fb.width, fb.height, fb.stride, fb.bgr, &mut *d.back) {
         Ok(s) => s,
         Err(e) => return log!("modern display: {e}"),
     };
@@ -108,4 +113,27 @@ pub fn show(d: Display) {
         presented,
         s.hash()
     );
+    // SAFETY: written once, before any process runs; one core with interrupts off reads it.
+    unsafe { (&raw mut SCREEN).write(Some((fb, d.back))) };
+}
+
+/// The screen's width and height, once the status screen was shown.
+pub fn size() -> Option<(usize, usize)> {
+    // SAFETY: as in `compose`.
+    let screen = unsafe { (&raw const SCREEN).as_ref().and_then(Option::as_ref) };
+    screen.map(|(fb, _)| (fb.width, fb.height))
+}
+
+/// Runs `f` on the back buffer and presents the area it returns. With `hash` it returns the
+/// hash of the whole screen, as the status screen's log line gives it; `None` without `hash`
+/// or without a screen.
+pub fn compose(f: impl FnOnce(&mut Surface) -> Option<Area>, hash: bool) -> Option<u64> {
+    // SAFETY: the kernel runs with interrupts off on one core, and no caller of this module
+    // keeps a reference to the buffers, so this is the only one.
+    let (fb, back) = unsafe { (&raw mut SCREEN).as_mut().and_then(Option::as_mut)? };
+    let mut s = Surface::new(fb.width, fb.height, fb.stride, fb.bgr, back).ok()?;
+    if let Some(a) = f(&mut s) {
+        present(&s, fb, a);
+    }
+    hash.then(|| s.hash())
 }
