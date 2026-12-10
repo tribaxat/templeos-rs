@@ -115,6 +115,10 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         if subsystem != 0x1100_1af4 {
             return Err("not QEMU's subsystem 1af4:1100");
         }
+        // Virtio 1.2 4.1.2.1: a non-transitional device has revision 1 or more; QEMU's is 1.
+        if pci::config_dword(f.bdf, 8).map_err(|_| "PCI read")? & 0xff != 1 {
+            return Err("not revision 1");
+        }
         // SAFETY: explicitly selected fresh QEMU fixture; OVMF's driver reset the
         // device at ExitBootServices and BME is cleared below before any page of
         // ours is published. CPU0 alone owns the page tables here. Debug builds only.
@@ -220,6 +224,8 @@ impl Net {
     fn read(&self, off: usize, bytes: usize) -> Result<u32> {
         Self::check(off, bytes)?;
         // SAFETY: exclusive UC BAR4 mapping of BAR_SIZE bytes; aligned checked span.
+        // Register meaning relies on QEMU's fixed modern layout (common config at BAR4
+        // offset 0); `init` touches only status and selectors before admission confirms it.
         Ok(unsafe {
             match bytes {
                 1 => u32::from(self.regs.add(off).read_volatile()),
@@ -282,12 +288,29 @@ impl Net {
         }
         Ok(())
     }
+    /// Ring indices are single aligned 16-bit accesses, so the device never sees a torn value.
+    fn dma_u16(&self, address: u64, value: Option<u16>) -> Result<u16> {
+        if !address.is_multiple_of(2) {
+            return Err("DMA alignment");
+        }
+        let p = self.dma(address, 2)?.cast::<u16>();
+        // SAFETY: checked, 2-aligned span of our exclusively owned, identity-mapped region.
+        unsafe {
+            match value {
+                Some(v) => p.write_volatile(v.to_le()),
+                None => return Ok(u16::from_le(p.read_volatile())),
+            }
+        }
+        Ok(0)
+    }
     fn plan(&self) -> Result<Layout> {
         self.layout.ok_or("no layout")
     }
 
     /// Reset, admit, negotiate, install both queues and fill RX. Used again after
-    /// every transport reset; the DMA region is kept and its rings zeroed.
+    /// every transport reset; the DMA region is kept and its rings zeroed. Before
+    /// admission it writes only status and the two select registers at QEMU's
+    /// fixed offsets, then refuses unless admission places common config there.
     fn init(&mut self) -> Result<()> {
         self.reset_device()?;
         self.set_status(ACKNOWLEDGE)?;
@@ -351,8 +374,11 @@ impl Net {
                 self.write(QUEUE_DESC + 8 * j, 4, area.address as u32)?;
                 self.write(QUEUE_DESC + 8 * j + 4, 4, (area.address >> 32) as u32)?;
             }
-            self.dma_write(q.available.address, &1u16.to_le_bytes())?; // NO_INTERRUPT
+            self.dma_u16(q.available.address, Some(1))?; // NO_INTERRUPT
             self.write(QUEUE_ENABLE, 2, 1)?;
+            if self.read(QUEUE_SIZE, 2)? != n as u32 || self.read(QUEUE_ENABLE, 2)? != 1 {
+                return Err("queue setup not taken");
+            }
         }
         self.write(CONFIG_VECTOR, 2, 0xffff)?;
         let generation = self.read(GENERATION, 1)?;
@@ -383,25 +409,28 @@ impl Net {
         if self.status()? & (FAILED | NEEDS_RESET) != 0 {
             return Err("device failed");
         }
-        Ok(())
+        self.notify(0) // Virtio 1.2 3.1.1: no notification before DRIVER_OK.
+    }
+
+    fn notify(&self, i: usize) -> Result<()> {
+        compiler_fence(Ordering::SeqCst);
+        self.write(self.notify[i], 2, i as u32)
     }
 
     fn queue(&mut self, i: usize) -> Result<&mut Queue> {
         self.queues.as_mut().map(|q| &mut q[i]).ok_or("no queues")
     }
 
-    /// Post `d` and publish it: descriptor, ring slot, then index, then notify.
+    /// Post `d` and publish it: descriptor, ring slot, then index. Callers notify.
     fn post(&mut self, i: usize, d: Descriptor) -> Result<u16> {
         let p = self.queue(i)?.post(d).map_err(|_| "post")?;
         let q = self.plan()?.queues[i];
         let head = u64::from(p.head);
         self.dma_write(q.descriptors.address + 16 * head, &d.encode())?;
         let slot = q.available.address + 4 + 2 * u64::from(p.avail_slot);
-        self.dma_write(slot, &p.head.to_le_bytes())?;
+        self.dma_u16(slot, Some(p.head))?;
         compiler_fence(Ordering::Release);
-        self.dma_write(q.available.address + 2, &p.avail_index.to_le_bytes())?;
-        compiler_fence(Ordering::SeqCst);
-        self.write(self.notify[i], 2, i as u32)?;
+        self.dma_u16(q.available.address + 2, Some(p.avail_index))?;
         Ok(p.head)
     }
 
@@ -421,9 +450,7 @@ impl Net {
     /// The device's used index and the element at our next used slot, or None.
     fn used(&mut self, i: usize) -> Result<Option<(u16, [u8; 8])>> {
         let q = self.plan()?.queues[i];
-        let mut idx = [0; 2];
-        self.dma_read(q.used.address + 2, &mut idx)?;
-        let idx = u16::from_le_bytes(idx);
+        let idx = self.dma_u16(q.used.address + 2, None)?;
         if idx == self.seen[i] {
             return Ok(None);
         }
@@ -446,6 +473,7 @@ impl Net {
             next: 0,
         };
         self.post(1, d)?;
+        self.notify(1)?;
         wait(1_000_000, || {
             let Some((idx, element)) = self.used(1)? else {
                 return Ok(false);
@@ -505,6 +533,7 @@ impl Net {
             self.seen[0] = self.seen[0].wrapping_add(1);
             self.frames[0] += 1;
             self.post_rx(slot.ok_or("RX head")?)?;
+            self.notify(0)?;
         }
         Ok(())
     }

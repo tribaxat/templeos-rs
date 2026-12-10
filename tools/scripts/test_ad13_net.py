@@ -28,7 +28,7 @@ FIXTURE = ('-machine pc-i440fx-11.1 -accel whpx -nic none -netdev user,id=ad13ne
 UP = ['net: admitted QEMU 1af4:1041', 'net: up mac=[52, 54, 00, 13, 00, 01] queues=32 pages=25',
       'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0]', 'net: echo seq=1 from 10.0.2.2',
       'net: reset status=0 outstanding=0', 'net: echo seq=3 from 10.0.2.2',
-      'net: recovered after reset', 'net: stopped status=0 bme=0', 'net: pass case={} rx=']
+      'net: recovered after reset', 'net: stopped status=0 bme=0', 'net: pass case={} rx=', ' freed=25']
 CASES = {
     'ping': (FIXTURE, UP + ['net: echo seq=2 from 10.0.2.2']),
     'badhead': (FIXTURE, UP + ['net: rejected RX element id=999 ', 'err=Invalid']),
@@ -55,8 +55,8 @@ def boot(case):
     for text in needs:
         if text.format(case) not in log:
             raise AssertionError(f'{case}: missing {text.format(case)!r}; tail={log[-3000:]}')
-    if case == 'default' and 'net:' in log:
-        raise AssertionError('default build touched the NIC')
+    if case == 'default' and ('net:' in log or 'netdev user,id=ad13net' not in qemu):
+        raise AssertionError('default build touched the NIC, or ran without it')
     if case not in ('ping', 'default') and 'net: echo seq=2' in log:
         raise AssertionError(f'{case}: the corrupted element was accepted')
     print('ok', case, flush=True)
