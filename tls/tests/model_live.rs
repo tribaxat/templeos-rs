@@ -80,7 +80,7 @@ fn real_service_streams_a_reply() {
     let cfg = tls::config(tls::mozilla_roots(), clock).expect("tls config");
     let mut c = tls::Client::connect(cfg, anthropic::HOST, Tcp(tcp)).expect("handshake");
     c.write(&bytes).expect("send");
-    bytes.fill(0); // it holds the key's header line
+    model::wipe(&mut bytes); // it holds the key's header line
     let mut resp = anthropic::Response::new();
     let (mut text, mut end) = (String::new(), None);
     let result = loop {

@@ -126,11 +126,17 @@ impl core::fmt::Debug for Credential {
 
 impl Drop for Credential {
     fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            // SAFETY: `b` is a valid, aligned byte of the vector; the volatile write keeps the
-            // compiler from removing a store to memory that is freed next.
-            unsafe { core::ptr::write_volatile(b, 0) };
-        }
+        wipe(&mut self.0);
+    }
+}
+
+/// Overwrites `bytes` with zeros in a way the compiler keeps, for buffers that held a secret
+/// (a credential, a request with its header) and are freed or reused next.
+pub fn wipe(bytes: &mut [u8]) {
+    for b in bytes {
+        // SAFETY: `b` is a valid, aligned byte of the slice; the volatile write keeps the
+        // compiler from removing a store to memory that is not read again.
+        unsafe { core::ptr::write_volatile(b, 0) };
     }
 }
 
@@ -224,7 +230,7 @@ pub mod anthropic {
 
     /// The decoder of one response: status and headers, the body's framing, then either the
     /// event stream (status 200) or the error body.
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     pub struct Response {
         /// Bytes of the head, then of the current line of the event stream.
         buf: Vec<u8>,
@@ -243,27 +249,9 @@ pub mod anthropic {
         failed: Option<Error>,
     }
 
-    impl Default for Response {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
     impl Response {
         pub fn new() -> Self {
-            Self {
-                buf: Vec::new(),
-                chunk: Vec::new(),
-                status: 0,
-                body: None,
-                error: Vec::new(),
-                data: Vec::new(),
-                has_data: false,
-                stop: None,
-                events: VecDeque::new(),
-                done: false,
-                failed: None,
-            }
+            Self::default()
         }
 
         /// The next event, in order.
@@ -323,7 +311,9 @@ pub mod anthropic {
             let old = self.buf.len();
             let room = HEAD_MAX + 4 - old;
             self.buf.extend_from_slice(&data[..data.len().min(room)]);
-            let Some(end) = find(&self.buf, b"\r\n\r\n") else {
+            // The end may straddle the previous piece: search from three bytes before it.
+            let from = old.saturating_sub(3);
+            let Some(end) = find(&self.buf[from..], b"\r\n\r\n").map(|i| i + from) else {
                 return if self.buf.len() >= HEAD_MAX + 4 {
                     Err(Error::TooLarge)
                 } else {
