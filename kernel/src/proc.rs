@@ -469,16 +469,14 @@ fn schedule() -> ! {
         let k = state();
         if let Some(r) = &mut k.relay {
             let done = crate::net::with_stack(|s, now| {
-                let done = s.tcp().is_none_or(|t| r.pump(&mut k.chans, t));
-                // An orphaned connection must not hold the one TCP slot; TIME-WAIT stays.
-                if done
-                    && s.tcp().is_some_and(|t| {
-                        !matches!(
-                            t.state,
-                            klib::net::State::TimeWait | klib::net::State::Closed
-                        )
-                    })
-                {
+                let Some(t) = s.tcp() else {
+                    r.end(&mut k.chans);
+                    return true;
+                };
+                let done = r.pump(&mut k.chans, t);
+                // An orphan must not hold the one TCP slot. A connection both sides closed
+                // keeps running to send its queued bytes and FIN (LAST-ACK, TIME-WAIT).
+                if done && r.orphaned() {
                     s.abort(now);
                 }
                 done

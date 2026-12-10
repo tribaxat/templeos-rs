@@ -1083,8 +1083,9 @@ impl Relay {
     /// becomes FIN after the bytes queued before it. The peer's FIN, or the connection's
     /// failure, closes `down` once its bytes are delivered, so the process reads `E_CLOSED`;
     /// a failure also closes `up`, so its sends fail. A process that closed its receive end
-    /// gets nothing more. True once both directions are done, or once the process has closed
-    /// both of its ends: the caller then drops the relay and aborts a connection still open.
+    /// gets nothing more. True once both directions are done, and then the caller drops the
+    /// relay; the connection still sends what is queued and its FIN. Also true once the process
+    /// has closed both of its ends (`orphaned`): the caller then aborts the connection.
     pub fn pump(&mut self, chans: &mut Chans, tcp: &mut Tcp) -> bool {
         while !self.up_done {
             if self.sent == self.out.len() {
@@ -1142,6 +1143,12 @@ impl Relay {
             self.end(chans);
         }
         self.up_done && self.down_done
+    }
+
+    /// Whether the process closed both of its ends while the connection could still carry
+    /// data: the caller aborts the connection instead of letting it finish.
+    pub fn orphaned(&self) -> bool {
+        self.reader_gone
     }
 
     /// Closes the kernel's ends not yet closed, once: a closed and reaped channel's index may
@@ -2189,6 +2196,31 @@ mod tests {
     }
 
     #[test]
+    fn relay_peer_fin_first_still_sends_queued_data_and_fin() {
+        let (mut t, mut c) = (open(), Chans::default());
+        let (up, down) = pair(&mut c);
+        let mut r = Relay::new(up, down);
+        send(&mut t, peer(5001, 1001, FIN | ACK | PSH, 4096, b"resp"), 10);
+        assert!(!r.pump(&mut c, &mut t));
+        assert_eq!(take(&mut c, down), Ok(b"resp".to_vec()));
+        assert_eq!(take(&mut c, down), Err(E_CLOSED));
+        // The process answers (its close_notify) and closes its send end.
+        put(&mut c, up, b"bye");
+        c.close(up, true);
+        assert!(r.pump(&mut c, &mut t));
+        assert!(!r.orphaned());
+        assert_eq!(t.state, State::LastAck);
+        let mut sent = Vec::new();
+        let mut fin = false;
+        while let Some((h, d)) = out(&mut t, 20) {
+            sent.extend(d);
+            fin |= h.flags & FIN != 0;
+            assert_eq!(h.flags & RST, 0);
+        }
+        assert_eq!((sent.as_slice(), fin), (&b"bye"[..], true));
+    }
+
+    #[test]
     fn relay_waits_for_room_and_survives_a_closed_reader() {
         let (mut t, mut c) = (open(), Chans::default());
         let (up, down) = pair(&mut c);
@@ -2211,6 +2243,7 @@ mod tests {
         // Once it closes its send end too, the relay is done though TCP is still open.
         c.close(up, true);
         assert!(r.pump(&mut c, &mut t));
+        assert!(r.orphaned());
         assert_eq!(t.state, State::FinWait1);
         assert_eq!(c.counts(), (0, 0)); // both channels freed, none closed twice
     }
