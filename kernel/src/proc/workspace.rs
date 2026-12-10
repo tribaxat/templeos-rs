@@ -314,7 +314,8 @@ pub(super) fn refresh_apps() {
             if !dsk::is_dir(cx, &APPS[..APPS.len() - 1])? {
                 return Ok(Vec::new());
             }
-            list(cx, APPS, true)
+            // Room for some directories that fail the checks below; each is read in full.
+            list(cx, APPS, true, 4 * klib::win::APPS_MAX)
         })
         .unwrap_or_else(|e| {
             log!("shell apps: drive C unreadable ({e}), none listed");
