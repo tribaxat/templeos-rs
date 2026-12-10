@@ -19,8 +19,8 @@ use tos::*;
 const SHELL: u64 = 1;
 const TOOL: u64 = 2;
 const BIG: u64 = 3;
-const COMMANDS: [&[u8]; 8] = [
-    b"args", b"warn", b"env", b"cat", b"status", b"spin", b"fault", b"launch",
+const COMMANDS: [&[u8]; 10] = [
+    b"args", b"warn", b"env", b"cat", b"status", b"spin", b"fault", b"launch", b"flood", b"count",
 ];
 
 /// What the session does after sending a line.
@@ -83,6 +83,15 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"cat", Type),
     (b"spin", Cancel),
     (b"args $?", Nothing),
+    // #45: the 1 MiB pipe buffer holds exactly 1 MiB; one byte more, or a stage that never
+    // stops, ends the line with 132 before the next stage starts.
+    (b"flood 1048576 | count", Nothing),
+    (b"flood 1048577 | count", Nothing),
+    (b"args $?", Nothing),
+    (b"flood | count | args", Nothing),
+    (b"args $?", Nothing),
+    (b"args x | spin | args", Cancel),
+    (b"args $?", Nothing),
     (b"cd /nope", Nothing),
     (b"args $?", Nothing),
     (b">f", Nothing),
@@ -129,7 +138,7 @@ struct Shell {
 
 impl Shell {
     /// Reads the shell's output until a prompt (true) or until both streams end (false),
-    /// logging each line; with `until`, stops early once a line of standard output equals it.
+    /// logging each line; with `until`, stops early once a line of either stream equals it.
     fn read(&mut self, step: usize, until: Option<&[u8]>) -> bool {
         let mut buf = [0u8; CHUNK];
         while self.open[0] || self.open[1] {
@@ -165,7 +174,7 @@ impl Shell {
                 let line: Vec<u8> = acc.drain(..=p).collect();
                 let line = &line[..p];
                 log(step, kind, line);
-                if s == 0 && Some(line) == until {
+                if Some(line) == until {
                     return true;
                 }
             }
