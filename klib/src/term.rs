@@ -1,0 +1,609 @@
+//! The desktop terminal's text (AD12, #51): a scrollback of at most `LINES` lines of at most
+//! `cols` bytes, with each line marked by the stream that wrote it, a
+//! selection that stays on its text while output arrives and is cleared when that text is
+//! evicted, the copy text of the selection, and a bounded recall of submitted command lines.
+//! Like `ui`, it calls nothing: `tools/apps/term.rs` includes it with `#[path]` beside
+//! `ui.rs` and `font.rs`, feeds it the shell's output and draws it into its window.
+use crate::ui::{Canvas, EDGE, FG, FIELD, FOCUS, ROW, Rect, SEL};
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+
+/// Lines the scrollback keeps; the oldest goes first.
+pub const LINES: usize = 1000;
+/// The widest line; output wraps at the column count, which is cut to this.
+pub const COLS_MAX: usize = 256;
+/// Command lines the recall keeps, and the bytes of one: a longer line keeps its start.
+pub const HISTORY: usize = 32;
+pub const HISTORY_LINE: usize = 256;
+/// Text of standard error.
+pub const ERR: u32 = 0xF0_7070;
+/// Inner margin: the outline and a pixel, as in `ui`.
+const PAD: i64 = 3;
+/// Position and size are cut to this magnitude, as `ui::Rect` cuts them, so no arithmetic here
+/// overflows.
+const LIMIT: i64 = 1 << 24;
+
+/// A place in the scrollback: the line's number since the start (evicted lines included) and
+/// a byte in it.
+pub type Pos = (u64, usize);
+
+struct Line {
+    text: Vec<u8>,
+    /// Standard error wrote a byte of it.
+    err: bool,
+    /// It continues the line before it, which reached the column count.
+    cont: bool,
+}
+
+pub struct Term {
+    /// Position and size in the window's content.
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    cols: usize,
+    lines: VecDeque<Line>,
+    /// The number of `lines[0]`.
+    first: u64,
+    /// The last line takes more bytes: no newline has ended it.
+    open: bool,
+    /// Anchor and moving end; equal ends select nothing.
+    sel: Option<(Pos, Pos)>,
+    /// Lines the view is scrolled up from the bottom.
+    scroll: usize,
+    /// While the left button is held: whether its press began inside.
+    press: Option<bool>,
+}
+
+impl Term {
+    /// A scrollback drawn at `(x, y)` in `w` by `h` pixels, whose lines wrap at the columns
+    /// that fit, at least 1 and at most `COLS_MAX`.
+    pub fn new(x: i64, y: i64, w: i64, h: i64) -> Term {
+        let (x, y) = (x.clamp(-LIMIT, LIMIT), y.clamp(-LIMIT, LIMIT));
+        let (w, h) = (w.clamp(0, LIMIT), h.clamp(0, LIMIT));
+        let cols = (((w - 2 * PAD) / 8).max(1) as usize).min(COLS_MAX);
+        Term {
+            x,
+            y,
+            w,
+            h,
+            cols,
+            lines: VecDeque::new(),
+            first: 0,
+            open: false,
+            sel: None,
+            scroll: 0,
+            press: None,
+        }
+    }
+
+    fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Rows visible at once.
+    pub fn rows(&self) -> usize {
+        ((self.h - 2 * PAD) / ROW).max(1) as usize
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    /// The number one past the last line that a newline has ended.
+    pub fn done(&self) -> u64 {
+        self.first + self.lines.len() as u64 - u64::from(self.open)
+    }
+
+    /// The number of the oldest line kept.
+    pub fn first(&self) -> u64 {
+        self.first
+    }
+
+    /// Line `n`'s bytes and whether standard error wrote to it; `None` when evicted or not
+    /// written yet.
+    pub fn line(&self, n: u64) -> Option<(&[u8], bool)> {
+        let i = usize::try_from(n.checked_sub(self.first)?).ok()?;
+        self.lines.get(i).map(|l| (&l.text[..], l.err))
+    }
+
+    /// Starts a line, evicting the oldest past `LINES`; a selection that touched it is cleared.
+    fn start(&mut self, cont: bool) {
+        self.lines.push_back(Line {
+            text: Vec::new(),
+            err: false,
+            cont,
+        });
+        self.open = true;
+        if self.scroll > 0 {
+            self.scroll += 1; // the view stays on the text it showed
+        }
+        if self.lines.len() > LINES {
+            self.lines.pop_front();
+            self.first += 1;
+            if self.sel.is_some_and(|(a, b)| a.0.min(b.0) < self.first) {
+                self.sel = None;
+            }
+        }
+        self.scroll = self
+            .scroll
+            .min(self.lines.len().saturating_sub(self.rows()));
+    }
+
+    /// Appends output of standard output, or of standard error with `err`. A newline ends a
+    /// line, a carriage return is dropped, a tab moves to the next multiple of 8 columns and
+    /// any other byte outside printable ASCII shows as `?`, so output can draw nothing but its
+    /// text; a line that reaches the column count continues on the next.
+    pub fn push(&mut self, data: &[u8], err: bool) {
+        for &b in data {
+            match b {
+                b'\n' => {
+                    if !self.open {
+                        self.start(false);
+                    }
+                    if let Some(l) = self.lines.back_mut() {
+                        l.err |= err;
+                    }
+                    self.open = false;
+                }
+                b'\r' => {}
+                b'\t' => {
+                    // To the next multiple of 8 within the line: at its end a tab adds nothing.
+                    let at = if self.open {
+                        self.lines.back().map_or(0, |l| l.text.len())
+                    } else {
+                        0
+                    };
+                    for _ in 0..(8 - at % 8).min(self.cols.saturating_sub(at)) {
+                        self.put(b' ', err);
+                    }
+                }
+                0x20..=0x7E => self.put(b, err),
+                _ => self.put(b'?', err),
+            }
+        }
+    }
+
+    fn put(&mut self, b: u8, err: bool) {
+        if !self.open {
+            self.start(false);
+        } else if self.lines.back().is_some_and(|l| l.text.len() >= self.cols) {
+            self.start(true);
+        }
+        if let Some(l) = self.lines.back_mut() {
+            l.text.push(b);
+            l.err |= err;
+        }
+    }
+
+    /// Scrolls the view up (`up`) or down by `n` lines, within the scrollback.
+    pub fn scroll(&mut self, n: usize, up: bool) {
+        let most = self.lines.len().saturating_sub(self.rows());
+        self.scroll = if up {
+            self.scroll.saturating_add(n).min(most)
+        } else {
+            self.scroll.saturating_sub(n)
+        };
+    }
+
+    /// Index in `lines` of the top row shown.
+    fn top(&self) -> usize {
+        let bottom = self.lines.len().saturating_sub(self.scroll);
+        bottom.saturating_sub(self.rows())
+    }
+
+    /// The place under `(x, y)`, cut to the text shown.
+    fn at(&self, x: i64, y: i64) -> Option<Pos> {
+        if self.lines.is_empty() {
+            return None;
+        }
+        let row = (y.saturating_sub(self.y + PAD).max(0) / ROW) as usize;
+        let i = (self.top() + row.min(self.rows() - 1)).min(self.lines.len() - 1);
+        let col = (x.saturating_sub(self.x + PAD).max(0) / 8) as usize;
+        Some((self.first + i as u64, col.min(self.lines[i].text.len())))
+    }
+
+    /// Every pointer event of the window: a left press inside starts a selection there and
+    /// moving with it held extends it; a press that began elsewhere changes nothing.
+    pub fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        if buttons & 1 == 0 {
+            self.press = None;
+            return;
+        }
+        if self.press.is_none() {
+            let inside = self.rect().contains(x, y);
+            self.press = Some(inside);
+            if inside {
+                self.sel = self.at(x, y).map(|p| (p, p));
+            }
+        } else if self.press == Some(true)
+            && let (Some((a, _)), Some(p)) = (self.sel, self.at(x, y))
+        {
+            self.sel = Some((a, p));
+        }
+    }
+
+    /// Selects from `a` to `b`, each cut to a kept line and to its length; nothing when the
+    /// scrollback is empty.
+    pub fn select(&mut self, a: Pos, b: Pos) {
+        self.sel = self.clamp(a).zip(self.clamp(b));
+    }
+
+    /// `p` cut to the lines kept and to its line's length.
+    fn clamp(&self, p: Pos) -> Option<Pos> {
+        let last = self.lines.len().checked_sub(1)?;
+        let i = (p.0.saturating_sub(self.first)).min(last as u64) as usize;
+        Some((self.first + i as u64, p.1.min(self.lines[i].text.len())))
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.sel = None;
+    }
+
+    /// The selection, ordered; `None` when empty.
+    fn range(&self) -> Option<(Pos, Pos)> {
+        let (a, b) = self.sel?;
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        (s != e).then_some((s, e))
+    }
+
+    /// The selected text: lines joined by a newline, except where a line continues the one
+    /// before it; empty without a selection.
+    pub fn selected(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let Some((s, e)) = self.range() else {
+            return out;
+        };
+        for n in s.0..=e.0 {
+            let Some(l) = n
+                .checked_sub(self.first)
+                .and_then(|i| self.lines.get(i as usize))
+            else {
+                break;
+            };
+            if n > s.0 && !l.cont {
+                out.push(b'\n');
+            }
+            let len = l.text.len();
+            let from = if n == s.0 { s.1.min(len) } else { 0 };
+            let to = if n == e.0 { e.1.clamp(from, len) } else { len };
+            out.extend_from_slice(&l.text[from..to]);
+        }
+        out
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        let r = self.rect();
+        c.fill(r, FIELD);
+        if focused {
+            c.outline(r, 2, FOCUS);
+        } else {
+            c.outline(r, 1, EDGE);
+        }
+        let range = self.range();
+        let top = self.top();
+        let end = self.lines.len().min(top + self.rows());
+        for (row, i) in (top..end).enumerate() {
+            let l = &self.lines[i];
+            let n = self.first + i as u64;
+            let y = self.y + PAD + row as i64 * ROW;
+            if let Some((s, e)) = range
+                && (s.0..=e.0).contains(&n)
+            {
+                let from = if n == s.0 { s.1 } else { 0 };
+                let to = if n == e.0 { e.1 } else { l.text.len().max(1) };
+                if to > from {
+                    let x = self.x + PAD + 8 * from as i64;
+                    c.fill(Rect::new(x, y, 8 * (to - from) as i64, ROW), SEL);
+                }
+            }
+            let fg = if l.err { ERR } else { FG };
+            c.text(self.x + PAD, y + 1, &l.text, self.cols, fg);
+        }
+        if self.lines.len() > self.rows() {
+            // The scroll bar: its thumb's place and length show the visible part.
+            let track = self.h - 2 * PAD;
+            let n = self.lines.len() as i64;
+            let y = self.y + PAD + track * top as i64 / n;
+            let h = (track * self.rows() as i64 / n).max(2);
+            c.fill(Rect::new(self.x + self.w - PAD - 2, y, 2, h), EDGE);
+        }
+    }
+}
+
+/// The command lines submitted last, at most `HISTORY`, and a place in them for Up and Down.
+#[derive(Default)]
+pub struct History {
+    items: VecDeque<Vec<u8>>,
+    /// `items.len()` is the line being typed.
+    at: usize,
+}
+
+impl History {
+    /// Keeps `line` unless it is empty or repeats the last; the place goes past the end.
+    pub fn push(&mut self, line: &[u8]) {
+        let line = &line[..line.len().min(HISTORY_LINE)];
+        if !line.is_empty() && self.items.back().is_none_or(|l| l != line) {
+            if self.items.len() == HISTORY {
+                self.items.pop_front();
+            }
+            self.items.push_back(line.to_vec());
+        }
+        self.at = self.items.len();
+    }
+
+    /// The line before the place (Up); `None` at the oldest.
+    pub fn back(&mut self) -> Option<&[u8]> {
+        self.at = self.at.checked_sub(1)?;
+        Some(&self.items[self.at])
+    }
+
+    /// The line after the place (Down); past the newest an empty line, and `None` when the
+    /// place is already there. No draft is kept: the caller keeps the line being typed if it
+    /// wants it back.
+    pub fn forward(&mut self) -> Option<&[u8]> {
+        if self.at >= self.items.len() {
+            return None;
+        }
+        self.at += 1;
+        Some(self.items.get(self.at).map_or(&[][..], |l| &l[..]))
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// A terminal of 10 columns (86 pixels wide) and 3 rows (36 pixels high).
+    fn small() -> Term {
+        Term::new(0, 0, 86, 36)
+    }
+
+    fn texts(t: &Term) -> Vec<Vec<u8>> {
+        (t.first()..t.first() + t.lines.len() as u64)
+            .map(|n| t.line(n).unwrap().0.to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn output_wraps_and_ends_lines() {
+        let mut t = small();
+        assert_eq!((t.cols(), t.rows()), (10, 3));
+        t.push(b"$ ", false);
+        assert_eq!(t.done(), 0);
+        t.push(b"ls\nabcdefghijkl\n\nx", false);
+        assert_eq!(t.done(), 4);
+        assert_eq!(
+            texts(&t),
+            vec![
+                b"$ ls".to_vec(),
+                b"abcdefghij".to_vec(),
+                b"kl".to_vec(),
+                vec![],
+                b"x".to_vec()
+            ]
+        );
+        assert!(t.lines[2].cont && !t.lines[1].cont && !t.lines[3].cont);
+    }
+
+    #[test]
+    fn controls_tabs_and_streams() {
+        let mut t = small();
+        t.push(b"a\tb\r\x1b[1m\x00\xff\n", false);
+        assert_eq!(t.line(0), Some((&b"a       b?[1m??"[..10], false)));
+        t.push(b"ok ", false);
+        t.push(b"bad\n", true);
+        assert_eq!(t.line(2), Some((&b"ok bad"[..], true)));
+        // A tab at the last column moves one column; at a full line it adds nothing.
+        let mut t = small();
+        t.push(b"123456789\t|\n", false);
+        assert_eq!(texts(&t), vec![b"123456789 ".to_vec(), b"|".to_vec()]);
+        let mut t = small();
+        t.push(b"0123456789\t|\n", false);
+        assert_eq!(texts(&t), vec![b"0123456789".to_vec(), b"|".to_vec()]);
+        assert!(t.lines[1].cont);
+    }
+
+    #[test]
+    fn scrollback_is_bounded() {
+        let mut t = small();
+        for i in 0..LINES + 5 {
+            t.push(alloc::format!("{i}\n").as_bytes(), false);
+        }
+        assert_eq!(t.lines.len(), LINES);
+        assert_eq!(t.first(), 5);
+        assert_eq!(t.line(4), None);
+        assert_eq!(t.line(5).unwrap().0, b"5");
+        // One enormous line without a newline stays within LINES lines of `cols` bytes.
+        t.push(&vec![b'y'; 100 * LINES], false);
+        assert_eq!(t.lines.len(), LINES);
+        assert!(t.lines.iter().all(|l| l.text.len() <= t.cols()));
+    }
+
+    #[test]
+    fn selection_copies_and_survives_output() {
+        let mut t = small();
+        t.push(b"hello\nabcdefghijkl\nend\n", false);
+        // Lines: 0 hello, 1 abcdefghij, 2 kl (continued), 3 end.
+        t.select((0, 3), (3, 2));
+        let want = b"lo\nabcdefghijkl\nen".to_vec();
+        assert_eq!(t.selected(), want);
+        t.push(b"more\nlines\n", false);
+        assert_eq!(t.selected(), want);
+        // Backwards gives the same text; an empty selection none.
+        t.select((3, 2), (0, 3));
+        assert_eq!(t.selected(), want);
+        t.select((1, 4), (1, 4));
+        assert!(t.selected().is_empty());
+        t.clear_selection();
+        assert!(t.selected().is_empty());
+    }
+
+    #[test]
+    fn eviction_clears_the_selection() {
+        let mut t = small();
+        t.push(b"a\nb\n", false);
+        t.select((0, 0), (1, 1));
+        for _ in 0..LINES - 2 {
+            t.push(b"x\n", false);
+        }
+        assert_eq!(t.selected(), b"a\nb".to_vec());
+        t.push(b"y\n", false); // line 0 goes
+        assert!(t.sel.is_none() && t.selected().is_empty());
+    }
+
+    #[test]
+    fn pointer_selects_what_it_drags_over() {
+        let mut t = small();
+        t.push(b"one\ntwo\nthree\nfour\n", false);
+        // Shown: two, three, four (rows at y 3, 13, 23).
+        t.pointer(3 + 8, 14, 1);
+        t.pointer(3 + 8 * 3, 24, 1);
+        assert_eq!(t.selected(), b"hree\nfou".to_vec());
+        t.pointer(3 + 8 * 3, 24, 0);
+        // Past the text cuts to it; a press outside changes nothing until released.
+        t.pointer(80, 4, 1);
+        t.pointer(80, 4, 0);
+        t.pointer(200, 4, 1);
+        t.pointer(3, 24, 1);
+        assert!(t.selected().is_empty());
+        t.pointer(3, 24, 0);
+        // An empty scrollback selects nothing.
+        let mut e = small();
+        e.pointer(5, 5, 1);
+        assert!(e.sel.is_none());
+    }
+
+    #[test]
+    fn scrolling_keeps_the_view() {
+        let mut t = small();
+        for i in 0..10 {
+            t.push(alloc::format!("{i}\n").as_bytes(), false);
+        }
+        assert_eq!(t.top(), 7);
+        t.scroll(2, true);
+        assert_eq!(t.top(), 5);
+        t.push(b"10\n11\n", false);
+        assert_eq!(t.top(), 5);
+        t.scroll(100, true);
+        assert_eq!(t.top(), 0);
+        // At the oldest line, more output keeps the view there without piling up scroll.
+        t.push(b"12\n13\n", false);
+        assert_eq!((t.top(), t.scroll), (0, 11));
+        t.scroll(1, false);
+        assert_eq!(t.top(), 1);
+        t.scroll(100, false);
+        assert_eq!(t.top(), 11);
+    }
+
+    #[test]
+    fn draw_shows_text_selection_streams_and_focus() {
+        let mut t = small();
+        let count = |px: &[u32], c: u32| px.iter().filter(|&&p| p == c).count();
+        let mut px = vec![0u32; 86 * 36];
+        t.push(b"ok\n", false);
+        t.push(b"no\n", true);
+        t.select((0, 0), (0, 1));
+        let mut c = Canvas::new(&mut px, 86).unwrap();
+        t.draw(&mut c, true);
+        assert!(count(&px, FG) > 0 && count(&px, ERR) > 0 && count(&px, SEL) > 0);
+        assert_eq!(count(&px, FOCUS), 2 * 86 * 2 + 2 * 32 * 2);
+        let mut c = Canvas::new(&mut px, 86).unwrap();
+        t.draw(&mut c, false);
+        assert_eq!(count(&px, FOCUS), 0);
+        // A scroll bar once the lines outnumber the rows; drawing clips at any place.
+        t.push(b"1\n2\n3\n", false);
+        let mut c = Canvas::new(&mut px, 86).unwrap();
+        t.draw(&mut c, false);
+        // Five lines, three rows, the bottom shown: the thumb is rows 15 to 32 at x 81 and 82.
+        assert!(px[20 * 86 + 81] == EDGE && px[20 * 86 + 82] == EDGE && px[10 * 86 + 81] != EDGE);
+        let mut c = Canvas::new(&mut px, 86).unwrap();
+        Term::new(i64::MIN, i64::MAX, i64::MAX, -1).draw(&mut c, true);
+        let mut far = Term::new(-500, -500, 1 << 40, 1 << 40);
+        far.push(b"x\n", false);
+        let mut c = Canvas::new(&mut px, 86).unwrap();
+        far.draw(&mut c, true);
+        assert_eq!(far.cols(), COLS_MAX);
+    }
+
+    #[test]
+    fn history_is_bounded_and_walks() {
+        let mut h = History::default();
+        assert_eq!(h.back(), None);
+        for l in [&b"a"[..], b"b", b"b", b""] {
+            h.push(l);
+        }
+        assert_eq!(h.len(), 2);
+        assert_eq!(h.back(), Some(&b"b"[..]));
+        assert_eq!(h.back(), Some(&b"a"[..]));
+        assert_eq!(h.back(), None);
+        assert_eq!(h.forward(), Some(&b"b"[..]));
+        assert_eq!(h.forward(), Some(&b""[..]));
+        assert_eq!(h.forward(), None);
+        for i in 0..HISTORY + 3 {
+            h.push(alloc::format!("{i}").as_bytes());
+        }
+        assert_eq!(h.len(), HISTORY);
+        assert_eq!(h.back(), Some(alloc::format!("{}", HISTORY + 2).as_bytes()));
+    }
+
+    #[test]
+    fn select_cuts_to_the_text_kept() {
+        let mut t = small();
+        t.select((0, 0), (0, 5));
+        assert!(t.sel.is_none());
+        t.push(b"abc\nde\n", false);
+        // A column far past the text: cut to the line, and drawing does not overflow.
+        t.select((0, 0), (0, usize::MAX / 4));
+        assert_eq!(t.sel, Some(((0, 0), (0, 3))));
+        let mut px = vec![0u32; 86 * 36];
+        t.draw(&mut Canvas::new(&mut px, 86).unwrap(), true);
+        // The band ends after the third column (row 3 is above the glyphs).
+        assert!(px[3 * 86 + 3 + 8 * 2] == SEL && px[3 * 86 + 3 + 8 * 3] != SEL);
+        // A line past the last is the last line.
+        t.select((0, 1), (u64::MAX, usize::MAX));
+        assert_eq!(t.selected(), b"bc\nde".to_vec());
+        // A start already evicted is the oldest line kept.
+        for _ in 0..LINES + 1 {
+            t.push(b"x\n", false);
+        }
+        t.select((0, 0), (t.first() + 1, 1));
+        assert_eq!(t.sel.unwrap().0, (t.first(), 0));
+        assert_eq!(t.selected(), b"x\nx".to_vec());
+    }
+
+    #[test]
+    fn eviction_keeps_a_scrolled_view_on_its_text() {
+        let mut t = small();
+        for i in 0..LINES {
+            t.push(alloc::format!("{i}\n").as_bytes(), false);
+        }
+        t.scroll(5, true);
+        let shown = t.first() + t.top() as u64;
+        t.push(b"new\n", false);
+        assert_eq!(t.first(), 1);
+        assert_eq!(t.first() + t.top() as u64, shown);
+    }
+
+    #[test]
+    fn one_column() {
+        let mut t = Term::new(0, 0, 8, 36);
+        assert_eq!(t.cols(), 1);
+        t.push(b"ab\tc\n", false);
+        assert_eq!(texts(&t), vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
+        t.select((0, 0), (2, 1));
+        assert_eq!(t.selected(), b"abc".to_vec());
+        let mut h = History::default();
+        h.push(&vec![b'y'; 1 << 20]);
+        assert_eq!(h.back().map(<[u8]>::len), Some(HISTORY_LINE));
+    }
+}
