@@ -797,13 +797,15 @@ fn handle_close(h: u64) -> Result<i64, i64> {
         let Some(f) = k.files[e.obj as usize].take() else {
             return Ok(0); // a held handle keeps its file; never here
         };
+        // A confined writer leaves the reserve free for everyone else (AD16, I77).
+        let reserve = cur(k).confine.as_ref().map_or(0, |_| workspace::RESERVE);
         // SAFETY: `disk`'s context; the slice is kernel memory.
         disk(|cx| unsafe {
             if let Err(e) = workspace::writable_in(cx, &f.path)? {
                 return Ok(Err(e));
             }
             // A drive too full fails before the journal holds anything (`workspace::room`).
-            workspace::room(cx, workspace::blocks(f.data.len()))?;
+            workspace::room(cx, workspace::blocks(f.data.len()) + reserve)?;
             match dsk::file_write(cx, &f.path, &f.data, 0, 0)? {
                 0 => Err(dsk::Throw::File), // the write failed; -1 is an empty file
                 _ => Ok(Ok(())),

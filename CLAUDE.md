@@ -104,7 +104,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Modern display, windows and input (AD11) | I57, I58, I67 | `docs/AD11-Display.md`, `docs/AD11-Windows.md` |
 | Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12) | I68, I72, I73 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
 | Networking (AD13) | I60, I74 | `docs/AD13-IP-Stack.md`, `docs/AD13-Net-Device.md` |
-| Tool authority and workspaces (AD16) | I75 | `docs/AD16-Policy.md` |
+| Tool authority and workspaces (AD16) | I75, I77 | `docs/AD16-Policy.md` |
 | TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 

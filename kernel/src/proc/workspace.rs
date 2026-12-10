@@ -48,6 +48,12 @@ fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
     Ok(name.to_vec())
 }
 
+/// Blocks of drive C a confined process's write must leave free (AD16, I77, #269): a write is
+/// refused unless a run of its blocks plus these is free, so confined tools together never
+/// fill the drive. 4 MiB: the supervisor can still take a checkpoint of a full project
+/// (`PROJECT_FILES` files, 4,096 blocks) and install an application (`APP_MAX`, 2,048 blocks).
+pub(super) const RESERVE: i64 = 8192;
+
 /// Refuses, before anything is written, a write of `blocks` blocks that drive C has no run
 /// of free blocks for (RedSea places a file contiguously), so a drive too full fails with
 /// nothing in the journal and stays writable (`journal::abandon` finds nothing to discard).

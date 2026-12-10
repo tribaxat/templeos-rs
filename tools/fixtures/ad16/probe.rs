@@ -7,7 +7,8 @@
 //! - `child`: checks that it cannot reach `other` and can read `ws`;
 //! - `readonly`: reads `ws/a.txt` and tries to change it;
 //! - `hold`: opens `ws/held.txt` to write, writes it, says `holding` and spins until cancelled;
-//! - `flood`: writes to standard output without end.
+//! - `flood`: writes to standard output without end;
+//! - `fill`: writes files into `ws` until drive C refuses one (`E_IO`, the reserve of I77).
 //!
 //! The checking modes write `<mode> ok` to standard output and exit 0, or `<mode> bad <n>`
 //! with the number of the first failed check and exit 1.
@@ -166,6 +167,27 @@ fn readonly(c: &mut Checks) {
     c.eq(open_code(b"other/Key.TXT", OPEN_READ), E_RIGHTS);
 }
 
+/// Writes the files `ws/<prefix><n>` of `size` bytes from 0 until a close fails, which must be
+/// `E_IO` and leave no file; returns how many were written.
+fn fill(c: &mut Checks, prefix: &str, size: usize) -> u32 {
+    let data = alloc::vec![b'q'; size];
+    for n in 0.. {
+        let name = format!("ws/{prefix}{n}");
+        let Ok(h) = open(name.as_bytes(), OPEN_WRITE) else {
+            c.0.push(false);
+            return n;
+        };
+        c.eq(write(h, &data), size as i64);
+        let r = close(h);
+        if r != 0 {
+            c.eq(r, E_IO);
+            c.eq(open_code(name.as_bytes(), OPEN_READ), E_NOENT);
+            return n;
+        }
+    }
+    unreachable!()
+}
+
 fn main() -> u32 {
     let mode = args().nth(1).unwrap_or_default();
     let mut c = Checks(Vec::new());
@@ -177,6 +199,13 @@ fn main() -> u32 {
         }
         b"child" => child(&mut c),
         b"readonly" => readonly(&mut c),
+        b"fill" => {
+            // Whole 64 KiB files, then one-block ones into what is left above the reserve.
+            let big = fill(&mut c, "b", FILE_MAX);
+            let small = fill(&mut c, "s", 512);
+            c.0.push(big > 0);
+            debug(format!("ad16 fill {big} {small}").as_bytes());
+        }
         b"hold" => {
             let Ok(h) = open(b"ws/held.txt", OPEN_WRITE) else {
                 return 1;

@@ -52,6 +52,17 @@ about files outside its workspace and changes nothing.
 | `app_launch` (22) | Allowed: the child is confined as above |
 | Streams, channels, waits, memory, windows, clipboard, diagnostics, `debug_write`, `exit` | Unchanged. They name no file. See "Known limits" for what they still allow |
 
+## Space
+
+Confined processes cannot use the last 4 MiB of drive C (decision I77, #269). When a confined
+process closes a file it wrote, the kernel needs a free run of the file's blocks plus `RESERVE`
+(8,192 blocks); otherwise the close is `E_IO` and nothing is written, as for a full drive. The
+supervisor and other unconfined processes write into the reserve as before, so a confined tool
+that fills drive C leaves room for a checkpoint of a full project and an installed image. The
+reserve is shared: it bounds all confined tools together, not each workspace. There is no
+per-workspace byte budget, so one confined tool can still take all the space above the reserve.
+A confined `file_rename` stays inside its project's directory and allocates nothing.
+
 ## System installation and boot activation
 
 Installation is `app_install` and `app_remove`, which only the supervisor may call. No call of the
@@ -105,8 +116,6 @@ These are not enforced by the kernel. AD15 must account for them.
 - **`Execute` and `Network`.** These grants in the host model are advisory against a hostile tool.
   The kernel lets a confined process launch any installed application (confined in turn). No
   network call exists yet; when one comes, "New calls" applies.
-- **Space.** A confinement has no byte quota. A confined tool can fill drive C with files in its own
-  project, and then other writers fail with `E_IO` (#269).
 - **Names, not handles.** A confinement names its project. If an unconfined process renames or
   removes the project and makes another one of that name, the confined process then reaches the
   new one. Only the launcher and other unconfined processes can do that.
@@ -140,6 +149,7 @@ the projects `ws` and `other` and the top-level file `Key.TXT`. Every row report
 | `ad16.readonly` | The probe launched with `LAUNCH_CONFINE` and `LAUNCH_READ_ONLY` reads `ws/a.txt` and tries to write, remove and rename it | The read succeeds; the rest is `E_RIGHTS`; `ws/a.txt` is unchanged |
 | `ad16.cancel` | A confined probe opens `ws/held.txt` to write, writes it and spins; the supervisor cancels it | `process_wait` gives -200; `ws/held.txt` does not exist |
 | `ad16.flood` | A confined probe writes to standard output without end; the supervisor reads 64 KiB, logs the kernel's counts and cancels it | At most 65,536 bytes are queued at the count; -200; the counts at the start and the end are equal |
+| `ad16.quota` | A confined probe writes 64 KiB files into `ws` until a close fails, then one-block files until a close fails; the supervisor then writes a 64 KiB file into `other` and removes the probe's files | At least one 64 KiB file is written; each failing close is `E_IO` and leaves no file; the supervisor's write succeeds |
 
 The script fails when a row reports `fail` or is missing, when the counts at the start and the end
 differ, or when the kernel halts.
