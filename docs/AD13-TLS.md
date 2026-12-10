@@ -4,7 +4,7 @@ This document describes the TLS client of the modern profile (#55): what it trus
 
 ## Status
 
-Part 1 is implemented: the `tls` crate over an abstract byte transport, its host tests, the `clock_time` call and the entropy source. Part 2, an HTTPS request from a guest application through the virtio-net driver (#53) to a host test server reachable through QEMU user networking, waits for that driver. Until then, no guest application makes a TLS connection, and the guest's RDRAND path and call 34 have run only in the kernel gates' builds, not in a connection.
+Part 1 is implemented: the `tls` crate over an abstract byte transport, its host tests, the `clock_time` call and the entropy source. Part 2, an HTTPS request from a guest application through the virtio-net driver (`kernel/src/net.rs`, I74) to a host test server reachable through QEMU user networking, waits for applications to reach the network (#53's second part). Until then, no guest application makes a TLS connection, and the guest's RDRAND path and call 34 have run only in the kernel gates' builds, not in a connection.
 
 ## Components (D17)
 
