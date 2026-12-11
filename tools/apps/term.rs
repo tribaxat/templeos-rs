@@ -349,9 +349,10 @@ impl App {
     }
 
     /// A resize (a border, Alt+Shift+arrow, maximise or restore): the scrollback and the field
-    /// follow the size, and the scrollback's lines wrap again at the new width. Its finished
-    /// lines are all in the log already, so the renumbered ones are not logged again.
+    /// follow the size, and the scrollback's lines wrap again at the new width. The finished
+    /// lines are logged first, so the renumbered ones are not logged again.
     fn resize(&mut self, w: usize, h: usize) {
+        self.log_lines();
         self.size = (w, h);
         self.term.set_size(w as i64 - 8, h as i64 - 36);
         self.field.r = field_rect(self.size);
