@@ -134,7 +134,11 @@ each `hndlr` under `job::tried`, reports a throw with `put_except` and goes on
 draining. `fault3` now runs with interrupts off, like the original. After this
 change, port run `20261211-074708-32192-0` printed the same 14 lines as the
 original. The probe tests seeded FIFO bytes. It does not test a callback that waits
-or a physical keyboard.
+or a physical keyboard. With this change, under WHPX, `test_kernel.py` passed,
+including its debugger case with a breakpoint, a single step and the return.
+`test_kernel_ref.py` matched 54 facts and `test_kernel_diff.py` matched 47
+programs. `test_debugkey.py --irq` returned `first_d=0` on both machines, with
+`next_calls=1` and `returned=1`.
 
 ## Original input path
 
