@@ -9,7 +9,7 @@ Usage: py -I tools/scripts/test_ad6_memory.py
    addresses it makes the culprit probe (AD6_KCODE, AD6_KDATA, AD6_FB).
 2. Lays Modern/Run.TXT (supervisor, peer, culprit) and the images over the original tree and
    patches/, writes Profile.TXT "modern" and boots with TOS_QEMU_ARGS, default
-   "-accel whpx -cpu host".
+   "-accel whpx -cpu host"; a WHPX value without -cpu gets -cpu host (qemu_args, #332).
 3. The oracle is the serial log: the supervisor's AD2 test events S2, S3, S4, S5, S6, S13 and peer
    all pass; the kernel's counts at the start and the end match (free frames, no handle, channel or
    queued byte left); every process ended; no "halted" line. The kernel's logged image range must
@@ -148,8 +148,16 @@ def judge(log, code, data, fb):
     return bad, None, logged
 
 
+def qemu_args():
+    """TOS_QEMU_ARGS, default "-accel whpx -cpu host". A WHPX run with no -cpu gets -cpu host: QEMU's
+    default model lacks SMEP and SMAP, which the modern profile refuses (#332)."""
+    base = os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx -cpu host')
+    if 'whpx' in base and '-cpu' not in base:
+        os.environ['TOS_QEMU_ARGS'] = base + ' -cpu host'
+
+
 def main():
-    os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx -cpu host')
+    qemu_args()
     code, data = build_kernel()
     fb_file = os.path.join(OUT, 'fb.txt')
     fb = int(open(fb_file).read(), 16) if os.path.exists(fb_file) else 0x80000000

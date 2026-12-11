@@ -5,7 +5,8 @@ Usage: py -I tools/scripts/test_ad6_sched.py
 
 1. Builds the debug kernel (dev-guest-events) and the fixtures of tools/fixtures/ad6 as
    test_ad6_memory.py does, with sched.rs as the supervisor.
-2. Boots the modern profile with TOS_QEMU_ARGS, default "-accel whpx -cpu host".
+2. Boots the modern profile with TOS_QEMU_ARGS, default "-accel whpx -cpu host"; a WHPX value
+   without -cpu gets -cpu host (test_ad6_memory.qemu_args, #332).
 3. The oracle is the serial log: the supervisor's AD2 test events S7, S8, S9, S10 and peer all
    pass; the kernel's counts at the start and the end match with no handle, channel or queued
    byte left, and its counts after S10's first and last cycle match; every process ended; no
@@ -83,7 +84,7 @@ def judge(log):
 
 
 def main():
-    os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx -cpu host')
+    mem.qemu_args()
     mem.build_kernel()
     mem.build_fixtures({}, IMAGES)
     log = run_kernel.run(300, keys=None, image=mem.image(IMAGES), boot_profile=b'modern',

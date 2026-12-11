@@ -13,7 +13,8 @@ Usage: py -I tools/scripts/test_ad7_loader.py
    16 MiB of memory with the stack passes the per-process frame bound (refused with E_LIMIT).
 3. Lays Modern/Run.TXT (supervisor, peer, application with the arguments ARGS, the malformed
    copies) over the original tree and patches/, writes Profile.TXT "modern" and boots with
-   TOS_QEMU_ARGS, default "-accel whpx -cpu host".
+   TOS_QEMU_ARGS, default "-accel whpx -cpu host"; a WHPX value without -cpu gets -cpu host
+   (test_ad6_memory.qemu_args, #332).
 4. The oracle is the serial log: the AD2 test events S11, S13 and peer pass; each malformed image
    is refused with its klib::elf reason and no process starts from it; the kernel's counts before
    and after the refusals are equal, and so are those at the start and the end; the
@@ -185,7 +186,7 @@ def judge(log, bad):
 
 
 def main():
-    os.environ.setdefault('TOS_QEMU_ARGS', '-accel whpx -cpu host')
+    ad6.qemu_args()
     ad6.build_kernel()
     bad = build()
     log = run_kernel.run(180, keys=None, image=image(bad), boot_profile=b'modern', ready=('modern', 1))
