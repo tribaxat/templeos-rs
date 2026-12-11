@@ -10,7 +10,7 @@ WORK=${WORK:-/work}
 cd "$WORK/wild"
 CARGO_BUILD_JOBS=4 /usr/bin/time -f "wild.wasm (no default features) %e s %M KiB" \
   cargo +nightly-2026-10-19 build --release --target wasm32-wasip1 -p wild-linker \
-  --no-default-features --target-dir target-min 2>&1 | tail -3
+  --no-default-features --target-dir target-min
 echo "== crates with a build script"
 ls target-min/release/build | sed 's/-[0-9a-f]*$//' | sort -u
 echo "== zstd in the dependency graph"

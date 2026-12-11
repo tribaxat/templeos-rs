@@ -49,6 +49,7 @@ for w in wild wild-min; do
     echo "-- $app: peak linear memory $hi pages = $((hi * 64)) KiB; image $(stat -c %s "$A/$app.$w.ELF") bytes"
   done
 done
-cmp "$A/files.wild.ELF" "$A/files.wild-min.ELF" && cmp "$A/shell.wild.ELF" "$A/shell.wild-min.ELF" &&
-  echo "both linkers give byte-identical images"
+cmp "$A/files.wild.ELF" "$A/files.wild-min.ELF" && cmp "$A/shell.wild.ELF" "$A/shell.wild-min.ELF" ||
+  { echo "the two linkers give different images" >&2; exit 1; }
+echo "both linkers give byte-identical images"
 for app in files shell; do sh "$HERE/relocs.sh" "$A/$app.a" "$A/$app.wild.ELF"; done
