@@ -79,6 +79,8 @@ pub enum Act {
     Close,
     /// Maximises the focused window, or restores it when maximised (GUI5).
     Maximise,
+    /// Minimises the focused window; the focus passes to the next window (GUI6).
+    Minimise,
 }
 
 /// The desk's global keys as (modifiers, code, action). A key whose modifiers of `SHIFT`,
@@ -101,6 +103,7 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, 0x77, Act::Close), // Super+W
     (ALT, K_F4, Act::Close),
     (SUPER, K_UP, Act::Maximise),
+    (SUPER, K_DOWN, Act::Minimise),
 ];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
@@ -212,6 +215,8 @@ pub struct Window {
     title: Vec<u8>,
     /// While maximised: the frame's place and the content's size to restore (GUI5).
     restore: Option<(i64, i64, i64, i64)>,
+    /// Hidden: not composed and no input, until it takes the focus again (GUI6).
+    minimised: bool,
 }
 
 impl Window {
@@ -265,6 +270,23 @@ impl Window {
     /// kept to restore.
     pub fn maximised(&self) -> bool {
         self.restore.is_some()
+    }
+
+    /// The minimise button left of the maximise button (GUI6); none on a frame under five
+    /// buttons wide.
+    fn min_box(&self) -> Option<(i64, i64, i64, i64)> {
+        let (x, y, w, h) = self.max_box()?;
+        (self.outer().2 >= 5 * CLOSE).then_some((x - CLOSE, y, w, h))
+    }
+
+    fn on_min(&self, (px, py): (i64, i64)) -> bool {
+        let min = self.min_box();
+        min.is_some_and(|(x, y, w, h)| Rect::new(x, y, w, h).contains(px, py))
+    }
+
+    /// Whether the window is hidden by a minimise (GUI6).
+    pub fn minimised(&self) -> bool {
+        self.minimised
     }
 
     /// The point relative to the content's top left.
@@ -426,6 +448,9 @@ pub struct Desk {
     now: u64,
     /// The last left press on a title bar: the window, when and where, for a double click.
     click: Option<(usize, u64, (i64, i64))>,
+    /// After a press on a minimise button, the pointer reaches no window until the left
+    /// button is released, so the window that was beneath gets no press it did not see (GUI6).
+    swallow: bool,
 }
 
 impl Desk {
@@ -459,6 +484,7 @@ impl Desk {
             drawn_hot: None,
             now: 0,
             click: None,
+            swallow: false,
         }
     }
 
@@ -586,8 +612,8 @@ impl Desk {
             }
             (Some(_), None) => {
                 self.chrome = None;
-                let back = self.back.take().filter(|&s| self.window(s).is_some());
-                self.set_focus(back.or(self.z.last().copied()));
+                let back = self.back.take().filter(|&s| self.shown(s));
+                self.set_focus(back.or(self.top()));
             }
             _ => self.chrome = c,
         }
@@ -712,7 +738,8 @@ impl Desk {
                     // Without a title set, `win <id>` only.
                     t = t.rsplitn(3, |&b| b == b' ').nth(2).unwrap_or(t);
                 }
-                ui::button(c, r, t, at == Some(i + 1), true);
+                // A minimised window's task button is dim (GUI6).
+                ui::button(c, r, t, at == Some(i + 1), !win.minimised);
                 if self.focus == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
                     let x = TASK_X + i as i64 * TASK_W;
@@ -813,6 +840,7 @@ impl Desk {
             dropped: 0,
             title: Vec::new(),
             restore: None,
+            minimised: false,
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
@@ -835,6 +863,16 @@ impl Desk {
         Ok(())
     }
 
+    /// Whether `slot` holds a window that is not minimised.
+    fn shown(&self, slot: usize) -> bool {
+        self.window(slot).is_some_and(|w| !w.minimised)
+    }
+
+    /// The topmost window that is not minimised.
+    fn top(&self) -> Option<usize> {
+        self.z.iter().rev().copied().find(|&s| self.shown(s))
+    }
+
     /// Removes the window in `slot`; the focus passes to the top window left.
     pub fn close(&mut self, slot: usize) {
         self.damage_window(slot);
@@ -850,9 +888,12 @@ impl Desk {
             self.back = None;
         }
         self.damage_shell();
+        if self.click.is_some_and(|c| c.0 == slot) {
+            self.click = None; // a new window in this slot must not finish a double click
+        }
         if self.focus == Some(slot) {
             self.focus = None;
-            self.set_focus(self.z.last().copied());
+            self.set_focus(self.top());
         }
         // A panel element past the shorter task list becomes the last element, `Agent`.
         if let Some(Chrome::Panel(i)) = self.chrome {
@@ -905,10 +946,14 @@ impl Desk {
         self.damage_window(slot);
     }
 
-    /// Raises `slot` and gives it the focus, which a shell element then loses; each side of a
-    /// change gets a focus event.
+    /// Raises `slot`, restoring it when minimised, and gives it the focus, which a shell element
+    /// then loses; each side of a change gets a focus event.
     fn set_focus(&mut self, slot: Option<usize>) {
         if let Some(s) = slot {
+            if let Some(win) = self.wins[s].as_mut().filter(|w| w.minimised) {
+                win.minimised = false;
+                self.damage_shell();
+            }
             self.raise(s);
             if self.chrome.is_some() {
                 self.damage_shell();
@@ -1012,6 +1057,23 @@ impl Desk {
         }
     }
 
+    /// Hides `slot` with its content and place kept (GUI6): it is not composed and takes no
+    /// input, a grab of it ends, and its focus passes to the topmost window still shown.
+    fn minimise(&mut self, slot: usize) {
+        let Some(win) = self.wins[slot].as_mut() else {
+            return;
+        };
+        win.minimised = true;
+        self.damage_window(slot);
+        self.damage_shell();
+        if self.grab.is_some_and(|g| grab_slot(g) == slot) {
+            self.grab = None;
+        }
+        if self.focus == Some(slot) {
+            self.set_focus(self.top());
+        }
+    }
+
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
         if let Some((code, mods)) = self.keys.scan(b) {
@@ -1039,13 +1101,15 @@ impl Desk {
             Act::Launcher if self.chrome == Some(Chrome::Launcher) => self.set_chrome(None),
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
-            Act::NextWindow => self.set_focus(self.z.first().copied()),
+            // Minimised windows are skipped until GUI10's switcher lists them.
+            Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
             Act::PrevWindow => {
-                if let Some(top) = self.z.pop() {
+                if let Some(top) = self.top() {
+                    self.z.retain(|&s| s != top);
                     self.z.insert(0, top);
                     self.damage_window(top);
                 }
-                self.set_focus(self.z.last().copied());
+                self.set_focus(self.top());
             }
             Act::Close => {
                 if let Some(f) = self.focus {
@@ -1055,6 +1119,11 @@ impl Desk {
             Act::Maximise => {
                 if let Some(f) = self.focus {
                     self.toggle_max(f);
+                }
+            }
+            Act::Minimise => {
+                if let Some(f) = self.focus {
+                    self.minimise(f);
                 }
             }
             Act::Move(dx, dy) | Act::Grow(dx, dy) => {
@@ -1080,11 +1149,10 @@ impl Desk {
         if py >= self.h - PANEL || popup {
             return None;
         }
-        self.z
-            .iter()
-            .rev()
-            .copied()
-            .find(|&s| self.window(s).is_some_and(|w| w.contains(self.ptr)))
+        self.z.iter().rev().copied().find(|&s| {
+            self.window(s)
+                .is_some_and(|w| !w.minimised && w.contains(self.ptr))
+        })
     }
 
     /// The window whose close button is under the pointer, drawn red; none during a grab.
@@ -1127,6 +1195,10 @@ impl Desk {
         }
         let pressed = buttons & !self.buttons;
         self.buttons = buttons;
+        if self.swallow {
+            self.swallow = buttons & 1 != 0;
+            return;
+        }
         if pressed != 0 && self.grab.is_none() && self.shell_press() {
             return;
         }
@@ -1141,6 +1213,7 @@ impl Desk {
                 let (w, h, wx, wy) = (win.w, win.h, win.x, win.y);
                 let close = win.on_close(self.ptr);
                 let max = win.on_max(self.ptr);
+                let min = win.on_min(self.ptr);
                 let (now, ptr) = (self.now, self.ptr);
                 let double = ly < 0
                     && self.click.is_some_and(|(c, t, (cx, cy))| {
@@ -1150,12 +1223,17 @@ impl Desk {
                             && (cy - ptr.1).abs() <= DOUBLE_PX
                     });
                 if pressed & 1 != 0 {
-                    self.click = (ly < 0 && !close && !max && !double).then_some((s, now, ptr));
+                    let button = close || max || min;
+                    self.click = (ly < 0 && !button && !double).then_some((s, now, ptr));
                 }
                 self.grab = if pressed & 1 == 0 {
                     None
                 } else if close {
                     self.send(s, Event::Close);
+                    None
+                } else if min {
+                    self.minimise(s);
+                    self.swallow = true;
                     None
                 } else if max || double {
                     self.toggle_max(s);
@@ -1180,6 +1258,9 @@ impl Desk {
                     None
                 };
             }
+        }
+        if self.swallow {
+            return;
         }
         match self.grab {
             Some(Grab::Move { slot, dx, dy }) => {
@@ -1250,7 +1331,7 @@ impl Desk {
         for (slot, win) in self.stack() {
             let (x, y, w, h) = win.outer();
             let shadowed = (x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2);
-            if misses(a, shadowed, k) {
+            if win.minimised || misses(a, shadowed, k) {
                 continue;
             }
             let p = (x * k, y * k, w * k, h * k);
@@ -1272,7 +1353,9 @@ impl Desk {
             let at = (x + 12, y + (TITLE - LINE) / 2);
             let close = win.close_box();
             let max = win.max_box();
-            let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - max.map_or(0, |_| CLOSE);
+            let min = win.min_box();
+            let buttons = [max, min].iter().flatten().count() as i64 * CLOSE;
+            let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - buttons;
             look.text(s, Face::Sans, at, k, win.shown(&mut buf), room, fg);
             // The close button: a cross, white on red under the pointer.
             if let Some((bx, by, bw, _)) = close {
@@ -1306,6 +1389,11 @@ impl Desk {
                 } else {
                     square(s, bx + bw / 4, by + bw / 4, bw / 2);
                 }
+            }
+            // The minimise button: a line along the bottom of where the square would be.
+            if let Some((bx, by, bw, _)) = min {
+                let (bx, by, bw) = (bx * k, by * k, bw * k);
+                s.fill(bx + bw / 4, by + bw * 3 / 4 - k, bw / 2, k, fg);
             }
             s.blit(
                 (x + BORDER) * k,
@@ -2295,7 +2383,7 @@ mod tests {
         assert_eq!(d.window(a).unwrap().x, 200);
         // Left of the buttons the title bar still moves the window.
         let at = d.ptr;
-        d.pointer(x - CLOSE - 4 - at.0, y + 2 - at.1, 1);
+        d.pointer(x - 2 * CLOSE - 4 - at.0, y + 2 - at.1, 1);
         d.pointer(-10, 0, 0);
         assert_eq!(d.window(a).unwrap().x, 190);
         assert!(events(&mut d, a).is_empty());
@@ -2496,6 +2584,229 @@ mod tests {
             d.damage((0, 0, d.w, d.h));
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash());
+        }
+    }
+
+    /// Super+Down and the minimise button hide a window, which then takes no input and passes
+    /// the focus on; its task button, the keyboard's panel and a focus change bring it back
+    /// with its content and place (GUI6).
+    #[test]
+    fn minimise_and_restore() {
+        let geo = |d: &Desk, s: usize| {
+            let w = d.window(s).unwrap();
+            (w.x, w.y, w.w, w.h, w.minimised(), w.px[5 * w.w + 7])
+        };
+        let mut d = desk();
+        let a = d.create(1, 200, 100).unwrap();
+        let b = d.create(2, 200, 100).unwrap();
+        put(&mut d, a, 30, 40);
+        put(&mut d, b, 300, 200);
+        d.draw(a, (7, 5, 1, 1), &[0x12_3456]).unwrap();
+        let shown = (30, 40, 200, 100, false, 0x12_3456);
+        d.key(9, ALT); // a takes the focus
+        events(&mut d, a);
+        events(&mut d, b);
+        // Super+Down: a hides and b takes the focus.
+        d.key(K_DOWN, SUPER);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, true, 0x12_3456));
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(events(&mut d, a), [Event::Focus(false)]);
+        assert_eq!(events(&mut d, b), [Event::Focus(true)]);
+        // No input: keys go to b; a press or motion where a was reaches neither window.
+        d.key(u32::from(b'k'), 0);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(30 + 10, 40 + 5, 0);
+        d.pointer(0, 0, 1);
+        d.pointer(20, 0, 1);
+        d.pointer(0, 30, 0);
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        assert!(events(&mut d, a).is_empty());
+        assert_eq!(
+            events(&mut d, b),
+            [Event::Key {
+                code: 0x6B,
+                mods: 0
+            }]
+        );
+        assert_eq!(
+            (geo(&d, a), d.focus()),
+            ((30, 40, 200, 100, true, 0x12_3456), Some(b))
+        );
+        // Alt+Tab skips a; the task list keeps it.
+        d.key(9, ALT);
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(d.tasks(), [(a, 1), (b, 2)]);
+        // A click on a's task button restores it on top with the focus.
+        d.pointer(-1000, -1000, 0);
+        d.pointer(TASK_X + 10, d.h - PANEL / 2, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(
+            (geo(&d, a), d.focus(), d.z.last()),
+            (shown, Some(a), Some(&a))
+        );
+        assert_eq!(events(&mut d, a), [Event::Focus(true)]);
+        // The button hides it at the press, which grabs nothing.
+        let (x, y, _, _) = d.window(a).unwrap().min_box().unwrap();
+        assert_eq!(d.window(a).unwrap().max_box().unwrap().0, x + CLOSE);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(x + 2, y + 2, 1);
+        d.pointer(40, 40, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!((geo(&d, a).4, d.focus()), (true, Some(b)));
+        assert_eq!(d.window(b).unwrap().x, 300);
+        // The keyboard's panel restores it: Alt+P, Right, Enter.
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_RIGHT, 0);
+        d.key(u32::from(b'\n'), 0);
+        assert_eq!((geo(&d, a), d.focus(), d.chrome()), (shown, Some(a), None));
+        // A maximised window stays maximised through a minimise.
+        d.key(K_UP, SUPER);
+        d.key(K_DOWN, SUPER);
+        assert!(d.window(a).unwrap().maximised() && geo(&d, a).4);
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_RIGHT, 0);
+        d.key(u32::from(b'\n'), 0);
+        assert!(d.window(a).unwrap().maximised() && !geo(&d, a).4);
+        d.key(K_UP, SUPER);
+        assert_eq!(geo(&d, a), shown);
+        // Both hidden: no focus, and keys, Alt+Tab, the launcher and Super+Down change nothing.
+        d.key(K_DOWN, SUPER);
+        d.key(K_DOWN, SUPER);
+        events(&mut d, a);
+        events(&mut d, b);
+        assert_eq!(d.focus(), None);
+        d.key(u32::from(b'k'), 0);
+        d.key(9, ALT);
+        d.key(9, ALT | SHIFT);
+        d.key(u32::from(b' '), SUPER);
+        d.key(K_DOWN, SUPER);
+        d.key(0x1B, 0);
+        assert_eq!(d.focus(), None);
+        assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
+        // Super+Down while the launcher has the focus does nothing.
+        d.pointer(-1000, -1000, 0);
+        d.pointer(TASK_X + TASK_W + 10, d.h - PANEL / 2, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.focus(), Some(b));
+        d.key(u32::from(b' '), SUPER);
+        d.key(K_DOWN, SUPER);
+        d.key(0x1B, 0);
+        assert_eq!((geo(&d, b).4, d.focus()), (false, Some(b)));
+        // Closing a hidden window keeps the focus.
+        d.close(a);
+        assert_eq!(d.focus(), Some(b));
+        // A frame under five buttons wide has a maximise button but no minimise button.
+        let n = d.create(1, 70, 20).unwrap();
+        assert!(d.window(n).unwrap().max_box().is_some());
+        assert_eq!(d.window(n).unwrap().min_box(), None);
+    }
+
+    /// A press on the minimise button reaches no window that was beneath it, also while held
+    /// and at the release; the pointer reaches windows again after the release (GUI6).
+    #[test]
+    fn minimise_press_reaches_no_window_beneath() {
+        let mut d = desk();
+        let b = d.create(2, 200, 100).unwrap();
+        let a = d.create(1, 200, 100).unwrap();
+        put(&mut d, b, 30, 40);
+        put(&mut d, a, 40, 50);
+        events(&mut d, a);
+        events(&mut d, b);
+        let (x, y, _, _) = d.window(a).unwrap().min_box().unwrap();
+        d.pointer(-1000, -1000, 0);
+        d.pointer(x + 2, y + 13, 1); // over b's content, below a's title bar
+        assert!(d.window(b).unwrap().local(d.ptr).1 >= 0);
+        d.pointer(5, 5, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(events(&mut d, b), [Event::Focus(true)]);
+        d.pointer(1, 0, 0);
+        assert!(matches!(
+            events(&mut d, b)[..],
+            [Event::Pointer { buttons: 0, .. }]
+        ));
+    }
+
+    /// A window closed after a press on its title bar leaves no half double click for the next
+    /// window in its slot (#432).
+    #[test]
+    fn double_click_not_carried_to_a_new_window() {
+        let mut d = desk();
+        let a = d.create(1, 200, 100).unwrap();
+        put(&mut d, a, 30, 40);
+        d.set_time(1000);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(60, 50, 1);
+        d.pointer(0, 0, 0);
+        d.close(a);
+        let n = d.create(1, 200, 100).unwrap();
+        assert_eq!(n, a);
+        put(&mut d, n, 30, 40);
+        d.set_time(1001);
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        assert!(!d.window(n).unwrap().maximised());
+    }
+
+    /// A minimised window is not composed and its task button is dim; composition by damage
+    /// equals a full one, and the minimise button's line is drawn, at scales 1 and 2.
+    #[test]
+    fn minimise_composition() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
+            let k = scale as i64;
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut bare = vec![0; w * h];
+            let mut e = Surface::new(w, h, w, true, &mut bare).unwrap();
+            Desk::new(w, h, scale).compose(&mut e).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            let a = d.create(1, 100, 50).unwrap();
+            let b = d.create(2, 100, 50).unwrap();
+            put(&mut d, a, 16, 16);
+            put(&mut d, b, 300, 200);
+            d.compose(&mut s).unwrap();
+            let (x, y, side, _) = d.window(b).unwrap().min_box().unwrap();
+            let line = (x * k + side * k / 2, y * k + side * k * 3 / 4 - 1);
+            assert_eq!(s.get(line.0 as usize, line.1 as usize), ui::FG);
+            // The 8x8 font draws whole pixels of the text colour: FG while shown, DIM hidden.
+            let task = |s: &Surface| {
+                let mut c = alloc::collections::BTreeSet::new();
+                for py in ((h as i64 / k - PANEL + 8) * k)..((h as i64 / k - 8) * k) {
+                    for px in ((TASK_X + 8) * k)..((TASK_X + TASK_W - 8) * k) {
+                        c.insert(s.get(px as usize, py as usize));
+                    }
+                }
+                c
+            };
+            assert!(task(&s).contains(&ui::FG));
+            d.key(9, ALT);
+            d.key(K_DOWN, SUPER);
+            d.compose(&mut s).unwrap();
+            let seen = task(&s);
+            assert!(seen.contains(&ui::DIM) && !seen.contains(&ui::FG));
+            // Where a was, the desk shows through.
+            for (px, py) in [(20, 20), (60, 40), (110, 70)] {
+                let (px, py) = ((px * k) as usize, (py * k) as usize);
+                assert_eq!(s.get(px, py), e.get(px, py));
+            }
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash());
+            // Restored by its task button, it is drawn again as a full composition draws it.
+            d.pointer(-1000, -1000, 0);
+            d.pointer(TASK_X + 10, d.h - PANEL / 2, 1);
+            d.pointer(0, 0, 0);
+            d.compose(&mut s).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash());
+            assert_ne!(
+                s.get((20 * k) as usize, (20 * k) as usize),
+                e.get((20 * k) as usize, (20 * k) as usize)
+            );
         }
     }
 

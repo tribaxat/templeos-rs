@@ -290,8 +290,9 @@ py -I tools/scripts/test_ad12_editor.py
 # AD12 desktop terminal (#51, docs/AD12-Terminal.md): two modern-profile boots of a KERNEL_NVME=qemu kernel,
 # at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk.img installed afresh: the
 # host starts the terminal from the launcher, runs the reference pipeline, cancels a runaway command while Notes
-# answers, copies and pastes, forces a shell restart, recalls a line, types input to sort, resizes the window
-# and ends both applications; the counts before and after must match, two dumps are checked by their pixels and
+# answers, copies and pastes, forces a shell restart, recalls a line, types input to sort, resizes, maximises
+# and restores (GUI5), minimises and restores (GUI6) the window and ends both applications; the counts before
+# and after must match, seven dumps are checked by their pixels and
 # each boot ends at its 200 s timeout with a screen dump whose hash must equal the logged one (about 12 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term

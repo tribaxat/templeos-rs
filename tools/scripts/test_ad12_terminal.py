@@ -1,8 +1,8 @@
 """AD12 desktop terminal, issue #51 (docs/AD12-Terminal.md): the terminal application runs the AD9
 shell, a pipeline of the AD10 text commands, a runaway command that it cancels while another
 application stays usable, a copy and paste through the clipboard, a forced restart of a shell that
-does not act on a cancel, line recall, typed input, a resize, and maximise and restore (GUI5), in
-modern-profile boots of the debug KERNEL_NVME=qemu kernel.
+does not act on a cancel, line recall, typed input, a resize, maximise and restore (GUI5), and
+minimise and restore (GUI6), in modern-profile boots of the debug KERNEL_NVME=qemu kernel.
 
 Usage: py -I tools/scripts/test_ad12_terminal.py
 
@@ -21,16 +21,21 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    recall, typed input, the resize, maximise by Super+Up and the title bar's button and restore by
    a double click on the title bar and Super+Up, each logged with the window's geometry and the
    terminal's columns and rows, whose lines reflow (fewer while maximised, the same count after each
-   restore), and both applications ending, the terminal by a click on its title bar's close button
-   (GUI3); no `draw failed`; the kernel's
+   restore), minimise by Super+Down and the title bar's minimise button, each passing the focus to
+   Notes, which then takes the typed text, and restore by the terminal's task button and by the
+   keyboard's panel (GUI6), and both applications ending, the terminal by a click on its title
+   bar's close button (GUI3); no `draw failed`; the kernel's
    files, handles, channels, queued bytes and windows equal before and after, so the shell and every
    stage were reclaimed. Three screen dumps taken during the session must show the terminal's
    rendering (docs/AD12-Look.md): anti-aliased text, white and in its partial shades, and the red
    error line in the scrollback, then, after the resize, the field's focus outline at the new
    bottom, then, maximised, the field's outline at the bottom left and right of the screen above
-   the panel, then the close button red under the pointer. The final dump has the size and the hash
-   the supervisor logged last. No "halted", "panic" or fault dump. The dumps are kept as
-   target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-max.ppm and <size>-close.ppm.
+   the panel, then, around the first minimise, the terminal's frame and content the same before and
+   after, the desk where its title bar was and its task button's text dim while it is hidden, then
+   the close button red under the pointer. The final dump has the size and the hash the supervisor
+   logged last. No "halted", "panic" or fault dump. The dumps are kept as
+   target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-max.ppm, <size>-shown.ppm,
+   <size>-hidden.ppm, <size>-back.ppm and <size>-close.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -63,6 +68,8 @@ RESIZED = (640 - 3 * 8, 400 - 5 * 8)
 ROW = 16
 FG, ERR, FOCUS = b'\xe8\xea\xee', b'\xf0\x70\x70', b'\x5b\x9b\xff'   # klib::ui FG, klib::term ERR, ui FOCUS
 CLOSE_HOT = b'\xc4\x2b\x1c'   # klib::win CLOSE_HOT
+BAR_ON, DIM = b'\x3b\x45\x60', b'\x7c\x84\x94'   # klib::win BAR_ON, klib::ui DIM
+TASK_X = 76   # klib::win TASK_X: the first task button's left edge
 
 
 def content(size, scale):
@@ -123,11 +130,17 @@ def click():
     return mon('mouse_button 1') + mon('mouse_button 0')
 
 
-def inputs(session, resized, maxshot, closing, origin):
+def task1(size, scale):
+    """A point on the first task button (klib::win TASK_X, TASK_W) right of its text."""
+    return TASK_X + 80, size[1] // scale - PANEL // 2
+
+
+def inputs(session, resized, maxshot, mins, closing, origin, size, scale):
     """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
     text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
     bx, by, side = close_box(origin)
+    shown, hidden, back = mins
     return ''.join([
         key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
         typed('cd t\n'), typed(PIPELINE + '\n'), '\x01',
@@ -156,6 +169,12 @@ def inputs(session, resized, maxshot, closing, origin):
         move(-4000, -4000), move(200, 10), click(), click(), '\x01',       # a double click restores
         move(-4000, -4000), move(bx - side // 2, by + side // 2), click(), '\x01',  # the button
         key('meta_l-up'), '\x01',                                          # Super+Up restores
+        move(-4000, -4000), move(*task1(size, scale)), '\x01', dump(shown),  # pointer on Term's task
+        key('meta_l-down'), '\x01', dump(hidden),                         # Super+Down: Notes focused
+        'yo\n', '\x01',                                                    # Notes takes the text
+        click(), '\x01', dump(back),                                       # the task button restores
+        move(-4000, -4000), move(bx - 2 * side + side // 2, by + side // 2), click(), '\x01',  # the button
+        key('alt-p'), key('right'), key('ret'), '\x01',                    # the panel restores
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
         move(-4000, -4000), move(bx + side // 2, by + side // 2), '\x01',  # over the close button
         dump(closing), mon('mouse_button 1'), mon('mouse_button 0'), WAIT,  # a click: Term ends
@@ -189,6 +208,10 @@ STEPS = [
     'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term size {rc}x{rr} lines *',
     'win 1 at 0,0 size {mw}x{mh}', 'proc {t}: term size {mc}x{mr} lines *',
     'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term size {rc}x{rr} lines *',
+    # Minimised by Super+Down, Notes takes the text, restored by the task button; minimised by the
+    # title bar's button, restored by the keyboard's panel.
+    'win minimised 1', 'win focus 2', 'proc {n}: text hierror ayo', 'win minimised', 'win focus 1',
+    'win minimised 1', 'win focus 2', 'win minimised', 'win focus 1',
     'proc {n}: bye', 'win 2 closed', 'proc {t}: term bye', 'win 1 closed',
     'proc 1: counts after', 'win screen hash *',
 ]
@@ -244,10 +267,33 @@ def colours(shot, rect, scale):
     return {pixel(shot, x, y, scale) for y in range(y0, y0 + rh) for x in range(x0, x0 + rw)}
 
 
-def rendering(session, resized, maxshot, closing, size, scale, origin):
-    """Failures of the four dumps taken during the session."""
+def minimised(mins, size, scale, origin):
+    """Failures of the dumps around the first minimise (GUI6)."""
+    shown, hidden, back = (ppm(p) for p in mins)
     fails = []
-    for path in (session, resized, maxshot, closing):
+    wx, wy = origin[0] - BORDER, origin[1] - TITLE
+    frame = (wx, wy, RESIZED[0] + 2 * BORDER, RESIZED[1] + TITLE + BORDER)
+    if any(pixel(shown, x, y, scale) != pixel(back, x, y, scale)
+           for y in range(frame[1], frame[1] + frame[3]) for x in range(frame[0], frame[0] + frame[2])):
+        fails.append('the terminal came back with other pixels or at another place')
+    # Hidden: its title bar's left end shows the desk, one colour a line.
+    y = wy + 12
+    row = {pixel(hidden, x, y, scale) for x in range(wx + 2, wx + 100)}
+    if pixel(shown, wx + 4, y, scale) != BAR_ON or len(row) != 1 or BAR_ON in row:
+        fails.append(f'minimised, the title bar is still drawn: {sorted(c.hex() for c in row)[:4]}')
+    # The task button's text: white while shown, no brighter than DIM while hidden.
+    sh = size[1] // scale
+    task = (TASK_X + 6, sh - PANEL + 8, 54, 12)
+    lit = {name: max(sum(c) for c in colours(d, task, scale)) for name, d in (('shown', shown), ('hidden', hidden))}
+    if not lit['hidden'] <= sum(DIM) < lit['shown']:
+        fails.append(f'the task button is not dim while minimised: brightest {lit}')
+    return fails
+
+
+def rendering(session, resized, maxshot, mins, closing, size, scale, origin):
+    """Failures of the dumps taken during the session."""
+    fails = []
+    for path in (session, resized, maxshot, *mins, closing):
         if not os.path.exists(path):
             return [f'no screen dump {os.path.basename(path)}']
     s = ppm(session)
@@ -275,6 +321,7 @@ def rendering(session, resized, maxshot, closing, size, scale, origin):
         y = TITLE + mh - 28 + 12
         if pixel(m, x, y, scale) != FOCUS:
             fails.append(f'maximised, no field outline at {x},{y}: {pixel(m, x, y, scale).hex()}')
+    fails += minimised(mins, size, scale, origin)
     # The close button under the pointer is red (klib::win CLOSE_HOT).
     bx, by, _ = close_box(origin)
     c = pixel(ppm(closing), bx + 1, by + 1, scale)
@@ -283,7 +330,7 @@ def rendering(session, resized, maxshot, closing, size, scale, origin):
     return fails
 
 
-def judge(log, shot, size, scale, session, resized, maxshot, closing):
+def judge(log, shot, size, scale, session, resized, maxshot, mins, closing):
     origin = content(size, scale)
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
     mw, mh = maxed(size, scale)
@@ -330,7 +377,7 @@ def judge(log, shot, size, scale, session, resized, maxshot, closing):
             fails.append(f'the log has {bad!r}')
     if any(line.startswith('fault 0x') for line in lines):
         fails.append('the kernel dumped a fault')
-    fails += rendering(session, resized, maxshot, closing, size, scale, origin)
+    fails += rendering(session, resized, maxshot, mins, closing, size, scale, origin)
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
     if not m:
         fails.append('no screen hash')
@@ -359,17 +406,19 @@ def main():
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                        '-device nvme,serial=tosterm0,drive=nv0')
         tag = f'{size[0]}x{size[1]}'
-        shot, session, resized, maxshot, closing = (os.path.join(OUT, f'{tag}{s}.ppm')
-                                                    for s in ('', '-session', '-resized', '-max', '-close'))
-        for p in (shot, session, resized, maxshot, closing):
+        shot, session, resized, maxshot, closing, *mins = (
+            os.path.join(OUT, f'{tag}{s}.ppm')
+            for s in ('', '-session', '-resized', '-max', '-close', '-shown', '-hidden', '-back'))
+        for p in (shot, session, resized, maxshot, closing, *mins):
             if os.path.exists(p):
                 os.remove(p)
-        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized, maxshot, closing, content(size, scale)),
+        keys = inputs(session, resized, maxshot, mins, closing, content(size, scale), size, scale)
+        log = run_kernel.run(timeout=200, shot=shot, keys=keys,
                              ready=('ad12term', 1),
                              image=img, boot_profile=b'modern\n', boot_display=display)
         with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
             f.write(log)
-        fails, not_run = judge(log, shot, size, scale, session, resized, maxshot, closing)
+        fails, not_run = judge(log, shot, size, scale, session, resized, maxshot, mins, closing)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

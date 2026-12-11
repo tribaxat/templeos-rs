@@ -10,9 +10,9 @@ The facts are from [AD11-Windows.md](AD11-Windows.md), [AD12-Shell.md](AD12-Shel
 
 | Area | Present | Missing |
 |---|---|---|
-| Windows | Floating windows with a title bar, shadow and rounded frame; move by title bar; resize by the right and bottom border; Alt+Tab; at most 16 windows, 4 per process | A minimise button (close exists since GUI3, maximise and restore since GUI5); a title (every window reads `win <id> proc <pid>`); resize from the left, top and corners; snapping; workspaces; dialogs, menus and other child windows |
+| Windows | Floating windows with a title bar, shadow and rounded frame; move by title bar; resize by the right and bottom border; Alt+Tab; at most 16 windows, 4 per process; close, maximise and minimise buttons (GUI3, GUI5, GUI6) | A title (every window reads `win <id> proc <pid>`); resize from the left, top and corners; snapping; workspaces; dialogs, menus and other child windows |
 | Events | Key, pointer, focus and resize records; `window_event` never blocks, so every application polls | The mouse wheel; a blocking wait. A close request (kind 5) exists since GUI3. The Windows (Super) key is a modifier, and the global keys are one table, since GUI2 |
-| Panel | `Apps`, one `win <id>` button per window, one notice line, `Agent` | Names and icons on task buttons; a click that minimises; a clock; a status area; notifications; a power menu; overflow handling |
+| Panel | `Apps`, one `win <id>` button per window (dim while minimised, a click restores it), one notice line, `Agent` | Names and icons on task buttons; a click that minimises; a clock; a status area; notifications; a power menu; overflow handling |
 | Launcher | A list of at most 16 installed applications by name | Search, icons, recent entries, system actions |
 | Applications | Terminal, editor with a file browser inside it, shell, file and text commands, agent panel | A task manager, settings, a file manager of its own, dialogs to open and save, a viewer for logs |
 | Widgets | Button, list, one-line text field, focus order | Check box, menu, drop-down, tabs, scroll view, slider, progress bar, tooltip, message box |
