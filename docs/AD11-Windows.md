@@ -23,7 +23,7 @@ A window has an owner (the kernel's process id), an id numbered from 1 in creati
 
 The desk keeps a stacking order and at most one focused window, which is always on top. A focus change queues `Focus(false)` to the window that loses it and `Focus(true)` to the one that gains it. Closing a window passes the focus to the top window left.
 
-`Keys` decodes the i8042's translated scan-code set 1 into key presses: printable ASCII, tab, line feed, backspace and escape through `klib::kbd::scan_code2char`, with Shift; the four arrows as `K_UP`, `K_DOWN`, `K_LEFT` and `K_RIGHT`; Shift, Ctrl, Alt and the Windows key (Super, extended `0x5B` and `0x5C`) as modifier bits; F4 as `K_F4` (0x104), for Alt+F4, which an application that gets it alone may ignore. Releases, the fake shifts around extended keys and keys without a code produce nothing.
+`Keys` decodes the i8042's translated scan-code set 1 into key presses: printable ASCII, tab, line feed, backspace and escape through `klib::kbd::scan_code2char`, with Shift; the four arrows as `K_UP`, `K_DOWN`, `K_LEFT` and `K_RIGHT`; Shift, Ctrl, Alt and the Windows key (Super, extended `0x5B` and `0x5C`) as modifier bits; F4 as `K_F4` (0x104), for Alt+F4, which an application that gets it alone may ignore. The left and right key of each pair are tracked apart, so releasing one leaves the bit set while the other is held. Releases, the fake shifts around extended keys and keys without a code produce nothing. The keyboard's overrun code (`0xFF` after translation) releases every modifier, since a release may have been lost with it.
 
 The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whose modifiers are exactly those of an entry does its action and reaches no window. The window keys are below; the shell's are in [AD12-Shell.md](AD12-Shell.md).
 
@@ -93,7 +93,7 @@ The spinner's window stays until the host ends the run; the supervisor waits for
 - `window_event` never blocks; an application polls and yields. A blocking wait needs a wake-up from the tick.
 - The polled PS/2 keyboard and mouse are claimed for QEMU's i8042 only (D16); no real controller has been tested.
 - PS/2 only: the modern profile attaches no USB keyboard or mouse, and the mouse wheel and extra buttons are not read. A packet with an overflow bit is dropped.
-- The controller is read only at ticks taken in ring 3. It holds one byte, so input that arrives during a long system call (a file write, an install) can be lost; a lost mouse byte costs packets until one starts with bit 3 set again.
+- The controller is read only at ticks taken in ring 3. It holds one byte, so input that arrives during a long system call (a file write, an install) can be lost; a lost mouse byte costs packets until one starts with bit 3 set again. A lost release of a modifier key leaves its bit set until that key is pressed and released again; meanwhile the global keys, which need exact modifiers, do not act.
 - Text in windows is the application's own pixels, drawn with `klib::look` by the applications that include it; there is no text call. Titles are printable ASCII until GUI38.
 - Windows have a close button (GUI3) but no minimise or maximise; a window closes only when its application closes the handle or ends, so one that ignores the request stays until GUI4's force close.
 - One screen, composed in software in the timer tick of core 0.

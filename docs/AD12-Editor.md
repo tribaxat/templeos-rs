@@ -25,6 +25,7 @@ Status: issue #52 (`AD12-editor`). Implemented and tested: the editor model `kli
 | Esc | Ends the application |
 | A close request: the title bar's close button, Super+W or Alt+F4 (GUI3) | As Esc |
 | Alt+Shift+arrow (the window service's resize) | The browser and the editor are laid out to the new size |
+| Any other key with Alt or Super | Nothing: such chords neither type nor edit |
 
 Opening another file, following a location, Esc or a close request while the text has unsaved changes only warns, `unsaved <path>: again to discard`; the same action asked for again (Esc and a close request count as one) discards them, and any other key or click withdraws it. Save feedback: the status line and the top line show the result, and every status message is also the kernel log's `proc <pid>: <message>`: `open <path> line <l> col <c>`, `new <path>`, `saved <path> <n> bytes`, `save failed <path>: <class>`, `no file to save`, `cannot open <path>: <class>`, `cannot list <dir>: <class>`, `no location`, `unsaved <path>: again to discard`, `copy <n>: <result>`, `cut <n>: <result>`, `paste <n>` (the bytes inserted), `paste refused: <class>` for a refused clipboard read, `paste refused: no text or no room` and `undo`; Esc logs `bye`, and a draw the window service refuses logs `draw failed <result>`. The classes are those of `files.rs`: `not-found`, `exists`, `invalid-name`, `permission-denied`, `io-error: over 64 KiB or out of resources` and `io-error`.
 

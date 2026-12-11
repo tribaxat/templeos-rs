@@ -288,12 +288,19 @@ fn content(w: usize, h: usize) -> Result<Vec<u32>, i64> {
 #[derive(Default)]
 pub struct Keys {
     e0: bool,
-    mods: u32,
+    /// The modifiers held by the left keys and by the right ones, so releasing one of a pair
+    /// keeps the other's bit.
+    held: [u32; 2],
 }
 
 impl Keys {
     /// A key press, or `None` for a release, a modifier or a key without a code.
     pub fn scan(&mut self, b: u8) -> Option<(u32, u32)> {
+        if b == 0xFF {
+            // The keyboard's overrun code: a release may be lost, so no modifier stays held.
+            *self = Keys::default();
+            return None;
+        }
         if b == 0xE0 {
             self.e0 = true;
             return None;
@@ -309,9 +316,12 @@ impl Keys {
             _ => 0,
         };
         if m != 0 {
-            self.mods = if up { self.mods & !m } else { self.mods | m };
+            let right = matches!((e0, code), (_, 0x36 | 0x5C) | (true, 0x1D | 0x38));
+            let h = &mut self.held[usize::from(right)];
+            *h = if up { *h & !m } else { *h | m };
             return None;
         }
+        let mods = self.held[0] | self.held[1];
         if up {
             return None;
         }
@@ -323,14 +333,14 @@ impl Keys {
             (true, _) => return None,
             (false, 0x3E) => K_F4,
             _ => {
-                let shift = if self.mods & SHIFT != 0 { SCF_SHIFT } else { 0 };
+                let shift = if mods & SHIFT != 0 { SCF_SHIFT } else { 0 };
                 match scan_code2char(i64::from(code) | shift) {
                     c @ (0x20..=0x7E | b'\t' | b'\n' | 8 | 0x1B) => u32::from(c),
                     _ => return None,
                 }
             }
         };
-        Some((key, self.mods))
+        Some((key, mods))
     }
 }
 
@@ -1452,6 +1462,19 @@ mod tests {
             keys(&[0xE0, 0x5C, 0x2A, 0x1E, 0xAA, 0xE0, 0xDC, 0x5B, 0x1E]),
             [(65, SUPER | SHIFT), (97, 0)]
         );
+        // Releasing one of a pair keeps the other's bit; Ctrl and Alt have pairs too.
+        assert_eq!(
+            keys(&[0xE0, 0x5B, 0xE0, 0x5C, 0xE0, 0xDB, 0x39, 0xE0, 0xDC, 0x39]),
+            [(0x20, SUPER), (0x20, 0)]
+        );
+        assert_eq!(
+            keys(&[
+                0x2A, 0x36, 0xAA, 0x1E, 0x1D, 0xE0, 0x1D, 0x9D, 0x1E, 0xB6, 0xE0, 0x9D
+            ]),
+            [(65, SHIFT), (65, SHIFT | CTRL)]
+        );
+        // An overrun releases every modifier.
+        assert_eq!(keys(&[0x38, 0x2A, 0xFF, 0x1E]), [(97, 0)]);
     }
 
     #[test]
