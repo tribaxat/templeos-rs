@@ -27,7 +27,7 @@ The calls append to version 1 of the table (numbers 16 to 21) with one new error
 | 20 | `app_spawn(name, len, out, flags)` | Supervisor only. `process_spawn` of the installed application `name`, without arguments; same handles, flags and bounds. `E_NOENT` when it is not installed, `E_INVAL` when its stored manifest and image no longer match or the manifest names another application, `E_LIMIT` for a stored manifest over 256 bytes or image over 4 MiB. The image is checked and loaded from its file a 256 KiB window at a time, read from the file's run, straight into the process's frames, never whole in the kernel heap (X1) |
 | 21 | `app_remove(name, len)` | Supervisor only. Removes the installed application, its directory and all. A running copy keeps running: the loader copied its image. `E_NOENT` when it is not installed, `E_LIMIT` when its directory holds a directory or a file outside the name rule (which compatibility code can make), since removing it would orphan them |
 
-An image reaches the install from the boot volume the host builds (`index` 1 and up, as AD7's debug route uses; only a `dev-guest-events` build reads `Run.TXT`), or from the project itself (`index` 0), where AD14's remote-build adapter leaves a verified build ([AD14-Remote-Build.md](AD14-Remote-Build.md)) and a build inside the OS (AD17) will. The manifest check and the install transaction are the same for both.
+An image reaches the install from the boot volume the host builds (`index` 1 and up, as AD7's debug route uses; only a `dev-guest-events` build reads `Run.TXT`, and the fixed session supervisor of a release build has no further image, I106), or from the project itself (`index` 0), where AD14's remote-build adapter leaves a verified build ([AD14-Remote-Build.md](AD14-Remote-Build.md)) and a build inside the OS (AD17) will. The manifest check and the install transaction are the same for both.
 
 ## The manifest
 
@@ -81,7 +81,7 @@ The runs of the gate are listed in the pull request.
 
 ## Limitations
 
-* Install candidates come from the boot volume's `Run.TXT` or the project in a development build; a release build has no supervisor yet (I54).
+* Install candidates come from the boot volume's `Run.TXT` or the project in a development build. A release build starts the fixed session supervisor of GUI24 (I106), which installs nothing: its only images are its own, so installs there wait for a supervisor that takes them from a project.
 * One manifest format, no dependencies, no per-application data directory, no signature: the CRC detects change, not tampering by a writer that can also rewrite the manifest. HolyC code of the compatibility profile can write every directory here.
 * Projects hold files only, at most 32 and 6 MiB together for checkpoints, each at most 4 MiB. Subdirectories made by compatibility code are neither copied nor removed, and `app_remove` refuses an application's directory that holds one.
 * `disk` and the manifest check run on the 64 KiB load stack, a heap allocation with no guard page or canary: an overflow would corrupt the heap unseen. The deepest call measured on it reached 14,800 bytes, on the failed-commit path in a debug build (AD7-Services.md, #235); the depth does not grow with file sizes.

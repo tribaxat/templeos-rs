@@ -115,7 +115,7 @@ A transaction larger than its capacity is committed in parts as the blocks arriv
 
 ## Compatibility profile
 
-The compatibility profile is the only one that writes files today (the modern profile runs nothing, I54), so drive C's journal serves it. Its HolyC code sees the same functions with the same results; the difference is only what a power cut leaves. The RAM disk B is not journaled and stays volatile (I32). The RedSea format, `redsea_extract.py` and `mkimage.py` are unchanged.
+Drive C's journal serves both profiles: modern applications write through the file service of [AD7-Services.md](AD7-Services.md), and the compatibility profile's HolyC code sees the same functions with the same results; the difference is only what a power cut leaves. The RAM disk B is not journaled and stays volatile (I32). The RedSea format, `redsea_extract.py` and `mkimage.py` are unchanged.
 
 ## Limitations
 

@@ -6,8 +6,8 @@ Each case boots with -accel whpx unless TOS_QEMU_ARGS says otherwise:
   default:       no Profile.TXT; the compatibility profile boots to the desktop and "Reboot;" ends it;
   compatibility: Profile.TXT "compatibility" with CR LF; the same;
   modern:        Profile.TXT "modern", with -cpu host added; the modern profile (#38) checks the CPU,
-                 builds its own page tables and mounts the RAM disk, finds no /Modern/Run.TXT in the
-                 original tree and halts without running the compatibility kernel, the compiler or HolyC;
+                 builds its own page tables and mounts the RAM disk, finds neither /Modern/Run.TXT nor
+                 the session supervisor /Modern/Session.ELF in the original tree and halts without running the compatibility kernel, the compiler or HolyC;
   invalid:       Profile.TXT "Modern"; the kernel refuses it and halts the same way;
   too-large:     Profile.TXT "modern" and 59 spaces, 65 bytes, over the 64-byte limit; refused the same way.
 The serial log is the oracle; the guest events profile.modern and profile.invalid are checked in the
@@ -23,7 +23,7 @@ import run_kernel  # noqa: E402
 
 COMPAT = ['Adam task ready']
 NEVER_RUNS = ['Adam task ready', 'RAM disk mounted', 'page tables active']
-MODERN = ['boot profile: modern', 'modern profile refused: /Modern/Run.TXT is missing; nothing runs', 'halted']
+MODERN = ['boot profile: modern', 'modern profile refused: /Modern/Session.ELF is missing; nothing runs', 'halted']
 # name, Profile.TXT (None: none), keys, lines that must appear, lines that must not, event that must appear
 CASES = [
     ('default', None, run_kernel.REBOOT, ['boot profile: compatibility (default)', *COMPAT],
