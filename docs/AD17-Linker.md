@@ -14,7 +14,7 @@ Wild. With every guest image their tests build linked by Wild, the QEMU tests of
 
 | Build | `wild.wasm` bytes | Precompiled by Wasmtime | C code inside | SHA-256 |
 |---|---|---|---|---|
-| T1's, default features (`fork`, `plugins`, `wasm`, `zstd`) | 11,585,108 | 26,764,608 | zstd 1.5 (via `zstd-sys`, compiled by wasi-sdk's clang; 266 distinct `ZSTD_`, `HUF_` and `FSE_` function names in the module's name section) and wasi-libc | `950b2513186348e6f069fe13f78be155b592fa9e64626d01eb5b15bb61c89b92` |
+| T1's, default features (`fork`, `plugins`, `wasm`, `zstd`) | 11,585,108 | 26,764,608 | the zstd library (via `zstd-sys` 2.1.2, compiled by wasi-sdk's clang; 266 distinct `ZSTD_`, `HUF_` and `FSE_` function names in the module's name section) and wasi-libc | `950b2513186348e6f069fe13f78be155b592fa9e64626d01eb5b15bb61c89b92` |
 | `--no-default-features` (`wild_nozstd.sh`) | 9,551,125 | 21,889,008 | wasi-libc only (none of those names) | `35bcb446e904aebddac53cead31a5c022ed4224fc42047573cde234e4d2e08c4` |
 
 `zstd` is a default feature of both `wild-linker` and `libwild`; with it off, `libwild` compiles `bail!("wild was compiled without zstd support")` in place of the two places that use it, compressing debug sections and decompressing zstd-compressed input sections. Neither occurs here: debug information is stripped and nothing compresses sections. The `wasm` feature (WebAssembly output), `fork` and `plugins` (linker plugins through `libloading`, for LTO) are not needed either. The minimal build was made with no C compiler named (`CC_wasm32_wasip1` unset), so a crate that needed C would have failed to build; `cargo tree` still shows `ruzstd` 0.9.1, a pure-Rust zstd decoder that another dependency pulls in. wasi-libc (Apache-2.0 WITH LLVM-exception, parts MIT from musl) is linked into every `wasm32-wasip1` program by `rustc` itself, `rustc.wasm` included, so it is not a cost of Wild.
@@ -27,7 +27,7 @@ The same 26 functions in both builds, all `wasi_snapshot_preview1`: the 25 T1 li
 
 ### Time and memory
 
-Linking the staticlib `rustc.wasm` made of each application, precompiled modules, three runs each (`linker.sh`). Peak linear memory is found as in T1, by bisecting Wasmtime's `-W max-memory-size` in 64 KiB pages, here with the cap on the link alone.
+Linking the staticlib `rustc.wasm` made of each application (by the compiler before patch 0004), precompiled modules, three runs each (`linker.sh`). Peak linear memory is found as in T1, by bisecting Wasmtime's `-W max-memory-size` in 64 KiB pages, here with the cap on the link alone.
 
 | Input | Archive bytes | Image bytes | Wall time | Peak linear memory (full / minimal) | Host peak RSS (full / minimal) |
 |---|---|---|---|---|---|

@@ -55,7 +55,7 @@ def run_test(name, native):
         if not (isinstance(cmd, list) and cmd and cmd[0] == ad6.RUSTC and 'x86_64-unknown-none' in cmd):
             return real(cmd, *a, **kw)
         src = os.path.join(kw.get('cwd') or os.getcwd(), cmd[-1])
-        if os.path.relpath(src, ROOT).startswith('..'):  # build_server.py's host builds stay as they are
+        if not os.path.abspath(src).startswith(ROOT + os.sep):  # build_server.py's host builds stay as they are
             return real(cmd, *a, **kw)
         out = cmd[cmd.index('-o') + 1]
         args = cmd[1:-1]
@@ -71,7 +71,7 @@ def run_test(name, native):
                 i += 1
             src = out + '.a'
             done = real([cmd[0], *keep, '--crate-type', 'staticlib', '-o', src, cmd[-1]], cwd=kw.get('cwd'),
-                        check=kw.get('check', False))
+                        env=kw.get('env'), check=kw.get('check', False))
             if done.returncode:
                 return done
         env = dict(kw.get('env') or os.environ)
