@@ -618,11 +618,11 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
         }
         let forced = c == 'c';
         // `c` writes nothing: a pending trial keeps its tries (docs/AD19-Update.md "The menu").
-        let mut wrote = false;
+        let mut tried = false;
         if let Some(st) = st.filter(|_| !forced && (w.active as usize != s || w.trial != NONE)) {
             let r: Record = w.make_active(s as u8);
-            wrote = update::write_record(&st, &r, &mut |q| d.io(q));
-            if !wrote {
+            tried = true;
+            if !update::write_record(&st, &r, &mut |q| d.io(q)) {
                 log!("menu: the record was not written");
             }
         }
@@ -638,13 +638,16 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
         }
         log!("menu: {}", start(d, own, b, &h, forced));
         // The choice holds only for a slot that started: otherwise the record as it was is
-        // written again, so an unattended boot does not pick the failed slot (#416).
-        if wrote {
-            let back = update::read_state(&mut |q| d.io(q))
-                .is_some_and(|st| update::write_record(&st, &w, &mut |q| d.io(q)));
+        // written again, so an unattended boot does not pick the failed slot (#416). A write
+        // that failed at its flush may have landed, so `restore` reads before it writes (#421).
+        if tried {
             log!(
-                "menu: the record was {}written back",
-                if back { "" } else { "not " }
+                "menu: the record {}",
+                match update::restore(&w, &mut |q| d.io(q)) {
+                    Some(true) => "was written back",
+                    Some(false) => "is unchanged",
+                    None => "was not written back",
+                }
             );
         }
     }
