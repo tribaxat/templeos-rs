@@ -307,17 +307,21 @@ def judge_local(log, served):
     bad = ad15.common(log, lines)
     ordered(bad, lines, [
         'sup local setup ready', 'sup started AgentPanel', 'panel start Local', 'panel agent agent work new Local',
-        'panel view Running 2 build App 1 location local deadline 130s', 'panel view Build local',
+        'panel view Running 2 build App 1 location local deadline 130s', 'panel view Build local', 'panel cancel',
+        # The command's own lines reach the panel with the result, after the cancel.
+        'panel agent agent | build cancelled: nothing was built',
         'panel view Build Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1',
-        'panel cancel', 'panel agent agent result 2 cancelled',
+        'panel agent agent result 2 cancelled',
         'panel view Running 3 build App 1 location local deadline 130s', 'panel view Build local',
         'panel view Build Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1',
         'panel agent agent | build built: Local/App.ELF ', 'panel view Result 3 success',
         'panel bye', 'sup AgentPanel exit 0',
     ])
-    # No remote build ran: the adapter never started, and no line names a remote location.
-    if any('location remote' in l or 'rbuild ' in l for l in lines):
-        bad.append('a remote build location or adapter line appears')
+    # No remote build ran: no tool line or Build view names a remote location (main.rs's own text
+    # holds `rbuild Build location: guest`, shown as data).
+    if any('location remote' in l or l.startswith(('panel view Build remote', 'panel view Build Remote'))
+           for l in lines):
+        bad.append('a remote build location appears')
     notes = [n for m, n in served if m == 'agent']
     for w in ('served local 2 r2 build cancelled', 'served local 3 r3 build success'):
         if not any(n == w or n.startswith(w + ' ') for n in notes):

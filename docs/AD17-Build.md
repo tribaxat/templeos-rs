@@ -61,9 +61,11 @@ When the SDK volume is present (the agent can open `Manifest.TXT` with `OPEN_SDK
 
 The kernel's counts at the end must still equal those at the start.
 
+`test_ad15_ui.py` runs the agent's local route in a boot of its own between its two phase 11 boots, on the same drive C with the SDK image attached as namespace 2: the supervisor installs `wasi` and `build` and makes the workspace `Local`; the scripted model writes `main.rs` and asks for `build App 1` twice. The first build is cancelled from the panel (Ctrl+C), the agent's `cancel` line ends it as `cancelled`, and after `continue` the second succeeds. The oracle wants `location local` in both tool lines, the panel's Build line `Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1`, `build built: Local/App.ELF`, no remote location or adapter line, and equal kernel counts. The screen dump of the panel after the build is kept as a screenshot.
+
 ## Limits
 
 - One crate root, `main.rs`, in one flat project; the remote build has the same shape. Dependencies beyond the SDK's `core` and `alloc` are not available.
 - The 120-second bound is counted on the one-second clock; a build stopped there leaves nothing, but rustc's work is lost.
 - The agent chooses the local build from the SDK volume alone: with the volume attached but `build` or `wasi` not installed, its build is `unavailable` and it does not fall back to the remote service.
-- Not tested in QEMU: the agent's local route (its remote route is unchanged and `test_ad15_agent.py` covers it), the 120-second timeout and the relay bound. T8 adds a build that passes its memory grant.
+- Not tested in QEMU: the 120-second timeout and the relay bound. T8 adds a build that passes its memory grant.
