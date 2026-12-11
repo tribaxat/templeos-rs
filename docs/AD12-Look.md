@@ -22,20 +22,20 @@ The kernel reads `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` of the boot volume in t
 - Coverage is printable ASCII, as in AD11-Display: every other byte is drawn as `?`. There is no shaping and no other script.
 - Each glyph's coverage is blended over the pixel below it (`look::mix`), in both byte orders of the frame buffer.
 
-Bounds (I57, I58): a glyph is rasterized on first use and kept in a cache of at most 8 sets (a face at a scale) and 2 MiB of coverage; past either the cache starts again empty, so new sizes cost time, never memory. Both faces at scale 8, the largest, take less than half of it.
+Bounds (I57, I58): a glyph is rasterized on first use and kept in a cache of at most 8 sets (a face at a scale) and 2 MiB of coverage; past either the cache starts again empty, so new sizes cost time, never memory. Both faces at scale 8, the largest, take less than half of it. A face whose glyph at 13 pixels is wider or higher than 4 em is refused when it is parsed (a damaged `unitsPerEm` parses but makes every glyph megabytes), and a glyph over 4 em at its scale is never rasterized, so no one glyph exceeds about 170 KiB of coverage even at scale 8.
 
 The kernel rasterizes nothing during composition: `Desk::set_look` calls `Look::warm`, which rasterizes every printable character of both faces and the corners the desk draws at the screen's scale, at start-up on the boot stack. Composition runs in the timer tick on the kernel stack of the process it interrupted, 16 KiB, which the rasterizers' frames overflow (a double fault in `__rust_probestack` before this rule). After `warm` the cache is frozen: a glyph or corner it lacks is left out (text stops, a corner is square), never rasterized, and nothing is evicted. The host test `warm_fills_the_cache` checks both. Composition also skips each window, with its shadow, and each shell box that lies outside the damaged area. Applications rasterize lazily on their own stacks. A font file is refused before it is parsed when it is empty or larger than 1 MiB. Corner masks are kept for at most 8 radii, each at most 64 pixels.
 
 ## Fallback
 
-A face falls back to the 8x8 font of `klib/src/font.rs`, scaled and centred in the same lines and cells, when its file is missing, larger than 1 MiB, not a TrueType font, or lacks the ink of a printable ASCII character (a cut or damaged file usually does). The layout is the same either way. The kernel logs, once at start-up, one line per face:
+A face falls back to the 8x8 font of `klib/src/font.rs`, scaled and centred in the same lines and cells, when its file is missing, larger than 1 MiB, not a TrueType font, lacks the ink of a printable ASCII character (a cut or damaged file usually does), or has a glyph over 4 em. The layout is the same either way. The kernel logs, once at start-up, one line per face:
 
 ```
 modern font: Sans.TTF loaded, 20084 bytes
 modern font: Mono.TTF missing; 8x8 fallback
 ```
 
-The reason is the loader's (`is too large`, `cannot be read`) or the parser's (`missing`, `larger than 1 MiB`, `not a TrueType font`, `lacks a printable ASCII character`). Nothing else changes: the windows, the shell and the applications work as with the fonts.
+The reason is the loader's (`is too large`, `cannot be read`) or the parser's (`missing`, `larger than 1 MiB`, `not a TrueType font`, `lacks a printable ASCII character`, `has a glyph over 4 em`). Nothing else changes: the windows, the shell and the applications work as with the fonts.
 
 The boot volume is trusted like the kernel image on it: whoever can replace the font can replace the kernel. The parser still faces damaged files; the host test `corrupt_fonts_do_not_panic` loads and draws 200 files with eight random bytes changed and every 997th truncation of the sans face without a panic.
 
@@ -51,7 +51,7 @@ The boot volume is trusted like the kernel image on it: whoever can replace the 
 | Widgets (`klib::ui`) | Background `0x232834`, text `0xE8EAEE`, disabled text `0x7C8494`, fields `0x151920`, selection `0x2C5A9E` (`0x3A4250` without the focus). Corners rounded to 4 pixels with a `Look`. The focus indicator is a 2-pixel accent outline (`0x5B9BFF`), against a 1-pixel `0x3E4553` outline without the focus, so it differs in shape as well as colour |
 | Terminal, editor | Windows of 640 by 400 logical pixels; the scrollback, the text area and the fields use the monospace face in rows of 16 |
 
-Rounded corners: `tiny-skia` (D18) fills a circle of the radius into a mask, and the top-left quarter of it gives each corner's coverage; straight runs are plain fills. A canvas without a `Look` (the host tests of the widgets) draws square corners and the 8x8 font.
+Rounded corners: `tiny-skia` (D18) fills a circle of the radius into a mask, and the top-left quarter of it gives each corner's coverage; straight runs are plain fills. A canvas without a `Look` (the host tests of the widgets) draws square corners and the 8x8 font. A radius is cut to half the shorter side; in the kernel, after the cache is frozen, such a cut radius was not warmed, so a widget narrower or lower than twice its radius (8 pixels) gets square corners.
 
 Redraws stay damage-based: a window's damage includes its shadow, the pointer's its square, and composition redraws only the damaged area, the gradient included.
 

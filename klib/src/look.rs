@@ -100,7 +100,18 @@ fn parse(bytes: &[u8]) -> Result<Font, &'static str> {
     if !(FIRST + 1..=LAST).all(ink) {
         return Err("lacks a printable ASCII character");
     }
+    // A damaged header (a tiny unitsPerEm) still parses but blows glyphs up to megabytes each.
+    if !(FIRST..=LAST).all(|b| fits(&font, b, SIZE)) {
+        return Err("has a glyph over 4 em");
+    }
     Ok(font)
+}
+
+/// Whether glyph `b` at `px` pixels is at most 4 em wide and high, so its coverage stays small.
+fn fits(font: &Font, b: u8, px: f32) -> bool {
+    let m = font.metrics(char::from(b), px);
+    let most = (4.0 * px) as usize;
+    m.width <= most && m.height <= most
 }
 
 impl Look {
@@ -139,6 +150,9 @@ impl Look {
         let found = find(&self.sets);
         if found.is_none_or(|i| self.sets[i].glyphs[slot].is_none()) {
             if self.frozen {
+                return None;
+            }
+            if !fits(font, b, SIZE * k as f32) {
                 return None;
             }
             let (m, cov) = font.rasterize(char::from(b), SIZE * k as f32);
@@ -398,6 +412,21 @@ pub mod tests {
     fn faces_load_and_fall_back() {
         let l = Look::new(SANS, MONO);
         assert_eq!(l.fallback(), [None, None]);
+        // head.unitsPerEm cut from 2048 to 16: the file parses, but every glyph is 128 times
+        // too big, megabytes of coverage each.
+        let mut big = SANS.to_vec();
+        let n = usize::from(u16::from_be_bytes([big[4], big[5]]));
+        let head = (0..n)
+            .map(|i| 12 + 16 * i)
+            .find(|&r| &big[r..r + 4] == b"head")
+            .unwrap();
+        let at = u32::from_be_bytes(big[head + 8..head + 12].try_into().unwrap()) as usize + 18;
+        assert_eq!(u16::from_be_bytes([big[at], big[at + 1]]), 2048);
+        big[at..at + 2].copy_from_slice(&16u16.to_be_bytes());
+        assert_eq!(
+            Look::new(&big, MONO).fallback()[0],
+            Some("has a glyph over 4 em")
+        );
         let mut cut = SANS[..SANS.len() / 2].to_vec();
         cut[0] ^= 0xFF;
         let l = Look::new(&[], &cut);
