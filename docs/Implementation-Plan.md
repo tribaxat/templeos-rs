@@ -2,20 +2,20 @@
 
 Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](RustPort-Plan.md) explains why; this file says what to do, in order. Tick a box when its task is done and verified.
 
-Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6, 7, 9 and 10 are done; phase 8 is postponed (D16) and phases 11 to 13 follow.
+Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6, 7 and 9 to 11 are done; phase 8 is postponed (D16) and phases 12 and 13 follow.
 
-The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD25 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and guest agent are planned, not implemented.
+The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD25 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and the guest agent with its remote build are implemented (phases 9 to 11); the guest toolchain, packaging and recoverable updates are planned.
 
 ## Status
 
-Phases 0 to 7, 9 and 10 are done; phase 8 (real hardware) is postponed (D16). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
+Phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
 
 - Phase 5 closed on 2026-12-09. It added the suite runner, the missing names, the unassembler, line tables, the debugger with breakpoints and single step, `Cmp` as a compile check and the profiler call. On clean main `01ac06b`, `Misc/OSTestSuite.HC` ran 171 of 171 entries or skipped them on one core, BattleLines included after the I44 fix (#177).
 - Phase 6 closed on 2026-12-09: under WHPX, the eight programs of `Demo/MultiCore` and `CPURep(TRUE)` match the original at 2 and 4 cores, the three that need no second core also at 1 core, and the suite runs every entry at 1, 2 and 4 cores, Titanium aside (I31), except BattleLines' body, skipped by user decision (#177) ([P6-Acceptance.md](P6-Acceptance.md)).
 - Phase 7 closed on 2026-12-10: the kernel installs to and boots from a QEMU NVMe image with USB-only input, and the NVMe, AHCI, xHCI/HID, HD Audio and power acceptance runs pass on QEMU's models only ([P7-Acceptance.md](P7-Acceptance.md)).
 - Phase 9 closed on 2026-12-10: in the modern profile on QEMU, a host-built application is loaded, contained when it faults, installed from a validated manifest onto the journaled drive C and runs again after a reboot or a cut install ([AD8-Install.md](AD8-Install.md)).
 - Phase 10 closed on 2026-12-10: in the modern profile on QEMU, the desktop shell, command shell with pipelines, file and text commands, windows, editor, file browser and terminal run as protected processes ([AD12-Shell.md](AD12-Shell.md), [AD12-Editor.md](AD12-Editor.md), [AD12-Terminal.md](AD12-Terminal.md)).
-- Phase 11 closed on 2026-12-11 by user decision: in the modern profile on QEMU, the guest agent creates an application from a prompt, shows its diff, builds it remotely with the build location disclosed, installs it after the user's confirmation, tests and launches it, within workspaces the kernel enforces ([AD15-Agent.md](AD15-Agent.md), [AD16-Policy.md](AD16-Policy.md)). DNS (#54) was carried into phase 12 and merged as PR434.
+- Phase 11 closed on 2026-12-11 by user decision: in the modern profile on QEMU, the guest agent creates an application from a prompt, shows its diff, builds it remotely with the build location disclosed, installs it after the user's confirmation, tests and launches it, within workspaces the kernel enforces ([AD15-Agent.md](AD15-Agent.md), [AD16-Policy.md](AD16-Policy.md)). DNS is tested by `test_ad13_dns.py` (#54).
 
 ## Change from the first plan
 
