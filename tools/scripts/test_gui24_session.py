@@ -18,7 +18,8 @@ Usage: py -I tools/scripts/test_gui24_session.py
    scale 2  shows that Missing failed, and serves the launcher: Super+Space and Enter start Notes
             again. Then at 1920x1080 (Display.TXT). The screen dump has the logged size.
    restart  No Run.TXT, Session.ELF is ends.rs: it starts Notes and exits 3; the kernel restarts it
-            with "restart", it faults, 8 times in all; the ninth end is not restarted
+            with "restart", it reports the test event gui24.restarted (only a supervisor's
+            verdicts become events) and faults, 8 times in all; the ninth end is not restarted
             (proc.session), and Notes' window stays open.
 4. The oracle is the serial log. No "halted" or "panic" line.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
@@ -122,6 +123,9 @@ def restart(log):
     pids = re.findall(r'^proc (\d+): restarted (\d+)\r?$', log, re.M)
     if len(pids) != 8 or any(a != b for a, b in pids):
         fails.append(f'restarted instances {pids}')
+    # Only the supervisor's verdicts become test events: each restarted instance holds its rights.
+    if len(re.findall(r'\ttest\tgui24\.restarted\tpass\r?$', log, re.M)) != 8:
+        fails.append('not 8 gui24.restarted test events from a supervisor')
     if len(re.findall(r'^proc \d+ fault 14 ', log, re.M)) != 8:
         fails.append('not 8 faults')
     if not re.search(r'^win 1 open: proc 2 ', log, re.M) or 'win 1 closed' in log:
