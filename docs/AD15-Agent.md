@@ -34,7 +34,7 @@ Issue [#60](https://github.com/AMisljenovic/templeos-rs/issues/60), decision I87
 
 | Part of the window | Shows |
 |---|---|
-| `Status` | The task's status and reason (`work` and `end` lines), `model unavailable: ...`, or the pending install question in amber with an amber outline |
+| `Status` | The task's status and reason (`work` and `end` lines), `model unavailable: ...`, or the pending install question in the accent colour with an accent outline (docs/AD12-Look.md) |
 | `Plan` | The first text line of the model's latest reply that has text; lines of a call (`@tool`, `@end`, `@done`) are not text |
 | `Running` | The running exchange with its inference location, or the running tool with its location and deadline; `-` when nothing runs |
 | `Result` | The last invocation's id and status |
