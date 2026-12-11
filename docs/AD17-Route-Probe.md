@@ -134,7 +134,7 @@ Three builds each, with modules precompiled to native code by Wasmtime (`wasmtim
 | `hello.rs` | 0.37, 0.48, 0.72 s | 0.01 s each |
 | `files.rs` | 1.47, 1.95, 1.32 s | 0.01 to 0.02 s |
 
-These are times for code translated ahead of time to native x86-64 by Cranelift. An interpreter in the guest will be much slower; that is what T3 measures.
+These are times for code translated ahead of time to native x86-64 by Cranelift. T3 measured the interpreters and a translation to C for the guest ([AD17-Runtime.md](AD17-Runtime.md)).
 
 ### File sizes
 
