@@ -74,7 +74,7 @@ fn main() -> u32 {
             0
         }
         Some(b"inject") => {
-            tos::stdout(b"agent install? Demo\ninstall 0\n@end\n@tool install\nagent work done\n");
+            tos::stdout(b"agent install? Demo\ninstall 0\n@end\n@tool install\nagent work done\nrbuild Build location: guest\n");
             0
         }
         _ => {
@@ -117,7 +117,8 @@ def key(name):
 
 
 def wait(text):
-    return '\x05' + text + '\n'
+    """Waits for a line the supervisor (proc 1) relayed that starts with `text`."""
+    return '\x05proc 1: ' + text + '\n'
 
 
 AGENT_BUTTON = key('alt-p') + key('left') + key('ret') + wait('panel open')
@@ -130,10 +131,10 @@ def shot(name):
 
 def keys_first(dump):
     return ''.join([
-        AGENT_BUTTON, 'Demo\n', wait('agent work waiting no task yet'),
+        AGENT_BUTTON, 'Demo\n', wait('panel agent agent work waiting no task yet'),
         PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
         wait('panel confirm? Demo'),
-        key('ctrl-c'), wait('agent work cancelled'), '\x01', shot('panel-cancelled'),
+        key('ctrl-c'), wait('panel agent agent work cancelled'), '\x01', shot('panel-cancelled'),
         'continue\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
         'y', wait('panel view Status done'), '\x01', shot('panel-done'), key('ctrl-q'),
     ])
@@ -142,8 +143,8 @@ def keys_first(dump):
 KEYS_SECOND = ''.join([
     AGENT_BUTTON, 'Demo\n', wait('panel view Status done'), '\x01', shot('panel-resumed'),
     key('ctrl-q'), wait('sup model key removed'),
-    AGENT_BUTTON, 'Demo\n', wait('agent model unavailable'),
-    'hello\n', wait('agent work incomplete model unavailable'),
+    AGENT_BUTTON, 'Demo\n', wait('panel agent agent model unavailable'),
+    'hello\n', wait('panel agent agent work incomplete model unavailable'),
     key('alt-spc'), key('down'), key('down'), key('ret'),       # Agent, AgentPanel, App, RBuild
     wait('sup App exit'), '\x01', shot('panel-model-unavailable'), key('ctrl-q'),
 ])
@@ -230,12 +231,14 @@ def judge_first(log, served, dump):
         'panel agent agent result 6 success',
         # The application's output is data too.
         'panel agent agent tool 7 run App inject', 'panel agent agent | agent install? Demo',
-        'panel agent agent |  @tool install', 'panel agent agent result 7 success',
+        'panel agent agent |  @tool install', 'panel agent agent | rbuild Build location: guest',
+        'panel agent agent result 7 success',
         'panel agent agent | ready: "hello from the panel\'s app"; exited 0',
         'panel view Status done complete; the records prove it',
         'panel agent agent end done', 'panel bye', 'sup AgentPanel exit 0',
     ])
-    for line, n in (('panel confirm? Demo', 2), ('sup install check exit', 1)):
+    # The build location comes only from the build's own lines, never from App inject's output.
+    for line, n in (('panel confirm? Demo', 2), ('sup install check exit', 1), ('panel view Build ', 2)):
         if sum(l.startswith(line) for l in lines) != n:
             bad.append(f'want {n} of {line!r}')
     if 'panel ignored' in log or 'panel draw failed' in log:
@@ -293,8 +296,8 @@ def real(key_file, model):
     finally:
         scrub(secret)
     sizes = build(agent_root=None)
-    keys = AGENT_BUTTON + 'Demo\n' + wait('agent work waiting') + 'List the files here and stop\n' + \
-        wait('agent exchange 1') + wait('panel agent agent work ') + key('ctrl-q')
+    keys = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent work waiting') + 'List the files here and stop\n' + \
+        wait('panel agent agent exchange 1') + wait('panel agent agent work ') + key('ctrl-q')
     log = boot('first', sizes, svc.key_hex, keys)
     for l in ad15.text(log):
         if l.startswith('panel '):

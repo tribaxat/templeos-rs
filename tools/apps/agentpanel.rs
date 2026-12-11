@@ -107,6 +107,8 @@ struct App {
     view: [Vec<u8>; 5],
     /// The next `say` line that is not a call is the plan: the first text of a reply.
     plan_next: bool,
+    /// The running tool is the remote build, whose adapter names the build location.
+    building: bool,
     /// An install request of the agent waits for the user's key.
     confirm: bool,
     /// The question has been drawn and the keys queued before it dropped: keys may answer.
@@ -180,7 +182,7 @@ impl App {
         if self.agent.is_none() {
             return self.start(&line);
         }
-        if line.starts_with(b"install ") {
+        if line.trim_ascii().starts_with(b"install ") {
             return self.note(b"refused: an install is answered only by its confirmation");
         }
         self.term.push(&[b"> ", &line[..], b"\n"].concat(), false);
@@ -280,16 +282,25 @@ impl App {
             self.set(2, &[b"exchange ", r].concat());
         } else if let Some(r) = field(b"tool ") {
             self.set(2, r);
-            if let Some(i) = r.windows(16).position(|w| w == b"location remote ") {
+            // Only the build tool's own lines name the build location: a model's arguments or
+            // another tool's output could hold the same words.
+            let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
+            self.building = call.starts_with(b"build ");
+            if self.building
+                && let Some(i) = r.windows(16).rposition(|w| w == b"location remote ")
+            {
                 let loc = &r[i + 9..];
                 let end = loc.windows(10).position(|w| w == b" deadline ").unwrap_or(loc.len());
                 self.set(4, &loc[..end]);
             }
         } else if let Some(r) = field(b"| ") {
-            if let Some(i) = r.windows(16).position(|w| w == b"Build location: ") {
-                self.set(4, &r[i + 16..]);
+            if let Some(loc) = r.strip_prefix(b"rbuild Build location: ")
+                && self.building
+            {
+                self.set(4, loc);
             }
         } else if let Some(r) = field(b"result ") {
+            self.building = false;
             self.confirm = false;
             self.asked = false;
             self.set(3, r);
@@ -410,6 +421,7 @@ fn main() -> u32 {
         project: Vec::new(),
         view: Default::default(),
         plan_next: false,
+        building: false,
         confirm: false,
         armed: false,
         asked: false,

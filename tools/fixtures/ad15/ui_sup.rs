@@ -75,6 +75,7 @@ struct Proc {
     h: [u64; 4],
     out: bool,
     held: Vec<u8>,
+    skip: bool,
 }
 
 impl Proc {
@@ -88,12 +89,15 @@ impl Proc {
                 break;
             }
             if self.held.len() > 16 << 10 {
-                self.held.clear(); // a line without end is dropped, not held
+                // A line without end is dropped up to its newline, never read in parts.
+                self.held.clear();
+                self.skip = true;
             }
             self.held.extend_from_slice(&m[..n as usize]);
             while let Some(i) = self.held.iter().position(|&b| b == b'\n') {
                 let l: Vec<u8> = self.held.drain(..=i).take(i).collect();
-                if self.name != PANEL {
+                if core::mem::take(&mut self.skip) {
+                } else if self.name != PANEL {
                     debug(&[b"sup ", &self.name[..], b" said ", &l].concat());
                 } else if let Some(p) = l.strip_prefix(b"install? ") {
                     let r = answer_install(p, key);
@@ -149,7 +153,7 @@ fn main() -> u32 {
                 shell_notice(b"the agent panel is open");
             } else if let Some(h) = start(&[name]) {
                 debug(&[b"sup started ", name].concat());
-                procs.push(Proc { name: name.to_vec(), h, out: true, held: Vec::new() });
+                procs.push(Proc { name: name.to_vec(), h, out: true, held: Vec::new(), skip: false });
             } else {
                 debug(&[b"sup launch failed: ", name].concat());
             }

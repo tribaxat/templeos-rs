@@ -339,7 +339,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
     terminal's prompt, byte 0x01 waits two seconds, byte 0x02 starts a QEMU monitor command that
     runs to the next line feed, such as "sendkey alt-tab" or "mouse_move 10 -5", and byte 0x05 waits
-    until the log holds the text up to the next line feed after the place the previous 0x05 found.
+    until a line of the log starts with the text up to the next line feed, after the line the previous
+    0x05 found.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
@@ -440,12 +441,12 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                         time.sleep(2)
                         continue
                     if key[0] == '\x05':
-                        while (at := read_log(log).find(key[1:], found)) < 0:
+                        while (at := ('\n' + read_log(log)).find('\n' + key[1:], found)) < 0:
                             if p.poll() is not None or time.monotonic() >= end:
                                 stage = 'keys'
                                 raise SystemExit(f'keys: QEMU ended or the deadline passed before {key[1:]!r} was seen')
                             time.sleep(0.2)
-                        found = at + len(key) - 1
+                        found = at + len(key)
                         continue
                     if p.poll() is not None or time.monotonic() >= end:
                         stage = 'keys'
