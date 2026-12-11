@@ -1,6 +1,8 @@
 """AD17 acceptance, step T8 of docs/Hard-Work-Decomposition.md, issue #325 (docs/AD17-Build.md):
 an application edited, built, installed and launched in the guest, in a VM with no network device
-at all, which is the proof that no build host took part.
+at all, which is the proof that no build host took part. That proof is QEMU's "-nic none", which
+boot() sets and main() refuses to combine with another network option; the row `ad17.nonet` only
+shows that the calls fail, which they also do in this kernel, built without KERNEL_NET.
 
 Usage: py -I tools/scripts/test_ad17_local.py [SDK image]
 
@@ -20,9 +22,11 @@ The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the 
    which the user deletes and saves; `build Fixed 1` builds, and the supervisor installs the
    project; the launcher starts `Fixed`; a third `build Fixed 1` is cancelled with Ctrl+C four
    seconds after its start, while rustc runs (the link takes under a second, too short to aim a
-   key at); Ctrl+Q ends the terminal. The supervisor then runs a build
-   whose runtime grant (64 MiB) rustc.wasm exceeds, and one whose runtime is spew.rs, which
-   floods its output and never ends (the 12 KiB relay bound and the 120-second bound).
+   key at); Ctrl+Q ends the terminal. The supervisor then hard-cancels a build whose runtime is
+   spew.rs once spew.rs has written the linker's output Link.TMP (no App.ELF stays), runs a build
+   whose runtime grant (64 MiB) rustc.wasm exceeds (it removes the stale Link.TMP), and one whose
+   runtime is spew.rs, which floods its output and never ends (the 12 KiB relay bound and the
+   120-second bound).
    second boot, the same drive C: the launcher starts `Fixed` again.
 The oracle is the serial log (judge()): every row's `test ad17.<row> pass`, the steps in order, the
 kernel's counts equal at the start and the end of the first boot (every process ended), no network device found, and no
@@ -54,7 +58,9 @@ DISK = 'target/ad17local/disk.img'
 IMAGES = [('Wasi.ELF', None), ('Build.ELF', None), ('Shell.ELF', 'tools/apps/shell.rs'),
           ('Term.ELF', 'tools/apps/term.rs'), ('Edit.ELF', 'tools/apps/edit.rs'),
           ('Spew.ELF', 'tools/fixtures/ad17/spew.rs')]
-ROWS = ['ad17.nonet', 'ad17.cancel', 'ad17.grant', 'ad17.timeout']
+ROWS = ['ad17.nonet', 'ad17.cancel', 'ad17.link', 'ad17.grant', 'ad17.timeout']
+# QEMU options that would add a network device beside "-nic none".
+NET_OPTIONS = ('-nic', '-net', '-netdev', 'virtio-net', 'e1000')
 # The kernel's process numbers in the first boot: the supervisor 1, the terminal 2 and its shell
 # 3, then each launch from the shell or the launcher in turn (a build launches the runtime next).
 PIDS = dict(term=2, edit1=4, build1=5, edit2=7, build2=8, fixed=10, build3=11, wasi3=12)
@@ -186,8 +192,10 @@ def judge_first(log):
         p['edit2'] + 'open ', p['edit2'] + 'saved ', p['edit2'] + 'bye',
         p['build2'] + 'build built: app/App.ELF ', 'proc 1: sup installed Fixed 0',
         'proc 1: sup Fixed said built in the guest', 'proc 1: sup Fixed exit 7',
-        p['build3'] + 'build Build location: ', p['term'] + 'term cancel', f'proc {PIDS["build3"]} cancelled',
-        'proc 1: sup Term exit', 'proc 1: test ad17.cancel pass',
+        # The hard cancel of `build` ends the runtime it launched first.
+        p['build3'] + 'build Build location: ', p['term'] + 'term cancel', f'proc {PIDS["wasi3"]} cancelled',
+        f'proc {PIDS["build3"]} cancelled', 'proc 1: sup Term exit', 'proc 1: test ad17.cancel pass',
+        'proc 1: sup link cancel: Link.TMP true, status -200', 'proc 1: test ad17.link pass',
         'proc 1: sup build: build failed: ', 'proc 1: test ad17.grant pass',
         'proc 1: sup build: build failed timeout: the build passed 120 seconds', 'proc 1: test ad17.timeout pass',
         'proc 1: sup runtime restored', 'proc 1: sup done', 'modern: every process has ended',
@@ -227,6 +235,9 @@ def main():
         if os.path.exists(os.path.join(OUT, name + '.ppm')):
             os.remove(os.path.join(OUT, name + '.ppm'))
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    if any(o in base for o in NET_OPTIONS):
+        print(f'not run: TOS_QEMU_ARGS_BASE adds a network option ({base}); the test needs "-nic none" alone')
+        return 2
     ad7.OUT, ad7.DISK = OUT, DISK
     ad7.install(base)
     sizes = build()

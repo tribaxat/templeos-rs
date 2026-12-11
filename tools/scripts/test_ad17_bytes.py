@@ -4,12 +4,15 @@ rustc.wasm, wild.wasm and sysroot, compared byte for byte.
 
 Usage: py -I tools/scripts/test_ad17_bytes.py [SDK image] [--reuse]
 
-The SDK image defaults to target/sdk/sdk.img; without it the test is "not run" (exit 2).
+The SDK image defaults to target/sdk/sdk.img; without it, or without WSL's templeos-build and the
+Wasmtime that T1's setup.sh installs in it, the test is "not run" (exit 2).
 1. Guest: runs test_ad17_wasi.py, whose supervisor builds tools/fixtures/ad8/hello.rs and
    tools/apps/files.rs with the runtime directly (T6) and the project `app` with the `build` command
    (T7), and installs them as `hello`, `pwd` and `Fixed`. The images are read back from drive C,
    C:/Modern/Apps/<name>/App.ELF of target/ad17wasi/disk.img. --reuse skips the boot and reads the
-   disk the last run left.
+   disk the last run left. The guest images embed their sources (include_bytes!) and the host builds
+   read them from this checkout, so they match only when that run built this checkout: --reuse on
+   a disk from older sources fails (it never passes falsely).
 2. Host: extracts every file of the SDK image into target/ad17bytes/sdk, precompiles both modules
    with Wasmtime 50.0.2 in the WSL distribution templeos-build (T1's /work, docs/AD17-Route-Probe.md),
    and runs them with the guest's own arguments, read from the RUSTC and WILD constants of
@@ -183,6 +186,9 @@ def main():
     sdk = args[0] if args else os.path.join('target', 'sdk', 'sdk.img')
     if not os.path.isfile(os.path.join(ROOT, sdk)):
         print(f'not run: no SDK image {sdk} (docs/AD17-SDK.md, "Commands")')
+        return 2
+    if subprocess.run(WSL + ['test', '-x', WASMTIME], capture_output=True).returncode:
+        print(f'not run: no {WASMTIME} in the WSL distribution templeos-build (tools/prototypes/ad17/setup.sh)')
         return 2
     sdk = os.path.join(ROOT, sdk)
     if '--reuse' not in sys.argv:
