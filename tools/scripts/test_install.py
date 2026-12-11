@@ -11,8 +11,9 @@ file under target/install/:
      check_install.py verifies GPT, FAT32 ESP files and the RedSea data partition independently;
      the image is copied to last-good.img;
   3. refused: a second install onto the installed disk (drive C mounted), an install onto a blank
-     128 MiB disk (too small) and an install onto a 256 MiB disk whose LBA 0 holds other data without
-     the MBR signature all return FALSE and leave the image's SHA-256 unchanged;
+     128 MiB disk (too small), an install onto a 256 MiB disk whose LBA 0 holds other data without
+     the MBR signature and an install onto a blank 256 MiB disk whose EFI/TOS/PROFILE.TXT names no
+     known profile (#334) all return FALSE and leave the image's SHA-256 unchanged;
   4. installed boots: twice, a q35 machine without i8042 and without the run's ESP boots from the
      NVMe image alone; keys reach it through the USB keyboard; the first boot writes C:/P7Persist.TXT
      (gen1), the second reads gen1 back and writes gen2; the host then reads gen2 from the data
@@ -212,6 +213,12 @@ if __name__ == '__main__':
     before = sha(SMALL)
     log = source_boot(SMALL)
     need(log, 'nvme: blank disk kept for the installer', 'install: refused or failed: LBA 0 is not all zero', 'r=0')
+    unchanged(SMALL, before)
+    blank(SMALL, '256M')
+    before = sha(SMALL)
+    log = source_boot(SMALL, install_profile=b'Modern?\n')
+    need(log, 'nvme: blank disk kept for the installer',
+         'install: refused or failed: EFI/TOS/PROFILE.TXT names no known profile', 'r=0')
     unchanged(SMALL, before)
 
     k1 = persist('gen1')
