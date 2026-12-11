@@ -976,11 +976,40 @@ impl Work {
         if !fields.0.is_empty() {
             return Err(Corrupt("bytes after the end"));
         }
-        if w.msgs
+        // What the runtime writes and nothing else: each invocation's result once, in order;
+        // only the last invocation unfinished; revisions and counts within their bounds.
+        let results: Vec<u32> = w
+            .msgs
             .iter()
-            .any(|m| matches!(m, Msg::Result(id) if w.record(*id).is_none()))
-        {
-            return Err(Corrupt("a result names no invocation"));
+            .filter_map(|m| match m {
+                Msg::Result(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if !results.iter().copied().eq(1..=w.records.len() as u32) {
+            return Err(Corrupt("results out of order"));
+        }
+        let n = w.records.len();
+        for (i, r) in w.records.iter().enumerate() {
+            if r.status == Status::Started && i + 1 != n {
+                return Err(Corrupt("an earlier invocation is unfinished"));
+            }
+            if r.call.split(' ').next() != Some(r.tool.name()) {
+                return Err(Corrupt("call and tool differ"));
+            }
+            if r.rev > w.rev || (i > 0 && r.rev < w.records[i - 1].rev) {
+                return Err(Corrupt("bad revision"));
+            }
+        }
+        if w.exchanges > EXCHANGES_MAX {
+            return Err(Corrupt("too many exchanges"));
+        }
+        if w.status == WorkStatus::Done && w.verify().is_err() {
+            return Err(Corrupt("done without evidence"));
+        }
+        // One encoding per record, so `+1`, `01` or `-0` cannot pass for a number.
+        if w.encode() != data {
+            return Err(Corrupt("not canonical"));
         }
         Ok(w)
     }
@@ -1385,6 +1414,7 @@ mod tests {
             Msg::Assistant("ok:\n1:2".into()),
             Msg::Result(1),
             Msg::User("more".into()),
+            Msg::Result(2),
         ];
         w.records = vec![
             rec(1, Tool::List, Status::Success),
@@ -1399,7 +1429,7 @@ mod tests {
         assert!(
             m[2].0
                 && m[2].1.starts_with("@result 1 list\nstatus success")
-                && m[2].1.ends_with("@end\n\nmore")
+                && m[2].1.contains("@end\n\nmore\n\n@result 2 run")
         );
         // Every cut and every flipped byte is refused or loads as a valid record, never a panic.
         for i in 0..bytes.len() {
@@ -1509,5 +1539,223 @@ mod tests {
             .map(|i| rec(i, Tool::List, Status::Refused))
             .collect();
         assert_eq!(w.next_id(), None);
+    }
+
+    /// A record as the runtime leaves it: each invocation followed by its result.
+    fn task(recs: Vec<Record>, status: WorkStatus) -> Work {
+        let mut w = Work::new("Demo");
+        w.msgs.push(Msg::User("make App".into()));
+        for r in &recs {
+            w.msgs
+                .push(Msg::Assistant(format!("@tool {}\n@end", r.call)));
+            w.msgs.push(Msg::Result(r.id));
+        }
+        w.rev = recs.iter().map(|r| r.rev).max().unwrap_or(0);
+        w.exchanges = (recs.len() as u32).min(EXCHANGES_MAX);
+        w.records = recs;
+        w.status = status;
+        w
+    }
+
+    fn chain(tools: &[(Tool, Status)]) -> Vec<Record> {
+        let mut rev = 0;
+        let mut v = Vec::new();
+        for (i, (t, s)) in tools.iter().enumerate() {
+            let mut r = rec(i as u32 + 1, *t, *s);
+            r.rev = rev;
+            if Work::changed(&r) && matches!(t, Tool::Patch | Tool::Build) {
+                rev += 1;
+            }
+            v.push(r);
+        }
+        v
+    }
+
+    /// The stored bytes of `w` with `from` replaced by `to` once.
+    fn edit(w: &Work, from: &str, to: &str) -> Vec<u8> {
+        let s = String::from_utf8(w.encode()).unwrap();
+        assert!(s.contains(from), "{from}");
+        s.replacen(from, to, 1).into_bytes()
+    }
+
+    #[test]
+    fn f20_torn_corrupt_unsupported_records() {
+        use Status::*;
+        let mut w = task(
+            chain(&[
+                (Tool::Read, Success),
+                (Tool::Patch, Success),
+                (Tool::Run, Started),
+            ]),
+            WorkStatus::Active,
+        );
+        let bytes = w.save().unwrap();
+        assert_eq!(Work::load(&bytes).as_ref(), Ok(&w));
+        // Torn: every prefix is refused.
+        for i in 0..bytes.len() {
+            assert!(Work::load(&bytes[..i]).is_err(), "cut at {i}");
+        }
+        // Corrupt: a changed byte is refused, or what loads is exactly what the bytes say.
+        for i in 0..bytes.len() {
+            for x in [0x01, 0x20, 0x80] {
+                let mut b = bytes.clone();
+                b[i] ^= x;
+                if let Ok(v) = Work::load(&b) {
+                    assert_eq!(v.encode(), b, "byte {i} ^ {x:#x}");
+                }
+            }
+        }
+        // Unsupported: another version, no magic line, not text, empty.
+        for b in [
+            &b"agent-work 2\n"[..],
+            b"agent-work 0\n",
+            b"agent-work 1",
+            b"agent-work 1 \n",
+            b"",
+            b"\xff",
+        ] {
+            assert!(Work::load(b).is_err(), "{b:?}");
+        }
+        let mut v2 = bytes.clone();
+        v2[11] = b'2';
+        assert_eq!(Work::load(&v2), Err(Corrupt("unknown version")));
+        // Parses, but is not what the runtime writes.
+        let corrupt = |b: Vec<u8>, why: &'static str| assert_eq!(Work::load(&b), Err(Corrupt(why)));
+        corrupt(
+            edit(&w, "rec 2 patch", "rec 2 list"),
+            "call and tool differ",
+        );
+        corrupt(
+            edit(&w, "rec 1 read success", "rec 1 read started"),
+            "an earlier invocation is unfinished",
+        );
+        corrupt(edit(&w, "result 2\n", ""), "results out of order");
+        corrupt(edit(&w, "result 2\n", "result 1\n"), "results out of order");
+        corrupt(
+            edit(&w, "result 3\n", "result 3\nresult 3\n"),
+            "results out of order",
+        );
+        corrupt(edit(&w, "result 3\n", "result 4\n"), "results out of order");
+        corrupt(edit(&w, "\nrev 1\n", "\nrev 0\n"), "bad revision");
+        corrupt(edit(&w, "exchanges 3", "exchanges +3"), "not canonical");
+        corrupt(edit(&w, "exchanges 3", "exchanges 03"), "not canonical");
+        corrupt(
+            edit(&w, "rec 2 patch success 0", "rec 2 patch success -0"),
+            "not canonical",
+        );
+        corrupt(edit(&w, "rec 3", "rec 4"), "invocations out of order");
+        corrupt(edit(&w, "rec 2", "rec 1"), "invocations out of order");
+        corrupt(edit(&w, "project Demo", "project ../Demo"), "bad project");
+        // A restart marks only the unfinished invocation, once; reloading changes nothing more.
+        assert_eq!(w.interrupted(), 1);
+        let again = w.save().unwrap();
+        let mut r = Work::load(&again).unwrap();
+        assert_eq!((r.interrupted(), &r), (0, &w));
+        assert_eq!(r.records[2].status, Incomplete);
+    }
+
+    #[test]
+    fn f13_record_bounds() {
+        use Status::*;
+        // Exchanges: the bound loads, one more is refused.
+        let mut w = task(chain(&[(Tool::List, Success)]), WorkStatus::Waiting);
+        for (n, ok) in [
+            (EXCHANGES_MAX - 1, true),
+            (EXCHANGES_MAX, true),
+            (EXCHANGES_MAX + 1, false),
+        ] {
+            w.exchanges = n;
+            assert_eq!(Work::load(&w.encode()).is_ok(), ok, "{n} exchanges");
+        }
+        // Invocations: the bound loads, one more is refused; the next id ends at the bound.
+        for (n, ok) in [
+            (INVOCATIONS_MAX - 1, true),
+            (INVOCATIONS_MAX, true),
+            (INVOCATIONS_MAX + 1, false),
+        ] {
+            let w = task(
+                (1..=n).map(|i| rec(i, Tool::List, Refused)).collect(),
+                WorkStatus::Waiting,
+            );
+            assert_eq!(Work::load(&w.encode()).is_ok(), ok, "{n} invocations");
+            assert_eq!(w.next_id(), (n < INVOCATIONS_MAX).then_some(n + 1));
+        }
+        // Size: a record of STATE_MAX bytes loads and saves whole; one more byte is refused,
+        // and saving it omits the oldest payload instead.
+        let sized = |len: usize| {
+            let mut w = task(chain(&[(Tool::Read, Success)]), WorkStatus::Waiting);
+            loop {
+                let have = w.encode().len();
+                if have == len {
+                    return w;
+                }
+                let Msg::User(t) = &mut w.msgs[0] else {
+                    unreachable!()
+                };
+                let want = (t.len() + len).checked_sub(have).unwrap();
+                *t = "u".repeat(want);
+            }
+        };
+        for len in [STATE_MAX - 1, STATE_MAX] {
+            let mut w = sized(len);
+            assert!(Work::load(&w.encode()).is_ok(), "{len}");
+            assert_eq!(w.save().map(|b| b.len()), Some(len));
+            assert!(!w.records[0].omitted);
+        }
+        let mut w = sized(STATE_MAX + 1);
+        assert_eq!(Work::load(&w.encode()), Err(Corrupt("too large")));
+        let b = w.save().unwrap();
+        assert!(b.len() <= STATE_MAX && w.records[0].omitted);
+        assert!(Work::load(&b).is_ok());
+    }
+
+    #[test]
+    fn f21_f22_restored_work() {
+        use Status::*;
+        use Tool::*;
+        let good = [
+            (Read, Success),
+            (Patch, Success),
+            (Build, Success),
+            (Install, Success),
+            (Test, Success),
+        ];
+        let done = task(chain(&good), WorkStatus::Done);
+        assert_eq!(Work::load(&done.encode()).as_ref(), Ok(&done));
+        // A read and a patch, then the build, install or test missing, failed or cancelled:
+        // the restored task is never done, whatever status its record names.
+        for cut in 2..good.len() {
+            for last in [None, Some(Failed), Some(Cancelled), Some(Deadline)] {
+                let mut steps = good[..cut].to_vec();
+                if let Some(s) = last {
+                    steps.push((good[cut].0, s));
+                }
+                for status in [WorkStatus::Unverified, WorkStatus::Incomplete] {
+                    let w = task(chain(&steps), status);
+                    let r = Work::load(&w.encode()).unwrap();
+                    assert!(r.verify().is_err(), "{steps:?}");
+                }
+                let w = task(chain(&steps), WorkStatus::Done);
+                assert_eq!(
+                    Work::load(&w.encode()),
+                    Err(Corrupt("done without evidence")),
+                    "{steps:?}"
+                );
+            }
+        }
+        // Interrupted after a patch's effect but before its result: effects unknown, the
+        // task incomplete, the patch counts as a change, and nothing reruns it.
+        let mut steps = good.to_vec();
+        steps.push((Patch, Started));
+        let w = task(chain(&steps), WorkStatus::Active);
+        let mut r = Work::load(&w.encode()).unwrap();
+        assert_eq!(r.interrupted(), 1);
+        assert_eq!(r.status, WorkStatus::Incomplete);
+        assert_eq!(r.verify(), Err("an invocation has unknown effects"));
+        assert!(Work::changed(&r.records[5]));
+        // Later work after the interruption cannot make it done: the unknown effect stays.
+        r.records.push(rec(7, Build, Success));
+        r.msgs.push(Msg::Result(7));
+        assert_eq!(r.verify(), Err("an invocation has unknown effects"));
     }
 }

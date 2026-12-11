@@ -19,7 +19,9 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    search, create, a stale patch, a patch, a remote build, the install, tests, a failing run,
    its diagnostics, a launch, completion); Lab (a cancel, a deadline, the output limit, the
    repeated-failure stop, the agent ended while a tool runs); and Lab again (resume, then a
-   model connection cut mid-reply). The second boot resumes both records and runs the
+   model connection cut mid-reply). The second boot resumes both records, checks that neither
+   stored record holds the credential, has the agent refuse a torn, a foreign and an
+   unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
 The oracle is the serial log and the model server's log; see judge(). Exit 1 on failure, 2 when
 the CPU lacks what the modern profile needs.
@@ -339,7 +341,21 @@ def judge_second(log):
          'agent resume Lab: 4 invocations, 6 exchanges, 0 interrupted',
          'agent resume 4 run App spin slowly incomplete: interrupted',
          'agent work incomplete model error Disconnected',
+         'sup record Demo.WRK canary absent',
+         'sup record Lab.WRK canary absent',
          'sup app said "hello from the guest agent" exit 0')
+    # F20 (#299): a torn, foreign or unsupported record is refused and left as it was.
+    for project, says in (('Torn', 'agent retained state unusable: '),
+                          ('Other', 'agent retained state names another project; nothing was changed'),
+                          ('Newer', 'agent retained state unusable: unknown version; nothing was changed')):
+        part = results(lines, project)
+        if not part:
+            bad.append(f'session {project} is missing')
+            continue
+        need(bad, part[1], says, f'sup session {project} exit 4')
+        if any(l.startswith(('agent work', 'agent resume')) for l in part[1]):
+            bad.append(f'{project}: the agent used the record')
+        need(bad, lines, f'sup record {project}.WRK kept')
     return bad
 
 
