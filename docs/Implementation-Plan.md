@@ -183,7 +183,7 @@ These extend the project without changing the compatibility gates of phases 0 to
 | 11 Native agent | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |
 | 12 Native builds and recovery | AD17 to AD19: guest toolchain, packaging and recoverable updates | Local application compilation works without the build host; a bad update is recoverable |
 | 13 Integrated release | AD20 to AD21: full product scenario and modern-profile hardware validation | Recorded end-to-end acceptance in QEMU and on the explicitly supported hardware |
-| 14 Agent-written drivers (proposed) | AD22 to AD24: drivers as isolated processes behind an IOMMU, an agent driver workbench, and one new driver written by the guest agent ([AD22-Driver-Agent.md](AD22-Driver-Agent.md)) | The guest agent writes a driver for a device the kernel lacks, and it passes in QEMU as an isolated process |
+| 14 Isolated and agent-written drivers (D22) | AD22 to AD24: the IOMMU probe #315 first, then drivers as isolated processes behind an IOMMU (polling, no interrupts, HD Audio as the proof), an agent driver workbench, and one new driver, first by a host agent and later by the guest agent ([AD22-Driver-Agent.md](AD22-Driver-Agent.md)). AD22 may run beside phases 11 and 12 | HD Audio runs as an isolated process, and a driver for a device the kernel lacks passes in QEMU as one |
 
 See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, acceptance tests, decisions and non-goals. Do not mark these phases complete from compatibility-profile test results.
 

@@ -1,14 +1,21 @@
-# Agent-written drivers: feasibility and plan (phase 14)
+# Isolated drivers and agent-written drivers: feasibility and plan (phase 14)
 
-Status: proposed on 2026-12-10 at the user's request; nothing here is implemented. Phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)) places the work after phase 13.
+Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22; nothing here is implemented. The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
 
-## Question
+## Goal
 
-Can an agent, eventually the guest-native agent of phase 11, write or reverse-engineer drivers for hardware the kernel does not support, and could that cover every device?
+Driver isolation is a goal in itself: a driver that runs as a protected process behind an IOMMU cannot take the kernel or other processes down with a bug or a bad DMA address. Agent-written drivers (AD23, AD24) and drivers for real hardware are later uses of that isolation, not its reason.
+
+## Order
+
+- AD22 does not wait for phase 13. It needs only the protected-process runtime, which exists, and QEMU proves it. It may run beside phases 11 and 12.
+- Its prerequisites are done: X1, large files (#301, I84), and X2, memory by grant (#321, I90, merged in #336). Both changed kernel process and paging code, as AD22 will.
+- A feasibility probe comes first ([issue #315](https://github.com/AMisljenovic/templeos-rs/issues/315)): whether QEMU's IOMMU models work under WHPX on the development host, and whether a DMA access outside a domain is really refused there. If the IOMMU works only under TCG, the plan is reconsidered before any kernel work.
 
 ## What the kernel offers today
 
-- Every driver runs in ring 0, inside the kernel: NVMe, AHCI, xHCI with HID, HD Audio and power. The virtio-net driver of AD13 (#53) is planned the same way; only its host-side queue logic exists in `klib::virtio_net`. Each admits only QEMU's model (decision 16).
+- Every driver runs in ring 0, inside the kernel: NVMe, AHCI, xHCI with HID, HD Audio and power. The virtio-net driver of AD13 is kernel code too. Each admits only QEMU's model (decision 16).
+- No driver uses MSI or MSI-X (checked on main `32fb1e3`): HD Audio runs with `msi=off`, virtio-net with `vectors=0`, and NVMe and xHCI poll.
 - The modern profile's protected processes ([AD6-Process-Contract.md](AD6-Process-Contract.md)) run in ring 3 with their own page tables, preemption and fault containment. They have no path to a device:
   - device registers are mapped only in the kernel half, with the user bit clear;
   - `in`, `out`, `cli` and `hlt` in ring 3 end the process (S6);
@@ -17,17 +24,25 @@ Can an agent, eventually the guest-native agent of phase 11, write or reverse-en
 
 An agent-written driver therefore cannot be run safely today: it would be kernel code without review, with unrestricted DMA.
 
-## What is needed first: user-mode drivers behind an IOMMU (AD22)
+## AD22: drivers as processes behind an IOMMU
+
+### First version
 
 A driver becomes an ordinary protected process that holds a device grant:
 
-1. **Registers.** A syscall maps the BARs of one PCI function, and only that function, uncached into the driver's address space. Port I/O is not granted; legacy port-only devices stay out of scope.
-2. **Interrupts.** MSI or MSI-X vectors of that function are delivered as messages on a channel the driver waits on. Legacy INTx is not offered.
-3. **DMA.** The driver asks for DMA buffers. The kernel allocates them and maps them into the device's IOMMU domain (Intel VT-d or AMD-Vi), and nothing else is reachable from the device. A DMA access outside the domain is a recorded IOMMU fault that ends the driver process, not the machine.
-4. **Ending.** When the driver ends or is cancelled, the kernel disables bus mastering on the function, resets it where the device supports function-level reset, and tears down its IOMMU domain before freeing its pages.
+1. **Registers.** A grant maps the BARs of one PCI function, and only that function, uncached into one driver process.
+2. **DMA.** The driver asks for DMA buffers. The kernel allocates them and maps them only into that device's IOMMU domain (Intel VT-d or AMD-Vi), and nothing else is reachable from the device. A DMA access outside the domain is a recorded IOMMU fault that ends the driver process, not the machine.
+3. **No interrupts.** The driver polls and yields, as the kernel drivers do today.
+4. **Ending.** When the driver ends or is cancelled, the kernel clears bus mastering on the function and drops its IOMMU domain before freeing its pages.
 5. **No IOMMU, no grant.** A machine without an enabled IOMMU refuses device grants with a logged reason.
 
-QEMU 11.1.0 on the development host provides `intel-iommu` (with `-machine q35`), `amd-iommu` and `virtio-iommu`, so all of this is testable in QEMU. Proof for AD22: move one existing driver (HD Audio, the smallest that uses DMA and interrupts) into a process, and show that a deliberately bad DMA address and a crash of the driver leave the kernel and other processes running.
+Proof: HD Audio runs as a process. In QEMU with `-machine q35 -device intel-iommu`, a deliberately bad DMA address and a crash of the driver leave the kernel and other processes running.
+
+Left out of the first version: interrupts, memory shared between a driver and its clients, port I/O, and any new device. Interrupts delivered on a channel are a later step.
+
+### Where driver logic lives
+
+The present split stays a rule. A driver's logic lives in `klib` with host tests against a simulated device, as `klib::usb` and `klib::virtio_net` do today, and the same module links into the driver process. Only the grant, DMA and teardown paths are kernel code.
 
 ## How the agent learns a device (AD23)
 
@@ -36,14 +51,19 @@ QEMU 11.1.0 on the development host provides `intel-iommu` (with `-machine q35`)
 | Public class specifications (NVMe, AHCI, xHCI, USB HID, USB mass storage, HD Audio, virtio) | One driver per class covers most devices of that class | Vendor quirks still appear on real hardware |
 | Vendor datasheets (Intel Ethernet, many Realtek, many SATA and USB parts) | Register-level programming | Some are under NDA or incomplete |
 | Linux, BSD or other open drivers, read as documentation | Almost every device with an open driver | GPL code is not copied. The agent writes a behaviour summary, and the driver is written from the summary (clean room), with the source named in the commit |
-| Tracing a vendor driver | Devices whose only driver is closed | Needs a Linux host with an IOMMU and VFIO passthrough, logging register access (mmiotrace-style) while the vendor driver runs in a VM. The Windows development host with WHPX cannot pass a device through, so this route needs a separate machine the user authorizes |
 | Live probing from the driver process | Confirming what the other sources said; simple devices | Writing unknown registers can hang or damage a device; limited to read-only probing without user approval |
+
+Tracing closed vendor drivers through VFIO passthrough is not part of the plan. A device whose only driver is closed and undocumented stays unsupported.
 
 The workbench the agent uses:
 
 - PCI enumeration with vendor, device and class IDs, so the agent can name the device and look up its sources.
 - A register trace mode for driver processes: every grant access is logged with its value. This needs the grant's pages unmapped so each access faults into the kernel, which is slow and used only while developing.
 - QEMU models where they exist (QEMU emulates e1000, e1000e, rtl8139, several USB, SATA, NVMe, audio and display devices), so a new driver passes in QEMU before any real device sees it.
+
+## AD24: the first new driver
+
+The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model.
 
 ## Can it cover every device?
 
@@ -59,7 +79,7 @@ No. The table gives the realistic reach of agent-written drivers, assuming AD22'
 | Display beyond the GOP frame buffer (mode setting, acceleration) | Mode setting partly for Intel and AMD; acceleration no | Intel and AMD publish documentation and open drivers of hundreds of thousands of lines; NVIDIA needs signed firmware |
 | Wi-Fi | Practically no | Every chip needs closed firmware loaded into it plus a large 802.11 and WPA stack; regulatory rules apply |
 | Bluetooth | Practically no | Closed firmware per chip and a large protocol stack |
-| Devices with only a closed driver and no documentation | Only by tracing, slowly | Each is a research project; success is not guaranteed |
+| Devices with only a closed driver and no documentation | No | Tracing closed drivers is not part of the plan |
 
 Firmware blobs: the agent can load a vendor's firmware file into a chip but cannot write it, and redistributing it is a licensing question for the user. Firmware flashing is never done by an agent.
 
