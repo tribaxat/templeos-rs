@@ -66,6 +66,31 @@ The warning is real. The sysroot was built by LLVM with soft float, and no objec
 
 `py -I tools/scripts/test_sdk.py` (about 3 minutes) builds a three-file fixture SDK twice and requires identical bytes, checks it on the host, and boots the compatibility profile five times under WHPX with the `mknvme_fixture.py` disk as drive C. With the fixture attached writable, `SdkChk` verifies 3 of 3 files (also as `SdkChk('l')`), `SdkChk('C')` returns -1, a file reads back, `FileWrite` to `L` throws `'Drv'`, `BlkWrite` throws `'BlkDev'`, and the image's SHA-256 is unchanged after the boot. That boot's kernel is built with `KERNEL_NVME_FAULT=sdkwrite` (debug builds only), which makes the driver write block 0 of namespace 2 through `rw_ns` once the SDK is mounted, past both bounds of `klib::dsk`; the log must show `nvme: sdk: injected write of lba 0: Err(BlkDev)`, so the driver's own refusal is tested apart from the drive bounds. With one byte of a 1.5 MiB file changed, the host check fails and `SdkChk` logs `sdk: sysroot/lib/big.bin: Digest` and verifies 2 of 3. Three boots then change namespace 1: with no valid GPT (`nvme: no drives: Gpt(`) and with a GPT whose RedSea partition lost its boot block (`nvme: no drive mounted: Ok(0)`), drive `L` still verifies 3 of 3 and the controller does not go offline; with ten RedSea partitions, `nvme: 9 of 10 partitions mounted`, `C:` and `K:` read back and drive `L` verifies 3 of 3. With `--real` it also boots with `target/sdk/sdk.img` attached read-only: on 2026-12-11 `SdkChk` verified 14 of 14 files, and the whole boot took 23 seconds. `klib::sdk` has host tests of the format and of the check.
 
+## Host and guest builds (T9)
+
+Step T9 (issue #326, AD17 #62) shows that the guest's build is the pinned SDK's build and nothing else: the same samples, built in the guest and on the host by the same `rustc.wasm`, `wild.wasm` and sysroot, are byte-identical. `py -I tools/scripts/test_ad17_bytes.py` runs it:
+
+1. **Guest.** It runs `test_ad17_wasi.py`, whose supervisor builds `tools/fixtures/ad8/hello.rs` and `tools/apps/files.rs` with the runtime (T6) and the project `app` (its `main.rs` and the SDK's `tos.rs`) with the `build` command (T7), and installs them as `hello`, `pwd` and `Fixed`. The script reads the three installed images back from drive C, `C:/Modern/Apps/<name>/App.ELF`, with the host's independent RedSea reader.
+2. **Host.** It extracts every file of the SDK image, checked against `tools/sdk/Manifest.TXT`, precompiles both modules with Wasmtime 50.0.2 in the WSL distribution of T1, and runs them with the arguments the guest passes, read from the `RUSTC` and `WILD` constants of `tools/fixtures/ad17/sup.rs` and `tools/apps/build.rs`, so the two cannot drift apart. Each module gets the guest's `argv[0]` (`rustc`, `wild`), and the host builds in one tree preopened as `/` with the sources and the SDK at the guest's paths (`/src/tools/apps/files.rs`, `/src/tools/sdk/sysroot`, `/app/main.rs`, `/sdk/sysroot`).
+3. **Comparison.** Each pair is compared byte for byte. A differing range is printed with the ELF section that holds it and fails the test unless the script's `EXPLAINED` table gives the reason it cannot change code.
+
+Result on 2026-12-11, with the SDK image of `tools/sdk/Manifest.TXT` (SHA-256 `51f3489ff0a3c02d67ab197df1034fc024bf8afbc5772db90f4f430ed655bb4a`, staged with this checkout's `tos.rs`), the guest under WHPX: every pair is identical, and `EXPLAINED` is empty.
+
+| Sample | Guest build | Bytes | SHA-256 of both images |
+|---|---|---|---|
+| `hello.rs` | runtime, 1 crate | 46,472 | `4983b4e51bc2af088dd8b0d57a829bfd3b2d1dad2554b1c1632d85090b2245e0` |
+| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `793cc29fd53436d0b6b9f300e9a231e5b68801967b9577d678f11ad9f345c033` |
+| `app/main.rs` | `build Fixed 1` | 46,080 | `262764a1d204a41b1171635a24e33b67fbf70e3f1a48e440d5ac75612ece7307` |
+
+Two host runs gave the same three digests. What could have differed, and why it does not:
+
+- **Path strings.** The images hold source paths: every panic location names its file as the compiler saw it (`/src/tools/apps/files.rs`, `/src/tools/apps/../sdk/tos.rs`, `/app/tos.rs`), and the sysroot's own as `library/core/src/...`. A host build at other paths would change `.rodata` and, through its length, the offsets after it. This is why the host builds at the guest's paths; it is the only input the comparison has to match by hand, and the image's code depends on the path only through these strings.
+- **Timestamps.** None reach the image. The archive between the two modules lives in `/tmp` and is not part of the output, and the ELF has no time field. The guest's real-time clock is whole seconds and its monotonic clock the uncalibrated time stamp counter, where Wasmtime gives the host's: the identical output shows that the compiler's timing calls do not reach it.
+- **Hash seeds and random numbers.** The guest's `random_get` is a fixed-seed generator (AD17-WASI.md), the host's is the host's entropy. rustc's symbol hashes come from the crate's name and `-C metadata` (none here) through `StableHasher`, and its own tables use the unseeded `FxHash`; whatever does call `random_get` (temporary names, `std`'s `RandomState`), the identical images with two different sources of randomness show that it does not reach the output.
+- **Ordering.** The guest's `fd_readdir` lists a directory in name order, Linux in the directory's own order; the sysroot search and the archive's member order come out the same, since the images are identical.
+
+So the guest build depends on nothing but the pinned SDK, the sources and their paths, and no host compilation takes part in it: the guest image is what the pinned toolchain makes. The remote build is unchanged and still announces itself as `rbuild Build location: Remote - <service> (<url>), ...` (`tools/apps/rbuild.rs`, `test_ad14_build.py`), beside the local `build Build location: Local - ...`.
+
 ## Commands
 
 From Windows, in this repository, after T1's `setup.sh` and `build.sh` and T2's `wild_nozstd.sh` ([Commands.md](Commands.md)):

@@ -80,6 +80,11 @@ py -I tools/scripts/test_ad17_wasi.py
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
 # while rustc runs, then the supervisor runs a build past its memory grant and one stopped at 120 s (about 10 minutes).
 py -I tools/scripts/test_ad17_local.py
+# T9 evidence (docs/AD17-SDK.md, "Host and guest builds"): runs test_ad17_wasi.py, reads the installed hello, pwd
+# (files.rs) and Fixed images back from its drive C, rebuilds the three on the host with the SDK image's own
+# rustc.wasm, wild.wasm and sysroot under Wasmtime in WSL (templeos-build, T1's /work) with the guest's arguments
+# and paths, and compares each pair byte for byte (about 6 minutes; --reuse skips the boot, about 40 s).
+py -I tools/scripts/test_ad17_bytes.py [--reuse]
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
 ./target/test-serial-events.exe
