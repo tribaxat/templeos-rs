@@ -79,7 +79,7 @@ fn main() -> u32 {
             }
             Ok(Some(_)) => {}
             Ok(None) => {
-                yield_now();
+                wait_any(&[h]);
             }
             Err(_) => return 4,
         }

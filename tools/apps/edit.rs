@@ -463,7 +463,7 @@ fn main() -> u32 {
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
-                    yield_now();
+                    wait_any(&[h]); // until an event is queued (GUI11)
                 }
                 Err(_) => return 1,
             }

@@ -154,6 +154,8 @@ enum Wait {
     Send(u32),
     Recv(u32),
     Proc(usize),
+    /// A window's event queue (GUI11), by its desk slot.
+    Window(u32),
     /// `handle_wait`: the first `n` of the process's `waits`.
     Any(usize),
 }
@@ -190,6 +192,18 @@ struct Proc {
     confine: Option<Confine>,
     /// Its application's name (`Img::name`).
     name: Vec<u8>,
+}
+
+impl Proc {
+    /// Whether it is blocked in a `handle_wait` that names a window.
+    fn waits_window(&self) -> bool {
+        match self.state {
+            State::Blocked(Wait::Any(n)) => {
+                self.waits[..n].iter().any(|w| matches!(w, Wait::Window(_)))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
@@ -590,6 +604,7 @@ fn ready(k: &Kernel, w: Wait) -> bool {
         Wait::Send(c) => k.chans.ready(c, true),
         Wait::Recv(c) => k.chans.ready(c, false),
         Wait::Proc(t) => k.procs[t].as_ref().is_none_or(|t| t.state == State::Ended),
+        Wait::Window(s) => window::pending(s),
         Wait::Any(_) => false, // never nested
     }
 }
@@ -634,6 +649,12 @@ fn schedule() -> ! {
             }
             if crate::net::step() {
                 continue; // the NIC run ends (and stops the device) before the machine does
+            }
+            // No NIC to step, and input can still wake a process that waits on a window:
+            // halt until the next tick (GUI11).
+            if k.procs.iter().flatten().any(|p| p.waits_window()) {
+                window::idle();
+                continue;
             }
             finish()
         };
@@ -1462,7 +1483,10 @@ fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {
             *w = match t.get(h, Kind::Channel, handle::SEND | handle::RECV) {
                 Ok(e) if e.rights & handle::SEND != 0 => Wait::Send(e.obj),
                 Ok(e) => Wait::Recv(e.obj),
-                Err(_) => Wait::Proc(t.get(h, Kind::Process, handle::WAIT)?.obj as usize),
+                Err(_) => match t.get(h, Kind::Window, handle::READ) {
+                    Ok(e) => Wait::Window(e.obj),
+                    Err(_) => Wait::Proc(t.get(h, Kind::Process, handle::WAIT)?.obj as usize),
+                },
             };
         }
         if let Some(i) = waits[..n].iter().position(|&w| ready(k, w)) {

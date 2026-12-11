@@ -334,6 +334,22 @@ impl App {
         changed
     }
 
+    /// What the main loop waits on: the window and every handle `pump` would act on.
+    fn waits(&self) -> Vec<u64> {
+        let mut hs = vec![self.h];
+        if let Some(sh) = &self.shell {
+            hs.extend(sh.from);
+            hs.extend(sh.errs);
+            if !sh.out.is_empty() {
+                hs.push(sh.to);
+            }
+            if sh.from.is_none() && sh.errs.is_none() {
+                hs.push(sh.proc);
+            }
+        }
+        hs
+    }
+
     fn log_lines(&mut self) {
         if !self.log {
             return;
@@ -428,6 +444,6 @@ fn main() -> u32 {
             app.draw();
             app.dirty = false;
         }
-        yield_now();
+        wait_any(&app.waits()); // until an event, the shell's output or its end (GUI11)
     }
 }

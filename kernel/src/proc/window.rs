@@ -38,6 +38,8 @@ struct Service {
     /// The ids of the minimised windows, as last logged (GUI6).
     hidden: Vec<u32>,
     clip: Vec<u8>,
+    /// Whether the processor has halted for an idle desk yet (logged once).
+    idled: bool,
 }
 
 /// `b` as text for the log; names and notices are printable ASCII.
@@ -95,6 +97,7 @@ pub fn init(i8042: bool) {
             tasks: Vec::new(),
             hidden: Vec::new(),
             clip: Vec::new(),
+            idled: false,
         }))
     };
 }
@@ -177,12 +180,12 @@ impl Service {
     }
 }
 
-/// The timer tick in ring 3: takes the controller's bytes and composes when the period has
-/// passed.
+/// The timer tick in ring 3, or of an idle desk (`idle`): takes the controller's bytes and
+/// composes when the period has passed.
 pub fn tick() {
     let Some(s) = svc() else { return };
     s.ticks += 1;
-    // shortcut: ticks taken in ring 3 only, so a double click's 500 ms stretch during long
+    // shortcut: ticks taken in ring 3 or idle only, so a double click's 500 ms stretch in long
     // system calls; use a wall clock if one reaches this service.
     s.desk.set_time(s.ticks);
     for _ in 0..BYTES_PER_TICK {
@@ -196,6 +199,25 @@ pub fn tick() {
     if s.live && s.ticks.is_multiple_of(PERIOD) {
         s.present(false);
     }
+}
+
+/// Whether a `handle_wait` on the window in `slot` ends (`Desk::pending`).
+pub fn pending(slot: u32) -> bool {
+    svc().is_none_or(|s| s.desk.pending(slot as usize))
+}
+
+/// No process can run, but one waits on a window (GUI11): halts until the next interrupt, the
+/// timer's tick, then takes the input and composes as a tick in ring 3 does.
+pub fn idle() {
+    if let Some(s) = svc()
+        && !s.idled
+    {
+        s.idled = true;
+        log!("modern idle: the processor halts until input");
+    }
+    x86_64::instructions::interrupts::enable_and_hlt();
+    x86_64::instructions::interrupts::disable();
+    tick();
 }
 
 /// The supervisor's `screen`: composes now and logs the hash of the whole screen, which a
@@ -277,7 +299,7 @@ pub fn draw(h: u64, rect: u64, ptr: u64, len: u64) -> Result<i64, i64> {
 }
 
 /// `window_event(h, out)`: the next event of the window `h` as a 16-byte record at `out`;
-/// returns 1, or 0 when none is queued. It never blocks.
+/// returns 1, or 0 when none is queued. It never blocks: `handle_wait` on `h` waits for one.
 pub fn event(h: u64, out: u64) -> Result<i64, i64> {
     let k = state();
     let slot = cur(k).handles.get(h, Kind::Window, handle::READ)?.obj as usize;
