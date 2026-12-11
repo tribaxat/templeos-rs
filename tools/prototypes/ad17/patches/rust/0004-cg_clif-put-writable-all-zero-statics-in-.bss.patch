@@ -1,0 +1,40 @@
+From 3ec30372351cd6c20a5d6a2334f6afaf5063fa56 Mon Sep 17 00:00:00 2001
+From: probe <probe@localhost>
+Date: Fri, 11 Dec 2026 02:30:38 +0100
+Subject: [PATCH] cg_clif: put writable all-zero statics in .bss
+
+cg_clif defined every allocation as bytes, so cranelift-object placed a
+zeroed `static mut` in .data and the linked image carried all of its
+zeros: a 16 MiB array made a 16 MiB file. LLVM puts such an allocation
+in .bss. Define a writable allocation that is all zero, holds no
+pointer and names no section as zero-initialised data instead.
+---
+ compiler/rustc_codegen_cranelift/src/constant.rs | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_codegen_cranelift/src/constant.rs b/compiler/rustc_codegen_cranelift/src/constant.rs
+index 5fc02a19c..8a41696be 100644
+--- a/compiler/rustc_codegen_cranelift/src/constant.rs
++++ b/compiler/rustc_codegen_cranelift/src/constant.rs
+@@ -420,7 +420,17 @@ fn define_all_allocs(tcx: TyCtxt<'_>, module: &mut dyn Module, cx: &mut Constant
+         }
+ 
+         let bytes = alloc.inspect_with_uninit_and_ptr_outside_interpreter(0..alloc.len()).to_vec();
+-        data.define(bytes.into_boxed_slice());
++        // A writable all-zero allocation without pointers goes to .bss, as LLVM puts it there:
++        // as bytes it would make a zeroed `static mut` occupy its whole size in the file.
++        if section_name.is_none()
++            && alloc.mutability == Mutability::Mut
++            && alloc.provenance().ptrs().is_empty()
++            && bytes.iter().all(|&b| b == 0)
++        {
++            data.define_zeroinit(bytes.len());
++        } else {
++            data.define(bytes.into_boxed_slice());
++        }
+ 
+         for &(offset, prov) in alloc.provenance().ptrs().iter() {
+             let alloc_id = prov.alloc_id();
+-- 
+2.53.0
+
