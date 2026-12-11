@@ -156,7 +156,7 @@ fn main() -> u32 {
             && install(PANEL, 3, psize, pcrc) == 0
             && project_create(b"Hello") == 0
             && put(b"Hello/tos.rs", SDK)
-            && put(b"Hello/main.rs", include_bytes!("hello.rs"))
+            && put(b"Hello/main.rs", include_bytes!("../../sdk/doc/Hello.rs"))
             && project_create(b"Fresh") == 0
             && put(b"Fresh/tos.rs", SDK);
         debug(format!("sup real setup {}", if ok { "ready" } else { "failed" }).as_bytes());

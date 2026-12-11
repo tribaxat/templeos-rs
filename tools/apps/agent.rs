@@ -13,7 +13,7 @@
 //! launcher's answer to an `agent install? <project>` request. Every line it writes to standard
 //! output starts `agent `.
 //!
-//! `Agent tool <list|read|search|patch> ...` is the confined child that does a file tool: the
+//! `Agent tool <list|read|search|patch|doc> ...` is the confined child that does a file tool: the
 //! runtime launches its own installed image confined to the workspace (AD16), read-only except
 //! for patch, so the kernel enforces the workspace whatever the call says. Its first output line
 //! is `ok <summary>` or `<status> <detail>`; the result's data follows.
@@ -26,6 +26,12 @@ mod agent;
 #[allow(dead_code)]
 #[path = "../../klib/src/model.rs"]
 mod model;
+#[allow(dead_code)]
+#[path = "../../klib/src/procs.rs"]
+mod procs;
+#[allow(dead_code)]
+#[path = "../../klib/src/syslog.rs"]
+mod syslog;
 #[path = "../sdk/tos.rs"]
 mod tos;
 
@@ -149,6 +155,28 @@ fn read(proj: &[u8], args: &[&str]) -> ToolResult {
         win.len(),
         start + win.len() == data.len()
     );
+    Ok((summary, win.into()))
+}
+
+/// `doc <path> [offset] [length]` (AD25): a window of a file of the read-only SDK drive `L`,
+/// the context pack under `doc/` above all, read at its offset only (`rustc.wasm` is 147 MB),
+/// with `read`'s text rules. `OPEN_SDK` is open to confined processes and names no workspace.
+fn doc(args: &[&str]) -> ToolResult {
+    let num = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+    let (off, len) = (num(1, 0), num(2, 4096).min(agent::OUTPUT_MAX - 1024));
+    let h = tos::open(args[0].as_bytes(), tos::OPEN_SDK).map_err(|e| match e {
+        tos::E_NOENT => (Status::Failed, String::from("no such file on the SDK drive")),
+        tos::E_IO => (Status::Unavailable, String::from("no SDK drive")),
+        e => denied(e),
+    })?;
+    // Three bytes more, so that a character the window's end cuts is seen as cut, not as bad.
+    let mut buf = alloc::vec![0; len + 3];
+    let n = tos::read_at(h, off as u64, &mut buf);
+    tos::close(h);
+    let n = usize::try_from(n).map_err(|_| denied(n))?;
+    let (_, win) =
+        agent::window(&buf[..n], 0, len).ok_or_else(|| (Status::Failed, String::from("not UTF-8 text at this offset")))?;
+    let summary = format!("offset {off} length {} eof {}", win.len(), n <= len && win.len() == n);
     Ok((summary, win.into()))
 }
 
@@ -289,6 +317,7 @@ fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
             (b"read", 1..) => read(proj, &args),
             (b"search", 1) => search(proj, args[0]),
             (b"patch", 1..) => patch(proj, &args),
+            (b"doc", 1..) => doc(&args),
             _ => Err((Status::Failed, String::from("bad tool request"))),
         },
     };
@@ -301,6 +330,74 @@ fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
     };
     tos::stdout(format!("{head}\n{body}").as_bytes());
     code
+}
+
+// ---- The observation tools of AD25 (I113), run in the runtime: their output is data ----
+
+/// `procs`: every process `process_list` shows the agent, which is unconfined.
+fn observe_procs() -> (Status, String, Ran) {
+    let mut buf = alloc::vec![0; procs::LIST_BYTES];
+    let n = tos::process_list(&mut buf);
+    let Some((list, seen)) = (n >= 0).then(|| procs::parse_list(&buf)).flatten() else {
+        return (Status::Failed, format!("process_list error {n}"), Ran::default());
+    };
+    let state = |s| match s {
+        procs::RUNNABLE => "runnable",
+        procs::BLOCKED => "blocked",
+        _ => "ended",
+    };
+    let mut ran = Ran::default();
+    for e in &list {
+        let conf = if e.flags & procs::CONFINED != 0 { " confined" } else { "" };
+        ran.out.push_str(&format!(
+            "pid {} parent {} {} {} cpu {}ms frames {}{conf}\n",
+            e.pid, e.parent, state(e.state), text(e.name()), e.cpu_ms, e.frames
+        ));
+    }
+    (Status::Success, format!("{} of {seen} processes", list.len()), ran)
+}
+
+/// `log [app]`: the system log's records, of `app` only when given, the newest that fit the
+/// output bound. A record is a kernel line (`proc <pid> fault <vector> ... rip ...`, or an
+/// application's diagnostic `proc <pid> <file>:<line>:<column>: <text>`).
+fn observe_log(app: Option<&str>) -> (Status, String, Ran) {
+    let mut buf = alloc::vec![0; syslog::READ_MAX];
+    let n = tos::log_read(&mut buf, 0);
+    let Some((lines, next)) = (n >= 0).then(|| syslog::parse(&buf)).flatten() else {
+        return (Status::Failed, format!("log_read error {n}"), Ran::default());
+    };
+    let shown: Vec<String> = lines
+        .iter()
+        .filter(|l| app.is_none_or(|a| l.name == a.as_bytes()))
+        .map(|l| format!("#{} {} {}: {}", l.seq, syslog::kind_name(l.kind), text(&l.name), text(&l.text)))
+        .collect();
+    let mut ran = Ran::default();
+    let kept;
+    (ran.out, kept) = agent::newest_fit(&shown, agent::OUTPUT_MAX - 1024);
+    let first = lines.first().map_or(next, |l| l.seq);
+    let d = format!("{kept} of {} records shown; the log keeps #{first} to #{}", shown.len(), next.saturating_sub(1));
+    (if kept < shown.len() { Status::Limited } else { Status::Success }, d, ran)
+}
+
+/// `source <app>`: the project the installed application was installed from (its source
+/// record), and whether that is this session's workspace, the only one it can change.
+fn observe_source(app: &str, project: &str) -> (Status, String, Ran) {
+    let mut buf = [0; 256];
+    let n = tos::app_source(app.as_bytes(), &mut buf);
+    let Ok(n) = usize::try_from(n) else {
+        let why = if n == tos::E_NOENT { "not installed, or installed without a source record" } else { "error" };
+        return (Status::Failed, format!("{app}: {why} ({n})"), Ran::default());
+    };
+    let rec = text(&buf[..n]);
+    let from = rec.lines().find_map(|l| l.strip_prefix("project ")).unwrap_or("");
+    let d = if from == project {
+        format!("{app} was installed from project {from}, this workspace")
+    } else {
+        format!("{app} was installed from project {from}; this session works only in {project}: ask the user to start the agent on {from}")
+    };
+    let mut ran = Ran::default();
+    ran.out = rec.to_string();
+    (Status::Success, d, ran)
 }
 
 // ---- The user's input ----
@@ -883,7 +980,7 @@ impl Rt {
         let a: Vec<&[u8]> = call.args.iter().map(|s| s.as_bytes()).collect();
         let ro = tos::LAUNCH_READ_ONLY;
         match call.tool {
-            Tool::List | Tool::Read | Tool::Search | Tool::Patch => {
+            Tool::List | Tool::Read | Tool::Search | Tool::Patch | Tool::Doc => {
                 let mut args = alloc::vec![SELF, b"tool", call.tool.name().as_bytes()];
                 args.extend_from_slice(&a);
                 let flags = if call.tool.writes() { 0 } else { ro };
@@ -973,6 +1070,18 @@ impl Rt {
                 let n = self.work.records.len() - 1;
                 let d = format!("{n} earlier invocations retained; nothing was run");
                 self.in_runtime(call, Status::Success, d, ran)
+            }
+            Tool::Procs => {
+                let (st, d, ran) = observe_procs();
+                self.in_runtime(call, st, d, ran)
+            }
+            Tool::Log => {
+                let (st, d, ran) = observe_log(call.args.first().map(String::as_str));
+                self.in_runtime(call, st, d, ran)
+            }
+            Tool::Source => {
+                let (st, d, ran) = observe_source(&call.args[0], &self.project);
+                self.in_runtime(call, st, d, ran)
             }
             Tool::Launch => {
                 let mut ran = self.child(&a, 0, None, Tool::Launch, true);

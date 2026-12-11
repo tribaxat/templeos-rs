@@ -107,6 +107,15 @@ pub fn files(mut req: &[u8]) -> Result<alloc::vec::Vec<File<'_>>, i64> {
 
 /// Bytes of an application manifest at most.
 pub const MANIFEST_MAX: usize = 256;
+/// Bytes of an installed application's source record at most; version 1 takes at most 54.
+pub const SOURCE_MAX: usize = 256;
+
+/// The source record `app_install` keeps beside the installed manifest (AD25, I113): the line
+/// `source 1`, then `project <name>`, the project the install read its image and manifest from.
+/// AD18's build record extends it with further lines.
+pub fn source_record(project: &[u8]) -> alloc::vec::Vec<u8> {
+    [b"source 1\nproject ", project, b"\n"].concat()
+}
 
 /// An application manifest (AD8): what it declares of the application and its image.
 #[derive(Debug, PartialEq, Eq)]
@@ -283,6 +292,12 @@ impl Diag<'_> {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn source_records() {
+        assert_eq!(source_record(b"Fix"), b"source 1\nproject Fix\n");
+        assert!(source_record(&[b'p'; NAME_MAX]).len() <= SOURCE_MAX);
+    }
 
     #[test]
     fn names() {

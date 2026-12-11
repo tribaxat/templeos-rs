@@ -49,6 +49,7 @@ pub mod sdk;
 pub mod shell;
 pub mod str;
 pub mod sys;
+pub mod syslog;
 pub mod term;
 pub mod text;
 pub mod uaccess;

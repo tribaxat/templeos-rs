@@ -49,7 +49,10 @@ Ask for one tool at a time, as the last part of a reply, in this form:\n\
 Tools: list; read <file> [offset] [length]; search <literal text>; \
 patch <file> <version>|new with the old text, a line @with, then the new text as its body \
 (the version is the one list or read gave; old text empty and new to create a file); to change up to 8 files together, all or none, name each file with its version and separate their bodies by a line @next; run <app> [arguments]; build <app> <release> (the application's release number, a decimal from 1 such as 1, not a file version); \
-install; test <app> (runs <app> test, which passes when it exits 0 after a line test <name> pass for each case and a last line tests <count>); diagnostics <invocation>; launch <app> [arguments]; inspect (the retained record: which steps are proven, failed, stopped or of unknown effect, and what to reconcile). \
+install; test <app> (runs <app> test, which passes when it exits 0 after a line test <name> pass for each case and a last line tests <count>); diagnostics <invocation>; launch <app> [arguments]; inspect (the retained record: which steps are proven, failed, stopped or of unknown effect, and what to reconcile); \
+doc <path> [offset] [length] (reads the SDK drive's context pack: doc/SDK.TXT the SDK reference and project conventions, doc/Calls.TXT the system calls with their limits, doc/Hello.rs an example application); \
+procs (the running processes: pid, parent, state, application); log [app] (the system log: process starts, exits, faults and diagnostics, of one application or all); \
+source <app> (the project an installed application was installed from). \
 Files are names inside the workspace. An application's crate root is the workspace's main.rs (no_std, no_main, fn main() -> u32), and the SDK is the workspace's tos.rs, included by #[path = \"tos.rs\"] mod tos;. Each result comes back as @result. \
 When the task is complete, end with a line @done and a summary. \
 The runtime accepts @done as done only when some tool succeeded and, if files changed, the last change was followed by a successful build, install and passing test, in that order; \
@@ -71,9 +74,15 @@ pub enum Tool {
     Launch,
     /// Resume inspection: the retained record's steps and what needs reconciling.
     Inspect,
+    /// The context pack on the SDK drive (AD25).
+    Doc,
+    /// The observation tools of AD25: processes, the system log, an application's source.
+    Procs,
+    Log,
+    Source,
 }
 
-const TOOLS: [Tool; 11] = [
+const TOOLS: [Tool; 15] = [
     Tool::List,
     Tool::Read,
     Tool::Search,
@@ -85,6 +94,10 @@ const TOOLS: [Tool; 11] = [
     Tool::Diagnostics,
     Tool::Launch,
     Tool::Inspect,
+    Tool::Doc,
+    Tool::Procs,
+    Tool::Log,
+    Tool::Source,
 ];
 
 impl Tool {
@@ -101,6 +114,10 @@ impl Tool {
             Tool::Diagnostics => "diagnostics",
             Tool::Launch => "launch",
             Tool::Inspect => "inspect",
+            Tool::Doc => "doc",
+            Tool::Procs => "procs",
+            Tool::Log => "log",
+            Tool::Source => "source",
         }
     }
 
@@ -112,6 +129,7 @@ impl Tool {
     pub fn deadline(self) -> u64 {
         match self {
             Tool::List | Tool::Read | Tool::Diagnostics | Tool::Inspect => 5,
+            Tool::Doc | Tool::Procs | Tool::Log | Tool::Source => 5,
             Tool::Search | Tool::Patch | Tool::Launch => 10,
             Tool::Run => 30,
             // The build adapter stops itself at 120 s; this bound catches an adapter that hangs.
@@ -199,7 +217,7 @@ fn check(tool: Tool, args: &[String], body: &str) -> Result<(), ReplyError> {
         return Err(bad("control byte in an argument"));
     }
     match tool {
-        Tool::List | Tool::Install | Tool::Inspect if n != 0 => {
+        Tool::List | Tool::Install | Tool::Inspect | Tool::Procs if n != 0 => {
             return Err(bad("takes no arguments"));
         }
         Tool::Read if !(1..=3).contains(&n) || !names(1) => {
@@ -252,12 +270,43 @@ fn check(tool: Tool, args: &[String], body: &str) -> Result<(), ReplyError> {
         Tool::Test if n != 1 || !names(1) => return Err(bad("test <app>")),
         Tool::Diagnostics if n != 1 => return Err(bad("diagnostics <invocation>")),
         Tool::Diagnostics => number(&args[0]).map(drop)?,
+        Tool::Doc if !(1..=3).contains(&n) || !sdk_path_ok(&args[0]) => {
+            return Err(bad("doc <path> [offset] [length]"));
+        }
+        Tool::Doc => args[1..].iter().try_for_each(|a| number(a).map(drop))?,
+        Tool::Log if n > 1 || !names(n) => return Err(bad("log [app]")),
+        Tool::Source if n != 1 || !names(1) => return Err(bad("source <app>")),
         _ => {}
     }
     if tool != Tool::Patch && !body.is_empty() {
         return Err(bad("only patch has a body"));
     }
     Ok(())
+}
+
+/// A path of the SDK drive as `doc` takes it: names of the file service's rule separated by
+/// `/`, at most 255 bytes (`klib::sdk`'s bound); `..` and an empty component are refused.
+pub fn sdk_path_ok(s: &str) -> bool {
+    s.len() <= 255 && s.split('/').all(|c| name_ok(c) && c != "..")
+}
+
+/// The newest of `lines` that fit `max` bytes, each with its LF, oldest first, and how many
+/// that is: an observation keeps its latest records when the output bound cuts it.
+pub fn newest_fit(lines: &[String], max: usize) -> (String, usize) {
+    let (mut used, mut n) = (0, 0);
+    for l in lines.iter().rev() {
+        if used + l.len() + 1 > max {
+            break;
+        }
+        used += l.len() + 1;
+        n += 1;
+    }
+    let mut out = String::with_capacity(used);
+    for l in &lines[lines.len() - n..] {
+        out.push_str(l);
+        out.push('\n');
+    }
+    (out, n)
 }
 
 /// The body sections of a multi-file patch, one per file, split at the lines `@next`.
@@ -1363,6 +1412,40 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| String::from(*x)).collect()
+    }
+
+    #[test]
+    fn observation_tools() {
+        let call = |t: &str| parse_reply(&format!("@tool {t}\n@end")).map(|r| r.call.unwrap().args);
+        assert_eq!(call("doc doc/SDK.TXT 0 512"), Ok(s(&["doc/SDK.TXT", "0", "512"])));
+        assert_eq!(call("doc tos.rs"), Ok(s(&["tos.rs"])));
+        assert_eq!(call("procs"), Ok(vec![]));
+        assert_eq!(call("log"), Ok(vec![]));
+        assert_eq!(call("log App"), Ok(s(&["App"])));
+        assert_eq!(call("source App"), Ok(s(&["App"])));
+        for bad in [
+            "doc ../Model.KEY",
+            "doc doc//SDK.TXT",
+            "doc /doc/SDK.TXT",
+            "doc C:x",
+            "doc doc/SDK.TXT x",
+            "procs all",
+            "log App more",
+            "log ../x",
+            "source",
+            "source a/b",
+        ] {
+            assert!(matches!(call(bad), Err(ReplyError::BadArgs(_))), "{bad}");
+        }
+        assert!(sdk_path_ok(&["d"; 127].join("/")) && !sdk_path_ok(&["d"; 129].join("/")));
+        for t in [Tool::Doc, Tool::Procs, Tool::Log, Tool::Source] {
+            assert_eq!((t.deadline(), t.writes(), Tool::parse(t.name())), (5, false, Some(t)));
+        }
+        let lines = s(&["aa", "bbb", "c"]);
+        assert_eq!(newest_fit(&lines, 100), (String::from("aa\nbbb\nc\n"), 3));
+        assert_eq!(newest_fit(&lines, 6), (String::from("bbb\nc\n"), 2));
+        assert_eq!(newest_fit(&lines, 5), (String::from("c\n"), 1));
+        assert_eq!(newest_fit(&lines, 1), (String::new(), 0));
     }
 
     #[test]

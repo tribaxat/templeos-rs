@@ -73,6 +73,11 @@ pub const PROCESS_LIST: u64 = 43;
 pub const SYSTEM_TOTALS: u64 = 45;
 pub const PROCESS_END: u64 = 46;
 pub const PROCESS_GRANT: u64 = 47;
+/// The system log and the source record of an installed application (AD25, #445,
+/// docs/AD6-Process-Contract.md, I113), appended to version 1: `log_read(buf, cap, from)` with
+/// `klib::syslog`'s records, and `app_source(name, len, buf, cap)`.
+pub const LOG_READ: u64 = 48;
+pub const APP_SOURCE: u64 = 49;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
 pub const DNS_RESOLVE: u64 = 44;
@@ -340,6 +345,7 @@ mod tests {
             (PROCESS_LIST, SYSTEM_TOTALS, PROCESS_END, PROCESS_GRANT),
             (43, 45, 46, 47)
         );
+        assert_eq!((LOG_READ, APP_SOURCE), (48, 49));
     }
 
     #[test]

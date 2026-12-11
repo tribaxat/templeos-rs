@@ -1,0 +1,60 @@
+TempleOS modern-profile system calls, version 1, with their limits (AD25 context pack)
+
+An application calls them through tos.rs; the number is the syscall's rax. A result below 0 is
+an error. Calls marked "supervisor" refuse every other process with E_RIGHTS. An application
+the agent runs is confined to its workspace (AD16): file calls outside it are E_RIGHTS, and it
+cannot make network connections or see other processes.
+
+Errors
+  -1 E_NOSYS  no such call          -6  E_CLOSED  the other end is gone
+  -2 E_FAULT  bad buffer            -8  E_INVAL   any other bad argument
+  -3 E_BADHANDLE                    -9  E_NOENT   no such file or application
+  -4 E_RIGHTS not permitted         -10 E_IO      disk failure, no drive, or no room
+  -5 E_LIMIT  a bound was reached   -11 E_EXIST   it exists already
+An ended process's status: its exit code (0 or more), -100 minus the vector for a processor
+fault (-114 a page fault), -200 ended by cancellation.
+
+No.  tos.rs                 What, and its limits
+0    exit(status)           ends the process; main's return value does it
+1    debug(text)            up to 256 bytes to the serial log
+2    close(h)               closes a handle
+3    yield_now()            gives up the time slice
+5    send(h, msg)           up to 4096 bytes a message
+6    recv(h, buf)           the next message; E_LIMIT when buf is shorter
+7    wait(h)                waits for a process to end; its status
+8    cancel(h)              ends a process this one launched
+10   map_anon(len)          (the allocator) zeroed read-write memory; 16 MiB a process unless
+                            the manifest grants more with a line memory=<MiB>
+12   open(name, mode)       OPEN_READ, OPEN_WRITE (replaces the file at close), OPEN_SDK
+                            (a file of the SDK drive L by its path, for example doc/SDK.TXT);
+                            at most 16 files open in the whole system
+13   read(h, buf)           at most 64 KiB a call (READ_MAX)
+14   write(h, bytes)        a file is at most 4 MiB (FILE_MAX)
+15   diagnose(...)          a source-linked record; 64 a process, one error more
+16   project_create(name)   a project: a directory of the file service
+22   launch(req, flags, out) starts an installed application with arguments
+23   dir_list(name, buf)    a kind byte (f or d), the name and a NUL per entry
+24   wait_any / wait_poll   up to 8 handles
+25-27 window_create, window_draw, window_event   a window of the desktop
+28-29 clip_set, clip_get    the clipboard, 64 KiB, with a focused window the user used
+32   remove(name)           removes a file, or an empty project
+33   rename(from, to)       renames a file or project, replacing a file
+34   clock_time()           Unix seconds from the real-time clock
+35   tcp_connect(ip, port)  one TCP connection; not for confined applications without LAUNCH_NET
+36   read_at(h, off, buf)   as read, at an offset
+40   files_write(files)     up to 8 files, 1 MiB together, all or none
+42   window_title(h, text)  1 to 64 printable bytes
+43   process_list(buf)      the processes this one sees (a confined one: itself)
+44   dns_resolve(name)      up to 8 IPv4 addresses
+45   system_totals(buf)     uptime, memory, drive and network totals; not when confined
+48   log_read(buf, from)    the system log's records this one sees (a confined one: its own)
+49   app_source(name, buf)  the project an installed application came from; not when confined
+Supervisor only: 9 spawn, 19 app_install, 20 app_spawn, 21 app_remove, 30 shell_take,
+31 shell_notice, 37 update_stage, 38 boot_slot, 39 spawn_grant, 46 process_end (or a process
+granted the right), 47 process_grant. 41 is not assigned.
+
+Bounds of the agent's tools
+- read and doc: a window of at most 15 KiB, 4096 bytes by default.
+- Every tool's output: 16 KiB; more is cut and counted as dropped.
+- patch: a body of at most 32 KiB, up to 8 files together; a file of at most 4 MiB.
+- run: 30 s; build: 130 s; test and install: 120 s; launch: 10 s to its first line.
