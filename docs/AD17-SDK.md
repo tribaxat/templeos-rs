@@ -11,11 +11,11 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `rustc.wasm` | 147,100,296 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 20,814 | `tools/sdk/tos.rs`, the application SDK |
+| `tos.rs` | 21,449 | `tools/sdk/tos.rs`, the application SDK |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 5,951 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,343,758 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-11 has SHA-256 `56e09b3036a2be658d2077ece61a1e0ee8e85f60166ac1934e52d62aa38e3595`.
+The image is 244,318,208 bytes (233 MiB): 242,344,393 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-11 has SHA-256 `f8ddd3786716c9fa589e9d92fc4a31da4910fe872345a6b09606d350e3f8852f`.
 
 ### What drives the size
 
@@ -42,7 +42,7 @@ TempleOS SDK 1
 
 The first line is the format's name and version. Comment lines (`#`) may follow it, never an entry. Each entry names one file by its path from the volume's root, components separated by `/`, each a RedSea name; entries are in strictly ascending byte order of the path, so a path appears once. The manifest does not list itself. Limits: 64 KiB, 1,024 entries, 255-byte paths.
 
-The comment lines are the pins, from `target/sdk/pins.txt`, which `stage.sh` writes from the build it copies: the nightly (`rust-lang/rust` `b6eeb93c992027a03e1fd120b6652546396b142c`, nightly-2026-10-19), the patched head, the SHA-256 of each of the 28 compiler patches (the playground's 23, CogWasm's one, this project's four), of `bootstrap.toml`, Wild's revision and features, its two patches, and wasi-sdk 34's archive. `tools/sdk/Manifest.TXT` is the manifest of the pinned SDK; a rebuilt volume is compared with it byte for byte.
+The comment lines are the pins, from `target/sdk/pins.txt`, which `stage.sh` writes from the build it copies: the nightly (`rust-lang/rust` `b6eeb93c992027a03e1fd120b6652546396b142c`, nightly-2026-10-19), the patched head, the SHA-256 of each of the 28 compiler patches (the playground's 23, CogWasm's one, this project's four), of `bootstrap.toml`, Wild's revision and features, its two patches, and wasi-sdk 34's archive. `tools/sdk/Manifest.TXT` is the manifest of the pinned SDK; a rebuilt volume is compared with it byte for byte. Since the volume holds `tos.rs`, a change to `tools/sdk/tos.rs` changes the manifest: restage, rebuild and commit the new `tools/sdk/Manifest.TXT` with it.
 
 ## In the guest
 
