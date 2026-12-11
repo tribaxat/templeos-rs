@@ -9,7 +9,8 @@
 //! and launches an application; `Lab` is cancelled, reaches a deadline, the output limit and
 //! the repeated-failure stop, and is ended while a tool runs; a second `Lab` session resumes
 //! that record and loses its model connection. Phase `second`, after a reboot, resumes both
-//! records and runs the installed application. Every line an agent writes is logged; an
+//! records, looks for the credential in them, starts the agent on a torn, a foreign and an
+//! unsupported record (`records`), and runs the installed application. Every line an agent writes is logged; an
 //! `agent install? <project>` line is answered after `RBuild check` with `app_install`'s
 //! status, as the user's side of a system operation (AD16).
 #![no_std]
@@ -134,6 +135,36 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
     debug(format!("sup session {name} exit {}", finish(h)).as_bytes());
 }
 
+/// Contract fixture F20 (#299): the stored records hold no credential, and the agent refuses a
+/// torn, foreign or unsupported record without changing it.
+fn records() {
+    let key = read_file(b"Model.KEY", 4096).unwrap_or_default();
+    let secret = key.trim_ascii();
+    for name in ["Demo.WRK", "Lab.WRK"] {
+        let rec = read_file(name.as_bytes(), 1 << 16).unwrap_or_default();
+        // An unreadable key or record counts as found, so the check cannot pass by failing.
+        let found = secret.is_empty() || rec.is_empty() || rec.windows(secret.len()).any(|w| w == secret);
+        debug(format!("sup record {name} canary {}", if found { "found" } else { "absent" }).as_bytes());
+    }
+    let lab = read_file(b"Lab.WRK", 1 << 16).unwrap_or_default();
+    let mut newer = lab.clone();
+    // `agent-work 1`: its version digit.
+    if let Some(v) = newer.get_mut(11) {
+        *v = b'2';
+    }
+    for (project, data) in [("Torn", &lab[..lab.len() / 2]), ("Other", &lab[..]), ("Newer", &newer[..])] {
+        let file = format!("{project}.WRK");
+        if !put(file.as_bytes(), data) {
+            debug(format!("sup record {file} not stored").as_bytes());
+            continue;
+        }
+        session(project, project.as_bytes(), b"", &[]);
+        let kept = read_file(file.as_bytes(), 1 << 16).is_ok_and(|b| b == data);
+        debug(format!("sup record {file} {}", if kept { "kept" } else { "changed" }).as_bytes());
+        remove(file.as_bytes());
+    }
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
     let [phase, asize, acrc, rsize, rcrc, key] = a[..] else {
@@ -174,6 +205,7 @@ fn main() -> u32 {
     } else {
         session("demo2", b"Demo", key, &[("work done", Act::Send("quit"))]);
         session("lab2", b"Lab", key, &[("work incomplete", Act::Send("quit"))]);
+        records();
         let said = start(&[b"App"]).map(|h| {
             let mut s = Vec::new();
             lines(h[2], |l| s.extend_from_slice(l));
