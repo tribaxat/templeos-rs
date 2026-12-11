@@ -35,6 +35,8 @@ struct Service {
     /// The shell element with the focus and the task list, as last logged.
     shell: &'static str,
     tasks: Vec<u32>,
+    /// The ids of the minimised windows, as last logged (GUI6).
+    hidden: Vec<u32>,
     clip: Vec<u8>,
 }
 
@@ -91,6 +93,7 @@ pub fn init(i8042: bool) {
             seen: Vec::new(),
             shell: "none",
             tasks: Vec::new(),
+            hidden: Vec::new(),
             clip: Vec::new(),
         }))
     };
@@ -137,6 +140,18 @@ impl Service {
             let list: String = tasks.iter().map(|i| alloc::format!(" {i}")).collect();
             log!("shell tasks{list}");
             self.tasks = tasks;
+        }
+        let mut hidden: Vec<u32> = self
+            .desk
+            .stack()
+            .filter(|w| w.1.minimised())
+            .map(|w| w.1.id)
+            .collect();
+        hidden.sort_unstable();
+        if hidden != self.hidden {
+            let list: String = hidden.iter().map(|i| alloc::format!(" {i}")).collect();
+            log!("win minimised{list}");
+            self.hidden = hidden;
         }
         let focus = self
             .desk
