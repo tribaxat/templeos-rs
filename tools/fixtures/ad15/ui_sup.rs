@@ -6,7 +6,9 @@
 //!
 //! Phase `first` installs them as `Agent`, `RBuild` and `AgentPanel` and makes the workspace
 //! `Demo` (the SDK as `tos.rs`, and a file whose name is an instruction); phase `second` keeps
-//! what the first installed. Both report `ready ad15ui` and then start each launch the shell
+//! what the first installed. Phase `local` (T7, #324), on the same drive C with the SDK volume
+//! attached, also installs images 4 and 5 as `wasi` and `build` and makes the workspace `Local`.
+//! Each reports `ready ad15ui` and then start each launch the shell
 //! queues: `AgentPanel` (also when asked for `Agent`) with streams, its lines relayed to the
 //! log except `install? <project>`, which is answered after `RBuild check` with
 //! `app_install`'s status; any other application with streams too, its output logged as
@@ -34,7 +36,12 @@ fn put(name: &[u8], data: &[u8]) -> bool {
 }
 
 fn install(name: &[u8], index: u64, size: &[u8], crc: &[u8]) -> i64 {
-    let m = [b"name=", name, b"\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n"].concat();
+    install_grant(name, index, size, crc, b"")
+}
+
+/// As `install`, with `extra` lines (a `memory=` grant) after the CRC.
+fn install_grant(name: &[u8], index: u64, size: &[u8], crc: &[u8], extra: &[u8]) -> i64 {
+    let m = [b"name=", name, b"\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n", extra].concat();
     if !put(b"Pkg/App.TXT", &m) {
         return -1;
     }
@@ -120,12 +127,22 @@ impl Proc {
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
-    let [phase, asize, acrc, rsize, rcrc, psize, pcrc, key] = a[..] else {
+    let [phase, asize, acrc, rsize, rcrc, psize, pcrc, key, ref local @ ..] = a[..] else {
         debug(b"sup bad arguments");
         return 2;
     };
-    let first = phase == b"first";
-    if first {
+    // Phase `local` (T7, #324) also gets `<wasi size> <crc> <build size> <crc>`, images 4 and 5.
+    let first = phase == b"first" || phase == b"local";
+    if let [wsize, wcrc, bsize, bcrc] = local[..] {
+        let ok = install_grant(b"wasi", 4, wsize, wcrc, b"memory=1024\n") == 0
+            && install(b"build", 5, bsize, bcrc) == 0
+            && project_create(b"Local") == 0
+            && put(b"Local/tos.rs", SDK);
+        debug(format!("sup local setup {}", if ok { "ready" } else { "failed" }).as_bytes());
+        if !ok {
+            return 1;
+        }
+    } else if first {
         let ok = project_create(b"Pkg") == 0
             && install(b"Agent", 1, asize, acrc) == 0
             && install(b"RBuild", 2, rsize, rcrc) == 0
