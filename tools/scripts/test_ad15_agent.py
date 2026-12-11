@@ -23,7 +23,10 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    past it, runs whose output is the output bound minus one, the bound and one byte past it)
    and three workspaces whose one reply is REPLY_MAX minus one, REPLY_MAX and one byte past
    it (contract fixture F13, #299); NoBuild, a build while Agent.CFG has no build line
-   (F18). The second boot resumes both records, checks that neither
+   (F18); Stall, against the build service's slow port: a run cancelled twice, a test
+   that spins, cancelled, a launch that never gets ready, to its deadline, a remote build
+   cancelled after 5 s and an install whose answer comes after its cancel (F14, F15).
+   The second boot resumes both records, checks that neither
    stored record holds the credential, has the agent refuse a torn, a foreign and an
    unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
@@ -72,6 +75,20 @@ fn add(a: u32, b: u32) -> u32 {
 fn main() -> u32 {
     match tos::args().nth(1) {
         Some(b"test") => {
+            // A workspace with spin.flag stalls the test, for the cancel of a running test.
+            // Names are the file service's, so the flag is <workspace>/spin.flag.
+            let ws = tos::cwd().unwrap_or(b"");
+            let ws = ws.strip_prefix(b"/").unwrap_or(ws);
+            let mut p = [0u8; 64];
+            if ws.len() <= 48 {
+                p[..ws.len()].copy_from_slice(ws);
+                p[ws.len()..ws.len() + 10].copy_from_slice(b"/spin.flag");
+                if tos::open(&p[..ws.len() + 10], tos::OPEN_READ).is_ok() {
+                    loop {
+                        tos::yield_now();
+                    }
+                }
+            }
             let ok = add(2, 3) == 5;
             tos::stdout(if ok { b"test add pass\n" } else { b"test add fail\n" });
             tos::stdout(b"tests 1\n");
@@ -168,10 +185,14 @@ PROSE = ('y' * 63 + '\n') * (REPLY_MAX // 64)
 REPLIES = {f'Reply {n}': n for n in (REPLY_MAX - 1, REPLY_MAX, REPLY_MAX + 1)}
 for task, n in REPLIES.items():
     SCRIPTS[task] = [(PROSE + 'y')[:n]]
+# F14, F15: the stalls the fixture can cause; the supervisor cancels, the deadline ends one.
+STALL = 'Stall every tool.'
+SCRIPTS[STALL] = ['@tool run App spin\n@end', '@tool test App\n@end', '@tool launch App spin\n@end',
+                  '@tool build App 1\n@end', '@tool install\n@end', 'Stalls done.']
 # F18: Agent.CFG without its build line for one session.
 NOBUILD = 'Build without a service.'
 SCRIPTS[NOBUILD] = ['@tool build App 1\n@end', 'No build service.']
-NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', **{t: t.replace(' ', '') for t in REPLIES}}
+NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', STALL: 'stall', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
 def script(req):
@@ -241,14 +262,14 @@ def build_apps(agent_root='agent_test_root'):
     return sizes
 
 
-def image(phase, sizes, key_hex):
+def image(phase, sizes, key_hex, slow):
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
     for elf in ('Sup.ELF', 'Agent.ELF', 'RBuild.ELF'):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    lines = [f'/Modern/Sup.ELF {phase} {sizes["Agent.ELF"]} {sizes["RBuild.ELF"]} {key_hex}',
+    lines = [f'/Modern/Sup.ELF {phase} {sizes["Agent.ELF"]} {sizes["RBuild.ELF"]} {key_hex} {slow}',
              '/Modern/Agent.ELF', '/Modern/RBuild.ELF']
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(''.join(l + '\n' for l in lines))
@@ -418,6 +439,34 @@ def judge_bounds(lines):
     return bad
 
 
+def judge_stall(lines, built):
+    """F14, F15 (#299): each stall stopped by the user or its deadline within D + 3 s, one terminal
+    status per invocation, a duplicate cancel and a late install answer acting on nothing."""
+    bad = []
+    need(bad, lines, 'sup stall ready')
+    st = results(lines, 'Stall')
+    if not st:
+        return bad + ['session Stall is missing']
+    want = [('1', 'cancelled'), ('2', 'cancelled'), ('3', 'deadline'), ('4', 'cancelled'), ('5', 'cancelled')]
+    if st[0] != want:
+        bad.append(f'stall results {st[0]}, want {want}')
+    # The duplicate cancel may be taken by the stopping run or answered `nothing to cancel`; either
+    # way the run has one status and the next exchange runs (its test is invocation 2 above).
+    if any(l == 'agent work cancelled the user cancelled the exchange' for l in st[1]):
+        bad.append('stall: the duplicate cancel reached an exchange')
+    need(bad, st[1], 'agent no install was requested',
+         'agent | cancelled while waiting', 'agent work waiting the model waits for the user', 'sup session Stall exit 0')
+    # Seconds from launch to the terminal status, against the tool's deadline D and the grace.
+    secs = [int(m.group(1)) for m in (re.match(r'agent \| status \S+ exit \S+ secs (\d+) ', l) for l in st[1]) if m]
+    bounds = [(0, 3), (0, 3), (10, 13), (5, 5 + 13), (0, 3)]
+    if len(secs) != len(bounds) or any(not lo <= s <= hi for s, (lo, hi) in zip(secs, bounds)):
+        bad.append(f'stall seconds {secs}, want within {bounds}')
+    # The cancelled build cancelled its remote job.
+    if not any(m == 'slow' and e.startswith('cancel ') for m, e in built):
+        bad.append(f'the slow build was not cancelled at the service: {built}')
+    return bad
+
+
 def judge_second(log):
     lines = text(log)
     bad = common(log, lines)
@@ -460,7 +509,7 @@ def main():
     net = https.QEMU.format(legacy='on')
     bad = []
     for phase in ('first', 'second'):
-        log = ad14m.boot(env, net + DRIVE, timeout=600, image=image(phase, sizes, svc.key_hex),
+        log = ad14m.boot(env, net + DRIVE, timeout=600, image=image(phase, sizes, svc.key_hex, svc.ports['slow']),
                          boot_profile=b'modern', ready=('modern', 1))
         with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
             f.write(log)
@@ -470,7 +519,8 @@ def main():
         for l in text(log):
             if l.startswith(('agent ', 'sup ', 'modern counts')):
                 print(' ', l[:160])
-        bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log) if phase == 'first' else judge_second(log))]
+        bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log) + judge_stall(text(log), svc.log)
+                                          if phase == 'first' else judge_second(log))]
     print('  model server:', srv.log)
     print('  build service:', svc.log)
     for b in bad:

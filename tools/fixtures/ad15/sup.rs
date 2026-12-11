@@ -9,7 +9,8 @@
 //! and launches an application; `Lab` is cancelled, reaches a deadline, the output limit and
 //! the repeated-failure stop, and is ended while a tool runs; a second `Lab` session resumes
 //! that record and loses its model connection; `bounds` runs the runtime's bounds around
-//! their limits and a build without a build service. Phase `second`, after a reboot, resumes
+//! their limits and a build without a build service; `stall` stalls and cancels the tools.
+//! Phase `second`, after a reboot, resumes
 //! both records, looks for the credential in them, starts the agent on a torn, a foreign and
 //! an unsupported record (`records`), and runs the installed application. Every line an agent
 //! writes is logged; an
@@ -36,6 +37,8 @@ enum Act {
     Send(&'static str),
     /// Ends the agent process, as a crash or power cut would.
     Kill,
+    /// Sends the text after this many seconds of the clock, so a remote job has started.
+    Later(u64, &'static str),
 }
 
 fn put(name: &[u8], data: &[u8]) -> bool {
@@ -119,6 +122,11 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
         debug(l);
         let l = core::str::from_utf8(l).unwrap_or("");
         if let Some(p) = l.strip_prefix("agent install? ") {
+            // F15: in Stall the user cancels the wait; the launcher's answer comes too late.
+            if p == "Stall" {
+                send(h[1], b"cancel\n");
+                return;
+            }
             let r = answer_install(p.as_bytes(), key);
             send(h[1], format!("install {r}\n").as_bytes());
             return;
@@ -131,6 +139,13 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
             match act {
                 Act::Send(t) => _ = send(h[1], format!("{t}\n").as_bytes()),
                 Act::Kill => _ = cancel(h[0]),
+                Act::Later(secs, t) => {
+                    let end = clock_time().map_or(0, |t0| t0 + secs);
+                    while clock_time().is_some_and(|t| t < end) {
+                        yield_now();
+                    }
+                    _ = send(h[1], format!("{t}\n").as_bytes());
+                }
             }
         }
     });
@@ -162,6 +177,52 @@ fn bounds(key: &[u8]) {
     if !cfg.is_empty() && put(b"Agent.CFG", &no_build) && project_create(b"NoBuild") == 0 {
         let steps = [("work waiting no task yet", Act::Send("Build without a service.")), ("work ", Act::Send("quit"))];
         session("NoBuild", b"NoBuild", key, &steps);
+    }
+    let restored = put(b"Agent.CFG", &cfg);
+    debug(format!("sup config {}", if restored { "restored" } else { "not restored" }).as_bytes());
+}
+
+/// Contract fixtures F14 and F15 (#299): a stall of every tool that runs a process the fixture
+/// can stall, each stopped by the user or its deadline; a duplicate cancel; an install answer
+/// after its cancel. The build uses the service's `slow` port, whose job runs until cancelled.
+fn stall(key: &[u8], slow: &[u8]) {
+    let cfg = read_file(b"Agent.CFG", 4096).unwrap_or_default();
+    // `build <service> <ip> <port> ...`: the port is the fourth word.
+    let slow_cfg: Vec<u8> = cfg
+        .split(|&c| c == b'\n')
+        .filter(|l| !l.is_empty())
+        .flat_map(|l| {
+            let mut w: Vec<&[u8]> = l.split(|&c| c == b' ').collect();
+            if w[0] == b"build" && w.len() > 3 {
+                w[3] = slow;
+            }
+            w.join(&b' ').into_iter().chain([b'\n'])
+        })
+        .collect();
+    let ok = !cfg.is_empty()
+        && put(b"Agent.CFG", &slow_cfg)
+        && project_create(b"Stall") == 0
+        && put(b"Stall/spin.flag", b"stall the test\n")
+        && read_file(b"Demo/main.rs", 1 << 16).is_ok_and(|m| put(b"Stall/main.rs", &m));
+    debug(format!("sup stall {}", if ok { "ready" } else { "failed" }).as_bytes());
+    if ok {
+        session(
+            "Stall",
+            b"Stall",
+            key,
+            &[
+                ("work waiting no task yet", Act::Send("Stall every tool.")),
+                ("tool 1 run App spin", Act::Send("cancel\ncancel")),
+                ("work cancelled", Act::Send("continue")),
+                ("tool 2 test App", Act::Send("cancel")),
+                ("work cancelled", Act::Send("continue")),
+                ("tool 4 build App 1", Act::Later(5, "cancel")),
+                ("work cancelled", Act::Send("continue")),
+                ("result 5 cancelled", Act::Send("install 0")),
+                ("work cancelled", Act::Send("continue")),
+                ("work waiting", Act::Send("quit")),
+            ],
+        );
     }
     let restored = put(b"Agent.CFG", &cfg);
     debug(format!("sup config {}", if restored { "restored" } else { "not restored" }).as_bytes());
@@ -199,7 +260,7 @@ fn records() {
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
-    let [phase, asize, acrc, rsize, rcrc, key] = a[..] else {
+    let [phase, asize, acrc, rsize, rcrc, key, slow] = a[..] else {
         debug(b"sup bad arguments");
         return 2;
     };
@@ -235,6 +296,7 @@ fn main() -> u32 {
             &[("work incomplete", Act::Send("continue")), ("work incomplete model error", Act::Send("quit"))],
         );
         bounds(key);
+        stall(key, slow);
     } else {
         session("demo2", b"Demo", key, &[("work done", Act::Send("quit"))]);
         session("lab2", b"Lab", key, &[("work incomplete", Act::Send("quit"))]);
