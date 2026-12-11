@@ -21,6 +21,7 @@ use session::put;
 use tos::*;
 
 const RUNTIME: u64 = 1;
+const BUILD: u64 = 2;
 const SOURCES: [(&[u8], &[u8]); 4] = [
     (b"ws/hello.rs", include_bytes!("../ad8/hello.rs")),
     (b"ws/files.rs", include_bytes!("../../apps/files.rs")),
@@ -138,6 +139,64 @@ fn build(name: &str, dir: &str, also: &[&str], src: &str) -> (bool, u64) {
     (ok, secs)
 }
 
+/// The application `build` makes in `app`: a call of a missing function at line 9, column 5.
+const BAD: &[u8] = b"//! Built in the guest by `build` (T7, #324).
+#![no_std]
+#![no_main]
+
+mod tos;
+
+fn main() -> u32 {
+    tos::stdout(b\"built in the guest\\n\");
+    missing();
+    7
+}
+";
+const GOOD: &[u8] = b"//! Built in the guest by `build` (T7, #324).
+#![no_std]
+#![no_main]
+
+mod tos;
+
+fn main() -> u32 {
+    tos::stdout(b\"built in the guest\\n\");
+    7
+}
+";
+
+/// Writes `app/main.rs` and runs `build Fixed 1` confined to `app`, as the agent does, typing
+/// `cancel` after `cancel` seconds; its standard output (logged) and status.
+fn build_in(main: &[u8], cancel: Option<u64>) -> (Vec<u8>, i64) {
+    if !put(b"app/main.rs", main) {
+        return (Vec::new(), -1);
+    }
+    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app\0"].concat();
+    let mut h = [0u64; 4];
+    let r = launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, &mut h);
+    if r != 0 {
+        debug(format!("ad17 launch build refused: {r}").as_bytes());
+        return (Vec::new(), r);
+    }
+    if let Some(s) = cancel {
+        let end = clock_time().unwrap_or(0) + s;
+        while clock_time().unwrap_or(u64::MAX) < end {
+            yield_now();
+        }
+        send(h[1], b"cancel\n");
+    }
+    let (out, err, status) = collect(&h);
+    for l in out.split(|&c| c == b'\n').chain(err.split(|&c| c == b'\n')) {
+        if !l.is_empty() {
+            debug(&[b"ad17 build: ", &l[..l.len().min(200)]].concat());
+        }
+    }
+    (out, status)
+}
+
+fn has(text: &[u8], part: &[u8]) -> bool {
+    text.windows(part.len()).any(|w| w == part)
+}
+
 fn listing(name: &[u8]) -> Vec<u8> {
     let mut buf = alloc::vec![0u8; 4096];
     let n = dir_list(name, &mut buf);
@@ -147,14 +206,15 @@ fn listing(name: &[u8]) -> Vec<u8> {
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
-    if a.len() < 2 {
-        debug(b"ad17: needs <runtime size> <runtime crc>");
+    if a.len() < 4 {
+        debug(b"ad17: needs <runtime size> <runtime crc> <build size> <build crc>");
         return 1;
     }
     let m = [b"name=wasi\nabi=1\nversion=1\nsize=", a[0], b"\ncrc=", a[1], b"\nmemory=1024\n"].concat();
     let mut ok = project_create(b"Pkg") == 0
         && put(b"Pkg/App.TXT", &m)
         && app_install(b"Pkg", RUNTIME) == 0
+        && session::install(b"build", BUILD, a[2], a[3])
         && remove(b"Pkg/App.TXT") == 0
         && remove(b"Pkg") == 0
         && project_create(b"ws") == 0
@@ -198,6 +258,46 @@ fn main() -> u32 {
     // Nothing of the builds stayed on drive C: the service's directory and the project hold
     // what they held before.
     verdict("ad17.trace", listing(b"") == top && listing(b"ws") == ws);
+
+    // T7 (#324). The SDK volume refuses a path that climbs, a wildcard and a write mode.
+    let sdk_ok = open(b"tos.rs", OPEN_SDK).map(close) == Ok(0);
+    let refused = [(&b"../tos.rs"[..], OPEN_SDK), (b"sysroot/../tos.rs", OPEN_SDK), (b"*.rs", OPEN_SDK)]
+        .into_iter()
+        .chain([(&b"tos.rs"[..], OPEN_SDK | OPEN_WRITE)])
+        .all(|(p, m)| open(p, m) == Err(E_INVAL));
+    verdict("ad17.sdkpath", sdk_ok && refused);
+
+    // `build` in the project `app`: a compile error with its location, then the fix.
+    let ok = project_create(b"app") == 0 && put(b"app/tos.rs", include_bytes!("../../sdk/tos.rs"));
+    let (out, status) = build_in(BAD, None);
+    verdict(
+        "ad17.builderr",
+        ok && status == 1
+            && out.starts_with(b"build Build location: Local - ")
+            && has(&out, b"\nmain.rs:9:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope\n")
+            && has(&out, b"\nbuild failed: rustc: exit 1")
+            && read_file(b"app/App.ELF", 16).is_err()
+            && read_file(b"app/App.TXT", 16).is_err(),
+    );
+    let (out, status) = build_in(GOOD, None);
+    let built = status == 0 && has(&out, b"\nbuild built: app/App.ELF ");
+    let installed = built && app_install(b"app", 0) == 0;
+    let (run, _, code) = launch_in("app", "Fixed");
+    verdict("ad17.build", installed && run == b"built in the guest\n" && code == 7);
+
+    // A cancel after 3 seconds ends the runtime; nothing is left in the project.
+    let t = clock_time().unwrap_or(0);
+    let (out, status) = build_in(GOOD, Some(3));
+    let secs = clock_time().unwrap_or(0).saturating_sub(t);
+    debug(format!("ad17 cancel after {secs} s").as_bytes());
+    verdict(
+        "ad17.buildcancel",
+        status == 3
+            && secs < 15
+            && out.ends_with(b"build cancelled: nothing was built\n")
+            && read_file(b"app/App.ELF", 16).is_err()
+            && read_file(b"app/App.TXT", 16).is_err(),
+    );
     debug(b"ad17 done");
     0
 }

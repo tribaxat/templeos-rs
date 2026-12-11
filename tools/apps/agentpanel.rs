@@ -297,14 +297,15 @@ impl App {
             let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
             self.building = call.starts_with(b"build ");
             if self.building
-                && let Some(i) = r.windows(16).rposition(|w| w == b"location remote ")
+                && let Some(i) = r.windows(10).rposition(|w| w == b" location ")
             {
-                let loc = &r[i + 9..];
+                let loc = &r[i + 10..];
                 let end = loc.windows(10).position(|w| w == b" deadline ").unwrap_or(loc.len());
                 self.set(4, &loc[..end]);
             }
         } else if let Some(r) = field(b"| ") {
-            if let Some(loc) = r.strip_prefix(b"rbuild Build location: ")
+            if let Some(loc) =
+                r.strip_prefix(b"rbuild Build location: ").or_else(|| r.strip_prefix(b"build Build location: "))
                 && self.building
             {
                 self.set(4, loc);

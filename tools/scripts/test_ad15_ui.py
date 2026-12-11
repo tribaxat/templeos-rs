@@ -21,6 +21,12 @@ Usage: py -I tools/scripts/test_ad15_ui.py
    types `continue`, and confirms the second request with `y`; the supervisor checks the build
    and installs it; the model tests App, runs `App inject` (its output plants an install request,
    its answer and a tool call), launches App and claims completion; Ctrl+Q.
+   local boot (T7, #324), with the SDK image attached as NVMe namespace 2: the supervisor installs
+   the runtime `wasi` and the local `build` (test_ad17_wasi.py builds both) and makes `Local`;
+   the panel's prompt has the model write main.rs and build it; the agent builds it in the guest
+   with `build`, location `local`; the user cancels the first build (Ctrl+C), types `continue`,
+   and the second build succeeds, `Build location: Local` in the panel's Build line (screen dump
+   target/ad15ui/panel-build-local.ppm); Ctrl+Q. Without target/sdk/sdk.img this boot is not run.
    second boot: the panel resumes `Demo` with its records, Ctrl+Q; the supervisor removes
    Model.KEY; the panel again: the model is unavailable, a prompt stops as incomplete; the
    launcher (Alt+Space) still starts the installed App; Ctrl+Q.
@@ -55,6 +61,7 @@ import run_kernel  # noqa: E402
 import test_ad13_https as https  # noqa: E402
 import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
+import test_ad17_wasi as ad17w  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 from test_display import BORDER, TITLE, placed, ppm  # noqa: E402
 
@@ -62,6 +69,7 @@ ROOT = ad15.ROOT
 OUT = os.path.join(ROOT, 'target', 'ad15ui')
 DISK = 'target/ad15ui/disk.img'
 ad15.OUT, ad15.DISK = OUT, DISK
+SDK = os.path.join('target', 'sdk', 'sdk.img')
 ad15.DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad15u0,drive=nv0'
 PROMPT = 'Build App'
 FOCUS = b'\x5b\x9b\xff'   # klib::ui FOCUS
@@ -106,14 +114,25 @@ SCRIPT = [
 ]
 
 
+PROMPT_LOCAL = 'Build App here'
+LOCAL_SCRIPT = [
+    'Creating the application.\n@tool patch main.rs new\n@with\n' + MAIN_RS + '\n@end',
+    '@tool build App 1\n@end',
+    'Building again.\n@tool build App 1\n@end',
+    'App is built in the guest.\n@done built locally',
+]
+
+
 def script(req):
     msgs = req['messages']
     step = sum(1 for m in msgs if m['role'] == 'assistant')
     seen = re.findall(r'@result (\d+) (\S+)[^\n]*\nstatus (\S+)', msgs[-1]['content'])
-    note = f'ui {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
-    if msgs[0]['content'].split('\n')[0] != PROMPT or step >= len(SCRIPT):
+    prompt = msgs[0]['content'].split('\n')[0]
+    steps = {PROMPT: SCRIPT, PROMPT_LOCAL: LOCAL_SCRIPT}.get(prompt, [])
+    note = ('ui' if prompt == PROMPT else 'local') + f' {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
+    if step >= len(steps):
         return 'Nothing more is scripted.', note
-    return SCRIPT[step], note
+    return steps[step], note
 
 
 def mon(cmd):
@@ -148,6 +167,15 @@ def keys_first(dump):
     ])
 
 
+KEYS_LOCAL = ''.join([
+    AGENT_BUTTON, 'Local\n', wait('panel agent agent work waiting no task yet'),
+    PROMPT_LOCAL + '\n', wait('panel view Running 2 build App 1'), key('ctrl-c'),
+    wait('panel agent agent work cancelled'), 'continue\n',
+    wait('panel view Result 3 success'), '\x01', shot('panel-build-local'),
+    wait('panel agent agent work '), key('ctrl-q'),
+])
+
+
 KEYS_SECOND = ''.join([
     AGENT_BUTTON, 'Demo\n', wait('panel view Status done'), '\x01', shot('panel-resumed'),
     key('ctrl-q'), wait('sup model key removed'),
@@ -177,12 +205,13 @@ def image(phase, sizes, key_hex):
     over = os.path.join(OUT, 'overlay')
     ad15.shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
-    elfs = ('UiSup.ELF', 'Agent.ELF', 'RBuild.ELF', 'Panel.ELF')
+    elfs = ('UiSup.ELF', 'Agent.ELF', 'RBuild.ELF', 'Panel.ELF') + (('Wasi.ELF', 'Build.ELF') if phase == 'local' else ())
     for elf in elfs:
         ad15.shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    args = ' '.join(sizes[e] for e in elfs[1:])
+    args = ' '.join(sizes[e] for e in elfs[1:4])
+    local = f' {sizes["local"]}' if phase == 'local' else ''
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/UiSup.ELF {phase} {args} {key_hex}\n' + ''.join(f'/Modern/{e}\n' for e in elfs[1:]))
+        f.write(f'/Modern/UiSup.ELF {phase} {args} {key_hex}{local}\n' + ''.join(f'/Modern/{e}\n' for e in elfs[1:]))
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(ad15.mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -195,7 +224,11 @@ def boot(phase, sizes, key_hex, keys):
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ.update(env)
-    os.environ['TOS_QEMU_ARGS'] = https.QEMU.format(legacy='on') + ad15.DRIVE
+    drive = ad15.DRIVE
+    if phase == 'local':
+        drive = drive.replace('drive=nv0', 'id=nvme0,drive=nv0') + (
+            f' -drive file={SDK},format=raw,if=none,id=sdk,readonly=on -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+    os.environ['TOS_QEMU_ARGS'] = https.QEMU.format(legacy='on') + drive
     log = run_kernel.run(timeout=600, keys=keys, ready=('ad15ui', 1), image=image(phase, sizes, key_hex),
                          boot_profile=b'modern')
     with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
@@ -266,6 +299,35 @@ def judge_first(log, served, dump):
         x, y = CONTENT[0] + 10, CONTENT[1] + 2   # the confirmation's outline along the header's top
         if px[(y * w + x) * 3:(y * w + x) * 3 + 3] != FOCUS:
             bad.append('the screen does not show the confirmation outline')
+    return bad
+
+
+def judge_local(log, served):
+    lines = ad15.text(log)
+    bad = ad15.common(log, lines)
+    ordered(bad, lines, [
+        'sup local setup ready', 'sup started AgentPanel', 'panel start Local', 'panel agent agent work new Local',
+        'panel view Running 2 build App 1 location local deadline 130s', 'panel view Build local', 'panel cancel',
+        # The command's own lines reach the panel with the result, after the cancel.
+        'panel agent agent | build cancelled: nothing was built',
+        'panel view Build Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1',
+        'panel agent agent result 2 cancelled',
+        'panel view Running 3 build App 1 location local deadline 130s', 'panel view Build local',
+        'panel view Build Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1',
+        'panel agent agent | build built: Local/App.ELF ', 'panel view Result 3 success',
+        'panel bye', 'sup AgentPanel exit 0',
+    ])
+    # No remote build ran: no tool line or Build view names a remote location (main.rs's own text
+    # holds `rbuild Build location: guest`, shown as data).
+    if any('location remote' in l or l.startswith(('panel view Build remote', 'panel view Build Remote'))
+           for l in lines):
+        bad.append('a remote build location appears')
+    notes = [n for m, n in served if m == 'agent']
+    for w in ('served local 2 r2 build cancelled', 'served local 3 r3 build success'):
+        if not any(n == w or n.startswith(w + ' ') for n in notes):
+            bad.append(f'model server: missing {w!r} in {notes}')
+    if not os.path.exists(os.path.join(OUT, 'panel-build-local.ppm')):
+        bad.append('no screen dump of the local build')
     return bad
 
 
@@ -363,7 +425,19 @@ def main():
     if os.path.exists(dump):
         os.remove(dump)
     bad = []
-    for phase, keys in (('first', keys_first(dump)), ('second', KEYS_SECOND)):
+    phases = [('first', keys_first(dump)), ('local', KEYS_LOCAL), ('second', KEYS_SECOND)]
+    if not os.path.isfile(os.path.join(ROOT, SDK)):
+        print(f'not run: the local build boot, no SDK image {SDK} (docs/AD17-SDK.md)')
+        phases.pop(1)
+    else:
+        ad17w.OUT = OUT
+        wasi = ad17w.build()
+        tool = open(os.path.join(OUT, 'Build.ELF'), 'rb').read()
+        sizes['local'] = (f'{len(wasi)} {ad15.zlib.crc32(wasi):08x} {len(tool)} {ad15.zlib.crc32(tool):08x}')
+        ppm_local = os.path.join(OUT, 'panel-build-local.ppm')
+        if os.path.exists(ppm_local):
+            os.remove(ppm_local)
+    for phase, keys in phases:
         log = boot(phase, sizes, svc.key_hex, keys)
         if 'refused: CPU lacks' in log:
             print('not run: the CPU lacks a feature the modern profile needs')
@@ -371,7 +445,9 @@ def main():
         for l in ad15.text(log):
             if l.startswith(('panel ', 'sup ', 'shell launch')) and not l.startswith('panel agent agent |'):
                 print(' ', l[:160])
-        bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log, dump) if phase == 'first' else judge_second(log))]
+        judged = {'first': lambda: judge_first(log, srv.log, dump), 'local': lambda: judge_local(log, srv.log),
+                  'second': lambda: judge_second(log)}[phase]()
+        bad += [f'{phase}: {b}' for b in judged]
     print('  model server:', srv.log)
     for b in bad:
         print('FAIL', b)

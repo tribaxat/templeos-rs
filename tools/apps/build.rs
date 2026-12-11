@@ -1,0 +1,265 @@
+//! `build`, the AD17 local build (T7, #324, docs/AD17-Build.md, decision I108): compiles and
+//! links the project of the current directory in the guest, with the SDK volume's `rustc.wasm`
+//! and `wild.wasm` run by the installed runtime `wasi` (T6), and leaves `App.ELF` and `App.TXT`
+//! in the project for AD8's install, as `rbuild` does for a remote build.
+//!
+//! `build <app> <version>`, launched from `/<project>`: the crate root is the project's `main.rs`.
+//! Every line of its own starts `build ` on standard output and in the debug log: the build
+//! location first, then `built`, `failed <reason>` or `cancelled`. The compiler's lines are
+//! relayed as they come, in rustc's short form `main.rs:3:5: error[E0425]: ...` with the path
+//! relative to the project, which the editor's Ctrl+G and the agent's `diagnostics` read. A line
+//! `cancel` on standard input, or 120 seconds, ends the runtime. Exit status: 0 built, 1 failed,
+//! 2 bad arguments, 3 cancelled.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+// The name and manifest rules of AD8, which need these modules.
+#[allow(dead_code)]
+#[path = "../../klib/src/app.rs"]
+mod app;
+#[allow(dead_code)]
+#[path = "../../klib/src/elf.rs"]
+mod elf;
+#[allow(dead_code)]
+#[path = "../../klib/src/gpt.rs"]
+mod gpt;
+#[allow(dead_code)]
+#[path = "../../klib/src/sys.rs"]
+mod sys;
+#[path = "../sdk/tos.rs"]
+mod tos;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Seconds from the launch of the runtime to its end, link included (AD15's build bound).
+const DEADLINE: u64 = 120;
+/// Seconds a cancelled runtime gets to end.
+const GRACE: u64 = 3;
+/// Bytes of compiler output relayed; later lines are counted, not shown.
+const RELAY_MAX: usize = 12 << 10;
+/// What a build leaves in the project, and a remote build's manifest and signature, which a
+/// local build makes stale; all are removed first, so a failed build leaves none of them.
+const STORED: [&str; 4] = ["App.ELF", "App.TXT", "Build.MAN", "Build.SIG"];
+const RUSTC: &str = "/sdk/rustc.wasm --edition 2024 --target x86_64-unknown-none -C code-model=small \
+    -C relocation-model=pie -C panic=abort -C opt-level=1 -C strip=debuginfo --error-format=short \
+    --sysroot /sdk/sysroot --crate-type staticlib -o /tmp/App.a";
+const WILD: &str = "--then /sdk/wild.wasm -m elf_x86_64 -u _start /tmp/App.a --as-needed -Bstatic \
+    --eh-frame-hdr -z noexecstack --gc-sections -pie -z relro -z now --strip-debug --entry=_start \
+    --no-dynamic-linker -o";
+
+fn say(line: &str) {
+    let line = format!("build {line}");
+    tos::debug(line.as_bytes());
+    tos::stdout(format!("{line}\n").as_bytes());
+}
+
+fn now() -> u64 {
+    // A clock that stops working ends the deadline at once (fails closed).
+    tos::clock_time().unwrap_or(u64::MAX)
+}
+
+/// Whether a `cancel` line came on standard input, read without waiting.
+fn cancel_asked(open: &mut bool) -> bool {
+    let input = tos::block().handles[1];
+    if !*open || tos::wait_poll(&[input]) != 0 {
+        return false;
+    }
+    let mut m = [0; tos::CHUNK];
+    match tos::stdin(&mut m) {
+        n if n < 0 => {
+            *open = false;
+            false
+        }
+        n => m[..n as usize].starts_with(b"cancel"),
+    }
+}
+
+/// The runtime's output as it is relayed: whole lines, the project's guest directory cut from
+/// their start, at most `RELAY_MAX` bytes.
+struct Relay {
+    prefix: Vec<u8>,
+    held: [Vec<u8>; 2],
+    shown: usize,
+    omitted: usize,
+    /// The runtime's last own note, `wasirt: <module>: <end>`.
+    last: Vec<u8>,
+}
+
+impl Relay {
+    fn line(&mut self, l: &[u8]) {
+        let l = l.strip_prefix(&self.prefix[..]).unwrap_or(l);
+        if let Some(n) = l.strip_prefix(b"wasirt: ") {
+            self.last = n.to_vec();
+        }
+        // Once one line does not fit, no later line is shown either.
+        if self.omitted == 0 && self.shown + l.len() < RELAY_MAX {
+            self.shown += l.len() + 1;
+            tos::stdout(&[l, b"\n"].concat());
+        } else {
+            self.omitted += 1;
+        }
+    }
+
+    fn take(&mut self, k: usize, bytes: &[u8]) {
+        self.held[k].extend_from_slice(bytes);
+        while let Some(i) = self.held[k].iter().position(|&c| c == b'\n') {
+            let l: Vec<u8> = self.held[k].drain(..=i).collect();
+            self.line(&l[..i]);
+        }
+        // A line that never ends is cut, so the runtime's output cannot exhaust this heap.
+        if self.held[k].len() > RELAY_MAX {
+            let l = core::mem::take(&mut self.held[k]);
+            self.line(&l);
+        }
+    }
+
+    fn flush(&mut self) {
+        for k in 0..2 {
+            let l = core::mem::take(&mut self.held[k]);
+            if !l.is_empty() {
+                self.line(&l);
+            }
+        }
+    }
+}
+
+enum End {
+    Status(i64),
+    Cancelled,
+    Timeout,
+}
+
+/// Runs the runtime confined to `project` without the network, relaying its output, to its
+/// end, a cancel or the deadline.
+fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
+    let line = format!("wasi --map /{project}=. --map /sdk=L: {RUSTC} /{project}/main.rs {WILD} /{project}/App.ELF");
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let mut req = (words.len() as u32).to_le_bytes().to_vec();
+    for w in &words {
+        req.extend_from_slice(w.as_bytes());
+        req.push(0);
+    }
+    req.extend_from_slice(format!("/{project}\0").as_bytes());
+    let mut h = [0u64; 4];
+    let r = tos::launch(&req, tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
+    if r != 0 {
+        return Err(r);
+    }
+    tos::close(h[1]);
+    let deadline = now().saturating_add(DEADLINE);
+    let (mut input, mut open, mut stop, mut drained, mut grace) = (true, [true, true], None, None, None);
+    let mut m = [0; tos::CHUNK];
+    loop {
+        // One chunk per stream per round, so a runtime that writes without end still meets the
+        // cancel and the deadline below.
+        for (k, &s) in [h[2], h[3]].iter().enumerate() {
+            if open[k] && tos::wait_poll(&[s]) == 0 {
+                let n = tos::recv(s, &mut m);
+                if n < 0 {
+                    open[k] = false;
+                } else {
+                    relay.take(k, &m[..n as usize]);
+                }
+            }
+        }
+        let ended = tos::wait_poll(&[h[0]]) == 0;
+        // An ended runtime's streams get a second to drain, as the agent gives its tools; a
+        // cancelled one that has not ended after `GRACE` seconds is left behind.
+        let t = now();
+        if ended && (!open[0] && !open[1] || t >= *drained.get_or_insert(t.saturating_add(1)))
+            || grace.is_some_and(|g| t >= g)
+        {
+            break;
+        }
+        if stop.is_none() && !ended {
+            stop = if cancel_asked(&mut input) {
+                Some(End::Cancelled)
+            } else if t >= deadline {
+                Some(End::Timeout)
+            } else {
+                None
+            };
+            if stop.is_some() {
+                tos::cancel(h[0]);
+                grace = Some(t.saturating_add(GRACE));
+            }
+        }
+        tos::yield_now();
+    }
+    relay.flush();
+    // A stopped runtime may not have ended: its status is not waited for, and closing its handle
+    // leaves it to the kernel, which ends every child with its launcher (AD6).
+    let status = if stop.is_none() { tos::wait(h[0]) } else { 0 };
+    for x in [h[0], h[2], h[3]] {
+        tos::close(x);
+    }
+    Ok(stop.unwrap_or(End::Status(status)))
+}
+
+/// Builds and checks the image; the line that ends the build and the exit status.
+fn build(project: &str, head: &str) -> (String, u32) {
+    let mut relay = Relay {
+        prefix: format!("/{project}/").into_bytes(),
+        held: [Vec::new(), Vec::new()],
+        shown: 0,
+        omitted: 0,
+        last: Vec::new(),
+    };
+    let end = run(project, &mut relay);
+    if relay.omitted > 0 {
+        say(&format!("{} more lines of the compiler not shown", relay.omitted));
+    }
+    let last = String::from_utf8_lossy(&relay.last);
+    match end {
+        Err(e) => (format!("failed: the runtime `wasi` could not be launched ({e})"), 1),
+        Ok(End::Cancelled) => (String::from("cancelled: nothing was built"), 3),
+        Ok(End::Timeout) => (format!("failed timeout: the build passed {DEADLINE} seconds"), 1),
+        Ok(End::Status(s)) if s != 0 => (format!("failed: {last} (runtime status {s})"), 1),
+        Ok(End::Status(_)) => {
+            let Ok(image) = tos::read_file(format!("{project}/App.ELF").as_bytes(), tos::FILE_MAX) else {
+                return (String::from("failed: no App.ELF after the link"), 1);
+            };
+            let text = format!("{head}size={}\ncrc={:08x}\n", image.len(), gpt::crc32(&[&image]));
+            // AD8's own checks, which the install repeats: the manifest and `elf::check_app`.
+            if app::manifest(text.as_bytes()).and_then(|m| m.check(&image[..])).is_err() {
+                return (String::from("failed check: App.ELF fails AD8's image checks"), 1);
+            }
+            match tos::files_write(&[(format!("{project}/App.TXT").as_bytes(), text.as_bytes())]) {
+                1 => (format!("built: {project}/App.ELF {} bytes; ready to review installation", image.len()), 0),
+                _ => (String::from("failed: App.TXT could not be written"), 1),
+            }
+        }
+    }
+}
+
+fn main() -> u32 {
+    // `app_launch` gives the installed name as the first argument; a Run.TXT image has none.
+    let named = tos::cwd().is_some() as usize;
+    let args: Vec<&str> = tos::args().skip(named).map(|a| core::str::from_utf8(a).unwrap_or("")).collect();
+    let project = tos::cwd().and_then(|c| c.strip_prefix(b"/")).filter(|p| app::name(p).is_ok());
+    let (Some(project), &[name, version]) = (project, &args[..]) else {
+        say("usage: build <app> <version>, from the project's directory");
+        return 2;
+    };
+    let project = core::str::from_utf8(project).unwrap_or_default();
+    let head = format!("name={name}\nabi=1\nversion={version}\n");
+    if app::manifest(format!("{head}size=0\ncrc=00000000\n").as_bytes()).is_err() {
+        say("failed: the application name or version breaks AD8's manifest rule");
+        return 2;
+    }
+    for f in STORED {
+        tos::remove(format!("{project}/{f}").as_bytes());
+    }
+    say(&format!(
+        "Build location: Local - rustc.wasm and wild.wasm of the SDK drive L, project {project}, app {name} {version}"
+    ));
+    let (line, code) = build(project, &head);
+    if code != 0 {
+        tos::remove(format!("{project}/App.ELF").as_bytes());
+    }
+    say(&line);
+    code
+}

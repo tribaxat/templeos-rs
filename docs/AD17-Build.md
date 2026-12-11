@@ -1,0 +1,71 @@
+# AD17 route 4, step T7: the local `build` command
+
+Status: implemented on 2026-12-11 (issue #324, step T7 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision I108). A project is built in the guest from its sources with the SDK volume's compiler and linker, and the result installs through AD8's path unchanged. `py -I tools/scripts/test_ad17_wasi.py` runs it (the rows `ad17.sdkpath` to `ad17.buildcancel`). T8 adds the full acceptance without a network device.
+
+## The command
+
+`tools/apps/build.rs` is an ordinary guest application, installed as `build`. It needs the runtime of [AD17-WASI.md](AD17-WASI.md) installed as `wasi`.
+
+```text
+build <app> <version>          from the project's directory, /<project>
+```
+
+The crate root is the project's `main.rs`; its modules are files of the same project (`mod tos;` is the project's `tos.rs`, a copy of the SDK's). The application name and version follow AD8's manifest rule (`klib::app::manifest`); a name or version it refuses, or a current directory that is not a project, ends the command with exit 2 before anything is removed.
+
+The command removes `App.ELF`, `App.TXT`, `Build.MAN` and `Build.SIG` from the project first: a remote build's manifest and signature would describe another image, and a failed build leaves none of these files. It then launches `wasi` with `LAUNCH_CONFINE` from `/<project>` and without `LAUNCH_NET`, so the compiler and the linker reach only this project, the SDK volume and the runtime's memory, whoever started `build`. The runtime runs the two modules as T1's `compile.sh` does: `rustc.wasm` with the D15 flags, `-C opt-level=1`, `--error-format=short` and `--crate-type staticlib` writes `/tmp/App.a` in memory, then `wild.wasm` links it into `/<project>/App.ELF`. After the link the command checks the image with AD8's own rules (the manifest's size and CRC-32 and `klib::elf::check_app`, which the install repeats) and writes `App.TXT`: `name=`, `abi=1`, `version=`, `size=` and `crc=`, without a `memory=` line.
+
+## What the user sees
+
+Every line of the command's own starts `build ` on standard output and in the debug log. The first is the build location, as `rbuild` shows `Remote`:
+
+```text
+build Build location: Local - rustc.wasm and wild.wasm of the SDK drive L, project app, app Fixed 1
+```
+
+The runtime's output is relayed between that line and the last one as it arrives, line by line. rustc's short form puts every diagnostic on one line, and the command cuts the project's guest directory `/<project>/` from the start of a line, so a compile error reads
+
+```text
+main.rs:9:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope
+```
+
+which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Editor.md](AD12-Editor.md), resolved against the project when the output is saved there, as `build Fixed 1 > build.txt` does) and which the agent's `diagnostics` tool reads as a record ([AD15-Agent.md](AD15-Agent.md)). The runtime's notes (`wasirt: rustc: exit 1 after 21 s`) are relayed too. At most 12 KiB of this output is relayed; the lines past it are counted in `build <n> more lines of the compiler not shown`. The last line is one of:
+
+| Line | Exit |
+|---|---|
+| `built: <project>/App.ELF <size> bytes; ready to review installation` | 0 |
+| `failed: <module>: exit <n> after <s> s (runtime status <n>)`, from the runtime's last note | 1 |
+| `failed timeout: the build passed 120 seconds` | 1 |
+| `failed check: App.ELF fails AD8's image checks`, `failed: no App.ELF after the link`, `failed: App.TXT could not be written`, `failed: the runtime `wasi` could not be launched (<error>)` | 1 |
+| `cancelled: nothing was built` | 3 |
+
+A line `cancel` on standard input, or 120 seconds from the runtime's launch (AD15's bound for a build), ends the runtime with `process_cancel`. This bound is what stops a module that never ends: Wasmi runs without fuel. Any failure, timeout or cancel removes `App.ELF` again.
+
+## Installation
+
+Installation stays the supervisor's (AD16): `app_install(project, 0)` reads the project's `App.ELF` and `App.TXT` with AD8's checks. A local build has no signature, so there is no `rbuild check` for it. The image came from a process confined to the project, but any process that may write the project could have written the same two files; what the user confirms is the project's content, which the ELF checks and the process boundary contain, as for every installed application. The `Build location: Local` line and the agent's record (`location local`) say which kind of build made the image.
+
+## The agent
+
+When the SDK volume is present (the agent can open `Manifest.TXT` with `OPEN_SDK` at its start), the agent's `build <app> <version>` launches `build` confined read-write to the workspace without `LAUNCH_NET`, and the record's location is `local`. Without the volume it uses `RBuild` and the build profile of `Agent.CFG` as before. A user `cancel` reaches `build` as a `cancel` line, as it reaches the adapter. Remote builds stay available: `rbuild` is unchanged and still labelled `Remote`.
+
+## Tests
+
+`test_ad17_wasi.py` installs `build` as image 2 beside the runtime and, after T6's rows, runs:
+
+| Row | Scenario | Oracle |
+|---|---|---|
+| `ad17.sdkpath` | `file_open` with `OPEN_SDK` of `tos.rs`, `../tos.rs`, `sysroot/../tos.rs` and `*.rs`, and `OPEN_SDK|OPEN_WRITE` of `tos.rs` | The first opens; the others are `E_INVAL` |
+| `ad17.builderr` | The project `app` with `tos.rs` and a `main.rs` that calls a missing function at line 9, column 5; `build Fixed 1` launched confined to `app` | Exit 1; the location line first, then `main.rs:9:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope` (rustc's short form adds the label), `build failed: rustc: exit 1 ...`; neither `App.ELF` nor `App.TXT` in the project |
+| `ad17.build` | The fixed `main.rs`; `build Fixed 1`, then `app_install(app, 0)` and a launch of `Fixed` | `build built: app/App.ELF ...`; the install returns 0; `Fixed` writes `built in the guest` and exits 7 |
+| `ad17.buildcancel` | `build Fixed 1`, and `cancel` on its input 3 seconds later | Exit 3 within 15 seconds, `build cancelled: nothing was built` last, no `App.ELF` or `App.TXT` |
+
+The kernel's counts at the end must still equal those at the start.
+
+`test_ad15_ui.py` runs the agent's local route in a boot of its own between its two phase 11 boots, on the same drive C with the SDK image attached as namespace 2: the supervisor installs `wasi` and `build` and makes the workspace `Local`; the scripted model writes `main.rs` and asks for `build App 1` twice. The first build is cancelled from the panel (Ctrl+C), the agent's `cancel` line ends it as `cancelled`, and after `continue` the second succeeds. The oracle wants `location local` in both tool lines, the panel's Build line `Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1`, `build built: Local/App.ELF`, no remote location or adapter line, and equal kernel counts. The screen dump of the panel after the build is kept as a screenshot.
+
+## Limits
+
+- One crate root, `main.rs`, in one flat project; the remote build has the same shape. Dependencies beyond the SDK's `core` and `alloc` are not available.
+- The 120-second bound is counted on the one-second clock; a build stopped there leaves nothing, but rustc's work is lost.
+- The agent chooses the local build from the SDK volume alone: with the volume attached but `build` or `wasi` not installed, its build is `unavailable` and it does not fall back to the remote service.
+- Not tested in QEMU: the 120-second timeout and the relay bound. T8 adds a build that passes its memory grant.

@@ -71,6 +71,8 @@ py -I tools/scripts/test_sdk.py --real
 # tls). The host test runs rustc.wasm and wild.wasm from target/sdk/stage through wasirt on hello.rs and files.rs
 # (about 25 s, ignored by plain cargo test). test_ad17_wasi.py boots the modern profile with target/sdk/sdk.img as
 # drive L and builds both in the guest (see the document for its time); the stage's tos.rs must be this checkout's.
+# The same boot runs T7's `build` command (docs/AD17-Build.md): tools/apps/build.rs, linked with plain rustc and no
+# extra crate, builds a project with a compile error, then the fix, installs it and cancels a third build.
 cargo build -p wasirt --release --target x86_64-unknown-none
 cargo test -p wasirt --release --test host -- --ignored --nocapture
 py -I tools/scripts/test_ad17_wasi.py
@@ -145,7 +147,8 @@ py -I tools/scripts/test_ad14_build.py
 # scripted model fixture and the build service, then the resume after the reboot. Logs in target/ad15agent/first.log and second.log.
 cargo test -p klib --lib -- agent::
 py -I tools/scripts/test_ad15_agent.py
-# AD15 desktop panel and the phase 11 scenario (#60, WHPX, about 10 minutes): drive C as above, the panel and its
+# AD15 desktop panel and the phase 11 scenario (#60, WHPX, about 15 minutes; with target/sdk/sdk.img also a boot
+# that builds in the guest with the agent through `build`, T7): drive C as above, the panel and its
 # session supervisor, and two modern boots driven by keys through the QEMU monitor, each key after the log line
 # it waits for (run_kernel.py's byte 0x05). Logs and the confirmation's screen dump in target/ad15ui/.
 py -I tools/scripts/test_ad15_ui.py
