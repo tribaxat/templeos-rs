@@ -152,13 +152,13 @@ def script(req):
     return replies[step], note
 
 
-def install(base, cfg):
-    """The installed disk with the credential and Agent.CFG; exits on a failed step."""
+def install(base, cfg, key=model_server.KEY):
+    """The installed disk with the credential `key` and Agent.CFG; exits on a failed step."""
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
     subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '256M'], check=True, stdout=subprocess.DEVNULL)
-    key = model_server.KEY + '\n'
+    key += '\n'
     prep = (f'"key=%d\\n",FileWrite("C:/Modern/Files/Model.KEY","{key.strip()}\\n",{len(key)})>0;\n'
             f'"cfg=%d\\n",FileWrite("C:/Modern/Files/Agent.CFG","{cfg.replace(chr(10), chr(92) + "n")}",'
             f'{len(cfg)})>0;\n')
@@ -173,7 +173,8 @@ def install(base, cfg):
                 raise SystemExit(f'install: missing {line!r}')
 
 
-def build_apps():
+def build_apps(agent_root='agent_test_root'):
+    """With `agent_root` None the agent trusts Mozilla's roots instead of the test root."""
     env = dict(os.environ, CARGO_TARGET_DIR=GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
     subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
                    cwd=ROOT, check=True, env=env)
@@ -187,9 +188,9 @@ def build_apps():
              '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie']
     small = ['-C', 'opt-level=z', '-C', 'strip=symbols', '--extern', 'tls=' + os.path.join(guest, 'libtls.rlib'),
              *[a for d in deps for a in ('-L', 'dependency=' + d)]]
-    for src, cfg, elf in (('tools/apps/agent.rs', 'agent_test_root', 'Agent.ELF'),
+    for src, cfg, elf in (('tools/apps/agent.rs', agent_root, 'Agent.ELF'),
                           ('tools/apps/rbuild.rs', 'rbuild_test_root', 'RBuild.ELF')):
-        subprocess.run([ad6.RUSTC, *flags, *small, '--cfg', cfg, '-o', os.path.join(OUT, elf),
+        subprocess.run([ad6.RUSTC, *flags, *small, *(['--cfg', cfg] if cfg else []), '-o', os.path.join(OUT, elf),
                         os.path.join(ROOT, src)], check=True)
     subprocess.run([ad6.RUSTC, *flags, '-C', 'strip=debuginfo', '-o', os.path.join(OUT, 'Sup.ELF'),
                     os.path.join(ROOT, 'tools', 'fixtures', 'ad15', 'sup.rs')], check=True)
