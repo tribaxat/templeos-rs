@@ -44,6 +44,7 @@ pub mod qsort;
 pub mod que;
 pub mod rbuild;
 pub mod scan;
+pub mod sdk;
 pub mod shell;
 pub mod str;
 pub mod sys;

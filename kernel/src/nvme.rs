@@ -2,7 +2,8 @@
 //! controller, namespace 1, one admin and one I/O queue pair, polled completions, one
 //! command at a time through a driver-owned bounce buffer. Its disk appears to HolyC as a
 //! `BDT_ATA` device on letters C to L whose RedSea partitions `klib::dsk::gpt_drvs_add`
-//! mounts; `klib::dsk` sends that device's blocks here through [`io`].
+//! mounts; `klib::dsk` sends that device's blocks here through [`io`]. Namespace 2, when
+//! present, is the read-only AD17 SDK volume, a second device mounted as drive `L`.
 //!
 //! Admission ("Admission" in P7-DMA-Integration.md): no route proves that a firmware
 //! driver has stopped a controller, so a controller is refused before any unsafe PCI call,
@@ -47,6 +48,8 @@ struct Nvme {
     io: Queue,
     ctrl: Ctrl,
     ns: Ns,
+    /// Namespace [`SDK_NSID`], the AD17 SDK volume (docs/AD17-SDK.md), when present.
+    sdk: Option<Ns>,
     offline: bool,
 }
 
@@ -57,6 +60,12 @@ static mut ATTACHED: Option<(pci::Device, *mut u8, usize)> = None;
 static mut NVME: Option<Nvme> = None;
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
+/// The `BDT_ATA` device of the SDK namespace, read-only and without a journal.
+static mut SDK_BD: *mut CBlkDev = core::ptr::null_mut();
+/// The SDK volume is namespace 2 of the same controller, mounted as drive `L`, the last
+/// letter of the ATA devices, so namespace 1 keeps `C` to `K`: nine RedSea partitions.
+const SDK_NSID: u32 = 2;
+pub const SDK_LET: u8 = b'L';
 
 /// Finds the controller with the read-only scan and, when admitted, claims, probes and
 /// maps BAR0 with memory decoding on and bus mastering off. Runs before the APs start:
@@ -162,6 +171,7 @@ pub fn start() {
     let fail = d.offline;
     // SAFETY: see the statics.
     unsafe { (&raw mut NVME).write(Some(d)) };
+    mount_sdk();
     let mut drives = match found {
         Ok(ds) => {
             for d in &ds {
@@ -182,7 +192,7 @@ pub fn start() {
                 // No MBR signature in LBA 0: a blank disk, kept online for the installer.
                 log!("nvme: blank disk kept for the installer");
                 BLANK.store(true, Ordering::Relaxed);
-            } else if !fail {
+            } else if !fail && !sdk_mounted() {
                 // Nothing can use the controller: stop it mastering.
                 // SAFETY: see the statics.
                 if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
@@ -224,9 +234,82 @@ pub fn start() {
                 }
             });
             // SAFETY: see the statics.
-            if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
+            if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut)
+                && !sdk_mounted()
+            {
                 d.go_offline();
             }
+        }
+    }
+}
+
+/// Whether drive `L` serves the SDK namespace, which keeps the controller in use.
+fn sdk_mounted() -> bool {
+    // SAFETY: see the statics.
+    !unsafe { (&raw const SDK_BD).read() }.is_null()
+}
+
+/// Mounts the RedSea partitions of the SDK namespace from [`SDK_LET`], read-only: no journal
+/// is attached, and a write is refused by the drives' bounds and again by `rw_ns`.
+fn mount_sdk() {
+    // SAFETY: see the statics.
+    let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
+        return;
+    };
+    let Some(ns) = d.sdk.filter(|_| !d.offline) else {
+        return;
+    };
+    log!(
+        "nvme: ns{SDK_NSID} blocks={} blk={}",
+        ns.blocks,
+        ns.blk_size
+    );
+    let found = if ns.blocks > i64::MAX as u64 {
+        Err(blk::Error::Unsupported)
+    } else {
+        blk::drives(&ns.dev(true), |lba, buf| {
+            d.rw_ns(
+                SDK_NSID,
+                false,
+                lba,
+                buf.len() / ns.blk_size,
+                buf.as_mut_ptr(),
+            )
+            .is_ok()
+        })
+    };
+    let drives = match found {
+        Ok(ds) => ds,
+        Err(e) => {
+            log!("nvme: sdk: no drives: {e:?}");
+            return;
+        }
+    };
+    let mounted = x86_64::instructions::interrupts::without_interrupts(|| {
+        let cx = ramdisk::cx();
+        // SAFETY: as for namespace 1 in `start`.
+        unsafe {
+            let bd = dsk::blk_dev_next_free_slot(&cx, SDK_LET, BDT_ATA)?;
+            (*bd).max_blk = ns.blocks as i64 - 1;
+            (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+            (&raw mut SDK_BD).write(bd);
+            dsk::gpt_drvs_add(&cx, bd, &drives)
+        }
+    });
+    match mounted {
+        Ok(k) if k > 0 => log!(
+            "nvme: sdk: {k} of {} partitions mounted read-only",
+            drives.len()
+        ),
+        r => {
+            log!("nvme: sdk: no drive mounted: {r:?}");
+            // SAFETY: see the statics; BlkDevDel forgets it first.
+            x86_64::instructions::interrupts::without_interrupts(|| unsafe {
+                let bd = (&raw const SDK_BD).read();
+                if !bd.is_null() {
+                    crate::api::BlkDevDel(bd);
+                }
+            });
         }
     }
 }
@@ -350,8 +433,10 @@ pub fn update_io<T>(
 pub fn forget(bd: *mut CBlkDev) {
     // SAFETY: see the statics; a pointer compare and a write on CPU0.
     unsafe {
-        if !bd.is_null() && (&raw const BD).read() == bd {
-            (&raw mut BD).write(core::ptr::null_mut());
+        for p in [&raw mut BD, &raw mut SDK_BD] {
+            if !bd.is_null() && p.read() == bd {
+                p.write(core::ptr::null_mut());
+            }
         }
     }
 }
@@ -565,6 +650,7 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
             blocks: 0,
             blk_size: 512,
         },
+        sdk: None,
         offline: false,
     };
     let ident = page(IDENT);
@@ -572,6 +658,16 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
         d.cmd(true, |cid| Sqe::identify(cid, 0, n::CNS_CONTROLLER, ident))?;
         d.ctrl =
             n::identify_ctrl(d.page_bytes(IDENT)).map_err(|_| "Identify Controller refused")?;
+        if d.ctrl.namespaces >= SDK_NSID {
+            // An inactive namespace reads as zeros, which `identify_ns` refuses.
+            match d.cmd(true, |cid| {
+                Sqe::identify(cid, SDK_NSID, n::CNS_NAMESPACE, ident)
+            }) {
+                Ok(_) => d.sdk = n::identify_ns(d.page_bytes(IDENT)).ok(),
+                Err(STATUS) => {}
+                Err(e) => return Err(e),
+            }
+        }
         d.cmd(true, |cid| Sqe::identify(cid, 1, n::CNS_NAMESPACE, ident))?;
         d.ns = n::identify_ns(d.page_bytes(IDENT)).map_err(|_| "Identify Namespace refused")?;
         let (cq, sq) = (page(IOCQ), page(IOSQ));
@@ -740,18 +836,33 @@ impl Nvme {
     /// `cnt` blocks from `lba` to or from `buf`, in commands of at most `MAX_TRANSFER`
     /// bytes through the bounce buffer. Stops at the first failure.
     fn rw(&mut self, write: bool, lba: u64, cnt: usize, buf: *mut u8) -> Result<(), Throw> {
+        self.rw_ns(1, write, lba, cnt, buf)
+    }
+
+    /// As [`Self::rw`] on namespace `nsid`: 1, or the SDK's, which refuses every write.
+    fn rw_ns(
+        &mut self,
+        nsid: u32,
+        write: bool,
+        lba: u64,
+        cnt: usize,
+        buf: *mut u8,
+    ) -> Result<(), Throw> {
         if self.offline {
             return Err(Throw::BlkDev);
         }
-        let bs = self.ns.blk_size;
-        let total = self
-            .ns
-            .dev(false)
+        let (ns, read_only) = match nsid {
+            SDK_NSID => (self.sdk.ok_or(Throw::BlkDev)?, true),
+            _ => (self.ns, false),
+        };
+        let bs = ns.blk_size;
+        let total = ns
+            .dev(read_only)
             .check(lba, cnt as u64, cnt.saturating_mul(bs), write)?;
         let bounce = self.page(BOUNCE);
         let (bounce_phys, prp_page) = (bounce as u64, self.page(PRP) as u64);
         let mut done = 0;
-        for (at, k) in n::chunks(lba, cnt as u64, self.ns.max_blocks(&self.ctrl)) {
+        for (at, k) in n::chunks(lba, cnt as u64, ns.max_blocks(&self.ctrl)) {
             let bytes = k as usize * bs;
             // SAFETY: `buf` holds the request's `total` bytes as its caller says;
             // `done + bytes <= total` by `chunks`; the bounce buffer holds MAX_TRANSFER.
@@ -764,7 +875,7 @@ impl Nvme {
                 // SAFETY: at most PAGE / 8 entries, in the owned PRP list page.
                 unsafe { (prp_page as *mut u64).add(i).write_volatile(*e) };
             }
-            self.cmd(false, |cid| Sqe::rw(write, cid, 1, at, k, &p))
+            self.cmd(false, |cid| Sqe::rw(write, cid, nsid, at, k, &p))
                 .map_err(|e| {
                     log!(
                         "nvme: {} lba {at} x{k}: {e}",
@@ -799,15 +910,22 @@ impl Nvme {
 /// holds `cnt` blocks.
 pub unsafe fn io(bd: *mut CBlkDev, op: Op, blk: i64, cnt: i64, buf: *mut u8) -> Result<(), Throw> {
     // SAFETY: see the statics.
-    let (Some(d), true) = (
-        unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut),
-        bd == unsafe { (&raw const BD).read() },
-    ) else {
+    let (d, ours, sdk) = unsafe {
+        (
+            (&raw mut NVME).as_mut().and_then(Option::as_mut),
+            (&raw const BD).read(),
+            (&raw const SDK_BD).read(),
+        )
+    };
+    let Some(d) = d.filter(|_| !bd.is_null() && (bd == ours || bd == sdk)) else {
         return Err(Throw::BlkDev);
     };
+    let nsid = if bd == sdk { SDK_NSID } else { 1 };
     match op {
+        // Nothing reaches the SDK's media to flush.
+        Op::Flush if nsid == SDK_NSID => Ok(()),
         Op::Flush => d.flush(),
         _ if blk < 0 || cnt < 0 => Err(Throw::Drv),
-        _ => d.rw(op == Op::Write, blk as u64, cnt as usize, buf),
+        _ => d.rw_ns(nsid, op == Op::Write, blk as u64, cnt as usize, buf),
     }
 }

@@ -482,3 +482,79 @@ pub(super) fn prompt_dir() -> alloc::vec::Vec<u8> {
         }
     }
 }
+
+// The AD17 SDK volume (docs/AD17-SDK.md): not in the original.
+
+/// Checks every file the manifest of the SDK drive `drv_let` lists against its size and
+/// SHA-256 (`klib::sdk`), and returns how many match, or -1 when the manifest is missing or
+/// refused. Each failure is logged as `sdk: <path>: <why>`. It throws nothing and runs no
+/// HolyC code until everything it owns is dropped.
+pub fn SdkChk(drv_let: u8) -> i64 {
+    let r = sdk_chk(if drv_let == 0 {
+        crate::nvme::SDK_LET
+    } else {
+        drv_let
+    });
+    mem::heaplog_deliver();
+    task::yield_now();
+    r
+}
+
+fn sdk_chk(drv_let: u8) -> i64 {
+    use alloc::vec::Vec;
+    use klib::sdk;
+    let name = |p: &[u8]| [&[drv_let, b':', b'/'][..], p].concat();
+    // Where a file lies, from its directory entry; the drive is never written, so its run
+    // stays valid for the reads that follow.
+    let find = |p: &[u8]| {
+        locked(|| unsafe { dsk::file_read_at(&cx(), &name(p), 0, &mut []) })
+            .ok()
+            .flatten()
+    };
+    let read = |run: dsk::Run, off: u64, b: &mut [u8]| {
+        locked(|| unsafe { dsk::run_read(&cx(), drv_let, run, off, b) }).is_ok()
+    };
+    let mut text = Vec::new();
+    let manifest = find(sdk::MANIFEST).filter(|r| {
+        (0..=sdk::MANIFEST_MAX as i64).contains(&r.size)
+            && text.try_reserve_exact(r.size as usize).is_ok()
+    });
+    let Some(run) = manifest else {
+        crate::log!("sdk: no manifest on drive {}", drv_let as char);
+        return -1;
+    };
+    text.resize(run.size as usize, 0);
+    if !read(run, 0, &mut text) {
+        crate::log!("sdk: manifest unreadable");
+        return -1;
+    }
+    let entries = match sdk::parse(&text) {
+        Ok(e) => e,
+        Err(sdk::Bad(line)) => {
+            crate::log!("sdk: manifest refused at line {line}");
+            return -1;
+        }
+    };
+    let mut buf = Vec::new();
+    if buf.try_reserve_exact(1 << 20).is_err() {
+        crate::log!("sdk: no memory");
+        return -1;
+    }
+    buf.resize(1 << 20, 0);
+    let mut good = 0;
+    for e in &entries {
+        let run = find(e.path);
+        let size = run.map(|r| r.size as u64);
+        match sdk::check(e, size, &mut buf, |off, b| {
+            run.is_some_and(|r| read(r, off, b))
+        }) {
+            Ok(()) => good += 1,
+            Err(f) => crate::log!(
+                "sdk: {}: {f:?}",
+                core::str::from_utf8(e.path).unwrap_or("?")
+            ),
+        }
+    }
+    crate::log!("sdk: {good} of {} files verified", entries.len());
+    good
+}

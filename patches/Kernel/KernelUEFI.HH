@@ -14,4 +14,6 @@ public extern Bool PowerOff();
 //Turn the machine off through ACPI S5. Returns FALSE, with the reason in the serial log, if it cannot.
 public extern Bool NVMeInstall();
 //Install this system onto a blank QEMU NVMe disk: a FAT32 EFI partition with the boot files and an empty RedSea partition, drive C after a reboot. Returns FALSE, with the reason in the serial log, if it cannot.
+public extern I64 SdkChk(U8 drv_let=0);
+//Check every file the manifest of the read-only SDK drive lists (drive L when 0), by size and SHA-256. Returns how many match, or -1 without a valid manifest; each failure is in the serial log.
 #help_index ""
