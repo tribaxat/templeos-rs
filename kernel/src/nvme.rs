@@ -63,7 +63,7 @@ static mut BD: *mut CBlkDev = core::ptr::null_mut();
 /// The `BDT_ATA` device of the SDK namespace, read-only and without a journal.
 static mut SDK_BD: *mut CBlkDev = core::ptr::null_mut();
 /// The SDK volume is namespace 2 of the same controller, mounted as drive `L`, the last
-/// letter of the ATA devices, so the partitions of namespace 1 from `C` on never take it.
+/// letter of the ATA devices, so namespace 1 keeps `C` to `K`: nine RedSea partitions.
 const SDK_NSID: u32 = 2;
 pub const SDK_LET: u8 = b'L';
 
@@ -192,7 +192,7 @@ pub fn start() {
                 // No MBR signature in LBA 0: a blank disk, kept online for the installer.
                 log!("nvme: blank disk kept for the installer");
                 BLANK.store(true, Ordering::Relaxed);
-            } else if !fail {
+            } else if !fail && !sdk_mounted() {
                 // Nothing can use the controller: stop it mastering.
                 // SAFETY: see the statics.
                 if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
@@ -234,11 +234,19 @@ pub fn start() {
                 }
             });
             // SAFETY: see the statics.
-            if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
+            if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut)
+                && !sdk_mounted()
+            {
                 d.go_offline();
             }
         }
     }
+}
+
+/// Whether drive `L` serves the SDK namespace, which keeps the controller in use.
+fn sdk_mounted() -> bool {
+    // SAFETY: see the statics.
+    !unsafe { (&raw const SDK_BD).read() }.is_null()
 }
 
 /// Mounts the RedSea partitions of the SDK namespace from [`SDK_LET`], read-only: no journal

@@ -47,7 +47,11 @@ def image_path(p):
     """Refuses anything but a file under target/ of this checkout (never a device)."""
     full = os.path.realpath(p)
     target = os.path.realpath(os.path.join(ROOT, 'target'))
-    if os.path.commonpath([full, target]) != target or full.startswith('\\\\.\\'):
+    try:
+        inside = os.path.commonpath([full, target]) == target
+    except ValueError:   # another drive
+        inside = False
+    if not inside or full.startswith('\\\\.\\'):
         raise SystemExit(f'refused: {p} is not under target/')
     if os.path.exists(full) and not os.path.isfile(full):
         raise SystemExit(f'refused: {p} is not a regular file')
