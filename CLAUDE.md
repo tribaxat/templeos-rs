@@ -4,7 +4,7 @@
 
 A rewrite of the TempleOS 5.03 kernel and HolyC compiler in Rust, so that TempleOS runs on UEFI-era x86-64 machines. TempleOS is already a 64-bit long-mode OS. The work is replacing the BIOS-era platform layer and the two ahead-of-time compiled binaries. It is not a 32-bit to 64-bit port.
 
-Status: phases 0 to 7 are done; phase 8 (real hardware) is postponed (D16). The ticks in `docs/Implementation-Plan.md` are the detailed status. The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen. Phase 5 closed on 2026-12-09. It added the suite runner, the missing names, the unassembler, line tables, the debugger with breakpoints and single step, `Cmp` as a compile check and the profiler call. On clean main `01ac06b`, `Misc/OSTestSuite.HC` ran 171 of 171 entries or skipped them on one core, BattleLines included after the I44 fix (#177). Phase 6 closed on 2026-12-09: under WHPX, the eight programs of `Demo/MultiCore` and `CPURep(TRUE)` match the original at 2 and 4 cores, the three that need no second core also at 1 core, and the suite runs every entry at 1, 2 and 4 cores, Titanium aside (I31), except BattleLines' body, skipped by user decision (#177) (`docs/P6-Acceptance.md`). Phase 7 closed on 2026-12-10: the kernel installs to and boots from a QEMU NVMe image with USB-only input, and the NVMe, AHCI, xHCI/HID, HD Audio and power acceptance runs pass on QEMU's models only (`docs/P7-Acceptance.md`). Phase 9 closed on 2026-12-10: in the modern profile on QEMU, a host-built application is loaded, contained when it faults, installed from a validated manifest onto the journaled drive C and runs again after a reboot or a cut install (`docs/AD8-Install.md`). Phase 10 closed on 2026-12-10: in the modern profile on QEMU, the desktop shell, command shell with pipelines, file and text commands, windows, editor, file browser and terminal run as protected processes (`docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md`).
+Status: phases 0 to 7, 9 and 10 are done; phase 8 (real hardware) is postponed (D16), and phases 11 to 13 are planned. Each phase's closing evidence is under "Status" at the top of `docs/Implementation-Plan.md`, and its ticks are the detailed status.
 
 Accepted extension: an agent-first modern desktop and UNIX-style tools, with an expanded host-assisted development workflow followed by an agent and application toolchain inside the OS. `docs/Agent-Desktop-Plan.md` defines AD1 to AD25 and phases 9 to 14. Phases 9 and 10 (AD5 to AD12) are implemented; phases 11 to 13 are planned. Keep the original environment as a separate compatibility profile; new desktop/tool languages are chosen by fit rather than mandated as Rust or HolyC.
 
@@ -38,29 +38,13 @@ Read the document for the area you are about to touch. Do not load all of them f
 
 ## Layout
 
-| Path | Content | Rule |
-|---|---|---|
-| `TempleOS_v5-03.ISO` | Original image | Never modify |
-| `extracted/TempleOS/` | Original HolyC source, 651 files | Read-only reference. Regenerate with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS` |
-| `Cargo.toml` | Cargo workspace | Members: `holyc`, `hcbindgen`, `klib`, `kernel`, `select`, `tls`, `wasirt`. All but `kernel` and `select` are default members, so plain `cargo test` and `cargo clippy` skip them |
-| `holyc/` | HolyC compiler, a `no_std` + `alloc` library crate. Front end: `lex`, `prs`, `exp`, `stmt`, `sym`. Back end: `enc` (encoder), `codegen`, `run` (code heap, slots, thunks, the `Host` interface), `svc` (compiler services HolyC calls). `uasm`: the unassembler | Must build for the host and for `x86_64-unknown-uefi`. `tests/corpus.rs` runs it over `extracted/TempleOS`; `tests/diff.rs` with `tests/host/` (Windows x86-64 only) runs `tests/diff/*.HC` and compares with `*.txt`; `tests/asm.rs` and `tests/uasm.rs` compare the assembler and unassembler with `tests/ref/`, printed by `tools/scripts/probes/AsmRef.HC` and `UAsmRef.HC` |
-| `klib/` | `no_std` + `alloc` kernel library ported from HolyC, everything that needs no hardware, with the generated structs in `src/hc.rs`. `README.md` lists the modules | Used by `holyc` and `kernel`. `src/hc.rs` is generated: never edit it, regenerate it (see "Commands"). Each module's tests recompute `tests/ref/*.txt`, printed on the reference machine by `tools/scripts/probes/*Ref.HC` |
-| `hcbindgen/` | Host binary and library: HolyC class definitions to `#[repr(C, packed)]` Rust structs and constants, with size and offset assertions | `tests/reference.rs` compares its layouts with `tests/ref_layouts.txt`, printed on the reference machine by `tests/ref_layouts.HC` |
-| `kernel/` | The Rust kernel, a `no_std` UEFI application: one module per device class in `kernel/src/`, and what HolyC code calls in `kernel/src/api/`. `README.md` lists the modules | Builds only with `-p kernel --target x86_64-unknown-uefi`. Port and control-register access stays inside the module that owns the device |
-| `select/` | The AD19 boot selector, a second `no_std` UEFI application (`docs/AD19-Update.md`) | Builds only with `-p select --target x86_64-unknown-uefi`. Crates: `uefi`, and `sha2` through `klib` (D21), nothing else. Writes only in a `KERNEL_NVME=qemu` build, to QEMU's NVMe disk with exactly the layout (D16) |
-| `tls/`, `.cargo/config.toml` | The TLS client crate of guest applications (D17), and the cargo settings of its `x86_64-unknown-none` build | Never a dependency of `kernel`. Applications still link with plain `rustc` (D15); see `docs/AD13-TLS.md` |
-| `wasirt/` | The WASI layer of the AD17 runtime (`tools/apps/wasi.rs`), over Wasmi (D25) | Never a dependency of `kernel`; built like `tls`, and the runtime links with plain `rustc` (I105); see `docs/AD17-WASI.md` |
-| `kernel/exports.txt` | The kernel functions and globals HolyC code can reach, by name | `kernel/src/exports.rs` is generated from it: never edit that file, run `sh tools/scripts/gen.sh`. Each function is implemented under `kernel/src/api` with the name and arguments of its header declaration |
-| `patches/` | Our copies of the HolyC files of plan section 5.6, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; `mkimage.py` lays them over the original tree | Each change carries a comment that starts "UEFI port"; list every patched file in section 5.6 of the plan |
-| `tools/scripts/` | Our own host tools. Each script documents itself in its first lines; `probes/` holds HolyC programs that print facts about the original. `guest_events.py` decodes bounded serial evidence; its contract is in `docs/AD2-Guest-Events.md` | |
-| `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control, as a PE32+ image for `x86_64-unknown-uefi` and as the selected static PIE ELF for `x86_64-unknown-none` (D15); `run.py` builds, runs and inspects it, and `tools/scripts/test_ad5.py` runs the ELF in the kernel under QEMU. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. Only the debug `KERNEL_AD5=qemu` runner (`kernel/src/ad5.rs`, decision I51) uses it; AD6 and AD7 define the real entry and loader |
-| `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
-| `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
-| `docs/` | Plan and findings | Keep current, see "Documentation" below |
-| `.claude/` (local integration, when present) | Project settings for Claude Code: `settings.json` and `hooks/guard.py` (refuses shell-written text with backslashes; puts `cargo` on `PATH`) | Not included in this documentation publication. Keep the hook small; test a change with sample commands before relying on it |
-| `.github/workflows/ci.yml` | GitHub Actions on pull requests that change Rust or Cargo files: `cargo fmt`, both clippy lines, `cargo test` and three host Python tests on a Linux runner | No VM, no Windows host and no extracted tree there: the kernel gates, the JIT differential test and the tests that read `extracted/` run locally only. Keep it within the account's free minutes: a Windows runner costs double |
-| `AGENTS.md`, `.codex/` (local integration, when present) | Codex entry point to this shared guide, shell guard, local Rust PATH configuration and copies of the Claude project notes | Where installed, `py -I .codex/setup_local.py` prepares local config and missing notes; `py -I .codex/hooks/test_guard.py` checks the guard. These integration files are not included in this documentation publication |
-| `.gitattributes` (when present) | LF line endings for every text file except reference output kept byte for byte | Preserve LF even in checkouts without this local file |
+The full table of paths, contents and rules is in [docs/Layout.md](docs/Layout.md). The hard rules:
+
+- Never modify `TempleOS_v5-03.ISO`. `extracted/TempleOS/` (the original HolyC source) is a read-only reference; regenerate it with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS`.
+- `tools/ree/` is a third-party clone: do not edit it. It cannot read TempleOS formats; do not spend time on it.
+- `tls/` and `wasirt/` are never dependencies of `kernel`.
+- `kernel` and `select` build only with `-p <crate> --target x86_64-unknown-uefi`; they are not default workspace members.
+- Never edit the generated `klib/src/hc.rs` or `kernel/src/exports.rs`; see "Shell".
 
 ## Decisions already made
 
@@ -83,38 +67,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 15. Undefined behaviour in the original HolyC is made defined by a minimal patch in `patches/` that reproduces 5.03's observed result (I44).
 16. Every driver of phase 7 and every experimental runner admits only QEMU's model, in a build that sets its `KERNEL_<NAME>=qemu` variable. Any other build or device is refused.
 
-The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 to D17 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document:
-
-| Area | Decisions | Document |
-|---|---|---|
-| Multicore: AP start-up, Seth tasks, shared-state locks, `lock{}` | I40, I46 | `docs/P6-AP-Startup.md`, `docs/P6-Jobs-Design.md` |
-| Guest serial events | I41 | `docs/AD2-Guest-Events.md` |
-| NVMe | I43 | `docs/P7-DMA-Integration.md` |
-| AHCI | I48 | `docs/P7-AHCI-Host.md` |
-| xHCI | I45 | `docs/P7-USB-Runtime.md` |
-| USB keyboards and mice | I49 | `docs/P7-HID-Integration.md` |
-| HD Audio | I39, I50 | `docs/P7-Audio-Host.md`, `docs/P7-Audio-Runtime.md` |
-| NVMe installer (I52, replaced by I85's layout) | I85 | `docs/P7-Install.md` |
-| AD5 runner | I51 | `docs/AD5-Prototype.md` |
-| Boot profile and the protected-process contract | I54 | `docs/AD6-Process-Contract.md` |
-| Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
-| Application services: streams, files, diagnostics (AD7), large files (X1) | I63, I84 | `docs/AD7-Services.md` |
-| Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |
-| Command shell, launches and stream relay (AD9) | I66, I69 | `docs/AD9-Shell-Contract.md` |
-| File commands, `file_remove` and `file_rename` (AD10) | I70 | `docs/AD10-Files-Contract.md` |
-| Text commands (AD10) | I71 | `docs/AD10-Text-Contract.md` |
-| Modern display, windows and input (AD11), and the desktop's text and look | I57, I58, I67, I83 | `docs/AD11-Display.md`, `docs/AD11-Windows.md`, `docs/AD12-Look.md` |
-| Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12) | I68, I72, I73 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
-| Networking (AD13) | I60, I74 | `docs/AD13-IP-Stack.md`, `docs/AD13-Net-Device.md` |
-| Tool authority and workspaces (AD16) | I75, I77 | `docs/AD16-Policy.md` |
-| TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
-| Model contract, adapter and credentials (AD14) | I79 | `docs/AD14-Model.md` |
-| Remote builds (AD14) | I80 | `docs/AD14-Remote-Build.md` |
-| Agent runtime and workspace tools (AD15), multi-file writes, resume snapshots | I81, I92, I93 | `docs/AD15-Agent.md` |
-| Agent desktop panel and install confirmation (AD15) | I87 | `docs/AD15-Agent.md` |
-| Claude Code bridge to the user's subscription (AD14) | I82 | `docs/AD14-Bridge.md` |
-| Recoverable system updates: selector, slots, boot-state record (AD19) | D20, D21, I85 | `docs/AD19-Update.md` |
-| The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
+The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 to D17 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in an area, read its entries and its document; [docs/Decision-Index.md](docs/Decision-Index.md) maps each area to both.
 
 The compatibility profile retains the TempleOS charter's ring 0 execution, one identity-mapped address space, cooperative scheduling and no networking. The modern profile explicitly revises those constraints through the new roadmap. Keep implementations small in both profiles. Existing kernel behavior and HolyC-boundary rules remain in force until the relevant changes are implemented and tested.
 
@@ -149,18 +102,15 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 
 ### Testing
 
+- Crate-specific testing rules live in `holyc/CLAUDE.md` (parser corpus, differential set) and `klib/CLAUDE.md` (probes, reference lines, DolDoc output).
 - Everything that does not touch hardware gets host unit tests: RedSea, FAT32, the `.Z` codec, heap, hash tables, print formats, lexer, parser, code generation.
-- The 500 `.HC` and 7 `.HH` files from the ISO are the parser's corpus. Account for every file as parsed or rejected by a declaration rule verified on 5.03, with disjoint counts and the rejection diagnostic reported. Rejected files are not parsed successes; do not exempt files by name.
 - Compiler correctness is checked by comparing program output against the reference machine, not by comparing machine code.
 - `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
 - Kernel state that the original also has (control registers, descriptor tables, page table entries) is compared with the reference machine: print it there from a HolyC probe in `tools/scripts/probes/` as `ref key=value` lines, log the same lines in the kernel, and let `test_kernel_ref.py` compare. An intended difference goes into that script's `EXPECTED` table with its reason.
 - A kernel change is not done until `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` pass.
 - `py -I tools/scripts/gate_overlap.py --gates` lists the gates the changed files of a branch need. A gate it does not list is not run for that branch: a change to `docs/`, to a crate's `tests/` directory, to a script the kernel gates do not import or to a test script alone boots nothing, and a change to `kernel/` alone skips `cargo test`. Every boot of `test_kernel.py` compiles Adam with the `holyc` crate, so a change to any crate or to `patches/` still needs all three kernel gates.
 - A kernel gate that fails is rerun on clean `main` (a worktree or `git stash push -u`) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed. On 2026-12-07 the TCG runs (`test_kernel_diff.py` without WHPX, the `-cpu max` and `-m 256` set-ups of `test_kernel.py`) failed on `main` too; two sessions lost close to an hour each bisecting them. Never loosen a timing bound only to make TCG pass.
-- A function ported into `klib` gets a probe in `tools/scripts/probes/` that prints `name(arguments)=result` lines on the reference machine, and a test that recomputes the saved lines in `klib/tests/ref/`. Floating-point results may differ in the last bits (decision 3); nothing else may. Compare floats by their bits, so NaN matches NaN.
-- Probe output passes through DolDoc: `$` doubles, and the terminal document keeps about 1000 lines unless the probe calls `DocMax;` or packs several facts per line. A probe key that differs only through the probe itself is fixed or dropped, with the reason in the commit.
 - A test that exercises recursion or a cycle (macro expansion, include chains) carries a depth counter. A `cargo test` that hangs is stopped, not waited on.
-- A back-end change is not done until the differential set (`cargo test -p holyc --test diff`) passes. A new program gets its `.txt` from `diff_ref.py`; it prints no `$`, no addresses or times, and compiles on the original without warnings.
 - Report what was actually run. If something was not booted or not tested, say so.
 
 ### Documentation
