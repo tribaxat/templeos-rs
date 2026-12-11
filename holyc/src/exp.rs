@@ -567,29 +567,47 @@ impl Prs<'_> {
         })
     }
 
-    /// `e` with its last term's address in place of its value. The address of a variable,
-    /// member or `*p` keeps its class, so the left operand is scaled by the term's size:
-    /// `x+y=v` stores at `&y+8*x` for an I64, F64 or pointer y, `&y+4*x` for an I32 and
-    /// `&y+x` for a U8. The address of an index is an integer (reference machine,
-    /// 2026-12-10, #294).
+    /// `e` with its last term's address in place of its value. After `+` and a single
+    /// term, the address of a variable, member, cast or `*p` keeps its class, so the left
+    /// operand is scaled by the size of y: `x+y=v` stores at `&y+8*x` for an I64, F64 or
+    /// pointer y, `&y+4*x` for an I32 and `&y+x` for a U8. Any other address is an
+    /// integer (reference machine, 2026-12-10, #294).
     fn addr_last(&self, e: Expr, i64t: Ty) -> Expr {
         match e {
-            Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(self.addr_last(*b, i64t))),
-            Expr::Chain(op, a, b) => Expr::Chain(op, a, Box::new(self.addr_last(*b, i64t))),
-            e => {
-                let e = no_inc(e);
-                let ptr = match (&e, self.term_ty(&e)) {
-                    (Expr::Index(..), _) | (_, None) => false,
-                    (Expr::Cast(..), Some((t, d))) => d == 0 && t.stars > 0,
-                    (_, Some((_, d))) => d == 0,
-                };
-                let a = Expr::Unary(u16::from(b'&'), Box::new(e));
-                if ptr {
-                    a
+            Expr::Bin(op, a, b) => {
+                let b = if op == u16::from(b'+') && self.keeps_class(&a, &b) {
+                    Expr::Unary(u16::from(b'&'), Box::new(no_inc(*b)))
                 } else {
-                    Expr::Cast(Box::new(a), i64t)
-                }
+                    self.addr_last(*b, i64t)
+                };
+                Expr::Bin(op, a, Box::new(b))
             }
+            Expr::Chain(op, a, b) => Expr::Chain(op, a, Box::new(self.addr_last(*b, i64t))),
+            e => Expr::Cast(
+                Box::new(Expr::Unary(u16::from(b'&'), Box::new(no_inc(e)))),
+                i64t,
+            ),
+        }
+    }
+
+    /// Whether `a+&y` keeps the class of `&y`. 5.03 scales by the size of y only after a
+    /// single term (`x+x+y` is unscaled, even for a pointer y), and a pointer `a` adds a
+    /// pointer y as is but scales any other y by its own size; an index y and an F64 `a`
+    /// stay integers (reference machine, 2026-12-11).
+    /// shortcut: a parenthesised `(x+x)+y` is scaled on 5.03 but has no node here, and an
+    /// `a` of unknown type (a constant or call, scaled on 5.03) counts as a non-pointer,
+    /// so `&z+y` or a call returning a pointer is mis-scaled; type `a` fully if one turns up.
+    fn keeps_class(&self, a: &Expr, y: &Expr) -> bool {
+        let Some((ty, 0)) = self.term_ty(y).filter(|_| !matches!(y, Expr::Index(..))) else {
+            return false;
+        };
+        match a {
+            Expr::Bin(..) | Expr::Chain(..) => false,
+            a => match self.term_ty(a) {
+                Some((t, d)) if d > 0 || self.syms.fwd(t).stars > 0 => self.syms.fwd(ty).stars > 0,
+                Some((t, _)) => self.syms.fwd(t).class != self.syms.internal(sym::RT_F64).class,
+                None => true,
+            },
         }
     }
 
@@ -905,11 +923,17 @@ mod tests {
     #[test]
     fn lval_chains() {
         let d = "I64 a,b,c;";
-        assert_eq!(ex(d, "a&&b=3"), "(= (* (cast (&& a (& b)) #13*)) 3)");
-        assert_eq!(ex(d, "a||b=3"), "(= (* (cast (|| a (& b)) #13*)) 3)");
+        assert_eq!(
+            ex(d, "a&&b=3"),
+            "(= (* (cast (&& a (cast (& b) #13)) #13*)) 3)"
+        );
+        assert_eq!(
+            ex(d, "a||b=3"),
+            "(= (* (cast (|| a (cast (& b) #13)) #13*)) 3)"
+        );
         assert_eq!(
             ex(d, "a<b<c=3"),
-            "(= (* (cast (chain < (< a b) (& c)) #13*)) 3)"
+            "(= (* (cast (chain < (< a b) (cast (& c) #13)) #13*)) 3)"
         );
     }
 

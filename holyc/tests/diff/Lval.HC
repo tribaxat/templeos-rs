@@ -47,9 +47,12 @@ x+c4.q=0x1122334455667788;
 "c3 %X %X %X %X\n",c3.q,c3.a[0],c3.a[1],c3.a[2];
 "c4 %X %X %X %X\n",c4.q,c4.a[0],c4.a[1],c4.a[2];
 
-//So does the address of any variable, member or *p: x is scaled by the size of the
-//last term, while an index stays unscaled (#294). The store is always 8 bytes.
-class C5{I64 a,b,c; I32 i,j; U8 u,v,pad[6]; F64 f,g;};
+//So does the address of any variable, member, cast or *p after a single term: x is
+//scaled by the size of the last term, while an index stays unscaled (#294). The
+//store is always 8 bytes.
+class C5{I64 a,b,c; U8 *q; I32 i,j; U8 u,v,pad[6]; F64 f,g;};
+I64 One() {return 1;}
+I64 *pp;
 C5 c5,*p5=&c5;
 I64 *q5=&c5;
 U0 D5(U8 *s)
@@ -80,6 +83,28 @@ D5("[]");
 c5.a=1;
 c5.a+c5.b=7;
 D5("ab");
+x+c5.i(I64)=0x1122334455667788;
+D5("(I64)");
+x+c5.u(I32)=0x1122334455667788;
+D5("(I32)");
+One+c5.i=0x1122334455667788;
+D5("One");
+//A compound left side is not scaled, even before a pointer.
+x+x+c5.i=0x1122334455667788;
+D5("x+x+i");
+x+x+c5.q=0x1122334455667788;
+D5("x+x+q");
+//A pointer on the left scales y by its own size, and adds a pointer y as is.
+pp=((&c5.c)(I64)-8*(&c5.i)(I64))(I64 *);
+pp+c5.i=0x1122334455667788;
+D5("pp+i");
+pp=((&c5.a)(I64)-(&c5.q)(I64))(I64 *);
+pp+c5.q=0x1122334455667788;
+D5("pp+q");
+//x-y for a U8 y stores at x-&y.
+x=(&c5.c)(I64)+(&c5.u)(I64);
+x-c5.u=0x1122334455667788;
+D5("x-u");
 
 U0 Loc()
 {
