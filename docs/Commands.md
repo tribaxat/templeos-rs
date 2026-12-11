@@ -303,7 +303,7 @@ py -I tools/scripts/test_power.py
 # NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
 # admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
 # image, persistence in a second QEMU process, a blank disk, a default build refused at admission, a corrupt table, and
-# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline; another value fails a debug build, release builds ignore it), about 3 minutes.
+# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline|slow; another value fails a debug build, release builds ignore it), about 3 minutes.
 # mknvme_fixture.py makes the 64 MiB GPT and RedSea image (or a corrupt one) and checks it afterwards.
 py -I tools/scripts/test_nvme.py
 py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
