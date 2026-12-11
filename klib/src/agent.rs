@@ -50,7 +50,7 @@ Tools: list; read <file> [offset] [length]; search <literal text>; \
 patch <file> <version>|new with the old text, a line @with, then the new text as its body \
 (the version is the one list or read gave; old text empty and new to create a file); to change up to 8 files together, all or none, name each file with its version and separate their bodies by a line @next; run <app> [arguments]; build <app> <release> (the application's release number, a decimal from 1 such as 1, not a file version); \
 install; test <app> (runs <app> test, which passes when it exits 0 after a line test <name> pass for each case and a last line tests <count>); diagnostics <invocation>; launch <app> [arguments]; inspect (the retained record: which steps are proven, failed, stopped or of unknown effect, and what to reconcile). \
-Files are names inside the workspace. Each result comes back as @result. \
+Files are names inside the workspace. An application's crate root is the workspace's main.rs (no_std, no_main, fn main() -> u32), and the SDK is the workspace's tos.rs, included by #[path = \"tos.rs\"] mod tos;. Each result comes back as @result. \
 When the task is complete, end with a line @done and a summary. \
 The runtime accepts @done as done only when some tool succeeded and, if files changed, the last change was followed by a successful build, install and passing test, in that order; \
 when the user asked you to stop earlier, @done is recorded as unverified. \
