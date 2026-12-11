@@ -1314,15 +1314,20 @@ fn dns_resolve(ptr: u64, len: u64, out: u64) -> Result<i64, i64> {
         return Err(E_IO);
     }
     let pid = cur(k).pid;
-    // An owner that ended while waiting (cancelled) leaves its query to finish or time out.
+    // An owner cancelled while it waited left its query behind: drop it.
     let busy = |k: &Kernel, o: u32| {
         k.procs
             .iter()
             .flatten()
             .any(|p| p.pid == o && p.state != State::Ended)
     };
-    if k.dns.is_some_and(|o| busy(k, o)) {
-        return Err(E_LIMIT);
+    match k.dns {
+        Some(o) if busy(k, o) => return Err(E_LIMIT),
+        Some(_) => {
+            crate::net::with_stack(|s, _| s.cancel_resolve());
+            k.dns = None;
+        }
+        None => {}
     }
     match crate::net::with_stack(|s, now| s.resolve(name, now)) {
         None | Some(Err(klib::net::Error::State | klib::net::Error::NoAddress)) => {

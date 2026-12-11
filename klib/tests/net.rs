@@ -685,6 +685,16 @@ fn dns_resolves() {
     // The duplicate of the answer finds no query.
     assert_eq!(s.receive(&reply(&good), 0), Err(Error::Unsupported));
     assert!(drain(&mut s, 0).is_empty());
+    // A cancelled query frees the slot; its late answer finds no query.
+    let (port, id) = ask(&mut s, 0);
+    s.cancel_resolve();
+    let late = dns_resp(id, 0x8180, &[[1, 2, 3, 4]]);
+    assert_eq!(
+        s.receive(&frame_udp((DNS, 53), (ADDR, port), &late), 0),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(s.resolved(), None);
+    ask(&mut s, 0);
 }
 
 #[test]

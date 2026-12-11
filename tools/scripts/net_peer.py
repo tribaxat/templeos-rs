@@ -92,11 +92,11 @@ class Peer:
 
     def serve(self):
         while True:
-            frame, _ = self.sock.recvfrom(2048)
-            try:
+            try:  # Windows reports an earlier send to a closed port as a reset here
+                frame, _ = self.sock.recvfrom(2048)
                 for out in self.handle(frame):
                     self.sock.sendto(out, self.qemu)
-            except (IndexError, struct.error) as e:
+            except (IndexError, struct.error, OSError) as e:
                 self.log.append(('bad', repr(e)))
 
     def handle(self, f):
