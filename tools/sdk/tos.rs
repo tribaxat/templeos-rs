@@ -400,6 +400,15 @@ pub fn tcp_connect(ip: [u8; 4], port: u16) -> Result<[u64; 2], i64> {
     if r < 0 { Err(r) } else { Ok(out) }
 }
 
+/// `dns_resolve` (call 44, AD13): the IPv4 addresses of `name` from the lease's DNS server,
+/// at most 8; waits up to 7 s. `E_NOENT` when the name has none, `E_LIMIT` before the lease
+/// or while another query runs, `E_IO` on a timeout or a truncated answer.
+pub fn dns_resolve(name: &[u8]) -> Result<Vec<[u8; 4]>, i64> {
+    let mut out = [[0u8; 4]; 8];
+    let r = sc(44, name.as_ptr() as u64, name.len() as u64, out.as_mut_ptr() as u64, 0);
+    if r < 0 { Err(r) } else { Ok(out[..r as usize].to_vec()) }
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;

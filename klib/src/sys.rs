@@ -66,6 +66,11 @@ pub const FILES_WRITE: u64 = 40;
 /// A window's title (GUI1, #352, docs/AD11-Windows.md), appended to version 1:
 /// `window_title(h, ptr, len)`.
 pub const WINDOW_TITLE: u64 = 42;
+/// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
+/// `dns_resolve(name, len, out)`.
+pub const DNS_RESOLVE: u64 = 44;
+/// The most addresses `dns_resolve` writes, as `klib::net` collects at most.
+pub const DNS_MAX: usize = crate::net::DNS_MAX_ADDRS;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
@@ -307,7 +312,10 @@ mod tests {
             ),
             (32, 33, 34, 35, 36, 39)
         );
-        assert_eq!((UPDATE_STAGE, BOOT_SLOT, FILES_WRITE), (37, 38, 40));
+        assert_eq!(
+            (UPDATE_STAGE, BOOT_SLOT, FILES_WRITE, DNS_RESOLVE),
+            (37, 38, 40, 44)
+        );
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY, LAUNCH_NET), (4, 8, 16));
     }
 
