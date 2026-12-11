@@ -8,7 +8,7 @@
 //!   spinner, writes each group's results as little-endian `i64`, then faults;
 //! - `spin`: spins until ended;
 //! - `view`: draws the list and the totals in a window with the 8x8 font, writes `drawn` and
-//!   stays.
+//!   stays, reading its window's events.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -109,8 +109,9 @@ fn bad() -> u32 {
     5
 }
 
-/// Text lines in white on dark blue, 8x8 glyphs with 2 pixels between lines, from (4, 4).
-fn draw(lines: &[String]) -> bool {
+/// A window of text lines in white on dark blue, 8x8 glyphs with 2 pixels between lines, from
+/// (4, 4); its handle.
+fn draw(lines: &[String]) -> Option<u64> {
     let cols = lines.iter().map(String::len).max().unwrap_or(0);
     let (w, rows) = (cols * 8 + 8, lines.len() * 10 + 6);
     let mut px = alloc::vec![0x1C_2A48u32; w * rows];
@@ -126,11 +127,9 @@ fn draw(lines: &[String]) -> bool {
             }
         }
     }
-    let Ok(win) = window_create(w as u64, rows as u64) else {
-        return false;
-    };
+    let win = window_create(w as u64, rows as u64).ok()?;
     window_title(win, b"Processes");
-    window_draw(win, 0, 0, w as u32, &px) == 0
+    (window_draw(win, 0, 0, w as u32, &px) == 0).then_some(win)
 }
 
 fn view() -> u32 {
@@ -170,12 +169,15 @@ fn view() -> u32 {
         },
     ]);
     // The window is made after the list, so the list holds no window of its own.
-    if !draw(&lines) {
+    let Some(win) = draw(&lines) else {
         return 2;
-    }
+    };
     stdout(b"drawn");
+    // Waiting on the window lets the desk idle until the host ends the run (GUI11); events are
+    // read and dropped.
     loop {
-        wait_any(&[block().handles[1]]); // nothing ever arrives
+        wait_any(&[win]);
+        while let Ok(Some(_)) = window_event(win) {}
     }
 }
 

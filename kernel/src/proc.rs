@@ -1720,7 +1720,8 @@ fn system_totals(out: u64, cap: u64) -> Result<i64, i64> {
 
 /// `process_end(pid)` (GUI26, call 46): ends another process as `process_cancel` does, by pid,
 /// for the supervisor or a process it granted `GRANT_END` (`procs::may_end`). `E_NOENT` for a
-/// pid with no process; 0 for one that has ended already.
+/// pid with no process, `E_INVAL` for one that launched the caller; 0 for one that has ended
+/// already.
 fn process_end(pid: u64) -> Result<i64, i64> {
     let k = state();
     let me = cur(k);
@@ -1737,6 +1738,21 @@ fn process_end(pid: u64) -> Result<i64, i64> {
         .is_some_and(|p| p.state == State::Ended)
     {
         return Ok(0);
+    }
+    // A process that launched the caller, directly or through others, would end the caller
+    // too (I66), which `terminate` cannot do to the running process: the caller exits instead.
+    let mut at = k.current;
+    for _ in 0..MAX_PROCS {
+        let Some((s, p)) = k.procs[at].as_deref().and_then(|p| p.launcher) else {
+            break;
+        };
+        if k.procs[s].as_deref().is_none_or(|l| l.pid != p) {
+            break;
+        }
+        if s == t {
+            return Err(E_INVAL);
+        }
+        at = s;
     }
     log!("proc {pid} ended by proc {}", cur(k).pid);
     terminate(k, t, Cause::Cancel);

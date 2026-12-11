@@ -10,7 +10,8 @@
 //! - `end`: the culprit cannot end the spinner until granted the right, then does;
 //! - `view`: the view drew the list and the totals in its window.
 //!
-//! The kernel's counts before the rows and after them must be equal. Then it starts the view,
+//! The kernel's counts before the rows and after them must be equal, its free frames counted
+//! with this process's own, whose heap keeps page tables. Then it starts the view,
 //! logs the screen's hash once the view has drawn, and waits for it, which never ends.
 #![no_std]
 #![no_main]
@@ -77,6 +78,32 @@ fn granted() -> bool {
     })
 }
 
+/// Logs `sup frames <tag> <n>`, this process's frames from its own record, then the kernel's
+/// `counts <tag>`; nothing is allocated in between, so both see the same frames.
+fn counts(me: u32, tag: &[u8]) {
+    let mut buf = [0u8; LIST_BYTES];
+    let n = process_list(&mut buf).max(0) as usize;
+    let frames = (0..n)
+        .map(|i| &buf[HEAD + i * RECORD..HEAD + (i + 1) * RECORD])
+        .find(|r| r[..4] == me.to_le_bytes())
+        .map_or(0, |r| u64::from_le_bytes(r[24..32].try_into().unwrap_or_default()));
+    let mut line = [0u8; 48];
+    let mut len = 0;
+    for part in [b"sup frames " as &[u8], tag, b" "] {
+        line[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    let digits = 1 + (1..20).take_while(|&d| frames >= 10u64.pow(d)).count();
+    for d in 0..digits {
+        line[len + digits - 1 - d] = b'0' + (frames / 10u64.pow(d as u32) % 10) as u8;
+    }
+    debug(&line[..len + digits]);
+    let mut c = [0u8; 16];
+    c[..7].copy_from_slice(b"counts ");
+    c[7..7 + tag.len()].copy_from_slice(tag);
+    debug(&c[..7 + tag.len()]);
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
     if a.len() < 2 {
@@ -93,7 +120,7 @@ fn main() -> u32 {
         return 1;
     }
     let me = block().pid;
-    debug(b"counts before");
+    counts(me, b"before");
 
     // The list: this process and the spinner, which has run.
     let mut s = [0u64; 4];
@@ -189,7 +216,7 @@ fn main() -> u32 {
     for x in s[..3].iter().chain(&c[..3]) {
         close(*x);
     }
-    debug(b"counts after");
+    counts(me, b"after");
     verdict(b"malformed", bad);
     verdict(b"end", end);
 

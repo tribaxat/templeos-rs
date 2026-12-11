@@ -94,9 +94,14 @@ def judge(log, shot, size):
         fails.append('the culprit did not end with fault 14')
     if not culprit or not spin or not re.search(rf'^proc {spin[1]} ended by proc {culprit[1]}\r?$', log, re.M):
         fails.append('the culprit did not end the spinner')
+    # The supervisor's heap keeps page tables: the pool's free frames plus its own must match.
     before, after = counts(log, 'before'), counts(log, 'after')
-    if before is None or before != after:
-        fails.append(f'counts before {before} and after {after} the rows differ')
+    own = dict(re.findall(r'proc 1: sup frames (\w+) (\d+)', log))
+    if before is None or after is None or before[1:] != after[1:] or len(own) != 2 or \
+            int(before[0]) + int(own['before']) != int(after[0]) + int(own['after']):
+        fails.append(f'counts before {before} and after {after} the rows differ, own frames {own}')
+    if 'proc.deadlock' in log:
+        fails.append('every process blocked: the view does not wait on its window')
     if any(x == 'halted' or x.startswith('fault 0x') or 'panic' in x for x in lines):
         fails.append('the kernel halted, panicked or dumped a fault')
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
