@@ -26,7 +26,7 @@ case $src in
     # a rebuilt sysroot never leaves a stale libcore beside the new one.
     rm -rf "$ROOT/sysroot" "$ROOT/src" && mkdir -p "$ROOT/sysroot/lib/rustlib/x86_64-unknown-none" "$ROOT/src"
     cp -r "$WORK/rust/dist/lib/rustlib/x86_64-unknown-none/lib" "$ROOT/sysroot/lib/rustlib/x86_64-unknown-none/"
-    (cd "$REPO" && find tools/apps tools/sdk tools/fixtures klib/src/shell -name '*.rs' | tar -cf - -T -) |
+    (cd "$REPO" && find tools/apps tools/sdk tools/fixtures klib/src -name '*.rs' | tar -cf - -T -) |
       tar -xf - -C "$ROOT/src" ;;
 esac
 
