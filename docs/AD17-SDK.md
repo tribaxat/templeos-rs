@@ -1,6 +1,6 @@
 # AD17 route 4, step T5: the SDK volume
 
-Status: done on 2026-12-11 (issue #322, step T5 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #62, decisions D19, D24, D25 and I100). The guest sees the offline SDK as a read-only drive `L`, and `SdkChk` verifies every file of it against its manifest inside the guest. Nothing runs the compiler in the guest yet; that is T6.
+Status: done on 2026-12-11 (issue #322, step T5 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #62, decisions D19, D24, D25 and I101). The guest sees the offline SDK as a read-only drive `L`, and `SdkChk` verifies every file of it against its manifest inside the guest. Nothing runs the compiler in the guest yet; that is T6.
 
 ## What the volume is
 

@@ -1,4 +1,4 @@
-//! The AD17 SDK volume's manifest (docs/AD17-SDK.md, decision I100): the format
+//! The AD17 SDK volume's manifest (docs/AD17-SDK.md, decision I101): the format
 //! `tools/scripts/mksdk.py` writes as `Manifest.TXT` at the volume's root, and the check of
 //! one file against its entry with `sha2` (D21). Pure: the caller reads the drive.
 //!
