@@ -39,7 +39,7 @@ which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Edit
 | `failed check: App.ELF fails AD8's image checks`, `failed: no App.ELF after the link`, `failed: App.ELF could not be written`, `failed: App.TXT could not be written`, `failed: the runtime `wasi` could not be launched (<error>)` | 1 |
 | `cancelled: nothing was built` | 3 |
 
-A line `cancel` on standard input, or 120 seconds from the runtime's launch (AD15's bound for a build), ends the runtime with `process_cancel`. This bound is what stops a module that never ends: Wasmi runs without fuel. A clock that cannot be read ends the runtime the same way at once, reported as a clock failure. Any failure, timeout or cancel removes `App.ELF` again.
+A line `cancel` on standard input, or 120 seconds from the runtime's launch (AD15's bound for a build), ends the runtime with `process_cancel`. This bound is what stops a module that never ends: Wasmi runs without fuel. A clock that cannot be read, at the launch or later, ends the runtime the same way at once, reported as a clock failure; an ended runtime's output is then relayed until its streams close. Any failure, timeout or cancel removes `App.ELF` again.
 
 ## Installation
 

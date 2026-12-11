@@ -171,10 +171,12 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
             }
         }
         let ended = tos::wait_poll(&[h[0]]) == 0;
-        // An ended runtime's streams get a second to drain, as the agent gives its tools; a
-        // cancelled one that has not ended after `GRACE` seconds is left behind.
+        // An ended runtime's streams get a second to drain, as the agent gives its tools, or
+        // without a clock until both close, which an ended runtime's do; a cancelled one that has
+        // not ended after `GRACE` seconds is left behind.
         let t = now();
-        if ended && (!open[0] && !open[1] || t >= *drained.get_or_insert(t.saturating_add(1)))
+        let timed = t != u64::MAX;
+        if ended && (!open[0] && !open[1] || timed && t >= *drained.get_or_insert(t.saturating_add(1)))
             || grace.is_some_and(|g| t >= g)
         {
             break;
@@ -182,7 +184,8 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
         if stop.is_none() && !ended {
             stop = if cancel_asked(&mut input) {
                 Some(End::Cancelled)
-            } else if t == u64::MAX {
+            } else if !timed || deadline == u64::MAX {
+                // A clock that failed now, or at the launch, which left no deadline.
                 Some(End::Clock)
             } else if t >= deadline {
                 Some(End::Timeout)

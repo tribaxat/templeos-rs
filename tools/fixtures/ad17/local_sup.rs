@@ -191,12 +191,16 @@ fn first(a: &[&[u8]]) -> u32 {
     debug(format!("sup after the cancel: Link.TMP {tmp}").as_bytes());
     verdict("ad17.cancel", !exists(b"app/App.ELF") && !exists(b"app/App.TXT"));
 
-    // A runtime whose grant rustc.wasm exceeds fails, and the next build removed Link.TMP.
+    // A runtime whose grant rustc.wasm exceeds fails at its mapping, not for another reason,
+    // and the next build removed Link.TMP.
     let set = runtime(RUNTIME, rs, rc, GRANT);
     let (out, status, _) = build();
     verdict(
         "ad17.grant",
-        set && status == 1 && has(&out, b"\nbuild failed: ") && !exists(b"app/App.ELF") && !exists(b"app/Link.TMP"),
+        set && status == 1
+            && has(&out, b"\nbuild failed: /sdk/rustc.wasm: E_LIMIT (runtime status 125)\n")
+            && !exists(b"app/App.ELF")
+            && !exists(b"app/Link.TMP"),
     );
 
     // A runtime that floods its output and never ends: the relay stops at 12 KiB, cuts the
