@@ -17,6 +17,10 @@ Usage: py -I tools/scripts/test_gui24_session.py
    scale 1  No Run.TXT: the kernel starts the session at 1280x800. It starts Notes from the list,
    scale 2  shows that Missing failed, and serves the launcher: Super+Space and Enter start Notes
             again. Then at 1920x1080 (Display.TXT). The screen dump has the logged size.
+   ended    No Run.TXT, Session.ELF is session.rs built with --cfg session_test: it starts Notes
+            from the list and exits 4 at its first launch request instead of starting Notes; the
+            kernel restarts it as proc 3 with "restart", which skips the list and serves the
+            launcher: a second Super+Space and Enter start Notes from proc 3 (#467).
    restart  No Run.TXT, Session.ELF is ends.rs: it starts Notes and exits 3; the kernel restarts it
             with "restart", it reports the test event gui24.restarted (only a supervisor's
             verdicts become events) and faults, 8 times in all; the ninth end is not restarted
@@ -60,6 +64,8 @@ def build():
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
                '-o', os.path.join(OUT, elf), src] + look
         subprocess.run(cmd, check=True, cwd=ROOT)
+    test = mkimage.session_overlay(os.path.join(OUT, 'session-test'), ['session_test'])
+    shutil.copyfile(os.path.join(test, 'Modern', 'Session.ELF'), os.path.join(OUT, 'SessionTest.ELF'))
 
 
 def image(name, session, run=None):
@@ -115,6 +121,23 @@ def session(log, shot, size):
     return fails
 
 
+def ended(log, shot):
+    """session.rs itself ends (the test build exits 4 at its first launch request) and comes back."""
+    fails = in_order(log, [
+        'modern: session supervisor /Modern/Session.ELF', 'proc 1: start-up Notes', 'ready\tsession',
+        'shell launch Notes', 'proc 1 exit 4', 'modern: session supervisor restarted as proc 3',
+        'proc 3: ready session', 'shell launch Notes', 'proc 3: launch Notes',
+    ])
+    for bad in ('proc 3: start-up', 'proc 1: launch', 'proc.session'):
+        if bad in log:
+            fails.append(f'the log has {bad!r}')
+    if len(re.findall(r'^win \d+ open: proc \d+ ', log, re.M)) != 2 or re.search(r'^win \d+ closed', log, re.M):
+        fails.append('not two Notes windows open')
+    if not os.path.exists(shot):
+        fails.append('no screen dump')
+    return fails
+
+
 def restart(log):
     fails = in_order(log, ['modern: session supervisor /Modern/Session.ELF', 'proc 1: first 0', 'proc 1 exit 3']
                      + [f'modern: session supervisor restarted as proc {p}' for p in range(3, 11)]
@@ -156,6 +179,8 @@ def main():
         ('scale 2', image('session', 'Session.ELF'),
          dict(timeout=60, keys=launch, ready=('session', 1), boot_display=b'1920x1080\n'),
          lambda log, shot: session(log, shot, (1920, 1080))),
+        ('ended', image('ended', 'SessionTest.ELF'),
+         dict(timeout=60, keys=launch + '\x05proc 3: ready session\n' + launch, ready=('session', 1)), ended),
         ('restart', image('restart', 'Ends.ELF'), dict(timeout=40, keys=None), restart),
     ]
     failed = False
@@ -167,7 +192,7 @@ def main():
         if 'refused: CPU lacks' in log:
             print('not run: the CPU lacks what the modern profile needs')
             sys.exit(2)
-        fails = judge(log, shot) if name.startswith('scale') else judge(log)
+        fails = judge(log, shot) if name.startswith(('scale', 'ended')) else judge(log)
         fails += [f'the log has {bad!r}' for bad in ('halted', 'panic') if bad in log]
         for line in log.splitlines():
             if line.startswith(('modern: session', 'modern: the session', 'shell ', 'proc 1')):

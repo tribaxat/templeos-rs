@@ -5,7 +5,7 @@
 //! starting with `#` skipped), and shows a failure in the panel. Then it serves the panel's
 //! launcher for good: it starts each name the launcher queues (`shell_take`) with `app_spawn`
 //! and shows a failure. A started application's handles are closed at once: it runs on by
-//! itself, also when this process ends.
+//! itself, also when this process ends. `mkimage.py --session` builds it onto a boot volume.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -46,7 +46,8 @@ fn start(what: &[u8], name: &[u8]) {
 }
 
 fn main() -> u32 {
-    if !args().next().is_some_and(|a| a == b"restart") {
+    let restarted = args().next().is_some_and(|a| a == b"restart");
+    if !restarted {
         // No list, or no drive C: nothing to start.
         if let Ok(list) = read_file(STARTUP, STARTUP_MAX) {
             for line in list.split(|&c| c == b'\n') {
@@ -64,6 +65,11 @@ fn main() -> u32 {
         if n <= 0 {
             yield_now();
             continue;
+        }
+        // Test builds only (`--cfg session_test`, never the image builder's): the first session
+        // ends at its first launch request, so a test reaches the kernel's restart (#467).
+        if cfg!(session_test) && !restarted {
+            return 4;
         }
         start(b"launch", &name[..n as usize]);
     }
