@@ -109,12 +109,22 @@ py -I tools/scripts/test_ad14_build.py
 # service, then the resume after the reboot. Logs in target/ad15agent/first.log and second.log.
 cargo test -p klib --lib -- agent::
 py -I tools/scripts/test_ad15_agent.py
+# AD15 desktop panel and the phase 11 scenario (#60, WHPX, about 10 minutes): drive C as above, the panel and its
+# session supervisor, and two modern boots driven by keys through the QEMU monitor, each key after the log line
+# it waits for (run_kernel.py's byte 0x05). Logs and the confirmation's screen dump in target/ad15ui/.
+py -I tools/scripts/test_ad15_ui.py
+# The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
+# with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's
+# roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge; removes
+# every Test.HC that held the key; delete target/ad15ui/disk.img afterwards, since it holds the key.
+py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default claude-opus-5-5]
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
 # types "Reboot;", which ends the run (about 20 seconds with -accel whpx). With a screenshot path nothing is typed by default and the
-# screen is saved at the timeout. In typed keys, bytes 0x14, 0x03 and 0x04 are <CTRL-ALT-T>, -C and -D, and 0x01 waits
-# two seconds; after 0x14 the rest waits until the terminal it opened prompts (the prompt.task of the task its ctrlaltt.task event names),
+# screen is saved at the timeout. In typed keys, bytes 0x14, 0x03 and 0x04 are <CTRL-ALT-T>, -C and -D, 0x01 waits
+# two seconds, 0x02 runs a QEMU monitor command up to the next line feed, and 0x05 waits until a line of the log starts with the text
+# up to the next line feed after the place the previous 0x05 found (past the deadline the run fails at stage keys); after 0x14 the rest waits until the terminal it opened prompts (the prompt.task of the task its ctrlaltt.task event names),
 # and without that prompt, or past the deadline, the run fails at stage keys and run() raises. The debugger logs "dbg prompt" when it waits
 # for a line. The whole edit, build, boot, accept, evidence, keep-or-revert loop is docs/AD3-Development-Recipe.md.
 # test_kernel.py boots it fifteen times (six deliberate faults, seven machine set-ups, one of them with

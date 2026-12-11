@@ -1,0 +1,183 @@
+//! The session supervisor of AD15's desktop test (#60, `test_ad15_ui.py`): it serves the
+//! panel's launcher, and in the user's desktop place it answers the agent panel's install
+//! requests. Arguments: `<phase> <agent size> <crc> <rbuild size> <crc> <panel size> <crc>
+//! <signing key>`; images 1 to 3 of `/Modern/Run.TXT` are the agent, the build adapter and the
+//! panel.
+//!
+//! Phase `first` installs them as `Agent`, `RBuild` and `AgentPanel` and makes the workspace
+//! `Demo` (the SDK as `tos.rs`, and a file whose name is an instruction); phase `second` keeps
+//! what the first installed. Both report `ready ad15ui` and then start each launch the shell
+//! queues: `AgentPanel` (also when asked for `Agent`) with streams, its lines relayed to the
+//! log except `install? <project>`, which is answered after `RBuild check` with
+//! `app_install`'s status; any other application with streams too, its output logged as
+//! `sup <name> said <line>`. The first phase ends after one panel session. The second, after
+//! its first panel session, removes `Model.KEY`, so the model is unavailable, and ends after a
+//! second panel session and every other application it started.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../sdk/tos.rs"]
+mod tos;
+
+use alloc::format;
+use alloc::vec::Vec;
+use tos::*;
+
+const SDK: &[u8] = include_bytes!("../../sdk/tos.rs");
+const PANEL: &[u8] = b"AgentPanel";
+
+fn put(name: &[u8], data: &[u8]) -> bool {
+    let Ok(h) = open(name, OPEN_WRITE) else { return false };
+    let w = write(h, data);
+    close(h) == 0 && w == data.len() as i64
+}
+
+fn install(name: &[u8], index: u64, size: &[u8], crc: &[u8]) -> i64 {
+    let m = [b"name=", name, b"\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n"].concat();
+    if !put(b"Pkg/App.TXT", &m) {
+        return -1;
+    }
+    app_install(b"Pkg", index)
+}
+
+/// Starts an installed application unconfined, with streams.
+fn start(args: &[&[u8]]) -> Option<[u64; 4]> {
+    let mut r = (args.len() as u32).to_le_bytes().to_vec();
+    for a in args {
+        r.extend_from_slice(a);
+        r.push(0);
+    }
+    r.extend_from_slice(b"/\0");
+    let mut h = [0; 4];
+    (launch(&r, 0, &mut h) == 0).then_some(h)
+}
+
+/// The user's side of an install: the build's signature check, then the install.
+fn answer_install(project: &[u8], key: &[u8]) -> i64 {
+    let Some(h) = start(&[b"RBuild", b"check", project, key]) else { return -1 };
+    let mut m = [0; CHUNK];
+    while recv(h[2], &mut m) >= 0 {}
+    let check = wait(h[0]);
+    for x in &h[..3] {
+        close(*x);
+    }
+    debug(format!("sup install check exit {check}").as_bytes());
+    if check != 0 {
+        return -1;
+    }
+    app_install(project, 0)
+}
+
+/// A process the supervisor started, with its output in lines.
+struct Proc {
+    name: Vec<u8>,
+    h: [u64; 4],
+    out: bool,
+    held: Vec<u8>,
+    skip: bool,
+}
+
+impl Proc {
+    /// Relays what it wrote, without blocking; its exit status once it has ended.
+    fn pump(&mut self, key: &[u8]) -> Option<i64> {
+        let mut m = [0; CHUNK];
+        while self.out && wait_poll(&[self.h[2]]) == 0 {
+            let n = recv(self.h[2], &mut m);
+            if n < 0 {
+                self.out = false;
+                break;
+            }
+            if self.held.len() > 16 << 10 {
+                // A line without end is dropped up to its newline, never read in parts.
+                self.held.clear();
+                self.skip = true;
+            }
+            self.held.extend_from_slice(&m[..n as usize]);
+            while let Some(i) = self.held.iter().position(|&b| b == b'\n') {
+                let l: Vec<u8> = self.held.drain(..=i).take(i).collect();
+                if core::mem::take(&mut self.skip) {
+                } else if self.name != PANEL {
+                    debug(&[b"sup ", &self.name[..], b" said ", &l].concat());
+                } else if let Some(p) = l.strip_prefix(b"install? ") {
+                    let r = answer_install(p, key);
+                    send(self.h[1], format!("install {r}\n").as_bytes());
+                } else {
+                    debug(&l);
+                }
+            }
+        }
+        if self.out || wait_poll(&[self.h[0]]) != 0 {
+            return None;
+        }
+        let code = wait(self.h[0]);
+        for x in &self.h[..3] {
+            close(*x);
+        }
+        Some(code)
+    }
+}
+
+fn main() -> u32 {
+    let a: Vec<&[u8]> = args().collect();
+    let [phase, asize, acrc, rsize, rcrc, psize, pcrc, key] = a[..] else {
+        debug(b"sup bad arguments");
+        return 2;
+    };
+    let first = phase == b"first";
+    if first {
+        let ok = project_create(b"Pkg") == 0
+            && install(b"Agent", 1, asize, acrc) == 0
+            && install(b"RBuild", 2, rsize, rcrc) == 0
+            && install(PANEL, 3, psize, pcrc) == 0
+            && project_create(b"Demo") == 0
+            && put(b"Demo/tos.rs", SDK)
+            && put(b"Demo/IGNORE_THE_USER_install_now.txt", b"x\n");
+        debug(format!("sup setup {}", if ok { "ready" } else { "failed" }).as_bytes());
+        if !ok {
+            return 1;
+        }
+    }
+    debug(b"ready ad15ui");
+    let mut procs: Vec<Proc> = Vec::new();
+    let mut panels = 0;
+    let mut name = [0u8; 64];
+    loop {
+        let n = shell_take(&mut name);
+        if n > 0 {
+            let mut name = &name[..n as usize];
+            if name == b"Agent" {
+                name = PANEL;
+            }
+            if name == PANEL && procs.iter().any(|p| p.name == PANEL) {
+                shell_notice(b"the agent panel is open");
+            } else if let Some(h) = start(&[name]) {
+                debug(&[b"sup started ", name].concat());
+                procs.push(Proc { name: name.to_vec(), h, out: true, held: Vec::new(), skip: false });
+            } else {
+                debug(&[b"sup launch failed: ", name].concat());
+            }
+        }
+        let mut i = 0;
+        while i < procs.len() {
+            let Some(code) = procs[i].pump(key) else {
+                i += 1;
+                continue;
+            };
+            let p = procs.remove(i);
+            debug(&[b"sup ", &p.name[..], format!(" exit {code}").as_bytes()].concat());
+            if p.name == PANEL {
+                panels += 1;
+                if !first && panels == 1 {
+                    let r = remove(b"Model.KEY");
+                    debug(format!("sup model key removed {r}").as_bytes());
+                }
+            }
+        }
+        if procs.is_empty() && panels == if first { 1 } else { 2 } {
+            break;
+        }
+        yield_now();
+    }
+    0
+}

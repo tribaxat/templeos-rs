@@ -2,7 +2,8 @@
 //! windows with their content, stacking order and focus, the keyboard and pointer rules that
 //! switch, move and resize them, each window's bounded event queue, and the composition of the
 //! damaged area onto a `display::Surface`, with the desktop shell of AD12 (docs/AD12-Shell.md):
-//! the panel, the launcher and the agent-panel placeholder, drawn with `klib::ui`. Geometry is
+//! the panel, the launcher and the agent button (the agent panel's launch, else a placeholder,
+//! docs/AD15-Agent.md), drawn with `klib::ui`. Geometry is
 //! in logical pixels; the screen shows each one as `scale` by `scale` pixels
 //! (`display::ui_scale`). The kernel owns the devices, the handles, the processes and the
 //! installed applications; a window here is a slot index and an owner id.
@@ -61,7 +62,9 @@ const LAUNCHER_ROWS: i64 = 8;
 /// The launcher's title above its list.
 const HEADER: i64 = 12;
 const AGENT_BOX: (i64, i64) = (236, 56);
-/// The agent area's text: before AD15 the agent is not installed (docs/AD12-Shell.md).
+/// The installed agent panel (AD15, docs/AD15-Agent.md): `Agent` queues its launch.
+pub const AGENT_PANEL: &[u8] = b"AgentPanel";
+/// The agent area's text while the panel is not installed (docs/AD12-Shell.md).
 pub const AGENT_TEXT: [&[u8]; 3] = [
     b"Agent: not available",
     b"Reason: not installed",
@@ -434,19 +437,22 @@ impl Desk {
         self.damage_shell();
     }
 
-    /// Activates the panel's element `i`: the launcher, a window or the agent area.
+    /// Activates the panel's element `i`: the launcher, a window, or the agent: the installed
+    /// agent panel's launch, else the placeholder area.
     fn activate(&mut self, i: usize) {
         let tasks = self.tasks();
         if i == 0 {
             self.set_chrome(Some(Chrome::Launcher));
         } else if let Some(&(slot, _)) = tasks.get(i - 1) {
             self.set_focus(Some(slot));
+        } else if let Some(p) = self.apps.iter().position(|a| a == AGENT_PANEL) {
+            self.launch(p);
         } else {
             self.set_chrome(Some(Chrome::Agent));
         }
     }
 
-    /// Queues the launcher's row `i` for the session and closes the launcher.
+    /// Queues the launcher's row `i` for the session and leaves the shell.
     fn launch(&mut self, i: usize) {
         if let Some(name) = self.apps.get(i) {
             if self.launches.len() < LAUNCH_MAX {
@@ -1631,6 +1637,34 @@ mod tests {
         assert_eq!((d.chrome(), d.focus()), (None, None));
         d.key(u32::from(b'\t'), ALT | SHIFT);
         assert_eq!(d.focus(), None);
+    }
+
+    #[test]
+    fn agent_opens_the_installed_panel() {
+        let (mut d, a, _) = shell_desk();
+        d.set_apps(names(&[b"AgentPanel", b"Notes"]));
+        d.set_focus(Some(a));
+        // By keyboard: Left from Apps wraps to `Agent`; its launch is queued, no area opens.
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_LEFT, 0);
+        d.key(u32::from(b'\n'), 0);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
+        assert_eq!(d.take_launch().as_deref(), Some(AGENT_PANEL));
+        // By pointer, the same.
+        d.pointer(-2000, -2000, 0);
+        d.pointer(640 - 10, 480 - PANEL / 2, 0);
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(
+            (d.chrome(), d.take_launch().as_deref()),
+            (None, Some(AGENT_PANEL))
+        );
+        // Removed again: the placeholder.
+        d.set_apps(names(&[b"Notes"]));
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_LEFT, 0);
+        d.key(u32::from(b'\n'), 0);
+        assert_eq!((d.chrome(), d.take_launch()), (Some(Chrome::Agent), None));
     }
 
     #[test]

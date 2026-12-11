@@ -1,0 +1,479 @@
+//! `AgentPanel`, the desktop's agent panel (AD15, #60, docs/AD15-Agent.md): the panel's
+//! `Agent` button queues its launch, and the session supervisor starts it with streams. It
+//! runs the agent runtime (`tools/apps/agent.rs`, installed as `Agent`) on a project as its
+//! child, shows the transcript in a `klib::term` scrollback and, above it, the task's status,
+//! the model's plan, the running command, the last result and the build location. The diff of
+//! a patch is in the transcript.
+//!
+//! The first line typed is the project; later lines go to the agent. Ctrl+C or the `Cancel`
+//! button sends `cancel`; Ctrl+Q ends the agent (`quit`) and then the panel. A line starting
+//! `install ` is refused: only the confirmation below answers an install request.
+//!
+//! An install is a system operation (AD16): when the agent writes `agent install? <project>`
+//! for this panel's project, the panel asks the user, drops the keys already queued, and reads
+//! the answer only from key events of its own window: `y` writes `install? <project>` to its
+//! standard output for the supervisor, which checks the build and installs it and answers
+//! `install <status>` on the panel's standard input, which the panel passes on; `n` or Esc
+//! answers `install refused`. No text of the model or of a tool can confirm: they reach the
+//! panel only as lines of the agent's output after `agent say ` or `agent | `, and the panel
+//! takes no answer from the supervisor it did not ask for. Every other line the panel writes
+//! starts `panel `, with bytes outside printable ASCII shown as `?`.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../klib/src/font.rs"]
+mod font;
+#[allow(dead_code)]
+#[path = "../../klib/src/term.rs"]
+mod term;
+#[path = "../sdk/tos.rs"]
+mod tos;
+#[allow(dead_code)]
+#[path = "../../klib/src/ui.rs"]
+mod ui;
+
+use alloc::format;
+use alloc::vec::Vec;
+use term::Term;
+use tos::*;
+use ui::{Canvas, Edit, Rect, TextField};
+
+const W: usize = 560;
+const H: usize = 360;
+/// The header's rows: status, plan, running command, result, build location.
+const LABELS: [&[u8]; 5] = [b"Status ", b"Plan   ", b"Running", b"Result ", b"Build  "];
+const TOP: i64 = 4 + 5 * ui::ROW + 4;
+/// Messages read per turn, so a flood cannot hold off the window.
+const READS: usize = 16;
+/// A line of the agent longer than this is cut.
+const LINE_MAX: usize = 16 << 10;
+/// The name rule of a project (AD15): `<project>.WRK` must fit the file service's 37 bytes.
+const PROJECT_MAX: usize = 33;
+
+/// Printable ASCII as it is, every other byte as `?`.
+fn clean(b: &[u8]) -> Vec<u8> {
+    b.iter().map(|&c| if (0x20..0x7F).contains(&c) { c } else { b'?' }).collect()
+}
+
+/// A line to the supervisor: its log, or (only from `confirm`) the install request.
+fn report(parts: &[&[u8]]) {
+    let mut l = parts.concat();
+    l.push(b'\n');
+    stdout(&l);
+}
+
+/// Lines of a stream as they arrive.
+#[derive(Default)]
+struct Lines {
+    held: Vec<u8>,
+    /// A line was cut at `LINE_MAX`: its rest, up to its newline, is dropped, so no part of it
+    /// is ever read as a line of its own.
+    skip: bool,
+}
+
+impl Lines {
+    fn push(&mut self, m: &[u8], mut line: impl FnMut(&[u8])) {
+        self.held.extend_from_slice(m);
+        while let Some(i) = self.held.iter().position(|&c| c == b'\n') {
+            if !core::mem::take(&mut self.skip) {
+                line(&self.held[..i]);
+            }
+            self.held.drain(..=i);
+        }
+        if self.held.len() > LINE_MAX {
+            if !self.skip {
+                line(&self.held[..LINE_MAX]);
+            }
+            self.held.clear();
+            self.skip = true;
+        }
+    }
+}
+
+struct Agent {
+    proc: u64,
+    to: u64,
+    from: Option<u64>,
+    lines: Lines,
+}
+
+struct App {
+    h: u64,
+    term: Term,
+    field: TextField,
+    agent: Option<Agent>,
+    project: Vec<u8>,
+    view: [Vec<u8>; 5],
+    /// The next `say` line that is not a call is the plan: the first text of a reply.
+    plan_next: bool,
+    /// The running tool is the remote build, whose adapter names the build location.
+    building: bool,
+    /// An install request of the agent waits for the user's key.
+    confirm: bool,
+    /// The question has been drawn and the keys queued before it dropped: keys may answer.
+    armed: bool,
+    /// The user confirmed; the supervisor's answer is awaited.
+    asked: bool,
+    /// The supervisor's lines on standard input.
+    input: Lines,
+    stdin_open: bool,
+    quitting: bool,
+    active: bool,
+    /// The pointer's buttons at its last event, so a held press cancels once.
+    buttons: u32,
+    size: (usize, usize),
+}
+
+fn field_rect(h: usize) -> Rect {
+    Rect::new(4, h as i64 - 20, W as i64 - 76, 16)
+}
+
+fn cancel_rect(h: usize) -> Rect {
+    Rect::new(W as i64 - 68, h as i64 - 20, 64, 16)
+}
+
+fn project_ok(p: &[u8]) -> bool {
+    !p.is_empty()
+        && p.len() <= PROJECT_MAX
+        && p[0] != b'.'
+        && p.iter().all(|&c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+}
+
+impl App {
+    fn set(&mut self, i: usize, v: &[u8]) {
+        let v = clean(v);
+        if self.view[i] != v {
+            report(&[b"panel view ", LABELS[i].trim_ascii(), b" ", &v]);
+            self.view[i] = v;
+        }
+    }
+
+    /// A line of the panel's own in the transcript and the log.
+    fn note(&mut self, text: &[u8]) {
+        self.term.push(&[b"[", text, b"]\n"].concat(), true);
+        report(&[b"panel ", text]);
+    }
+
+    fn start(&mut self, project: &[u8]) {
+        if !project_ok(project) {
+            return self.note(b"a project name is 1 to 33 of A-Z a-z 0-9 _ . - without a leading dot");
+        }
+        let req = [&2u32.to_le_bytes()[..], b"Agent\0", project, b"\0/\0"].concat();
+        let mut h = [0u64; 4];
+        let r = launch(&req, 0, &mut h);
+        if r < 0 {
+            return self.note(format!("the agent cannot start ({r}); Enter a project to try again").as_bytes());
+        }
+        self.project = project.to_vec();
+        self.agent = Some(Agent { proc: h[0], to: h[1], from: Some(h[2]), lines: Lines::default() });
+        self.note(&[b"start ", project].concat());
+    }
+
+    fn send(&mut self, line: &[u8]) {
+        if let Some(a) = &self.agent {
+            send(a.to, &[line, b"\n"].concat());
+        }
+    }
+
+    fn submit(&mut self) {
+        let line = self.field.text().to_vec();
+        self.field = TextField::new(field_rect(self.size.1), 240);
+        if self.agent.is_none() {
+            return self.start(&line);
+        }
+        if line.trim_ascii().starts_with(b"install ") {
+            return self.note(b"refused: an install is answered only by its confirmation");
+        }
+        self.term.push(&[b"> ", &line[..], b"\n"].concat(), false);
+        self.send(&line);
+    }
+
+    fn cancel(&mut self) {
+        if self.agent.is_some() {
+            self.confirm = false;
+            self.asked = false;
+            self.send(b"cancel");
+            self.note(b"cancel");
+        }
+    }
+
+    /// The user's answer to an install request, from this window's keys.
+    fn answer(&mut self, yes: bool) {
+        self.confirm = false;
+        let p = self.project.clone();
+        if yes {
+            self.asked = true;
+            self.note(&[b"confirmed ", &p[..]].concat());
+            report(&[b"install? ", &p]);
+        } else {
+            self.note(&[b"refused ", &p[..]].concat());
+            self.send(b"install refused");
+        }
+    }
+
+    fn key(&mut self, code: u32, mods: u32) {
+        let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        match (code | 0x20, ctrl) {
+            (0x63, true) => return self.cancel(),
+            (0x71, true) => {
+                if self.agent.is_none() {
+                    report(&[b"panel bye"]);
+                    exit(0);
+                }
+                // What runs is cancelled first, so the agent reads the quit soon.
+                self.cancel();
+                self.quitting = true;
+                self.note(b"closing when the agent has ended");
+                return self.send(b"quit");
+            }
+            _ => {}
+        }
+        if self.confirm {
+            if !self.armed {
+                return;
+            }
+            match code {
+                0x79 if mods == 0 => self.answer(true),
+                0x6E | 0x1B if mods == 0 => self.answer(false),
+                _ => {}
+            }
+            return;
+        }
+        match code {
+            K_UP | K_DOWN => self.term.scroll(1, code == K_UP),
+            _ => {
+                if let Edit::Enter = self.field.key(code, mods) {
+                    self.submit();
+                }
+            }
+        }
+    }
+
+    /// Once the question is drawn, the key events queued before answer nothing: they were
+    /// typed before the question was on the screen.
+    fn arm(&mut self) {
+        while let Ok(Some(ev)) = window_event(self.h) {
+            match ev[0] {
+                EV_POINTER => self.buttons = ev[3],
+                EV_FOCUS => self.active = ev[1] == 1,
+                EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
+                _ => {}
+            }
+        }
+        self.armed = true;
+    }
+
+    /// One line of the agent's standard output.
+    fn line(&mut self, raw: &[u8]) {
+        report(&[b"panel agent ", &clean(raw)]);
+        let Some(l) = raw.strip_prefix(b"agent ") else {
+            return self.term.push(&[raw, b"\n"].concat(), true);
+        };
+        self.term.push(&[l, b"\n"].concat(), l.starts_with(b"@error"));
+        let field = |p: &[u8]| l.strip_prefix(p);
+        if let Some(r) = field(b"say ") {
+            if self.plan_next && !r.starts_with(b"@") {
+                self.plan_next = false;
+                self.set(1, r);
+            }
+        } else if let Some(r) = field(b"exchange ") {
+            self.plan_next = true;
+            self.set(2, &[b"exchange ", r].concat());
+        } else if let Some(r) = field(b"tool ") {
+            self.set(2, r);
+            // Only the build tool's own lines name the build location: a model's arguments or
+            // another tool's output could hold the same words.
+            let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
+            self.building = call.starts_with(b"build ");
+            if self.building
+                && let Some(i) = r.windows(16).rposition(|w| w == b"location remote ")
+            {
+                let loc = &r[i + 9..];
+                let end = loc.windows(10).position(|w| w == b" deadline ").unwrap_or(loc.len());
+                self.set(4, &loc[..end]);
+            }
+        } else if let Some(r) = field(b"| ") {
+            if let Some(loc) = r.strip_prefix(b"rbuild Build location: ")
+                && self.building
+            {
+                self.set(4, loc);
+            }
+        } else if let Some(r) = field(b"result ") {
+            self.building = false;
+            self.confirm = false;
+            self.asked = false;
+            self.set(3, r);
+            self.set(2, b"-");
+        } else if let Some(p) = field(b"install? ") {
+            if p == &self.project[..] && !self.asked {
+                self.confirm = true;
+                self.armed = false;
+                self.set(0, &[b"install ", p, b"? y installs, n refuses"].concat());
+                self.note(&[b"confirm? ", p].concat());
+            }
+        } else if let Some(r) = field(b"work ").or_else(|| field(b"end ")) {
+            self.confirm = false;
+            self.asked = false;
+            self.set(0, r);
+            self.set(2, b"-");
+        } else if l.starts_with(b"model unavailable") {
+            self.set(0, l);
+        }
+    }
+
+    /// Reads what the agent and the supervisor wrote, without blocking; whether anything did.
+    fn pump(&mut self) -> bool {
+        let mut changed = false;
+        let mut buf = [0u8; CHUNK];
+        let stdin = block().handles[1];
+        while self.stdin_open && wait_poll(&[stdin]) == 0 {
+            let n = recv(stdin, &mut buf);
+            if n < 0 {
+                self.stdin_open = false;
+                break;
+            }
+            let mut got = Vec::new();
+            self.input.push(&buf[..n as usize], |l| got.push(l.to_vec()));
+            for l in got {
+                if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
+                    self.send(&l);
+                } else {
+                    report(&[b"panel ignored a line from the session: ", &clean(&l)]);
+                }
+            }
+        }
+        let Some(a) = &mut self.agent else { return false };
+        let mut got = Vec::new();
+        for _ in 0..READS {
+            let Some(from) = a.from else { break };
+            if wait_poll(&[from]) != 0 {
+                break;
+            }
+            let n = recv(from, &mut buf);
+            changed = true;
+            if n < 0 {
+                close(from);
+                a.from = None;
+                break;
+            }
+            a.lines.push(&buf[..n as usize], |l| got.push(l.to_vec()));
+        }
+        for l in got {
+            self.line(&l);
+        }
+        let Some(a) = &self.agent else { return changed };
+        if a.from.is_none() && wait_poll(&[a.proc]) == 0 {
+            let code = wait(a.proc);
+            close(a.proc);
+            close(a.to);
+            self.agent = None;
+            self.confirm = false;
+            self.asked = false;
+            self.note(format!("agent ended with {code}; Enter a project to start again").as_bytes());
+            if self.quitting {
+                report(&[b"panel bye"]);
+                exit(0);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn resize(&mut self, w: usize, h: usize) {
+        self.size = (w, h);
+        self.term.set_height(h as i64 - TOP - 24);
+        self.field.r = field_rect(h);
+    }
+
+    fn draw(&self) {
+        let (w, h) = (self.size.0.min(W), self.size.1);
+        let mut px = alloc::vec![ui::BG; w * h];
+        let Some(mut c) = Canvas::new(&mut px, w) else { return };
+        for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {
+            let y = 4 + i as i64 * ui::ROW;
+            let col = if i == 0 && self.confirm { ui::FOCUS } else { ui::FG };
+            c.text(4, y, label, 7, ui::DIM);
+            c.text(4 + 8 * 8, y, v, (W - 72) / 8, col);
+        }
+        if self.confirm {
+            c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::FOCUS);
+        }
+        self.term.draw(&mut c, false);
+        self.field.draw(&mut c, self.active && !self.confirm);
+        ui::button(&mut c, cancel_rect(h), b"Cancel", false, self.agent.is_some());
+        let r = window_draw(self.h, 0, 0, w as u32, &px);
+        if r < 0 {
+            report(&[format!("panel draw failed {r}").as_bytes()]);
+        }
+    }
+}
+
+fn main() -> u32 {
+    let Ok(h) = window_create(W as u64, H as u64) else {
+        return 1;
+    };
+    let mut app = App {
+        h,
+        term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 24),
+        field: TextField::new(field_rect(H), 240),
+        agent: None,
+        project: Vec::new(),
+        view: Default::default(),
+        plan_next: false,
+        building: false,
+        confirm: false,
+        armed: false,
+        asked: false,
+        input: Lines::default(),
+        stdin_open: true,
+        quitting: false,
+        active: true,
+        buttons: 0,
+        size: (W, H),
+    };
+    app.set(0, b"no project: type its name and Enter");
+    report(&[b"panel open"]);
+    let mut dirty = true;
+    loop {
+        loop {
+            match window_event(h) {
+                Ok(Some(ev)) => {
+                    match ev[0] {
+                        EV_KEY => app.key(ev[1], ev[2]),
+                        EV_POINTER => {
+                            let (x, y) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32));
+                            app.term.pointer(x, y, ev[3]);
+                            app.field.pointer(x, y, ev[3]);
+                            let press = ev[3] & 1 != 0 && app.buttons & 1 == 0;
+                            // Motion with no button held changes nothing drawn.
+                            let idle = ev[3] == 0 && app.buttons == 0;
+                            app.buttons = ev[3];
+                            if press && cancel_rect(app.size.1).contains(x, y) {
+                                app.cancel();
+                            }
+                            if idle {
+                                continue;
+                            }
+                        }
+                        EV_FOCUS => app.active = ev[1] == 1,
+                        EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
+                        _ => {}
+                    }
+                    dirty = true;
+                }
+                Ok(None) => break,
+                Err(_) => return 1,
+            }
+        }
+        dirty |= app.pump();
+        if dirty {
+            app.draw();
+            dirty = false;
+        }
+        if app.confirm && !app.armed {
+            app.arm();
+        }
+        yield_now();
+    }
+}

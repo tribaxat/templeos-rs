@@ -63,10 +63,11 @@ fn text(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("?")
 }
 
-/// One line of standard output, `agent ` first.
+/// One line of standard output, `agent ` first. Further lines of `s` (a stopped tool's raw
+/// output in a detail, say) are data: `agent | `, so none can pass for a line of the runtime.
 fn say(s: &str) {
-    for l in s.split('\n') {
-        tos::stdout(format!("agent {l}\n").as_bytes());
+    for (i, l) in s.split('\n').enumerate() {
+        tos::stdout(format!("agent {}{l}\n", if i > 0 { "| " } else { "" }).as_bytes());
     }
 }
 
