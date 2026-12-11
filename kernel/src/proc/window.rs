@@ -246,6 +246,13 @@ pub fn log_counts(name: &str) {
     }
 }
 
+/// The windows `pid` holds open (GUI26's process records).
+pub fn owned(pid: u32) -> u32 {
+    svc().map_or(0, |s| {
+        s.desk.stack().filter(|(_, w)| w.owner == pid).count() as u32
+    })
+}
+
 /// `window_create(w, h, out)`: a window of `w` by `h` logical pixels for the caller, on top
 /// and focused; its handle (read and write) goes to `out`.
 pub fn create(w: u64, h: u64, out: u64) -> Result<i64, i64> {

@@ -39,6 +39,7 @@ pub mod net;
 pub mod nvme;
 pub mod pci;
 pub mod policy;
+pub mod procs;
 pub mod profile;
 pub mod qsort;
 pub mod que;

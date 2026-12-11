@@ -256,6 +256,14 @@ pub fn with_stack<R>(f: impl FnOnce(&mut net::Stack, u64) -> R) -> Option<R> {
     Some(f(d.stack.as_mut()?, now))
 }
 
+/// The frames the device received and sent so far (GUI26's totals); `None` without one.
+pub fn frames() -> Option<[u32; 2]> {
+    // SAFETY: as in `step`.
+    unsafe { (&raw const ATTACHED).as_ref() }
+        .and_then(Option::as_ref)
+        .map(|d| d.frames)
+}
+
 /// Ends the `https` case's service: the next `step` stops the device and logs the result.
 pub fn end_service() {
     // SAFETY: as in `step`.

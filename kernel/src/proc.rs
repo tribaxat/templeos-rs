@@ -20,13 +20,14 @@ use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
 use klib::policy::Confine;
 use klib::sys::*;
-use klib::{app, dsk, elf, uaccess};
+use klib::{app, dsk, elf, procs, uaccess};
 
 mod window;
 mod workspace;
 
 /// Processes, ended ones included until their record is freed.
 const MAX_PROCS: usize = 32;
+const _: () = assert!(MAX_PROCS == procs::LIST_MAX);
 /// Where the loader places every image: each process has its own address space (I62).
 const BASE: u64 = 0x0000_0080_0010_0000;
 /// The window `map_anon` places regions in: PML4 entry 2, apart from the image and the stack.
@@ -197,6 +198,12 @@ struct Proc {
     confine: Option<Confine>,
     /// Its application's name (`Img::name`).
     name: Vec<u8>,
+    /// The pid of the process that started it; 0 for the supervisor (GUI26).
+    parent: u32,
+    /// Timer ticks of 1 ms it took in ring 3.
+    ms: u64,
+    /// The supervisor granted it `process_end` (`procs::GRANT_END`).
+    may_end: bool,
 }
 
 impl Proc {
@@ -244,6 +251,9 @@ struct Kernel {
     /// Restarts left when the supervisor is the fixed session (I106); `None` for `Run.TXT`'s,
     /// which ends a test run and is never restarted.
     restarts: Option<u32>,
+    /// The HPET when the profile started, and the ticks every process took in ring 3 (GUI26).
+    t0: i64,
+    busy: u64,
 }
 
 static mut K: Option<Kernel> = None;
@@ -449,6 +459,8 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             dns: None,
             sup_pid: 1,
             restarts: session.then_some(RESTARTS),
+            t0: crate::timer::hpet(),
+            busy: 0,
         }))
     };
     log_counts("start");
@@ -591,6 +603,9 @@ fn new_proc(
         launcher: None,
         confine: None,
         name: name.clone(),
+        parent: 0,
+        ms: 0,
+        may_end: false,
     }))
 }
 
@@ -814,6 +829,8 @@ fn block(w: Wait) {
 pub fn tick() {
     window::tick();
     let k = state();
+    k.busy += 1;
+    cur(k).ms += 1;
     k.slice = k.slice.saturating_sub(1);
     if k.slice == 0 {
         leave(State::Runnable);
@@ -979,6 +996,10 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILES_WRITE => workspace::files_write(a[0], a[1]),
         TCP_CONNECT => tcp_connect(a[0], a[1], a[2]),
         DNS_RESOLVE => dns_resolve(a[0], a[1], a[2]),
+        PROCESS_LIST => process_list(a[0], a[1]),
+        SYSTEM_TOTALS => system_totals(a[0], a[1]),
+        PROCESS_END => process_end(a[0]),
+        PROCESS_GRANT => process_grant(a[0], a[1]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => {
@@ -1631,6 +1652,123 @@ fn process_cancel(h: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
+/// `process_list(buf, cap)` (GUI26, call 43): the header and the records of `klib::procs` for
+/// every process the caller sees, as many as `cap` bytes hold; a confined process sees only
+/// itself (AD16). Returns the records written; `E_LIMIT` below the header.
+fn process_list(buf: u64, cap: u64) -> Result<i64, i64> {
+    let k = state();
+    let (me, confined) = (cur(k).pid, cur(k).confine.is_some());
+    let entries: Vec<procs::Entry> = k
+        .procs
+        .iter()
+        .flatten()
+        .filter(|p| procs::visible(me, confined, p.pid))
+        .map(|p| {
+            procs::Entry {
+                pid: p.pid,
+                parent: p.parent,
+                state: match p.state {
+                    State::Runnable => procs::RUNNABLE,
+                    State::Blocked(_) => procs::BLOCKED,
+                    State::Ended => procs::ENDED,
+                },
+                flags: ((p.confine.is_some() as u32) * procs::CONFINED)
+                    | ((p.may_end as u32) * procs::MAY_END),
+                cpu_ms: p.ms,
+                frames: p.space.as_ref().map_or(0, Space::frames),
+                handles: p.handles.held() as u32,
+                windows: window::owned(p.pid),
+                ..procs::Entry::default()
+            }
+            .named(&p.name)
+        })
+        .collect();
+    let out = procs::list(&entries, cap.min(procs::LIST_BYTES as u64))?;
+    writable(k, buf, out.len() as u64)?;
+    copy_out(buf, &out)?;
+    Ok(((out.len() - procs::HEAD) / procs::RECORD) as i64)
+}
+
+/// `system_totals(out, cap)` (GUI26, call 45): `klib::procs::Totals` to `out`; `E_LIMIT` when
+/// `cap` is smaller, `E_RIGHTS` for a confined process, which sees nothing beyond itself (AD16).
+/// Returns its length.
+fn system_totals(out: u64, cap: u64) -> Result<i64, i64> {
+    unconfined()?;
+    if cap < procs::TOTALS as u64 {
+        return Err(E_LIMIT);
+    }
+    writable(state(), out, procs::TOTALS as u64)?;
+    // Drive C's free and total blocks; a boot without it reports none.
+    // SAFETY: `disk`'s context; the call only reads the drive's free list.
+    let drive = disk(|cx| unsafe { dsk::red_sea_free(cx, b'C') }).ok();
+    let net = crate::net::frames();
+    let k = state();
+    let t = procs::Totals {
+        uptime_ms: (crate::timer::us_since(k.t0) / 1000) as u64,
+        busy_ms: k.busy,
+        free_frames: vm::free_frames(),
+        drive_free: drive.map_or(0, |d| d.1 as u64 * klib::hc::BLK_SIZE as u64),
+        drive_size: drive.map_or(0, |d| d.2 as u64 * klib::hc::BLK_SIZE as u64),
+        net_rx: net.map_or(0, |n| n[0] as u64),
+        net_tx: net.map_or(0, |n| n[1] as u64),
+        procs: k.procs.iter().flatten().count() as u32,
+        flags: ((drive.is_some() as u32) * procs::DRIVE_C) | ((net.is_some() as u32) * procs::NET),
+    };
+    copy_out(out, &t.bytes())?;
+    Ok(procs::TOTALS as i64)
+}
+
+/// `process_end(pid)` (GUI26, call 46): ends another process as `process_cancel` does, by pid,
+/// for the supervisor or a process it granted `GRANT_END` (`procs::may_end`). `E_NOENT` for a
+/// pid with no process; 0 for one that has ended already.
+fn process_end(pid: u64) -> Result<i64, i64> {
+    let k = state();
+    let me = cur(k);
+    let pid = u32::try_from(pid).map_err(|_| E_NOENT)?;
+    procs::may_end(me.pid, me.may_end, me.confine.is_some(), pid)?;
+    let t = k
+        .procs
+        .iter()
+        .position(|p| p.as_deref().is_some_and(|p| p.pid == pid))
+        .ok_or(E_NOENT)?;
+    if k.procs[t]
+        .as_deref()
+        .is_some_and(|p| p.state == State::Ended)
+    {
+        return Ok(0);
+    }
+    log!("proc {pid} ended by proc {}", cur(k).pid);
+    terminate(k, t, Cause::Cancel);
+    if let Some(space) = k.procs[t].as_deref_mut().and_then(|p| p.space.take()) {
+        space.free();
+        vm::kstack_free(t);
+    }
+    // A record no handle names is freed here; the scheduler frees only the running one's.
+    if k.procs[t].as_deref().is_some_and(|p| p.refs == 0) {
+        k.procs[t] = None;
+    }
+    Ok(0)
+}
+
+/// `process_grant(h, right)` (GUI26, call 47), the supervisor only: gives the process its
+/// handle `h` names the right `right`, which is `procs::GRANT_END` (`E_INVAL` otherwise).
+fn process_grant(h: u64, right: u64) -> Result<i64, i64> {
+    supervisor()?;
+    if right != procs::GRANT_END {
+        return Err(E_INVAL);
+    }
+    let k = state();
+    let t = cur(k).handles.get(h, Kind::Process, handle::WAIT)?.obj as usize;
+    match k.procs[t].as_deref_mut() {
+        Some(p) if p.state != State::Ended => {
+            p.may_end = true;
+            log!("proc {} granted process_end", p.pid);
+            Ok(0)
+        }
+        _ => Err(E_INVAL),
+    }
+}
+
 /// Maps `len` bytes, rounded up to pages, read and write, zero-filled, at the lowest free
 /// address of the `ANON` window; all or nothing within the process's bound of frames.
 fn map_anon(len: u64) -> Result<i64, i64> {
@@ -1913,6 +2051,7 @@ fn spawn(
     child.refs = 1;
     child.launcher = launched.then(|| (k.current, cur(k).pid));
     child.confine = confine;
+    child.parent = cur(k).pid;
     let p = cur(k);
     let wait = Entry {
         kind: Kind::Process,
