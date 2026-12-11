@@ -244,7 +244,7 @@ pub fn start() {
 }
 
 /// Whether drive `L` serves the SDK namespace, which keeps the controller in use.
-fn sdk_mounted() -> bool {
+pub fn sdk_mounted() -> bool {
     // SAFETY: see the statics.
     !unsafe { (&raw const SDK_BD).read() }.is_null()
 }

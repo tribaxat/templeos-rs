@@ -1,0 +1,15 @@
+[package]
+name = "wasirt"
+version = "0.1.0"
+edition = "2024"
+
+# AD17 T6 (docs/AD17-WASI.md, I105): the WASI layer of the guest runtime, never a dependency of
+# the kernel. D25 approved Wasmi and exactly its 8 crates (wasmi, wasmi_core, wasmi_ir,
+# wasmi_collections, wasmparser, libm, spin, bitflags); `cargo tree -p wasirt -e normal` lists
+# them. `validate` checks every module before it runs, `simd` is for rustc.wasm's SIMD128, and
+# `auto-dispatch` picks the tail-call interpreter loop in optimised builds.
+[dependencies]
+wasmi = { version = "=2.0.5", default-features = false, features = ["validate", "simd", "auto-dispatch"] }
+
+[dev-dependencies]
+klib = { path = "../klib" }

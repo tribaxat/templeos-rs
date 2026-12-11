@@ -93,6 +93,9 @@ pub const WAIT_POLL: u64 = 1;
 /// `file_open` modes: read a file that exists, or write a new content that replaces it at close.
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
+/// Read a file of the read-only AD17 SDK volume, drive `L`, by its path from the volume's root
+/// (`klib::sdk::path_ok`); open to every process, confined or not (T6, docs/AD17-WASI.md).
+pub const OPEN_SDK: u64 = 3;
 /// Bytes of a file the service writes, and of an installed image, at most (X1): well within
 /// one journal transaction (16,131 blocks, docs/AD8-Durability.md). Reads have no bound.
 pub const FILE_MAX: usize = 4 << 20;
@@ -286,8 +289,8 @@ mod tests {
         assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8, -9, -10]);
         assert_eq!((STDOUT, STDIN, STDERR), (0, 1, 2));
         assert_eq!(
-            (OPEN_READ, OPEN_WRITE, SPAWN_STDERR, FILE_MAX, READ_MAX),
-            (1, 2, 1, 4 << 20, 65536)
+            (OPEN_READ, OPEN_WRITE, OPEN_SDK, SPAWN_STDERR, FILE_MAX, READ_MAX),
+            (1, 2, 3, 1, 4 << 20, 65536)
         );
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
         assert_eq!(

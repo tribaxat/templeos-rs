@@ -75,8 +75,14 @@ fn entry(line: &[u8]) -> Option<Entry<'_>> {
     let size = size.iter().try_fold(0u64, |v, &c| {
         c.is_ascii_digit().then(|| v * 10 + u64::from(c - b'0'))
     })?;
-    let ok = path.len() <= PATH_MAX && path.split(|&c| c == b'/').all(name_ok) && path != MANIFEST;
-    ok.then_some(Entry { sha, size, path })
+    (path_ok(path) && path != MANIFEST).then_some(Entry { sha, size, path })
+}
+
+/// Whether `p` spells a path of the volume: at most [`PATH_MAX`] bytes of RedSea names
+/// separated by single `/`, none `.` or `..`, so it names nothing above the root and holds no
+/// wildcard. The file service's `OPEN_SDK` opens only such a path (T6, docs/AD17-WASI.md).
+pub fn path_ok(p: &[u8]) -> bool {
+    p.len() <= PATH_MAX && p.split(|&c| c == b'/').all(name_ok)
 }
 
 /// The entries of a manifest, refused whole at its first bad line.
@@ -196,6 +202,18 @@ mod tests {
         assert_eq!(parse(b"TempleOS SDK 2\n"), Err(Bad(1)));
         assert_eq!(parse(&m(&[&e("a")])[..80]), Err(Bad(0)));
         assert_eq!(parse(&m(&[])), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn spells_paths() {
+        for p in ["Manifest.TXT", "sysroot/lib/x.rlib", "a"] {
+            assert!(path_ok(p.as_bytes()), "{p}");
+        }
+        let long = "x/".repeat(126) + "xyz";
+        assert!(path_ok(long.as_bytes()) && !path_ok((long + "w").as_bytes()));
+        for p in ["", "/a", "a/", "a//b", "../a", "a/./b", "a*", "a?b", "a b", "C:a", "a\\b"] {
+            assert!(!path_ok(p.as_bytes()), "{p}");
+        }
     }
 
     #[test]
