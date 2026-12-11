@@ -94,13 +94,18 @@ fn collect(h: &[u64; 4]) -> (Vec<u8>, i64) {
     (out, status)
 }
 
-/// `build Fixed 1` confined to `app`, as the agent runs it: its output (the first and last
-/// lines logged) and status, and the seconds it took.
+/// Launches `build Fixed 1` confined to `app`, as the agent runs it.
+fn launch_build(h: &mut [u64; 4]) -> bool {
+    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app\0"].concat();
+    launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, h) == 0
+}
+
+/// `build Fixed 1` to its end: its output (the first and last lines logged) and status, and
+/// the seconds it took.
 fn build() -> (Vec<u8>, i64, u64) {
     let t = clock_time().unwrap_or(0);
-    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app\0"].concat();
     let mut h = [0u64; 4];
-    if launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, &mut h) != 0 {
+    if !launch_build(&mut h) {
         debug(b"sup launch build refused");
         return (Vec::new(), -1, 0);
     }
@@ -199,9 +204,8 @@ fn first(a: &[&[u8]]) -> u32 {
     // only the stale Link.TMP, which the next build removes (`ad17.grant`).
     let (ss, sc) = img(SPEW as usize);
     let set = runtime(SPEW, ss, sc, b"16");
-    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app\0"].concat();
     let mut h = [0u64; 4];
-    let launched = set && launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, &mut h) == 0;
+    let launched = set && launch_build(&mut h);
     let t = clock_time().unwrap_or(0);
     while launched && !exists(b"app/Link.TMP") && clock_time().unwrap_or(u64::MAX) < t + 30 {
         yield_now();
