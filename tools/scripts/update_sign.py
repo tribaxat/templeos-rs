@@ -36,10 +36,18 @@ def openssl(*args, data=None):
     return subprocess.run([OPENSSL, *args], input=data, capture_output=True, check=True).stdout
 
 
+def under(d, top):
+    """Whether real path `d` lies in `top`; paths on different drives never do."""
+    try:
+        return os.path.commonpath([d, top]) == top
+    except ValueError:
+        return False
+
+
 def key_dir(d):
-    d = os.path.abspath(d)
-    inside = os.path.commonpath([d, ROOT]) == ROOT
-    if inside and os.path.commonpath([d, os.path.join(ROOT, 'target')]) != os.path.join(ROOT, 'target'):
+    # Real paths, so a link or junction under target/ into the repository is still refused (#340).
+    d, root = os.path.realpath(d), os.path.realpath(ROOT)
+    if under(d, root) and not under(d, os.path.join(root, 'target')):
         raise SystemExit(f'refused: {d} is inside the repository and not under target/')
     return d
 

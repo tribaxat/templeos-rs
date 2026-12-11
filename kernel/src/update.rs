@@ -37,7 +37,7 @@ const FAULTS: [&str; 6] = [
     "confirm-flushed",
 ];
 
-// An unknown `KERNEL_UPDATE_FAULT` fails the build instead of injecting nothing (#340, U5-4).
+// An unknown `KERNEL_UPDATE_FAULT` fails a debug build instead of injecting nothing (#340, U5-4).
 const _: () = if let Some(f) = FAULT {
     let mut i = 0;
     while i < FAULTS.len() && !nvme::same(f, FAULTS[i]) {
@@ -140,8 +140,9 @@ pub fn confirm() {
 
 /// Ends a staging the supervisor left open: the slot stays without a header.
 pub fn abort() {
-    // SAFETY: see `STAGE`; the supervisor has ended, so none of its calls runs.
-    unsafe { (&raw mut STAGE).write(None) };
+    // SAFETY: see `STAGE`; the supervisor has ended, so none of its calls runs. The assignment
+    // drops the old staging's buffers.
+    unsafe { STAGE = None };
 }
 
 /// `update_stage(op, ptr, len)` (call 37) for the supervisor, with `b` the `len` bytes at `ptr`
@@ -165,7 +166,10 @@ pub fn stage(op: u64, b: &[u8]) -> Result<i64, i64> {
                 Stage::new(SLOTS[usize::from(target)], m, s).map_err(|e| refused("stage", e))?;
             on_disk(Some(target), |io| {
                 let (_, w) = record(io)?;
-                if w.trial != NONE || w.active != h.slot || w.stamps[usize::from(h.slot)] != h.stamp
+                if w.trial != NONE
+                    || w.active != h.slot
+                    || w.confirmed & (1 << h.slot) == 0
+                    || w.stamps[usize::from(h.slot)] != h.stamp
                 {
                     return Err(E_EXIST);
                 }

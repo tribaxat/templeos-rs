@@ -6,7 +6,8 @@
 //! Decision 16 (D16): it writes the boot-state record only when built with
 //! `KERNEL_NVME=qemu`, and then only to a disk with exactly the layout whose device path ends
 //! in a PCI node and an NVMe namespace node, where that PCI device reads 1b36:0010 (QEMU's NVMe
-//! model). Every other build or disk is read only: `Disk::io` refuses writes and flushes.
+//! model). Every other build or disk is read only: `Disk::io` refuses writes and flushes. Even
+//! then it writes only inside the boot-state partition.
 #![no_std]
 #![no_main]
 
@@ -17,6 +18,7 @@ use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 use core::ptr::{NonNull, null_mut};
 use core::time::Duration;
+use klib::install::STATE_START;
 use klib::journal::Io;
 use klib::update::{self, Act, Boot, Header, Mode, NONE, PROFILE_MAX, Record, SLOTS};
 use uefi::boot::{
@@ -90,10 +92,20 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     }
 }
 
+/// Gives back pages that `pages` returned, `b` being their first bytes.
+fn free(b: &[u8]) {
+    if let Some(p) = NonNull::new(b.as_ptr().cast_mut()) {
+        // SAFETY: `b` starts the `b.len().div_ceil(PAGE)` pages `pages` allocated for it, and
+        // nothing refers to them any more: no kernel runs and the hand-over table is removed.
+        let _ = unsafe { boot::free_pages(p, b.len().div_ceil(PAGE)) };
+    }
+}
+
 /// `n` pages of `LOADER_DATA`, zeroed.
 fn pages(n: usize) -> Option<&'static mut [u8]> {
     let p = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, n).ok()?;
-    // SAFETY: the firmware gave these `n` pages to the selector alone; they are never freed.
+    // SAFETY: the firmware gave these `n` pages to the selector alone; only `free` gives them
+    // back, after their last use.
     let b = unsafe { core::slice::from_raw_parts_mut(p.as_ptr(), n * PAGE) };
     b.fill(0);
     Some(b)
@@ -219,7 +231,9 @@ impl Disk {
                 }
                 Ok(())
             }
-            Io::Write(lba, b) if self.write => {
+            Io::Write(lba, b)
+                if self.write && update::within(lba, b.len(), STATE_START, update::STATE_BLKS) =>
+            {
                 for (k, c) in b.chunks(BOUNCE).enumerate() {
                     let at = lba + (k * BOUNCE / BLK) as u64;
                     let t = &mut self.bounce[..c.len()];
@@ -352,13 +366,15 @@ fn part(
 ) -> Result<&'static mut [u8], &'static str> {
     let len = len as usize; // at most 112 MiB: `Header::decode` checked it
     let buf = pages(len.div_ceil(PAGE)).ok_or("no memory for the slot")?;
-    if !d.read(SLOTS[s] + at, &mut buf[..len.div_ceil(BLK) * BLK]) {
-        return Err("the slot cannot be read");
-    }
-    if update::sha256(&buf[..len]) != *sha {
-        return Err("the slot differs from its digests");
-    }
-    Ok(&mut buf[..len])
+    let why = if !d.read(SLOTS[s] + at, &mut buf[..len.div_ceil(BLK) * BLK]) {
+        "the slot cannot be read"
+    } else if update::sha256(&buf[..len]) != *sha {
+        "the slot differs from its digests"
+    } else {
+        return Ok(&mut buf[..len]);
+    };
+    free(&buf[..len]);
+    Err(why)
 }
 
 /// `\PROFILE.TXT` of the selector's own volume, at most 64 bytes; empty when the volume says
@@ -398,17 +414,38 @@ static HANDOVER: uefi::Guid = uefi::Guid::from_bytes(update::HANDOVER_GUID);
 /// Reads the slot's kernel and image into `LOADER_DATA` pages and checks them against the
 /// header's digests, hands the image, the profile and the slot over in a configuration table
 /// (docs/AD19-Update.md "Hand-over to the kernel"), and starts the kernel. `forced` replaces
-/// `\PROFILE.TXT` with `compatibility` (the menu's `c`). Returns only on failure.
+/// `\PROFILE.TXT` with `compatibility` (the menu's `c`). Returns only on failure, having given
+/// back the table and the pages, so the menu can try again (#340). The firmware unloads a
+/// kernel that returns, as it does every application.
 fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header, forced: bool) -> &'static str {
+    let mut held: [&[u8]; 3] = [&[]; 3];
+    let why = launch(d, own, b, h, forced, &mut held);
+    // SAFETY: a null table removes the selector's entry, if there is one.
+    let _ = unsafe { boot::install_configuration_table(&HANDOVER, null_mut()) };
+    held.iter().for_each(|b| free(b));
+    why
+}
+
+/// `start` without the clean-up: records in `held` the pages it takes.
+fn launch(
+    d: &mut Disk,
+    own: &DevicePath,
+    b: Boot,
+    h: &Header,
+    forced: bool,
+    held: &mut [&'static [u8]; 3],
+) -> &'static str {
     let s = usize::from(b.slot);
     let kernel = match part(d, s, update::KERNEL_AT, h.kernel_len, &h.kernel_sha) {
-        Ok(k) => k,
+        Ok(k) => &*k,
         Err(e) => return e,
     };
+    held[0] = kernel;
     let image = match part(d, s, update::IMAGE_AT, h.image_len, &h.image_sha) {
-        Ok(i) => i,
+        Ok(i) => &*i,
         Err(e) => return e,
     };
+    held[1] = image;
     let (profile, profile_len) = match profile() {
         _ if forced => {
             let mut p = [0; PROFILE_MAX];
@@ -437,8 +474,9 @@ fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header, forced: bool) -> &
         return "no memory for the hand-over";
     };
     page[..update::HANDOVER_LEN].copy_from_slice(&rec.encode());
-    // SAFETY: the page is LOADER_DATA that is never freed, so the table stays valid for the
-    // kernel; the GUID is a static.
+    held[2] = page;
+    // SAFETY: the page is LOADER_DATA that `start` frees only after removing the table, when
+    // the kernel has returned, so the table stays valid for the kernel; the GUID is a static.
     if unsafe { boot::install_configuration_table(&HANDOVER, page.as_ptr().cast()) }.is_err() {
         return "the hand-over table cannot be installed";
     }
@@ -555,7 +593,12 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             _ => continue,
         };
         let (Some(d), Some(w), Some(h)) = (disk.as_deref_mut(), w, hs[s]) else {
-            log!("menu: slot {} cannot be booted", LETTER[s]);
+            let why = if disk.is_some() && w.is_none() {
+                ": there is no valid boot-state record"
+            } else {
+                ""
+            };
+            log!("menu: slot {} cannot be booted{why}", LETTER[s]);
             continue;
         };
         if w.confirmed & 1 << s == 0 || w.stamps[s] != h.stamp {

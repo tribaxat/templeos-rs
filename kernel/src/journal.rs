@@ -32,7 +32,7 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 };
 const FAULTS: [&str; 4] = ["data", "commit", "home", "io"];
 
-// An unknown `KERNEL_JOURNAL_FAULT` fails the build instead of injecting nothing.
+// An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.
 const _: () = if let Some(f) = FAULT {
     let mut i = 0;
     while i < FAULTS.len() && !crate::nvme::same(f, FAULTS[i]) {

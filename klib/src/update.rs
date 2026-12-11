@@ -371,6 +371,17 @@ pub fn state(copies: [&[u8; BLK]; 2]) -> State {
 /// The first block of slot A and of slot B.
 pub const SLOTS: [u64; 2] = [crate::install::SLOT_A, crate::install::SLOT_B];
 
+/// Whether a write of `n` bytes at block `lba` is whole blocks inside the `blks` blocks at
+/// `start`: the write fence of the selector (the boot-state partition) and of the kernel (that
+/// and the target slot), a second layer behind D16's checks (#340).
+pub fn within(lba: u64, n: usize, start: u64, blks: u64) -> bool {
+    n.is_multiple_of(BLK)
+        && lba >= start
+        && lba
+            .checked_add((n / BLK) as u64)
+            .is_some_and(|e| e <= start + blks)
+}
+
 /// Writes slot `s` at block `start` through a [`Stage`], as the staging call does: the
 /// manifest must parse and name the kernel and the image.
 pub fn write_slot<E>(
@@ -2110,5 +2121,19 @@ mod tests {
         let spent = Record { tries: 0, ..w };
         assert_eq!(Record::decode(&spent.encode()), Some(spent));
         assert!(super::confirm(&spent, 1, 6).is_some());
+    }
+
+    #[test]
+    fn write_fence() {
+        let s = crate::install::STATE_START;
+        assert!(within(s, BLK, s, STATE_BLKS));
+        assert!(within(s + 8, BLK, s, STATE_BLKS));
+        assert!(within(s, STATE_BLKS as usize * BLK, s, STATE_BLKS));
+        assert!(!within(s - 1, BLK, s, STATE_BLKS));
+        assert!(!within(s + STATE_BLKS - 1, 2 * BLK, s, STATE_BLKS));
+        assert!(!within(SLOTS[0], BLK, s, STATE_BLKS));
+        assert!(!within(s, BLK - 1, s, STATE_BLKS));
+        assert!(!within(s, BLK + 1, s, STATE_BLKS));
+        assert!(!within(u64::MAX, BLK, s, STATE_BLKS));
     }
 }

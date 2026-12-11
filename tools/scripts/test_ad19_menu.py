@@ -16,6 +16,8 @@ confirmed (B is the confirmed previous slot). That is base.img.
            runs B as a trial in the modern profile with one try left
   none     both slot headers zeroed: without a key the menu says no slot can be booted, `a` is refused, nothing
            is booted and the image keeps its SHA-256
+  unvouched the record's stamp of A changed to 1: a key opens the menu, `c` is refused (slot A is not confirmed and
+           vouched), nothing is booted and the image keeps its SHA-256 (#340)
   norecord both record copies zeroed: without a key the selector boots A and writes copy 0 (A active, sequence 1)
 The menu screen of `b` and the "no slot can be booted" screen are saved as menu.ppm and none.ppm.
 Exits 1 on the first failed oracle.
@@ -158,6 +160,15 @@ def main():
     test_install.need(log, 'select: menu: no slot can be booted', 'select: menu: slot A cannot be booted')
     if 'select: starting' in log or 'hand-over:' in log:
         raise SystemExit('none: a slot was started')
+    test_install.unchanged(DISK, before)
+
+    fresh('unvouched')
+    tool('write-record', DISK, str(record()[2]), 'stamp_a=1')
+    before = test_install.sha(DISK)
+    log = boot(OPENS + 'm' + KEYLINE + 'c', timeout=40)
+    test_install.need(log, 'select: menu: slot A is not confirmed and vouched')
+    if 'select: starting' in log or 'hand-over:' in log:
+        raise SystemExit('unvouched: a slot was started')
     test_install.unchanged(DISK, before)
 
     fresh('norecord')
