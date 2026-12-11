@@ -89,22 +89,23 @@ There is no physical-keyboard or long-held-key validation in this bundle.
 
 Running task-level Ctrl-Alt callbacks with IF=0 in the debugger is how the original
 works, so it is a supported behaviour and not a port limitation. `GetKey` polls the
-keyboard between `PUSHFD CLI` and `POPFD` in debug mode (`Kernel/SerialDev/Message.HC:159-166`).
+keyboard between `PUSHFD CLI` and `POPFD` in debug mode (`Kernel/SerialDev/Message.HC:159-167`).
 Its comment says the debugger avoids the interrupt-driven keyboard on purpose.
-`Fault3` also runs `Dbg2` between `PUSHFD CLI` and `POPFD` (`Kernel/KDbg.HC:567-592`),
+`Fault3` also runs `Dbg2` between `PUSHFD CLI` and `POPFD` (`Kernel/KDbg.HC:567-593`),
 so the debugger runs with IF=0 even when a HolyC `IntEntrySet` has made the
 entry a trap gate. `Fault2` sets single-user mode, and `_YIELD` returns at once
 in that mode (`Kernel/Sched.HC:157-161`). A callback therefore cannot wait for
 another task. The callbacks of the tree do not wait: F, M and Z change a setting.
-A, S and T call `Spawn`, and B and G call `PopUp` without a parent, which does
-not wait (`Kernel/Job.HC:381-384`). What these callbacks start runs after `G`
+A and S call `Spawn`, T calls `User` (`Kernel/KeyDev.HC:163-166`), which spawns
+a task, and B and G call `PopUp` without a parent, which does not wait
+(`Kernel/Job.HC:381-384`). What these callbacks start runs after `G`
 or `G2`. A callback that waits for another task would hang on 5.03 too.
 
 `tools/scripts/probes/DbgCtrlAlt.HC` checks this on both machines. It seeds
 Ctrl-Alt-L, `CANext;`, Ctrl-Alt-K, `CANext;` and `G2;` into private keyboard
 FIFOs, then calls `Dbg`. The L callback records its context, spawns a worker and
-yields 100 times. The K callback throws. On 2026-12-11 the original (WHPX,
-`tos_ref.py run`) printed the following:
+yields 100 times. The K callback throws. The original (WHPX, `tos_ref.py run`)
+and the port both print these 14 lines:
 
 ```
 ref dbgca.cb_calls=1
@@ -123,22 +124,13 @@ ref dbgca.if_restored=1
 ref dbgca.complete=1
 ```
 
-The port at origin/main `d82e351` did not match. It printed `caught=65626F72504143`
-(`'CAProbe'`), `cmds=0` and single-user mode still on, and then hung. Run
-`20261211-074151-14048-0` timed out with the CPU spinning in `task::sleep_until`.
-In that run `kbd::debugger_reset` drained the seeded bytes before `dbg2`'s command
-loop and its `job::tried`. The K callback's throw therefore left `Dbg` and skipped
-`Fault2`'s restores. In the original, these bytes are decoded only by the
-command line's poll, where `UserTaskCont` catches the throw. The reset now runs
-each `hndlr` under `job::tried`, reports a throw with `put_except` and goes on
-draining. `fault3` now runs with interrupts off, like the original. After this
-change, port run `20261211-074708-32192-0` printed the same 14 lines as the
-original. The probe tests seeded FIFO bytes. It does not test a callback that waits
-or a physical keyboard. With this change, under WHPX, `test_kernel.py` passed,
-including its debugger case with a breakpoint, a single step and the return.
-`test_kernel_ref.py` matched 54 facts and `test_kernel_diff.py` matched 47
-programs. `test_debugkey.py --irq` returned `first_d=0` on both machines, with
-`next_calls=1` and `returned=1`.
+In the original, the seeded bytes are decoded only by the command line's poll,
+where `UserTaskCont` catches the throw. In the port, `kbd::debugger_reset` may
+drain them before `dbg2`'s command loop, so it runs each `hndlr` under
+`job::tried`, reports a throw with `put_except` and goes on draining. A throw
+therefore cannot leave `Dbg` and skip `Fault2`'s restores. `fault3` runs with
+interrupts off, like the original. The probe tests seeded FIFO bytes. It does
+not test a callback that waits or a physical keyboard.
 
 ## Original input path
 
