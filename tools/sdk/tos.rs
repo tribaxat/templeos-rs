@@ -414,6 +414,28 @@ pub fn dns_resolve(name: &[u8]) -> Result<Vec<[u8; 4]>, i64> {
     if r < 0 { Err(r) } else { Ok(out[..r as usize].to_vec()) }
 }
 
+/// The process and resource calls (GUI26, #377); `klib/src/procs.rs`, included by `#[path]`,
+/// reads their records. `process_list` (43) writes the list header and as many records as
+/// `buf` holds, and returns how many; a confined process sees only itself.
+pub fn process_list(buf: &mut [u8]) -> i64 {
+    sc(43, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// `system_totals` (45): the totals record, 80 bytes in version 1; `E_RIGHTS` when confined.
+pub fn system_totals(buf: &mut [u8]) -> i64 {
+    sc(45, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// `process_end` (46): ends process `pid`; the supervisor, or a process it granted the right.
+pub fn process_end(pid: u64) -> i64 {
+    sc(46, pid, 0, 0, 0)
+}
+
+/// `process_grant` (47), the supervisor only: `right` 1 lets the process `h` names end others.
+pub fn process_grant(h: u64, right: u64) -> i64 {
+    sc(47, h, right, 0, 0)
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;

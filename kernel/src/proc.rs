@@ -1724,7 +1724,8 @@ fn system_totals(out: u64, cap: u64) -> Result<i64, i64> {
 fn process_end(pid: u64) -> Result<i64, i64> {
     let k = state();
     let me = cur(k);
-    let pid = u32::try_from(pid).map_err(|_| E_NOENT)?;
+    // No process has pid 0, so a pid past 32 bits is refused as one that does not exist.
+    let pid = u32::try_from(pid).unwrap_or(0);
     procs::may_end(me.pid, me.may_end, me.confine.is_some(), pid)?;
     let t = k
         .procs
