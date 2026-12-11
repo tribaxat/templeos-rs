@@ -1203,6 +1203,8 @@ impl Desk {
     /// A resize by the pointer (GUI8): `edges` of `slot`'s frame, pressed at `at` with the frame
     /// at `(x, y)` and the content `w` by `h`, follow the pointer. The opposite edges stay
     /// where they were, also when the size is clamped; the top edge stops at the screen's top.
+    /// shortcut: a shrink that would push the title bar off the screen's right or bottom is
+    /// held there by `move_to`, so the opposite edge moves; bound the shrink if that matters.
     fn drag_edges(
         &mut self,
         slot: usize,

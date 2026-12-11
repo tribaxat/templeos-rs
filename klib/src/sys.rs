@@ -353,6 +353,7 @@ mod tests {
             (43, 45, 46, 47)
         );
         assert_eq!((LOG_READ, APP_SOURCE), (48, 49));
+        assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (48, 1, 2));
     }
 
     #[test]
