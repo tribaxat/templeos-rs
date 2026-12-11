@@ -240,7 +240,7 @@ def judge(log, shot, size, scale, session, resized):
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse polled',
-                                              'nvme: 1 of 3 partitions mounted') if need not in log]
+                                              'nvme: 1 of 6 partitions mounted') if need not in log]
     pids = {}
     for name, tag in (('Term', 't'), ('Notes', 'n')):
         opened = re.search(rf'proc 1: launched {name}.*?^win \d+ open: proc (\d+)', log, re.M | re.S)

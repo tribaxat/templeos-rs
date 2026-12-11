@@ -7,7 +7,7 @@ uses -accel whpx (TOS_QEMU_ARGS_BASE overrides), one QEMU at a time, boots from 
 target/durable/disk.img as its NVMe disk. Test.HC reads C:/Dur.TXT, reports its first byte, size and
 how many bytes equal the first, then replaces it with SIZE bytes of the next version letter, 4 MiB,
 the file service's largest write (FILE_MAX, X1), so a cut shows a large write old or new:
-  1. the installer makes the disk (blank 256 MiB); the next boot finds a clear journal and writes A;
+  1. the installer makes the disk (blank 512 MiB); the next boot finds a clear journal and writes A;
   2. for each cut point, a fault kernel reads the last version (it survived the reboot) and writes the
      next one, and QEMU stops at that point of the commit. The host reads the journal header: clear
      after "data", committed after "commit" and "home". A normal boot then logs what it replayed and
@@ -99,7 +99,7 @@ if __name__ == '__main__':
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
-    subprocess.run([QEMU_IMG, 'create', '-f', 'raw', full, '256M'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([QEMU_IMG, 'create', '-f', 'raw', full, '512M'], check=True, stdout=subprocess.DEVNULL)
 
     log = boot(INSTALL)
     need(log, 'install: done', 'r=1')
@@ -108,7 +108,7 @@ if __name__ == '__main__':
               key=os.path.getmtime)
     efi, img = os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'), os.path.join(src, 'esp/TempleOS.IMG')
     log = boot(step('A'))
-    need(log, 'nvme: 1 of 3 partitions mounted', 'replayed 0 blocks', 'dur=none', 'wrote=A')
+    need(log, 'nvme: 1 of 6 partitions mounted', 'replayed 0 blocks', 'dur=none', 'wrote=A')
 
     last = 'A'
     for fault, new, kept in (('data', 'B', 'A'), ('commit', 'C', 'C'), ('home', 'D', 'D')):
@@ -123,7 +123,7 @@ if __name__ == '__main__':
             raise SystemExit(f'unexpected journal header after {fault}: {header[:40].hex()}')
         log = boot(step(kept))
         replayed = 'replayed 0 blocks' not in log
-        need(log, 'nvme: 1 of 3 partitions mounted', 'journal: partition', f'dur={kept} size={SIZE} same={SIZE}')
+        need(log, 'nvme: 1 of 6 partitions mounted', 'journal: partition', f'dur={kept} size={SIZE} same={SIZE}')
         if replayed != (fault != 'data'):
             raise SystemExit(f'replay after {fault}: {replayed}')
         print(f'ok   after the {fault} cut the drive holds {kept}, replayed={replayed}')
@@ -141,13 +141,13 @@ if __name__ == '__main__':
     # The same disk on AHCI: a cut at the commit point, then a boot that must replay it.
     shutil.copyfile(full, os.path.join(ROOT, AHCI))
     log = boot(step('E'), 'commit', ahci=True)
-    need(log, 'ahci: 1 of 3 partitions mounted', 'journal: partition', f'dur={last} size={SIZE} same={SIZE}',
+    need(log, 'ahci: 1 of 6 partitions mounted', 'journal: partition', f'dur={last} size={SIZE} same={SIZE}',
          'journal: fault commit stops the machine')
     if journal_header(AHCI)[:8] != b'TOSJRNL1':
         raise SystemExit('no committed header on the AHCI disk after the commit cut')
     print('ok   journal header after the AHCI commit cut: committed')
     log = boot(step('E'), ahci=True)
-    need(log, 'ahci: 1 of 3 partitions mounted', f'dur=E size={SIZE} same={SIZE}')
+    need(log, 'ahci: 1 of 6 partitions mounted', f'dur=E size={SIZE} same={SIZE}')
     if 'replayed 0 blocks' in log:
         raise SystemExit('the AHCI boot after the commit cut replayed nothing')
     print('ok   after the AHCI commit cut the drive holds E, replayed=True')

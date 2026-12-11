@@ -149,7 +149,7 @@ def judge(log, shot, size, boot):
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clipboard_guard', 'shell.take_fault')
              if f'test\t{t}\tpass' not in log]
-    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 3 partitions mounted'):
+    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 6 partitions mounted'):
         if need not in log:
             fails.append(f'missing {need!r}')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:

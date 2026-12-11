@@ -7,7 +7,7 @@ Usage: py -I tools/scripts/test_ad14_model.py
    garbage and slow modes on loopback ports, HTTPS with the test PKI) and builds the guest crate
    (cargo build -p tls --release --target x86_64-unknown-none) and the application
    tools/fixtures/ad14/model.rs, linked against libtls.rlib.
-2. Makes target/ad14model/disk.img (256 MiB) and installs onto it with a compatibility boot of a
+2. Makes target/ad14model/disk.img (512 MiB) and installs onto it with a compatibility boot of a
    KERNEL_NVME=qemu kernel, as test_ad7_services.py does; a second compatibility boot stores the
    fixture credential model_server.KEY as C:/Modern/Files/Model.KEY, the file service's top level,
    outside every project.
@@ -84,7 +84,7 @@ def install(base):
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
-    subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '256M'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '512M'], check=True, stdout=subprocess.DEVNULL)
     test = os.path.join(OUT, 'Test.HC')
     for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (PREP, ('key=1',))):
         with open(test, 'w', newline='\n') as f:
@@ -114,7 +114,7 @@ def judge(log, served):
         bad.append(f'counts differ at the start and the end: {counts}')
     if not any(t == 'model key err -9' for t in text) or not any(re.fullmatch(r'proc \d+ exit 1', l) for l in lines):
         bad.append('nokey: want "model key err -9" (E_NOENT) and exit 1')
-    for need in ('nvme: 1 of 3 partitions mounted', 'net: admitted QEMU 1af4:1041', 'net: lease addr=[10, 0, 2, 15]',
+    for need in ('nvme: 1 of 6 partitions mounted', 'net: admitted QEMU 1af4:1041', 'net: lease addr=[10, 0, 2, 15]',
                  'modern: every process has ended', 'net: stopped status=0', 'net: pass case=https'):
         if not any(need in l for l in lines):
             bad.append(f'missing: {need}')

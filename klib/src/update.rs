@@ -1,0 +1,784 @@
+//! AD19 recoverable updates (docs/AD19-Update.md, decision I85): the slot header, the
+//! boot-state record and the update manifest, with the slot digests through RustCrypto's
+//! `sha2` (D21). Pure: the caller reads and writes the blocks.
+//!
+//! A slot is one 128 MiB raw partition holding a kernel and its RAM disk image behind a
+//! header; the boot-state partition holds two copies of the record, and the valid copy with
+//! the higher sequence number wins.
+use crate::gpt::crc32;
+use crate::rbuild::{hex, unhex};
+use alloc::format;
+use alloc::vec::Vec;
+use sha2::{Digest, Sha256};
+
+pub const BLK: usize = 512;
+/// System slot partitions, A16E0605-937C-4B20-B068-321C9FDB4BBC, in on-disk byte order.
+pub const SLOT_TYPE: [u8; 16] = 0x0506_6ea1_7c93_204b_b068_321c_9fdb_4bbcu128.to_be_bytes();
+/// The boot-state partition, 796DED8A-B292-4525-B162-04BE53B61E77.
+pub const STATE_TYPE: [u8; 16] = 0x8aed_6d79_92b2_2545_b162_04be_53b6_1e77u128.to_be_bytes();
+
+/// A slot's blocks, and where each part starts inside it.
+pub const SLOT_BLKS: u64 = 128 << 11;
+pub const MANIFEST_AT: u64 = 8;
+pub const SIG_AT: u64 = 16;
+pub const KERNEL_AT: u64 = 2048;
+pub const IMAGE_AT: u64 = 32768;
+pub const MANIFEST_MAX: usize = 4096;
+pub const SIG_MAX: usize = 72;
+/// 15 MiB and 112 MiB.
+pub const KERNEL_MAX: u64 = (IMAGE_AT - KERNEL_AT) * BLK as u64;
+pub const IMAGE_MAX: u64 = (SLOT_BLKS - IMAGE_AT) * BLK as u64;
+/// The boot-state partition's blocks, and where the two record copies are.
+pub const STATE_BLKS: u64 = 2048;
+pub const COPY_AT: [u64; 2] = [0, 8];
+/// The system-call table version a candidate must be built for (`crate::sys::VERSION`).
+pub const ABI: u32 = crate::sys::VERSION;
+
+const SLOT_MAGIC: &[u8; 8] = b"TOSSLOT1";
+const RECORD_MAGIC: &[u8; 8] = b"TOSBOOT1";
+/// "None" in the record's trial and failed-slot fields.
+pub const NONE: u8 = 0xFF;
+
+pub fn sha256(b: &[u8]) -> [u8; 32] {
+    Sha256::digest(b).into()
+}
+
+fn put(b: &mut [u8], at: usize, v: &[u8]) {
+    b[at..at + v.len()].copy_from_slice(v);
+}
+
+fn u32at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn u64at(b: &[u8], at: usize) -> u64 {
+    let mut v = [0; 8];
+    v.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(v)
+}
+
+fn sha_at(b: &[u8], at: usize) -> [u8; 32] {
+    let mut v = [0; 32];
+    v.copy_from_slice(&b[at..at + 32]);
+    v
+}
+
+/// The CRC-32 of bytes 0 to 507, which both formats keep at 508.
+fn sealed(b: &[u8; BLK]) -> bool {
+    crc32(&[&b[..508]]) == u32at(b, 508)
+}
+
+fn seal(b: &mut [u8; BLK]) {
+    let c = crc32(&[&b[..508]]);
+    put(b, 508, &c.to_le_bytes());
+}
+
+/// A slot's header block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Header {
+    /// Random and never zero: a new one for every write of the slot.
+    pub stamp: u64,
+    pub manifest_len: u32,
+    pub sig_len: u32,
+    pub kernel_len: u64,
+    pub image_len: u64,
+    pub manifest_sha: [u8; 32],
+    pub kernel_sha: [u8; 32],
+    pub image_sha: [u8; 32],
+}
+
+impl Header {
+    pub fn encode(&self) -> [u8; BLK] {
+        let mut b = [0; BLK];
+        put(&mut b, 0, SLOT_MAGIC);
+        put(&mut b, 8, &1u32.to_le_bytes());
+        put(&mut b, 16, &self.stamp.to_le_bytes());
+        put(&mut b, 24, &self.manifest_len.to_le_bytes());
+        put(&mut b, 28, &self.sig_len.to_le_bytes());
+        put(&mut b, 32, &self.kernel_len.to_le_bytes());
+        put(&mut b, 40, &self.image_len.to_le_bytes());
+        put(&mut b, 48, &self.manifest_sha);
+        put(&mut b, 80, &self.kernel_sha);
+        put(&mut b, 112, &self.image_sha);
+        seal(&mut b);
+        b
+    }
+
+    /// The header if the block holds a well-formed one: magic, version, CRC, zero fields,
+    /// a stamp and every length within its region. The digests are checked by `verify`.
+    pub fn decode(b: &[u8; BLK]) -> Option<Header> {
+        let h = Header {
+            stamp: u64at(b, 16),
+            manifest_len: u32at(b, 24),
+            sig_len: u32at(b, 28),
+            kernel_len: u64at(b, 32),
+            image_len: u64at(b, 40),
+            manifest_sha: sha_at(b, 48),
+            kernel_sha: sha_at(b, 80),
+            image_sha: sha_at(b, 112),
+        };
+        let ok = &b[..8] == SLOT_MAGIC
+            && u32at(b, 8) == 1
+            && u32at(b, 12) == 0
+            && b[144..508].iter().all(|&x| x == 0)
+            && sealed(b)
+            && h.stamp != 0
+            && (1..=MANIFEST_MAX).contains(&(h.manifest_len as usize))
+            && h.sig_len as usize <= SIG_MAX
+            && (1..=KERNEL_MAX).contains(&h.kernel_len)
+            && (1..=IMAGE_MAX).contains(&h.image_len);
+        ok.then_some(h)
+    }
+}
+
+/// The contents of a slot to write: its parts and the header that describes them.
+pub struct Slot<'a> {
+    parts: [&'a [u8]; 4],
+    pub header: Header,
+}
+
+impl<'a> Slot<'a> {
+    /// `None` when a part does not fit its region or the manifest is empty.
+    pub fn new(
+        manifest: &'a [u8],
+        sig: &'a [u8],
+        kernel: &'a [u8],
+        image: &'a [u8],
+        stamp: u64,
+    ) -> Option<Slot<'a>> {
+        let header = Header {
+            stamp,
+            manifest_len: u32::try_from(manifest.len()).ok()?,
+            sig_len: u32::try_from(sig.len()).ok()?,
+            kernel_len: kernel.len() as u64,
+            image_len: image.len() as u64,
+            manifest_sha: sha256(manifest),
+            kernel_sha: sha256(kernel),
+            image_sha: sha256(image),
+        };
+        Header::decode(&header.encode())?;
+        Some(Slot {
+            parts: [manifest, sig, kernel, image],
+            header,
+        })
+    }
+
+    /// One past the last block that holds data; blocks from there on are not written.
+    pub fn used(&self) -> u64 {
+        IMAGE_AT + (self.parts[3].len() as u64).div_ceil(BLK as u64)
+    }
+
+    /// Block `i` (at least 1) of the slot's body into `out`, a whole block: the parts at
+    /// their offsets, zero elsewhere. Block 0, the header, is `header.encode()`.
+    pub fn block(&self, i: u64, out: &mut [u8]) {
+        out.fill(0);
+        for (k, at) in [MANIFEST_AT, SIG_AT, KERNEL_AT, IMAGE_AT]
+            .into_iter()
+            .enumerate()
+        {
+            let p = self.parts[k];
+            if let Some(o) = i
+                .checked_sub(at)
+                .and_then(|o| usize::try_from(o).ok()?.checked_mul(BLK))
+                && o < p.len()
+            {
+                let n = (p.len() - o).min(BLK);
+                out[..n].copy_from_slice(&p[o..o + n]);
+            }
+        }
+    }
+}
+
+/// Reads and checks a whole slot through `read(block, buf)`, whose blocks are counted from
+/// the slot's first: the header must decode and the three digests must match the bytes
+/// read. Returns the header. Nothing is cached.
+pub fn verify(mut read: impl FnMut(u64, &mut [u8]) -> bool) -> Result<Header, &'static str> {
+    let mut b = [0; BLK];
+    if !read(0, &mut b) {
+        return Err("the slot header cannot be read");
+    }
+    let h = Header::decode(&b).ok_or("the slot has no valid header")?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(128 * BLK).map_err(|_| "no memory")?;
+    buf.resize(128 * BLK, 0);
+    for (at, len, want, what) in [
+        (
+            MANIFEST_AT,
+            u64::from(h.manifest_len),
+            h.manifest_sha,
+            "manifest",
+        ),
+        (KERNEL_AT, h.kernel_len, h.kernel_sha, "kernel"),
+        (IMAGE_AT, h.image_len, h.image_sha, "image"),
+    ] {
+        let mut s = Sha256::new();
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(buf.len() as u64);
+            let blks = (n as usize).div_ceil(BLK);
+            if !read(at + done / BLK as u64, &mut buf[..blks * BLK]) {
+                return Err("the slot cannot be read");
+            }
+            s.update(&buf[..n as usize]);
+            done += n;
+        }
+        if <[u8; 32]>::from(s.finalize()) != want {
+            return Err(match what {
+                "manifest" => "the manifest digest differs",
+                "kernel" => "the kernel digest differs",
+                _ => "the image digest differs",
+            });
+        }
+    }
+    Ok(h)
+}
+
+/// The boot-state record. Slots are 0 for A and 1 for B; `NONE` marks no trial or no failed
+/// slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Record {
+    pub seq: u64,
+    pub active: u8,
+    pub trial: u8,
+    pub tries: u8,
+    /// Bit 0 for A, bit 1 for B.
+    pub confirmed: u8,
+    pub failed: u8,
+    /// 0 none, 1 the trial did not verify, 2 its tries were used up.
+    pub reason: u8,
+    pub stamps: [u64; 2],
+    pub failed_stamp: u64,
+}
+
+impl Record {
+    /// What the installer writes: slot A active and confirmed with its stamp, no trial.
+    pub fn installed(stamp_a: u64) -> Record {
+        Record {
+            seq: 1,
+            active: 0,
+            trial: NONE,
+            tries: 0,
+            confirmed: 1,
+            failed: NONE,
+            reason: 0,
+            stamps: [stamp_a, 0],
+            failed_stamp: 0,
+        }
+    }
+
+    pub fn encode(&self) -> [u8; BLK] {
+        let mut b = [0; BLK];
+        put(&mut b, 0, RECORD_MAGIC);
+        put(&mut b, 8, &self.seq.to_le_bytes());
+        put(
+            &mut b,
+            16,
+            &[
+                self.active,
+                self.trial,
+                self.tries,
+                self.confirmed,
+                self.failed,
+                self.reason,
+            ],
+        );
+        put(&mut b, 24, &self.stamps[0].to_le_bytes());
+        put(&mut b, 32, &self.stamps[1].to_le_bytes());
+        put(&mut b, 40, &self.failed_stamp.to_le_bytes());
+        seal(&mut b);
+        b
+    }
+
+    /// The record if the copy is valid: magic, CRC, zero padding, fields in range and the
+    /// rules of the format (the trial is never the active slot and has tries only while it
+    /// exists, the active slot is confirmed, a failed slot comes with its reason).
+    pub fn decode(b: &[u8; BLK]) -> Option<Record> {
+        let r = Record {
+            seq: u64at(b, 8),
+            active: b[16],
+            trial: b[17],
+            tries: b[18],
+            confirmed: b[19],
+            failed: b[20],
+            reason: b[21],
+            stamps: [u64at(b, 24), u64at(b, 32)],
+            failed_stamp: u64at(b, 40),
+        };
+        let slot_or_none = |s: u8| s <= 1 || s == NONE;
+        let ok = &b[..8] == RECORD_MAGIC
+            && sealed(b)
+            && b[22..24] == [0, 0]
+            && b[48..508].iter().all(|&x| x == 0)
+            && r.seq >= 1
+            && r.active <= 1
+            && slot_or_none(r.trial)
+            && r.trial != r.active
+            && r.tries <= 2
+            && (r.trial != NONE || r.tries == 0)
+            && r.confirmed <= 3
+            && r.confirmed & (1 << r.active) != 0
+            && slot_or_none(r.failed)
+            && r.reason <= 2
+            && (r.failed == NONE) == (r.reason == 0);
+        ok.then_some(r)
+    }
+}
+
+/// What the two copies say, and where the next record goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    /// The winning copy and its record: the valid copy with the higher sequence number, copy
+    /// 0 on a tie; `None` when neither copy is valid.
+    pub winner: Option<(usize, Record)>,
+    /// The copy the next record is written over: never the winner.
+    pub next_copy: usize,
+    pub next_seq: u64,
+}
+
+pub fn state(copies: [&[u8; BLK]; 2]) -> State {
+    let recs = copies.map(Record::decode);
+    let winner = match recs {
+        [Some(a), Some(b)] if b.seq > a.seq => Some((1, b)),
+        [Some(a), _] => Some((0, a)),
+        [None, Some(b)] => Some((1, b)),
+        [None, None] => None,
+    };
+    match winner {
+        Some((c, r)) => State {
+            winner,
+            next_copy: 1 - c,
+            next_seq: r.seq.saturating_add(1),
+        },
+        None => {
+            // Above every copy whose CRC holds, so an older torn copy never wins later.
+            let seq = copies
+                .iter()
+                .filter(|b| sealed(b))
+                .map(|b| u64at(*b, 8))
+                .max()
+                .unwrap_or(0);
+            State {
+                winner,
+                next_copy: 0,
+                next_seq: seq.saturating_add(1),
+            }
+        }
+    }
+}
+
+/// An update manifest: LF-terminated lines in a fixed order (docs/AD19-Update.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Manifest<'a> {
+    /// 1 to 64 printable bytes.
+    pub version: &'a [u8],
+    pub kernel_len: u64,
+    pub kernel_sha: [u8; 32],
+    pub image_len: u64,
+    pub image_sha: [u8; 32],
+    /// The source revision; zeros for the slot the installer writes.
+    pub source: [u8; 20],
+}
+
+impl Manifest<'_> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"templeos-update 1\nversion ");
+        v.extend_from_slice(self.version);
+        v.extend_from_slice(
+            format!(
+                "\nabi {ABI}\nkernel {} {}\nimage {} {}\nsource {}\n",
+                self.kernel_len,
+                hex(&self.kernel_sha),
+                self.image_len,
+                hex(&self.image_sha),
+                hex(&self.source)
+            )
+            .as_bytes(),
+        );
+        v
+    }
+}
+
+/// A decimal number without a sign or a leading zero.
+fn number(s: &[u8]) -> Option<u64> {
+    if s.is_empty() || s.len() > 20 || (s[0] == b'0' && s.len() > 1) {
+        return None;
+    }
+    s.iter().try_fold(0u64, |n, &c| {
+        c.is_ascii_digit()
+            .then(|| n.checked_mul(10)?.checked_add(u64::from(c - b'0')))?
+    })
+}
+
+fn digest<const N: usize>(s: &[u8]) -> Option<[u8; N]> {
+    if s.len() != 2 * N {
+        return None;
+    }
+    unhex(s)?.try_into().ok()
+}
+
+/// `<size> <sha256>` of a part whose size lies in `1..=max`.
+fn part(v: &[u8], max: u64) -> Result<(u64, [u8; 32]), &'static str> {
+    let (n, d) = v
+        .iter()
+        .position(|&c| c == b' ')
+        .map(|i| (&v[..i], &v[i + 1..]))
+        .ok_or("a part line is malformed")?;
+    let n = number(n).ok_or("a size is malformed")?;
+    if !(1..=max).contains(&n) {
+        return Err("a size is out of its region");
+    }
+    Ok((n, digest(d).ok_or("a digest is malformed")?))
+}
+
+/// Parses a manifest strictly: an unknown, missing, repeated or reordered line, a size out
+/// of its region, an upper-case or short digest, another `abi`, a missing final LF or a
+/// byte after the last line is refused.
+pub fn parse(m: &[u8]) -> Result<Manifest<'_>, &'static str> {
+    if m.len() > MANIFEST_MAX {
+        return Err("the manifest is over 4096 bytes");
+    }
+    let body = m
+        .strip_suffix(b"\n")
+        .ok_or("the manifest does not end in LF")?;
+    let lines: Vec<&[u8]> = body.split(|&c| c == b'\n').collect();
+    let keys: [&[u8]; 6] = [
+        b"templeos-update ",
+        b"version ",
+        b"abi ",
+        b"kernel ",
+        b"image ",
+        b"source ",
+    ];
+    if lines.len() != keys.len() {
+        return Err("the manifest has the wrong number of lines");
+    }
+    let mut v = [&[][..]; 6];
+    for (i, (l, k)) in lines.iter().zip(keys).enumerate() {
+        v[i] = l
+            .strip_prefix(k)
+            .ok_or("a line is unknown or out of order")?;
+    }
+    if v[0] != b"1" {
+        return Err("the manifest format is not 1");
+    }
+    if !(1..=64).contains(&v[1].len()) || !v[1].iter().all(|c| (0x20..0x7F).contains(c)) {
+        return Err("the version is malformed");
+    }
+    if number(v[2]) != Some(u64::from(ABI)) {
+        return Err("the manifest is for another call table");
+    }
+    let (kernel_len, kernel_sha) = part(v[3], KERNEL_MAX)?;
+    let (image_len, image_sha) = part(v[4], IMAGE_MAX)?;
+    Ok(Manifest {
+        version: v[1],
+        kernel_len,
+        kernel_sha,
+        image_len,
+        image_sha,
+        source: digest(v[5]).ok_or("the source revision is malformed")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
+    use alloc::vec;
+
+    /// The fixed slot of `klib/tests/ref/Update.txt`, written there by
+    /// `check_install.py fixture` with Python's hashlib and zlib.
+    fn fixed() -> (Vec<u8>, Vec<u8>) {
+        let kernel = (0..70_001u32).map(|i| (i * 7 + 3) as u8).collect();
+        let image = (0..1_000_000u32).map(|i| (i >> 5) as u8).collect();
+        (kernel, image)
+    }
+
+    fn reference(key: &str) -> String {
+        let t = include_str!("../tests/ref/Update.txt");
+        let l = t.lines().find(|l| l.starts_with(key)).expect("key");
+        String::from(&l[key.len() + 1..])
+    }
+
+    use crate::install::manifest as installed;
+
+    #[test]
+    fn fixed_slot_matches_python() {
+        let (kernel, image) = fixed();
+        assert_eq!(hex(&sha256(&kernel)), reference("kernel_sha256"));
+        assert_eq!(hex(&sha256(&image)), reference("image_sha256"));
+        let m = installed(&kernel, &image);
+        assert_eq!(
+            String::from_utf8(m.clone()).unwrap(),
+            reference("manifest").replace("\\n", "\n")
+        );
+        let s = Slot::new(&m, &[], &kernel, &image, 0x0123_4567_89AB_CDEF).unwrap();
+        assert_eq!(hex(&s.header.encode()), reference("header"));
+        let r = Record::installed(0x0123_4567_89AB_CDEF);
+        assert_eq!(hex(&r.encode()), reference("record"));
+    }
+
+    #[test]
+    fn slot_round_trip_and_verify() {
+        let (kernel, image) = fixed();
+        let m = installed(&kernel, &image);
+        let s = Slot::new(&m, &[1; 70], &kernel, &image, 9).unwrap();
+        let mut disk: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+        disk.insert(0, s.header.encode().to_vec());
+        for i in 1..s.used() {
+            let mut b = vec![0; BLK];
+            s.block(i, &mut b);
+            disk.insert(i, b);
+        }
+        let read = |d: &BTreeMap<u64, Vec<u8>>, lba: u64, buf: &mut [u8]| {
+            for (k, c) in buf.chunks_mut(BLK).enumerate() {
+                match d.get(&(lba + k as u64)) {
+                    Some(b) => c.copy_from_slice(b),
+                    None => c.fill(0),
+                }
+            }
+            lba + (buf.len() / BLK) as u64 <= SLOT_BLKS
+        };
+        assert_eq!(verify(|l, b| read(&disk, l, b)), Ok(s.header));
+        assert_eq!(Header::decode(&s.header.encode()), Some(s.header));
+        assert_eq!(disk[&SIG_AT][..71], [[1; 70].as_slice(), &[0]].concat());
+        // One flipped byte in each part, and a zero header.
+        for (at, err) in [
+            (MANIFEST_AT, "the manifest digest differs"),
+            (KERNEL_AT + 136, "the kernel digest differs"),
+            (s.used() - 1, "the image digest differs"),
+        ] {
+            let mut d = disk.clone();
+            d.get_mut(&at).unwrap()[0] ^= 1;
+            assert_eq!(verify(|l, b| read(&d, l, b)), Err(err));
+        }
+        let mut d = disk.clone();
+        d.insert(0, vec![0; BLK]);
+        assert_eq!(
+            verify(|l, b| read(&d, l, b)),
+            Err("the slot has no valid header")
+        );
+        assert_eq!(verify(|_, _| false), Err("the slot header cannot be read"));
+    }
+
+    #[test]
+    fn header_refusals() {
+        let (kernel, image) = fixed();
+        let m = installed(&kernel, &image);
+        let good = Slot::new(&m, &[], &kernel, &image, 5).unwrap().header;
+        let bad = |f: &dyn Fn(&mut Header)| {
+            let mut h = good;
+            f(&mut h);
+            Header::decode(&h.encode())
+        };
+        assert_eq!(bad(&|_| ()), Some(good));
+        assert_eq!(bad(&|h| h.stamp = 0), None);
+        assert_eq!(bad(&|h| h.manifest_len = 0), None);
+        assert_eq!(bad(&|h| h.manifest_len = 4097), None);
+        assert_eq!(bad(&|h| h.sig_len = 73), None);
+        assert_eq!(bad(&|h| h.kernel_len = 0), None);
+        assert_eq!(bad(&|h| h.kernel_len = KERNEL_MAX + 1), None);
+        assert_eq!(bad(&|h| h.image_len = IMAGE_MAX + 1), None);
+        assert!(bad(&|h| h.image_len = IMAGE_MAX).is_some());
+        let enc = good.encode();
+        // The magic, the version, a zero field and the padding, each with its CRC
+        // recomputed, and the CRC itself.
+        for at in [0, 8, 12, 200, 507] {
+            let mut b = enc;
+            b[at] = b[at].wrapping_add(1);
+            seal(&mut b);
+            assert_eq!(Header::decode(&b), None, "byte {at}");
+        }
+        let mut b = enc;
+        b[508] ^= 1;
+        assert_eq!(Header::decode(&b), None);
+        assert!(Slot::new(&m, &[], &[], &image, 5).is_none());
+        assert!(Slot::new(&[], &[], &kernel, &image, 5).is_none());
+        assert!(Slot::new(&m, &[0; 73], &kernel, &image, 5).is_none());
+    }
+
+    #[test]
+    fn record_round_trip_and_rules() {
+        let r = Record::installed(77);
+        assert_eq!(Record::decode(&r.encode()), Some(r));
+        let trial = Record {
+            seq: 4,
+            trial: 1,
+            tries: 2,
+            stamps: [77, 88],
+            ..r
+        };
+        assert_eq!(Record::decode(&trial.encode()), Some(trial));
+        let failed = Record {
+            failed: 1,
+            reason: 2,
+            failed_stamp: 88,
+            ..r
+        };
+        assert_eq!(Record::decode(&failed.encode()), Some(failed));
+        for bad in [
+            Record { seq: 0, ..r },
+            Record { active: 2, ..r },
+            Record { trial: 0, ..r },
+            Record { trial: 2, ..r },
+            Record { tries: 1, ..r },
+            Record { tries: 3, ..trial },
+            Record { confirmed: 2, ..r },
+            Record {
+                confirmed: 4 | 1,
+                ..r
+            },
+            Record { failed: 1, ..r },
+            Record { reason: 1, ..r },
+            Record {
+                failed: 2,
+                reason: 1,
+                ..r
+            },
+            Record {
+                failed: 1,
+                reason: 3,
+                ..r
+            },
+        ] {
+            assert_eq!(Record::decode(&bad.encode()), None, "{bad:?}");
+        }
+        // The magic and the padding with the CRC recomputed, and the CRC itself.
+        for at in [0, 22, 48, 507] {
+            let mut b = r.encode();
+            b[at] ^= 1;
+            seal(&mut b);
+            assert_eq!(Record::decode(&b), None, "byte {at}");
+        }
+        let mut b = r.encode();
+        b[508] ^= 1;
+        assert_eq!(Record::decode(&b), None);
+    }
+
+    #[test]
+    fn winner_and_next_write() {
+        let zero = [0u8; BLK];
+        let r = |seq| {
+            Record {
+                seq,
+                ..Record::installed(5)
+            }
+            .encode()
+        };
+        let st = |a: &[u8; BLK], b: &[u8; BLK]| {
+            let s = state([a, b]);
+            (s.winner.map(|(c, r)| (c, r.seq)), s.next_copy, s.next_seq)
+        };
+        assert_eq!(st(&r(1), &zero), (Some((0, 1)), 1, 2));
+        assert_eq!(st(&r(1), &r(2)), (Some((1, 2)), 0, 3));
+        assert_eq!(st(&r(3), &r(2)), (Some((0, 3)), 1, 4));
+        assert_eq!(st(&r(2), &r(2)), (Some((0, 2)), 1, 3));
+        assert_eq!(st(&zero, &r(6)), (Some((1, 6)), 0, 7));
+        assert_eq!(st(&zero, &zero), (None, 0, 1));
+        // A torn copy loses whatever its number; with no valid copy the next number is above
+        // every copy whose CRC holds, here one that breaks a rule.
+        let mut torn = r(9);
+        torn[100] = 1;
+        assert_eq!(st(&r(1), &torn), (Some((0, 1)), 1, 2));
+        let broken = Record {
+            seq: 7,
+            trial: 0,
+            ..Record::installed(5)
+        }
+        .encode();
+        assert_eq!(st(&broken, &torn), (None, 0, 8));
+        assert_eq!(st(&r(u64::MAX), &zero).2, u64::MAX);
+    }
+
+    #[test]
+    fn manifest_parse() {
+        let (kernel, image) = fixed();
+        let m = installed(&kernel, &image);
+        let p = parse(&m).unwrap();
+        assert_eq!(p.version, b"installed");
+        assert_eq!((p.kernel_len, p.image_len), (70_001, 1_000_000));
+        assert_eq!(p.kernel_sha, sha256(&kernel));
+        assert_eq!(p.encode(), m);
+        let text = String::from_utf8(m).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let with = |i: usize, l: &str| {
+            let mut v = lines.clone();
+            v[i] = l;
+            v.join("\n") + "\n"
+        };
+        let ksha = hex(&sha256(&kernel));
+        let refused = [
+            (with(0, "templeos-update 2"), "the manifest format is not 1"),
+            (with(1, "version "), "the version is malformed"),
+            (
+                with(1, &format!("version {}", "x".repeat(65))),
+                "the version is malformed",
+            ),
+            (with(1, "version a\tb"), "the version is malformed"),
+            (with(2, "abi 2"), "the manifest is for another call table"),
+            (with(2, "abi 01"), "the manifest is for another call table"),
+            (
+                with(3, &format!("kernel 0 {ksha}")),
+                "a size is out of its region",
+            ),
+            (
+                with(3, &format!("kernel {} {ksha}", KERNEL_MAX + 1)),
+                "a size is out of its region",
+            ),
+            (
+                with(4, &format!("image {} {ksha}", IMAGE_MAX + 1)),
+                "a size is out of its region",
+            ),
+            (
+                with(3, &format!("kernel 070001 {ksha}")),
+                "a size is malformed",
+            ),
+            (
+                with(3, &format!("kernel 70001 {}", ksha.to_uppercase())),
+                "a digest is malformed",
+            ),
+            (
+                with(3, &format!("kernel 70001 {}", &ksha[..63])),
+                "a digest is malformed",
+            ),
+            (with(3, "kernel 70001"), "a part line is malformed"),
+            (
+                with(5, &format!("source {}", "A".repeat(40))),
+                "the source revision is malformed",
+            ),
+            (
+                with(5, &format!("source {}", "0".repeat(39))),
+                "the source revision is malformed",
+            ),
+            (with(5, "build 1"), "a line is unknown or out of order"),
+            (with(1, "abi 1"), "a line is unknown or out of order"),
+            (
+                with(4, &format!("kernel 70001 {ksha}")),
+                "a line is unknown or out of order",
+            ),
+            (lines.join("\n"), "the manifest does not end in LF"),
+            (
+                lines.join("\n") + "\n\n",
+                "the manifest has the wrong number of lines",
+            ),
+            (
+                lines.join("\n") + "\nx\n",
+                "the manifest has the wrong number of lines",
+            ),
+            (
+                lines[..5].join("\n") + "\n",
+                "the manifest has the wrong number of lines",
+            ),
+            (lines.join("\r\n") + "\n", "the manifest format is not 1"),
+            ("x".repeat(4097), "the manifest is over 4096 bytes"),
+        ];
+        for (m, why) in refused {
+            assert_eq!(parse(m.as_bytes()).err(), Some(why), "{m:?}");
+        }
+        // A repeated line is one too many, or one in the wrong place.
+        let rep = lines[..5].join("\n") + "\n" + lines[4] + "\n";
+        assert!(parse(rep.as_bytes()).is_err());
+        assert!(parse(&with(4, &format!("image {IMAGE_MAX} {ksha}")).into_bytes()).is_ok());
+    }
+}

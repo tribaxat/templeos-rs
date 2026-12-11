@@ -78,6 +78,10 @@ pub enum Fs {
     RedSea,
     /// The AD8 journal of the device's RedSea drive (`journal::TYPE`). It is not mounted.
     Journal,
+    /// An AD19 system slot (`update::SLOT_TYPE`). It is not mounted.
+    Slot,
+    /// The AD19 boot-state partition (`update::STATE_TYPE`). It is not mounted.
+    BootState,
     /// Anything else, a damaged RedSea boot block included. It is not mounted.
     Unknown,
 }
@@ -136,6 +140,10 @@ pub fn drives(
             size,
             fs: if p.type_guid == crate::journal::TYPE {
                 Fs::Journal
+            } else if p.type_guid == crate::update::SLOT_TYPE {
+                Fs::Slot
+            } else if p.type_guid == crate::update::STATE_TYPE {
+                Fs::BootState
             } else if redsea(&b, offset, size) {
                 Fs::RedSea
             } else {

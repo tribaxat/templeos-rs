@@ -5,15 +5,19 @@ Usage: py -I tools/scripts/test_install.py
 Every kernel is built with KERNEL_NVME=qemu and KERNEL_USB=qemu (the development admission routes),
 every boot uses -accel whpx (TOS_QEMU_ARGS_BASE overrides), one QEMU at a time, and every disk is a
 file under target/install/:
-  1. interrupted: a KERNEL_INSTALL_FAULT=stop kernel installs onto a blank 256 MiB disk and stops
+  1. interrupted: a KERNEL_INSTALL_FAULT=stop kernel installs onto a blank 512 MiB disk and stops
      before the protective MBR; the host sees a disk without the MBR signature (blank to the kernel);
   2. recovered: the normal kernel boots from its ESP with that disk, finds it blank and installs;
-     check_install.py verifies GPT, FAT32 ESP files and the RedSea data partition independently;
-     the image is copied to last-good.img;
+     check_install.py verifies the AD19 layout (GPT, FAT32 ESP files, slot A, slot B without a header,
+     the boot-state record and the RedSea data partition) independently; the image is copied to
+     last-good.img;
   3. refused: a second install onto the installed disk (drive C mounted), an install onto a blank
-     128 MiB disk (too small), an install onto a 256 MiB disk whose LBA 0 holds other data without
-     the MBR signature and an install onto a blank 256 MiB disk whose EFI/TOS/PROFILE.TXT names no
+     256 MiB disk (too small), an install onto a 512 MiB disk whose LBA 0 holds other data without
+     the MBR signature and an install onto a blank 512 MiB disk whose EFI/TOS/PROFILE.TXT names no
      known profile (#334) all return FALSE and leave the image's SHA-256 unchanged;
+  3a. reused disk (#307): a copy of the installed disk gets a slot B that verifies and a record copy 1
+     with a higher sequence number (check_install.py's writers), then a zero LBA 0; the install treats
+     it as blank, and afterwards B does not verify, copy 1 is zero and copy 0 wins (check passes);
   4. installed boots: twice, a q35 machine without i8042 and without the run's ESP boots from the
      NVMe image alone; keys reach it through the USB keyboard; the first boot writes C:/P7Persist.TXT
      (gen1), the second reads gen1 back and writes gen2; the host then reads gen2 from the data
@@ -22,7 +26,7 @@ file under target/install/:
      not a hash taken from the booted machine;
   5. installed modern desktop (#330): a compatibility boot whose boot volume has the desktop's fonts in
      Fonts/ and EFI/TOS/PROFILE.TXT "modern", with test_ad11_windows' RAM disk image, installs onto a
-     blank 256 MiB disk; check_install.py finds \\PROFILE.TXT and both fonts byte-identical to the
+     blank 512 MiB disk; check_install.py finds \\PROFILE.TXT and both fonts byte-identical to the
      source's; the installed image alone then boots in the modern profile (-cpu host) and logs both
      fonts loaded; the screen is saved to target/install/modern.ppm;
   6. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
@@ -48,6 +52,7 @@ SMALL = 'target/install/small.img'
 MODERN = 'target/install/modern.img'
 SHOT = os.path.join(DIR, 'modern.ppm')
 GOOD = 'target/install/last-good.img'
+REUSED = 'target/install/reused.img'
 QEMU_IMG = os.path.join(run_kernel.QEMU_DIR, 'qemu-img')
 CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
 INSTALL = '"r=%d\\n",NVMeInstall();\n'
@@ -134,7 +139,7 @@ def persist(write, read_first=None):
              'RawPrint(500,"persist=%s\\n",FileRead("C:/P7Persist.TXT"));\n\x01Reboot;\n')
     log = installed_boot(DISK, keys)
     need(log, 'keyboard: no PS/2 controller', 'usb: hid Keyboard', 'nvme: admitted by the QEMU development route',
-         'nvme: 1 of 3 partitions mounted', 'RAM disk mounted', f'persist={write}')
+         'nvme: 1 of 6 partitions mounted', 'RAM disk mounted', f'persist={write}')
     if read_first:
         need(log, f'persist={read_first}')
         if log.index(f'persist={read_first}') > log.index(f'persist={write}'):
@@ -142,11 +147,35 @@ def persist(write, read_first=None):
     return no_esp()['build']['kernel_sha256']
 
 
+def reused(efi, img):
+    """A disk with an old slot B that verifies and a newer record copy 1, but a zero LBA 0 (#307)."""
+    shutil.copyfile(os.path.join(ROOT, GOOD), os.path.join(ROOT, REUSED))
+    subprocess.run(CHECK + ['write-slot', REUSED, 'b', efi, img], check=True)
+    subprocess.run(CHECK + ['write-record', REUSED, '1', 'seq=5', 'active=1', 'confirmed=3', 'stamp_b=slot'],
+                   check=True)
+    out = subprocess.run(CHECK + ['slots', REUSED], check=True, capture_output=True, text=True).stdout
+    out += subprocess.run(CHECK + ['record', REUSED], check=True, capture_output=True, text=True).stdout
+    for line in ('slot B: verifies', 'winner: copy 1'):
+        if line not in out:
+            raise SystemExit(f'the reused disk was not set up: {out}')
+    with open(os.path.join(ROOT, REUSED), 'r+b') as f:
+        f.write(bytes(512))
+    log = source_boot(REUSED)
+    need(log, 'nvme: blank disk kept for the installer', 'install: done', 'r=1')
+    subprocess.run(CHECK + ['check', REUSED, efi, img], check=True)
+    out = subprocess.run(CHECK + ['slots', REUSED], check=True, capture_output=True, text=True).stdout
+    out += subprocess.run(CHECK + ['record', REUSED], check=True, capture_output=True, text=True).stdout
+    for line in ('slot A: verifies', 'slot B: no valid header', 'copy 1: zero', 'winner: copy 0'):
+        if line not in out:
+            raise SystemExit(f'missing after the reinstall: {line!r} in {out}')
+    print('ok   reused disk: the old slot B and record copy 1 are gone, copy 0 wins')
+
+
 def modern_desktop():
     """Installs with the fonts and the profile "modern", then boots the installed image alone."""
     ad11.build()
     image = ad11.image()
-    blank(MODERN, '256M')
+    blank(MODERN, '512M')
     sizes = [os.path.getsize(os.path.join(ROOT, 'tools/fonts', n)) for n in ('Sans.TTF', 'Mono.TTF')]
     log = source_boot(MODERN, image=image, boot_profile=b'compatibility\n', install_profile=b'modern\n')
     need(log, 'boot profile: compatibility (Profile.TXT)',
@@ -173,7 +202,7 @@ def modern_desktop():
 
 if __name__ == '__main__':
     os.makedirs(DIR, exist_ok=True)
-    blank(DISK, '256M')
+    blank(DISK, '512M')
 
     env(fault='stop')
     log = source_boot(DISK)
@@ -200,26 +229,27 @@ if __name__ == '__main__':
     efi_sha = hashlib.sha256(open(efi, 'rb').read()).hexdigest()
 
     log = source_boot(DISK)
-    need(log, 'nvme: 1 of 3 partitions mounted', 'install: refused or failed: no blank NVMe disk', 'r=0')
+    need(log, 'nvme: 1 of 6 partitions mounted', 'install: refused or failed: no blank NVMe disk', 'r=0')
     unchanged(DISK, installed)
-    blank(SMALL, '128M')
+    blank(SMALL, '256M')
     before = sha(SMALL)
     log = source_boot(SMALL)
     need(log, 'install: refused or failed: the disk is too small', 'r=0')
     unchanged(SMALL, before)
-    blank(SMALL, '256M')
+    blank(SMALL, '512M')
     with open(os.path.join(ROOT, SMALL), 'r+b') as f:
         f.write(b'not a disk label: data in LBA 0'.ljust(510, b'Z') + bytes(2))
     before = sha(SMALL)
     log = source_boot(SMALL)
     need(log, 'nvme: blank disk kept for the installer', 'install: refused or failed: LBA 0 is not all zero', 'r=0')
     unchanged(SMALL, before)
-    blank(SMALL, '256M')
+    blank(SMALL, '512M')
     before = sha(SMALL)
     log = source_boot(SMALL, install_profile=b'Modern?\n')
     need(log, 'nvme: blank disk kept for the installer',
          'install: refused or failed: EFI/TOS/PROFILE.TXT names no known profile', 'r=0')
     unchanged(SMALL, before)
+    reused(efi, img)
 
     k1 = persist('gen1')
     k2 = persist('gen2', read_first='gen1')
@@ -238,7 +268,7 @@ if __name__ == '__main__':
     modern_desktop()
 
     env(nvme=None)
-    blank(SMALL, '256M')
+    blank(SMALL, '512M')
     before = sha(SMALL)
     log = source_boot(SMALL)
     need(log, 'nvme: refused, firmware quiescence unproven', 'install: refused or failed: no blank NVMe disk', 'r=0')

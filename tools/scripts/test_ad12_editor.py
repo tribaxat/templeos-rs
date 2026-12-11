@@ -131,7 +131,7 @@ def judge(log, shot, size):
     if 'refused: CPU lacks' in log:
         return [], next((ln for ln in log.splitlines() if ln.startswith('modern CPU:')), 'CPU check refused')
     fails = [] if 'test\tedit.setup\tpass' in log else ['test edit.setup did not pass']
-    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 3 partitions mounted'):
+    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 6 partitions mounted'):
         if need not in log:
             fails.append(f'missing {need!r}')
     pids = {}

@@ -157,7 +157,7 @@ def install(base, cfg, key=model_server.KEY):
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
-    subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '256M'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '512M'], check=True, stdout=subprocess.DEVNULL)
     key += '\n'
     prep = (f'"key=%d\\n",FileWrite("C:/Modern/Files/Model.KEY","{key.strip()}\\n",{len(key)})>0;\n'
             f'"cfg=%d\\n",FileWrite("C:/Modern/Files/Agent.CFG","{cfg.replace(chr(10), chr(92) + "n")}",'

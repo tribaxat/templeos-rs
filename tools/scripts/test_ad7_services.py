@@ -4,7 +4,7 @@ which one crashes, in a modern-profile boot of the debug kernel under QEMU, with
 
 Usage: py -I tools/scripts/test_ad7_services.py
 
-1. Makes target/ad7svc/disk.img (256 MiB) and installs onto it with a compatibility boot of a
+1. Makes target/ad7svc/disk.img (512 MiB) and installs onto it with a compatibility boot of a
    KERNEL_NVME=qemu kernel (NVMeInstall, docs/P7-Install.md): GPT, ESP, drive C and its journal.
    A second compatibility boot writes Modern/Files/Big.TXT (70,000 bytes), which the worker must be
    refused, and Zip.TXT, marked compressed under a name without .Z, which it must read as stored (#235).
@@ -129,7 +129,7 @@ def install(base):
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
-    subprocess.run([QEMU_IMG, 'create', '-f', 'raw', full, '256M'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([QEMU_IMG, 'create', '-f', 'raw', full, '512M'], check=True, stdout=subprocess.DEVNULL)
     test = os.path.join(OUT, 'Test.HC')
     with open(test, 'w', newline='\n') as f:
         f.write('"r=%d\\n",NVMeInstall();\n')
@@ -155,7 +155,7 @@ def judge(log):
     if 'refused: CPU lacks' in log:
         return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused')
     fails = []
-    for need in ('nvme: 1 of 3 partitions mounted', 'replayed 0 blocks', 'modern: every process has ended'):
+    for need in ('nvme: 1 of 6 partitions mounted', 'replayed 0 blocks', 'modern: every process has ended'):
         if not any(need in l for l in lines):
             fails.append(f'missing: {need}')
     events = [l.split('\t')[2:] for l in lines if l.startswith('@TOS-EVENT\t1\t')]
@@ -196,7 +196,7 @@ def judge_broken(log, mode):
     lines = log.splitlines()
     need = ['modern: every process has ended', '@TOS-EVENT\t1\ttest\tservices.broken\tpass']
     if mode == 'fault':
-        need += ['nvme: 1 of 3 partitions mounted', 'journal: fault io fails a write',
+        need += ['nvme: 1 of 6 partitions mounted', 'journal: fault io fails a write',
                  'drive read-only for this boot']
     else:
         need += ['proc 1: worker 00']

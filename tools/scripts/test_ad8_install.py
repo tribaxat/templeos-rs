@@ -4,7 +4,7 @@ journal cuts.
 
 Usage: py -I tools/scripts/test_ad8_install.py
 
-1. Makes target/ad8inst/disk.img (256 MiB) and installs onto it with a compatibility boot of a
+1. Makes target/ad8inst/disk.img (512 MiB) and installs onto it with a compatibility boot of a
    KERNEL_NVME=qemu kernel (NVMeInstall, docs/P7-Install.md): GPT, ESP, drive C and its journal.
 2. Builds tools/fixtures/ad8/sup.rs (the supervisor) and hello.rs (the application to install)
    with rustc for x86_64-unknown-none as static PIE ELF images (D15), on the SDK tools/sdk/tos.rs.
@@ -158,7 +158,7 @@ def judge(log, tests, fault):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'journal: partition')
+    fails = [f'missing: {need}' for need in ('nvme: 1 of 6 partitions mounted', 'journal: partition')
              if not any(need in l for l in lines)]
     events = [l.split('\t')[2:] for l in lines if l.startswith('@TOS-EVENT\t1\t')]
     verdicts = {}

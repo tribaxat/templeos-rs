@@ -526,6 +526,7 @@ name = "klib"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "sha2",
  "tiny-skia",
 ]
 

@@ -300,10 +300,18 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # an install stopped before the MBR (KERNEL_INSTALL_FAULT=stop), its recovery, refusals with unchanged hashes, and two boots
 # of the installed image alone (run_kernel.run(esp=False)) with USB input, writing C:/P7Persist.TXT gen1 then gen2,
 # then an install with the desktop's fonts and EFI/TOS/PROFILE.TXT "modern" (run_kernel.run(install_profile=...))
-# whose installed image boots the modern profile with both fonts loaded; its screen goes to target/install/modern.ppm.
-# check_install.py reads an installed image independently (GPT, FAT32 ESP files, RedSea data) or reports blank/installed.
+# whose installed image boots the modern profile with both fonts loaded; its screen goes to target/install/modern.ppm;
+# and a reinstall over a disk with a zero LBA 0 but an old slot B and a newer record copy 1 (AD19). Disks are 512 MiB.
+# check_install.py reads an installed image independently (GPT, FAT32 ESP files, AD19 slots and boot-state record,
+# RedSea data) or reports blank/installed; slots and record print the AD19 state; write-slot, flip and write-record
+# make slot and record states on an image under target/ (docs/AD19-Update.md). test_check_install.py tests its
+# readers and writers against fixed bytes, the same as klib/tests/ref/Update.txt (--write regenerates that file), no VM.
 py -I tools/scripts/test_install.py
 py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir] | state <img>
+py -I tools/scripts/check_install.py slots <img> | record <img>
+py -I tools/scripts/check_install.py write-slot <img> <a|b> <kernel> <image> [manifest signature] | write-slot <img> <a|b> zero
+py -I tools/scripts/check_install.py flip <img> <a|b> <offset> | write-record <img> <0|1> zero | write-record <img> <0|1> [torn=N] [field=value ...]
+py -I tools/scripts/test_check_install.py [--write]
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
 # install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
 # check the journal header on the host and what the next boot replays and reads, then check_install.py reads the image;

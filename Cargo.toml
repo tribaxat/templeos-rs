@@ -19,3 +19,7 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.ttf-parser]
 opt-level = 2
+
+# AD19 slot digests (D21): the installer hashes the kernel and drive B, tens of MiB.
+[profile.dev.package.sha2]
+opt-level = 2
