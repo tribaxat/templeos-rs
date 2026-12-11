@@ -445,6 +445,7 @@ pub fn dhcp_parse(p: &[u8], xid: u32, mac: Mac) -> Result<Lease, Error> {
 pub const DNS_PORT: u16 = 53;
 /// At most this many A records are returned from one response.
 pub const DNS_MAX_ADDRS: usize = 8;
+const _: () = assert!(DNS_MAX_ADDRS == crate::sys::DNS_MAX);
 const DNS_MAX_JUMPS: usize = 16;
 const DNS_MAX_WIRE: usize = 255;
 
