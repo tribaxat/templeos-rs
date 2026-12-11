@@ -237,7 +237,7 @@ impl Prs<'_> {
             }
             if prec == 0x3C {
                 // The last term is now an address: `x+y=2` stores 8 bytes at x+&y
-                // (reference machine, 2026-12-10, #281).
+                // (reference machine, 2026-12-10, #281, #294; see `addr_last`).
                 let l = vals.pop().unwrap_or(Expr::Int(0));
                 let i64t = self.syms.internal(sym::RT_I64);
                 vals.push(match l {
@@ -567,23 +567,51 @@ impl Prs<'_> {
         })
     }
 
-    /// `e` with its last term's address in place of its value. The address of a pointer
-    /// keeps its class, so the left operand is scaled by 8: `x+p=v` stores at `&p+8*x`
-    /// for `U8 *p` too; any other address is an integer (reference machine, 2026-12-10).
+    /// `e` with its last term's address in place of its value. After `+` and a single
+    /// term, the address of a variable, member, cast or `*p` keeps its class, so the left
+    /// operand is scaled by the size of y: `x+y=v` stores at `&y+8*x` for an I64, F64 or
+    /// pointer y, `&y+4*x` for an I32 and `&y+x` for a U8. Any other address is an
+    /// integer (reference machine, 2026-12-10, #294).
     fn addr_last(&self, e: Expr, i64t: Ty) -> Expr {
         match e {
-            Expr::Bin(op, a, b) => Expr::Bin(op, a, Box::new(self.addr_last(*b, i64t))),
-            Expr::Chain(op, a, b) => Expr::Chain(op, a, Box::new(self.addr_last(*b, i64t))),
-            e => {
-                let e = no_inc(e);
-                let ptr = self.term_ty(&e).is_some_and(|(t, d)| d == 0 && t.stars > 0);
-                let a = Expr::Unary(u16::from(b'&'), Box::new(e));
-                if ptr {
-                    a
+            Expr::Bin(op, a, b) => {
+                let b = if op == u16::from(b'+') && self.keeps_class(&a, &b) {
+                    Expr::Unary(u16::from(b'&'), Box::new(no_inc(*b)))
                 } else {
-                    Expr::Cast(Box::new(a), i64t)
-                }
+                    self.addr_last(*b, i64t)
+                };
+                Expr::Bin(op, a, Box::new(b))
             }
+            Expr::Chain(op, a, b) => Expr::Chain(op, a, Box::new(self.addr_last(*b, i64t))),
+            e => Expr::Cast(
+                Box::new(Expr::Unary(u16::from(b'&'), Box::new(no_inc(e)))),
+                i64t,
+            ),
+        }
+    }
+
+    /// Whether `a+&y` keeps the class of `&y`. 5.03 scales by the size of y only after a
+    /// single term (`x+x+y` is unscaled, even for a pointer y), and a pointer `a` adds a
+    /// pointer y as is (an index whose element is a pointer too) but scales any other y by
+    /// its own size; after a non-pointer `a`, an index y and an F64 `a` stay integers
+    /// (reference machine, 2026-12-11).
+    /// shortcut: a parenthesised `(x+x)+y` is scaled on 5.03 but has no node here, and an
+    /// `a` of unknown type (a constant or call, scaled on 5.03) counts as a non-pointer,
+    /// so `&z+y` or a call returning a pointer is mis-scaled; type `a` fully if one turns up.
+    fn keeps_class(&self, a: &Expr, y: &Expr) -> bool {
+        let Some((ty, 0)) = self.term_ty(y) else {
+            return false;
+        };
+        let idx = matches!(y, Expr::Index(..));
+        match a {
+            Expr::Bin(..) | Expr::Chain(..) => false,
+            a => match self.term_ty(a) {
+                Some((t, d)) if d > 0 || self.syms.fwd(t).stars > 0 => self.syms.fwd(ty).stars > 0,
+                Some((t, _)) => {
+                    !idx && self.syms.fwd(t).class != self.syms.internal(sym::RT_F64).class
+                }
+                None => !idx,
+            },
         }
     }
 
