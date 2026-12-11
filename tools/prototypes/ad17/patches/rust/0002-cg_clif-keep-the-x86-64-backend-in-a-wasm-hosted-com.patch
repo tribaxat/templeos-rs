@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: probe <probe@localhost>
+Date: Fri, 11 Dec 2026 00:54:58 +0100
+Subject: [PATCH 2/3] cg_clif: keep the x86-64 backend in a wasm-hosted
+ compiler
+
+The wasm-hosted compiler of this probe emits x86_64-unknown-none objects,
+so Cranelift's x86 backend is enabled on every host, not only native ones.
+---
+ compiler/rustc_codegen_cranelift/Cargo.toml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_codegen_cranelift/Cargo.toml b/compiler/rustc_codegen_cranelift/Cargo.toml
+index 2ebf7d90d..fb9b6a6a5 100644
+--- a/compiler/rustc_codegen_cranelift/Cargo.toml
++++ b/compiler/rustc_codegen_cranelift/Cargo.toml
+@@ -10,7 +10,7 @@ crate-type = ["lib", "dylib"]
+ 
+ [dependencies]
+ # These have to be in sync with each other
+-cranelift-codegen = { version = "0.137.0", default-features = false, features = ["std", "timing", "unwind"] }
++cranelift-codegen = { version = "0.137.0", default-features = false, features = ["std", "timing", "unwind", "x86"] }
+ cranelift-frontend = { version = "0.137.0" }
+ cranelift-module = { version = "0.137.0" }
+ cranelift-native = { version = "0.137.0" }

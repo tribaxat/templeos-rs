@@ -1,0 +1,40 @@
+# rustc for wasm32-wasip1 (no threads) with Cranelift as its only code generator,
+# plus core, alloc and compiler_builtins for x86_64-unknown-none. The native stage1
+# compiler that builds it uses LLVM; rustc.wasm contains Cranelift only.
+profile = "compiler"
+change-id = "ignore"
+
+[llvm]
+download-ci-llvm = true
+
+[rust]
+codegen-backends = ["llvm"]
+deny-warnings = false
+llvm-tools = false
+llvm-bitcode-linker = false
+debug = false
+debuginfo-level = 0
+download-rustc = false
+incremental = false
+
+[build]
+docs = false
+extended = false
+tools = []
+jobs = 4
+host = ["wasm32-wasip1"]
+target = ["wasm32-wasip1", "x86_64-unknown-none"]
+
+[install]
+prefix = "dist"
+sysconfdir = "etc"
+
+[target.wasm32-wasip1]
+wasi-root = "@WASI_SDK@/share/wasi-sysroot"
+linker = "@WASI_SDK@/bin/clang"
+cc = "@WASI_SDK@/bin/clang"
+cxx = "@WASI_SDK@/bin/clang++"
+ar = "@WASI_SDK@/bin/llvm-ar"
+codegen-backends = ["cranelift"]
+# rustc runs on the calling thread, so the stack is sized at link time.
+rustflags = ["-Clink-arg=-Wl,-z,stack-size=33554432"]
