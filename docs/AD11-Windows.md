@@ -38,7 +38,7 @@ The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whos
 | Any other key | A `Key` event to the focused window |
 | Left press on the close button | Raises and focuses the window and queues `Close`; it grabs nothing |
 | Left press on the maximise button, or a second left press on a title bar within 500 ms and 4 logical pixels of the first | Raises and focuses the window and maximises or restores it; it grabs nothing |
-| Left press on the minimise button | Minimises the window; it grabs nothing |
+| Left press on the minimise button | Minimises the window; the pointer reaches no window until the release |
 | Left press on the rest of a title bar | Raises and focuses the window; moving the pointer moves it until the release |
 | Left press on the right or bottom border | Raises and focuses; moving the pointer resizes the content until the release |
 | Left press in a content | Raises and focuses; the window gets `Pointer` events, also outside its content, until the release |

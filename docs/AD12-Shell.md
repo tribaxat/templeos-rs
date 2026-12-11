@@ -18,8 +18,8 @@ The window service draws the shell over the windows, so no application can draw 
 |---|---|
 | Super+Space, Alt+Space | Opens the launcher, or closes it when open |
 | Alt+P | Gives the keyboard focus to the panel's `Apps` button; Left, Right, Tab and Shift+Tab move along the panel, Enter or space activates (a task button focuses and raises its window, restoring it when minimised), Esc gives the focus back |
-| Alt+Tab | As in AD11: the bottom window comes on top with the focus. It also leaves the shell |
-| Alt+Shift+Tab | The top window goes to the bottom and the new top window takes the focus, so it undoes Alt+Tab |
+| Alt+Tab | As in AD11: the bottom window comes on top with the focus; minimised windows are skipped (GUI6). It also leaves the shell |
+| Alt+Shift+Tab | The top window goes to the bottom and the new top window takes the focus, so it undoes Alt+Tab; minimised windows are skipped |
 | Esc | Closes the launcher or agent area, or leaves the panel |
 
 A press of the left button on a task button focuses and raises its window, restoring it when minimised; on `Apps` or `Agent` it opens that area or, when it is open, closes it. A press outside an open area closes it and then acts as usual, so a press on a window focuses that window.

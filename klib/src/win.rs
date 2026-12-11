@@ -448,6 +448,9 @@ pub struct Desk {
     now: u64,
     /// The last left press on a title bar: the window, when and where, for a double click.
     click: Option<(usize, u64, (i64, i64))>,
+    /// After a press on a minimise button, the pointer reaches no window until the left
+    /// button is released, so the window that was beneath gets no press it did not see (GUI6).
+    swallow: bool,
 }
 
 impl Desk {
@@ -481,6 +484,7 @@ impl Desk {
             drawn_hot: None,
             now: 0,
             click: None,
+            swallow: false,
         }
     }
 
@@ -1191,6 +1195,10 @@ impl Desk {
         }
         let pressed = buttons & !self.buttons;
         self.buttons = buttons;
+        if self.swallow {
+            self.swallow = buttons & 1 != 0;
+            return;
+        }
         if pressed != 0 && self.grab.is_none() && self.shell_press() {
             return;
         }
@@ -1225,6 +1233,7 @@ impl Desk {
                     None
                 } else if min {
                     self.minimise(s);
+                    self.swallow = true;
                     None
                 } else if max || double {
                     self.toggle_max(s);
@@ -1249,6 +1258,9 @@ impl Desk {
                     None
                 };
             }
+        }
+        if self.swallow {
+            return;
         }
         match self.grab {
             Some(Grab::Move { slot, dx, dy }) => {
@@ -2688,6 +2700,32 @@ mod tests {
         let n = d.create(1, 70, 20).unwrap();
         assert!(d.window(n).unwrap().max_box().is_some());
         assert_eq!(d.window(n).unwrap().min_box(), None);
+    }
+
+    /// A press on the minimise button reaches no window that was beneath it, also while held
+    /// and at the release; the pointer reaches windows again after the release (GUI6).
+    #[test]
+    fn minimise_press_reaches_no_window_beneath() {
+        let mut d = desk();
+        let b = d.create(2, 200, 100).unwrap();
+        let a = d.create(1, 200, 100).unwrap();
+        put(&mut d, b, 30, 40);
+        put(&mut d, a, 40, 50);
+        events(&mut d, a);
+        events(&mut d, b);
+        let (x, y, _, _) = d.window(a).unwrap().min_box().unwrap();
+        d.pointer(-1000, -1000, 0);
+        d.pointer(x + 2, y + 13, 1); // over b's content, below a's title bar
+        assert!(d.window(b).unwrap().local(d.ptr).1 >= 0);
+        d.pointer(5, 5, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(events(&mut d, b), [Event::Focus(true)]);
+        d.pointer(1, 0, 0);
+        assert!(matches!(
+            events(&mut d, b)[..],
+            [Event::Pointer { buttons: 0, .. }]
+        ));
     }
 
     /// A window closed after a press on its title bar leaves no half double click for the next
