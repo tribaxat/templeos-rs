@@ -27,7 +27,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
-import mksdk   # noqa: E402
+import mksdk as sdkimg   # noqa: E402
 import redsea_mkiso   # noqa: E402
 import run_kernel   # noqa: E402
 
@@ -75,17 +75,17 @@ def sha256(p):
 
 def ten(out):
     """Namespace 1 with ten RedSea partitions holding P0.TXT to P9.TXT: one more than C to K."""
-    parts = [(mksdk.START * (i + 1), mksdk.START * (i + 2) - 1) for i in range(10)]
-    blocks = mksdk.START * 12
+    parts = [(sdkimg.START * (i + 1), sdkimg.START * (i + 2) - 1) for i in range(10)]
+    blocks = sdkimg.START * 12
     with open(out, 'wb') as f:
-        f.truncate(blocks * mksdk.BLK)
-        for lba, data in mksdk.gpt(blocks, parts).items():
-            f.seek(lba * mksdk.BLK)
+        f.truncate(blocks * sdkimg.BLK)
+        for lba, data in sdkimg.gpt(blocks, parts).items():
+            f.seek(lba * sdkimg.BLK)
             f.write(data)
         for i, (first, _) in enumerate(parts):
-            vol, _ = redsea_mkiso.build_volume([(f'P{i}.TXT', f'P{i}\n'.encode())], first, date=mksdk.DATE)
-            assert len(vol) <= mksdk.START * mksdk.BLK
-            f.seek(first * mksdk.BLK)
+            vol, _ = redsea_mkiso.build_volume([(f'P{i}.TXT', f'P{i}\n'.encode())], first, date=sdkimg.DATE)
+            assert len(vol) <= sdkimg.START * sdkimg.BLK
+            f.seek(first * sdkimg.BLK)
             f.write(vol)
 
 
