@@ -165,7 +165,7 @@ def judge(log):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'proc 1: ad9 setup ok', 'proc 1: ad9 calls ok',
+    fails = [f'missing: {need}' for need in ('nvme: 1 of 6 partitions mounted', 'proc 1: ad9 setup ok', 'proc 1: ad9 calls ok',
                                              'ends: cancelling what it launched',
                                              'proc 1: shell exit 0', 'modern: every process has ended')
              if not any(need in l for l in lines)]

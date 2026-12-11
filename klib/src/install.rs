@@ -1,8 +1,9 @@
-//! What the installer writes to a blank disk of 512-byte blocks (docs/P7-Install.md): a
-//! GPT with a FAT32 EFI system partition holding `\EFI\BOOT\BOOTX64.EFI`,
-//! `\TempleOS.IMG` and, when the source has them, `\Profile.TXT` and the desktop's fonts
-//! `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, a data partition holding an empty RedSea
-//! file system that becomes drive C, and the journal partition of drive C
+//! What the installer writes to a blank disk of 512-byte blocks (docs/P7-Install.md,
+//! docs/AD19-Update.md "Disk layout"): a GPT with a FAT32 EFI system partition holding
+//! `\EFI\BOOT\BOOTX64.EFI`, `\TempleOS.IMG` and, when the source has them, `\Profile.TXT`
+//! and the desktop's fonts `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, the AD19 boot-state
+//! partition and system slots A and B (`klib::update`), a data partition holding an empty
+//! RedSea file system that becomes drive C, and the journal partition of drive C
 //! (`klib::journal`, docs/AD8-Durability.md).
 //! No I/O: the caller asks for each block's bytes and writes them itself. The original
 //! installs onto MBR partitions with a BIOS boot loader (Misc/OSInstall.HC); none
@@ -18,7 +19,11 @@ pub const BLK: usize = 512;
 pub const ESP_START: u64 = 2048;
 /// 128 MiB: the RAM disk image of the compatibility profile is about 56 MiB.
 pub const ESP_BLKS: u64 = 128 << 11;
-pub const DATA_START: u64 = ESP_START + ESP_BLKS;
+/// The AD19 boot-state partition and the two system slots follow the ESP.
+pub const STATE_START: u64 = ESP_START + ESP_BLKS;
+pub const SLOT_A: u64 = STATE_START + crate::update::STATE_BLKS;
+pub const SLOT_B: u64 = SLOT_A + crate::update::SLOT_BLKS;
+pub const DATA_START: u64 = SLOT_B + crate::update::SLOT_BLKS;
 /// The smallest data partition the installer makes: 16 MiB.
 pub const DATA_MIN: u64 = 16 << 11;
 /// The journal partition after the data partition: as much as `klib::journal` uses.
@@ -86,8 +91,8 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
 }
 
 /// The GPT of `l`: the protective MBR for LBA 0, the entry array (written at LBA 2 and
-/// at `blocks - 33`) and the two headers (LBA 1 and the last LBA). `guids` are the disk's,
-/// the ESP's, the data partition's and the journal partition's unique GUIDs.
+/// at `blocks - 33`) and the two headers (LBA 1 and the last LBA). `guids` are the disk's
+/// and then the unique GUIDs of the six partitions in the order of the entry array.
 pub struct Gpt {
     pub mbr: [u8; BLK],
     pub array: [u8; ARRAY_BLKS as usize * BLK],
@@ -96,7 +101,7 @@ pub struct Gpt {
 }
 
 impl Gpt {
-    pub fn new(l: &Layout, guids: [[u8; 16]; 4]) -> Gpt {
+    pub fn new(l: &Layout, guids: [[u8; 16]; 7]) -> Gpt {
         let last = l.last();
         let mut mbr = [0; BLK];
         // One protective record from LBA 1 over the whole disk (UEFI 2.10 table 5.5).
@@ -115,7 +120,15 @@ impl Gpt {
         put(&mut mbr, 510, &[0x55, 0xAA]);
         let mut array = [0; ARRAY_BLKS as usize * BLK];
         let parts = [
-            (ESP_TYPE, ESP_START, DATA_START - 1, "EFI system"),
+            (ESP_TYPE, ESP_START, STATE_START - 1, "EFI system"),
+            (
+                crate::update::STATE_TYPE,
+                STATE_START,
+                SLOT_A - 1,
+                "Boot state",
+            ),
+            (crate::update::SLOT_TYPE, SLOT_A, SLOT_B - 1, "System A"),
+            (crate::update::SLOT_TYPE, SLOT_B, DATA_START - 1, "System B"),
             (DATA_TYPE, DATA_START, l.data_end - 1, "TempleOS"),
             (
                 crate::journal::TYPE,
@@ -441,6 +454,22 @@ impl Data {
     }
 }
 
+/// The manifest of slot A as the installer writes it (docs/AD19-Update.md, "Installer"):
+/// version `installed`, the kernel's and drive B's sizes and digests, and a source revision
+/// of zeros, since a running system does not know its own.
+pub fn manifest(kernel: &[u8], image: &[u8]) -> alloc::vec::Vec<u8> {
+    use crate::update::{Manifest, sha256};
+    Manifest {
+        version: b"installed",
+        kernel_len: kernel.len() as u64,
+        kernel_sha: sha256(kernel),
+        image_len: image.len() as u64,
+        image_sha: sha256(image),
+        source: [0; 20],
+    }
+    .encode()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,7 +523,7 @@ mod tests {
         }
         // The journal's header is cleared, as the kernel's installer does.
         d.write(l.journal_start(), &[0; BLK]);
-        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16], [4; 16]]);
+        let g = Gpt::new(&l, core::array::from_fn(|i| [i as u8 + 1; 16]));
         d.write(Gpt::backup_array_lba(&l), &g.array);
         d.write(blocks - 1, &g.backup);
         d.write(2, &g.array);
@@ -550,6 +579,7 @@ mod tests {
     #[test]
     fn layout_bounds() {
         let min = DATA_START + DATA_MIN + JOURNAL_BLKS + 33;
+        assert_eq!(min, 839_713);
         assert_eq!(Layout::new(min - 1), Err(Error::TooSmall));
         assert_eq!(Layout::new(0), Err(Error::TooSmall));
         let l = Layout::new(min).unwrap();
@@ -587,7 +617,7 @@ mod tests {
     #[test]
     fn protective_mbr() {
         let l = Layout::new(1 << 40).unwrap();
-        let g = Gpt::new(&l, [[1; 16], [2; 16], [3; 16], [4; 16]]);
+        let g = Gpt::new(&l, core::array::from_fn(|i| [i as u8 + 1; 16]));
         assert_eq!(
             &g.mbr[446..462],
             &[
@@ -600,28 +630,28 @@ mod tests {
 
     #[test]
     fn installed_disk_reads_back() {
-        let blocks = 512 << 11; // 256 MiB
+        let blocks = 1024 << 11; // 512 MiB
         let efi: Vec<u8> = (0..300_001u32).map(|i| (i * 7) as u8).collect();
         let img: Vec<u8> = (0..1_000_000u32).map(|i| (i >> 3) as u8).collect();
         let d = install(blocks, &efi, &img);
         let g = gpt::parse(BLK, blocks - 1, |lba, b| d.read(lba, b)).unwrap();
         assert!(!g.degraded);
-        assert_eq!(g.parts.len(), 3);
+        // docs/AD19-Update.md "Disk layout", block by block.
+        use crate::update::{SLOT_TYPE, STATE_TYPE};
+        let want = [
+            (ESP_TYPE, 2048, 264_191),
+            (STATE_TYPE, 264_192, 266_239),
+            (SLOT_TYPE, 266_240, 528_383),
+            (SLOT_TYPE, 528_384, 790_527),
+            (DATA_TYPE, 790_528, blocks - 16_418),
+            (crate::journal::TYPE, blocks - 16_417, blocks - 34),
+        ];
         assert_eq!(
-            (g.parts[0].type_guid, g.parts[0].start, g.parts[0].end),
-            (ESP_TYPE, ESP_START, DATA_START - 1)
-        );
-        assert_eq!(
-            (g.parts[1].type_guid, g.parts[1].start, g.parts[1].end),
-            (DATA_TYPE, DATA_START, blocks - 34 - JOURNAL_BLKS)
-        );
-        assert_eq!(
-            (g.parts[2].type_guid, g.parts[2].start, g.parts[2].end),
-            (
-                crate::journal::TYPE,
-                blocks - 33 - JOURNAL_BLKS,
-                blocks - 34
-            )
+            g.parts
+                .iter()
+                .map(|p| (p.type_guid, p.start, p.end))
+                .collect::<Vec<_>>(),
+            want
         );
         let dev = blk::Dev {
             blk_size: BLK,
@@ -631,7 +661,14 @@ mod tests {
         let drives = blk::drives(&dev, |lba, b| d.read(lba, b)).unwrap();
         assert_eq!(
             drives.iter().map(|d| d.fs).collect::<Vec<_>>(),
-            [Fs::Unknown, Fs::RedSea, Fs::Journal]
+            [
+                Fs::Unknown,
+                Fs::BootState,
+                Fs::Slot,
+                Fs::Slot,
+                Fs::RedSea,
+                Fs::Journal
+            ]
         );
         assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), img);
         assert_eq!(
@@ -652,6 +689,33 @@ mod tests {
     }
 
     #[test]
+    fn slot_a_and_record() {
+        use crate::update::{self, COPY_AT, Record, Slot};
+        let (efi, img) = ([5u8; 3000], [6u8; 70_000]);
+        let m = manifest(&efi, &img);
+        assert_eq!(update::parse(&m).map(|p| p.version), Ok(&b"installed"[..]));
+        let s = Slot::new(&m, &[], &efi, &img, 42).unwrap();
+        let mut d = install(1024 << 11, &efi, &img);
+        let mut b = [0; BLK];
+        for i in 1..s.used() {
+            s.block(i, &mut b);
+            d.write(SLOT_A + i, &b);
+        }
+        d.write(SLOT_A, &s.header.encode());
+        d.write(STATE_START, &Record::installed(42).encode());
+        let h = update::verify(|i, b| d.read(SLOT_A + i, b)).unwrap();
+        assert_eq!(h.stamp, 42);
+        assert_eq!(
+            update::verify(|i, b| d.read(SLOT_B + i, b)),
+            Err("the slot has no valid header")
+        );
+        let copy = |c: usize| d.blk(STATE_START + COPY_AT[c]).try_into().unwrap();
+        let st = update::state([&copy(0), &copy(1)]);
+        assert_eq!(st.winner, Some((0, Record::installed(42))));
+        assert_eq!((st.next_copy, st.next_seq), (1, 2));
+    }
+
+    #[test]
     fn empty_and_oversized_files() {
         let d = install(DATA_START + DATA_MIN + JOURNAL_BLKS + 33, &[], &[9; 513]);
         assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), [9; 513]);
@@ -665,7 +729,7 @@ mod tests {
 
     #[test]
     fn profile_and_fonts() {
-        let blocks = 512 << 11;
+        let blocks = 1024 << 11;
         let (efi, img, sans) = ([1; 700], [2; 1025], [3; 513]);
         let d = install_with(
             blocks,

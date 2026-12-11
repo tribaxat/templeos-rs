@@ -51,6 +51,7 @@ pub mod term;
 pub mod text;
 pub mod uaccess;
 pub mod ui;
+pub mod update;
 pub mod usb;
 pub mod virtio_net;
 pub mod win;

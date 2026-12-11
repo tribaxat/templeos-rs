@@ -81,7 +81,7 @@ def judge(log):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((x for x in lines if x.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing: {need}' for need in ('nvme: 1 of 3 partitions mounted', 'proc 1: ad16 setup ok',
+    fails = [f'missing: {need}' for need in ('nvme: 1 of 6 partitions mounted', 'proc 1: ad16 setup ok',
                                              'proc 1: ad16 done', 'modern: every process has ended')
              if not any(need in x for x in lines)]
     verdicts = dict(m.groups() for m in (re.search(r'proc 1: test (ad16\.\w+) (pass|fail)$', x) for x in lines) if m)

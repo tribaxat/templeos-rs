@@ -83,7 +83,7 @@ def install(base, d):
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
-    subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '256M'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', full, '512M'], check=True, stdout=subprocess.DEVNULL)
     prep = (f'"key=%d\\n",FileWrite("C:/Modern/Files/Bridge.KEY","{key}\\n",{len(key) + 1})>0;\n'
             f'"ca=%d\\n",FileWrite("C:/Modern/Files/Bridge.CA","{ca}\\n",{len(ca) + 1})>0;\n')
     test = os.path.join(OUT, 'Test.HC')
@@ -116,7 +116,7 @@ def judge(log, out, bridge, impostor, ws, secrets, cases, want):
               (re.match(r'modern counts (\S+): (.*)', l) for l in lines) if m}
     if 'start' not in counts or counts.get('start') != counts.get('end'):
         bad.append(f'counts differ at the start and the end: {counts}')
-    for need in ('nvme: 1 of 3 partitions mounted', 'net: lease addr=[10, 0, 2, 15]', 'modern: every process has ended',
+    for need in ('nvme: 1 of 6 partitions mounted', 'net: lease addr=[10, 0, 2, 15]', 'modern: every process has ended',
                  'net: stopped status=0', 'net: pass case=https'):
         if not any(need in l for l in lines):
             bad.append(f'missing: {need}')

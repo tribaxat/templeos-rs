@@ -4,15 +4,21 @@
 //! `TempleOS.IMG`, and, when the boot volume has them, `\EFI\TOS\PROFILE.TXT` as
 //! `\Profile.TXT` and the desktop's fonts `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`; the
 //! data partition gets an empty RedSea file system, drive C at the next boot, and the
-//! journal partition a clear header (docs/AD8-Durability.md).
+//! journal partition a clear header (docs/AD8-Durability.md). Slot A of AD19 gets the same
+//! kernel and drive B under an unsigned manifest, and the boot-state record names it
+//! active and confirmed (docs/AD19-Update.md, "Installer"); slot B stays empty.
 //!
 //! Write order makes an interrupted install a blank disk again: the partitions' contents,
-//! a flush, both GPT copies, a flush, and last the protective MBR and a flush. Until the
-//! MBR's signature is on the disk, `nvme` sees a blank disk and the firmware sees no
-//! partitions, so the install can be repeated from the boot medium, which is never written.
+//! a flush, slot A's header, a flush, both GPT copies, a flush, and last the protective
+//! MBR and a flush. Until the MBR's signature is on the disk, `nvme` sees a blank disk and
+//! the firmware sees no partitions, so the install can be repeated from the boot medium,
+//! which is never written.
 use crate::{cpu, log, nvme, ramdisk};
 use alloc::vec::Vec;
-use klib::install::{BLK, DATA_START, Data, ESP_START, Esp, Gpt, Layout};
+use klib::install::{
+    BLK, DATA_START, Data, ESP_START, Esp, Gpt, Layout, SLOT_A, SLOT_B, STATE_START,
+};
+use klib::update::{COPY_AT, Record, Slot};
 
 /// The boot volume's files the installer copies, as `boot` read them.
 #[derive(Clone, Copy)]
@@ -57,6 +63,10 @@ const STOP: bool = match option_env!("KERNEL_INSTALL_FAULT") {
 
 /// Blocks per write command batch: 64 KiB.
 const CHUNK: u64 = 128;
+/// A flush after every 16 MiB written: one flush of the whole install (over 100 MiB)
+/// can outlast the driver's one-second command bound while the host writes it back.
+/// The flushes only add ordering, so the write order below still holds.
+const FLUSH_BLKS: u64 = 16 << 11;
 
 /// Writes blocks `lba` to `lba + n` from `fill(i, block)`, `i` counted from `lba`.
 fn write(lba: u64, n: u64, mut fill: impl FnMut(u64, &mut [u8])) -> Result<(), &'static str> {
@@ -76,14 +86,15 @@ fn write(lba: u64, n: u64, mut fill: impl FnMut(u64, &mut [u8])) -> Result<(), &
         {
             fill(i + j as u64, b);
         }
-        nvme::install_write(lba + i, &buf[..k as usize * BLK], false)?;
+        let flush = (i + k).is_multiple_of(FLUSH_BLKS);
+        nvme::install_write(lba + i, &buf[..k as usize * BLK], flush)?;
         i += k;
     }
     Ok(())
 }
 
-/// Four random, distinct version-4 GUIDs: the disk's and the three partitions'.
-fn guids() -> [[u8; 16]; 4] {
+/// Seven random, distinct version-4 GUIDs: the disk's and the six partitions'.
+fn guids() -> [[u8; 16]; 7] {
     // SAFETY: RDTSC has no side effects.
     let mut x = unsafe { core::arch::x86_64::_rdtsc() } ^ crate::api::Now() as u64;
     let mut next = || {
@@ -129,7 +140,16 @@ pub fn run() -> Result<(), &'static str> {
         let esp = Esp::new(efi, ramdisk::image(), profile, src.fonts)
             .map_err(|_| "the files do not fit the ESP")?;
         let data = Data::new(&l, crate::api::Now());
-        let g = Gpt::new(&l, guids());
+        let ids = guids();
+        let g = Gpt::new(&l, ids);
+        // RDRAND when the CPU has it (QEMU's default model lacks it); otherwise as random as
+        // the GUIDs. Never zero.
+        let mut last = [0; 8];
+        last.copy_from_slice(&ids[6][8..]);
+        let stamp = cpu::rdrand64().unwrap_or(u64::from_le_bytes(last)).max(1);
+        let manifest = klib::install::manifest(efi, ramdisk::image());
+        let slot = Slot::new(&manifest, &[], efi, ramdisk::image(), stamp)
+            .ok_or("the kernel or drive B does not fit slot A")?;
         nvme::take_blank();
         log!(
             "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes",
@@ -149,12 +169,23 @@ pub fn run() -> Result<(), &'static str> {
             len(src.fonts[0]),
             len(src.fonts[1])
         );
+        // First, since the blank check reads only LBA 0: a reused disk may still hold a slot
+        // header that verifies or a record copy with a higher sequence number.
+        for lba in [SLOT_B, STATE_START + COPY_AT[1], SLOT_A] {
+            write(lba, 1, |_, b| b.fill(0))?;
+        }
         write(ESP_START, esp.used(), |s, b| esp.sector(s, b))?;
+        let rec = Record::installed(stamp).encode();
+        write(STATE_START + COPY_AT[0], 1, |_, b| b.copy_from_slice(&rec))?;
+        write(SLOT_A + 1, slot.used() - 1, |i, b| slot.block(i + 1, b))?;
         write(DATA_START, data.used(), |i, b| data.sector(i, b))?;
         // A clear journal header: no transaction to replay (docs/AD8-Durability.md).
         write(l.journal_start(), 1, |_, b| b.fill(0))?;
         nvme::install_write(0, &[], true)?;
         log!("install: partitions written and flushed");
+        // Only once its body is durable, so a valid header never describes lost bytes.
+        nvme::install_write(SLOT_A, &slot.header.encode(), true)?;
+        log!("install: slot A stamp {:#018x} written and flushed", stamp);
         nvme::install_write(Gpt::backup_array_lba(&l), &g.array, false)?;
         nvme::install_write(blocks - 1, &g.backup, false)?;
         nvme::install_write(2, &g.array, false)?;

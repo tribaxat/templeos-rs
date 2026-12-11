@@ -35,3 +35,4 @@ jobs:
           python3 -I tools/scripts/test_guest_events.py
           python3 -I tools/scripts/test_kernel_ref_host.py
           python3 -I tools/scripts/test_suite_host.py
+          python3 -I tools/scripts/test_check_install.py

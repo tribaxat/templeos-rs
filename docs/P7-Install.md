@@ -13,7 +13,9 @@ The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInsta
 
 ## Supported layout
 
-Every number is a 512-byte block. `N` is the disk's last block. The disk must have at least `DATA_START + DATA_MIN + JOURNAL_BLKS + 33` = 313,377 blocks (about 153 MiB); a smaller disk is refused before any write.
+Since U2 of AD19 ([#307](https://github.com/AMisljenovic/templeos-rs/issues/307)) the layout is the one of "Disk layout" in [AD19-Update.md](AD19-Update.md): the ESP keeps its content and format, and a boot-state partition and two system slots lie between it and drive C. The kernel still boots from the ESP; the selector that boots from the slots is U3 and U4.
+
+Every number is a 512-byte block. `N` is the disk's last block. The disk must have at least `DATA_START + DATA_MIN + JOURNAL_BLKS + 33` = 839,713 blocks (about 410 MiB); a smaller disk is refused before any write. The test disks are 512 MiB.
 
 | Blocks | Content |
 |---|---|
@@ -22,12 +24,17 @@ Every number is a 512-byte block. `N` is the disk's last block. The disk must ha
 | 2 to 33 | Primary entry array: 128 entries of 128 bytes |
 | 34 to 2047 | Unused |
 | 2048 to 264,191 | EFI system partition, 128 MiB, type `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`, name "EFI system" |
-| 264,192 to N - 16,417 | Data partition, the rest of the disk, type `E124AEDC-6858-4106-96D9-5DB68FAFDB4C` (this project's RedSea data type, generated for it), name "TempleOS" |
+| 264,192 to 266,239 | Boot state, 1 MiB, type `796DED8A-B292-4525-B162-04BE53B61E77`, name "Boot state": record copy 0 at its block 0, copy 1 at block 8 (`klib::update::Record`) |
+| 266,240 to 528,383 | Slot A, 128 MiB, type `A16E0605-937C-4B20-B068-321C9FDB4BBC`, name "System A": header, manifest, kernel and RAM disk image (`klib::update::Slot`) |
+| 528,384 to 790,527 | Slot B, 128 MiB, the same type, name "System B"; the installer leaves it without a header |
+| 790,528 to N - 16,417 | Data partition, the rest of the disk, type `E124AEDC-6858-4106-96D9-5DB68FAFDB4C` (this project's RedSea data type, generated for it), name "TempleOS" |
 | N - 16,416 to N - 33 | Journal partition of drive C, 16,384 blocks (8 MiB), type `813610AB-182B-41A9-A0BA-9D3018503091`, name "Journal"; the installer clears its first block ([AD8-Durability.md](AD8-Durability.md)) |
 | N - 32 to N - 1 | Backup entry array |
 | N | Backup GPT header |
 
-The disk GUID and the two partition GUIDs are random version-4 GUIDs from the time-stamp counter and the clock.
+The disk GUID and the six partition GUIDs are random version-4 GUIDs from the time-stamp counter and the clock. `blk::drives` reports the boot-state partition and the slots as `Fs::BootState` and `Fs::Slot`, which are never mounted, like the journal.
+
+**Slot A and the record.** Slot A holds the boot volume's `BOOTX64.EFI` as its kernel and drive B as its image, under an unsigned manifest with `version installed` and a `source` of 40 zeros (`klib::install::manifest`), with SHA-256 digests from the `sha2` crate (D21). Its stamp comes from RDRAND, or from the time-stamp counter on a CPU without it (QEMU's default model). Record copy 0 has sequence number 1 and names A active and confirmed with that stamp, without a trial; copy 1 is zero.
 
 **ESP: FAT32, written once.** One sector per cluster, 32 reserved sectors (boot sector at 0 and 6, FSInfo at 1 and 7), two FATs, root directory at cluster 2. It holds `\EFI\BOOT\BOOTX64.EFI`, the boot volume's own copy of the kernel, and `\TEMPLEOS.IMG`, the bytes of drive B as the running system has them. When the boot volume has them, it also holds `\PROFILE.TXT`, a copy of the boot volume's `\EFI\TOS\PROFILE.TXT` (the profile the installed disk boots, I54), and `\FONTS\SANS.TTF` and `\FONTS\MONO.TTF`, the modern desktop's fonts ([AD12-Look.md](AD12-Look.md)); the `\FONTS` directory is always there (decision I89). Names are 8.3 only; the firmware matches them without regard to case, so the kernel's `TempleOS.IMG`, `Profile.TXT` and `Fonts\Sans.TTF` lookups find them. Each file is contiguous, in the order `TEMPLEOS.IMG`, `BOOTX64.EFI`, `PROFILE.TXT`, `SANS.TTF`, `MONO.TTF`, after the four directories. 128 MiB gives 258,016 clusters, above FAT32's 65,525 minimum, and room for the current 56 MiB RAM disk image. The free count in FSInfo is "unknown". Nothing in the kernel writes the ESP after the install, so there is no general FAT writer: the format is the pure function `klib::install::Esp`.
 
@@ -39,14 +46,15 @@ The boot drive stays the RAM disk B loaded from the ESP's `TEMPLEOS.IMG`; writes
 
 `NVMeInstall()` (declared in `patches/Kernel/KernelUEFI.HH`, implemented in `kernel/src/install.rs`) runs on core 0 under the disk lock with interrupts off, so no file function changes drive B while it is copied. In order:
 
-1. Checks: an admitted, online, 512-byte QEMU NVMe disk whose LBA 0 reads back all zero; a disk large enough; `\EFI\BOOT\BOOTX64.EFI`, which `boot` loads from the boot volume before `ExitBootServices` in a `KERNEL_NVME=qemu` build; `\EFI\TOS\PROFILE.TXT`, which the same build loads if present (at most 64 bytes), names a profile (`klib::profile::select`), and is not refused as unreadable; the files fit the ESP. The same build loads `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` (at most 1 MiB each); a font that is missing or cannot be read is not copied, and the installed modern boot then falls back to the 8x8 font for it. A failed check writes nothing. The log line `install: profile N bytes, fonts Sans.TTF N Mono.TTF N bytes` says what is copied (0 for a file left out).
-2. The ESP's used sectors (metadata, directories and files), then the data partition's boot block, bitmap and root directory, and the journal partition's cleared first block, in 64 KiB commands; then a flush.
-3. The backup array and header, the primary array and header, a flush.
-4. The protective MBR, a flush.
+1. Checks: an admitted, online, 512-byte QEMU NVMe disk whose LBA 0 reads back all zero; a disk large enough; `\EFI\BOOT\BOOTX64.EFI`, which `boot` loads from the boot volume before `ExitBootServices` in a `KERNEL_NVME=qemu` build; `\EFI\TOS\PROFILE.TXT`, which the same build loads if present (at most 64 bytes), names a profile (`klib::profile::select`), and is not refused as unreadable; the files fit the ESP; the kernel and drive B fit slot A (15 MiB and 112 MiB). The same build loads `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` (at most 1 MiB each); a font that is missing or cannot be read is not copied, and the installed modern boot then falls back to the 8x8 font for it. A failed check writes nothing. The log line `install: profile N bytes, fonts Sans.TTF N Mono.TTF N bytes` says what is copied (0 for a file left out).
+2. Slot B's header block, record copy 1 and slot A's header block as zeros: the blank check reads only LBA 0, so a reused disk may still hold a slot header that verifies or a record copy with a higher sequence number. Then the ESP's used sectors (metadata, directories and files), record copy 0, slot A's body (manifest, kernel and image, zero between them), the data partition's boot block, bitmap and root directory, and the journal partition's cleared first block, in 64 KiB commands with a flush after every 16 MiB of a part (one flush of the whole install could outlast the driver's one-second command bound); then a flush.
+3. Slot A's header, a flush (`install: slot A stamp ... written and flushed`).
+4. The backup array and header, the primary array and header, a flush.
+5. The protective MBR, a flush.
 
-The write order is the recovery design. Until step 4 the disk has no MBR signature: the firmware sees no partitions, and the kernel's NVMe driver sees a blank disk that the installer may write again. An install interrupted at any point before step 4 is recovered by booting the source medium again and calling `NVMeInstall()`. The source medium itself is only read. After step 4 the disk is complete, because everything else was flushed first.
+The write order is the recovery design. Until step 5 the disk has no MBR signature: the firmware sees no partitions, and the kernel's NVMe driver sees a blank disk that the installer may write again. An install interrupted at any point before step 5 is recovered by booting the source medium again and calling `NVMeInstall()`. The source medium itself is only read. After step 5 the disk is complete, because everything else was flushed first.
 
-`KERNEL_INSTALL_FAULT=stop` (debug builds only) stops after step 3, as a power cut just before the MBR would.
+`KERNEL_INSTALL_FAULT=stop` (debug builds only) stops after step 4, as a power cut just before the MBR would.
 
 ## Installed boot
 
@@ -54,16 +62,17 @@ OVMF boots `\EFI\BOOT\BOOTX64.EFI` from the NVMe ESP (removable-media path) when
 
 ## Acceptance
 
-`py -I tools/scripts/test_install.py` runs every step below under `-accel whpx`, one QEMU at a time, with kernels built with `KERNEL_NVME=qemu KERNEL_USB=qemu`. `tools/scripts/check_install.py` reads the image independently of the Rust code: zlib's CRC32 for the GPT, its own FAT32 reader, and `redsea_extract.walk` for the data partition.
+`py -I tools/scripts/test_install.py` runs every step below under `-accel whpx`, one QEMU at a time, with kernels built with `KERNEL_NVME=qemu KERNEL_USB=qemu`. `tools/scripts/check_install.py` reads the image independently of the Rust code: zlib's CRC32 for the GPT and the AD19 headers and records, hashlib's SHA-256 for the slot digests, its own FAT32 reader, and `redsea_extract.walk` for the data partition. Its writers make slot and record states for the AD19 tests; `test_check_install.py` tests them against fixed bytes that `klib::update`'s tests also recompute (`klib/tests/ref/Update.txt`).
 
 | Step | Oracle |
 |---|---|
-| Interrupted install (fault build, blank 256 MiB disk) | Both GPT copies written and flushed, the MBR not; `NVMeInstall` returns FALSE; the host sees a disk without MBR signature |
-| Recovery (normal build, same disk) | The kernel finds the disk blank again, installs, returns TRUE; `check_install.py check` passes: GPT copies valid and equal, the two partition types, FAT32 geometry, `BOOTX64.EFI` byte-identical to the boot volume's, `TEMPLEOS.IMG` the same size, RedSea boot block at the data partition's offset. The image is kept as `last-good.img` |
-| Refusals | A second install onto the installed disk (drive C mounted), an install onto a blank 128 MiB disk and an install onto a 256 MiB disk whose LBA 0 holds other data without the MBR signature return FALSE; both images keep their SHA-256. A default build refuses the controller and returns FALSE; the blank image keeps its SHA-256 |
+| Interrupted install (fault build, blank 512 MiB disk) | Both GPT copies written and flushed, the MBR not; `NVMeInstall` returns FALSE; the host sees a disk without MBR signature |
+| Recovery (normal build, same disk) | The kernel finds the disk blank again, installs, returns TRUE; `check_install.py check` passes: GPT copies valid and equal, the six partitions of AD19 at their blocks, FAT32 geometry, `BOOTX64.EFI` byte-identical to the boot volume's, `TEMPLEOS.IMG` the same size, slot A verifying with its kernel byte-identical to `BOOTX64.EFI`, its image the size of `TEMPLEOS.IMG` and the installer's manifest, slot B's header block zero, record copy 0 the installer's and copy 1 zero, RedSea boot block at the data partition's offset. The image is kept as `last-good.img` |
+| Refusals | A second install onto the installed disk (drive C mounted, `nvme: 1 of 6 partitions mounted`), an install onto a blank 256 MiB disk (below the minimum) and an install onto a 512 MiB disk whose LBA 0 holds other data without the MBR signature return FALSE; both images keep their SHA-256. A default build refuses the controller and returns FALSE; the blank image keeps its SHA-256 |
+| Reused disk (#307) | A copy of the installed disk gets a slot B that verifies and a record copy 1 with sequence number 5 from `check_install.py`'s writers, then a zero LBA 0. The install finds it blank and returns TRUE; `check` passes, `slots` finds B without a valid header and `record` finds copy 1 zero and copy 0 the winner |
 | Installed boot, twice | q35 without i8042, NVMe with `bootindex=0`, no ESP of the run, USB keyboard and mouse; every key arrives through the USB keyboard. The first boot writes `C:/P7Persist.TXT` = `gen1`, the second reads `gen1` and writes `gen2`. Neither run attaches another disk (no `fat:rw` ESP in the recorded QEMU arguments), and the kernel the runner built for the run, recorded in `run.json`, is byte-identical to the installed `BOOTX64.EFI`. That shows a deterministic rebuild equals the installed file; it is not a hash taken from the booted machine. |
 | Persistence on the host | `check_install.py` extracts the data partition: `P7Persist.TXT` holds `gen2` |
-| Installed modern desktop (#330, normal build, blank 256 MiB disk) | The source boots the compatibility profile from a volume with `Fonts\Sans.TTF`, `Fonts\Mono.TTF`, `\EFI\TOS\PROFILE.TXT` `modern` and the RAM disk image of `test_ad11_windows.py`; `install: profile 7 bytes, fonts Sans.TTF 20084 Mono.TTF 13480 bytes`, `r=1`. `check_install.py check` finds `\PROFILE.TXT` and both fonts byte-identical to the source's. The installed disk alone (q35, `-cpu host`, NVMe `bootindex=0`, no `fat:rw` ESP) logs `boot profile: modern`, `modern font: Sans.TTF loaded, 20084 bytes`, `modern font: Mono.TTF loaded, 13480 bytes` and the ready stage `windows`; the screen is saved to `target/install/modern.ppm` |
+| Installed modern desktop (#330, normal build, blank 512 MiB disk) | The source boots the compatibility profile from a volume with `Fonts\Sans.TTF`, `Fonts\Mono.TTF`, `\EFI\TOS\PROFILE.TXT` `modern` and the RAM disk image of `test_ad11_windows.py`; `install: profile 7 bytes, fonts Sans.TTF 20084 Mono.TTF 13480 bytes`, `r=1`. `check_install.py check` finds `\PROFILE.TXT` and both fonts byte-identical to the source's. The installed disk alone (q35, `-cpu host`, NVMe `bootindex=0`, no `fat:rw` ESP) logs `boot profile: modern`, `modern font: Sans.TTF loaded, 20084 bytes`, `modern font: Mono.TTF loaded, 13480 bytes` and the ready stage `windows`; the screen is saved to `target/install/modern.ppm` |
 
 Evidence of the accepted run is under "Evidence" below.
 
