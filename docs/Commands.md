@@ -128,7 +128,8 @@ py -I tools/scripts/test_ad15_agent.py
 py -I tools/scripts/test_ad15_ui.py
 # The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
 # with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's
-# roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge; removes
+# roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge and keeps
+# the panel's screen dump in target/ad15ui/panel-real.ppm; removes
 # every Test.HC that held the key; delete target/ad15ui/disk.img afterwards, since it holds the key.
 py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default claude-opus-5-5]
 # The same run on the user's Claude subscription instead of an API key: it starts AD14's bridge from

@@ -30,7 +30,7 @@ log; see judge(). Exit 1 on failure, 2 when the CPU lacks what the modern profil
 --real-model runs one boot against api.anthropic.com instead, for the user's one real-model
 check by hand: it stores the credential read from <key file> (outside the repository), builds
 the agent with Mozilla's roots, asks in the panel for the workspace's files and prints the
-panel's lines; it checks only that the exchange reached the service, a work status came back
+panel's lines and keeps a screen dump target/ad15ui/panel-real.ppm; it checks only that the exchange reached the service, a work status came back
 and the credential is not in the serial log. It removes every Test.HC that held the credential
 afterwards; target/ad15ui/disk.img keeps it until deleted.
 --bridge does the same through AD14's Claude Code bridge on the user's subscription instead of an
@@ -322,7 +322,8 @@ def real(model, key_file=None, bridge_dir=None, cli=None):
             scrub(secret)
         sizes = build(agent_root=None)
         keys = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent work waiting') + 'List the files here and stop\n' + \
-            wait('panel agent agent exchange 1') + wait('panel agent agent work ') + key('ctrl-q')
+            wait('panel agent agent exchange 1') + wait('panel agent agent work ') + '\x01' + shot('panel-real') + \
+            key('ctrl-q')
         log = boot('first', sizes, svc.key_hex, keys)
     finally:
         if bridge:
