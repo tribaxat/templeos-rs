@@ -39,8 +39,8 @@ pub const SYSTEM: &str = "You are the agent of a TempleOS modern-profile workspa
 Ask for one tool at a time, as the last part of a reply, in this form:\n\
 @tool <name> <arguments>\n<body lines, only for patch>\n@end\n\
 Tools: list; read <file> [offset] [length]; search <literal text>; \
-patch <file> [<version>|new] with the old text, a line @with, then the new text as its body \
-(old text empty and new to create a file); run <app> [arguments]; build <app> <version>; \
+patch <file> <version>|new with the old text, a line @with, then the new text as its body \
+(the version is the one list or read gave; old text empty and new to create a file); run <app> [arguments]; build <app> <version>; \
 install; test <app>; diagnostics <invocation>; launch <app> [arguments]. \
 Files are names inside the workspace. Each result comes back as @result. \
 When the task is complete, end with a line @done and a summary. \
@@ -192,7 +192,7 @@ fn check(tool: Tool, args: &[String], body: &str) -> Result<(), ReplyError> {
         Tool::Read => args[1..].iter().try_for_each(|a| number(a).map(drop))?,
         Tool::Search if n != 1 || args[0].len() > 256 => return Err(bad("search <literal text>")),
         Tool::Patch if !(1..=2).contains(&n) || !names(1) => {
-            return Err(bad("patch <file> [<version>|new]"));
+            return Err(bad("patch <file> <version>|new"));
         }
         Tool::Patch if n == 2 && args[1] != "new" && version_parse(&args[1]).is_none() => {
             return Err(bad("version is 16 hex digits or new"));
@@ -296,10 +296,21 @@ pub enum PatchError {
     Invalid(&'static str),
 }
 
+/// Bytes of a file of the file service (`tos::FILE_MAX`); a longer result is refused.
+pub const FILE_MAX: usize = 64 << 10;
+
 /// The new bytes of a file: `old` replaced by `new` where `old` occurs exactly once, or a new
 /// file with `new` when `expect` is `new` and the file is absent. `cur` is the file (None when
-/// it does not exist); `expect` its version or `new`.
+/// it does not exist); `expect` its version, which an existing file requires, or `new`.
 pub fn patch(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec<u8>, PatchError> {
+    let out = patched(cur, expect, body)?;
+    if out.len() > FILE_MAX {
+        return Err(PatchError::Invalid("result is over the 64 KiB file limit"));
+    }
+    Ok(out)
+}
+
+fn patched(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec<u8>, PatchError> {
     let (old, new) = split_body(body);
     let creating = expect == Some("new");
     match (cur, creating) {
@@ -312,10 +323,11 @@ pub fn patch(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec
         _ => {}
     }
     let cur = cur.unwrap_or_default();
-    if let Some(v) = expect.and_then(version_parse)
-        && version(cur) != v
-    {
-        return Err(PatchError::Conflict("version changed"));
+    // The version the model read: without it the model may be patching a file it never saw.
+    match expect.and_then(version_parse) {
+        None => return Err(PatchError::Conflict("version missing")),
+        Some(v) if version(cur) != v => return Err(PatchError::Conflict("version changed")),
+        Some(_) => {}
     }
     let text =
         core::str::from_utf8(cur).map_err(|_| PatchError::Invalid("file is not UTF-8 text"))?;
@@ -1073,23 +1085,45 @@ mod tests {
     fn patches() {
         let f = b"fn main() {\n    a();\n    b();\n}\n";
         let v = version_text(version(f));
-        let got = patch(Some(f), Some(&v), "    a();\n@with\n    c();").unwrap();
+        let v = Some(v.as_str());
+        let got = patch(Some(f), v, "    a();\n@with\n    c();").unwrap();
         assert_eq!(got, b"fn main() {\n    c();\n    b();\n}\n");
         assert_eq!(
-            patch(Some(f), None, "b();\n@with\nd();").unwrap(),
+            patch(Some(f), v, "b();\n@with\nd();").unwrap(),
             b"fn main() {\n    a();\n    d();\n}\n"
         );
+        // An existing file needs the version the model read, and the current one.
         assert_eq!(
             patch(Some(f), Some("0000000000000000"), "a\n@with\nb"),
             Err(PatchError::Conflict("version changed"))
         );
         assert_eq!(
-            patch(Some(f), None, "zzz\n@with\nb"),
+            patch(Some(f), None, "b();\n@with\nd();"),
+            Err(PatchError::Conflict("version missing"))
+        );
+        assert_eq!(
+            patch(Some(f), v, "zzz\n@with\nb"),
             Err(PatchError::Conflict("old text not found"))
         );
         assert_eq!(
-            patch(Some(f), None, "();\n@with\nb"),
+            patch(Some(f), v, "();\n@with\nb"),
             Err(PatchError::Conflict("old text is not unique"))
+        );
+        // Matching is exact: no whitespace tolerance.
+        assert_eq!(
+            patch(Some(f), v, "a();\n  b();\n@with\nb"),
+            Err(PatchError::Conflict("old text not found"))
+        );
+        // CR and LF stay as they are, inside the match and around it.
+        let crlf = b"x\r\ny\r\nz\rw\n";
+        let cv = version_text(version(crlf));
+        assert_eq!(
+            patch(Some(crlf), Some(&cv), "y\r\nz\r\n@with\nq\r").unwrap(),
+            b"x\r\nq\rw\n"
+        );
+        assert_eq!(
+            patch(Some(crlf), Some(&cv), "y\nz\n@with\nq"),
+            Err(PatchError::Conflict("old text not found"))
         );
         assert_eq!(
             patch(Some(f), Some("new"), "@with\nx"),
@@ -1107,18 +1141,24 @@ mod tests {
             patch(None, Some("new"), "x\n@with\nhello"),
             Err(PatchError::Invalid("a new file has no old text"))
         );
+        let bin = b"a\xff\n";
         assert_eq!(
-            patch(Some(b"\xff"), None, "a\n@with\nb"),
+            patch(Some(bin), Some(&version_text(version(bin))), "a\n@with\nb"),
             Err(PatchError::Invalid("file is not UTF-8 text"))
         );
         assert_eq!(
-            patch(Some(f), None, "@with\nb"),
+            patch(Some(f), v, "@with\nb"),
             Err(PatchError::Invalid("old text is empty"))
         );
         // Only a whole line `@with` separates the texts.
         let w = b"x\n@without\ny\n";
         assert_eq!(
-            patch(Some(w), None, "@without\n@with\n@within").unwrap(),
+            patch(
+                Some(w),
+                Some(&version_text(version(w))),
+                "@without\n@with\n@within"
+            )
+            .unwrap(),
             b"x\n@within\ny\n"
         );
         let d = diff("m.rs", Some(f), "    b();\n@with\n    c();\n    d();");
@@ -1134,6 +1174,89 @@ mod tests {
             "{}",
             d.len()
         );
+    }
+
+    #[test]
+    fn patch_bounds() {
+        // The body, refused by the reply parser.
+        let call = |n: usize| format!("@tool patch a new\n@with\n{}\n@end", "x".repeat(n - 6));
+        assert!(parse_reply(&call(BODY_MAX)).is_ok());
+        assert_eq!(
+            parse_reply(&call(BODY_MAX + 1)),
+            Err(ReplyError::BadArgs("patch body too large"))
+        );
+        // The result: a new file, then a replacement, at the file limit and one byte past it.
+        let big = Err(PatchError::Invalid("result is over the 64 KiB file limit"));
+        let new = |n: usize| format!("@with\n{}", "x".repeat(n - 1));
+        assert_eq!(
+            patch(None, Some("new"), &new(FILE_MAX)).unwrap().len(),
+            FILE_MAX
+        );
+        assert_eq!(patch(None, Some("new"), &new(FILE_MAX + 1)), big);
+        let f = "a".repeat(FILE_MAX - 1) + "b";
+        let v = version_text(version(f.as_bytes()));
+        let got = patch(Some(f.as_bytes()), Some(&v), "b\n@with\nc").unwrap();
+        assert_eq!(got.len(), FILE_MAX);
+        assert_eq!(patch(Some(f.as_bytes()), Some(&v), "b\n@with\ncc"), big);
+        // The diff: at its limit whole, one byte past it cut.
+        let head = diff("n", None, "@with\n").len();
+        let d = |n: usize| diff("n", None, &format!("@with\n{}", "y".repeat(n - head - 2)));
+        assert_eq!(d(DIFF_MAX).len(), DIFF_MAX);
+        let past = d(DIFF_MAX + 1);
+        assert!(past.ends_with(&format!(
+            "[diff cut: {DIFF_MAX} of {} bytes shown]\n",
+            DIFF_MAX + 1
+        )));
+    }
+
+    /// Random edits of a file, a version and a body never make the patch rules panic, and a
+    /// patch that succeeds always had the current version or created an absent file.
+    #[test]
+    fn patch_mutations() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let alphabet = b"ab\n\r@with \xff\xc3\xa9\0";
+        let mut file = b"fn main() {\r\n    a();\n}\n".to_vec();
+        let mut body = b"a();\n@with\nb();".to_vec();
+        for _ in 0..20_000 {
+            let t = if rnd(2) == 0 { &mut file } else { &mut body };
+            let at = rnd(t.len() + 1);
+            match rnd(3) {
+                0 => t.insert(at, alphabet[rnd(alphabet.len())]),
+                1 if at < t.len() => drop(t.remove(at)),
+                _ if at < t.len() => t[at] = alphabet[rnd(alphabet.len())],
+                _ => {}
+            }
+            t.truncate(256);
+            let body = String::from_utf8_lossy(&body);
+            let cur = version_text(version(&file));
+            let expect = [
+                Some(cur.as_str()),
+                None,
+                Some("new"),
+                Some("0123456789abcdef"),
+            ];
+            let expect = expect[rnd(expect.len())];
+            let exists = rnd(4) != 0;
+            let got = patch(exists.then_some(&file[..]), expect, &body);
+            if got.is_ok() {
+                assert!(if exists {
+                    expect == Some(cur.as_str())
+                } else {
+                    expect == Some("new")
+                });
+            }
+            diff("f", exists.then_some(&file[..]), &body);
+            let _ = parse_reply(&format!(
+                "@tool patch f {}\n{body}\n@end",
+                expect.unwrap_or("")
+            ));
+        }
     }
 
     #[test]
