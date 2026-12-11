@@ -135,7 +135,7 @@ Today the firmware starts the one `BOOTX64.EFI` of a FAT32 ESP that is written o
 Steps:
 
 - **U1 (#305) — Design and decision.** Done as [AD19-Update.md](AD19-Update.md), decision I85: the layout above with its sizes and type GUIDs, what rollback does not restore (installed applications and project data are AD18's), the two calls (37 and 38) and the fixtures.
-- **U2 (#307) — Formats, installer and host checker.** The slot, record and manifest formats and SHA-256 in `klib`; `install.rs` and `check_install.py` write and read the new layout while the ESP keeps today's content. `test_install.py` stays green.
+- **U2 (#307) — Formats, installer and host checker.** The slot, record and manifest formats in `klib`, with digests from the `sha2` crate (D21); `install.rs` and `check_install.py` write and read the new layout while the ESP keeps today's content. `test_install.py` stays green.
 - **U3 (#308) — The selector.** A second small UEFI program on the approved `uefi` crate, with its slot and state rules in `klib` under host tests that cut every write, as `klib::journal`'s `crash_points` does.
 - **U4 (#309) — Kernel hand-over.** `boot.rs` takes the RAM disk image from the selector instead of the file, the kernel writes the confirmation, and the installer puts the selector on the ESP.
 - **U5 (#310) — Staging and activation calls**, with the manifest check.

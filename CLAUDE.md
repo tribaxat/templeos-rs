@@ -65,7 +65,7 @@ Read the document for the area you are about to touch. Do not load all of them f
 Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07. Do not reopen them without the user asking.
 
 1. For the compatibility profile, Rust replaces `Kernel/` and `Compiler/` only. `Adam/`, `Apps/` and `Demo/` stay HolyC; Adam compiles at boot and apps/demos when loaded. The modern profile adds new desktop and tools without requiring a wholesale translation of the originals.
-2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`), and, for guest HTTPS and the signatures and digests of data from the same services, the TLS crates of D17, and, for the modern desktop's text and shapes, the font and drawing crates of D18. Drivers and the compiler are written in-house. Ask before adding any other dependency.
+2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`), and, for guest HTTPS and the signatures and digests of data from the same services, the TLS crates of D17, and, for the modern desktop's text and shapes, the font and drawing crates of D18, and, for AD19's slot digests in `klib`, the kernel and the boot selector, RustCrypto's `sha2` (D21). Drivers and the compiler are written in-house. Ask before adding any other dependency.
 3. Floating point uses SSE2. Bit-exact results against the original x87 code are not required.
 4. The compatibility display stays 640x480 in 16 colours, scaled onto GOP. The modern profile plans a separate high-resolution, full-colour display and text system.
 5. The first release target is phase 4: the original desktop running in QEMU under UEFI.
@@ -110,7 +110,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Remote builds (AD14) | I80 | `docs/AD14-Remote-Build.md` |
 | Agent runtime and workspace tools (AD15) | I81 | `docs/AD15-Agent.md` |
 | Claude Code bridge to the user's subscription (AD14) | I82 | `docs/AD14-Bridge.md` |
-| Recoverable system updates: selector, slots, boot-state record (AD19) | D20, I85 | `docs/AD19-Update.md` |
+| Recoverable system updates: selector, slots, boot-state record (AD19) | D20, D21, I85 | `docs/AD19-Update.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 
 The compatibility profile retains the TempleOS charter's ring 0 execution, one identity-mapped address space, cooperative scheduling and no networking. The modern profile explicitly revises those constraints through the new roadmap. Keep implementations small in both profiles. Existing kernel behavior and HolyC-boundary rules remain in force until the relevant changes are implemented and tested.
