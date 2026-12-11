@@ -86,6 +86,10 @@ cargo build -p tls --release --target x86_64-unknown-none
 # a protected application through virtio-net and call 35 to the host server (docs/AD13-TLS.md).
 py -I tools/scripts/https_server.py --selftest
 py -I tools/scripts/test_ad13_https.py
+# AD13 DHCP and DNS in QEMU (WHPX, -cpu host, about 1 minute): net_peer.py's own check, then a lease from the host peer
+# and seven names through call 44 from a protected application, on -netdev dgram to net_peer.py (docs/AD13-IP-Stack.md).
+py -I tools/scripts/net_peer.py --selftest
+py -I tools/scripts/test_ad13_dns.py
 # AD14 model contract and Anthropic adapter (docs/AD14-Model.md): host tests of klib::model.
 cargo test -p klib --lib -- model::
 # AD14 real-service smoke test, ignored by default: one streamed request to api.anthropic.com through the tls crate
