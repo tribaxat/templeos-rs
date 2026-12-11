@@ -46,7 +46,7 @@ The comment lines are the pins, from `target/sdk/pins.txt`, which `stage.sh` wri
 
 ## In the guest
 
-A `KERNEL_NVME=qemu` build asks the controller for namespace 2 after namespace 1. When it exists, its RedSea partitions are mounted from letter `L`, the last letter of the ATA devices, so drive C's partitions never take it. No journal is attached, even if the disk has a journal partition, and every drive of it is read-only twice over: by the drive's bound in `klib::dsk`, and by the NVMe driver, which refuses a write to that namespace. A flush of it does nothing. QEMU's `readonly=on` adds a third refusal, but the test attaches the fixture writable so that only the kernel refuses.
+A `KERNEL_NVME=qemu` build asks the controller for namespace 2 after namespace 1. When it exists, its RedSea partitions are mounted from letter `L`, the last letter of the ATA devices, so namespace 1 keeps `C` to `K`, at most nine RedSea partitions. No journal is attached, even if the disk has a journal partition, and every drive of it is read-only twice over: by the drive's bound in `klib::dsk`, and by the NVMe driver, which refuses a write to that namespace. A flush of it does nothing. QEMU's `readonly=on` adds a third refusal, but the test attaches the fixture writable so that only the kernel refuses.
 
 `SdkChk(U8 drv_let=0)`, declared in `patches/Kernel/KernelUEFI.HH`, reads `Manifest.TXT` of the drive (`L` when 0), checks each entry's size against its directory entry and its SHA-256 over the file's run of blocks, read 1 MiB at a time, and returns how many files match, or -1 without a valid manifest. Each failure is logged on the serial port as `sdk: <path>: <Missing|Size(n)|Digest|Io>`, then `sdk: <good> of <n> files verified`. It throws nothing.
 
