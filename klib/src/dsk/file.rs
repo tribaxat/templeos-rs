@@ -646,6 +646,26 @@ pub unsafe fn file_read_at(
     }
 }
 
+/// Not in the original (X1): reads `buf.len()` bytes at `off` of `run` on drive `drv_let`
+/// without looking the file up again: the caller found the run with `file_read_at` and knows
+/// that nothing wrote the drive since. `Throw::Drv` past the run's size.
+pub unsafe fn run_read(
+    cx: &Ctx,
+    drv_let: u8,
+    run: Run,
+    off: u64,
+    buf: &mut [u8],
+) -> Result<(), Throw> {
+    if off
+        .checked_add(buf.len() as u64)
+        .is_none_or(|e| e > run.size as u64)
+    {
+        return Err(Throw::Drv);
+    }
+    // SAFETY: see the parent module; `ram_blks` bounds the blocks to the drive.
+    unsafe { read_run(cx, let2drv(cx, drv_let)?, run.blk, off, buf) }
+}
+
 /// `buf.len()` bytes at `off` of the run of blocks from `blk`: whole blocks straight into
 /// `buf`, a partial first or last block through one block on the stack.
 unsafe fn read_run(

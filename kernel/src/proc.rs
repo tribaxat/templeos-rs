@@ -47,6 +47,8 @@ const SLICE: u32 = 10;
 const FILES_DIR: &[u8] = b"C:/Modern/Files/";
 /// Files open at once, all processes together. A read handle holds no content (X1).
 const FILES: usize = 16;
+/// Bytes of an `ImageFile` window: an application of ordinary size is read in one piece.
+const WIN: usize = 256 << 10;
 /// Bytes the write buffers of all open files hold together at most: two whole files.
 const WRITE_MAX: usize = 2 * FILE_MAX;
 /// Diagnostics one process may report: the host's AD2 decoder keeps 4,096 events a run.
@@ -86,11 +88,12 @@ impl elf::Src for Elf {
     }
 }
 
-/// A file of drive C read by offset through a window of `READ_MAX` bytes, never whole. Every
-/// window read checks that the file still lies where it lay at the open, so the reader never
-/// sees another file's blocks. Its reads use `disk_on`: a reader runs on the load stack.
+/// A file of drive C read by offset through a window of `WIN` bytes, never whole once larger.
+/// It lives within the one system call that opened it, during which nothing else writes drive
+/// C (interrupts are off and the call does not switch processes), so its run, found at the
+/// open, stays the file's and each window is read straight from the run without a lookup.
+/// Its reads use `disk_on`: a reader runs on the load stack.
 struct ImageFile {
-    path: Vec<u8>,
     run: dsk::Run,
     win: Vec<u8>,
     at: u64,
@@ -98,13 +101,12 @@ struct ImageFile {
 
 impl ImageFile {
     /// The file at `path`, at most `max` bytes (`E_LIMIT`); `E_NOENT` when there is none.
-    fn open(path: Vec<u8>, max: usize) -> Result<ImageFile, i64> {
-        let run = file_run(&path)?;
+    fn open(path: &[u8], max: usize) -> Result<ImageFile, i64> {
+        let run = file_run(path)?;
         if run.size as u64 > max as u64 {
             return Err(E_LIMIT);
         }
         Ok(ImageFile {
-            path,
             run,
             win: Vec::new(),
             at: 0,
@@ -122,19 +124,17 @@ impl elf::Src for ImageFile {
         while done < buf.len() {
             let at = off + done as u64;
             if !(self.at..self.at + self.win.len() as u64).contains(&at) {
-                let start = at - at % READ_MAX as u64;
-                let n = (self.run.size as u64)
-                    .saturating_sub(start)
-                    .min(READ_MAX as u64);
+                let start = at - at % WIN as u64;
+                let n = (self.run.size as u64).saturating_sub(start).min(WIN as u64);
                 self.win.clear();
                 if n == 0 || self.win.try_reserve_exact(n as usize).is_err() {
                     return Err("image unreadable");
                 }
                 self.win.resize(n as usize, 0);
-                let (path, win) = (&self.path, &mut self.win);
-                // SAFETY: `disk_on`'s context.
-                let now = disk_on(|cx| unsafe { dsk::file_read_at(cx, path, start, win) });
-                if now != Ok(Some(self.run)) {
+                let (run, win) = (self.run, &mut self.win);
+                // SAFETY: `disk_on`'s context; the run is the file's (see the type).
+                let now = disk_on(|cx| unsafe { dsk::run_read(cx, b'C', run, start, win) });
+                if now.is_err() {
                     self.win.clear();
                     return Err("image changed or unreadable");
                 }

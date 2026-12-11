@@ -52,7 +52,7 @@ fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
 
 /// Blocks of drive C a confined process's write must leave free (AD16, I77, #269): a write is
 /// refused unless a run of its blocks plus these is free, so confined tools together never
-/// fill the drive. 8 MiB, one whole journal transaction: the supervisor can still take a
+/// fill the drive. 8 MiB, more than one journal transaction (16,131 blocks) holds: the supervisor can still take a
 /// checkpoint of a full project (`PROJECT_MAX`, 12,288 blocks) or install an application
 /// (`APP_MAX`, 8,192 blocks).
 pub(super) const RESERVE: i64 = 16_384;
@@ -335,7 +335,7 @@ fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
 fn installed(name: &[u8]) -> Result<ImageFile, i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
-    let mut image = ImageFile::open([&dir[..], b"App.ELF"].concat(), APP_MAX)?;
+    let mut image = ImageFile::open(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
     let m = app::manifest(&text)?;
     check(&m, &mut image)?;
     if m.name != name {

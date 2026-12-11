@@ -124,7 +124,23 @@ fn at_limit(big: &[u8]) -> Result<(), (usize, i64)> {
     expect(53, read_at(m, FILE_MAX as u64, &mut buf), 0)?;
     expect(54, read_at(m, u64::MAX, &mut buf), 0)?;
     expect(63, read(m, &mut buf), 0)?;
-    expect(55, close(m), 0)
+    expect(55, close(m), 0)?;
+    // A read handle whose file is replaced, then removed, reads `E_IO`, never other blocks.
+    let put = |data: &[u8]| {
+        let w = open(b"Gone.TXT", OPEN_WRITE).map_err(|e| (65, e))?;
+        expect(65, write(w, data), data.len() as i64)?;
+        expect(65, close(w), 0)
+    };
+    put(b"first")?;
+    let g = open(b"Gone.TXT", OPEN_READ).map_err(|e| (66, e))?;
+    expect(66, read_at(g, 0, &mut buf[..5]), 5)?;
+    put(b"second")?;
+    expect(67, read_at(g, 0, &mut buf[..5]), E_IO)?;
+    let g2 = open(b"Gone.TXT", OPEN_READ).map_err(|e| (68, e))?;
+    expect(68, remove(b"Gone.TXT"), 0)?;
+    expect(68, read(g2, &mut buf[..5]), E_IO)?;
+    expect(69, close(g), 0)?;
+    expect(69, close(g2), 0)
 }
 
 /// The bounds (#235): a name in the kernel half, the kernel's 16 open files, an empty file,

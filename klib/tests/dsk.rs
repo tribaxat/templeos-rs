@@ -402,6 +402,13 @@ fn read_at_reads_any_range() {
         assert_eq!((r, &buf[..]), (Some(run), &big[off..off + n]), "{off} {n}");
     }
     assert_eq!(used(), before);
+    // `run_read`: the same bytes from the run alone, nothing past its size.
+    let mut buf = vec![0u8; 3000];
+    // SAFETY: the machine is set up.
+    unsafe { run_read(&m.cx, b'B', run, 1234, &mut buf) }.unwrap();
+    assert_eq!(&buf[..], &big[1234..4234]);
+    // SAFETY: as above.
+    assert!(unsafe { run_read(&m.cx, b'B', run, 69_000, &mut buf) }.is_err());
     // Past the end, even by one byte: the run, nothing read.
     for (off, n) in [(69_999, 2), (70_000, 1), (u64::MAX, 1)] {
         let (r, buf) = at("/Big.BIN", off, n);

@@ -57,7 +57,7 @@ about files outside its workspace and changes nothing.
 
 Confined processes cannot use the last 8 MiB of drive C (decision I77, #269). When a confined
 process closes a file it wrote, the kernel needs one free run of the file's blocks, its project
-directory's blocks plus one (the directory may move to a longer run) and `RESERVE` (16,384 blocks, one whole journal transaction since X1, so the
+directory's blocks plus one (the directory may move to a longer run) and `RESERVE` (16,384 blocks, 8 MiB, more than the 16,131 blocks one journal transaction holds, so the
 supervisor can still take a 6 MiB checkpoint or install a 4 MiB application).
 Otherwise the close is `E_IO` and nothing is written: the same error as a full drive, so a tool
 cannot tell the two apart. RedSea allocates best fit, so after any confined write a run of the

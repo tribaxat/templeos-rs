@@ -117,4 +117,4 @@ Every case shows the build location before `state submitting`. After each failed
 - The manifest has no completion or expiry time; a fresh request id binds each result to one build, and no result is cached.
 - The verified files wait in the project for the install. `rbuild check` re-verifies them right before it, but a process that can write the project could still swap both files between the check and `app_install`; the AD8 CRC detects change, not tampering. The install is supervisor-only.
 - One build at a time per machine, because `klib::net` holds one TCP connection. The adapter takes the address, not a name.
-- Outputs are at most 4 MiB each, the file service's limit and `app_install`'s (X1), and the snapshot is the whole project, flat.
+- Outputs are at most 4 MiB each, the file service's limit and `app_install`'s (X1), and the snapshot is the whole project, flat, at most 4 MiB in all (`klib::rbuild::SNAPSHOT_MAX`).
