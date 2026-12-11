@@ -10,13 +10,13 @@ The facts are from [AD11-Windows.md](AD11-Windows.md), [AD12-Shell.md](AD12-Shel
 
 | Area | Present | Missing |
 |---|---|---|
-| Windows | Floating windows with a title bar, shadow and rounded frame; move by title bar; resize by the right and bottom border; Alt+Tab; at most 16 windows, 4 per process; close, maximise and minimise buttons (GUI3, GUI5, GUI6) | A title (every window reads `win <id> proc <pid>`); resize from the left, top and corners; snapping; workspaces; dialogs, menus and other child windows |
+| Windows | Floating windows with a title bar, shadow and rounded frame; move by title bar; resize by every border and corner, with a minimum size an application may set (GUI8); Alt+Tab; at most 16 windows, 4 per process; close, maximise and minimise buttons (GUI3, GUI5, GUI6) | A title (every window reads `win <id> proc <pid>`); snapping; workspaces; dialogs, menus and other child windows |
 | Events | Key, pointer, focus, resize and wheel records (the wheel since GUI9); `window_event` never blocks, so every application polls | A blocking wait. A close request (kind 5) exists since GUI3. The Windows (Super) key is a modifier, and the global keys are one table, since GUI2 |
 | Panel | `Apps`, one `win <id>` button per window (dim while minimised, a click restores it), one notice line, `Agent` | Names and icons on task buttons; a click that minimises; a clock; a status area; notifications; a power menu; overflow handling |
 | Launcher | A list of at most 16 installed applications by name | Search, icons, recent entries, system actions |
 | Applications | Terminal, editor with a file browser inside it, shell, file and text commands, agent panel | A task manager, settings, a file manager of its own, dialogs to open and save, a viewer for logs |
 | Widgets | Button, list, one-line text field, focus order | Check box, menu, drop-down, tabs, scroll view, slider, progress bar, tooltip, message box |
-| Look | One dark palette as constants, two faces in printable ASCII, a gradient desk | Themes, icons, a wallpaper, text beyond ASCII, cursor shapes |
+| Look | One dark palette as constants, two faces in printable ASCII, a gradient desk, pointer shapes (GUI8) | Themes, icons, a wallpaper, text beyond ASCII |
 | System | Processes on core 0, PS/2 keyboard and mouse on interrupts, handed on in the tick (GUI12), composition in the tick of core 0, a fixed session supervisor the kernel restarts (GUI24, I106) | A process list call, a power call, USB input and sound in the modern profile, keyboard layouts |
 
 ## What a modern desktop does
