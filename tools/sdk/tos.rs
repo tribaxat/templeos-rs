@@ -184,6 +184,26 @@ pub fn spawn_grant(index: u64, flags: u64, out: &mut [u64; 4], mib: u64) -> i64 
     sc(39, index, out.as_mut_ptr() as u64, flags, mib)
 }
 
+/// AD19 updates (U5, docs/AD19-Update.md "The two calls"), the supervisor only:
+/// `update_stage` (call 37) with its operation and bytes, and `boot_slot` (call 38) with its
+/// operation, slot and the buffer `STATUS` fills with `STATUS_LEN` bytes.
+pub const STAGE_BEGIN: u64 = 0;
+pub const STAGE_DATA: u64 = 1;
+pub const STAGE_END: u64 = 2;
+pub const STAGE_ABORT: u64 = 3;
+pub const SLOT_STATUS: u64 = 0;
+pub const SLOT_ACTIVATE: u64 = 1;
+pub const SLOT_CONFIRM: u64 = 2;
+pub const STATUS_LEN: usize = 680;
+
+pub fn update_stage(op: u64, data: &[u8]) -> i64 {
+    sc(37, op, data.as_ptr() as u64, data.len() as u64, 0)
+}
+
+pub fn boot_slot(op: u64, slot: u64, buf: &mut [u8]) -> i64 {
+    sc(38, op, slot, buf.as_mut_ptr() as u64, buf.len() as u64)
+}
+
 /// Writes all of `bytes` to stream `h` in messages of at most [`CHUNK`] bytes; 0 or an error.
 pub fn write_all(h: u64, bytes: &[u8]) -> i64 {
     for c in bytes.chunks(CHUNK) {

@@ -297,10 +297,12 @@ pub fn install_write(lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static s
 
 /// AD19 (docs/AD19-Update.md "Hand-over to the kernel"): runs `f` with block I/O on the
 /// disk when it is QEMU's model with 512-byte blocks, its GPT's disk GUID is `disk` and it has
-/// exactly the layout. Writes outside the boot-state partition are refused. Same caller
-/// contract as [`blank`]; only a `KERNEL_NVME=qemu` build admits a controller at all (D16).
+/// exactly the layout. Writes outside the boot-state partition and, when `slot` names one, that
+/// slot's partition are refused. Same caller contract as [`blank`]; only a `KERNEL_NVME=qemu`
+/// build admits a controller at all (D16).
 pub fn update_io<T>(
     disk: &[u8; 16],
+    slot: Option<u8>,
     f: impl FnOnce(&mut dyn FnMut(Io) -> Result<(), ()>) -> T,
 ) -> Result<T, &'static str> {
     use klib::install::STATE_START;
@@ -322,11 +324,20 @@ pub fn update_io<T>(
     }
     klib::update::layout_ok(&g, last)?;
     let state = STATE_START..STATE_START + klib::update::STATE_BLKS;
+    let slot = slot
+        .and_then(|s| klib::update::SLOTS.get(usize::from(s)))
+        .map(|&a| a..a + klib::update::SLOT_BLKS);
+    let inside = |l: u64, n: usize, r: &core::ops::Range<u64>| {
+        r.contains(&l) && l + (n / 512) as u64 <= r.end
+    };
     let mut io = |r: Io| match r {
         Io::Read(l, b) => d
             .rw(false, l, b.len() / 512, b.as_mut_ptr())
             .map_err(|_| ()),
-        Io::Write(l, b) if state.contains(&l) && l + (b.len() / 512) as u64 <= state.end => {
+        Io::Write(l, b)
+            if inside(l, b.len(), &state)
+                || slot.as_ref().is_some_and(|r| inside(l, b.len(), r)) =>
+        {
             // `rw` only reads `b` for a write.
             d.rw(true, l, b.len() / 512, b.as_ptr().cast_mut())
                 .map_err(|_| ())

@@ -96,6 +96,8 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 35 | `tcp_connect(ip, port, out)` | #55 | A TCP connection as a channel pair the kernel relays; confined callers need `LAUNCH_NET` ([AD13-TLS.md](AD13-TLS.md)) |
 | 34 | `clock_time()` | #55 | The CMOS real-time clock as Unix seconds, taken as UTC; `E_IO` for a reading that is no valid date ([AD13-TLS.md](AD13-TLS.md)) |
 | 36 | `file_read_at(h, off, ptr, cap)` | #301 | As `file_read` at offset `off`, the read position unchanged; 0 at or past the end ([AD7-Services.md](AD7-Services.md), X1) |
+| 37 | `update_stage(op, ptr, len)` | #310 | Supervisor only (`E_RIGHTS` otherwise): stages an AD19 update candidate into the slot that is not running (`BEGIN`, `DATA`, `END`, `ABORT`; [AD19-Update.md](AD19-Update.md) "The two calls") |
+| 38 | `boot_slot(op, slot, ptr, cap)` | #310 | Supervisor only (`E_RIGHTS` otherwise): the boot state (`STATUS`), activation of a staged slot as the trial (`ACTIVATE`) and confirmation of this boot's trial (`CONFIRM`) ([AD19-Update.md](AD19-Update.md)) |
 | 39 | `process_spawn_grant(index, out, flags, mib)` | #321 | Supervisor only (`E_RIGHTS` otherwise): `process_spawn` whose child may hold `mib` MiB (`r10`) instead of 16 (X2, "Bounds"). `E_INVAL` below 16; `E_LIMIT`, with nothing made, when the pool's free frames cannot cover the grant |
 
 

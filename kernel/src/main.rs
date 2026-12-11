@@ -95,6 +95,9 @@ fn main() -> Status {
     cpu::init();
     log!("GDT, TSS and IDT loaded");
     update::set(boot.handover);
+    if update::handover().is_some() {
+        update::fault("halt");
+    }
     if select_profile(boot.profile, boot.display.take()) == klib::profile::Profile::Modern {
         proc::run(boot)
     }

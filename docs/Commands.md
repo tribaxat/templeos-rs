@@ -326,6 +326,15 @@ py -I tools/scripts/test_check_install.py [--write]
 KERNEL_NVME=qemu cargo build -p select --target x86_64-unknown-uefi
 KERNEL_NVME=qemu cargo clippy -p select --target x86_64-unknown-uefi
 py -I tools/scripts/test_ad19_select.py
+# AD19 update signing (U5): init makes the user's P-256 key pair in ~/.templeos-update (or --dir; inside the repository
+# only under target/, never replaced); sign writes OUT.MAN and OUT.SIG for a kernel and a RAM disk image; key prints
+# the public key's 130 hex digits. test_ad19_stage.py (WHPX with -cpu host, about 5 minutes, disk under
+# target/ad19stage/) installs, copies a signed candidate to drive C and runs the supervisor fixture through the
+# selector: staging and activation with calls 37 and 38 on A, the trial's confirmation on B, then B kept.
+# KERNEL_UPDATE_FAULT=halt|slot|state|state-flushed|confirm|confirm-flushed (debug kernels) halts at that AD19 write.
+py -I tools/scripts/update_sign.py init [--dir DIR]
+py -I tools/scripts/update_sign.py sign <kernel> <image> <version> <out> [--dir DIR] [--source REV]
+py -I tools/scripts/test_ad19_stage.py
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
 # install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
 # check the journal header on the host and what the next boot replays and reads, then check_install.py reads the image;

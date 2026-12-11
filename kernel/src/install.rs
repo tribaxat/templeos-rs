@@ -152,7 +152,8 @@ pub fn run() -> Result<(), &'static str> {
         let mut last = [0; 8];
         last.copy_from_slice(&ids[6][8..]);
         let stamp = cpu::rdrand64().unwrap_or(u64::from_le_bytes(last)).max(1);
-        let manifest = klib::install::manifest(efi, ramdisk::image());
+        let manifest = klib::install::manifest(efi, ramdisk::image())
+            .ok_or("the kernel or drive B does not fit slot A")?;
         let slot = Slot::new(&manifest, &[], efi, ramdisk::image(), stamp)
             .ok_or("the kernel or drive B does not fit slot A")?;
         nvme::take_blank();
