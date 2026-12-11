@@ -1111,8 +1111,10 @@ fn instantiate(
             return Err(ENOTDIR);
         }
         let es = w.entries(&p)?;
+        // The guest's size and cookie are unsigned; read as signed, large ones would be negative.
+        let len = len as u32 as usize;
         let mut bytes = Vec::new();
-        for (i, (name, ty)) in es.iter().enumerate().skip(cookie.max(0) as usize) {
+        for (i, (name, ty)) in es.iter().enumerate().skip(cookie as u64 as usize) {
             let mut d = [0u8; 24];
             d[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
             d[8..16].copy_from_slice(&ino(&[&p[..], b"/", name].concat()).to_le_bytes());
@@ -1120,12 +1122,12 @@ fn instantiate(
             d[20] = *ty;
             bytes.extend_from_slice(&d);
             bytes.extend_from_slice(name);
-            if bytes.len() >= len as usize {
+            if bytes.len() >= len {
                 break;
             }
         }
         // A full buffer tells the caller to read on from the last whole entry's cookie.
-        let n = bytes.len().min(len.max(0) as usize);
+        let n = bytes.len().min(len);
         sl(m, buf as u32, n as u32)?.copy_from_slice(&bytes[..n]);
         put32(m, out as u32, n as u32)
     });

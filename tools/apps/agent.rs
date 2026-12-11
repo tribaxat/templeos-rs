@@ -43,9 +43,11 @@ use tls::rustls;
 const TEST_ROOT: &[u8] = include_bytes!("../../tls/tests/certs/ca.der");
 const KEY_FILE: &[u8] = b"Model.KEY";
 const CONFIG: &[u8] = b"Agent.CFG";
-/// The installed names of the agent's own image and of the build adapter (AD14).
+/// The installed names of the agent's own image, of the build adapter (AD14) and of the local
+/// build (AD17).
 const SELF: &[u8] = b"Agent";
 const BUILDER: &[u8] = b"RBuild";
+const LOCAL_BUILDER: &[u8] = b"build";
 /// A project name leaves room for `.WRK` within the 37-byte name rule.
 const PROJECT_MAX: usize = 33;
 /// Seconds a build adapter gets to confirm a cancel before it is ended without grace.
@@ -532,6 +534,8 @@ struct Rt {
     input: Input,
     model: Result<(ModelCfg, Credential, Arc<rustls::ClientConfig>), String>,
     build: Option<Vec<String>>,
+    /// Whether the SDK volume is present: builds are then local (`build`), not remote.
+    local: bool,
     session_end: u64,
     launched: Vec<[u64; 4]>,
     /// Seconds of one model exchange, `EXCHANGE_SECS` unless `Agent.CFG` shortens it.
@@ -813,6 +817,7 @@ impl Rt {
             return true;
         }
         let location = match call.tool {
+            Tool::Build if self.local => String::from("local"),
             Tool::Build => format!("remote {}", self.build.as_ref().map_or("none", |b| b[0].as_str())),
             Tool::Install => String::from("supervisor"),
             _ => String::from("guest"),
@@ -911,15 +916,22 @@ impl Rt {
                 (st, d, ran)
             }
             Tool::Build => {
-                let Some(profile) = self.build.clone() else {
-                    return (Status::Unavailable, String::from("no build service in Agent.CFG"), Ran::default());
-                };
+                // The local build when the SDK volume is present; otherwise the remote adapter.
                 let project = self.project.clone();
-                let mut args: Vec<&[u8]> = alloc::vec![BUILDER];
-                args.extend(profile.iter().map(|s| s.as_bytes()));
-                args.extend([project.as_bytes(), a[0], a[1]]);
-                let ran = self.child(&args, tos::LAUNCH_NET, None, Tool::Build, false);
-                let last = ran.out.lines().rev().find(|l| l.starts_with("rbuild ")).unwrap_or("no adapter output");
+                let profile = self.build.clone().unwrap_or_default();
+                let (mut args, flags, word): (Vec<&[u8]>, _, _) = if self.local {
+                    (alloc::vec![LOCAL_BUILDER], 0, "build ")
+                } else if profile.is_empty() {
+                    return (Status::Unavailable, String::from("no build service in Agent.CFG"), Ran::default());
+                } else {
+                    let mut v = alloc::vec![BUILDER];
+                    v.extend(profile.iter().map(|s| s.as_bytes()));
+                    v.push(project.as_bytes());
+                    (v, tos::LAUNCH_NET, "rbuild ")
+                };
+                args.extend([a[0], a[1]]);
+                let ran = self.child(&args, flags, None, Tool::Build, false);
+                let last = ran.out.lines().rev().find(|l| l.starts_with(word)).unwrap_or("no build output");
                 let st = ran.stopped.unwrap_or(match ran.exit {
                     Some(0) => Status::Success,
                     Some(3) => Status::Cancelled,
@@ -1133,6 +1145,7 @@ fn runtime(project: &[u8]) -> u32 {
         input,
         model,
         build,
+        local: tos::open(b"Manifest.TXT", tos::OPEN_SDK).map(tos::close).is_ok(),
         session_end: now().saturating_add(session_secs),
         launched: Vec::new(),
         exchange_secs,
