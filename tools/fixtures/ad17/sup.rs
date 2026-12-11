@@ -274,7 +274,7 @@ fn main() -> u32 {
         "ad17.builderr",
         ok && status == 1
             && out.starts_with(b"build Build location: Local - ")
-            && has(&out, b"\nmain.rs:9:5: error[E0425]: cannot find function `missing` in this scope\n")
+            && has(&out, b"\nmain.rs:9:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope\n")
             && has(&out, b"\nbuild failed: rustc: exit 1")
             && read_file(b"app/App.ELF", 16).is_err()
             && read_file(b"app/App.TXT", 16).is_err(),
