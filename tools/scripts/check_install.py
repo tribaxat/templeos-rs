@@ -10,8 +10,11 @@ first block must be all zero: no transaction left to replay), the FAT32 boot sec
 \\EFI\\BOOT\\BOOTX64.EFI and \\TEMPLEOS.IMG through the FAT and compares them with the given files
 (BOOTX64.EFI must be byte-identical; TEMPLEOS.IMG must have the same size and is reported with the
 number of 512-byte blocks that differ, since the installer copies drive B as the running system has
-it), and checks the RedSea boot block of the data partition. With data-out-dir the data partition's
-files are extracted there (redsea_extract.walk). Exits 1 on the first failed check.
+it), checks that \\PROFILE.TXT, \\FONTS\\SANS.TTF and \\FONTS\\MONO.TTF are byte-identical to
+EFI/TOS/PROFILE.TXT, Fonts/Sans.TTF and Fonts/Mono.TTF of the volume BOOTX64.EFI lies on, or absent
+where the volume lacks them, and checks the RedSea boot block of the data partition. With
+data-out-dir the data partition's files are extracted there (redsea_extract.walk). Exits 1 on the
+first failed check.
 
 state prints "installed" when LBA 0 has the protective MBR's signature, and "blank" when it has none,
 which is what the kernel's NVMe driver treats as a blank disk the installer may write; it also says
@@ -106,19 +109,21 @@ def fat_read(f, start):
             c = struct.unpack_from('<I', fat, c * 4)[0] & 0x0FFFFFFF
         return bytes(out)
 
-    def find(path):
+    def find(path, optional=False):
         c, size = root, None
         for name in path:
             d = chain(c)
             for i in range(0, len(d), 32):
                 e = d[i:i + 32]
-                if e[0] == 0:
-                    break
+                if e[0] == 0:   # an unused entry; a name never found ends in the else below
+                    continue
                 if e[:11] == name:
                     hi, lo = struct.unpack_from('<H', e, 20)[0], struct.unpack_from('<H', e, 26)[0]
                     c, size = hi << 16 | lo, struct.unpack_from('<I', e, 28)[0]
                     break
             else:
+                if optional:
+                    return None
                 fail(f'{name} not found')
         return chain(c)[:size] if c else b''
     return find
@@ -161,6 +166,22 @@ def check(img, efi_path, image_path, out=None):
                   f'blocks differing from {want_path}: {diff}')
             if path[-1] == b'BOOTX64 EFI' and diff:
                 fail('BOOTX64.EFI differs')
+        # The source's profile to install and fonts, from the volume BOOTX64.EFI was read from.
+        vol = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(efi_path))))
+        for path, src in (([b'PROFILE TXT'], 'EFI/TOS/PROFILE.TXT'),
+                          ([b'FONTS      ', b'SANS    TTF'], 'Fonts/Sans.TTF'),
+                          ([b'FONTS      ', b'MONO    TTF'], 'Fonts/Mono.TTF')):
+            got = find(path, optional=True)
+            want = None
+            if os.path.exists(os.path.join(vol, src)):
+                with open(os.path.join(vol, src), 'rb') as w:
+                    want = w.read()
+            name = '/'.join(p.decode().strip() for p in path)
+            if got != want:
+                fail(f'{name}: {None if got is None else len(got)} bytes, source {src} '
+                     f'{None if want is None else len(want)}')
+            print(f'{name}: ' + ('absent, as in the source' if got is None else
+                                 f'{len(got)} bytes, identical to the source {src}'))
         f.seek(ds * BLK)
         hdr = f.read(BLK)
         drv_offset, sects, root, bitmap = struct.unpack_from('<qqqq', hdr, 8)

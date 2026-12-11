@@ -1,8 +1,10 @@
 //! The installer of the compatibility profile (docs/P7-Install.md): copies the running
 //! system onto the blank QEMU NVMe disk that `nvme` admitted, in the layout of
-//! `klib::install`. The ESP gets the boot volume's `\EFI\BOOT\BOOTX64.EFI` and drive B as
-//! `TempleOS.IMG`; the data partition gets an empty RedSea file system, drive C at the
-//! next boot, and the journal partition a clear header (docs/AD8-Durability.md).
+//! `klib::install`. The ESP gets the boot volume's `\EFI\BOOT\BOOTX64.EFI`, drive B as
+//! `TempleOS.IMG`, and, when the boot volume has them, `\EFI\TOS\PROFILE.TXT` as
+//! `\Profile.TXT` and the desktop's fonts `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`; the
+//! data partition gets an empty RedSea file system, drive C at the next boot, and the
+//! journal partition a clear header (docs/AD8-Durability.md).
 //!
 //! Write order makes an interrupted install a blank disk again: the partitions' contents,
 //! a flush, both GPT copies, a flush, and last the protective MBR and a flush. Until the
@@ -12,12 +14,32 @@ use crate::{cpu, log, nvme, ramdisk};
 use alloc::vec::Vec;
 use klib::install::{BLK, DATA_START, Data, ESP_START, Esp, Gpt, Layout};
 
-/// `\EFI\BOOT\BOOTX64.EFI` of the boot volume, set by `main` before any task runs.
-static mut EFI: Option<&'static [u8]> = None;
+/// The boot volume's files the installer copies, as `boot` read them.
+#[derive(Clone, Copy)]
+pub struct Source {
+    /// `\EFI\BOOT\BOOTX64.EFI`, the kernel.
+    pub efi: Option<&'static [u8]>,
+    /// `\EFI\TOS\PROFILE.TXT`, at most 64 bytes: the profile the installed disk boots,
+    /// written to its ESP as `\Profile.TXT` (I89). `Err` when it is there but unusable.
+    pub profile: Result<Option<&'static [u8]>, &'static str>,
+    /// `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, at most 1 MiB each (docs/AD12-Look.md).
+    pub fonts: [Option<&'static [u8]>; 2],
+}
 
-pub fn set_efi(efi: Option<&'static [u8]>) {
+impl Source {
+    pub const NONE: Source = Source {
+        efi: None,
+        profile: Ok(None),
+        fonts: [None; 2],
+    };
+}
+
+/// Set by `main` before any task runs.
+static mut SOURCE: Source = Source::NONE;
+
+pub fn set_source(s: Source) {
     // SAFETY: called once by `main` before tasks run.
-    unsafe { (&raw mut EFI).write(efi) };
+    unsafe { (&raw mut SOURCE).write(s) };
 }
 
 /// Development fault injection (`KERNEL_INSTALL_FAULT=stop`, debug builds only): the
@@ -92,12 +114,20 @@ pub fn run() -> Result<(), &'static str> {
     crate::api::dsk::locked(|| {
         let blocks = nvme::blank()?;
         // SAFETY: written once before tasks run.
-        let efi = unsafe { (&raw const EFI).read() }.ok_or("no EFI/BOOT/BOOTX64.EFI was loaded")?;
+        let src = unsafe { (&raw const SOURCE).read() };
+        let efi = src.efi.ok_or("no EFI/BOOT/BOOTX64.EFI was loaded")?;
+        let profile = src
+            .profile
+            .map_err(|_| "EFI/TOS/PROFILE.TXT cannot be read or is over 64 bytes")?;
+        if profile.is_some() && klib::profile::select(profile).is_err() {
+            return Err("EFI/TOS/PROFILE.TXT names no known profile");
+        }
         let l = Layout::new(blocks).map_err(|e| match e {
             klib::install::Error::TooSmall => "the disk is too small",
             klib::install::Error::TooBig => "the disk is too large",
         })?;
-        let esp = Esp::new(efi, ramdisk::image()).map_err(|_| "the files do not fit the ESP")?;
+        let esp = Esp::new(efi, ramdisk::image(), profile, src.fonts)
+            .map_err(|_| "the files do not fit the ESP")?;
         let data = Data::new(&l, crate::api::Now());
         let g = Gpt::new(&l, guids());
         nvme::take_blank();
@@ -111,6 +141,13 @@ pub fn run() -> Result<(), &'static str> {
             l.journal_start(),
             efi.len(),
             ramdisk::image().len()
+        );
+        let len = |f: Option<&[u8]>| f.map_or(0, <[u8]>::len);
+        log!(
+            "install: profile {} bytes, fonts Sans.TTF {} Mono.TTF {} bytes",
+            len(profile),
+            len(src.fonts[0]),
+            len(src.fonts[1])
         );
         write(ESP_START, esp.used(), |s, b| esp.sector(s, b))?;
         write(DATA_START, data.used(), |i, b| data.sector(i, b))?;

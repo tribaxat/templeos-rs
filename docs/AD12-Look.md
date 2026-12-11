@@ -9,7 +9,9 @@ Status: issue #295 (`AD12-look`). Implemented and tested: anti-aliased text in t
 | `tools/fonts/Sans.TTF` (20,084 bytes) | DejaVu Sans, proportional: labels, buttons, lists, titles, the panel | DejaVu fonts licence: Bitstream Vera Fonts licence and Arev Fonts licence, DejaVu changes in the public domain; `tools/fonts/LICENSE-DejaVu.txt` |
 | `tools/fonts/Mono.TTF` (13,480 bytes) | DejaVu Sans Mono, monospace: text fields, the terminal, the editor | The same |
 
-Both are cut to printable ASCII (U+0020 to U+007E) without hinting by `py -I tools/scripts/make_fonts.py <dir>`, from the DejaVu 2.x files that matplotlib ships. The licence allows redistribution and modification of fonts whose names contain neither "Bitstream" nor "Vera"; the cut keeps the DejaVu names.
+Both are cut to printable ASCII (U+0020 to U+007E) without hinting by `py -I tools/scripts/make_fonts.py <dir>`, from the DejaVu 2.x files that matplotlib ships. The licence allows redistribution and modification of fonts whose names contain neither "Bitstream" nor "Vera"; the cut keeps the DejaVu names. The cut also keeps every name record, so each file carries its copyright notice (name 0) and the full licence text (name 13); `LICENSE-DejaVu.txt` stays in the repository and is not copied to boot volumes or installed disks.
+
+The NVMe installer copies both files, when the boot volume it runs from has them, to `\Fonts\` of the installed disk's ESP, together with the kernel and the RAM disk image (I89, [P7-Install.md](P7-Install.md)), so a modern boot from an installed disk draws with them. `test_install.py` boots such a disk in the modern profile and checks that both faces log "loaded".
 
 The kernel reads `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` of the boot volume in the modern profile, before `ExitBootServices`, at most 1 MiB each (`klib::look::FONT_MAX`), as it reads `Display.TXT`. `run_kernel.py` puts the repository's fonts there for every boot that sets a profile (`boot_fonts` replaces them). Applications embed the same two files with `include_bytes!`, so they draw with them whatever the boot volume holds.
 
@@ -70,11 +72,11 @@ cargo build -p klib --release --target x86_64-unknown-none --message-format=json
 - `cargo test -p klib --lib look`: `warm_fills_the_cache`; `known_string_bounds_and_coverage` renders `Hello, desk` in both faces at scales 1 and 2 and checks the width it returns, the ink's bounding box (inside the cells, the cap height above the baseline, the comma below it), fully covered and partly covered pixels, and the 8x8 fallback drawn centred in the same line; `faces_load_and_fall_back` (missing, damaged, too large); `corrupt_fonts_do_not_panic`; `width_limit_and_cache_bound` (every printable character in both faces at scales 1 to 8 within the cache's bounds); `rounded_corners_and_shadow`.
 - `cargo test -p klib --lib win`: placement, the palette of the title bars, the accent line, the gradient and the panel, and composition by damage equal to a full composition with the faces at scales 1 and 2.
 - `test_ad11_windows.py`: the second boot has a damaged `Sans.TTF` and no `Mono.TTF`; it logs both fallbacks and passes W1 to W3.
+- `test_install.py`, step 5: an install whose boot volume has the fonts and `\EFI\TOS\PROFILE.TXT` `modern`; `check_install.py` finds both fonts on the installed ESP byte-identical to the source's, and the installed disk alone boots the modern profile with `modern font: Sans.TTF loaded, 20084 bytes` and `modern font: Mono.TTF loaded, 13480 bytes`.
 - `test_ad12_shell.py`, `test_ad12_editor.py`, `test_ad12_terminal.py` at scales 1 and 2: besides their logs and the screen hashes, the desk's gradient and the panel's colour, anti-aliased text in the panel, the editor and the terminal (white and at least eight shades), the terminal's red error line and the field's accent outline after a resize.
 
 ## Limitations
 
 - Application windows are logical pixels, doubled at scale 2, so their text is softer there than the window service's own; drawing contents at the screen's resolution needs a change of the window calls.
 - Printable ASCII only, no kerning and no shaping; titles are still `win <id> proc <pid>`.
-- The NVMe installer copies the kernel and the RAM disk image, not the fonts: a modern boot from an installed disk falls back to the 8x8 font.
 - The faces are rasterized with software floating point (`x86_64-unknown-uefi` and `x86_64-unknown-none` have no SSE), once per glyph and scale thanks to the cache.

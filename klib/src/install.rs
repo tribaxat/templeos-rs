@@ -1,7 +1,9 @@
 //! What the installer writes to a blank disk of 512-byte blocks (docs/P7-Install.md): a
-//! GPT with a FAT32 EFI system partition holding `\EFI\BOOT\BOOTX64.EFI` and
-//! `\TempleOS.IMG`, a data partition holding an empty RedSea file system that becomes
-//! drive C, and the journal partition of drive C (`klib::journal`, docs/AD8-Durability.md).
+//! GPT with a FAT32 EFI system partition holding `\EFI\BOOT\BOOTX64.EFI`,
+//! `\TempleOS.IMG` and, when the source has them, `\Profile.TXT` and the desktop's fonts
+//! `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, a data partition holding an empty RedSea
+//! file system that becomes drive C, and the journal partition of drive C
+//! (`klib::journal`, docs/AD8-Durability.md).
 //! No I/O: the caller asks for each block's bytes and writes them itself. The original
 //! installs onto MBR partitions with a BIOS boot loader (Misc/OSInstall.HC); none
 //! of that applies under UEFI.
@@ -171,12 +173,13 @@ impl Gpt {
 
 /// FAT32 with one sector per cluster: 32 reserved sectors (boot sector at 0 and 6,
 /// FSInfo at 1 and 7), two FATs, then the clusters from 2: the root directory, `EFI`,
-/// `EFI\BOOT`, `TempleOS.IMG`, then `BOOTX64.EFI`, each file contiguous. Microsoft's FAT
-/// specification ("FAT: General Overview of On-Disk Format", 1.03): a volume of 65525
-/// clusters or more is FAT32.
+/// `EFI\BOOT`, `Fonts`, then the files in the order of `Esp::files`, each contiguous.
+/// Microsoft's FAT specification ("FAT: General Overview of On-Disk Format", 1.03): a
+/// volume of 65525 clusters or more is FAT32.
 pub struct Esp<'a> {
-    efi: &'a [u8],
-    img: &'a [u8],
+    /// `\TempleOS.IMG`, `\EFI\BOOT\BOOTX64.EFI`, `\Profile.TXT`, `\Fonts\Sans.TTF` and
+    /// `\Fonts\Mono.TTF`; a file that is `None` has no directory entry.
+    files: [Option<&'a [u8]>; 5],
     /// Sectors per FAT.
     fat: u64,
 }
@@ -185,7 +188,15 @@ const RESERVED: u64 = 32;
 const ROOT: u32 = 2;
 const EFI_DIR: u32 = 3;
 const BOOT_DIR: u32 = 4;
-const IMG: u32 = 5;
+const FONTS_DIR: u32 = 5;
+const FILES: u32 = 6;
+const NAMES: [&[u8; 11]; 5] = [
+    b"TEMPLEOSIMG",
+    b"BOOTX64 EFI",
+    b"PROFILE TXT",
+    b"SANS    TTF",
+    b"MONO    TTF",
+];
 const EOC: u32 = 0x0FFF_FFFF;
 /// 1980-01-01, the first FAT date.
 const DATE: u16 = (1 << 5) | 1;
@@ -195,7 +206,12 @@ fn clusters(len: usize) -> u32 {
 }
 
 impl<'a> Esp<'a> {
-    pub fn new(efi: &'a [u8], img: &'a [u8]) -> Result<Esp<'a>, Error> {
+    pub fn new(
+        efi: &'a [u8],
+        img: &'a [u8],
+        profile: Option<&'a [u8]>,
+        [sans, mono]: [Option<&'a [u8]>; 2],
+    ) -> Result<Esp<'a>, Error> {
         let mut fat = 1;
         let data = loop {
             let data = ESP_BLKS - RESERVED - 2 * fat;
@@ -205,19 +221,29 @@ impl<'a> Esp<'a> {
             }
             fat = need;
         };
-        if efi.len() > u32::MAX as usize || img.len() > u32::MAX as usize {
+        let files = [Some(img), Some(efi), profile, sans, mono];
+        if files.iter().flatten().any(|f| f.len() > u32::MAX as usize) {
             return Err(Error::TooBig);
         }
-        let esp = Esp { efi, img, fat };
-        let used = u64::from(esp.efi_clus() - 2) + u64::from(clusters(efi.len()));
-        if used > data {
+        let esp = Esp { files, fat };
+        if u64::from(esp.start(5) - 2) > data {
             return Err(Error::TooBig);
         }
         Ok(esp)
     }
 
-    fn efi_clus(&self) -> u32 {
-        IMG + clusters(self.img.len())
+    fn len(&self, i: usize) -> usize {
+        self.files[i].map_or(0, <[u8]>::len)
+    }
+
+    /// The cluster where file `i` starts; `start(5)` is the first after the last file.
+    fn start(&self, i: usize) -> u32 {
+        FILES + (0..i).map(|j| clusters(self.len(j))).sum::<u32>()
+    }
+
+    /// The file whose clusters hold cluster `c`.
+    fn file_at(&self, c: u32) -> Option<usize> {
+        (0..5).find(|&i| c >= self.start(i) && c < self.start(i + 1))
     }
 
     fn data_start(&self) -> u64 {
@@ -231,21 +257,19 @@ impl<'a> Esp<'a> {
     /// The sectors to write, from the ESP's first: the free clusters after the last file
     /// are left as they are.
     pub fn used(&self) -> u64 {
-        self.data_start() + u64::from(self.efi_clus() - 2 + clusters(self.efi.len()))
+        self.data_start() + u64::from(self.start(5) - 2)
     }
 
     /// The FAT entry of cluster `c`: a chain for each file, one cluster for each directory.
     fn entry(&self, c: u32) -> u32 {
-        let chain = |first: u32, len: usize, c: u32| {
-            let n = clusters(len);
-            (c >= first && c < first + n).then(|| if c + 1 < first + n { c + 1 } else { EOC })
-        };
         match c {
             0 => 0x0FFF_FFF8,
-            1 | ROOT | EFI_DIR | BOOT_DIR => EOC,
-            _ => chain(IMG, self.img.len(), c)
-                .or_else(|| chain(self.efi_clus(), self.efi.len(), c))
-                .unwrap_or(0),
+            1 | ROOT | EFI_DIR | BOOT_DIR | FONTS_DIR => EOC,
+            _ => match self.file_at(c) {
+                Some(i) if c + 1 < self.start(i + 1) => c + 1,
+                Some(_) => EOC,
+                None => 0,
+            },
         }
     }
 
@@ -279,8 +303,25 @@ impl<'a> Esp<'a> {
         put(out, 508, &0xAA55_0000u32.to_le_bytes());
     }
 
-    fn dir(out: &mut [u8], ents: &[(&[u8; 11], bool, u32, usize)]) {
-        for (i, &(name, dir, clus, size)) in ents.iter().enumerate() {
+    /// A directory's cluster: `.` and `..` (`up`) unless it is the root, its
+    /// subdirectories, then the entries of the files `files` that are present.
+    fn dir(
+        &self,
+        out: &mut [u8],
+        c: u32,
+        up: Option<u32>,
+        subs: &[(&[u8; 11], u32)],
+        files: &[usize],
+    ) {
+        let dots = up.map(|up| [(b".          ", c), (b"..         ", up)]);
+        let dirs = dots.into_iter().flatten().chain(subs.iter().copied());
+        let ents = dirs
+            .map(|(n, c)| (n, true, c, 0))
+            .chain(files.iter().filter_map(|&i| {
+                let first = if self.len(i) == 0 { 0 } else { self.start(i) };
+                self.files[i].map(|_| (NAMES[i], false, first, self.len(i)))
+            }));
+        for (i, (name, dir, clus, size)) in ents.enumerate() {
             let e = &mut out[i * 32..(i + 1) * 32];
             put(e, 0, name);
             e[11] = if dir { 0x10 } else { 0x20 };
@@ -311,58 +352,27 @@ impl<'a> Esp<'a> {
             }
         } else if (start..ESP_BLKS).contains(&s) {
             let c = (s - start) as u32 + 2;
-            let file = |data: &[u8], first: u32, out: &mut [u8]| {
-                let at = (c - first) as usize * BLK;
-                if at < data.len() {
-                    let n = (data.len() - at).min(BLK);
-                    out[..n].copy_from_slice(&data[at..at + n]);
-                }
-            };
-            let efi = self.efi_clus();
             match c {
-                ROOT => Self::dir(
+                ROOT => self.dir(
                     out,
-                    &[
-                        (b"EFI        ", true, EFI_DIR, 0),
-                        (
-                            b"TEMPLEOSIMG",
-                            false,
-                            self.first(IMG, self.img),
-                            self.img.len(),
-                        ),
-                    ],
+                    c,
+                    None,
+                    &[(b"EFI        ", EFI_DIR), (b"FONTS      ", FONTS_DIR)],
+                    &[0, 2],
                 ),
-                EFI_DIR => Self::dir(
-                    out,
-                    &[
-                        (b".          ", true, EFI_DIR, 0),
-                        (b"..         ", true, 0, 0),
-                        (b"BOOT       ", true, BOOT_DIR, 0),
-                    ],
-                ),
-                BOOT_DIR => Self::dir(
-                    out,
-                    &[
-                        (b".          ", true, BOOT_DIR, 0),
-                        (b"..         ", true, EFI_DIR, 0),
-                        (
-                            b"BOOTX64 EFI",
-                            false,
-                            self.first(efi, self.efi),
-                            self.efi.len(),
-                        ),
-                    ],
-                ),
-                _ if c >= efi => file(self.efi, efi, out),
-                _ if c >= IMG => file(self.img, IMG, out),
-                _ => {}
+                EFI_DIR => self.dir(out, c, Some(0), &[(b"BOOT       ", BOOT_DIR)], &[]),
+                BOOT_DIR => self.dir(out, c, Some(EFI_DIR), &[], &[1]),
+                FONTS_DIR => self.dir(out, c, Some(0), &[], &[3, 4]),
+                _ => {
+                    if let Some(i) = self.file_at(c) {
+                        let data = self.files[i].unwrap_or_default();
+                        let at = (c - self.start(i)) as usize * BLK;
+                        let n = (data.len() - at).min(BLK);
+                        out[..n].copy_from_slice(&data[at..at + n]);
+                    }
+                }
             }
         }
-    }
-
-    /// A file's first cluster; 0 for an empty file.
-    fn first(&self, c: u32, data: &[u8]) -> u32 {
-        if data.is_empty() { 0 } else { c }
     }
 }
 
@@ -466,9 +476,12 @@ mod tests {
     }
 
     fn install(blocks: u64, efi: &[u8], img: &[u8]) -> Disk {
+        install_with(blocks, Esp::new(efi, img, None, [None; 2]).unwrap())
+    }
+
+    fn install_with(blocks: u64, esp: Esp) -> Disk {
         let l = Layout::new(blocks).unwrap();
         let mut d = Disk(blocks, BTreeMap::new());
-        let esp = Esp::new(efi, img).unwrap();
         let mut b = [0; BLK];
         for s in 0..esp.used() {
             esp.sector(s, &mut b);
@@ -494,8 +507,9 @@ mod tests {
         u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
     }
 
-    /// A FAT32 reader for the test: the file `path` (8.3 names) from the root.
-    fn fat_file(d: &Disk, path: &[&[u8; 11]]) -> Vec<u8> {
+    /// A FAT32 reader for the test: the file `path` (8.3 names) from the root, `None`
+    /// when an entry is missing.
+    fn fat_find(d: &Disk, path: &[&[u8; 11]]) -> Option<Vec<u8>> {
         let bs = d.blk(ESP_START);
         let (res, fats, fat) = (
             u64::from(u16::from_le_bytes([bs[14], bs[15]])),
@@ -519,14 +533,18 @@ mod tests {
         let mut size = 0;
         for name in path {
             let dir = read(c);
-            let e = dir.chunks(32).find(|e| &e[..11] == *name).expect("entry");
+            let e = dir.chunks(32).find(|e| &e[..11] == *name)?;
             c = u32::from(u16::from_le_bytes([e[20], e[21]])) << 16
                 | u32::from(u16::from_le_bytes([e[26], e[27]]));
             size = u32at(e, 28) as usize;
         }
         let mut v = read(c);
         v.truncate(size);
-        v
+        Some(v)
+    }
+
+    fn fat_file(d: &Disk, path: &[&[u8; 11]]) -> Vec<u8> {
+        fat_find(d, path).expect("entry")
     }
 
     #[test]
@@ -542,20 +560,26 @@ mod tests {
 
     #[test]
     fn esp_cluster_limit() {
-        // 258016 data clusters; the root and the two EFI directories take three.
-        let fit = (258_016 - 3) * BLK;
+        // 258016 data clusters; the root, the two EFI directories and Fonts take four.
+        let fit = (258_016 - 4) * BLK;
         let big = vec![0u8; fit + 1];
-        let esp = Esp::new(&big[..fit], &[]).unwrap();
+        let esp = Esp::new(&big[..fit], &[], None, [None; 2]).unwrap();
         assert_eq!(esp.data_clusters(), 258_016);
         assert_eq!(esp.used(), ESP_BLKS);
-        assert_eq!(Esp::new(&big, &[]).err(), Some(Error::TooBig));
         assert_eq!(
-            Esp::new(&big[..fit - BLK], &[1]).map(|e| e.used()),
+            Esp::new(&big, &[], None, [None; 2]).err(),
+            Some(Error::TooBig)
+        );
+        assert_eq!(
+            Esp::new(&big[..fit - BLK], &[1], None, [None; 2]).map(|e| e.used()),
             Ok(ESP_BLKS)
         );
-        assert_eq!(Esp::new(&big[..fit - BLK], &[1, 2]).err(), None);
         assert_eq!(
-            Esp::new(&big[..fit - BLK + 1], &[1]).err(),
+            Esp::new(&big[..fit - BLK], &[1, 2], None, [None; 2]).err(),
+            None
+        );
+        assert_eq!(
+            Esp::new(&big[..fit - BLK + 1], &[1], None, [None; 2]).err(),
             Some(Error::TooBig)
         );
     }
@@ -633,7 +657,39 @@ mod tests {
         assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), [9; 513]);
         assert!(fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]).is_empty());
         let big = vec![0u8; ESP_BLKS as usize * BLK];
-        assert_eq!(Esp::new(&big, &[]).err(), Some(Error::TooBig));
+        assert_eq!(
+            Esp::new(&big, &[], None, [None; 2]).err(),
+            Some(Error::TooBig)
+        );
+    }
+
+    #[test]
+    fn profile_and_fonts() {
+        let blocks = 512 << 11;
+        let (efi, img, sans) = ([1; 700], [2; 1025], [3; 513]);
+        let d = install_with(
+            blocks,
+            Esp::new(&efi, &img, Some(b"modern\n"), [Some(&sans), Some(&[])]).unwrap(),
+        );
+        assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), img);
+        assert_eq!(
+            fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]),
+            efi
+        );
+        assert_eq!(fat_file(&d, &[b"PROFILE TXT"]), b"modern\n");
+        assert_eq!(fat_file(&d, &[b"FONTS      ", b"SANS    TTF"]), sans);
+        assert!(fat_file(&d, &[b"FONTS      ", b"MONO    TTF"]).is_empty());
+        // Without them: no entries, and the Fonts directory is empty.
+        let d = install(blocks, &efi, &img);
+        assert_eq!(fat_find(&d, &[b"PROFILE TXT"]), None);
+        assert_eq!(fat_find(&d, &[b"FONTS      ", b"SANS    TTF"]), None);
+        assert_eq!(fat_find(&d, &[b"FONTS      ", b"MONO    TTF"]), None);
+        // Every file counts against the ESP.
+        let big = vec![0u8; (258_016 - 4) * BLK];
+        assert_eq!(
+            Esp::new(&big[..BLK], &big[BLK..], Some(&[1]), [None; 2]).err(),
+            Some(Error::TooBig)
+        );
     }
 
     #[test]

@@ -57,3 +57,4 @@ UI screenshots kept as a record of progress, in the order they were added. Add o
 | 2026-12-11 | [2026-12-11-ad12-editor-editor-1920x1080.png](2026-12-11-ad12-editor-editor-1920x1080.png) | d920c2a4d12b | `target/ad12edit/1920x1080.ppm` | #295 editor at 1920x1080 (scale 2) on b.txt after a resize, anti-aliased text |
 | 2026-12-11 | [2026-12-11-ad15-panel-confirm-2.png](2026-12-11-ad15-panel-confirm-2.png) | a2edc68e50fa | `target/ad15ui/confirm.ppm` | #295 agent panel on the new look (scale 1) |
 | 2026-12-11 | [2026-12-11-ad15-panel-panel-done-2.png](2026-12-11-ad15-panel-panel-done-2.png) | 602b252ba70a | `target/ad15ui/panel-done.ppm` | #295 agent panel on the new look (scale 1) |
+| 2026-12-11 | [2026-12-11-install-modern-modern.png](2026-12-11-install-modern-modern.png) | 3a7902d2dce1 | `target/install/modern.ppm` | #330 installed desktop with fonts |
