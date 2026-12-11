@@ -26,12 +26,9 @@ turns it into an ordinary character.
 existing `hndlr`, and then clears `scan_code`. Only the FIFO-empty check and
 the reset share an interrupt-masked section, so an IRQ cannot enqueue a byte
 between those operations. The drain calls `hndlr` outside that section;
-HolyC callbacks and LED commands retain the caller's interrupt state. This
-means interrupts remain on for an IF=1 caller, but it does not enable them
-for an IF=0 caller. **Known limitation L17-1:** task-level HolyC Ctrl-Alt
-callbacks run with IF=0 in debugger context, a pre-existing condition because
-debugger fault entry uses an interrupt gate. Their progress is not established
-by this scope change. The helper does not read the controller or flush the
+HolyC callbacks and LED commands retain the caller's interrupt state, which
+in the debugger is IF=0 (see L17-1 below). A callback that throws during the
+drain is caught and reported, and the drain goes on. The helper does not read the controller or flush the
 raw, decoded or message queues. Ordinary
 keys follow the existing `SCF_NEW_KEY` enqueue path into `scan_code_fifo`, with
 the same capacity rules; existing decoded keys and task messages stay queued.
@@ -87,6 +84,57 @@ exact-head re-review and merge are also pending. There is no fixture for the
 kernel helper. Queue preservation and default-D non-re-entry are source
 arguments, not a test of arbitrary HolyC callbacks, throws, or LED commands.
 There is no physical-keyboard or long-held-key validation in this bundle.
+
+## L17-1: task-level Ctrl-Alt callbacks in the debugger (#161)
+
+Running task-level Ctrl-Alt callbacks with IF=0 in the debugger is how the original
+works, so it is a supported behaviour and not a port limitation. `GetKey` polls the
+keyboard between `PUSHFD CLI` and `POPFD` in debug mode (`Kernel/SerialDev/Message.HC:159-166`).
+Its comment says the debugger avoids the interrupt-driven keyboard on purpose.
+`Fault3` also runs `Dbg2` between `PUSHFD CLI` and `POPFD` (`Kernel/KDbg.HC:567-592`),
+so the debugger runs with IF=0 even when a HolyC `IntEntrySet` has made the
+entry a trap gate. `Fault2` sets single-user mode, and `_YIELD` returns at once
+in that mode (`Kernel/Sched.HC:157-161`). A callback therefore cannot wait for
+another task. The callbacks of the tree do not wait: F, M and Z change a setting.
+A, S and T call `Spawn`, and B and G call `PopUp` without a parent, which does
+not wait (`Kernel/Job.HC:381-384`). What these callbacks start runs after `G`
+or `G2`. A callback that waits for another task would hang on 5.03 too.
+
+`tools/scripts/probes/DbgCtrlAlt.HC` checks this on both machines. It seeds
+Ctrl-Alt-L, `CANext;`, Ctrl-Alt-K, `CANext;` and `G2;` into private keyboard
+FIFOs, then calls `Dbg`. The L callback records its context, spawns a worker and
+yields 100 times. The K callback throws. On 2026-12-11 the original (WHPX,
+`tos_ref.py run`) printed the following:
+
+```
+ref dbgca.cb_calls=1
+ref dbgca.cb_if=0
+ref dbgca.cb_dbg_mode=1
+ref dbgca.cb_single_user=1
+ref dbgca.worker_seen_in_cb=0
+ref dbgca.worker_after_return=1
+ref dbgca.throws=1
+ref dbgca.cmds=2
+ref dbgca.cmd_if=0
+ref dbgca.caught=0
+ref dbgca.if_after_dbg=0
+ref dbgca.remaining_msgs=1
+ref dbgca.if_restored=1
+ref dbgca.complete=1
+```
+
+The port at origin/main `d82e351` did not match. It printed `caught=65626F72504143`
+(`'CAProbe'`), `cmds=0` and single-user mode still on, and then hung. Run
+`20261211-074151-14048-0` timed out with the CPU spinning in `task::sleep_until`.
+In that run `kbd::debugger_reset` drained the seeded bytes before `dbg2`'s command
+loop and its `job::tried`. The K callback's throw therefore left `Dbg` and skipped
+`Fault2`'s restores. In the original, these bytes are decoded only by the
+command line's poll, where `UserTaskCont` catches the throw. The reset now runs
+each `hndlr` under `job::tried`, reports a throw with `put_except` and goes on
+draining. `fault3` now runs with interrupts off, like the original. After this
+change, port run `20261211-074708-32192-0` printed the same 14 lines as the
+original. The probe tests seeded FIFO bytes. It does not test a callback that waits
+or a physical keyboard.
 
 ## Original input path
 
