@@ -17,11 +17,9 @@ case $rel in ../*) echo "source outside the repository: $src" >&2; exit 1 ;; esa
 name=$(basename "$out")
 
 # The one directory: the sysroot's x86_64-unknown-none libraries, the sources, the outputs.
-if [ ! -d "$ROOT/sysroot" ]; then
-  mkdir -p "$ROOT/sysroot/lib/rustlib/x86_64-unknown-none"
-  cp -r "$WORK/rust/dist/lib/rustlib/x86_64-unknown-none/lib" "$ROOT/sysroot/lib/rustlib/x86_64-unknown-none/"
-fi
-rm -rf "$ROOT/src" && mkdir -p "$ROOT/src" "$ROOT/out"
+# Copied fresh each time, so a rebuilt sysroot never leaves a stale libcore beside the new one.
+rm -rf "$ROOT/sysroot" "$ROOT/src" && mkdir -p "$ROOT/sysroot/lib/rustlib/x86_64-unknown-none" "$ROOT/src" "$ROOT/out"
+cp -r "$WORK/rust/dist/lib/rustlib/x86_64-unknown-none/lib" "$ROOT/sysroot/lib/rustlib/x86_64-unknown-none/"
 (cd "$REPO" && find tools/apps tools/sdk tools/fixtures klib/src/shell -name '*.rs' | tar -cf - -T -) |
   tar -xf - -C "$ROOT/src"
 

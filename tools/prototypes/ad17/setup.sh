@@ -1,12 +1,18 @@
 #!/bin/sh
 # T1 probe (docs/AD17-Route-Probe.md), step 1: fetch the pinned sources and tools
 # into $WORK inside the templeos-build WSL distribution and apply every patch.
-# Usage (from Windows): wsl -d templeos-build -- sh /mnt/c/<worktree>/tools/prototypes/ad17/setup.sh
-# Safe to rerun: an existing checkout is left alone. Nothing here runs on Windows.
+# Usage (from Windows): wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/setup.sh
+# Safe to rerun: an existing checkout is left alone, and a rust checkout whose patches did not
+# all apply is refused (delete $WORK/rust and rerun). Nothing here runs on Windows.
+# Distribution packages: build-essential curl git python3 time xz-utils. cmake and ninja are not
+# needed: bootstrap downloads the CI build of LLVM (download-ci-llvm) and its stage0 compiler
+# (the beta of 2026-09-29 from static.rust-lang.org, pinned by the checkout's src/stage0).
+# Only nightly-2026-10-19 is installed; it builds wild.wasm.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/work}
 mkdir -p "$WORK"
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential curl git python3 time xz-utils >/dev/null
 cd "$WORK"
 
 RUST_COMMIT=b6eeb93c992027a03e1fd120b6652546396b142c      # nightly-2026-10-19
@@ -38,7 +44,9 @@ if [ ! -d rust/.git ]; then
   for p in "$WORK"/cogwasm/compiler/patches/wild/*.patch; do
     git -C wild apply "$p"
   done
+  touch rust/.probe-patched
 fi
+test -f rust/.probe-patched || { echo "$WORK/rust is only partly patched: delete it and rerun" >&2; exit 1; }
 
 if [ ! -d $WASI_SDK ]; then
   curl -fsSLO https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/$WASI_SDK.tar.gz
@@ -53,6 +61,8 @@ fi
 if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
   curl -fsSL https://sh.rustup.rs -o rustup-init.sh
   # The script changes with rustup releases: a new one is checked by hand, then recorded here.
+  # The rustup binary it downloads is not hashed here (accepted for the probe); rustup checks
+  # the toolchain archives it installs against the channel's own SHA-256 manifest.
   echo "d890e2fef6fa991b19cde2e608199bc1dca4e37f41f884edf8849ff693048de6  rustup-init.sh" | sha256sum -c
   sh rustup-init.sh -y --profile minimal --default-toolchain none
 fi

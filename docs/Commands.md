@@ -30,11 +30,13 @@ py -I tools/scripts/test_ad5.py
 # AD17 T1 probe (docs/AD17-Route-Probe.md): rustc built for wasm32-wasip1 with Cranelift, and the Wild linker,
 # build guest applications under Wasmtime. Every third-party step runs inside the WSL distribution templeos-build.
 # setup.sh fetches the pinned sources and tools and applies the patches; build.sh builds rustc.wasm, the
-# x86_64-unknown-none sysroot and wild.wasm with four jobs (about 25 minutes); probe.sh prints the imports, WASI
-# calls, times, peak linear memory and sizes (a few minutes, mostly the memory bisection).
-wsl -d templeos-build -- sh /mnt/c/<worktree>/tools/prototypes/ad17/setup.sh
-wsl -d templeos-build -- sh /mnt/c/<worktree>/tools/prototypes/ad17/build.sh
-wsl -d templeos-build -- sh /mnt/c/<worktree>/tools/prototypes/ad17/probe.sh
+# x86_64-unknown-none sysroot and wild.wasm with four jobs (about 23 minutes); probe.sh prints the imports, WASI
+# calls, times, peak linear memory and sizes (a few minutes, mostly the memory bisection); asm_diff.py compares
+# patch 0001's assembler with GNU as on every form it accepts (about a minute).
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/setup.sh
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/build.sh
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/probe.sh
+wsl -d templeos-build -u root -- python3 -I /mnt/c/<worktree>/tools/prototypes/ad17/asm_diff.py
 # Then on Windows: klib::elf::check_app on probe.sh's two images, and the AD7 loader and AD10 file tests with every
 # guest image they build made by rustc.wasm (compile.sh in WSL); needs TOS_TREE or extracted/TempleOS.
 py -I tools/prototypes/ad17/probe.py check
