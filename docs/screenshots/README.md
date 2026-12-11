@@ -1,0 +1,48 @@
+# Screenshots
+
+UI screenshots kept as a record of progress, in the order they were added. Add one with
+`py -I tools/scripts/shots.py add AREA IMAGE...`; the script converts, names, deduplicates and lists it.
+
+| Date | Image | Pixels | Source | Note |
+|---|---|---|---|---|
+| 2026-12-09 | [2026-12-09-ad5-app-normal.png](2026-12-09-ad5-app-normal.png) | 1bcaa02d9720 | `target/ad5/boot/normal.ppm` | backfill |
+| 2026-12-08 | [2026-12-08-ad11-display-present-2560x1600-s2560-Bgr-x3.png](2026-12-08-ad11-display-present-2560x1600-s2560-Bgr-x3.png) | f468fa760dac | `target/ad11/present-2560x1600-s2560-Bgr-x3.ppm` | backfill |
+| 2026-12-08 | [2026-12-08-ad11-display-scene-1024x768-s1056-Bgr-x3.png](2026-12-08-ad11-display-scene-1024x768-s1056-Bgr-x3.png) | 6cc7cf26a75c | `target/ad11/scene-1024x768-s1056-Bgr-x3.ppm` | backfill |
+| 2026-12-08 | [2026-12-08-ad11-display-present-1280x800-s1280-Bgr-x1.png](2026-12-08-ad11-display-present-1280x800-s1280-Bgr-x1.png) | 3ef8748202b8 | `target/ad11/present-1280x800-s1280-Bgr-x1.ppm` | backfill |
+| 2026-12-08 | [2026-12-08-ad11-display-present-1920x1080-s1984-Rgb-x2.png](2026-12-08-ad11-display-present-1920x1080-s1984-Rgb-x2.png) | d7cb93cdca3d | `target/ad11/present-1920x1080-s1984-Rgb-x2.ppm` | backfill |
+| 2026-12-08 | [2026-12-08-ad11-display-scene-640x480-s640-Bgr-x2.png](2026-12-08-ad11-display-scene-640x480-s640-Bgr-x2.png) | b3f41511f4f0 | `target/ad11/scene-640x480-s640-Bgr-x2.ppm` | backfill |
+| 2026-12-08 | [2026-12-08-ad11-display-scene-640x480-s640-Rgb-x1.png](2026-12-08-ad11-display-scene-640x480-s640-Rgb-x1.png) | a7f7db767b7e | `target/ad11/scene-640x480-s640-Rgb-x1.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-display-current.png](2026-12-10-ad11-display-current.png) | 664d7572002d | `target/display/current.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-display-1024x768.png](2026-12-10-ad11-display-1024x768.png) | f6d603e5ea77 | `target/display/1024x768.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-display-1920x1080.png](2026-12-10-ad11-display-1920x1080.png) | 7f808a6923e5 | `target/display/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-display-current-2.png](2026-12-10-ad11-display-current-2.png) | 7a4394eedcbb | `target/display/current.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-display-1024x768-2.png](2026-12-10-ad11-display-1024x768-2.png) | f2f89a3d5614 | `target/display/1024x768.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-display-1920x1080-2.png](2026-12-10-ad11-display-1920x1080-2.png) | 7278ad5599c4 | `target/display/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-windows-1280x800.png](2026-12-10-ad11-windows-1280x800.png) | 757882dedec6 | `target/ad11win/1280x800.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-windows-1920x1080.png](2026-12-10-ad11-windows-1920x1080.png) | d0372b4ee76f | `target/ad11win/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-windows-1280x800-2.png](2026-12-10-ad11-windows-1280x800-2.png) | 3319d434931b | `target/ad11win/1280x800.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad11-windows-1920x1080-2.png](2026-12-10-ad11-windows-1920x1080-2.png) | 25c0aca1ece0 | `target/ad11win/1920x1080.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad11-windows-1280x800.png](2026-12-11-ad11-windows-1280x800.png) | 0913b6c5e9e2 | `target/ad11win/1280x800.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad11-windows-1920x1080.png](2026-12-11-ad11-windows-1920x1080.png) | 383e51c92991 | `target/ad11win/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-shell-1280x800.png](2026-12-10-ad12-shell-1280x800.png) | 7a0f0cfccd18 | `target/ad12shell/1280x800.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-shell-1920x1080.png](2026-12-10-ad12-shell-1920x1080.png) | 0af11f91cc95 | `target/ad12shell/1920x1080.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-shell-1280x800.png](2026-12-11-ad12-shell-1280x800.png) | 8fbdf27cfdb8 | `target/ad12shell/1280x800.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-shell-1920x1080.png](2026-12-11-ad12-shell-1920x1080.png) | 00e5edc84da1 | `target/ad12shell/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-editor-1280x800.png](2026-12-10-ad12-editor-1280x800.png) | d0f2474163aa | `target/ad12edit/1280x800.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-editor-1920x1080.png](2026-12-10-ad12-editor-1920x1080.png) | dc2600070b0c | `target/ad12edit/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-terminal-session.png](2026-12-10-ad12-terminal-session.png) | d7e03fd0b88a | `target/ad12term/session.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-terminal-1280x800-resized.png](2026-12-10-ad12-terminal-1280x800-resized.png) | c276e5505d70 | `target/ad12term/1280x800-resized.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-terminal-1280x800.png](2026-12-10-ad12-terminal-1280x800.png) | 6164d483037e | `target/ad12term/1280x800.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-terminal-1920x1080-session.png](2026-12-10-ad12-terminal-1920x1080-session.png) | 6ad158638da9 | `target/ad12term/1920x1080-session.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-terminal-1920x1080-resized.png](2026-12-10-ad12-terminal-1920x1080-resized.png) | 127d37100172 | `target/ad12term/1920x1080-resized.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-ad12-terminal-1920x1080.png](2026-12-10-ad12-terminal-1920x1080.png) | 124e6b2fe7d5 | `target/ad12term/1920x1080.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-terminal-1280x800-session.png](2026-12-11-ad12-terminal-1280x800-session.png) | a43c7ae497c8 | `target/ad12term/1280x800-session.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-terminal-1280x800-resized.png](2026-12-11-ad12-terminal-1280x800-resized.png) | d755701e493d | `target/ad12term/1280x800-resized.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-terminal-1280x800.png](2026-12-11-ad12-terminal-1280x800.png) | 50aacc953977 | `target/ad12term/1280x800.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-terminal-1920x1080-session.png](2026-12-11-ad12-terminal-1920x1080-session.png) | e24ebccb91e9 | `target/ad12term/1920x1080-session.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-terminal-1920x1080-resized.png](2026-12-11-ad12-terminal-1920x1080-resized.png) | d999897c6a5d | `target/ad12term/1920x1080-resized.ppm` | backfill |
+| 2026-12-11 | [2026-12-11-ad12-terminal-1920x1080.png](2026-12-11-ad12-terminal-1920x1080.png) | adaa52fbcbd2 | `target/ad12term/1920x1080.ppm` | backfill |
+| 2026-12-10 | [2026-12-10-compat-desktop-q35-2.png](2026-12-10-compat-desktop-q35-2.png) | b4a5b94d794b | `target/q35-2.ppm` | backfill: original desktop on q35 |
+| 2026-12-11 | [2026-12-11-ad12-terminal-v-term1.png](2026-12-11-ad12-terminal-v-term1.png) | 5b7757f2c5d4 | `target/v_term1.png` | backfill: terminal with D18 fonts |
+| 2026-12-11 | [2026-12-11-ad12-shell-preview-1280.png](2026-12-11-ad12-shell-preview-1280.png) | a7c4f56b29c7 | `target/preview-1280.ppm` | backfill: D18 fonts preview |
+| 2026-12-11 | [2026-12-11-ad12-shell-preview-1920.png](2026-12-11-ad12-shell-preview-1920.png) | 03baf4b3c1dc | `target/preview-1920.ppm` | backfill: D18 fonts preview |
