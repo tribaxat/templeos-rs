@@ -4,7 +4,7 @@ This document describes the model service of the modern profile ([issue #56](htt
 
 ## Status
 
-Implemented: `klib::model`, the contract and the adapter as code without input or output, with host tests; the credential file on drive C; the fixture application `tools/fixtures/ad14/model.rs`, which streams requests from a protected process through the `tls` crate and call 35 in the debug `KERNEL_NET=qemu KERNEL_NET_CASE=https` build; and the QEMU test `tools/scripts/test_ad14_model.py` against the host fixture server, which passes. The real-service smoke test `tls/tests/model_live.rs` runs on the host and passed on 2026-12-10 against `api.anthropic.com` (main 25fc997, `claude-opus-5-5`, status 200, stop `end_turn`, reply "pong"). The agent runtime that uses the service is AD15's; AD14's build-service adapter is implemented separately (#57, [AD14-Remote-Build.md](AD14-Remote-Build.md)).
+Implemented: `klib::model`, the contract and the adapter as code without input or output, with host tests; the credential file on drive C; the fixture application `tools/fixtures/ad14/model.rs`, which streams requests from a protected process through the `tls` crate and call 35 in the debug `KERNEL_NET=qemu KERNEL_NET_CASE=https` build; and the QEMU test `tools/scripts/test_ad14_model.py` against the host fixture server, which passes. The real-service smoke test `tls/tests/model_live.rs` runs on the host and passed on 2026-12-10 against `api.anthropic.com` (main 25fc997, `claude-opus-5-5`, status 200, stop `end_turn`, reply "pong"). The agent runtime that uses the service is AD15's ([AD15-Agent.md](AD15-Agent.md)); AD14's build-service adapter is implemented separately (#57, [AD14-Remote-Build.md](AD14-Remote-Build.md)).
 
 ## The contract
 

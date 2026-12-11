@@ -108,6 +108,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
 | Model contract, adapter and credentials (AD14) | I79 | `docs/AD14-Model.md` |
 | Remote builds (AD14) | I80 | `docs/AD14-Remote-Build.md` |
+| Agent runtime and workspace tools (AD15) | I81 | `docs/AD15-Agent.md` |
 | Claude Code bridge to the user's subscription (AD14) | I82 | `docs/AD14-Bridge.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
 

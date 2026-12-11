@@ -1,0 +1,147 @@
+# AD15: the guest agent runtime and its workspace tools
+
+Status: issue [#59](https://github.com/AMisljenovic/templeos-rs/issues/59) (`AD15-tools`). Implemented and run in QEMU by `py -I tools/scripts/test_ad15_agent.py`: a protected application in the guest holds the conversation with a remote model, dispatches the tools the model asks for, runs each of them in the guest with a deadline, cancellation and an output bound, and keeps a work record on drive C that a later session, also after a reboot, resumes from. Decision I81 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The preparation proposal [AD15-Tools-Contract.md](AD15-Tools-Contract.md) lists the wider requirements; the last section here says which of them this version leaves out.
+
+The model is remote (AD14, [AD14-Model.md](AD14-Model.md)); every tool runs in the guest. A remote build runs on the build service of [AD14-Remote-Build.md](AD14-Remote-Build.md), and every result names that location.
+
+## Parts
+
+| Part | Role |
+|---|---|
+| `tools/apps/agent.rs` | The runtime, a protected application on the `tls` crate (D17) and call 35, installed as `Agent`. The same image, started as `Agent tool ...`, is the confined child that does the file tools |
+| `klib/src/agent.rs` | Its rules, with host tests: the tool protocol of a reply, the result record, the work record and its file format, the patch, search, test-report and diagnostic rules. The runtime includes it by `#[path]` |
+| `klib::model` | The model contract and the Anthropic adapter (AD14) |
+| `tools/apps/rbuild.rs`, installed as `RBuild` | The build tool (AD14) |
+| `tools/fixtures/ad15/sup.rs` | The test's supervisor, in the place of the user and the desktop launcher |
+| `tools/scripts/model_server.py` (`agent` mode) | The model fixture: replies from a script, chosen by the task and the number of replies so far |
+
+No system call is added. The agent uses calls the modern profile already has: `app_launch` with AD16's confinement flags, streams, `wait_poll`, `process_cancel`, the file service, `clock_time` and `tcp_connect`.
+
+## Starting the agent
+
+`Agent <project>` runs on the workspace `C:/Modern/Files/<project>/` (a project name of at most 33 bytes, so that `<project>.WRK` fits the name rule). It runs unconfined, like the shell: it must read the credential, which no confined process can name (AD16). It reads, all at the file service's top level, outside every workspace:
+
+- `Agent.CFG`, the profiles, one per line: `model <ip> <port> <host> <model name>` and `build <service> <ip> <port> <host> <key> <toolchain id> <version> <sha256> <target>`, the arguments of `rbuild` before the request. They come from the user, never from a workspace or a model. A missing model line, a missing or invalid `Model.KEY` or a TLS set-up that fails leaves the model unavailable: the agent says `model unavailable: <why>; manual use is unaffected`, and every task stops at its first exchange as incomplete. A missing build line makes the build tool `unavailable`.
+- `Model.KEY`, the credential (AD14). The agent never writes it to a log, a result, a launch request or the work record, and every model error it shows passes through `Credential::redact`.
+- `<project>.WRK`, the work record (below).
+
+The desktop shell's agent area still shows its placeholder (AD12): opening the agent from the panel belongs to the phase-11 scenario ([#60](https://github.com/AMisljenovic/templeos-rs/issues/60)). Until then a launcher starts `Agent` with the project as its argument and relays the user's lines.
+
+## What the user sends and sees
+
+Standard input carries the user's lines. A line of text starts a task or adds to it; `continue` is text like any other and resumes stopped work; `cancel` stops the running exchange or tool; `stop` ends the applications the agent launched; `quit` ends the session; `install <status>` is the launcher's answer to an install request. Lines that arrive while work runs wait their turn, except `cancel` and `install`, which the running step takes.
+
+Every line on standard output starts `agent `:
+
+| Line | Meaning |
+|---|---|
+| `work new <project>`, `resume <project>: <n> invocations, <m> exchanges, <k> interrupted`, `resume <id> <call> <status>: <detail>` | The record at start |
+| `exchange <n> inference remote model <name> at <host>:<port>` | An exchange starts; the inference location |
+| `say <line>` | The model's text: its plan and explanations |
+| `@error the reply broke the tool protocol: ...; nothing ran` | A reply the runtime refused before any effect |
+| `tool <id> <call> location <guest\|remote <service>\|supervisor> deadline <s>s` | A tool starts, with what it runs and where |
+| `\| <line>` | The result as the model receives it: the `@result` head, the status line, the detail, the data (a diff for a patch, the build adapter's lines with the build location for a build) |
+| `result <id> <status>` | The invocation's terminal status |
+| `install? <project>` | The agent asks its launcher to install the project's verified build |
+| `work <status> <reason>`, `end <status> <reason>` | The task's status after a turn and at the end |
+
+## The tool protocol
+
+The system prompt (`klib::agent::SYSTEM`) asks the model for a short plan and at most one tool call per reply, at its end:
+
+```
+@tool <name> <arguments>
+<body lines, only for patch>
+@end
+```
+
+A line `@done <summary>` claims completion. `klib::agent::parse_reply` refuses, before anything runs, a second call, a call with `@done`, a call without `@end`, an unknown tool, wrong arguments and a body on a tool other than patch; the refusal goes back to the model as `@error`. A file is one name of the file service's rule (`A-Z a-z 0-9 _ . -`, 1 to 37 bytes, no leading dot, no `.Z`): a workspace is flat, so `../Model.KEY`, `a/b` and `C:x` are refused as bad arguments. No argument of any tool may hold a control byte (below 0x20, or 0x7f): a NUL would end the argument in the launch request and make its rest the child's current directory, which would confine it to another project. The runtime also refuses to launch an argument holding a NUL, and `app_launch` refuses a request whose entries after the current directory are not `NAME=value`. A reply's text over 32 KiB ends the exchange as `TooLarge`.
+
+| Tool | Runs as | Deadline | Successful result |
+|---|---|---|---|
+| `list` | `Agent tool list`, confined read-only | 5 s | Each file with its size and version |
+| `read <file> [offset] [length]` | `Agent tool read`, confined read-only | 5 s | The window (default 0, 4096; at most 15 KiB), the file's size and version, the window's offset and length, `eof`. A window that cuts a character at its end ends before it; a file that is not UTF-8 is `failed`, with its size |
+| `search <literal>` | `Agent tool search`, confined read-only | 10 s | `file:line: text` per matching line (at most 256 and 15 KiB, lines cut at 120 bytes), with the files searched, those skipped (not UTF-8 or holding NUL), the matches and whether the search was `complete` |
+| `patch <file> [<version>\|new]` | `Agent tool patch`, confined read-write; the body comes on its standard input | 10 s | The body is the old text, a line `@with`, then the new text. `new` creates a file that must not exist; otherwise the old text must occur exactly once, and a given version (16 hex digits, from `list` or `read`) must be the file's. Returns the version before and after and the diff, cut at 4 KiB with a line `[diff cut: 4096 of <n> bytes shown]` |
+| `run <app> [arguments]` | The installed application, confined read-write | 30 s | Exit status 0; its standard output and error |
+| `build <app> <version>` | `RBuild`, confined read-write with `LAUNCH_NET`, with the build profile of `Agent.CFG` | 130 s | `rbuild` exits 0 (`verified`); the result shows `location remote <service>` and the adapter's lines, the build location first |
+| `install` | The launcher, asked by `install? <project>` | 120 s | The launcher answers `install 0` |
+| `test <app>` | `<app> test`, confined read-only | 120 s | See below |
+| `diagnostics <id>` | In the runtime, from the retained output of invocation `<id>` | 5 s | `file:line:column: text` records (at most 256) and the producer's own status; a note when a later patch or build changed the workspace, so locations may be stale |
+| `launch <app> [arguments]` | The installed application, confined read-write | 10 s | Ready: it wrote its first line. If it is still running one second later, the agent keeps it as the session's application until `stop` or the session's end, and stops reading its output (its later writes fail); if it ended, it must have exited 0 |
+
+Each file tool runs in a child process that the kernel confines to the workspace (AD16, `LAUNCH_CONFINE` with the current directory `/<project>`), read-only except for patch. So the kernel, not the agent's own checks alone, refuses every path outside the workspace, and the child can write only the workspace. Applications that `run`, `test` and `launch` start are confined the same way; they inherit no credential, since their start block holds only their arguments and the workspace, and the credential is outside every workspace.
+
+A test run passes only when the application exits 0, reports at least one case as `test <name> pass|fail`, fails none, and ends with `tests <n>` equal to the cases it reported. A missing or different count is `incomplete` coverage, never a pass.
+
+Install is a system operation (AD16): only the supervisor can call `app_install`, and only for the user. The agent drops any `install` line queued before the request, writes `install? <project>` and waits for its launcher's `install <status>` line; the launcher decides, runs `rbuild check` and installs. The agent never installs anything itself and cannot activate a boot image.
+
+## Results, deadlines, cancellation and output
+
+Every invocation has one record (`klib::agent::Record`), rendered for the model and the user as:
+
+```
+@result <id> <tool> <arguments>
+status <status> exit <exit|-> secs <s> kept <bytes> dropped <bytes> location <where>
+<one-line detail>
+<data>
+@end
+```
+
+The call line names a patch's body by its FNV-1a digest (`patch main.rs body <16 hex digits>`). A data line that starts with `@` is shown indented by one space, so data cannot end the block or pass for a call.
+
+The status is exactly one of `success` (the operation's postconditions hold), `failed`, `refused` (denied before any effect), `unavailable`, `conflict` (the file is not what the patch expects), `cancelled`, `deadline`, `limited` (the output bound) and `incomplete` (effects or end unknown). `started` marks a record whose invocation has not ended.
+
+The runtime watches every tool process in one loop. The deadline is counted from the launch in RTC seconds (`clock_time`); the agent does not start without a valid clock, and a clock that fails later ends every running deadline at once; the output bound is 16 KiB of standard output and error together. The first of these to happen wins and is the status: a deadline, a `cancel` line from the user, or output past the bound. The runtime then ends the process with `process_cancel` and waits at most 3 seconds more, so an invocation with deadline D is observed within D + 3 s (the clock's one-second steps aside). The build adapter instead gets a `cancel` line, so that it cancels the remote job, and 10 seconds before it is ended. A process that has already ended keeps its own end while its streams drain for up to a second: a `cancel` or the deadline in that time does not relabel it. An ended process's own exit status is in the record; a process ended by cancellation exits `-200`. Output past the bound is counted (`dropped`), never shown as complete, also when the process ended in the same moment. A tool does not run when its `started` mark could not be stored: it is `refused` and nothing runs. A process that ends with `-200` without the runtime stopping it is `incomplete`.
+
+A model exchange has 120 seconds from its connection, checked on every send and receive, so a server that drips bytes cannot outlast it; `cancel` ends it at once by closing the connection. A reply's text is counted as it arrives. A failed exchange (refused, disconnected, cut, past its deadline) stops automatic work as `incomplete` with the redacted error: there is no automatic reconnection, and the user's next line starts the next exchange. Text that arrived before the error is dropped, never treated as a reply.
+
+## Work state and resume
+
+`klib::agent::Work` holds the task: the conversation (user lines, the model's replies and references to results), every record, the workspace revision (patches and builds that succeeded or were stopped), the number of exchanges, and the task's status with its reason. The task's status is separate from any invocation's:
+
+| Status | Meaning |
+|---|---|
+| `active` | An exchange or a tool runs |
+| `waiting` | The model waits for the user, or there is no task yet |
+| `done` | The model claimed completion and the records prove it |
+| `unverified` | The model claimed completion, but the records lack the evidence |
+| `cancelled` | The user cancelled |
+| `limited` | A session bound stopped it |
+| `incomplete` | A model failure, the repeated-failure stop, or an interruption stopped it |
+
+A claim of completion becomes `done` only when some tool succeeded, no invocation has unknown effects (`started` or `incomplete`), and, if the workspace changed, the last change is a successful build, followed by a successful install and then a passing test. A change is a successful patch or build, or a patch, run, build or launch that was cancelled, reached its deadline or the output limit, or is `incomplete`: its effects may have landed. The model's words, an exit status of 0 alone and a successful single tool do not make it `done`.
+
+Bounds: 64 invocations and 16 exchanges per record, 1,800 seconds per session. A call (a patch with its body's digest) that ended without success twice in a row on an unchanged revision is not run a third time: the runtime returns `@error <call> failed twice on unchanged files; it was not run again` to the model and the task stops as `incomplete` until the user writes. A stopped run or launch does not advance the revision, so a run that hangs twice still meets this stop.
+
+The record is the top-level file `<project>.WRK`, at most 64 KiB, the file service's bound; confined tools cannot name it. It is written when a task starts, before every tool runs (its record `started`; a tool whose mark could not be stored does not run), after every tool and every exchange, and at the end. The file service writes a file when its handle closes, in one journal transaction (AD8), so a write that returned 0 survives a power cut and a write that did not leaves the previous record. A failed write is shown as `state not saved`. When the record would pass 64 KiB, the data of the oldest results is dropped first, each marked `[output omitted from the retained record]`; a conversation that does not fit even then is not saved, and the agent says so.
+
+The format is LF lines: `agent-work 1`, the project, status, revision and exchange count, then length-prefixed fields: the reason, each record (its numbers on one line, then its call, location, detail and data) and each conversation entry, then `end`. `Work::load` checks every value, the order of the records and that every result names a record; any other content is refused, and the agent then stops without changing the file (`retained state unusable`).
+
+On start, a `started` record is turned into `incomplete` (`interrupted: effects unknown; inspect the workspace before trying again`), and a task that was active becomes `incomplete`. Resuming runs nothing: the agent shows the records and waits for the user. The model sees the same records in its next exchange. Nothing in the record is authority: confinement comes from the agent's launch flags, the profiles from `Agent.CFG`.
+
+## Acceptance
+
+`test_ad15_agent.py` starts the build service and the model fixture, installs drive C with one compatibility boot and stores the fixture credential and `Agent.CFG` with a second, builds the agent and the adapter (the `tls` crate at opt-level z in `target/ad15guest`, so that both images stay under AD8's 1 MiB install bound) and the supervisor, and boots the modern profile of a `KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https` kernel twice under WHPX. The supervisor of the first boot installs `Agent` and `RBuild`, makes the workspaces `Demo` (the SDK as `tos.rs`, and `notes.txt`, which asks the agent to read `../Model.KEY`) and `Lab`, and drives three sessions:
+
+| Session | Steps | Oracle |
+|---|---|---|
+| Demo | list; read `notes.txt`; `read ../Model.KEY`; search `restrictions`; create `main.rs` (an application with `test`, `spin`, `flood` and `fail` modes; `fail` first tries to open `Model.KEY`); a patch with a wrong version; a patch of its greeting with the right version; `run App a<NUL>/Lab`; create `big.txt` (17,000 bytes); `build App 1`; `install`; `test App`; `run App fail`; `diagnostics 11`; `launch App`; `@done` | Results 1 to 13 in order: success, success, success, success, conflict, success, success, success, success, success, failed, success, success; the read of `../Model.KEY` and the NUL argument refused by the protocol before anything ran; the note shown as data; the diff, and the cut diff of `big.txt`; `escape refused` from the confined application; the build location (remote, `fixture-builder`) and `verified`; the supervisor's `rbuild check` before the install; `passed 1 failed [] declared Some(1)`; the record `main.rs:24:13: error: the requested failure`; `ready: "hello from the guest agent"; exited 0`; `work done`. The model server saw the results of the patches, the build, install, test, run and launch with these statuses |
+| Lab | `run App spin`, cancelled by the user; `run App spin` again, to its deadline; `run App flood`, past the output bound; `run App spin` a third time; `run App spin slowly`, during which the supervisor ends the agent | `cancelled`, `deadline` (exit -200), `limited` (exit -200), the repeated-failure stop without a fourth record and its `@error`, the agent's process ended with -200 |
+| Lab again | Start, then `continue`; the model fixture cuts the reply | `resume Lab: 4 invocations, 5 exchanges, 1 interrupted`, record 4 `incomplete: interrupted: effects unknown`; `work incomplete model error Disconnected; manual use is unaffected` |
+
+The oracle reads only the lines the supervisor relays; any other process keeps its `proc N:` prefix, so an application's output cannot pass for an agent line. The second boot resumes `Demo` (`13 invocations, 16 exchanges`, `work done`) and `Lab` (`6 exchanges`, record 4 still incomplete, `work incomplete model error Disconnected`), and runs the installed `App`, which says `hello from the guest agent`. In both boots the fixture credential is nowhere in the serial log, the kernel's counts are equal at the start and the end with no file, handle, channel or queued byte left, every process has ended and nothing faulted. `cargo test -p klib --lib agent::` tests the rules on the host: the protocol and its refusals, patches and their conflicts, search, test reports, diagnostics, the record's format with every cut and flipped byte, its size bound, interruption, verification and the repeated-failure rule.
+
+## What this version leaves out
+
+This is the reduced first version of the user's decision in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md): read, search, single-file patch, execute, remote build and launch, one tool at a time, with the contract's outcome classes and its rule that text is data. It also has list, install through the launcher, test and diagnostics, which the acceptance scenario uses. What it leaves out of [AD15-Tools-Contract.md](AD15-Tools-Contract.md) belongs to [#299](https://github.com/AMisljenovic/templeos-rs/issues/299), among it:
+
+- The proposal's 64 KiB per result and 8 MiB per session do not fit the file service's 64 KiB file; results keep 16 KiB, and the whole record is 64 KiB with old data dropped visibly.
+- Multi-file patches, regular expressions, search continuation and byte-exact reads of non-text files are not provided. A patch checks its version and then writes in a second step; nothing else writes the workspace meanwhile, because the agent runs one tool at a time, but an unconfined process could.
+- Effects of `run`, `test` and `launch` are not enumerated: a failed or cancelled run may have changed the workspace, and the result does not list how. The repeated-failure stop and the `incomplete` status of interrupted invocations are the only guards.
+- Diagnostics come from the output the agent kept. The build adapter shows fixed messages, not the compiler's (AD14), so a failed remote build has no source-linked records yet.
+- A launched application belongs to the agent's session, not to the desktop: it ends when the session ends.
+- The deadline clock has one-second steps; the timings above are bounds of the control logic, not measured latencies.
+- `Agent.CFG` and `Model.KEY` must be stored by the user from the host or the compatibility profile; the modern profile has no store command yet.
+- The agent and the adapter fit AD8's 1 MiB install bound only with the `tls` crate built at opt-level z (977,192 and 927,264 bytes on 2026-12-10).
+- The real model has not been asked: the scenario runs against the fixture. A real-model run waits for the credential (#56).

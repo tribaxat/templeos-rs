@@ -181,10 +181,15 @@ pub fn launch(req: &[u8]) -> Result<(u32, &[u8], &[u8]), i64> {
     if argc == 0 || area.len() > ARGS_MAX || area.last() != Some(&0) || entries <= argc as usize {
         return Err(E_INVAL);
     }
-    let mut entries = area.split(|&c| c == 0);
+    let mut entries = area[..area.len() - 1].split(|&c| c == 0);
     let name = entries.next().unwrap_or_default();
     // More entries than arguments, so the current directory is there.
     let cwd = entries.nth(argc as usize - 1).unwrap_or_default();
+    // Every later entry is `NAME=value`: an argument holding a NUL, which would move the
+    // current directory, leaves the caller's own directory as an entry without `=`.
+    if entries.any(|e| !e.contains(&b'=')) {
+        return Err(E_INVAL);
+    }
     Ok((argc, name, cwd))
 }
 
@@ -212,10 +217,14 @@ mod tests {
             req(1, b""),
             b"\x01\0\0".to_vec(),
             req(1, &[0; ARGS_MAX + 1]),
+            req(1, &[0; ARGS_MAX]),
+            req(2, b"App\0a\0/Other\0/Demo\0"), // a NUL inside an argument
+            req(1, b"cat\0/\0X=1\0Y\0"),
         ] {
             assert_eq!(launch(&bad), Err(E_INVAL), "{bad:?}");
         }
-        assert!(launch(&req(1, &[0; ARGS_MAX])).is_ok());
+        let full = [&[b'x'; ARGS_MAX - 3][..], b"\0/\0"].concat();
+        assert!(launch(&req(1, &full)).is_ok());
     }
 
     /// Version 1 of the interface, as docs/AD6-Process-Contract.md numbers it.

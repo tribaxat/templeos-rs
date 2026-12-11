@@ -85,6 +85,12 @@ py -I tools/scripts/claude_bridge.py serve
 # then drive C installed by two compatibility boots and one modern boot with eight adapter cases and the install check (docs/AD14-Remote-Build.md).
 py -I tools/scripts/build_server.py --selftest
 py -I tools/scripts/test_ad14_build.py
+# AD15 agent runtime (docs/AD15-Agent.md): host tests of klib::agent, then in QEMU (WHPX, -cpu host, needs openssl):
+# drive C installed by two compatibility boots, the agent and adapter built with tls at opt-level z in
+# target/ad15guest, and two modern boots: three agent sessions against the scripted model fixture and the build
+# service, then the resume after the reboot. Logs in target/ad15agent/first.log and second.log.
+cargo test -p klib --lib -- agent::
+py -I tools/scripts/test_ad15_agent.py
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and

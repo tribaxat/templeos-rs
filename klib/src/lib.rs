@@ -7,6 +7,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub mod acpi;
+pub mod agent;
 pub mod ahci;
 pub mod app;
 pub mod blk;
