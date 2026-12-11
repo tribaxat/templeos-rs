@@ -192,10 +192,25 @@ Routes for hardware remain open:
 
 Every wait in the driver polls a register or a completion entry (`nvme::wait`). It ends on the first of these:
 
-1. **The HPET deadline.** `COMMAND_MS` (1 s) for a command, and `Cap::ready_ms` for an `RDY` transition. The deadline is never shortened.
+1. **The HPET deadline.** `klib::nvme::wait_ms` for a command: `FLUSH_MS` (10 s) for an I/O Flush, `COMMAND_MS` (1 s) for any other. `Cap::ready_ms` for an `RDY` transition. The deadline is never shortened. A command whose wait reaches its deadline gets one more wait of the same length (see "Timeouts"), so a command waits at most `WAITS` (2) times its deadline.
 2. **The frozen-clock watchdog.** One million consecutive identical HPET readings end the wait, with `nvme: the HPET is frozen` in the log. The HPET runs at 10 MHz or more (HPET 1.0a, 2.3.9.1), so two polls see the same value only within one tick of at most 100 ns, and a running counter never reaches the threshold. This is the bounded watchdog that P7-USB-Readiness.md asks for, with a threshold derived from the HPET's minimum rate rather than measured.
 
-Waits **do not yield**. A disk request reaches the driver inside `klib::dsk`, which the kernel runs with interrupts off (`api/dsk.rs`, `d()`) and which has no drive locks. A yield there would let another task into the same disk structures. The driver therefore polls with interrupts off for the length of one command. This is how conflict 1 of P7-Block-Readiness.md is resolved for NVMe. The cost is a missed timer tick or two per command on QEMU. A stuck command can hold interrupts off for up to one second, after which the controller goes offline and no further command waits. The start-up waits run on Adam with interrupts on.
+Waits **do not yield**. A disk request reaches the driver inside `klib::dsk`, which the kernel runs with interrupts off (`api/dsk.rs`, `d()`) and which has no drive locks. A yield there would let another task into the same disk structures. The driver therefore polls with interrupts off for the length of one command. This is how conflict 1 of P7-Block-Readiness.md is resolved for NVMe. The cost is a missed timer tick or two per command on QEMU. A stuck read or write can hold interrupts off for up to 2 s, and a stuck flush for up to 20 s, after which the controller goes offline and no further command waits. The start-up waits run on Adam with interrupts on.
+
+## Timeouts
+
+Decision I99. On QEMU, a command lasts as long as the host takes to serve the image file. A flush writes back the host's file cache, and with several QEMU guests on one host, a flush or even a one-block write has taken more than 1 s. The NVMe specification gives Flush no time bound. Before I99, one such command took the controller offline for the rest of the boot.
+
+The policy is `klib::nvme::wait_ms` and `WAITS`, with host tests (`command_waits`):
+
+* An I/O Flush waits `FLUSH_MS` (10 s). Every other command, admin or I/O, waits `COMMAND_MS` (1 s). Admin opcode 0 (Delete I/O Submission Queue) is not a flush.
+* A wait that reaches its deadline gets one more wait of the same length. The second wait is the retry. The command is not resubmitted and not aborted. It is still the same submission, with the same command identifier, so a late completion is its own completion and `Queue::complete` matches it as usual. The driver writes the submission doorbell again with the same tail. That adds no command: on QEMU's model, a doorbell write that does not move the tail only schedules another pass over the queue.
+* The retry logs one line, `nvme: <admin|I/O> opcode <op> cid <cid>: no completion in <ms> ms; waiting once more`. When the second wait also ends without a completion, the command fails with `command timed out` and the controller goes offline, as before.
+* A frozen clock is not retried. Its wait ends with `nvme: the HPET is frozen`, and the controller goes offline at once.
+
+Why not resubmit or abort? A second submission of the same command would leave two copies outstanding. The first copy's late completion would then arrive while the driver waits for the second, which needs stray-completion handling that the one-command-at-a-time driver does not have. An Abort is an admin command with its own completion and timeout, and the controller may decline it ("Abort Command Limit Exceeded", or the command not aborted), so the driver would still have to wait. Waiting longer on the same submission is the smallest correct form.
+
+Bounds per command before the controller goes offline: 2 s for a read, write or admin command, and 20 s for a flush. A request is split into commands of at most 128 KiB; each has its own bound. A single slow flush therefore stays well inside the 120 s of an AD15 step (`docs/AD15-Agent.md`), and an AD19 staging (`docs/AD19-Update.md`) still fails with `E_IO` only after a flush has waited 20 s. These figures hold for QEMU's NVMe model (D16).
 
 ## Error vocabulary
 
@@ -204,7 +219,7 @@ Waits **do not yield**. A disk request reaches the driver inside `klib::dsk`, wh
 * A request outside the namespace or the partition is `'Drv'`. `klib::dsk` checks the partition bound and the device size, and `blk::Dev::check` the namespace (`impl From<blk::Error> for Throw`).
 * Every device failure is `'BlkDev'`: a timeout, a frozen clock, a refused completion, a non-success status (its `SCT`, `SC` and `DNR` are logged), a fatal status or an all-ones register.
 
-There are no retries. A non-success status fails only that command: the completion was consumed, so the queues stay consistent and the controller stays online. Any other failure (a timeout, a frozen clock, a refused completion) takes the controller offline for the rest of the boot (see "Failure and quarantine"). An offline controller refuses every request before it touches the bounce buffer.
+A command is never resubmitted; a timeout gets one more wait (see "Timeouts"). A non-success status fails only that command: the completion was consumed, so the queues stay consistent and the controller stays online. Any other failure (a timeout after both waits, a frozen clock, a refused completion) takes the controller offline for the rest of the boot (see "Failure and quarantine"). An offline controller refuses every request before it touches the bounce buffer.
 
 ## Failure and quarantine
 
@@ -256,7 +271,7 @@ It also records the SHA-256 of every byte outside partition 2. `check` verifies 
 | 3 | `KERNEL_NVME=qemu`, a blank 16 MiB image | `nvme: no drives` (`Gpt(NoMbr)`), and the desktop's `prompt`. |
 | 4 | the default build, the fixture | `nvme: refused, firmware quiescence unproven` and `prompt`. |
 | 5 | `KERNEL_NVME=qemu`, a corrupt fixture (`make-corrupt`: both GPT header CRCs broken) | `nvme: no drives: Gpt(Corrupt)`, `nvme: offline`, and `prompt`. The SHA-256 of the whole image file, taken just before and just after the boot, is the same (`corrupt image unchanged, sha256 ...`), so the image is byte for byte unchanged. |
-| 6–10 | `KERNEL_NVME=qemu` and `KERNEL_NVME_FAULT=<fault>`, the fixture, a program that reads the drive's first block twice | See "Fault injection" below. |
+| 6–11 | `KERNEL_NVME=qemu` and `KERNEL_NVME_FAULT=<fault>`, the fixture, a program that reads the drive's first block twice | See "Fault injection" below. |
 
 `cache=unsafe` is never used, because it discards flushes. The fixture's `mdts=2` variant and a controller without `VWC` are not run. QEMU's model always reports `VWC`.
 
@@ -268,20 +283,21 @@ QEMU's NVMe model cannot inject faults, so the driver can inject one itself in a
 
 | Fault | What is injected | Oracle (runs of `test_nvme.py`) |
 |---|---|---|
-| `timeout` | The doorbell is not rung, so the command never completes | `first throws 7665446B6C42`, `command timed out`, `nvme: offline`, `second throws 7665446B6C42` |
-| `frozen` | The doorbell is not rung, and the wait reads a stopped clock | `first throws ...`, `nvme: the HPET is frozen`, `nvme: offline`, `second throws ...` |
+| `timeout` | The doorbell is not rung in either wait, so the command never completes | `first throws 7665446B6C42`, `no completion in 1000 ms; waiting once more`, `command timed out`, `nvme: offline`, `second throws 7665446B6C42` |
+| `frozen` | The doorbell is not rung, and the wait reads a stopped clock | `first throws ...`, `nvme: the HPET is frozen`, `nvme: offline`, `second throws ...`, and no `waiting once more` |
+| `slow` | The doorbell is rung only by the retry, so the command completes in its second wait | `nvme: I/O opcode 0x2 cid ...`, `no completion in 1000 ms; waiting once more`, `first ok`, `second ok`, and no `nvme: offline` |
 | `cid` | The completion's command identifier is changed before `Queue::complete` sees it | `first throws ...`, `completion refused`, `nvme: offline`, `second throws ...` |
 | `status` | The command names namespace `0xFFFF`, so the device answers with an error status | `first throws ...`, `nvme: status sct=0 sc=0xb dnr=true` (Invalid Namespace or Format), `second ok`, and no `nvme: offline` |
 | `offline` | The controller is taken offline before the command | `first throws ...`, `nvme: offline`, `second throws ...` |
 
-Every fault run reaches `=== end`, so no path hangs. A timeout or a frozen clock takes about one second, the command deadline. The out-of-range path ends in `'Drv'` in run 1.
+Every fault run reaches `=== end`, so no path hangs. A timeout takes about two seconds, both waits of a read; a slow command about one. The out-of-range path ends in `'Drv'` in run 1.
 
 ## Acceptance of #24
 
 | Criterion | Evidence |
 |---|---|
 | Initialize emulated NVMe controller, queues and namespace | Run 1 logs the state OVMF left (`cc=0x460001 csts=0x1`), then the reset and enable, `sn=p7nvme0 ... nn=256 vwc=1 ns1 blocks=131072 blk=512` after Identify, I/O queue creation, and the mounted partition. |
-| Validate queue/data lengths and DMA ownership; bound completion and error paths | The host tests of `klib::nvme`, `klib::dma` and `klib/tests/dsk.rs` (`hw_device_dispatch`, `hw_replacement_device_is_refused`, `blk_error_throws`) cover the lengths, the 38-page owned region and the bounds. In boots: `'Drv'` past the drive (run 1); no drive and offline on a blank or corrupt disk (runs 3 and 5); each fault path of "Fault injection" ends in `'BlkDev'`, offline or still online as specified, and never hangs (runs 6–10). |
+| Validate queue/data lengths and DMA ownership; bound completion and error paths | The host tests of `klib::nvme`, `klib::dma` and `klib/tests/dsk.rs` (`hw_device_dispatch`, `hw_replacement_device_is_refused`, `blk_error_throws`) cover the lengths, the 38-page owned region and the bounds. In boots: `'Drv'` past the drive (run 1); no drive and offline on a blank or corrupt disk (runs 3 and 5); each fault path of "Fault injection" ends in `'BlkDev'`, offline or still online as specified, and never hangs (runs 6–11). |
 | Read/write/flush disposable NVMe image and verify persistence after reboot | Run 1 writes with `BlkWrite` (a write then a Flush). The host check passes. Run 2, a new QEMU process, reads the file back. All runs use image files under `target/`. |
 | Exact validation evidence and documents | This section, the run records of `test_nvme.py` in `target/runs/`, and the PR description. |
 

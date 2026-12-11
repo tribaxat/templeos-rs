@@ -20,6 +20,22 @@ pub const PAGE: usize = 4096;
 pub const MAX_ENTRIES: u16 = 64;
 /// Per-command wait of the block contract, in milliseconds.
 pub const COMMAND_MS: u32 = 1000;
+/// The wait of an I/O Flush: the spec gives Flush no bound, and on QEMU it lasts as long
+/// as the host takes to write back its file cache (I99).
+pub const FLUSH_MS: u32 = 10_000;
+/// Waits per command before the controller goes offline: a command whose first wait ends
+/// without its completion is given one more of the same length, never resubmitted (I99).
+pub const WAITS: u32 = 2;
+
+/// The length of each of a command's [`WAITS`] waits: [`FLUSH_MS`] for an I/O Flush,
+/// [`COMMAND_MS`] for any other command (admin opcode 0 is not a flush).
+pub fn wait_ms(sqe: &Sqe, admin: bool) -> u32 {
+    if !admin && sqe.0[0] as u8 == OP_FLUSH {
+        FLUSH_MS
+    } else {
+        COMMAND_MS
+    }
+}
 /// Project cap on the controller-ready wait derived from `CAP.TO`.
 pub const READY_MAX_MS: u32 = 30_000;
 /// Largest transfer of one command, and the size of the driver's bounce buffer: 128 KiB,
@@ -716,6 +732,30 @@ mod tests {
         assert_eq!(Sqe::create_cq(2, 1, 1, 0x9000), Err(Error::Invalid));
         assert_eq!(Sqe::create_sq(2, 1, 64, 0, 0xA000), Err(Error::Invalid));
         assert_eq!(Sqe::create_sq(2, 1, 64, 1, 0xA008), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn command_waits() {
+        let p = prp(0x10000, 512, 0x20000).unwrap();
+        let flush = Sqe::flush(4, 1);
+        assert_eq!(wait_ms(&flush, false), FLUSH_MS);
+        // Admin opcode 0 is Delete I/O Submission Queue, not a flush.
+        assert_eq!(wait_ms(&flush, true), COMMAND_MS);
+        for write in [false, true] {
+            assert_eq!(
+                wait_ms(&Sqe::rw(write, 4, 1, 0, 1, &p).unwrap(), false),
+                COMMAND_MS
+            );
+        }
+        let id = Sqe::identify(1, 0, CNS_CONTROLLER, 0x8000).unwrap();
+        assert_eq!(wait_ms(&id, true), COMMAND_MS);
+        // The worst case before offline: 2 s for a read or write, 20 s for a flush, so
+        // an AD15 step of 120 s survives a failing flush with room to report it.
+        assert_eq!(
+            WAITS * wait_ms(&Sqe::rw(true, 0, 1, 0, 1, &p).unwrap(), false),
+            2000
+        );
+        assert_eq!(WAITS * wait_ms(&flush, false), 20_000);
     }
 
     fn cqe(

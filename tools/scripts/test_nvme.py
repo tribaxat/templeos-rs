@@ -13,8 +13,9 @@ one QEMU at a time, each with -accel whpx unless TOS_QEMU_ARGS says otherwise:
 Then a default build (no KERNEL_NVME) with the fixture attached is refused at admission;
 a corrupt fixture (both GPT header CRCs broken) mounts nothing, the controller goes
 offline, the desktop boots and the whole image's SHA-256 is the same before and after the boot; and one boot per KERNEL_NVME_FAULT value (timeout, frozen,
-cid, status, offline) shows that path end as promised: 'BlkDev', then offline or, for an
-error status, still online, and the test program reaches its end.
+slow, cid, status, offline) shows that path end as promised: 'BlkDev', then offline or, for an
+error status, still online; a slow command completes in its second wait and stays online
+(I99); and the test program reaches its end.
 Every boot is recorded in target/runs/. Exits 1 on the first failed oracle.
 """
 import hashlib
@@ -63,8 +64,10 @@ catch { "second throws %X\\n",Fs->except_ch; Fs->catch_except=TRUE; }
 '''
 # Each fault: the log lines that show where its path ends.
 FAULTS = {
-    'timeout': ['first throws ' + BLKDEV, 'command timed out', 'nvme: offline', 'second throws ' + BLKDEV],
+    'timeout': ['first throws ' + BLKDEV, 'no completion in 1000 ms; waiting once more', 'command timed out',
+                'nvme: offline', 'second throws ' + BLKDEV],
     'frozen': ['first throws ' + BLKDEV, 'nvme: the HPET is frozen', 'nvme: offline', 'second throws ' + BLKDEV],
+    'slow': ['nvme: I/O opcode 0x2 cid ', 'no completion in 1000 ms; waiting once more', 'first ok', 'second ok'],
     'cid': ['first throws ' + BLKDEV, 'completion refused', 'nvme: offline', 'second throws ' + BLKDEV],
     'status': ['first throws ' + BLKDEV, 'nvme: status sct=0 sc=0xb dnr=true', 'second ok'],
     'offline': ['first throws ' + BLKDEV, 'nvme: offline', 'second throws ' + BLKDEV],
@@ -127,6 +130,8 @@ if __name__ == '__main__':
     for fault, lines in FAULTS.items():
         log = boot(IMG, TWICE, fault=fault)
         need(log, f'nvme: fault {fault} armed', f'nvme: injecting fault {fault}', *lines, '=== end')
-        if fault == 'status' and 'nvme: offline' in log:
-            raise SystemExit('status fault took the controller offline')
+        if fault in ('status', 'slow') and 'nvme: offline' in log:
+            raise SystemExit(f'{fault} fault took the controller offline')
+        if fault == 'frozen' and 'waiting once more' in log:
+            raise SystemExit('a frozen clock was waited on again')
     print('nvme runs ok')
