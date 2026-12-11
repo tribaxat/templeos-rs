@@ -306,6 +306,7 @@ def replay_inputs(replay, abs_dir, manifest):
             'esp/Test.HC': old.get('test', {}).get('sha256'),
             'esp/Profile.TXT': old.get('profile', {}).get('sha256'),
             'esp/Display.TXT': old.get('display', {}).get('sha256')}
+    want.update({f'esp/Fonts/{n}': sha for n, sha in old.get('fonts', {}).items()})
     fw = old.get('firmware', {})
     want.update({fw.get('code'): fw.get('code_sha256'), fw.get('vars_template'): fw.get('vars_sha256')})
     for path, sha in want.items():
@@ -314,7 +315,7 @@ def replay_inputs(replay, abs_dir, manifest):
         if not path or got != sha:
             raise SystemExit(f'replay: {path} does not match the recording of {old.get("id")}: '
                              f'recorded {sha}, found {got}')
-    for key in ('build', 'image', 'test', 'profile', 'display', 'firmware'):   # the recorded provenance, checked above
+    for key in ('build', 'image', 'test', 'profile', 'display', 'fonts', 'firmware'):   # the recorded provenance, checked above
         if key in old:
             manifest[key] = old[key]
     manifest['replay_of'] = {'id': old['id'], 'source': old['source'], 'toolchain': old['toolchain']}
@@ -333,7 +334,7 @@ def key_tokens(keys):
 
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
-        esp=True, boot_profile=None, boot_display=None):
+        esp=True, boot_profile=None, boot_display=None, boot_fonts=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
@@ -346,7 +347,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
     `image` is a RAM disk image to boot instead of the cached one. `boot_profile`, bytes, becomes Profile.TXT of
     the boot volume, which selects the boot profile (I54); None leaves it out. `boot_display`, bytes, becomes
-    Display.TXT, the modern profile's requested resolution (AD11); None leaves it out. `replay` is a recorded run directory
+    Display.TXT, the modern profile's requested resolution (AD11); None leaves it out. With a `boot_profile`, the
+    modern desktop's fonts (AD12-Look) go to Fonts/ of the boot volume: `boot_fonts`, a dict of file name to
+    bytes, or by default tools/fonts/Sans.TTF and Mono.TTF. `replay` is a recorded run directory
     whose kernel, image, Test.HC, firmware, QEMU arguments and keys are used again; the other arguments
     are ignored. With `esp` False the run's own ESP is not attached, so the machine boots only from
     the disks TOS_QEMU_ARGS names (an installed image); the kernel built for the run is still recorded.
@@ -408,6 +411,19 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     f.write(boot_display)
                 manifest['display'] = {'text': boot_display.decode('ascii', 'replace'),
                                        'sha256': sha256(os.path.join(abs_dir, 'esp/Display.TXT'))}
+            if boot_profile is not None:
+                if boot_fonts is None:
+                    boot_fonts = {}
+                    for name in ('Sans.TTF', 'Mono.TTF'):
+                        with open(os.path.join(ROOT, 'tools/fonts', name), 'rb') as f:
+                            boot_fonts[name] = f.read()
+                os.makedirs(os.path.join(abs_dir, 'esp/Fonts'), exist_ok=True)
+                manifest['fonts'] = {}
+                for name, data in boot_fonts.items():
+                    path = os.path.join(abs_dir, 'esp/Fonts', name)
+                    with open(path, 'wb') as f:
+                        f.write(data)
+                    manifest['fonts'][name] = sha256(path)
             if shot:
                 keys = None if keys is REBOOT else keys
             code, template = CODE, VARS_TEMPLATE

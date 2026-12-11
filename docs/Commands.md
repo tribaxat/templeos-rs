@@ -242,6 +242,12 @@ py -I tools/scripts/test_ad12_editor.py
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term
 py -I tools/scripts/test_ad12_terminal.py
+# The modern desktop's fonts (docs/AD12-Look.md): cuts DejaVu Sans and DejaVu Sans Mono from <dir> to
+# printable ASCII into tools/fonts/Sans.TTF and Mono.TTF; needs fontTools. matplotlib ships both
+# under mpl-data/fonts/ttf. run_kernel.py puts them in Fonts/ of the boot volume of every boot that sets
+# a profile; the AD12 tests build applications that include klib/src/look.rs against the guest build
+# of fontdue and tiny-skia (test_ad6_memory.look_args).
+py -I tools/scripts/make_fonts.py <dir>
 # AD16 workspace confinement (#58, docs/AD16-Policy.md): one modern-profile boot of a KERNEL_NVME=qemu kernel on
 # target/ad16policy/disk.img installed afresh. The supervisor launches the probe confined to the project ws and
 # checks refused launch flags, every route out of ws, inheritance by its children, read-only confinement,

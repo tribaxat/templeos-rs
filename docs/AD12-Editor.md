@@ -4,7 +4,7 @@ Status: issue #52 (`AD12-editor`). Implemented and tested: the editor model `kli
 
 ## The application
 
-`tools/apps/edit.rs` is one application on the SDK (D15). It includes `klib/src/edit.rs`, `ui.rs` and `font.rs` with `#[path]`, and `klib/src/shell/` for the shell's lexical path join, as `files.rs` does. It opens one window of 480 by 260 logical pixels: the directory and the browser on the left, the open file's path, a `*` while it has unsaved changes and the cursor's line and column on top, the editor on the right, and a status line at the bottom. Paths map onto the file service as in the shell (AD9 "Version 1"): `/` is its directory, `/<p>` a project or a file, `/<p>/<name>` a file of a project.
+`tools/apps/edit.rs` is one application on the SDK (D15). It includes `klib/src/edit.rs`, `ui.rs`, `look.rs`, `display.rs` and `font.rs` with `#[path]`, and `klib/src/shell/` for the shell's lexical path join, as `files.rs` does. It opens one window of 640 by 400 logical pixels: the directory and the browser on the left, the open file's path, a `*` while it has unsaved changes and the cursor's line and column on top, the editor on the right, and a status line at the bottom. Paths map onto the file service as in the shell (AD9 "Version 1"): `/` is its directory, `/<p>` a project or a file, `/<p>/<name>` a file of a project.
 
 | Start | Behaviour |
 |---|---|
@@ -14,7 +14,7 @@ Status: issue #52 (`AD12-editor`). Implemented and tested: the editor model `kli
 
 | Keys | Effect |
 |---|---|
-| Tab, Shift+Tab | Move the keyboard focus between the browser and the editor, which takes it only once a file is open; the focused one has the 2-pixel amber outline of `klib::ui` |
+| Tab, Shift+Tab | Move the keyboard focus between the browser and the editor, which takes it only once a file is open; the focused one has the 2-pixel accent outline of `klib::ui` |
 | Up, Down, Enter (browser) | Select and open an entry: a directory (shown with `/`), `..` or a file, which opens at its first line and takes the focus. A click opens the entry under the pointer |
 | Printable keys, Enter, Backspace, arrows | Edit and move; Shift with an arrow selects; a left press and a drag select with the pointer |
 | Ctrl+Left, Ctrl+Right, Ctrl+Up, Ctrl+Down | The line's start and end, a page up and down (the keyboard decoder of AD11 has no Home, End or page keys) |
@@ -55,7 +55,7 @@ The path ends at the first colon, as no name of the file service holds one; the 
 | Cut and unsaved changes | `x`, Shift+Right, Ctrl+X; Tab, Enter (open `build.txt`); Tab, Esc; Esc | `cut 1: 0`, `unsaved /w/b.txt: again to discard` for the open and again for the Esc (the Tab withdrew the first), `bye`, `win 1 closed`, the supervisor's `edit exit 0` |
 | The files | | `edit.saved`: `a.txt` is `alpha\nbeta\ngamma\nalpha`; `edit.discarded`: `b.txt` is unchanged |
 | A location argument | the supervisor launches `Edit hits.txt:2` in `/w`; Ctrl+G | `open /w/hits.txt line 2 col 1`, `open /w/b.txt line 3 col 1` |
-| Resize | Alt+Shift+Left and Alt+Shift+Up three times each; Ctrl+G | `size 456x236`, `no location`: the editor still runs and draws at its new size (no `draw failed`); it stays open for the screen dump |
+| Resize | Alt+Shift+Left and Alt+Shift+Up three times each; Ctrl+G | `size 616x376`, `no location`: the editor still runs and draws at its new size (no `draw failed`); it stays open for the screen dump |
 
 The supervisor's `edit.setup`, `edit.saved` and `edit.discarded` pass. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged. Nothing in the run needs a network, an agent or a model: every step is a manual operation.
 

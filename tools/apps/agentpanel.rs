@@ -22,8 +22,14 @@
 #![no_main]
 extern crate alloc;
 
+#[allow(dead_code)]
+#[path = "../../klib/src/display.rs"]
+mod display;
 #[path = "../../klib/src/font.rs"]
 mod font;
+#[allow(dead_code)]
+#[path = "../../klib/src/look.rs"]
+mod look;
 #[allow(dead_code)]
 #[path = "../../klib/src/term.rs"]
 mod term;
@@ -35,6 +41,7 @@ mod ui;
 
 use alloc::format;
 use alloc::vec::Vec;
+use look::Look;
 use term::Term;
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
@@ -123,14 +130,15 @@ struct App {
     /// The pointer's buttons at its last event, so a held press cancels once.
     buttons: u32,
     size: (usize, usize),
+    look: Look,
 }
 
 fn field_rect(h: usize) -> Rect {
-    Rect::new(4, h as i64 - 20, W as i64 - 76, 16)
+    Rect::new(4, h as i64 - 28, W as i64 - 76, 24)
 }
 
 fn cancel_rect(h: usize) -> Rect {
-    Rect::new(W as i64 - 68, h as i64 - 20, 64, 16)
+    Rect::new(W as i64 - 68, h as i64 - 28, 64, 24)
 }
 
 fn project_ok(p: &[u8]) -> bool {
@@ -382,14 +390,15 @@ impl App {
 
     fn resize(&mut self, w: usize, h: usize) {
         self.size = (w, h);
-        self.term.set_height(h as i64 - TOP - 24);
+        self.term.set_height(h as i64 - TOP - 32);
         self.field.r = field_rect(h);
     }
 
-    fn draw(&self) {
+    fn draw(&mut self) {
         let (w, h) = (self.size.0.min(W), self.size.1);
         let mut px = alloc::vec![ui::BG; w * h];
-        let Some(mut c) = Canvas::new(&mut px, w) else { return };
+        let Some(c) = Canvas::new(&mut px, w) else { return };
+        let mut c = c.styled(&mut self.look, 1);
         for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {
             let y = 4 + i as i64 * ui::ROW;
             let col = if i == 0 && self.confirm { ui::FOCUS } else { ui::FG };
@@ -415,7 +424,7 @@ fn main() -> u32 {
     };
     let mut app = App {
         h,
-        term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 24),
+        term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
         field: TextField::new(field_rect(H), 240),
         agent: None,
         project: Vec::new(),
@@ -431,6 +440,10 @@ fn main() -> u32 {
         active: true,
         buttons: 0,
         size: (W, H),
+        look: Look::new(
+            include_bytes!("../fonts/Sans.TTF"),
+            include_bytes!("../fonts/Mono.TTF"),
+        ),
     };
     app.set(0, b"no project: type its name and Enter");
     report(&[b"panel open"]);

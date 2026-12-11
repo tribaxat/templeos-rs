@@ -7,15 +7,18 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    supervisor tools/fixtures/ad11/win_sup.rs, the application win_app.rs (as "a", "b" and "spin")
    and the culprit win_bad.rs, all on the SDK tools/sdk/tos.rs.
 2. Boots the modern profile twice, at the firmware's 1280x800 (scale 1) and with Display.TXT asking
-   for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host". Once the supervisor
-   reports "ready windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the
-   monitor (INPUT below); the screen is saved when the run's time is up.
+   for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host"; the second boot has
+   a damaged Sans.TTF and no Mono.TTF on the boot volume. Once the supervisor reports "ready
+   windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the monitor
+   (inputs below); the screen is saved when the run's time is up.
 3. The oracle is the serial log and the screen dump: the test events windows.malformed and
    windows.input pass; the culprit ends with fault 14 and its four windows close; the kernel's
    counts before and after the culprit are equal (frames, files, handles, channels, queued bytes,
    windows and their pixels); the moves and resizes of the input are logged with the expected
-   geometry; the screen dump has the size of the frame buffer and the hash the kernel logged for
-   its last composition; no "halted" or "panic" line.
+   geometry; the first boot loads the fonts, the second logs the 8x8 fallback for both faces
+   (docs/AD12-Look.md) and passes the rest without a fault; the screen dump has the size of the
+   frame buffer and the hash the kernel logged for its last composition; no "halted" or "panic"
+   line.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
@@ -30,7 +33,7 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-from test_display import fnv, ppm  # noqa: E402
+from test_display import fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad11win')
@@ -57,27 +60,40 @@ def move(dx, dy):
     return out
 
 
-# Window 1 is a at 16,16 and window 2 is b at 40,40, both 160x100; the culprit's windows are gone
-# and the spinner's window 8 at 184,184 has the focus. Positions are logical pixels at every scale.
-INPUT = ''.join([
-    'x',                                    # to the spinner, which never reads it
-    mon('sendkey alt-tab'),                 # a comes on top with the focus
-    'y',
-    mon('sendkey alt-right'), mon('sendkey alt-down'),          # a to 24,24
-    mon('sendkey alt-shift-right'),                             # a to 168x100
-    move(-1016, -1016),                                         # the pointer to 0,0 from the middle
-    move(100, 145),                                            # b's content, below a
-    mon('mouse_button 1'), mon('mouse_button 0'),               # b on top with the focus; press at 57,93
-    move(0, -100),                                              # b's title bar
-    mon('mouse_button 1'), move(100, 50), mon('mouse_button 0'),     # b to 140,90
-    move(105, 109),                                            # b's bottom right corner, 305,204
-    mon('mouse_button 1'), move(40, 20), mon('mouse_button 0'),      # b to 200x120
-    'z', 'q', '\x01',                       # b reports and ends; the focus passes to a
-    'q',                                    # a reports and ends
-])
-GEOMETRY = ['win 1 at 24,24 size 160x100', 'win 1 at 24,24 size 168x100', 'win 2 at 140,90 size 160x100',
-            'win 2 at 140,90 size 200x120', 'win 2 closed', 'win 1 closed']
-CASES = [('1280x800 scale 1', None, (1280, 800)), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080))]
+# Window 1 is a at (ax, ay), centred (test_display.placed), and window 2 is b 24 lower right, both
+# 160x100 with a frame of 166x127; the culprit's windows are gone and the spinner's window 8, 168
+# lower right of a, has the focus. Positions are logical pixels.
+def inputs(ax, ay):
+    return ''.join([
+        'x',                                    # to the spinner, which never reads it
+        mon('sendkey alt-tab'),                 # a comes on top with the focus
+        'y',
+        mon('sendkey alt-right'), mon('sendkey alt-down'),          # a 8 lower right
+        mon('sendkey alt-shift-right'),                             # a to 168x100
+        move(-4000, -4000),                                         # the pointer to 0,0
+        move(ax + 84, ay + 141),                                    # b's content, below a
+        mon('mouse_button 1'), mon('mouse_button 0'),               # b on top with the focus; press at 57,93
+        move(0, -100),                                              # b's title bar
+        mon('mouse_button 1'), move(100, 50), mon('mouse_button 0'),     # b 100,50 further
+        move(105, 109),                                             # b's bottom right corner
+        mon('mouse_button 1'), move(40, 20), mon('mouse_button 0'),      # b to 200x120
+        'z', 'q', '\x01',                       # b reports and ends; the focus passes to a
+        'q',                                    # a reports and ends
+    ])
+
+
+def geometry(ax, ay):
+    a, b = f'{ax + 8},{ay + 8}', f'{ax + 124},{ay + 74}'
+    return [f'win 1 at {a} size 160x100', f'win 1 at {a} size 168x100', f'win 2 at {b} size 160x100',
+            f'win 2 at {b} size 200x120', 'win 2 closed', 'win 1 closed']
+
+
+# The second boot has a damaged Sans.TTF and no Mono.TTF: the desk falls back to the 8x8 font
+# (docs/AD12-Look.md) and everything else holds.
+BAD_FONTS = {'Sans.TTF': b'\x00\x01\x00\x00 not a font'}
+FALLBACK = ['modern font: Sans.TTF not a TrueType font; 8x8 fallback', 'modern font: Mono.TTF missing; 8x8 fallback']
+CASES = [('1280x800 scale 1', None, (1280, 800), 1, None),
+         ('1920x1080 scale 2, font fallback', b'1920x1080\n', (1920, 1080), 2, BAD_FONTS)]
 
 
 def build():
@@ -112,7 +128,7 @@ def counts(log, name):
     return (m[1], m[2], w[1]) if m and w else None
 
 
-def judge(log, shot, size):
+def judge(log, shot, size, scale, fonts):
     """(failures, not_run)."""
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
@@ -129,8 +145,13 @@ def judge(log, shot, size):
     before, after = counts(log, 'before'), counts(log, 'after')
     if before is None or before != after:
         fails.append(f'counts before {before} and after {after} the culprit differ')
+    if fonts is None and 'modern font: Sans.TTF loaded' not in log:
+        fails.append('the fonts did not load')
+    for line in FALLBACK if fonts is not None else []:
+        if line not in log:
+            fails.append(f'missing {line!r}')
     pos = 0
-    for g in GEOMETRY:
+    for g in geometry(*placed(size, scale, 160, 100)):
         at = log.find(g, pos)
         if at < 0:
             fails.append(f'{g!r} missing or out of order')
@@ -159,13 +180,14 @@ def main():
         os.environ.pop(k, None)
     os.environ['TOS_QEMU_ARGS'] = base
     failed = False
-    for name, display, size in CASES:
+    for name, display, size, scale, fonts in CASES:
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        log = run_kernel.run(timeout=90, shot=shot, keys=INPUT, ready=('windows', 1), image=img,
-                             boot_profile=b'modern\n', boot_display=display)
-        fails, not_run = judge(log, shot, size)
+        log = run_kernel.run(timeout=90, shot=shot, keys=inputs(*placed(size, scale, 160, 100)),
+                             ready=('windows', 1), image=img, boot_profile=b'modern\n', boot_display=display,
+                             boot_fonts=fonts)
+        fails, not_run = judge(log, shot, size, scale, fonts)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

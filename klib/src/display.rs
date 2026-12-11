@@ -227,6 +227,11 @@ impl<'a> Surface<'a> {
         };
     }
 
+    /// The area drawing is restricted to (`set_clip`).
+    pub fn clip_area(&self) -> Area {
+        self.clip
+    }
+
     /// The part of the rectangle inside the clip area.
     fn span(&self, x: i64, y: i64, w: i64, h: i64) -> Option<Area> {
         let c = self.clip;
@@ -355,6 +360,23 @@ impl<'a> Surface<'a> {
             }
         }
         h
+    }
+}
+
+/// The window service draws its frames, titles and shadows with `klib::look` (AD12-Look).
+impl crate::look::Target for Surface<'_> {
+    fn blend(&mut self, x: i64, y: i64, rgb: u32, a: u8) {
+        let c = self.clip;
+        let inside = |v: i64, lo: usize, hi: usize| v >= lo as i64 && v < hi as i64;
+        if inside(x, c.x0, c.x1) && inside(y, c.y0, c.y1) {
+            let i = y as usize * self.stride + x as usize;
+            let p = crate::look::mix(self.pack(self.px[i]), rgb, a);
+            self.px[i] = self.pack(p);
+        }
+    }
+
+    fn fill(&mut self, x: i64, y: i64, w: i64, h: i64, rgb: u32) {
+        Surface::fill(self, x, y, w, h, rgb);
     }
 }
 

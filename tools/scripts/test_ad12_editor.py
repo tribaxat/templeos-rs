@@ -39,13 +39,14 @@ import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 from test_ad12_shell import CASES, WAIT, key  # noqa: E402
-from test_display import fnv, ppm  # noqa: E402
+from test_display import BORDER, TITLE, fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12edit')
 DISK = 'target/ad12edit/disk.img'
 PAUSE = WAIT[0]    # two seconds
 BUILDS = [('EditSup.ELF', 'tools/fixtures/ad12/edit_sup.rs'), ('Edit.ELF', 'tools/apps/edit.rs')]
+FG = b'\xe8\xea\xee'   # klib::ui::FG
 
 
 def keys(*names):
@@ -88,18 +89,20 @@ STEPS = [
     'proc {e}: cut 1: 0', 'proc {e}: unsaved /w/b.txt: again to discard',
     'proc {e}: unsaved /w/b.txt: again to discard', 'proc {e}: bye', 'win 1 closed', 'proc 1: edit exit 0',
     'test\tedit.saved\tpass', 'test\tedit.discarded\tpass',
-    'proc 1: launched Edit hits.txt:2', 'win 2 open: proc {f}', 'proc {f}: open /w/hits.txt line 2 col 1',
-    'proc {f}: open /w/b.txt line 3 col 1', 'size 456x236', 'proc {f}: no location', 'win screen hash',
+    # The supervisor's "launched" and the kernel's "win 2 open" may log in either order.
+    'proc 1: launched Edit hits.txt:2', 'proc {f}: open /w/hits.txt line 2 col 1',
+    'proc {f}: open /w/b.txt line 3 col 1', 'size 616x376', 'proc {f}: no location', 'win screen hash',
 ]
 
 
 def build():
     os.makedirs(OUT, exist_ok=True)
+    look = ad6.look_args()   # the apps include klib/src/look.rs
     for elf, src in BUILDS:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
-               '-C', 'opt-level=2', '-o', os.path.join(OUT, elf), src]
+               '-C', 'opt-level=2', '-o', os.path.join(OUT, elf), src] + look
         subprocess.run(cmd, check=True, cwd=ROOT)
     with open(os.path.join(OUT, 'Edit.ELF'), 'rb') as f:
         return f.read()
@@ -154,6 +157,14 @@ def judge(log, shot, size):
         w, h, px = ppm(shot)
         if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
             fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
+        # The second editor, on top, shows hits.txt in anti-aliased text (docs/AD12-Look.md):
+        # white and in shades, in its text area 168 + 4 logical pixels into the content.
+        k = 1 if size[0] <= 1280 else 2
+        x0, y0 = placed(size, k, 640, 400, 2)
+        x0, y0 = x0 + BORDER + 172, y0 + TITLE + 28
+        seen = {bytes(px[((y0 + y) * k * w + (x0 + x) * k) * 3:][:3]) for y in range(300) for x in range(400)}
+        if FG not in seen or len(seen) < 8:
+            fails.append(f'the editor shows {len(seen)} colours, white {FG in seen}: not anti-aliased text')
     return fails, None
 
 

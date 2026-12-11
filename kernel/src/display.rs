@@ -42,6 +42,10 @@ impl Line {
 /// The frame buffer and the back buffer once the status screen is shown.
 static mut SCREEN: Option<(FrameBuffer, &'static mut [u32])> = None;
 
+/// The font files `boot` read, for the window service.
+type Fonts = [Result<Option<&'static [u8]>, &'static str>; 2];
+static mut FONTS: Fonts = [Ok(None), Ok(None)];
+
 /// Copies `a` of the surface to the frame buffer.
 fn present(s: &Surface, fb: &FrameBuffer, a: Area) {
     for y in a.y0..a.y1 {
@@ -113,8 +117,17 @@ pub fn show(d: Display) {
         presented,
         s.hash()
     );
-    // SAFETY: written once, before any process runs; one core with interrupts off reads it.
-    unsafe { (&raw mut SCREEN).write(Some((fb, d.back))) };
+    // SAFETY: written once, before any process runs; one core with interrupts off reads them.
+    unsafe {
+        (&raw mut SCREEN).write(Some((fb, d.back)));
+        (&raw mut FONTS).write(d.fonts);
+    }
+}
+
+/// `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` of the boot volume, as `boot` read them.
+pub fn fonts() -> Fonts {
+    // SAFETY: as in `show`; the array is copied out.
+    unsafe { (&raw const FONTS).read() }
 }
 
 /// The screen's width and height, once the status screen was shown.

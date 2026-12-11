@@ -22,6 +22,12 @@ extern crate alloc;
 #[path = "../../klib/src/font.rs"]
 mod font;
 #[allow(dead_code)]
+#[path = "../../klib/src/display.rs"]
+mod display;
+#[allow(dead_code)]
+#[path = "../../klib/src/look.rs"]
+mod look;
+#[allow(dead_code)]
 #[path = "../../klib/src/term.rs"]
 mod term;
 #[path = "../sdk/tos.rs"]
@@ -34,12 +40,13 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
+use look::Look;
 use term::{History, Term};
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
 
-const W: usize = 480;
-const H: usize = 300;
+const W: usize = 640;
+const H: usize = 400;
 /// Command lines and input waiting for room in the shell's channel; past this Enter keeps the
 /// line in the field.
 const OUT_MAX: usize = 16;
@@ -110,11 +117,12 @@ struct App {
     size: (usize, usize),
     /// Which stream is read first next, so a flood on one cannot starve the other.
     errs_first: bool,
+    look: Look,
 }
 
 /// The field along the bottom of a content `h` pixels high.
 fn field_rect(h: usize) -> Rect {
-    Rect::new(4, h as i64 - 20, W as i64 - 8, 16)
+    Rect::new(4, h as i64 - 28, W as i64 - 8, 24)
 }
 
 impl App {
@@ -342,16 +350,17 @@ impl App {
     /// stays the columns the scrollback wraps at, cut on the right when the window is narrower.
     fn resize(&mut self, w: usize, h: usize) {
         self.size = (w, h);
-        self.term.set_height(h as i64 - 28);
+        self.term.set_height(h as i64 - 36);
         self.field.r = field_rect(h);
     }
 
-    fn draw(&self) {
+    fn draw(&mut self) {
         let (w, h) = (self.size.0.min(W), self.size.1);
         let mut px = vec![ui::BG; w * h];
-        let Some(mut c) = Canvas::new(&mut px, w) else {
+        let Some(c) = Canvas::new(&mut px, w) else {
             return;
         };
+        let mut c = c.styled(&mut self.look, 1);
         self.term.draw(&mut c, false);
         self.field.draw(&mut c, self.active);
         let r = window_draw(self.h, 0, 0, w as u32, &px);
@@ -367,7 +376,7 @@ fn main() -> u32 {
     };
     let mut app = App {
         h,
-        term: Term::new(4, 4, W as i64 - 8, H as i64 - 28),
+        term: Term::new(4, 4, W as i64 - 8, H as i64 - 36),
         field: TextField::new(field_rect(H), 240),
         history: History::default(),
         shell: None,
@@ -377,6 +386,10 @@ fn main() -> u32 {
         dirty: true,
         size: (W, H),
         errs_first: false,
+        look: Look::new(
+            include_bytes!("../fonts/Sans.TTF"),
+            include_bytes!("../fonts/Mono.TTF"),
+        ),
     };
     app.start_shell();
     loop {

@@ -49,7 +49,7 @@ import run_kernel  # noqa: E402
 import test_ad13_https as https  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-from test_display import ppm  # noqa: E402
+from test_display import BORDER, TITLE, placed, ppm  # noqa: E402
 
 ROOT = ad15.ROOT
 OUT = os.path.join(ROOT, 'target', 'ad15ui')
@@ -57,9 +57,10 @@ DISK = 'target/ad15ui/disk.img'
 ad15.OUT, ad15.DISK = OUT, DISK
 ad15.DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad15u0,drive=nv0'
 PROMPT = 'Build App'
-FOCUS = b'\xf0\xc0\x40'   # klib::ui FOCUS
-# The panel is the first window: content at 19,28 at scale 1 (see test_ad12_terminal.py).
-CONTENT = (19, 28)
+FOCUS = b'\x5b\x9b\xff'   # klib::ui FOCUS
+# The panel is the first window, 560x360, centred on the firmware's 1280x800 at scale 1
+# (test_display.placed).
+CONTENT = tuple(v + d for v, d in zip(placed((1280, 800), 1, 560, 360), (BORDER, TITLE)))
 
 MAIN_RS = r'''#![no_std]
 #![no_main]
@@ -155,7 +156,8 @@ def build(agent_root='agent_test_root'):
     flags = ['--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
              '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
              '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo']
-    for src, elf, opt in (('tools/apps/agentpanel.rs', 'Panel.ELF', ['-C', 'opt-level=1']),
+    look = ad6.look_args()   # the panel includes klib/src/look.rs
+    for src, elf, opt in (('tools/apps/agentpanel.rs', 'Panel.ELF', ['-C', 'opt-level=1', *look]),
                           ('tools/fixtures/ad15/ui_sup.rs', 'UiSup.ELF', [])):
         subprocess.run([ad6.RUSTC, *flags, *opt, '-o', os.path.join(OUT, elf), os.path.join(ROOT, src)], check=True)
     data = open(os.path.join(OUT, 'Panel.ELF'), 'rb').read()

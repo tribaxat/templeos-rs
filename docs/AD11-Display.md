@@ -60,7 +60,7 @@ The text scale of a screen is `ui_scale(w, h)`: the number of whole 640x480 step
 
 The text service is `Surface::draw_text(x, y, cols, scale, text, colour)`, with `glyph(ch)` exposing the per-character decision. It takes UTF-8 bytes and returns how many cells it laid out, how many of them fell back, and the area it changed.
 
-- Font: the 8x8 bitmap font of TempleOS 5.03 (`Kernel/FontStd.HC`), the font the compatibility profile also uses, scaled by whole numbers. No other font file, font format or crate is used (I58).
+- Font: the 8x8 bitmap font of TempleOS 5.03 (`Kernel/FontStd.HC`), the font the compatibility profile also uses, scaled by whole numbers. This is the status screen's text; the window service, the shell and the applications draw anti-aliased faces with the 8x8 font as their fallback ([AD12-Look.md](AD12-Look.md), D18, I83).
 - Coverage: printable ASCII, U+0020 to U+007E, each with its own glyph.
 - Fallback: every other Unicode scalar value, control characters and tab included, takes one cell drawn as `?`, identical to a literal `?`, and counts as one fallback. Each invalid UTF-8 sequence also takes one fallback cell. The TempleOS glyphs at codes 0x80 to 0xFF are not Unicode characters and are never used for one. There is no second font to fall back to.
 - Layout: one cell per scalar value, left to right. A line feed starts a new line at the starting column; after `cols` cells the text wraps the same way. There is no word wrapping.

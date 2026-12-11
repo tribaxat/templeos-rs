@@ -8,3 +8,14 @@ default-members = ["holyc", "hcbindgen", "klib", "tls"]
 # Adam at every boot. Unoptimised, its recursion overflows such a stack and it is slow.
 [profile.dev.package.holyc]
 opt-level = 2
+
+# The modern desktop's rasterizers (D18) run in software floating point; unoptimised, their glyphs
+# and masks take long and deep stacks.
+[profile.dev.package.fontdue]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2

@@ -37,6 +37,9 @@ pub struct Display {
     pub usable: usize,
     /// `\Display.TXT`: the requested resolution, `Ok(None)` without the file.
     pub request: Result<Option<(usize, usize)>, &'static str>,
+    /// `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, at most `klib::look::FONT_MAX` bytes each:
+    /// the desktop's faces (docs/AD12-Look.md), `Ok(None)` without the file.
+    pub fonts: [Result<Option<&'static [u8]>, &'static str>; 2],
 }
 
 pub struct BootInfo {
@@ -217,6 +220,7 @@ fn modern_display(
         mem.as_ptr().write_bytes(0, bytes);
         core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4)
     };
+    let font = |name| load(name, klib::look::FONT_MAX).map(|f| f.map(|b| &*b));
     Ok(Display {
         fb,
         back,
@@ -225,6 +229,10 @@ fn modern_display(
         offered,
         usable,
         request,
+        fonts: [
+            font(uefi::cstr16!("Fonts\\Sans.TTF")),
+            font(uefi::cstr16!("Fonts\\Mono.TTF")),
+        ],
     })
 }
 

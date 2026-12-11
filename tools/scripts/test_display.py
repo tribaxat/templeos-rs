@@ -36,6 +36,18 @@ CASES = [
 ]
 
 
+# The window service's frame and panel in logical pixels (klib::win), for the AD11 and AD12 tests.
+BORDER, TITLE, PANEL = 3, 24, 28
+
+
+def placed(size, scale, w, h, n=1):
+    """The frame's top left of window n (ids from 1) with a content of w by h on a screen of `size`
+    pixels at `scale`: centred above the panel, each next one 24 lower right (klib::win::Desk::create)."""
+    sw, sh = size[0] // scale, size[1] // scale
+    at = (n - 1) % 8 * 24
+    return max((sw - w - 2 * BORDER) // 2 + at, 8), max((sh - PANEL - h - TITLE - BORDER) // 2 + at, 8)
+
+
 def fnv(data):
     h = 0xcbf29ce484222325
     for b in data:

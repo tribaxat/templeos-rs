@@ -19,7 +19,9 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    buffers, an oversized copy, a kernel-half shell_take buffer), the agent placeholder that takes no key, the focus order inside
    Notes, the task list after Notes ends, a failed launch shown in the panel, and the second boot's
    launcher listing what the first installed; the screen dump has the frame buffer's size and the
-   hash of the kernel's last composition; no "halted" or "panic" line.
+   hash of the kernel's last composition and shows the look of docs/AD12-Look.md: the desk's
+   gradient at the top left, the panel's colour at the bottom right and anti-aliased text in the
+   panel; no "halted" or "panic" line.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -36,7 +38,7 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
-from test_display import fnv, ppm  # noqa: E402
+from test_display import PANEL, fnv, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12shell')
@@ -44,9 +46,9 @@ DISK = 'target/ad12shell/disk.img'
 SRC = 'tools/fixtures/ad12/'
 BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs')]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
-PANEL = 16          # the panel's height in logical pixels (klib::win::PANEL)
-TASK_X, TASK_W = 50, 78    # the first task button's left edge and the step between buttons
-AGENT_W = 52
+TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
+AGENT_W = 64
+DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
 
 
 def mon(cmd):
@@ -79,7 +81,7 @@ def inputs(w, h):
     Notes and Pad; Pad becomes window 1 and Notes window 2."""
     y = h - PANEL // 2
     task2 = TASK_X + TASK_W + 30
-    agent = w - 2 - AGENT_W // 2
+    agent = w - 4 - AGENT_W // 2
     return ''.join([
         key('alt-spc'), key('down'), key('down'), key('ret'), WAIT,        # launch Pad: window 1
         'hello', key('shift-left'), key('shift-left'), key('ctrl-c'),      # Pad copies "lo"
@@ -114,11 +116,12 @@ STEPS = [
 
 def build():
     os.makedirs(OUT, exist_ok=True)
+    look = ad6.look_args()   # the apps include klib/src/look.rs
     for elf, src in BUILDS:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
-               '-o', os.path.join(OUT, elf), SRC + src]
+               '-o', os.path.join(OUT, elf), SRC + src] + look
         subprocess.run(cmd, check=True, cwd=ROOT)
     with open(os.path.join(OUT, 'Notes.ELF'), 'rb') as f:
         return f.read()
@@ -189,6 +192,12 @@ def judge(log, shot, size, boot):
         w, h, px = ppm(shot)
         if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
             fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
+        at = lambda x, y: px[(y * w + x) * 3:(y * w + x) * 3 + 3]   # noqa: E731
+        if at(0, 0) != DESK_TOP or at(w - 1, h - 1) != PANEL_BG:
+            fails.append(f'not the look: desk {at(0, 0).hex()}, panel {at(w - 1, h - 1).hex()}')
+        panel = {at(x, y) for y in range(h - PANEL * CASES[boot][3], h) for x in range(w)}
+        if len(panel) < 8:
+            fails.append(f'the panel has {len(panel)} colours: no anti-aliased text')
     return fails, None
 
 

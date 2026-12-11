@@ -307,7 +307,7 @@ impl Term {
                 }
             }
             let fg = if l.err { ERR } else { FG };
-            c.text(self.x + PAD, y + 1, &l.text, self.cols, fg);
+            c.mono(self.x + PAD, y, &l.text, self.cols, fg);
         }
         if self.lines.len() > self.rows() {
             // The scroll bar: its thumb's place and length show the visible part.
@@ -372,9 +372,9 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    /// A terminal of 10 columns (86 pixels wide) and 3 rows (36 pixels high).
+    /// A terminal of 10 columns (86 pixels wide) and 3 rows (54 pixels high).
     fn small() -> Term {
-        Term::new(0, 0, 86, 36)
+        Term::new(0, 0, 86, 54)
     }
 
     fn texts(t: &Term) -> Vec<Vec<u8>> {
@@ -474,18 +474,18 @@ mod tests {
     fn pointer_selects_what_it_drags_over() {
         let mut t = small();
         t.push(b"one\ntwo\nthree\nfour\n", false);
-        // Shown: two, three, four (rows at y 3, 13, 23).
-        t.pointer(3 + 8, 14, 1);
-        t.pointer(3 + 8 * 3, 24, 1);
+        // Shown: two, three, four (rows at y 3, 19, 35).
+        t.pointer(3 + 8, 20, 1);
+        t.pointer(3 + 8 * 3, 36, 1);
         assert_eq!(t.selected(), b"hree\nfou".to_vec());
-        t.pointer(3 + 8 * 3, 24, 0);
+        t.pointer(3 + 8 * 3, 36, 0);
         // Past the text cuts to it; a press outside changes nothing until released.
         t.pointer(80, 4, 1);
         t.pointer(80, 4, 0);
         t.pointer(200, 4, 1);
-        t.pointer(3, 24, 1);
+        t.pointer(3, 36, 1);
         assert!(t.selected().is_empty());
-        t.pointer(3, 24, 0);
+        t.pointer(3, 36, 0);
         // An empty scrollback selects nothing.
         let mut e = small();
         e.pointer(5, 5, 1);
@@ -518,14 +518,14 @@ mod tests {
     fn draw_shows_text_selection_streams_and_focus() {
         let mut t = small();
         let count = |px: &[u32], c: u32| px.iter().filter(|&&p| p == c).count();
-        let mut px = vec![0u32; 86 * 36];
+        let mut px = vec![0u32; 86 * 54];
         t.push(b"ok\n", false);
         t.push(b"no\n", true);
         t.select((0, 0), (0, 1));
         let mut c = Canvas::new(&mut px, 86).unwrap();
         t.draw(&mut c, true);
         assert!(count(&px, FG) > 0 && count(&px, ERR) > 0 && count(&px, SEL) > 0);
-        assert_eq!(count(&px, FOCUS), 2 * 86 * 2 + 2 * 32 * 2);
+        assert_eq!(count(&px, FOCUS), 2 * 86 * 2 + 2 * 50 * 2);
         let mut c = Canvas::new(&mut px, 86).unwrap();
         t.draw(&mut c, false);
         assert_eq!(count(&px, FOCUS), 0);
@@ -533,8 +533,8 @@ mod tests {
         t.push(b"1\n2\n3\n", false);
         let mut c = Canvas::new(&mut px, 86).unwrap();
         t.draw(&mut c, false);
-        // Five lines, three rows, the bottom shown: the thumb is rows 15 to 32 at x 81 and 82.
-        assert!(px[20 * 86 + 81] == EDGE && px[20 * 86 + 82] == EDGE && px[10 * 86 + 81] != EDGE);
+        // Five lines, three rows, the bottom shown: the thumb is rows 22 to 49 at x 81 and 82.
+        assert!(px[30 * 86 + 81] == EDGE && px[30 * 86 + 82] == EDGE && px[10 * 86 + 81] != EDGE);
         let mut c = Canvas::new(&mut px, 86).unwrap();
         Term::new(i64::MIN, i64::MAX, i64::MAX, -1).draw(&mut c, true);
         let mut far = Term::new(-500, -500, 1 << 40, 1 << 40);
@@ -574,7 +574,7 @@ mod tests {
         // A column far past the text: cut to the line, and drawing does not overflow.
         t.select((0, 0), (0, usize::MAX / 4));
         assert_eq!(t.sel, Some(((0, 0), (0, 3))));
-        let mut px = vec![0u32; 86 * 36];
+        let mut px = vec![0u32; 86 * 54];
         t.draw(&mut Canvas::new(&mut px, 86).unwrap(), true);
         // The band ends after the third column (row 3 is above the glyphs).
         assert!(px[3 * 86 + 3 + 8 * 2] == SEL && px[3 * 86 + 3 + 8 * 3] != SEL);
@@ -611,12 +611,12 @@ mod tests {
         }
         t.scroll(100, true);
         assert_eq!((t.rows(), t.top()), (3, 0));
-        t.set_height(76);
+        t.set_height(7 * 16 + 6);
         assert_eq!((t.rows(), t.cols(), t.top()), (7, 10, 0));
         assert_eq!(t.scroll, 3);
         t.set_height(-5);
         assert_eq!(t.rows(), 1);
-        let mut px = vec![0u32; 86 * 36];
+        let mut px = vec![0u32; 86 * 54];
         t.draw(&mut Canvas::new(&mut px, 86).unwrap(), true);
     }
 

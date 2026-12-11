@@ -1,5 +1,5 @@
 //! AD12 application (#50), installed by `shell_sup.rs` as `Notes`, `Pad` and `Gone` and started
-//! from the panel's launcher. It draws a 200 by 44 window with the shared widgets of
+//! from the panel's launcher. It draws a 240 by 64 window with the shared widgets of
 //! `klib/src/ui.rs`, included with `#[path]` beside the SDK: a text field, a `Clear` button and a
 //! disabled `Save` button, in that focus order (Tab, Shift+Tab; `Save` is skipped). The field's
 //! Ctrl+C, Ctrl+X and Ctrl+V use the clipboard calls and log `copy <bytes>: <result>`,
@@ -11,10 +11,16 @@
 #![no_main]
 extern crate alloc;
 
-#[path = "../../sdk/tos.rs"]
-mod tos;
 #[path = "../../../klib/src/font.rs"]
 mod font;
+#[allow(dead_code)]
+#[path = "../../../klib/src/display.rs"]
+mod display;
+#[allow(dead_code)]
+#[path = "../../../klib/src/look.rs"]
+mod look;
+#[path = "../../sdk/tos.rs"]
+mod tos;
 #[allow(dead_code)]
 #[path = "../../../klib/src/ui.rs"]
 mod ui;
@@ -36,21 +42,21 @@ const _: () = assert!(
         && MOD_ALT == ui::ALT
 );
 
-const W: usize = 200;
-const H: usize = 44;
+const W: usize = 240;
+const H: usize = 64;
 /// The field, `Clear` and `Save`: only the first two take the focus.
 const ENABLED: [bool; 3] = [true, true, false];
 
 fn field_rect() -> Rect {
-    Rect::new(6, 4, 188, 16)
+    Rect::new(8, 6, 224, 24)
 }
 
 fn clear_rect() -> Rect {
-    Rect::new(6, 24, 60, 16)
+    Rect::new(8, 36, 72, 24)
 }
 
 fn save_rect() -> Rect {
-    Rect::new(72, 24, 60, 16)
+    Rect::new(88, 36, 72, 24)
 }
 
 struct App {
@@ -61,6 +67,7 @@ struct App {
     active: bool,
     buttons: u32,
     probed: bool,
+    look: look::Look,
 }
 
 /// An address in the kernel half, which no call may read or write for a process.
@@ -88,9 +95,9 @@ fn num(v: i64) -> Vec<u8> {
 }
 
 impl App {
-    fn draw(&self) {
+    fn draw(&mut self) {
         let mut px = vec![ui::BG; W * H];
-        let Some(mut c) = Canvas::new(&mut px, W) else {
+        let Some(mut c) = Canvas::new(&mut px, W).map(|c| c.styled(&mut self.look, 1)) else {
             return;
         };
         let f = |i: usize| self.active && self.focus == i;
@@ -174,6 +181,10 @@ fn main() -> u32 {
         active: true,
         buttons: 0,
         probed: false,
+        look: look::Look::new(
+            include_bytes!("../../fonts/Sans.TTF"),
+            include_bytes!("../../fonts/Mono.TTF"),
+        ),
     };
     app.draw();
     // The window has the focus, but the user has not used it yet: no clipboard (E_RIGHTS).

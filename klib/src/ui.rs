@@ -1,11 +1,13 @@
 //! The shared widgets of the modern profile (AD12, docs/AD12-Shell.md): a canvas of `0xRRGGBB`
-//! pixels with the 8x8 font, a button, a scrolling list and a one-line text field with
+//! pixels with the anti-aliased text and rounded shapes of `look.rs` (docs/AD12-Look.md), a button, a scrolling list and a one-line text field with
 //! selection and the clipboard's actions, each with a keyboard focus indicator, and the focus
 //! order between them. The kernel's panel and launcher draw with them; an application includes
-//! this file and `font.rs` with `#[path]` beside `tools/sdk/tos.rs`, so both run the same code.
+//! this file, `font.rs`, `look.rs` and `display.rs` with `#[path]` beside `tools/sdk/tos.rs`, so both run the
+//! same code.
 //! Nothing here touches hardware or calls the kernel: a widget returns what the user asked for
 //! (an activation, a copy, a paste) and its owner performs it.
-use crate::font::FONT;
+use crate::display::Surface;
+use crate::look::{CELL, Face, LINE, Look};
 use alloc::vec::Vec;
 
 /// Modifier bits of a key event, as `klib::win` queues them.
@@ -18,22 +20,27 @@ pub const K_DOWN: u32 = 0x101;
 pub const K_LEFT: u32 = 0x102;
 pub const K_RIGHT: u32 = 0x103;
 
-pub const BG: u32 = 0x20_2830;
-pub const FG: u32 = 0xF0_F0F0;
+/// The palette of docs/AD12-Look.md.
+pub const BG: u32 = 0x23_2834;
+pub const FG: u32 = 0xE8_EAEE;
 /// Text of a disabled widget.
-pub const DIM: u32 = 0x78_7878;
+pub const DIM: u32 = 0x7C_8494;
 /// Background of a list or text field.
-pub const FIELD: u32 = 0x08_0C10;
+pub const FIELD: u32 = 0x15_1920;
 /// The selected row or text.
-pub const SEL: u32 = 0x30_60A0;
+pub const SEL: u32 = 0x2C_5A9E;
 /// A selected row of a list without the focus.
-pub const SEL_IDLE: u32 = 0x40_4850;
+pub const SEL_IDLE: u32 = 0x3A_4250;
 /// The focus indicator: a 2-pixel outline in this colour, where an unfocused widget has a
 /// 1-pixel `EDGE` outline, so the two differ in shape as well as colour.
-pub const FOCUS: u32 = 0xF0_C040;
-pub const EDGE: u32 = 0x60_6870;
-/// Height of a list row: the 8x8 font and a pixel above and below.
-pub const ROW: i64 = 10;
+pub const FOCUS: u32 = 0x5B_9BFF;
+pub const EDGE: u32 = 0x3E_4553;
+/// Height of a list row: a line of text.
+pub const ROW: i64 = LINE;
+/// Radius of a widget's corners, and the radii `Canvas::chrome` draws: the outline's and its
+/// inside's with either thickness.
+const RADIUS: i64 = 4;
+pub const RADII: [i64; 3] = [RADIUS, RADIUS - 1, RADIUS - 2];
 /// Inner margin of a widget: the outline and a pixel.
 pub const PAD: i64 = 3;
 
@@ -71,18 +78,21 @@ impl Rect {
         inside(x, self.x, self.w) && inside(y, self.y, self.h)
     }
 
-    /// Characters of the font that fit inside the outline.
+    /// Monospace cells that fit inside the outline.
     fn cols(&self) -> usize {
-        ((self.w - 2 * PAD) / 8).max(0) as usize
+        ((self.w - 2 * PAD) / CELL).max(0) as usize
     }
 }
 
-/// Rows of `w` pixels; every write is clipped to it, so a widget cannot draw outside its
-/// window's content however its rectangle lies.
+/// A window's content or a part of the shell: rows of pixels, drawn in logical pixels of `k`
+/// by `k` pixels each, with the faces of a `Look` or, without one, the 8x8 font and square
+/// corners. Every write is clipped to it, so a widget cannot draw outside its window's content
+/// however its rectangle lies.
 pub struct Canvas<'a> {
-    px: &'a mut [u32],
-    w: usize,
-    h: usize,
+    /// `0xRRGGBB` as stored: the byte order in which a stored pixel is its colour.
+    s: Surface<'a>,
+    look: Option<&'a mut Look>,
+    k: i64,
 }
 
 impl<'a> Canvas<'a> {
@@ -92,27 +102,38 @@ impl<'a> Canvas<'a> {
             return None;
         }
         let h = px.len() / w;
-        Some(Canvas { px, w, h })
+        Some(Canvas {
+            s: Surface::new(w, h, w, true, px).ok()?,
+            look: None,
+            k: 1,
+        })
+    }
+
+    /// Draws with `look`, each logical pixel `k` by `k` pixels (1 to 8).
+    pub fn styled(mut self, look: &'a mut Look, k: usize) -> Canvas<'a> {
+        self.look = Some(look);
+        self.k = k.clamp(1, 8) as i64;
+        self
     }
 
     #[cfg(test)]
     pub fn get(&self, x: usize, y: usize) -> u32 {
-        self.px[y * self.w + x]
-    }
-
-    /// The columns or rows of `pos..pos + len` inside `0..limit`.
-    fn span(pos: i64, len: i64, limit: usize) -> (usize, usize) {
-        let end = pos.saturating_add(len.max(0));
-        let c = |v: i64| v.clamp(0, limit as i64) as usize;
-        (c(pos), c(end))
+        self.s.get(x, y)
     }
 
     pub fn fill(&mut self, r: Rect, c: u32) {
-        let (x0, x1) = Self::span(r.x, r.w, self.w);
-        let (y0, y1) = Self::span(r.y, r.h, self.h);
-        if x0 < x1 {
-            for y in y0..y1 {
-                self.px[y * self.w + x0..y * self.w + x1].fill(c);
+        let k = self.k;
+        self.s.fill(r.x * k, r.y * k, r.w * k, r.h * k, c);
+    }
+
+    /// `r` filled with its corners rounded; square without a `Look`.
+    pub fn round(&mut self, r: Rect, radius: i64, c: u32) {
+        let k = self.k;
+        let p = (r.x * k, r.y * k, r.w * k, r.h * k);
+        match self.look.as_deref_mut() {
+            Some(l) => l.round(&mut self.s, p, radius * k, c, true, true),
+            None => {
+                self.s.fill(p.0, p.1, p.2, p.3, c);
             }
         }
     }
@@ -126,31 +147,44 @@ impl<'a> Canvas<'a> {
         self.fill(Rect::new(r.x + r.w - t, r.y, t, r.h), c);
     }
 
-    /// At most `cols` characters of `s` from `(x, y)`, 8 pixels each.
-    pub fn text(&mut self, x: i64, y: i64, s: &[u8], cols: usize, c: u32) {
+    /// `s` in `face` on the line of `LINE` pixels whose top is at `(x, y)`, as much of it as
+    /// fits in `cols` cells of `CELL` pixels; the width drawn.
+    fn face(&mut self, face: Face, (x, y): (i64, i64), s: &[u8], cols: usize, c: u32) -> i64 {
         let (x, y) = (x.clamp(-LIMIT, LIMIT), y.clamp(-LIMIT, LIMIT));
-        for (i, &b) in s.iter().take(cols).enumerate() {
-            let g = FONT[b as usize];
-            for row in 0..8i64 {
-                let bits = (g >> (row * 8)) as u8;
-                for col in 0..8i64 {
-                    if bits >> col & 1 != 0 {
-                        self.fill(Rect::new(x + i as i64 * 8 + col, y + row, 1, 1), c);
-                    }
-                }
-            }
-        }
+        let width = (cols as i64).clamp(0, LIMIT) * CELL;
+        // Without a `Look`, one without faces: the 8x8 font.
+        let mut none = Look::default();
+        let l = self.look.as_deref_mut().unwrap_or(&mut none);
+        l.text(&mut self.s, face, (x, y), self.k, s, width, c)
     }
 
-    /// A widget's background and outline: `FOCUS` and 2 pixels with the focus, else `EDGE`
-    /// and 1.
+    /// A label: `s` in the proportional face, at most `cols` cells wide; the width drawn.
+    pub fn text(&mut self, x: i64, y: i64, s: &[u8], cols: usize, c: u32) -> i64 {
+        self.face(Face::Sans, (x, y), s, cols, c)
+    }
+
+    /// At most `cols` characters of `s` in the monospace face, a cell of `CELL` pixels each.
+    pub fn mono(&mut self, x: i64, y: i64, s: &[u8], cols: usize, c: u32) {
+        self.face(Face::Mono, (x, y), s, cols, c);
+    }
+
+    /// The width of label `s`.
+    pub fn width(&self, s: &[u8]) -> i64 {
+        self.look
+            .as_deref()
+            .map_or(s.len() as i64 * CELL, |l| l.width(Face::Sans, s))
+    }
+
+    /// A widget's background and outline, its corners rounded: `FOCUS` and 2 pixels with the
+    /// focus, else `EDGE` and 1.
     pub fn chrome(&mut self, r: Rect, bg: u32, focused: bool) {
-        self.fill(r, bg);
-        if focused {
-            self.outline(r, 2, FOCUS);
-        } else {
-            self.outline(r, 1, EDGE);
-        }
+        let (t, edge) = if focused { (2, FOCUS) } else { (1, EDGE) };
+        self.round(r, RADIUS, edge);
+        self.round(
+            Rect::new(r.x + t, r.y + t, r.w - 2 * t, r.h - 2 * t),
+            RADIUS - t,
+            bg,
+        );
     }
 }
 
@@ -159,7 +193,7 @@ pub fn button(c: &mut Canvas, r: Rect, text: &[u8], focused: bool, enabled: bool
     c.chrome(r, BG, focused);
     let fg = if enabled { FG } else { DIM };
     if r.h >= 8 {
-        c.text(r.x + PAD + 1, r.y + (r.h - 8) / 2, text, r.cols(), fg);
+        c.text(r.x + PAD + 2, r.y + (r.h - LINE) / 2, text, r.cols(), fg);
     }
 }
 
@@ -262,7 +296,8 @@ impl List {
         c.chrome(self.r, FIELD, focused);
         let (x, cols) = (self.r.x + PAD, self.r.cols());
         if self.items.is_empty() {
-            return c.text(x + 1, self.r.y + PAD + 1, b"(empty)", cols, DIM);
+            c.text(x + 2, self.r.y + PAD, b"(empty)", cols, DIM);
+            return;
         }
         let bar = self.items.len() > self.rows();
         // With a scroll bar, rows end a character before it.
@@ -278,7 +313,7 @@ impl List {
                 let bg = if focused { SEL } else { SEL_IDLE };
                 c.fill(Rect::new(x, y, w, ROW), bg);
             }
-            c.text(x + 1, y + 1, &self.items[i], cols, FG);
+            c.text(x + 2, y, &self.items[i], cols, FG);
         }
         if bar {
             // The scroll bar: its thumb's place and length show the visible part.
@@ -457,7 +492,7 @@ impl TextField {
             self.press = Some(self.r.contains(x, y));
         }
         if self.press == Some(true) {
-            let col = (x.saturating_sub(self.r.x).saturating_sub(PAD).max(0) / 8) as usize;
+            let col = (x.saturating_sub(self.r.x).saturating_sub(PAD).max(0) / CELL) as usize;
             self.go(self.scroll.saturating_add(col), !first);
         }
     }
@@ -468,21 +503,21 @@ impl TextField {
             return;
         }
         let cols = self.r.cols();
-        let (x, y) = (self.r.x + PAD, self.r.y + (self.r.h - 8) / 2);
+        let (x, y) = (self.r.x + PAD, self.r.y + (self.r.h - LINE) / 2);
         // The selection and the cursor span the height inside the focus outline.
         let band = |cx: i64, w: i64| Rect::new(cx, self.r.y + 2, w, self.r.h - 4);
         let shown = &self.text[self.scroll.min(self.text.len())..];
         let s = self.selection();
         for (i, &b) in shown.iter().take(cols).enumerate() {
             let at = self.scroll + i;
-            let cx = x + i as i64 * 8;
+            let cx = x + i as i64 * CELL;
             if s.contains(&at) {
-                c.fill(band(cx, 8), SEL);
+                c.fill(band(cx, CELL), SEL);
             }
-            c.text(cx, y, &[b], 1, FG);
+            c.mono(cx, y, &[b], 1, FG);
         }
         if focused {
-            let cx = x + (self.cur - self.scroll) as i64 * 8;
+            let cx = x + (self.cur - self.scroll) as i64 * CELL;
             c.fill(band(cx, 1), FOCUS);
         }
     }
@@ -494,7 +529,11 @@ mod tests {
     use alloc::vec;
 
     fn count(c: &Canvas, colour: u32) -> usize {
-        c.px.iter().filter(|&&p| p == colour).count()
+        let (w, h) = (c.s.width(), c.s.height());
+        (0..h)
+            .flat_map(|y| c.s.row(y, 0, w))
+            .filter(|&&p| p == colour)
+            .count()
     }
 
     fn typed(f: &mut TextField, s: &[u8]) {
@@ -521,7 +560,7 @@ mod tests {
         c.text(16, 6, b"WW", 2, 4);
         assert!(count(&c, 4) > 0);
         button(&mut c, Rect::new(-30, 5, 100, 30), b"OK", true, true);
-        assert_eq!(c.px.len(), 200);
+        assert_eq!((c.s.width(), c.s.height()), (20, 10));
         // Extreme rectangles and positions neither overflow nor draw.
         let mut px = vec![0u32; 20 * 10];
         let mut c = Canvas::new(&mut px, 20).unwrap();
@@ -609,13 +648,14 @@ mod tests {
 
     #[test]
     fn text_matches_the_font() {
-        let mut px = vec![0u32; 16 * 8];
+        // Without a `Look`: the 8x8 font, centred in the line.
+        let mut px = vec![0u32; 16 * 16];
         let mut c = Canvas::new(&mut px, 16).unwrap();
         c.text(0, 0, b"AB", 1, 7);
-        let g = FONT[b'A' as usize];
-        for y in 0..8 {
+        let g = crate::font::FONT[b'A' as usize];
+        for y in 0..16 {
             for x in 0..16 {
-                let lit = x < 8 && (g >> (y * 8 + x)) & 1 != 0;
+                let lit = x < 8 && (4..12).contains(&y) && (g >> ((y - 4) * 8 + x)) & 1 != 0;
                 assert_eq!(c.get(x, y) == 7, lit, "{x},{y}");
             }
         }
@@ -661,9 +701,9 @@ mod tests {
 
     #[test]
     fn list_keys_scroll_and_clicks() {
-        // Room for 3 rows: 36 - 6 = 30.
+        // Room for 3 rows: 54 - 6 = 48.
         let items: Vec<Vec<u8>> = (0..5u8).map(|i| vec![b'a' + i]).collect();
-        let mut l = List::new(Rect::new(0, 0, 60, 36), items);
+        let mut l = List::new(Rect::new(0, 0, 60, 54), items);
         assert_eq!(l.selected(), Some(0));
         assert_eq!(l.key(K_UP), None);
         assert_eq!(l.selected(), Some(0));
@@ -690,7 +730,7 @@ mod tests {
         l.set_items(Vec::new());
         assert_eq!((l.selected(), l.key(u32::from(b'\n'))), (None, None));
         assert_eq!(l.click(10, 4), None);
-        let mut px = vec![0u32; 60 * 36];
+        let mut px = vec![0u32; 60 * 54];
         let mut c = Canvas::new(&mut px, 60).unwrap();
         l.draw(&mut c, true);
         assert!(px.contains(&DIM));
@@ -699,16 +739,16 @@ mod tests {
     #[test]
     fn list_draw_marks_selection_and_scroll() {
         let items: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'0' + i]).collect();
-        let mut l = List::new(Rect::new(0, 0, 60, 36), items);
+        let mut l = List::new(Rect::new(0, 0, 60, 54), items);
         l.select(1);
-        let mut px = vec![0u32; 60 * 36];
+        let mut px = vec![0u32; 60 * 54];
         l.draw(&mut Canvas::new(&mut px, 60).unwrap(), true);
-        // Row 1 is the selected one, from y 13 on; the thumb is at the right edge.
-        assert_eq!(px[14 * 60 + 4], SEL);
+        // Row 1 is the selected one, from y 19 on; the thumb is at the right edge.
+        assert_eq!(px[20 * 60 + 4], SEL);
         assert_eq!(px[4 * 60 + 4], FIELD);
         assert_eq!(px[4 * 60 + 55], EDGE);
         l.draw(&mut Canvas::new(&mut px, 60).unwrap(), false);
-        assert_eq!(px[14 * 60 + 4], SEL_IDLE);
+        assert_eq!(px[20 * 60 + 4], SEL_IDLE);
     }
 
     #[test]

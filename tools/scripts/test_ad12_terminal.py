@@ -21,9 +21,11 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    recall, typed input, the resize and both applications ending; no `draw failed`; the kernel's
    files, handles, channels, queued bytes and windows equal before and after, so the shell and every
    stage were reclaimed. Two screen dumps taken during the session must show the terminal's
-   rendering: white text and the red error line in the scrollback, then, after the resize, the
-   field's focus outline at the new bottom. The final dump has the size and the hash the
-   supervisor logged last. No "halted", "panic" or fault dump.
+   rendering (docs/AD12-Look.md): anti-aliased text, white and in its partial shades, and the red
+   error line in the scrollback, then, after the resize, the field's focus outline at the new
+   bottom. The final dump has the size and the hash the supervisor logged last. No "halted",
+   "panic" or fault dump. The dumps are kept as target/ad12term/<size>-session.ppm and
+   <size>-resized.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -40,7 +42,7 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
-from test_display import fnv, ppm  # noqa: E402
+from test_display import TITLE, BORDER, fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12term')
@@ -49,15 +51,20 @@ IMAGES = [('TermSup.ELF', 'tools/fixtures/ad12/term_sup.rs'), ('Shell.ELF', 'too
           ('Term.ELF', 'tools/apps/term.rs'), ('Text.ELF', 'tools/apps/text.rs'),
           ('Tool.ELF', 'tools/fixtures/ad9/tool.rs'), ('Notes.ELF', 'tools/fixtures/ad12/notes.rs')]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
-# The terminal is window 1, at 16,16 with a border of 3 and a title bar of 12: its content starts at
-# 19,28 (logical pixels). Its scrollback starts 4 pixels in, and text 3 more, in rows of 10 pixels.
-CONTENT = (19, 28)
-TEXT_X, TEXT_Y = 19 + 4 + 3, 28 + 4 + 3
-SIZE = (480, 300)
-RESIZED = (480 - 3 * 8, 300 - 5 * 8)
+# The terminal is window 1, centred above the panel (test_display.placed). Its scrollback starts 4
+# logical pixels into the content, and its text 3 more, in rows of 16 pixels.
+SIZE = (640, 400)
+RESIZED = (640 - 3 * 8, 400 - 5 * 8)
+ROW = 16
+FG, ERR, FOCUS = b'\xe8\xea\xee', b'\xf0\x70\x70', b'\x5b\x9b\xff'   # klib::ui FG, klib::term ERR, ui FOCUS
+
+
+def content(size, scale):
+    """The terminal's content origin in logical pixels."""
+    x, y = placed(size, scale, *SIZE)
+    return x + BORDER, y + TITLE
 PIPELINE = 'cat notes.txt | grep error | sort | uniq'
 CHARS = {'|': 'shift-backslash', '$': 'shift-4', '?': 'shift-slash'}
-FG, ERR, FOCUS = b'\xf0\xf0\xf0', b'\xf0\x70\x70', b'\xf0\xc0\x40'   # klib::ui FG, klib::term ERR, ui FOCUS
 
 
 def mon(cmd):
@@ -90,9 +97,10 @@ def dump(path):
 WAIT = '\x01\x01'   # four seconds: an application starts, or a command gets going
 
 
-def inputs(session, resized):
+def inputs(session, resized, origin):
     """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
-    row2 = TEXT_Y + 2 * 10 + 4   # the scrollback's third line: "error a"
+    text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
+    row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
     return ''.join([
         key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
         typed('cd t\n'), typed(PIPELINE + '\n'), '\x01',
@@ -101,7 +109,7 @@ def inputs(session, resized):
         'hi\n',                                                           # Notes answers
         key('alt-tab'), key('ctrl-c'), '\x01',                            # back to Term: cancel
         typed('args $?\n'), '\x01',                                       # [130]
-        move(-4000, -4000), move(TEXT_X + 1, row2),
+        move(-4000, -4000), move(text_x + 1, row2),
         mon('mouse_button 1'), move(7 * 8, 0), mon('mouse_button 0'),     # select "error a"
         key('ctrl-c'),                                                    # copy
         typed('args '), key('ctrl-v'), '\n', '\x01',                      # [error][a]
@@ -140,7 +148,7 @@ STEPS = [
     # sort reads the typed lines, as lines, until Ctrl+D: the echo, then the sorted output.
     'proc {t}: term out $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
     'proc {t}: term out b',
-    f'win 1 at 16,16 size {RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out $ args small',
+    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out $ args small',
     'proc {t}: term out [small]',
     'proc {n}: bye', 'win 2 closed', 'proc {t}: term bye', 'win 1 closed',
     'proc 1: counts after', 'win screen hash *',
@@ -149,11 +157,12 @@ STEPS = [
 
 def build():
     os.makedirs(OUT, exist_ok=True)
+    look = ad6.look_args()   # the apps include klib/src/look.rs
     for elf, src in IMAGES:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'opt-level=1',
                '-C', 'link-arg=--entry=_start', '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
-               '-C', 'strip=debuginfo', '-o', os.path.join(OUT, elf), src]
+               '-C', 'strip=debuginfo', '-o', os.path.join(OUT, elf), src] + look
         subprocess.run(cmd, check=True, cwd=ROOT)
 
 
@@ -196,30 +205,36 @@ def colours(shot, rect, scale):
     return {pixel(shot, x, y, scale) for y in range(y0, y0 + rh) for x in range(x0, x0 + rw)}
 
 
-def rendering(session, resized, scale):
+def rendering(session, resized, scale, origin):
     """Failures of the two dumps taken during the session."""
     fails = []
     for path in (session, resized):
         if not os.path.exists(path):
             return [f'no screen dump {os.path.basename(path)}']
     s = ppm(session)
-    scroll = (CONTENT[0] + 4, CONTENT[1] + 4, SIZE[0] - 8, SIZE[1] - 28)
+    scroll = (origin[0] + 4, origin[1] + 4, SIZE[0] - 8, SIZE[1] - 36)
     seen = colours(s, scroll, scale)
     for name, c in (('white text', FG), ('the red error line', ERR)):
         if c not in seen:
             fails.append(f'the scrollback shows no {name}')
+    # Anti-aliased: the glyphs' edges are shades between the background and the text.
+    if len(seen) < 8:
+        fails.append(f'the scrollback has {len(seen)} colours: no anti-aliased text')
     # Line 5 is "spinning", from standard error: red at its row.
-    row5 = colours(s, (TEXT_X, TEXT_Y + 5 * 10, 8 * 8, 9), scale)
+    text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
+    row5 = colours(s, (text_x, text_y + 5 * ROW, 8 * 8, ROW), scale)
     if ERR not in row5:
         fails.append('the "spinning" line is not drawn red')
     r = ppm(resized)
-    x, y = CONTENT[0] + 4, CONTENT[1] + RESIZED[1] - 20 + 8   # the field's left outline, at the new bottom
+    x, y = origin[0] + 4, origin[1] + RESIZED[1] - 28 + 12   # the field's left outline, at the new bottom
     if pixel(r, x, y, scale) != FOCUS:
         fails.append(f'after the resize no field outline at {x},{y}: {pixel(r, x, y, scale).hex()}')
     return fails
 
 
 def judge(log, shot, size, scale, session, resized):
+    origin = content(size, scale)
+    wx, wy = origin[0] - BORDER, origin[1] - TITLE
     """(failures, not_run)."""
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
@@ -234,7 +249,7 @@ def judge(log, shot, size, scale, session, resized):
         pids[tag] = opened[1]
     pos = 0
     for step in STEPS:
-        s = step.format(**pids)
+        s = step.format(**pids, wx=wx, wy=wy)
         tail = '' if s.endswith('*') else r'\r?$'
         m = re.compile('^' + re.escape(s.rstrip('*')) + tail, re.M).search(log, pos)
         if not m:
@@ -258,7 +273,7 @@ def judge(log, shot, size, scale, session, resized):
             fails.append(f'the log has {bad!r}')
     if any(line.startswith('fault 0x') for line in lines):
         fails.append('the kernel dumped a fault')
-    fails += rendering(session, resized, scale)
+    fails += rendering(session, resized, scale, origin)
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
     if not m:
         fails.append('no screen hash')
@@ -291,7 +306,8 @@ def main():
         for p in (shot, session, resized):
             if os.path.exists(p):
                 os.remove(p)
-        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized), ready=('ad12term', 1),
+        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized, content(size, scale)),
+                             ready=('ad12term', 1),
                              image=img, boot_profile=b'modern\n', boot_display=display)
         with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
             f.write(log)
