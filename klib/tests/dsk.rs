@@ -1931,7 +1931,8 @@ fn blk_error_throws() {
 
 /// PR165-F5: a RAM device's first drive is mounted on B because slot A holds another
 /// device's bound. The search for its second drive then starts at C, an ATA letter. That
-/// partition is refused with `'Drv'` instead of being mounted on a letter of another type.
+/// partition is not mounted instead of being mounted on a letter of another type, and the
+/// first drive stays (#437).
 #[test]
 fn gpt_second_partition_keeps_its_type() {
     use klib::blk::{Dev, drives, read_mem};
@@ -1963,7 +1964,7 @@ fn gpt_second_partition_keeps_its_type() {
         (*bd).RAM_dsk = disk.as_mut_ptr();
         (*bd).max_blk = BLOCKS as i64 - 1;
         (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
-        assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Err(Throw::Drv));
+        assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Ok(1));
         assert_eq!({ (*let2drv(&m.cx, b'B').unwrap()).bd }, bd);
         assert!(let2drv(&m.cx, b'C').is_err());
     }

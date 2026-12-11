@@ -413,7 +413,9 @@ pub unsafe fn blk_write(
 /// device. Unlike the RAM case of `BlkDevInit` (DskBlkDev.HC:45-50) nothing is ever
 /// formatted: a drive whose file system no longer fits its partition is not mounted. Each
 /// drive gets a [`Bound`] with its partition's window and read-only state; a read-only
-/// drive also shows as `BDF_READ_ONLY` on the device, for HolyC code to see.
+/// drive also shows as `BDF_READ_ONLY` on the device, for HolyC code to see. When the
+/// letters of the device's type run out, the partitions left are not mounted and the count
+/// so far is returned; only a device that gets no letter at all throws `'Drv'`.
 pub unsafe fn gpt_drvs_add(
     cx: &Ctx,
     bd: *mut CBlkDev,
@@ -436,18 +438,28 @@ pub unsafe fn gpt_drvs_add(
             }
             // A free slot may still hold another live device's bound; taking it would leave
             // that device unbounded, so the search goes on past it, within the device's type.
-            let mut l = drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?;
-            while !matches!((*cx.bounds).get((l - b'A') as usize), Some(b) if b.bd.is_null() || b.bd == bd)
-            {
-                if let2blk_dev_type(cx, l + 1)? != ty {
+            let next_let = || {
+                let mut l = drv_next_free_let(cx, (*bd).first_drv_let + res as u8)?;
+                while !matches!((*cx.bounds).get((l - b'A') as usize), Some(b) if b.bd.is_null() || b.bd == bd)
+                {
+                    if let2blk_dev_type(cx, l + 1)? != ty {
+                        return Err(Throw::Drv);
+                    }
+                    l = drv_next_free_let(cx, l + 1)?;
+                }
+                // The search starts at `first_drv_let + res`, which can lie past the device's type.
+                if let2blk_dev_type(cx, l)? != ty {
                     return Err(Throw::Drv);
                 }
-                l = drv_next_free_let(cx, l + 1)?;
-            }
-            // The search starts at `first_drv_let + res`, which can lie past the device's type.
-            if let2blk_dev_type(cx, l)? != ty {
-                return Err(Throw::Drv);
-            }
+                Ok(l)
+            };
+            let l = match next_let() {
+                Ok(l) => l,
+                // Out of letters of the device's type: the drives already mounted stay, so a
+                // tenth partition beside drive L does not cost the device drive C (#437).
+                Err(_) if res > 0 => break,
+                Err(e) => return Err(e),
+            };
             let dv = drv_make_free_slot(cx, l)?;
             let i = drv_slot(cx, dv).ok_or(Throw::Drv)?;
             (*dv).bd = bd;

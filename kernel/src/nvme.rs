@@ -218,7 +218,7 @@ pub fn start() {
     match mounted {
         Ok(k) if k > 0 => {
             log!("nvme: {} of {} partitions mounted", k, drives.len());
-            if let Some(f) = FAULT {
+            if let Some(f) = FAULT.filter(|f| !same(f, "sdkwrite")) {
                 log!("nvme: fault {f} armed for the next I/O command");
                 ARMED.store(true, Ordering::Relaxed);
             }
@@ -297,10 +297,18 @@ fn mount_sdk() {
         }
     });
     match mounted {
-        Ok(k) if k > 0 => log!(
-            "nvme: sdk: {k} of {} partitions mounted read-only",
-            drives.len()
-        ),
+        Ok(k) if k > 0 => {
+            log!(
+                "nvme: sdk: {k} of {} partitions mounted read-only",
+                drives.len()
+            );
+            if FAULT.is_some_and(|f| same(f, "sdkwrite")) {
+                // Past every bound of `klib::dsk`: only `rw_ns` stands between this and LBA 0.
+                let mut b = [0u8; 512];
+                let r = d.rw_ns(SDK_NSID, true, 0, 1, b.as_mut_ptr());
+                log!("nvme: sdk: injected write of lba 0: {r:?}");
+            }
+        }
         r => {
             log!("nvme: sdk: no drive mounted: {r:?}");
             // SAFETY: see the statics; BlkDevDel forgets it first.
@@ -448,12 +456,16 @@ pub fn forget(bd: *mut CBlkDev) {
 /// command completes late (I99); `cid` alters the completion's command
 /// identifier; `status` names a namespace that does not exist, so the device answers
 /// with an error status; `offline` takes the controller offline before the command.
+/// `sdkwrite` arms nothing: once the SDK namespace is mounted, it writes block 0 of it
+/// through `rw_ns` directly, which must refuse (docs/AD17-SDK.md).
 const FAULT: Option<&str> = if cfg!(debug_assertions) {
     option_env!("KERNEL_NVME_FAULT")
 } else {
     None
 };
-const FAULTS: [&str; 6] = ["timeout", "frozen", "slow", "cid", "status", "offline"];
+const FAULTS: [&str; 7] = [
+    "timeout", "frozen", "slow", "cid", "status", "offline", "sdkwrite",
+];
 
 pub const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
