@@ -80,7 +80,7 @@ pub const LOG_READ: u64 = 48;
 pub const APP_SOURCE: u64 = 49;
 /// A window's minimum size and text area (GUI8, #359, docs/AD11-Windows.md), appended to
 /// version 1: `window_set(h, what, a, b)` with `what` one of these.
-pub const WINDOW_SET: u64 = 48;
+pub const WINDOW_SET: u64 = 50;
 /// `a` by `b` is the smallest content a resize leaves.
 pub const WS_MIN: u64 = 1;
 /// The pointer is a text bar over the content's `x | y << 32` (`a`) by `w | h << 32` (`b`).
@@ -353,7 +353,7 @@ mod tests {
             (43, 45, 46, 47)
         );
         assert_eq!((LOG_READ, APP_SOURCE), (48, 49));
-        assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (48, 1, 2));
+        assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (50, 1, 2));
     }
 
     #[test]

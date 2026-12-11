@@ -90,16 +90,16 @@ fn main() -> u32 {
     put(wait_any(&[hs[0], 0x1234]));
     // `window_set` (GUI8): one valid minimum, then sizes, areas and a kind out of range, and
     // foreign, wrong-class and forged handles.
-    put(sc(48, hs[0], 1, 40, 20));
-    put(sc(48, hs[0], 1, 0, 5));
-    put(sc(48, hs[0], 1, 5, 2049));
-    put(sc(48, hs[0], 1, 1 << 63, 1));
-    put(sc(48, hs[0], 9, 1, 1)); // no such kind
-    put(sc(48, hs[0], 2, 0, 2049 | 1 << 32));
-    put(sc(48, hs[0], 2, u64::MAX, u64::MAX));
-    put(sc(48, foreign, 1, 40, 20));
-    put(sc(48, block().handles[0], 1, 40, 20));
-    put(sc(48, 0x1234, 2, 0, 1 | 1 << 32));
+    put(sc(50, hs[0], 1, 40, 20));
+    put(sc(50, hs[0], 1, 0, 5));
+    put(sc(50, hs[0], 1, 5, 2049));
+    put(sc(50, hs[0], 1, 1 << 63, 1));
+    put(sc(50, hs[0], 9, 1, 1)); // no such kind
+    put(sc(50, hs[0], 2, 0, 2049 | 1 << 32));
+    put(sc(50, hs[0], 2, u64::MAX, u64::MAX));
+    put(sc(50, foreign, 1, 40, 20));
+    put(sc(50, block().handles[0], 1, 40, 20));
+    put(sc(50, 0x1234, 2, 0, 1 | 1 << 32));
     let mut out = [0u8; 8 * 64];
     for (d, v) in out.chunks_exact_mut(8).zip(&r[..i]) {
         d.copy_from_slice(&v.to_le_bytes());
