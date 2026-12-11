@@ -45,6 +45,31 @@ pub fn carve(boot: &mut BootInfo, pages: u64, hi: u64) -> Option<u64> {
     Some(base)
 }
 
+/// Takes up to `pages` pages from the end of the conventional descriptor that
+/// `klib::dma::highest` chooses above 1 MiB, and returns their start and count; the modern
+/// profile's frame pool calls it until it has its size (X2, I90). A descriptor left empty
+/// becomes `RESERVED`, as in [`carve`].
+pub fn take_top(boot: &mut BootInfo, pages: u64) -> Option<(u64, u64)> {
+    let map = &mut boot.map;
+    let i = klib::dma::highest(
+        map.len(),
+        |i| {
+            map.get(i).map_or((0, 0, false), |d| {
+                (d.phys_start, d.page_count, d.ty == MemoryType::CONVENTIONAL)
+            })
+        },
+        1 << 20,
+    )?;
+    let d = map.get_mut(i)?;
+    let n = d.page_count.min(pages);
+    d.page_count -= n;
+    if d.page_count == 0 {
+        d.ty = MemoryType::RESERVED;
+    }
+    // `highest` checked that the descriptor's end does not overflow.
+    Some((d.phys_start + d.page_count * PAGE, n))
+}
+
 /// Takes the reservation, which must end at or below 4 GiB. Runs before `paging::init`,
 /// while the firmware's identity map is active, so the map is unchanged after
 /// `paging::init` (`paging::map_mmio`).

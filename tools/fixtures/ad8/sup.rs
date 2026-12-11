@@ -201,6 +201,7 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         manifest(b"2", b"1", size, crc, b""),
         manifest(b"1", b"0", size, crc, b""),
         manifest(b"1", b"1", size, crc, b"x=1\n"),
+        manifest(b"1", b"1", size, crc, b"memory=15\n"),
         cat(&[b"name=../Hello\n", &manifest(b"1", b"1", size, crc, b"").s()[11..]]),
     ];
     for m in &bad {
@@ -258,7 +259,11 @@ fn main() -> u32 {
                 && holds(b"Hello/Extra.rs", b"x\n")
                 && checkpoint(b"Hello") == 3;
             verdict(b"ad8.survive", ok);
-            put(b"Hello/App.TXT", v(b"2").s());
+            // Version 2 is a manifest of version 2 (X2): it grants 64 MiB.
+            put(
+                b"Hello/App.TXT",
+                manifest(b"1", b"2", size, crc, b"memory=64\n").s(),
+            );
         }
         b"update" => {
             let r = app_install(b"Hello", HELLO);

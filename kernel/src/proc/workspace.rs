@@ -331,8 +331,9 @@ fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
 }
 
 /// The installed image of `name`, checked against its manifest and the name; read from the
-/// file a window at a time, never whole (X1).
-fn installed(name: &[u8]) -> Result<ImageFile, i64> {
+/// file a window at a time, never whole (X1). With it the bound its manifest grants, in frames
+/// (X2).
+fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
     let mut image = ImageFile::open(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
@@ -341,7 +342,7 @@ fn installed(name: &[u8]) -> Result<ImageFile, i64> {
     if m.name != name {
         return Err(E_INVAL);
     }
-    Ok(image)
+    Ok((image, u64::from(m.memory) * (1 << 20) / 4096))
 }
 
 /// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
@@ -435,13 +436,13 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
 pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
     let name = name_in(ptr, len)?;
-    let elf = Elf::File(installed(&name)?);
+    let (image, bound) = installed(&name)?;
     let mut img = Img {
-        elf,
+        elf: Elf::File(image),
         args: Vec::new(),
         argc: 0,
     };
-    spawn(Some(&mut img), 0, out, flags, false, None)
+    spawn(Some(&mut img), 0, out, flags, false, None, bound)
 }
 
 /// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
@@ -465,7 +466,8 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
-    let elf = Elf::File(installed(name)?);
+    let (image, bound) = installed(name)?;
+    let elf = Elf::File(image);
     if flags == LAUNCH_CHECK {
         return Ok(0);
     }
@@ -474,7 +476,15 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         args: req.split_off(4),
         argc,
     };
-    spawn(Some(&mut img), 0, out, flags & SPAWN_STDERR, true, confine)
+    spawn(
+        Some(&mut img),
+        0,
+        out,
+        flags & SPAWN_STDERR,
+        true,
+        confine,
+        bound,
+    )
 }
 
 /// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`

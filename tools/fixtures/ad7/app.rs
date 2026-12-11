@@ -1,8 +1,10 @@
 //! AD7 application (#40): the host-built image `test_ad7_loader.py` starts through the loader.
 //! It reads its first command from the supervisor's channel: [0, status] writes `args <n>` and
 //! `arg <text>` for each argument of its start block and exits with `status`; [1] runs the
-//! `map_anon` and `unmap` cases of S13 and sends their results; [2] maps a page, unmaps it and
-//! reads it, which must end it with a page fault.
+//! `map_anon` and `unmap` cases of S13 and sends their results, also at a raised bound (X2);
+//! [2] maps a page, unmaps it and reads it, which must end it with a page fault; [3] (X2) tries
+//! `process_spawn_grant`, which only the supervisor may call, maps 1 MiB regions until it holds
+//! 1 GiB, sends [3, regions, the call's result] and spins until it is cancelled.
 #![no_std]
 #![no_main]
 
@@ -58,7 +60,7 @@ fn args(block: &StartBlock) -> Option<u32> {
 
 /// Maps `size` regions until the kernel refuses one, checking that each is zeroed and
 /// writable. Returns how many succeeded and the refusal.
-fn fill(addrs: &mut [u64; 32], size: u64) -> (u64, i64) {
+fn fill(addrs: &mut [u64; 128], size: u64) -> (u64, i64) {
     let mut n = 0;
     loop {
         let a = map(size);
@@ -87,7 +89,7 @@ fn s13(to: u64) {
     put((peek(r) == 1 && peek(r + 2 * 4096) == 2) as i64);
     put(unmap(r, 2 * 4096));
     put(unmap(r, 4096) + unmap(r + 2 * 4096, 4096));
-    let mut a = [0u64; 32];
+    let mut a = [0u64; 128];
     let (n, last) = fill(&mut a, MB);
     put(n as i64);
     put(last);
@@ -96,8 +98,8 @@ fn s13(to: u64) {
     let (n2, last2) = fill(&mut a, MB);
     put(n2 as i64);
     put(last2);
-    // Pages until the 16 MiB bound: the kernel logs the frames held at the refusal.
-    let mut small = [0u64; 32];
+    // Pages until the bound: the kernel logs the frames held at the refusal.
+    let mut small = [0u64; 128];
     let mut pages = 0;
     while map(4096) > 0 {
         pages += 1;
@@ -129,6 +131,18 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         1 => {
             s13(to);
             exit(0)
+        }
+        3 => {
+            let mut h = [0u64; 3];
+            let r = spawn_grant(CULPRIT, &mut h, 64);
+            let mut n = 0;
+            while n < 1024 && map(MB) > 0 {
+                n += 1;
+            }
+            send(to, &[3, n, r as u64, 0]);
+            loop {
+                core::hint::spin_loop();
+            }
         }
         _ => {
             let a = map(4096);

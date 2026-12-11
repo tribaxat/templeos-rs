@@ -108,6 +108,18 @@ pub fn spawn(index: u64, out: &mut [u64; 3]) -> i64 {
     sc(9, index, out.as_mut_ptr() as u64, 0)
 }
 
+/// `process_spawn_grant` (call 39, X2): `spawn` with a bound of `mib` MiB, the fourth argument
+/// in `r10`.
+pub fn spawn_grant(index: u64, out: &mut [u64; 3], mib: u64) -> i64 {
+    let r: i64;
+    // SAFETY: as in `sc`; the kernel writes only `out`, three words.
+    unsafe {
+        asm!("syscall", inlateout("rax") 39u64 => r, in("rdi") index, in("rsi") out.as_mut_ptr(),
+             in("rdx") 0u64, in("r10") mib, lateout("rcx") _, lateout("r11") _, options(nostack));
+    }
+    r
+}
+
 /// Writes `prefix` and `v` in hexadecimal, for a readable log.
 pub fn write_hex(prefix: &[u8], v: u64) {
     let mut buf = [0u8; 80];
@@ -159,7 +171,12 @@ pub fn close3(h: [u64; 3]) {
 
 /// Runs `cmd` in a culprit that must exit 0, and collects its results.
 pub fn results(cmd: [u64; 4], out: &mut [i64]) -> usize {
-    let Some(h) = culprit(cmd) else { return 0 };
+    culprit(cmd).map_or(0, |h| collect(h, out))
+}
+
+/// Collects the results of the culprit `h` until its end mark, then its record, which must be
+/// 0; closes its handles.
+pub fn collect(h: [u64; 3], out: &mut [i64]) -> usize {
     let mut n = 0;
     let mut m = [0u64; 4];
     while recv(h[2], &mut m) == 32 && m[0] != END && n < out.len() {

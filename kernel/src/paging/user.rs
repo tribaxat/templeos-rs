@@ -6,6 +6,7 @@ use crate::boot::BootInfo;
 use core::sync::atomic::{AtomicU64, Ordering};
 use klib::sys::{E_INVAL, E_LIMIT};
 use klib::uaccess;
+use uefi::mem::memory_map::MemoryMap;
 use x86_64::instructions::tlb;
 use x86_64::registers::control::{Cr0, Cr3, Cr3Flags, Cr4};
 use x86_64::registers::model_specific::Efer;
@@ -21,10 +22,14 @@ const U: u64 = 4;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
-/// Frames of the pool: user pages, page tables and kernel stacks, 64 MiB.
-const POOL_PAGES: u64 = 16384;
-/// Frames one process may hold: user pages and page-table pages together, 16 MiB.
-pub const PROC_FRAMES: u64 = (16 << 20) / PAGE;
+/// The frame pool (user pages, page tables and kernel stacks) holds at least 64 MiB, the fixed
+/// pool before X2, and otherwise all conventional memory above 1 MiB but what the heaps keep:
+/// a quarter of it, and at least 256 MiB (I90).
+const POOL_MIN: u64 = 16384;
+const HEAP_KEEP: u64 = (256 << 20) / PAGE;
+/// Frames one process may hold by default: user pages and page-table pages together, 16 MiB.
+/// The supervisor may grant more at launch (X2).
+pub const PROC_FRAMES: u64 = klib::app::GRANT_MIN as u64 * (1 << 20) / PAGE;
 /// The kernel stacks: the last 2 MiB of PML4 entry 0, by 4 KiB pages, above the identity map.
 const KSTACKS: u64 = uaccess::START - MB2;
 /// Device registers (`map_mmio`): the 2 MiB below the kernel stacks, uncached 4 KiB pages.
@@ -122,11 +127,23 @@ pub fn init(boot: &mut BootInfo) -> Result<u64, &'static str> {
     if top > MMIO {
         return Err("the mapped space reaches the MMIO window below 512 GiB");
     }
-    let base = crate::dma::carve(boot, POOL_PAGES, u64::MAX)
-        .ok_or("no 64 MiB of free memory for the frame pool")?;
-    for i in (0..POOL_PAGES).rev() {
-        free_frame(base + i * PAGE);
+    let total: u64 = boot
+        .map
+        .entries()
+        .filter(|d| d.ty == uefi::boot::MemoryType::CONVENTIONAL && d.phys_start >= 1 << 20)
+        .map(|d| d.page_count)
+        .sum();
+    let pool = total.saturating_sub(HEAP_KEEP.max(total / 4)).max(POOL_MIN);
+    let mut left = pool;
+    while left > 0 {
+        let (base, n) =
+            crate::dma::take_top(boot, left).ok_or("not enough free memory for the frame pool")?;
+        for i in (0..n).rev() {
+            free_frame(base + i * PAGE);
+        }
+        left -= n;
     }
+    crate::log!("modern: frame pool {} MiB", (pool * PAGE) >> 20);
     let code = code_ranges()?;
     let (lo, hi) = crate::mem::image();
     let no = "the frame pool is too small for the kernel tables";
@@ -279,22 +296,29 @@ pub fn kstack_free(slot: usize) {
     }
 }
 
-/// One process's address space: its PML4 and how many frames it holds.
+/// One process's address space: its PML4, how many frames it holds and may hold.
 pub struct Space {
     pub root: u64,
     frames: u64,
+    bound: u64,
 }
 
 impl Space {
-    pub fn new() -> Result<Space, i64> {
+    /// An empty space whose frames, page tables included, stay within `bound`: `PROC_FRAMES`
+    /// or the supervisor's grant (X2).
+    pub fn new(bound: u64) -> Result<Space, i64> {
         let root = frame().ok_or(E_LIMIT)?;
         // SAFETY: a fresh frame.
         unsafe { table(root)[0] = KERNEL_ENTRY.load(Ordering::Relaxed) };
-        Ok(Space { root, frames: 1 })
+        Ok(Space {
+            root,
+            frames: 1,
+            bound,
+        })
     }
 
     fn take(&mut self) -> Result<u64, i64> {
-        if self.frames >= PROC_FRAMES {
+        if self.frames >= self.bound {
             return Err(E_LIMIT);
         }
         let f = frame().ok_or(E_LIMIT)?;
@@ -386,6 +410,11 @@ impl Space {
     /// Frames this space holds, page tables included.
     pub fn frames(&self) -> u64 {
         self.frames
+    }
+
+    /// Frames it may still take before its bound.
+    pub fn room(&self) -> u64 {
+        self.bound.saturating_sub(self.frames)
     }
 
     /// Returns every user page and table page to the pool. The space is not active.

@@ -53,6 +53,9 @@ pub const CLOCK_TIME: u64 = 34;
 pub const TCP_CONNECT: u64 = 35;
 /// Large files (X1, #301, docs/AD7-Services.md), appended to version 1: a read at an offset.
 pub const FILE_READ_AT: u64 = 36;
+/// Memory by grant (X2, #321, docs/AD6-Process-Contract.md), appended to version 1:
+/// `process_spawn` with the child's memory bound in MiB, the supervisor only.
+pub const PROCESS_SPAWN_GRANT: u64 = 39;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
@@ -289,9 +292,10 @@ mod tests {
                 FILE_RENAME,
                 CLOCK_TIME,
                 TCP_CONNECT,
-                FILE_READ_AT
+                FILE_READ_AT,
+                PROCESS_SPAWN_GRANT
             ),
-            (32, 33, 34, 35, 36)
+            (32, 33, 34, 35, 36, 39)
         );
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY, LAUNCH_NET), (4, 8, 16));
     }

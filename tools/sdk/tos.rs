@@ -178,6 +178,12 @@ pub fn spawn(index: u64, flags: u64, out: &mut [u64; 4]) -> i64 {
     sc(9, index, out.as_mut_ptr() as u64, flags, 0)
 }
 
+/// `process_spawn_grant` (call 39, X2): `spawn` with a memory bound of `mib` MiB, at least 16;
+/// the supervisor only.
+pub fn spawn_grant(index: u64, flags: u64, out: &mut [u64; 4], mib: u64) -> i64 {
+    sc(39, index, out.as_mut_ptr() as u64, flags, mib)
+}
+
 /// Writes all of `bytes` to stream `h` in messages of at most [`CHUNK`] bytes; 0 or an error.
 pub fn write_all(h: u64, bytes: &[u8]) -> i64 {
     for c in bytes.chunks(CHUNK) {
