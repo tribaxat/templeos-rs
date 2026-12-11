@@ -55,6 +55,16 @@ wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/runt
 py -I tools/prototypes/ad17/probe.py check
 py -I tools/prototypes/ad17/probe.py ad7_loader
 py -I tools/prototypes/ad17/probe.py --native ad15_agent
+# T5 SDK volume (docs/AD17-SDK.md): stage.sh copies rustc.wasm, the minimal wild.wasm, the x86_64-unknown-none
+# sysroot, tos.rs and the licences into target/sdk/stage and the pins into target/sdk/pins.txt (seconds; needs
+# setup.sh, build.sh and wild_nozstd.sh). mksdk.py build writes the GPT + RedSea image and Manifest.TXT, the same
+# bytes from the same stage (about a second); check rereads the image independently and compares the manifest with
+# the pinned one. test_sdk.py boots a KERNEL_NVME=qemu kernel with an SDK as NVMe namespace 2 (drive L): fixture
+# twice, and with --real target/sdk/sdk.img read-only (about 2 minutes with --real). Needs TOS_TREE or extracted/.
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/sdk/stage.sh
+py -I tools/scripts/mksdk.py build target/sdk/stage target/sdk/sdk.img --pins target/sdk/pins.txt
+py -I tools/scripts/mksdk.py check target/sdk/sdk.img --expect tools/sdk/Manifest.TXT
+py -I tools/scripts/test_sdk.py --real
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
 ./target/test-serial-events.exe

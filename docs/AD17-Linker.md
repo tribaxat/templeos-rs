@@ -1,6 +1,6 @@
 # AD17 route 4, step T2: the guest linker
 
-Status: measured on 2026-12-11 (issue #319, step T2 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Recommendation: **Wild built for `wasm32-wasip1` without its default features**, as decision I88 records. Shipping Wild in the guest SDK adds a third-party program to the guest, which is the user's decision under CLAUDE.md decision 2; nothing here assumes it. If the user declines, the in-house static-PIE linker estimated below is the alternative. Nothing in the kernel or in `klib` changed; the scripts are in `tools/prototypes/ad17/`.
+Status: measured on 2026-12-11 (issue #319, step T2 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Decision: **Wild built for `wasm32-wasip1` without its default features**, approved by the user on 2026-12-11 as a guest dependency under CLAUDE.md decision 2 (D24; I88 accepted). The SDK volume ships it as `wild.wasm` ([AD17-SDK.md](AD17-SDK.md)). The in-house static-PIE linker estimated below was the alternative. Nothing in the kernel or in `klib` changed; the scripts are in `tools/prototypes/ad17/`.
 
 ## Question and answer
 
@@ -113,7 +113,7 @@ py -I tools/prototypes/ad17/probe.py --native ad15_agent    # images by the host
 
 ## What T5 to T9 inherit
 
-- **The guest SDK holds `wild.wasm` (9.6 MB)** if the user approves Wild; T5's volume grows by that, and its manifest pins its SHA-256.
+- **The guest SDK holds `wild.wasm` (9.6 MB)**, and its manifest pins its SHA-256 ([AD17-SDK.md](AD17-SDK.md)).
 - **The runtime needs one call more than `rustc` does**, `fd_filestat_set_size`.
 - **The `build` command (T7) runs two programs**, `rustc.wasm` then `wild.wasm`, with the arguments `compile.sh` passes.
 - **Patch 0004 is part of the pinned compiler.** A large zeroed `static mut` no longer inflates images.

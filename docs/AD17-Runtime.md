@@ -1,6 +1,6 @@
 # AD17 route 4, step T3: how the compiler's wasm runs
 
-Status: measured on 2026-12-11 (issue #320, step T3 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). The user chooses the runtime from these numbers; nothing enters the guest and no dependency is added to this repository before that choice. Choosing Wasmi would add 8 third-party crates (`wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `libm`, `spin` and `bitflags`), which decision 2 of `CLAUDE.md` does not cover, so it also needs the user's explicit approval of these dependencies. The native translation adds no crate, but it brings C code into a guest application. Nothing in the kernel, in `klib` or in any Cargo file changed. The scripts are in `tools/prototypes/ad17/`.
+Status: measured on 2026-12-11 (issue #320, step T3 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Decision: the guest runs the compiler's wasm under the **Wasmi interpreter**, chosen by the user on 2026-12-11 (D25), who approved its 8 crates (`wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `libm`, `spin` and `bitflags`) as dependencies under decision 2 of `CLAUDE.md`. They are added by T6, the step that uses them. The native translation with w2c2 stays the fallback if T6's guest build times require it. Nothing in the kernel, in `klib` or in any Cargo file changed. The scripts are in `tools/prototypes/ad17/`.
 
 ## Question and answer
 
@@ -104,6 +104,6 @@ Everything they fetch or build stays in `/work/t3` inside the distribution: w2c2
 
 ## What T5 to T9 inherit
 
-- **The choice is the user's** (D19). With Wasmi, T5's SDK volume holds `rustc.wasm` and `wild.wasm` as T1 measured them, and T6 writes the guest application around `wasmi` and the WASI layer. With the native translation, T5 holds the two PIEs instead, `klib::elf::MAX_SIZE` rises, and T6 adds the C library subset.
+- **Wasmi was chosen** (D25). T5's SDK volume holds `rustc.wasm` and `wild.wasm` as T1 measured them ([AD17-SDK.md](AD17-SDK.md)), and T6 writes the guest application around `wasmi` and the WASI layer. Were the native translation taken later, the volume would hold the two PIEs instead, `klib::elf::MAX_SIZE` would rise, and T6 would add the C library subset.
 - **SIMD.** `rustc.wasm` uses SIMD128. A runtime without it refuses the module, so Wasmi needs its `simd` feature, which adds two thirds to its code (1.07 to 1.78 MB). Building `rustc.wasm` without `simd128` would remove the need, but was not tried.
 - **Guest speed is unmeasured.** The margin to 120 seconds is large for both interpreters, but T6 measures the real figure.
