@@ -1,5 +1,6 @@
 //! Scan-code decoding, ported from Kernel/SerialDev/Keyboard.HC: the tables, `ScanCode2Char`,
-//! `Char2ScanCode` and the state machine `KbdBuildSC`. The hardware side is the kernel's.
+//! `Char2ScanCode` and the state machine `KbdBuildSC`. The hardware side is the kernel's. Also
+//! the modern profile's PS/2 input ring (GUI12, I107), which has no original.
 use crate::hc::*;
 
 const fn table(rows: [&[u8]; 4]) -> [u8; 0x50] {
