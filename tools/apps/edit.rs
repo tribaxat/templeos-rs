@@ -215,6 +215,11 @@ impl App {
             return self.say(&[b"cannot open ", &path, b": ", class(E_LIMIT)]);
         }
         self.area.goto(line as usize, col as usize);
+        // The file in the window's title (GUI1), its end kept when the path is long.
+        let keep = path.len().saturating_sub(TITLE_MAX - 7);
+        if window_title(self.h, &[&path[keep..], b" - Edit"].concat()) < 0 {
+            debug(b"title failed");
+        }
         self.path = path;
         self.focus = 1;
         if new {

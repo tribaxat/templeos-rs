@@ -447,6 +447,15 @@ pub fn window_event(h: u64) -> Result<Option<[u32; 4]>, i64> {
     }
 }
 
+/// Bytes of a window's title at most.
+pub const TITLE_MAX: usize = 64;
+
+/// Sets the window's title (GUI1, docs/AD11-Windows.md): 1 to [`TITLE_MAX`] bytes of printable
+/// ASCII, else `E_INVAL` and the title is unchanged. A window starts with its application's name.
+pub fn window_title(h: u64, title: &[u8]) -> i64 {
+    sc(42, h, title.as_ptr() as u64, title.len() as u64, 0)
+}
+
 /// Bytes the clipboard holds at most.
 pub const CLIP_MAX: usize = 64 << 10;
 

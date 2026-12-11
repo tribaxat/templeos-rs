@@ -252,6 +252,8 @@ def judge_first(log, served, dump):
             bad.append(f'want {n} of {line!r}')
     if 'panel ignored' in log or 'panel draw failed' in log:
         bad.append('the panel ignored a line or a draw failed')
+    if 'win 1 title AgentPanel' not in lines:
+        bad.append('the panel\'s window is not titled AgentPanel (GUI1)')
     notes = [n for m, n in served if m == 'agent']
     for w in ('served ui 1 r1 list success', 'served ui 3 r3 build success', 'served ui 4 r4 install cancelled',
               'served ui 5 r5 install success', 'served ui 7 r7 run success', 'served ui 8 r8 launch success'):

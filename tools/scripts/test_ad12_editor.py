@@ -82,9 +82,9 @@ INPUT = ''.join([
 # The supervisor's line after it launches the second editor; checked apart from STEPS' order.
 LAUNCHED = 'proc 1: launched Edit hits.txt:2'
 STEPS = [
-    'shell launch Edit', 'proc 1: launched Edit', 'win 1 open: proc {e}',
+    'shell launch Edit', 'proc 1: launched Edit', 'win 1 open: proc {e}', 'win 1 title Edit',
     'proc {e}: cannot open /Big.TXT: io-error: over 64 KiB or out of resources',
-    'proc {e}: open /w/a.txt line 1 col 1', 'proc {e}: copy 5: 0', 'proc {e}: paste 5', 'proc {e}: undo',
+    'win 1 title /w/a.txt - Edit', 'proc {e}: open /w/a.txt line 1 col 1', 'proc {e}: copy 5: 0', 'proc {e}: paste 5', 'proc {e}: undo',
     'proc {e}: saved /w/a.txt 22 bytes',
     'proc {e}: open /w/hits.txt line 1 col 1', 'proc {e}: open /w/b.txt line 3 col 1',
     'proc {e}: open /w/build.txt line 1 col 1', 'proc {e}: no location', 'proc {e}: open /w/b.txt line 7 col 5',
@@ -93,7 +93,7 @@ STEPS = [
     'test\tedit.saved\tpass', 'test\tedit.discarded\tpass',
     # The supervisor's "launched" and the kernel's "win 2 open" may log in either order, and so
     # may "launched" and the second editor's first lines: LAUNCHED is checked apart (below).
-    'proc {f}: open /w/hits.txt line 2 col 1',
+    'win 2 title /w/hits.txt - Edit', 'proc {f}: open /w/hits.txt line 2 col 1',
     'proc {f}: open /w/b.txt line 3 col 1', 'size 616x376', 'proc {f}: no location', 'win screen hash',
 ]
 

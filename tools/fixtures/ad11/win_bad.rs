@@ -25,7 +25,7 @@ fn main() -> u32 {
     let foreign = m[..n]
         .iter()
         .fold(0u64, |v, &c| v.wrapping_mul(10).wrapping_add(u64::from(c.wrapping_sub(b'0'))));
-    let mut r = [0i64; 32];
+    let mut r = [0i64; 40];
     let mut i = 0;
     let mut put = |v: i64| {
         r[i] = v;
@@ -66,7 +66,19 @@ fn main() -> u32 {
     hs[3] = window_create(32, 16).unwrap_or(0);
     put((hs[3] != 0) as i64);
     put(window_event(hs[3]).map_or(-99, |e| e.map_or(0, |e| e[0] as i64))); // its focus
-    let mut out = [0u8; 8 * 32];
+    // Titles (GUI1): one valid, then refusals that leave it and b's title as they are.
+    put(window_title(hs[0], b"culprit"));
+    put(window_title(hs[0], &[b'x'; TITLE_MAX + 1])); // too long
+    put(window_title(hs[0], b"")); // empty
+    put(window_title(hs[0], b"a\x01b")); // a control byte
+    put(window_title(hs[0], b"caf\xC3\xA9")); // beyond ASCII
+    put(sc(42, hs[0], UNMAPPED, 8, 0)); // unmapped
+    put(sc(42, hs[0], 0x1000, 8, 0)); // in the kernel half
+    put(sc(42, hs[0], p, 1 << 63, 0)); // a length far too big
+    put(window_title(foreign, b"stolen")); // another process's window
+    put(window_title(block().handles[0], b"x")); // a channel
+    put(window_title(0x1234, b"x")); // forged
+    let mut out = [0u8; 8 * 40];
     for (d, v) in out.chunks_exact_mut(8).zip(&r[..i]) {
         d.copy_from_slice(&v.to_le_bytes());
     }

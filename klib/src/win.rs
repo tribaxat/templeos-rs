@@ -40,6 +40,8 @@ const POINTER: i64 = 16;
 /// The rounded corners of a frame, and the shadow around it, 2 pixels lower.
 const RADIUS: i64 = 8;
 const SHADOW: i64 = 8;
+/// Bytes of a window's title at most (GUI1).
+pub const TITLE_MAX: usize = 64;
 /// Bytes of an event record (`Event::record`).
 pub const EVENT_SIZE: usize = 16;
 
@@ -183,9 +185,21 @@ pub struct Window {
     queue: VecDeque<Event>,
     /// Events dropped because the queue was full.
     dropped: u32,
+    /// Shown in the title bar and the task button; empty until `Desk::set_title`.
+    title: Vec<u8>,
 }
 
 impl Window {
+    /// The title the frame and the task button show: the one set, else `win <id> proc <owner>`.
+    fn shown<'a>(&'a self, buf: &'a mut [u8; 32]) -> &'a [u8] {
+        if self.title.is_empty() {
+            let n = title_text(buf, self.id, self.owner);
+            &buf[..n]
+        } else {
+            &self.title
+        }
+    }
+
     /// The frame as x, y, width and height.
     fn outer(&self) -> (i64, i64, i64, i64) {
         let (w, h) = (self.w as i64, self.h as i64);
@@ -604,16 +618,18 @@ impl Desk {
             c.fill(Rect::new(0, 0, self.w, PANEL), PANEL_BG);
             c.fill(Rect::new(0, 0, self.w, 1), ui::EDGE);
             ui::button(c, self.element(0, n), b"Apps", at == Some(0), true);
-            for (i, &(slot, id)) in tasks.iter().enumerate() {
+            for (i, &(slot, _)) in tasks.iter().enumerate() {
                 let r = self.element(i + 1, n);
                 let mut buf = [0u8; 32];
-                let owner = self.window(slot).map_or(0, |w| w.owner);
-                let len = title_text(&mut buf, id, owner);
-                let cut = buf[4..len]
-                    .iter()
-                    .position(|&b| b == b' ')
-                    .map_or(len, |p| p + 4);
-                ui::button(c, r, &buf[..cut], at == Some(i + 1), true);
+                let Some(win) = self.window(slot) else {
+                    continue;
+                };
+                let mut t = win.shown(&mut buf);
+                if win.title.is_empty() {
+                    // Without a title set, `win <id>` only.
+                    t = t.rsplitn(3, |&b| b == b' ').nth(2).unwrap_or(t);
+                }
+                ui::button(c, r, t, at == Some(i + 1), true);
                 if self.focus == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
                     let x = TASK_X + i as i64 * TASK_W;
@@ -712,6 +728,7 @@ impl Desk {
             px,
             queue: VecDeque::new(),
             dropped: 0,
+            title: Vec::new(),
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
@@ -719,6 +736,19 @@ impl Desk {
         self.set_focus(Some(slot));
         self.damage_shell();
         Ok(slot)
+    }
+
+    /// Sets the title of `slot` (GUI1). `E_INVAL` unless it is 1 to `TITLE_MAX` bytes of
+    /// printable ASCII (bytes beyond wait for GUI38) and `slot` holds a window; nothing changes
+    /// then.
+    pub fn set_title(&mut self, slot: usize, t: &[u8]) -> Result<(), i64> {
+        let ok = (1..=TITLE_MAX).contains(&t.len()) && t.iter().all(|c| (0x20..=0x7E).contains(c));
+        let win = self.wins.get_mut(slot).and_then(Option::as_mut);
+        let win = win.filter(|_| ok).ok_or(E_INVAL)?;
+        win.title = t.to_vec();
+        self.damage_window(slot);
+        self.damage_shell();
+        Ok(())
     }
 
     /// Removes the window in `slot`; the focus passes to the top window left.
@@ -1081,10 +1111,9 @@ impl Desk {
             if on {
                 s.fill(p.0, p.1 + (TITLE - 1) * k, p.2, k, ui::FOCUS);
             }
-            let mut title = [0u8; 32];
-            let n = title_text(&mut title, win.id, win.owner);
+            let mut buf = [0u8; 32];
             let at = (x + 12, y + (TITLE - LINE) / 2);
-            look.text(s, Face::Sans, at, k, &title[..n], w - 24, fg);
+            look.text(s, Face::Sans, at, k, win.shown(&mut buf), w - 24, fg);
             s.blit(
                 (x + BORDER) * k,
                 (y + TITLE) * k,
@@ -1958,6 +1987,43 @@ mod tests {
             s.get(lx as usize + 1, (ly + lh - 1) as usize),
             look::mix(DESK_TOP, DESK_BOTTOM, ((ly + lh - 1) * 255 / 480) as u8)
         );
+    }
+
+    #[test]
+    fn titles() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        let b = d.create(2, 100, 50).unwrap();
+        let mut buf = [0; 32];
+        assert_eq!(d.window(a).unwrap().shown(&mut buf), b"win 1 proc 1");
+        let (w, h) = (640, 480);
+        let mut px = vec![0; w * h];
+        let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+        d.compose(&mut s).unwrap();
+        let before = s.hash();
+        assert_eq!(d.set_title(a, b"Term"), Ok(()));
+        assert_eq!(d.window(a).unwrap().shown(&mut buf), b"Term");
+        // The frame and the task button are drawn again, and they differ.
+        d.compose(&mut s).unwrap();
+        assert_ne!(s.hash(), before);
+        let long = [b'x'; TITLE_MAX + 1];
+        for bad in [&b""[..], &long, b"a\nb", b"caf\xC3\xA9", b"\x7F", b"\0"] {
+            assert_eq!(d.set_title(a, bad), Err(E_INVAL));
+        }
+        assert_eq!(d.window(a).unwrap().title, b"Term"); // unchanged
+        assert!(d.compose(&mut s).is_none()); // and nothing to draw
+        assert_eq!(d.set_title(b, &long[..TITLE_MAX]), Ok(()));
+        assert_eq!(d.window(b).unwrap().title.len(), TITLE_MAX);
+        // A free slot or one past the desk.
+        assert_eq!(d.set_title(2, b"x"), Err(E_INVAL));
+        assert_eq!(d.set_title(MAX_WINDOWS, b"x"), Err(E_INVAL));
+        // A redraw of the whole screen shows the same: the damage covered every change.
+        d.compose(&mut s).unwrap();
+        let mut fresh = vec![0; w * h];
+        let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+        d.damage((0, 0, d.w, d.h));
+        d.compose(&mut f).unwrap();
+        assert_eq!(s.hash(), f.hash());
     }
 
     #[test]

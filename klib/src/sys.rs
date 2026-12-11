@@ -63,6 +63,9 @@ pub const PROCESS_SPAWN_GRANT: u64 = 39;
 /// Several files written in one transaction (I93, docs/AD7-Services.md), appended to
 /// version 1: `files_write(request, len)` with `app::files_request`'s request.
 pub const FILES_WRITE: u64 = 40;
+/// A window's title (GUI1, #352, docs/AD11-Windows.md), appended to version 1:
+/// `window_title(h, ptr, len)`.
+pub const WINDOW_TITLE: u64 = 42;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
