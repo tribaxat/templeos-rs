@@ -228,6 +228,10 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
     let mut olds = Vec::new();
     let mut summary = String::from("versions");
     let secs = agent::sections(body);
+    // The runtime checked this before the launch; the child checks again what it was given.
+    if args.len() != 2 * secs.len() {
+        return Err((Status::Refused, format!("{} arguments for {} body sections{none}", args.len(), secs.len())));
+    }
     for (i, sec) in secs.iter().enumerate() {
         let (f, v) = (args[2 * i], args[2 * i + 1]);
         let name = path(proj, f);
@@ -241,6 +245,7 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
         olds.push(cur);
         writes.push((name, new));
     }
+    // The body is at most 32 KiB, but the files it patches may hold up to 4 MiB each.
     if writes.iter().map(|(_, d)| d.len()).sum::<usize>() > agent::PATCH_BYTES {
         return Err((Status::Limited, format!("the files' new contents pass 1 MiB together{none}")));
     }

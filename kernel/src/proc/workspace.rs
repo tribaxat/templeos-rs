@@ -686,7 +686,10 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
     if len > app::FILES_REQUEST_MAX as u64 {
         return Err(E_LIMIT);
     }
-    let mut req = alloc::vec![0u8; len as usize];
+    // A length the process chose: a heap that cannot hold it is `E_LIMIT`, never a panic.
+    let mut req = Vec::new();
+    req.try_reserve_exact(len as usize).map_err(|_| E_LIMIT)?;
+    req.resize(len as usize, 0);
     copy_in(ptr, &mut req)?;
     let files = app::files(&req)?;
     let mut paths = Vec::new();

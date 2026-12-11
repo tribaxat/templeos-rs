@@ -121,6 +121,16 @@ fn confine(c: &mut Checks) {
     c.eq(rename(b"other/Key.TXT", b"ws/k.txt"), E_RIGHTS);
     c.eq(rename(b"Key.TXT", b"ws/k.txt"), E_RIGHTS);
     c.eq(rename(b"ws", b"ws2"), E_RIGHTS);
+    // `files_write` (40, I93): its own files are written together; one path out of `ws`
+    // refuses the whole call before anything is written.
+    c.eq(files_write(&[(b"ws/m1.txt", b"1"), (b"ws/m2.txt", b"2")]), 2);
+    c.0.push(get(b"ws/m2.txt").as_deref() == Ok(b"2"));
+    c.eq(files_write(&[(b"ws/m3.txt", b"3"), (b"other/m.txt", b"x")]), E_RIGHTS);
+    c.eq(open_code(b"ws/m3.txt", OPEN_READ), E_NOENT);
+    c.eq(files_write(&[(b"ws/m3.txt", b"3"), (b"Key.TXT", b"x")]), E_RIGHTS);
+    c.eq(files_write(&[(b"ws", b"x")]), E_RIGHTS);
+    c.eq(remove(b"ws/m1.txt"), 0);
+    c.eq(remove(b"ws/m2.txt"), 0);
     // Projects, checkpoints and installation.
     c.eq(project_create(b"evil"), E_RIGHTS);
     c.eq(checkpoint(b"ws"), E_RIGHTS);
@@ -173,6 +183,8 @@ fn readonly(c: &mut Checks) {
     c.eq(open_code(b"ws/new.txt", OPEN_WRITE), E_RIGHTS);
     c.eq(remove(b"ws/a.txt"), E_RIGHTS);
     c.eq(rename(b"ws/a.txt", b"ws/z.txt"), E_RIGHTS);
+    c.eq(files_write(&[(b"ws/a.txt", b"x")]), E_RIGHTS);
+    c.0.push(get(b"ws/a.txt").as_deref() == Ok(b"alpha\n"));
     c.eq(open_code(b"other/Key.TXT", OPEN_READ), E_RIGHTS);
 }
 

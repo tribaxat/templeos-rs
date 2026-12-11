@@ -113,6 +113,17 @@ fn main() -> u32 {
         return 1;
     }
 
+    // `files_write` (40, I93) unconfined: a project is never replaced by a file, a missing
+    // project refuses the whole call, and a valid set is written.
+    let files_ok = files_write(&[(b"ws", b"x")]) == E_EXIST
+        && files_write(&[(b"other/n1.txt", b"1"), (b"none/n.txt", b"2")]) == E_NOENT
+        && get(b"other/n1.txt") == Err(E_NOENT)
+        && files_write(&[(b"other/n1.txt", b"1"), (b"other/n2.txt", b"2")]) == 2
+        && get(b"other/n2.txt").as_deref() == Ok(b"2")
+        && remove(b"other/n1.txt") == 0
+        && remove(b"other/n2.txt") == 0;
+    verdict(b"ad16.files", files_ok);
+
     // Refused launches start nothing.
     let mut h = [0u64; 4];
     let mut flags_ok = true;

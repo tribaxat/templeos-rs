@@ -35,7 +35,7 @@ from tos_ref import ROOT  # noqa: E402
 OUT = os.path.join(ROOT, 'target', 'ad16policy')
 DISK = 'target/ad16policy/disk.img'
 IMAGES = [('Ad16Sup.ELF', 'tools/fixtures/ad16/sup.rs'), ('Probe.ELF', 'tools/fixtures/ad16/probe.rs')]
-ROWS = ['ad16.flags', 'ad16.confine', 'ad16.inherit', 'ad16.readonly', 'ad16.cancel', 'ad16.flood', 'ad16.quota']
+ROWS = ['ad16.files', 'ad16.flags', 'ad16.confine', 'ad16.inherit', 'ad16.readonly', 'ad16.cancel', 'ad16.flood', 'ad16.quota']
 # One stream queues at most 16 messages of 4 KiB (klib::chan).
 QUEUED_MAX = 16 * 4096
 
