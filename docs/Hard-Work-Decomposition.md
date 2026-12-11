@@ -140,7 +140,7 @@ Steps:
 - **U4 (#309) — Kernel hand-over.** `boot.rs` takes the RAM disk image from the selector instead of the file, the kernel writes the confirmation, and the installer puts the selector on the ESP.
 - **U5 (#310) — Staging and activation calls**, with the manifest check. Done: calls 37 and 38 in `kernel/src/update.rs` on `klib::update::Stage`, `update_sign.py` and `test_ad19_stage.py`.
 - **U6 (#311) — `test_ad19_update.py`.** A good update; a bad manifest; a wrong signature; a candidate that halts at boot (the selector must come back to the old slot by itself); a cut during the slot write, during the state write and during confirmation; and the project file intact after each. Every boot uses a copy of the image, so a broken candidate costs one file.
-- **U7 (#312) — Recovery menu test**, by injected keys.
+- **U7 (#312) — Recovery menu test**, by injected keys. Done: the menu's `c` key in `select/` and `test_ad19_menu.py`.
 
 The risk named in the ranking, "a mistake bricks the image", is contained by two rules: the selector's logic is host-tested before it is booted, and no test writes the only copy of an image.
 

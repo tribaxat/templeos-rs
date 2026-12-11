@@ -1,0 +1,180 @@
+"""The AD19 selector's recovery menu (U7, #312; docs/AD19-Update.md "The menu"), by injected keys, image files only.
+
+Usage: py -I tools/scripts/test_ad19_menu.py
+
+Every boot uses -accel whpx -cpu host (TOS_QEMU_ARGS_BASE overrides) and every disk is a copy under target/ad19menu/.
+The selector is BOOTX64.EFI of the run's ESP, the disk QEMU's NVMe without a boot index (as test_ad19_select.py).
+Keys go in with QEMU's sendkey once the log holds `select: any key opens the menu`, and again once the menu has
+printed its key line. A boot that reaches the kernel in the compatibility profile runs Test.HC and halts.
+Set-up: a KERNEL_NVME=qemu kernel installs onto a blank 512 MiB disk; on the host, check_install.py writes slot B
+with the same kernel and image under a manifest of version u7-menu, and a record with A active and A and B
+confirmed (B is the confirmed previous slot). That is base.img.
+  b        a key opens the menu, which lists A active and B confirmed with versions; `b` boots B and the record
+           makes B active (trial none, A and B confirmed)
+  c        B made the trial with two tries; the menu lists it so; `c` boots A in the compatibility profile though
+           Profile.TXT says modern, and the boot-state partition keeps its SHA-256; the next boot, without a key,
+           runs B as a trial in the modern profile with one try left
+  none     both slot headers zeroed: without a key the menu says no slot can be booted, `a` is refused, nothing
+           is booted and the image keeps its SHA-256
+  norecord both record copies zeroed: without a key the selector boots A and writes copy 0 (A active, sequence 1)
+The menu screen of `b` and the "no slot can be booted" screen are saved as menu.ppm and none.ppm.
+Exits 1 on the first failed oracle.
+"""
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install as ci   # noqa: E402
+import run_kernel   # noqa: E402
+import test_install   # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(HERE))
+OUT = os.path.join(ROOT, 'target', 'ad19menu')
+BASE, DISK = 'target/ad19menu/base.img', 'target/ad19menu/disk.img'
+CHECK = test_install.CHECK
+TEST = 'RawPrint(500,"menu test ran\\n");\n'
+OPENS = '\x05select: any key opens the menu\n'
+KEYLINE = '\x05select: menu: a or b boots\n'
+
+
+def shot(name):
+    return f'\x02screendump target/ad19menu/{name}.ppm\n'
+
+
+def boot(keys=None, profile=None, timeout=120):
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
+                                   '-device nvme,serial=menu0,drive=nv0')
+    path = os.path.join(OUT, 'Test.HC')
+    with open(path, 'w', newline='\n') as f:
+        f.write(TEST)
+    log = run_kernel.run(timeout=timeout, test=path, keys=keys, ready=('select', 0), selector=True,
+                         boot_profile=profile)
+    boot.n += 1
+    with open(os.path.join(OUT, f'boot{boot.n:02}.log'), 'w', newline='\n') as f:
+        f.write(log)
+    for x in log.splitlines():
+        if x.startswith(('select: menu', 'select: starting', 'boot profile', 'hand-over')):
+            print('    ', x)
+    return log
+
+
+boot.n = 0
+
+
+def started(log, letter):
+    """The selector started slot `letter`, and not as a trial."""
+    lines = [x.strip() for x in log.splitlines() if x.startswith('select: starting')]
+    if lines != [f'select: starting slot {letter}']:
+        raise SystemExit(f'started: want slot {letter}, got {lines}')
+    print(f'ok   select: starting slot {letter}')
+
+
+def tool(*args):
+    out = subprocess.run(CHECK + list(args), check=True, capture_output=True, text=True).stdout
+    print('    ', out.strip())
+
+
+def fresh(name):
+    print(f'== {name}')
+    shutil.copyfile(os.path.join(ROOT, BASE), os.path.join(ROOT, DISK))
+
+
+def record():
+    with open(os.path.join(ROOT, DISK), 'rb') as f:
+        copies = [ci.read_blocks(f, ci.STATE_START + c, 1) for c in ci.COPY_AT]
+    w, r, nxt, _ = ci.winner(copies)
+    return w, r, nxt
+
+
+def expect(**want):
+    w, r, _ = record()
+    got = {k: r[k] for k in want} if r else None
+    print(f'     record copy {w}: {r}')
+    if got != want:
+        raise SystemExit(f'record: want {want}, got {got}')
+
+
+def state_sha():
+    with open(os.path.join(ROOT, DISK), 'rb') as f:
+        return hashlib.sha256(ci.read_blocks(f, ci.STATE_START, ci.STATE_BLKS)).hexdigest()
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(test_install.DIR, exist_ok=True)   # source_boot writes its Test.HC there
+    for k in ('KERNEL_INSTALL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_NET', 'KERNEL_NET_CASE'):
+        os.environ.pop(k, None)
+    os.environ['KERNEL_NVME'] = 'qemu'
+    os.environ.setdefault('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+
+    print('== base')
+    test_install.blank(BASE, '512M')
+    test_install.need(test_install.source_boot(BASE), 'install: done', 'r=1')
+    src = test_install.last_run()
+    efi, img = os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'), os.path.join(src, 'esp/TempleOS.IMG')
+    man, sig = os.path.join(OUT, 'B.MAN'), os.path.join(OUT, 'B.SIG')
+    with open(efi, 'rb') as k, open(img, 'rb') as i, open(man, 'wb') as m:
+        m.write(ci.manifest(k.read(), i.read(), b'u7-menu'))
+    open(sig, 'wb').close()
+    shutil.copyfile(os.path.join(ROOT, BASE), os.path.join(ROOT, DISK))
+    tool('write-slot', DISK, 'b', efi, img, man, sig)
+    tool('write-record', DISK, str(record()[2]), 'confirmed=3', 'stamp_b=slot')
+    expect(active=0, trial=0xFF, confirmed=3)
+    shutil.copyfile(os.path.join(ROOT, DISK), os.path.join(ROOT, BASE))
+
+    fresh('b')
+    log = boot(OPENS + 'm' + KEYLINE + shot('menu') + 'b')
+    test_install.need(log, 'select: menu: a key was pressed', 'select: menu: slot A active, version installed, verifies',
+                      'select: menu: slot B confirmed, version u7-menu, verifies', 'hand-over: slot B,',
+                      'menu test ran')
+    started(log, 'B')
+    expect(active=1, trial=0xFF, tries=0, confirmed=3)
+
+    fresh('c')
+    tool('write-record', DISK, str(record()[2]), 'trial=1', 'tries=2', 'confirmed=1')
+    before = state_sha()
+    log = boot(OPENS + 'm' + KEYLINE + 'c', profile=b'modern\n')
+    test_install.need(log, 'select: menu: slot B trial, 2 tries left, version u7-menu, verifies',
+                      'select: menu: slot A in the compatibility profile, this boot only', 'hand-over: slot A,',
+                      'boot profile: compatibility', 'menu test ran')
+    started(log, 'A')
+    if state_sha() != before:
+        raise SystemExit('c: the boot-state partition changed')
+    print('     boot-state partition unchanged')
+    log = boot(profile=b'modern\n', timeout=60)
+    test_install.need(log, 'select: starting slot B as a trial', 'hand-over: slot B as a trial', 'boot profile: modern')
+    expect(active=0, trial=1, tries=1, confirmed=1)
+
+    fresh('none')
+    tool('write-slot', DISK, 'a', 'zero')
+    tool('write-slot', DISK, 'b', 'zero')
+    before = test_install.sha(DISK)
+    log = boot(KEYLINE + shot('none') + 'a', timeout=40)
+    test_install.need(log, 'select: menu: no slot can be booted', 'select: menu: slot A cannot be booted')
+    if 'select: starting' in log or 'hand-over:' in log:
+        raise SystemExit('none: a slot was started')
+    test_install.unchanged(DISK, before)
+
+    fresh('norecord')
+    for c in ('0', '1'):
+        tool('write-record', DISK, c, 'zero')
+    log = boot()
+    test_install.need(log, 'menu test ran')
+    started(log, 'A')
+    if record()[0] != 0:
+        raise SystemExit('norecord: copy 0 is not the winner')
+    expect(seq=1, active=0, trial=0xFF, tries=0, confirmed=1)
+    for name in ('menu', 'none'):
+        if not os.path.getsize(os.path.join(OUT, f'{name}.ppm')):
+            raise SystemExit(f'{name}.ppm is empty')
+    print('test_ad19_menu: ok')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

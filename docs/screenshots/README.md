@@ -58,3 +58,5 @@ UI screenshots kept as a record of progress, in the order they were added. Add o
 | 2026-12-11 | [2026-12-11-ad15-panel-confirm-2.png](2026-12-11-ad15-panel-confirm-2.png) | a2edc68e50fa | `target/ad15ui/confirm.ppm` | #295 agent panel on the new look (scale 1) |
 | 2026-12-11 | [2026-12-11-ad15-panel-panel-done-2.png](2026-12-11-ad15-panel-panel-done-2.png) | 602b252ba70a | `target/ad15ui/panel-done.ppm` | #295 agent panel on the new look (scale 1) |
 | 2026-12-11 | [2026-12-11-install-modern-modern.png](2026-12-11-install-modern-modern.png) | 3a7902d2dce1 | `target/install/modern.ppm` | #330 installed desktop with fonts |
+| 2026-12-11 | [2026-12-11-ad19-menu-menu.png](2026-12-11-ad19-menu-menu.png) | 7be5946007a4 | `target/ad19menu/menu.ppm` | #312 the selector's recovery menu: slot A active, B confirmed, with versions and the keys |
+| 2026-12-11 | [2026-12-11-ad19-menu-none.png](2026-12-11-ad19-menu-none.png) | 4a7c257cb3fb | `target/ad19menu/none.ppm` | #312 both slot headers zeroed: the menu says no slot can be booted |

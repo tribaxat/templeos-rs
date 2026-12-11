@@ -397,9 +397,9 @@ static HANDOVER: uefi::Guid = uefi::Guid::from_bytes(update::HANDOVER_GUID);
 
 /// Reads the slot's kernel and image into `LOADER_DATA` pages and checks them against the
 /// header's digests, hands the image, the profile and the slot over in a configuration table
-/// (docs/AD19-Update.md "Hand-over to the kernel"), and starts the kernel. Returns only on
-/// failure.
-fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header) -> &'static str {
+/// (docs/AD19-Update.md "Hand-over to the kernel"), and starts the kernel. `forced` replaces
+/// `\PROFILE.TXT` with `compatibility` (the menu's `c`). Returns only on failure.
+fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header, forced: bool) -> &'static str {
     let s = usize::from(b.slot);
     let kernel = match part(d, s, update::KERNEL_AT, h.kernel_len, &h.kernel_sha) {
         Ok(k) => k,
@@ -410,6 +410,11 @@ fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header) -> &'static str {
         Err(e) => return e,
     };
     let (profile, profile_len) = match profile() {
+        _ if forced => {
+            let mut p = [0; PROFILE_MAX];
+            p[..13].copy_from_slice(b"compatibility");
+            (p, 13)
+        }
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -418,7 +423,7 @@ fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header) -> &'static str {
         .map_or(0, |(_, r)| r.seq);
     let rec = update::Handover {
         trial: b.trial,
-        forced: false,
+        forced,
         image: image.as_ptr() as u64,
         image_len: image.len() as u64,
         slot: b.slot,
@@ -492,8 +497,9 @@ fn version(d: &mut Disk, s: usize, h: &Header) -> Option<([u8; 64], usize)> {
     Some((out, v.len()))
 }
 
-/// The text-only menu (minimal until U7): each slot's state and whether it verifies; `a` or
-/// `b` boots a slot that is confirmed and vouched, making it the active one; `r` restarts.
+/// The text-only menu: each slot's state, version and whether it verifies; `a` or `b` boots a
+/// slot that is confirmed and vouched, making it the active one; `c` boots the active slot in
+/// the compatibility profile without writing the record; `r` restarts.
 fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
     log!("menu: {why}");
     loop {
@@ -504,10 +510,15 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             let w = st.and_then(|s| s.winner).map(|(_, r)| r);
             for (s, h) in hs.iter_mut().enumerate() {
                 let v = update::verify(|l, b| d.read(SLOTS[s] + l, b));
+                let trial = [
+                    "trial, 0 tries left",
+                    "trial, 1 try left",
+                    "trial, 2 tries left",
+                ];
                 let what = match &w {
                     None => "no record",
                     Some(w) if w.active as usize == s => "active",
-                    Some(w) if w.trial as usize == s => "trial",
+                    Some(w) if w.trial as usize == s => trial[usize::from(w.tries.min(2))],
                     Some(w) if w.failed as usize == s => "failed",
                     Some(w) if w.confirmed & 1 << s != 0 => "confirmed",
                     Some(_) => "not confirmed",
@@ -523,23 +534,27 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
                 *h = v.ok();
             }
         }
-        log!("menu: a or b boots that slot if it is confirmed and vouched; r restarts");
+        log!(
+            "menu: a or b boots that slot if it is confirmed and vouched; c boots the active slot in the compatibility profile; r restarts"
+        );
         let c = loop {
             if let (Some(c), _) = key(1000) {
                 break c;
             }
         };
-        let s = match c {
-            'r' => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
-            'a' => 0,
-            'b' => 1,
+        let w = st.and_then(|s| s.winner).map(|(_, r)| r);
+        let s = match (c, &w) {
+            ('r', _) => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
+            ('a', _) => 0,
+            ('b', _) => 1,
+            ('c', Some(w)) => w.active as usize,
+            ('c', None) => {
+                log!("menu: there is no active slot");
+                continue;
+            }
             _ => continue,
         };
-        let (Some(d), Some(w), Some(h)) = (
-            disk.as_deref_mut(),
-            st.and_then(|s| s.winner).map(|(_, r)| r),
-            hs[s],
-        ) else {
+        let (Some(d), Some(w), Some(h)) = (disk.as_deref_mut(), w, hs[s]) else {
             log!("menu: slot {} cannot be booted", LETTER[s]);
             continue;
         };
@@ -547,7 +562,9 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             log!("menu: slot {} is not confirmed and vouched", LETTER[s]);
             continue;
         }
-        if let Some(st) = st.filter(|_| w.active as usize != s || w.trial != NONE) {
+        let forced = c == 'c';
+        // `c` writes nothing: a pending trial keeps its tries (docs/AD19-Update.md "The menu").
+        if let Some(st) = st.filter(|_| !forced && (w.active as usize != s || w.trial != NONE)) {
             let r: Record = w.make_active(s as u8);
             if !update::write_record(&st, &r, &mut |q| d.io(q)) {
                 log!("menu: the record was not written");
@@ -557,7 +574,13 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             slot: s as u8,
             trial: false,
         };
-        log!("menu: {}", start(d, own, b, &h));
+        if forced {
+            log!(
+                "menu: slot {} in the compatibility profile, this boot only",
+                LETTER[s]
+            );
+        }
+        log!("menu: {}", start(d, own, b, &h, forced));
     }
 }
 
@@ -608,7 +631,7 @@ fn main() -> Status {
     log!("decided in {ms} ms ({mode:?})");
     let why = match sel.act {
         Act::Boot(b) => match sel.slots[usize::from(b.slot)] {
-            Some(Ok(h)) => start(d, &own, b, &h),
+            Some(Ok(h)) => start(d, &own, b, &h, false),
             _ => "the slot to boot was not verified",
         },
         Act::Menu(why) => why,
