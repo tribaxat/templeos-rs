@@ -237,6 +237,29 @@ fn keeps_temporary_files_in_memory_and_writes_projects_at_close() {
         w.rename(b"/tmp/x.a".to_vec(), b"/src/app/x.a".to_vec()),
         Err(EXDEV)
     );
+    // Renames inside memory keep the tree whole.
+    w.mkdir(b"/tmp/d".to_vec()).unwrap();
+    w.mkdir(b"/tmp/d/e".to_vec()).unwrap();
+    assert_eq!(
+        w.rename(b"/tmp/d".to_vec(), b"/tmp/d/e/f".to_vec()),
+        Err(EINVAL)
+    );
+    assert_eq!(
+        w.rename(b"/tmp/x.a".to_vec(), b"/tmp/d".to_vec()),
+        Err(EISDIR)
+    );
+    assert_eq!(
+        w.rename(b"/tmp/d".to_vec(), b"/tmp/x.a".to_vec()),
+        Err(ENOTDIR)
+    );
+    w.mkdir(b"/tmp/g".to_vec()).unwrap();
+    assert_eq!(
+        w.rename(b"/tmp/g".to_vec(), b"/tmp/d".to_vec()),
+        Err(ENOTEMPTY)
+    );
+    w.rename(b"/tmp/d".to_vec(), b"/tmp/g".to_vec()).unwrap();
+    assert!(matches!(w.stat(b"/tmp/g/e"), Ok(Kind::Dir)));
+    assert_eq!(w.rename(b"/tmp/g".to_vec(), b"/".to_vec()), Err(EINVAL));
     // A project file: nothing reaches the project before the close.
     let fd = w
         .open(

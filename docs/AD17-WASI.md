@@ -12,7 +12,7 @@ wasi [--map GUEST=SRC]... [--env NAME=VALUE]... MODULE ARG... [--then MODULE ARG
 
 A build is two modules, `rustc.wasm` writing a `staticlib` archive and `wild.wasm` linking it, as T1's `compile.sh` runs them. Because both run in the same process, the archive passes between them in memory. MODULE is a guest path, usually on the SDK volume, and each module gets its file name without `.wasm` as its first argument. The runtime's status is the first module status that is not 0, or the last one; 125 when a module cannot be loaded, is invalid or traps, and for a usage error.
 
-The application links the `wasirt` crate (`wasirt/`), which holds the WASI layer and is built by cargo for `x86_64-unknown-none` like `tls`; the application itself is linked by plain `rustc` with `--cfg tos_heap` (I105). The crate depends on `wasmi` 2.0.5 with the features `validate`, `simd` and `auto-dispatch`, and `cargo tree -p wasirt -e normal` shows exactly the 8 crates D25 approved: `wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `libm`, `spin` and `bitflags`. Nothing else is added, and the kernel depends on none of them.
+The application links the `wasirt` crate (`wasirt/`), which holds the WASI layer and is built by cargo for `x86_64-unknown-none` like `tls`; the application itself is linked by plain `rustc` with `--cfg tos_heap` (I105). The crate depends on `wasmi` 2.0.5 with the features `validate`, `simd` and `portable-dispatch` (I105 says why not the tail-call dispatch), and `cargo tree -p wasirt -e normal` shows exactly the 8 crates D25 approved: `wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `libm`, `spin` and `bitflags`. Nothing else is added, and the kernel depends on none of them.
 
 ## The file system
 
@@ -79,5 +79,6 @@ The kernel's counts at the start and the end must be equal, and every process mu
 - One build at a time per runtime process, one thread. A second concurrent build is a second process.
 - Project files are at most 4 MiB to write (`FILE_MAX`), and a project holds no subdirectories, so a source tree is mapped as several directories of one project, as `files.rs` is.
 - A failed `file_write` at close keeps the kernel's write handle open, so the process's end drops it and the old file stays; the module sees the error from `fd_close`. After a trap, a project file the module still had open is not written either, and the runtime stops. Files a module leaves open at a normal exit are written.
+- Each open SDK descriptor and each project file open to write holds one of the kernel's 16 open files until it is closed; past them an open fails with `ENOSPC` (the kernel's `E_LIMIT`). Both builds stay well below. A project file's size for `stat` is found by reading it, which costs a read per call of files at most 4 MiB.
 - The SDK manifest's digests are not checked by the runtime; `SdkChk` (T5) checks them.
 - Soft float: images built in the guest must not pass floating-point values to the sysroot ([AD17-SDK.md](AD17-SDK.md)).

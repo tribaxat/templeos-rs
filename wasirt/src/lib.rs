@@ -766,10 +766,29 @@ impl Wasi {
     fn rename(&mut self, a: Vec<u8>, b: Vec<u8>) -> R<()> {
         match (self.at(&a), self.at(&b)) {
             (At::Mem, At::Mem) => {
-                if !self.mem.contains_key(&a) {
-                    return Err(ENOENT);
+                let dir = match self.mem.get(&a) {
+                    Some(n) => matches!(n, Node::Dir),
+                    None => return Err(ENOENT),
+                };
+                if a == b {
+                    return Ok(());
+                }
+                if under(&b, &a).is_some() || b == b"/" {
+                    return Err(EINVAL); // into its own subtree, or over the root
                 }
                 self.mem_parent(&b)?;
+                // POSIX: a file replaces a file, a directory an empty directory.
+                match (dir, self.mem.get(&b)) {
+                    (_, None) => {}
+                    (false, Some(Node::File(_))) => {}
+                    (false, Some(Node::Dir)) => return Err(EISDIR),
+                    (true, Some(Node::File(_))) => return Err(ENOTDIR),
+                    (true, Some(Node::Dir)) => {
+                        if self.mem.keys().any(|k| under(k, &b).is_some()) {
+                            return Err(ENOTEMPTY);
+                        }
+                    }
+                }
                 let moved: Vec<Vec<u8>> = self
                     .mem
                     .keys()
@@ -851,7 +870,13 @@ impl Wasi {
         // when the process ends, so the file stays as it was (the runtime stops at a trap).
         for i in 0..w.fds.len() {
             match (&r, &w.fds[i]) {
-                (Err(_), Some(Fd { obj: Obj::File(_, Some(_)), .. })) => w.fds[i] = None,
+                (
+                    Err(_),
+                    Some(Fd {
+                        obj: Obj::File(_, Some(_)),
+                        ..
+                    }),
+                ) => w.fds[i] = None,
                 _ => {
                     let _ = w.close(i as i32);
                 }
