@@ -55,7 +55,6 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import check_install   # noqa: E402
-import mkimage   # noqa: E402
 import run_kernel   # noqa: E402
 import test_ad11_windows as ad11   # noqa: E402
 
@@ -259,10 +258,9 @@ def release_session():
     modern profile into the session supervisor, whose launcher Super+Space opens (#467)."""
     os.environ['TOS_RELEASE'] = '1'
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
-    over = mkimage.session_overlay(os.path.join(DIR, 'session'))
     image = os.path.join(DIR, 'SessionBoot.IMG')   # not Release.IMG: Windows names ignore case
-    with open(image, 'wb') as f:
-        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    subprocess.run([sys.executable, '-I', os.path.join(HERE, 'mkimage.py'), '--session', image, tree,
+                    os.path.join(ROOT, 'patches')], check=True)
     blank(RELEASE, '512M')
     log = source_boot(RELEASE, image=image, boot_profile=b'compatibility\n', install_profile=b'modern\n')
     need(log, 'boot profile: compatibility (Profile.TXT)', 'install: done', 'r=1')
