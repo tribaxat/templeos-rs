@@ -1673,7 +1673,7 @@ fn process_list(buf: u64, cap: u64) -> Result<i64, i64> {
                     State::Ended => procs::ENDED,
                 },
                 flags: ((p.confine.is_some() as u32) * procs::CONFINED)
-                    | ((p.may_end as u32) * procs::MAY_END),
+                    | (((p.may_end || p.pid == procs::SUPERVISOR) as u32) * procs::MAY_END),
                 cpu_ms: p.ms,
                 frames: p.space.as_ref().map_or(0, Space::frames),
                 handles: p.handles.held() as u32,

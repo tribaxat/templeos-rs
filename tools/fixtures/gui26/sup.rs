@@ -141,7 +141,7 @@ fn main() -> u32 {
     ok &= mine.is_some_and(|e| {
         e.parent == 0
             && e.state == procs::RUNNABLE
-            && e.flags == 0
+            && e.flags == procs::MAY_END
             && e.frames > 0
             && e.handles == 3
             && e.windows == 0
