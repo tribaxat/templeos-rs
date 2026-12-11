@@ -210,7 +210,10 @@ fn join(base: &[u8], rel: &[u8]) -> R<Vec<u8>> {
     if rel.first() == Some(&b'/') || rel.contains(&0) {
         return Err(ENOTCAPABLE);
     }
-    let mut parts: Vec<&[u8]> = base.split(|&c| c == b'/').filter(|c| !c.is_empty()).collect();
+    let mut parts: Vec<&[u8]> = base
+        .split(|&c| c == b'/')
+        .filter(|c| !c.is_empty())
+        .collect();
     for c in rel.split(|&c| c == b'/') {
         match c {
             b"" | b"." => {}
@@ -267,7 +270,9 @@ pub fn manifest(m: &[u8]) -> Result<BTreeMap<Vec<u8>, u64>, usize> {
             .and_then(|s| core::str::from_utf8(s).ok())
             .and_then(|s| s.parse::<u64>().ok());
         match (size, path) {
-            (Some(s), Some(p)) if !p.is_empty() && !p.starts_with(b"/") => out.insert(p.to_vec(), s),
+            (Some(s), Some(p)) if !p.is_empty() && !p.starts_with(b"/") => {
+                out.insert(p.to_vec(), s)
+            }
             _ => return Err(i + 2),
         };
     }
@@ -282,7 +287,9 @@ fn sl(m: &mut [u8], p: u32, n: u32) -> R<&mut [u8]> {
 }
 
 fn get32(m: &mut [u8], p: u32) -> R<u32> {
-    Ok(u32::from_le_bytes(sl(m, p, 4)?.try_into().unwrap_or_default()))
+    Ok(u32::from_le_bytes(
+        sl(m, p, 4)?.try_into().unwrap_or_default(),
+    ))
 }
 
 fn put32(m: &mut [u8], p: u32, v: u32) -> R<()> {
@@ -404,7 +411,9 @@ impl Wasi {
                     (false, false) => [&sub[..], b"/", rest].concat(),
                 }),
                 Src::Project(pr) if rest.is_empty() => At::ProjDir(pr.clone()),
-                Src::Project(pr) if !rest.contains(&b'/') => At::Proj([&pr[..], b"/", rest].concat()),
+                Src::Project(pr) if !rest.contains(&b'/') => {
+                    At::Proj([&pr[..], b"/", rest].concat())
+                }
                 Src::Project(_) => At::Nothing,
             };
         }
@@ -557,7 +566,11 @@ impl Wasi {
                 } else {
                     None
                 };
-                let data = if oflags & O_TRUNC != 0 { Vec::new() } else { old };
+                let data = if oflags & O_TRUNC != 0 {
+                    Vec::new()
+                } else {
+                    old
+                };
                 Obj::File(Rc::new(RefCell::new(data)), h)
             }
         };
@@ -834,8 +847,15 @@ impl Wasi {
         };
         let mut w = store.into_data();
         // Files a module left open are closed as at its exit: a project file it wrote is kept.
+        // After a trap one is not: its write handle stays open, and the kernel drops it unwritten
+        // when the process ends, so the file stays as it was (the runtime stops at a trap).
         for i in 0..w.fds.len() {
-            let _ = w.close(i as i32);
+            match (&r, &w.fds[i]) {
+                (Err(_), Some(Fd { obj: Obj::File(_, Some(_)), .. })) => w.fds[i] = None,
+                _ => {
+                    let _ = w.close(i as i32);
+                }
+            }
         }
         (w, r)
     }
@@ -861,7 +881,9 @@ fn ret(r: R<()>) -> Result<i32, Error> {
 fn iovecs(m: &mut [u8], iovs: u32, n: u32) -> R<Vec<(u32, u32)>> {
     (0..n)
         .map(|i| {
-            let at = iovs.checked_add(i.checked_mul(8).ok_or(EFAULT)?).ok_or(EFAULT)?;
+            let at = iovs
+                .checked_add(i.checked_mul(8).ok_or(EFAULT)?)
+                .ok_or(EFAULT)?;
             Ok((get32(m, at)?, get32(m, at.checked_add(4).ok_or(EFAULT)?)?))
         })
         .collect()
@@ -891,9 +913,12 @@ macro_rules! wasi {
         $l.func_wrap(
             "wasi_snapshot_preview1",
             $name,
-            |mut c: Caller<'_, Wasi>, $($a: $t),*| -> Result<i32, Error> {
-                let ($m, $w) = memory(&mut c)?;
-                ret((|| -> R<()> { $body })())
+            |mut caller: Caller<'_, Wasi>, $($a: $t),*| -> Result<i32, Error> {
+                let ($m, $w) = memory(&mut caller)?;
+                // The closure gives the body `?` and `return` for its errno.
+                #[allow(clippy::redundant_closure_call)]
+                let r = (|| -> R<()> { $body })();
+                ret(r)
             },
         )
         .map_err(|e| format!("{e}"))?;
@@ -940,7 +965,12 @@ fn instantiate(
     )
     .map_err(|e| format!("{e}"))?;
     wasi!(l, "fd_close", |w, _m, fd: i32| w.close(fd));
-    wasi!(l, "fd_read", |w, m, fd: i32, iovs: i32, n: i32, out: i32| {
+    wasi!(l, "fd_read", |w,
+                         m,
+                         fd: i32,
+                         iovs: i32,
+                         n: i32,
+                         out: i32| {
         let mut total = 0usize;
         for (p, len) in iovecs(m, iovs as u32, n as u32)? {
             let got = w.read(fd, sl(m, p, len)?)?;
@@ -951,14 +981,24 @@ fn instantiate(
         }
         put32(m, out as u32, total as u32)
     });
-    wasi!(l, "fd_write", |w, m, fd: i32, iovs: i32, n: i32, out: i32| {
+    wasi!(l, "fd_write", |w,
+                          m,
+                          fd: i32,
+                          iovs: i32,
+                          n: i32,
+                          out: i32| {
         let mut total = 0usize;
         for (p, len) in iovecs(m, iovs as u32, n as u32)? {
             total += w.write(fd, sl(m, p, len)?)?;
         }
         put32(m, out as u32, total as u32)
     });
-    wasi!(l, "fd_seek", |w, m, fd: i32, off: i64, whence: i32, out: i32| {
+    wasi!(l, "fd_seek", |w,
+                         m,
+                         fd: i32,
+                         off: i64,
+                         whence: i32,
+                         out: i32| {
         let size = match w.size(fd)? {
             Kind::File(n) => n,
             Kind::Dir => return Err(EISDIR),
@@ -1034,7 +1074,13 @@ fn instantiate(
         sl(m, p as u32, 1)?[0] = b'/';
         Ok(())
     });
-    wasi!(l, "fd_readdir", |w, m, fd: i32, buf: i32, len: i32, cookie: i64, out: i32| {
+    wasi!(l, "fd_readdir", |w,
+                            m,
+                            fd: i32,
+                            buf: i32,
+                            len: i32,
+                            cookie: i64,
+                            out: i32| {
         let p = w.fd(fd)?.path.clone();
         if !matches!(w.fd(fd)?.obj, Obj::Dir) {
             return Err(ENOTDIR);
@@ -1074,35 +1120,69 @@ fn instantiate(
         let new = w.open(p, of, rb, ff)?;
         put32(m, out as u32, new)
     });
-    wasi!(l, "path_filestat_get", |w, m, fd: i32, _f: i32, p: i32, n: i32, out: i32| {
-        let p = w.path(m, fd, p as u32, n as u32)?;
-        let k = w.stat(&p)?;
-        filestat(m, out as u32, &p, &k)
-    });
-    wasi!(l, "path_create_directory", |w, m, fd: i32, p: i32, n: i32| {
-        let p = w.path(m, fd, p as u32, n as u32)?;
-        w.mkdir(p)
-    });
-    wasi!(l, "path_remove_directory", |w, m, fd: i32, p: i32, n: i32| {
-        let p = w.path(m, fd, p as u32, n as u32)?;
-        w.rmdir(p)
-    });
+    wasi!(
+        l,
+        "path_filestat_get",
+        |w, m, fd: i32, _f: i32, p: i32, n: i32, out: i32| {
+            let p = w.path(m, fd, p as u32, n as u32)?;
+            let k = w.stat(&p)?;
+            filestat(m, out as u32, &p, &k)
+        }
+    );
+    wasi!(
+        l,
+        "path_create_directory",
+        |w, m, fd: i32, p: i32, n: i32| {
+            let p = w.path(m, fd, p as u32, n as u32)?;
+            w.mkdir(p)
+        }
+    );
+    wasi!(
+        l,
+        "path_remove_directory",
+        |w, m, fd: i32, p: i32, n: i32| {
+            let p = w.path(m, fd, p as u32, n as u32)?;
+            w.rmdir(p)
+        }
+    );
     wasi!(l, "path_unlink_file", |w, m, fd: i32, p: i32, n: i32| {
         let p = w.path(m, fd, p as u32, n as u32)?;
         w.unlink(p)
     });
-    wasi!(l, "path_rename", |w, m, fa: i32, pa: i32, na: i32, fb: i32, pb: i32, nb: i32| {
+    wasi!(l, "path_rename", |w,
+                             m,
+                             fa: i32,
+                             pa: i32,
+                             na: i32,
+                             fb: i32,
+                             pb: i32,
+                             nb: i32| {
         let a = w.path(m, fa, pa as u32, na as u32)?;
         let b = w.path(m, fb, pb as u32, nb as u32)?;
         w.rename(a, b)
     });
-    wasi!(l, "path_readlink", |w, m, fd: i32, p: i32, n: i32, _b: i32, _bl: i32, _o: i32| {
+    wasi!(l, "path_readlink", |w,
+                               m,
+                               fd: i32,
+                               p: i32,
+                               n: i32,
+                               _b: i32,
+                               _bl: i32,
+                               _o: i32| {
         // No links: an existing path is not one.
         let p = w.path(m, fd, p as u32, n as u32)?;
         w.stat(&p)?;
         Err(EINVAL)
     });
-    wasi!(l, "path_link", |_w, _m, _a: i32, _b: i32, _c: i32, _d: i32, _e: i32, _f: i32, _g: i32| {
+    wasi!(l, "path_link", |_w,
+                           _m,
+                           _a: i32,
+                           _b: i32,
+                           _c: i32,
+                           _d: i32,
+                           _e: i32,
+                           _f: i32,
+                           _g: i32| {
         Err(ENOTSUP)
     });
     for imp in module.imports() {

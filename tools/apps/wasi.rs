@@ -39,7 +39,9 @@ static mut FREE: [usize; CLASSES] = [0; CLASSES];
 
 fn class(l: Layout) -> Option<usize> {
     let s = l.size().max(l.align()).max(16).next_power_of_two();
-    (s <= 1 << (CLASSES + 3)).then(|| s.trailing_zeros() as usize - 4)
+    // Blocks above a page are only page-aligned, so a larger alignment goes to `Pages`, which
+    // refuses it.
+    (s <= 1 << (CLASSES + 3) && l.align() <= 4096).then(|| s.trailing_zeros() as usize - 4)
 }
 
 // SAFETY: a block of class `c` is `16 << c` bytes, aligned to that size up to 4 KiB (regions
@@ -232,8 +234,9 @@ fn run() -> u32 {
     };
     let mut status = 0;
     for (module, rest) in cmds {
-        let name = module.rsplit(|&c| c == b'/').next().unwrap_or_default();
-        let argv0 = name.strip_suffix(b".wasm").unwrap_or(name).to_vec();
+        let file = module.rsplit(|&c| c == b'/').next().unwrap_or_default();
+        let name = file.strip_suffix(b".wasm").unwrap_or(file);
+        let argv0 = name.to_vec();
         let start = clock_time().unwrap_or(0);
         let wasm = match w.load(&module) {
             Ok(b) => b,

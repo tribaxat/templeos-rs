@@ -66,7 +66,10 @@ impl Sys for Host {
             .collect())
     }
     fn sdk_open(&mut self, path: &[u8]) -> Result<u64, i64> {
-        let p = self.sdk.join(s(path));
+        let p = match path {
+            b"Manifest.TXT" => self.root.join("Manifest.TXT"),
+            _ => self.sdk.join(s(path)),
+        };
         if !p.is_file() {
             return Err(E_NOENT);
         }
@@ -91,16 +94,22 @@ impl Sys for Host {
         t.unwrap().as_nanos() as u64
     }
     fn note(&mut self, text: &[u8]) {
-        self.log.borrow_mut().push(String::from_utf8_lossy(text).into_owned());
+        self.log
+            .borrow_mut()
+            .push(String::from_utf8_lossy(text).into_owned());
     }
 }
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .into()
 }
 
-/// The stage's `Manifest.TXT`, written once: digests are not checked by the runtime.
-fn stage() -> PathBuf {
+/// Writes a `Manifest.TXT` of the stage into `root` (the stage itself must stay as `mksdk.py`
+/// wants it); digests are not checked by the runtime. Returns the stage.
+fn stage(root: &Path) -> PathBuf {
     let st = repo().join("target/sdk/stage");
     let mut lines = Vec::new();
     fn walk(d: &Path, base: &Path, out: &mut Vec<String>) {
@@ -109,14 +118,33 @@ fn stage() -> PathBuf {
             if p.is_dir() {
                 walk(&p, base, out);
             } else if p.file_name().unwrap() != "Manifest.TXT" {
-                let rel = p.strip_prefix(base).unwrap().to_str().unwrap().replace('\\', "/");
-                out.push(format!("{} {} {rel}", "0".repeat(64), fs::metadata(&p).unwrap().len()));
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                out.push(format!(
+                    "{} {} {rel}",
+                    "0".repeat(64),
+                    fs::metadata(&p).unwrap().len()
+                ));
             }
         }
     }
     walk(&st, &st, &mut lines);
-    lines.sort_by(|a, b| a[66..].split_once(' ').unwrap().1.cmp(b[66..].split_once(' ').unwrap().1));
-    fs::write(st.join("Manifest.TXT"), format!("TempleOS SDK 1\n{}\n", lines.join("\n"))).unwrap();
+    lines.sort_by(|a, b| {
+        a[66..]
+            .split_once(' ')
+            .unwrap()
+            .1
+            .cmp(b[66..].split_once(' ').unwrap().1)
+    });
+    fs::write(
+        root.join("Manifest.TXT"),
+        format!("TempleOS SDK 1\n{}\n", lines.join("\n")),
+    )
+    .unwrap();
     st
 }
 
@@ -126,8 +154,8 @@ fn host(name: &str, confine: Option<&str>) -> (Host, std::rc::Rc<std::cell::RefC
     fs::create_dir_all(root.join("p")).unwrap();
     let log = std::rc::Rc::default();
     let h = Host {
+        sdk: stage(&root),
         root,
-        sdk: stage(),
         confine: confine.map(|c| c.as_bytes().to_vec()),
         open: Vec::new(),
         log: std::rc::Rc::clone(&log),
@@ -136,7 +164,9 @@ fn host(name: &str, confine: Option<&str>) -> (Host, std::rc::Rc<std::cell::RefC
 }
 
 fn args(a: &str) -> Vec<Vec<u8>> {
-    a.split_whitespace().map(|s| s.as_bytes().to_vec()).collect()
+    a.split_whitespace()
+        .map(|s| s.as_bytes().to_vec())
+        .collect()
 }
 
 const RUSTC: &str = "rustc --edition 2024 --target x86_64-unknown-none -C code-model=small \
@@ -150,13 +180,19 @@ fn build(name: &str, dir: &str, src: &str, more: &[(&str, &str)], out: &str) {
     let (h, _) = host(name, Some("p"));
     let root = h.root.join("p");
     let mut mounts = vec![
-        (format!("/src/{dir}").into_bytes(), Src::Project(b"p".to_vec())),
+        (
+            format!("/src/{dir}").into_bytes(),
+            Src::Project(b"p".to_vec()),
+        ),
         (b"/src/tools/sdk".to_vec(), Src::Sdk(Vec::new())),
     ];
     fs::copy(repo().join(dir).join(src), root.join(src)).unwrap();
     for (d, f) in more {
         fs::copy(repo().join(d).join(f), root.join(f)).unwrap();
-        mounts.push((format!("/src/{d}").into_bytes(), Src::Project(b"p".to_vec())));
+        mounts.push((
+            format!("/src/{d}").into_bytes(),
+            Src::Project(b"p".to_vec()),
+        ));
     }
     let mut w = Wasi::new(Box::new(h), mounts).unwrap();
     let t = Instant::now();
@@ -200,7 +236,10 @@ fn builds_files() {
         "files",
         "tools/apps",
         "files.rs",
-        &[("klib/src/shell", "mod.rs"), ("klib/src/shell", "expand.rs")],
+        &[
+            ("klib/src/shell", "mod.rs"),
+            ("klib/src/shell", "expand.rs"),
+        ],
         "Files.ELF",
     );
 }
@@ -217,7 +256,14 @@ fn confined_reads_nothing_outside() {
     ];
     let mut w = Wasi::new(Box::new(h), mounts).unwrap();
     let wasm = w.load(b"/sdk/rustc.wasm").unwrap();
-    let (_, r) = w.run(wasm, args("rustc --sysroot /sdk/sysroot /q/x.rs"), Vec::new());
+    let (_, r) = w.run(
+        wasm,
+        args("rustc --sysroot /sdk/sysroot /q/x.rs"),
+        Vec::new(),
+    );
     assert_eq!(r, Ok(1));
-    assert!(log.borrow().iter().any(|l| l == "wasirt: q/x.rs: E_RIGHTS"), "{log:?}");
+    assert!(
+        log.borrow().iter().any(|l| l == "wasirt: q/x.rs: E_RIGHTS"),
+        "{log:?}"
+    );
 }

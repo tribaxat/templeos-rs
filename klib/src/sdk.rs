@@ -211,7 +211,9 @@ mod tests {
         }
         let long = "x/".repeat(126) + "xyz";
         assert!(path_ok(long.as_bytes()) && !path_ok((long + "w").as_bytes()));
-        for p in ["", "/a", "a/", "a//b", "../a", "a/./b", "a*", "a?b", "a b", "C:a", "a\\b"] {
+        for p in [
+            "", "/a", "a/", "a//b", "../a", "a/./b", "a*", "a?b", "a b", "C:a", "a\\b",
+        ] {
             assert!(!path_ok(p.as_bytes()), "{p}");
         }
     }

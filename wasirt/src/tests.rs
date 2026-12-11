@@ -75,7 +75,12 @@ impl Sys for Shared {
         Ok(())
     }
     fn remove(&mut self, path: &[u8]) -> Result<(), i64> {
-        self.0.borrow_mut().files.remove(path).map(|_| ()).ok_or(E_NOENT)
+        self.0
+            .borrow_mut()
+            .files
+            .remove(path)
+            .map(|_| ())
+            .ok_or(E_NOENT)
     }
     fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), i64> {
         let mut f = self.0.borrow_mut();
@@ -86,7 +91,11 @@ impl Sys for Shared {
     fn list(&mut self, project: &[u8]) -> Result<Vec<Vec<u8>>, i64> {
         let pre = [project, b"/"].concat();
         let f = self.0.borrow();
-        Ok(f.files.keys().filter_map(|k| k.strip_prefix(&pre[..])).map(<[u8]>::to_vec).collect())
+        Ok(f.files
+            .keys()
+            .filter_map(|k| k.strip_prefix(&pre[..]))
+            .map(<[u8]>::to_vec)
+            .collect())
     }
     fn sdk_open(&mut self, path: &[u8]) -> Result<u64, i64> {
         let mut f = self.0.borrow_mut();
@@ -120,7 +129,10 @@ fn setup() -> (Shared, Wasi) {
     let s = Shared::default();
     {
         let mut f = s.0.borrow_mut();
-        f.sdk.insert(b"Manifest.TXT".to_vec(), b"TempleOS SDK 1\n# pin\nx 5 lib/a.rlib\nx 2 top\n".to_vec());
+        f.sdk.insert(
+            b"Manifest.TXT".to_vec(),
+            b"TempleOS SDK 1\n# pin\nx 5 lib/a.rlib\nx 2 top\n".to_vec(),
+        );
         f.sdk.insert(b"lib/a.rlib".to_vec(), b"hello".to_vec());
         f.sdk.insert(b"top".to_vec(), b"ok".to_vec());
         f.files.insert(b"p/m.rs".to_vec(), b"fn".to_vec());
@@ -144,7 +156,10 @@ fn runs_a_module_and_names_an_unrecorded_call() {
     assert_eq!(s.0.borrow().out, b"hi");
     let (_, r) = w.run(SOCK.to_vec(), vec![b"sock".to_vec()], Vec::new());
     let e = r.unwrap_err();
-    assert!(e.contains("call outside the recorded set: wasi_snapshot_preview1::sock_accept"), "{e}");
+    assert!(
+        e.contains("call outside the recorded set: wasi_snapshot_preview1::sock_accept"),
+        "{e}"
+    );
     let (_, r) = setup().1.run(b"\0asm\x02".to_vec(), Vec::new(), Vec::new());
     assert!(r.unwrap_err().starts_with("invalid module"));
 }
@@ -171,7 +186,13 @@ fn resolves_paths() {
     assert!(matches!(w.at(b"/src/app/x/m.rs"), At::Nothing));
     assert!(matches!(w.at(b"/src"), At::Virt));
     assert!(matches!(w.at(b"/tmp/x"), At::Mem));
-    assert!(Wasi::new(Box::new(Shared::default()), vec![(b"/".to_vec(), Src::Sdk(Vec::new()))]).is_err());
+    assert!(
+        Wasi::new(
+            Box::new(Shared::default()),
+            vec![(b"/".to_vec(), Src::Sdk(Vec::new()))]
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -191,7 +212,10 @@ fn reads_the_sdk_and_refuses_to_change_it() {
     assert_eq!(w.stat(b"/src/sdk/none").err(), Some(ENOENT));
     let names: Vec<_> = w.entries(b"/src/sdk").unwrap();
     assert_eq!(names, vec![(b"lib".to_vec(), DIR), (b"top".to_vec(), FILE)]);
-    assert_eq!(w.entries(b"/src").unwrap(), vec![(b"app".to_vec(), DIR), (b"sdk".to_vec(), DIR)]);
+    assert_eq!(
+        w.entries(b"/src").unwrap(),
+        vec![(b"app".to_vec(), DIR), (b"sdk".to_vec(), DIR)]
+    );
 }
 
 #[test]
@@ -199,16 +223,29 @@ fn keeps_temporary_files_in_memory_and_writes_projects_at_close() {
     let (s, mut w) = setup();
     w.fds = vec![None, None, None, None];
     w.mkdir(b"/tmp/rustcX".to_vec()).unwrap();
-    let fd = w.open(b"/tmp/rustcX/a.o".to_vec(), O_CREAT, RIGHT_FD_WRITE, 0).unwrap() as i32;
+    let fd = w
+        .open(b"/tmp/rustcX/a.o".to_vec(), O_CREAT, RIGHT_FD_WRITE, 0)
+        .unwrap() as i32;
     assert_eq!(w.write(fd, b"obj"), Ok(3));
     w.close(fd).unwrap();
     assert_eq!(w.rmdir(b"/tmp/rustcX".to_vec()), Err(ENOTEMPTY));
-    w.rename(b"/tmp/rustcX/a.o".to_vec(), b"/tmp/x.a".to_vec()).unwrap();
+    w.rename(b"/tmp/rustcX/a.o".to_vec(), b"/tmp/x.a".to_vec())
+        .unwrap();
     w.rmdir(b"/tmp/rustcX".to_vec()).unwrap();
     assert!(matches!(w.stat(b"/tmp/x.a"), Ok(Kind::File(3))));
-    assert_eq!(w.rename(b"/tmp/x.a".to_vec(), b"/src/app/x.a".to_vec()), Err(EXDEV));
+    assert_eq!(
+        w.rename(b"/tmp/x.a".to_vec(), b"/src/app/x.a".to_vec()),
+        Err(EXDEV)
+    );
     // A project file: nothing reaches the project before the close.
-    let fd = w.open(b"/src/app/Out.ELF".to_vec(), O_CREAT | O_TRUNC, RIGHT_FD_WRITE, 0).unwrap() as i32;
+    let fd = w
+        .open(
+            b"/src/app/Out.ELF".to_vec(),
+            O_CREAT | O_TRUNC,
+            RIGHT_FD_WRITE,
+            0,
+        )
+        .unwrap() as i32;
     assert_eq!(w.write(fd, b"elf"), Ok(3));
     assert!(!s.0.borrow().files.contains_key(&b"p/Out.ELF"[..]));
     w.close(fd).unwrap();
@@ -217,7 +254,14 @@ fn keeps_temporary_files_in_memory_and_writes_projects_at_close() {
     assert_eq!(w.open(b"/src/app/none".to_vec(), 0, 0, 0), Err(ENOENT));
     // Only the project's files and nothing of /tmp went to the fake.
     let keys: Vec<_> = s.0.borrow().files.keys().cloned().collect();
-    assert_eq!(keys, vec![b"p/Out.ELF".to_vec(), b"p/hi.wasm".to_vec(), b"p/m.rs".to_vec()]);
+    assert_eq!(
+        keys,
+        vec![
+            b"p/Out.ELF".to_vec(),
+            b"p/hi.wasm".to_vec(),
+            b"p/m.rs".to_vec()
+        ]
+    );
 }
 
 #[test]
@@ -225,7 +269,10 @@ fn names_a_refusal_outside_the_workspace() {
     let (s, mut w) = setup();
     w.fds = vec![None, None, None, None];
     assert_eq!(w.open(b"/o/x.rs".to_vec(), 0, 0, 0), Err(EACCES));
-    assert_eq!(s.0.borrow().notes, vec![b"wasirt: other/x.rs: E_RIGHTS".to_vec()]);
+    assert_eq!(
+        s.0.borrow().notes,
+        vec![b"wasirt: other/x.rs: E_RIGHTS".to_vec()]
+    );
 }
 
 #[test]

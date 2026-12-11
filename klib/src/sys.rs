@@ -289,7 +289,14 @@ mod tests {
         assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8, -9, -10]);
         assert_eq!((STDOUT, STDIN, STDERR), (0, 1, 2));
         assert_eq!(
-            (OPEN_READ, OPEN_WRITE, OPEN_SDK, SPAWN_STDERR, FILE_MAX, READ_MAX),
+            (
+                OPEN_READ,
+                OPEN_WRITE,
+                OPEN_SDK,
+                SPAWN_STDERR,
+                FILE_MAX,
+                READ_MAX
+            ),
             (1, 2, 3, 1, 4 << 20, 65536)
         );
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));

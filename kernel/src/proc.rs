@@ -1046,9 +1046,16 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
         OPEN_SDK => (false, true),
         _ => return Err(E_INVAL),
     };
-    if len > if sdk { klib::sdk::PATH_MAX } else { app::PATH_MAX } as u64 {
+    if len
+        > if sdk {
+            klib::sdk::PATH_MAX
+        } else {
+            app::PATH_MAX
+        } as u64
+    {
         return Err(E_INVAL);
     }
+    const _: () = assert!(app::PATH_MAX <= klib::sdk::PATH_MAX);
     let mut buf = [0u8; klib::sdk::PATH_MAX];
     let name = &mut buf[..len as usize];
     copy_in(ptr, name)?;
