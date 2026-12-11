@@ -50,6 +50,10 @@ const CLOSE: i64 = 18;
 const CLOSE_GAP: i64 = 3;
 /// The close button under the pointer.
 const CLOSE_HOT: u32 = 0xC4_2B1C;
+/// Milliseconds and logical pixels within which a second press on a title bar is a double
+/// click (GUI5).
+const DOUBLE_MS: u64 = 500;
+const DOUBLE_PX: i64 = 4;
 
 /// Modifier bits and key codes beyond ASCII of a key event.
 pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
@@ -73,6 +77,8 @@ pub enum Act {
     Grow(i64, i64),
     /// Asks the focused window to close: queues `Event::Close` (GUI3).
     Close,
+    /// Maximises the focused window, or restores it when maximised (GUI5).
+    Maximise,
 }
 
 /// The desk's global keys as (modifiers, code, action). A key whose modifiers of `SHIFT`,
@@ -94,6 +100,7 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (ALT | SHIFT, K_DOWN, Act::Grow(0, STEP)),
     (SUPER, 0x77, Act::Close), // Super+W
     (ALT, K_F4, Act::Close),
+    (SUPER, K_UP, Act::Maximise),
 ];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
@@ -203,6 +210,8 @@ pub struct Window {
     dropped: u32,
     /// Shown in the title bar and the task button; empty until `Desk::set_title`.
     title: Vec<u8>,
+    /// While maximised: the frame's place and the content's size to restore (GUI5).
+    restore: Option<(i64, i64, i64, i64)>,
 }
 
 impl Window {
@@ -238,6 +247,24 @@ impl Window {
     fn on_close(&self, (px, py): (i64, i64)) -> bool {
         let close = self.close_box();
         close.is_some_and(|(x, y, w, h)| Rect::new(x, y, w, h).contains(px, py))
+    }
+
+    /// The maximise button left of the close button (GUI5); none on a frame under four
+    /// buttons wide.
+    fn max_box(&self) -> Option<(i64, i64, i64, i64)> {
+        let (x, y, w, h) = self.close_box()?;
+        (self.outer().2 >= 4 * CLOSE).then_some((x - CLOSE, y, w, h))
+    }
+
+    fn on_max(&self, (px, py): (i64, i64)) -> bool {
+        let max = self.max_box();
+        max.is_some_and(|(x, y, w, h)| Rect::new(x, y, w, h).contains(px, py))
+    }
+
+    /// Whether the window fills the area above the panel (GUI5), with its earlier geometry
+    /// kept to restore.
+    pub fn maximised(&self) -> bool {
+        self.restore.is_some()
     }
 
     /// The point relative to the content's top left.
@@ -395,6 +422,10 @@ pub struct Desk {
     look: Look,
     /// The window whose close button was last drawn red (`hot`).
     drawn_hot: Option<usize>,
+    /// Milliseconds as the kernel last gave them (`set_time`).
+    now: u64,
+    /// The last left press on a title bar: the window, when and where, for a double click.
+    click: Option<(usize, u64, (i64, i64))>,
 }
 
 impl Desk {
@@ -426,7 +457,14 @@ impl Desk {
             notice: Vec::new(),
             look: Look::default(),
             drawn_hot: None,
+            now: 0,
+            click: None,
         }
+    }
+
+    /// The time in milliseconds, for double clicks; it only needs to grow.
+    pub fn set_time(&mut self, ms: u64) {
+        self.now = ms;
     }
 
     /// Draws with `look` from now on; a new desk draws with the 8x8 font. Everything the desk
@@ -774,6 +812,7 @@ impl Desk {
             queue: VecDeque::new(),
             dropped: 0,
             title: Vec::new(),
+            restore: None,
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
@@ -914,19 +953,22 @@ impl Desk {
     /// Resizes the content of `slot`, clamped to `MAX_SIDE` and to `MIN_W` by `MIN_H` (or the
     /// current side, if smaller, so a shrink never grows a small window); the content is kept
     /// from the top left. A size past the pixel bound, or one the heap has no room for, is
-    /// refused and nothing changes.
-    fn resize(&mut self, slot: usize, w: i64, h: i64) {
+    /// refused and nothing changes. Whether the content has the clamped size now.
+    fn resize(&mut self, slot: usize, w: i64, h: i64) -> bool {
         let Some(win) = self.wins[slot].as_ref() else {
-            return;
+            return false;
         };
         let (ow, oh) = (win.w, win.h);
         let w = w.clamp(MIN_W.min(ow) as i64, MAX_SIDE as i64) as usize;
         let h = h.clamp(MIN_H.min(oh) as i64, MAX_SIDE as i64) as usize;
-        if (w, h) == (ow, oh) || self.pixels - ow * oh + w * h > MAX_PIXELS {
-            return;
+        if (w, h) == (ow, oh) {
+            return true;
+        }
+        if self.pixels - ow * oh + w * h > MAX_PIXELS {
+            return false;
         }
         let Ok(mut px) = content(w, h) else {
-            return;
+            return false;
         };
         let (cw, ch) = (w.min(ow), h.min(oh));
         for r in 0..ch {
@@ -945,6 +987,29 @@ impl Desk {
                 h: h as u32,
             },
         );
+        true
+    }
+
+    /// Maximises `slot` to fill the area above the panel, keeping its geometry, or restores
+    /// that geometry when it is maximised (GUI5). A size the pixel bound or the heap refuses
+    /// changes nothing.
+    fn toggle_max(&mut self, slot: usize) {
+        let Some(win) = self.window(slot) else { return };
+        let (keep, (x, y, w, h)) = match win.restore {
+            Some(r) => (None, r),
+            None => {
+                let full = (self.w - 2 * BORDER, self.h - PANEL - TITLE - BORDER);
+                let was = (win.x, win.y, win.w as i64, win.h as i64);
+                (Some(was), (0, 0, full.0, full.1))
+            }
+        };
+        if self.resize(slot, w, h) {
+            self.move_to(slot, x, y);
+            if let Some(win) = self.wins[slot].as_mut() {
+                win.restore = keep;
+            }
+            self.damage_window(slot);
+        }
     }
 
     /// A key byte from the controller.
@@ -985,6 +1050,11 @@ impl Desk {
             Act::Close => {
                 if let Some(f) = self.focus {
                     self.send(f, Event::Close);
+                }
+            }
+            Act::Maximise => {
+                if let Some(f) = self.focus {
+                    self.toggle_max(f);
                 }
             }
             Act::Move(dx, dy) | Act::Grow(dx, dy) => {
@@ -1068,18 +1138,33 @@ impl Desk {
             self.engaged = true;
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
-                let (w, h) = (win.w, win.h);
+                let (w, h, wx, wy) = (win.w, win.h, win.x, win.y);
                 let close = win.on_close(self.ptr);
+                let max = win.on_max(self.ptr);
+                let (now, ptr) = (self.now, self.ptr);
+                let double = ly < 0
+                    && self.click.is_some_and(|(c, t, (cx, cy))| {
+                        c == s
+                            && now.saturating_sub(t) <= DOUBLE_MS
+                            && (cx - ptr.0).abs() <= DOUBLE_PX
+                            && (cy - ptr.1).abs() <= DOUBLE_PX
+                    });
+                if pressed & 1 != 0 {
+                    self.click = (ly < 0 && !close && !max && !double).then_some((s, now, ptr));
+                }
                 self.grab = if pressed & 1 == 0 {
                     None
                 } else if close {
                     self.send(s, Event::Close);
                     None
+                } else if max || double {
+                    self.toggle_max(s);
+                    None
                 } else if ly < 0 {
                     Some(Grab::Move {
                         slot: s,
-                        dx: self.ptr.0 - win.x,
-                        dy: self.ptr.1 - win.y,
+                        dx: self.ptr.0 - wx,
+                        dy: self.ptr.1 - wy,
                     })
                 } else if lx >= w as i64 || ly >= h as i64 {
                     Some(Grab::Resize {
@@ -1101,7 +1186,7 @@ impl Desk {
                 self.move_to(slot, self.ptr.0 - dx, self.ptr.1 - dy)
             }
             Some(Grab::Resize { slot, px, py, w, h }) => {
-                self.resize(slot, w as i64 + self.ptr.0 - px, h as i64 + self.ptr.1 - py)
+                self.resize(slot, w as i64 + self.ptr.0 - px, h as i64 + self.ptr.1 - py);
             }
             Some(Grab::Content(slot)) => self.pointer_event(slot),
             None => {
@@ -1186,7 +1271,8 @@ impl Desk {
             let mut buf = [0u8; 32];
             let at = (x + 12, y + (TITLE - LINE) / 2);
             let close = win.close_box();
-            let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP);
+            let max = win.max_box();
+            let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - max.map_or(0, |_| CLOSE);
             look.text(s, Face::Sans, at, k, win.shown(&mut buf), room, fg);
             // The close button: a cross, white on red under the pointer.
             if let Some((bx, by, bw, _)) = close {
@@ -1202,6 +1288,23 @@ impl Desk {
                 for i in 0..arm {
                     s.fill(bx + pad + i, by + pad + i, k + 1, k, fg);
                     s.fill(bx + bw - pad - k - 1 - i, by + pad + i, k + 1, k, fg);
+                }
+            }
+            // The maximise button: a square, or two overlapping ones while maximised.
+            if let Some((bx, by, bw, _)) = max {
+                let (bx, by, bw) = (bx * k, by * k, bw * k);
+                let square = |s: &mut Surface, x: i64, y: i64, d: i64| {
+                    s.fill(x, y, d, k, fg);
+                    s.fill(x, y + d - k, d, k, fg);
+                    s.fill(x, y, k, d, fg);
+                    s.fill(x + d - k, y, k, d, fg);
+                };
+                if win.maximised() {
+                    let (d, o) = (bw * 3 / 8, bw / 8);
+                    square(s, bx + bw / 4 + o, by + bw / 4, d);
+                    square(s, bx + bw / 4, by + bw / 4 + o, d);
+                } else {
+                    square(s, bx + bw / 4, by + bw / 4, bw / 2);
                 }
             }
             s.blit(
@@ -2190,9 +2293,9 @@ mod tests {
         assert_eq!(d.focus(), Some(a));
         assert_eq!(events(&mut d, a), [Event::Focus(true), Event::Close]);
         assert_eq!(d.window(a).unwrap().x, 200);
-        // Left of the button the title bar still moves the window.
+        // Left of the buttons the title bar still moves the window.
         let at = d.ptr;
-        d.pointer(x - 4 - at.0, y + 2 - at.1, 1);
+        d.pointer(x - CLOSE - 4 - at.0, y + 2 - at.1, 1);
         d.pointer(-10, 0, 0);
         assert_eq!(d.window(a).unwrap().x, 190);
         assert!(events(&mut d, a).is_empty());
@@ -2249,6 +2352,150 @@ mod tests {
             d.damage((0, 0, d.w, d.h));
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash(), "scale {scale}");
+        }
+    }
+
+    /// Super+Up, the maximise button and a double click on the title bar fill the area above
+    /// the panel and restore the geometry kept (GUI5); each change queues `Resize`.
+    #[test]
+    fn maximise_and_restore() {
+        let full = |d: &Desk| (d.w - 2 * BORDER, d.h - PANEL - TITLE - BORDER);
+        let geo = |d: &Desk, s: usize| {
+            let w = d.window(s).unwrap();
+            (w.x, w.y, w.w as i64, w.h as i64, w.maximised())
+        };
+        let mut d = desk();
+        let a = d.create(1, 200, 100).unwrap();
+        put(&mut d, a, 30, 40);
+        events(&mut d, a);
+        let (fw, fh) = full(&d);
+        assert_eq!((fw, fh), (634, 425));
+        // Super+Up, twice.
+        d.key(K_UP, SUPER);
+        assert_eq!(geo(&d, a), (0, 0, fw, fh, true));
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Resize {
+                w: fw as u32,
+                h: fh as u32
+            }]
+        );
+        d.key(K_UP, SUPER);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        assert_eq!(events(&mut d, a), [Event::Resize { w: 200, h: 100 }]);
+        // Super+Shift+Up is no global key: it reaches the window.
+        d.key(K_UP, SUPER | SHIFT);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        events(&mut d, a);
+        // The button, at the press; the press grabs nothing.
+        let (x, y, _, _) = d.window(a).unwrap().max_box().unwrap();
+        d.pointer(-1000, -1000, 0);
+        d.pointer(x + 2, y + 2, 1);
+        d.pointer(40, 40, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geo(&d, a), (0, 0, fw, fh, true));
+        let (x, y, _, _) = d.window(a).unwrap().max_box().unwrap();
+        assert_eq!(x, 640 - BORDER - 3 - 2 * CLOSE);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(x + 2, y + 2, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        // A double click on the title bar within DOUBLE_MS and DOUBLE_PX.
+        let click = |d: &mut Desk, ms: u64, dx: i64| {
+            d.set_time(ms);
+            d.pointer(dx, 0, 1);
+            d.pointer(0, 0, 0);
+        };
+        d.pointer(-1000, -1000, 0);
+        d.pointer(60, 50, 0);
+        click(&mut d, 1000, 0);
+        click(&mut d, 1000 + DOUBLE_MS, DOUBLE_PX);
+        assert_eq!(geo(&d, a), (0, 0, fw, fh, true));
+        d.pointer(-1000, -1000, 0);
+        d.pointer(60, 10, 0);
+        click(&mut d, 2000, 0);
+        click(&mut d, 2001, 0);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        // Too slow, too far, or in the content: no double click.
+        d.pointer(-1000, -1000, 0);
+        d.pointer(60, 50, 0);
+        click(&mut d, 5000, 0);
+        click(&mut d, 5001 + DOUBLE_MS, 0);
+        click(&mut d, 5002 + DOUBLE_MS, DOUBLE_PX + 1);
+        let at = d.ptr;
+        d.pointer(0, 80 - at.1, 0);
+        click(&mut d, 5003 + DOUBLE_MS, 0);
+        click(&mut d, 5004 + DOUBLE_MS, 0);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        // A maximised window that is moved and resized still restores what was kept.
+        d.key(K_UP, SUPER);
+        d.key(K_RIGHT, ALT);
+        d.key(K_LEFT, ALT | SHIFT);
+        assert_eq!(geo(&d, a), (STEP, 0, fw - STEP, fh, true));
+        d.key(K_UP, SUPER);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        // While the launcher has the focus, Super+Up does nothing.
+        d.key(u32::from(b' '), SUPER);
+        d.key(K_UP, SUPER);
+        assert_eq!(geo(&d, a), (30, 40, 200, 100, false));
+        d.key(0x1B, 0);
+        // A frame under four buttons wide has no maximise button.
+        let n = d.create(1, 60, 20).unwrap();
+        assert!(d.window(n).unwrap().close_box().is_some());
+        assert_eq!(d.window(n).unwrap().max_box(), None);
+        // A maximise past the pixel bound changes nothing.
+        let mut d = Desk::new(4000, 2200, 1);
+        let big = d.create(1, 2048, 2000).unwrap();
+        let s = d.create(2, 100, 100).unwrap();
+        let was = geo(&d, s);
+        events(&mut d, s);
+        d.key(K_UP, SUPER);
+        assert_eq!(geo(&d, s), was);
+        assert!(events(&mut d, s).is_empty());
+        d.close(big);
+        d.key(K_UP, SUPER);
+        assert!(geo(&d, s).4);
+    }
+
+    /// The maximise button, a square or two, drawn by damage as a full composition draws it,
+    /// at scales 1 and 2.
+    #[test]
+    fn maximise_composition() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
+            let a = d.create(1, 100, 50).unwrap();
+            let b = d.create(2, 100, 50).unwrap();
+            put(&mut d, a, 16, 16);
+            put(&mut d, b, 300, 200);
+            d.compose(&mut s).unwrap();
+            let (x, y, side, _) = d.window(b).unwrap().max_box().unwrap();
+            let k = scale as i64;
+            // The square's top left corner, a quarter of the button in.
+            let mark = |s: &Surface, x: i64, y: i64| {
+                s.get(
+                    (x * k + side * k / 4) as usize,
+                    (y * k + side * k / 4) as usize,
+                )
+            };
+            assert_eq!(mark(&s, x, y), ui::FG);
+            d.key(K_UP, SUPER);
+            d.compose(&mut s).unwrap();
+            let (x, y, _, _) = d.window(b).unwrap().max_box().unwrap();
+            // Maximised: the front square starts lower, so that corner is the bar's.
+            assert_eq!(mark(&s, x, y), BAR_ON);
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash());
+            d.key(K_UP, SUPER);
+            d.compose(&mut s).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash());
         }
     }
 

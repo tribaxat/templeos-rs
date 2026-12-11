@@ -1,8 +1,8 @@
 """AD12 desktop terminal, issue #51 (docs/AD12-Terminal.md): the terminal application runs the AD9
 shell, a pipeline of the AD10 text commands, a runaway command that it cancels while another
 application stays usable, a copy and paste through the clipboard, a forced restart of a shell that
-does not act on a cancel, line recall, typed input and a resize, in modern-profile boots of the debug
-KERNEL_NVME=qemu kernel.
+does not act on a cancel, line recall, typed input, a resize, and maximise and restore (GUI5), in
+modern-profile boots of the debug KERNEL_NVME=qemu kernel.
 
 Usage: py -I tools/scripts/test_ad12_terminal.py
 
@@ -18,15 +18,19 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
 3. The oracle is the serial log (STEPS, in order, each a whole line or, ending in "*", the start of
    one): the terminal's transcript (`term out|err <line>`) and events, Notes' lines, the focus moves,
    `spin` still spinning while Notes answers, the cancel, the copy and both pastes, the restart,
-   recall, typed input, the resize and both applications ending, the terminal by a click on its
-   title bar's close button (GUI3); no `draw failed`; the kernel's
+   recall, typed input, the resize, maximise by Super+Up and the title bar's button and restore by
+   a double click on the title bar and Super+Up, each logged with the window's geometry and the
+   terminal's columns and rows, whose lines reflow (fewer while maximised, the same count after each
+   restore), and both applications ending, the terminal by a click on its title bar's close button
+   (GUI3); no `draw failed`; the kernel's
    files, handles, channels, queued bytes and windows equal before and after, so the shell and every
    stage were reclaimed. Three screen dumps taken during the session must show the terminal's
    rendering (docs/AD12-Look.md): anti-aliased text, white and in its partial shades, and the red
    error line in the scrollback, then, after the resize, the field's focus outline at the new
-   bottom, then the close button red under the pointer. The final dump has the size and the hash
+   bottom, then, maximised, the field's outline at the bottom left and right of the screen above
+   the panel, then the close button red under the pointer. The final dump has the size and the hash
    the supervisor logged last. No "halted", "panic" or fault dump. The dumps are kept as
-   target/ad12term/<size>-session.ppm, <size>-resized.ppm and <size>-close.ppm.
+   target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-max.ppm and <size>-close.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -43,7 +47,7 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
-from test_display import TITLE, BORDER, fnv, placed, ppm  # noqa: E402
+from test_display import TITLE, BORDER, PANEL, fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12term')
@@ -71,6 +75,16 @@ def close_box(origin):
     """The resized terminal's close button (klib::win::Window::close_box): x, y and side."""
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
     return wx + RESIZED[0] + 2 * BORDER - BORDER - 3 - 18, wy + 3, 18
+
+
+def maxed(size, scale):
+    """A maximised window's content size: the screen above the panel less the frame (GUI5)."""
+    return size[0] // scale - 2 * BORDER, size[1] // scale - PANEL - TITLE - BORDER
+
+
+def grid(w, h):
+    """The terminal's columns and rows in a content of w by h (tools/apps/term.rs, klib::term)."""
+    return min(256, max(1, (w - 8 - 6) // 8)), max(1, (h - 36 - 6) // ROW)
 PIPELINE = 'cat notes.txt | grep error | sort | uniq'
 CHARS = {'|': 'shift-backslash', '$': 'shift-4', '?': 'shift-slash'}
 
@@ -105,7 +119,11 @@ def dump(path):
 WAIT = '\x01\x01'   # four seconds: an application starts, or a command gets going
 
 
-def inputs(session, resized, closing, origin):
+def click():
+    return mon('mouse_button 1') + mon('mouse_button 0')
+
+
+def inputs(session, resized, maxshot, closing, origin):
     """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
     text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
@@ -133,6 +151,11 @@ def inputs(session, resized, closing, origin):
         typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
         key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
         typed('args small\n'), '\x01', dump(resized),
+        typed('args ' + 'w' * 90 + '\n'), '\x01',                          # two lines that wrap
+        key('meta_l-up'), '\x01', dump(maxshot),                          # Super+Up: maximised
+        move(-4000, -4000), move(200, 10), click(), click(), '\x01',       # a double click restores
+        move(-4000, -4000), move(bx - side // 2, by + side // 2), click(), '\x01',  # the button
+        key('meta_l-up'), '\x01',                                          # Super+Up restores
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
         move(-4000, -4000), move(bx + side // 2, by + side // 2), '\x01',  # over the close button
         dump(closing), mon('mouse_button 1'), mon('mouse_button 0'), WAIT,  # a click: Term ends
@@ -160,7 +183,12 @@ STEPS = [
     'proc {t}: term out $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
     'proc {t}: term out b',
     'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out $ args small',
-    'proc {t}: term out [small]',
+    'proc {t}: term out [small]', 'proc {t}: term out $ args www*',
+    # Maximised, restored by the double click, maximised by the button, restored by Super+Up.
+    'win 1 at 0,0 size {mw}x{mh}', 'proc {t}: term size {mc}x{mr} lines *',
+    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term size {rc}x{rr} lines *',
+    'win 1 at 0,0 size {mw}x{mh}', 'proc {t}: term size {mc}x{mr} lines *',
+    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term size {rc}x{rr} lines *',
     'proc {n}: bye', 'win 2 closed', 'proc {t}: term bye', 'win 1 closed',
     'proc 1: counts after', 'win screen hash *',
 ]
@@ -216,10 +244,10 @@ def colours(shot, rect, scale):
     return {pixel(shot, x, y, scale) for y in range(y0, y0 + rh) for x in range(x0, x0 + rw)}
 
 
-def rendering(session, resized, closing, scale, origin):
-    """Failures of the three dumps taken during the session."""
+def rendering(session, resized, maxshot, closing, size, scale, origin):
+    """Failures of the four dumps taken during the session."""
     fails = []
-    for path in (session, resized, closing):
+    for path in (session, resized, maxshot, closing):
         if not os.path.exists(path):
             return [f'no screen dump {os.path.basename(path)}']
     s = ppm(session)
@@ -240,6 +268,13 @@ def rendering(session, resized, closing, scale, origin):
     x, y = origin[0] + 4, origin[1] + RESIZED[1] - 28 + 12   # the field's left outline, at the new bottom
     if pixel(r, x, y, scale) != FOCUS:
         fails.append(f'after the resize no field outline at {x},{y}: {pixel(r, x, y, scale).hex()}')
+    # Maximised: the field spans the screen at the bottom of the area above the panel.
+    m = ppm(maxshot)
+    mw, mh = maxed(size, scale)
+    for x in (BORDER + 4, BORDER + mw - 5):
+        y = TITLE + mh - 28 + 12
+        if pixel(m, x, y, scale) != FOCUS:
+            fails.append(f'maximised, no field outline at {x},{y}: {pixel(m, x, y, scale).hex()}')
     # The close button under the pointer is red (klib::win CLOSE_HOT).
     bx, by, _ = close_box(origin)
     c = pixel(ppm(closing), bx + 1, by + 1, scale)
@@ -248,9 +283,11 @@ def rendering(session, resized, closing, scale, origin):
     return fails
 
 
-def judge(log, shot, size, scale, session, resized, closing):
+def judge(log, shot, size, scale, session, resized, maxshot, closing):
     origin = content(size, scale)
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
+    mw, mh = maxed(size, scale)
+    (mc, mr), (rc, rr) = grid(mw, mh), grid(*RESIZED)
     """(failures, not_run)."""
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
@@ -265,7 +302,7 @@ def judge(log, shot, size, scale, session, resized, closing):
         pids[tag] = opened[1]
     pos = 0
     for step in STEPS:
-        s = step.format(**pids, wx=wx, wy=wy)
+        s = step.format(**pids, wx=wx, wy=wy, mw=mw, mh=mh, mc=mc, mr=mr, rc=rc, rr=rr)
         tail = '' if s.endswith('*') else r'\r?$'
         m = re.compile('^' + re.escape(s.rstrip('*')) + tail, re.M).search(log, pos)
         if not m:
@@ -279,6 +316,10 @@ def judge(log, shot, size, scale, session, resized, closing):
     restart = log.split(f'proc {pids["t"]}: term out $ spin <notes.txt', 1)[-1].split('term restart', 1)[0]
     if len(re.findall(rf'^proc {pids["t"]}: term out x\r?$', restart, re.M)) != 16:
         fails.append('the 16 lines typed during the second spin were not all echoed')
+    # The lines reflow: fewer while maximised, since the long ones fit; the same at each restore.
+    sizes = [int(n) for n in re.findall(rf'^proc {pids["t"]}: term size \d+x\d+ lines (\d+)\r?$', log, re.M)][-4:]
+    if len(sizes) < 4 or not (sizes[0] == sizes[2] < sizes[1] == sizes[3]):
+        fails.append(f'the line counts at maximise and restore {sizes} do not show a reflow')
     if 'draw failed' in log:
         fails.append('the window service refused a draw')
     before, after = counts(log, 'before'), counts(log, 'after')
@@ -289,7 +330,7 @@ def judge(log, shot, size, scale, session, resized, closing):
             fails.append(f'the log has {bad!r}')
     if any(line.startswith('fault 0x') for line in lines):
         fails.append('the kernel dumped a fault')
-    fails += rendering(session, resized, closing, scale, origin)
+    fails += rendering(session, resized, maxshot, closing, size, scale, origin)
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
     if not m:
         fails.append('no screen hash')
@@ -318,17 +359,17 @@ def main():
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                        '-device nvme,serial=tosterm0,drive=nv0')
         tag = f'{size[0]}x{size[1]}'
-        shot, session, resized, closing = (os.path.join(OUT, f'{tag}{s}.ppm')
-                                           for s in ('', '-session', '-resized', '-close'))
-        for p in (shot, session, resized, closing):
+        shot, session, resized, maxshot, closing = (os.path.join(OUT, f'{tag}{s}.ppm')
+                                                    for s in ('', '-session', '-resized', '-max', '-close'))
+        for p in (shot, session, resized, maxshot, closing):
             if os.path.exists(p):
                 os.remove(p)
-        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized, closing, content(size, scale)),
+        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized, maxshot, closing, content(size, scale)),
                              ready=('ad12term', 1),
                              image=img, boot_profile=b'modern\n', boot_display=display)
         with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
             f.write(log)
-        fails, not_run = judge(log, shot, size, scale, session, resized, closing)
+        fails, not_run = judge(log, shot, size, scale, session, resized, maxshot, closing)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

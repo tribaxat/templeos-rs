@@ -99,6 +99,49 @@ impl Term {
             .min(self.lines.len().saturating_sub(self.rows()));
     }
 
+    /// Gives the view `w` by `h` pixels (GUI5). The columns follow the width, and when they
+    /// change every line is wrapped again at the new count: a line and the ones continuing it
+    /// make one text, which takes the stream mark of any part. The numbers of the lines
+    /// therefore change, so the selection is cleared and the view goes to the bottom; past
+    /// `LINES` the oldest lines go.
+    pub fn set_size(&mut self, w: i64, h: i64) {
+        self.w = w.clamp(0, LIMIT);
+        let cols = (((self.w - 2 * PAD) / 8).max(1) as usize).min(COLS_MAX);
+        if cols != self.cols {
+            self.cols = cols;
+            let mut texts: Vec<Line> = Vec::new();
+            for l in core::mem::take(&mut self.lines) {
+                match texts.last_mut() {
+                    Some(t) if l.cont => {
+                        t.text.extend_from_slice(&l.text);
+                        t.err |= l.err;
+                    }
+                    _ => texts.push(Line { cont: false, ..l }),
+                }
+            }
+            for t in texts {
+                let mut parts = t.text.chunks(cols).peekable();
+                if parts.peek().is_none() {
+                    self.lines.push_back(t);
+                    continue;
+                }
+                for (i, p) in parts.enumerate() {
+                    self.lines.push_back(Line {
+                        text: p.to_vec(),
+                        err: t.err,
+                        cont: i > 0,
+                    });
+                }
+            }
+            let over = self.lines.len().saturating_sub(LINES);
+            self.lines.drain(..over);
+            self.first += over as u64;
+            self.sel = None;
+            self.scroll = 0;
+        }
+        self.set_height(h);
+    }
+
     /// The number one past the last line that a newline has ended.
     pub fn done(&self) -> u64 {
         self.first + self.lines.len() as u64 - u64::from(self.open)
@@ -618,6 +661,56 @@ mod tests {
         assert_eq!(t.rows(), 1);
         let mut px = vec![0u32; 86 * 54];
         t.draw(&mut Canvas::new(&mut px, 86).unwrap(), true);
+    }
+
+    #[test]
+    fn set_size_reflows() {
+        let mut t = small();
+        t.push(b"abcdefghijkl\n", false);
+        t.push(b"0123456789", true);
+        t.push(b"xyz\n\n", false);
+        t.push(b"open", false);
+        t.select((0, 0), (1, 1));
+        t.scroll(2, true);
+        // 10 columns: abcdefghij, kl, 0123456789, xyz, (empty), open.
+        assert_eq!(t.lines.len(), 6);
+        // Wider, 20 columns: each text on one line, the stream mark kept.
+        t.set_size(8 * 20 + 6, 54);
+        assert_eq!(t.cols(), 20);
+        assert_eq!(
+            texts(&t),
+            vec![
+                b"abcdefghijkl".to_vec(),
+                b"0123456789xyz".to_vec(),
+                vec![],
+                b"open".to_vec()
+            ]
+        );
+        assert!(t.lines.iter().all(|l| !l.cont));
+        assert_eq!((t.line(1).unwrap().1, t.line(0).unwrap().1), (true, false));
+        assert!(t.sel.is_none() && t.scroll == 0);
+        assert_eq!(t.done(), 3);
+        // The open line takes more bytes; narrower, 4 columns, wraps again.
+        t.push(b"!\n", false);
+        t.set_size(8 * 4 + 6, 54);
+        assert_eq!(t.lines.len(), 3 + 4 + 1 + 2);
+        assert_eq!(t.line(5).unwrap(), (&b"89xy"[..], true));
+        assert!(t.lines[1].cont && !t.lines[3].cont && t.lines[4].cont);
+        assert_eq!(t.selected(), Vec::<u8>::new());
+        // The same width changes the rows only.
+        t.set_size(8 * 4 + 6, 7 * 16 + 6);
+        assert_eq!((t.cols(), t.rows(), t.lines.len()), (4, 7, 10));
+        // Past LINES the oldest lines go.
+        let mut t = Term::new(0, 0, 8 * 20 + 6, 54);
+        for _ in 0..LINES {
+            t.push(b"abcdefghijklmnopqrst\n", false);
+        }
+        t.set_size(8 * 10 + 6, 54);
+        assert_eq!((t.lines.len(), t.first()), (LINES, LINES as u64));
+        assert!(!t.lines[0].cont && t.lines[1].cont);
+        // Wider again: each two lines make one.
+        t.set_size(8 * 20 + 6, 54);
+        assert_eq!(t.lines.len(), LINES / 2);
     }
 
     #[test]

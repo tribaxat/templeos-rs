@@ -167,6 +167,9 @@ impl Service {
 pub fn tick() {
     let Some(s) = svc() else { return };
     s.ticks += 1;
+    // shortcut: ticks taken in ring 3 only, so a double click's 500 ms stretch during long
+    // system calls; use a wall clock if one reaches this service.
+    s.desk.set_time(s.ticks);
     for _ in 0..BYTES_PER_TICK {
         match kbd::modern_poll() {
             Some((true, b)) => s.mouse(b),
