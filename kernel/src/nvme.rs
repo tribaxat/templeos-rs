@@ -326,6 +326,8 @@ pub fn update_io<T>(
     klib::update::layout_ok(&g, last)?;
     let slot = slot.and_then(|s| SLOTS.get(usize::from(s))).copied();
     let mut io = |r: Io| match r {
+        // A partial block would be read short, leaving the tail of `b` as it was.
+        Io::Read(_, b) if !b.len().is_multiple_of(512) => Err(()),
         Io::Read(l, b) => d
             .rw(false, l, b.len() / 512, b.as_mut_ptr())
             .map_err(|_| ()),

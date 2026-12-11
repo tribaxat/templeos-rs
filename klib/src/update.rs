@@ -595,6 +595,23 @@ impl Stage {
     }
 }
 
+/// Whether `BEGIN` may stage the other slot: the record names no trial and names the running
+/// slot `s` active, confirmed and vouched for at `stamp`, the stamp it booted with.
+pub fn may_stage(w: &Record, s: u8, stamp: u64) -> bool {
+    w.trial == NONE
+        && w.active == s
+        && w.confirmed & (1 << s) != 0
+        && w.stamps.get(usize::from(s)) == Some(&stamp)
+}
+
+/// Whether the `len` bytes at `at` miss every non-empty span `(start, len)` of `own`: the
+/// kernel's check that a handed-over image does not overlap its own memory (#340).
+pub fn clear_of(own: &[(u64, u64)], at: u64, len: u64) -> bool {
+    let end = at.saturating_add(len);
+    !own.iter()
+        .any(|&(s, n)| n > 0 && s < end && at < s.saturating_add(n))
+}
+
 /// The record that makes slot `s` the trial with two tries ("The two calls", `ACTIVATE`):
 /// vouched for at `stamp`, the stamp just verified, and not confirmed.
 pub fn activate(w: &Record, s: u8, stamp: u64) -> Record {
@@ -2135,5 +2152,53 @@ mod tests {
         assert!(!within(s, BLK - 1, s, STATE_BLKS));
         assert!(!within(s, BLK + 1, s, STATE_BLKS));
         assert!(!within(u64::MAX, BLK, s, STATE_BLKS));
+        // The exact end: the last block is inside, the one after it is not.
+        assert!(within(s + STATE_BLKS - 1, BLK, s, STATE_BLKS));
+        assert!(!within(s + STATE_BLKS, BLK, s, STATE_BLKS));
+        // An empty write passes where its block is in the range or at its end, nowhere else;
+        // no caller issues one (`Stage::body` skips an empty part).
+        assert!(within(s, 0, s, STATE_BLKS));
+        assert!(within(s + STATE_BLKS, 0, s, STATE_BLKS));
+        assert!(!within(s - 1, 0, s, STATE_BLKS));
+        assert!(!within(s + STATE_BLKS + 1, 0, s, STATE_BLKS));
+    }
+
+    #[test]
+    fn may_stage() {
+        let w = Record::installed(7);
+        assert!(super::may_stage(&w, 0, 7));
+        assert!(!super::may_stage(&w, 0, 8), "another stamp");
+        assert!(!super::may_stage(&w, 1, 7), "not the active slot");
+        assert!(
+            !super::may_stage(&Record { trial: 1, ..w }, 0, 7),
+            "a trial"
+        );
+        // The confirmed bit clear: `decode` refuses such a record, `may_stage` too.
+        let unconfirmed = Record { confirmed: 0, ..w };
+        assert_eq!(Record::decode(&unconfirmed.encode()), None);
+        assert!(!super::may_stage(&unconfirmed, 0, 7));
+        assert!(!super::may_stage(&Record { confirmed: 2, ..w }, 0, 7));
+        assert!(!super::may_stage(&w, 2, 7), "no slot C");
+    }
+
+    #[test]
+    fn clear_of() {
+        let own = [(0x1000, 0x1000), (0, 0), (0x8000, 0x10)];
+        assert!(super::clear_of(&own, 0x2000, 0x6000), "between the spans");
+        assert!(super::clear_of(&own, 0, 0x1000), "an empty span is skipped");
+        assert!(super::clear_of(&own, 0x8010, 0x1000), "just after a span");
+        assert!(!super::clear_of(&own, 0x1fff, 1), "the last byte of a span");
+        assert!(
+            !super::clear_of(&own, 0, 0x1001),
+            "the first byte of a span"
+        );
+        assert!(
+            !super::clear_of(&own, 0x7000, 0x2000),
+            "a span inside the image"
+        );
+        assert!(
+            !super::clear_of(&own, 0x1800, 0x10),
+            "the image inside a span"
+        );
     }
 }

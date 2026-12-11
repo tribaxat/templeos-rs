@@ -92,13 +92,15 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     }
 }
 
-/// Gives back pages that `pages` returned, `b` being their first bytes.
-fn free(b: &[u8]) {
-    if let Some(p) = NonNull::new(b.as_ptr().cast_mut()) {
-        // SAFETY: `b` starts the `b.len().div_ceil(PAGE)` pages `pages` allocated for it, and
-        // nothing refers to them any more: no kernel runs and the hand-over table is removed.
-        let _ = unsafe { boot::free_pages(p, b.len().div_ceil(PAGE)) };
-    }
+/// Gives back pages that `pages` returned, `b` being their first bytes; whether the firmware
+/// took them.
+fn free(b: &[u8]) -> bool {
+    let Some(p) = NonNull::new(b.as_ptr().cast_mut()) else {
+        return false;
+    };
+    // SAFETY: `b` starts the `b.len().div_ceil(PAGE)` pages `pages` allocated for it, and
+    // nothing refers to them any more: no kernel runs and the hand-over table is removed.
+    unsafe { boot::free_pages(p, b.len().div_ceil(PAGE)) }.is_ok()
 }
 
 /// `n` pages of `LOADER_DATA`, zeroed.
@@ -416,13 +418,17 @@ static HANDOVER: uefi::Guid = uefi::Guid::from_bytes(update::HANDOVER_GUID);
 /// (docs/AD19-Update.md "Hand-over to the kernel"), and starts the kernel. `forced` replaces
 /// `\PROFILE.TXT` with `compatibility` (the menu's `c`). Returns only on failure, having given
 /// back the table and the pages, so the menu can try again (#340). The firmware unloads a
-/// kernel that returns, as it does every application.
+/// kernel that ran and returned, as it does every application; a kernel the firmware refused
+/// to start (a security violation, an unsupported image) is unloaded here.
 fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header, forced: bool) -> &'static str {
     let mut held: [&[u8]; 3] = [&[]; 3];
     let why = launch(d, own, b, h, forced, &mut held);
     // SAFETY: a null table removes the selector's entry, if there is one.
     let _ = unsafe { boot::install_configuration_table(&HANDOVER, null_mut()) };
-    held.iter().for_each(|b| free(b));
+    // An empty slot was never filled; its dangling pointer is not a page to give back.
+    let taken = held.iter().filter(|b| !b.is_empty());
+    let freed = taken.clone().filter(|b| free(b)).count();
+    log!("gave back {freed} of {} page allocations", taken.count());
     why
 }
 
@@ -519,7 +525,12 @@ fn launch(
     );
     match boot::start_image(child) {
         Ok(()) => "the kernel returned",
-        Err(_) => "the kernel did not start",
+        Err(_) => {
+            // A kernel that never ran is still loaded. One that ran and returned an error is
+            // gone already: its handle is then invalid and the firmware refuses the unload.
+            let _ = boot::unload_image(child);
+            "the kernel did not start"
+        }
     }
 }
 

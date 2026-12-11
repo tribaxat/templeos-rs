@@ -462,7 +462,9 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             return Err("the handed-over image lies outside one LOADER_DATA descriptor");
         }
         // The kernel's own LOADER_DATA can share a descriptor with the selector's image pages,
-        // so a forged address could still name it (#340).
+        // so a forged address could still name it (#340). The spans are the bytes in use, not
+        // whole pages: an image over a page's unused tail, or over an empty `Test.HC`'s page,
+        // takes nothing the kernel reads.
         let span = |s: &[u8]| (s.as_ptr() as u64, s.len() as u64);
         let back = display.as_ref().map_or(&[][..], |d| {
             // SAFETY: plain reinterpretation of the back buffer's `u32`s as its bytes.
@@ -484,11 +486,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             span(font(1)),
             span(map.buffer()),
         ];
-        let end = h.image + h.image_len; // `in_loader_data` checked the sum.
-        if own
-            .iter()
-            .any(|&(at, n)| n > 0 && at < end && h.image < at + n)
-        {
+        if !klib::update::clear_of(&own, h.image, h.image_len) {
             return Err("the handed-over image overlaps the kernel's own memory");
         }
         // SAFETY: the range lies inside one LOADER_DATA descriptor, pages the selector
