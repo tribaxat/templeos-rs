@@ -471,6 +471,14 @@ fn main() -> u32 {
         match ev[0] {
             EV_KEY => app.key(ev[1], ev[2]),
             EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
+            EV_WHEEL => {
+                let (x, y, dz) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3] as i32);
+                if app.list.r.contains(x, y) {
+                    app.list.wheel(dz);
+                } else if app.area.r.contains(x, y) {
+                    app.area.wheel(dz);
+                }
+            }
             EV_FOCUS => app.active = ev[1] == 1,
             EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
             // As Esc: unsaved text is kept until the request comes again.

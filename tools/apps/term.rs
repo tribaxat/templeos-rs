@@ -427,6 +427,10 @@ fn main() -> u32 {
                             app.term.pointer(x, y, ev[3]);
                             app.field.pointer(x, y, ev[3]);
                         }
+                        EV_WHEEL => {
+                            app.term.wheel(ev[3] as i32);
+                            app.note(format!("wheel {}", ev[3] as i32).as_bytes());
+                        }
                         EV_FOCUS => app.active = ev[1] == 1,
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
                         EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q

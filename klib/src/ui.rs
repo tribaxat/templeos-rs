@@ -45,6 +45,15 @@ const RADIUS: i64 = 4;
 pub const RADII: [i64; 3] = [RADIUS, RADIUS - 1, RADIUS - 2];
 /// Inner margin of a widget: the outline and a pixel.
 pub const PAD: i64 = 3;
+/// Rows one step of the mouse wheel scrolls (GUI9).
+pub const WHEEL_ROWS: usize = 3;
+
+/// The first row shown after `dz` wheel steps (positive toward the user, so later rows come
+/// into view) from `top`, cut to `0..=most`.
+pub fn wheel_top(top: usize, dz: i32, most: usize) -> usize {
+    top.saturating_add_signed(dz as isize * WHEEL_ROWS as isize)
+        .min(most)
+}
 
 /// The largest magnitude of a rectangle's position or size, so the arithmetic of the widgets
 /// cannot overflow whatever rectangle an owner passes.
@@ -279,6 +288,12 @@ impl List {
             _ => {}
         }
         None
+    }
+
+    /// Wheel steps scroll the rows within the list; the selection stays.
+    pub fn wheel(&mut self, dz: i32) {
+        let most = self.items.len().saturating_sub(self.rows());
+        self.top = wheel_top(self.top, dz, most);
     }
 
     /// A press at `(x, y)` selects the row under it and returns it.
@@ -739,6 +754,21 @@ mod tests {
         l.set_items(Vec::new());
         assert_eq!((l.selected(), l.key(u32::from(b'\n'))), (None, None));
         assert_eq!(l.click(10, 4), None);
+        // The wheel scrolls the rows within the list and keeps the selection (GUI9).
+        let items: Vec<Vec<u8>> = (0..10u8).map(|i| vec![b'a' + i]).collect();
+        l.set_items(items);
+        l.wheel(1);
+        assert_eq!((l.selected(), l.top), (Some(0), 3));
+        assert_eq!(l.click(10, 4), Some(3));
+        l.wheel(5);
+        assert_eq!(l.top, 7);
+        l.wheel(-1);
+        assert_eq!(l.top, 4);
+        l.wheel(-9);
+        assert_eq!(l.top, 0);
+        l.set_items(Vec::new());
+        l.wheel(1);
+        assert_eq!(l.top, 0);
         let mut px = vec![0u32; 60 * 54];
         let mut c = Canvas::new(&mut px, 60).unwrap();
         l.draw(&mut c, true);

@@ -176,11 +176,18 @@ pub enum Event {
     /// The user asked to close the window (its close button, Super+W, Alt+F4); the owner
     /// decides what to do, so it may ask about unsaved work first (GUI3).
     Close,
+    /// Steps of the mouse wheel over the window, at the pointer in content coordinates
+    /// (negative over the frame); `dz` is positive toward the user (GUI9).
+    Wheel {
+        x: i32,
+        y: i32,
+        dz: i32,
+    },
 }
 
 impl Event {
     /// The record the kernel copies out: four little-endian `u32`, the kind (1 key, 2 pointer,
-    /// 3 focus, 4 resize, 5 close) and its fields in the order above.
+    /// 3 focus, 4 resize, 5 close, 6 wheel) and its fields in the order above.
     pub fn record(self) -> [u8; EVENT_SIZE] {
         let f = match self {
             Event::Key { code, mods } => [1, code, mods, 0],
@@ -188,6 +195,7 @@ impl Event {
             Event::Focus(on) => [3, on as u32, 0, 0],
             Event::Resize { w, h } => [4, w, h, 0],
             Event::Close => [5, 0, 0, 0],
+            Event::Wheel { x, y, dz } => [6, x as u32, y as u32, dz as u32],
         };
         let mut r = [0; EVENT_SIZE];
         for (d, v) in r.as_chunks_mut::<4>().0.iter_mut().zip(f) {
@@ -295,10 +303,10 @@ impl Window {
     }
 
     /// Queues `e`. A pointer event replaces a queued last one with the same buttons, so motion
-    /// costs one slot; a resize replaces any queued resize, so the last size is the one read,
-    /// and a close request any queued one. A focus, resize or close event is never lost: in a
-    /// full queue the oldest key or pointer event makes room for it. Every event dropped is
-    /// counted.
+    /// costs one slot, and a wheel event adds its steps to a queued last one; a resize replaces
+    /// any queued resize, so the last size is the one read, and a close request any queued one.
+    /// A focus, resize or close event is never lost: in a full queue the oldest key, pointer or
+    /// wheel event makes room for it. Every event dropped is counted.
     fn push(&mut self, e: Event) {
         if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
             (e, self.queue.back_mut())
@@ -307,7 +315,24 @@ impl Window {
             *last = e;
             return;
         }
-        let input = |q: &Event| matches!(q, Event::Key { .. } | Event::Pointer { .. });
+        if let (
+            Event::Wheel { x, y, dz },
+            Some(Event::Wheel {
+                x: lx,
+                y: ly,
+                dz: ld,
+            }),
+        ) = (e, self.queue.back_mut())
+        {
+            (*lx, *ly, *ld) = (x, y, ld.saturating_add(dz));
+            return;
+        }
+        let input = |q: &Event| {
+            matches!(
+                q,
+                Event::Key { .. } | Event::Pointer { .. } | Event::Wheel { .. }
+            )
+        };
         if matches!(e, Event::Resize { .. } | Event::Close) {
             let kind = core::mem::discriminant(&e);
             self.queue.retain(|q| core::mem::discriminant(q) != kind);
@@ -1296,6 +1321,35 @@ impl Desk {
         }
     }
 
+    /// `dz` steps of the mouse wheel (positive toward the user): an open launcher under the
+    /// pointer scrolls its list, else the window under it gets a wheel event; focus and
+    /// stacking stay (GUI9).
+    pub fn wheel(&mut self, dz: i32) {
+        if dz == 0 {
+            return;
+        }
+        let (px, py) = self.ptr;
+        if self.chrome == Some(Chrome::Launcher)
+            && let Some((x, y, w, h)) = self.popup()
+            && Rect::new(x, y, w, h).contains(px, py)
+        {
+            self.launcher.wheel(dz);
+            return self.damage_shell();
+        }
+        let Some(s) = self.hit() else { return };
+        let Some(win) = self.window(s) else { return };
+        let (x, y) = win.local(self.ptr);
+        let clamp = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        self.send(
+            s,
+            Event::Wheel {
+                x: clamp(x),
+                y: clamp(y),
+                dz,
+            },
+        );
+    }
+
     /// Composes the damaged area onto `s`, a surface of the screen's size: the background, the
     /// windows from the bottom up with their frames and contents, then the pointer. Returns the
     /// area changed, `None` when nothing was damaged.
@@ -1937,6 +1991,78 @@ mod tests {
         assert_eq!(d.focus(), Some(a));
         assert_eq!((d.window(a).unwrap().x, d.window(a).unwrap().y), (16, 16));
         assert_eq!(events(&mut d, a)[0], Event::Focus(true));
+    }
+
+    /// The wheel goes to the window under the pointer whatever has the focus, adds up in the
+    /// queue, reaches nobody over the panel or the background, and scrolls an open launcher
+    /// under the pointer (GUI9).
+    #[test]
+    fn wheel_routing() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        let b = d.create(2, 100, 50).unwrap();
+        put(&mut d, a, 16, 16);
+        put(&mut d, b, 200, 200);
+        events(&mut d, a);
+        events(&mut d, b);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(30, 50, 0); // a's content at 11,10; b has the focus
+        events(&mut d, a);
+        d.wheel(1);
+        d.wheel(2);
+        d.wheel(0);
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Wheel {
+                x: 11,
+                y: 10,
+                dz: 3
+            }]
+        );
+        assert!(events(&mut d, b).is_empty());
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(
+            Event::Wheel {
+                x: -1,
+                y: 2,
+                dz: -1
+            }
+            .record(),
+            [
+                6, 0, 0, 0, 255, 255, 255, 255, 2, 0, 0, 0, 255, 255, 255, 255
+            ]
+        );
+        // Over the title bar the window still gets it, at a negative y.
+        d.pointer(0, -15, 0);
+        events(&mut d, a);
+        d.wheel(-1);
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Wheel {
+                x: 11,
+                y: -5,
+                dz: -1
+            }]
+        );
+        // The background and the panel take none.
+        d.pointer(400, 0, 0);
+        d.wheel(1);
+        d.pointer(0, 1000, 0);
+        d.wheel(1);
+        assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
+        // Twelve applications in a launcher of eight rows: the wheel over it scrolls the list.
+        let apps: Vec<Vec<u8>> = (0..12u8).map(|i| vec![b'A' + i]).collect();
+        d.set_apps(apps);
+        d.key(u32::from(b' '), ALT);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(10, 400, 0);
+        d.wheel(1);
+        assert_eq!(d.launcher.click(10, HEADER + 4), Some(3));
+        d.pointer(20, -350, 0); // outside the launcher, over a's content: a gets it
+        events(&mut d, a);
+        d.wheel(1);
+        assert_eq!(d.launcher.click(10, HEADER + 4), Some(3));
+        assert_eq!(events(&mut d, a).len(), 1);
     }
 
     #[test]

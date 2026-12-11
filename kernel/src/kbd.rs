@@ -13,7 +13,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use klib::hc::*;
 use klib::hid::Keyboard;
-use klib::kbd::{INPUT_RING, InputRing, kbd_build_sc, scan_code2char};
+use klib::kbd::{INPUT_RING, InputRing, Src, kbd_build_sc, scan_code2char};
 use klib::que::{bt, fifo_i64, fifo_u8, lbtr, lbts, que_ins, que_rem};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::instructions::port::Port;
@@ -106,12 +106,18 @@ pub(crate) fn cmd_flush() {
 
 /// The modern profile's set-up (AD11, docs/AD11-Windows.md): the keyboard and the mouse
 /// enabled with their interrupts on, which `modern_irq` takes into a ring (GUI12, I107); translation to
-/// scan code set 1 on, the mouse reporting 3-byte packets.
-/// False without a controller or when a step is not acknowledged.
-pub fn modern_init(ps2: bool) -> bool {
+/// scan code set 1 on, the mouse reporting 4-byte IntelliMouse packets with the wheel when it
+/// takes the sample rates 200, 100 and 80 and then gives id 3, else 3-byte packets (GUI9).
+/// `None` without a controller or when a step is not acknowledged, else whether the wheel is on.
+pub fn modern_init(ps2: bool) -> Option<bool> {
     PS2.store(ps2, Ordering::Relaxed);
     let acked = || cmd_read() == Ok(0xFA);
-    let set_up = || -> Result<bool, ()> {
+    let mouse = |b: u8| -> Result<bool, ()> {
+        cmd_send(KBD_CTRL, 0xD4)?;
+        cmd_send(KBD_PORT, b)?;
+        Ok(acked())
+    };
+    let set_up = || -> Result<(bool, bool), ()> {
         cmd_send(KBD_CTRL, 0xAD)?; // both ports off while the controller is set up
         cmd_send(KBD_CTRL, 0xA7)?;
         cmd_flush();
@@ -126,18 +132,24 @@ pub fn modern_init(ps2: bool) -> bool {
         let mut ok = acked();
         cmd_send(KBD_PORT, 0x02)?;
         ok &= acked();
-        for b in [0xF6, 0xF4] {
-            // the mouse's defaults, then its reports
-            cmd_send(KBD_CTRL, 0xD4)?;
-            cmd_send(KBD_PORT, b)?;
-            ok &= acked();
+        ok &= mouse(0xF6)?; // the mouse's defaults
+        // The IntelliMouse knock: set sample rates 200, 100, 80, then ask the id.
+        let mut knock = true;
+        for rate in [200, 100, 80] {
+            knock &= mouse(0xF3)? & mouse(rate)?; // both sent, so the mouse stays in step
         }
-        Ok(ok)
+        let wheel = knock && mouse(0xF2)? && cmd_read() == Ok(3);
+        ok &= mouse(0xF4)?; // its reports
+        Ok((ok, wheel))
     };
     // A controller that failed its set-up is left alone: nothing polls it.
-    let ok = ps2 && set_up() == Ok(true);
-    PS2.store(ok, Ordering::Relaxed);
-    ok
+    let r = if ps2 { set_up() } else { Err(()) };
+    let wheel = match r {
+        Ok((true, wheel)) => Some(wheel),
+        _ => None,
+    };
+    PS2.store(wheel.is_some(), Ordering::Relaxed);
+    wheel
 }
 
 /// The modern profile's bytes not yet handed on (GUI12).
@@ -166,8 +178,8 @@ pub fn modern_irq() {
     }
 }
 
-/// The oldest byte the interrupt took in the modern profile, and whether it came from the mouse.
-pub fn modern_take() -> Option<(bool, u8)> {
+/// The oldest byte the interrupt took in the modern profile, and where it came from.
+pub fn modern_take() -> Option<(Src, u8)> {
     input(InputRing::pop)
 }
 

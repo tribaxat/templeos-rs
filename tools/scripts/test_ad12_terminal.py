@@ -135,7 +135,7 @@ def task1(size, scale):
     return TASK_X + 80, size[1] // scale - PANEL // 2
 
 
-def inputs(session, resized, maxshot, mins, closing, origin, size, scale):
+def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scale):
     """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
     text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
@@ -164,6 +164,8 @@ def inputs(session, resized, maxshot, mins, closing, origin, size, scale):
         typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
         key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
         typed('args small\n'), '\x01', dump(resized),
+        mon('mouse_move 0 0 1'), '\x01', dump(wheeled),                  # a wheel step up (GUI9)
+        mon('mouse_move 0 0 -1'), '\x01',                                # and back down
         typed('args ' + 'w' * 90 + '\n'), '\x01',                          # two lines that wrap
         key('meta_l-up'), '\x01', dump(maxshot),                          # Super+Up: maximised
         move(-4000, -4000), move(200, 10), click(), click(), '\x01',       # a double click restores
@@ -202,7 +204,8 @@ STEPS = [
     'proc {t}: term out $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
     'proc {t}: term out b',
     'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out $ args small',
-    'proc {t}: term out [small]', 'proc {t}: term out $ args www*',
+    'proc {t}: term out [small]', 'proc {t}: term wheel -1', 'proc {t}: term wheel 1',
+    'proc {t}: term out $ args www*',
     # Maximised, restored by the double click, maximised by the button, restored by Super+Up.
     'win 1 at 0,0 size {mw}x{mh}', 'proc {t}: term size {mc}x{mr} lines *',
     'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term size {rc}x{rr} lines *',
@@ -290,10 +293,10 @@ def minimised(mins, size, scale, origin):
     return fails
 
 
-def rendering(session, resized, maxshot, mins, closing, size, scale, origin):
+def rendering(session, resized, wheeled, maxshot, mins, closing, size, scale, origin):
     """Failures of the dumps taken during the session."""
     fails = []
-    for path in (session, resized, maxshot, *mins, closing):
+    for path in (session, resized, wheeled, maxshot, *mins, closing):
         if not os.path.exists(path):
             return [f'no screen dump {os.path.basename(path)}']
     s = ppm(session)
@@ -314,6 +317,12 @@ def rendering(session, resized, maxshot, mins, closing, size, scale, origin):
     x, y = origin[0] + 4, origin[1] + RESIZED[1] - 28 + 12   # the field's left outline, at the new bottom
     if pixel(r, x, y, scale) != FOCUS:
         fails.append(f'after the resize no field outline at {x},{y}: {pixel(r, x, y, scale).hex()}')
+    # A wheel step up shows older lines: the scrollback's pixels change (GUI9).
+    wd = ppm(wheeled)
+    back = (origin[0] + 4, origin[1] + 4, RESIZED[0] - 8, RESIZED[1] - 36)
+    if all(pixel(r, x, y, scale) == pixel(wd, x, y, scale)
+           for y in range(back[1], back[1] + back[3]) for x in range(back[0], back[0] + back[2])):
+        fails.append('a wheel step up did not scroll the scrollback')
     # Maximised: the field spans the screen at the bottom of the area above the panel.
     m = ppm(maxshot)
     mw, mh = maxed(size, scale)
@@ -330,7 +339,7 @@ def rendering(session, resized, maxshot, mins, closing, size, scale, origin):
     return fails
 
 
-def judge(log, shot, size, scale, session, resized, maxshot, mins, closing):
+def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, closing):
     origin = content(size, scale)
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
     mw, mh = maxed(size, scale)
@@ -377,7 +386,7 @@ def judge(log, shot, size, scale, session, resized, maxshot, mins, closing):
             fails.append(f'the log has {bad!r}')
     if any(line.startswith('fault 0x') for line in lines):
         fails.append('the kernel dumped a fault')
-    fails += rendering(session, resized, maxshot, mins, closing, size, scale, origin)
+    fails += rendering(session, resized, wheeled, maxshot, mins, closing, size, scale, origin)
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
     if not m:
         fails.append('no screen hash')
@@ -406,19 +415,19 @@ def main():
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                        '-device nvme,serial=tosterm0,drive=nv0')
         tag = f'{size[0]}x{size[1]}'
-        shot, session, resized, maxshot, closing, *mins = (
+        shot, session, resized, wheeled, maxshot, closing, *mins = (
             os.path.join(OUT, f'{tag}{s}.ppm')
-            for s in ('', '-session', '-resized', '-max', '-close', '-shown', '-hidden', '-back'))
-        for p in (shot, session, resized, maxshot, closing, *mins):
+            for s in ('', '-session', '-resized', '-wheel', '-max', '-close', '-shown', '-hidden', '-back'))
+        for p in (shot, session, resized, wheeled, maxshot, closing, *mins):
             if os.path.exists(p):
                 os.remove(p)
-        keys = inputs(session, resized, maxshot, mins, closing, content(size, scale), size, scale)
+        keys = inputs(session, resized, wheeled, maxshot, mins, closing, content(size, scale), size, scale)
         log = run_kernel.run(timeout=200, shot=shot, keys=keys,
                              ready=('ad12term', 1),
                              image=img, boot_profile=b'modern\n', boot_display=display)
         with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
             f.write(log)
-        fails, not_run = judge(log, shot, size, scale, session, resized, maxshot, mins, closing)
+        fails, not_run = judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, closing)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

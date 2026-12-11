@@ -4,7 +4,7 @@
 //! evicted, the copy text of the selection, and a bounded recall of submitted command lines.
 //! Like `ui`, it calls nothing: `tools/apps/term.rs` includes it with `#[path]` beside
 //! `ui.rs` and `font.rs`, feeds it the shell's output and draws it into its window.
-use crate::ui::{Canvas, EDGE, FG, FIELD, FOCUS, ROW, Rect, SEL};
+use crate::ui::{Canvas, EDGE, FG, FIELD, FOCUS, ROW, Rect, SEL, WHEEL_ROWS};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -236,6 +236,11 @@ impl Term {
         } else {
             self.scroll.saturating_sub(n)
         };
+    }
+
+    /// Wheel steps (positive toward the user, so toward newer lines) scroll the view (GUI9).
+    pub fn wheel(&mut self, dz: i32) {
+        self.scroll(dz.unsigned_abs() as usize * WHEEL_ROWS, dz < 0);
     }
 
     /// Index in `lines` of the top row shown.
@@ -554,6 +559,15 @@ mod tests {
         t.scroll(1, false);
         assert_eq!(t.top(), 1);
         t.scroll(100, false);
+        assert_eq!(t.top(), 11);
+        // A wheel step away from the user shows older lines, one toward the user newer (GUI9).
+        t.wheel(-1);
+        assert_eq!(t.top(), 8);
+        t.wheel(-100);
+        assert_eq!(t.top(), 0);
+        t.wheel(2);
+        assert_eq!(t.top(), 6);
+        t.wheel(i32::MAX);
         assert_eq!(t.top(), 11);
     }
 

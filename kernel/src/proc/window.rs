@@ -12,6 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use klib::display::ui_scale;
 use klib::handle::{self, Entry, Kind};
+use klib::kbd::{Mouse, Src};
 use klib::look::Look;
 use klib::sys::*;
 use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
@@ -29,8 +30,7 @@ struct Service {
     /// Whether a window was ever opened: until then the status screen stays.
     live: bool,
     ticks: u64,
-    packet: [u8; 3],
-    got: usize,
+    mouse: Mouse,
     focus: Option<u32>,
     seen: Vec<Seen>,
     /// The shell element with the focus and the task list, as last logged.
@@ -77,8 +77,13 @@ pub fn init(i8042: bool) {
     let input = kbd::modern_init(i8042);
     log!(
         "modern input: PS/2 keyboard and mouse {}",
-        if input { "on interrupts" } else { "absent" }
+        match input {
+            Some(true) => "on interrupts, wheel on",
+            Some(false) => "on interrupts, no wheel",
+            None => "absent",
+        }
     );
+    let wheel = input == Some(true);
     let Some((w, h)) = display::size() else {
         return log!("modern windows: no screen");
     };
@@ -90,8 +95,7 @@ pub fn init(i8042: bool) {
             desk,
             live: false,
             ticks: 0,
-            packet: [0; 3],
-            got: 0,
+            mouse: Mouse::new(wheel),
             focus: None,
             seen: Vec::new(),
             shell: "none",
@@ -104,22 +108,11 @@ pub fn init(i8042: bool) {
 }
 
 impl Service {
-    /// A mouse byte: a 3-byte packet of buttons and 9-bit signed motion, y upwards.
-    fn mouse(&mut self, b: u8) {
-        if self.got == 0 && b & 8 == 0 {
-            return; // out of step: the first byte always has bit 3 set
-        }
-        self.packet[self.got] = b;
-        self.got += 1;
-        if self.got == 3 {
-            self.got = 0;
-            let [f, x, y] = self.packet;
-            if f & 0xC0 != 0 {
-                return; // an overflowed motion is meaningless
-            }
-            let dx = i64::from(x) - (i64::from(f & 0x10) << 4);
-            let dy = i64::from(y) - (i64::from(f & 0x20) << 3);
-            self.desk.pointer(dx, -dy, u32::from(f & 7));
+    /// A mouse byte; `gap` when mouse bytes before it were dropped (`klib::kbd::Mouse`).
+    fn mouse(&mut self, b: u8, gap: bool) {
+        if let Some((dx, dy, buttons, dz)) = self.mouse.byte(b, gap) {
+            self.desk.pointer(dx, dy, buttons);
+            self.desk.wheel(dz);
         }
     }
 
@@ -192,8 +185,9 @@ pub fn tick() {
     kbd::modern_irq(); // a byte whose interrupt edge was missed waits no longer than a tick
     for _ in 0..BYTES_PER_TICK {
         match kbd::modern_take() {
-            Some((true, b)) => s.mouse(b),
-            Some((false, b)) => s.desk.scan(b),
+            Some((Src::Mouse, b)) => s.mouse(b, false),
+            Some((Src::MouseAfterGap, b)) => s.mouse(b, true),
+            Some((Src::Kbd, b)) => s.desk.scan(b),
             None => break,
         }
     }
