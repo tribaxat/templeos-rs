@@ -565,6 +565,13 @@ impl Rt {
         let mut ran = Ran::default();
         let cwd = format!("/{}", self.project);
         let mut h = [0u64; 4];
+        // A NUL would end an argument early and make its rest the current directory; the
+        // protocol refuses it already and `app_launch` refuses the request too.
+        if args.iter().any(|a| a.contains(&0)) {
+            ran.stopped = Some(Status::Refused);
+            ran.out = String::from("an argument holds a NUL");
+            return ran;
+        }
         let req = request(args, cwd.as_bytes());
         let r = tos::launch(&req, flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
         if r != 0 {
@@ -599,6 +606,9 @@ impl Rt {
                     bytes.extend_from_slice(&m[..keep]);
                     ran.kept += keep as u32;
                     ran.dropped = ran.dropped.saturating_add((n as usize - keep) as u32);
+                    if ran.dropped > 0 {
+                        break;
+                    }
                 }
             }
             let ended = tos::wait_poll(&[h[0]]) == 0;
@@ -618,8 +628,11 @@ impl Rt {
                 // Its streams may be held open by nothing else; give them a moment to drain.
                 grace = Some(now().saturating_add(1));
             }
+            // A process that already ended keeps its own end while its streams drain.
             let stop = if ran.dropped > 0 {
                 Some(Status::Limited)
+            } else if ended {
+                None
             } else if self.input.cancel() {
                 Some(Status::Cancelled)
             } else if now() >= deadline {
@@ -671,6 +684,9 @@ impl Rt {
             return true;
         };
         if self.work.repeated_failure(&line) {
+            let m = format!("@error {line} failed twice on unchanged files; it was not run again");
+            say(&m);
+            self.work.msgs.push(Msg::User(m));
             self.set(WorkStatus::Incomplete, "the same call failed twice on unchanged files; waiting for the user");
             return true;
         }
@@ -714,7 +730,9 @@ impl Rt {
         r.payload = ran.out;
         r.secs = now().saturating_sub(t0);
         let shown = r.render();
-        if status == Status::Success && matches!(call.tool, Tool::Patch | Tool::Build) {
+        // A patch or build that was stopped may have written; a stopped run keeps the revision,
+        // so a run that hangs twice still meets the repeated-failure stop (verify counts both).
+        if Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
             self.work.rev += 1;
         }
         for l in shown.lines() {
@@ -821,6 +839,9 @@ impl Rt {
     /// Asks the launcher to install the project's verified build: a system operation that
     /// only the user's side performs (AD16), answered by a line `install <status>`.
     fn install(&mut self) -> (Status, String, Ran) {
+        // An answer queued before this request answers nothing.
+        self.input.pump();
+        self.input.lines.retain(|l| !l.starts_with("install "));
         say(&format!("install? {}", self.project));
         let deadline = now().saturating_add(Tool::Install.deadline());
         loop {
