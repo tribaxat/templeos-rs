@@ -6,6 +6,8 @@
 //! section headers are ignored. Every offset, size and address is checked before use, so a
 //! hostile image is rejected with a reason instead of reading or writing outside the file or
 //! the destination. Every rule is checked by `check`; `load` only lays out a checked image.
+//! An image is read through [`Src`]: a slice, or a file the kernel reads a window at a time,
+//! so loading an installed application never holds its whole file in the kernel heap (X1).
 
 /// Largest image `check` accepts, in bytes of memory.
 pub const MAX_SIZE: u64 = 16 << 20;
@@ -47,12 +49,46 @@ pub struct Image {
 
 type R<T> = Result<T, &'static str>;
 
-fn num(f: &[u8], off: u64, n: usize) -> R<u64> {
-    let start = usize::try_from(off).map_err(|_| "read outside the file")?;
-    let b = f
-        .get(start..start.checked_add(n).ok_or("read outside the file")?)
-        .ok_or("read outside the file")?;
-    Ok(b.iter().rev().fold(0, |v, &x| v << 8 | x as u64))
+/// Where an image is read from.
+pub trait Src {
+    /// Bytes of the image.
+    fn size(&self) -> u64;
+    /// Fills `buf` from offset `off`; the caller has checked that both lie inside the image.
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> R<()>;
+}
+
+impl Src for &[u8] {
+    fn size(&self) -> u64 {
+        self.len() as u64
+    }
+
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> R<()> {
+        let at = usize::try_from(off).map_err(|_| "read outside the file")?;
+        let part = at.checked_add(buf.len()).and_then(|end| self.get(at..end));
+        buf.copy_from_slice(part.ok_or("read outside the file")?);
+        Ok(())
+    }
+}
+
+impl<S: Src + ?Sized> Src for &mut S {
+    fn size(&self) -> u64 {
+        (**self).size()
+    }
+
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> R<()> {
+        (**self).read(off, buf)
+    }
+}
+
+/// The `n` (at most 8) bytes at `off` as a little-endian number.
+fn num(f: &mut impl Src, off: u64, n: usize) -> R<u64> {
+    let mut b = [0u8; 8];
+    let inside = off.checked_add(n as u64).is_some_and(|end| end <= f.size());
+    if !inside {
+        return Err("read outside the file");
+    }
+    f.read(off, &mut b[..n])?;
+    Ok(u64::from_le_bytes(b))
 }
 
 /// A program header: type, flags, file offset, address, file size, memory size, alignment.
@@ -74,7 +110,7 @@ struct Parsed {
 
 /// The ABI note among the notes at `off..off + len` of `f`, which lies inside the file, or
 /// `abi` when there is none. Other notes are skipped.
-fn abi_note(f: &[u8], off: u64, len: u64, abi: Option<u32>) -> R<Option<u32>> {
+fn abi_note(f: &mut impl Src, off: u64, len: u64, abi: Option<u32>) -> R<Option<u32>> {
     let (mut o, mut abi) = (0, abi);
     while o < len {
         if len - o < 12 {
@@ -87,8 +123,10 @@ fn abi_note(f: &[u8], off: u64, len: u64, abi: Option<u32>) -> R<Option<u32>> {
         if size > len - o {
             return Err("malformed note");
         }
-        let n = name as usize; // at most the note's length, which lies in the file
-        if ty == NT_ABI && f.get(at as usize + 12..at as usize + 12 + n) == Some(NOTE_NAME) {
+        // The name lies in the note, which lies in the file.
+        let mut n = [0u8; NOTE_NAME.len()];
+        let named = name == n.len() as u64 && f.read(at + 12, &mut n).is_ok() && n == NOTE_NAME;
+        if ty == NT_ABI && named {
             if desc != 4 || abi.is_some() {
                 return Err("malformed or repeated ABI note");
             }
@@ -99,11 +137,12 @@ fn abi_note(f: &[u8], off: u64, len: u64, abi: Option<u32>) -> R<Option<u32>> {
     Ok(abi)
 }
 
-fn parse(f: &[u8]) -> R<Parsed> {
-    if f.get(..4) != Some(b"\x7fELF".as_slice()) || f.len() < 64 {
+fn parse(f: &mut impl Src) -> R<Parsed> {
+    let id = num(f, 0, 8).unwrap_or(0).to_le_bytes();
+    if &id[..4] != b"\x7fELF" || f.size() < 64 {
         return Err("not an ELF file");
     }
-    if f[4] != 2 || f[5] != 1 || f[6] != 1 {
+    if id[4] != 2 || id[5] != 1 || id[6] != 1 {
         return Err("not ELF64 little-endian version 1");
     }
     // EI_OSABI (byte 7) is ignored: rust-lld sets it to GNU when a section is retained with
@@ -140,7 +179,7 @@ fn parse(f: &[u8]) -> R<Parsed> {
             .off
             .checked_add(p.filesz)
             .ok_or("segment outside the file")?;
-        if file_end > f.len() as u64 {
+        if file_end > f.size() {
             return Err("segment outside the file");
         }
         match p.ty {
@@ -262,13 +301,13 @@ fn parse(f: &[u8]) -> R<Parsed> {
 }
 
 /// Checks `f` against the rules above and says how much memory it needs.
-pub fn check(f: &[u8]) -> R<Image> {
-    Ok(parse(f)?.image)
+pub fn check(mut f: impl Src) -> R<Image> {
+    Ok(parse(&mut f)?.image)
 }
 
 /// `check` for an application of the modern profile, whose ABI note must name the version of
 /// `sys` (I62).
-pub fn check_app(f: &[u8]) -> R<Image> {
+pub fn check_app(f: impl Src) -> R<Image> {
     let image = check(f)?;
     match image.abi {
         Some(crate::sys::VERSION) => Ok(image),
@@ -279,35 +318,51 @@ pub fn check_app(f: &[u8]) -> R<Image> {
 
 /// The `PT_LOAD` segments of a checked image as (address, memory size, executable, writable),
 /// in ascending order, for a loader that maps each page with its segment's access.
-pub fn segments(f: &[u8]) -> R<impl Iterator<Item = (u64, u64, bool, bool)>> {
-    let p = parse(f)?;
+pub fn segments(mut f: impl Src) -> R<impl Iterator<Item = (u64, u64, bool, bool)>> {
+    let p = parse(&mut f)?;
     Ok(p.loads
         .into_iter()
         .flatten()
         .map(|s| (s.vaddr, s.memsz, s.flags & PF_X != 0, s.flags & PF_W != 0)))
 }
 
-/// Lays `f` out in `dest`, which the image will run at address `base`: zeroes it, copies each
-/// `PT_LOAD`'s file data and applies every relocation. Returns the number of relocations.
-pub fn load(f: &[u8], dest: &mut [u8], base: u64) -> R<usize> {
-    let p = parse(f)?;
-    if dest.len() < p.image.size || !base.is_multiple_of(ALIGN) {
-        return Err("destination too small or not aligned");
+/// Lays `f` out for address `base` through `put(offset, bytes)`, which stores bytes at that
+/// offset of a zeroed destination of `Image::size` bytes: copies each `PT_LOAD`'s file data
+/// and applies every relocation, all inside the segments. Returns the number of relocations.
+pub fn load(mut f: impl Src, base: u64, mut put: impl FnMut(usize, &[u8]) -> R<()>) -> R<usize> {
+    let p = parse(&mut f)?;
+    if !base.is_multiple_of(ALIGN) {
+        return Err("destination not aligned");
     }
-    dest[..p.image.size].fill(0);
+    let mut buf = [0u8; 512];
     for s in p.loads.iter().flatten() {
         // `parse` checked both ranges.
-        let (v, o, n) = (s.vaddr as usize, s.off as usize, s.filesz as usize);
-        dest[v..v + n].copy_from_slice(&f[o..o + n]);
+        let mut done = 0;
+        while done < s.filesz {
+            let n = (s.filesz - done).min(buf.len() as u64) as usize;
+            f.read(s.off + done, &mut buf[..n])?;
+            put((s.vaddr + done) as usize, &buf[..n])?;
+            done += n as u64;
+        }
     }
     let (table, count) = p.rela;
     for i in 0..count {
         let e = table + 24 * i;
-        // `parse` checked the entry and that its target lies in a segment, so in `dest`.
-        let (at, addend) = (num(f, e, 8)? as usize, num(f, e + 16, 8)?);
-        dest[at..at + 8].copy_from_slice(&base.wrapping_add(addend).to_le_bytes());
+        // `parse` checked the entry and that its target lies in a segment.
+        let (at, addend) = (num(&mut f, e, 8)? as usize, num(&mut f, e + 16, 8)?);
+        put(at, &base.wrapping_add(addend).to_le_bytes())?;
     }
     Ok(count as usize)
+}
+
+/// `load` into `dest`, which it zeroes first; too small a destination is an error.
+pub fn load_into(f: &[u8], dest: &mut [u8], base: u64) -> R<usize> {
+    let size = check(f)?.size;
+    dest.get_mut(..size).ok_or("destination too small")?.fill(0);
+    load(f, base, |at, b| {
+        dest[at..at + b.len()].copy_from_slice(b);
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -387,7 +442,7 @@ pub(crate) mod tests {
     fn try_load(f: &[u8]) -> R<Vec<u8>> {
         let img = check(f)?;
         let mut dest = std::vec![0xAAu8; img.size];
-        load(f, &mut dest, 0x10_0000)?;
+        load_into(f, &mut dest, 0x10_0000)?;
         Ok(dest)
     }
 
@@ -399,14 +454,14 @@ pub(crate) mod tests {
             entry: ENTRY,
             abi: Some(1),
         };
-        assert_eq!(check(&f), Ok(want));
-        assert!(check_app(&f).is_ok());
+        assert_eq!(check(&f[..]), Ok(want));
+        assert!(check_app(&f[..]).is_ok());
         let d = try_load(&f).unwrap();
         assert_eq!(&d[DATA_VA..DATA_VA + 8], &0x10_0040u64.to_le_bytes());
         assert_eq!(d[ENTRY], 0xC3);
         assert!(d[DATA..DATA_VA].iter().all(|&b| b == 0));
         assert!(d[DATA_VA + 8..].iter().all(|&b| b == 0));
-        let segs: Vec<_> = segments(&f).unwrap().collect();
+        let segs: Vec<_> = segments(&f[..]).unwrap().collect();
         let data = (LEN - DATA + BSS) as u64;
         assert_eq!(
             segs,
@@ -416,9 +471,9 @@ pub(crate) mod tests {
             ]
         );
         let mut small = std::vec![0u8; SIZE - 1];
-        assert!(load(&f, &mut small, 0x10_0000).is_err());
+        assert!(load_into(&f, &mut small, 0x10_0000).is_err());
         let mut dest = std::vec![0u8; SIZE];
-        assert!(load(&f, &mut dest, 0x10_0008).is_err());
+        assert!(load_into(&f, &mut dest, 0x10_0008).is_err());
     }
 
     #[test]
@@ -500,12 +555,12 @@ pub(crate) mod tests {
         for (edit, want) in cases {
             let mut f = good();
             edit(&mut f);
-            assert_eq!(check(&f), Err(want), "{want}");
+            assert_eq!(check(&f[..]), Err(want), "{want}");
         }
         // EI_OSABI is ignored (rust-lld sets GNU for a retained section).
         let mut f = good();
         f[7] = 3;
-        assert!(check_app(&f).is_ok());
+        assert!(check_app(&f[..]).is_ok());
     }
 
     /// A segment of the same access may share the previous one's last page.
@@ -514,7 +569,7 @@ pub(crate) mod tests {
         let mut f = good();
         ph(&mut f, PH[2], 1, 6, DYN as u64, 64, 64);
         put(&mut f, PH[2] + 16, SIZE as u64, 8);
-        let segs: Vec<_> = segments(&f).unwrap().collect();
+        let segs: Vec<_> = segments(&f[..]).unwrap().collect();
         assert_eq!(segs[2], (SIZE as u64, 64, false, true));
     }
 
@@ -526,7 +581,7 @@ pub(crate) mod tests {
                 Some(v) => put(&mut f, NOTE + 24, v as u64, 4),
                 None => put(&mut f, PH[3], 0, 4), // PT_NULL
             }
-            check_app(&f).map(|i| i.abi)
+            check_app(&f[..]).map(|i| i.abi)
         };
         assert_eq!(version(Some(1)), Ok(Some(1)));
         for v in [0, 2, u32::MAX] {
@@ -536,11 +591,11 @@ pub(crate) mod tests {
         // Another owner's note of the same type is skipped.
         let mut f = good();
         f[NOTE + 12] = b't';
-        assert_eq!(check(&f).map(|i| i.abi), Ok(None));
+        assert_eq!(check(&f[..]).map(|i| i.abi), Ok(None));
         // A second ABI note, in a second PT_NOTE over the same bytes (no PT_DYNAMIC left).
         let mut f = good();
         f.copy_within(PH[3]..PH[3] + 56, PH[2]);
-        assert_eq!(check(&f), Err("malformed or repeated ABI note"));
+        assert_eq!(check(&f[..]), Err("malformed or repeated ABI note"));
         // The ABI note after another owner's note in the same segment, past every PT_LOAD.
         let mut f = good();
         let note = f[NOTE..NOTE + 28].to_vec();
@@ -550,7 +605,7 @@ pub(crate) mod tests {
         put(&mut f, LEN + 52, 1, 4);
         put(&mut f, PH[3] + 8, LEN as u64, 8);
         put(&mut f, PH[3] + 32, 56, 8);
-        assert_eq!(check_app(&f).map(|i| i.abi), Ok(Some(1)));
+        assert_eq!(check_app(&f[..]).map(|i| i.abi), Ok(Some(1)));
     }
 
     #[test]

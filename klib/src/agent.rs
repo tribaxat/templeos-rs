@@ -297,7 +297,7 @@ pub enum PatchError {
 }
 
 /// Bytes of a file of the file service (`tos::FILE_MAX`); a longer result is refused.
-pub const FILE_MAX: usize = 64 << 10;
+pub const FILE_MAX: usize = 4 << 20;
 
 /// The new bytes of a file: `old` replaced by `new` where `old` occurs exactly once, or a new
 /// file with `new` when `expect` is `new` and the file is absent. `cur` is the file (None when

@@ -71,8 +71,8 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 10 | `map_anon(len)` | #40 | Maps `len` bytes, rounded up to pages, read and write and never executable, zero-filled; returns the address. The backing of `alloc` (D15) |
 | 11 | `unmap(addr, len)` | #40 | Unmaps whole pages the caller mapped with `map_anon`; any other range returns `E_INVAL` and changes nothing |
 | 12 | `file_open(name, len, mode, out)` | #41 | Opens a file of the service's directory on drive C to read or to write and writes its handle to `out` ([AD7-Services.md](AD7-Services.md)) |
-| 13 | `file_read(h, ptr, cap)` | #41 | Copies from the read position; returns the count, 0 at the end |
-| 14 | `file_write(h, ptr, len)` | #41 | Appends to a file opened to write, at most 64 KiB in all; `handle_close` then replaces the file on the disk as one transaction |
+| 13 | `file_read(h, ptr, cap)` | #41, #301 | Copies from the read position, at most 64 KiB a call, from a file of any size; returns the count, 0 at the end |
+| 14 | `file_write(h, ptr, len)` | #41, #301 | Appends to a file opened to write, at most 4 MiB in all (64 KiB before X1); `handle_close` then replaces the file on the disk as one transaction |
 | 15 | `diagnose(record, len)` | #41 | Reports a source-linked diagnostic record as an AD2 `diagnostic` event |
 | 16 | `project_create(name, len)` | #43 | Makes a project, a directory of the file service ([AD8-Install.md](AD8-Install.md)) |
 | 17 | `checkpoint(project, len)` | #43 | Copies the project's files into its next checkpoint; returns its number |
@@ -94,6 +94,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 33 | `file_rename(from, flen, to, tlen)` | #46 | Gives a file or a project another path in the file service in one transaction, replacing a file |
 | 35 | `tcp_connect(ip, port, out)` | #55 | A TCP connection as a channel pair the kernel relays; confined callers need `LAUNCH_NET` ([AD13-TLS.md](AD13-TLS.md)) |
 | 34 | `clock_time()` | #55 | The CMOS real-time clock as Unix seconds, taken as UTC; `E_IO` for a reading that is no valid date ([AD13-TLS.md](AD13-TLS.md)) |
+| 36 | `file_read_at(h, off, ptr, cap)` | #301 | As `file_read` at offset `off`, the read position unchanged; 0 at or past the end ([AD7-Services.md](AD7-Services.md), X1) |
 
 
 ## Handles (#38, #39)

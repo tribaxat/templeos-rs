@@ -16,11 +16,15 @@ use alloc::vec::Vec;
 
 /// The outputs every build returns, in this order: the image and its AD8 install manifest.
 pub const OUTPUTS: [&str; 2] = ["App.ELF", "App.TXT"];
-/// Bytes of one output: the file service's `FILE_MAX`, through which the adapter stores it.
-pub const OUTPUT_MAX: u64 = 64 << 10;
+/// Bytes of one output: the file service's `FILE_MAX`, through which the adapter stores it,
+/// and the bound of an installed image (X1).
+pub const OUTPUT_MAX: u64 = crate::sys::FILE_MAX as u64;
 /// Files of a snapshot, as for an AD8 checkpoint, and bytes of each (`FILE_MAX`).
 pub const FILES_MAX: usize = 32;
-pub const FILE_MAX: u64 = 64 << 10;
+pub const FILE_MAX: u64 = crate::sys::FILE_MAX as u64;
+/// Bytes of all files of a snapshot together: one `FILE_MAX`, so the adapter holds the
+/// snapshot and its request body within a process's 16 MiB (X1).
+pub const SNAPSHOT_MAX: u64 = FILE_MAX;
 /// Bytes of the request text, a response head, a reply body other than an output, and the
 /// signed manifest.
 pub const TEXT_MAX: usize = 8192;
@@ -214,6 +218,7 @@ impl Request<'_> {
                 .files
                 .iter()
                 .all(|f| name(f.name) && f.size <= FILE_MAX)
+            && self.files.iter().map(|f| f.size).sum::<u64>() <= SNAPSHOT_MAX
             && self.files.iter().any(|f| f.name == self.entry);
         if !ok {
             return Err(Class::InvalidInput);
@@ -548,13 +553,17 @@ mod tests {
             .iter()
             .map(|n| File {
                 name: n,
-                size: FILE_MAX,
+                size: SNAPSHOT_MAX / FILES_MAX as u64,
                 sha256: [0; 32],
             })
             .collect();
         r.entry = names[0].as_str();
         let t = r.text().unwrap();
         assert!(t.len() <= TEXT_MAX);
+        // One byte past the snapshot's total is refused (X1).
+        r.files[1].size += 1;
+        assert_eq!(r.text(), Err(Class::InvalidInput));
+        r.files[1].size -= 1;
         r.files.push(File {
             name: &names[FILES_MAX],
             size: 0,

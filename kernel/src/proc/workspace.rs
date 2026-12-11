@@ -4,8 +4,8 @@
 //! transaction (I59): after a crash the drive holds the state before the call or after it.
 //! Each call reads what it needs first and writes only once every check has passed.
 use super::{
-    FILES_DIR, Img, allowed, copy_in, copy_out, cur, disk, listable, read_exact, read_file, ring3,
-    spawn, state, supervisor, unconfined, writable,
+    Elf, FILES_DIR, ImageFile, Img, allowed, copy_in, copy_out, cur, disk, listable, read_exact,
+    read_file, ring3, spawn, state, supervisor, unconfined, writable,
 };
 use crate::log;
 use alloc::vec::Vec;
@@ -20,13 +20,15 @@ const HISTORY: &[u8] = b"C:/Modern/History/";
 const APPS: &[u8] = b"C:/Modern/Apps/";
 /// The manifest a project gives `app_install`.
 const MANIFEST: &[u8] = b"App.TXT";
-/// Files of a project a checkpoint or a restore copies: with `FILE_MAX` each, 2 MiB, which
-/// keeps the call one transaction (the journal holds 16,131 blocks, AD8-Durability.md).
+/// Files of a project a checkpoint or a restore copies, and their bytes together: 6 MiB
+/// (12,288 blocks) keeps the call one transaction with room for its directories (the journal
+/// holds 16,131 blocks, AD8-Durability.md).
 const PROJECT_FILES: usize = 32;
+const PROJECT_MAX: usize = 6 << 20;
 /// Entries `dir_list` returns at most, each kind.
 const DIR_ENTRIES: usize = 4096;
-/// Bytes of an installed image.
-const APP_MAX: usize = 1 << 20;
+/// Bytes of an installed image: what the file service writes (X1).
+const APP_MAX: usize = FILE_MAX;
 /// Blocks a workspace call may give directories besides its files: three new one-block
 /// directories (`History/<project>/<n>/`), the new checkpoint's directory growing to hold 32
 /// files (runs of 2, 3, 4 and 5 blocks, `dir_grow`), and room for a parent's growth.
@@ -50,9 +52,10 @@ fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
 
 /// Blocks of drive C a confined process's write must leave free (AD16, I77, #269): a write is
 /// refused unless a run of its blocks plus these is free, so confined tools together never
-/// fill the drive. 4 MiB: the supervisor can still take a checkpoint of a full project
-/// (`PROJECT_FILES` files, 4,096 blocks) and install an application (`APP_MAX`, 2,048 blocks).
-pub(super) const RESERVE: i64 = 8192;
+/// fill the drive. 8 MiB, one whole journal transaction: the supervisor can still take a
+/// checkpoint of a full project (`PROJECT_MAX`, 12,288 blocks) or install an application
+/// (`APP_MAX`, 8,192 blocks).
+pub(super) const RESERVE: i64 = 16_384;
 
 /// Refuses, before anything is written, a write of `blocks` blocks that drive C has no run
 /// of free blocks for (RedSea places a file contiguously), so a drive too full fails with
@@ -128,7 +131,8 @@ unsafe fn list(
 }
 
 /// Every file directly in `dir` (ending in `/`) with its content: `E_NOENT` when `dir` does
-/// not exist, `E_LIMIT` past `PROJECT_FILES` files or for a file the service cannot read.
+/// not exist, `E_LIMIT` past `PROJECT_FILES` files or `PROJECT_MAX` bytes, or for a file the
+/// service cannot read.
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
@@ -142,15 +146,18 @@ unsafe fn read_all(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<Files, i64>, dsk:
         if names.len() > PROJECT_FILES {
             return Ok(Err(E_LIMIT));
         }
-        let mut out = Vec::new();
+        let (mut out, mut left) = (Vec::new(), PROJECT_MAX);
         for n in names {
             // A name from the disk, which HolyC code can write: only one the service admits is
             // joined into a path, so no entry reaches outside the directories copied to.
             if app::file(&n).is_err() {
                 return Ok(Err(E_LIMIT));
             }
-            match read_exact(cx, &[dir, &n].concat(), FILE_MAX)? {
-                Ok(data) => out.push((n, data)),
+            match read_exact(cx, &[dir, &n].concat(), left.min(FILE_MAX))? {
+                Ok(data) => {
+                    left -= data.len();
+                    out.push((n, data));
+                }
                 Err(_) => return Ok(Err(E_LIMIT)), // compressed, too big or no heap
             }
         }
@@ -314,7 +321,7 @@ pub(super) fn restore(ptr: u64, len: u64, n: u64) -> Result<i64, i64> {
 
 /// `Manifest::check` on the load stack: `elf::check_app` needs more than a process's 16 KiB
 /// kernel stack in a debug build, as in `super::load`.
-fn check(m: &app::Manifest, image: &[u8]) -> Result<(), i64> {
+fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
     let mut r = Err(E_INVAL);
     let top = state().load_top;
     // SAFETY: the load stack is heap memory used by nothing else, and one load or check runs
@@ -323,17 +330,18 @@ fn check(m: &app::Manifest, image: &[u8]) -> Result<(), i64> {
     r
 }
 
-/// The installed manifest and image of `name`, checked against each other and the name.
-fn installed(name: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i64> {
+/// The installed image of `name`, checked against its manifest and the name; read from the
+/// file a window at a time, never whole (X1).
+fn installed(name: &[u8]) -> Result<ImageFile, i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
-    let image = read_file(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
+    let mut image = ImageFile::open([&dir[..], b"App.ELF"].concat(), APP_MAX)?;
     let m = app::manifest(&text)?;
-    check(&m, &image)?;
+    check(&m, &mut image)?;
     if m.name != name {
         return Err(E_INVAL);
     }
-    Ok((text, image))
+    Ok(image)
 }
 
 /// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
@@ -377,7 +385,10 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         own = read_file(&[FILES_DIR, &p, b"/App.ELF"].concat(), APP_MAX)?;
         &own
     } else {
-        &state().images[super::image(index)?].elf
+        match &state().images[super::image(index)?].elf {
+            Elf::Mem(v) => v,
+            Elf::File(_) => return Err(E_INVAL), // `/Modern/Run.TXT` images are in memory
+        }
     };
     let text = read_file(&[FILES_DIR, &p, b"/", MANIFEST].concat(), app::MANIFEST_MAX)?;
     let m = app::manifest(&text).and_then(|m| {
@@ -424,13 +435,13 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
 pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
     let name = name_in(ptr, len)?;
-    let (_, elf) = installed(&name)?;
-    let img = Img {
+    let elf = Elf::File(installed(&name)?);
+    let mut img = Img {
         elf,
         args: Vec::new(),
         argc: 0,
     };
-    spawn(Some(&img), 0, out, flags, false, None)
+    spawn(Some(&mut img), 0, out, flags, false, None)
 }
 
 /// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
@@ -454,16 +465,16 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
-    let (_, elf) = installed(name)?;
+    let elf = Elf::File(installed(name)?);
     if flags == LAUNCH_CHECK {
         return Ok(0);
     }
-    let img = Img {
+    let mut img = Img {
         elf,
         args: req.split_off(4),
         argc,
     };
-    spawn(Some(&img), 0, out, flags & SPAWN_STDERR, true, confine)
+    spawn(Some(&mut img), 0, out, flags & SPAWN_STDERR, true, confine)
 }
 
 /// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`

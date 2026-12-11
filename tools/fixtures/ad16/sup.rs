@@ -172,7 +172,7 @@ fn main() -> u32 {
 
     // Quota: the confined probe fills `ws` until drive C refuses it; the reserve (I77) is still
     // free, so the supervisor writes a whole file after it.
-    let big = alloc::vec![b's'; FILE_MAX];
+    let big = alloc::vec![b's'; 64 << 10];
     let quota_ok = run(b"fill", LAUNCH_CONFINE)
         && untouched()
         && put(b"other/big.bin", &big)

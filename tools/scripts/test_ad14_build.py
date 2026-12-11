@@ -22,6 +22,9 @@ Usage: py -I tools/scripts/test_ad14_build.py
      slow      the job stays running; the supervisor types cancel: cancelled and confirmed
      good      verified; `rbuild check` refuses the project's image with one byte changed and
                accepts it restored; the supervisor then installs it and runs it (exit 9)
+     large     (X1) the project Big holds tools/apps/files.rs, flattened with the shell module it
+               uses; its build, over 64 KiB, is verified, installed as `ls` and launched as
+               `ls /Big`, which lists the project's files (exit 0)
    Before the cases, `rbuild check` refuses the project that no build has stored anything in.
 4. The oracle is the serial log and the service's log: every case shows the build location
    before its first request, its final line and exit status; no failed case leaves App.ELF in
@@ -61,6 +64,7 @@ CASES = [
      'unconfirmed.', 1),
     ('slow', 'rbuild cancelled: nothing was installed; remote cancellation confirmed', 3),
     ('good', 'rbuild verified: Remote/App.ELF ', 0),
+    ('large', 'rbuild verified: Big/App.ELF ', 0),
 ]
 # What the service must log for each mode, in order (rogue: only the refused handshake).
 SERVED = {
@@ -72,7 +76,26 @@ SERVED = {
     'drip': ['submit job-', 'built job-', 'result job-', 'drip App.ELF'],
     'slow': ['submit job-', 'cancel job-'],
     'good': ['submit job-', 'built job-', 'result job-', 'artifact App.ELF', 'artifact App.TXT'],
+    'large': ['submit job-', 'built job-', 'result job-', 'artifact App.ELF', 'artifact App.TXT'],
 }
+
+
+def big_sources():
+    """tools/apps/files.rs with the shell module it uses, in one directory as a project holds them
+    (projects have no subdirectories); the SDK is the project's tos.rs. The directory, for sup.rs."""
+    big = os.path.join(OUT, 'big')
+    os.makedirs(big, exist_ok=True)
+    with open(os.path.join(ROOT, 'tools', 'apps', 'files.rs'), encoding='utf-8') as f:
+        main = f.read()
+    for old, new in (('../../klib/src/shell/mod.rs', 'shell.rs'), ('../sdk/tos.rs', 'tos.rs')):
+        if f'#[path = "{old}"]' not in main:
+            raise SystemExit(f'files.rs no longer names {old}')
+        main = main.replace(f'#[path = "{old}"]', f'#[path = "{new}"]')
+    with open(os.path.join(big, 'main.rs'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(main)
+    for name, src in (('shell.rs', 'mod.rs'), ('expand.rs', 'expand.rs')):
+        shutil.copyfile(os.path.join(ROOT, 'klib', 'src', 'shell', src), os.path.join(big, name))
+    return big.replace(os.sep, '/')
 
 
 def build_apps():
@@ -91,7 +114,8 @@ def build_apps():
                     '-o', os.path.join(OUT, 'RBuild.ELF'), os.path.join(ROOT, 'tools', 'apps', 'rbuild.rs')],
                    check=True)
     subprocess.run([ad6.RUSTC, *flags, '-o', os.path.join(OUT, 'Sup.ELF'),
-                    os.path.join(ROOT, 'tools', 'fixtures', 'ad14', 'sup.rs')], check=True)
+                    os.path.join(ROOT, 'tools', 'fixtures', 'ad14', 'sup.rs')], check=True,
+                   env={**os.environ, 'AD14_BIG': big_sources()})
 
 
 def image(svc):
@@ -103,8 +127,9 @@ def image(svc):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     lines = ['/Modern/Sup.ELF ' + ' '.join(c for c, _, _ in CASES)]
     for case, _, _ in CASES:
+        project = 'Big ls' if case == 'large' else 'Remote Remote'
         lines.append(f'/Modern/RBuild.ELF {build_server.SERVICE} 10.0.2.2 {svc.ports[case]} tls.test '
-                     f'{svc.key_hex} {svc.tool} {build_server.TARGET} Remote Remote 1')
+                     f'{svc.key_hex} {svc.tool} {build_server.TARGET} {project} 1')
     lines.append(f'/Modern/RBuild.ELF check Remote {svc.key_hex}')
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(''.join(l + '\n' for l in lines))
@@ -134,13 +159,21 @@ def judge(log, served):
             bad.append(f'{case}: want {final!r}, got {mine[-1:] }')
         if mine and mine[1:2] != ['rbuild state submitting']:
             bad.append(f'{case}: the location is not shown before the submission: {mine[:2]}')
-        if case != 'good' and f'sup {case} staged none' not in lines:
+        if case not in ('good', 'large') and f'sup {case} staged none' not in lines:
             bad.append(f'{case}: App.ELF or App.TXT reached the project')
     for need in ('sup unbuilt check exit 1', 'sup tampered check exit 1', 'sup restored check exit 0',
                  'rbuild check failed integrity_failure:', 'rbuild check ok', 'sup install 0', 'sup run said "hello from a remote build" exit 9', 'rbuild state running',
                  'net: pass case=https', 'modern: every process has ended'):
         if not any(l.startswith(need) for l in lines):
             bad.append(f'missing: {need}')
+    # X1: the large build is over 64 KiB, installs, and lists its project.
+    size = next((int(m.group(1)) for m in (re.fullmatch(r'sup large image (\d+) bytes', l) for l in lines) if m), 0)
+    if size <= 64 << 10:
+        bad.append(f'large: image of {size} bytes, not over 64 KiB')
+    if 'sup large install 0' not in lines:
+        bad.append('missing: sup large install 0')
+    if not any(re.fullmatch(r'sup large said ".*\bmain\.rs\b.*" exit 0', l) for l in lines):
+        bad.append('missing: sup large said "... main.rs ..." exit 0')
     counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
               (re.match(r'modern counts (\S+): (.*)', l) for l in lines) if m}
     if 'start' not in counts or counts.get('start') != counts.get('end'):

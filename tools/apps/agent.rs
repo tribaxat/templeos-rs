@@ -73,16 +73,11 @@ fn say(s: &str) {
 
 /// A file of the file service; None when it does not exist.
 fn get(name: &[u8]) -> Result<Option<Vec<u8>>, i64> {
-    let h = match tos::open(name, tos::OPEN_READ) {
-        Ok(h) => h,
-        Err(tos::E_NOENT) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mut data = alloc::vec![0; tos::FILE_MAX];
-    let n = tos::read(h, &mut data);
-    tos::close(h);
-    data.truncate(usize::try_from(n).map_err(|_| n)?);
-    Ok(Some(data))
+    match tos::read_file(name, tos::FILE_MAX) {
+        Ok(data) => Ok(Some(data)),
+        Err(tos::E_NOENT) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Replaces a file; the journal makes the new bytes durable when the close succeeds.

@@ -34,14 +34,7 @@ fn put(name: &[u8], data: &[u8]) -> bool {
 }
 
 fn get(name: &[u8]) -> Vec<u8> {
-    let Ok(h) = open(name, OPEN_READ) else {
-        return Vec::new();
-    };
-    let mut buf = alloc::vec![0u8; FILE_MAX];
-    let n = read(h, &mut buf);
-    close(h);
-    buf.truncate(n.max(0) as usize);
-    buf
+    read_file(name, FILE_MAX).unwrap_or_default()
 }
 
 fn verdict(name: &[u8], ok: bool) {

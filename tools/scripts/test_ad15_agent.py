@@ -10,7 +10,7 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    KERNEL_NVME=qemu kernel; a second compatibility boot stores the fixture credential as
    Model.KEY and the profiles as Agent.CFG at the file service's top level.
 3. Builds the guest crate tls at opt-level z in target/ad15guest (the agent and the adapter
-   must fit AD8's 1 MiB install bound), the agent tools/apps/agent.rs and the adapter
+   must fit AD8's install bound, 4 MiB since X1), the agent tools/apps/agent.rs and the adapter
    tools/apps/rbuild.rs, both trusting only the test root, and the supervisor
    tools/fixtures/ad15/sup.rs.
 4. Boots the modern profile of a KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https kernel
@@ -197,8 +197,8 @@ def build_apps(agent_root='agent_test_root'):
     sizes = {}
     for elf in ('Agent.ELF', 'RBuild.ELF'):
         data = open(os.path.join(OUT, elf), 'rb').read()
-        if len(data) > 1 << 20:
-            raise SystemExit(f'{elf} is {len(data)} bytes, over the 1 MiB install bound')
+        if len(data) > 4 << 20:
+            raise SystemExit(f'{elf} is {len(data)} bytes, over the 4 MiB install bound')
         sizes[elf] = f'{len(data)} {zlib.crc32(data):08x}'
     return sizes
 

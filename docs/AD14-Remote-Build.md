@@ -19,7 +19,7 @@ Remote builds are the initial route of decision 10. They do not satisfy AD17's l
 
 The adapter's arguments are the service profile and the request: `<service> <ip> <port> <host> <key> <toolchain id> <version> <sha256> <target> <project> <app> <version>`. They come from the launcher, never from the project. The profile is the service's identity (`service`, and the origin `https://<host>:<port>` reached at `ip`, since the stack has no DNS call), its signing key (`key`, an uncompressed P-256 point in hex), the pinned toolchain and the target. The adapter trusts Mozilla's roots for the certificate; a build with `--cfg rbuild_test_root` trusts only the test root of `tls/tests/certs`, which the QEMU test uses. In both, rustls checks the chain, the validity at the RTC's time (with AD13's clock floor) and the name `host`.
 
-The declared snapshot is every file of the project (at most 32, each at most 64 KiB) except `App.ELF` and `App.TXT`, a previous build's outputs, sorted by name, each with its size and SHA-256. The crate root is `main.rs`. The request text, LF lines in this order, ends with an empty line; the files' bytes follow it in the POST body:
+The declared snapshot is every file of the project (at most 32, each at most 4 MiB) except `App.ELF` and `App.TXT`, a previous build's outputs, sorted by name, each with its size and SHA-256. The crate root is `main.rs`. The request text, LF lines in this order, ends with an empty line; the files' bytes follow it in the POST body:
 
 ```
 rbuild 1
@@ -105,6 +105,7 @@ A line `cancel` on standard input cancels between two requests: after the TLS ha
 | `drip` | `App.ELF` sent one byte a second | `timeout` at the 120-second deadline |
 | `slow` | the job stays running | the supervisor types `cancel`; `cancelled`, confirmed; the service logs the cancel |
 | `good` | a normal build | `verified`; `rbuild check` refuses the project with one byte of `App.ELF` changed and accepts it restored; then `app_install` image 0 returns 0, and the installed application says `hello from a remote build` and exits 9 |
+| `large` | a normal build of the project `Big`: `tools/apps/files.rs` flattened with the shell module it uses and the SDK (X1, #301) | `verified`; the image, about 200 KiB (the service builds without optimisation), is over 64 KiB; `app_install` image 0 returns 0, and the installed application, launched as `ls /Big`, lists the project's files and exits 0 |
 
 Every case shows the build location before `state submitting`. After each failed case the project has neither `App.ELF` nor `App.TXT`. The kernel's counts are equal at the start and the end with no file, handle, channel or queued byte left, every process has ended, and the service's log holds exactly the requests each case allows. `cargo test -p klib --lib rbuild` and `cargo test -p tls --test tls` (`sha256_vectors`, `p256_signatures`) cover the rules and helpers on the host. The runs of the gate are listed in the pull request.
 
@@ -116,4 +117,4 @@ Every case shows the build location before `state submitting`. After each failed
 - The manifest has no completion or expiry time; a fresh request id binds each result to one build, and no result is cached.
 - The verified files wait in the project for the install. `rbuild check` re-verifies them right before it, but a process that can write the project could still swap both files between the check and `app_install`; the AD8 CRC detects change, not tampering. The install is supervisor-only.
 - One build at a time per machine, because `klib::net` holds one TCP connection. The adapter takes the address, not a name.
-- Outputs are at most 64 KiB each, the file service's limit, and the snapshot is the whole project, flat.
+- Outputs are at most 4 MiB each, the file service's limit and `app_install`'s (X1), and the snapshot is the whole project, flat.

@@ -45,17 +45,108 @@ const LOAD_STACK: usize = 0x1_0000;
 const SLICE: u32 = 10;
 /// The file service's directory on drive C (AD7): every name lies directly in it.
 const FILES_DIR: &[u8] = b"C:/Modern/Files/";
-/// Files open at once, all processes together: with `FILE_MAX`, 1 MiB of kernel heap.
+/// Files open at once, all processes together. A read handle holds no content (X1).
 const FILES: usize = 16;
+/// Bytes the write buffers of all open files hold together at most: two whole files.
+const WRITE_MAX: usize = 2 * FILE_MAX;
 /// Diagnostics one process may report: the host's AD2 decoder keeps 4,096 events a run.
 const DIAGS: u32 = 64;
 
-/// An open file of the service: its path on drive C, its content and the read position. A
-/// file opened to write reaches the disk only when its handle is closed (`handle_close`).
+/// An open file of the service: its path on drive C, what was written, or where the file
+/// lies and the read position. A file opened to write reaches the disk only when its handle
+/// is closed (`handle_close`); a read reads only the blocks it needs (X1).
 struct File {
     path: Vec<u8>,
     data: Vec<u8>,
-    pos: usize,
+    /// A read handle: the file's run at the open, which every read checks.
+    run: Option<dsk::Run>,
+    pos: u64,
+}
+
+/// An image to load: a line of `/Modern/Run.TXT`, read whole from the RAM disk at boot, or an
+/// installed application's file on drive C, read a window at a time (X1).
+enum Elf {
+    Mem(Vec<u8>),
+    File(ImageFile),
+}
+
+impl elf::Src for Elf {
+    fn size(&self) -> u64 {
+        match self {
+            Elf::Mem(v) => v.len() as u64,
+            Elf::File(f) => elf::Src::size(f),
+        }
+    }
+
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+        match self {
+            Elf::Mem(v) => elf::Src::read(&mut &v[..], off, buf),
+            Elf::File(f) => elf::Src::read(f, off, buf),
+        }
+    }
+}
+
+/// A file of drive C read by offset through a window of `READ_MAX` bytes, never whole. Every
+/// window read checks that the file still lies where it lay at the open, so the reader never
+/// sees another file's blocks. Its reads use `disk_on`: a reader runs on the load stack.
+struct ImageFile {
+    path: Vec<u8>,
+    run: dsk::Run,
+    win: Vec<u8>,
+    at: u64,
+}
+
+impl ImageFile {
+    /// The file at `path`, at most `max` bytes (`E_LIMIT`); `E_NOENT` when there is none.
+    fn open(path: Vec<u8>, max: usize) -> Result<ImageFile, i64> {
+        let run = file_run(&path)?;
+        if run.size as u64 > max as u64 {
+            return Err(E_LIMIT);
+        }
+        Ok(ImageFile {
+            path,
+            run,
+            win: Vec::new(),
+            at: 0,
+        })
+    }
+}
+
+impl elf::Src for ImageFile {
+    fn size(&self) -> u64 {
+        self.run.size as u64
+    }
+
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+        let mut done = 0;
+        while done < buf.len() {
+            let at = off + done as u64;
+            if !(self.at..self.at + self.win.len() as u64).contains(&at) {
+                let start = at - at % READ_MAX as u64;
+                let n = (self.run.size as u64)
+                    .saturating_sub(start)
+                    .min(READ_MAX as u64);
+                self.win.clear();
+                if n == 0 || self.win.try_reserve_exact(n as usize).is_err() {
+                    return Err("image unreadable");
+                }
+                self.win.resize(n as usize, 0);
+                let (path, win) = (&self.path, &mut self.win);
+                // SAFETY: `disk_on`'s context.
+                let now = disk_on(|cx| unsafe { dsk::file_read_at(cx, path, start, win) });
+                if now != Ok(Some(self.run)) {
+                    self.win.clear();
+                    return Err("image changed or unreadable");
+                }
+                self.at = start;
+            }
+            let i = (at - self.at) as usize;
+            let n = (self.win.len() - i).min(buf.len() - done);
+            buf[done..done + n].copy_from_slice(&self.win[i..i + n]);
+            done += n;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -101,7 +192,7 @@ struct Proc {
 
 /// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
 struct Img {
-    elf: Vec<u8>,
+    elf: Elf,
     args: Vec<u8>,
     argc: u32,
 }
@@ -211,7 +302,7 @@ fn images() -> Vec<Img> {
             refuse("profile.modern", &format!("{name} cannot be read"));
         };
         if out.is_empty()
-            && let Err(e) = elf::check_app(&elf)
+            && let Err(e) = elf::check_app(&elf[..])
         {
             refuse("profile.modern", &format!("{name}: {e}"));
         }
@@ -227,7 +318,11 @@ fn images() -> Vec<Img> {
                 &format!("{name}: arguments over {ARGS_MAX} bytes"),
             );
         }
-        out.push(Img { elf, args, argc });
+        out.push(Img {
+            elf: Elf::Mem(elf),
+            args,
+            argc,
+        });
     }
     if out.is_empty() {
         refuse("profile.modern", "/Modern/Run.TXT lists no image");
@@ -332,7 +427,7 @@ fn log_counts(when: &str) {
 fn new_proc(
     pid: u32,
     slot: usize,
-    img: &Img,
+    img: &mut Img,
     label: &str,
     handles: [u64; 4],
 ) -> Result<Box<Proc>, i64> {
@@ -343,41 +438,58 @@ fn new_proc(
         argc,
     } = img;
     // Every rule is checked before anything is made for the process (S11).
-    let info = elf::check_app(img).map_err(|e| {
+    let info = elf::check_app(&mut *img).map_err(|e| {
         log!("proc load refused: {label}: {e}");
         E_INVAL
     })?;
     let block = StartBlock::new(pid, handles)
         .with_args(args, *argc)
         .ok_or(E_INVAL)?;
-    // Up to 16 MiB from an untrusted image: a heap that cannot hold it refuses, never aborts.
-    let mut data = Vec::new();
-    data.try_reserve_exact(info.size).map_err(|_| {
-        log!(
-            "proc load refused: {label}: no heap for its {} bytes",
-            info.size
-        );
-        E_LIMIT
-    })?;
-    data.resize(info.size, 0);
-    elf::load(img, &mut data, BASE).map_err(|_| E_INVAL)?;
-    let segs: Vec<_> = elf::segments(img).map_err(|_| E_INVAL)?.collect();
+    let segs: Vec<_> = elf::segments(&mut *img).map_err(|_| E_INVAL)?.collect();
+    // The image is laid out straight into the process's frames, never whole in the kernel heap
+    // (X1): only the frame of each page, 0 for a gap, up to 32 KiB for 16 MiB.
+    let mut pages: Vec<u64> = Vec::new();
+    pages
+        .try_reserve_exact(info.size.div_ceil(PAGE as usize))
+        .map_err(|_| E_LIMIT)?;
     let mut space = Space::new()?;
-    let fill = |space: &mut Space| -> Result<(), i64> {
-        for (i, page) in data.chunks(PAGE as usize).enumerate() {
-            let (lo, hi) = (i as u64 * PAGE, (i as u64 + 1) * PAGE);
+    let mut fill = |space: &mut Space| -> Result<(), i64> {
+        for i in 0..info.size.div_ceil(PAGE as usize) as u64 {
+            let (lo, hi) = (i * PAGE, (i + 1) * PAGE);
             let on = segs.iter().filter(|s| s.0 < hi && lo < s.0 + s.1);
             let (x, w) = on.fold((None, false), |(x, w), s| {
                 (Some(x.unwrap_or(false) | s.2), w | s.3)
             });
-            let Some(x) = x else { continue }; // a gap between segments stays unmapped
+            let Some(x) = x else {
+                pages.push(0); // a gap between segments stays unmapped
+                continue;
+            };
             if x && w {
                 return Err(E_INVAL); // W^X: no page is both
             }
-            let f = space.map(BASE + lo, w, x)?;
-            // SAFETY: `f` is a fresh, identity-mapped frame of this space; `page` is at most 4 KiB.
-            unsafe { core::ptr::copy_nonoverlapping(page.as_ptr(), f as *mut u8, page.len()) };
+            pages.push(space.map(BASE + lo, w, x)?);
         }
+        // Every byte `load` puts lies in a segment, so in a mapped page; checked anyway.
+        let put = |at: usize, b: &[u8]| -> Result<(), &'static str> {
+            let mut done = 0;
+            while done < b.len() {
+                let a = at + done;
+                let f = pages.get(a / PAGE as usize).copied().filter(|&f| f != 0);
+                let (o, f) = (a % PAGE as usize, f.ok_or("write outside the segments")?);
+                let n = (PAGE as usize - o).min(b.len() - done);
+                // SAFETY: `f` is a fresh, identity-mapped, zeroed frame of this space and
+                // `o + n` is at most 4 KiB.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(b[done..].as_ptr(), (f as *mut u8).add(o), n)
+                };
+                done += n;
+            }
+            Ok(())
+        };
+        elf::load(&mut *img, BASE, put).map_err(|e| {
+            log!("proc load refused: {label}: {e}");
+            E_INVAL
+        })?;
         for va in (BLOCK - STACK..BLOCK).step_by(PAGE as usize) {
             space.map(va, true, false)?;
         }
@@ -421,7 +533,7 @@ fn new_proc(
 fn load(
     k: &mut Kernel,
     slot: usize,
-    app: Option<&Img>,
+    app: Option<&mut Img>,
     index: usize,
     handles: [u64; 4],
 ) -> Result<Box<Proc>, i64> {
@@ -429,7 +541,7 @@ fn load(
     let (top, pid) = (k.load_top, k.next_pid);
     let (img, label) = match app {
         Some(img) => (img, String::from("an installed app")),
-        None => (&k.images[index], format!("image {index}")),
+        None => (&mut k.images[index], format!("image {index}")),
     };
     // SAFETY: the load stack is heap memory used by nothing else, and one load runs at a time:
     // interrupts are off and a load never switches processes.
@@ -717,6 +829,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILE_OPEN => file_open(a[0], a[1], a[2], a[3]),
         FILE_READ => file_read(a[0], a[1], a[2]),
         FILE_WRITE => file_write(a[0], a[1], a[2]),
+        FILE_READ_AT => file_read_at(a[0], a[1], a[2], a[3]),
         DIAGNOSE => diagnose(a[0], a[1]),
         PROJECT_CREATE => workspace::project_create(a[0], a[1]),
         CHECKPOINT => workspace::checkpoint(a[0], a[1]),
@@ -864,26 +977,36 @@ fn handle_close(h: u64) -> Result<i64, i64> {
 fn disk<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64> {
     let mut r = Err(E_IO);
     let top = state().load_top;
-    let run = || {
-        let cx = crate::ramdisk::cx_for(crate::task::adam());
-        r = crate::api::dsk::locked(|| match f(&cx) {
-            Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
-            Err(_) => {
-                crate::journal::abandon();
-                Err(E_IO)
-            }
-        })
-    };
     // SAFETY: the load stack is heap memory used by nothing else, and one load or disk call
     // runs at a time: interrupts are off, neither switches processes, and neither runs the
     // other.
-    unsafe { ring3::call_on(top, run) };
+    unsafe { ring3::call_on(top, || r = disk_on(f)) };
     r
 }
 
-/// Opens the file `name` (`len` bytes) of the service's directory to read (`OPEN_READ`, the
-/// whole file is read now) or to write (`OPEN_WRITE`, an empty content) and writes the handle
-/// to `out`. Every check comes before anything is made.
+/// `disk` on the stack it is called on, for a caller already on the load stack (the loader
+/// reading an image file, `ImageFile`).
+fn disk_on<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64> {
+    let cx = crate::ramdisk::cx_for(crate::task::adam());
+    crate::api::dsk::locked(|| match f(&cx) {
+        Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
+        Err(_) => {
+            crate::journal::abandon();
+            Err(E_IO)
+        }
+    })
+}
+
+/// Where the file at `path` lies on drive C (`dsk::file_read_at`, nothing read): exactly that
+/// name, a file; `E_NOENT` when there is none.
+fn file_run(path: &[u8]) -> Result<dsk::Run, i64> {
+    // SAFETY: `disk`'s context.
+    disk(|cx| unsafe { dsk::file_read_at(cx, path, 0, &mut []) })?.ok_or(E_NOENT)
+}
+
+/// Opens the file `name` (`len` bytes) of the service's directory to read (`OPEN_READ`, a
+/// file of any size, of which nothing is read yet) or to write (`OPEN_WRITE`, an empty
+/// content) and writes the handle to `out`. Every check comes before anything is made.
 fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
     let write = match mode {
         OPEN_READ => false,
@@ -908,11 +1031,7 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
     if write {
         workspace::writable_path(&path)?;
     }
-    let data = if write {
-        Vec::new()
-    } else {
-        read_file(&path, FILE_MAX)?
-    };
+    let run = if write { None } else { Some(file_run(&path)?) };
     let rights = if write { handle::WRITE } else { handle::READ };
     let e = Entry {
         kind: Kind::File,
@@ -920,7 +1039,12 @@ fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
         obj: slot as u32,
     };
     let h = cur(k).handles.insert(e)?; // a slot is free
-    k.files[slot] = Some(File { path, data, pos: 0 });
+    k.files[slot] = Some(File {
+        path,
+        data: Vec::new(),
+        run,
+        pos: 0,
+    });
     copy_out(out, &h.to_le_bytes())?;
     Ok(0)
 }
@@ -962,20 +1086,52 @@ unsafe fn read_exact(
     Ok(r)
 }
 
-/// Copies up to `cap` bytes from the read position of the file `h` names to `ptr`; 0 at the end.
+/// Copies up to `cap` bytes from the read position of the file `h` names to `ptr` and
+/// advances it; 0 at the end. As `read_at`.
 fn file_read(h: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
     let k = state();
     let f = cur(k).handles.get(h, Kind::File, handle::READ)?.obj as usize;
-    let Some(file) = k.files[f].as_ref() else {
-        return Err(E_BADHANDLE); // a held handle keeps its file; never here
-    };
-    let n = (file.data.len() - file.pos).min(usize::try_from(cap).unwrap_or(usize::MAX));
+    let pos = k.files[f].as_ref().ok_or(E_BADHANDLE)?.pos;
+    let n = read_at(f, pos, ptr, cap)?;
+    if let Some(file) = state().files[f].as_mut() {
+        file.pos += n as u64;
+    }
+    Ok(n)
+}
+
+/// `file_read_at(h, off, ptr, cap)` (X1): as `file_read` at `off`, the position unchanged.
+fn file_read_at(h: u64, off: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
+    let f = cur(state()).handles.get(h, Kind::File, handle::READ)?.obj as usize;
+    read_at(f, off, ptr, cap)
+}
+
+/// Copies up to `cap` bytes, at most `READ_MAX`, at `off` of the open file `f` to `ptr`; 0 at
+/// or past the end. Only the blocks of those bytes are read, through a buffer of their size.
+/// `E_IO` when the file was replaced, removed or renamed since the open: its old blocks may
+/// belong to another file by now.
+fn read_at(f: usize, off: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
+    let k = state();
+    // A read handle keeps its file, which has a run.
+    let file = k.files[f].as_ref().ok_or(E_BADHANDLE)?;
+    let (run, path) = (file.run.ok_or(E_BADHANDLE)?, file.path.clone());
+    let n = (run.size as u64)
+        .saturating_sub(off)
+        .min(cap)
+        .min(READ_MAX as u64) as usize;
     writable(k, ptr, n as u64)?;
-    let Some(file) = k.files[f].as_mut() else {
-        return Err(E_BADHANDLE);
-    };
-    copy_out(ptr, &file.data[file.pos..file.pos + n])?;
-    file.pos += n;
+    if n == 0 {
+        return Ok(0);
+    }
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(n).map_err(|_| E_LIMIT)?;
+    buf.resize(n, 0);
+    // SAFETY: `disk`'s context; the buffer is kernel memory.
+    let now = disk(|cx| unsafe { dsk::file_read_at(cx, &path, off, &mut buf) })?;
+    if now != Some(run) {
+        log!("file service: a file changed while open to read");
+        return Err(E_IO);
+    }
+    copy_out(ptr, &buf)?;
     Ok(n as i64)
 }
 
@@ -985,6 +1141,7 @@ fn file_write(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
     let k = state();
     let f = cur(k).handles.get(h, Kind::File, handle::WRITE)?.obj as usize;
     uaccess::check(ptr, len)?;
+    let held: usize = k.files.iter().flatten().map(|f| f.data.capacity()).sum();
     let Some(file) = k.files[f].as_mut() else {
         return Err(E_BADHANDLE);
     };
@@ -993,8 +1150,11 @@ fn file_write(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
         return Err(E_LIMIT);
     }
     // Doubling, as `try_reserve` would, but never past `FILE_MAX`, so appends are not each a
-    // reallocation and the 1 MiB bound of all buffers holds.
+    // reallocation, and never past `WRITE_MAX` for all buffers.
     let want = (2 * old).clamp(old + len as usize, FILE_MAX);
+    if held - file.data.capacity() + want > WRITE_MAX {
+        return Err(E_LIMIT);
+    }
     file.data
         .try_reserve_exact(want - old)
         .map_err(|_| E_LIMIT)?;
@@ -1368,7 +1528,7 @@ fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
 /// or else image `index`, with its channels, and writes the parent's handles to `out` (AD6
 /// `process_spawn`); all or nothing.
 fn spawn(
-    app: Option<&Img>,
+    app: Option<&mut Img>,
     index: usize,
     out: u64,
     flags: u64,

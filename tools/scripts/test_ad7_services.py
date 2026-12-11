@@ -51,15 +51,20 @@ SRC = 'tools/fixtures/ad7/'
 # Run.TXT: (image, source, arguments)
 IMAGES = [('SvcSup.ELF', 'svc_sup.rs', ''), ('SvcApp.ELF', 'svc_app.rs', 'alpha beta'),
           ('Crash.ELF', 'svc_crash.rs', 'panic'), ('Crash.ELF', 'svc_crash.rs', 'fault')]
-TESTS = ['services.streams', 'services.exit', 'services.crash', 'services.handles', 'services.poll']
+TESTS = ['services.streams', 'services.exit', 'services.crash', 'services.handles', 'services.poll',
+         'services.large']
 SVC = bytes(b'AD7 services '[i % 13] for i in range(5000))
 OTHER = b'the peer of a crash\n'
+FILE_MAX = 4 << 20
+MAX = bytes(i % 251 for i in range(FILE_MAX))   # Max.TXT, at the limit (X1)
+BIG = FILE_MAX + 70000                          # Big.TXT, over it, with m at FILE_MAX and e last
 # The compatibility boot after the install puts on drive C a file over FILE_MAX, which the service
-# refuses, and one marked compressed under a name without .Z, read as stored: its directory entry gets the
+# reads at any offset (X1), and one marked compressed under a name without .Z, read as stored: its directory entry gets the
 # Z attribute as Touch(...,"+Z") would set it (Adam/ABlkDev/ADskA.HC:207; Touch is Adam's, not loaded here).
-PREP = ('U8 *b=CAlloc(70000);\n'
+PREP = (f'U8 *b=CAlloc({BIG});\n'
+        f'b[{FILE_MAX}]=\'m\';b[{BIG - 1}]=\'e\';\n'
         'CDirEntry de;\n'
-        '"big=%d\\n",FileWrite("C:/Modern/Files/Big.TXT",b,70000)>0;\n'
+        f'"big=%d\\n",FileWrite("C:/Modern/Files/Big.TXT",b,{BIG})>0;\n'
         '"zip=%d\\n",FileWrite("C:/Modern/Files/Zip.TXT","zip",3)>0;\n'
         'FileFind("C:/Modern/Files/Zip.TXT",&de,FUF_JUST_FILES);\n'
         'de.attr|=RS_ATTR_COMPRESSED;\n'
@@ -173,6 +178,14 @@ def judge(log):
             fails.append(f'counts {a} and {b} differ: {counts}')
     if not counts.get('end', '').endswith('files 0 handles 0 channels 0 queued 0'):
         fails.append(f'counts at the end: {counts.get("end")}')
+    # X1: 16 open handles on Big.TXT, over 4 MiB, hold far less heap than one whole file.
+    heap = {m.group(1): int(m.group(2)) for m in (re.match(r'modern counts (\w+): .* heap (\d+)', l) for l in lines)
+            if m}
+    grew = heap.get('large', 1 << 40) - heap.get('open', 0)
+    if ' files 16 ' not in counts.get('large', '') or grew >= 1 << 20:
+        fails.append(f'counts large: {counts.get("large")}, heap grew {grew} bytes with 16 large files open')
+    else:
+        print(f'ok   16 open files over FILE_MAX: the heap grew {grew} bytes')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         fails.append('the kernel halted or dumped a fault')
     return fails, None
@@ -205,7 +218,7 @@ def host_check(efi, img):
     files = os.path.join(data, 'Modern', 'Files')
     fails = []
     for name, want in (('Svc.TXT', SVC), ('Other.TXT', OTHER), ('Crash.TXT', None), ('Empty.TXT', b''),
-                       ('New.TXT', None)):
+                       ('New.TXT', None), ('Max.TXT', MAX)):
         path = os.path.join(files, name)
         got = open(path, 'rb').read() if os.path.exists(path) else None
         if got != want:

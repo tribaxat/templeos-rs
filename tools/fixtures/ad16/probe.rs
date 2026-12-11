@@ -201,7 +201,7 @@ fn main() -> u32 {
         b"readonly" => readonly(&mut c),
         b"fill" => {
             // Whole 64 KiB files, then one-block ones into what is left above the reserve.
-            let big = fill(&mut c, "b", FILE_MAX);
+            let big = fill(&mut c, "b", 64 << 10);
             let small = fill(&mut c, "s", 512);
             c.0.push(big > 0);
             debug(format!("ad16 fill {big} {small}").as_bytes());

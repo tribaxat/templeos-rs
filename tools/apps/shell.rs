@@ -142,15 +142,7 @@ fn list(path: &[u8]) -> Option<Entries> {
 
 /// Reads all of the file `name`; the content or an error.
 fn slurp(name: &[u8]) -> Result<Vec<u8>, i64> {
-    let h = open(name, OPEN_READ)?;
-    let mut data = alloc::vec![0u8; FILE_MAX];
-    let n = read(h, &mut data);
-    close(h);
-    if n < 0 {
-        return Err(n);
-    }
-    data.truncate(n as usize);
-    Ok(data)
+    read_file(name, FILE_MAX)
 }
 
 /// The `app_launch` request of `cmd`: None past the start block's 4,040 bytes.
@@ -583,7 +575,7 @@ fn deliver(d: Dest, data: &[u8], files: &mut [Wfile], piped: &mut Vec<u8>) -> bo
             let f = &mut files[i];
             if !f.failed && write(f.h, data) < 0 {
                 f.failed = true;
-                say(&[&f.name[..], b": larger than 64 KiB; the rest is dropped"].concat());
+                say(&[&f.name[..], b": larger than 4 MiB; the rest is dropped"].concat());
             }
         }
     }

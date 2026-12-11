@@ -59,6 +59,9 @@ const H: usize = 400;
 /// A listing's bytes at most, as in `files.rs`.
 const LIST_MAX: usize = 2 * 4096 * 39;
 const ESC: u32 = 0x1B;
+/// Bytes of a file the editor opens: within 65,537 lines for the five-digit gutter, below the
+/// file service's `FILE_MAX`.
+const TEXT_MAX: usize = 64 << 10;
 
 fn list_rect(h: usize) -> Rect {
     Rect::new(4, 24, 160, h as i64 - 48)
@@ -128,15 +131,7 @@ fn num(v: i64) -> Vec<u8> {
 
 /// The whole content of the file `sp`.
 fn slurp(sp: &[u8]) -> Result<Vec<u8>, i64> {
-    let h = open(sp, OPEN_READ)?;
-    let mut data = vec![0u8; FILE_MAX];
-    let n = read(h, &mut data);
-    close(h);
-    if n < 0 {
-        return Err(n);
-    }
-    data.truncate(n as usize);
-    Ok(data)
+    read_file(sp, TEXT_MAX)
 }
 
 /// Replaces the file `sp` with `data`: on the disk at close, whole or not at all.
@@ -432,7 +427,7 @@ fn main() -> u32 {
         entries: Vec::new(),
         list: List::new(list_rect(H), Vec::new()),
         path: Vec::new(),
-        area: TextArea::new(area_rect(W, H), FILE_MAX),
+        area: TextArea::new(area_rect(W, H), TEXT_MAX),
         focus: 0,
         active: true,
         buttons: 0,

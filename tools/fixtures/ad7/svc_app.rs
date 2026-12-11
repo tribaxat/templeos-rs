@@ -15,6 +15,10 @@ mod tos;
 use alloc::vec::Vec;
 use tos::*;
 
+/// Bytes of `Big.TXT`, which `test_ad7_services.py` put on drive C: over `FILE_MAX`, with `m`
+/// at offset `FILE_MAX` and `e` last.
+const BIG: u64 = FILE_MAX as u64 + 70_000;
+
 /// The content of `Svc.TXT`: 5,000 bytes, so the write takes two calls and the read several.
 fn content() -> Vec<u8> {
     (0..5000).map(|i| b"AD7 services "[i % 13]).collect()
@@ -36,7 +40,8 @@ fn files() -> Result<(), (usize, i64)> {
     expect(2, write(w, &want[..3000]), 3000)?;
     expect(3, write(w, &want[3000..]), 2000)?;
     expect(4, read(w, &mut [0u8; 8]), E_RIGHTS)?;
-    let big = Vec::from([0u8; 1]).repeat(FILE_MAX);
+    expect(61, read_at(w, 0, &mut [0u8; 8]), E_RIGHTS)?;
+    let big: Vec<u8> = (0..FILE_MAX).map(|i| (i % 251) as u8).collect();
     expect(5, write(w, &big), E_LIMIT)?;
     expect(6, send(w, b"x"), E_BADHANDLE)?;
     expect(7, close(w), 0)?;
@@ -46,6 +51,7 @@ fn files() -> Result<(), (usize, i64)> {
     expect(10, write(r, b"x"), E_RIGHTS)?;
     // A buffer in the kernel half: refused, and the position stays.
     expect(11, sc(13, r, 0x1000, 16, 0), E_FAULT)?;
+    expect(62, sc(36, r, 0, 0x1000, 16), E_FAULT)?;
     let mut got = Vec::new();
     let mut buf = [0u8; 1000];
     loop {
@@ -79,6 +85,7 @@ fn files() -> Result<(), (usize, i64)> {
         E_NOENT,
     )?;
     expect(18, open(b"Svc.TXT", 3).err().unwrap_or(0), E_INVAL)?;
+    at_limit(&big)?;
     // A diagnostic record of version 2.
     let mut rec = [0u8; 22];
     (rec[0], rec[16], rec[18], rec[20], rec[21]) = (2, 1, 1, b'a', b'b');
@@ -86,8 +93,42 @@ fn files() -> Result<(), (usize, i64)> {
     bounds()
 }
 
+/// X1: `Max.TXT`, a file at `FILE_MAX`, written whole and read back, `READ_MAX` bytes a read at
+/// most; one byte more is refused; reads at an offset keep the position and give 0 at and past
+/// the end.
+fn at_limit(big: &[u8]) -> Result<(), (usize, i64)> {
+    let m = open(b"Max.TXT", OPEN_WRITE).map_err(|e| (43, e))?;
+    expect(44, write(m, big), FILE_MAX as i64)?;
+    expect(45, write(m, b"x"), E_LIMIT)?;
+    expect(46, close(m), 0)?;
+    let m = open(b"Max.TXT", OPEN_READ).map_err(|e| (47, e))?;
+    let mut buf = alloc::vec![0u8; READ_MAX + 1];
+    let mut off = 0;
+    loop {
+        let n = read(m, &mut buf);
+        if !(0..=READ_MAX as i64).contains(&n) {
+            return Err((48, n));
+        }
+        if n == 0 {
+            break;
+        }
+        let n = n as usize;
+        if buf[..n] != big[off..off + n] {
+            return Err((49, off as i64));
+        }
+        off += n;
+    }
+    expect(50, off as i64, FILE_MAX as i64)?;
+    expect(51, read_at(m, 1000, &mut buf[..10]), 10)?;
+    expect(52, i64::from(buf[..10] == big[1000..1010]), 1)?;
+    expect(53, read_at(m, FILE_MAX as u64, &mut buf), 0)?;
+    expect(54, read_at(m, u64::MAX, &mut buf), 0)?;
+    expect(63, read(m, &mut buf), 0)?;
+    expect(55, close(m), 0)
+}
+
 /// The bounds (#235): a name in the kernel half, the kernel's 16 open files, an empty file,
-/// the files `test_ad7_services.py` put on drive C beforehand (`Big.TXT`, 70,000 bytes, and
+/// the files `test_ad7_services.py` put on drive C beforehand (`Big.TXT`, over `FILE_MAX`, and
 /// `Zip.TXT`, marked compressed), and 64 diagnostics plus one error.
 fn bounds() -> Result<(), (usize, i64)> {
     let mut h = 0u64;
@@ -115,7 +156,15 @@ fn bounds() -> Result<(), (usize, i64)> {
     let r = open(b"Empty.TXT", OPEN_READ).map_err(|e| (26, e))?;
     expect(27, read(r, &mut [0u8; 8]), 0)?;
     expect(28, close(r), 0)?;
-    expect(29, open(b"Big.TXT", OPEN_READ).err().unwrap_or(0), E_LIMIT)?;
+    // X1: a file over `FILE_MAX` is read at any offset.
+    let b = open(b"Big.TXT", OPEN_READ).map_err(|e| (29, e))?;
+    let mut one = [0u8; 1];
+    expect(56, read_at(b, FILE_MAX as u64, &mut one), 1)?;
+    expect(57, i64::from(one[0]), i64::from(b'm'))?;
+    expect(58, read_at(b, BIG - 1, &mut one), 1)?;
+    expect(59, i64::from(one[0]), i64::from(b'e'))?;
+    expect(60, read_at(b, BIG, &mut one), 0)?;
+    expect(64, close(b), 0)?;
     // A compressed attribute under a name without `.Z` is ignored, as `klib::dsk` reads it.
     let z = open(b"Zip.TXT", OPEN_READ).map_err(|e| (30, e))?;
     let mut buf = [0u8; 8];

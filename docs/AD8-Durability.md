@@ -129,7 +129,7 @@ The compatibility profile is the only one that writes files today (the modern pr
 
 ## QEMU evidence
 
-`py -I tools/scripts/test_durable.py` passed on 2026-12-10 under `-accel whpx`, QEMU 11.1.0 with its bundled OVMF, with debug kernels built with `KERNEL_NVME=qemu` or `KERNEL_AHCI=qemu` (and `KERNEL_JOURNAL_FAULT` for the cut runs), on the 256 MiB raw images `target/durable/disk.img` and, for AHCI, its copy `target/durable/ahci.img`. The journal partition is partition 2 at block 507,871; drive C starts at 264,192. Each boot writes `C:/Dur.TXT`, 3,000 bytes of one letter, through `FileWrite`; a commit of that call holds 8 blocks. Its runs, in order, were `20261210-060837-2416-0` to `20261210-061210-2416-0` under `target/runs/`, and it passed again after the rebase onto `47b7210` (runs `20261210-063827-2808-0` to `20261210-064200-2808-0`):
+`py -I tools/scripts/test_durable.py` passed on 2026-12-11, writing 4 MiB versions of `Dur.TXT` (X1), under `-accel whpx`, QEMU 11.1.0 with its bundled OVMF, with debug kernels built with `KERNEL_NVME=qemu` or `KERNEL_AHCI=qemu` (and `KERNEL_JOURNAL_FAULT` for the cut runs), on the 256 MiB raw images `target/durable/disk.img` and, for AHCI, its copy `target/durable/ahci.img`. The journal partition is partition 2 at block 507,871; drive C starts at 264,192. Each boot writes `C:/Dur.TXT`, 3,000 bytes of one letter, through `FileWrite`; a commit of that call holds 8 blocks. Its runs, in order, were `20261210-060837-2416-0` to `20261210-061210-2416-0` under `target/runs/`, and it passed again after the rebase onto `47b7210` (runs `20261210-063827-2808-0` to `20261210-064200-2808-0`):
 
 | Step | Result |
 |---|---|
@@ -138,10 +138,10 @@ The compatibility profile is the only one that writes files today (the modern pr
 | Cut `data`: after the journal data flush | Read `A`, then `journal: fault data stops the machine`; the host finds the journal header clear |
 | Next boot | `replayed 0 blocks`, `dur=A`: the old version, nothing replayed |
 | Cut `commit`: after the commit header flush | `journal: fault commit stops the machine`; the host finds a committed header |
-| Next boot | `replayed 8 blocks`, `dur=C`: the new version |
+| Next boot | `replayed 8196 blocks` (the 4 MiB file, 8,192 blocks, and its directory and free-map blocks), `dur=C`: the new version |
 | Cut `home`: after the first home run is written and flushed | `journal: fault home stops the machine`; the host finds a committed header |
-| Next boot | `replayed 8 blocks`, `dur=D` |
-| (host) `check_install.py check` | GPT with the three partitions, the journal header clear, `Dur.TXT` extracted as 3,000 bytes of `D` by `redsea_extract` |
+| Next boot | `replayed 8196 blocks`, `dur=D` |
+| (host) `check_install.py check` | GPT with the three partitions, the journal header clear, `Dur.TXT` extracted as 4 MiB of `D` by `redsea_extract` |
 | The copy on `ich9-ahci`, cut `commit` | `ahci: 1 of 3 partitions mounted`, read `D`, `journal: fault commit stops the machine`; the host finds a committed header |
 | Next AHCI boot | `ahci: 1 of 3 partitions mounted`, the journal replayed, `dur=E` |
 

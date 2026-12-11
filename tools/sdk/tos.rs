@@ -8,6 +8,8 @@
 //! includes it with `#[path = ".../tools/sdk/tos.rs"] mod tos;`, defines `fn main() -> u32`
 //! (its exit status) and is built as a static PIE (D15); no crate is involved.
 #![allow(dead_code)]
+extern crate alloc;
+use alloc::vec::Vec;
 use core::arch::asm;
 use core::fmt::Write;
 
@@ -32,7 +34,9 @@ pub const LAUNCH_READ_ONLY: u64 = 8;
 pub const LAUNCH_NET: u64 = 16;
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
-pub const FILE_MAX: usize = 64 << 10;
+/// Bytes of a file the service writes at most (X1); a read returns at most `READ_MAX`.
+pub const FILE_MAX: usize = 4 << 20;
+pub const READ_MAX: usize = 64 << 10;
 /// Bytes of one channel message, so of one stream write.
 pub const CHUNK: usize = 4096;
 pub const INFO: u32 = 0;
@@ -211,9 +215,39 @@ pub fn open(name: &[u8], mode: u64) -> Result<u64, i64> {
     if r < 0 { Err(r) } else { Ok(h) }
 }
 
-/// Reads from the position on; 0 at the end.
+/// Reads from the position on, at most `READ_MAX` bytes; 0 at the end.
 pub fn read(h: u64, buf: &mut [u8]) -> i64 {
     sc(13, h, buf.as_mut_ptr() as u64, buf.len() as u64, 0)
+}
+
+/// Reads at `off`, at most `READ_MAX` bytes; the position stays. 0 at or past the end.
+pub fn read_at(h: u64, off: u64, buf: &mut [u8]) -> i64 {
+    sc(36, h, off, buf.as_mut_ptr() as u64, buf.len() as u64)
+}
+
+/// The whole file `name`, read `READ_MAX` bytes at a time; `E_LIMIT` past `max` bytes.
+pub fn read_file(name: &[u8], max: usize) -> Result<Vec<u8>, i64> {
+    let h = open(name, OPEN_READ)?;
+    let mut data = Vec::new();
+    let r = loop {
+        let len = data.len();
+        if len > max {
+            break Err(E_LIMIT);
+        }
+        // Doubling, but never past what `max` needs, so the 16 MiB a process has holds the copy.
+        let want = (2 * len).clamp(len + READ_MAX, max + READ_MAX + 1);
+        data.reserve_exact(want - len);
+        data.resize(len + READ_MAX, 0);
+        let n = read(h, &mut data[len..]);
+        data.truncate(len + n.max(0) as usize);
+        match n {
+            0 => break Ok(()),
+            n if n < 0 => break Err(n),
+            _ => {}
+        }
+    };
+    close(h);
+    r.map(|()| data)
 }
 
 /// Appends; the file is written when its handle is closed, and only then.
