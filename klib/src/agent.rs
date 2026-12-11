@@ -13,7 +13,8 @@ use alloc::vec::Vec;
 
 /// Bytes of a tool's output that the runtime keeps; past it the tool is stopped (`Limited`).
 pub const OUTPUT_MAX: usize = 16 << 10;
-/// Bytes of a reply's text the runtime accepts from one exchange (`Limited` past it).
+/// Bytes of a reply's text the runtime accepts from one exchange; past it the exchange fails
+/// with `TooLarge` and the task stops as `incomplete`.
 pub const REPLY_MAX: usize = 32 << 10;
 /// The retained work record, a file of the file service, which holds at most 64 KiB.
 pub const STATE_MAX: usize = 64 << 10;
@@ -977,7 +978,7 @@ impl Work {
             return Err(Corrupt("bytes after the end"));
         }
         // Properties every record the runtime writes has: each invocation's result once, in
-        // order, after the reply that asked for it; a reply per exchange at most; only the last
+        // order, the k-th result after the k-th reply; a reply per exchange at most; only the last
         // invocation unfinished; revisions and counts within their bounds.
         let (mut results, mut replies) = (Vec::new(), 0u32);
         for m in &w.msgs {
@@ -1709,9 +1710,14 @@ mod tests {
             w.records = (1..=n).map(|i| rec(i, Tool::List, Refused)).collect();
             assert_eq!(w.next_id(), (n < INVOCATIONS_MAX).then_some(n + 1));
         }
-        let mut w = task(vec![rec(1, Tool::List, Refused)], WorkStatus::Waiting);
-        w.records[0].id = INVOCATIONS_MAX + 1;
-        w.msgs[2] = Msg::Result(INVOCATIONS_MAX + 1);
+        // Defence in depth: 65 records in order are refused at the 65th, before the reply
+        // count would refuse them.
+        let w = task(
+            (1..=INVOCATIONS_MAX + 1)
+                .map(|i| rec(i, Tool::List, Refused))
+                .collect(),
+            WorkStatus::Waiting,
+        );
         assert_eq!(
             Work::load(&w.encode()),
             Err(Corrupt("invocations out of order"))
@@ -1803,18 +1809,26 @@ mod tests {
         let call = |r: &str| parse_reply(r).map(|r| r.call.map(|c| c.tool));
         let around = |limit: usize| [(limit - 1, true), (limit, true), (limit + 1, false)];
         let too = |r: Result<Option<Tool>, ReplyError>| matches!(r, Err(ReplyError::BadArgs(_)));
+        // Within the bound the call parses as itself; past it the protocol refuses it.
+        let expect = |r: Result<Option<Tool>, ReplyError>, t: Tool, ok: bool| {
+            if ok {
+                assert_eq!(r, Ok(Some(t)));
+            } else {
+                assert!(too(r), "{t:?}");
+            }
+        };
         // A file name, for every tool that names one: 37 bytes.
         for (n, ok) in around(37) {
             let f = "f".repeat(n);
-            for r in [
-                format!("@tool read {f}\n@end"),
-                format!("@tool patch {f} new\n@with\nx\n@end"),
-                format!("@tool run {f}\n@end"),
-                format!("@tool build {f} 1\n@end"),
-                format!("@tool test {f}\n@end"),
-                format!("@tool launch {f}\n@end"),
+            for (t, r) in [
+                (Tool::Read, format!("@tool read {f}\n@end")),
+                (Tool::Patch, format!("@tool patch {f} new\n@with\nx\n@end")),
+                (Tool::Run, format!("@tool run {f}\n@end")),
+                (Tool::Build, format!("@tool build {f} 1\n@end")),
+                (Tool::Test, format!("@tool test {f}\n@end")),
+                (Tool::Launch, format!("@tool launch {f}\n@end")),
             ] {
-                assert_eq!(!too(call(&r)), ok, "{n}: {r:.20}");
+                expect(call(&r), t, ok);
             }
         }
         // A search's literal: 256 bytes.
@@ -1825,9 +1839,9 @@ mod tests {
         }
         // Arguments of run and launch, the application included: 16.
         for (n, ok) in around(ARGS_MAX) {
-            for t in ["run", "launch"] {
-                let r = format!("@tool {t} App{}\n@end", " a".repeat(n - 1));
-                assert_eq!(!too(call(&r)), ok, "{t} {n}");
+            for t in [Tool::Run, Tool::Launch] {
+                let r = format!("@tool {} App{}\n@end", t.name(), " a".repeat(n - 1));
+                expect(call(&r), t, ok);
             }
         }
         // A patch's body: `BODY_MAX` bytes, refused by the protocol and by `patch` itself.
@@ -1835,8 +1849,13 @@ mod tests {
             let body = format!("@with\n{}", "x".repeat(n - 6));
             assert_eq!(body.len(), n);
             let r = format!("@tool patch a.rs new\n{body}\n@end");
-            assert_eq!(!too(call(&r)), ok, "{n}");
-            assert_eq!(patch(None, Some("new"), &body).is_ok(), ok, "{n}");
+            expect(call(&r), Tool::Patch, ok);
+            let want = if ok {
+                Ok(format!("{}\n", &body[6..]).into_bytes())
+            } else {
+                Err(PatchError::Invalid("patch body too large"))
+            };
+            assert_eq!(patch(None, Some("new"), &body), want, "{n}");
         }
         // A patch's result: `FILE_MAX` bytes, refused before anything is built.
         let mut cur = vec![b'.'; FILE_MAX - 1];
@@ -1871,10 +1890,10 @@ mod tests {
             assert_eq!(diagnostics(&"a.rs:1: e\n".repeat(n)).len(), n.min(HITS_MAX));
         }
         // A hit's line: 120 bytes.
-        for (n, ok) in around(120) {
+        for (n, _) in around(120) {
             let mut hits = Vec::new();
             search("m", "x".repeat(n).as_bytes(), "x", &mut hits);
-            assert_eq!(hits[0].len() == "m:1: ".len() + n, ok, "{n}");
+            assert_eq!(hits[0].len(), "m:1: ".len() + n.min(120), "{n}");
         }
     }
 }
