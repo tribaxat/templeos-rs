@@ -25,8 +25,10 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    it (contract fixture F13, #299); NoBuild, a build while Agent.CFG has no build line
    (F18); Stall, against the build service's slow port: a run cancelled twice, a test
    that spins, cancelled, a launch that never gets ready, to its deadline, a remote build
-   cancelled after 5 s and an install whose answer comes after its cancel (F14, F15).
-   The second boot resumes both records, checks that neither
+   cancelled after 5 s and an install whose answer comes after its cancel (F14, F15);
+   after #401's fixtures, Fix, the measured build-and-fix loop (#443), and three workspaces
+   whose tasks need EXCHANGES_MAX minus one, EXCHANGES_MAX and one more exchanges, the last
+   also passing the record's byte bound. The second boot resumes both records, checks that neither
    stored record holds the credential, has the agent refuse a torn, a foreign and an
    unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
@@ -220,8 +222,8 @@ SCRIPTS = {
 }
 # Contract fixture F13 (#299): the runtime's bounds at the limit minus one, the limit and one
 # past it. READ_MAX is the read window (OUTPUT_MAX - 1024), OUTPUT_MAX the output bound,
-# REPLY_MAX a reply's text, as in klib::agent; each reply size runs in its own workspace, as
-# two replies near REPLY_MAX would not fit one 64 KiB record.
+# REPLY_MAX a reply's text, as in klib::agent; each reply size runs in its own workspace, so the
+# refused one meets a task of its own.
 READ_MAX, OUTPUT_MAX, REPLY_MAX = 15 << 10, 16 << 10, 32 << 10
 SCRIPTS[BOUNDS] = ([f'@tool read big.txt 0 {n}\n@end' for n in (READ_MAX - 1, READ_MAX, READ_MAX + 1)] +
                    [f'@tool run App out {n}\n@end' for n in (OUTPUT_MAX - 1, OUTPUT_MAX, OUTPUT_MAX + 1)] +
@@ -271,7 +273,47 @@ SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Not reached.'
 ONE = fnv(b'one' + bytes([10]))
 SCRIPTS['Change x.'] = [f'@tool patch x.txt {ONE}\none\n@with\ntwo\n@end', '@tool inspect\n@end',
                         f'@tool patch x.txt {ONE}\none\n@with\ntwo\n@end', 'Reconciled.']
-NAMES = {**{t: t.split()[0].lower() for t in SCRIPTS}, DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds',
+# #443: the measured build-and-fix loop on a copy of Demo's main.rs: read, patch, a build that
+# fails to compile, reread, patch, build, install, a test that fails, its diagnostics, reread,
+# patch, build, install, test, launch. Each patch names the version the previous one left.
+FIX = 'Add mul to App, build it and fix what fails.'
+FIX_MAIN = [(MAIN_RS + '\n').replace("hello from the agent's app", 'hello from the guest agent')]
+FIX_PATCHES = [('fn add(a: u32, b: u32) -> u32 {\n    a + b\n}',
+                'fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\nfn mul(a: u32, b: u32) -> u32 {\n    a * b as u64\n}'),
+               ('let ok = add(2, 3) == 5;', 'let ok = add(2, 3) == 5 && mul(2, 3) == 5;'),
+               ('    a * b as u64', '    a * b'),
+               ('mul(2, 3) == 5', 'mul(2, 3) == 6')]
+for old, new in FIX_PATCHES:
+    FIX_MAIN.append(FIX_MAIN[-1].replace(old, new, 1))
+FIX_CALLS = [f'@tool patch main.rs {fnv(FIX_MAIN[i].encode())}\n{old}\n@with\n{new}\n@end'
+             for i, (old, new) in enumerate(FIX_PATCHES)]
+FIX_AT = FIX_MAIN[4].index('let ok') - 300
+SCRIPTS[FIX] = [
+    'Plan: read main.rs, add mul and its test, build, fix what fails, install, test, launch.\n@tool list\n@end',
+    '@tool read main.rs\n@end',
+    '@tool search tos::stdout\n@end',
+    'Adding mul.\n' + FIX_CALLS[0], 'And its test.\n' + FIX_CALLS[1],
+    '@tool build Calc 1\n@end',
+    'The build failed; rereading the new function.\n@tool read main.rs 0 400\n@end',
+    'b is cast to u64; mul must stay u32.\n' + FIX_CALLS[2],
+    '@tool build Calc 1\n@end', '@tool install\n@end', '@tool test Calc\n@end',
+    '@tool diagnostics 11\n@end',
+    f'@tool read main.rs {FIX_AT} 600\n@end',
+    'The test expects 2 * 3 to be 5.\n' + FIX_CALLS[3],
+    '@tool build Calc 2\n@end', '@tool install\n@end', '@tool test Calc\n@end', '@tool launch Calc\n@end',
+    'Calc builds, its tests pass and it runs.\n@done mul added; the build error and the failing test are fixed',
+]
+FIX_RESULTS = ['success'] * 5 + ['failed'] + ['success'] * 4 + ['failed'] + ['success'] * 7
+# The exchange bound (#443) at its limit minus one, at it and one past it: each tool call needs an
+# exchange of its own. Past it every call keeps a 16 KiB output, so the record passes STATE_MAX
+# and its oldest data is dropped visibly.
+EXCHANGES_MAX, STATE_MAX = 64, 512 << 10
+EXCH = {f'Exchanges {n}': n for n in (EXCHANGES_MAX - 1, EXCHANGES_MAX, EXCHANGES_MAX + 1)}
+for task, n in EXCH.items():
+    call = f'@tool run App out {OUTPUT_MAX}\n@end' if n > EXCHANGES_MAX else '@tool list\n@end'
+    SCRIPTS[task] = [call] * (n - 1) + ['Exchanges done.']
+NAMES = {**{t: t.split()[0].lower() for t in SCRIPTS}, DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', FIX: 'fix',
+         **{t: t.replace('Exchanges ', 'exch') for t in EXCH},
          NOBUILD: 'nobuild', STALL: 'stall', MULTI: 'multi', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
@@ -282,6 +324,8 @@ def script(req):
     step = sum(1 for m in msgs if m['role'] == 'assistant')
     seen = re.findall(r'@result (\d+) (\S+)[^\n]*\nstatus (\S+)', msgs[-1]['content'])
     note = f'{NAMES.get(task, "?")} {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
+    if any('[output omitted from the retained record]' in m['content'] for m in msgs):
+        note += ' omitted'
     replies = SCRIPTS.get(task, [])
     if step >= len(replies):
         return 'Nothing more is scripted.', note
@@ -475,6 +519,7 @@ def judge_first(log, served):
          'agent work incomplete model error Disconnected; manual use is unaffected',
          'sup session resume exit 0')
     bad += judge_bounds(lines)
+    bad += judge_fix(lines, served)
     notes = [n for m, n in served if m == 'agent']
     for w in ('served demo 5 r4 patch success', 'served demo 6 r5 patch conflict', 'served demo 7 r6 patch success',
               'served demo 9 r7 patch success', 'served demo 10 r8 build success', 'served demo 11 r9 install success',
@@ -483,6 +528,46 @@ def judge_first(log, served):
               'dropped lab 5'):
         if not any(n == w or n.startswith(w + ' ') for n in notes):
             bad.append(f'model server: missing {w!r} in {notes}')
+    return bad
+
+
+def judge_fix(lines, served):
+    """#443: the build-and-fix loop ends done within the bounds, and the exchange bound holds at
+    its limit minus one, at it and one past it, where the record also passes STATE_MAX."""
+    bad = []
+    need(bad, lines, 'sup fix ready')
+    fix = results(lines, 'Fix')
+    if not fix:
+        return bad + ['session Fix is missing']
+    want = [(str(i), s) for i, s in enumerate(FIX_RESULTS, 1)]
+    if fix[0] != want:
+        bad.append(f'fix results {fix[0]}, want {want}')
+    if not any('Remote compilation failed' in l for l in fix[1]):
+        bad.append('fix: the failed build is not shown')
+    need(bad, fix[1], f'agent exchange {len(SCRIPTS[FIX])} inference',
+         'agent | ready: "hello from the guest agent"; exited 0', 'agent work done complete; the records prove it')
+    for task, n in EXCH.items():
+        name = NAMES[task].capitalize()
+        r = results(lines, name)
+        if not r:
+            bad.append(f'session {name} is missing')
+            continue
+        used = min(n, EXCHANGES_MAX)
+        if len(r[0]) != used - (n <= EXCHANGES_MAX) or any(s != 'success' for _, s in r[0]):
+            bad.append(f'{name}: results {r[0][-3:]} of {len(r[0])}')
+        need(bad, r[1], f'agent exchange {used} inference')
+        if any(l.startswith(f'agent exchange {used + 1} ') or l.startswith('agent state not saved') for l in r[1]):
+            bad.append(f'{name}: an exchange past {used}, or a record not saved')
+        need(bad, r[1], 'agent work limited the exchange bound is used up' if n > EXCHANGES_MAX
+             else 'agent work waiting the model waits for the user')
+        size = next((int(l.split()[-1]) for l in lines if l.startswith(f'sup record {name}.WRK bytes ')), -1)
+        if not 0 < size <= STATE_MAX:
+            bad.append(f'{name}: record of {size} bytes')
+    notes = [n for m, n in served if m == 'agent']
+    if not any(n.startswith('exch65 ') and n.endswith(' omitted') for n in notes):
+        bad.append('exch65: no request showed the oldest data omitted')
+    if any(n.startswith(('exch63 ', 'exch64 ', 'fix ')) and n.endswith(' omitted') for n in notes):
+        bad.append('data omitted below the record bound')
     return bad
 
 
@@ -736,7 +821,7 @@ def main():
     net = https.QEMU.format(legacy='on')
     bad = []
     for phase in ('first', 'second'):
-        log = ad14m.boot(env, net + DRIVE, timeout=900, image=image(phase, sizes, svc.key_hex, svc.ports['slow'],
+        log = ad14m.boot(env, net + DRIVE, timeout=1500, image=image(phase, sizes, svc.key_hex, svc.ports['slow'],
                                                                  svc.ports['deaf'], srv.ports['silent']),
                          boot_profile=b'modern', ready=('modern', 1))
         with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
@@ -745,7 +830,8 @@ def main():
             print('not run: the CPU lacks a feature the modern profile needs')
             return 2
         for l in text(log):
-            if l.startswith(('agent ', 'sup ', 'modern counts')):
+            # The 16 KiB outputs of the exchange bound's runs are only counted.
+            if l.startswith(('agent ', 'sup ', 'modern counts')) and l != 'agent | ' + 'o' * 63:
                 print(' ', l[:160])
         bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log) + judge_stall(text(log), svc.log) + judge_multi(text(log))
                                           + judge_followups(text(log), srv.log, svc.log)

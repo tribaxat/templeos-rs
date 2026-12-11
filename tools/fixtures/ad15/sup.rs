@@ -13,7 +13,8 @@
 //! their limits and a build without a build service; `stall` stalls and cancels the tools;
 //! `multi` patches several files; `followups` runs #401's odd reads and launches, the stalls
 //! of the runtime's test hook, a race, a stalled cleanup, the exchange and session bounds, a
-//! late reply and a resume after a cut patch. Phase `second`, after a reboot, resumes
+//! late reply and a resume after a cut patch; `fix_and_exchanges` runs #443's measured
+//! build-and-fix loop and the exchange bound. Phase `second`, after a reboot, resumes
 //! both records, looks for the credential in them, starts the agent on a torn, a foreign and
 //! an unsupported record (`records`), and runs the installed application. Every line an agent
 //! writes is logged; an
@@ -337,6 +338,32 @@ fn bounds(key: &[u8]) {
     debug(format!("sup config {}", if restored { "restored" } else { "not restored" }).as_bytes());
 }
 
+/// `sup record <file> bytes <n>`: a stored work record's size, for the measured budgets (#443).
+fn record_size(file: &str) {
+    let n = read_file(file.as_bytes(), 4 << 20).map_or(-1, |b| b.len() as i64);
+    debug(format!("sup record {file} bytes {n}").as_bytes());
+}
+
+/// #443: the measured build-and-fix loop on a copy of Demo's application (`Fix`), then the
+/// exchange bound at its limit minus one, at it and one past it, the last passing the
+/// record's byte bound too; the model's script holds the replies.
+fn fix_and_exchanges(key: &[u8]) {
+    let ok = project_create(b"Fix") == 0
+        && put(b"Fix/tos.rs", SDK)
+        && read_file(b"Demo/main.rs", 1 << 16).is_ok_and(|m| put(b"Fix/main.rs", &m));
+    debug(format!("sup fix {}", if ok { "ready" } else { "failed" }).as_bytes());
+    if ok {
+        session("Fix", b"Fix", key, &task("Add mul to App, build it and fix what fails."));
+        record_size("Fix.WRK");
+    }
+    for (p, t) in [("Exch63", "Exchanges 63"), ("Exch64", "Exchanges 64"), ("Exch65", "Exchanges 65")] {
+        if project_create(p.as_bytes()) == 0 {
+            session(p, p.as_bytes(), key, &[("work waiting no task yet", Act::Send(t)), ("work ", Act::Send("quit"))]);
+            record_size(&format!("{p}.WRK"));
+        }
+    }
+}
+
 /// Contract fixture F04 (#299): patches of several files, all or none; afterwards each file's
 /// content, and the files a refused cross-workspace `files_write` would have made.
 fn multi(key: &[u8]) {
@@ -474,6 +501,7 @@ fn main() -> u32 {
         stall(key, slow);
         multi(key);
         followups(key, deaf, silent);
+        fix_and_exchanges(key);
     } else {
         session("demo2", b"Demo", key, &[("work done", Act::Send("quit"))]);
         session("lab2", b"Lab", key, &[("work incomplete", Act::Send("quit"))]);
