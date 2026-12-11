@@ -65,4 +65,5 @@ The kernel's counts at the end must still equal those at the start.
 
 - One crate root, `main.rs`, in one flat project; the remote build has the same shape. Dependencies beyond the SDK's `core` and `alloc` are not available.
 - The 120-second bound is counted on the one-second clock; a build stopped there leaves nothing, but rustc's work is lost.
+- The agent chooses the local build from the SDK volume alone: with the volume attached but `build` or `wasi` not installed, its build is `unavailable` and it does not fall back to the remote service.
 - Not tested in QEMU: the agent's local route (its remote route is unchanged and `test_ad15_agent.py` covers it), the 120-second timeout and the relay bound. T8 adds a build that passes its memory grant.

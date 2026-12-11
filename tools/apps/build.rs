@@ -36,6 +36,8 @@ use alloc::vec::Vec;
 
 /// Seconds from the launch of the runtime to its end, link included (AD15's build bound).
 const DEADLINE: u64 = 120;
+/// Seconds a cancelled runtime gets to end.
+const GRACE: u64 = 3;
 /// Bytes of compiler output relayed; later lines are counted, not shown.
 const RELAY_MAX: usize = 12 << 10;
 /// What a build leaves in the project, and a remote build's manifest and signature, which a
@@ -92,7 +94,8 @@ impl Relay {
         if let Some(n) = l.strip_prefix(b"wasirt: ") {
             self.last = n.to_vec();
         }
-        if self.shown + l.len() < RELAY_MAX {
+        // Once one line does not fit, no later line is shown either.
+        if self.omitted == 0 && self.shown + l.len() < RELAY_MAX {
             self.shown += l.len() + 1;
             tos::stdout(&[l, b"\n"].concat());
         } else {
@@ -147,11 +150,13 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
     }
     tos::close(h[1]);
     let deadline = now().saturating_add(DEADLINE);
-    let (mut input, mut open, mut stop, mut drained) = (true, [true, true], None, None);
+    let (mut input, mut open, mut stop, mut drained, mut grace) = (true, [true, true], None, None, None);
     let mut m = [0; tos::CHUNK];
     loop {
+        // One chunk per stream per round, so a runtime that writes without end still meets the
+        // cancel and the deadline below.
         for (k, &s) in [h[2], h[3]].iter().enumerate() {
-            while open[k] && tos::wait_poll(&[s]) == 0 {
+            if open[k] && tos::wait_poll(&[s]) == 0 {
                 let n = tos::recv(s, &mut m);
                 if n < 0 {
                     open[k] = false;
@@ -161,8 +166,11 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
             }
         }
         let ended = tos::wait_poll(&[h[0]]) == 0;
-        // An ended runtime's streams get a second to drain, as the agent gives its tools.
-        if ended && (!open[0] && !open[1] || now() >= *drained.get_or_insert(now().saturating_add(1))) {
+        // An ended runtime's streams get a second to drain, as the agent gives its tools; a
+        // cancelled one that has not ended after `GRACE` seconds is left behind.
+        if ended && (!open[0] && !open[1] || now() >= *drained.get_or_insert(now().saturating_add(1)))
+            || grace.is_some_and(|g| now() >= g)
+        {
             break;
         }
         if stop.is_none() && !ended {
@@ -175,12 +183,15 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
             };
             if stop.is_some() {
                 tos::cancel(h[0]);
+                grace = Some(now().saturating_add(GRACE));
             }
         }
         tos::yield_now();
     }
     relay.flush();
-    let status = tos::wait(h[0]);
+    // A stopped runtime may not have ended: its status is not waited for, and closing its handle
+    // leaves it to the kernel, which ends every child with its launcher (AD6).
+    let status = if stop.is_none() { tos::wait(h[0]) } else { 0 };
     for x in [h[0], h[2], h[3]] {
         tos::close(x);
     }
