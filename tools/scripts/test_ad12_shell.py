@@ -50,6 +50,7 @@ CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'192
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
 AGENT_W = 64
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
+LAUNCHER_BG = b'\x23\x28\x34'   # klib::ui::BG
 
 
 def mon(cmd):
@@ -104,6 +105,26 @@ def inputs(w, h):
 def launcher_shot(w):
     """The screen dump taken while Super+Space holds the launcher open, for docs/screenshots."""
     return os.path.join(OUT, f'launcher-{w}.ppm').replace('\\', '/')
+
+
+def launcher_open(path, size, scale):
+    """Failures of the launcher dump: the box of klib::win's launcher with its three rows, its
+    background at the right of its title and anti-aliased text in it."""
+    if not os.path.exists(path):
+        return ['no screen dump of the launcher opened by Super+Space']
+    w, h, px = ppm(path)
+    if (w, h) != size:
+        return [f'launcher dump is {w}x{h}']
+    box_h = 22 + 6 + 16 * 3   # HEADER + 6 + ROW * 3 apps (klib::win::launcher_h)
+    top = h // scale - PANEL - 4 - box_h
+    def at(x, y):   # logical pixels
+        i = (y * scale * w + x * scale) * 3
+        return px[i:i + 3]
+    if at(194, top + 4) != LAUNCHER_BG:
+        return [f'no launcher in its dump: {at(194, top + 4).hex()} at its title']
+    # Inside the box, clear of its rounded edge: only text and the selection add colours.
+    text = {at(x, y) for y in range(top + 8, top + box_h - 8) for x in range(16, 192)}
+    return [] if len(text) >= 8 else [f'the launcher has {len(text)} colours: no text']
 
 
 # In order, per boot; {a} is the supervisor's pid, {p} Pad's and {n} Notes'.
@@ -231,8 +252,7 @@ def main():
         log = run_kernel.run(timeout=150, shot=shot, keys=keys, ready=('ad12', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size, boot)
-        if not os.path.exists(launcher):
-            fails.append('no screen dump of the launcher opened by Super+Space')
+        fails += launcher_open(launcher, size, scale)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

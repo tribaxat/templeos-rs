@@ -433,7 +433,7 @@ impl TextField {
     /// Ctrl+A selects all; Ctrl+C, Ctrl+X and Ctrl+V ask for the clipboard; Enter is returned.
     pub fn key(&mut self, code: u32, mods: u32) -> Edit {
         let changed = |b: bool| if b { Edit::Changed } else { Edit::None };
-        if mods & (CTRL | ALT) == CTRL {
+        if mods & (CTRL | ALT | SUPER) == CTRL {
             let some = !self.selection().is_empty();
             return match code | 0x20 {
                 0x61 => {
@@ -447,7 +447,7 @@ impl TextField {
                 _ => Edit::None,
             };
         }
-        if mods & ALT != 0 {
+        if mods & (ALT | SUPER) != 0 {
             return Edit::None;
         }
         let shift = mods & SHIFT != 0;
@@ -598,11 +598,18 @@ mod tests {
         l.key(K_UP);
         assert_eq!(l.key(u32::from(b' ')), Some(0));
         assert_eq!(l.click(10, 4), Some(0));
-        // Ctrl+Alt is no shortcut and types nothing.
+        // Ctrl+Alt and Super chords are no shortcut and type or edit nothing.
         let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
         assert_eq!(f.key(u32::from(b'v'), CTRL | ALT), Edit::None);
         assert_eq!(f.key(u32::from(b'a'), CTRL | ALT), Edit::None);
+        assert_eq!(f.key(u32::from(b'v'), CTRL | SUPER), Edit::None);
+        assert_eq!(f.key(u32::from(b'x'), SUPER), Edit::None);
         assert_eq!(f.text(), b"");
+        f.insert(b"ab");
+        assert_eq!(f.key(8, SUPER), Edit::None);
+        assert_eq!(f.key(K_LEFT, SUPER), Edit::None);
+        assert_eq!(f.text(), b"ab");
+        let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
         // Select all on empty text selects nothing.
         f.key(u32::from(b'a'), CTRL);
         assert!(f.selection().is_empty());

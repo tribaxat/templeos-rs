@@ -6,7 +6,7 @@
 //! it with `#[path]` beside `ui.rs` and `font.rs`, and performs what a key returns.
 use crate::ui::{
     ALT, CTRL, Canvas, DIM, Edit, FG, FIELD, FOCUS, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect,
-    SEL, SHIFT,
+    SEL, SHIFT, SUPER,
 };
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -345,7 +345,7 @@ impl TextArea {
         let changed = |b: bool| if b { Edit::Changed } else { Edit::None };
         let shift = mods & SHIFT != 0;
         let page = self.rows() as isize;
-        if mods & (CTRL | ALT) == CTRL {
+        if mods & (CTRL | ALT | SUPER) == CTRL {
             let some = !self.selection().is_empty();
             match code {
                 K_LEFT => self.go(self.line_start(self.cur), shift),
@@ -364,7 +364,7 @@ impl TextArea {
             }
             return Edit::None;
         }
-        if mods & ALT != 0 {
+        if mods & (ALT | SUPER) != 0 {
             return Edit::None;
         }
         match code {
@@ -612,6 +612,9 @@ mod tests {
         assert!(!f.insert(b"\xE2\x82\xAC"));
         assert_eq!((f.text(), f.selected()), (&b"abcd"[..], &b"b"[..]));
         assert_eq!(p.key(u32::from(b'q'), CTRL | ALT), Edit::None);
+        assert_eq!(p.key(u32::from(b'q'), SUPER), Edit::None);
+        assert_eq!(p.key(u32::from(b'v'), CTRL | SUPER), Edit::None);
+        assert_eq!(p.key(8, SUPER), Edit::None);
         assert_eq!(p.key(9, 0), Edit::None);
     }
 
