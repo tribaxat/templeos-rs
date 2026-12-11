@@ -1321,22 +1321,29 @@ impl Desk {
         }
     }
 
-    /// `dz` steps of the mouse wheel (positive toward the user): an open launcher under the
-    /// pointer scrolls its list, else the window under it gets a wheel event; focus and
-    /// stacking stay (GUI9).
+    /// `dz` steps of the mouse wheel (positive toward the user): during a press held in a
+    /// content that window gets a wheel event and during a move or resize nobody; else an open
+    /// launcher under the pointer scrolls its list, or the window under it gets a wheel event.
+    /// Focus and stacking stay (GUI9).
     pub fn wheel(&mut self, dz: i32) {
         if dz == 0 {
             return;
         }
         let (px, py) = self.ptr;
-        if self.chrome == Some(Chrome::Launcher)
+        let target = match self.grab {
+            Some(Grab::Content(s)) => Some(s),
+            Some(_) => return,
+            None => None,
+        };
+        if target.is_none()
+            && self.chrome == Some(Chrome::Launcher)
             && let Some((x, y, w, h)) = self.popup()
             && Rect::new(x, y, w, h).contains(px, py)
         {
             self.launcher.wheel(dz);
             return self.damage_shell();
         }
-        if let Some(s) = self.hit()
+        if let Some(s) = target.or_else(|| self.hit())
             && let Some((x, y)) = self.local_ptr(s)
         {
             self.send(s, Event::Wheel { x, y, dz });
@@ -2056,6 +2063,32 @@ mod tests {
         d.wheel(1);
         assert_eq!(d.launcher.click(10, HEADER + 4), Some(3));
         assert_eq!(events(&mut d, a).len(), 1);
+        // A press held in a's content keeps the wheel on a over b; a move grab takes none.
+        d.key(0x1B, 0);
+        d.pointer(0, 0, 1); // a's content at 11,10
+        d.pointer(200, 190, 1); // over b's content
+        events(&mut d, a);
+        events(&mut d, b);
+        d.wheel(1);
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Wheel {
+                x: 211,
+                y: 200,
+                dz: 1
+            }]
+        );
+        assert!(events(&mut d, b).is_empty());
+        d.pointer(0, 0, 0);
+        d.pointer(-200, -215, 1); // a's title bar
+        d.pointer(0, 0, 1);
+        d.wheel(1);
+        d.pointer(0, 0, 0);
+        assert!(
+            !events(&mut d, a)
+                .iter()
+                .any(|e| matches!(e, Event::Wheel { .. }))
+        );
     }
 
     #[test]
