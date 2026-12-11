@@ -656,9 +656,10 @@ pub unsafe fn run_read(
     off: u64,
     buf: &mut [u8],
 ) -> Result<(), Throw> {
-    if off
-        .checked_add(buf.len() as u64)
-        .is_none_or(|e| e > run.size as u64)
+    if run.size < 0
+        || off
+            .checked_add(buf.len() as u64)
+            .is_none_or(|e| e > run.size as u64)
     {
         return Err(Throw::Drv);
     }
