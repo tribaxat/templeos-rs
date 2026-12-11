@@ -44,7 +44,8 @@ fn main() -> u32 {
     if !paint(h, w, rows, colour) {
         return 2;
     }
-    if name == b"d" && (window_min(h, 120, 80) != 0 || window_text_area(h, 16, 16, 64, 16) != 0) {
+    // `window_set` (48): a minimum of 120 by 80 (1), a text area of 64 by 16 at 16,16 (2).
+    if name == b"d" && (sc(48, h, 1, 120, 80) != 0 || sc(48, h, 2, 16 | 16 << 32, 64 | 16 << 32) != 0) {
         return 5;
     }
     // Reserved before `ready`, and `ready` written from the stack, so that nothing is mapped or
