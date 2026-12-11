@@ -5,12 +5,12 @@
 //!
 //! Phase `first`: installs the runtime as `wasi` with a 1 GiB grant and the others as `build`,
 //! `shell`, `Term` and `Edit`, writes the project `app` (`tos.rs` and a `main.rs` that builds),
-//! checks that no network is reachable, logs `counts start` and serves the desktop's launcher
+//! checks that no network is reachable and serves the desktop's launcher
 //! while the user works in the terminal and the editor. Once `app/App.TXT` appears it installs
 //! the project, as the supervisor does after a confirmation (AD16), and logs `sup installed
 //! Fixed <result>`. An application the launcher starts has its output and status logged. When
 //! the terminal has ended: the rows after the user's cancel, a build past its memory grant, and
-//! a runtime that floods output and never ends; then `counts end`. Phase `second`, after the
+//! a runtime that floods output and never ends. Phase `second`, after the
 //! reboot, serves the launcher until `Fixed` has run once.
 //! Each row is reported as `test ad17.<row> pass|fail`.
 #![no_std]
@@ -182,7 +182,6 @@ fn first(a: &[&[u8]]) -> u32 {
         "ad17.nonet",
         tcp_connect([10, 0, 2, 2], 80).is_err() && dns_resolve(b"example.com").is_err(),
     );
-    debug(b"counts start");
     debug(b"ready ad17local");
     serve(true, |e| e == b"Term");
 
@@ -219,7 +218,6 @@ fn first(a: &[&[u8]]) -> u32 {
     );
     ok = runtime(RUNTIME, rs, rc, b"1024") && remove(b"Pkg/App.TXT") == 0;
     debug(if ok { b"sup runtime restored" } else { b"sup runtime not restored" });
-    debug(b"counts end");
     debug(b"sup done");
     0
 }

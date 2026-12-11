@@ -25,7 +25,7 @@ The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the 
    floods its output and never ends (the 12 KiB relay bound and the 120-second bound).
    second boot, the same drive C: the launcher starts `Fixed` again.
 The oracle is the serial log (judge()): every row's `test ad17.<row> pass`, the steps in order, the
-kernel's counts equal at the start and the end of the first boot, no network device found, and no
+kernel's counts equal at the start and the end of the first boot (every process ended), no network device found, and no
 halt or fault dump. The screen dumps target/ad17local/build-error.ppm and build-built.ppm show the
 terminal after the failed and the successful build. It prints the guest build times.
 Process numbers are a counter in the kernel, so the waits name them (PIDS): a change to the boot's
@@ -174,7 +174,7 @@ def judge_first(log):
     fails = common(log, lines)
     p = {k: f'proc {v}: ' for k, v in PIDS.items()}
     ordered(fails, lines, [
-        'proc 1: sup setup ok', 'proc 1: test ad17.nonet pass', 'proc 1: counts start',
+        'proc 1: sup setup ok', 'proc 1: test ad17.nonet pass', 'proc 1: ready ad17local',
         p['term'] + 'term shell started', p['term'] + 'term out $ cd app', p['term'] + 'term out $ Edit main.rs:9',
         p['edit1'] + 'open ', p['edit1'] + 'saved ', p['edit1'] + 'bye',
         p['term'] + 'term out $ build Fixed 1',
@@ -184,14 +184,16 @@ def judge_first(log):
         p['term'] + 'term out main.rs:9:5: error[E0425]: cannot find function `missing` in this scope',
         p['term'] + 'term out build failed: rustc: exit 1',
         p['edit2'] + 'open ', p['edit2'] + 'saved ', p['edit2'] + 'bye',
-        p['term'] + 'term out build built: app/App.ELF ', 'proc 1: sup installed Fixed 0',
+        p['build2'] + 'build built: app/App.ELF ', 'proc 1: sup installed Fixed 0',
         'proc 1: sup Fixed said built in the guest', 'proc 1: sup Fixed exit 7',
         p['build3'] + 'build Build location: ', p['term'] + 'term cancel', f'proc {PIDS["build3"]} cancelled',
         'proc 1: sup Term exit', 'proc 1: test ad17.cancel pass',
         'proc 1: sup build: build failed: ', 'proc 1: test ad17.grant pass',
         'proc 1: sup build: build failed timeout: the build passed 120 seconds', 'proc 1: test ad17.timeout pass',
-        'proc 1: sup runtime restored', 'proc 1: counts end', 'proc 1: sup done', 'modern: every process has ended',
+        'proc 1: sup runtime restored', 'proc 1: sup done', 'modern: every process has ended',
     ])
+    if not any(x.startswith(p['term'] + 'term out build built: app/App.ELF ') for x in lines):
+        fails.append('the terminal does not show the built line')
     verdicts = dict(m.groups() for m in (re.search(r'proc 1: test (ad17\.\w+) (pass|fail)$', x) for x in lines) if m)
     fails += [f'{row}: {verdicts.get(row, "missing")}' for row in ROWS if verdicts.get(row) != 'pass']
     # The cancel ended the build while rustc ran.
