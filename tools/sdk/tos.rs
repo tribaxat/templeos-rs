@@ -405,6 +405,8 @@ pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
 pub const EV_FOCUS: u32 = 3;
 pub const EV_RESIZE: u32 = 4;
+/// The user asked to close the window; the application decides (GUI3).
+pub const EV_CLOSE: u32 = 5;
 /// Modifier bits of a key event, and the arrow codes: copies of `klib/src/ui.rs`'s, which
 /// `tools/fixtures/ad12/notes.rs` checks at build time.
 pub const MOD_SHIFT: u32 = 1;

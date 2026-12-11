@@ -18,7 +18,7 @@ The terminal never blocks. It polls its window's events. It reads the shell's ou
 | Ctrl+C | Copies the scrollback's selection when there is one, else the field's, else cancels (below) |
 | Ctrl+X, Ctrl+V, Ctrl+A, Left, Right, Backspace | The field's editing, as `klib::ui::TextField` defines it. Paste inserts printable ASCII only and never submits |
 | Ctrl+D | Ends a running command's input (the byte 4 of AD9) |
-| Ctrl+Q | Ends the terminal, and with it the shell and its stages |
+| Ctrl+Q, or a close request (the title bar's close button, Super+W, Alt+F4; GUI3) | Ends the terminal, and with it the shell and its stages |
 
 A left drag over the scrollback selects text. A copy places it on the clipboard and clears the selection. A copy and a cancel are never the same action: Ctrl+C copies whenever a selection exists, and only Ctrl+C with nothing selected cancels. The clipboard rules of AD12-Shell apply unchanged: the terminal can set or read the clipboard only while its window has the focus and the user has used it.
 
@@ -58,9 +58,9 @@ With the argument `log`, the terminal writes its transcript to the kernel's log:
 | Recall | Up, Enter | `term out $ args ok` and `term out [ok]` again |
 | Typed input | `sort`; `b`, Enter, `a`, Enter, Ctrl+D | `term out $ sort`, the echoes `b` and `a`, then `term out a`, `term out b` |
 | Resize | Alt+Shift+Left three times, Alt+Shift+Up five times; `args small` | the window's size becomes 616x360, then `term out [small]`; no `draw failed` |
-| End | Alt+Tab, Esc (Notes ends and the terminal has the focus again), Ctrl+Q | Notes `bye`, `win 2 closed`, `term bye`, `win 1 closed` |
+| End | Alt+Tab, Esc (Notes ends and the terminal has the focus again), the pointer onto the terminal's close button and a click | Notes `bye`, `win 2 closed`, `term bye`, `win 1 closed` |
 
-Once both applications have ended, the supervisor logs the counts again. The files, handles, channels, queued bytes and windows must equal those logged before the terminal started. This shows that both `spin` processes and both shells were reclaimed. Each boot ends at the host's timeout with a screen dump whose size and hash must equal the last hash logged. Two more dumps are judged by their pixels. The first, taken after the paste, must show anti-aliased text (white and at least eight shades) and the red `spinning` line in the scrollback ([AD12-Look.md](AD12-Look.md)). The second, taken after the resize, must show the field's accent focus outline at the window's new bottom. The window opens centred above the panel, so the runner's pointer positions follow the screen's size. They are kept as `target/ad12term/<size>-session.ppm` and `<size>-resized.ppm`.
+Once both applications have ended, the supervisor logs the counts again. The files, handles, channels, queued bytes and windows must equal those logged before the terminal started. This shows that both `spin` processes and both shells were reclaimed. Each boot ends at the host's timeout with a screen dump whose size and hash must equal the last hash logged. Three more dumps are judged by their pixels. The first, taken after the paste, must show anti-aliased text (white and at least eight shades) and the red `spinning` line in the scrollback ([AD12-Look.md](AD12-Look.md)). The second, taken after the resize, must show the field's accent focus outline at the window's new bottom. The third, taken with the pointer on the close button before the click, must show the button red. The window opens centred above the panel, so the runner's pointer positions follow the screen's size. They are kept as `target/ad12term/<size>-session.ppm`, `<size>-resized.ppm` and `<size>-close.ppm`.
 
 ## Tests
 

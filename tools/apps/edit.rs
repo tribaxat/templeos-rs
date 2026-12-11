@@ -10,8 +10,9 @@
 //! browser Up, Down and Enter (or a click) open a directory, `..` or a file; in the editor
 //! Ctrl+S saves, Ctrl+G opens the source location at the start of the cursor's line (a
 //! `grep -n` result or a compiler diagnostic, resolved against the file's directory), Ctrl+Z
-//! undoes, and Ctrl+C, Ctrl+X and Ctrl+V use the clipboard. Esc ends it. Opening another file
-//! or Esc with unsaved changes only warns; the same action again discards them.
+//! undoes, and Ctrl+C, Ctrl+X and Ctrl+V use the clipboard. Esc, or a close request (the title
+//! bar's button, Super+W, Alt+F4), ends it. Opening another file or Esc with unsaved changes
+//! only warns; the same action again discards them.
 //!
 //! The status line shows what happened, and each message is also the kernel log's
 //! `proc <pid>: <message>`: `open <path> line <l> col <c>`, `new <path>`, `saved <path> <n>
@@ -472,6 +473,8 @@ fn main() -> u32 {
             EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
             EV_FOCUS => app.active = ev[1] == 1,
             EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
+            // As Esc: unsaved text is kept until the request comes again.
+            EV_CLOSE => app.key(ESC, 0),
             _ => {}
         }
     }

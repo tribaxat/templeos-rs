@@ -18,14 +18,15 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
 3. The oracle is the serial log (STEPS, in order, each a whole line or, ending in "*", the start of
    one): the terminal's transcript (`term out|err <line>`) and events, Notes' lines, the focus moves,
    `spin` still spinning while Notes answers, the cancel, the copy and both pastes, the restart,
-   recall, typed input, the resize and both applications ending; no `draw failed`; the kernel's
+   recall, typed input, the resize and both applications ending, the terminal by a click on its
+   title bar's close button (GUI3); no `draw failed`; the kernel's
    files, handles, channels, queued bytes and windows equal before and after, so the shell and every
-   stage were reclaimed. Two screen dumps taken during the session must show the terminal's
+   stage were reclaimed. Three screen dumps taken during the session must show the terminal's
    rendering (docs/AD12-Look.md): anti-aliased text, white and in its partial shades, and the red
    error line in the scrollback, then, after the resize, the field's focus outline at the new
-   bottom. The final dump has the size and the hash the supervisor logged last. No "halted",
-   "panic" or fault dump. The dumps are kept as target/ad12term/<size>-session.ppm and
-   <size>-resized.ppm.
+   bottom, then the close button red under the pointer. The final dump has the size and the hash
+   the supervisor logged last. No "halted", "panic" or fault dump. The dumps are kept as
+   target/ad12term/<size>-session.ppm, <size>-resized.ppm and <size>-close.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -57,12 +58,19 @@ SIZE = (640, 400)
 RESIZED = (640 - 3 * 8, 400 - 5 * 8)
 ROW = 16
 FG, ERR, FOCUS = b'\xe8\xea\xee', b'\xf0\x70\x70', b'\x5b\x9b\xff'   # klib::ui FG, klib::term ERR, ui FOCUS
+CLOSE_HOT = b'\xc4\x2b\x1c'   # klib::win CLOSE_HOT
 
 
 def content(size, scale):
     """The terminal's content origin in logical pixels."""
     x, y = placed(size, scale, *SIZE)
     return x + BORDER, y + TITLE
+
+
+def close_box(origin):
+    """The resized terminal's close button (klib::win::Window::close_box): x, y and side."""
+    wx, wy = origin[0] - BORDER, origin[1] - TITLE
+    return wx + RESIZED[0] + 2 * BORDER - BORDER - 3 - 18, wy + 3, 18
 PIPELINE = 'cat notes.txt | grep error | sort | uniq'
 CHARS = {'|': 'shift-backslash', '$': 'shift-4', '?': 'shift-slash'}
 
@@ -97,10 +105,11 @@ def dump(path):
 WAIT = '\x01\x01'   # four seconds: an application starts, or a command gets going
 
 
-def inputs(session, resized, origin):
+def inputs(session, resized, closing, origin):
     """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
     text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
+    bx, by, side = close_box(origin)
     return ''.join([
         key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
         typed('cd t\n'), typed(PIPELINE + '\n'), '\x01',
@@ -125,7 +134,8 @@ def inputs(session, resized, origin):
         key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
         typed('args small\n'), '\x01', dump(resized),
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
-        key('ctrl-q'), WAIT,                                              # Term ends
+        move(-4000, -4000), move(bx + side // 2, by + side // 2), '\x01',  # over the close button
+        dump(closing), mon('mouse_button 1'), mon('mouse_button 0'), WAIT,  # a click: Term ends
     ])
 
 
@@ -206,10 +216,10 @@ def colours(shot, rect, scale):
     return {pixel(shot, x, y, scale) for y in range(y0, y0 + rh) for x in range(x0, x0 + rw)}
 
 
-def rendering(session, resized, scale, origin):
-    """Failures of the two dumps taken during the session."""
+def rendering(session, resized, closing, scale, origin):
+    """Failures of the three dumps taken during the session."""
     fails = []
-    for path in (session, resized):
+    for path in (session, resized, closing):
         if not os.path.exists(path):
             return [f'no screen dump {os.path.basename(path)}']
     s = ppm(session)
@@ -230,10 +240,15 @@ def rendering(session, resized, scale, origin):
     x, y = origin[0] + 4, origin[1] + RESIZED[1] - 28 + 12   # the field's left outline, at the new bottom
     if pixel(r, x, y, scale) != FOCUS:
         fails.append(f'after the resize no field outline at {x},{y}: {pixel(r, x, y, scale).hex()}')
+    # The close button under the pointer is red (klib::win CLOSE_HOT).
+    bx, by, _ = close_box(origin)
+    c = pixel(ppm(closing), bx + 1, by + 1, scale)
+    if c != CLOSE_HOT:
+        fails.append(f'the close button under the pointer is {c.hex()}, not red')
     return fails
 
 
-def judge(log, shot, size, scale, session, resized):
+def judge(log, shot, size, scale, session, resized, closing):
     origin = content(size, scale)
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
     """(failures, not_run)."""
@@ -274,7 +289,7 @@ def judge(log, shot, size, scale, session, resized):
             fails.append(f'the log has {bad!r}')
     if any(line.startswith('fault 0x') for line in lines):
         fails.append('the kernel dumped a fault')
-    fails += rendering(session, resized, scale, origin)
+    fails += rendering(session, resized, closing, scale, origin)
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
     if not m:
         fails.append('no screen hash')
@@ -303,16 +318,17 @@ def main():
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                        '-device nvme,serial=tosterm0,drive=nv0')
         tag = f'{size[0]}x{size[1]}'
-        shot, session, resized = (os.path.join(OUT, f'{tag}{s}.ppm') for s in ('', '-session', '-resized'))
-        for p in (shot, session, resized):
+        shot, session, resized, closing = (os.path.join(OUT, f'{tag}{s}.ppm')
+                                           for s in ('', '-session', '-resized', '-close'))
+        for p in (shot, session, resized, closing):
             if os.path.exists(p):
                 os.remove(p)
-        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized, content(size, scale)),
+        log = run_kernel.run(timeout=200, shot=shot, keys=inputs(session, resized, closing, content(size, scale)),
                              ready=('ad12term', 1),
                              image=img, boot_profile=b'modern\n', boot_display=display)
         with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
             f.write(log)
-        fails, not_run = judge(log, shot, size, scale, session, resized)
+        fails, not_run = judge(log, shot, size, scale, session, resized, closing)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

@@ -18,7 +18,8 @@ Usage: py -I tools/scripts/test_ad12_editor.py
    "ready editor"; the runner then types keys through the QEMU monitor (INPUT below).
 4. The oracle is the serial log and the screen dump (STEPS): the refusal of a file over 64 KiB,
    each file opened at its line and column, copy, paste, undo, the save and its feedback, a line
-   without a location, the warning before unsaved changes are dropped, the supervisor's check of
+   without a location, the warning before unsaved changes are dropped (by Esc, Super+W and Alt+F4,
+   with a screen dump of it kept as target/ad12edit/<size>-asks.ppm), the supervisor's check of
    the saved and the discarded file, a second editor started with "hits.txt:2" in /w, left open,
    and the screen dump's size and hash against the kernel's last composition; no "halted" or
    "panic".
@@ -38,7 +39,7 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
-from test_ad12_shell import CASES, WAIT, key  # noqa: E402
+from test_ad12_shell import CASES, WAIT, key, mon  # noqa: E402
 from test_display import BORDER, TITLE, fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
@@ -54,29 +55,33 @@ def keys(*names):
 
 
 # The launcher lists only Edit. The browser starts at / (Edit/, w/, Big.TXT, Zip.TXT) and in /w
-# lists .., a.txt, b.txt, build.txt, hits.txt.
-INPUT = ''.join([
-    keys('alt-spc', 'ret'), WAIT,                         # the editor: window 1, the browser at /
-    keys('down', 'down', 'ret'),                          # Big.TXT: over 64 KiB
-    keys('up', 'ret'),                                    # w/
-    keys('down', 'ret'), PAUSE,                           # a.txt, the focus to the editor
-    keys(*['shift-right'] * 5, 'ctrl-c'),                 # copy "alpha"
-    keys('down', 'down', 'down', 'ctrl-v'),               # paste it on the empty last line
-    '!', keys('ctrl-z'),                                  # undo the "!"
-    keys('ctrl-s'), PAUSE,                                # save: 22 bytes; keys during the write can be lost
-    keys('tab', 'down', 'down', 'down', 'ret'), PAUSE,    # hits.txt
-    keys('down', 'ctrl-g'), PAUSE,                        # its second result: b.txt line 3
-    keys('tab', 'up', 'ret'), PAUSE,                      # build.txt
-    keys('ctrl-g'),                                       # "error[E0425]: ...": no location
-    keys('down', 'ctrl-g'), PAUSE,                        # " --> /w/b.txt:7:5"
-    'x', keys('shift-right', 'ctrl-x'),                   # "line x7", then cut the "7"
-    keys('tab', 'ret'),                                   # open build.txt: unsaved, a warning
-    keys('tab', 'esc'),                                   # Tab withdrew it: Esc warns again
-    keys('esc'), WAIT,                                    # again: the change is dropped
-    keys('ctrl-g'), PAUSE,                                # the second editor, at hits.txt:2: b.txt line 3
-    keys(*['alt-shift-left'] * 3, *['alt-shift-up'] * 3), PAUSE,  # shrink it by 24 by 24
-    keys('ctrl-g'),                                       # "line 3": no location; the editor stays
-])
+# lists .., a.txt, b.txt, build.txt, hits.txt. `asked` is the screen dump taken while the editor
+# asks about unsaved text after a close request.
+def inputs(asked):
+    return ''.join([
+        keys('alt-spc', 'ret'), WAIT,                         # the editor: window 1, the browser at /
+        keys('down', 'down', 'ret'),                          # Big.TXT: over 64 KiB
+        keys('up', 'ret'),                                    # w/
+        keys('down', 'ret'), PAUSE,                           # a.txt, the focus to the editor
+        keys(*['shift-right'] * 5, 'ctrl-c'),                 # copy "alpha"
+        keys('down', 'down', 'down', 'ctrl-v'),               # paste it on the empty last line
+        '!', keys('ctrl-z'),                                  # undo the "!"
+        keys('ctrl-s'), PAUSE,                                # save: 22 bytes; keys during the write can be lost
+        keys('tab', 'down', 'down', 'down', 'ret'), PAUSE,    # hits.txt
+        keys('down', 'ctrl-g'), PAUSE,                        # its second result: b.txt line 3
+        keys('tab', 'up', 'ret'), PAUSE,                      # build.txt
+        keys('ctrl-g'),                                       # "error[E0425]: ...": no location
+        keys('down', 'ctrl-g'), PAUSE,                        # " --> /w/b.txt:7:5"
+        'x', keys('shift-right', 'ctrl-x'),                   # "line x7", then cut the "7"
+        keys('tab', 'ret'),                                   # open build.txt: unsaved, a warning
+        keys('tab', 'meta_l-w'), PAUSE,                       # Tab withdrew it: Super+W (GUI3) warns again
+        mon('screendump ' + asked.replace(os.sep, '/')),
+        keys('alt-f4'), WAIT,                                 # Alt+F4, a second request: the change is dropped
+        keys('ctrl-g'), PAUSE,                                # the second editor, at hits.txt:2: b.txt line 3
+        keys(*['alt-shift-left'] * 3, *['alt-shift-up'] * 3), PAUSE,  # shrink it by 24 by 24
+        keys('ctrl-g'),                                       # "line 3": no location; the editor stays
+    ])
+
 
 # In order, per boot; {e} is the first editor's pid and {f} the second's.
 # The supervisor's line after it launches the second editor; checked apart from STEPS' order.
@@ -189,12 +194,15 @@ def main():
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
     for name, display, size, _ in CASES:
-        shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
-        if os.path.exists(shot):
-            os.remove(shot)
-        log = run_kernel.run(timeout=150, shot=shot, keys=INPUT, ready=('editor', 1), image=img,
+        shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
+        for p in (shot, asked):
+            if os.path.exists(p):
+                os.remove(p)
+        log = run_kernel.run(timeout=150, shot=shot, keys=inputs(asked), ready=('editor', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size)
+        if not not_run and not os.path.exists(asked):
+            fails.append('no screen dump of the warning after Super+W')
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
