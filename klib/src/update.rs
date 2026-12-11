@@ -704,6 +704,27 @@ pub fn write_record<E>(st: &State, r: &Record, io: &mut impl FnMut(Io) -> Result
     io(Io::Write(at, &b)).is_ok() && io(Io::Flush).is_ok()
 }
 
+/// Makes `w` the winner again after the menu tried to write over it and the slot did not
+/// start (#416, #421). A write that failed at its flush may still have landed, so the copies
+/// are read rather than trusted: `Some(false)` when `w` still wins and nothing was written,
+/// `Some(true)` when it was written back, `None` when that failed twice. A failed attempt is
+/// retried once from a fresh read, because a write that landed without its flush moves the
+/// copy the next record goes to.
+pub fn restore<E>(w: &Record, io: &mut impl FnMut(Io) -> Result<(), E>) -> Option<bool> {
+    for _ in 0..2 {
+        let Some(st) = read_state(io) else {
+            continue;
+        };
+        if st.winner.is_some_and(|(_, r)| r == *w) {
+            return Some(false);
+        }
+        if write_record(&st, w, io) {
+            return Some(true);
+        }
+    }
+    None
+}
+
 /// What the selector may do with the record this boot (docs/AD19-Update.md "Safety").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -2205,5 +2226,34 @@ mod tests {
             !super::clear_of(&own, 0x1800, 0x10),
             "the image inside a span"
         );
+    }
+
+    /// The menu's `a` over a pending trial, a start that fails, then the write-back: one
+    /// device error anywhere, the flush of the menu's write included, still leaves `w` the
+    /// durable winner (#421).
+    #[test]
+    fn restore_after_failed_start() {
+        let same =
+            |r: Option<Record>, w: &Record| r.map(|r| Record { seq: w.seq, ..r }) == Some(*w);
+        for f in 0..12 {
+            let mut d = activated(2);
+            let w = d.winner().unwrap();
+            d.fail_at = Some(f);
+            let wrote = d.record(&w.make_active(0));
+            let back = restore(&w, &mut |q| d.io(q));
+            let want = match f {
+                0 => Some(false),
+                _ => Some(true),
+            };
+            assert_eq!(back, want, "error at request {f}");
+            assert_eq!(wrote, f > 1, "error at request {f}");
+            assert!(d.volatile.is_empty(), "error at request {f}: unflushed");
+            assert!(same(d.winner(), &w), "error at request {f}");
+        }
+        let mut d = activated(2);
+        let w = d.winner().unwrap();
+        assert!(d.record(&w.make_active(0)));
+        d.crash_after = Some(d.reqs + 2);
+        assert_eq!(restore(&w, &mut |q| d.io(q)), None, "a dead device");
     }
 }
