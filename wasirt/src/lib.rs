@@ -348,25 +348,22 @@ impl Wasi {
         Ok(w)
     }
 
-    /// The whole SDK file `path`, at most `max` bytes.
+    /// The whole SDK file `path`, at most `max` bytes. Its manifest size, when known, is
+    /// reserved at once, so a 147 MB module is not copied while it grows.
     fn read_sdk(&mut self, path: &[u8], max: usize) -> Result<Vec<u8>, i64> {
-        let h = self.sys.sdk_open(path)?;
+        let hint = self.sdk.get(path).map_or(0, |&n| (n as usize).min(max));
         let mut out = Vec::new();
+        out.try_reserve_exact(hint).map_err(|_| E_LIMIT)?;
+        let h = self.sys.sdk_open(path)?;
+        let mut buf = alloc::vec![0u8; READ_MAX];
         let r = loop {
-            let len = out.len();
-            if len > max {
+            if out.len() > max {
                 break Err(E_LIMIT);
             }
-            if out.try_reserve(READ_MAX).is_err() {
-                break Err(E_LIMIT);
-            }
-            out.resize(len + READ_MAX, 0);
-            match self.sys.sdk_read(h, len as u64, &mut out[len..]) {
-                Ok(0) => {
-                    out.truncate(len);
-                    break Ok(());
-                }
-                Ok(n) => out.truncate(len + n),
+            match self.sys.sdk_read(h, out.len() as u64, &mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) if out.try_reserve(n).is_ok() => out.extend_from_slice(&buf[..n]),
+                Ok(_) => break Err(E_LIMIT),
                 Err(e) => break Err(e),
             }
         };
