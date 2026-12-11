@@ -240,9 +240,9 @@ static mut K: Option<Kernel> = None;
 
 /// The kernel state.
 fn state() -> &'static mut Kernel {
-    // SAFETY: `run` sets it before any process exists; one core with interrupts off runs this
-    // code, and no caller keeps the reference across a switch, so no two references are used
-    // at once.
+    // SAFETY: `run` sets it before any process exists; one core runs this code, no interrupt
+    // handler reaches it (I107), and no caller keeps the reference across a switch, so no two
+    // references are used at once.
     match unsafe { (&raw mut K).as_mut().and_then(Option::as_mut) } {
         Some(k) => k,
         None => cpu::halt(),
@@ -354,17 +354,20 @@ fn images() -> Vec<Img> {
     out
 }
 
-/// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked and no ISA
-/// interrupt routed, and the other local interrupt sources masked. The tick is taken only in
-/// ring 3, where interrupts are on; this runs before `ring3::init` loads the IDT that handles
-/// it, which is safe only because IF stays clear until the first entry to ring 3.
+/// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked, the PS/2
+/// keyboard and mouse routed at 0x21 and 0x2C when the FADT reports an i8042 (GUI12, I107), and
+/// the other local interrupt sources masked. Interrupts are taken in ring 3 and during calls;
+/// this runs before `ring3::init` loads the IDT that handles them, which is safe only because IF
+/// stays clear until the first entry to ring 3.
 fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     let tables = crate::acpi::read(boot.acpi_rsdp, top)?;
-    crate::apic::init(&tables.madt, top, &[])?;
+    let i8042 = !tables.fadt.is_some_and(|f| !f.i8042);
+    let ps2: &[(u8, u8)] = if i8042 { &[(1, 0x21), (12, 0x2C)] } else { &[] };
+    crate::apic::init(&tables.madt, top, ps2)?;
     crate::apic::mask_lvts();
     crate::timer::init(tables.hpet?, top)?;
-    // The window service polls the i8042 (AD11); its set-up times out with the HPET.
-    window::init(!tables.fadt.is_some_and(|f| !f.i8042));
+    // The window service's i8042 set-up times out with the HPET.
+    window::init(i8042);
     Ok(())
 }
 
@@ -855,6 +858,10 @@ pub fn user_fault(vector: u64, err: u64, rip: u64, cr2: u64) -> ! {
 
 /// The `syscall` handler: the number decides before any argument is read.
 pub extern "sysv64" fn syscall(f: &mut SysFrame) {
+    // The call takes interrupts, so PS/2 bytes arrive during a long one (GUI12, I107): a tick
+    // here is only acknowledged and the PS/2 interrupt touches only the input ring, never the
+    // kernel's state. `ring3::switch` turns them off; the return path needs them off.
+    x86_64::instructions::interrupts::enable();
     let a = [f.rdi, f.rsi, f.rdx, f.r10];
     let r = match f.rax {
         EXIT => end(Cause::Exit(a[0] as u32)),
@@ -910,6 +917,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         }
         _ => Err(E_NOSYS),
     };
+    x86_64::instructions::interrupts::disable();
     f.rax = r.unwrap_or_else(|e| e) as u64;
 }
 
@@ -975,9 +983,19 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             // AD11: a readiness the host waits for before it types, and the screen's hash.
             ["ready", stage] => serial::event("ready", &[stage]),
             ["screen"] => window::screen(),
-            // A self-IPI at vector 0x40, which arrives in ring 3 after this call returns: the
+            // A self-IPI at vector 0x40, which arrives during this call (I107): the
             // test that a stray vector ends no process.
             ["stray"] => crate::apic::ipi(0, 0x4_4040),
+            // GUI12: a call that takes `ms` milliseconds, during which the host types; the
+            // PS/2 interrupt keeps what arrives, and the tick hands it on after the call.
+            ["busy", ms] => {
+                let ms = ms.parse::<i64>().unwrap_or(0).clamp(0, 10_000);
+                let end = crate::timer::hpet_after(ms * 1000);
+                while crate::timer::hpet() < end {}
+                let (n, dropped) =
+                    x86_64::instructions::interrupts::without_interrupts(crate::kbd::modern_input);
+                log!("busy: {n} input bytes waiting, {dropped} dropped");
+            }
             _ => {}
         }
     }
@@ -1030,8 +1048,8 @@ fn disk<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64>
     let mut r = Err(E_IO);
     let top = state().load_top;
     // SAFETY: the load stack is heap memory used by nothing else, and one load or disk call
-    // runs at a time: interrupts are off, neither switches processes, and neither runs the
-    // other.
+    // runs at a time: neither switches processes, neither runs the other, and the interrupts
+    // a call takes (I107) only push a frame below it.
     unsafe { ring3::call_on(top, || r = disk_on(f)) };
     r
 }
@@ -1040,12 +1058,23 @@ fn disk<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64>
 /// reading an image file, `ImageFile`).
 fn disk_on<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64> {
     let cx = crate::ramdisk::cx_for(crate::task::adam());
-    crate::api::dsk::locked(|| match f(&cx) {
-        Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
-        Err(_) => {
-            crate::journal::abandon();
-            Err(E_IO)
+    let on = x86_64::instructions::interrupts::are_enabled();
+    crate::api::dsk::locked(|| {
+        // The lock masks interrupts for the compatibility profile's task switches. A call keeps
+        // taking PS/2 input (GUI12, I107), which touches neither the disk nor the lock; at boot,
+        // before the first process, they stay off.
+        if on {
+            x86_64::instructions::interrupts::enable();
         }
+        let r = match f(&cx) {
+            Ok(v) => crate::journal::commit().map(|()| v).map_err(|_| E_IO),
+            Err(_) => {
+                crate::journal::abandon();
+                Err(E_IO)
+            }
+        };
+        x86_64::instructions::interrupts::disable();
+        r
     })
 }
 

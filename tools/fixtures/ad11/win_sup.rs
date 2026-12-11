@@ -1,12 +1,14 @@
 //! AD11 windows supervisor (#49), image 0 of `test_ad11_windows.py`'s `/Modern/Run.TXT`: 1 and
 //! 2 are the window application `win_app.rs` as `a` and `b`, 3 the culprit `win_bad.rs`, 4 the
-//! application as `spin`. It starts a and b, then the culprit with b's window handle, and checks
-//! its refusals and that it ends with a page fault, with the kernel's counts logged before and
-//! after it; then it starts the spinner and reports `ready windows`, at which the host types and
-//! moves the mouse. When a and b have reported their input and ended it logs the screen's hash
-//! and waits for the spinner, which never ends; the host ends the run. Verdicts:
+//! application as `spin`, 5 as `c`. It starts a and b, then the culprit with b's window handle,
+//! and checks its refusals and that it ends with a page fault, with the kernel's counts logged
+//! before and after it; then it starts the spinner and reports `ready windows`, at which the host
+//! types and moves the mouse. When a and b have reported their input and ended it starts c and
+//! makes a call that takes six seconds (`BUSY`), during which the host types (GUI12); then it logs
+//! the screen's hash and waits for the spinner, which never ends; the host ends the run. Verdicts:
 //! - `windows.malformed`: the culprit's results are `MALFORMED` and its record is -114;
-//! - `windows.input`: a's and b's reports are `REPORT_A` and `REPORT_B`, and both exit 0.
+//! - `windows.input`: a's and b's reports are `REPORT_A` and `REPORT_B`, and both exit 0;
+//! - `windows.busy`: c's report is `REPORT_C`, every key typed during the call, and it exits 0.
 #![no_std]
 #![no_main]
 
@@ -25,6 +27,11 @@ const MALFORMED: [i64; 43] = [
 /// What the host's input leaves with a and b (docs/AD11-Windows.md, "Scenario").
 const REPORT_A: &[u8] = b"a keys yq focus +-+-+ press none size 168x100";
 const REPORT_B: &[u8] = b"b keys zq focus +-+-+ press 57,93 size 200x120";
+/// The keys the host types during the supervisor's `busy` call: more bytes than QEMU's PS/2
+/// keyboard queues (16), so a kernel that took no interrupt in the call would lose some.
+const REPORT_C: &[u8] = b"c keys abcdefghijklq focus + press none size 160x100";
+/// The `busy` call's milliseconds: room for the host to type the keys at 0.15 s each.
+const BUSY: &[u8] = b"busy 6000";
 
 fn verdict(name: &[u8], ok: bool) {
     let mut buf = [0u8; 48];
@@ -96,6 +103,11 @@ fn main() -> u32 {
     debug(b"ready windows");
     let ok = report(&b, REPORT_B) & report(&a, REPORT_A);
     verdict(b"windows.input", ok);
+    let ok = start(5).is_some_and(|(c, _, _)| {
+        debug(BUSY);
+        report(&c, REPORT_C)
+    });
+    verdict(b"windows.busy", ok);
     debug(b"screen");
     wait(spin[0]); // never returns: the spinner spins until the host ends the run
     0

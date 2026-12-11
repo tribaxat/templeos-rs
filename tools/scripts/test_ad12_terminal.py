@@ -339,7 +339,7 @@ def judge(log, shot, size, scale, session, resized, maxshot, mins, closing):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse polled',
+    fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse on interrupts',
                                               'nvme: 1 of 6 partitions mounted') if need not in log]
     pids = {}
     for name, tag in (('Term', 't'), ('Notes', 'n')):

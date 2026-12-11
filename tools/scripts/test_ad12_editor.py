@@ -144,7 +144,7 @@ def judge(log, shot, size):
         return [], next((ln for ln in log.splitlines() if ln.startswith('modern CPU:')), 'CPU check refused')
     fails = [] if 'test\tedit.setup\tpass' in log else ['test edit.setup did not pass']
     # The editor waits on its window and the supervisor on the editor: the idle desk halts (GUI11).
-    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 6 partitions mounted',
+    for need in ('modern input: PS/2 keyboard and mouse on interrupts', 'nvme: 1 of 6 partitions mounted',
                  'modern idle: the processor halts until input'):
         if need not in log:
             fails.append(f'missing {need!r}')
