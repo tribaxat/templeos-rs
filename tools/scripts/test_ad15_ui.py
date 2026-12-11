@@ -2,7 +2,7 @@
 
 Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
-       py -I tools/scripts/test_ad15_ui.py --bridge [model name]
+       py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
 1. Starts the host fixtures: the build service (build_server.py) and the model server
    (model_server.py) with an `agent` mode whose replies come from SCRIPT below, by the number of
@@ -42,7 +42,11 @@ afterwards; target/ad15ui/disk.img keeps it until deleted.
 --bridge does the same through AD14's Claude Code bridge on the user's subscription instead of an
 API key: it starts the bridge of claude_bridge.py's default directory (made once with `init`) with
 `claude` from PATH, stores that directory's Bridge.KEY and Bridge.CA, and points the agent's model
-line at claude-bridge.internal; it also wants the bridge to log `served`.
+line at claude-bridge.internal; it also wants the bridge to log `served`. --bridge --step <n> runs
+step n of the real model's ladder (#444, LADDER below) instead, on a fresh drive whose supervisor phase
+`real` also installs the local build and makes the workspaces Hello and Fresh; it needs
+target/sdk/sdk.img, answers the panel's install question with y when the step installs, keeps
+target/ad15ui/ladder-<n>.log and the screen dumps panel-ladder-<n>*.ppm.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, openssl, and the x86_64-unknown-none target.
 """
 import glob
@@ -205,11 +209,11 @@ def image(phase, sizes, key_hex):
     over = os.path.join(OUT, 'overlay')
     ad15.shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
-    elfs = ('UiSup.ELF', 'Agent.ELF', 'RBuild.ELF', 'Panel.ELF') + (('Wasi.ELF', 'Build.ELF') if phase == 'local' else ())
+    elfs = ('UiSup.ELF', 'Agent.ELF', 'RBuild.ELF', 'Panel.ELF') + (('Wasi.ELF', 'Build.ELF') if phase in ('local', 'real') else ())
     for elf in elfs:
         ad15.shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     args = ' '.join(sizes[e] for e in elfs[1:4])
-    local = f' {sizes["local"]}' if phase == 'local' else ''
+    local = f' {sizes["local"]}' if phase in ('local', 'real') else ''
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/UiSup.ELF {phase} {args} {key_hex}{local}\n' + ''.join(f'/Modern/{e}\n' for e in elfs[1:]))
     path = os.path.join(OUT, 'TempleOS.IMG')
@@ -218,18 +222,18 @@ def image(phase, sizes, key_hex):
     return path
 
 
-def boot(phase, sizes, key_hex, keys):
+def boot(phase, sizes, key_hex, keys, timeout=600):
     env = {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ.update(env)
     drive = ad15.DRIVE
-    if phase == 'local':
+    if phase in ('local', 'real'):
         drive = drive.replace('drive=nv0', 'id=nvme0,drive=nv0') + (
             f' -drive file={SDK},format=raw,if=none,id=sdk,readonly=on -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
     os.environ['TOS_QEMU_ARGS'] = https.QEMU.format(legacy='on') + drive
-    log = run_kernel.run(timeout=600, keys=keys, ready=('ad15ui', 1), image=image(phase, sizes, key_hex),
+    log = run_kernel.run(timeout=timeout, keys=keys, ready=('ad15ui', 1), image=image(phase, sizes, key_hex),
                          boot_profile=b'modern')
     with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
         f.write(log)
@@ -354,10 +358,33 @@ def scrub(secret):
             os.remove(p)
 
 
-def real(model, key_file=None, bridge_dir=None, cli=None):
+# The real model's ladder (#444, docs/AD15-Agent.md "Real-model ladder"): step -> (workspace, the
+# user's line, whether the run waits for an install question and answers it with y). Typed through
+# QEMU's sendkey, so only characters run_kernel.KEYS can type.
+LADDER = {
+    1: ('Hello', 'Read and search this workspace: list its files, find the line of main.rs that holds the '
+                 'greeting App prints and the line that handles the test argument, and report both. '
+                 'Change nothing.', False),
+    2: ('Hello', 'Change the greeting that App prints in main.rs to: hello from the ladder. Then build App. '
+                 'Do not install it.', False),
+    3: ('Hello', 'Change the greeting that App prints in main.rs to: hello from the ladder. Then build App, '
+                 'install it and launch it.', True),
+    4: ('Fresh', 'Create a new application App in this workspace from scratch: it prints the squares of 1 to '
+                 '10, one per line, and App test checks them. Build it, install it, test it and launch it.', True),
+}
+
+
+def last_serial():
+    """The serial log of the newest run directory, for a run whose keys stalled."""
+    logs = glob.glob(os.path.join(ROOT, 'target', 'runs', '*', 'serial.log'))
+    return run_kernel.read_log(max(logs, key=os.path.getmtime)) if logs else ''
+
+
+def real(model, key_file=None, bridge_dir=None, cli=None, step=None):
     """The user's real-model check: with `key_file`, api.anthropic.com with that API key; with
     `bridge_dir` (made by claude_bridge.py init), AD14's Claude Code bridge started here with the
-    CLI `cli` (default `claude` from PATH: the user's subscription)."""
+    CLI `cli` (default `claude` from PATH: the user's subscription). With `step`, the ladder's
+    task of LADDER on the phase `real` drive with the SDK image, the local build and installs."""
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     build_line = (f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
@@ -383,10 +410,30 @@ def real(model, key_file=None, bridge_dir=None, cli=None):
         finally:
             scrub(secret)
         sizes = build(agent_root=None)
-        keys = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent work waiting') + 'List the files here and stop\n' + \
-            wait('panel agent agent exchange 1') + wait('panel agent agent work ') + '\x01' + shot('panel-real') + \
-            key('ctrl-q')
-        log = boot('first', sizes, svc.key_hex, keys)
+        if step:
+            project, line, confirm = LADDER[step]
+            ad17w.OUT = OUT
+            wasi = ad17w.build()
+            tool = open(os.path.join(OUT, 'Build.ELF'), 'rb').read()
+            sizes['local'] = f'{len(wasi)} {ad15.zlib.crc32(wasi):08x} {len(tool)} {ad15.zlib.crc32(tool):08x}'
+            name = f'panel-ladder-{step}'
+            keys = AGENT_BUTTON + project + '\n' + wait('panel agent agent work waiting') + line + '\n' + \
+                wait('panel agent agent exchange 1') + (
+                    wait(f'panel confirm? {project}') + '\x01' + shot(name + '-confirm') + 'y' if confirm else '') + \
+                wait('panel agent agent work ') + '\x01' + shot(name) + key('ctrl-q')
+            try:
+                # The session bound is 1,800 s (docs/AD15-Agent.md); the boot and the setup come first.
+                log = boot('real', sizes, svc.key_hex, keys, timeout=2100)
+            except SystemExit as e:   # the keys stalled: the model ended without the awaited line
+                print('keys stalled:', e)
+                log = last_serial()
+            with open(os.path.join(OUT, f'ladder-{step}.log'), 'w', newline='\n') as f:
+                f.write(log)
+        else:
+            keys = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent work waiting') + 'List the files here and stop\n' + \
+                wait('panel agent agent exchange 1') + wait('panel agent agent work ') + '\x01' + shot('panel-real') + \
+                key('ctrl-q')
+            log = boot('first', sizes, svc.key_hex, keys)
     finally:
         if bridge:
             bridge.stop()
@@ -411,7 +458,15 @@ def main():
     if sys.argv[1:2] == ['--real-model']:
         return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
     if sys.argv[1:2] == ['--bridge']:
-        return real(sys.argv[2] if len(sys.argv) > 2 else 'claude-opus-5-5', bridge_dir=claude_bridge.DEFAULT_DIR)
+        a = sys.argv[2:]
+        step = None
+        if '--step' in a:
+            i = a.index('--step')
+            step = int(a[i + 1])
+            if step not in LADDER or not os.path.isfile(os.path.join(ROOT, SDK)):
+                raise SystemExit(f'--step takes 1 to {len(LADDER)} and needs {SDK}')
+            del a[i:i + 2]
+        return real(a[0] if a else 'claude-opus-5-5', bridge_dir=claude_bridge.DEFAULT_DIR, step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     srv = model_server.Server(script=script)
