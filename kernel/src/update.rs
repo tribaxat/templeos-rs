@@ -166,11 +166,7 @@ pub fn stage(op: u64, b: &[u8]) -> Result<i64, i64> {
                 Stage::new(SLOTS[usize::from(target)], m, s).map_err(|e| refused("stage", e))?;
             on_disk(Some(target), |io| {
                 let (_, w) = record(io)?;
-                if w.trial != NONE
-                    || w.active != h.slot
-                    || w.confirmed & (1 << h.slot) == 0
-                    || w.stamps[usize::from(h.slot)] != h.stamp
-                {
+                if !update::may_stage(&w, h.slot, h.stamp) {
                     return Err(E_EXIST);
                 }
                 st.begin(&mut |r| io(r)).map_err(|e| refused("stage", e))

@@ -346,7 +346,7 @@ py -I tools/scripts/test_ad19_update.py
 # types keys after `select: any key opens the menu` with QEMU's sendkey: the menu's list, `b` boots the confirmed
 # previous slot and makes it active, `c` boots the active slot in the compatibility profile once and keeps a pending
 # trial, both slot headers zeroed give "no slot can be booted" and no boot, both record copies zeroed boot A with a
-# fresh record. It saves the menu and the no-slot screen as menu.ppm and none.ppm there.
+# fresh record, and a slot B that is not an EFI image fails to load, gives back its pages and lets `a` boot. It saves the menu and the no-slot screen as menu.ppm and none.ppm there.
 py -I tools/scripts/test_ad19_menu.py
 py -I tools/scripts/update_server.py
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):

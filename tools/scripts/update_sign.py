@@ -37,7 +37,8 @@ def openssl(*args, data=None):
 
 
 def under(d, top):
-    """Whether real path `d` lies in `top`; paths on different drives never do."""
+    """Whether real path `d` lies in `top`, in Windows' case-blind sense there; paths on different drives never do."""
+    d, top = os.path.normcase(d), os.path.normcase(top)
     try:
         return os.path.commonpath([d, top]) == top
     except ValueError:

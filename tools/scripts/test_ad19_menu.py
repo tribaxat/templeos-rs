@@ -18,6 +18,9 @@ confirmed (B is the confirmed previous slot). That is base.img.
            is booted and the image keeps its SHA-256
   unvouched the record's stamp of A changed to 1: a key opens the menu, `c` is refused (slot A is not confirmed and
            vouched), nothing is booted and the image keeps its SHA-256 (#340)
+  badkernel slot B rewritten with bytes that are not an EFI image under a matching manifest and vouched: `b`
+           fails in LoadImage, the selector gives back its three page allocations and the menu returns; `a` then
+           boots A (#408)
   norecord both record copies zeroed: without a key the selector boots A and writes copy 0 (A active, sequence 1)
 The menu screen of `b` and the "no slot can be booted" screen are saved as menu.ppm and none.ppm.
 Exits 1 on the first failed oracle.
@@ -170,6 +173,21 @@ def main():
     if 'select: starting' in log or 'hand-over:' in log:
         raise SystemExit('unvouched: a slot was started')
     test_install.unchanged(DISK, before)
+
+    fresh('badkernel')
+    bad, bad_man = os.path.join(OUT, 'BAD.EFI'), os.path.join(OUT, 'BAD.MAN')
+    junk = b'not an EFI image\n' * 256
+    with open(bad, 'wb') as k, open(img, 'rb') as i, open(bad_man, 'wb') as m:
+        k.write(junk)
+        m.write(ci.manifest(junk, i.read(), b'u7-bad'))
+    tool('write-slot', DISK, 'b', bad, img, bad_man, sig)
+    tool('write-record', DISK, str(record()[2]), 'confirmed=3', 'stamp_b=slot')
+    log = boot(OPENS + 'm' + KEYLINE + 'b' + KEYLINE + 'a')
+    test_install.need(log, 'select: menu: slot B confirmed, version u7-bad, verifies',
+                      'select: gave back 3 of 3 page allocations',
+                      'select: menu: the firmware does not load the kernel', 'menu test ran')
+    started(log, 'A')
+    expect(active=0, trial=0xFF, confirmed=3)
 
     fresh('norecord')
     for c in ('0', '1'):
