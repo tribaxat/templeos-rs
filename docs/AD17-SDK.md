@@ -15,7 +15,7 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 5,951 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,344,393 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-11 has SHA-256 `f8ddd3786716c9fa589e9d92fc4a31da4910fe872345a6b09606d350e3f8852f`.
+The image is 244,318,208 bytes (233 MiB): 242,341,180 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-11 with the soft-float patch has SHA-256 `61f645ad4fdba1b2950d1f3a1d9de2dfb3809c47f5f368b37bee31ef8a0c038a`.
 
 ### What drives the size
 
@@ -72,13 +72,13 @@ Step T9 (issue #326, AD17 #62) shows that the guest's build is the pinned SDK's 
 2. **Host.** It extracts every file of the SDK image, checked against `tools/sdk/Manifest.TXT`, precompiles both modules with Wasmtime 50.0.2 in the WSL distribution of T1, and runs them with the arguments the guest passes, read from the `RUSTC` and `WILD` constants of `tools/fixtures/ad17/sup.rs` and `tools/apps/build.rs`, so the two cannot drift apart. Each module gets the guest's `argv[0]` (`rustc`, `wild`), and the host builds in one tree preopened as `/` with the sources and the SDK at the guest's paths (`/src/tools/apps/files.rs`, `/src/tools/sdk/sysroot`, `/app/main.rs`, `/sdk/sysroot`).
 3. **Comparison.** Each pair is compared byte for byte. A differing range is printed with the ELF section that holds it and fails the test unless the script's `EXPLAINED` table gives the reason it cannot change code.
 
-Result on 2026-12-11, with the SDK image of `tools/sdk/Manifest.TXT` (SHA-256 `113012e0c62c799caca399ecb400135b92fcabf3eec9ccd73a54474fee44914f`, staged with this checkout's `tos.rs` and the soft-float patch), the guest under WHPX: every pair is identical, and `EXPLAINED` is empty.
+Result on 2026-12-11, with the SDK image of `tools/sdk/Manifest.TXT` (SHA-256 `61f645ad4fdba1b2950d1f3a1d9de2dfb3809c47f5f368b37bee31ef8a0c038a`, staged with this checkout's `tos.rs` and the soft-float patch), the guest under WHPX: every pair is identical, and `EXPLAINED` is empty.
 
 | Sample | Guest build | Bytes | SHA-256 of both images |
 |---|---|---|---|
-| `hello.rs` | runtime, 1 crate | 46,472 | `4983b4e51bc2af088dd8b0d57a829bfd3b2d1dad2554b1c1632d85090b2245e0` |
-| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `793cc29fd53436d0b6b9f300e9a231e5b68801967b9577d678f11ad9f345c033` |
-| `app/main.rs` | `build Fixed 1` | 46,080 | `262764a1d204a41b1171635a24e33b67fbf70e3f1a48e440d5ac75612ece7307` |
+| `hello.rs` | runtime, 1 crate | 46,472 | `f9ebd6f18ce34dd67db2d9170de9f361bb72821ac0be79e9e0e9a98d5ec08dde` |
+| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `1708499d266c6786050f2c0a27718d614d8d81b1c9f409d71d4fad22ffdd1c73` |
+| `app/main.rs` | `build Fixed 1` | 46,080 | `f52eb4e2ef4cc944f4175f875fe3a6dd32093177d11de9653ca2880b7dd7e279` |
 
 Two host runs gave the same three digests. What could have differed, and why it does not:
 
