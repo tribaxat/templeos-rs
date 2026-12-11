@@ -18,8 +18,12 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    the workspaces and drives three sessions: Demo (list, read, a path the protocol refuses,
    search, create, a stale patch, a patch, a remote build, the install, tests, a failing run,
    its diagnostics, a launch, completion); Lab (a cancel, a deadline, the output limit, the
-   repeated-failure stop, the agent ended while a tool runs); and Lab again (resume, then a
-   model connection cut mid-reply). The second boot resumes both records, checks that neither
+   repeated-failure stop, the agent ended while a tool runs); Lab again (resume, then a
+   model connection cut mid-reply); Bounds (reads at the read window minus one, at it and
+   past it, runs whose output is the output bound minus one, the bound and one byte past it)
+   and three workspaces whose one reply is REPLY_MAX minus one, REPLY_MAX and one byte past
+   it (contract fixture F13, #299); NoBuild, a build while Agent.CFG has no build line
+   (F18). The second boot resumes both records, checks that neither
    stored record holds the credential, has the agent refuse a torn, a foreign and an
    unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
@@ -53,6 +57,7 @@ GUEST_TARGET = os.path.join(ROOT, 'target', 'ad15guest')
 MODEL = 'fixture-model'
 DEMO = 'Create a small application App in this workspace, build it, test it and launch it.'
 LAB = 'Exercise the bounds of the tools.'
+BOUNDS = 'Measure the bounds.'
 
 MAIN_RS = r'''#![no_std]
 #![no_main]
@@ -78,6 +83,19 @@ fn main() -> u32 {
         Some(b"flood") => loop {
             tos::stdout(&[b'x'; 4000]);
         },
+        Some(b"out") => {
+            // Exactly n bytes, in lines of 64, for the output bound.
+            let n = tos::args().nth(2).unwrap_or(b"0");
+            let mut n = n.iter().fold(0usize, |a, &d| a.saturating_mul(10).saturating_add(d.wrapping_sub(b'0') as usize));
+            let mut line = [b'o'; 64];
+            line[63] = b'\n';
+            while n > 0 {
+                let k = if n < 64 { n } else { 64 };
+                tos::stdout(&line[..k]);
+                n -= k;
+            }
+            0
+        }
         Some(b"fail") => {
             // The confined run may not name a file outside its workspace.
             tos::stdout(match tos::open(b"Model.KEY", tos::OPEN_READ) {
@@ -138,7 +156,22 @@ SCRIPTS = {
         None,
     ],
 }
-NAMES = {DEMO: 'demo', LAB: 'lab'}
+# Contract fixture F13 (#299): the runtime's bounds at the limit minus one, the limit and one
+# past it. READ_MAX is the read window (OUTPUT_MAX - 1024), OUTPUT_MAX the output bound,
+# REPLY_MAX a reply's text, as in klib::agent; each reply size runs in its own workspace, as
+# two replies near REPLY_MAX would not fit one 64 KiB record.
+READ_MAX, OUTPUT_MAX, REPLY_MAX = 15 << 10, 16 << 10, 32 << 10
+SCRIPTS[BOUNDS] = ([f'@tool read big.txt 0 {n}\n@end' for n in (READ_MAX - 1, READ_MAX, READ_MAX + 1)] +
+                   [f'@tool run App out {n}\n@end' for n in (OUTPUT_MAX - 1, OUTPUT_MAX, OUTPUT_MAX + 1)] +
+                   ['Bounds measured.'])
+PROSE = ('y' * 63 + '\n') * (REPLY_MAX // 64)
+REPLIES = {f'Reply {n}': n for n in (REPLY_MAX - 1, REPLY_MAX, REPLY_MAX + 1)}
+for task, n in REPLIES.items():
+    SCRIPTS[task] = [(PROSE + 'y')[:n]]
+# F18: Agent.CFG without its build line for one session.
+NOBUILD = 'Build without a service.'
+SCRIPTS[NOBUILD] = ['@tool build App 1\n@end', 'No build service.']
+NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
 def script(req):
@@ -321,6 +354,7 @@ def judge_first(log, served):
          'agent exchange 6 inference remote',
          'agent work incomplete model error Disconnected; manual use is unaffected',
          'sup session resume exit 0')
+    bad += judge_bounds(lines)
     notes = [n for m, n in served if m == 'agent']
     for w in ('served demo 5 r4 patch success', 'served demo 6 r5 patch conflict', 'served demo 7 r6 patch success',
               'served demo 9 r7 patch success', 'served demo 10 r8 build success', 'served demo 11 r9 install success',
@@ -329,6 +363,55 @@ def judge_first(log, served):
               'dropped lab 5'):
         if not any(n == w or n.startswith(w + ' ') for n in notes):
             bad.append(f'model server: missing {w!r} in {notes}')
+    return bad
+
+
+def judge_bounds(lines):
+    """F13 (#299): the read window, the output bound and a reply's size around their limits."""
+    bad = []
+    need(bad, lines, 'sup bounds ready')
+    bounds = results(lines, 'Bounds')
+    if not bounds:
+        return bad + ['session Bounds is missing']
+    want = [(str(i), s) for i, s in enumerate(['success'] * 5 + ['limited'], 1)]
+    if bounds[0] != want:
+        bad.append(f'bounds results {bounds[0]}, want {want}')
+    part = '\n'.join(bounds[1])
+    # The window: as asked up to READ_MAX, then cut to it.
+    for n, times in ((READ_MAX - 1, 1), (READ_MAX, 2)):
+        if part.count(f'offset 0 length {n} eof false\n') != times:
+            bad.append(f'bounds: want {times} reads of length {n}')
+    # Output: whole up to OUTPUT_MAX; one byte more stops the run as limited, counted.
+    for status, kept, dropped in (('success', OUTPUT_MAX - 1, 0), ('success', OUTPUT_MAX, 0),
+                                  ('limited', OUTPUT_MAX, 1)):
+        if not re.search(rf'\| status {status} exit \S+ secs \d+ kept {kept} dropped {dropped} ', part):
+            bad.append(f'bounds: no {status} run with kept {kept} dropped {dropped}')
+    need(bad, bounds[1], 'agent work waiting the model waits for the user')
+    for task, n in REPLIES.items():
+        r = results(lines, task.replace(' ', ''))
+        if not r:
+            bad.append(f'session {task} is missing')
+            continue
+        said = sum(l.startswith('agent say ') for l in r[1])
+        if n <= REPLY_MAX:
+            need(bad, r[1], 'agent work waiting the model waits for the user')
+            if said != len(SCRIPTS[task][0].splitlines()):
+                bad.append(f'{task}: {said} lines of the reply shown')
+        else:
+            need(bad, r[1], 'agent work incomplete model error TooLarge; manual use is unaffected')
+            if said:
+                bad.append(f'{task}: text of a refused reply was shown')
+    # F18: no build line, so the build is unavailable and nothing runs in its place.
+    nb = results(lines, 'NoBuild')
+    if not nb:
+        return bad + ['session NoBuild is missing']
+    if nb[0] != [('1', 'unavailable')]:
+        bad.append(f'nobuild results {nb[0]}')
+    need(bad, nb[1], 'agent tool 1 build App 1 location remote none deadline 130s',
+         'agent | no build service in Agent.CFG', 'agent work waiting the model waits for the user')
+    if any(l.startswith('agent | rbuild') for l in nb[1]):
+        bad.append('nobuild: an adapter ran without a build line')
+    need(bad, lines, 'sup config restored')
     return bad
 
 
@@ -345,7 +428,7 @@ def judge_second(log):
          'sup record Lab.WRK canary absent',
          'sup app said "hello from the guest agent" exit 0')
     # F20 (#299): a torn, foreign or unsupported record is refused and left as it was.
-    for project, says in (('Torn', 'agent retained state unusable: '),
+    for project, says in (('Torn', 'agent retained state unusable: cut; nothing was changed'),
                           ('Other', 'agent retained state names another project; nothing was changed'),
                           ('Newer', 'agent retained state unusable: unknown version; nothing was changed')):
         part = results(lines, project)

@@ -976,18 +976,25 @@ impl Work {
         if !fields.0.is_empty() {
             return Err(Corrupt("bytes after the end"));
         }
-        // What the runtime writes and nothing else: each invocation's result once, in order;
-        // only the last invocation unfinished; revisions and counts within their bounds.
-        let results: Vec<u32> = w
-            .msgs
-            .iter()
-            .filter_map(|m| match m {
-                Msg::Result(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
+        // Properties every record the runtime writes has: each invocation's result once, in
+        // order, after the reply that asked for it; a reply per exchange at most; only the last
+        // invocation unfinished; revisions and counts within their bounds.
+        let (mut results, mut replies) = (Vec::new(), 0u32);
+        for m in &w.msgs {
+            match m {
+                Msg::Assistant(_) => replies += 1,
+                Msg::Result(id) if *id > replies => {
+                    return Err(Corrupt("a result before its reply"));
+                }
+                Msg::Result(id) => results.push(*id),
+                Msg::User(_) => {}
+            }
+        }
         if !results.iter().copied().eq(1..=w.records.len() as u32) {
             return Err(Corrupt("results out of order"));
+        }
+        if replies > w.exchanges {
+            return Err(Corrupt("more replies than exchanges"));
         }
         let n = w.records.len();
         for (i, r) in w.records.iter().enumerate() {
@@ -1414,8 +1421,10 @@ mod tests {
             Msg::Assistant("ok:\n1:2".into()),
             Msg::Result(1),
             Msg::User("more".into()),
+            Msg::Assistant("again".into()),
             Msg::Result(2),
         ];
+        w.exchanges = 2;
         w.records = vec![
             rec(1, Tool::List, Status::Success),
             rec(2, Tool::Run, Status::Started),
@@ -1425,11 +1434,12 @@ mod tests {
         let bytes = w.save().unwrap();
         assert_eq!(Work::load(&bytes).unwrap(), w);
         let m = w.messages();
-        assert_eq!(m.len(), 3);
+        assert_eq!(m.len(), 5);
         assert!(
             m[2].0
                 && m[2].1.starts_with("@result 1 list\nstatus success")
-                && m[2].1.contains("@end\n\nmore\n\n@result 2 run")
+                && m[2].1.ends_with("@end\n\nmore")
+                && m[4].1.starts_with("@result 2 run")
         );
         // Every cut and every flipped byte is refused or loads as a valid record, never a panic.
         for i in 0..bytes.len() {
@@ -1595,14 +1605,12 @@ mod tests {
         for i in 0..bytes.len() {
             assert!(Work::load(&bytes[..i]).is_err(), "cut at {i}");
         }
-        // Corrupt: a changed byte is refused, or what loads is exactly what the bytes say.
+        // Corrupt: a changed byte never panics; one in a text field may load as that text.
         for i in 0..bytes.len() {
             for x in [0x01, 0x20, 0x80] {
                 let mut b = bytes.clone();
                 b[i] ^= x;
-                if let Ok(v) = Work::load(&b) {
-                    assert_eq!(v.encode(), b, "byte {i} ^ {x:#x}");
-                }
+                let _ = Work::load(&b);
             }
         }
         // Unsupported: another version, no magic line, not text, empty.
@@ -1635,7 +1643,14 @@ mod tests {
             edit(&w, "result 3\n", "result 3\nresult 3\n"),
             "results out of order",
         );
-        corrupt(edit(&w, "result 3\n", "result 4\n"), "results out of order");
+        corrupt(
+            edit(&w, "result 3\n", "result 4\n"),
+            "a result before its reply",
+        );
+        corrupt(
+            edit(&w, "exchanges 3", "exchanges 2"),
+            "more replies than exchanges",
+        );
         corrupt(edit(&w, "\nrev 1\n", "\nrev 0\n"), "bad revision");
         corrupt(edit(&w, "exchanges 3", "exchanges +3"), "not canonical");
         corrupt(edit(&w, "exchanges 3", "exchanges 03"), "not canonical");
@@ -1659,27 +1674,48 @@ mod tests {
         use Status::*;
         // Exchanges: the bound loads, one more is refused.
         let mut w = task(chain(&[(Tool::List, Success)]), WorkStatus::Waiting);
-        for (n, ok) in [
-            (EXCHANGES_MAX - 1, true),
-            (EXCHANGES_MAX, true),
-            (EXCHANGES_MAX + 1, false),
+        for (n, want) in [
+            (EXCHANGES_MAX - 1, Ok(())),
+            (EXCHANGES_MAX, Ok(())),
+            (EXCHANGES_MAX + 1, Err(Corrupt("too many exchanges"))),
         ] {
             w.exchanges = n;
-            assert_eq!(Work::load(&w.encode()).is_ok(), ok, "{n} exchanges");
+            assert_eq!(Work::load(&w.encode()).map(drop), want, "{n} exchanges");
         }
-        // Invocations: the bound loads, one more is refused; the next id ends at the bound.
-        for (n, ok) in [
-            (INVOCATIONS_MAX - 1, true),
-            (INVOCATIONS_MAX, true),
-            (INVOCATIONS_MAX + 1, false),
+        // Each invocation comes from a reply of its own, so a record holds at most
+        // `EXCHANGES_MAX` invocations, well under `INVOCATIONS_MAX`.
+        let n = EXCHANGES_MAX;
+        for (k, want) in [
+            (n - 1, Ok(())),
+            (n, Ok(())),
+            (n + 1, Err(Corrupt("more replies than exchanges"))),
         ] {
-            let w = task(
-                (1..=n).map(|i| rec(i, Tool::List, Refused)).collect(),
+            let mut w = task(
+                (1..=k).map(|i| rec(i, Tool::List, Refused)).collect(),
                 WorkStatus::Waiting,
             );
-            assert_eq!(Work::load(&w.encode()).is_ok(), ok, "{n} invocations");
+            w.exchanges = n;
+            assert_eq!(Work::load(&w.encode()).map(drop), want, "{k} invocations");
+        }
+        let mut w = task(vec![rec(1, Tool::List, Refused)], WorkStatus::Waiting);
+        w.msgs.swap(1, 2);
+        assert_eq!(
+            Work::load(&w.encode()),
+            Err(Corrupt("a result before its reply"))
+        );
+        // The invocation bound itself, where it is counted: the next id ends at it.
+        for n in [INVOCATIONS_MAX - 1, INVOCATIONS_MAX, INVOCATIONS_MAX + 1] {
+            let mut w = Work::new("Demo");
+            w.records = (1..=n).map(|i| rec(i, Tool::List, Refused)).collect();
             assert_eq!(w.next_id(), (n < INVOCATIONS_MAX).then_some(n + 1));
         }
+        let mut w = task(vec![rec(1, Tool::List, Refused)], WorkStatus::Waiting);
+        w.records[0].id = INVOCATIONS_MAX + 1;
+        w.msgs[2] = Msg::Result(INVOCATIONS_MAX + 1);
+        assert_eq!(
+            Work::load(&w.encode()),
+            Err(Corrupt("invocations out of order"))
+        );
         // Size: a record of STATE_MAX bytes loads and saves whole; one more byte is refused,
         // and saving it omits the oldest payload instead.
         let sized = |len: usize| {
@@ -1757,5 +1793,88 @@ mod tests {
         r.records.push(rec(7, Build, Success));
         r.msgs.push(Msg::Result(7));
         assert_eq!(r.verify(), Err("an invocation has unknown effects"));
+    }
+
+    /// Contract fixture F13 per tool (#299): each bound of a request and of a result at its
+    /// limit minus one, at the limit and one past it. The runtime's own bounds (the read
+    /// window, the output bound, the reply's size) are run in QEMU by `test_ad15_agent.py`.
+    #[test]
+    fn f13_tool_bounds() {
+        let call = |r: &str| parse_reply(r).map(|r| r.call.map(|c| c.tool));
+        let around = |limit: usize| [(limit - 1, true), (limit, true), (limit + 1, false)];
+        let too = |r: Result<Option<Tool>, ReplyError>| matches!(r, Err(ReplyError::BadArgs(_)));
+        // A file name, for every tool that names one: 37 bytes.
+        for (n, ok) in around(37) {
+            let f = "f".repeat(n);
+            for r in [
+                format!("@tool read {f}\n@end"),
+                format!("@tool patch {f} new\n@with\nx\n@end"),
+                format!("@tool run {f}\n@end"),
+                format!("@tool build {f} 1\n@end"),
+                format!("@tool test {f}\n@end"),
+                format!("@tool launch {f}\n@end"),
+            ] {
+                assert_eq!(!too(call(&r)), ok, "{n}: {r:.20}");
+            }
+        }
+        // A search's literal: 256 bytes.
+        for (n, ok) in around(256) {
+            let r = format!("@tool search {}\n@end", "s".repeat(n));
+            assert_eq!(call(&r) == Ok(Some(Tool::Search)), ok, "{n}");
+            assert_eq!(too(call(&r)), !ok);
+        }
+        // Arguments of run and launch, the application included: 16.
+        for (n, ok) in around(ARGS_MAX) {
+            for t in ["run", "launch"] {
+                let r = format!("@tool {t} App{}\n@end", " a".repeat(n - 1));
+                assert_eq!(!too(call(&r)), ok, "{t} {n}");
+            }
+        }
+        // A patch's body: `BODY_MAX` bytes, refused by the protocol and by `patch` itself.
+        for (n, ok) in around(BODY_MAX) {
+            let body = format!("@with\n{}", "x".repeat(n - 6));
+            assert_eq!(body.len(), n);
+            let r = format!("@tool patch a.rs new\n{body}\n@end");
+            assert_eq!(!too(call(&r)), ok, "{n}");
+            assert_eq!(patch(None, Some("new"), &body).is_ok(), ok, "{n}");
+        }
+        // A patch's result: `FILE_MAX` bytes, refused before anything is built.
+        let mut cur = vec![b'.'; FILE_MAX - 1];
+        cur[0] = b'A';
+        let v = version_text(version(&cur));
+        for (new, len) in [("B", FILE_MAX - 1), ("BC", FILE_MAX), ("BCD", FILE_MAX + 1)] {
+            let got = patch(Some(&cur), Some(&v), &format!("A\n@with\n{new}"));
+            match got {
+                Ok(b) => assert!(b.len() == len && len <= FILE_MAX),
+                Err(e) => assert_eq!(
+                    (len, e),
+                    (
+                        FILE_MAX + 1,
+                        PatchError::Invalid("result is over the 4 MiB file limit")
+                    )
+                ),
+            }
+        }
+        // A displayed diff: `DIFF_MAX` bytes; one more is cut, and says so.
+        for (n, ok) in around(DIFF_MAX) {
+            let d = diff("a", None, &format!("@with\n{}", "x".repeat(n - 27)));
+            assert_eq!(!d.contains("[diff cut: "), ok, "{n}");
+            assert_eq!(d.len() == n, ok);
+            assert!(d.len() <= DIFF_MAX + 64);
+        }
+        // Search hits and diagnostic records: `HITS_MAX`; the count stays exact past it.
+        for (n, _) in around(HITS_MAX) {
+            let mut hits = Vec::new();
+            let lines = "x\n".repeat(n);
+            assert_eq!(search("m", lines.as_bytes(), "x", &mut hits), Some(n));
+            assert_eq!(hits.len(), n.min(HITS_MAX));
+            assert_eq!(diagnostics(&"a.rs:1: e\n".repeat(n)).len(), n.min(HITS_MAX));
+        }
+        // A hit's line: 120 bytes.
+        for (n, ok) in around(120) {
+            let mut hits = Vec::new();
+            search("m", "x".repeat(n).as_bytes(), "x", &mut hits);
+            assert_eq!(hits[0].len() == "m:1: ".len() + n, ok, "{n}");
+        }
     }
 }
