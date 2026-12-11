@@ -1,15 +1,19 @@
-"""T1 probe (docs/AD17-Route-Probe.md), Windows side: check the images the wasm-hosted
-compiler built, then run a QEMU test with every guest image built by it.
+"""AD17 probe (docs/AD17-Route-Probe.md, docs/AD17-Linker.md), Windows side: check the images
+the wasm-hosted compiler built, then run a QEMU test with every guest image linked by wild.wasm.
 
 Usage: py -I tools/prototypes/ad17/probe.py check
-       py -I tools/prototypes/ad17/probe.py ad7|ad10
+       py -I tools/prototypes/ad17/probe.py [--native] TEST
 
 check: copies Hello.ELF and Files.ELF from the templeos-build WSL distribution (probe.sh
 leaves them in /work/probe) to target/ad17 and runs klib::elf::check_app on them.
-ad7, ad10: runs test_ad7_loader.py or test_ad10_files.py unchanged, except that each rustc
-call for x86_64-unknown-none runs compile.sh in WSL instead (rustc.wasm and wild.wasm under
-Wasmtime), with the test's own source, flags and AD7_BAD. Exit status is the test's.
+TEST names a QEMU test of tools/scripts without `test_` and `.py` (ad7_loader, ad10_files,
+ad15_agent...). It runs unchanged, except that each rustc call for x86_64-unknown-none on a
+source of this repository runs compile.sh in WSL instead, with the test's own source, flags
+and AD7_BAD: rustc.wasm and wild.wasm under Wasmtime. With --native, the test's own rustc
+builds the crate as a staticlib on Windows (so `--extern tls` works) and only the link step
+runs wild.wasm. Exit status is the test's.
 """
+import importlib
 import os
 import shutil
 import subprocess
@@ -42,7 +46,7 @@ def check():
     return subprocess.run([exe, *names]).returncode
 
 
-def run_test(which):
+def run_test(name, native):
     import test_ad6_memory as ad6
     real = subprocess.run
     script = wsl_path(os.path.join(ROOT, 'tools', 'prototypes', 'ad17', 'compile.sh'))
@@ -50,26 +54,42 @@ def run_test(which):
     def run(cmd, *a, **kw):
         if not (isinstance(cmd, list) and cmd and cmd[0] == ad6.RUSTC and 'x86_64-unknown-none' in cmd):
             return real(cmd, *a, **kw)
-        out = cmd[cmd.index('-o') + 1]
         src = os.path.join(kw.get('cwd') or os.getcwd(), cmd[-1])
+        if not os.path.abspath(src).startswith(ROOT + os.sep):  # build_server.py's host builds stay as they are
+            return real(cmd, *a, **kw)
+        out = cmd[cmd.index('-o') + 1]
+        args = cmd[1:-1]
+        wild = os.environ.get('WILD', '/work/probe/wild.cwasm')  # compile.sh's default
+        how = f"{'rustc (staticlib)' if native else 'rustc.wasm'} and {wild}"
+        print(f'ad17: {os.path.basename(out)} from {os.path.relpath(src, ROOT)} by {how}', flush=True)
+        if native:  # the test's rustc without its -o and link arguments, as a staticlib
+            keep, i = [], 0
+            while i < len(args):
+                if args[i] == '-o' or args[i + 1:i + 2] and args[i + 1].startswith('link-arg='):
+                    i += 2
+                    continue
+                keep.append(args[i])
+                i += 1
+            src = out + '.a'
+            done = real([cmd[0], *keep, '--crate-type', 'staticlib', '-o', src, cmd[-1]], cwd=kw.get('cwd'),
+                        env=kw.get('env'), check=kw.get('check', False))
+            if done.returncode:
+                return done
         env = dict(kw.get('env') or os.environ)
-        env['WSLENV'] = 'AD7_BAD/u'
-        print(f'ad17: {os.path.basename(out)} from {os.path.relpath(src, ROOT)} by rustc.wasm', flush=True)
-        return real(['wsl', '-d', DISTRO, '--', 'sh', script, wsl_path(out), wsl_path(src), *cmd[1:-1]],
+        env['WSLENV'] = 'AD7_BAD/u:WILD/u'
+        return real(['wsl', '-d', DISTRO, '--', 'sh', script, wsl_path(out), wsl_path(src), *args],
                     check=kw.get('check', False), env=env)
 
     subprocess.run = run
-    if which == 'ad7':
-        import test_ad7_loader as t
-    else:
-        import test_ad10_files as t
-    return t.main()
+    return importlib.import_module('test_' + name).main()
 
 
 if __name__ == '__main__':
-    arg = sys.argv[1] if len(sys.argv) > 1 else ''
-    if arg == 'check':
+    argv = sys.argv[1:]
+    native = '--native' in argv
+    argv = [a for a in argv if a != '--native']
+    if argv == ['check'] and not native:
         sys.exit(check())
-    if arg in ('ad7', 'ad10'):
-        sys.exit(run_test(arg))
+    if len(argv) == 1 and os.path.isfile(os.path.join(ROOT, 'tools', 'scripts', f'test_{argv[0]}.py')):
+        sys.exit(run_test(argv[0], native))
     sys.exit(__doc__)

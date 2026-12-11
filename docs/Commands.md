@@ -37,11 +37,18 @@ wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/setu
 wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/build.sh
 wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/probe.sh
 wsl -d templeos-build -u root -- python3 -I /mnt/c/<worktree>/tools/prototypes/ad17/asm_diff.py
-# Then on Windows: klib::elf::check_app on probe.sh's two images, and the AD7 loader and AD10 file tests with every
-# guest image they build made by rustc.wasm (compile.sh in WSL); needs TOS_TREE or extracted/TempleOS.
+# T2 (docs/AD17-Linker.md): wild_nozstd.sh builds wild.wasm without default features (no zstd C code, about
+# 2.5 minutes); linker.sh measures both Wild builds and lists what the archives need from a linker (a minute).
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/wild_nozstd.sh
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/linker.sh
+# Then on Windows: klib::elf::check_app on probe.sh's two images, and any QEMU test (named without test_ and .py)
+# with every guest image it builds made by rustc.wasm and wild.wasm (compile.sh in WSL); --native builds with the
+# test's own rustc as a staticlib and links with wild.wasm (for tests that need the tls crate). WILD=/work/probe/
+# wild-min.cwasm selects the minimal Wild. Needs TOS_TREE or extracted/TempleOS; leave TOS_QEMU_ARGS unset or keep
+# "-cpu host" in it (test_ad7_loader.py panics at boot under plain "-accel whpx", #332).
 py -I tools/prototypes/ad17/probe.py check
-py -I tools/prototypes/ad17/probe.py ad7
-py -I tools/prototypes/ad17/probe.py ad10
+py -I tools/prototypes/ad17/probe.py ad7_loader
+py -I tools/prototypes/ad17/probe.py --native ad15_agent
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
 ./target/test-serial-events.exe
