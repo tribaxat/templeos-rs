@@ -102,7 +102,7 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 
 ### Testing
 
-- Crate-specific testing rules live in `holyc/CLAUDE.md` (parser corpus, differential set) and `klib/CLAUDE.md` (probes, reference lines, DolDoc output).
+- Crate-specific testing rules live in `holyc/CLAUDE.md` (parser corpus, differential set) and `klib/CLAUDE.md` (probes, reference lines, DolDoc output), and `tools/scripts/probes/CLAUDE.md` (DolDoc output of every probe).
 - Everything that does not touch hardware gets host unit tests: RedSea, FAT32, the `.Z` codec, heap, hash tables, print formats, lexer, parser, code generation.
 - Compiler correctness is checked by comparing program output against the reference machine, not by comparing machine code.
 - `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
