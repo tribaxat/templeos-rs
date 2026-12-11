@@ -124,6 +124,10 @@ py -I tools/scripts/test_ad15_ui.py
 # roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge; removes
 # every Test.HC that held the key; delete target/ad15ui/disk.img afterwards, since it holds the key.
 py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default claude-opus-5-5]
+# The same run on the user's Claude subscription instead of an API key: it starts AD14's bridge from
+# claude_bridge.py's default directory (made once with `py -I tools/scripts/claude_bridge.py init`) with `claude`
+# from PATH, stores its Bridge.KEY and Bridge.CA, and also wants the bridge to log `served`.
+py -I tools/scripts/test_ad15_ui.py --bridge [model name, default claude-opus-5-5]
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and

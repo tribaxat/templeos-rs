@@ -6,8 +6,9 @@
 //! `Agent <project>` runs the agent on the workspace `C:/Modern/Files/<project>/`. It reads
 //! the model and build-service profiles from the file service's top-level `Agent.CFG` and the
 //! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
-//! the top-level `<project>.WRK`. Standard input carries the user's lines: a task or more
-//! text for the model, `continue` (resume stopped work), `cancel` (stop the running exchange or
+//! the top-level `<project>.WRK`. A model line whose host is `claude-bridge.internal` uses the
+//! Claude Code bridge instead (docs/AD14-Bridge.md): token `Bridge.KEY`, TLS root `Bridge.CA`.
+//! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `cancel` (stop the running exchange or
 //! tool), `stop` (end the applications it launched), `quit`, and `install <status>`, the
 //! launcher's answer to an `agent install? <project>` request. Every line it writes to standard
 //! output starts `agent `.
@@ -35,7 +36,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, Ordering};
-use model::{Credential, Message, Request, Role, anthropic};
+use model::{Credential, Message, Request, Role, anthropic, bridge};
 use tls::rustls;
 
 #[cfg(agent_test_root)]
@@ -490,8 +491,8 @@ fn config() -> (Result<ModelCfg, String>, Option<Vec<String>>) {
     (model, build)
 }
 
-fn credential() -> Result<Credential, String> {
-    let h = tos::open(KEY_FILE, tos::OPEN_READ).map_err(|e| format!("no credential ({e})"))?;
+fn credential(file: &[u8]) -> Result<Credential, String> {
+    let h = tos::open(file, tos::OPEN_READ).map_err(|e| format!("no credential ({e})"))?;
     let mut buf = [0u8; model::KEY_MAX + 3];
     let n = tos::read(h, &mut buf);
     tos::close(h);
@@ -503,7 +504,14 @@ fn credential() -> Result<Credential, String> {
     key
 }
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+fn tls_config(via_bridge: bool) -> Result<Arc<rustls::ClientConfig>, String> {
+    if via_bridge {
+        let text = get(bridge::CA_FILE).ok().flatten().ok_or_else(|| String::from("no bridge root"))?;
+        let ca = bridge::root(&text).map_err(|_| String::from("bridge root invalid"))?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(rustls::pki_types::CertificateDer::from(ca)).map_err(|_| String::from("bridge root invalid"))?;
+        return tls::config(roots, tos::clock_time).map_err(|e| format!("tls {e:?}"));
+    }
     #[cfg(agent_test_root)]
     let roots = {
         let mut r = rustls::RootCertStore::empty();
@@ -959,7 +967,12 @@ fn runtime(project: &[u8]) -> u32 {
         return 4;
     }
     let (cfg, build) = config();
-    let model = cfg.and_then(|c| Ok((c, credential()?, tls_config()?)));
+    // A model line naming the bridge's host uses AD14's Claude Code bridge: its token and root.
+    let model = cfg.and_then(|c| {
+        let via_bridge = c.host == bridge::NAME;
+        let key = credential(if via_bridge { bridge::KEY_FILE } else { KEY_FILE })?;
+        Ok((c, key, tls_config(via_bridge)?))
+    });
     let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
     let mut rt = Rt {
         project: project.into(),

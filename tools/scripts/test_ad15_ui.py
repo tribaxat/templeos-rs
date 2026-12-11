@@ -2,6 +2,7 @@
 
 Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
+       py -I tools/scripts/test_ad15_ui.py --bridge [model name]
 
 1. Starts the host fixtures: the build service (build_server.py) and the model server
    (model_server.py) with an `agent` mode whose replies come from SCRIPT below, by the number of
@@ -32,6 +33,10 @@ the agent with Mozilla's roots, asks in the panel for the workspace's files and 
 panel's lines; it checks only that the exchange reached the service, a work status came back
 and the credential is not in the serial log. It removes every Test.HC that held the credential
 afterwards; target/ad15ui/disk.img keeps it until deleted.
+--bridge does the same through AD14's Claude Code bridge on the user's subscription instead of an
+API key: it starts the bridge of claude_bridge.py's default directory (made once with `init`) with
+`claude` from PATH, stores that directory's Bridge.KEY and Bridge.CA, and points the agent's model
+line at claude-bridge.internal; it also wants the bridge to log `served`.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, openssl, and the x86_64-unknown-none target.
 """
 import glob
@@ -44,9 +49,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import build_server  # noqa: E402
+import claude_bridge  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad13_https as https  # noqa: E402
+import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 from test_display import BORDER, TITLE, placed, ppm  # noqa: E402
@@ -283,32 +290,51 @@ def scrub(secret):
             os.remove(p)
 
 
-def real(key_file, model):
-    secret = open(key_file, encoding='ascii').read().strip()
-    if not secret or any(c in secret for c in '"\\%') or not secret.isprintable():
-        raise SystemExit('the key file must hold one printable line without quotes, backslashes or %')
+def real(model, key_file=None, bridge_dir=None, cli=None):
+    """The user's real-model check: with `key_file`, api.anthropic.com with that API key; with
+    `bridge_dir` (made by claude_bridge.py init), AD14's Claude Code bridge started here with the
+    CLI `cli` (default `claude` from PATH: the user's subscription)."""
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
-    ip = socket.gethostbyname('api.anthropic.com')
-    cfg = (f'model {ip} 443 api.anthropic.com {model}\n'
-           f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
-           f'{build_server.TARGET}\n')
+    build_line = (f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
+                  f'{build_server.TARGET}\n')
+    bridge = None
+    if bridge_dir:
+        secret, ca = test_ad14_bridge.guest_files(bridge_dir)
+        # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
+        bridge = claude_bridge.Bridge(bridge_dir, port=0, cli=cli, deadline=110).start()
+        at = f'{claude_bridge.NAME}:{bridge.port}'
+        cfg = f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n'
+        creds, files = [], [('Bridge.KEY', secret), ('Bridge.CA', ca)]
+    else:
+        secret = open(key_file, encoding='ascii').read().strip()
+        if not secret or any(c in secret for c in '"\\%') or not secret.isprintable():
+            raise SystemExit('the key file must hold one printable line without quotes, backslashes or %')
+        at = 'api.anthropic.com:443'
+        cfg = f'model {socket.gethostbyname("api.anthropic.com")} 443 api.anthropic.com {model}\n'
+        creds, files = [secret], []
     try:
-        ad15.install(base, cfg, secret)
+        try:
+            ad15.install(base, cfg + build_line, *creds, files=files)
+        finally:
+            scrub(secret)
+        sizes = build(agent_root=None)
+        keys = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent work waiting') + 'List the files here and stop\n' + \
+            wait('panel agent agent exchange 1') + wait('panel agent agent work ') + key('ctrl-q')
+        log = boot('first', sizes, svc.key_hex, keys)
     finally:
-        scrub(secret)
-    sizes = build(agent_root=None)
-    keys = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent work waiting') + 'List the files here and stop\n' + \
-        wait('panel agent agent exchange 1') + wait('panel agent agent work ') + key('ctrl-q')
-    log = boot('first', sizes, svc.key_hex, keys)
+        if bridge:
+            bridge.stop()
     for l in ad15.text(log):
         if l.startswith('panel '):
             print(' ', l[:200])
     bad = [] if secret not in log else ['the credential appears in the serial log']
-    if f'agent exchange 1 inference remote model {model} at api.anthropic.com:443' not in log:
-        bad.append('no exchange with api.anthropic.com')
+    if f'agent exchange 1 inference remote model {model} at {at}' not in log:
+        bad.append(f'no exchange with {at}')
     if 'panel agent agent work ' not in log:
         bad.append('no work status after the exchange')
+    if bridge and 'served' not in bridge.log:
+        bad.append(f'bridge log {bridge.log}')
     for b in bad:
         print('FAIL', b)
     print('test_ad15_ui real model:', 'FAIL' if bad else 'ok (judge the lines above by hand)')
@@ -318,7 +344,9 @@ def real(key_file, model):
 def main():
     os.makedirs(OUT, exist_ok=True)
     if sys.argv[1:2] == ['--real-model']:
-        return real(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5')
+        return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
+    if sys.argv[1:2] == ['--bridge']:
+        return real(sys.argv[2] if len(sys.argv) > 2 else 'claude-opus-5-5', bridge_dir=claude_bridge.DEFAULT_DIR)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     srv = model_server.Server(script=script)

@@ -26,7 +26,7 @@ import sys
 import time
 
 ARGS = ['-p', '--output-format=stream-json', '--verbose', '--include-partial-messages',
-        '--tools=Read,Write,Edit,Glob,Grep', '--allowedTools=Read,Write,Edit,Glob,Grep',
+        '--tools=',
         '--permission-mode=dontAsk', '--permission-prompts=none', '--restricted', '--safe-mode',
         '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence']
 FORBIDDEN = ('--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--add-dir', '--mcp-config',
@@ -91,7 +91,7 @@ def main():
     with open('standin.log', 'a', newline='\n') as f:
         f.write(f'{case} {"ok" if ok else "bad"} {session}\n')
     emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'cwd': os.getcwd(), 'apiKeySource': 'none',
-          'tools': ['Read', 'Write', 'Edit', 'Glob', 'Grep'], 'model': 'standin'})
+          'tools': [], 'model': 'standin'})
     if not ok:
         return result(session, 'error_standin_check')
     turn_start(session)
