@@ -77,16 +77,22 @@ impl Log {
 
     /// What `log_read` writes into a buffer of `cap` bytes for `viewer`: the header and, from
     /// sequence `from` on, as many of the records it sees (`visible`) as fit, oldest first.
-    /// `E_LIMIT` when not even the header fits.
+    /// The header's next sequence is the one to read from next: after the last record written
+    /// when the buffer cut the read, else the ring's. `E_LIMIT` when not even the header fits.
     pub fn read(&self, viewer: u32, confined: bool, from: u64, cap: u64) -> Result<Vec<u8>, i64> {
         let cap = cap.min(READ_MAX as u64) as usize;
         if cap < HEAD {
             return Err(E_LIMIT);
         }
         let mut out = alloc::vec![0; HEAD];
-        let mut n = 0u32;
-        for l in self.lines.iter().filter(|l| l.seq >= from && visible(viewer, confined, l.pid)) {
+        let (mut n, mut next) = (0u32, self.next);
+        for l in self
+            .lines
+            .iter()
+            .filter(|l| l.seq >= from && visible(viewer, confined, l.pid))
+        {
             if out.len() + REC + l.name.len() + l.text.len() > cap {
+                next = l.seq;
                 break;
             }
             out.extend_from_slice(&l.seq.to_le_bytes());
@@ -99,7 +105,7 @@ impl Log {
         }
         out[..4].copy_from_slice(&VERSION.to_le_bytes());
         out[4..8].copy_from_slice(&n.to_le_bytes());
-        out[8..16].copy_from_slice(&self.next.to_le_bytes());
+        out[8..16].copy_from_slice(&next.to_le_bytes());
         Ok(out)
     }
 }
@@ -113,7 +119,10 @@ pub fn visible(viewer: u32, confined: bool, pid: u32) -> bool {
 /// The records of a read and the next sequence number; None for a malformed read or a version
 /// before 1.
 pub fn parse(b: &[u8]) -> Option<(Vec<Line>, u64)> {
-    let le = |at: usize, n: usize| b.get(at..at + n).map(|s| s.iter().rev().fold(0u64, |a, &c| a << 8 | c as u64));
+    let le = |at: usize, n: usize| {
+        b.get(at..at + n)
+            .map(|s| s.iter().rev().fold(0u64, |a, &c| a << 8 | c as u64))
+    };
     if le(0, 4)? < VERSION as u64 {
         return None;
     }
@@ -150,6 +159,7 @@ pub fn kind_name(k: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn errors_match_sys() {
@@ -161,22 +171,55 @@ mod tests {
         let mut log = Log::new();
         log.push(1, START, b"Session", b"proc 1 start: image 0");
         log.push(5, START, b"App", b"proc 5 start: App");
-        log.push(5, FAULT, b"App", b"proc 5 fault 14 err 0x4 rip 0x1000 cr2 0x0");
+        log.push(
+            5,
+            FAULT,
+            b"App",
+            b"proc 5 fault 14 err 0x4 rip 0x1000 cr2 0x0",
+        );
         let (all, next) = parse(&log.read(1, false, 0, READ_MAX as u64).unwrap()).unwrap();
         assert_eq!((all.len(), next), (3, 3));
         assert_eq!((all[2].seq, all[2].pid, all[2].kind), (2, 5, FAULT));
-        assert_eq!((&all[2].name[..], kind_name(all[2].kind)), (&b"App"[..], "fault"));
+        assert_eq!(
+            (&all[2].name[..], kind_name(all[2].kind)),
+            (&b"App"[..], "fault")
+        );
         // From a sequence on, and confined: only its own records.
-        assert_eq!(parse(&log.read(1, false, 2, 4096).unwrap()).unwrap().0.len(), 1);
+        assert_eq!(
+            parse(&log.read(1, false, 2, 4096).unwrap())
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
         let own = parse(&log.read(5, true, 0, 4096).unwrap()).unwrap().0;
         assert!(own.len() == 2 && own.iter().all(|l| l.pid == 5));
-        assert!(parse(&log.read(9, true, 0, 4096).unwrap()).unwrap().0.is_empty());
+        assert!(
+            parse(&log.read(9, true, 0, 4096).unwrap())
+                .unwrap()
+                .0
+                .is_empty()
+        );
         // The buffer bounds: the header alone, one record exactly, one byte short of it.
         assert_eq!(log.read(1, false, 0, HEAD as u64 - 1), Err(E_LIMIT));
-        assert_eq!(parse(&log.read(1, false, 0, HEAD as u64).unwrap()).unwrap().0.len(), 0);
+        assert_eq!(
+            parse(&log.read(1, false, 0, HEAD as u64).unwrap())
+                .unwrap()
+                .0
+                .len(),
+            0
+        );
         let one = (HEAD + REC + 7 + 21) as u64;
-        assert_eq!(parse(&log.read(1, false, 0, one).unwrap()).unwrap().0.len(), 1);
-        assert_eq!(parse(&log.read(1, false, 0, one - 1).unwrap()).unwrap().0.len(), 0);
+        assert_eq!(
+            parse(&log.read(1, false, 0, one).unwrap()).unwrap().0.len(),
+            1
+        );
+        assert_eq!(
+            parse(&log.read(1, false, 0, one - 1).unwrap()).unwrap(),
+            (vec![], 0)
+        );
+        // A cut read continues where it stopped.
+        assert_eq!(parse(&log.read(1, false, 0, one).unwrap()).unwrap().1, 1);
     }
 
     #[test]
@@ -188,8 +231,15 @@ mod tests {
         let b = log.read(0, false, 0, u64::MAX).unwrap();
         assert_eq!(b.len(), READ_MAX);
         let (lines, next) = parse(&b).unwrap();
-        assert_eq!((lines.len(), next, lines[0].seq), (KEEP, KEEP as u64 + 3, 3));
-        assert!(lines.iter().all(|l| l.name.len() == NAME && l.text.len() == TEXT));
+        assert_eq!(
+            (lines.len(), next, lines[0].seq),
+            (KEEP, KEEP as u64 + 3, 3)
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.name.len() == NAME && l.text.len() == TEXT)
+        );
         // Every cut of a read is refused, never read past.
         let mut small = Log::new();
         small.push(2, EXIT, b"App", b"proc 2 exit 0");

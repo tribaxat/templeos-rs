@@ -96,7 +96,7 @@ The user chose these on 2026-12-11 (D23).
 | GUI33 (#384) | Themes | The palette of `klib::ui` and `klib::win` becomes one value loaded from the settings: dark (the present one), light, and high contrast, each with an accent colour. A change repaints the desk and reaches applications as an event, so no restart is needed | GUI28 | M |
 | GUI34 (#385) | Icons | A manifest may carry an icon at two fixed sizes in the format of decision 5; the task buttons, the launcher, the title bar and the switcher show it. A small symbolic set covers the title-bar buttons, the status area and the dialogs | decision 5 | M |
 | GUI35 (#386) | Editor and terminal follow-ups | Editor: find and replace, redo, a typed tab, Save As (through GUI15). Terminal: reflow at a new width, colour escape sequences, the draft kept while recalling. All are limitations in AD12-Editor and AD12-Terminal | GUI15 for Save As | M, two issues |
-| GUI36 (#387) | System log viewer | A read-only call returns the kernel's recent log lines and diagnostic records (AD7), and an application shows and filters them. It gives the user what the serial log gives the host | GUI26 | S |
+| GUI36 (#387) | System log viewer | A read-only call returns the kernel's recent log lines and diagnostic records (AD7), and an application shows and filters them. The call exists since AD25 (#445): `log_read`, call 48, with `klib::syslog`'s records (I113); the viewer reuses it. It gives the user what the serial log gives the host | GUI26 | S |
 
 ## Milestone D: reach and polish
 

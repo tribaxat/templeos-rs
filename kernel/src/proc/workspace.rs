@@ -21,7 +21,7 @@ const APPS: &[u8] = b"C:/Modern/Apps/";
 /// The manifest a project gives `app_install`.
 const MANIFEST: &[u8] = b"App.TXT";
 /// An installed application's source record (AD25, I113), beside its manifest: written by
-/// `app_install` from the project it installed from, read by `app_source`. AD18's build record
+/// `app_install` from the project and image it installed, read by `app_source`. AD18's build record
 /// extends it with further lines.
 const SOURCE: &[u8] = b"Source.TXT";
 /// Files of a project a checkpoint or a restore copies, and their bytes together: 6 MiB
@@ -412,16 +412,23 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     if m.version <= now {
         return Err(E_EXIST);
     }
-    let source = app::source_record(&p);
+    let source = app::source_record(&p, index);
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        let files = [(&b"App.ELF"[..], image), (MANIFEST, &text[..]), (SOURCE, &source[..])];
+        let files = [
+            (&b"App.ELF"[..], image),
+            (MANIFEST, &text[..]),
+            (SOURCE, &source[..]),
+        ];
         for (n, _) in files {
             if dsk::is_dir(cx, &[&dir[..], n].concat())? {
                 return Ok(Err(E_EXIST)); // `file_write` would replace the directory
             }
         }
-        room(cx, blocks(image.len()) + blocks(text.len()) + blocks(source.len()) + DIR_SLACK)?;
+        room(
+            cx,
+            blocks(image.len()) + blocks(text.len()) + blocks(source.len()) + DIR_SLACK,
+        )?;
         for (n, data) in files {
             if dsk::file_write(cx, &[&dir[..], n].concat(), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);

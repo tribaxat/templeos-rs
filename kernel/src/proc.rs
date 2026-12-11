@@ -267,7 +267,11 @@ static mut SYSLOG: syslog::Log = syslog::Log::new();
 fn note(pid: u32, kind: u8, name: &[u8], text: String) {
     log!("{text}");
     // SAFETY: as in `state`: one core, no interrupt handler, no reference kept.
-    unsafe { (&raw mut SYSLOG).as_mut_unchecked().push(pid, kind, name, text.as_bytes()) };
+    unsafe {
+        (&raw mut SYSLOG)
+            .as_mut_unchecked()
+            .push(pid, kind, name, text.as_bytes())
+    };
 }
 
 /// The kernel state.
@@ -595,7 +599,10 @@ fn new_proc(
         }
     };
     let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
-    let line = format!("proc {pid} start: {label}, {} frames of {bound}", space.frames());
+    let line = format!(
+        "proc {pid} start: {label}, {} frames of {bound}",
+        space.frames()
+    );
     note(pid, syslog::START, name, line);
     serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
@@ -900,7 +907,12 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
     let (pid, name) = (p.pid, p.name.clone());
     p.code = match cause {
         Cause::Exit(status) => {
-            note(pid, syslog::EXIT, &name, format!("proc {pid} exit {status}"));
+            note(
+                pid,
+                syslog::EXIT,
+                &name,
+                format!("proc {pid} exit {status}"),
+            );
             status as i64
         }
         Cause::Fault {
@@ -1708,10 +1720,16 @@ fn log_read(buf: u64, cap: u64, from: u64) -> Result<i64, i64> {
     let k = state();
     let (me, confined) = (cur(k).pid, cur(k).confine.is_some());
     // SAFETY: as in `note`.
-    let out = unsafe { (&raw const SYSLOG).as_ref_unchecked().read(me, confined, from, cap)? };
+    let out = unsafe {
+        (&raw const SYSLOG)
+            .as_ref_unchecked()
+            .read(me, confined, from, cap)?
+    };
     writable(k, buf, out.len() as u64)?;
     copy_out(buf, &out)?;
-    Ok(i64::from(u32::from_le_bytes([out[4], out[5], out[6], out[7]])))
+    Ok(i64::from(u32::from_le_bytes([
+        out[4], out[5], out[6], out[7],
+    ])))
 }
 
 /// `system_totals(out, cap)` (GUI26, call 45): `klib::procs::Totals` to `out`; `E_LIMIT` when

@@ -11,9 +11,10 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `rustc.wasm` | 147,100,296 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 21,449 | `tools/sdk/tos.rs`, the application SDK |
+| `tos.rs` | 23,413 | `tools/sdk/tos.rs`, the application SDK |
+| `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 9,096 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
-| `Manifest.TXT` | 5,951 | Every other file's SHA-256 and size, and the pins |
+| `Manifest.TXT` | 6,199 | Every other file's SHA-256 and size, and the pins |
 
 The image is 244,318,208 bytes (233 MiB): 242,341,180 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-11 with the soft-float patch has SHA-256 `61f645ad4fdba1b2950d1f3a1d9de2dfb3809c47f5f368b37bee31ef8a0c038a`.
 

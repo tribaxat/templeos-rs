@@ -1417,7 +1417,10 @@ mod tests {
     #[test]
     fn observation_tools() {
         let call = |t: &str| parse_reply(&format!("@tool {t}\n@end")).map(|r| r.call.unwrap().args);
-        assert_eq!(call("doc doc/SDK.TXT 0 512"), Ok(s(&["doc/SDK.TXT", "0", "512"])));
+        assert_eq!(
+            call("doc doc/SDK.TXT 0 512"),
+            Ok(s(&["doc/SDK.TXT", "0", "512"]))
+        );
         assert_eq!(call("doc tos.rs"), Ok(s(&["tos.rs"])));
         assert_eq!(call("procs"), Ok(vec![]));
         assert_eq!(call("log"), Ok(vec![]));
@@ -1439,7 +1442,10 @@ mod tests {
         }
         assert!(sdk_path_ok(&["d"; 127].join("/")) && !sdk_path_ok(&["d"; 129].join("/")));
         for t in [Tool::Doc, Tool::Procs, Tool::Log, Tool::Source] {
-            assert_eq!((t.deadline(), t.writes(), Tool::parse(t.name())), (5, false, Some(t)));
+            assert_eq!(
+                (t.deadline(), t.writes(), Tool::parse(t.name())),
+                (5, false, Some(t))
+            );
         }
         let lines = s(&["aa", "bbb", "c"]);
         assert_eq!(newest_fit(&lines, 100), (String::from("aa\nbbb\nc\n"), 3));

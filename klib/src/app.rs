@@ -107,14 +107,27 @@ pub fn files(mut req: &[u8]) -> Result<alloc::vec::Vec<File<'_>>, i64> {
 
 /// Bytes of an application manifest at most.
 pub const MANIFEST_MAX: usize = 256;
-/// Bytes of an installed application's source record at most; version 1 takes at most 54.
+/// Bytes of an installed application's source record at most; version 1 takes at most 87.
 pub const SOURCE_MAX: usize = 256;
 
 /// The source record `app_install` keeps beside the installed manifest (AD25, I113): the line
-/// `source 1`, then `project <name>`, the project the install read its image and manifest from.
-/// AD18's build record extends it with further lines.
-pub fn source_record(project: &[u8]) -> alloc::vec::Vec<u8> {
-    [b"source 1\nproject ", project, b"\n"].concat()
+/// `source 1`, then `project <name>`, the project the install read its manifest from, then
+/// where the image came from: `image project` (the project's own `App.ELF`, `index` 0) or
+/// `image boot <index>` (an image of `/Modern/Run.TXT`, not built from the project in the
+/// guest). AD18's build record extends it with further lines.
+pub fn source_record(project: &[u8], index: u64) -> alloc::vec::Vec<u8> {
+    let image = match index {
+        0 => String::from("project"),
+        i => format!("boot {i}"),
+    };
+    [
+        b"source 1\nproject ",
+        project,
+        b"\nimage ",
+        image.as_bytes(),
+        b"\n",
+    ]
+    .concat()
 }
 
 /// An application manifest (AD8): what it declares of the application and its image.
@@ -295,8 +308,15 @@ mod tests {
 
     #[test]
     fn source_records() {
-        assert_eq!(source_record(b"Fix"), b"source 1\nproject Fix\n");
-        assert!(source_record(&[b'p'; NAME_MAX]).len() <= SOURCE_MAX);
+        assert_eq!(
+            source_record(b"Fix", 0),
+            b"source 1\nproject Fix\nimage project\n"
+        );
+        assert_eq!(
+            source_record(b"Fix", 6),
+            b"source 1\nproject Fix\nimage boot 6\n"
+        );
+        assert!(source_record(&[b'p'; NAME_MAX], u64::MAX).len() <= SOURCE_MAX);
     }
 
     #[test]

@@ -443,8 +443,9 @@ pub fn log_read(buf: &mut [u8], from: u64) -> i64 {
     sc(48, buf.as_mut_ptr() as u64, buf.len() as u64, from, 0)
 }
 
-/// `app_source` (49): the installed application's source record, `source 1` and `project
-/// <name>`, into `buf`; its length. `E_RIGHTS` when confined, `E_NOENT` without a record.
+/// `app_source` (49): the installed application's source record, `source 1`, `project <name>`
+/// and `image project|boot <index>`, into `buf`; its length. `E_RIGHTS` when confined,
+/// `E_NOENT` without a record.
 pub fn app_source(name: &[u8], buf: &mut [u8]) -> i64 {
     sc(49, name.as_ptr() as u64, name.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64)
 }

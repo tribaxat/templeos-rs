@@ -9,7 +9,7 @@ Status: issue [#43](https://github.com/AMisljenovic/templeos-rs/issues/43) (`AD8
 | `C:/Modern/Files/` | The file service's directory (AD7). Its files are plain names |
 | `C:/Modern/Files/<project>/` | A project: its files are `<project>/<name>` to the file service |
 | `C:/Modern/History/<project>/<n>/` | Checkpoint `n` of a project, from 1, a copy of its files |
-| `C:/Modern/Apps/<app>/App.ELF`, `App.TXT` | An installed application: its image and its manifest |
+| `C:/Modern/Apps/<app>/App.ELF`, `App.TXT`, `Source.TXT` | An installed application: its image, its manifest and, since AD25 (#445, I113), its source record: the lines `source 1`, `project <name>`, the project `app_install` read the manifest from, and `image project` for the project's own `App.ELF` or `image boot <index>` for an image of `Run.TXT`, written in the same transaction and read by `app_source` (call 49). AD18's build record extends it |
 
 Every name in these paths follows AD7's rule (`klib::app::name`): 1 to 37 bytes of `A-Z a-z 0-9 _ . -`, no leading dot, no `.Z`. An application never names a path beyond `<project>/<name>` (`klib::app::path`), so nothing outside these directories is reachable, and only the kernel builds the `History` and `Apps` paths.
 

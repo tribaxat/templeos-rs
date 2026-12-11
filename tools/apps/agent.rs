@@ -375,7 +375,13 @@ fn observe_log(app: Option<&str>) -> (Status, String, Ran) {
     let kept;
     (ran.out, kept) = agent::newest_fit(&shown, agent::OUTPUT_MAX - 1024);
     let first = lines.first().map_or(next, |l| l.seq);
-    let d = format!("{kept} of {} records shown; the log keeps #{first} to #{}", shown.len(), next.saturating_sub(1));
+    let which = app.map_or(String::from("all processes"), |a| format!("application {a}"));
+    let d = format!(
+        "{kept} of {} records of {which} shown; the log holds #{first} to #{} of every process, the last {} at most; older records are gone",
+        shown.len(),
+        next.saturating_sub(1),
+        syslog::KEEP
+    );
     (if kept < shown.len() { Status::Limited } else { Status::Success }, d, ran)
 }
 
