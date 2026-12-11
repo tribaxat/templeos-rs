@@ -14,8 +14,9 @@ keep-alive HTTP/1.1, every body with a Content-Length:
 Modes: good; large (as good, for the test's application over 64 KiB); badsig (the manifest signed by a second key); digest (App.ELF served with one byte
 flipped); mismatch (the manifest names another request); cut (App.ELF cut halfway, then a TCP
 close without close_notify); drip (App.ELF sent one byte a second, past the adapter's
-deadline); slow (the job stays running until cancelled); rogue (the leaf signed by the untrusted
-root, so no request ever arrives).
+deadline); slow (the job stays running until cancelled); deaf (as slow, but a cancel is never
+answered: the adapter's cleanup stalls); rogue (the leaf signed by the untrusted root, so no request
+ever arrives).
 The signing key is a P-256 key made by openssl when the server starts, never stored in the
 repository; `key_hex` is its public point, the service profile's pinned key. `toolchain()` is
 the pinned toolchain line: rustc's release and the SHA-256 of `rustc -vV`.
@@ -45,7 +46,7 @@ import https_server  # noqa: E402
 
 SERVICE = 'fixture-builder'
 TARGET = 'x86_64-unknown-none'
-MODES = ['good', 'large', 'badsig', 'digest', 'mismatch', 'cut', 'drip', 'slow', 'rogue']
+MODES = ['good', 'large', 'badsig', 'digest', 'mismatch', 'cut', 'drip', 'slow', 'deaf', 'rogue']
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 OPENSSL = shutil.which('openssl') or 'openssl'
 # The DER prefix of a named-curve P-256 SubjectPublicKeyInfo; the 65-byte point follows it.
@@ -150,7 +151,7 @@ class Service:
                               'sha': hashlib.sha256(text).hexdigest()}
             if f['toolchain'] != self.tool or f['target'] != TARGET or f['service'] != SERVICE:
                 self.jobs[job]['state'] = 'failed unsupported_toolchain'
-        if self.jobs[job]['state'] == 'running' and mode != 'slow':
+        if self.jobs[job]['state'] == 'running' and mode not in ('slow', 'deaf'):
             threading.Thread(target=self.run, args=(job, files), daemon=True).start()
         return job
 
@@ -282,6 +283,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not found:
             return
         job, _ = found
+        if mode == 'deaf':
+            svc.note(mode, f'cancel unanswered {job}')
+            time.sleep(https_server.TIMEOUT)  # the guest ends the adapter first
+            self.close_connection = True
+            return
         with svc.lock:
             j = svc.jobs[job]
             if j['state'] in ('queued', 'running'):

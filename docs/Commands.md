@@ -111,8 +111,8 @@ py -I tools/scripts/build_server.py --selftest
 py -I tools/scripts/test_ad14_build.py
 # AD15 agent runtime (docs/AD15-Agent.md): host tests of klib::agent, then in QEMU (WHPX, -cpu host, needs openssl):
 # drive C installed by two compatibility boots, the agent and adapter built with tls at opt-level z in
-# target/ad15guest, and two modern boots: three agent sessions against the scripted model fixture and the build
-# service, then the resume after the reboot. Logs in target/ad15agent/first.log and second.log.
+# target/ad15guest, and two modern boots: the agent sessions of docs/AD15-Agent.md's acceptance table against the
+# scripted model fixture and the build service, then the resume after the reboot. Logs in target/ad15agent/first.log and second.log.
 cargo test -p klib --lib -- agent::
 py -I tools/scripts/test_ad15_agent.py
 # AD15 desktop panel and the phase 11 scenario (#60, WHPX, about 10 minutes): drive C as above, the panel and its
