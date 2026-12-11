@@ -90,7 +90,8 @@ or one whose image changed after the build, is refused. A small window remains: 
 write the project between the check's last read and the install's read could swap both files.
 AD8's manifest check then still requires an image that matches `App.TXT` and passes the ELF checks,
 but not the signed one. Closing the window needs the kernel to re-check the signature at install
-time.
+time. A local build (AD17, [AD17-Build.md](AD17-Build.md), I108) has no signature: the supervisor
+installs it with AD8's checks alone, so it trusts whatever the project's writers left there.
 
 ## New calls
 

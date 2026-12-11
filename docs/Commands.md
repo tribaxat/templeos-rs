@@ -71,6 +71,8 @@ py -I tools/scripts/test_sdk.py --real
 # tls). The host test runs rustc.wasm and wild.wasm from target/sdk/stage through wasirt on hello.rs and files.rs
 # (about 25 s, ignored by plain cargo test). test_ad17_wasi.py boots the modern profile with target/sdk/sdk.img as
 # drive L and builds both in the guest (see the document for its time); the stage's tos.rs must be this checkout's.
+# The same boot runs T7's `build` command (docs/AD17-Build.md): tools/apps/build.rs, linked with plain rustc and no
+# extra crate, builds a project with a compile error, then the fix, installs it and cancels a third build.
 cargo build -p wasirt --release --target x86_64-unknown-none
 cargo test -p wasirt --release --test host -- --ignored --nocapture
 py -I tools/scripts/test_ad17_wasi.py

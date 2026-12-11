@@ -134,7 +134,7 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
         req.extend_from_slice(w.as_bytes());
         req.push(0);
     }
-    req.extend_from_slice(format!("/{project}").as_bytes());
+    req.extend_from_slice(format!("/{project}\0").as_bytes());
     let mut h = [0u64; 4];
     let r = tos::launch(&req, tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
     if r != 0 {
@@ -142,7 +142,7 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
     }
     tos::close(h[1]);
     let deadline = now().saturating_add(DEADLINE);
-    let (mut input, mut open, mut stop) = (true, [true, true], None);
+    let (mut input, mut open, mut stop, mut drained) = (true, [true, true], None, None);
     let mut m = [0; tos::CHUNK];
     loop {
         for (k, &s) in [h[2], h[3]].iter().enumerate() {
@@ -156,7 +156,8 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
             }
         }
         let ended = tos::wait_poll(&[h[0]]) == 0;
-        if ended && !open[0] && !open[1] {
+        // An ended runtime's streams get a second to drain, as the agent gives its tools.
+        if ended && (!open[0] && !open[1] || now() >= *drained.get_or_insert(now().saturating_add(1))) {
             break;
         }
         if stop.is_none() && !ended {

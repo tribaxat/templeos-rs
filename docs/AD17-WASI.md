@@ -74,6 +74,8 @@ Both stay within the 120 seconds AD15 allows a build, so D25's choice stands. Th
 
 The kernel's counts at the start and the end must be equal, and every process must have ended.
 
+The same boot then runs T7's `build` rows, listed in [AD17-Build.md](AD17-Build.md).
+
 ## Limits
 
 - One build at a time per runtime process, one thread. A second concurrent build is a second process.

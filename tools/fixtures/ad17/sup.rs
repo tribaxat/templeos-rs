@@ -170,7 +170,7 @@ fn build_in(main: &[u8], cancel: Option<u64>) -> (Vec<u8>, i64) {
     if !put(b"app/main.rs", main) {
         return (Vec::new(), -1);
     }
-    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app"].concat();
+    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app\0"].concat();
     let mut h = [0u64; 4];
     let r = launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, &mut h);
     if r != 0 {
