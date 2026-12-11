@@ -29,6 +29,12 @@ extern crate alloc;
 mod edit;
 #[path = "../../klib/src/font.rs"]
 mod font;
+#[allow(dead_code)]
+#[path = "../../klib/src/display.rs"]
+mod display;
+#[allow(dead_code)]
+#[path = "../../klib/src/look.rs"]
+mod look;
 // Only `join` is used: the rest of the shell's parser is dead code here.
 #[allow(dead_code)]
 #[path = "../../klib/src/shell/mod.rs"]
@@ -42,23 +48,24 @@ mod ui;
 use alloc::vec;
 use alloc::vec::Vec;
 use edit::{TextArea, location};
+use look::Look;
 use shell::expand::join;
 use tos::*;
 use ui::{Canvas, Edit, List, Rect};
 
 /// The window's size at start.
-const W: usize = 480;
-const H: usize = 260;
+const W: usize = 640;
+const H: usize = 400;
 /// A listing's bytes at most, as in `files.rs`.
 const LIST_MAX: usize = 2 * 4096 * 39;
 const ESC: u32 = 0x1B;
 
 fn list_rect(h: usize) -> Rect {
-    Rect::new(4, 16, 128, h as i64 - 32)
+    Rect::new(4, 24, 160, h as i64 - 48)
 }
 
 fn area_rect(w: usize, h: usize) -> Rect {
-    Rect::new(136, 16, w as i64 - 140, h as i64 - 32)
+    Rect::new(168, 24, w as i64 - 172, h as i64 - 48)
 }
 
 /// An action that would discard unsaved changes, held until it is asked for again.
@@ -73,6 +80,7 @@ struct App {
     /// The content's width and height, and its pixels.
     size: (usize, usize),
     px: Vec<u32>,
+    look: Look,
     /// The directory the browser shows, an absolute path.
     dir: Vec<u8>,
     /// Its entries: the name and whether it is a directory; `..` first below `/`.
@@ -374,14 +382,15 @@ impl App {
     fn draw(&mut self) {
         self.px.fill(ui::BG);
         let (w, h) = self.size;
-        let Some(mut c) = Canvas::new(&mut self.px, w) else {
+        let Some(c) = Canvas::new(&mut self.px, w) else {
             return;
         };
+        let mut c = c.styled(&mut self.look, 1);
         let f = |i: usize| self.active && self.focus == i;
         self.list.draw(&mut c, f(0));
         self.area.draw(&mut c, f(1));
         let cols = (w / 8).saturating_sub(1);
-        c.text(4, 4, &self.dir, 16, ui::DIM);
+        c.text(4, 4, &self.dir, 20, ui::DIM);
         let (l, col) = self.area.position();
         let title = if self.path.is_empty() {
             b"(no file)".to_vec()
@@ -397,8 +406,8 @@ impl App {
             ]
             .concat()
         };
-        c.text(140, 4, &title, cols.saturating_sub(18), ui::FG);
-        c.text(4, h as i64 - 12, &self.status, cols, ui::FG);
+        c.text(170, 4, &title, cols.saturating_sub(22), ui::FG);
+        c.text(4, h as i64 - 22, &self.status, cols, ui::FG);
         let r = window_draw(self.h, 0, 0, w as u32, &self.px);
         if r < 0 {
             debug(&[&b"draw failed "[..], &num(r)].concat());
@@ -415,6 +424,10 @@ fn main() -> u32 {
         h,
         size: (W, H),
         px: vec![0; W * H],
+        look: Look::new(
+            include_bytes!("../fonts/Sans.TTF"),
+            include_bytes!("../fonts/Mono.TTF"),
+        ),
         dir: Vec::new(),
         entries: Vec::new(),
         list: List::new(list_rect(H), Vec::new()),

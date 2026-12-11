@@ -37,6 +37,29 @@ OUT = os.path.join(ROOT, 'target', 'ad6')
 KERNEL = os.path.join(ROOT, 'target', 'x86_64-unknown-uefi', 'debug', 'kernel.efi')
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 IMAGES = [('Sup.ELF', 'sup.rs'), ('Peer.ELF', 'peer.rs'), ('Culprit.ELF', 'culprit.rs')]
+
+
+def look_args():
+    """The rustc arguments an application that includes klib/src/look.rs needs (docs/AD12-Look.md):
+    the guest build of fontdue and tiny-skia (D18), which cargo makes as klib's dependencies."""
+    import json
+    import run_kernel
+    cmd = [run_kernel.cargo(), 'build', '-p', 'klib', '--release', '--target', 'x86_64-unknown-none',
+           '--message-format=json']
+    out = subprocess.run(cmd, check=True, cwd=ROOT, stdout=subprocess.PIPE, text=True).stdout
+    args, dirs = [], set()
+    for line in out.splitlines():
+        m = json.loads(line) if line.startswith('{') else {}
+        rlib = next((f for f in m.get('filenames', []) if f.endswith('.rlib')), None)
+        if m.get('reason') != 'compiler-artifact' or not rlib:
+            continue
+        dirs.add(os.path.dirname(rlib))   # every crate's own directory, for their dependencies
+        name = m['target']['name']
+        if name in ('fontdue', 'tiny_skia'):
+            args += ['--extern', f'{name}={rlib}']
+    if len(args) != 4:
+        raise SystemExit('look_args: cargo built no fontdue or tiny_skia')
+    return args + [a for d in sorted(dirs) for a in ('-L', 'dependency=' + d)]
 TESTS = ['S2', 'S3', 'S4', 'S5', 'S6', 'S13', 'peer']
 
 

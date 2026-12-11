@@ -3,13 +3,15 @@
 //! switch, move and resize them, each window's bounded event queue, and the composition of the
 //! damaged area onto a `display::Surface`, with the desktop shell of AD12 (docs/AD12-Shell.md):
 //! the panel, the launcher and the agent button (the agent panel's launch, else a placeholder,
-//! docs/AD15-Agent.md), drawn with `klib::ui`. Geometry is
+//! docs/AD15-Agent.md), drawn with `klib::ui` and the anti-aliased text and rounded shapes of
+//! `klib::look` (docs/AD12-Look.md). Geometry is
 //! in logical pixels; the screen shows each one as `scale` by `scale` pixels
 //! (`display::ui_scale`). The kernel owns the devices, the handles, the processes and the
 //! installed applications; a window here is a slot index and an owner id.
 use crate::display::{self, Area, Surface};
 use crate::hc::SCF_SHIFT;
 use crate::kbd::scan_code2char;
+use crate::look::{self, Face, LINE, Look};
 use crate::sys::{E_INVAL, E_LIMIT};
 use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
@@ -30,38 +32,48 @@ pub const MIN_H: usize = 8;
 pub const QUEUE: usize = 64;
 /// The frame: a border on the left, right and bottom, and a title bar on top.
 pub const BORDER: i64 = 3;
-pub const TITLE: i64 = 12;
+pub const TITLE: i64 = 24;
 /// Logical pixels a keyboard move or resize takes.
 pub const STEP: i64 = 8;
-/// The pointer's square.
-const POINTER: i64 = 6;
+/// The square the pointer's arrow is drawn in.
+const POINTER: i64 = 16;
+/// The rounded corners of a frame, and the shadow around it, 2 pixels lower.
+const RADIUS: i64 = 8;
+const SHADOW: i64 = 8;
 /// Bytes of an event record (`Event::record`).
 pub const EVENT_SIZE: usize = 16;
 
 /// Modifier bits and key codes beyond ASCII of a key event.
 pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT};
 
-const FRAME: u32 = 0x50_5050;
-const IDLE_BAR: u32 = 0x40_4850;
+/// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
+/// window and of the others, the desk's gradient from top to bottom, and the panel.
+const FRAME_ON: u32 = 0x2E_3546;
+const BAR_ON: u32 = 0x3B_4560;
+const FRAME: u32 = 0x24_2934;
+const IDLE_BAR: u32 = 0x2A_303B;
+const DESK_TOP: u32 = 0x33_4766;
+const DESK_BOTTOM: u32 = 0x0F_131B;
+const PANEL_BG: u32 = 0x16_1A22;
 
 /// The panel's height at the bottom of the screen.
-pub const PANEL: i64 = 16;
+pub const PANEL: i64 = 28;
 /// The first task button's left edge and the step from one task button to the next.
-const TASK_X: i64 = 50;
-const TASK_W: i64 = 78;
-const AGENT_W: i64 = 52;
+const TASK_X: i64 = 76;
+const TASK_W: i64 = 104;
+const AGENT_W: i64 = 64;
 /// Installed applications the launcher lists.
 pub const APPS_MAX: usize = 16;
 /// Launches waiting for the session to take them.
 pub const LAUNCH_MAX: usize = 4;
 /// Bytes of the panel's notice.
 pub const NOTICE_MAX: usize = 64;
-const LAUNCHER_W: i64 = 164;
+const LAUNCHER_W: i64 = 200;
 /// Rows the launcher shows at once; more scroll.
 const LAUNCHER_ROWS: i64 = 8;
 /// The launcher's title above its list.
-const HEADER: i64 = 12;
-const AGENT_BOX: (i64, i64) = (236, 56);
+const HEADER: i64 = 22;
+const AGENT_BOX: (i64, i64) = (260, 92);
 /// The installed agent panel (AD15, docs/AD15-Agent.md): `Agent` queues its launch.
 pub const AGENT_PANEL: &[u8] = b"AgentPanel";
 /// The agent area's text while the panel is not installed (docs/AD12-Shell.md).
@@ -286,6 +298,8 @@ pub struct Desk {
     launcher: List,
     launches: VecDeque<Vec<u8>>,
     notice: Vec<u8>,
+    /// The faces and shapes the frames and the shell are drawn with.
+    look: Look,
 }
 
 impl Desk {
@@ -315,7 +329,19 @@ impl Desk {
             launcher: List::new(launcher_list(0), Vec::new()),
             launches: VecDeque::new(),
             notice: Vec::new(),
+            look: Look::default(),
         }
+    }
+
+    /// Draws with `look` from now on; a new desk draws with the 8x8 font. Everything the desk
+    /// draws is rasterized here (`Look::warm`), so that composition only reads it.
+    pub fn set_look(&mut self, mut look: Look) {
+        let k = self.scale as i64;
+        // The frames' corners, and the widgets' (`Canvas::chrome`).
+        let [a, b, c] = ui::RADII.map(|r| r * k);
+        look.warm(k, &[RADIUS * k, a, b, c]);
+        self.look = look;
+        self.damage((0, 0, self.w, self.h));
     }
 
     pub fn window(&self, slot: usize) -> Option<&Window> {
@@ -383,25 +409,25 @@ impl Desk {
     /// panel's own coordinates.
     fn element(&self, i: usize, n: usize) -> Rect {
         if i == 0 {
-            Rect::new(2, 1, 44, PANEL - 2)
+            Rect::new(4, 4, TASK_X - 12, PANEL - 8)
         } else if i <= n {
-            Rect::new(TASK_X + (i as i64 - 1) * TASK_W, 1, TASK_W - 2, PANEL - 2)
+            Rect::new(TASK_X + (i as i64 - 1) * TASK_W, 4, TASK_W - 4, PANEL - 8)
         } else {
-            Rect::new(self.w - 2 - AGENT_W, 1, AGENT_W, PANEL - 2)
+            Rect::new(self.w - 4 - AGENT_W, 4, AGENT_W, PANEL - 8)
         }
     }
 
     /// The open launcher or agent area on the screen, as x, y, width and height.
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
-        let bottom = self.h - PANEL - 2;
+        let bottom = self.h - PANEL - 4;
         match self.chrome? {
             Chrome::Launcher => {
                 let h = launcher_h(self.apps.len());
-                Some((2, bottom - h, LAUNCHER_W, h))
+                Some((4, bottom - h, LAUNCHER_W, h))
             }
             Chrome::Agent => {
                 let (w, h) = AGENT_BOX;
-                Some((self.w - w - 2, bottom - h, w, h))
+                Some((self.w - w - 4, bottom - h, w, h))
             }
             Chrome::Panel(_) => None,
         }
@@ -530,14 +556,16 @@ impl Desk {
     }
 
     /// Draws the panel, and the launcher or agent area when open, over the windows.
-    fn draw_shell(&self, s: &mut Surface) {
+    fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
         let tasks = self.tasks();
         let n = tasks.len();
         let at = match self.chrome {
             Some(Chrome::Panel(i)) => Some(i),
             _ => None,
         };
-        self.draw_box(s, (0, self.h - PANEL, self.w, PANEL), |c| {
+        self.draw_box(s, look, (0, self.h - PANEL, self.w, PANEL), |c| {
+            c.fill(Rect::new(0, 0, self.w, PANEL), PANEL_BG);
+            c.fill(Rect::new(0, 0, self.w, 1), ui::EDGE);
             ui::button(c, self.element(0, n), b"Apps", at == Some(0), true);
             for (i, &(slot, id)) in tasks.iter().enumerate() {
                 let r = self.element(i + 1, n);
@@ -552,51 +580,58 @@ impl Desk {
                 if self.focus == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
                     let x = TASK_X + i as i64 * TASK_W;
-                    c.fill(Rect::new(x + 3, PANEL - 5, TASK_W - 8, 2), ui::FOCUS);
+                    c.fill(Rect::new(x + 10, PANEL - 3, TASK_W - 24, 2), ui::FOCUS);
                 }
             }
             ui::button(c, self.element(n + 1, n), b"Agent", at == Some(n + 1), true);
-            let len = self.notice.len() as i64;
-            let x = (self.w - AGENT_W - 6 - len * 8).max(TASK_X + n as i64 * TASK_W);
-            let cols = ((self.w - AGENT_W - 6 - x) / 8).max(0) as usize;
-            c.text(x, 4, &self.notice, cols, ui::FG);
+            // Right-aligned in whole cells, so that the label's width limit ends at `end`.
+            let end = self.w - AGENT_W - 12;
+            let cells = (c.width(&self.notice) + look::CELL - 1) / look::CELL;
+            let x = (end - cells * look::CELL).max(TASK_X + n as i64 * TASK_W);
+            let cols = ((end - x) / look::CELL).max(0) as usize;
+            c.text(x, (PANEL - LINE) / 2, &self.notice, cols, ui::DIM);
         });
         let Some(p) = self.popup() else { return };
         if self.chrome == Some(Chrome::Launcher) {
-            self.draw_box(s, p, |c| {
-                c.text(4, 2, b"Applications", 20, ui::FG);
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.text(8, 3, b"Applications", 24, ui::DIM);
                 self.launcher.draw(c, true);
             });
         } else {
-            self.draw_box(s, p, |c| {
+            self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 for (i, line) in AGENT_TEXT.iter().enumerate() {
-                    c.text(6, 4 + 10 * i as i64, line, 28, ui::FG);
+                    c.text(10, 6 + LINE * i as i64, line, 30, ui::FG);
                 }
                 ui::button(c, agent_close(), b"Close", true, true);
             });
         }
     }
 
-    /// Draws `f` into a box of `ui::BG` at `(x, y, w, h)` and blits it, scaled; nothing when the
-    /// heap has no room for it.
+    /// Draws `f` into a box of `ui::BG` at `(x, y, w, h)`, at the screen's resolution with
+    /// `look`, and copies it; nothing when the heap has no room for it.
     fn draw_box(
         &self,
         s: &mut Surface,
+        look: &mut Look,
         (x, y, w, h): (i64, i64, i64, i64),
         f: impl FnOnce(&mut Canvas),
     ) {
-        let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+        let k = self.scale;
+        if misses(s.clip_area(), (x, y, w, h), k as i64) {
+            return;
+        }
+        let (w, h) = (w.max(0) as usize * k, h.max(0) as usize * k);
         let mut px = Vec::new();
         if w == 0 || px.try_reserve_exact(w * h).is_err() {
             return;
         }
         px.resize(w * h, ui::BG);
-        if let Some(mut c) = Canvas::new(&mut px, w) {
-            f(&mut c);
+        if let Some(c) = Canvas::new(&mut px, w) {
+            f(&mut c.styled(look, k));
         }
-        let k = self.scale as i64;
-        s.blit(x * k, y * k, w, &px, self.scale);
+        s.blit(x * k as i64, y * k as i64, w, &px, 1);
     }
 
     fn damage(&mut self, (x, y, w, h): (i64, i64, i64, i64)) {
@@ -607,9 +642,10 @@ impl Desk {
         });
     }
 
+    /// The window's frame and its shadow.
     fn damage_window(&mut self, slot: usize) {
-        if let Some(o) = self.window(slot).map(Window::outer) {
-            self.damage(o);
+        if let Some((x, y, w, h)) = self.window(slot).map(Window::outer) {
+            self.damage((x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2));
         }
     }
 
@@ -626,12 +662,14 @@ impl Desk {
         }
         let slot = self.wins.iter().position(Option::is_none).ok_or(E_LIMIT)?;
         let px = content(w, h)?;
-        let at = 16 + i64::from((self.next_id - 1) % 8) * 24;
+        // Centred above the panel, each next window 24 pixels lower right, eight in a cycle.
+        let at = i64::from((self.next_id - 1) % 8) * 24;
+        let (ow, oh) = (w as i64 + 2 * BORDER, h as i64 + TITLE + BORDER);
         self.wins[slot] = Some(Window {
             id: self.next_id,
             owner,
-            x: at,
-            y: at,
+            x: ((self.w - ow) / 2 + at).max(8),
+            y: ((self.h - PANEL - oh) / 2 + at).max(8),
             w,
             h,
             px,
@@ -991,24 +1029,37 @@ impl Desk {
             return None;
         }
         s.set_clip(Some(a));
-        s.fill(0, 0, sw, sh, display::BACKGROUND);
+        // The desk: a gradient from top to bottom, one colour a line.
+        for row in a.y0..a.y1 {
+            let t = (row * 255 / sh.max(1) as usize) as u8;
+            s.fill(0, row as i64, sw, 1, look::mix(DESK_TOP, DESK_BOTTOM, t));
+        }
+        let mut look = core::mem::take(&mut self.look);
         for (slot, win) in self.stack() {
             let (x, y, w, h) = win.outer();
-            // The focused window: its title bar's colour and a bright frame.
-            let (bar, frame) = if self.focus == Some(slot) {
-                (display::TITLE_BAR, ui::FOCUS)
+            let shadowed = (x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2);
+            if misses(a, shadowed, k) {
+                continue;
+            }
+            let p = (x * k, y * k, w * k, h * k);
+            // The focused window: a lighter frame and title bar, bright title text and an
+            // accent line under the title bar, so it differs in shape as well as colour.
+            let on = self.focus == Some(slot);
+            let (frame, bar, fg) = if on {
+                (FRAME_ON, BAR_ON, ui::FG)
             } else {
-                (IDLE_BAR, FRAME)
+                (FRAME, IDLE_BAR, ui::DIM)
             };
-            s.fill(x * k, y * k, w * k, h * k, frame);
-            s.fill(x * k, y * k, w * k, TITLE * k, bar);
+            look::shadow(s, p, SHADOW * k, 2 * k);
+            look.round(s, p, RADIUS * k, frame, true, true);
+            look.round(s, (p.0, p.1, p.2, TITLE * k), RADIUS * k, bar, true, false);
+            if on {
+                s.fill(p.0, p.1 + (TITLE - 1) * k, p.2, k, ui::FOCUS);
+            }
             let mut title = [0u8; 32];
             let n = title_text(&mut title, win.id, win.owner);
-            let cols = ((w - 2 * BORDER) / 8).clamp(0, n as i64) as usize;
-            if cols > 0 {
-                let (tx, ty) = ((x + BORDER) * k, (y + 2) * k);
-                let _ = s.draw_text(tx, ty, cols, self.scale, &title[..cols], display::TEXT);
-            }
+            let at = (x + 12, y + (TITLE - LINE) / 2);
+            look.text(s, Face::Sans, at, k, &title[..n], w - 24, fg);
             s.blit(
                 (x + BORDER) * k,
                 (y + TITLE) * k,
@@ -1017,20 +1068,49 @@ impl Desk {
                 self.scale,
             );
         }
-        self.draw_shell(s);
+        self.draw_shell(s, &mut look);
+        self.look = look;
+        // The pointer: an arrow, black edged.
         let (px, py) = self.ptr;
-        s.fill(px * k, py * k, POINTER * k, POINTER * k, 0);
-        s.fill(
-            (px + 1) * k,
-            (py + 1) * k,
-            (POINTER - 2) * k,
-            (POINTER - 2) * k,
-            0xFF_FFFF,
-        );
+        for (row, line) in ARROW.iter().enumerate() {
+            for (col, &b) in line.iter().enumerate() {
+                let c = match b {
+                    b'X' => 0,
+                    b'o' => 0xFF_FFFF,
+                    _ => continue,
+                };
+                s.fill((px + col as i64) * k, (py + row as i64) * k, k, k, c);
+            }
+        }
         s.set_clip(None);
         Some(a)
     }
 }
+
+/// Whether the logical rectangle `(x, y, w, h)` at scale `k` lies wholly outside `a`.
+fn misses(a: Area, (x, y, w, h): (i64, i64, i64, i64), k: i64) -> bool {
+    let (x0, y0, x1, y1) = (x * k, y * k, (x + w) * k, (y + h) * k);
+    x1 <= a.x0 as i64 || y1 <= a.y0 as i64 || x0 >= a.x1 as i64 || y0 >= a.y1 as i64
+}
+
+/// The pointer's arrow inside the `POINTER` square: `X` black, `o` white.
+const ARROW: [&[u8]; 15] = [
+    b"X",
+    b"XX",
+    b"XoX",
+    b"XooX",
+    b"XoooX",
+    b"XooooX",
+    b"XoooooX",
+    b"XooooooX",
+    b"XoooooooX",
+    b"XooooXXXXX",
+    b"XoXooX",
+    b"XX XooX",
+    b"X  XooX",
+    b"    XooX",
+    b"     XX",
+];
 
 /// The launcher's height with `n` applications: its title and a list of 1 to 8 rows.
 fn launcher_h(n: usize) -> i64 {
@@ -1044,7 +1124,7 @@ fn launcher_list(n: usize) -> Rect {
 
 /// The agent area's `Close` button inside it.
 fn agent_close() -> Rect {
-    Rect::new(6, AGENT_BOX.1 - 18, 60, 14)
+    Rect::new(10, AGENT_BOX.1 - 30, 72, 24)
 }
 
 fn grab_slot(g: Grab) -> usize {
@@ -1088,6 +1168,26 @@ mod tests {
 
     fn desk() -> Desk {
         Desk::new(640, 480, 1)
+    }
+
+    /// Puts the window of `slot` at `(x, y)`, where the tests below expect it.
+    fn put(d: &mut Desk, slot: usize, x: i64, y: i64) {
+        let w = d.wins[slot].as_mut().unwrap();
+        (w.x, w.y) = (x, y);
+        d.damage((0, 0, d.w, d.h));
+    }
+
+    #[test]
+    fn new_windows_are_centred_and_cascade() {
+        let mut d = desk();
+        let a = d.create(1, 200, 100).unwrap();
+        let w = d.window(a).unwrap();
+        // 206 by 127 in 640 by 452 above the panel.
+        assert_eq!((w.x, w.y), ((640 - 206) / 2, (480 - PANEL - 127) / 2));
+        let b = d.create(1, 200, 100).unwrap();
+        assert_eq!(d.window(b).unwrap().x, (640 - 206) / 2 + 24);
+        let c = d.create(1, 1000, 1000).unwrap();
+        assert_eq!((d.window(c).unwrap().x, d.window(c).unwrap().y), (8, 8));
     }
 
     fn events(d: &mut Desk, slot: usize) -> Vec<Event> {
@@ -1219,6 +1319,8 @@ mod tests {
         let mut d = desk();
         let a = d.create(1, 100, 50).unwrap(); // frame at 16,16
         let b = d.create(2, 100, 50).unwrap(); // frame at 40,40, on top
+        put(&mut d, a, 16, 16);
+        put(&mut d, b, 40, 40);
         events(&mut d, a);
         events(&mut d, b);
         d.pointer(-1000, -1000, 0);
@@ -1332,6 +1434,8 @@ mod tests {
             let mut d = desk();
             let a = d.create(1, 100, 50).unwrap();
             let b = d.create(2, 100, 50).unwrap();
+            put(&mut d, a, 16, 16);
+            put(&mut d, b, 40, 40);
             d.pointer(-1000, -1000, 0);
             d.pointer(at.0, at.1, 1);
             assert_eq!(d.focus(), Some(a));
@@ -1372,13 +1476,15 @@ mod tests {
     #[test]
     fn pointer_routing() {
         let mut d = desk();
-        let a = d.create(1, 100, 50).unwrap(); // frame 16,16, content from 19,28
-        let b = d.create(2, 100, 50).unwrap(); // frame 40,40 on top, content from 43,52
+        let a = d.create(1, 100, 50).unwrap(); // frame 16,16, content from 19,40
+        let b = d.create(2, 100, 50).unwrap(); // frame 40,40 on top, content from 43,64
+        put(&mut d, a, 16, 16);
+        put(&mut d, b, 40, 40);
         events(&mut d, a);
         events(&mut d, b);
         d.pointer(-1000, -1000, 0);
         // a's content under b's frame: b takes the press.
-        d.pointer(60, 70, 1);
+        d.pointer(60, 82, 1);
         d.pointer(0, 0, 0);
         assert_eq!(d.focus(), Some(b));
         assert!(events(&mut d, a).is_empty());
@@ -1391,7 +1497,7 @@ mod tests {
             }
         );
         // A second button during a move is ignored: b moves, nobody gets pointer events.
-        d.pointer(-10, -25, 1); // b's title bar at 50,45
+        d.pointer(-10, -25, 1); // b's title bar at 50,57
         d.pointer(5, 0, 3);
         d.pointer(5, 0, 1);
         d.pointer(0, 0, 0);
@@ -1436,14 +1542,17 @@ mod tests {
             let mut px = vec![0; w * h];
             let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
             let mut d = Desk::new(w, h, scale);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
             let mut frames = 0;
             let mut step = |d: &mut Desk, s: &mut Surface| frames += d.compose(s).is_some() as u32;
             step(&mut d, &mut s);
             let a = d.create(1, 64, 32).unwrap();
+            put(&mut d, a, 16, 16);
             let pattern: Vec<u32> = (0..64 * 32).map(|i| i * 0x0103).collect();
             d.draw(a, (0, 0, 64, 32), &pattern).unwrap();
             step(&mut d, &mut s);
             let b = d.create(2, 40, 40).unwrap();
+            put(&mut d, b, 40, 40);
             d.draw(b, (0, 0, 40, 40), &vec![0x00_FF00; 1600]).unwrap();
             step(&mut d, &mut s);
             d.pointer(-1000, -1000, 0);
@@ -1472,21 +1581,28 @@ mod tests {
             let wb = d.window(b).unwrap();
             let (bx, by) = ((wb.x + BORDER) as usize * k, (wb.y + TITLE) as usize * k);
             assert_eq!(s.get(bx, by), 0x00_FF00);
-            // b has the focus (Alt+Tab), so its title bar is the focused colour.
+            // b has the focus (Alt+Tab), so its title bar is the focused colour, left of the
+            // title and below the rounded corner.
             assert_eq!(d.focus(), Some(b));
+            let bar = |w: &Window| (w.x as usize + 4) * k..(w.x as usize + 5) * k;
+            let y = |w: &Window| (w.y + TITLE - 4) as usize * k;
+            assert!(bar(wb).all(|x| s.get(x, y(wb)) == BAR_ON));
+            assert!(bar(wa).all(|x| s.get(x, y(wa)) == IDLE_BAR));
+            // The accent line under the focused title bar only.
             assert_eq!(
-                s.get(wb.x as usize * k + 1, wb.y as usize * k + 1),
-                display::TITLE_BAR
+                s.get(bar(wb).start, (wb.y + TITLE - 1) as usize * k),
+                ui::FOCUS
             );
             assert_eq!(
-                s.get(wa.x as usize * k + 1, wa.y as usize * k + 1),
+                s.get(bar(wa).start, (wa.y + TITLE - 1) as usize * k),
                 IDLE_BAR
             );
-            assert_eq!(
-                s.get(w - 1, h - PANEL as usize * k - 1),
-                display::BACKGROUND
-            );
-            assert_eq!(s.get(w - 1, h - 1), ui::BG, "the panel");
+            // The desk's gradient, right of the windows, and the panel.
+            let row = h - PANEL as usize * k - 1;
+            let desk = look::mix(DESK_TOP, DESK_BOTTOM, (row * 255 / h) as u8);
+            assert_eq!(s.get(w - 1, row), desk);
+            assert_eq!(s.get(w - 1, 0), DESK_TOP);
+            assert_eq!(s.get(w - 1, h - 1), PANEL_BG, "the panel");
         }
     }
 
@@ -1723,22 +1839,23 @@ mod tests {
         let mut px = vec![0; w * h];
         let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
         let (mut d, a, b) = shell_desk();
+        d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
         d.compose(&mut s);
         // The panel: its background, the focused task's bar, the Apps and Agent outlines.
         assert_eq!(
             s.get(TASK_X as usize + 3 * TASK_W as usize, 480 - 1),
-            ui::BG
+            PANEL_BG
         );
-        let bar = (480 - PANEL + 1 + PANEL - 5 - 1) as usize;
-        let tb = TASK_X as usize + TASK_W as usize + 10;
-        assert_eq!(s.get(tb, bar + 1), ui::FOCUS, "b's task has the focus bar");
-        assert_ne!(s.get(TASK_X as usize + 10, bar + 1), ui::FOCUS);
-        assert_eq!(s.get(2, 480 - PANEL as usize + 1), ui::EDGE);
-        // The focused window's frame is bright, the other's is not.
+        let bar = (480 - 3) as usize;
+        let tb = TASK_X as usize + TASK_W as usize + 12;
+        assert_eq!(s.get(tb, bar), ui::FOCUS, "b's task has the focus bar");
+        assert_ne!(s.get(TASK_X as usize + 12, bar), ui::FOCUS);
+        assert_eq!(s.get(4, 480 - PANEL as usize + 14), ui::EDGE);
+        // The focused window's frame is lighter, the other's is not.
         let (wa, wb) = (d.window(a).unwrap(), d.window(b).unwrap());
         let frame = |w: &Window| (w.x as usize + 1, (w.y + TITLE + 2) as usize);
         let (fa, fb) = (frame(wa), frame(wb));
-        assert_eq!(s.get(fb.0, fb.1), ui::FOCUS);
+        assert_eq!(s.get(fb.0, fb.1), FRAME_ON);
         assert_eq!(s.get(fa.0, fa.1), FRAME);
         // With the launcher open, the panel's damage equals a full composition.
         d.key(u32::from(b' '), ALT);
@@ -1746,7 +1863,7 @@ mod tests {
         d.set_notice(b"launch Gone failed: not installed");
         d.compose(&mut s);
         let (lx, ly, _, lh) = d.popup().unwrap();
-        assert_eq!(s.get(lx as usize + 1, (ly + lh - 1) as usize), ui::FOCUS);
+        assert_eq!(s.get(lx as usize + 10, (ly + lh - 1) as usize), ui::FOCUS);
         let mut fresh = vec![0; w * h];
         let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
         d.damage((0, 0, d.w, d.h));
@@ -1760,7 +1877,7 @@ mod tests {
         assert_eq!(s.hash(), f.hash());
         assert_eq!(
             s.get(lx as usize + 1, (ly + lh - 1) as usize),
-            display::BACKGROUND
+            look::mix(DESK_TOP, DESK_BOTTOM, ((ly + lh - 1) * 255 / 480) as u8)
         );
     }
 

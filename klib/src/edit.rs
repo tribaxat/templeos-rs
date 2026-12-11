@@ -437,7 +437,7 @@ impl TextArea {
                 }
             }
             let fg = if li == cur_line { FG } else { DIM };
-            c.text(rx + PAD + 1, y + 1, &num, 5, fg);
+            c.mono(rx + PAD + 1, y, &num, 5, fg);
             // The line's bytes from column `left`, and its line feed as one cell.
             let shown = (start + self.left..=end).take(cols);
             for (i, p) in shown.enumerate() {
@@ -446,7 +446,7 @@ impl TextArea {
                     c.fill(Rect::new(cx, y, 8, ROW), SEL);
                 }
                 if p < end {
-                    c.text(cx, y + 1, &self.text[p..p + 1], 1, FG);
+                    c.mono(cx, y, &self.text[p..p + 1], 1, FG);
                 }
                 if focused && p == self.cur {
                     c.fill(Rect::new(cx, y, 1, ROW), FOCUS);
@@ -502,7 +502,7 @@ mod tests {
     use alloc::vec;
 
     fn area(text: &[u8]) -> TextArea {
-        let mut t = TextArea::new(Rect::new(0, 0, 200, 46), 64);
+        let mut t = TextArea::new(Rect::new(0, 0, 200, 70), 64);
         assert!(t.load(text.to_vec()));
         t
     }
@@ -573,7 +573,7 @@ mod tests {
         t.goto(2, 1);
         t.key(8, 0);
         assert_eq!(t.text(), b"abcde\nf");
-        let mut s = TextArea::new(Rect::new(0, 0, 200, 46), 3);
+        let mut s = TextArea::new(Rect::new(0, 0, 200, 70), 3);
         typed(&mut s, b"abcd");
         assert_eq!(s.text(), b"abc");
         assert!(!s.load(b"abcd".to_vec()));
@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(p.cursor(), 6);
         p.key(8, 0);
         assert_eq!(p.text(), b"a\n\tb");
-        let mut u = TextArea::new(Rect::new(0, 0, 200, 46), 4);
+        let mut u = TextArea::new(Rect::new(0, 0, 200, 70), 4);
         u.insert(b"ab");
         assert!(!u.insert(b"\xE2\x82\xAC"));
         assert!(u.insert(b"\xC3\xA9"));
@@ -605,7 +605,7 @@ mod tests {
         e.key(K_UP, 0);
         assert_eq!(e.cursor(), 0);
         // A character that does not fit leaves the selection in place.
-        let mut f = TextArea::new(Rect::new(0, 0, 200, 46), 4);
+        let mut f = TextArea::new(Rect::new(0, 0, 200, 70), 4);
         f.insert(b"abcd");
         f.goto(1, 2);
         f.key(K_RIGHT, SHIFT);
@@ -681,7 +681,7 @@ mod tests {
         c.undo();
         assert_eq!((c.text(), c.selected()), (&b"abc"[..], &b"ab"[..]));
         // The oldest record goes past the bound; the saved state with it.
-        let mut b = TextArea::new(Rect::new(0, 0, 200, 46), 4096);
+        let mut b = TextArea::new(Rect::new(0, 0, 200, 70), 4096);
         for _ in 0..UNDO_MAX + 2 {
             typed(&mut b, b"x\n");
         }
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn drawing() {
-        let mut px = vec![0u32; 200 * 46];
+        let mut px = vec![0u32; 200 * 70];
         let mut c = Canvas::new(&mut px, 200).unwrap();
         let mut t = area(b"ab\ncd");
         t.key(K_RIGHT, SHIFT);
@@ -735,13 +735,13 @@ mod tests {
         assert_eq!(c.get(0, 0), FOCUS);
         let digit = |c: &Canvas, row: usize, colour: u32| {
             (0..8).any(|dy| {
-                (0..8).any(|dx| c.get(PAD as usize + 1 + 32 + dx, row + 1 + dy) == colour)
+                (0..8).any(|dx| c.get(PAD as usize + 1 + 32 + dx, row + 4 + dy) == colour)
             })
         };
         assert!(digit(&c, y, FG));
         assert!(digit(&c, y + ROW as usize, DIM));
         // Without the focus: no cursor and the thin outline.
-        let mut px = vec![0u32; 200 * 46];
+        let mut px = vec![0u32; 200 * 70];
         let mut c = Canvas::new(&mut px, 200).unwrap();
         t.draw(&mut c, false);
         assert_eq!(c.get(text_x + 8, y), FIELD);

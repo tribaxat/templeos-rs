@@ -6,7 +6,7 @@ Status: issue #49 (`AD11-windows`). Implemented and tested: the hardware-free wi
 
 `klib::win::Desk` holds the windows of one screen. Geometry is in logical pixels: the screen of `W` by `H` pixels at the scale `s` of `display::ui_scale` is `W / s` by `H / s` logical pixels, and composition draws each logical pixel, window contents included, as an `s` by `s` square. An application therefore draws the same pixels at every resolution, and the text of the frames grows with the scale.
 
-A window has an owner (the kernel's process id), an id numbered from 1 in creation order, a frame position and a content of `w` by `h` pixels of `0xRRGGBB` held by the desk. The frame adds a border of 3 logical pixels on the left, right and bottom and a title bar of 12 on top, which shows `win <id> proc <owner>` in the 8x8 font, cut to the width. A new window is placed in a cascade (16, 40, 64 and so on, repeating after eight), on top of the others, and takes the focus.
+A window has an owner (the kernel's process id), an id numbered from 1 in creation order, a frame position and a content of `w` by `h` pixels of `0xRRGGBB` held by the desk. The frame adds a border of 3 logical pixels on the left, right and bottom and a title bar of 24 on top, which shows `win <id> proc <owner>` in the proportional face of [AD12-Look.md](AD12-Look.md), cut to the width. A new window is placed centred above the panel, each next one 24 logical pixels lower right (eight in a cycle, at least 8 from the top left), on top of the others, and takes the focus.
 
 | Limit | Value | Behaviour |
 |---|---|---|
@@ -43,7 +43,7 @@ An event is copied out as a record of four little-endian `u32`: the kind (1 key,
 
 ## Composition and damage
 
-Every change records the logical area it touched. `compose` takes that area once, scales it to the screen, sets it as the surface's clip area (`Surface::set_clip`) and redraws all of it: the background, each window from the bottom up (frame, title bar in the focused or the idle colour, title, content through `Surface::blit`), then the pointer, a 6 by 6 square. Nothing outside the area is written. The host test composes after each of five groups of changes and compares the result with one composition of the whole screen, at scales 1 and 2, by hash; it also checks content, title bar and background pixels at their computed places.
+Every change records the logical area it touched. `compose` takes that area once, scales it to the screen, sets it as the surface's clip area (`Surface::set_clip`) and redraws all of it: the desk's gradient, each window from the bottom up (shadow, rounded frame, title bar in the focused or the idle colour, title, content through `Surface::blit`), then the pointer, an arrow in a square of 16; a window's damage includes its shadow. The look is described in [AD12-Look.md](AD12-Look.md). Nothing outside the area is written. The host test composes after each of five groups of changes and compares the result with one composition of the whole screen, at scales 1 and 2, by hash; it also checks content, title bar and background pixels at their computed places.
 
 ## Calls
 
@@ -87,6 +87,6 @@ The spinner's window stays until the host ends the run; the supervisor waits for
 - The polled PS/2 keyboard and mouse are claimed for QEMU's i8042 only (D16); no real controller has been tested.
 - PS/2 only: the modern profile attaches no USB keyboard or mouse, and the mouse wheel and extra buttons are not read. A packet with an overflow bit is dropped.
 - The controller is read only at ticks taken in ring 3. It holds one byte, so input that arrives during a long system call (a file write, an install) can be lost; a lost mouse byte costs packets until one starts with bit 3 set again.
-- Text in windows is the application's own pixels; the 8x8 text service of AD11-Display is not a call yet, and titles are `win <id> proc <pid>`.
+- Text in windows is the application's own pixels, drawn with `klib::look` by the applications that include it; there is no text call, and titles are `win <id> proc <pid>`.
 - Windows have no close button, minimise or maximise; an application ends its window by closing the handle or ending.
 - One screen, composed in software in the timer tick of core 0.

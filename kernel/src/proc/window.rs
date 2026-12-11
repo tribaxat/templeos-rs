@@ -11,6 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use klib::display::ui_scale;
 use klib::handle::{self, Entry, Kind};
+use klib::look::Look;
 use klib::sys::*;
 use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX};
 
@@ -50,6 +51,21 @@ fn svc() -> Option<&'static mut Service> {
     unsafe { (&raw mut SVC).as_mut().and_then(Option::as_mut) }
 }
 
+/// The desktop's faces from the font files of the boot volume; a face that cannot be used is
+/// drawn with the 8x8 font, and the log says why (docs/AD12-Look.md).
+fn look() -> Look {
+    let files = display::fonts();
+    let bytes = files.map(|f| f.ok().flatten().unwrap_or(&[]));
+    let look = Look::new(bytes[0], bytes[1]);
+    for (i, name) in ["Sans.TTF", "Mono.TTF"].into_iter().enumerate() {
+        match (files[i], look.fallback()[i]) {
+            (Err(e), _) | (Ok(_), Some(e)) => log!("modern font: {name} {e}; 8x8 fallback"),
+            _ => log!("modern font: {name} loaded, {} bytes", bytes[i].len()),
+        }
+    }
+    look
+}
+
 /// Sets up the input devices and the desk on the screen the status screen used; without a
 /// screen the calls return `E_IO`.
 pub fn init(i8042: bool) {
@@ -61,10 +77,12 @@ pub fn init(i8042: bool) {
     let Some((w, h)) = display::size() else {
         return log!("modern windows: no screen");
     };
+    let mut desk = Desk::new(w, h, ui_scale(w, h));
+    desk.set_look(look());
     // SAFETY: no process runs yet; this is the only write.
     unsafe {
         (&raw mut SVC).write(Some(Service {
-            desk: Desk::new(w, h, ui_scale(w, h)),
+            desk,
             live: false,
             ticks: 0,
             packet: [0; 3],
