@@ -1,12 +1,13 @@
 //! The installer of the compatibility profile (docs/P7-Install.md): copies the running
 //! system onto the blank QEMU NVMe disk that `nvme` admitted, in the layout of
-//! `klib::install`. The ESP gets the boot volume's `\EFI\BOOT\BOOTX64.EFI`, drive B as
-//! `TempleOS.IMG`, and, when the boot volume has them, `\EFI\TOS\PROFILE.TXT` as
-//! `\Profile.TXT` and the desktop's fonts `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`; the
-//! data partition gets an empty RedSea file system, drive C at the next boot, and the
-//! journal partition a clear header (docs/AD8-Durability.md). Slot A of AD19 gets the same
-//! kernel and drive B under an unsigned manifest, and the boot-state record names it
-//! active and confirmed (docs/AD19-Update.md, "Installer"); slot B stays empty.
+//! `klib::install`. The ESP gets the boot volume's `\EFI\TOS\SELECT.EFI`, the AD19 boot
+//! selector, as `\EFI\BOOT\BOOTX64.EFI`, and, when the boot volume has them,
+//! `\EFI\TOS\PROFILE.TXT` as `\Profile.TXT` and the desktop's fonts `\Fonts\Sans.TTF` and
+//! `\Fonts\Mono.TTF`; the data partition gets an empty RedSea file system, drive C at the
+//! next boot, and the journal partition a clear header (docs/AD8-Durability.md). Slot A of
+//! AD19 gets the boot volume's `\EFI\BOOT\BOOTX64.EFI`, the kernel, and drive B under an
+//! unsigned manifest, and the boot-state record names it active and confirmed
+//! (docs/AD19-Update.md, "Installer"); slot B stays empty.
 //!
 //! Write order makes an interrupted install a blank disk again: the partitions' contents,
 //! a flush, slot A's header, a flush, both GPT copies, a flush, and last the protective
@@ -25,6 +26,8 @@ use klib::update::{COPY_AT, Record, Slot};
 pub struct Source {
     /// `\EFI\BOOT\BOOTX64.EFI`, the kernel.
     pub efi: Option<&'static [u8]>,
+    /// `\EFI\TOS\SELECT.EFI`, the boot selector.
+    pub select: Option<&'static [u8]>,
     /// `\EFI\TOS\PROFILE.TXT`, at most 64 bytes: the profile the installed disk boots,
     /// written to its ESP as `\Profile.TXT` (I89). `Err` when it is there but unusable.
     pub profile: Result<Option<&'static [u8]>, &'static str>,
@@ -35,6 +38,7 @@ pub struct Source {
 impl Source {
     pub const NONE: Source = Source {
         efi: None,
+        select: None,
         profile: Ok(None),
         fonts: [None; 2],
     };
@@ -127,6 +131,7 @@ pub fn run() -> Result<(), &'static str> {
         // SAFETY: written once before tasks run.
         let src = unsafe { (&raw const SOURCE).read() };
         let efi = src.efi.ok_or("no EFI/BOOT/BOOTX64.EFI was loaded")?;
+        let select = src.select.ok_or("no EFI/TOS/SELECT.EFI was loaded")?;
         let profile = src
             .profile
             .map_err(|_| "EFI/TOS/PROFILE.TXT cannot be read or is over 64 bytes")?;
@@ -137,7 +142,7 @@ pub fn run() -> Result<(), &'static str> {
             klib::install::Error::TooSmall => "the disk is too small",
             klib::install::Error::TooBig => "the disk is too large",
         })?;
-        let esp = Esp::new(efi, ramdisk::image(), profile, src.fonts)
+        let esp = Esp::new(select, None, profile, src.fonts)
             .map_err(|_| "the files do not fit the ESP")?;
         let data = Data::new(&l, crate::api::Now());
         let ids = guids();
@@ -152,7 +157,7 @@ pub fn run() -> Result<(), &'static str> {
             .ok_or("the kernel or drive B does not fit slot A")?;
         nvme::take_blank();
         log!(
-            "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes",
+            "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes, selector {} bytes",
             blocks,
             ESP_START,
             esp.used(),
@@ -160,7 +165,8 @@ pub fn run() -> Result<(), &'static str> {
             l.data_blks(),
             l.journal_start(),
             efi.len(),
-            ramdisk::image().len()
+            ramdisk::image().len(),
+            select.len()
         );
         let len = |f: Option<&[u8]>| f.map_or(0, <[u8]>::len);
         log!(

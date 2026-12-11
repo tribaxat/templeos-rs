@@ -22,6 +22,7 @@ use klib::blk;
 use klib::dma::Owner;
 use klib::dsk::{self, Op, Throw};
 use klib::hc::*;
+use klib::journal::Io;
 use klib::nvme::{self as n, Cap, Cqe, Ctrl, Ns, Queue, Sqe};
 use klib::pci::Controller;
 
@@ -292,6 +293,48 @@ pub fn install_write(lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static s
         d.flush().map_err(|_| "flush failed")?;
     }
     Ok(())
+}
+
+/// AD19 (docs/AD19-Update.md "Hand-over to the kernel"): runs `f` with block I/O on the
+/// disk when it is QEMU's model with 512-byte blocks, its GPT's disk GUID is `disk` and it has
+/// exactly the layout. Writes outside the boot-state partition are refused. Same caller
+/// contract as [`blank`]; only a `KERNEL_NVME=qemu` build admits a controller at all (D16).
+pub fn update_io<T>(
+    disk: &[u8; 16],
+    f: impl FnOnce(&mut dyn FnMut(Io) -> Result<(), ()>) -> T,
+) -> Result<T, &'static str> {
+    use klib::install::STATE_START;
+    // SAFETY: see the statics.
+    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
+    let Some(d) = d.filter(|d| !d.offline) else {
+        return Err("no NVMe disk is online");
+    };
+    if !d.ctrl.model.starts_with(QEMU_MODEL) || d.ns.blk_size != 512 {
+        return Err("the NVMe disk is not QEMU's model with 512-byte blocks");
+    }
+    let last = d.ns.blocks.checked_sub(1).ok_or("the NVMe disk is empty")?;
+    let g = klib::gpt::parse(512, last, |l, b| {
+        d.rw(false, l, b.len() / 512, b.as_mut_ptr()).is_ok()
+    })
+    .map_err(|_| "the NVMe disk has no valid GPT")?;
+    if g.disk_guid != *disk {
+        return Err("the NVMe disk is not the hand-over's disk");
+    }
+    klib::update::layout_ok(&g, last)?;
+    let state = STATE_START..STATE_START + klib::update::STATE_BLKS;
+    let mut io = |r: Io| match r {
+        Io::Read(l, b) => d
+            .rw(false, l, b.len() / 512, b.as_mut_ptr())
+            .map_err(|_| ()),
+        Io::Write(l, b) if state.contains(&l) && l + (b.len() / 512) as u64 <= state.end => {
+            // `rw` only reads `b` for a write.
+            d.rw(true, l, b.len() / 512, b.as_ptr().cast_mut())
+                .map_err(|_| ())
+        }
+        Io::Flush => d.flush().map_err(|_| ()),
+        Io::Write(..) => Err(()),
+    };
+    Ok(f(&mut io))
 }
 
 /// Called by `BlkDevDel`: a deleted device is no longer the NVMe disk, so a later device

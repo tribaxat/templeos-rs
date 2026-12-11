@@ -8,7 +8,8 @@ file under target/install/:
   1. interrupted: a KERNEL_INSTALL_FAULT=stop kernel installs onto a blank 512 MiB disk and stops
      before the protective MBR; the host sees a disk without the MBR signature (blank to the kernel);
   2. recovered: the normal kernel boots from its ESP with that disk, finds it blank and installs;
-     check_install.py verifies the AD19 layout (GPT, FAT32 ESP files, slot A, slot B without a header,
+     check_install.py verifies the AD19 layout (GPT, FAT32 ESP files: the selector as BOOTX64.EFI and no
+     TEMPLEOS.IMG, slot A with the run's kernel, slot B without a header,
      the boot-state record and the RedSea data partition) independently; the image is copied to
      last-good.img;
   3. refused: a second install onto the installed disk (drive C mounted), an install onto a blank
@@ -19,16 +20,22 @@ file under target/install/:
      with a higher sequence number (check_install.py's writers), then a zero LBA 0; the install treats
      it as blank, and afterwards B does not verify, copy 1 is zero and copy 0 wins (check passes);
   4. installed boots: twice, a q35 machine without i8042 and without the run's ESP boots from the
-     NVMe image alone; keys reach it through the USB keyboard; the first boot writes C:/P7Persist.TXT
-     (gen1), the second reads gen1 back and writes gen2; the host then reads gen2 from the data
-     partition. Both runs attach no other disk (no fat:rw ESP), and the kernel the runner built for
-     them, recorded in run.json, is byte-identical to the installed BOOTX64.EFI: a deterministic rebuild,
-     not a hash taken from the booted machine;
+     NVMe image alone, through the AD19 selector (#309), which is the ESP's BOOTX64.EFI and starts slot
+     A's kernel with the hand-over; keys reach it through the USB keyboard; the first boot writes
+     C:/P7Persist.TXT (gen1), the second reads gen1 back and writes gen2; the host then reads gen2 from
+     the data partition. Both runs attach no other disk (no fat:rw ESP), neither writes the boot-state
+     record, and the kernel and the selector the runner built for them, recorded in run.json, are
+     byte-identical to slot A's kernel and the ESP's BOOTX64.EFI: deterministic rebuilds, not hashes
+     taken from the booted machine;
+  4a. trial: on a copy of the installed disk, check_install.py writes slot B and a record copy naming B
+     the trial with two tries; the installed boot runs B as a trial in the compatibility profile, the
+     kernel confirms it after StartOS.HC, and check_install.py record reads B active, A and B confirmed;
   5. installed modern desktop (#330): a compatibility boot whose boot volume has the desktop's fonts in
      Fonts/ and EFI/TOS/PROFILE.TXT "modern", with test_ad11_windows' RAM disk image, installs onto a
      blank 512 MiB disk; check_install.py finds \\PROFILE.TXT and both fonts byte-identical to the
-     source's; the installed image alone then boots in the modern profile (-cpu host) and logs both
-     fonts loaded; the screen is saved to target/install/modern.ppm;
+     source's; the installed image alone then boots through the selector, which hands the profile over,
+     in the modern profile (-cpu host) and logs both fonts loaded; the screen is saved to
+     target/install/modern.ppm;
   6. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
      the blank disk unchanged.
 Exits 1 on the first failed oracle.
@@ -42,6 +49,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install   # noqa: E402
 import run_kernel   # noqa: E402
 import test_ad11_windows as ad11   # noqa: E402
 
@@ -53,6 +61,7 @@ MODERN = 'target/install/modern.img'
 SHOT = os.path.join(DIR, 'modern.ppm')
 GOOD = 'target/install/last-good.img'
 REUSED = 'target/install/reused.img'
+TRIAL = 'target/install/trial.img'
 QEMU_IMG = os.path.join(run_kernel.QEMU_DIR, 'qemu-img')
 CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
 INSTALL = '"r=%d\\n",NVMeInstall();\n'
@@ -138,13 +147,49 @@ def persist(write, read_first=None):
     keys += (f'FileWrite("C:/P7Persist.TXT","{write}",{len(write)});\n'
              'RawPrint(500,"persist=%s\\n",FileRead("C:/P7Persist.TXT"));\n\x01Reboot;\n')
     log = installed_boot(DISK, keys)
-    need(log, 'keyboard: no PS/2 controller', 'usb: hid Keyboard', 'nvme: admitted by the QEMU development route',
-         'nvme: 1 of 6 partitions mounted', 'RAM disk mounted', f'persist={write}')
+    need(log, *SELECTED, 'keyboard: no PS/2 controller', 'usb: hid Keyboard',
+         'nvme: admitted by the QEMU development route', 'nvme: 1 of 6 partitions mounted', 'RAM disk mounted',
+         f'persist={write}')
+    if 'update: slot' in log:
+        raise SystemExit('a boot that is not a trial wrote the record')
     if read_first:
         need(log, f'persist={read_first}')
         if log.index(f'persist={read_first}') > log.index(f'persist={write}'):
             raise SystemExit('the earlier generation was not read first')
-    return no_esp()['build']['kernel_sha256']
+    m = no_esp()
+    return m['build']['kernel_sha256'], m['install_selector']['sha256']
+
+
+# An installed boot through the selector: it finds its own disk, starts slot A and hands it over.
+SELECTED = ('select: started, a KERNEL_NVME=qemu build', "select: the selector's own disk has the layout",
+            'select: slot A verifies', 'select: starting slot A', 'hand-over: slot A, stamp')
+
+
+def slot_sha(img, letter):
+    """SHA-256 of the kernel in slot `letter` of `img`, read on the host."""
+    with open(os.path.join(ROOT, img), 'rb') as f:
+        h, why = check_install.verify_slot(f, {'A': check_install.SLOT_A, 'B': check_install.SLOT_B}[letter])
+        if not h:
+            raise SystemExit(f'slot {letter}: {why}')
+        return h['kernel_sha']
+
+
+def trial(efi, img):
+    """A compatibility-profile trial set up on the host: slot B gets the same kernel and image, record copy 1
+    names it the trial with two tries. The selector spends a try and boots B as a trial; the kernel confirms
+    it once StartOS.HC has run; check_install.py then reads B active and confirmed, A still confirmed."""
+    shutil.copyfile(os.path.join(ROOT, GOOD), os.path.join(ROOT, TRIAL))
+    subprocess.run(CHECK + ['write-slot', TRIAL, 'b', efi, img], check=True)
+    subprocess.run(CHECK + ['write-record', TRIAL, '1', 'trial=1', 'tries=2', 'stamp_b=slot'], check=True)
+    log = installed_boot(TRIAL, run_kernel.REBOOT)
+    need(log, 'select: slot B verifies', 'select: starting slot B as a trial', 'hand-over: slot B as a trial',
+         'boot profile: compatibility (default)', 'update: slot B confirmed, record sequence 4', 'Adam serves')
+    out = subprocess.run(CHECK + ['record', TRIAL], check=True, capture_output=True, text=True).stdout
+    print(out.strip())
+    if "copy 1: {'seq': 4, 'active': 1, 'trial': 255, 'tries': 0, 'confirmed': 3" not in out \
+            or 'winner: copy 1' not in out:
+        raise SystemExit('the kernel did not confirm the trial of slot B')
+    print('ok   trial of slot B confirmed by the kernel: B active, A and B confirmed')
 
 
 def reused(efi, img):
@@ -193,7 +238,8 @@ def modern_desktop():
     no_esp()
     if 'refused: CPU lacks' in log:
         raise SystemExit('not run: the CPU lacks what the modern profile needs')
-    need(log, 'boot profile: modern', f'modern font: Sans.TTF loaded, {sizes[0]} bytes',
+    need(log, *SELECTED, 'select: hand-over: image', 'profile 7 bytes', 'boot profile: modern',
+         f'modern font: Sans.TTF loaded, {sizes[0]} bytes',
          f'modern font: Mono.TTF loaded, {sizes[1]} bytes', 'ready\twindows')
     if not os.path.exists(SHOT):
         raise SystemExit('no screen dump of the installed modern desktop')
@@ -227,6 +273,8 @@ if __name__ == '__main__':
     shutil.copyfile(os.path.join(ROOT, DISK), os.path.join(ROOT, GOOD))
     installed = sha(DISK)
     efi_sha = hashlib.sha256(open(efi, 'rb').read()).hexdigest()
+    # check verified that the ESP's BOOTX64.EFI is this file byte for byte.
+    select_sha = hashlib.sha256(open(os.path.join(src, 'esp/EFI/TOS/SELECT.EFI'), 'rb').read()).hexdigest()
 
     log = source_boot(DISK)
     need(log, 'nvme: 1 of 6 partitions mounted', 'install: refused or failed: no blank NVMe disk', 'r=0')
@@ -251,12 +299,17 @@ if __name__ == '__main__':
     unchanged(SMALL, before)
     reused(efi, img)
 
-    k1 = persist('gen1')
-    k2 = persist('gen2', read_first='gen1')
-    for k in (k1, k2):
-        if k != efi_sha:
-            raise SystemExit(f'kernel built for the run {k} is not the installed {efi_sha}')
-    print(f'ok   both installed-only runs: rebuilt kernel equals the installed BOOTX64.EFI {efi_sha}')
+    installed_kernel = slot_sha(DISK, 'A')
+    if installed_kernel != efi_sha:
+        raise SystemExit(f'slot A holds kernel {installed_kernel}, the source {efi_sha}')
+    for k, s in (persist('gen1'), persist('gen2', read_first='gen1')):
+        if k != installed_kernel:
+            raise SystemExit(f'kernel built for the run {k} is not slot A\'s {installed_kernel}')
+        if s != select_sha:
+            raise SystemExit(f'selector built for the run {s} is not the ESP\'s BOOTX64.EFI {select_sha}')
+    print(f'ok   both installed-only runs through the selector: rebuilt kernel equals slot A\'s {installed_kernel}, '
+          f'rebuilt selector equals the ESP\'s BOOTX64.EFI {select_sha}')
+    trial(efi, img)
     shutil.rmtree(data, ignore_errors=True)
     subprocess.run(CHECK + ['check', DISK, efi, img, data], check=True)
     with open(os.path.join(data, 'P7Persist.TXT'), 'rb') as f:

@@ -93,7 +93,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | xHCI | I45 | `docs/P7-USB-Runtime.md` |
 | USB keyboards and mice | I49 | `docs/P7-HID-Integration.md` |
 | HD Audio | I39, I50 | `docs/P7-Audio-Host.md`, `docs/P7-Audio-Runtime.md` |
-| NVMe installer | I52 | `docs/P7-Install.md` |
+| NVMe installer (I52, replaced by I85's layout) | I85 | `docs/P7-Install.md` |
 | AD5 runner | I51 | `docs/AD5-Prototype.md` |
 | Boot profile and the protected-process contract | I54 | `docs/AD6-Process-Contract.md` |
 | Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
