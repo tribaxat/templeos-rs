@@ -47,3 +47,9 @@ UI screenshots kept as a record of progress, in the order they were added. Add o
 | 2026-12-11 | [2026-12-11-ad12-shell-preview-1280.png](2026-12-11-ad12-shell-preview-1280.png) | a7c4f56b29c7 | `target/preview-1280.ppm` | backfill: D18 fonts preview |
 | 2026-12-11 | [2026-12-11-ad12-shell-preview-1920.png](2026-12-11-ad12-shell-preview-1920.png) | 03baf4b3c1dc | `target/preview-1920.ppm` | backfill: D18 fonts preview |
 | 2026-12-11 | [2026-12-11-ad15-panel-confirm.png](2026-12-11-ad15-panel-confirm.png) | 9af0e7c5613a | `target/ad15ui/confirm.ppm` | Agent panel at the second install confirmation (test_ad15_ui.py, #60) |
+| 2026-12-11 | [2026-12-11-ad15-panel-panel-build-running.png](2026-12-11-ad15-panel-panel-build-running.png) | e85492cbcc78 | `target/ad15ui/panel-build-running.ppm` | #60 plan, diff in the transcript, running remote build, last result, build location |
+| 2026-12-11 | [2026-12-11-ad15-panel-panel-cancelled.png](2026-12-11-ad15-panel-panel-cancelled.png) | d6f22cfe596e | `target/ad15ui/panel-cancelled.ppm` | #60 install cancelled at the confirmation with Ctrl+C |
+| 2026-12-11 | [2026-12-11-ad15-panel-confirm-2.png](2026-12-11-ad15-panel-confirm-2.png) | 390b7e53702a | `target/ad15ui/confirm.ppm` | #60 install confirmation in amber, read only from the panel's own keys |
+| 2026-12-11 | [2026-12-11-ad15-panel-panel-done.png](2026-12-11-ad15-panel-panel-done.png) | 4f0cce8e8513 | `target/ad15ui/panel-done.ppm` | #60 task done: result, build location and status |
+| 2026-12-11 | [2026-12-11-ad15-panel-panel-resumed.png](2026-12-11-ad15-panel-panel-resumed.png) | ae5a4b1afd12 | `target/ad15ui/panel-resumed.ppm` | #60 after the reboot: the task's records resumed |
+| 2026-12-11 | [2026-12-11-ad15-panel-panel-model-unavailable.png](2026-12-11-ad15-panel-panel-model-unavailable.png) | 763e245d35f0 | `target/ad15ui/panel-model-unavailable.ppm` | #60 model unavailable; the desktop still launches the installed App |

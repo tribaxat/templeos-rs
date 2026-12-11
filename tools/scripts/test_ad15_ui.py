@@ -123,22 +123,29 @@ def wait(text):
 AGENT_BUTTON = key('alt-p') + key('left') + key('ret') + wait('panel open')
 
 
+def shot(name):
+    """A screen dump of the panel's state, kept as target/ad15ui/<name>.ppm for docs/screenshots."""
+    return mon('screendump ' + os.path.join(OUT, name + '.ppm').replace(os.sep, '/')) + '\x01'
+
+
 def keys_first(dump):
     return ''.join([
         AGENT_BUTTON, 'Demo\n', wait('agent work waiting no task yet'),
-        PROMPT + '\n', wait('panel confirm? Demo'),
-        key('ctrl-c'), wait('agent work cancelled'),
+        PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
+        wait('panel confirm? Demo'),
+        key('ctrl-c'), wait('agent work cancelled'), '\x01', shot('panel-cancelled'),
         'continue\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
-        'y', wait('panel view Status done'), key('ctrl-q'),
+        'y', wait('panel view Status done'), '\x01', shot('panel-done'), key('ctrl-q'),
     ])
 
 
 KEYS_SECOND = ''.join([
-    AGENT_BUTTON, 'Demo\n', wait('panel view Status done'), key('ctrl-q'), wait('sup model key removed'),
+    AGENT_BUTTON, 'Demo\n', wait('panel view Status done'), '\x01', shot('panel-resumed'),
+    key('ctrl-q'), wait('sup model key removed'),
     AGENT_BUTTON, 'Demo\n', wait('agent model unavailable'),
     'hello\n', wait('agent work incomplete model unavailable'),
     key('alt-spc'), key('down'), key('down'), key('ret'),       # Agent, AgentPanel, App, RBuild
-    wait('sup App exit'), key('ctrl-q'),
+    wait('sup App exit'), '\x01', shot('panel-model-unavailable'), key('ctrl-q'),
 ])
 
 
