@@ -631,17 +631,15 @@ impl Rt {
     /// None when the files cannot be listed or pass `SNAP_BYTES` (#409).
     fn workspace(&self) -> Option<u64> {
         let p = self.project.as_bytes();
-        let names = files(p).ok()?;
-        agent::snapshot(names.into_iter().map(|n| {
-            let d = get(&path(p, &n)).ok().flatten();
-            (n, d)
-        }))
+        agent::workspace_snap(files(p), |n| get(&path(p, n)).ok().flatten())
     }
 
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
         let name = self.state_name();
-        self.work.snap = self.workspace().map(|ws| [ws, self.profiles]);
+        // The workspace's digest is of now or not known, never an earlier save's: the tool
+        // that ran since may have written, and the record already counts its effects (#415).
+        self.work.snap = Some((self.workspace(), self.profiles));
         match self.work.save() {
             Some(bytes) => {
                 let r = put(&name, &bytes);
@@ -1159,22 +1157,12 @@ fn runtime(project: &[u8]) -> u32 {
                 // F21: the workspace or the profiles changed since the record was stored (by
                 // an interrupted tool, another process or the user): the record proves nothing
                 // about them until they are inspected, and nothing is run again.
-                let changed = rt.work.snap.map(|[ws, prof]| {
-                    [(Some(ws) != rt.workspace(), "the workspace's files"), (prof != profiles, "the profiles in Agent.CFG")]
-                        .into_iter()
-                        .filter_map(|(c, what)| c.then_some(what))
-                        .collect::<Vec<_>>()
-                        .join(" and ")
-                });
-                rt.drift = match changed.as_deref() {
-                    None => String::from("since the resumed record: not known, it holds no snapshot"),
-                    Some("") => String::from("since the resumed record: the workspace's files and the profiles are unchanged"),
-                    Some(c) => {
-                        say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
-                        rt.set(WorkStatus::Incomplete, &format!("{c} changed since the record was stored"));
-                        format!("since the resumed record: {c} changed")
-                    }
-                };
+                let (changed, drift) = agent::drift(rt.work.snap, || rt.workspace(), profiles);
+                if let Some(c) = changed {
+                    say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
+                    rt.set(WorkStatus::Incomplete, &format!("{c} changed since the record was stored"));
+                }
+                rt.drift = drift;
                 rt.save();
             }
             Ok(_) => {
