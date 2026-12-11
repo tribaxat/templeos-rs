@@ -302,15 +302,11 @@ pub const FILE_MAX: usize = 64 << 10;
 /// The new bytes of a file: `old` replaced by `new` where `old` occurs exactly once, or a new
 /// file with `new` when `expect` is `new` and the file is absent. `cur` is the file (None when
 /// it does not exist); `expect` its version, which an existing file requires, or `new`.
+/// Each bound (`BODY_MAX`, `FILE_MAX`) is checked before the result is built.
 pub fn patch(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec<u8>, PatchError> {
-    let out = patched(cur, expect, body)?;
-    if out.len() > FILE_MAX {
-        return Err(PatchError::Invalid("result is over the 64 KiB file limit"));
+    if body.len() > BODY_MAX {
+        return Err(PatchError::Invalid("patch body too large"));
     }
-    Ok(out)
-}
-
-fn patched(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec<u8>, PatchError> {
     let (old, new) = split_body(body);
     let creating = expect == Some("new");
     match (cur, creating) {
@@ -319,6 +315,7 @@ fn patched(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec<u
         (None, true) if !old.is_empty() => {
             return Err(PatchError::Invalid("a new file has no old text"));
         }
+        // A new file is at most `BODY_MAX` + 1 bytes, well under `FILE_MAX`.
         (None, true) => return Ok(with_newline(new).into_bytes()),
         _ => {}
     }
@@ -340,6 +337,9 @@ fn patched(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec<u
     };
     if at.next().is_some() {
         return Err(PatchError::Conflict("old text is not unique"));
+    }
+    if text.len() - old.len() + new.len() > FILE_MAX {
+        return Err(PatchError::Invalid("result is over the 64 KiB file limit"));
     }
     let mut out = String::with_capacity(text.len() + new.len());
     out.push_str(&text[..i]);
@@ -1185,14 +1185,18 @@ mod tests {
             parse_reply(&call(BODY_MAX + 1)),
             Err(ReplyError::BadArgs("patch body too large"))
         );
-        // The result: a new file, then a replacement, at the file limit and one byte past it.
-        let big = Err(PatchError::Invalid("result is over the 64 KiB file limit"));
-        let new = |n: usize| format!("@with\n{}", "x".repeat(n - 1));
+        // And by the patch rules themselves, which a new file cannot pass with FILE_MAX.
+        let new = |n: usize| format!("@with\n{}", "x".repeat(n - 6));
         assert_eq!(
-            patch(None, Some("new"), &new(FILE_MAX)).unwrap().len(),
-            FILE_MAX
+            patch(None, Some("new"), &new(BODY_MAX)).unwrap().len(),
+            BODY_MAX - 5
         );
-        assert_eq!(patch(None, Some("new"), &new(FILE_MAX + 1)), big);
+        assert_eq!(
+            patch(None, Some("new"), &new(BODY_MAX + 1)),
+            Err(PatchError::Invalid("patch body too large"))
+        );
+        // A replacement at the file limit and one byte past it.
+        let big = Err(PatchError::Invalid("result is over the 64 KiB file limit"));
         let f = "a".repeat(FILE_MAX - 1) + "b";
         let v = version_text(version(f.as_bytes()));
         let got = patch(Some(f.as_bytes()), Some(&v), "b\n@with\nc").unwrap();
@@ -1221,18 +1225,31 @@ mod tests {
             (seed % n as u64) as usize
         };
         let alphabet = b"ab\n\r@with \xff\xc3\xa9\0";
-        let mut file = b"fn main() {\r\n    a();\n}\n".to_vec();
-        let mut body = b"a();\n@with\nb();".to_vec();
-        for _ in 0..20_000 {
-            let t = if rnd(2) == 0 { &mut file } else { &mut body };
-            let at = rnd(t.len() + 1);
+        let mut file = Vec::new();
+        // Successes on an existing file and on an absent one.
+        let mut ok = [0u32; 2];
+        for step in 0..20_000 {
+            if step % 64 == 0 {
+                file = b"fn main() {\r\n    a();\n}\n".to_vec();
+            }
+            let at = rnd(file.len() + 1);
             match rnd(3) {
-                0 => t.insert(at, alphabet[rnd(alphabet.len())]),
-                1 if at < t.len() => drop(t.remove(at)),
-                _ if at < t.len() => t[at] = alphabet[rnd(alphabet.len())],
+                0 => file.insert(at, alphabet[rnd(alphabet.len())]),
+                1 if at < file.len() => drop(file.remove(at)),
+                _ if at < file.len() => file[at] = alphabet[rnd(alphabet.len())],
                 _ => {}
             }
-            t.truncate(256);
+            file.truncate(256);
+            // The old text is a slice of the file, so some patches match; one in four is edited.
+            let i = rnd(file.len() + 1);
+            let j = i + rnd(file.len() - i + 1);
+            let mut body = file[i..j].to_vec();
+            body.extend_from_slice(b"\n@with\n");
+            body.push(alphabet[rnd(alphabet.len())]);
+            if rnd(4) == 0 {
+                let k = rnd(body.len());
+                body[k] = alphabet[rnd(alphabet.len())];
+            }
             let body = String::from_utf8_lossy(&body);
             let cur = version_text(version(&file));
             let expect = [
@@ -1250,6 +1267,7 @@ mod tests {
                 } else {
                     expect == Some("new")
                 });
+                ok[usize::from(exists)] += 1;
             }
             diff("f", exists.then_some(&file[..]), &body);
             let _ = parse_reply(&format!(
@@ -1257,6 +1275,7 @@ mod tests {
                 expect.unwrap_or("")
             ));
         }
+        assert!(ok.iter().all(|&n| n > 0), "{ok:?}");
     }
 
     #[test]
