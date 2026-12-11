@@ -77,6 +77,7 @@ def manifest(tree, pins=b''):
 def gpt(blocks, parts):
     """Protective MBR and both GPT copies of a disk of `blocks` blocks with the partitions
     `parts`, (first, last) pairs. The SDK has one; test_sdk.py builds a disk with ten."""
+    assert len(parts) <= 128   # the entry array's size in the headers
     arr = bytearray(128 * 128)
     for i, (first, last) in enumerate(parts):
         guid = PART_GUID[:15] + bytes([PART_GUID[15] + i])
