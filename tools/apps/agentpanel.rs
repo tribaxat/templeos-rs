@@ -6,8 +6,8 @@
 //! a patch is in the transcript.
 //!
 //! The first line typed is the project; later lines go to the agent. Ctrl+C or the `Cancel`
-//! button sends `cancel`; Ctrl+Q ends the agent (`quit`) and then the panel. A line starting
-//! `install ` is refused: only the confirmation below answers an install request.
+//! button sends `cancel`; Ctrl+Q or a close request ends the agent (`quit`) and then the panel.
+//! A line starting `install ` is refused: only the confirmation below answers an install request.
 //!
 //! An install is a system operation (AD16): when the agent writes `agent install? <project>`
 //! for this panel's project, the panel asks the user, drops the keys already queued, and reads
@@ -471,6 +471,7 @@ fn main() -> u32 {
                         }
                         EV_FOCUS => app.active = ev[1] == 1,
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
+                        EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                         _ => {}
                     }
                     dirty = true;

@@ -44,9 +44,17 @@ const SHADOW: i64 = 8;
 pub const TITLE_MAX: usize = 64;
 /// Bytes of an event record (`Event::record`).
 pub const EVENT_SIZE: usize = 16;
+/// The close button at the right of a title bar (GUI3): its side, and its gap to the frame's
+/// right edge and top.
+const CLOSE: i64 = 18;
+const CLOSE_GAP: i64 = 3;
+/// The close button under the pointer.
+const CLOSE_HOT: u32 = 0xC4_2B1C;
 
 /// Modifier bits and key codes beyond ASCII of a key event.
 pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
+/// F4, for Alt+F4; an application that gets it alone may ignore it.
+pub const K_F4: u32 = 0x104;
 
 /// What a global key does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,6 +71,8 @@ pub enum Act {
     Move(i64, i64),
     /// Resizes the focused window by this many logical pixels.
     Grow(i64, i64),
+    /// Asks the focused window to close: queues `Event::Close` (GUI3).
+    Close,
 }
 
 /// The desk's global keys as (modifiers, code, action). A key whose modifiers of `SHIFT`,
@@ -82,6 +92,8 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (ALT | SHIFT, K_RIGHT, Act::Grow(STEP, 0)),
     (ALT | SHIFT, K_UP, Act::Grow(0, -STEP)),
     (ALT | SHIFT, K_DOWN, Act::Grow(0, STEP)),
+    (SUPER, 0x77, Act::Close), // Super+W
+    (ALT, K_F4, Act::Close),
 ];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
@@ -151,17 +163,21 @@ pub enum Event {
         w: u32,
         h: u32,
     },
+    /// The user asked to close the window (its close button, Super+W, Alt+F4); the owner
+    /// decides what to do, so it may ask about unsaved work first (GUI3).
+    Close,
 }
 
 impl Event {
     /// The record the kernel copies out: four little-endian `u32`, the kind (1 key, 2 pointer,
-    /// 3 focus, 4 resize) and its fields in the order above.
+    /// 3 focus, 4 resize, 5 close) and its fields in the order above.
     pub fn record(self) -> [u8; EVENT_SIZE] {
         let f = match self {
             Event::Key { code, mods } => [1, code, mods, 0],
             Event::Pointer { x, y, buttons } => [2, x as u32, y as u32, buttons],
             Event::Focus(on) => [3, on as u32, 0, 0],
             Event::Resize { w, h } => [4, w, h, 0],
+            Event::Close => [5, 0, 0, 0],
         };
         let mut r = [0; EVENT_SIZE];
         for (d, v) in r.as_chunks_mut::<4>().0.iter_mut().zip(f) {
@@ -211,15 +227,29 @@ impl Window {
         (x..x + w).contains(&px) && (y..y + h).contains(&py)
     }
 
+    /// The close button at the right of the title bar, on the screen, as x, y, width and height;
+    /// none on a frame under three buttons wide, so its title bar can still be grabbed.
+    fn close_box(&self) -> Option<(i64, i64, i64, i64)> {
+        let (x, y, w, _) = self.outer();
+        let bx = x + w - BORDER - CLOSE_GAP - CLOSE;
+        (w >= 3 * CLOSE).then_some((bx, y + CLOSE_GAP, CLOSE, CLOSE))
+    }
+
+    fn on_close(&self, (px, py): (i64, i64)) -> bool {
+        let close = self.close_box();
+        close.is_some_and(|(x, y, w, h)| Rect::new(x, y, w, h).contains(px, py))
+    }
+
     /// The point relative to the content's top left.
     fn local(&self, (px, py): (i64, i64)) -> (i64, i64) {
         (px - self.x - BORDER, py - self.y - TITLE)
     }
 
     /// Queues `e`. A pointer event replaces a queued last one with the same buttons, so motion
-    /// costs one slot; a resize replaces any queued resize, so the last size is the one read.
-    /// A focus or resize event is never lost: in a full queue the oldest key or pointer event
-    /// makes room for it. Every event dropped is counted.
+    /// costs one slot; a resize replaces any queued resize, so the last size is the one read,
+    /// and a close request any queued one. A focus, resize or close event is never lost: in a
+    /// full queue the oldest key or pointer event makes room for it. Every event dropped is
+    /// counted.
     fn push(&mut self, e: Event) {
         if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
             (e, self.queue.back_mut())
@@ -229,8 +259,9 @@ impl Window {
             return;
         }
         let input = |q: &Event| matches!(q, Event::Key { .. } | Event::Pointer { .. });
-        if matches!(e, Event::Resize { .. }) {
-            self.queue.retain(|q| !matches!(q, Event::Resize { .. }));
+        if matches!(e, Event::Resize { .. } | Event::Close) {
+            let kind = core::mem::discriminant(&e);
+            self.queue.retain(|q| core::mem::discriminant(q) != kind);
         }
         if self.queue.len() == QUEUE {
             self.dropped = self.dropped.saturating_add(1);
@@ -290,6 +321,7 @@ impl Keys {
             (true, 0x4B) => K_LEFT,
             (true, 0x4D) => K_RIGHT,
             (true, _) => return None,
+            (false, 0x3E) => K_F4,
             _ => {
                 let shift = if self.mods & SHIFT != 0 { SCF_SHIFT } else { 0 };
                 match scan_code2char(i64::from(code) | shift) {
@@ -351,6 +383,8 @@ pub struct Desk {
     notice: Vec<u8>,
     /// The faces and shapes the frames and the shell are drawn with.
     look: Look,
+    /// The window whose close button was last drawn red (`hot`).
+    drawn_hot: Option<usize>,
 }
 
 impl Desk {
@@ -381,6 +415,7 @@ impl Desk {
             launches: VecDeque::new(),
             notice: Vec::new(),
             look: Look::default(),
+            drawn_hot: None,
         }
     }
 
@@ -937,6 +972,11 @@ impl Desk {
                 }
                 self.set_focus(self.z.last().copied());
             }
+            Act::Close => {
+                if let Some(f) = self.focus {
+                    self.send(f, Event::Close);
+                }
+            }
             Act::Move(dx, dy) | Act::Grow(dx, dy) => {
                 let Some(f) = self.focus else { return };
                 let Some(win) = self.window(f) else { return };
@@ -965,6 +1005,15 @@ impl Desk {
             .rev()
             .copied()
             .find(|&s| self.window(s).is_some_and(|w| w.contains(self.ptr)))
+    }
+
+    /// The window whose close button is under the pointer, drawn red; none during a grab.
+    fn hot(&self) -> Option<usize> {
+        if self.grab.is_some() {
+            return None;
+        }
+        let s = self.hit()?;
+        self.window(s)?.on_close(self.ptr).then_some(s)
     }
 
     fn pointer_event(&mut self, slot: usize) {
@@ -1010,7 +1059,11 @@ impl Desk {
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
                 let (w, h) = (win.w, win.h);
+                let close = win.on_close(self.ptr);
                 self.grab = if pressed & 1 == 0 {
+                    None
+                } else if close {
+                    self.send(s, Event::Close);
                     None
                 } else if ly < 0 {
                     Some(Grab::Move {
@@ -1062,6 +1115,15 @@ impl Desk {
     /// windows from the bottom up with their frames and contents, then the pointer. Returns the
     /// area changed, `None` when nothing was damaged.
     pub fn compose(&mut self, s: &mut Surface) -> Option<Area> {
+        let hot = self.hot();
+        if hot != self.drawn_hot {
+            for slot in [hot, self.drawn_hot].into_iter().flatten() {
+                if let Some(b) = self.window(slot).and_then(Window::close_box) {
+                    self.damage(b);
+                }
+            }
+            self.drawn_hot = hot;
+        }
         let (x0, y0, x1, y1) = self.damage.take()?;
         let k = self.scale as i64;
         let (sw, sh) = (s.width() as i64, s.height() as i64);
@@ -1113,7 +1175,25 @@ impl Desk {
             }
             let mut buf = [0u8; 32];
             let at = (x + 12, y + (TITLE - LINE) / 2);
-            look.text(s, Face::Sans, at, k, win.shown(&mut buf), w - 24, fg);
+            let close = win.close_box();
+            let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP);
+            look.text(s, Face::Sans, at, k, win.shown(&mut buf), room, fg);
+            // The close button: a cross, white on red under the pointer.
+            if let Some((bx, by, bw, _)) = close {
+                let (bx, by, bw) = (bx * k, by * k, bw * k);
+                let fg = if hot == Some(slot) {
+                    s.fill(bx, by, bw, bw, CLOSE_HOT);
+                    0xFF_FFFF
+                } else {
+                    fg
+                };
+                let arm = bw / 2;
+                let pad = (bw - arm - k) / 2;
+                for i in 0..arm {
+                    s.fill(bx + pad + i, by + pad + i, k + 1, k, fg);
+                    s.fill(bx + bw - pad - k - 1 - i, by + pad + i, k + 1, k, fg);
+                }
+            }
             s.blit(
                 (x + BORDER) * k,
                 (y + TITLE) * k,
@@ -2026,6 +2106,129 @@ mod tests {
         assert_eq!(s.hash(), f.hash());
     }
 
+    /// Super+W, Alt+F4 and the close button queue `Close` for the window, which stays open
+    /// (GUI3); one close request waits at a time and a full queue keeps it.
+    #[test]
+    fn close_requests() {
+        let mut k = Keys::default();
+        let got: Vec<_> = [0x38, 0x3E, 0xBE, 0xB8, 0xE0, 0x3E, 0x3E]
+            .iter()
+            .filter_map(|&b| k.scan(b))
+            .collect();
+        assert_eq!(got, [(K_F4, ALT), (K_F4, 0)]); // an extended 0x3E is no F4
+        let (mut d, a, b) = shell_desk();
+        d.key(u32::from(b'w'), SUPER);
+        d.key(K_F4, ALT);
+        d.key(K_F4, 0);
+        d.key(u32::from(b'W'), SUPER | SHIFT);
+        // The two requests wait as one.
+        assert_eq!(
+            events(&mut d, b),
+            [
+                Event::Close,
+                Event::Key {
+                    code: K_F4,
+                    mods: 0
+                },
+                Event::Key {
+                    code: u32::from(b'W'),
+                    mods: SUPER | SHIFT
+                }
+            ]
+        );
+        assert_eq!(d.stack().count(), 2);
+        // With the launcher open no window has the focus, and nobody gets the request.
+        d.key(u32::from(b' '), SUPER);
+        d.key(u32::from(b'w'), SUPER);
+        assert_eq!(d.chrome(), Some(Chrome::Launcher));
+        d.key(0x1B, 0);
+        events(&mut d, b);
+        assert!(events(&mut d, a).is_empty());
+        // A click on a's close button, where b does not cover it: a takes the focus and the
+        // request, and the press grabs nothing.
+        put(&mut d, a, 200, 16);
+        put(&mut d, b, 16, 200);
+        // A frame of 46 has no button: all of its title bar moves it.
+        assert_eq!(d.window(a).unwrap().close_box(), None);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(200 + 40, 20, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, a), [Event::Focus(true)]);
+        d.resize(a, 100, 20);
+        events(&mut d, a);
+        let (x, y, _, _) = d.window(a).unwrap().close_box().unwrap();
+        d.key(9, ALT); // b takes the focus again
+        events(&mut d, b);
+        events(&mut d, a);
+        d.pointer(-1000, -1000, 0);
+        d.pointer(x + 2, y + 2, 1);
+        d.pointer(30, 30, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!(events(&mut d, a), [Event::Focus(true), Event::Close]);
+        assert_eq!(d.window(a).unwrap().x, 200);
+        // Left of the button the title bar still moves the window.
+        let at = d.ptr;
+        d.pointer(x - 4 - at.0, y + 2 - at.1, 1);
+        d.pointer(-10, 0, 0);
+        assert_eq!(d.window(a).unwrap().x, 190);
+        assert!(events(&mut d, a).is_empty());
+        // Repeated requests and a full queue.
+        for _ in 0..QUEUE {
+            d.key(u32::from(b'k'), 0);
+        }
+        d.key(u32::from(b'w'), SUPER);
+        d.key(K_F4, ALT);
+        let got = events(&mut d, a);
+        assert_eq!((got.len(), got.last()), (QUEUE, Some(&Event::Close)));
+        assert_eq!(got.iter().filter(|e| **e == Event::Close).count(), 1);
+    }
+
+    /// The close button turns red under the pointer, and composition by damage still equals a
+    /// full one as the pointer enters and leaves it.
+    #[test]
+    fn close_button_hover() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
+            let a = d.create(1, 100, 50).unwrap();
+            put(&mut d, a, 16, 16);
+            d.compose(&mut s).unwrap();
+            let (x, y, side, _) = d.window(a).unwrap().close_box().unwrap();
+            let k = scale as i64;
+            let corner = |s: &Surface| s.get((x * k) as usize, (y * k) as usize);
+            assert_eq!(corner(&s), BAR_ON);
+            d.pointer(-1000, -1000, 0);
+            d.pointer(x + side - 1, y + 1, 0);
+            d.compose(&mut s).unwrap();
+            assert_eq!(corner(&s), CLOSE_HOT);
+            d.pointer(1, 0, 0); // just right of the button
+            d.compose(&mut s).unwrap();
+            assert_eq!(corner(&s), BAR_ON);
+            // Not red while a press held in b's content passes over it, red at the release.
+            let b = d.create(2, 100, 50).unwrap();
+            put(&mut d, b, 200, 200);
+            let at = d.ptr;
+            d.pointer(200 + 10 - at.0, 200 + TITLE + 10 - at.1, 1);
+            let at = d.ptr;
+            d.pointer(x + 2 - at.0, y + 2 - at.1, 1);
+            d.compose(&mut s).unwrap();
+            assert_eq!(corner(&s), IDLE_BAR);
+            d.pointer(0, 0, 0);
+            d.compose(&mut s).unwrap();
+            assert_eq!(corner(&s), CLOSE_HOT);
+            d.pointer(-3, 0, 0);
+            d.compose(&mut s).unwrap();
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {scale}");
+        }
+    }
+
     #[test]
     fn event_records() {
         let r = Event::Pointer {
@@ -2036,6 +2239,10 @@ mod tests {
         .record();
         assert_eq!(r, [2, 0, 0, 0, 255, 255, 255, 255, 2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(Event::Focus(true).record()[..8], [3, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(
+            Event::Close.record(),
+            [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         let mut t = [0; 32];
         let n = title_text(&mut t, 12, 3);
         assert_eq!(&t[..n], b"win 12 proc 3");

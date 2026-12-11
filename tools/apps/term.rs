@@ -9,7 +9,8 @@
 //! field's, else cancels the command line (byte 3 to the shell); a second cancel before the
 //! shell has shown its prompt again ends the shell, which ends everything it started, and
 //! starts a new one; Ctrl+D ends a command's input (byte 4); Ctrl+V pastes into the field;
-//! Ctrl+Q ends the terminal and with it the shell. A left drag over the output selects.
+//! Ctrl+Q or a close request ends the terminal and with it the shell. A left drag over the
+//! output selects.
 //!
 //! The terminal never blocks: it polls its window and, with `wait_poll`, the shell's streams,
 //! and sends to the shell only when its channel has room. After a resize the scrollback and the
@@ -405,6 +406,7 @@ fn main() -> u32 {
                         }
                         EV_FOCUS => app.active = ev[1] == 1,
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
+                        EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                         _ => {}
                     }
                     app.dirty = true;
