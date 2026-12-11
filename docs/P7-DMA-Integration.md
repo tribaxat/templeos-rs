@@ -204,7 +204,7 @@ Decision I99. On QEMU, a command lasts as long as the host takes to serve the im
 The policy is `klib::nvme::wait_ms` and `WAITS`, with host tests (`command_waits`):
 
 * An I/O Flush waits `FLUSH_MS` (10 s). Every other command, admin or I/O, waits `COMMAND_MS` (1 s). Admin opcode 0 (Delete I/O Submission Queue) is not a flush.
-* A wait that reaches its deadline gets one more wait of the same length. The second wait is the retry. The command is not resubmitted and not aborted. It is still the same submission, with the same command identifier, so a late completion is its own completion and `Queue::complete` matches it as usual. The driver writes the submission doorbell again with the same tail. That adds no command: on QEMU's model, a doorbell write that does not move the tail only schedules another pass over the queue.
+* A wait that reaches its deadline gets one more wait of the same length. The second wait is the retry. The command is not resubmitted and not aborted. It is still the same submission, with the same command identifier, so a late completion is its own completion and `Queue::complete` matches it as usual. The driver writes the submission doorbell again with the same tail. A doorbell write that does not move the tail announces no new entry, so it adds no command; it only repeats the announcement of this one.
 * The retry logs one line, `nvme: <admin|I/O> opcode <op> cid <cid>: no completion in <ms> ms; waiting once more`. When the second wait also ends without a completion, the command fails with `command timed out` and the controller goes offline, as before.
 * A frozen clock is not retried. Its wait ends with `nvme: the HPET is frozen`, and the controller goes offline at once.
 
