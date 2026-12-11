@@ -437,6 +437,13 @@ impl Stack {
         self.answer.take()
     }
 
+    /// Drops the running query and an answer nobody took, so `resolve` can start another; a
+    /// late response then finds no query.
+    pub fn cancel_resolve(&mut self) {
+        self.query = None;
+        self.answer = None;
+    }
+
     fn dns_poll(&mut self, now: u64) {
         let Some(q) = &mut self.query else {
             return;

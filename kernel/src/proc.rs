@@ -218,6 +218,8 @@ struct Kernel {
     /// The one `tcp_connect` connection's relay (AD13, docs/AD13-TLS.md); klib::net holds
     /// one TCP connection.
     relay: Option<klib::net::Relay>,
+    /// The pid whose `dns_resolve` owns the stack's one query (AD13, #54).
+    dns: Option<u32>,
 }
 
 static mut K: Option<Kernel> = None;
@@ -401,6 +403,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             load_top: alloc::vec![0u8; LOAD_STACK].leak().as_ptr_range().end as u64,
             slice: SLICE,
             relay: None,
+            dns: None,
         }))
     };
     log_counts("start");
@@ -875,6 +878,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
         FILES_WRITE => workspace::files_write(a[0], a[1]),
         TCP_CONNECT => tcp_connect(a[0], a[1], a[2]),
+        DNS_RESOLVE => dns_resolve(a[0], a[1], a[2]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => {
@@ -1286,6 +1290,69 @@ fn tcp_connect(ip: u64, port: u64, out: u64) -> Result<i64, i64> {
     k.relay = Some(klib::net::Relay::new(up, down));
     copy_out(out, &words(&[s, r]))?;
     Ok(0)
+}
+
+/// `dns_resolve(name, len, out)` (AD13, #54): asks the lease's DNS server for the IPv4
+/// addresses of the `len`-byte name, waits for the answer (at most 7 s, docs/AD13-IP-Stack.md)
+/// and writes up to `DNS_MAX` big-endian addresses, four bytes each, to `out`; returns their
+/// count. The same rights as `tcp_connect`. `E_INVAL` for a name the stack cannot ask,
+/// `E_LIMIT` before the lease or while another process's query runs, `E_NOENT` when the name
+/// has no A record, `E_IO` without a network, on a timeout, a truncated answer or a lost lease.
+fn dns_resolve(ptr: u64, len: u64, out: u64) -> Result<i64, i64> {
+    let k = state();
+    if cur(k).confine.as_ref().is_some_and(|c| !c.net) {
+        return Err(E_RIGHTS);
+    }
+    // A name of at most 255 bytes on the wire has at most 253 bytes of text, or 254 with a
+    // final dot. A kernel array: nothing owned may live across the waits below (I61).
+    let mut buf = [0u8; 254];
+    let n = usize::try_from(len).map_err(|_| E_INVAL)?;
+    let name = buf.get_mut(..n).filter(|b| !b.is_empty()).ok_or(E_INVAL)?;
+    copy_in(ptr, name)?;
+    writable(k, out, (DNS_MAX * 4) as u64)?;
+    if !crate::net::ENABLED {
+        return Err(E_IO);
+    }
+    let pid = cur(k).pid;
+    // An owner cancelled while it waited left its query behind: drop it.
+    let busy = |k: &Kernel, o: u32| {
+        k.procs
+            .iter()
+            .flatten()
+            .any(|p| p.pid == o && p.state != State::Ended)
+    };
+    match k.dns {
+        Some(o) if busy(k, o) => return Err(E_LIMIT),
+        Some(_) => {
+            crate::net::with_stack(|s, _| s.cancel_resolve());
+            k.dns = None;
+        }
+        None => {}
+    }
+    match crate::net::with_stack(|s, now| s.resolve(name, now)) {
+        None | Some(Err(klib::net::Error::State | klib::net::Error::NoAddress)) => {
+            return Err(E_LIMIT);
+        }
+        Some(Err(_)) => return Err(E_INVAL),
+        Some(Ok(())) => {}
+    }
+    k.dns = Some(pid);
+    let r = loop {
+        match crate::net::with_stack(|s, _| s.resolved()) {
+            Some(None) => leave(State::Runnable), // the scheduler pumps the NIC meanwhile
+            r => break r,
+        }
+    };
+    state().dns = None;
+    match r {
+        Some(Some(Ok(ips))) => {
+            let n = ips.len().min(DNS_MAX);
+            copy_out(out, &ips[..n].concat())?;
+            Ok(n as i64)
+        }
+        Some(Some(Err(klib::net::Error::NotFound))) => Err(E_NOENT),
+        _ => Err(E_IO),
+    }
 }
 
 fn chan_end(c: u32, right: u8) -> Entry {
