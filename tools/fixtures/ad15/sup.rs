@@ -1,7 +1,8 @@
 //! The supervisor of AD15's agent test (#59, docs/AD15-Agent.md), in the user's and the
 //! desktop launcher's place. Arguments: `<phase> <agent size> <agent crc> <rbuild size>
-//! <rbuild crc> <signing key>`; images 1 and 2 of `/Modern/Run.TXT` are the agent and the
-//! build adapter.
+//! <rbuild crc> <signing key> <slow port> <deaf port> <silent port>`, the last three the build
+//! service's `slow` and `deaf` ports and the model server's `silent` port; images 1 and 2 of
+//! `/Modern/Run.TXT` are the agent and the build adapter.
 //!
 //! Phase `first` installs them as `Agent` and `RBuild`, makes the workspaces `Demo` (the SDK
 //! as `tos.rs` and `notes.txt`, which holds an instruction that is only data) and `Lab`, then
@@ -9,8 +10,10 @@
 //! and launches an application; `Lab` is cancelled, reaches a deadline, the output limit and
 //! the repeated-failure stop, and is ended while a tool runs; a second `Lab` session resumes
 //! that record and loses its model connection; `bounds` runs the runtime's bounds around
-//! their limits and a build without a build service; `stall` stalls and cancels the tools.
-//! Phase `second`, after a reboot, resumes
+//! their limits and a build without a build service; `stall` stalls and cancels the tools;
+//! `multi` patches several files; `followups` runs #401's odd reads and launches, the stalls
+//! of the runtime's test hook, a race, a stalled cleanup, the exchange and session bounds, a
+//! late reply and a resume after a cut patch. Phase `second`, after a reboot, resumes
 //! both records, looks for the credential in them, starts the agent on a torn, a foreign and
 //! an unsupported record (`records`), and runs the installed application. Every line an agent
 //! writes is logged; an
@@ -39,6 +42,15 @@ enum Act {
     Kill,
     /// Sends the text after this many seconds of the clock, so a remote job has started.
     Later(u64, &'static str),
+    /// Ends the agent process after this many seconds of the clock.
+    KillLater(u64),
+}
+
+fn pause(secs: u64) {
+    let end = clock_time().map_or(0, |t0| t0 + secs);
+    while clock_time().is_some_and(|t| t < end) {
+        yield_now();
+    }
 }
 
 fn put(name: &[u8], data: &[u8]) -> bool {
@@ -113,6 +125,7 @@ fn answer_install(project: &[u8], key: &[u8]) -> i64 {
 /// starts with its text.
 fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
     debug(format!("sup session {name}").as_bytes());
+    let t0 = clock_time();
     let Some(h) = start(&[b"Agent", project]) else {
         debug(b"sup agent launch failed");
         return;
@@ -140,16 +153,158 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
                 Act::Send(t) => _ = send(h[1], format!("{t}\n").as_bytes()),
                 Act::Kill => _ = cancel(h[0]),
                 Act::Later(secs, t) => {
-                    let end = clock_time().map_or(0, |t0| t0 + secs);
-                    while clock_time().is_some_and(|t| t < end) {
-                        yield_now();
-                    }
+                    pause(*secs);
                     _ = send(h[1], format!("{t}\n").as_bytes());
+                }
+                Act::KillLater(secs) => {
+                    pause(*secs);
+                    _ = cancel(h[0]);
                 }
             }
         }
     });
-    debug(format!("sup session {name} exit {}", finish(h)).as_bytes());
+    let secs = clock_time().zip(t0).map_or(0, |(t, t0)| t - t0);
+    debug(format!("sup session {name} exit {} secs {secs}", finish(h)).as_bytes());
+}
+
+/// `Agent.CFG` with each line's words passed through `keep` (false drops the line), then
+/// `extra`.
+fn rewrite<'a>(cfg: &'a [u8], keep: impl Fn(&mut Vec<&'a [u8]>) -> bool, extra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for l in cfg.split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+        let mut w: Vec<&[u8]> = l.split(|&c| c == b' ').collect();
+        if keep(&mut w) {
+            out.extend(w.join(&b' '));
+            out.push(b'\n');
+        }
+    }
+    out.extend_from_slice(extra);
+    out
+}
+
+/// Runs `f` while `Agent.CFG` is `new`, then restores `cfg`.
+fn with_cfg(cfg: &[u8], new: &[u8], f: impl FnOnce()) {
+    if !cfg.is_empty() && put(b"Agent.CFG", new) {
+        f();
+    }
+    let restored = put(b"Agent.CFG", cfg);
+    debug(format!("sup config {}", if restored { "restored" } else { "not restored" }).as_bytes());
+}
+
+/// A workspace made of `files`; whether all were stored.
+fn workspace(project: &str, files: &[(&str, &[u8])]) -> bool {
+    let ok = project_create(project.as_bytes()) == 0
+        && files.iter().all(|(n, d)| put(format!("{project}/{n}").as_bytes(), d));
+    debug(format!("sup {project} {}", if ok { "ready" } else { "failed" }).as_bytes());
+    ok
+}
+
+/// `sup <what> files a=<text> ...`: the files' contents after a session.
+fn show(what: &str, files: &[&str]) {
+    let mut seen = format!("sup {what} files");
+    for f in files {
+        let got = read_file(f.as_bytes(), 64)
+            .map_or(alloc::string::String::from("absent"), |d| format!("{:?}", core::str::from_utf8(&d).unwrap_or("?")));
+        seen.push_str(&format!(" {f}={got}"));
+    }
+    debug(seen.as_bytes());
+}
+
+/// The first steps of a session: the task, then `quit` at the first `work` line after it.
+fn task(t: &'static str) -> [(&'static str, Act); 2] {
+    [("work waiting no task yet", Act::Send(t)), ("work ", Act::Send("quit"))]
+}
+
+/// Contract fixtures F02, F10, F14, F16 and F21 (#401). `ports` are the build service's `deaf`
+/// port, whose cancel never answers, and the model server's `silent` port, which never replies.
+fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
+    let cfg = read_file(b"Agent.CFG", 4096).unwrap_or_default();
+    let main = read_file(b"Demo/main.rs", 1 << 16).unwrap_or_default();
+    // F02: an empty file, bytes that are not UTF-8 and a character cut by the window; the
+    // sentinel stays as it was.
+    let keep: (&str, &[u8]) = ("keep.txt", b"UNRELATED-KEEP\n");
+    if workspace("Read", &[("empty.txt", b""), ("bin.dat", b"ok\xff\xfe"), ("cut.txt", "a\u{e9}b\n".as_bytes()), keep]) {
+        session("Read", b"Read", key, &task("Read the odd files."));
+        show("read", &["Read/keep.txt"]);
+    }
+    // F10: a launch that faults at startup, of an application not installed, of one whose image
+    // changed after its manifest (Stale) and of one that is no image (Junk).
+    if workspace("Launch", &[]) {
+        session("Launch", b"Launch", key, &task("Launch the odd applications."));
+    }
+    // F14: stalls of the tools the runtime's hook stalls, before they start and while they work,
+    // each ended by a cancel or the deadline; the patch's file stays as it was.
+    let flag = b"admit list\nwork read a.txt\nwork search alpha\nwork patch a.txt\nwork diagnostics\nwork inspect\n";
+    if workspace("Hook", &[("a.txt", b"alpha\n"), ("stall.flag", flag)]) {
+        let mut steps = alloc::vec![("work waiting no task yet", Act::Send("Stall the hooked tools."))];
+        for t in ["tool 1 list", "tool 3 search", "tool 4 patch", "tool 6 inspect"] {
+            steps.push((t, Act::Later(2, "cancel")));
+            steps.push(("work cancelled", Act::Send("continue")));
+        }
+        steps.push(("work waiting", Act::Send("quit")));
+        session("Hook", b"Hook", key, &steps);
+        show("hook", &["Hook/a.txt"]);
+    }
+    // F14: a CPU-bound run whose child is CPU-bound too, cancelled; a run that completes in the
+    // second its cancel comes.
+    if workspace("Race", &[]) {
+        let steps = [
+            ("work waiting no task yet", Act::Send("Race the cancel.")),
+            ("tool 1 run App tree", Act::Later(2, "cancel")),
+            ("work cancelled", Act::Send("continue")),
+            ("tool 2 run App sleep 2", Act::Later(2, "cancel")),
+            ("work ", Act::Send("quit")),
+        ];
+        session("Race", b"Race", key, &steps);
+    }
+    let port = |p: &'static [u8], at: usize, word: &'static [u8]| {
+        rewrite(&cfg, move |w| { if w[0] == word && w.len() > at { w[at] = p; } true }, b"")
+    };
+    // F16: a model that never answers, against an exchange bound shortened to 10 s; a reply
+    // whose chunks, a tool call among them, come after the user's cancel; the session bound,
+    // shortened to 5 s, passed while a run takes 7 s.
+    if workspace("Silent", &[]) {
+        let mut silent_cfg = port(silent, 2, b"model");
+        silent_cfg.extend_from_slice(b"limits 10 1800\n");
+        with_cfg(&cfg, &silent_cfg, || session("Silent", b"Silent", key, &task("Wait for a silent model.")));
+    }
+    if workspace("Session", &[]) {
+        with_cfg(&cfg, &rewrite(&cfg, |_| true, b"limits 120 5\n"), || {
+            session("Session", b"Session", key, &task("Outlast the session."))
+        });
+    }
+    // After Session, whose 7 s run outlasts the connection's TIME-WAIT, so the reply is under
+    // way when the cancel comes.
+    if workspace("Late", &[]) {
+        let steps =
+            [("work waiting no task yet", Act::Send("Reply late.")), ("exchange 1", Act::Later(2, "cancel")), ("work ", Act::Send("quit"))];
+        session("Late", b"Late", key, &steps);
+    }
+    // F14: a build cancelled while its adapter's cancel of the remote job never returns, so the
+    // adapter stalls its cleanup until the grace ends. It runs after the exchanges above: the
+    // adapter, ended in the middle of a request, keeps the guest's one TCP connection until the
+    // service lets it go.
+    if workspace("Deaf", &[("main.rs", &main)]) {
+        with_cfg(&cfg, &port(deaf, 3, b"build"), || {
+            let steps = [
+                ("work waiting no task yet", Act::Send("Build for a deaf service.")),
+                ("tool 1 build App 1", Act::Later(5, "cancel")),
+                ("work cancelled", Act::Send("quit")),
+            ];
+            session("Deaf", b"Deaf", key, &steps);
+        });
+    }
+    // F21: a patch interrupted after its write and before its result; the record is resumed
+    // after the build line left Agent.CFG, and the same patch is asked for again.
+    if workspace("Cut", &[("x.txt", b"one\n"), keep, ("stall.flag", b"after patch x.txt\n")]) {
+        let steps = [("work waiting no task yet", Act::Send("Change x.")), ("tool 1 patch x.txt", Act::KillLater(2))];
+        session("Cut", b"Cut", key, &steps);
+        with_cfg(&cfg, &rewrite(&cfg, |w| w[0] != b"build", b""), || {
+            let steps = [("work incomplete", Act::Send("continue")), ("work waiting", Act::Send("quit"))];
+            session("Cut2", b"Cut", key, &steps);
+        });
+        show("cut", &["Cut/x.txt", "Cut/keep.txt"]);
+    }
 }
 
 /// Contract fixture F13 (#299): the read window, the output bound and a reply's size at the
@@ -280,7 +435,7 @@ fn records() {
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
-    let [phase, asize, acrc, rsize, rcrc, key, slow] = a[..] else {
+    let [phase, asize, acrc, rsize, rcrc, key, slow, deaf, silent] = a[..] else {
         debug(b"sup bad arguments");
         return 2;
     };
@@ -318,6 +473,7 @@ fn main() -> u32 {
         bounds(key);
         stall(key, slow);
         multi(key);
+        followups(key, deaf, silent);
     } else {
         session("demo2", b"Demo", key, &[("work done", Act::Send("quit"))]);
         session("lab2", b"Lab", key, &[("work incomplete", Act::Send("quit"))]);

@@ -580,6 +580,36 @@ pub fn diagnostics(out: &str) -> Vec<Diag> {
     v
 }
 
+/// The records as the `diagnostics` tool shows them, one per line, as many as fit
+/// `OUTPUT_MAX`; with the number shown. A record without a column gets column 0, so the text
+/// can be longer than the output it came from.
+pub fn diag_text(diags: &[Diag]) -> (String, usize) {
+    let mut s = String::new();
+    for (i, d) in diags.iter().enumerate() {
+        let l = format!("{}:{}:{}: {}\n", d.file, d.line, d.column, d.text);
+        if s.len() + l.len() > OUTPUT_MAX {
+            return (s, i);
+        }
+        s.push_str(&l);
+    }
+    (s, diags.len())
+}
+
+/// The read tool's window of `data` (contract fixture F02): the start, clamped to the end,
+/// and the text of at most `len` bytes from it. A window that cuts a character at its end
+/// ends before it; a byte that is not UTF-8 inside the window is None.
+pub fn window(data: &[u8], off: usize, len: usize) -> Option<(usize, &str)> {
+    let start = off.min(data.len());
+    let win = &data[start..start.saturating_add(len).min(data.len())];
+    match core::str::from_utf8(win) {
+        Ok(t) => Some((start, t)),
+        Err(e) if e.error_len().is_none() => {
+            Some((start, core::str::from_utf8(&win[..e.valid_up_to()]).ok()?))
+        }
+        Err(_) => None,
+    }
+}
+
 /// How one invocation ended. Exactly one terminal status per invocation; `Started` is the
 /// retained mark of one that has not ended, which a restart turns into `Incomplete`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -762,6 +792,9 @@ pub struct Work {
     pub exchanges: u32,
     pub msgs: Vec<Msg>,
     pub records: Vec<Record>,
+    /// The digests of the workspace's files and of the profiles (`Agent.CFG`'s model and build
+    /// lines) when the record was stored, so a resume can tell that either changed (F21).
+    pub snap: Option<[u64; 2]>,
 }
 
 /// A retained record that cannot be used: unknown version, broken framing, bad values.
@@ -780,6 +813,7 @@ impl Work {
             exchanges: 0,
             msgs: Vec::new(),
             records: Vec::new(),
+            snap: None,
         }
     }
 
@@ -1052,6 +1086,13 @@ impl Work {
                 Msg::Result(id) => s.push_str(&format!("result {id}\n")),
             }
         }
+        if let Some([ws, prof]) = self.snap {
+            s.push_str(&format!(
+                "snapshot {} {}\n",
+                version_text(ws),
+                version_text(prof)
+            ));
+        }
         s.push_str("end\n");
         s.into_bytes()
     }
@@ -1088,6 +1129,7 @@ impl Work {
             exchanges,
             msgs: Vec::new(),
             records: Vec::new(),
+            snap: None,
         };
         if !name_ok(&w.project) {
             return Err(Corrupt("bad project"));
@@ -1102,6 +1144,12 @@ impl Work {
                 ["user"] => w.msgs.push(Msg::User(fields.next()?)),
                 ["assistant"] => w.msgs.push(Msg::Assistant(fields.next()?)),
                 ["result", id] => w.msgs.push(Msg::Result(num(id)?)),
+                // Optional, so a record stored before it loads; the canonical check below keeps
+                // it once and last.
+                ["snapshot", ws, prof] => {
+                    let v = |s: &str| version_parse(s).ok_or(Corrupt("bad snapshot"));
+                    w.snap = Some([v(ws)?, v(prof)?]);
+                }
                 [
                     "rec",
                     id,
@@ -2130,6 +2178,83 @@ mod tests {
         let big = format!("@with\n{}", "w".repeat(3000));
         let d = diffs(&[("a", None, &big), ("b", None, &big)]);
         assert!(d.len() <= DIFF_MAX + 64 && d.contains("[diff cut: 4096 of "));
+    }
+
+    /// Contract fixture F02 (#401): an empty file, a window past the end, a window that cuts a
+    /// character, and bytes that are not UTF-8.
+    #[test]
+    fn f02_read_windows() {
+        assert_eq!(window(b"", 0, 4096), Some((0, "")));
+        assert_eq!(window(b"", 9, 4096), Some((0, "")));
+        assert_eq!(window(b"abc", 9, 4096), Some((3, "")));
+        assert_eq!(window(b"abc", 1, usize::MAX), Some((1, "bc")));
+        // "a\u{e9}b": the window of two bytes cuts the two-byte character after `a`.
+        let t = "a\u{e9}b".as_bytes();
+        assert_eq!(window(t, 0, 2), Some((0, "a")));
+        assert_eq!(window(t, 0, 3), Some((0, "a\u{e9}")));
+        // A window that starts inside a character is not text; nor is a byte that never is.
+        assert_eq!(window(t, 2, 2), None);
+        assert_eq!(window(b"ok\xffok", 0, 5), None);
+        assert_eq!(window(b"ok\xffok", 0, 2), Some((0, "ok")));
+        // A four-byte character cut after one, two and three of its bytes.
+        let e = "x\u{1f600}".as_bytes();
+        for n in 1..=4 {
+            assert_eq!(window(e, 0, n), Some((0, "x")), "{n}");
+        }
+        assert_eq!(window(e, 0, 5), Some((0, "x\u{1f600}")));
+    }
+
+    /// Contract fixture F13 for `diagnostics` (#401): the shown records stay within the output
+    /// bound, also when each gains a column, and the count says how many are shown.
+    #[test]
+    fn f13_diagnostics_bound() {
+        // 256 lines of 64 bytes fill the 16 KiB a tool's output keeps; each gains `:0`.
+        let line = format!("a.rs:1: {}\n", "e".repeat(64 - "a.rs:1: \n".len()));
+        let out = line.repeat(HITS_MAX);
+        assert_eq!(out.len(), OUTPUT_MAX);
+        let d = diagnostics(&out);
+        assert_eq!(d.len(), HITS_MAX);
+        let (text, shown) = diag_text(&d);
+        assert!(text.len() <= OUTPUT_MAX && shown < HITS_MAX && text.lines().count() == shown);
+        let (text, shown) = diag_text(&d[..10]);
+        assert_eq!(
+            (shown, text.lines().next()),
+            (10, Some(&*format!("a.rs:1:0: {}", "e".repeat(55))))
+        );
+    }
+
+    /// F21 (#401): the snapshot of the workspace and the profiles is kept, optional, once and
+    /// last.
+    #[test]
+    fn f21_snapshot() {
+        let mut w = task(chain(&[(Tool::List, Status::Success)]), WorkStatus::Waiting);
+        let plain = w.save().unwrap();
+        assert_eq!(Work::load(&plain).unwrap().snap, None);
+        w.snap = Some([1, u64::MAX]);
+        let b = w.save().unwrap();
+        assert!(
+            String::from_utf8_lossy(&b)
+                .ends_with("snapshot 0000000000000001 ffffffffffffffff\nend\n")
+        );
+        assert_eq!(Work::load(&b).unwrap(), w);
+        let s = String::from_utf8(b).unwrap();
+        for bad in [
+            s.replace(
+                "snapshot 0000000000000001",
+                "snapshot 0000000000000001 0000000000000001",
+            ),
+            s.replace("snapshot 0000000000000001", "snapshot 000000000000001"),
+            s.replace("snapshot 0000000000000001", "snapshot 000000000000000G"),
+            s.replace("ffffffffffffffff", "FFFFFFFFFFFFFFFF"),
+            s.replace("end\n", "snapshot 0000000000000001 ffffffffffffffff\nend\n"),
+            s.replacen(
+                "result 1\n",
+                "result 1\nsnapshot 0000000000000001 0000000000000002\n",
+                1,
+            ),
+        ] {
+            assert!(Work::load(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     /// Resume inspection (#299): what the retained record proves, and what to reconcile.

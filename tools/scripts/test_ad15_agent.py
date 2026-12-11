@@ -97,6 +97,39 @@ fn main() -> u32 {
         Some(b"spin") => loop {
             tos::yield_now();
         },
+        Some(b"sleep") => {
+            // Ends n clock seconds after it starts, for a completion timed to meet a cancel.
+            let n = tos::args().nth(2).and_then(|a| a.first()).map_or(0, |d| d.wrapping_sub(b'0') as u64);
+            let end = tos::clock_time().unwrap_or(0) + n;
+            while tos::clock_time().is_some_and(|t| t < end) {
+                tos::yield_now();
+            }
+            tos::stdout(b"slept\n");
+            0
+        }
+        Some(b"tree") => {
+            // A CPU-bound process with a CPU-bound child; both end with the cancel.
+            let ws = tos::cwd().unwrap_or(b"/");
+            let n = ws.len().min(64);
+            let mut r = [0u8; 96];
+            r[..4].copy_from_slice(&2u32.to_le_bytes());
+            r[4..13].copy_from_slice(b"App\0burn\0");
+            r[13..13 + n].copy_from_slice(&ws[..n]);
+            let mut h = [0u64; 4];
+            let st = tos::launch(&r[..14 + n], 0, &mut h);
+            tos::stdout(if st == 0 { b"tree started\n" } else { b"tree failed\n" });
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+        Some(b"burn") => loop {
+            core::hint::spin_loop();
+        },
+        Some(b"fault") => {
+            // SAFETY: none; the page fault before any output is the point (a startup fault).
+            unsafe { core::ptr::read_volatile(8 as *const u64) };
+            0
+        }
         Some(b"flood") => loop {
             tos::stdout(&[b'x'; 4000]);
         },
@@ -217,7 +250,29 @@ SCRIPTS[MULTI] = [
 # F18: Agent.CFG without its build line for one session.
 NOBUILD = 'Build without a service.'
 SCRIPTS[NOBUILD] = ['@tool build App 1\n@end', 'No build service.']
-NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', STALL: 'stall', MULTI: 'multi', **{t: t.replace(' ', '') for t in REPLIES}}
+# #401. F02: an empty file, bytes that are not UTF-8, a window that cuts a character, one past
+# the end. F10: a startup fault, an application not installed, a stale and a malformed image.
+CUT_TXT = 'aéb\n'.encode()
+SCRIPTS['Read the odd files.'] = ['@tool read empty.txt\n@end', '@tool read bin.dat\n@end', '@tool read cut.txt 0 2\n@end',
+                                  '@tool read cut.txt 9\n@end', 'Read done.']
+SCRIPTS['Launch the odd applications.'] = ['@tool launch App fault\n@end', '@tool launch Nope\n@end',
+                                           '@tool launch Stale\n@end', '@tool launch Junk\n@end', 'Launched.']
+# F14: the runtime's stall hook (stall.flag) holds these before they start or while they work.
+SCRIPTS['Stall the hooked tools.'] = [
+    '@tool list\n@end', '@tool read a.txt\n@end', '@tool search alpha\n@end',
+    f'@tool patch a.txt {fnv(b"alpha" + bytes([10]))}\nalpha\n@with\nbeta\n@end',
+    '@tool diagnostics 2\n@end', '@tool inspect\n@end', '@tool list\n@end', 'Hook done.']
+SCRIPTS['Race the cancel.'] = ['@tool run App tree\n@end', '@tool run App sleep 2\n@end', 'Race done.']
+SCRIPTS['Build for a deaf service.'] = ['@tool build App 1\n@end', 'Deaf done.']
+# F16: a reply that arrives a line every 0.25 s, its tool call after the user's cancel at 2 s.
+SCRIPTS['Reply late.'] = [('late', 'Plan: list late.\n' + ''.join(f'tick {i}\n' for i in range(16)) + '@tool list\n@end\n')]
+SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Not reached.']
+# F21: a patch cut after its write; on resume, an inspection and the same patch again.
+ONE = fnv(b'one' + bytes([10]))
+SCRIPTS['Change x.'] = [f'@tool patch x.txt {ONE}\none\n@with\ntwo\n@end', '@tool inspect\n@end',
+                        f'@tool patch x.txt {ONE}\none\n@with\ntwo\n@end', 'Reconciled.']
+NAMES = {**{t: t.split()[0].lower() for t in SCRIPTS}, DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds',
+         NOBUILD: 'nobuild', STALL: 'stall', MULTI: 'multi', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
 def script(req):
@@ -233,9 +288,21 @@ def script(req):
     return replies[step], note
 
 
-def install(base, cfg, key=model_server.KEY, files=()):
-    """The installed disk with the credential `key`, Agent.CFG and the top-level (name, one line
-    of text) `files`; exits on a failed step."""
+def manifest(name, image, crc_of=None):
+    """An installed application's manifest (AD8) for `image`; its CRC that of `crc_of` if given."""
+    return f'name={name}\nabi=1\nversion=1\nsize={len(image)}\ncrc={zlib.crc32(crc_of or image):08x}\n'
+
+
+# F10 (#401): an installed image changed after its manifest, and one that is no image at all.
+# The modern profile's file service cannot write C:/Modern/Apps, so the set-up boot does.
+ODD_APPS = [('Stale', 'stale image\n', manifest('Stale', b'stale image\n', b'fresh image\n')),
+            ('Junk', 'not an image\n', manifest('Junk', b'not an image\n'))]
+
+
+def install(base, cfg, key=model_server.KEY, files=(), apps=()):
+    """The installed disk with the credential `key`, Agent.CFG, the top-level (name, one line
+    of text) `files` and the installed (name, image text, manifest) `apps`; exits on a failed
+    step."""
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
@@ -245,8 +312,12 @@ def install(base, cfg, key=model_server.KEY, files=()):
             f'"cfg=%d\\n",FileWrite("C:/Modern/Files/Agent.CFG","{cfg.replace(chr(10), chr(92) + "n")}",'
             f'{len(cfg)})>0;\n')
     prep += ''.join(f'"{n}=%d\\n",FileWrite("C:/Modern/Files/{n}","{t}\\n",{len(t) + 1})>0;\n' for n, t in files)
+    esc = lambda s: s.replace(chr(10), chr(92) + 'n')  # noqa: E731
+    prep += ''.join(f'DirMk("C:/Modern/Apps");DirMk("C:/Modern/Apps/{n}");\n"{n}=%d\\n",'
+                    f'FileWrite("C:/Modern/Apps/{n}/App.ELF","{esc(i)}",{len(i)})>0&&'
+                    f'FileWrite("C:/Modern/Apps/{n}/App.TXT","{esc(m)}",{len(m)})>0;\n' for n, i, m in apps)
     test = os.path.join(OUT, 'Test.HC')
-    want_prep = ('key=1', 'cfg=1', *(f'{n}=1' for n, _ in files))
+    want_prep = ('key=1', 'cfg=1', *(f'{n}=1' for n, _ in files), *(f'{n}=1' for n, _, _ in apps))
     for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (prep, want_prep)):
         with open(test, 'w', newline='\n') as f:
             f.write(text)
@@ -287,14 +358,14 @@ def build_apps(agent_root='agent_test_root'):
     return sizes
 
 
-def image(phase, sizes, key_hex, slow):
+def image(phase, sizes, key_hex, slow, deaf, silent):
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
     os.makedirs(os.path.join(over, 'Modern'))
     for elf in ('Sup.ELF', 'Agent.ELF', 'RBuild.ELF'):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    lines = [f'/Modern/Sup.ELF {phase} {sizes["Agent.ELF"]} {sizes["RBuild.ELF"]} {key_hex} {slow}',
+    lines = [f'/Modern/Sup.ELF {phase} {sizes["Agent.ELF"]} {sizes["RBuild.ELF"]} {key_hex} {slow} {deaf} {silent}',
              '/Modern/Agent.ELF', '/Modern/RBuild.ELF']
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(''.join(l + '\n' for l in lines))
@@ -482,8 +553,9 @@ def judge_stall(lines, built):
          'agent | cancelled while waiting', 'agent work waiting the model waits for the user', 'sup session Stall exit 0')
     # The test was spinning when the cancel came 2 s after its start: no case, no count.
     need(bad, st[1], 'agent | passed 0 failed [] declared None exit Some(-200)')
-    if sum(l == 'sup config restored' for l in lines) != 2:
-        bad.append('stall: Agent.CFG was not restored after Stall')
+    # Bounds, Stall, and Deaf, Silent, Session and Cut of #401 each restore it.
+    if sum(l == 'sup config restored' for l in lines) != 6:
+        bad.append('stall: Agent.CFG was not restored after each session that changed it')
     # Seconds from launch to the terminal status, against the tool's deadline D and the grace.
     # Cancels sent 2 s (run, test) or 5 s (build) after the tool's line may land a clock tick
     # earlier; a confirmed build cancel ends well before the adapter's 10 s grace.
@@ -516,9 +588,109 @@ def judge_multi(lines):
          'agent | task active (running) revision 2 exchanges 5',
          'agent | succeeded: 1 3 4', 'agent | failed or refused: 2', 'agent | stopped: -',
          'agent | effects unknown: -',
-         'agent | completion: not proven, no successful build after the last change')
+         'agent | completion: not proven, no successful build after the last change',
+         'agent | since the resumed record: no record was resumed in this session')
     need(bad, lines, 'sup multi files Multi/a.txt=ALPHA Multi/b.txt=BETA Multi/c.txt=C Multi/d.txt=D '
                      'Multi/ok.txt=absent Demo/cross.txt=absent')
+    return bad
+
+
+def statuses(part):
+    """(status, exit, secs) of each result block of a session's part."""
+    return [m.groups() for m in (re.match(r'agent \| status (\S+) exit (\S+) secs (\d+) ', l) for l in part) if m]
+
+
+def judge_followups(lines, served, built):
+    """#401: F02 reads, F10 launches, F14 hooked stalls, a race, a descendant and a stalled cleanup,
+    F16 exchange and session bounds and a late reply, F21 a cut patch resumed."""
+    bad = []
+
+    def session(name, want=None, first=1):
+        r = results(lines, name)
+        if not r:
+            bad.append(f'session {name} is missing')
+            return None
+        if want is not None and r[0] != [(str(i), s) for i, s in enumerate(want, first)]:
+            bad.append(f'{name} results {r[0]}, want {want}')
+        return r[1]
+
+    def timed(name, part, want):
+        """Each result's (status, exit, seconds within lo..hi) against `want`."""
+        got = statuses(part)
+        ok = len(got) == len(want) and all(s == ws and e == we and lo <= int(t) <= hi
+                                           for (s, e, t), (ws, we, lo, hi) in zip(got, want))
+        if not ok:
+            bad.append(f'{name} timings {got}, want {want}')
+
+    v = fnv(CUT_TXT)
+    if (p := session('Read', ['success', 'failed', 'success', 'success'])) is not None:
+        need(bad, p, 'agent | size 0 version cbf29ce484222325 offset 0 length 0 eof true',
+             'agent | not UTF-8 text; size 4', f'agent | size 5 version {v} offset 0 length 1 eof false',
+             f'agent | size 5 version {v} offset 5 length 0 eof true', 'agent work waiting')
+    need(bad, lines, 'sup read files Read/keep.txt="UNRELATED-KEEP' + chr(92) + 'n"')
+    if (p := session('Launch', ['failed', 'unavailable', 'refused', 'refused'])) is not None:
+        need(bad, p, 'agent | launch of Nope failed: -9',
+             'agent | launch of Stale failed: -8; the installed image fails its check, nothing ran',
+             'agent | launch of Junk failed: -8; the installed image fails its check, nothing ran')
+        if not any(re.match(r'agent \| exited Some\(-1\d\d\) before it was ready', l) for l in p):
+            bad.append('launch: the startup fault did not end the launch as a fault')
+    # Cancels 2 s after the tool's line, deadlines of 5 s; each within D + 3 s.
+    hook = ['cancelled', 'deadline', 'cancelled', 'cancelled', 'deadline', 'cancelled', 'deadline']
+    if (p := session('Hook', hook)) is not None:
+        c, d = (1, 5), (5, 8)
+        timed('hook', p, [('cancelled', '-', *c), ('deadline', '-200', *d), ('cancelled', '-200', *c),
+                          ('cancelled', '-200', *c), ('deadline', '-', *d), ('cancelled', '-', *c),
+                          ('deadline', '-', *d)])
+        need(bad, p, 'agent | cancelled before it started; nothing ran', 'agent | deadline before it started; nothing ran',
+             'agent work waiting')
+    need(bad, lines, 'sup hook files Hook/a.txt="alpha' + chr(92) + 'n"')
+    if (p := session('Race')) is not None:
+        got = statuses(p)
+        r = results(lines, 'Race')[0]
+        # The cancel and the completion meet in one clock second: either may win, and the cancel
+        # acts once, on the run or on what follows it.
+        if r[:1] != [('1', 'cancelled')] or len(r) != 2 or r[1][1] not in ('success', 'cancelled'):
+            bad.append(f'race results {r}')
+        elif (r[1][1], got[1][1]) not in (('success', '0'), ('cancelled', '-200')):
+            bad.append(f'race: status and exit disagree {got[1]}')
+        elif r[1][1] == 'success' and not any(l in ('agent nothing to cancel', 'agent work cancelled the user cancelled the exchange')
+                                               for l in p):
+            bad.append('race: the cancel after the completion acted nowhere')
+        need(bad, p, 'agent | tree started')
+        if not got or not (got[0][1] == '-200' and 1 <= int(got[0][2]) <= 5):
+            bad.append(f'race: the CPU-bound tree was not cancelled in time: {got[:1]}')
+    if (p := session('Deaf', ['cancelled'])) is not None:
+        # Cancelled at 5 s; the adapter's cancel never returns, so it ends after its 10 s grace.
+        timed('deaf', p, [('cancelled', '-200', 14, 18)])
+    if not any(m == 'deaf' and e.startswith('cancel unanswered ') for m, e in built):
+        bad.append(f'the deaf service saw no cancel: {built}')
+    if (p := session('Silent', [])) is not None:
+        need(bad, p, 'agent work incomplete model error Transport("deadline"); manual use is unaffected')
+    m = next((re.match(r'sup session Silent exit 0 secs (\d+)$', l) for l in lines if l.startswith('sup session Silent exit')), None)
+    if not m or not 10 <= int(m.group(1)) <= 14:
+        bad.append('silent: the exchange did not end at its 10 s bound')
+    if ('silent', 'silent') not in served:
+        bad.append('silent: the model server did not see the connection close')
+    if (p := session('Late', [])) is not None:
+        need(bad, p, 'agent work cancelled the user cancelled the exchange')
+        if any(l.startswith(('agent say ', 'agent tool ')) for l in p):
+            bad.append('late: text or a tool call of the cancelled reply was used')
+    if not any(m == 'agent' and n.startswith(('cancelled reply', 'served late reply')) for m, n in served):
+        bad.append(f'late: the model server did not serve the late reply: {served}')
+    if (p := session('Session', ['success'])) is not None:
+        need(bad, p, 'agent work limited the session deadline passed')
+        if any(l.startswith('agent exchange 2') for l in p):
+            bad.append('session: an exchange started after the session deadline')
+    if (p := session('Cut', [])) is not None:
+        need(bad, p, 'agent tool 1 patch x.txt ', 'sup session Cut exit -200')
+    changed = "the workspace's files and the profiles in Agent.CFG changed"
+    if (p := session('Cut2', ['success', 'conflict'], first=2)) is not None:
+        need(bad, p, 'agent resume Cut: 1 invocations, 1 exchanges, 1 interrupted',
+             f'agent resume {changed} since the record was stored; inspect before trying again',
+             f'agent work incomplete {changed} since the record was stored',
+             'agent | effects unknown: 1', 'agent | reconcile 1 patch x.txt ', f'agent | since the resumed record: {changed}',
+             'agent work waiting')
+    need(bad, lines, f'sup cut files Cut/x.txt="two{chr(92)}n" Cut/keep.txt="UNRELATED-KEEP{chr(92)}n"')
     return bad
 
 
@@ -557,14 +729,15 @@ def main():
     cfg = (f'model 10.0.2.2 {srv.ports["agent"]} tls.test {MODEL}\n'
            f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
            f'{build_server.TARGET}\n')
-    install(base, cfg)
+    install(base, cfg, apps=ODD_APPS)
     sizes = build_apps()
     print('  images:', sizes)
     env = {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}
     net = https.QEMU.format(legacy='on')
     bad = []
     for phase in ('first', 'second'):
-        log = ad14m.boot(env, net + DRIVE, timeout=600, image=image(phase, sizes, svc.key_hex, svc.ports['slow']),
+        log = ad14m.boot(env, net + DRIVE, timeout=900, image=image(phase, sizes, svc.key_hex, svc.ports['slow'],
+                                                                 svc.ports['deaf'], srv.ports['silent']),
                          boot_profile=b'modern', ready=('modern', 1))
         with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
             f.write(log)
@@ -575,6 +748,7 @@ def main():
             if l.startswith(('agent ', 'sup ', 'modern counts')):
                 print(' ', l[:160])
         bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log) + judge_stall(text(log), svc.log) + judge_multi(text(log))
+                                          + judge_followups(text(log), srv.log, svc.log)
                                           if phase == 'first' else judge_second(log))]
     print('  model server:', srv.log)
     print('  build service:', svc.log)

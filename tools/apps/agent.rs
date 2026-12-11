@@ -141,14 +141,8 @@ fn read(proj: &[u8], args: &[&str]) -> ToolResult {
     let num = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
     let (off, len) = (num(1, 0), num(2, 4096).min(agent::OUTPUT_MAX - 1024));
     let data = get(&path(proj, args[0])).map_err(denied)?.ok_or((Status::Failed, String::from("no such file")))?;
-    let start = off.min(data.len());
-    let win = &data[start..(start + len).min(data.len())];
-    let win = match core::str::from_utf8(win) {
-        Ok(t) => t,
-        // A window may cut a character at its end; one invalid inside is not text.
-        Err(e) if e.error_len().is_none() => text(&win[..e.valid_up_to()]),
-        Err(_) => return Err((Status::Failed, format!("not UTF-8 text; size {}", data.len()))),
-    };
+    let (start, win) =
+        agent::window(&data, off, len).ok_or_else(|| (Status::Failed, format!("not UTF-8 text; size {}", data.len())))?;
     let summary = format!(
         "size {} version {} offset {start} length {} eof {}",
         data.len(),
@@ -260,11 +254,37 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
     Ok((summary, agent::diffs(&shown)))
 }
 
+/// The tests' stall hook, compiled into test builds only (`agent_test_root`): a line
+/// `<phase> <call>` of the workspace's `stall.flag` stalls each call that starts with `<call>`
+/// in `phase`: `admit` before it starts (the runtime), `work` while it works (the file tool's
+/// child, or the runtime for diagnostics and inspect), `after` once its work is done (the
+/// child). The runtime's own deadline, cancel and grace then end it, as they would end a tool
+/// that hangs (F14, #401).
+#[cfg(agent_test_root)]
+fn stall_flag(proj: &[u8], phase: &str, call: &str) -> bool {
+    let flag = get(&path(proj, "stall.flag")).ok().flatten().unwrap_or_default();
+    text(&flag).lines().any(|l| l.split_once(' ').is_some_and(|(p, c)| p == phase && call.starts_with(c)))
+}
+
+#[cfg(not(agent_test_root))]
+fn stall_flag(_: &[u8], _: &str, _: &str) -> bool {
+    false
+}
+
+fn spin() -> ! {
+    loop {
+        tos::yield_now();
+    }
+}
+
 fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
     let op = a.next().unwrap_or_default();
     let args: Vec<&str> = a.map(text).collect();
-    let r = match tos::cwd().and_then(|c| c.strip_prefix(b"/")) {
+    let line = [text(op)].iter().chain(&args).copied().collect::<Vec<_>>().join(" ");
+    let proj = tos::cwd().and_then(|c| c.strip_prefix(b"/"));
+    let r = match proj {
         None => Err((Status::Refused, String::from("no workspace"))),
+        Some(proj) if stall_flag(proj, "work", &line) => spin(),
         Some(proj) => match (op, args.len()) {
             (b"list", _) => list(proj),
             (b"read", 1..) => read(proj, &args),
@@ -273,6 +293,9 @@ fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
             _ => Err((Status::Failed, String::from("bad tool request"))),
         },
     };
+    if r.is_ok() && proj.is_some_and(|p| stall_flag(p, "after", &line)) {
+        spin();
+    }
     let (head, body, code) = match r {
         Ok((s, b)) => (format!("ok {s}"), b, 0),
         Err((st, d)) => (format!("{} {d}", st.label()), String::new(), 1),
@@ -420,13 +443,14 @@ fn ip(s: &str) -> Option<[u8; 4]> {
     v.try_into().ok()
 }
 
-/// One exchange: the reply's text, at most `REPLY_MAX` bytes.
+/// One exchange of at most `secs` seconds: the reply's text, at most `REPLY_MAX` bytes.
 fn exchange(
     cfg: &ModelCfg,
     tls_cfg: &Arc<rustls::ClientConfig>,
     key: &Credential,
     work: &Work,
     input: &mut Input,
+    secs: u64,
 ) -> Result<String, model::Error> {
     let conv = work.messages();
     let msgs: Vec<Message> = conv
@@ -435,7 +459,7 @@ fn exchange(
         .collect();
     let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: 4096 };
     let mut bytes = anthropic::request(&req, &cfg.host, key)?;
-    let deadline = now().saturating_add(agent::EXCHANGE_SECS);
+    let deadline = now().saturating_add(secs);
     // klib::net holds one connection; while it is in use or in TIME-WAIT, E_LIMIT: retry.
     let h = loop {
         match tos::tcp_connect(cfg.ip, cfg.port) {
@@ -513,17 +537,35 @@ struct Rt {
     build: Option<Vec<String>>,
     session_end: u64,
     launched: Vec<[u64; 4]>,
+    /// Seconds of one model exchange, `EXCHANGE_SECS` unless `Agent.CFG` shortens it.
+    exchange_secs: u64,
+    /// The digest of `Agent.CFG`'s model and build lines, the profiles a record was made under.
+    profiles: u64,
+    /// What changed since the record this session resumed, for `inspect`.
+    drift: String,
+    /// When the running invocation must end, counted from its dispatch.
+    deadline: u64,
 }
 
-fn config() -> (Result<ModelCfg, String>, Option<Vec<String>>) {
+/// `Agent.CFG`: the model profile, the build profile, the bounds `[exchange, session]` in
+/// seconds and the profiles' digest. A line `limits <exchange> <session>` can only shorten the
+/// bounds (the tests' F16 fixture uses it); a bad one is ignored.
+type Config = (Result<ModelCfg, String>, Option<Vec<String>>, [u64; 2], u64);
+
+fn config() -> Config {
+    let mut limits = [agent::EXCHANGE_SECS, agent::SESSION_SECS];
     let cfg = match get(CONFIG) {
         Ok(Some(c)) => String::from(text(&c)),
-        _ => return (Err(String::from("no Agent.CFG")), None),
+        _ => return (Err(String::from("no Agent.CFG")), None, limits, 0),
     };
     let mut model = Err(String::from("no model line in Agent.CFG"));
     let mut build = None;
+    let mut profiles = String::new();
     for l in cfg.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
+        if matches!(w.first(), Some(&"model" | &"build")) {
+            profiles.push_str(&format!("{}\n", w.join(" ")));
+        }
         match w.as_slice() {
             ["model", a, port, host, name] => {
                 model = match (ip(a), port.parse()) {
@@ -532,10 +574,15 @@ fn config() -> (Result<ModelCfg, String>, Option<Vec<String>>) {
                 }
             }
             ["build", rest @ ..] if rest.len() == 9 => build = Some(rest.iter().map(|s| String::from(*s)).collect()),
+            ["limits", e, s] => {
+                for (v, l) in [e, s].into_iter().zip(&mut limits) {
+                    *l = v.parse::<u64>().ok().filter(|&v| v > 0).map_or(*l, |v| v.min(*l));
+                }
+            }
             _ => {}
         }
     }
-    (model, build)
+    (model, build, limits, agent::version(profiles.as_bytes()))
 }
 
 fn credential(file: &[u8]) -> Result<Credential, String> {
@@ -587,9 +634,15 @@ impl Rt {
         format!("{}.WRK", self.project).into_bytes()
     }
 
+    /// The digest of the workspace's files: each name, size and version, as `list` shows them.
+    fn workspace(&self) -> u64 {
+        list(self.project.as_bytes()).map_or(0, |(_, l)| agent::version(l.as_bytes()))
+    }
+
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
         let name = self.state_name();
+        self.work.snap = Some([self.workspace(), self.profiles]);
         match self.work.save() {
             Some(bytes) => {
                 let r = put(&name, &bytes);
@@ -610,6 +663,24 @@ impl Rt {
         self.work.reason = reason.into();
     }
 
+    /// The first of a `cancel` and the deadline, checked once, or for as long as the test hook
+    /// stalls `line` in `phase`; None when neither came.
+    fn hold(&mut self, phase: &str, line: &str) -> Option<Status> {
+        let stall = stall_flag(self.project.as_bytes(), phase, line);
+        loop {
+            if self.input.cancel() {
+                return Some(Status::Cancelled);
+            }
+            if now() >= self.deadline {
+                return Some(Status::Deadline);
+            }
+            if !stall {
+                return None;
+            }
+            tos::yield_now();
+        }
+    }
+
     /// Runs one tool process to its end, its deadline, a cancel or the output limit.
     /// `until_ready` returns once it wrote its first line and leaves it running.
     fn child(&mut self, args: &[&[u8]], flags: u64, feed: Option<&[u8]>, tool: Tool, until_ready: bool) -> Ran {
@@ -627,7 +698,9 @@ impl Rt {
         let r = tos::launch(&req, flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
         if r != 0 {
             ran.stopped = Some(if r == tos::E_NOENT { Status::Unavailable } else { Status::Refused });
-            ran.out = format!("launch of {} failed: {r}", text(args[0]));
+            // E_INVAL: the installed image is not the one its manifest names, or not an image (F10).
+            let why = if r == tos::E_INVAL { "; the installed image fails its check, nothing ran" } else { "" };
+            ran.out = format!("launch of {} failed: {r}{why}", text(args[0]));
             return ran;
         }
         let soft = tool == Tool::Build;
@@ -637,7 +710,7 @@ impl Rt {
         if !soft {
             tos::close(h[1]);
         }
-        let deadline = now().saturating_add(tool.deadline());
+        let deadline = self.deadline;
         let mut out = agent::OUTPUT_MAX;
         let mut bytes = Vec::new();
         let mut open = [true, true];
@@ -768,10 +841,14 @@ impl Rt {
         let marked = self.save();
         say(&format!("tool {id} {line} location {location} deadline {}s", call.tool.deadline()));
         let t0 = now();
-        let (status, detail, ran) = if marked {
-            self.run(&call)
-        } else {
+        self.deadline = t0.saturating_add(call.tool.deadline());
+        // A `cancel` that came after the exchange, or the deadline, stops it before it starts.
+        let (status, detail, ran) = if !marked {
             (Status::Refused, String::from("the work record could not be stored; nothing ran"), Ran::default())
+        } else if let Some(s) = self.hold("admit", &line) {
+            (s, format!("{} before it started; nothing ran", s.label()), Ran::default())
+        } else {
+            self.run(&call)
         };
         let r = self.work.records.last_mut().unwrap_or_else(|| unreachable!());
         r.status = status;
@@ -861,18 +938,32 @@ impl Rt {
                 };
                 let diags = agent::diagnostics(&r.payload);
                 let mut ran = Ran::default();
-                ran.out = diags.iter().map(|d| format!("{}:{}:{}: {}\n", d.file, d.line, d.column, d.text)).collect();
+                let shown;
+                (ran.out, shown) = agent::diag_text(&diags);
                 let stale = if r.rev != self.work.rev { "; files changed since: locations may be stale" } else { "" };
-                let st = if r.omitted { Status::Incomplete } else { Status::Success };
-                let d = format!("{} records of invocation {id} ({}, {}){stale}", diags.len(), r.call, r.status.label());
-                (st, d, ran)
+                let st = if r.omitted {
+                    Status::Incomplete
+                } else if shown < diags.len() {
+                    Status::Limited
+                } else {
+                    Status::Success
+                };
+                let d = format!(
+                    "{} records of invocation {id} ({}, {}), {shown} shown{stale}",
+                    diags.len(),
+                    r.call,
+                    r.status.label()
+                );
+                self.in_runtime(call, st, d, ran)
             }
             Tool::Inspect => {
-                // Resume inspection reads the record and runs nothing.
+                // Resume inspection reads the record and runs nothing; the workspace and the
+                // profiles were compared with the record when this session resumed it.
                 let mut ran = Ran::default();
-                ran.out = self.work.inspect();
+                ran.out = format!("{}{}\n", self.work.inspect(), self.drift);
                 let n = self.work.records.len() - 1;
-                (Status::Success, format!("{n} earlier invocations retained; nothing was run"), ran)
+                let d = format!("{n} earlier invocations retained; nothing was run");
+                self.in_runtime(call, Status::Success, d, ran)
             }
             Tool::Launch => {
                 let mut ran = self.child(&a, 0, None, Tool::Launch, true);
@@ -895,6 +986,15 @@ impl Rt {
         }
     }
 
+    /// The end of a tool that runs inside the runtime: a `cancel` or the deadline, also while the
+    /// test hook stalls it, wins over its result, which is then dropped.
+    fn in_runtime(&mut self, call: &Call, st: Status, detail: String, ran: Ran) -> (Status, String, Ran) {
+        match self.hold("work", &call.line()) {
+            Some(s) => (s, format!("stopped: {}", s.label()), Ran::default()),
+            None => (st, detail, ran),
+        }
+    }
+
     /// Asks the launcher to install the project's verified build: a system operation that
     /// only the user's side performs (AD16), answered by a line `install <status>`.
     fn install(&mut self) -> (Status, String, Ran) {
@@ -902,7 +1002,7 @@ impl Rt {
         self.input.pump();
         self.input.lines.retain(|l| !l.starts_with("install "));
         say(&format!("install? {}", self.project));
-        let deadline = now().saturating_add(Tool::Install.deadline());
+        let deadline = self.deadline;
         loop {
             if let Some(l) = self.input.take(|l| l.starts_with("install ")) {
                 return match &l[8..] {
@@ -951,7 +1051,8 @@ impl Rt {
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
             ));
-            let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input).map_err(|e| key.redact(&format!("{e:?}")));
+            let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs)
+                .map_err(|e| key.redact(&format!("{e:?}")));
             let text = match reply {
                 Ok(t) => t,
                 Err(e) if e == "Cancelled" => {
@@ -1021,7 +1122,7 @@ fn runtime(project: &[u8]) -> u32 {
         say("no valid clock: deadlines cannot be enforced; nothing was started");
         return 4;
     }
-    let (cfg, build) = config();
+    let (cfg, build, [exchange_secs, session_secs], profiles) = config();
     // A model line naming the bridge's host uses AD14's Claude Code bridge: its token and root.
     let model = cfg.and_then(|c| {
         let via_bridge = c.host == bridge::NAME;
@@ -1035,8 +1136,12 @@ fn runtime(project: &[u8]) -> u32 {
         input,
         model,
         build,
-        session_end: now().saturating_add(agent::SESSION_SECS),
+        session_end: now().saturating_add(session_secs),
         launched: Vec::new(),
+        exchange_secs,
+        profiles,
+        drift: String::from("since the resumed record: no record was resumed in this session"),
+        deadline: 0,
     };
     match get(&rt.state_name()) {
         Ok(None) => say(&format!("work new {project}")),
@@ -1052,6 +1157,25 @@ fn runtime(project: &[u8]) -> u32 {
                 for r in &rt.work.records {
                     say(&format!("resume {} {} {}: {}", r.id, r.call, r.status.label(), r.detail));
                 }
+                // F21: the workspace or the profiles changed since the record was stored (by
+                // an interrupted tool, another process or the user): the record proves nothing
+                // about them until they are inspected, and nothing is run again.
+                let changed = rt.work.snap.map(|[ws, prof]| {
+                    [(ws != rt.workspace(), "the workspace's files"), (prof != profiles, "the profiles in Agent.CFG")]
+                        .into_iter()
+                        .filter_map(|(c, what)| c.then_some(what))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                });
+                rt.drift = match changed.as_deref() {
+                    None => String::from("since the resumed record: not known, it holds no snapshot"),
+                    Some("") => String::from("since the resumed record: the workspace's files and the profiles are unchanged"),
+                    Some(c) => {
+                        say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
+                        rt.set(WorkStatus::Incomplete, &format!("{c} changed since the record was stored"));
+                        format!("since the resumed record: {c} changed")
+                    }
+                };
                 rt.save();
             }
             Ok(_) => {

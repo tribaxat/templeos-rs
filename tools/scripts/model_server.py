@@ -19,7 +19,8 @@ message); a request that fails a check gets 400 invalid_request_error naming the
   silent    reads the request, then sends nothing until the client goes away ("silent") or
             TIMEOUT passes ("timeout")
   agent     (only with a script, AD15's test) 200 with the text the script returns for the request,
-            or 200, part of a reply and a TCP close when it returns None
+            or 200, part of a reply and a TCP close when it returns None, or for ('late', text)
+            the text one line every 0.25 s, logging "cancelled" when the client goes away
 The guest reaches 127.0.0.1 as 10.0.2.2 through QEMU's user network. The server never logs the
 x-api-key it receives, only whether it matched. --selftest checks every mode with a small client.
 """
@@ -177,6 +178,18 @@ class Server:
             if text is None:
                 send(STREAM_HEAD + chunk(b''.join(START + text_events('cut short '))))
                 return f'dropped {note}'
+            if isinstance(text, tuple):  # ('late', text): one line every 0.25 s, for a cancel
+                send(STREAM_HEAD + chunk(b''.join(START)))
+                lines = text[1].splitlines(keepends=True)
+                try:
+                    for i, line in enumerate(lines):
+                        time.sleep(0.25)
+                        send(chunk(text_events(line, 1)[0], 4096))
+                except OSError:
+                    return f'cancelled {note} at line {i} of {len(lines)}'
+                send(chunk(b''.join(END), 4096) + b'0\r\n\r\n')
+                close_notify()
+                return f'served late {note}'
             send(STREAM_HEAD + chunk(b''.join(START + text_events(text, 4) + END), 512) + b'0\r\n\r\n')
             close_notify()
             return f'served {note}'
