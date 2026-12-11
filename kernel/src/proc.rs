@@ -863,6 +863,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         SHELL_NOTICE => window::shell_notice(a[0], a[1]),
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
+        FILES_WRITE => workspace::files_write(a[0], a[1]),
         TCP_CONNECT => tcp_connect(a[0], a[1], a[2]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),

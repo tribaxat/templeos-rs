@@ -182,6 +182,25 @@ fn bounds(key: &[u8]) {
     debug(format!("sup config {}", if restored { "restored" } else { "not restored" }).as_bytes());
 }
 
+/// Contract fixture F04 (#299): patches of several files, all or none; afterwards each file's
+/// content, and the files a refused cross-workspace `files_write` would have made.
+fn multi(key: &[u8]) {
+    let ok = project_create(b"Multi") == 0 && put(b"Multi/a.txt", b"alpha\n") && put(b"Multi/b.txt", b"beta\n");
+    debug(format!("sup multi {}", if ok { "ready" } else { "failed" }).as_bytes());
+    if !ok {
+        return;
+    }
+    session("Multi", b"Multi", key, &[("work waiting no task yet", Act::Send("Patch several files.")), ("work ", Act::Send("quit"))]);
+    let mut seen = alloc::string::String::from("sup multi files");
+    for f in ["Multi/a.txt", "Multi/b.txt", "Multi/c.txt", "Multi/d.txt", "Multi/ok.txt", "Demo/cross.txt"] {
+        let got = read_file(f.as_bytes(), 64).map_or(alloc::string::String::from("absent"), |d| {
+            alloc::string::String::from(core::str::from_utf8(&d).unwrap_or("?").trim_end())
+        });
+        seen.push_str(&format!(" {f}={got}"));
+    }
+    debug(seen.as_bytes());
+}
+
 /// Contract fixtures F14 and F15 (#299): a stall of every tool that runs a process the fixture
 /// can stall, each stopped by the user or its deadline; a duplicate cancel; an install answer
 /// after its cancel. The build uses the service's `slow` port, whose job runs until cancelled.
@@ -212,9 +231,10 @@ fn stall(key: &[u8], slow: &[u8]) {
             key,
             &[
                 ("work waiting no task yet", Act::Send("Stall every tool.")),
-                ("tool 1 run App spin", Act::Send("cancel\ncancel")),
+                // Two seconds in, so each child is running (and the test spinning) when it stops.
+                ("tool 1 run App spin", Act::Later(2, "cancel\ncancel")),
                 ("work cancelled", Act::Send("continue")),
-                ("tool 2 test App", Act::Send("cancel")),
+                ("tool 2 test App", Act::Later(2, "cancel")),
                 ("work cancelled", Act::Send("continue")),
                 ("tool 4 build App 1", Act::Later(5, "cancel")),
                 ("work cancelled", Act::Send("continue")),
@@ -297,6 +317,7 @@ fn main() -> u32 {
         );
         bounds(key);
         stall(key, slow);
+        multi(key);
     } else {
         session("demo2", b"Demo", key, &[("work done", Act::Send("quit"))]);
         session("lab2", b"Lab", key, &[("work incomplete", Act::Send("quit"))]);

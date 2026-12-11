@@ -60,6 +60,9 @@ pub const BOOT_SLOT: u64 = 38;
 /// Memory by grant (X2, #321, docs/AD6-Process-Contract.md), appended to version 1:
 /// `process_spawn` with the child's memory bound in MiB, the supervisor only.
 pub const PROCESS_SPAWN_GRANT: u64 = 39;
+/// Several files written in one transaction (I93, docs/AD7-Services.md), appended to
+/// version 1: `files_write(request, len)` with `app::files_request`'s request.
+pub const FILES_WRITE: u64 = 40;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
@@ -301,7 +304,7 @@ mod tests {
             ),
             (32, 33, 34, 35, 36, 39)
         );
-        assert_eq!((UPDATE_STAGE, BOOT_SLOT), (37, 38));
+        assert_eq!((UPDATE_STAGE, BOOT_SLOT, FILES_WRITE), (37, 38, 40));
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY, LAUNCH_NET), (4, 8, 16));
     }
 

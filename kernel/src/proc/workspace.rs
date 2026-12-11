@@ -675,3 +675,56 @@ pub(super) fn file_rename(from: u64, flen: u64, to: u64, tlen: u64) -> Result<i6
         Ok(Ok(0))
     })?
 }
+
+/// `files_write(request, len)` (I93): writes the files of an `app::files_request`, at most
+/// `app::FILES_MAX` of `app::FILES_BYTES` together, in one transaction, so after a crash all
+/// or none of them have their new contents. Every file is checked as `file_open` and
+/// `handle_close` check a write (confinement, a project that exists, no directory replaced,
+/// room on drive C with a confined process's reserve) before anything is written. The number
+/// of files written; `E_INVAL` or `E_LIMIT` for a request `app::files` refuses.
+pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
+    if len > app::FILES_REQUEST_MAX as u64 {
+        return Err(E_LIMIT);
+    }
+    // A length the process chose: a heap that cannot hold it is `E_LIMIT`, never a panic.
+    let mut req = Vec::new();
+    req.try_reserve_exact(len as usize).map_err(|_| E_LIMIT)?;
+    req.resize(len as usize, 0);
+    copy_in(ptr, &mut req)?;
+    let files = app::files(&req)?;
+    let mut paths = Vec::new();
+    for (p, _) in &files {
+        allowed(p, true)?;
+        paths.push([FILES_DIR, p].concat());
+    }
+    let confined = cur(state()).confine.is_some();
+    // SAFETY: `disk`'s context.
+    disk(|cx| unsafe {
+        let mut need = 0;
+        let mut dirs: Vec<&[u8]> = Vec::new();
+        for (path, (_, data)) in paths.iter().zip(&files) {
+            if let Err(e) = writable_in(cx, path)? {
+                return Ok(Err(e));
+            }
+            need += blocks(data.len());
+            let dir = &path[..path.iter().rposition(|&c| c == b'/').unwrap_or(0)];
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        if confined {
+            // As `handle_close`: the reserve stays free, also after each directory grows.
+            need += RESERVE;
+            for d in &dirs {
+                need += dir_blocks(cx, d)? + 1;
+            }
+        }
+        room(cx, need)?;
+        for (path, (_, data)) in paths.iter().zip(&files) {
+            if dsk::file_write(cx, path, data, 0, 0)? == 0 {
+                return Err(dsk::Throw::File); // abandons the files written before it
+            }
+        }
+        Ok(Ok(files.len() as i64))
+    })?
+}

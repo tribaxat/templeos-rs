@@ -358,6 +358,23 @@ pub fn rename(from: &[u8], to: &[u8]) -> i64 {
     )
 }
 
+/// Files one [`files_write`] writes at most, and the bytes of their contents together.
+pub const FILES_MAX: usize = 8;
+pub const FILES_BYTES: usize = 1 << 20;
+
+/// Writes `files`, each a file service path and its new content, in one transaction (call 40,
+/// I93): after a crash all or none of them have the new contents. The number written.
+pub fn files_write(files: &[(&[u8], &[u8])]) -> i64 {
+    let mut r = Vec::new();
+    for (p, d) in files {
+        r.extend_from_slice(&(p.len() as u16).to_le_bytes());
+        r.extend_from_slice(&(d.len() as u32).to_le_bytes());
+        r.extend_from_slice(p);
+        r.extend_from_slice(d);
+    }
+    sc(40, r.as_ptr() as u64, r.len() as u64, 0, 0)
+}
+
 /// Supervisor only: removes the installed application `name`.
 pub fn app_remove(name: &[u8]) -> i64 {
     sc(21, name.as_ptr() as u64, name.len() as u64, 0, 0)
