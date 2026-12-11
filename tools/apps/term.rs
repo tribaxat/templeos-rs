@@ -14,7 +14,8 @@
 //!
 //! The terminal never blocks: it polls its window and, with `wait_poll`, the shell's streams,
 //! and sends to the shell only when its channel has room. After a resize the scrollback and the
-//! field follow the window's height; a refused draw logs `draw failed <result>`. With the argument `log` it writes
+//! field follow the window's size and the scrollback's lines wrap again at its new width (GUI5);
+//! a refused draw logs `draw failed <result>`. With the argument `log` it writes
 //! each finished line of output and its own events to the kernel's log as `term ...`.
 #![no_std]
 #![no_main]
@@ -114,7 +115,7 @@ struct App {
     /// Lines before this one are in the log.
     logged: u64,
     dirty: bool,
-    /// The window's content size: the height follows it, the width is drawn up to `W`.
+    /// The window's content size, which the scrollback and the field follow.
     size: (usize, usize),
     /// Which stream is read first next, so a flood on one cannot starve the other.
     errs_first: bool,
@@ -122,8 +123,8 @@ struct App {
 }
 
 /// The field along the bottom of a content `h` pixels high.
-fn field_rect(h: usize) -> Rect {
-    Rect::new(4, h as i64 - 28, W as i64 - 8, 24)
+fn field_rect((w, h): (usize, usize)) -> Rect {
+    Rect::new(4, h as i64 - 28, w as i64 - 8, 24)
 }
 
 impl App {
@@ -155,7 +156,7 @@ impl App {
     fn submit(&mut self) {
         let line = self.field.text().to_vec();
         let Some(sh) = &mut self.shell else {
-            self.field = TextField::new(field_rect(self.size.1), 240);
+            self.field = TextField::new(field_rect(self.size), 240);
             return self.start_shell();
         };
         if sh.out.len() >= OUT_MAX {
@@ -169,7 +170,7 @@ impl App {
         self.term.push(&line_nl, false);
         // A selection left over from before would turn the next Ctrl+C into a copy.
         self.term.clear_selection();
-        self.field = TextField::new(field_rect(self.size.1), 240);
+        self.field = TextField::new(field_rect(self.size), 240);
     }
 
     /// Ctrl+C without a selection.
@@ -190,7 +191,7 @@ impl App {
             sh.out.push_front(vec![CANCEL]);
         }
         sh.cancelled = sh.running;
-        self.field = TextField::new(field_rect(self.size.1), 240);
+        self.field = TextField::new(field_rect(self.size), 240);
         self.term.push(b"^C\n", false);
         self.note(b"cancel");
     }
@@ -246,7 +247,7 @@ impl App {
                     self.history.forward()
                 };
                 if let Some(l) = l.map(<[u8]>::to_vec) {
-                    self.field = TextField::new(field_rect(self.size.1), 240);
+                    self.field = TextField::new(field_rect(self.size), 240);
                     self.field.insert(&l);
                 }
             }
@@ -347,16 +348,21 @@ impl App {
         self.logged = done;
     }
 
-    /// A resize (Alt+Shift+arrow): the scrollback and the field follow the height; the width
-    /// stays the columns the scrollback wraps at, cut on the right when the window is narrower.
+    /// A resize (a border, Alt+Shift+arrow, maximise or restore): the scrollback and the field
+    /// follow the size, and the scrollback's lines wrap again at the new width. Its finished
+    /// lines are all in the log already, so the renumbered ones are not logged again.
     fn resize(&mut self, w: usize, h: usize) {
         self.size = (w, h);
-        self.term.set_height(h as i64 - 36);
-        self.field.r = field_rect(h);
+        self.term.set_size(w as i64 - 8, h as i64 - 36);
+        self.field.r = field_rect(self.size);
+        self.logged = self.term.done();
+        let lines = self.term.done() - self.term.first();
+        let (cols, rows) = (self.term.cols(), self.term.rows());
+        self.note(format!("size {cols}x{rows} lines {lines}").as_bytes());
     }
 
     fn draw(&mut self) {
-        let (w, h) = (self.size.0.min(W), self.size.1);
+        let (w, h) = self.size;
         let mut px = vec![ui::BG; w * h];
         let Some(c) = Canvas::new(&mut px, w) else {
             return;
@@ -378,7 +384,7 @@ fn main() -> u32 {
     let mut app = App {
         h,
         term: Term::new(4, 4, W as i64 - 8, H as i64 - 36),
-        field: TextField::new(field_rect(H), 240),
+        field: TextField::new(field_rect((W, H)), 240),
         history: History::default(),
         shell: None,
         active: true,

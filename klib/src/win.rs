@@ -2475,7 +2475,10 @@ mod tests {
             let k = scale as i64;
             // The square's top left corner, a quarter of the button in.
             let mark = |s: &Surface, x: i64, y: i64| {
-                s.get((x * k + side * k / 4) as usize, (y * k + side * k / 4) as usize)
+                s.get(
+                    (x * k + side * k / 4) as usize,
+                    (y * k + side * k / 4) as usize,
+                )
             };
             assert_eq!(mark(&s, x, y), ui::FG);
             d.key(K_UP, SUPER);
