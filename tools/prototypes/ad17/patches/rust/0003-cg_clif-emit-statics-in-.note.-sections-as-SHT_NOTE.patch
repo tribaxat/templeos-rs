@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: probe <probe@localhost>
+Date: Fri, 11 Dec 2026 01:01:49 +0100
+Subject: [PATCH 3/3] cg_clif: emit statics in .note.* sections as SHT_NOTE
+
+LLVM gives a section named .note.* the type SHT_NOTE; cg_clif left it
+SHT_PROGBITS, so the linker made no PT_NOTE segment for it and a loader
+that requires an ELF note (the TempleOS ABI note) refused the image.
+---
+ .../rustc_codegen_cranelift/src/driver/aot.rs  | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/compiler/rustc_codegen_cranelift/src/driver/aot.rs b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
+index 46de570ca..3a42952d5 100644
+--- a/compiler/rustc_codegen_cranelift/src/driver/aot.rs
++++ b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
+@@ -239,6 +239,24 @@ fn emit_module(
+         product.object.set_section_data(comment_section, producer, 1);
+     }
+ 
++    if product.object.format() == cranelift_object::object::BinaryFormat::Elf {
++        // A static placed in a `.note.*` section is a note, as LLVM emits it, so that the
++        // linker gives it a PT_NOTE segment (the TempleOS ABI note, for one).
++        use cranelift_object::object::write::SymbolSection;
++        use cranelift_object::object::{SectionFlags, elf};
++        for (_, data) in product.data_objects.iter() {
++            let Some((symbol, _)) = *data else { continue };
++            let SymbolSection::Section(section) = product.object.symbol(symbol).section else {
++                continue;
++            };
++            if product.object.section(section).name().is_some_and(|n| n.starts_with(".note.")) {
++                if let SectionFlags::Elf { sh_type, .. } = product.object.section_flags_mut(section) {
++                    *sh_type = elf::SHT_NOTE;
++                }
++            }
++        }
++    }
++
+     let tmp_file = output_filenames.temp_path_for_cgu(OutputType::Object, &name);
+     let file = match File::create(&tmp_file) {
+         Ok(file) => file,
