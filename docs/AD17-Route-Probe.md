@@ -153,7 +153,7 @@ These are times for code translated ahead of time to native x86-64 by Cranelift.
 | `Hello.ELF` | 46,424 (SHA-256 `443c7412fef217a729c3c76a107946d30705ea0be4a4a734d8c764dde135594f`) |
 | `Files.ELF` | 287,384 (SHA-256 `d4349a49a5b80938ee91f104f566366e6dae4bae89673f57d4211e6c5d2d2f82`) |
 
-So an SDK volume (T5) for this route holds about 244 MB: the compiler, the linker and the sysroot. The `.rmeta` files can be dropped from it, since the `.rlib` files carry the same metadata; that would be measured in T5. X1 (#301, pull request 317) raises the file bound to 4 MiB, far below the 147 MB `rustc.wasm` and the 244 MB volume, so the SDK files need reads by offset of files that size, or a volume read outside the file service.
+So an SDK volume (T5) for this route holds about 244 MB: the compiler, the linker and the sysroot. The `.rmeta` files cannot be dropped: T5 found that these `.rlib` files hold only a metadata stub ([AD17-SDK.md](AD17-SDK.md)). X1 (#301, pull request 317) raises the file bound to 4 MiB, far below the 147 MB `rustc.wasm` and the 244 MB volume, so the SDK files need reads by offset of files that size, or a volume read outside the file service.
 
 Licences of what the two modules contain, for T5:
 
