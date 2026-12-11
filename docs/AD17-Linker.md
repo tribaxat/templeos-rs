@@ -50,7 +50,7 @@ Read with `relocs.sh` from the archives of `files.rs` and `shell.rs` (401 and 40
 |---|---|---|
 | Relocation types | `R_X86_64_GOTPCREL` 5,323, `R_X86_64_PC32` 4,103, `R_X86_64_PLT32` 2,948, `R_X86_64_64` 890 (`shell.rs`; Cranelift objects 1,604 / 1,314 / 1,888 / 393 of them) | Four types. `PLT32` resolves like `PC32` (no shared objects). `GOTPCREL` needs a GOT slot per symbol (Wild made 25 for `files.rs`) or a rewrite of `mov` to `lea`. `R_X86_64_64` becomes an `R_X86_64_RELATIVE` entry and must lie in a writable segment |
 | Section groups (COMDAT) | none | none |
-| Sections | `.text.*`, `.rodata.*` (831 mergeable string or constant sections), `.data.*`, `.data.rel.ro.*`, `.eh_frame`, `.note.templeos.abi`, `.comment`, `.llvmbc`, `.llvmcmd`; no `.bss` before patch 0004 (see below), no TLS, no `.init_array` | Garbage collection by reachability from `_start` and the retained note; mergeable sections can be concatenated without merging; `.llvmbc`, `.llvmcmd`, `.comment` dropped. `.eh_frame` can be dropped (`panic=abort`, nothing unwinds) |
+| Sections | `.text.*`, `.rodata.*` (831 mergeable string or constant sections), `.data.*`, `.data.rel.ro.*`, `.eh_frame`, `.note.templeos.abi`, `.comment`, `.llvmbc`, `.llvmcmd`; in these Cranelift-compiled archives no `.bss` before patch 0004 (see below), no TLS, no `.init_array` | Garbage collection by reachability from `_start` and the retained note; mergeable sections can be concatenated without merging; `.llvmbc`, `.llvmcmd`, `.comment` dropped. `.eh_frame` can be dropped (`panic=abort`, nothing unwinds) |
 | Symbols | global and weak definitions (288 weak functions), undefined globals | One global table, weak loses to global, lazy loading of members through the archive's symbol index |
 | Output | 4 `PT_LOAD` (R, RX, RW relro, RW), `PT_DYNAMIC` with only `DT_RELA`, `DT_RELASZ`, `DT_RELAENT`, `PT_NOTE`, `PT_GNU_STACK`; 222 (`files.rs`) and 475 (`shell.rs`) `R_X86_64_RELATIVE` entries | Exactly `klib::elf::check_app`'s rules; no section headers are needed by the loader |
 
@@ -68,7 +68,7 @@ Read with `relocs.sh` from the archives of `files.rs` and `shell.rs` (401 and 40
 | Arguments, errors, `main` | 50 |
 | Total | about 700, plus about 300 of host tests (each relocation type, GC, an image through `check_app`) |
 
-It would be a `no_std` + `alloc` module, testable on the host like the rest of `klib`, and could run as a native guest application with no wasm runtime. Its memory is the archive (7.1 MB for `shell.rs`) plus the output and tables, near the 16 MiB process bound, so it would read archive members by offset rather than whole. Its input is closed only while the compiler and the sysroot are pinned: a new compiler can emit a relocation or section the linker refuses (with a named error), and each such change is work. A relaxation of `GOTPCRELX` (which LLVM emits by default but this sysroot does not) and debug information would be the first additions.
+It would be a `no_std` + `alloc` module, testable on the host like the rest of `klib`, and could run as a native guest application with no wasm runtime. Its memory is the archive (7.1 MB for `shell.rs`) plus the output and tables, near the 16 MiB process bound, so it would read archive members by offset rather than whole. Its input is closed only while the compiler and the sysroot are pinned: a new compiler can emit a relocation or section the linker refuses (with a named error), and each such change is work. A relaxation of `GOTPCRELX` (which LLVM emits by default but this sysroot does not) would be a first addition. An archive the host `rustc` builds, such as `--native`'s `Agent.ELF.a` (572 members), also carries `R_X86_64_32` (42,335, all in `.debug_info`, `.debug_frame` and `.debug_aranges` relocation sections) and 34 `.bss` (`NOBITS`) sections, so a linker that also takes such archives must skip debug sections and lay out `NOBITS` sections; the estimate covers both.
 
 ## Tests
 
@@ -83,11 +83,12 @@ Every QEMU test that builds an application of `tools/apps` ran with every guest 
 | `test_ad12_terminal.py` | `shell.rs`, `term.rs`, `text.rs` | `rustc.wasm` | ok |
 | `test_ad14_build.py` | `rbuild.rs` | host `rustc`, `--native` | ok |
 | `test_ad15_agent.py` | `agent.rs`, `rbuild.rs` | host `rustc`, `--native` | ok; `Agent.ELF` 994,624 bytes and `RBuild.ELF` 942,064, under the test's 1 MiB bound |
+| `test_ad15_ui.py` | `agentpanel.rs`, `agent.rs`, `rbuild.rs` | host `rustc`, `--native` | ok; `Panel.ELF` 62,368 bytes |
 | `test_ad7_loader.py` (T1's, no application) | none | `rustc.wasm` | ok |
 
-So all seven applications are covered. `--native` builds the crate with the test's own `rustc` (stable, LLVM) as a staticlib on Windows and links it with `wild.wasm`; it is used for `agent.rs` and `rbuild.rs`, which need the `tls` crate.
+So all eight applications are covered. `--native` builds the crate with the test's own `rustc` (stable, LLVM) as a staticlib on Windows and links it with `wild.wasm`; it is used for the tests that build `agent.rs` and `rbuild.rs`, which need the `tls` crate. `agentpanel.rs` needs no `tls` but is built only by `test_ad15_ui.py`, so it was linked from the host `rustc`'s archive as well, not compiled by `rustc.wasm`.
 
-Under `TOS_QEMU_ARGS="-accel whpx"` without `-cpu host`, `test_ad7_loader.py` fails with its host-built images as well: the kernel panics with "memory allocation of 20 bytes failed" right after `modern CPU: SMEP 0 SMAP 0 NX 1 syscall 1`. `test_ad10_files.py`, `test_ad12_editor.py` and `test_ad12_terminal.py` ran under that setting and passed.
+Under `TOS_QEMU_ARGS="-accel whpx"` without `-cpu host`, `test_ad7_loader.py` fails (#332) with its host-built images as well: the kernel panics with "memory allocation of 20 bytes failed" right after `modern CPU: SMEP 0 SMAP 0 NX 1 syscall 1`. `test_ad10_files.py`, `test_ad12_editor.py` and `test_ad12_terminal.py` ran under that setting and passed.
 
 The fixture `tools/fixtures/ad9/big.rs` must pass the loader and then be refused at launch because its stack takes it over a process's 16 MiB. Its zeroed array left 32 KiB of the loader's 16 MiB bound for the rest of the image, which fits LLVM's output but not Cranelift's: with patch 0004 the `.bss` began at 0x9c28 and the image's memory ended 7,216 bytes past 16 MiB, so the install refused it as invalid (`E_INVAL`). The array now leaves 48 KiB; the 64 KiB stack still takes it over, and `test_ad9_shell.py` passes both with the host toolchain and with `rustc.wasm` and Wild.
 

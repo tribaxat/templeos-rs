@@ -45,7 +45,7 @@ wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/link
 # with every guest image it builds made by rustc.wasm and wild.wasm (compile.sh in WSL); --native builds with the
 # test's own rustc as a staticlib and links with wild.wasm (for tests that need the tls crate). WILD=/work/probe/
 # wild-min.cwasm selects the minimal Wild. Needs TOS_TREE or extracted/TempleOS; leave TOS_QEMU_ARGS unset or keep
-# "-cpu host" in it (test_ad7_loader.py panics at boot under plain "-accel whpx").
+# "-cpu host" in it (test_ad7_loader.py panics at boot under plain "-accel whpx", #332).
 py -I tools/prototypes/ad17/probe.py check
 py -I tools/prototypes/ad17/probe.py ad7_loader
 py -I tools/prototypes/ad17/probe.py --native ad15_agent

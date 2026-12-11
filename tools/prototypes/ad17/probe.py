@@ -59,7 +59,8 @@ def run_test(name, native):
             return real(cmd, *a, **kw)
         out = cmd[cmd.index('-o') + 1]
         args = cmd[1:-1]
-        how = 'rustc (staticlib) and wild.wasm' if native else 'rustc.wasm and wild.wasm'
+        wild = os.environ.get('WILD', '/work/probe/wild.cwasm')  # compile.sh's default
+        how = f"{'rustc (staticlib)' if native else 'rustc.wasm'} and {wild}"
         print(f'ad17: {os.path.basename(out)} from {os.path.relpath(src, ROOT)} by {how}', flush=True)
         if native:  # the test's rustc without its -o and link arguments, as a staticlib
             keep, i = [], 0

@@ -4,19 +4,19 @@
 # the symbol bindings and the dynamic relocations of the image Wild made from it.
 # Usage: relocs.sh ARCHIVE.a [IMAGE.ELF]   (inside templeos-build; needs binutils)
 set -eu
-a=$1
+a=$(realpath "$1")
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 (cd "$d" && ar x "$a")
 echo "== $a: $(ar t "$a" | wc -l) members, $(ls "$d" | wc -l) distinct names"
 echo "-- relocation types (count)"
-readelf -rW "$d"/*.o 2>/dev/null | awk '$3 ~ /^R_X86_64_/ {print $3}' | sort | uniq -c | sort -rn
+readelf -rW "$d"/*.o | awk '$3 ~ /^R_X86_64_/ {print $3}' | sort | uniq -c | sort -rn
 echo "-- section types and name prefixes (count)"
-readelf -SW "$d"/*.o 2>/dev/null | awk '/^ *\[ *[1-9][0-9]*\]/ {sub(/^ *\[ *[0-9]+\] */, "");
+readelf -SW "$d"/*.o | awk '/^ *\[ *[1-9][0-9]*\]/ {sub(/^ *\[ *[0-9]+\] */, "");
   split($1, p, "."); print $2, "." p[2]}' | sort | uniq -c | sort -rn | head -40
-echo "-- section groups (COMDAT): $(readelf -gW "$d"/*.o 2>/dev/null | grep -c '^COMDAT group')"
+echo "-- section groups (COMDAT): $(readelf -gW "$d"/*.o | grep -c '^COMDAT group')"
 echo "-- symbol binding and type (count)"
-readelf -sW "$d"/*.o 2>/dev/null | awk '$1 ~ /^[0-9]+:$/ {print $5, $4, ($7 == "UND" ? "UND" : "def")}' |
+readelf -sW "$d"/*.o | awk '$1 ~ /^[0-9]+:$/ {print $5, $4, ($7 == "UND" ? "UND" : "def")}' |
   sort | uniq -c | sort -rn
 if [ $# -gt 1 ]; then
   echo "== $2"
