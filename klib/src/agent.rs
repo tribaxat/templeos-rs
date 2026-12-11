@@ -377,6 +377,60 @@ pub fn snapshot(files: impl IntoIterator<Item = (String, Option<Vec<u8>>)>) -> O
     Some(version(lines.as_bytes()))
 }
 
+/// The workspace's snapshot from its listing and a reader of its files; None when the list
+/// failed, so a save stores the workspace as not known (#415).
+pub fn workspace_snap<E>(
+    names: Result<Vec<String>, E>,
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<u64> {
+    snapshot(names.ok()?.into_iter().map(|n| {
+        let d = read(&n);
+        (n, d)
+    }))
+}
+
+/// A resume's comparison of the record's snapshot with the workspace (read only when the
+/// record holds its digest) and the profiles now (F21): what changed, joined, when something
+/// did, and the line `inspect` shows. A workspace stored as not known still has its profiles
+/// compared (#415); a current workspace that is not known differs from a stored one.
+pub fn drift(
+    snap: Option<(Option<u64>, u64)>,
+    ws: impl FnOnce() -> Option<u64>,
+    prof: u64,
+) -> (Option<String>, String) {
+    let Some((old_ws, old_prof)) = snap else {
+        return (
+            None,
+            String::from("since the resumed record: not known, it holds no snapshot"),
+        );
+    };
+    let ws_changed = old_ws.is_some() && old_ws != ws();
+    let c = [
+        (ws_changed, "the workspace's files"),
+        (old_prof != prof, "the profiles in Agent.CFG"),
+    ]
+    .into_iter()
+    .filter_map(|(c, what)| c.then_some(what))
+    .collect::<Vec<_>>()
+    .join(" and ");
+    let unknown = if old_ws.is_none() {
+        "; the workspace's files are not known, it holds no workspace snapshot"
+    } else {
+        ""
+    };
+    if !c.is_empty() {
+        let line = format!("since the resumed record: {c} changed{unknown}");
+        return (Some(c), line);
+    }
+    let line = match old_ws {
+        Some(_) => String::from(
+            "since the resumed record: the workspace's files and the profiles are unchanged",
+        ),
+        None => format!("since the resumed record: the profiles are unchanged{unknown}"),
+    };
+    (None, line)
+}
+
 /// The bounds `[exchange, session]` after a `limits` line's two values: each can only
 /// shorten its bound, and a line with a value that is not a positive number changes neither.
 pub fn limits(values: [&str; 2], cur: [u64; 2]) -> [u64; 2] {
@@ -828,8 +882,9 @@ pub struct Work {
     pub msgs: Vec<Msg>,
     pub records: Vec<Record>,
     /// The digests of the workspace's files and of the profiles (`Agent.CFG`'s model and build
-    /// lines) when the record was stored, so a resume can tell that either changed (F21).
-    pub snap: Option<[u64; 2]>,
+    /// lines) when the record was stored, so a resume can tell that either changed (F21). The
+    /// workspace's is None when it was not known at the save (#409, #415).
+    pub snap: Option<(Option<u64>, u64)>,
 }
 
 /// A retained record that cannot be used: unknown version, broken framing, bad values.
@@ -1121,10 +1176,10 @@ impl Work {
                 Msg::Result(id) => s.push_str(&format!("result {id}\n")),
             }
         }
-        if let Some([ws, prof]) = self.snap {
+        if let Some((ws, prof)) = self.snap {
             s.push_str(&format!(
                 "snapshot {} {}\n",
-                version_text(ws),
+                ws.map_or(String::from("-"), version_text),
                 version_text(prof)
             ));
         }
@@ -1183,7 +1238,8 @@ impl Work {
                 // it once and last.
                 ["snapshot", ws, prof] => {
                     let v = |s: &str| version_parse(s).ok_or(Corrupt("bad snapshot"));
-                    w.snap = Some([v(ws)?, v(prof)?]);
+                    let ws = if *ws == "-" { None } else { Some(v(ws)?) };
+                    w.snap = Some((ws, v(prof)?));
                 }
                 [
                     "rec",
@@ -2265,7 +2321,7 @@ mod tests {
         let mut w = task(chain(&[(Tool::List, Status::Success)]), WorkStatus::Waiting);
         let plain = w.save().unwrap();
         assert_eq!(Work::load(&plain).unwrap().snap, None);
-        w.snap = Some([1, u64::MAX]);
+        w.snap = Some((Some(1), u64::MAX));
         let b = w.save().unwrap();
         assert!(
             String::from_utf8_lossy(&b)
@@ -2290,6 +2346,73 @@ mod tests {
         ] {
             assert!(Work::load(bad.as_bytes()).is_err(), "{bad}");
         }
+        // #415: a workspace that was not known keeps the profiles' digest.
+        w.snap = Some((None, 2));
+        let b = w.save().unwrap();
+        let s = String::from_utf8(b).unwrap();
+        assert!(s.ends_with("snapshot - 0000000000000002\nend\n"));
+        assert_eq!(Work::load(s.as_bytes()).unwrap(), w);
+        for bad in [
+            s.replace("snapshot - ", "snapshot - - "),
+            s.replace("snapshot - 0000000000000002", "snapshot 0000000000000002 -"),
+            s.replace("snapshot - ", "snapshot -- "),
+        ] {
+            assert!(Work::load(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// #415: the `Rt` wiring. A save stores the workspace as not known when the list fails,
+    /// without reading a file; a resume compares the profiles also when the workspace was not
+    /// known, and a stored workspace against one not known now is a change, which makes the
+    /// task `incomplete`.
+    #[test]
+    fn resume_snapshot() {
+        let mut reads = 0;
+        let mut read = |_: &str| {
+            reads += 1;
+            Some(b"x".to_vec())
+        };
+        assert_eq!(workspace_snap(Err(()), &mut read), None);
+        let listed = workspace_snap(Ok::<_, ()>(vec![String::from("a")]), &mut read);
+        assert_eq!(listed, snapshot([(String::from("a"), Some(b"x".to_vec()))]));
+        assert_eq!(reads, 1);
+
+        let ws = || Some(1);
+        let same = "since the resumed record: the workspace's files and the profiles are unchanged";
+        assert_eq!(drift(Some((Some(1), 2)), ws, 2), (None, String::from(same)));
+        assert_eq!(
+            drift(Some((Some(1), 2)), || None, 2),
+            (
+                Some(String::from("the workspace's files")),
+                String::from("since the resumed record: the workspace's files changed")
+            )
+        );
+        assert_eq!(
+            drift(Some((Some(1), 2)), || Some(3), 4).0.as_deref(),
+            Some("the workspace's files and the profiles in Agent.CFG")
+        );
+        let unknown = "; the workspace's files are not known, it holds no workspace snapshot";
+        assert_eq!(
+            drift(Some((None, 2)), || panic!("read"), 3),
+            (
+                Some(String::from("the profiles in Agent.CFG")),
+                format!("since the resumed record: the profiles in Agent.CFG changed{unknown}")
+            )
+        );
+        assert_eq!(
+            drift(Some((None, 2)), || panic!("read"), 2),
+            (
+                None,
+                format!("since the resumed record: the profiles are unchanged{unknown}")
+            )
+        );
+        assert_eq!(
+            drift(None, || panic!("read"), 2),
+            (
+                None,
+                String::from("since the resumed record: not known, it holds no snapshot")
+            )
+        );
     }
 
     /// #409: the workspace snapshot is the digest of the `list` lines, and past `SNAP_BYTES`
@@ -2326,6 +2449,7 @@ mod tests {
         assert_eq!(limits(["10", "5"], cur), [10, 5]);
         assert_eq!(limits(["300", "5000"], cur), cur);
         assert_eq!(limits(["10", "1800"], cur), [10, 1800]);
+        assert_eq!(limits(["300", "5"], cur), [120, 5]);
         for bad in [
             ["10", "abc"],
             ["abc", "5"],
