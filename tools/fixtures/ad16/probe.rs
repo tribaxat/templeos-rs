@@ -1,6 +1,7 @@
 //! The tool `test_ad16_policy.py` installs as `probe` (AD16, #58, docs/AD16-Policy.md). Its
 //! supervisor launches it confined to the project `ws`; its second argument picks what it does:
-//! - `confine`: uses its own files, then tries every route out of `ws`;
+//! - `confine`: uses its own files, then tries every route out of `ws`, the network
+//!   calls 35 and 44 included;
 //! - `inherit`: writes `inherit err` to standard error, launches `probe child` without flags
 //!   and the directory `/other`, which must stay confined to `ws`, then asks to confine a child
 //!   to `other`;
@@ -137,6 +138,9 @@ fn confine(c: &mut Checks) {
     c.eq(restore(b"ws", 1), E_RIGHTS);
     c.eq(app_install(b"ws", 1), E_RIGHTS);
     c.eq(app_remove(b"probe"), E_RIGHTS);
+    // The network without LAUNCH_NET (AD13): refused before the build's network is asked.
+    c.eq(dns_resolve(b"good.test").err().unwrap_or(0), E_RIGHTS);
+    c.eq(tcp_connect([10, 0, 2, 2], 80).err().unwrap_or(0), E_RIGHTS);
     let mut h = [0u64; 4];
     c.eq(app_spawn(b"probe", 0, &mut h), E_RIGHTS);
     c.eq(spawn(1, 0, &mut h), E_RIGHTS);

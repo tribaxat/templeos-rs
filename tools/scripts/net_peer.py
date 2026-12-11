@@ -5,7 +5,8 @@ It answers ARP for the router 10.0.2.2 and the DNS server 10.0.2.3, leases 10.0.
 (router 10.0.2.2, DNS 10.0.2.3, mask /24, one hour), and answers A queries by name:
 good.test two addresses; none.test NXDOMAIN; trunc.test a truncated (TC) response; loop.test
 first a reply with the wrong id and one whose answer name is a compression pointer to itself,
-both of which the guest must drop, then two addresses on the retry; slow.test never. `log`
+both of which the guest must drop, then two addresses on the retry; slow.test and hold.test
+never. `log`
 records what it did. Standard library only; `py -I tools/scripts/net_peer.py --selftest`
 checks the codecs.
 """
@@ -91,12 +92,14 @@ class Peer:
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
-        while True:
+        errors = 0
+        while errors < 16:  # a socket that keeps failing ends the peer; the log shows why
             try:  # Windows reports an earlier send to a closed port as a reset here
                 frame, _ = self.sock.recvfrom(2048)
                 for out in self.handle(frame):
                     self.sock.sendto(out, self.qemu)
             except (IndexError, struct.error, OSError) as e:
+                errors += 1
                 self.log.append(('bad', repr(e)))
 
     def handle(self, f):
@@ -123,7 +126,7 @@ class Peer:
         name, _ = qname(body)
         n = self.asked[name] = self.asked.get(name, 0) + 1
         self.log.append(('dns', name.decode(), n))
-        if name == b'slow.test':
+        if name in (b'slow.test', b'hold.test'):
             return []
         if name == b'loop.test' and n == 1:
             msgs = [dns_reply(body, ANSWERS[name], wrong_id=True), dns_reply(body, loop=True)]
