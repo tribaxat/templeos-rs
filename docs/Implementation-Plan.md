@@ -187,6 +187,8 @@ These extend the project without changing the compatibility gates of phases 0 to
 
 See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, acceptance tests, decisions and non-goals. Do not mark these phases complete from compatibility-profile test results.
 
+The GUI features that follow AD11 and AD12 (window buttons, task bar behaviour, notifications, a task manager, settings and more) are the rows GUI1 to GUI46 of [Modern-GUI-Roadmap.md](Modern-GUI-Roadmap.md) (D23), one GitHub issue each; none is implemented yet.
+
 ## Order and dependencies
 
 ```
