@@ -606,7 +606,7 @@ fn new_proc(
         name: name.clone(),
         parent: 0,
         ms: 0,
-        may_end: pid == procs::SUPERVISOR,
+        may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
     }))
 }
 
@@ -1727,7 +1727,7 @@ fn process_end(pid: u64) -> Result<i64, i64> {
     let me = cur(k);
     // No process has pid 0, so a pid past 32 bits is refused as one that does not exist.
     let pid = u32::try_from(pid).unwrap_or(0);
-    procs::may_end(me.pid, me.may_end, me.confine.is_some(), pid)?;
+    procs::may_end(me.pid, me.may_end, me.confine.is_some(), pid, k.sup_pid)?;
     let t = k
         .procs
         .iter()
