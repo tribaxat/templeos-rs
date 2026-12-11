@@ -260,7 +260,7 @@ def release_session():
     os.environ['TOS_RELEASE'] = '1'
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     over = mkimage.session_overlay(os.path.join(DIR, 'session'))
-    image = os.path.join(DIR, 'Release.IMG')
+    image = os.path.join(DIR, 'SessionBoot.IMG')   # not Release.IMG: Windows names ignore case
     with open(image, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     blank(RELEASE, '512M')
