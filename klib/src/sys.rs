@@ -53,6 +53,10 @@ pub const CLOCK_TIME: u64 = 34;
 pub const TCP_CONNECT: u64 = 35;
 /// Large files (X1, #301, docs/AD7-Services.md), appended to version 1: a read at an offset.
 pub const FILE_READ_AT: u64 = 36;
+/// Staging and activation of AD19 updates (U5, #310, docs/AD19-Update.md), appended to
+/// version 1: the supervisor only.
+pub const UPDATE_STAGE: u64 = 37;
+pub const BOOT_SLOT: u64 = 38;
 /// Memory by grant (X2, #321, docs/AD6-Process-Contract.md), appended to version 1:
 /// `process_spawn` with the child's memory bound in MiB, the supervisor only.
 pub const PROCESS_SPAWN_GRANT: u64 = 39;
@@ -297,6 +301,7 @@ mod tests {
             ),
             (32, 33, 34, 35, 36, 39)
         );
+        assert_eq!((UPDATE_STAGE, BOOT_SLOT), (37, 38));
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY, LAUNCH_NET), (4, 8, 16));
     }
 

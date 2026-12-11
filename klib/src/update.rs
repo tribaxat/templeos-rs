@@ -371,56 +371,287 @@ pub fn state(copies: [&[u8; BLK]; 2]) -> State {
 /// The first block of slot A and of slot B.
 pub const SLOTS: [u64; 2] = [crate::install::SLOT_A, crate::install::SLOT_B];
 
-/// Writes slot `s` at block `start` in the order of docs/AD19-Update.md "Write order": the
-/// header as zeros, flush; the parts in requests of at most 64 KiB, flush; the body read back
-/// and checked against the new header's digests; the header, flush; the whole slot verified
-/// once more. The blocks between the parts are not written: verification reads only the parts.
+/// Writes slot `s` at block `start` through a [`Stage`], as the staging call does: the
+/// manifest must parse and name the kernel and the image.
 pub fn write_slot<E>(
     start: u64,
     s: &Slot,
     mut io: impl FnMut(Io) -> Result<(), E>,
 ) -> Result<(), &'static str> {
-    const FAIL: &str = "the device failed";
-    io(Io::Write(start, &[0; BLK])).map_err(|_| FAIL)?;
-    io(Io::Flush).map_err(|_| FAIL)?;
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(128 * BLK).map_err(|_| "no memory")?;
-    buf.resize(128 * BLK, 0);
-    for (p, at) in s
-        .parts
-        .iter()
-        .zip([MANIFEST_AT, SIG_AT, KERNEL_AT, IMAGE_AT])
-    {
-        let end = at + (p.len() as u64).div_ceil(BLK as u64);
-        let mut i = at;
-        while i < end {
-            let n = (end - i).min(128) as usize;
-            for (j, b) in buf[..n * BLK].chunks_mut(BLK).enumerate() {
-                s.block(i + j as u64, b);
-            }
-            io(Io::Write(start + i, &buf[..n * BLK])).map_err(|_| FAIL)?;
-            i += n as u64;
-        }
+    let [manifest, sig, kernel, image] = s.parts;
+    let mut st = Stage::new(start, manifest, sig).map_err(|e| e.1)?;
+    st.begin(&mut io).map_err(|e| e.1)?;
+    for d in kernel.chunks(DATA_MAX).chain(image.chunks(DATA_MAX)) {
+        st.data(d, &mut io).map_err(|e| e.1)?;
     }
-    io(Io::Flush).map_err(|_| FAIL)?;
-    let head = s.header.encode();
-    let body = verify(|l, b| {
-        if l == 0 {
-            b.copy_from_slice(&head);
-            true
-        } else {
-            io(Io::Read(start + l, b)).is_ok()
-        }
-    })?;
-    if body != s.header {
-        return Err("the body read back differs");
-    }
-    io(Io::Write(start, &head)).map_err(|_| FAIL)?;
-    io(Io::Flush).map_err(|_| FAIL)?;
-    match verify(|l, b| io(Io::Read(start + l, b)).is_ok())? {
+    st.body(&mut io).map_err(|e| e.1)?;
+    match st.seal(s.header.stamp, &mut io).map_err(|e| e.1)? {
         h if h == s.header => Ok(()),
-        _ => Err("the header read back differs"),
+        _ => Err("the slot differs from its description"),
     }
+}
+
+/// A refusal of the staging or activation calls: the `crate::sys` error and why.
+pub type Refused = (i64, &'static str);
+/// Bytes of one `DATA` request at most, and of one write request of a slot.
+pub const DATA_MAX: usize = 64 << 10;
+/// `update_stage` (call 37) operations.
+pub const BEGIN: u64 = 0;
+pub const DATA: u64 = 1;
+pub const END: u64 = 2;
+pub const ABORT: u64 = 3;
+/// `boot_slot` (call 38) operations.
+pub const STATUS: u64 = 0;
+pub const ACTIVATE: u64 = 1;
+pub const CONFIRM: u64 = 2;
+
+const DEVICE: Refused = (crate::sys::E_IO, "the device failed");
+
+/// A slot write in the order of docs/AD19-Update.md "Write order", fed in pieces as the
+/// staging call receives them: `begin` writes the header as zeros and flushes; `data` writes
+/// the kernel bytes and then the image bytes as they pass, hashing them; `body` writes the
+/// manifest and the signature, flushes, and reads the body back against the manifest's
+/// digests; `seal` writes the header, flushes and verifies the whole slot once more. The blocks
+/// between the parts are not written: verification reads only the parts.
+pub struct Stage {
+    start: u64,
+    /// The header to write, its stamp set by `seal`.
+    header: Header,
+    manifest: Vec<u8>,
+    sig: Vec<u8>,
+    /// Kernel and image bytes received.
+    done: u64,
+    kernel: Sha256,
+    image: Sha256,
+    /// Received bytes of the current part from its last block boundary on, not yet written.
+    pend: Vec<u8>,
+}
+
+impl Stage {
+    /// A staging of slot `start` for `manifest` and `sig`, nothing written: `E_LIMIT` for a
+    /// manifest, signature or part size over its region, `E_INVAL` for a manifest that does not
+    /// parse (another `abi` included).
+    pub fn new(start: u64, manifest: &[u8], sig: &[u8]) -> Result<Stage, Refused> {
+        use crate::sys::{E_INVAL, E_LIMIT};
+        if manifest.len() > MANIFEST_MAX || sig.len() > SIG_MAX {
+            return Err((E_LIMIT, "the manifest or the signature is too long"));
+        }
+        let m =
+            parse(manifest).map_err(|e| (if e == OUT_OF_REGION { E_LIMIT } else { E_INVAL }, e))?;
+        let v = |b: &[u8]| {
+            let mut v = Vec::new();
+            v.try_reserve_exact(b.len())
+                .map(|()| v.extend_from_slice(b))
+                .map(|()| v)
+        };
+        let nomem = |_| (E_LIMIT, "no memory");
+        let (manifest, sig) = (v(manifest).map_err(nomem)?, v(sig).map_err(nomem)?);
+        let mut pend = Vec::new();
+        pend.try_reserve_exact(DATA_MAX + BLK).map_err(nomem)?;
+        Ok(Stage {
+            start,
+            header: Header {
+                stamp: 0,
+                manifest_len: manifest.len() as u32,
+                sig_len: sig.len() as u32,
+                kernel_len: m.kernel_len,
+                image_len: m.image_len,
+                manifest_sha: sha256(&manifest),
+                kernel_sha: m.kernel_sha,
+                image_sha: m.image_sha,
+            },
+            manifest,
+            sig,
+            done: 0,
+            kernel: Sha256::new(),
+            image: Sha256::new(),
+            pend,
+        })
+    }
+
+    /// Step 1: the header as zeros, flushed. From here the slot does not verify.
+    pub fn begin<E>(&self, io: &mut impl FnMut(Io) -> Result<(), E>) -> Result<(), Refused> {
+        io(Io::Write(self.start, &[0; BLK])).map_err(|_| DEVICE)?;
+        io(Io::Flush).map_err(|_| DEVICE)
+    }
+
+    /// The next at most `DATA_MAX` bytes of the kernel followed by the image. `E_LIMIT` for a
+    /// longer piece and `E_INVAL` for bytes past the manifest's sizes, both with nothing
+    /// written; `E_IO` when a write fails.
+    pub fn data<E>(
+        &mut self,
+        d: &[u8],
+        io: &mut impl FnMut(Io) -> Result<(), E>,
+    ) -> Result<(), Refused> {
+        let (kl, il) = (self.header.kernel_len, self.header.image_len);
+        if d.len() > DATA_MAX {
+            return Err((crate::sys::E_LIMIT, "a piece is over 64 KiB"));
+        }
+        if self.done + d.len() as u64 > kl + il {
+            return Err((crate::sys::E_INVAL, "more bytes than the manifest names"));
+        }
+        let mut d = d;
+        while !d.is_empty() {
+            let (at, off, len) = if self.done < kl {
+                (KERNEL_AT, self.done, kl)
+            } else {
+                (IMAGE_AT, self.done - kl, il)
+            };
+            let n = (len - off).min(d.len() as u64) as usize;
+            if at == KERNEL_AT {
+                self.kernel.update(&d[..n]);
+            } else {
+                self.image.update(&d[..n]);
+            }
+            self.pend.extend_from_slice(&d[..n]);
+            self.done += n as u64;
+            let end = off + n as u64;
+            // `pend` starts on a block boundary of the part; its last block is padded once
+            // the part is complete.
+            let first = self.start + at + (end - self.pend.len() as u64) / BLK as u64;
+            if end == len {
+                self.pend.resize(self.pend.len().next_multiple_of(BLK), 0);
+            }
+            let whole = self.pend.len() / BLK * BLK;
+            for (k, c) in self.pend[..whole].chunks(DATA_MAX).enumerate() {
+                let lba = first + (k * DATA_MAX / BLK) as u64;
+                io(Io::Write(lba, c)).map_err(|_| DEVICE)?;
+            }
+            self.pend.drain(..whole);
+            d = &d[n..];
+        }
+        Ok(())
+    }
+
+    /// Steps 2 and 3: `E_INVAL` when the byte count or a digest of what passed differs from
+    /// the manifest's, with nothing more written; otherwise the manifest and the signature,
+    /// a flush, and the body read back against the digests (`E_IO` when it differs).
+    pub fn body<E>(&mut self, io: &mut impl FnMut(Io) -> Result<(), E>) -> Result<(), Refused> {
+        let h = self.header;
+        if self.done != h.kernel_len + h.image_len {
+            return Err((
+                crate::sys::E_INVAL,
+                "the byte count differs from the manifest's",
+            ));
+        }
+        let sha = |s: &Sha256| <[u8; 32]>::from(s.clone().finalize());
+        if sha(&self.kernel) != h.kernel_sha || sha(&self.image) != h.image_sha {
+            return Err((crate::sys::E_INVAL, "a digest differs from the manifest's"));
+        }
+        for (p, at) in [(&self.manifest, MANIFEST_AT), (&self.sig, SIG_AT)] {
+            if !p.is_empty() {
+                let mut b = [0; MANIFEST_MAX];
+                let n = p.len().next_multiple_of(BLK);
+                b[..p.len()].copy_from_slice(p);
+                io(Io::Write(self.start + at, &b[..n])).map_err(|_| DEVICE)?;
+            }
+        }
+        io(Io::Flush).map_err(|_| DEVICE)?;
+        let head = Header { stamp: 1, ..h }.encode();
+        let start = self.start;
+        let read = verify(|l, b| {
+            if l == 0 {
+                b.copy_from_slice(&head);
+                true
+            } else {
+                io(Io::Read(start + l, b)).is_ok()
+            }
+        });
+        match read {
+            Ok(_) => Ok(()),
+            Err(e) => Err((crate::sys::E_IO, e)),
+        }
+    }
+
+    /// Steps 4 and 5 after `body`: the header with `stamp` (nonzero), a flush, and the whole
+    /// slot verified once more. Returns the header written.
+    pub fn seal<E>(
+        &self,
+        stamp: u64,
+        io: &mut impl FnMut(Io) -> Result<(), E>,
+    ) -> Result<Header, Refused> {
+        let h = Header {
+            stamp,
+            ..self.header
+        };
+        io(Io::Write(self.start, &h.encode())).map_err(|_| DEVICE)?;
+        io(Io::Flush).map_err(|_| DEVICE)?;
+        match verify(|l, b| io(Io::Read(self.start + l, b)).is_ok()) {
+            Ok(r) if r == h => Ok(h),
+            Ok(_) => Err((crate::sys::E_IO, "the header read back differs")),
+            Err(e) => Err((crate::sys::E_IO, e)),
+        }
+    }
+}
+
+/// The record that makes slot `s` the trial with two tries ("The two calls", `ACTIVATE`):
+/// vouched for at `stamp`, the stamp just verified, and not confirmed.
+pub fn activate(w: &Record, s: u8, stamp: u64) -> Record {
+    let mut r = Record {
+        trial: s,
+        tries: 2,
+        ..*w
+    };
+    r.stamps[usize::from(s)] = stamp;
+    r.confirmed &= !(1 << s);
+    r
+}
+
+/// Bytes of `boot_slot`'s `STATUS` block.
+pub const STATUS_LEN: usize = 680;
+
+/// What one slot looks like for `STATUS`: its header's stamp when the header is valid, and
+/// its manifest's `version` when the manifest parses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotStatus {
+    pub stamp: Option<u64>,
+    pub version: [u8; 64],
+    pub version_len: usize,
+}
+
+/// The `STATUS` block (docs/AD19-Update.md "38 boot_slot"): the winning record's block as on
+/// disk (zeros when none), the booted slot, the trial flag, and per slot at 520 and 600 a valid
+/// header flag, the version length, six zeros, the header's stamp and 64 bytes of version.
+pub fn status(
+    w: Option<&Record>,
+    booted: u8,
+    trial: bool,
+    slots: &[SlotStatus; 2],
+) -> [u8; STATUS_LEN] {
+    let mut b = [0; STATUS_LEN];
+    if let Some(w) = w {
+        put(&mut b, 0, &w.encode());
+    }
+    b[512] = booted;
+    b[513] = u8::from(trial);
+    for (s, at) in slots.iter().zip([520, 600]) {
+        b[at] = u8::from(s.stamp.is_some());
+        b[at + 1] = s.version_len as u8;
+        put(&mut b, at + 8, &s.stamp.unwrap_or(0).to_le_bytes());
+        put(&mut b, at + 16, &s.version);
+    }
+    b
+}
+
+/// Slot `at`'s status through `io`: the header block and the manifest region.
+pub fn slot_status<E>(at: u64, io: &mut impl FnMut(Io) -> Result<(), E>) -> Option<SlotStatus> {
+    let mut h = [0; BLK];
+    io(Io::Read(at, &mut h)).ok()?;
+    let mut s = SlotStatus {
+        stamp: None,
+        version: [0; 64],
+        version_len: 0,
+    };
+    if let Some(h) = Header::decode(&h) {
+        s.stamp = Some(h.stamp);
+        let mut m = [0; MANIFEST_MAX];
+        io(Io::Read(at + MANIFEST_AT, &mut m)).ok()?;
+        if let Ok(p) = parse(&m[..h.manifest_len as usize]) {
+            s.version_len = p.version.len();
+            s.version[..s.version_len].copy_from_slice(p.version);
+        }
+    }
+    Some(s)
 }
 
 /// Both record copies of a disk with the layout, through `io`; `None` when a read fails.
@@ -763,7 +994,9 @@ pub struct Manifest<'a> {
 }
 
 impl Manifest<'_> {
-    pub fn encode(&self) -> Vec<u8> {
+    /// The manifest's bytes; `None` unless they parse: a version of 1 to 64 printable bytes
+    /// and sizes within their regions.
+    pub fn encode(&self) -> Option<Vec<u8>> {
         let mut v = Vec::new();
         v.extend_from_slice(b"templeos-update 1\nversion ");
         v.extend_from_slice(self.version);
@@ -778,7 +1011,7 @@ impl Manifest<'_> {
             )
             .as_bytes(),
         );
-        v
+        parse(&v).is_ok().then_some(v)
     }
 }
 
@@ -800,6 +1033,8 @@ fn digest<const N: usize>(s: &[u8]) -> Option<[u8; N]> {
     unhex(s)?.try_into().ok()
 }
 
+const OUT_OF_REGION: &str = "a size is out of its region";
+
 /// `<size> <sha256>` of a part whose size lies in `1..=max`.
 fn part(v: &[u8], max: u64) -> Result<(u64, [u8; 32]), &'static str> {
     let (n, d) = v
@@ -809,7 +1044,7 @@ fn part(v: &[u8], max: u64) -> Result<(u64, [u8; 32]), &'static str> {
         .ok_or("a part line is malformed")?;
     let n = number(n).ok_or("a size is malformed")?;
     if !(1..=max).contains(&n) {
-        return Err("a size is out of its region");
+        return Err(OUT_OF_REGION);
     }
     Ok((n, digest(d).ok_or("a digest is malformed")?))
 }
@@ -884,7 +1119,9 @@ mod tests {
         String::from(&l[key.len() + 1..])
     }
 
-    use crate::install::manifest as installed;
+    fn installed(kernel: &[u8], image: &[u8]) -> Vec<u8> {
+        crate::install::manifest(kernel, image).unwrap()
+    }
 
     #[test]
     fn fixed_slot_matches_python() {
@@ -1233,19 +1470,6 @@ mod tests {
         write_slot(SLOTS[usize::from(s)], &slot, |r| d.io(r))
     }
 
-    /// What the kernel's activation (U5) writes: `s` the trial with two tries, vouched for at
-    /// `stamp`, not confirmed.
-    fn activate(w: &Record, s: u8, stamp: u64) -> Record {
-        let mut r = Record {
-            trial: s,
-            tries: 2,
-            ..*w
-        };
-        r.stamps[usize::from(s)] = stamp;
-        r.confirmed &= !(1 << s);
-        r
-    }
-
     /// What the kernel's confirmation writes: the trial active and confirmed.
     fn confirm(w: &Record) -> Record {
         let t = w.trial;
@@ -1342,7 +1566,11 @@ mod tests {
                 n += 1;
                 let at = format!("{what}, cut at {k}");
                 let s = pre.snap();
-                assert!(s == old || s == new, "{at}: {s:?}");
+                // A slot the operation rewrites may also be left without a header.
+                let headerless = s.0 == old.0
+                    && (0..2)
+                        .all(|i| s.1[i] == old.1[i] || (s.1[i].is_none() && old.1[i] != new.1[i]));
+                assert!(s == old || s == new || headerless, "{at}: {s:?}");
                 if k == whole.reqs {
                     assert_eq!(s, new, "{at}");
                 }
@@ -1363,6 +1591,13 @@ mod tests {
         let mut n = 0;
         n += cuts("stage B", &installed_disk(), Some(0), &|d| {
             let _ = stage(d, 1, B);
+        });
+        // #340: a restage rewrites an occupied slot; without the flush after the zero header
+        // a cut can leave B's old header over a changed body.
+        n += cuts("restage B", &staged(), Some(0), &|d| {
+            let (m, k, i) = system(9);
+            let slot = Slot::new(&m, &[], &k, &i, B + 1).unwrap();
+            let _ = write_slot(SLOTS[1], &slot, |r| d.io(r));
         });
         n += cuts("activate B", &staged(), Some(0), &|d| {
             let w = d.winner().unwrap();
@@ -1396,6 +1631,91 @@ mod tests {
             d.select(Mode::Write);
         });
         assert!(n > 100, "{n}");
+    }
+
+    /// Staging in pieces of odd sizes, across the kernel's end, gives the slot `write_slot`
+    /// gives; every refusal writes nothing.
+    #[test]
+    fn staging_pieces_and_refusals() {
+        use crate::sys::{E_INVAL, E_LIMIT};
+        let (m, k, i) = system(3);
+        let mut d = staged();
+        let st = Stage::new(SLOTS[1], &m, &[7; 72]).unwrap();
+        st.begin(&mut |r| d.io(r)).unwrap();
+        assert_eq!(d.verify(1), Err("the slot has no valid header"));
+        let mut st = st;
+        let all = [&k[..], &i[..]].concat();
+        let mut at = 0;
+        for n in [1, 511, 513, 300, 2000].into_iter().cycle() {
+            let n = n.min(all.len() - at);
+            st.data(&all[at..at + n], &mut |r| d.io(r)).unwrap();
+            at += n;
+            if at == all.len() {
+                break;
+            }
+        }
+        let before = d.clone();
+        let mut no_io = |_: Io| -> Result<(), ()> { panic!("a refusal wrote") };
+        assert_eq!(
+            st.data(&[0; DATA_MAX + 1], &mut no_io).unwrap_err().0,
+            E_LIMIT
+        );
+        assert_eq!(st.data(&[0], &mut no_io).unwrap_err().0, E_INVAL);
+        st.body(&mut |r| d.io(r)).unwrap();
+        let h = st.seal(B + 5, &mut |r| d.io(r)).unwrap();
+        assert_eq!(d.verify(1), Ok(h));
+        assert_eq!(
+            d.peek(SLOTS[1] + SIG_AT)[..73],
+            [[7; 72].as_slice(), &[0]].concat()
+        );
+        assert_eq!((h.kernel_sha, h.image_sha), (sha256(&k), sha256(&i)));
+        assert!(before.verify(1).is_err());
+        // A short count, then one byte changed: `END` refuses and no header is written.
+        for bad in [
+            &all[..all.len() - 1],
+            &[&all[..5], &[all[5] ^ 1], &all[6..]].concat()[..],
+        ] {
+            let mut d = staged();
+            let mut st = Stage::new(SLOTS[1], &m, &[]).unwrap();
+            st.begin(&mut |r| d.io(r)).unwrap();
+            for c in bad.chunks(DATA_MAX) {
+                st.data(c, &mut |r| d.io(r)).unwrap();
+            }
+            assert_eq!(st.body(&mut |r| d.io(r)).unwrap_err().0, E_INVAL);
+            assert_eq!(d.verify(1), Err("the slot has no valid header"));
+        }
+        let text = String::from_utf8(m.clone()).unwrap();
+        for (from, to, code) in [
+            ("abi 1", "abi 2", E_INVAL),
+            ("templeos-update 1", "templeos-update 2", E_INVAL),
+            ("image 1700", "image 117440513", E_LIMIT),
+        ] {
+            let bad = text.replace(from, to);
+            assert_eq!(
+                Stage::new(SLOTS[1], bad.as_bytes(), &[]).err().map(|e| e.0),
+                Some(code),
+                "{to}"
+            );
+        }
+        assert_eq!(
+            Stage::new(SLOTS[1], &m, &[0; 73]).err().map(|e| e.0),
+            Some(E_LIMIT)
+        );
+        assert_eq!(
+            Stage::new(SLOTS[1], &[b'x'; 4097], &[]).err().map(|e| e.0),
+            Some(E_LIMIT)
+        );
+        // `STATUS` of the staged disk.
+        let s = [0, 1].map(|s| slot_status(SLOTS[s], &mut |r| d.io(r)).unwrap());
+        assert_eq!((s[0].stamp, s[1].stamp), (Some(A), Some(B + 5)));
+        assert_eq!(&s[1].version[..s[1].version_len], b"installed");
+        let w = d.winner().unwrap();
+        let b = status(Some(&w), 0, false, &s);
+        assert_eq!(Record::decode(b[..BLK].try_into().unwrap()), Some(w));
+        assert_eq!((b[512], b[513], b[600], b[601]), (0, 0, 1, 9));
+        assert_eq!(u64at(&b, 608), B + 5);
+        assert_eq!(&b[616..625], b"installed");
+        assert!(status(None, 1, true, &s)[..BLK].iter().all(|&x| x == 0));
     }
 
     #[test]
@@ -1603,7 +1923,27 @@ mod tests {
         assert_eq!(p.version, b"installed");
         assert_eq!((p.kernel_len, p.image_len), (70_001, 1_000_000));
         assert_eq!(p.kernel_sha, sha256(&kernel));
-        assert_eq!(p.encode(), m);
+        assert_eq!(p.encode().as_deref(), Some(&m[..]));
+        let long = [b'x'; 65];
+        for version in [&b""[..], b"a\nb", b"tab\there", &long] {
+            assert_eq!(Manifest { version, ..p }.encode(), None);
+        }
+        assert!(
+            Manifest {
+                version: &long[..64],
+                ..p
+            }
+            .encode()
+            .is_some()
+        );
+        assert_eq!(
+            Manifest {
+                kernel_len: KERNEL_MAX + 1,
+                ..p
+            }
+            .encode(),
+            None
+        );
         let text = String::from_utf8(m).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         let with = |i: usize, l: &str| {

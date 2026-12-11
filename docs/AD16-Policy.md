@@ -49,7 +49,7 @@ about files outside its workspace and changes nothing.
 | `file_remove` (32), `file_rename` (33) | Both paths must name files of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS` |
 | `dir_list` (23) | Only its own project (`Confine::dir`). The service's top level and other projects are `E_RIGHTS` |
 | `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. They create projects or write `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |
-| `app_install` (19), `app_spawn` (20), `app_remove` (21), `process_spawn` (9), `shell_take` (30), `shell_notice` (31) | `E_RIGHTS`, as for every process but the supervisor |
+| `app_install` (19), `app_spawn` (20), `app_remove` (21), `process_spawn` (9), `shell_take` (30), `shell_notice` (31), `update_stage` (37), `boot_slot` (38), `process_spawn_grant` (39) | `E_RIGHTS`, as for every process but the supervisor |
 | `app_launch` (22) | Allowed: the child is confined as above |
 | Streams, channels, waits, memory, windows, clipboard, diagnostics, `debug_write`, `exit` | Unchanged. They name no file. See "Known limits" for what they still allow |
 
@@ -70,9 +70,15 @@ A confined `file_rename` stays inside its project's directory and allocates noth
 
 ## System installation and boot activation
 
-Installation is `app_install` and `app_remove`, which only the supervisor may call. No call of the
-modern profile selects a boot image or kernel: the NVMe installer (I52) and the boot-profile choice
-(I54) run only in the compatibility profile or on the host.
+Installation is `app_install` and `app_remove`, which only the supervisor may call. Boot activation
+is AD19's `update_stage` (37), which writes a candidate system into the slot that is not running,
+and `boot_slot` (38), which reads the boot state, makes a staged slot the trial boot and confirms a
+trial ([AD19-Update.md](AD19-Update.md) "The two calls"). Only the supervisor may call them; every
+other process, confined or not, gets `E_RIGHTS` before anything is read or written. The kernel checks
+the manifest, the digests and the whole slot before it activates it, but not the signature: the
+supervisor checks that with `tls::verify_p256` over the very bytes it passes to `BEGIN` (accepted
+limit of AD19). The NVMe installer (I85) and the boot-profile choice (I54) still run only in the
+compatibility profile or on the host.
 
 `app_install(project, len, 0)` (AD14, I80) installs the project's own `App.ELF` instead of a boot
 image, so the supervisor can now install bytes that a process wrote into a project, a confined tool
@@ -166,7 +172,7 @@ the projects `ws` and `other` and the top-level file `Key.TXT`. Every row report
 | Row | Scenario | Oracle |
 |---|---|---|
 | `ad16.flags` | Launches with `LAUNCH_READ_ONLY` alone, `LAUNCH_CONFINE` with the directory `/`, `/ws/`, `/ws/a.txt` or `/..`, `LAUNCH_NET` alone, the unknown bits 32 and 1<<63 alone and with `LAUNCH_CONFINE`, and `LAUNCH_CHECK` with `LAUNCH_CONFINE` or `SPAWN_STDERR` | `E_INVAL`, no process |
-| `ad16.confine` | The probe is launched confined to `ws`. It reads and writes `ws`, then tries the spellings `../Key.TXT`, `ws/../other/Key.TXT`, `ws/a/b`, `ws//x`, `ws/..` and `ws/` (`E_INVAL`), missing files of `other` and of a missing project, and `other/Key.TXT`, `Key.TXT`, `ws` as a file, the listings of the top level and of `other`, removing and renaming into and out of `other`, `project_create`, `checkpoint`, `restore` and `app_install`, and `process_spawn_grant` (X2), so it cannot raise a bound | Its own files succeed; every other call is `E_RIGHTS`; afterwards `other` and `Key.TXT` hold what they held |
+| `ad16.confine` | The probe is launched confined to `ws`. It reads and writes `ws`, then tries the spellings `../Key.TXT`, `ws/../other/Key.TXT`, `ws/a/b`, `ws//x`, `ws/..` and `ws/` (`E_INVAL`), missing files of `other` and of a missing project, and `other/Key.TXT`, `Key.TXT`, `ws` as a file, the listings of the top level and of `other`, removing and renaming into and out of `other`, `project_create`, `checkpoint`, `restore` and `app_install`, `process_spawn_grant` (X2), so it cannot raise a bound, and AD19's `update_stage` and `boot_slot` with every operation | Its own files succeed; every other call is `E_RIGHTS`; afterwards `other` and `Key.TXT` hold what they held |
 | `ad16.inherit` | Launched with `LAUNCH_CONFINE` and `SPAWN_STDERR`, the probe writes a line to standard error, then launches itself without flags and the directory `/other`, with `LAUNCH_CONFINE` and `/other`, and read-only with `/ws` | The line arrives on standard error; the first child cannot read `other/Key.TXT`; the second launch is `E_RIGHTS`; the third child cannot write |
 | `ad16.readonly` | The probe launched with `LAUNCH_CONFINE` and `LAUNCH_READ_ONLY` reads `ws/a.txt` and tries to write, remove and rename it | The read succeeds; the rest is `E_RIGHTS`; `ws/a.txt` is unchanged |
 | `ad16.cancel` | A confined probe opens `ws/held.txt` to write, writes it and spins; the supervisor cancels it | `process_wait` gives -200; `ws/held.txt` does not exist |

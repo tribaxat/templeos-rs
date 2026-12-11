@@ -786,6 +786,9 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
         }
     };
     p.state = State::Ended;
+    if slot == 0 {
+        crate::update::abort(); // a staging the supervisor left open (AD19)
+    }
     let held: Vec<Entry> = p.handles.drain().collect();
     for e in held {
         release(k, e);
@@ -861,6 +864,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
         TCP_CONNECT => tcp_connect(a[0], a[1], a[2]),
+        UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
+        BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => {
             let (reg, reg_b) = crate::timer::cmos_time();
             klib::date::unix_time(reg, reg_b)
@@ -1541,6 +1546,56 @@ fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
         None,
         vm::PROC_FRAMES,
     )
+}
+
+/// Runs an AD19 call's disk work on the load stack, as `disk` does, under the disk lock.
+fn on_load_stack<T>(f: impl FnOnce() -> Result<T, i64>) -> Result<T, i64> {
+    let mut r = Err(E_IO);
+    let top = state().load_top;
+    // SAFETY: as in `disk`: the load stack is used by nothing else while this runs.
+    unsafe { ring3::call_on(top, || r = crate::api::dsk::locked(f)) };
+    r
+}
+
+/// `update_stage(op, ptr, len)` (AD19, call 37), the supervisor only: `BEGIN` takes at most
+/// 8 + 4,096 + 72 bytes at `ptr`, `DATA` at most 64 KiB (`E_LIMIT` beyond, nothing read);
+/// `END` and `ABORT` read nothing. docs/AD19-Update.md.
+fn update_stage(op: u64, ptr: u64, len: u64) -> Result<i64, i64> {
+    use klib::update::{BEGIN, DATA, DATA_MAX, MANIFEST_MAX, SIG_MAX};
+    supervisor()?;
+    let max = match op {
+        BEGIN => 8 + MANIFEST_MAX + SIG_MAX,
+        DATA => DATA_MAX,
+        _ => 0,
+    };
+    if len > max as u64 && max > 0 {
+        return Err(E_LIMIT);
+    }
+    let mut buf = Vec::new();
+    let n = if max > 0 { len as usize } else { 0 };
+    buf.try_reserve_exact(n).map_err(|_| E_LIMIT)?;
+    buf.resize(n, 0);
+    if n > 0 {
+        copy_in(ptr, &mut buf)?;
+    }
+    on_load_stack(|| crate::update::stage(op, &buf))
+}
+
+/// `boot_slot(op, slot, ptr, cap)` (AD19, call 38), the supervisor only: `STATUS` copies the
+/// status block to `ptr` (`E_LIMIT` when `cap` is smaller) and returns its length.
+fn boot_slot(op: u64, slot: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
+    use klib::update::{STATUS, STATUS_LEN};
+    supervisor()?;
+    if op != STATUS {
+        return on_load_stack(|| crate::update::boot_slot(op, slot));
+    }
+    if cap < STATUS_LEN as u64 {
+        return Err(E_LIMIT);
+    }
+    writable(state(), ptr, STATUS_LEN as u64)?;
+    let b = on_load_stack(crate::update::status)?;
+    copy_out(ptr, &b)?;
+    Ok(STATUS_LEN as i64)
 }
 
 /// `process_spawn_grant(index, out, flags, mib)` (X2): `process_spawn` with a bound of `mib` MiB

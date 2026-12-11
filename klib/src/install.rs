@@ -461,8 +461,9 @@ impl Data {
 
 /// The manifest of slot A as the installer writes it (docs/AD19-Update.md, "Installer"):
 /// version `installed`, the kernel's and drive B's sizes and digests, and a source revision
-/// of zeros, since a running system does not know its own.
-pub fn manifest(kernel: &[u8], image: &[u8]) -> alloc::vec::Vec<u8> {
+/// of zeros, since a running system does not know its own. `None` when a part does not fit
+/// its region.
+pub fn manifest(kernel: &[u8], image: &[u8]) -> Option<alloc::vec::Vec<u8>> {
     use crate::update::{Manifest, sha256};
     Manifest {
         version: b"installed",
@@ -697,7 +698,7 @@ mod tests {
     fn slot_a_and_record() {
         use crate::update::{self, COPY_AT, Record, Slot};
         let (efi, img) = ([5u8; 3000], [6u8; 70_000]);
-        let m = manifest(&efi, &img);
+        let m = manifest(&efi, &img).unwrap();
         assert_eq!(update::parse(&m).map(|p| p.version), Ok(&b"installed"[..]));
         let s = Slot::new(&m, &[], &efi, &img, 42).unwrap();
         let mut d = install(1024 << 11, &efi, &img);

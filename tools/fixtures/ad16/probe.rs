@@ -132,6 +132,13 @@ fn confine(c: &mut Checks) {
     c.eq(spawn(1, 0, &mut h), E_RIGHTS);
     // X2: no confined process raises a bound, its own or a child's.
     c.eq(spawn_grant(1, 0, &mut h, 64), E_RIGHTS);
+    // AD19: staging and activation, refused before anything is read.
+    let mut st = [0u8; STATUS_LEN];
+    c.eq(update_stage(STAGE_BEGIN, &[0; 8]), E_RIGHTS);
+    c.eq(update_stage(STAGE_ABORT, &[]), E_RIGHTS);
+    for op in [SLOT_STATUS, SLOT_ACTIVATE, SLOT_CONFIRM] {
+        c.eq(boot_slot(op, 1, &mut st), E_RIGHTS);
+    }
 }
 
 fn inherit(c: &mut Checks) {

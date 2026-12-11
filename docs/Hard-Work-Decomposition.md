@@ -138,7 +138,7 @@ Steps:
 - **U2 (#307) — Formats, installer and host checker.** The slot, record and manifest formats in `klib`, with digests from the `sha2` crate (D21); `install.rs` and `check_install.py` write and read the new layout while the ESP keeps today's content. `test_install.py` stays green.
 - **U3 (#308) — The selector.** A second small UEFI program on the approved `uefi` crate, with its slot and state rules in `klib` under host tests that cut every write, as `klib::journal`'s `crash_points` does.
 - **U4 (#309) — Kernel hand-over.** `boot.rs` takes the RAM disk image from the selector instead of the file, the kernel writes the confirmation, and the installer puts the selector on the ESP.
-- **U5 (#310) — Staging and activation calls**, with the manifest check.
+- **U5 (#310) — Staging and activation calls**, with the manifest check. Done: calls 37 and 38 in `kernel/src/update.rs` on `klib::update::Stage`, `update_sign.py` and `test_ad19_stage.py`.
 - **U6 (#311) — `test_ad19_update.py`.** A good update; a bad manifest; a wrong signature; a candidate that halts at boot (the selector must come back to the old slot by itself); a cut during the slot write, during the state write and during confirmation; and the project file intact after each. Every boot uses a copy of the image, so a broken candidate costs one file.
 - **U7 (#312) — Recovery menu test**, by injected keys.
 
