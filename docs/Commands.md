@@ -61,7 +61,7 @@ py -I tools/prototypes/ad17/probe.py --native ad15_agent
 # bytes from the same stage (about a second); check rereads the image independently and compares the manifest with
 # the pinned one. test_sdk.py boots a KERNEL_NVME=qemu kernel with an SDK as NVMe namespace 2 (drive L): fixture
 # five times (two SDKs, namespace 1 without a usable table or RedSea partition, and with ten partitions),
-# and with --real target/sdk/sdk.img read-only (about 2 minutes with --real). Needs TOS_TREE or extracted/.
+# and with --real target/sdk/sdk.img read-only (about 3 minutes, more with --real). Needs TOS_TREE or extracted/.
 wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/sdk/stage.sh
 py -I tools/scripts/mksdk.py build target/sdk/stage target/sdk/sdk.img --pins target/sdk/pins.txt
 py -I tools/scripts/mksdk.py check target/sdk/sdk.img --expect tools/sdk/Manifest.TXT
