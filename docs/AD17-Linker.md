@@ -34,7 +34,7 @@ Linking the staticlib `rustc.wasm` made of each application (by the compiler bef
 | `files.rs` | 6,644,342 | 287,384 | 0.01 s each | 144 / 143 pages = 9.0 / 8.9 MiB | 36.7 / 45.3 MiB |
 | `shell.rs` | 7,119,222 | 561,552 | 0.01 s each | 157 / 156 pages = 9.8 / 9.8 MiB | 37.7 / 46.6 MiB |
 
-The host figure is Wasmtime's whole process, the compiled module included. Under an interpreter in the guest (T3) the link will be slower; at about 10 ms translated to native code, even a hundredfold slowdown keeps it near a second.
+The host figure is Wasmtime's whole process, the compiled module included. Under the interpreters T3 measured on the host, the link stays short: 0.10 to 0.12 s under Wasmi and 0.06 to 0.12 s under Pulley ([AD17-Runtime.md](AD17-Runtime.md)).
 
 ### Size of the dependency
 
@@ -111,7 +111,7 @@ py -I tools/prototypes/ad17/probe.py --native ad15_agent    # images by the host
 
 `WILD=/work/probe/wild-min.cwasm` (set on Windows; `probe.py` passes it to WSL) selects the minimal build, which `linker.sh` precompiles.
 
-## What T3 to T9 inherit
+## What T5 to T9 inherit
 
 - **The guest SDK holds `wild.wasm` (9.6 MB)** if the user approves Wild; T5's volume grows by that, and its manifest pins its SHA-256.
 - **The runtime needs one call more than `rustc` does**, `fd_filestat_set_size`.
