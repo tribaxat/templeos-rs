@@ -58,7 +58,9 @@ fn clean(b: &[u8]) -> Vec<u8> {
 
 /// A line to the supervisor: its log, or (only from `confirm`) the install request.
 fn report(parts: &[&[u8]]) {
-    stdout(&[parts.concat(), b"\n".to_vec()].concat());
+    let mut l = parts.concat();
+    l.push(b'\n');
+    stdout(&l);
 }
 
 /// Lines of a stream as they arrive.
@@ -432,9 +434,14 @@ fn main() -> u32 {
                             app.term.pointer(x, y, ev[3]);
                             app.field.pointer(x, y, ev[3]);
                             let press = ev[3] & 1 != 0 && app.buttons & 1 == 0;
+                            // Motion with no button held changes nothing drawn.
+                            let idle = ev[3] == 0 && app.buttons == 0;
                             app.buttons = ev[3];
                             if press && cancel_rect(app.size.1).contains(x, y) {
                                 app.cancel();
+                            }
+                            if idle {
+                                continue;
                             }
                         }
                         EV_FOCUS => app.active = ev[1] == 1,

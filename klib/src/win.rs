@@ -1655,7 +1655,10 @@ mod tests {
         d.pointer(640 - 10, 480 - PANEL / 2, 0);
         d.pointer(0, 0, 1);
         d.pointer(0, 0, 0);
-        assert_eq!((d.chrome(), d.take_launch().as_deref()), (None, Some(AGENT_PANEL)));
+        assert_eq!(
+            (d.chrome(), d.take_launch().as_deref()),
+            (None, Some(AGENT_PANEL))
+        );
         // Removed again: the placeholder.
         d.set_apps(names(&[b"Notes"]));
         d.key(u32::from(b'p'), ALT);
