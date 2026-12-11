@@ -487,7 +487,12 @@ pub fn debugger_reset() {
         }
         // hndlr can reach HolyC callbacks and LED commands. Leave them outside
         // this helper's interrupt-masking scope, preserving the caller's IF.
-        hndlr();
+        // The original decodes these bytes in the command loop, whose `UserTaskCont`
+        // (KTask.HC:383) reports a callback's throw and goes on; one escaping here
+        // would skip `Fault2`'s restores and leave single-user mode on (#161).
+        if crate::job::tried(hndlr) {
+            task::put_except(true);
+        }
     }
 }
 

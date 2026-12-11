@@ -732,7 +732,12 @@ fn dbg2() {
 }
 
 /// `Fault3` (KDbg.HC:567): the banner, the message of `Dbg` or `Panic`, the callers.
+/// Like its `PUSHFD CLI` .. `POPFD`, interrupts are off whatever gate entered (#161).
 fn fault3(fault_num: i64) {
+    x86_64::instructions::interrupts::without_interrupts(|| fault3_body(fault_num));
+}
+
+fn fault3_body(fault_num: i64) {
     puts(b"\n\tTempleOS Debugger\n\n>Help;\t//For help.\n\n");
     super::Beep(62, true);
     // SAFETY: `dbg` is a kernel global.
