@@ -210,7 +210,8 @@ py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 # environment value and build command in run.json. Only the exact value 1 enables it; default unchanged.
 TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 # Boot profile (I54): TOS_PROFILE is written to Profile.TXT of the boot volume. compatibility, or no file, boots as
-# always; modern starts the protected runtime (#38) and halts when /Modern/Run.TXT is missing; any other value is refused.
+# always; modern starts the protected runtime (#38) with the supervisor of /Modern/Run.TXT, or without that file the session
+# supervisor /Modern/Session.ELF (I106), and halts when neither is there; any other value is refused.
 TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
 # Five boots under -accel whpx: no file, compatibility, modern (with -cpu host), an invalid name and a 65-byte file (about 1 minute).
 py -I tools/scripts/test_profile.py
@@ -289,6 +290,12 @@ py -I tools/scripts/test_ad11_windows.py
 # through the QEMU monitor; each boot ends at its 150 s timeout with a screen dump whose hash must equal the
 # logged one (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
+# GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then four
+# modern-profile boots of a KERNEL_NVME=qemu kernel: a Run.TXT boot that seeds Notes and Startup.TXT and is not
+# restarted (the negative control), the session without Run.TXT at 1280x800 and 1920x1080 starting Notes from
+# the list and the launcher, and a Session.ELF that ends, restarted 8 times and then refused (about 6 minutes).
+# Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+py -I tools/scripts/test_gui24_session.py
 # AD12 editor and file browser (#52, docs/AD12-Editor.md): installs onto target/ad12edit/disk.img, then two
 # modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network
 # device: the supervisor installs tools/apps/edit.rs as Edit and writes the project w, and the host, by

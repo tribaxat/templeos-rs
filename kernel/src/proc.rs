@@ -39,6 +39,11 @@ const BLOCK: u64 = uaccess::END - PAGE;
 const STACK: u64 = 0x1_0000;
 /// Lines of `/Modern/Run.TXT`.
 const MAX_IMAGES: usize = 16;
+/// The fixed session supervisor started when no `/Modern/Run.TXT` is read (GUI24, I106).
+const SESSION: &[u8] = b"/Modern/Session.ELF";
+/// Times a boot starts the session supervisor again; a supervisor that always ends at once
+/// would otherwise take the CPU from every process for good.
+const RESTARTS: u32 = 8;
 /// Bytes of the stack images are loaded on.
 const LOAD_STACK: usize = 0x1_0000;
 /// Timer ticks of 1 ms a process runs before the next runnable one gets the CPU.
@@ -234,6 +239,11 @@ struct Kernel {
     relay: Option<klib::net::Relay>,
     /// The pid whose `dns_resolve` owns the stack's one query (AD13, #54).
     dns: Option<u32>,
+    /// The supervisor's pid: 1, or the last restart's.
+    sup_pid: u32,
+    /// Restarts left when the supervisor is the fixed session (I106); `None` for `Run.TXT`'s,
+    /// which ends a test run and is never restarted.
+    restarts: Option<u32>,
 }
 
 static mut K: Option<Kernel> = None;
@@ -296,19 +306,35 @@ fn check_cpu() {
     }
 }
 
-/// The images of `/Modern/Run.TXT`, one per line, a path and then its arguments separated by
-/// spaces; the first is the supervisor, which must pass the loader's check here. The others are
-/// checked when spawned, so a malformed one costs only its spawn (S11). Only a development
-/// build reads the file (`dev-guest-events`), until AD8 provides storage.
-fn images() -> Vec<Img> {
-    if !cfg!(dev_guest_events) {
-        refuse(
-            "profile.modern",
-            "a release build has no supervisor until AD7 provides the loader",
-        );
-    }
-    let Some(list) = crate::ramdisk::read(b"/Modern/Run.TXT") else {
-        refuse("profile.modern", "/Modern/Run.TXT is missing; nothing runs");
+/// The images to start: in a development build (`dev-guest-events`) with `/Modern/Run.TXT`,
+/// its images, one per line, a path and then its arguments separated by spaces; the first is
+/// the supervisor, which must pass the loader's check here. The others are checked when
+/// spawned, so a malformed one costs only its spawn (S11). Otherwise the one image `SESSION`,
+/// the fixed session supervisor the kernel restarts when it ends (GUI24, I106); the bool says
+/// which.
+fn images() -> (Vec<Img>, bool) {
+    let list = if cfg!(dev_guest_events) {
+        crate::ramdisk::read(b"/Modern/Run.TXT")
+    } else {
+        None
+    };
+    let Some(list) = list else {
+        let Some(elf) = crate::ramdisk::read(SESSION) else {
+            refuse(
+                "profile.modern",
+                "/Modern/Session.ELF is missing; nothing runs",
+            );
+        };
+        if let Err(e) = elf::check_app(&elf[..]) {
+            refuse("profile.modern", &format!("/Modern/Session.ELF: {e}"));
+        }
+        let img = Img {
+            elf: Elf::Mem(elf),
+            args: Vec::new(),
+            argc: 0,
+            name: b"Session".to_vec(),
+        };
+        return (alloc::vec![img], true);
     };
     let mut out = Vec::new();
     for line in list.split(|&c| c == b'\n') {
@@ -351,7 +377,7 @@ fn images() -> Vec<Img> {
     if out.is_empty() {
         refuse("profile.modern", "/Modern/Run.TXT lists no image");
     }
-    out
+    (out, false)
 }
 
 /// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked, the PS/2
@@ -405,7 +431,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     }
     // A `KERNEL_NET=qemu` build: the scheduler runs the NIC's steps between slices (AD13).
     crate::net::attach(&boot);
-    let images = images();
+    let (images, session) = images();
     ring3::init();
     // SAFETY: no process exists yet; this is the only write.
     unsafe {
@@ -421,13 +447,20 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             slice: SLICE,
             relay: None,
             dns: None,
+            sup_pid: 1,
+            restarts: session.then_some(RESTARTS),
         }))
     };
     log_counts("start");
     workspace::refresh_apps();
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
-        Ok(p) => k.procs[0] = Some(p),
+        Ok(p) => {
+            if session {
+                log!("modern: session supervisor /Modern/Session.ELF");
+            }
+            k.procs[0] = Some(p)
+        }
         Err(e) => refuse(
             "profile.modern",
             &format!("the supervisor cannot start: {e}"),
@@ -686,6 +719,45 @@ fn schedule() -> ! {
             if p.refs == 0 {
                 k.procs[s] = None;
             }
+            if s == 0 && k.procs[0].is_none() {
+                restart(k);
+            }
+        }
+    }
+}
+
+/// Starts the fixed session supervisor again in slot 0 after it ended, with the argument
+/// `restart`, so it does not start the start-up applications twice (I106). What it started
+/// runs on: `app_spawn`'s children do not end with it.
+fn restart(k: &mut Kernel) {
+    let Some(left) = k.restarts else { return };
+    if left == 0 {
+        log!(
+            "modern: the session supervisor ended {} times; not restarted",
+            RESTARTS + 1
+        );
+        serial::event(
+            "diagnostic",
+            &["error", "proc.session", "supervisor not restarted"],
+        );
+        k.restarts = None;
+        return;
+    }
+    k.restarts = Some(left - 1);
+    k.images[0].args = b"restart\0".to_vec();
+    k.images[0].argc = 1;
+    match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
+        Ok(p) => {
+            log!("modern: session supervisor restarted as proc {}", p.pid);
+            k.sup_pid = p.pid;
+            k.procs[0] = Some(p);
+        }
+        Err(e) => {
+            log!("modern: the session supervisor cannot restart: {e}");
+            serial::event(
+                "diagnostic",
+                &["error", "proc.session", "supervisor not restarted"],
+            );
         }
     }
 }
@@ -969,7 +1041,7 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     }
     let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
     let k = state();
-    let supervisor = k.current == 0 && cur(k).pid == 1;
+    let supervisor = k.current == 0 && cur(k).pid == k.sup_pid;
     log!("proc {}: {text}", cur(k).pid);
     // The supervisor's verdicts become AD2 test events, and its `counts <name>` logs the
     // kernel's counts for the oracle (S10); nobody else's do.
@@ -1648,7 +1720,7 @@ fn close_chans(k: &mut Kernel, chans: &[u32]) {
 /// `E_RIGHTS` unless the supervisor runs: only it spawns, installs and removes.
 fn supervisor() -> Result<(), i64> {
     let k = state();
-    if k.current != 0 || cur(k).pid != 1 {
+    if k.current != 0 || cur(k).pid != k.sup_pid {
         return Err(E_RIGHTS);
     }
     Ok(())
