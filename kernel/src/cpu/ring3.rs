@@ -13,12 +13,16 @@ use x86_64::structures::gdt::SegmentSelector;
 
 const USER_CS: u64 = 0x23;
 const USER_SS: u64 = 0x1B;
-/// The user's RFLAGS at entry: interrupts on, so the timer preempts it (#39), IOPL 0. The
-/// kernel itself always runs with them off: `syscall` clears IF and so does every gate.
+/// The user's RFLAGS at entry: interrupts on, so the timer preempts it (#39), IOPL 0. `syscall`
+/// clears IF and so does every gate; `proc::syscall` turns it on for the call itself (I107), where
+/// a tick is only acknowledged and the PS/2 interrupt only fills the input ring.
 const USER_RFLAGS: u64 = 0x202;
 /// The local APIC timer's vector (I13), and the spurious vector `apic::init` programs.
 const TIMER: u64 = klib::hc::I_TIMER as u64;
 const SPURIOUS: usize = crate::apic::SPURIOUS_VECTOR as usize;
+/// The keyboard's and the mouse's interrupts, IRQ 1 and 12 at the original's vectors (GUI12).
+const PS2_KBD: u64 = 0x21;
+const PS2_MOUSE: u64 = 0x2C;
 /// RFLAGS bits `syscall` clears: IF, TF, DF, NT and AC. A user-set NT left in the kernel
 /// would make the next `iretq` fault.
 const SFMASK: u64 = 0x4_4700;
@@ -280,10 +284,13 @@ unsafe extern "sysv64" {
 
 /// Single-step traps dropped at the `syscall` entry, before its stack switch.
 pub static ENTRY_TRAPS: AtomicU64 = AtomicU64::new(0);
-/// Interrupts at vectors 33 to 254, which nothing in this profile routes.
+/// Interrupts at vectors 33 to 254 but the PS/2 ones, which nothing in this profile routes.
 pub static STRAYS: AtomicU64 = AtomicU64::new(0);
+/// Timer ticks taken, from either ring; an idle halt waits on it (GUI12).
+pub static TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// An exception or a timer tick. A tick is acknowledged and, in ring 3, counted against the
+/// An exception, a PS/2 interrupt or a timer tick. A PS/2 interrupt moves the controller's bytes
+/// into the input ring. A tick is acknowledged and, in ring 3, counted against the
 /// process's slice (`proc::tick`). An exception taken in ring 3 ends that process
 /// (`proc::user_fault`, never returns); a page or protection fault on the copy instruction
 /// resumes at its fixup. A `syscall` run with
@@ -292,10 +299,16 @@ pub static STRAYS: AtomicU64 = AtomicU64::new(0);
 /// else, and a double fault, NMI or machine check from either ring, is a kernel failure: dump
 /// and halt.
 extern "sysv64" fn fault(r: &mut Regs) {
+    if matches!(r.vector, PS2_KBD | PS2_MOUSE) {
+        crate::kbd::modern_irq(); // from ring 3, an idle halt or a call (GUI12, I107)
+        crate::apic::eoi();
+        return;
+    }
     if r.vector == TIMER {
         crate::apic::eoi();
-        // Only ring 3 runs with interrupts on; a tick there may switch to another process and
-        // return here when this one runs again.
+        TICKS.fetch_add(1, Ordering::Relaxed);
+        // A tick in ring 3 may switch to another process and return here when this one runs
+        // again; one taken during a call is only acknowledged.
         if r.cs & 3 == 3 {
             crate::proc::tick();
         }
@@ -343,6 +356,8 @@ pub unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
 /// # Safety
 /// `load` is a stack `ring3_switch` saved or `first_stack` made, which nothing runs on.
 pub unsafe fn switch(save: *mut u64, load: u64) {
+    // A call runs with interrupts on (I107); the scheduler and every switch run with them off.
+    x86_64::instructions::interrupts::disable();
     // SAFETY: as the caller promises; the routine saves and restores the callee-saved registers.
     unsafe { ring3_switch(save, load) }
 }

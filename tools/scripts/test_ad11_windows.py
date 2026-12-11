@@ -4,15 +4,18 @@ debug kernel under QEMU at two resolutions.
 Usage: py -I tools/scripts/test_ad11_windows.py
 
 1. Builds the fixtures with rustc for x86_64-unknown-none as static PIE ELF images (D15): the
-   supervisor tools/fixtures/ad11/win_sup.rs, the application win_app.rs (as "a", "b" and "spin")
+   supervisor tools/fixtures/ad11/win_sup.rs, the application win_app.rs (as "a", "b", "spin" and "c")
    and the culprit win_bad.rs, all on the SDK tools/sdk/tos.rs.
 2. Boots the modern profile twice, at the firmware's 1280x800 (scale 1) and with Display.TXT asking
    for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host"; the second boot has
    a damaged Sans.TTF and no Mono.TTF on the boot volume. Once the supervisor reports "ready
    windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the monitor
-   (inputs below); the screen is saved when the run's time is up.
-3. The oracle is the serial log and the screen dump: the test events windows.malformed and
-   windows.input pass; the culprit ends with fault 14 and its four windows close; the titles
+   (inputs below); then, once the supervisor has started c and entered its six-second "busy" call,
+   it types 13 keys for c (GUI12); the screen is saved when the run's time is up.
+3. The oracle is the serial log and the screen dump: the test events windows.malformed,
+   windows.input and windows.busy pass, and the kernel took more than 16 input bytes (QEMU's
+   keyboard queue) on interrupts during the busy call and dropped none; the culprit ends with
+   fault 14 and its four windows close; the titles
    logged are exactly TITLES (GUI1); the kernel's
    counts before and after the culprit are equal (frames, files, handles, channels, queued bytes,
    windows and their pixels); the moves and resizes of the input are logged with the expected
@@ -42,12 +45,12 @@ SRC = 'tools/fixtures/ad11/'
 BUILDS = [('WinSup.ELF', 'win_sup.rs'), ('WinApp.ELF', 'win_app.rs'), ('WinBad.ELF', 'win_bad.rs')]
 # Run.TXT: image 0 the supervisor, 1 and 2 the applications a and b, 3 the culprit, 4 the spinner.
 RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/Modern/WinBad.ELF',
-       '/Modern/WinApp.ELF spin']
-TESTS = ['windows.malformed', 'windows.input']
+       '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c']
+TESTS = ['windows.malformed', 'windows.input', 'windows.busy']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
 # calls only the valid one on its first window takes; the refused ones, b's included, log nothing.
 TITLES = ['1 title WinApp', '2 title WinApp'] + [f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
-    '3 title culprit', '8 title WinApp']
+    '3 title culprit', '8 title WinApp', '9 title WinApp']
 
 
 def mon(cmd):
@@ -84,6 +87,8 @@ def inputs(ax, ay):
         mon('mouse_button 1'), move(40, 20), mon('mouse_button 0'),      # b to 200x120
         'z', 'q', '\x01',                       # b reports and ends; the focus passes to a
         'q',                                    # a reports and ends
+        '\x05proc 1: busy\n',                   # c has the focus; the supervisor's call has begun
+        'abcdefghijkl', 'q',                    # typed during the call (GUI12); c reports and ends
     ])
 
 
@@ -139,8 +144,11 @@ def judge(log, shot, size, scale, fonts):
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'test {t} did not pass' for t in TESTS if f'test\t{t}\tpass' not in log]
-    if 'modern input: PS/2 keyboard and mouse polled' not in log:
+    if 'modern input: PS/2 keyboard and mouse on interrupts' not in log:
         fails.append('no PS/2 input')
+    busy = re.search(r'^busy: (\d+) input bytes waiting, (\d+) dropped', log, re.M)
+    if not busy or int(busy[1]) <= 16 or busy[2] != '0':
+        fails.append(f'the busy call took {busy and busy[0]!r}, not more than 16 bytes with none dropped')
     culprit = re.search(r'^proc (\d+) start: image 3,', log, re.M)
     if not culprit or not re.search(rf'^proc {culprit[1]} fault 14 ', log, re.M):
         fails.append('the culprit did not end with fault 14')

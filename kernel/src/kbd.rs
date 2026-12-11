@@ -13,7 +13,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use klib::hc::*;
 use klib::hid::Keyboard;
-use klib::kbd::{kbd_build_sc, scan_code2char};
+use klib::kbd::{INPUT_RING, InputRing, kbd_build_sc, scan_code2char};
 use klib::que::{bt, fifo_i64, fifo_u8, lbtr, lbts, que_ins, que_rem};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::instructions::port::Port;
@@ -105,8 +105,8 @@ pub(crate) fn cmd_flush() {
 }
 
 /// The modern profile's set-up (AD11, docs/AD11-Windows.md): the keyboard and the mouse
-/// enabled with their interrupts off, since that profile routes no ISA interrupt and polls
-/// (`modern_poll`); translation to scan code set 1 on, the mouse reporting 3-byte packets.
+/// enabled with their interrupts on, which `modern_irq` takes into a ring (GUI12, I107); translation to
+/// scan code set 1 on, the mouse reporting 3-byte packets.
 /// False without a controller or when a step is not acknowledged.
 pub fn modern_init(ps2: bool) -> bool {
     PS2.store(ps2, Ordering::Relaxed);
@@ -118,8 +118,8 @@ pub fn modern_init(ps2: bool) -> bool {
         cmd_send(KBD_CTRL, 0x20)?;
         let cfg = cmd_read()?;
         cmd_send(KBD_CTRL, 0x60)?;
-        // No interrupts (bits 0 and 1), both clocks running (4 and 5), translation (6).
-        cmd_send(KBD_PORT, cfg & !0x33 | 0x40)?;
+        // Both interrupts (bits 0 and 1), both clocks running (4 and 5), translation (6).
+        cmd_send(KBD_PORT, cfg & !0x30 | 0x43)?;
         cmd_send(KBD_CTRL, 0xAE)?;
         cmd_send(KBD_CTRL, 0xA8)?;
         cmd_send(KBD_PORT, 0xF0)?; // scan code set 2, which the controller translates
@@ -140,13 +140,40 @@ pub fn modern_init(ps2: bool) -> bool {
     ok
 }
 
-/// A byte the controller holds in the modern profile, and whether it came from the mouse.
-pub fn modern_poll() -> Option<(bool, u8)> {
+/// The modern profile's bytes not yet handed on (GUI12).
+static mut INPUT: InputRing = InputRing::new();
+
+fn input<T>(f: impl FnOnce(&mut InputRing) -> T) -> T {
+    let ring = &raw mut INPUT;
+    // SAFETY: one core, and every user runs with interrupts off (the PS/2 interrupt, the tick
+    // and the supervisor's `busy`), so the reference is the only one while `f` runs.
+    f(unsafe { &mut *ring })
+}
+
+/// The modern profile's PS/2 interrupt, also run by each tick in case an edge was missed: moves
+/// every byte the controller holds into the ring, each with whether it came from the mouse.
+/// Bounded, so a controller that never empties cannot hold the core.
+pub fn modern_irq() {
     if !ps2() {
-        return None;
+        return;
     }
-    let st = status();
-    (st & 1 != 0).then(|| (st & 0x20 != 0, data()))
+    for _ in 0..INPUT_RING {
+        let st = status();
+        if st & 1 == 0 {
+            return;
+        }
+        input(|r| r.push(st & 0x20 != 0, data()));
+    }
+}
+
+/// The oldest byte the interrupt took in the modern profile, and whether it came from the mouse.
+pub fn modern_take() -> Option<(bool, u8)> {
+    input(InputRing::pop)
+}
+
+/// How many bytes wait in the ring, and how many a full ring dropped.
+pub fn modern_input() -> (usize, u64) {
+    input(|r| (r.len(), r.dropped))
 }
 
 /// `KbdLEDsSet` (`Keyboard.HC:50`).

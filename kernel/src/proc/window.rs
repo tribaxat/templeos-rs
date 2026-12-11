@@ -1,8 +1,9 @@
 //! The window service of the modern profile (AD11, #49, docs/AD11-Windows.md): windows reached
-//! through process-owned handles, the PS/2 keyboard and mouse polled at the timer tick, and
-//! composition onto the screen by damage at most every `PERIOD` ticks. The rules are
-//! `klib::win`'s; this module owns the desk, the devices' bytes and the handles. The kernel
-//! runs with interrupts off on one core, so the desk is touched by one flow at a time. It also
+//! through process-owned handles, the bytes of the PS/2 keyboard and mouse handed on at the
+//! timer tick, and composition onto the screen by damage at most every `PERIOD` ticks. The rules
+//! are `klib::win`'s; this module owns the desk, the devices' bytes and the handles. The kernel
+//! runs on one core, and the interrupts it takes during a call touch only the input ring
+//! (`kbd::modern_irq`, I107), so the desk is touched by one flow at a time. It also
 //! holds the desktop shell's state of AD12 (#50, docs/AD12-Shell.md): the clipboard, the
 //! launcher's applications and the launches the session supervisor takes.
 use super::{copy_in, copy_out, cur, state, supervisor, writable};
@@ -17,7 +18,7 @@ use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
 
 /// Ticks of 1 ms between two compositions at most.
 const PERIOD: u64 = 16;
-/// Controller bytes taken in one tick, so a stuck controller cannot hold the CPU.
+/// Input bytes handed on in one tick, so a full ring cannot hold the CPU.
 const BYTES_PER_TICK: usize = 64;
 
 /// A window's id and geometry as last logged.
@@ -50,8 +51,8 @@ fn text(b: &[u8]) -> &str {
 static mut SVC: Option<Service> = None;
 
 fn svc() -> Option<&'static mut Service> {
-    // SAFETY: `init` writes it before any process runs; one core with interrupts off uses it,
-    // and no caller keeps the reference across a switch.
+    // SAFETY: `init` writes it before any process runs; one core uses it, no interrupt handler
+    // reaches it (I107), and no caller keeps the reference across a switch.
     unsafe { (&raw mut SVC).as_mut().and_then(Option::as_mut) }
 }
 
@@ -76,7 +77,7 @@ pub fn init(i8042: bool) {
     let input = kbd::modern_init(i8042);
     log!(
         "modern input: PS/2 keyboard and mouse {}",
-        if input { "polled" } else { "absent" }
+        if input { "on interrupts" } else { "absent" }
     );
     let Some((w, h)) = display::size() else {
         return log!("modern windows: no screen");
@@ -180,16 +181,17 @@ impl Service {
     }
 }
 
-/// The timer tick in ring 3, or of an idle desk (`idle`): takes the controller's bytes and
-/// composes when the period has passed.
+/// The timer tick in ring 3, or of an idle desk (`idle`): hands on the bytes the PS/2 interrupt
+/// took and composes when the period has passed.
 pub fn tick() {
     let Some(s) = svc() else { return };
     s.ticks += 1;
     // shortcut: ticks taken in ring 3 or idle only, so a double click's 500 ms stretch in long
     // system calls; use a wall clock if one reaches this service.
     s.desk.set_time(s.ticks);
+    kbd::modern_irq(); // a byte whose interrupt edge was missed waits no longer than a tick
     for _ in 0..BYTES_PER_TICK {
-        match kbd::modern_poll() {
+        match kbd::modern_take() {
             Some((true, b)) => s.mouse(b),
             Some((false, b)) => s.desk.scan(b),
             None => break,
@@ -206,8 +208,9 @@ pub fn pending(slot: u32) -> bool {
     svc().is_none_or(|s| s.desk.pending(slot as usize))
 }
 
-/// No process can run, but one waits on a window (GUI11): halts until the next interrupt, the
-/// timer's tick, then takes the input and composes as a tick in ring 3 does.
+/// No process can run, but one waits on a window (GUI11): halts until the timer's next tick,
+/// then takes the input and composes as a tick in ring 3 does. A PS/2 interrupt also ends a
+/// halt; it only fills the ring and is not counted as a tick (GUI12).
 pub fn idle() {
     if let Some(s) = svc()
         && !s.idled
@@ -215,8 +218,12 @@ pub fn idle() {
         s.idled = true;
         log!("modern idle: the processor halts until input");
     }
-    x86_64::instructions::interrupts::enable_and_hlt();
-    x86_64::instructions::interrupts::disable();
+    let ticks = || crate::cpu::ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let start = ticks();
+    while ticks() == start {
+        x86_64::instructions::interrupts::enable_and_hlt();
+        x86_64::instructions::interrupts::disable();
+    }
     tick();
 }
 

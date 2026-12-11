@@ -1,7 +1,7 @@
-//! AD11 window application (#49), images 1, 2 and 4 of `test_ad11_windows.py`'s
+//! AD11 window application (#49), images 1, 2, 4 and 5 of `test_ad11_windows.py`'s
 //! `/Modern/Run.TXT`, built on the SDK `tools/sdk/tos.rs`. It opens a 160 by 100 window (64 by
 //! 32 with `spin`), paints it and writes `ready <handle>` to standard output. With `spin` it
-//! then spins without a system call for good. Otherwise (`a`, `b`) it handles its events: it
+//! then spins without a system call for good. Otherwise (`a`, `b`, `c`) it handles its events: it
 //! paints again at each resize, records the keys, the focus changes, the first left press in
 //! its content and its size, and on `q` writes
 //! `<name> keys <keys> focus <+ and -> press <x>,<y>|none size <w>x<h>` and exits 0.

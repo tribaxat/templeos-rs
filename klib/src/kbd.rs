@@ -1,5 +1,6 @@
 //! Scan-code decoding, ported from Kernel/SerialDev/Keyboard.HC: the tables, `ScanCode2Char`,
-//! `Char2ScanCode` and the state machine `KbdBuildSC`. The hardware side is the kernel's.
+//! `Char2ScanCode` and the state machine `KbdBuildSC`. The hardware side is the kernel's. Also
+//! the modern profile's PS/2 input ring (GUI12, I107), which has no original.
 use crate::hc::*;
 
 const fn table(rows: [&[u8]; 4]) -> [u8; 0x50] {
@@ -208,6 +209,60 @@ pub fn kbd_build_sc(
     set_leds
 }
 
+/// The bytes the modern profile's PS/2 interrupt takes, in arrival order, each with whether it
+/// came from the mouse, until the timer tick hands them on (GUI12, I107). Fixed size, so the
+/// interrupt never allocates; when it is full the newest byte is dropped and counted.
+pub struct InputRing {
+    buf: [(bool, u8); INPUT_RING],
+    head: usize,
+    len: usize,
+    pub dropped: u64,
+}
+
+/// About four seconds of a fast-moving mouse with keys typed.
+pub const INPUT_RING: usize = 4096;
+
+impl InputRing {
+    pub const fn new() -> Self {
+        Self {
+            buf: [(false, 0); INPUT_RING],
+            head: 0,
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    pub fn push(&mut self, mouse: bool, b: u8) {
+        if self.len == INPUT_RING {
+            self.dropped += 1;
+            return;
+        }
+        self.buf[(self.head + self.len) % INPUT_RING] = (mouse, b);
+        self.len += 1;
+    }
+
+    pub fn pop(&mut self) -> Option<(bool, u8)> {
+        let v = (self.len > 0).then(|| self.buf[self.head])?;
+        self.head = (self.head + 1) % INPUT_RING;
+        self.len -= 1;
+        Some(v)
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Default for InputRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +347,26 @@ mod tests {
             }
             assert_eq!(chars, want, "decoded={decoded}, repeat={repeat}");
             assert_eq!(state.1 & (SCF_CTRL | SCF_ALT), 0);
+        }
+    }
+
+    /// The input ring keeps arrival order across the wrap, and a full ring drops the newest
+    /// byte, counts it and takes bytes again once one is read (GUI12).
+    #[test]
+    fn input_ring() {
+        let mut r = InputRing::new();
+        assert_eq!(r.pop(), None);
+        for round in 0..3u32 {
+            for i in 0..INPUT_RING + 5 {
+                r.push(i % 3 == 0, (i as u32 + round) as u8);
+            }
+            assert_eq!((r.len(), r.dropped), (INPUT_RING, 5 * u64::from(round + 1)));
+            for i in 0..INPUT_RING {
+                assert_eq!(r.pop(), Some((i % 3 == 0, (i as u32 + round) as u8)));
+            }
+            assert!(r.is_empty() && r.pop().is_none());
+            r.push(true, 7); // the head is now mid-buffer: the next round wraps
+            assert_eq!(r.pop(), Some((true, 7)));
         }
     }
 }
