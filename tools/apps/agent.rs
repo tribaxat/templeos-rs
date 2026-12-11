@@ -867,6 +867,13 @@ impl Rt {
                 let d = format!("{} records of invocation {id} ({}, {}){stale}", diags.len(), r.call, r.status.label());
                 (st, d, ran)
             }
+            Tool::Inspect => {
+                // Resume inspection reads the record and runs nothing.
+                let mut ran = Ran::default();
+                ran.out = self.work.inspect();
+                let n = self.work.records.len() - 1;
+                (Status::Success, format!("{n} earlier invocations retained; nothing was run"), ran)
+            }
             Tool::Launch => {
                 let mut ran = self.child(&a, 0, None, Tool::Launch, true);
                 let first = ran.out.lines().next().unwrap_or("").to_string();

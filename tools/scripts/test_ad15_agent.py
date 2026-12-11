@@ -210,6 +210,8 @@ SCRIPTS[MULTI] = [
     f'@tool patch a.txt {ALPHA2} b.txt {BETA}\nALPHA\n@with\nx\n@next\nbeta\n@with\ny\n@end',
     '@tool patch c.txt new d.txt new\n@with\nC\n@next\n@with\nD\n@end',
     '@tool run App cross\n@end',
+    # Resume inspection (#299): the record's proven, failed and unknown steps; nothing runs.
+    '@tool inspect\n@end',
     'Files patched.',
 ]
 # F18: Agent.CFG without its build line for one session.
@@ -503,12 +505,18 @@ def judge_multi(lines):
     m = results(lines, 'Multi')
     if not m:
         return bad + ['session Multi is missing']
-    want = [('1', 'success'), ('2', 'conflict'), ('3', 'success'), ('4', 'success')]
+    want = [('1', 'success'), ('2', 'conflict'), ('3', 'success'), ('4', 'success'), ('5', 'success')]
     if m[0] != want:
         bad.append(f'multi results {m[0]}, want {want}')
     need(bad, m[1], f'agent | versions a.txt {ALPHA} -> {ALPHA2} b.txt {BETA} -> ',
          'agent | -alpha', 'agent | +BETA', 'agent | b.txt: version changed; no file was written',
-         'agent | versions c.txt absent -> ', 'agent | cross refused')
+         'agent | versions c.txt absent -> ', 'agent | cross refused',
+         # The inspection of the four invocations before it.
+         'agent | 4 earlier invocations retained; nothing was run',
+         'agent | task active (running) revision 2 exchanges 5',
+         'agent | succeeded: 1 3 4', 'agent | failed or refused: 2', 'agent | stopped: -',
+         'agent | effects unknown: -',
+         'agent | completion: not proven, no successful build after the last change')
     need(bad, lines, 'sup multi files Multi/a.txt=ALPHA Multi/b.txt=BETA Multi/c.txt=C Multi/d.txt=D '
                      'Multi/ok.txt=absent Demo/cross.txt=absent')
     return bad
