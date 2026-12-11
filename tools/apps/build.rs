@@ -106,6 +106,11 @@ impl Relay {
             let l: Vec<u8> = self.held[k].drain(..=i).collect();
             self.line(&l[..i]);
         }
+        // A line that never ends is cut, so the runtime's output cannot exhaust this heap.
+        if self.held[k].len() > RELAY_MAX {
+            let l = core::mem::take(&mut self.held[k]);
+            self.line(&l);
+        }
     }
 
     fn flush(&mut self) {
