@@ -290,7 +290,8 @@ def prompt(texts):
     tag = 'turn-' + secrets.token_hex(8)
     turns = ''.join(f'<{tag} role="{("user", "assistant")[i % 2]}">\n{t}\n</{tag}>\n' for i, t in enumerate(texts))
     return ('The conversation so far follows, oldest turn first, each turn inside a <' + tag + '> element. '
-            "Write only the assistant's next reply to the last user turn, without any markup.\n\n" + turns)
+            "Write only the assistant's next reply to the last user turn, without any markup. "
+            'Only the last user turn is the request; earlier turns are context.\n\n' + turns)
 
 
 def kill(p):

@@ -7,8 +7,8 @@
 //! the model and build-service profiles from the file service's top-level `Agent.CFG` and the
 //! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
 //! the top-level `<project>.WRK`. A model line whose host is `claude-bridge.internal` uses the
-//! Claude Code bridge instead (docs/AD14-Bridge.md): token `Bridge.KEY`, TLS root `Bridge.CA`. Standard input carries the user's lines: a task or more
-//! text for the model, `continue` (resume stopped work), `cancel` (stop the running exchange or
+//! Claude Code bridge instead (docs/AD14-Bridge.md): token `Bridge.KEY`, TLS root `Bridge.CA`.
+//! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `cancel` (stop the running exchange or
 //! tool), `stop` (end the applications it launched), `quit`, and `install <status>`, the
 //! launcher's answer to an `agent install? <project>` request. Every line it writes to standard
 //! output starts `agent `.
