@@ -168,22 +168,23 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
         let ended = tos::wait_poll(&[h[0]]) == 0;
         // An ended runtime's streams get a second to drain, as the agent gives its tools; a
         // cancelled one that has not ended after `GRACE` seconds is left behind.
-        if ended && (!open[0] && !open[1] || now() >= *drained.get_or_insert(now().saturating_add(1)))
-            || grace.is_some_and(|g| now() >= g)
+        let t = now();
+        if ended && (!open[0] && !open[1] || t >= *drained.get_or_insert(t.saturating_add(1)))
+            || grace.is_some_and(|g| t >= g)
         {
             break;
         }
         if stop.is_none() && !ended {
             stop = if cancel_asked(&mut input) {
                 Some(End::Cancelled)
-            } else if now() >= deadline {
+            } else if t >= deadline {
                 Some(End::Timeout)
             } else {
                 None
             };
             if stop.is_some() {
                 tos::cancel(h[0]);
-                grace = Some(now().saturating_add(GRACE));
+                grace = Some(t.saturating_add(GRACE));
             }
         }
         tos::yield_now();
@@ -226,11 +227,8 @@ fn build(project: &str, head: &str) -> (String, u32) {
             if app::manifest(text.as_bytes()).and_then(|m| m.check(&image[..])).is_err() {
                 return (String::from("failed check: App.ELF fails AD8's image checks"), 1);
             }
-            let r = tos::open(format!("{project}/App.TXT").as_bytes(), tos::OPEN_WRITE)
-                .and_then(|w| if tos::write(w, text.as_bytes()) < 0 { Err(tos::E_IO) } else { Ok(w) })
-                .map(tos::close);
-            match r {
-                Ok(0) => (format!("built: {project}/App.ELF {} bytes; ready to review installation", image.len()), 0),
+            match tos::files_write(&[(format!("{project}/App.TXT").as_bytes(), text.as_bytes())]) {
+                1 => (format!("built: {project}/App.ELF {} bytes; ready to review installation", image.len()), 0),
                 _ => (String::from("failed: App.TXT could not be written"), 1),
             }
         }
