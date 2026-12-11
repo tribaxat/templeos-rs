@@ -17,7 +17,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    the focus moves of Alt+Tab, Alt+Shift+Tab, the panel's keyboard focus and its task buttons,
    copy in Pad and paste in Notes, the clipboard's refusals (a new window, a background window, kernel-half
    buffers, an oversized copy, a kernel-half shell_take buffer), the agent placeholder that takes no key, the focus order inside
-   Notes, the task list after Notes ends, a failed launch shown in the panel, and the second boot's
+   Notes, the task list after Notes ends, a failed launch from the launcher that Super+Space (the
+   left Windows key, issue #353) opened, shown in the panel, and the second boot's
    launcher listing what the first installed; the screen dump has the frame buffer's size and the
    hash of the kernel's last composition and shows the look of docs/AD12-Look.md: the desk's
    gradient at the top left, the panel's colour at the bottom right and anti-aliased text in the
@@ -95,8 +96,14 @@ def inputs(w, h):
         '\n',                                                              # Notes: "text lo!" again
         key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
         key('esc'), '\x01',                                                # Notes ends
-        key('alt-spc'), key('ret'), WAIT,                                  # Gone fails
+        key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
+        key('ret'), WAIT,                                                  # Gone fails
     ])
+
+
+def launcher_shot(w):
+    """The screen dump taken while Super+Space holds the launcher open, for docs/screenshots."""
+    return os.path.join(OUT, f'launcher-{w}.ppm').replace('\\', '/')
 
 
 # In order, per boot; {a} is the supervisor's pid, {p} Pad's and {n} Notes'.
@@ -216,12 +223,16 @@ def main():
     failed = False
     for boot, (name, display, size, scale) in enumerate(CASES):
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
-        if os.path.exists(shot):
-            os.remove(shot)
+        launcher = launcher_shot(size[0] // scale)
+        for old in (shot, launcher):
+            if os.path.exists(old):
+                os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)
         log = run_kernel.run(timeout=150, shot=shot, keys=keys, ready=('ad12', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size, boot)
+        if not os.path.exists(launcher):
+            fails.append('no screen dump of the launcher opened by Super+Space')
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

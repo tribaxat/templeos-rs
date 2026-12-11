@@ -14,6 +14,8 @@ use alloc::vec::Vec;
 pub const SHIFT: u32 = 1;
 pub const CTRL: u32 = 2;
 pub const ALT: u32 = 4;
+/// The Windows key, the modifier of the desk's window keys (D23).
+pub const SUPER: u32 = 8;
 /// Key codes beyond ASCII.
 pub const K_UP: u32 = 0x100;
 pub const K_DOWN: u32 = 0x101;

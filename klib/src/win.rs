@@ -44,7 +44,43 @@ const SHADOW: i64 = 8;
 pub const EVENT_SIZE: usize = 16;
 
 /// Modifier bits and key codes beyond ASCII of a key event.
-pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT};
+pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
+
+/// What a global key does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    /// Opens the launcher, or closes it when open.
+    Launcher,
+    /// Gives the keyboard focus to the panel's `Apps` button.
+    Panel,
+    /// The bottom window comes on top with the focus, so repeated presses visit every window.
+    NextWindow,
+    /// The top window goes to the bottom and the new top takes the focus.
+    PrevWindow,
+    /// Moves the focused window by this many logical pixels.
+    Move(i64, i64),
+    /// Resizes the focused window by this many logical pixels.
+    Grow(i64, i64),
+}
+
+/// The desk's global keys as (modifiers, code, action). A key whose modifiers of `SHIFT`,
+/// `CTRL`, `ALT` and `SUPER` are exactly these does the action and reaches neither the shell
+/// nor a window. Super binds the window keys (D23); the Alt keys of AD11 and AD12 stay.
+pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
+    (SUPER, 0x20, Act::Launcher),
+    (ALT, 0x20, Act::Launcher),
+    (ALT, 0x70, Act::Panel),
+    (ALT, 9, Act::NextWindow),
+    (ALT | SHIFT, 9, Act::PrevWindow),
+    (ALT, K_LEFT, Act::Move(-STEP, 0)),
+    (ALT, K_RIGHT, Act::Move(STEP, 0)),
+    (ALT, K_UP, Act::Move(0, -STEP)),
+    (ALT, K_DOWN, Act::Move(0, STEP)),
+    (ALT | SHIFT, K_LEFT, Act::Grow(-STEP, 0)),
+    (ALT | SHIFT, K_RIGHT, Act::Grow(STEP, 0)),
+    (ALT | SHIFT, K_UP, Act::Grow(0, -STEP)),
+    (ALT | SHIFT, K_DOWN, Act::Grow(0, STEP)),
+];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
 /// window and of the others, the desk's gradient from top to bottom, and the panel.
@@ -224,6 +260,7 @@ impl Keys {
             0x2A | 0x36 => SHIFT,
             0x1D => CTRL,
             0x38 => ALT,
+            0x5B | 0x5C if e0 => SUPER, // the left and right Windows keys
             _ => 0,
         };
         if m != 0 {
@@ -842,49 +879,11 @@ impl Desk {
         }
     }
 
-    /// A key press. With Alt held, Space opens or closes the launcher, P gives the focus to the
-    /// panel, Tab gives the focus to the bottom window (so repeated presses visit every
-    /// window) and Shift+Tab puts the top window at the bottom and focuses the new top; an
-    /// arrow moves the focused window by `STEP`, and with Shift too resizes it. Every other key
-    /// goes to the shell element or the window with the focus.
+    /// A key press. A key of `GLOBAL_KEYS` does its action; every other key goes to the shell
+    /// element or the window with the focus.
     pub fn key(&mut self, code: u32, mods: u32) {
-        if mods & (ALT | CTRL) == ALT {
-            match code {
-                0x20 if self.chrome == Some(Chrome::Launcher) => return self.set_chrome(None),
-                0x20 => return self.set_chrome(Some(Chrome::Launcher)),
-                0x70 => return self.set_chrome(Some(Chrome::Panel(0))),
-                _ => {}
-            }
-        }
-        if mods & ALT != 0 {
-            if code == u32::from(b'\t') && mods & SHIFT != 0 {
-                if let Some(top) = self.z.pop() {
-                    self.z.insert(0, top);
-                    self.damage_window(top);
-                }
-                return self.set_focus(self.z.last().copied());
-            }
-            if code == u32::from(b'\t') {
-                return self.set_focus(self.z.first().copied());
-            }
-            let d = match code {
-                K_LEFT => (-STEP, 0),
-                K_RIGHT => (STEP, 0),
-                K_UP => (0, -STEP),
-                K_DOWN => (0, STEP),
-                _ => (0, 0),
-            };
-            if d != (0, 0) {
-                let Some(f) = self.focus else { return };
-                let Some(win) = self.window(f) else { return };
-                let (x, y, w, h) = (win.x, win.y, win.w as i64, win.h as i64);
-                if mods & SHIFT != 0 {
-                    self.resize(f, w + d.0, h + d.1);
-                } else {
-                    self.move_to(f, x + d.0, y + d.1);
-                }
-                return;
-            }
+        if let Some(&(_, _, act)) = GLOBAL_KEYS.iter().find(|g| (g.0, g.1) == (mods, code)) {
+            return self.act(act);
         }
         if let Some(c) = self.chrome {
             return self.chrome_key(c, code, mods);
@@ -892,6 +891,32 @@ impl Desk {
         if let Some(f) = self.focus {
             self.engaged = true;
             self.send(f, Event::Key { code, mods });
+        }
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::Launcher if self.chrome == Some(Chrome::Launcher) => self.set_chrome(None),
+            Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
+            Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
+            Act::NextWindow => self.set_focus(self.z.first().copied()),
+            Act::PrevWindow => {
+                if let Some(top) = self.z.pop() {
+                    self.z.insert(0, top);
+                    self.damage_window(top);
+                }
+                self.set_focus(self.z.last().copied());
+            }
+            Act::Move(dx, dy) | Act::Grow(dx, dy) => {
+                let Some(f) = self.focus else { return };
+                let Some(win) = self.window(f) else { return };
+                let (x, y, w, h) = (win.x, win.y, win.w as i64, win.h as i64);
+                if let Act::Grow(..) = act {
+                    self.resize(f, w + dx, h + dy);
+                } else {
+                    self.move_to(f, x + dx, y + dy);
+                }
+            }
         }
     }
 
@@ -1311,7 +1336,61 @@ mod tests {
             [(K_RIGHT, 0)]
         );
         assert_eq!(keys(&[0x1D, 0x2E, 0x9D]), [(u32::from(b'c'), CTRL)]);
-        assert_eq!(keys(&[0x3B, 0xE0, 0x5B]), []); // F1 and a Windows key have no code
+        assert_eq!(keys(&[0x3B, 0xE0, 0x5B]), []); // F1 has no code; a Windows key is a modifier
+        assert_eq!(keys(&[0x39, 0xE0, 0xDB, 0x39]), [(0x20, SUPER), (0x20, 0)]);
+        // The right Windows key, with Shift; a bare 0x5B is no Windows key.
+        assert_eq!(
+            keys(&[0xE0, 0x5C, 0x2A, 0x1E, 0xAA, 0xE0, 0xDC, 0x5B, 0x1E]),
+            [(65, SUPER | SHIFT), (97, 0)]
+        );
+    }
+
+    #[test]
+    fn global_keys() {
+        // One action per key, and only exact modifiers act.
+        for (i, g) in GLOBAL_KEYS.iter().enumerate() {
+            assert!(GLOBAL_KEYS[..i].iter().all(|h| (h.0, h.1) != (g.0, g.1)));
+        }
+        let (mut d, _a, b) = shell_desk();
+        d.key(u32::from(b' '), SUPER);
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::Launcher), None));
+        d.key(u32::from(b' '), SUPER);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        d.key(u32::from(b' '), ALT);
+        d.key(u32::from(b' '), SUPER); // either binding closes what the other opened
+        assert_eq!(d.chrome(), None);
+        events(&mut d, b);
+        for mods in [SUPER | SHIFT, ALT | CTRL, CTRL] {
+            d.key(u32::from(b' '), mods);
+        }
+        d.key(9, ALT | CTRL);
+        d.key(u32::from(b'x'), SUPER);
+        assert_eq!(d.chrome(), None);
+        assert_eq!(
+            events(&mut d, b),
+            [
+                Event::Key {
+                    code: 0x20,
+                    mods: SUPER | SHIFT
+                },
+                Event::Key {
+                    code: 0x20,
+                    mods: ALT | CTRL
+                },
+                Event::Key {
+                    code: 0x20,
+                    mods: CTRL
+                },
+                Event::Key {
+                    code: 9,
+                    mods: ALT | CTRL
+                },
+                Event::Key {
+                    code: u32::from(b'x'),
+                    mods: SUPER
+                },
+            ]
+        );
     }
 
     #[test]

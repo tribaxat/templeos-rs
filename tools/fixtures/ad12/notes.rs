@@ -40,6 +40,7 @@ const _: () = assert!(
         && MOD_SHIFT == ui::SHIFT
         && MOD_CTRL == ui::CTRL
         && MOD_ALT == ui::ALT
+        && MOD_SUPER == ui::SUPER
 );
 
 const W: usize = 240;
