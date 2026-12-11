@@ -410,6 +410,7 @@ pub const EV_RESIZE: u32 = 4;
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;
 pub const MOD_ALT: u32 = 4;
+pub const MOD_SUPER: u32 = 8;
 pub const K_UP: u32 = 0x100;
 pub const K_DOWN: u32 = 0x101;
 pub const K_LEFT: u32 = 0x102;

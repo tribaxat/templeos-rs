@@ -23,7 +23,9 @@ A window has an owner (the kernel's process id), an id numbered from 1 in creati
 
 The desk keeps a stacking order and at most one focused window, which is always on top. A focus change queues `Focus(false)` to the window that loses it and `Focus(true)` to the one that gains it. Closing a window passes the focus to the top window left.
 
-`Keys` decodes the i8042's translated scan-code set 1 into key presses: printable ASCII, tab, line feed, backspace and escape through `klib::kbd::scan_code2char`, with Shift; the four arrows as `K_UP`, `K_DOWN`, `K_LEFT` and `K_RIGHT`; Shift, Ctrl and Alt as modifier bits. Releases, the fake shifts around extended keys and keys without a code produce nothing.
+`Keys` decodes the i8042's translated scan-code set 1 into key presses: printable ASCII, tab, line feed, backspace and escape through `klib::kbd::scan_code2char`, with Shift; the four arrows as `K_UP`, `K_DOWN`, `K_LEFT` and `K_RIGHT`; Shift, Ctrl, Alt and the Windows key (Super, extended `0x5B` and `0x5C`) as modifier bits. Releases, the fake shifts around extended keys and keys without a code produce nothing.
+
+The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whose modifiers are exactly those of an entry does its action and reaches no window. The window keys are below; the shell's are in [AD12-Shell.md](AD12-Shell.md).
 
 | Input | Effect |
 |---|---|

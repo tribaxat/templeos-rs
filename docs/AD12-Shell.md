@@ -16,7 +16,7 @@ The window service draws the shell over the windows, so no application can draw 
 
 | Keys | Effect |
 |---|---|
-| Alt+Space | Opens the launcher, or closes it when open |
+| Super+Space, Alt+Space | Opens the launcher, or closes it when open |
 | Alt+P | Gives the keyboard focus to the panel's `Apps` button; Left, Right, Tab and Shift+Tab move along the panel, Enter or space activates (a task button focuses and raises its window), Esc gives the focus back |
 | Alt+Tab | As in AD11: the bottom window comes on top with the focus. It also leaves the shell |
 | Alt+Shift+Tab | The top window goes to the bottom and the new top window takes the focus, so it undoes Alt+Tab |
@@ -75,7 +75,7 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 | Agent placeholder | a click on `Agent`, `x`, Esc, Enter | `shell focus agent`, `win focus 0`, `shell focus none`, `win focus 2`, and Notes logs `text lo!` again: the `x` reached nobody |
 | Focus order | Tab, Enter, Tab, `z`, Enter | Notes: `cleared`, then `text z` (`Save` was skipped) |
 | End of an application | Esc | Notes: `bye`; `win 2 closed`; `shell tasks 1` |
-| Failed launch | Alt+Space, Enter | `shell launch Gone`; the supervisor removes `Gone` first, so `shell apps: Notes Pad` and `shell notice launch Gone failed: not installed` |
+| Failed launch | Super+Space (the left Windows key), Enter | the launcher opens (a screen dump `target/ad12shell/launcher-<w>.ppm` is taken), `shell launch Gone`; the supervisor removes `Gone` first, so `shell apps: Notes Pad` and `shell notice launch Gone failed: not installed` |
 
 The supervisor's `shell.install`, `shell.clipboard_guard` and `shell.take_fault` events pass; the second boot lists `Notes Pad` from the disk before the supervisor installs anything, the installs of the first boot. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged.
 

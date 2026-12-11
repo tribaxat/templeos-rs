@@ -60,3 +60,5 @@ UI screenshots kept as a record of progress, in the order they were added. Add o
 | 2026-12-11 | [2026-12-11-install-modern-modern.png](2026-12-11-install-modern-modern.png) | 3a7902d2dce1 | `target/install/modern.ppm` | #330 installed desktop with fonts |
 | 2026-12-11 | [2026-12-11-ad19-menu-menu.png](2026-12-11-ad19-menu-menu.png) | 7be5946007a4 | `target/ad19menu/menu.ppm` | #312 the selector's recovery menu: slot A active, B confirmed, with versions and the keys |
 | 2026-12-11 | [2026-12-11-ad19-menu-none.png](2026-12-11-ad19-menu-none.png) | 4a7c257cb3fb | `target/ad19menu/none.ppm` | #312 both slot headers zeroed: the menu says no slot can be booted |
+| 2026-12-11 | [2026-12-11-ad12-shell-super-space-launcher-scale1.png](2026-12-11-ad12-shell-super-space-launcher-scale1.png) | 4dd1db1171e1 | `target/ad12shell/super-space-launcher-scale1.ppm` | #353 launcher opened by Super+Space (left Windows key) |
+| 2026-12-11 | [2026-12-11-ad12-shell-super-space-launcher-scale2.png](2026-12-11-ad12-shell-super-space-launcher-scale2.png) | 28bc98e54dd1 | `target/ad12shell/super-space-launcher-scale2.ppm` | #353 launcher opened by Super+Space (left Windows key) |

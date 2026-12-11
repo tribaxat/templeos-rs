@@ -1,6 +1,6 @@
 # Plan: the next GUI features of the modern desktop
 
-Status: accepted by the user on 2026-12-11 with the six decisions below (D23 in section 10 of [RustPort-Plan.md](RustPort-Plan.md)). Nothing here is implemented yet. Each row of the tables below is one GitHub issue, named after its ID. The IDs `GUI1` to `GUI47` are stable.
+Status: accepted by the user on 2026-12-11 with the six decisions below (D23 in section 10 of [RustPort-Plan.md](RustPort-Plan.md)). A row is implemented when its issue is closed. Each row of the tables below is one GitHub issue, named after its ID. The IDs `GUI1` to `GUI47` are stable.
 
 This document continues AD11 and AD12 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It does not change phases 11 to 14, and it can run beside them, because most rows touch only `klib::win`, `klib::ui`, `kernel/src/proc/window.rs` and the applications in `tools/apps/`.
 
@@ -11,7 +11,7 @@ The facts are from [AD11-Windows.md](AD11-Windows.md), [AD12-Shell.md](AD12-Shel
 | Area | Present | Missing |
 |---|---|---|
 | Windows | Floating windows with a title bar, shadow and rounded frame; move by title bar; resize by the right and bottom border; Alt+Tab; at most 16 windows, 4 per process | A close, minimise or maximise button; a title (every window reads `win <id> proc <pid>`); resize from the left, top and corners; snapping; workspaces; dialogs, menus and other child windows |
-| Events | Key, pointer, focus and resize records; `window_event` never blocks, so every application polls | A close request; the mouse wheel; a blocking wait; the Windows (Super) key, which `klib::win::Keys` drops |
+| Events | Key, pointer, focus and resize records; `window_event` never blocks, so every application polls | A close request; the mouse wheel; a blocking wait. The Windows (Super) key is a modifier, and the global keys are one table, since GUI2 |
 | Panel | `Apps`, one `win <id>` button per window, one notice line, `Agent` | Names and icons on task buttons; a click that minimises; a clock; a status area; notifications; a power menu; overflow handling |
 | Launcher | A list of at most 16 installed applications by name | Search, icons, recent entries, system actions |
 | Applications | Terminal, editor with a file browser inside it, shell, file and text commands, agent panel | A task manager, settings, a file manager of its own, dialogs to open and save, a viewer for logs |
