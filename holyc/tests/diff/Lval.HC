@@ -105,6 +105,15 @@ D5("pp+q");
 x=(&c5.c)(I64)+(&c5.u)(I64);
 x-c5.u=0x1122334455667788;
 D5("x-u");
+//A pointer element of an index is added as is after a pointer; an I64 one is scaled.
+class P6{U8 *a[2]; I64 d[2];};
+P6 pz;
+MemSet(&pz,0,sizeof(P6));
+pp=0;
+pp+pz.a[1]=0x1122334455667788;
+pp=((&pz.d[1])(I64)-8*(&pz.d[0])(I64))(I64 *);
+pp+pz.d[0]=0x5566;
+"p6 %X %X %X %X\n",pz.a[0],pz.a[1],pz.d[0],pz.d[1];
 
 U0 Loc()
 {

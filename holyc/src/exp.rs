@@ -592,21 +592,25 @@ impl Prs<'_> {
 
     /// Whether `a+&y` keeps the class of `&y`. 5.03 scales by the size of y only after a
     /// single term (`x+x+y` is unscaled, even for a pointer y), and a pointer `a` adds a
-    /// pointer y as is but scales any other y by its own size; an index y and an F64 `a`
-    /// stay integers (reference machine, 2026-12-11).
+    /// pointer y as is (an index whose element is a pointer too) but scales any other y by
+    /// its own size; after a non-pointer `a`, an index y and an F64 `a` stay integers
+    /// (reference machine, 2026-12-11).
     /// shortcut: a parenthesised `(x+x)+y` is scaled on 5.03 but has no node here, and an
     /// `a` of unknown type (a constant or call, scaled on 5.03) counts as a non-pointer,
     /// so `&z+y` or a call returning a pointer is mis-scaled; type `a` fully if one turns up.
     fn keeps_class(&self, a: &Expr, y: &Expr) -> bool {
-        let Some((ty, 0)) = self.term_ty(y).filter(|_| !matches!(y, Expr::Index(..))) else {
+        let Some((ty, 0)) = self.term_ty(y) else {
             return false;
         };
+        let idx = matches!(y, Expr::Index(..));
         match a {
             Expr::Bin(..) | Expr::Chain(..) => false,
             a => match self.term_ty(a) {
                 Some((t, d)) if d > 0 || self.syms.fwd(t).stars > 0 => self.syms.fwd(ty).stars > 0,
-                Some((t, _)) => self.syms.fwd(t).class != self.syms.internal(sym::RT_F64).class,
-                None => true,
+                Some((t, _)) => {
+                    !idx && self.syms.fwd(t).class != self.syms.internal(sym::RT_F64).class
+                }
+                None => !idx,
             },
         }
     }
