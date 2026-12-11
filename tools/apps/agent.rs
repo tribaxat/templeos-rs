@@ -184,6 +184,9 @@ fn search(proj: &[u8], needle: &str) -> ToolResult {
     Ok((summary, hits.join("\n")))
 }
 
+// `agent::patch` refuses a result over the file service's limit.
+const _: () = assert!(agent::FILE_MAX == tos::FILE_MAX);
+
 fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
     let mut body = Vec::new();
     let mut m = [0; tos::CHUNK];
@@ -203,9 +206,6 @@ fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
         agent::PatchError::Conflict(w) => (Status::Conflict, w.into()),
         agent::PatchError::Invalid(w) => (Status::Failed, w.into()),
     })?;
-    if new.len() > tos::FILE_MAX {
-        return Err((Status::Failed, String::from("result is over the 64 KiB file limit")));
-    }
     match put(&name, &new) {
         0 => {}
         tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
