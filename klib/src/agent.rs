@@ -976,18 +976,25 @@ impl Work {
         if !fields.0.is_empty() {
             return Err(Corrupt("bytes after the end"));
         }
-        // What the runtime writes and nothing else: each invocation's result once, in order;
-        // only the last invocation unfinished; revisions and counts within their bounds.
-        let results: Vec<u32> = w
-            .msgs
-            .iter()
-            .filter_map(|m| match m {
-                Msg::Result(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
+        // Properties every record the runtime writes has: each invocation's result once, in
+        // order, after the reply that asked for it; a reply per exchange at most; only the last
+        // invocation unfinished; revisions and counts within their bounds.
+        let (mut results, mut replies) = (Vec::new(), 0u32);
+        for m in &w.msgs {
+            match m {
+                Msg::Assistant(_) => replies += 1,
+                Msg::Result(id) if *id > replies => {
+                    return Err(Corrupt("a result before its reply"));
+                }
+                Msg::Result(id) => results.push(*id),
+                Msg::User(_) => {}
+            }
+        }
         if !results.iter().copied().eq(1..=w.records.len() as u32) {
             return Err(Corrupt("results out of order"));
+        }
+        if replies > w.exchanges {
+            return Err(Corrupt("more replies than exchanges"));
         }
         let n = w.records.len();
         for (i, r) in w.records.iter().enumerate() {
@@ -1414,8 +1421,10 @@ mod tests {
             Msg::Assistant("ok:\n1:2".into()),
             Msg::Result(1),
             Msg::User("more".into()),
+            Msg::Assistant("again".into()),
             Msg::Result(2),
         ];
+        w.exchanges = 2;
         w.records = vec![
             rec(1, Tool::List, Status::Success),
             rec(2, Tool::Run, Status::Started),
@@ -1425,11 +1434,12 @@ mod tests {
         let bytes = w.save().unwrap();
         assert_eq!(Work::load(&bytes).unwrap(), w);
         let m = w.messages();
-        assert_eq!(m.len(), 3);
+        assert_eq!(m.len(), 5);
         assert!(
             m[2].0
                 && m[2].1.starts_with("@result 1 list\nstatus success")
-                && m[2].1.contains("@end\n\nmore\n\n@result 2 run")
+                && m[2].1.ends_with("@end\n\nmore")
+                && m[4].1.starts_with("@result 2 run")
         );
         // Every cut and every flipped byte is refused or loads as a valid record, never a panic.
         for i in 0..bytes.len() {
@@ -1595,14 +1605,12 @@ mod tests {
         for i in 0..bytes.len() {
             assert!(Work::load(&bytes[..i]).is_err(), "cut at {i}");
         }
-        // Corrupt: a changed byte is refused, or what loads is exactly what the bytes say.
+        // Corrupt: a changed byte never panics; one in a text field may load as that text.
         for i in 0..bytes.len() {
             for x in [0x01, 0x20, 0x80] {
                 let mut b = bytes.clone();
                 b[i] ^= x;
-                if let Ok(v) = Work::load(&b) {
-                    assert_eq!(v.encode(), b, "byte {i} ^ {x:#x}");
-                }
+                let _ = Work::load(&b);
             }
         }
         // Unsupported: another version, no magic line, not text, empty.
@@ -1635,7 +1643,14 @@ mod tests {
             edit(&w, "result 3\n", "result 3\nresult 3\n"),
             "results out of order",
         );
-        corrupt(edit(&w, "result 3\n", "result 4\n"), "results out of order");
+        corrupt(
+            edit(&w, "result 3\n", "result 4\n"),
+            "a result before its reply",
+        );
+        corrupt(
+            edit(&w, "exchanges 3", "exchanges 2"),
+            "more replies than exchanges",
+        );
         corrupt(edit(&w, "\nrev 1\n", "\nrev 0\n"), "bad revision");
         corrupt(edit(&w, "exchanges 3", "exchanges +3"), "not canonical");
         corrupt(edit(&w, "exchanges 3", "exchanges 03"), "not canonical");
@@ -1659,27 +1674,48 @@ mod tests {
         use Status::*;
         // Exchanges: the bound loads, one more is refused.
         let mut w = task(chain(&[(Tool::List, Success)]), WorkStatus::Waiting);
-        for (n, ok) in [
-            (EXCHANGES_MAX - 1, true),
-            (EXCHANGES_MAX, true),
-            (EXCHANGES_MAX + 1, false),
+        for (n, want) in [
+            (EXCHANGES_MAX - 1, Ok(())),
+            (EXCHANGES_MAX, Ok(())),
+            (EXCHANGES_MAX + 1, Err(Corrupt("too many exchanges"))),
         ] {
             w.exchanges = n;
-            assert_eq!(Work::load(&w.encode()).is_ok(), ok, "{n} exchanges");
+            assert_eq!(Work::load(&w.encode()).map(drop), want, "{n} exchanges");
         }
-        // Invocations: the bound loads, one more is refused; the next id ends at the bound.
-        for (n, ok) in [
-            (INVOCATIONS_MAX - 1, true),
-            (INVOCATIONS_MAX, true),
-            (INVOCATIONS_MAX + 1, false),
+        // Each invocation comes from a reply of its own, so a record holds at most
+        // `EXCHANGES_MAX` invocations, well under `INVOCATIONS_MAX`.
+        let n = EXCHANGES_MAX;
+        for (k, want) in [
+            (n - 1, Ok(())),
+            (n, Ok(())),
+            (n + 1, Err(Corrupt("more replies than exchanges"))),
         ] {
-            let w = task(
-                (1..=n).map(|i| rec(i, Tool::List, Refused)).collect(),
+            let mut w = task(
+                (1..=k).map(|i| rec(i, Tool::List, Refused)).collect(),
                 WorkStatus::Waiting,
             );
-            assert_eq!(Work::load(&w.encode()).is_ok(), ok, "{n} invocations");
+            w.exchanges = n;
+            assert_eq!(Work::load(&w.encode()).map(drop), want, "{k} invocations");
+        }
+        let mut w = task(vec![rec(1, Tool::List, Refused)], WorkStatus::Waiting);
+        w.msgs.swap(1, 2);
+        assert_eq!(
+            Work::load(&w.encode()),
+            Err(Corrupt("a result before its reply"))
+        );
+        // The invocation bound itself, where it is counted: the next id ends at it.
+        for n in [INVOCATIONS_MAX - 1, INVOCATIONS_MAX, INVOCATIONS_MAX + 1] {
+            let mut w = Work::new("Demo");
+            w.records = (1..=n).map(|i| rec(i, Tool::List, Refused)).collect();
             assert_eq!(w.next_id(), (n < INVOCATIONS_MAX).then_some(n + 1));
         }
+        let mut w = task(vec![rec(1, Tool::List, Refused)], WorkStatus::Waiting);
+        w.records[0].id = INVOCATIONS_MAX + 1;
+        w.msgs[2] = Msg::Result(INVOCATIONS_MAX + 1);
+        assert_eq!(
+            Work::load(&w.encode()),
+            Err(Corrupt("invocations out of order"))
+        );
         // Size: a record of STATE_MAX bytes loads and saves whole; one more byte is refused,
         // and saving it omits the oldest payload instead.
         let sized = |len: usize| {

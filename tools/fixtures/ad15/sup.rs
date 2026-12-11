@@ -9,9 +9,10 @@
 //! and launches an application; `Lab` is cancelled, reaches a deadline, the output limit and
 //! the repeated-failure stop, and is ended while a tool runs; a second `Lab` session resumes
 //! that record and loses its model connection; `bounds` runs the runtime's bounds around
-//! their limits. Phase `second`, after a reboot, resumes both
-//! records, looks for the credential in them, starts the agent on a torn, a foreign and an
-//! unsupported record (`records`), and runs the installed application. Every line an agent writes is logged; an
+//! their limits and a build without a build service. Phase `second`, after a reboot, resumes
+//! both records, looks for the credential in them, starts the agent on a torn, a foreign and
+//! an unsupported record (`records`), and runs the installed application. Every line an agent
+//! writes is logged; an
 //! `agent install? <project>` line is answered after `RBuild check` with `app_install`'s
 //! status, as the user's side of a system operation (AD16).
 #![no_std]
@@ -151,6 +152,19 @@ fn bounds(key: &[u8]) {
     for (p, t) in runs {
         session(p, p.as_bytes(), key, &[("work waiting no task yet", Act::Send(t)), ("work ", Act::Send("quit"))]);
     }
+    // F18: without a build line in Agent.CFG the build tool is unavailable, with no fallback.
+    let cfg = read_file(b"Agent.CFG", 4096).unwrap_or_default();
+    let no_build: Vec<u8> = cfg
+        .split(|&c| c == b'\n')
+        .filter(|l| !l.is_empty() && !l.starts_with(b"build "))
+        .flat_map(|l| l.iter().copied().chain([b'\n']))
+        .collect();
+    if !cfg.is_empty() && put(b"Agent.CFG", &no_build) && project_create(b"NoBuild") == 0 {
+        let steps = [("work waiting no task yet", Act::Send("Build without a service.")), ("work ", Act::Send("quit"))];
+        session("NoBuild", b"NoBuild", key, &steps);
+    }
+    let restored = put(b"Agent.CFG", &cfg);
+    debug(format!("sup config {}", if restored { "restored" } else { "not restored" }).as_bytes());
 }
 
 /// Contract fixture F20 (#299): the stored records hold no credential, and the agent refuses a

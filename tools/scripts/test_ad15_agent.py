@@ -22,7 +22,8 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    model connection cut mid-reply); Bounds (reads at the read window minus one, at it and
    past it, runs whose output is the output bound minus one, the bound and one byte past it)
    and three workspaces whose one reply is REPLY_MAX minus one, REPLY_MAX and one byte past
-   it (contract fixture F13, #299). The second boot resumes both records, checks that neither
+   it (contract fixture F13, #299); NoBuild, a build while Agent.CFG has no build line
+   (F18). The second boot resumes both records, checks that neither
    stored record holds the credential, has the agent refuse a torn, a foreign and an
    unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
@@ -167,7 +168,10 @@ PROSE = ('y' * 63 + '\n') * (REPLY_MAX // 64)
 REPLIES = {f'Reply {n}': n for n in (REPLY_MAX - 1, REPLY_MAX, REPLY_MAX + 1)}
 for task, n in REPLIES.items():
     SCRIPTS[task] = [(PROSE + 'y')[:n]]
-NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', **{t: t.replace(' ', '') for t in REPLIES}}
+# F18: Agent.CFG without its build line for one session.
+NOBUILD = 'Build without a service.'
+SCRIPTS[NOBUILD] = ['@tool build App 1\n@end', 'No build service.']
+NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
 def script(req):
@@ -397,6 +401,17 @@ def judge_bounds(lines):
             need(bad, r[1], 'agent work incomplete model error TooLarge; manual use is unaffected')
             if said:
                 bad.append(f'{task}: text of a refused reply was shown')
+    # F18: no build line, so the build is unavailable and nothing runs in its place.
+    nb = results(lines, 'NoBuild')
+    if not nb:
+        return bad + ['session NoBuild is missing']
+    if nb[0] != [('1', 'unavailable')]:
+        bad.append(f'nobuild results {nb[0]}')
+    need(bad, nb[1], 'agent tool 1 build App 1 location remote none deadline 130s',
+         'agent | no build service in Agent.CFG', 'agent work waiting the model waits for the user')
+    if any(l.startswith('agent | rbuild') for l in nb[1]):
+        bad.append('nobuild: an adapter ran without a build line')
+    need(bad, lines, 'sup config restored')
     return bad
 
 
@@ -413,7 +428,7 @@ def judge_second(log):
          'sup record Lab.WRK canary absent',
          'sup app said "hello from the guest agent" exit 0')
     # F20 (#299): a torn, foreign or unsupported record is refused and left as it was.
-    for project, says in (('Torn', 'agent retained state unusable: '),
+    for project, says in (('Torn', 'agent retained state unusable: cut; nothing was changed'),
                           ('Other', 'agent retained state names another project; nothing was changed'),
                           ('Newer', 'agent retained state unusable: unknown version; nothing was changed')):
         part = results(lines, project)
