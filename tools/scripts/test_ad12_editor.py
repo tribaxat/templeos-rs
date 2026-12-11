@@ -19,10 +19,10 @@ Usage: py -I tools/scripts/test_ad12_editor.py
 4. The oracle is the serial log and the screen dump (STEPS): the refusal of a file over 64 KiB,
    each file opened at its line and column, copy, paste, undo, the save and its feedback, a line
    without a location, the warning before unsaved changes are dropped (by Esc, Super+W and Alt+F4,
-   with a screen dump of it kept as target/ad12edit/<size>-asks.ppm), the supervisor's check of
-   the saved and the discarded file, a second editor started with "hits.txt:2" in /w, left open,
-   and the screen dump's size and hash against the kernel's last composition; no "halted" or
-   "panic".
+   with a screen dump of it kept as target/ad12edit/<size>-asks.ppm), the editor closed by a click
+   on its close button, the supervisor's check of the saved and the discarded file, a second
+   editor started with "hits.txt:2" in /w, left open, and the screen dump's size and hash against
+   the kernel's last composition; no "halted" or "panic".
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -39,7 +39,7 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
-from test_ad12_shell import CASES, WAIT, key, mon  # noqa: E402
+from test_ad12_shell import CASES, WAIT, click, key, mon, move  # noqa: E402
 from test_display import BORDER, TITLE, fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
@@ -56,8 +56,12 @@ def keys(*names):
 
 # The launcher lists only Edit. The browser starts at / (Edit/, w/, Big.TXT, Zip.TXT) and in /w
 # lists .., a.txt, b.txt, build.txt, hits.txt. `asked` is the screen dump taken while the editor
-# asks about unsaved text after a close request.
-def inputs(asked):
+# asks about unsaved text after a close request. The first editor's close button (klib::win
+# close_box: 18 square, 3 in from the frame's right border and its top) is clicked at its centre,
+# in logical pixels.
+def inputs(asked, size, k):
+    wx, wy = placed(size, k, 640, 400)
+    bx, by = wx + 640 + BORDER - 3 - 9, wy + 3 + 9
     return ''.join([
         keys('alt-spc', 'ret'), WAIT,                         # the editor: window 1, the browser at /
         keys('down', 'down', 'ret'),                          # Big.TXT: over 64 KiB
@@ -76,7 +80,8 @@ def inputs(asked):
         keys('tab', 'ret'),                                   # open build.txt: unsaved, a warning
         keys('tab', 'meta_l-w'), PAUSE,                       # Tab withdrew it: Super+W (GUI3) warns again
         mon('screendump ' + asked.replace(os.sep, '/')),
-        keys('alt-f4'), WAIT,                                 # Alt+F4, a second request: the change is dropped
+        keys('tab', 'alt-f4'), PAUSE,                         # withdrawn again: Alt+F4 warns again
+        move(-4000, -4000), move(bx, by), click(), WAIT,      # its close button, a second request: dropped
         keys('ctrl-g'), PAUSE,                                # the second editor, at hits.txt:2: b.txt line 3
         keys(*['alt-shift-left'] * 3, *['alt-shift-up'] * 3), PAUSE,  # shrink it by 24 by 24
         keys('ctrl-g'),                                       # "line 3": no location; the editor stays
@@ -94,7 +99,8 @@ STEPS = [
     'proc {e}: open /w/hits.txt line 1 col 1', 'proc {e}: open /w/b.txt line 3 col 1',
     'proc {e}: open /w/build.txt line 1 col 1', 'proc {e}: no location', 'proc {e}: open /w/b.txt line 7 col 5',
     'proc {e}: cut 1: 0', 'proc {e}: unsaved /w/b.txt: again to discard',
-    'proc {e}: unsaved /w/b.txt: again to discard', 'proc {e}: bye', 'win 1 closed', 'proc 1: edit exit 0',
+    'proc {e}: unsaved /w/b.txt: again to discard', 'proc {e}: unsaved /w/b.txt: again to discard',
+    'proc {e}: bye', 'win 1 closed', 'proc 1: edit exit 0',
     'test\tedit.saved\tpass', 'test\tedit.discarded\tpass',
     # The supervisor's "launched" and the kernel's "win 2 open" may log in either order, and so
     # may "launched" and the second editor's first lines: LAUNCHED is checked apart (below).
@@ -193,12 +199,12 @@ def main():
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
-    for name, display, size, _ in CASES:
+    for name, display, size, k in CASES:
         shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
         for p in (shot, asked):
             if os.path.exists(p):
                 os.remove(p)
-        log = run_kernel.run(timeout=150, shot=shot, keys=inputs(asked), ready=('editor', 1), image=img,
+        log = run_kernel.run(timeout=150, shot=shot, keys=inputs(asked, size, k), ready=('editor', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size)
         if not not_run and not os.path.exists(asked):
