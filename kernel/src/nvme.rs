@@ -306,6 +306,7 @@ pub fn update_io<T>(
     f: impl FnOnce(&mut dyn FnMut(Io) -> Result<(), ()>) -> T,
 ) -> Result<T, &'static str> {
     use klib::install::STATE_START;
+    use klib::update::{SLOT_BLKS, SLOTS, STATE_BLKS, within};
     // SAFETY: see the statics.
     let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
     let Some(d) = d.filter(|d| !d.offline) else {
@@ -323,20 +324,14 @@ pub fn update_io<T>(
         return Err("the NVMe disk is not the hand-over's disk");
     }
     klib::update::layout_ok(&g, last)?;
-    let state = STATE_START..STATE_START + klib::update::STATE_BLKS;
-    let slot = slot
-        .and_then(|s| klib::update::SLOTS.get(usize::from(s)))
-        .map(|&a| a..a + klib::update::SLOT_BLKS);
-    let inside = |l: u64, n: usize, r: &core::ops::Range<u64>| {
-        r.contains(&l) && l + (n / 512) as u64 <= r.end
-    };
+    let slot = slot.and_then(|s| SLOTS.get(usize::from(s))).copied();
     let mut io = |r: Io| match r {
         Io::Read(l, b) => d
             .rw(false, l, b.len() / 512, b.as_mut_ptr())
             .map_err(|_| ()),
         Io::Write(l, b)
-            if inside(l, b.len(), &state)
-                || slot.as_ref().is_some_and(|r| inside(l, b.len(), r)) =>
+            if within(l, b.len(), STATE_START, STATE_BLKS)
+                || slot.is_some_and(|a| within(l, b.len(), a, SLOT_BLKS)) =>
         {
             // `rw` only reads `b` for a write.
             d.rw(true, l, b.len() / 512, b.as_ptr().cast_mut())
@@ -381,7 +376,7 @@ pub const fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && i == a.len()
 }
 
-// An unknown `KERNEL_NVME_FAULT` fails the build instead of injecting nothing.
+// An unknown `KERNEL_NVME_FAULT` fails a debug build instead of injecting nothing.
 const _: () = if let Some(f) = FAULT {
     let mut i = 0;
     while i < FAULTS.len() && !same(f, FAULTS[i]) {

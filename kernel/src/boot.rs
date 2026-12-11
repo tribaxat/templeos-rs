@@ -6,6 +6,7 @@ use klib::update::{self, HANDOVER_LEN, Handover};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
+use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::runtime::{self, Time};
 use uefi::table::cfg::ConfigTableEntry;
@@ -422,6 +423,16 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         crate::install::Source::NONE
     };
 
+    // The kernel's own loaded image, which a handed-over image must not overlap.
+    let own_image = if handover.is_some() {
+        let li = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())
+            .map_err(|_| "cannot open the kernel's loaded image")?;
+        let (base, size) = li.info();
+        (base as u64, size)
+    } else {
+        (0, 0)
+    };
+
     // SAFETY: no protocol, pool allocation or other boot-services reference is alive here.
     // The map lives in a LOADER_DATA pool block, which the firmware never reclaims.
     let map = unsafe { boot::exit_boot_services(None) };
@@ -446,9 +457,39 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             ram_top = ram_top.max(end);
         }
     }
-    if let Some((h, _)) = handover {
+    if let Some((h, text)) = handover {
         if !in_loader_data(&map, h.image, h.image_len) {
             return Err("the handed-over image lies outside one LOADER_DATA descriptor");
+        }
+        // The kernel's own LOADER_DATA can share a descriptor with the selector's image pages,
+        // so a forged address could still name it (#340).
+        let span = |s: &[u8]| (s.as_ptr() as u64, s.len() as u64);
+        let back = display.as_ref().map_or(&[][..], |d| {
+            // SAFETY: plain reinterpretation of the back buffer's `u32`s as its bytes.
+            unsafe { core::slice::from_raw_parts(d.back.as_ptr().cast::<u8>(), d.back.len() * 4) }
+        });
+        let font = |i: usize| {
+            display
+                .as_ref()
+                .and_then(|d| d.fonts[i].ok().flatten())
+                .unwrap_or_default()
+        };
+        let own = [
+            (text.as_ptr() as u64 & !(PAGE - 1), PAGE), // the hand-over's copy
+            own_image,
+            (low_page, if low_page == 0 { 0 } else { PAGE }),
+            span(test.unwrap_or_default()),
+            span(back),
+            span(font(0)),
+            span(font(1)),
+            span(map.buffer()),
+        ];
+        let end = h.image + h.image_len; // `in_loader_data` checked the sum.
+        if own
+            .iter()
+            .any(|&(at, n)| n > 0 && at < end && h.image < at + n)
+        {
+            return Err("the handed-over image overlaps the kernel's own memory");
         }
         // SAFETY: the range lies inside one LOADER_DATA descriptor, pages the selector
         // allocated for the image alone and never frees; the kernel takes only CONVENTIONAL
