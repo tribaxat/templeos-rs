@@ -1198,19 +1198,19 @@ impl Desk {
         self.window(s)?.on_close(self.ptr).then_some(s)
     }
 
-    fn pointer_event(&mut self, slot: usize) {
-        let Some(win) = self.window(slot) else { return };
-        let (x, y) = win.local(self.ptr);
+    /// The pointer in the content coordinates of the window in `slot`, as an event carries it.
+    fn local_ptr(&self, slot: usize) -> Option<(i32, i32)> {
+        let (x, y) = self.window(slot)?.local(self.ptr);
         let clamp = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        Some((clamp(x), clamp(y)))
+    }
+
+    fn pointer_event(&mut self, slot: usize) {
+        let Some((x, y)) = self.local_ptr(slot) else {
+            return;
+        };
         let buttons = self.buttons;
-        self.send(
-            slot,
-            Event::Pointer {
-                x: clamp(x),
-                y: clamp(y),
-                buttons,
-            },
-        );
+        self.send(slot, Event::Pointer { x, y, buttons });
     }
 
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
@@ -1336,18 +1336,11 @@ impl Desk {
             self.launcher.wheel(dz);
             return self.damage_shell();
         }
-        let Some(s) = self.hit() else { return };
-        let Some(win) = self.window(s) else { return };
-        let (x, y) = win.local(self.ptr);
-        let clamp = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
-        self.send(
-            s,
-            Event::Wheel {
-                x: clamp(x),
-                y: clamp(y),
-                dz,
-            },
-        );
+        if let Some(s) = self.hit()
+            && let Some((x, y)) = self.local_ptr(s)
+        {
+            self.send(s, Event::Wheel { x, y, dz });
+        }
     }
 
     /// Composes the damaged area onto `s`, a surface of the screen's size: the background, the

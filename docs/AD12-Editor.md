@@ -22,6 +22,7 @@ Status: issue #52 (`AD12-editor`). Implemented and tested: the editor model `kli
 | Ctrl+Z | Undoes the last change; a run of typed bytes is one change, up to 256 changes are kept |
 | Ctrl+S | Saves: the file is replaced on the disk at the close of one write handle, whole or not at all |
 | Ctrl+G | Opens the source location at the start of the cursor's line, resolved against the open file's directory |
+| The mouse wheel (GUI9) | Scrolls the browser's list or the text, whichever is under the pointer, by 3 rows a step; the selection and the cursor stay |
 | Esc | Ends the application |
 | A close request: the title bar's close button, Super+W or Alt+F4 (GUI3) | As Esc |
 | Alt+Shift+arrow (the window service's resize) | The browser and the editor are laid out to the new size |

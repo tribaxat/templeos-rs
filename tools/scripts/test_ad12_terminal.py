@@ -18,7 +18,7 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
 3. The oracle is the serial log (STEPS, in order, each a whole line or, ending in "*", the start of
    one): the terminal's transcript (`term out|err <line>`) and events, Notes' lines, the focus moves,
    `spin` still spinning while Notes answers, the cancel, the copy and both pastes, the restart,
-   recall, typed input, the resize, maximise by Super+Up and the title bar's button and restore by
+   recall, typed input, the resize, a wheel step up and back (`term wheel -1`, `term wheel 1`, GUI9), maximise by Super+Up and the title bar's button and restore by
    a double click on the title bar and Super+Up, each logged with the window's geometry and the
    terminal's columns and rows, whose lines reflow (fewer while maximised, the same count after each
    restore), minimise by Super+Down and the title bar's minimise button, each passing the focus to
@@ -29,12 +29,12 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    stage were reclaimed. Three screen dumps taken during the session must show the terminal's
    rendering (docs/AD12-Look.md): anti-aliased text, white and in its partial shades, and the red
    error line in the scrollback, then, after the resize, the field's focus outline at the new
-   bottom, then, maximised, the field's outline at the bottom left and right of the screen above
+   bottom, then, after a wheel step up, other scrollback pixels than before it, then, maximised, the field's outline at the bottom left and right of the screen above
    the panel, then, around the first minimise, the terminal's frame and content the same before and
    after, the desk where its title bar was and its task button's text dim while it is hidden, then
    the close button red under the pointer. The final dump has the size and the hash the supervisor
    logged last. No "halted", "panic" or fault dump. The dumps are kept as
-   target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-max.ppm, <size>-shown.ppm,
+   target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-wheel.ppm, <size>-max.ppm, <size>-shown.ppm,
    <size>-hidden.ppm, <size>-back.ppm and <size>-close.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.

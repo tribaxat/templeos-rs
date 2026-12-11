@@ -304,8 +304,8 @@ impl Mouse {
     /// The next byte, `gap` when bytes before it were lost. A whole packet gives the motion
     /// (y downwards), the buttons (bit 0 left, 1 right, 2 middle) and the wheel's steps
     /// (positive toward the user). A first byte without bit 3 is out of step and skipped, so a
-    /// stream that lost bytes comes back in step; a packet with an overflowed motion gives
-    /// nothing.
+    /// stream that lost bytes comes back in step; a packet with an overflowed motion gives no
+    /// motion but keeps its buttons and wheel steps.
     pub fn byte(&mut self, b: u8, gap: bool) -> Option<(i64, i64, u32, i32)> {
         if gap {
             self.got = 0;
@@ -320,12 +320,13 @@ impl Mouse {
         }
         self.got = 0;
         let [f, x, y, z] = self.packet; // a 3-byte packet leaves `z` at 0
-        if f & 0xC0 != 0 {
-            return None;
-        }
-        let dx = i64::from(x) - (i64::from(f & 0x10) << 4);
-        let dy = i64::from(y) - (i64::from(f & 0x20) << 3);
-        Some((dx, -dy, u32::from(f & 7), i32::from(z as i8)))
+        let (dx, dy) = if f & 0xC0 != 0 {
+            (0, 0) // an overflowed motion is meaningless
+        } else {
+            let dx = i64::from(x) - (i64::from(f & 0x10) << 4);
+            (dx, (i64::from(f & 0x20) << 3) - i64::from(y))
+        };
+        Some((dx, dy, u32::from(f & 7), i32::from(z as i8)))
     }
 }
 
@@ -471,9 +472,9 @@ mod tests {
         let mut w = Mouse::new(true);
         let p = packets(&mut w, &[0x08, 0, 0, 0xFF, 0x0C, 1, 0, 1], 99);
         assert_eq!(p, [(0, 0, 0, -1), (1, 0, 4, 1)]);
-        // An overflowed packet gives nothing and does not break step.
-        let p = packets(&mut w, &[0x48, 0, 0, 0, 0x08, 2, 0, 0], 99);
-        assert_eq!(p, [(2, 0, 0, 0)]);
+        // An overflowed packet gives no motion, keeps its buttons and steps and stays in step.
+        let p = packets(&mut w, &[0x49, 9, 9, 0xFE, 0x08, 2, 0, 0], 99);
+        assert_eq!(p, [(0, 0, 1, -2), (2, 0, 0, 0)]);
         // A stream that starts mid-packet skips bytes without bit 3 until a first byte.
         let p = packets(&mut w, &[0, 0, 0x08, 3, 0, 0], 99);
         assert_eq!(p, [(3, 0, 0, 0)]);

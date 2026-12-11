@@ -185,9 +185,8 @@ pub fn tick() {
     kbd::modern_irq(); // a byte whose interrupt edge was missed waits no longer than a tick
     for _ in 0..BYTES_PER_TICK {
         match kbd::modern_take() {
-            Some((Src::Mouse, b)) => s.mouse(b, false),
-            Some((Src::MouseAfterGap, b)) => s.mouse(b, true),
             Some((Src::Kbd, b)) => s.desk.scan(b),
+            Some((src, b)) => s.mouse(b, src == Src::MouseAfterGap),
             None => break,
         }
     }

@@ -139,6 +139,7 @@ pub fn modern_init(ps2: bool) -> Option<bool> {
             knock &= mouse(0xF3)? & mouse(rate)?; // both sent, so the mouse stays in step
         }
         let wheel = knock && mouse(0xF2)? && cmd_read() == Ok(3);
+        ok &= mouse(0xF3)? & mouse(100)?; // back to the default rate the knock changed
         ok &= mouse(0xF4)?; // its reports
         Ok((ok, wheel))
     };
