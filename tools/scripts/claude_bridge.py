@@ -63,7 +63,7 @@ LINE_MAX = 1 << 20      # bytes of one CLI output line read at a time (the guest
 RUN_TIMEOUT = 30        # seconds a send to the guest may block while the CLI runs
 READ_TIMEOUT = 10       # seconds for a whole request to arrive
 DEADLINE = 600
-MESSAGES_MAX = 64       # the guest agent sends at most 2 * EXCHANGES_MAX + 1 (klib/src/agent.rs)
+MESSAGES_MAX = 129      # the guest agent sends at most 2 * EXCHANGES_MAX + 1 (klib/src/agent.rs)
 MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}')
 WORD = re.compile(r'[a-z_]{1,40}')
 

@@ -16,12 +16,15 @@ pub const OUTPUT_MAX: usize = 16 << 10;
 /// Bytes of a reply's text the runtime accepts from one exchange; past it the exchange fails
 /// with `TooLarge` and the task stops as `incomplete`.
 pub const REPLY_MAX: usize = 32 << 10;
-/// The retained work record, a file of the file service, which holds at most 64 KiB.
-pub const STATE_MAX: usize = 64 << 10;
+/// The retained work record, one file of the file service (4 MiB at most, X1). Measured on a
+/// build-and-fix loop (#443, docs/AD15-Agent.md "Measured budgets"); past it the oldest result
+/// data is dropped visibly.
+pub const STATE_MAX: usize = 512 << 10;
 /// Tool invocations one work record admits, refusals included.
 pub const INVOCATIONS_MAX: u32 = 64;
-/// Model exchanges one work record admits.
-pub const EXCHANGES_MAX: u32 = 16;
+/// Model exchanges one work record admits; each invocation needs one, so this is also the
+/// most invocations a record holds. Measured like `STATE_MAX` (#443).
+pub const EXCHANGES_MAX: u32 = 64;
 /// Seconds one exchange may take from its connection.
 pub const EXCHANGE_SECS: u64 = 120;
 /// Seconds a session runs before it stops starting work.
@@ -1023,7 +1026,7 @@ impl Work {
     pub fn inspect(&self) -> String {
         let mut w = self.clone();
         w.records.retain(|r| r.status != Status::Started);
-        // Each text cut at 120 bytes, so 16 invocations stay far inside `OUTPUT_MAX`.
+        // Each text cut at 120 bytes, so `INVOCATIONS_MAX` invocations stay inside `OUTPUT_MAX`.
         let short = |t: &str| {
             let at = (0..=t.len().min(120))
                 .rev()
@@ -1771,7 +1774,7 @@ mod tests {
         );
         // Oversized payloads are omitted oldest first to fit.
         for (i, r) in w.records.iter_mut().enumerate() {
-            r.payload = "y".repeat(40_000 + i);
+            r.payload = "y".repeat(STATE_MAX / 2 + i);
         }
         let b = w.save().unwrap();
         assert!(b.len() <= STATE_MAX && w.records[0].omitted && !w.records[1].omitted);
@@ -1990,18 +1993,22 @@ mod tests {
             assert_eq!(Work::load(&w.encode()).map(drop), want, "{n} exchanges");
         }
         // Each invocation comes from a reply of its own, so a record holds at most
-        // `EXCHANGES_MAX` invocations, well under `INVOCATIONS_MAX`.
+        // `EXCHANGES_MAX` invocations, which is `INVOCATIONS_MAX`: one more is refused by both
+        // counts, the record's numbering first; more replies than exchanges are refused below
+        // the bound too.
         let n = EXCHANGES_MAX;
-        for (k, want) in [
-            (n - 1, Ok(())),
-            (n, Ok(())),
-            (n + 1, Err(Corrupt("more replies than exchanges"))),
+        assert_eq!(n, INVOCATIONS_MAX);
+        for (k, exchanges, want) in [
+            (n - 1, n, Ok(())),
+            (n, n, Ok(())),
+            (n + 1, n, Err(Corrupt("invocations out of order"))),
+            (n, n - 1, Err(Corrupt("more replies than exchanges"))),
         ] {
             let mut w = task(
                 (1..=k).map(|i| rec(i, Tool::List, Refused)).collect(),
                 WorkStatus::Waiting,
             );
-            w.exchanges = n;
+            w.exchanges = exchanges;
             assert_eq!(Work::load(&w.encode()).map(drop), want, "{k} invocations");
         }
         let mut w = task(vec![rec(1, Tool::List, Refused)], WorkStatus::Waiting);
@@ -2016,18 +2023,6 @@ mod tests {
             w.records = (1..=n).map(|i| rec(i, Tool::List, Refused)).collect();
             assert_eq!(w.next_id(), (n < INVOCATIONS_MAX).then_some(n + 1));
         }
-        // Defence in depth: 65 records in order are refused at the 65th, before the reply
-        // count would refuse them.
-        let w = task(
-            (1..=INVOCATIONS_MAX + 1)
-                .map(|i| rec(i, Tool::List, Refused))
-                .collect(),
-            WorkStatus::Waiting,
-        );
-        assert_eq!(
-            Work::load(&w.encode()),
-            Err(Corrupt("invocations out of order"))
-        );
         // Size: a record of STATE_MAX bytes loads and saves whole; one more byte is refused,
         // and saving it omits the oldest payload instead.
         let sized = |len: usize| {
@@ -2055,6 +2050,41 @@ mod tests {
         let b = w.save().unwrap();
         assert!(b.len() <= STATE_MAX && w.records[0].omitted);
         assert!(Work::load(&b).is_ok());
+    }
+
+    /// #443: records stored under the earlier bounds (16 exchanges, 64 KiB) still load and are
+    /// stored again unchanged, byte for byte.
+    #[test]
+    fn records_before_443_load() {
+        use Status::*;
+        // A record as the runtime wrote it before #443.
+        let old = "agent-work 1\nproject Demo\nstatus waiting\nrev 1\nexchanges 2\n\
+                   28:the model waits for the user\n\
+                   rec 1 patch success 0 1 16 0 1 0\n15:patch a.txt new\n5:guest\n0:\n\
+                   16:version - -> abc\n\
+                   user\n10:make a.txt\nassistant\n36:@tool patch a.txt new\n@with\nabc\n@end\n\
+                   result 1\nassistant\n5:Done.\n\
+                   snapshot 0123456789abcdef fedcba9876543210\nend\n";
+        let mut w = Work::load(old.as_bytes()).unwrap();
+        assert_eq!((w.exchanges, w.records.len()), (2, 1));
+        assert_eq!(w.save().unwrap(), old.as_bytes());
+        // The largest records the earlier bounds admitted: 16 exchanges, 64 KiB.
+        let mut w = task(
+            (1..=16).map(|i| rec(i, Tool::List, Success)).collect(),
+            WorkStatus::Waiting,
+        );
+        // Twice: the text's length prefix gains digits the first time.
+        for _ in 0..2 {
+            let have = w.encode().len();
+            let Msg::User(t) = &mut w.msgs[0] else {
+                unreachable!()
+            };
+            *t = "u".repeat(t.len() + (64 << 10) - have);
+        }
+        let b = w.encode();
+        assert_eq!((b.len(), w.exchanges), (64 << 10, 16));
+        assert_eq!(Work::load(&b), Ok(w.clone()));
+        assert_eq!(w.save().unwrap(), b);
     }
 
     #[test]
@@ -2531,9 +2561,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["reconcile 1 patch", "reconcile 2 run", "reconcile 3 run"]
         );
-        // Long calls and reasons are cut, so the whole inspection stays small.
+        // Long calls and reasons are cut, so the whole inspection of a full record stays inside
+        // the output bound, with room for the drift line the runtime adds.
         let mut w = task(
-            (1..=EXCHANGES_MAX)
+            (1..=INVOCATIONS_MAX)
                 .map(|i| {
                     let mut r = rec(i, Tool::Run, Deadline);
                     r.call = format!("run {}", "a".repeat(4000));
@@ -2543,7 +2574,7 @@ mod tests {
             WorkStatus::Waiting,
         );
         w.reason = "r".repeat(4000);
-        assert!(w.inspect().len() < OUTPUT_MAX / 4);
+        assert!(w.inspect().len() < OUTPUT_MAX - 1024);
         assert_eq!(
             parse_reply("@tool inspect x\n@end"),
             Err(ReplyError::BadArgs("takes no arguments"))
