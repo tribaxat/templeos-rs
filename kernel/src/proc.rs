@@ -256,11 +256,12 @@ fn check_cpu() {
     } else {
         0
     };
+    // Static reasons: this runs before `mem::init`, so the refusal must not allocate (#332).
     let bits = [
-        ("SMEP", b7 >> 7 & 1),
-        ("SMAP", b7 >> 20 & 1),
-        ("NX", e1 >> 20 & 1),
-        ("syscall", e1 >> 11 & 1),
+        ("CPU lacks SMEP", b7 >> 7 & 1),
+        ("CPU lacks SMAP", b7 >> 20 & 1),
+        ("CPU lacks NX", e1 >> 20 & 1),
+        ("CPU lacks syscall", e1 >> 11 & 1),
     ];
     log!(
         "modern CPU: SMEP {} SMAP {} NX {} syscall {}",
@@ -269,8 +270,8 @@ fn check_cpu() {
         bits[2].1,
         bits[3].1
     );
-    if let Some((name, _)) = bits.iter().find(|b| b.1 == 0) {
-        refuse("profile.cpu", &format!("CPU lacks {name}"));
+    if let Some((why, _)) = bits.iter().find(|b| b.1 == 0) {
+        refuse("profile.cpu", why);
     }
 }
 

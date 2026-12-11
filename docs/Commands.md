@@ -44,8 +44,7 @@ wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/link
 # Then on Windows: klib::elf::check_app on probe.sh's two images, and any QEMU test (named without test_ and .py)
 # with every guest image it builds made by rustc.wasm and wild.wasm (compile.sh in WSL); --native builds with the
 # test's own rustc as a staticlib and links with wild.wasm (for tests that need the tls crate). WILD=/work/probe/
-# wild-min.cwasm selects the minimal Wild. Needs TOS_TREE or extracted/TempleOS; leave TOS_QEMU_ARGS unset or keep
-# "-cpu host" in it (test_ad7_loader.py panics at boot under plain "-accel whpx", #332).
+# wild-min.cwasm selects the minimal Wild. Needs TOS_TREE or extracted/TempleOS.
 py -I tools/prototypes/ad17/probe.py check
 py -I tools/prototypes/ad17/probe.py ad7_loader
 py -I tools/prototypes/ad17/probe.py --native ad15_agent
@@ -169,6 +168,8 @@ py -I tools/scripts/test_display.py
 # AD6 protected processes (#38): builds the debug kernel and the tools/fixtures/ad6 programs (rustc, x86_64-unknown-none),
 # boots the modern profile once under "-accel whpx -cpu host" and checks the supervisor's S2 to S6 and S13 test events,
 # equal start and end counts, and no halt (about 30 seconds). Exit 2 means not run: the CPU lacks SMEP, SMAP, NX or syscall.
+# This test, test_ad6_sched.py and test_ad7_loader.py add "-cpu host" to a TOS_QEMU_ARGS that names WHPX but no CPU:
+# QEMU's default model under WHPX lacks SMEP and SMAP, which the modern profile refuses (#332).
 py -I tools/scripts/test_ad6_memory.py
 # AD6 preemption and cancellation (#39): the same build with tools/fixtures/ad6/sched.rs as the supervisor, one modern
 # boot under "-accel whpx -cpu host"; checks the S7 to S10 and stray-interrupt test events, T_peer and T_clean under 50 ms, equal counts at
