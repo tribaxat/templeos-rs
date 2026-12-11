@@ -598,10 +598,11 @@ impl Stage {
 /// Whether `BEGIN` may stage the other slot: the record names no trial and names the running
 /// slot `s` active, confirmed and vouched for at `stamp`, the stamp it booted with.
 pub fn may_stage(w: &Record, s: u8, stamp: u64) -> bool {
-    w.trial == NONE
+    s < 2
+        && w.trial == NONE
         && w.active == s
         && w.confirmed & (1 << s) != 0
-        && w.stamps.get(usize::from(s)) == Some(&stamp)
+        && w.stamps[usize::from(s)] == stamp
 }
 
 /// Whether the `len` bytes at `at` miss every non-empty span `(start, len)` of `own`: the
@@ -2179,6 +2180,10 @@ mod tests {
         assert!(!super::may_stage(&unconfirmed, 0, 7));
         assert!(!super::may_stage(&Record { confirmed: 2, ..w }, 0, 7));
         assert!(!super::may_stage(&w, 2, 7), "no slot C");
+        assert!(
+            !super::may_stage(&Record { active: 8, ..w }, 8, 7),
+            "no shift past 7"
+        );
     }
 
     #[test]
