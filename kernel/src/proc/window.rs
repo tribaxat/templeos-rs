@@ -15,7 +15,7 @@ use klib::handle::{self, Entry, Kind};
 use klib::kbd::{Mouse, Src};
 use klib::look::Look;
 use klib::sys::*;
-use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
+use klib::win::{Chrome, Cursor, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
 
 /// Ticks of 1 ms between two compositions at most.
 const PERIOD: u64 = 16;
@@ -41,6 +41,8 @@ struct Service {
     clip: Vec<u8>,
     /// Whether the processor has halted for an idle desk yet (logged once).
     idled: bool,
+    /// The pointer's shape, as last logged (GUI8).
+    cursor: Cursor,
 }
 
 /// `b` as text for the log; names and notices are printable ASCII.
@@ -103,6 +105,7 @@ pub fn init(i8042: bool) {
             hidden: Vec::new(),
             clip: Vec::new(),
             idled: false,
+            cursor: Cursor::Arrow,
         }))
     };
 }
@@ -116,8 +119,8 @@ impl Service {
         }
     }
 
-    /// Logs a change of the shell's focus, the task list, the focus and each window's
-    /// geometry, the evidence of the tests.
+    /// Logs a change of the shell's focus, the task list, the pointer's shape, the focus and
+    /// each window's geometry, the evidence of the tests.
     fn note(&mut self) {
         let shell = match self.desk.chrome() {
             Some(Chrome::Panel(_)) => "panel",
@@ -149,6 +152,11 @@ impl Service {
             let list: String = hidden.iter().map(|i| alloc::format!(" {i}")).collect();
             log!("win minimised{list}");
             self.hidden = hidden;
+        }
+        let cursor = self.desk.cursor();
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            log!("win cursor {cursor:?}");
         }
         let focus = self
             .desk
@@ -337,6 +345,33 @@ pub fn title(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
     s.desk.set_title(slot, t)?;
     if let Some(win) = s.desk.window(slot) {
         log!("win {} title {}", win.id, text(t));
+    }
+    Ok(0)
+}
+
+/// `window_set(h, what, a, b)` (GUI8): with `WS_MIN`, `a` by `b` becomes the smallest content a
+/// resize of the window `h` leaves; with `WS_TEXT`, the pointer is a text bar over the content's
+/// `x | y << 32` (`a`) by `w | h << 32` (`b`), none when empty. `E_INVAL` for another `what` or
+/// a value out of `Desk::set_min`'s or `Desk::set_text_area`'s range; nothing changes then.
+/// Needs the write right.
+pub fn set(h: u64, what: u64, a: u64, b: u64) -> Result<i64, i64> {
+    let slot = cur(state())
+        .handles
+        .get(h, Kind::Window, handle::WRITE)?
+        .obj as usize;
+    let s = svc().ok_or(E_BADHANDLE)?;
+    let id = s.desk.window(slot).map_or(0, |w| w.id);
+    match what {
+        WS_MIN => {
+            s.desk.set_min(slot, a, b)?;
+            log!("win {id} min {a}x{b}");
+        }
+        WS_TEXT => {
+            let (x, y, w, rows) = (a & 0xFFFF_FFFF, a >> 32, b & 0xFFFF_FFFF, b >> 32);
+            s.desk.set_text_area(slot, [x, y, w, rows])?;
+            log!("win {id} text {x},{y} {w}x{rows}");
+        }
+        _ => return Err(E_INVAL),
     }
     Ok(0)
 }

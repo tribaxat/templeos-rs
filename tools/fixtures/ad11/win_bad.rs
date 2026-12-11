@@ -2,7 +2,7 @@
 //! It reads another application's window handle (decimal) from standard input, then makes
 //! every refused window call it can: sizes out of range, the pixel bound, the per-process
 //! bound, malformed rectangles and lengths, buffers it cannot reach, forged, foreign, closed
-//! and wrong-class handles, and `handle_wait` on windows (GUI11). It writes each result as a
+//! and wrong-class handles, `handle_wait` on windows (GUI11) and `window_set` (GUI8). It writes each result as a
 //! little-endian `i64` to standard output (the order of `win_sup.rs`'s `MALFORMED`), and then
 //! writes to a kernel address while it holds four windows, so the kernel must close them.
 #![no_std]
@@ -25,7 +25,7 @@ fn main() -> u32 {
     let foreign = m[..n]
         .iter()
         .fold(0u64, |v, &c| v.wrapping_mul(10).wrapping_add(u64::from(c.wrapping_sub(b'0'))));
-    let mut r = [0i64; 48];
+    let mut r = [0i64; 64];
     let mut i = 0;
     let mut put = |v: i64| {
         r[i] = v;
@@ -88,7 +88,19 @@ fn main() -> u32 {
     put(wait_poll(&[foreign]));
     put(wait_poll(&[gone]));
     put(wait_any(&[hs[0], 0x1234]));
-    let mut out = [0u8; 8 * 48];
+    // `window_set` (GUI8): one valid minimum, then sizes, areas and a kind out of range, and
+    // foreign, wrong-class and forged handles.
+    put(window_min(hs[0], 40, 20));
+    put(window_min(hs[0], 0, 5));
+    put(window_min(hs[0], 5, 2049));
+    put(sc(48, hs[0], 1, 1 << 63, 1));
+    put(sc(48, hs[0], 9, 1, 1)); // no such kind
+    put(window_text_area(hs[0], 0, 0, 2049, 1));
+    put(sc(48, hs[0], 2, u64::MAX, u64::MAX));
+    put(window_min(foreign, 40, 20));
+    put(window_min(block().handles[0], 40, 20));
+    put(window_text_area(0x1234, 0, 0, 1, 1));
+    let mut out = [0u8; 8 * 64];
     for (d, v) in out.chunks_exact_mut(8).zip(&r[..i]) {
         d.copy_from_slice(&v.to_le_bytes());
     }

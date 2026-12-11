@@ -511,6 +511,19 @@ pub fn window_title(h: u64, title: &[u8]) -> i64 {
     sc(42, h, title.as_ptr() as u64, title.len() as u64, 0)
 }
 
+/// The smallest content, `w` by `rows`, that a resize of the window by the user leaves (GUI8,
+/// `window_set` 48, docs/AD11-Windows.md); each side 1 to 2,048, else `E_INVAL`.
+pub fn window_min(h: u64, w: u32, rows: u32) -> i64 {
+    sc(48, h, 1, w.into(), rows.into())
+}
+
+/// The pointer is a text bar over `w` by `rows` of the content at `(x, y)` (GUI8, `window_set`
+/// 48); an empty area has none. Each value at most 2,048, else `E_INVAL`.
+pub fn window_text_area(h: u64, x: u32, y: u32, w: u32, rows: u32) -> i64 {
+    let pair = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
+    sc(48, h, 2, pair(x, y), pair(w, rows))
+}
+
 /// Bytes the clipboard holds at most.
 pub const CLIP_MAX: usize = 64 << 10;
 

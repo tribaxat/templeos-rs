@@ -78,6 +78,13 @@ pub const PROCESS_GRANT: u64 = 47;
 /// `klib::syslog`'s records, and `app_source(name, len, buf, cap)`.
 pub const LOG_READ: u64 = 48;
 pub const APP_SOURCE: u64 = 49;
+/// A window's minimum size and text area (GUI8, #359, docs/AD11-Windows.md), appended to
+/// version 1: `window_set(h, what, a, b)` with `what` one of these.
+pub const WINDOW_SET: u64 = 48;
+/// `a` by `b` is the smallest content a resize leaves.
+pub const WS_MIN: u64 = 1;
+/// The pointer is a text bar over the content's `x | y << 32` (`a`) by `w | h << 32` (`b`).
+pub const WS_TEXT: u64 = 2;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
 pub const DNS_RESOLVE: u64 = 44;
