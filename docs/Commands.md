@@ -41,6 +41,13 @@ wsl -d templeos-build -u root -- python3 -I /mnt/c/<worktree>/tools/prototypes/a
 # 2.5 minutes); linker.sh measures both Wild builds and lists what the archives need from a linker (a minute).
 wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/wild_nozstd.sh
 wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/linker.sh
+# T3 (docs/AD17-Runtime.md): runtime.sh setup fetches w2c2 and SIMDe and builds wasmi-run; translate makes Pulley
+# bytecode and the w2c2 + gcc static PIEs (about 17 minutes, four jobs); measure builds files.rs and shell.rs under
+# Wasmtime, Pulley, Wasmi and the translation (about 6 minutes); size builds the interpreters for x86_64-unknown-none.
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/runtime.sh setup
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/runtime.sh translate
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/runtime.sh measure
+wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/prototypes/ad17/runtime.sh size
 # Then on Windows: klib::elf::check_app on probe.sh's two images, and any QEMU test (named without test_ and .py)
 # with every guest image it builds made by rustc.wasm and wild.wasm (compile.sh in WSL); --native builds with the
 # test's own rustc as a staticlib and links with wild.wasm (for tests that need the tls crate). WILD=/work/probe/
