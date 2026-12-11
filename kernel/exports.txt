@@ -545,3 +545,4 @@ FBPaletteSet
 FBPaletteGet
 PowerOff
 NVMeInstall
+SdkChk

@@ -24,9 +24,12 @@ def blks(n):
     return (n + BLK - 1) // BLK
 
 
-def now_cdate():
-    """CDate: days since year 0 in the high half, fraction of a day in the low (Kernel/KDate.HC:8-28)."""
-    t = time.localtime()
+def now_cdate(t=None):
+    """CDate: days since year 0 in the high half, fraction of a day in the low (Kernel/KDate.HC:8-28).
+
+    t is a time.struct_time, by default the local time now.
+    """
+    t = t or time.localtime()
     y1 = t.tm_year - 1
     days = t.tm_year * 365 + y1 // 4 - y1 // 100 + y1 // 400 - y1 // 4000 + t.tm_yday - 1
     return days << 32 | ((t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec) << 32) // 86400
@@ -56,10 +59,11 @@ def tree_blks(entries):
     return dir_blks(entries) + sum(tree_blks(x) if isinstance(x, list) else blks(len(x)) for _, x in entries)
 
 
-def build_volume(src, drv_offset, free=0):
+def build_volume(src, drv_offset, free=0, date=None):
     """Return a RedSea volume whose boot block sits at block drv_offset of the final image.
 
-    src is a directory or the result of scan(); free is the number of blocks left unused.
+    src is a directory or the result of scan(); free is the number of blocks left unused;
+    date is the CDate of every entry, by default now.
     """
     tree = scan(src) if isinstance(src, str) else src
     res = tree_blks(tree) + free
@@ -73,7 +77,7 @@ def build_volume(src, drv_offset, free=0):
     vol = bytearray(sects * BLK)
     data_area = drv_offset + bitmap   # bit 0 of the bitmap is this block, the last bitmap block
     nxt = data_area + 1
-    now = now_cdate()
+    now = now_cdate() if date is None else date
 
     def put(blk, data):
         at = (blk - drv_offset) * BLK

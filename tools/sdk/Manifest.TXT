@@ -1,0 +1,50 @@
+TempleOS SDK 1
+# rust-base b6eeb93c992027a03e1fd120b6652546396b142c nightly-2026-10-19
+# rust-patched 3ec30372351cd6c20a5d6a2334f6afaf5063fa56
+# rust-patch 3bbbe857afd86a49eb91ab6b8f9ef020e489d6f381ad56c94dd006f09619d9c5 0001-WIP-Support-compiling-rustc-to-WebAssembly.patch
+# rust-patch 8d34877627e6bd50b7011a6e180e1a8ce69e2f9c540d0a2c7a2e635adcb89552 0002-Build-config-for-the-playground-s-rustc.wasm.patch
+# rust-patch fb39ebb1326f18abd339b06f4ff5e1eb425bcccf560c75081eb3f17a49928c61 0003-Run-the-linker-through-the-host-s-playground.spawn-o.patch
+# rust-patch e7c225c6c178b825c26a89566f74bd1910b16af5d581ef93acdb8b42a80b6912 0004-No-dylib-loading-on-hosts-without-it.patch
+# rust-patch 7d77cbdbaba1e70cb4aa7189c3ef179a357b0345db1c352cc6fdbb488fcc5267 0005-cg_clif-allow-the-symbol-intern-lint-as-in-tree-crat.patch
+# rust-patch 8e30e52563e2f2913c644fc06ab9ed77aa34b3f1542eb0c3ca20ca2f44d82574 0006-Exit-on-fatal-errors-without-unwinding-no-native-Cra.patch
+# rust-patch 8bb95c622f7865423f5121293930df1ebde4c3c4e9c4fa3c3c51ac1347270727 0007-Support-arbitrary-closures-for-proc-macros-on-the-se.patch
+# rust-patch 37c01baeba45b3b8e4905c64d8cc8ea580d6fdc216a270e1261d21ff69304b91 0008-WIP-Implement-wasm-proc-macro-support.patch
+# rust-patch f6f82b81cc16045e516e3488c58b2a1713c34ab6cd2bf7e5e02989f74b3bda67 0009-Fix-tidy.patch
+# rust-patch c9796393f072c5f49b3819ce8a1bab632a13b4fc05bac5c596801951a2bc441f 0010-Show-wasm-proc-macro-panic-messages.patch
+# rust-patch a7aeed794412733536c7e0b0396d0706b8892b8ca516b09db18004e2d916d224 0011-Wasm-proc-macros-a-small-built-in-WASI-for-the-inter.patch
+# rust-patch 53ba6ff0ab17a432813e8e126adf544f039ea613b0fc98c1287a5b51f93eb395 0012-Build-config-wasm32-wasip1-the-target-of-wasm-proc-m.patch
+# rust-patch 8c17c8dfe58b6dbe9e66ce5b32b5b5d6d26bf728f38e8a78f41802b339bc993e 0013-cg_clif-the-wasm-backend-crate-is-now-called-clif-to.patch
+# rust-patch bfcc4775a716e6eac2fda4340eaef0730ff095e0f1c5c32e417821fc77fb1c8d 0014-cg_clif-wasm-imports-from-modules-other-than-env.patch
+# rust-patch acd738edff94bb36b46fa68ed05f4e895b5308be4570357ffff51c7203ef8050 0015-WASI-linker-report-a-failed-link-as-such-not-as-a-mi.patch
+# rust-patch 0d3499d901b275fd39d6a85ef910bbb348af2e1c3412fe89122a4f754f56d112 0016-Clippy-built-into-rustc-for-WASI-hosts-RUSTC_CLIPPY-.patch
+# rust-patch 8600f81f9e5872e3cebec3d27f5a4f94fa208781860fb328bd05ad2a68f2ac04 0017-cg_clif-follow-clif-to-wasm-s-AddressType.patch
+# rust-patch b41324b0d90c58f17e8683413be75ad1cfb137919cb5dfa4e589aedfd6be352f 0018-cg_clif-update-to-Cranelift-0.137.patch
+# rust-patch edb84b8bb87a1e3d71af539ca00dfdbd5f91fc4523447ded9bcb52c04485c26c 0019-rustfmt-built-into-rustc-for-WASI-hosts-RUSTC_RUSTFM.patch
+# rust-patch 4d67b578d98256ff702c7a106a85b6b99caf8736c496b8318796a3f59529e50b 0020-cg_clif-use-clif-to-wasm-from-crates.io.patch
+# rust-patch 6576efd0b82867e66880c035bb6eb07e86e7ee2511325f4535db053a8f44d762 0021-std-a-stack-limit-for-threads-on-WASI.patch
+# rust-patch d745f3d4553b97dc2581802a3c61a2da5960b0748042a750e7047c7fed0c8b56 0022-cg_clif-wasm-stack-limit-checks-Cllvm-args-wasm-stac.patch
+# rust-patch 5da56c320749b779478f84efa8957bd23bcae571a2cc14561994bdf85b59ff50 0023-cg_clif-update-to-clif-to-wasm-0.3.0.patch
+# rust-patch 0c6f3b9633c991ac5fdb5eb1e4e818b03237f1cd334d6efc7a1f2ecc49bd4ba1 0001-wasm-run-compiler-and-codegen-on-calling-thread.patch
+# rust-patch 18d57d127ba5de8d1c94768e24fee53be2daad21ca281953c446f80c0687b717 0001-cg_clif-assemble-asm-wrappers-in-process-on-WASI.patch
+# rust-patch 23cd821539c3e1eba65c2dbec2a6b97b7032c9cb4bdf541ff91025d260b78169 0002-cg_clif-keep-the-x86-64-backend-in-a-wasm-hosted-com.patch
+# rust-patch eb26d7776087872c14fb849e2fb56b55faeb1d7bc7c8cdf527af7e0a3f12ef1d 0003-cg_clif-emit-statics-in-.note.-sections-as-SHT_NOTE.patch
+# rust-patch 757dafa778bc4329268909fd8a457f41113bd3a4bb5590b8a0bc2882cf85f14c 0004-cg_clif-put-writable-all-zero-statics-in-.bss.patch
+# bootstrap.toml 2f143ba0ae11683e0e49754139f9c440831c0438c7c14c7b50b7a1b74a151e17
+# wild fd79578abb968275788428a6c639d967d974128f --no-default-features
+# wild-patch 8589abdaa56d59f092dcaeb6dab2cad85cb6923cac630e88f52c837f759ed88c 0001-wasm-omit-zero-data-segments.patch
+# wild-patch 6e9c98909f21ea3d13285b4a2aef45bc36188255951b3aea97efd2d5a3e9de33 0002-wasip1-single-thread-pool.patch
+# wasi-sdk wasi-sdk-34.0-x86_64-linux.tar.gz b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af 1571 licenses/rust/COPYRIGHT
+62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a 9723 licenses/rust/LICENSE-APACHE
+b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1 1068 licenses/rust/LICENSE-MIT
+62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a 9723 licenses/wild/LICENSE-APACHE
+23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 1023 licenses/wild/LICENSE-MIT
+87bcce32812a26023d3e5a784481ef9bbc5e2e2ae669a000a3e14d9af5e4a23d 147100296 rustc.wasm
+45e215e4a65608ace4fbbe3f7fddb95d2b08256c25f4d59964bc6bd2d580b77a 443338 sysroot/lib/rustlib/x86_64-unknown-none/lib/liballoc.rlib
+503f7b485907e4f234df25a5fec3109d8463e1dff913b8c1b8fa51f6bc2948b6 8569511 sysroot/lib/rustlib/x86_64-unknown-none/lib/liballoc.rmeta
+57b7a97caf1383d6ec534f9b72c62e94f38495c89a4478ece533dc01a8bdd624 4259194 sysroot/lib/rustlib/x86_64-unknown-none/lib/libcompiler_builtins.rlib
+b489c05a4d541b7179bb648b8c47029b58cf4eb375ccb93a81c114b3f37297fa 2365110 sysroot/lib/rustlib/x86_64-unknown-none/lib/libcompiler_builtins.rmeta
+4b58e2d557d94eda157dc0c973c10d5fe02591935146ea756bb0c20e4510c92e 1535666 sysroot/lib/rustlib/x86_64-unknown-none/lib/libcore.rlib
+48c057817421625c8dcad5e627f22f65bc01a68d364ff39bd2cca58667cb95b3 68475596 sysroot/lib/rustlib/x86_64-unknown-none/lib/libcore.rmeta
+92b71c77d5c9c2485fec5bec1cb42b5df59f5dbed800039f7986f18621329191 20814 tos.rs
+35bcb446e904aebddac53cead31a5c022ed4224fc42047573cde234e4d2e08c4 9551125 wild.wasm

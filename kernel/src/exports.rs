@@ -2188,6 +2188,11 @@ extern "C" fn NVMeInstall(p: *const i64) -> i64 {
     let a = |i: usize| unsafe { *p.add(i) };
     api::NVMeInstall() as i64
 }
+extern "C" fn SdkChk(p: *const i64) -> i64 {
+    crate::api::frame(p);
+    let a = |i: usize| unsafe { *p.add(i) };
+    api::SdkChk(a(0) as u8) as i64
+}
 
 pub fn fun(name: &[u8]) -> Option<Fun> {
     Some(match name {
@@ -2605,6 +2610,7 @@ pub fn fun(name: &[u8]) -> Option<Fun> {
         b"FBPaletteGet" => FBPaletteGet,
         b"PowerOff" => PowerOff,
         b"NVMeInstall" => NVMeInstall,
+        b"SdkChk" => SdkChk,
         _ => return None,
     })
 }
