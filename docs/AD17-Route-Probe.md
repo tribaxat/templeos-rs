@@ -177,7 +177,7 @@ Both QEMU tests ran on 2026-12-11 under `-accel whpx -cpu host`, the tests' defa
 - **One unused import.** `playground::spawn` should be removed from the pinned compiler or stubbed by the guest runtime.
 - **The linker step is separate.** The guest's `build` command (T7) runs `rustc` and then Wild, as `compile.sh` does.
 - **Wild works for this target.** T2 compared it with an in-house static-PIE linker and recommends Wild without its default features ([AD17-Linker.md](AD17-Linker.md)).
-- **Memory.** About 190 MiB of linear memory for `files.rs` is above the 16 MiB process bound and the 64 MiB frame pool. X2 must grant that plus the runtime's own needs: the 147 MB `rustc.wasm` (or its translation) and whatever of the 85.6 MB sysroot the runtime keeps in memory. On the host, Wasmtime with the precompiled module and the memory together was 331 to 344 MiB resident, which is the better first estimate of a grant.
+- **Memory.** About 190 MiB of linear memory for `files.rs` is above the default 16 MiB process bound. Since X2 (#321, I90) the frame pool is sized from the memory map (about 1,450 MiB under `-m 2048`) and the supervisor can grant more at launch; the grant must cover that plus the runtime's own needs: the 147 MB `rustc.wasm` (or its translation) and whatever of the 85.6 MB sysroot the runtime keeps in memory. On the host, Wasmtime with the precompiled module and the memory together was 331 to 344 MiB resident, which is the better first estimate of a grant.
 
 ## Build environment
 

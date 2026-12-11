@@ -59,9 +59,14 @@ pub const MANIFEST_MAX: usize = 256;
 pub struct Manifest<'a> {
     pub name: &'a [u8],
     pub version: u32,
+    /// The memory grant in MiB, `GRANT_MIN` when the manifest names none (X2).
+    pub memory: u32,
     size: u32,
     crc: &'a [u8],
 }
+
+/// The default per-process memory bound in MiB, and the least a grant names (AD6, X2).
+pub const GRANT_MIN: u32 = 16;
 
 /// A decimal `u32` without sign or leading zero.
 fn number(v: &[u8]) -> Result<u32, i64> {
@@ -70,11 +75,13 @@ fn number(v: &[u8]) -> Result<u32, i64> {
     n.and_then(|n| n.parse().ok()).ok_or(E_INVAL)
 }
 
-/// Reads an application manifest, version 1 (AD8, docs/AD8-Install.md): exactly the lines
+/// Reads an application manifest (AD8, docs/AD8-Install.md): exactly the lines
 /// `name=<name>`, `abi=1`, `version=<n>`, `size=<bytes of the image>` and `crc=<CRC-32 of the
 /// image, 8 lowercase hex digits>`, in this order, each ending in a line feed, at most 256
-/// bytes. The name follows `name` and the version is 1 to 4,294,967,295 in decimal without a
-/// leading zero. `E_INVAL` otherwise. [`Manifest::check`] binds it to an image.
+/// bytes; that is version 1. Version 2 (X2, shared with K1) may add one more line,
+/// `memory=<MiB>`, the grant the process gets at launch, at least 16. The name follows `name`;
+/// the version and the grant are decimal `u32` without a leading zero, the version at least 1.
+/// `E_INVAL` otherwise. [`Manifest::check`] binds it to an image.
 pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     if text.len() > MANIFEST_MAX {
         return Err(E_INVAL);
@@ -91,8 +98,20 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     let version = number(field(b"version=")?)?;
     let size = number(field(b"size=")?)?;
     let crc = field(b"crc=")?;
+    let memory = match lines.next() {
+        None => GRANT_MIN,
+        Some(l) => {
+            let v = l
+                .strip_prefix(b"memory=")
+                .and_then(|v| v.strip_suffix(b"\n"));
+            number(v.ok_or(E_INVAL)?)?
+        }
+    };
     let hex = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
     if lines.next().is_some() || abi != b"1" || version == 0 || crc.len() != 8 {
+        return Err(E_INVAL);
+    }
+    if memory < GRANT_MIN {
         return Err(E_INVAL);
     }
     if !crc.iter().all(hex) {
@@ -101,6 +120,7 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     Ok(Manifest {
         name: app,
         version,
+        memory,
         size,
         crc,
     })
@@ -298,7 +318,24 @@ mod tests {
             manifest(t).and_then(|m| m.check(image).map(|()| m))
         }
         let m7 = check(&m, &img).unwrap();
-        assert_eq!((m7.name, m7.version), (&b"Hello"[..], 7));
+        assert_eq!((m7.name, m7.version, m7.memory), (&b"Hello"[..], 7, 16));
+        // Version 2's grant line (X2): at least 16 MiB, decimal, last, once.
+        let grant = |g: &str| check(&[&m[..], g.as_bytes()].concat(), &img).map(|m| m.memory);
+        assert_eq!(grant("memory=1040\n"), Ok(1040));
+        assert_eq!(grant("memory=16\n"), Ok(16));
+        assert_eq!(grant("memory=4294967295\n"), Ok(u32::MAX));
+        for bad in [
+            "memory=15\n",
+            "memory=0\n",
+            "memory=016\n",
+            "memory=\n",
+            "memory=64",
+            "memory=64\nmemory=64\n",
+            "memory=4294967296\n",
+            "Memory=64\n",
+        ] {
+            assert_eq!(grant(bad), Err(E_INVAL), "{bad}");
+        }
         let max = text("H", "1", "4294967295", &img);
         assert_eq!(check(&max, &img).map(|m| m.version), Ok(u32::MAX));
         let mut other = img.clone();

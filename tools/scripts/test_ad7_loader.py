@@ -1,5 +1,7 @@
 """AD7 application loader, issue #40: scenario S11 and the map_anon part of S13 of
-docs/AD6-Process-Contract.md, in one modern-profile boot of the debug kernel under QEMU.
+docs/AD6-Process-Contract.md, in one modern-profile boot of the debug kernel under QEMU, and the
+memory grants of X2 (#321): S13 again at a 64 MiB grant, a process granted 1,040 MiB that holds
+1 GiB and is cancelled, and grants refused by the call or by the pool.
 
 Usage: py -I tools/scripts/test_ad7_loader.py
 
@@ -18,8 +20,11 @@ Usage: py -I tools/scripts/test_ad7_loader.py
 4. The oracle is the serial log: the AD2 test events S11, S13 and peer pass; each malformed image
    is refused with its klib::elf reason and no process starts from it; the kernel's counts before
    and after the refusals are equal, and so are those at the start and the end; the
-   application wrote each argument and exited 42; the map_anon refusal came at the 16 MiB bound;
-   every process ended; no "halted" line.
+   application wrote each argument and exited 42; the map_anon refusals came at the 16 MiB
+   bound and at the 64 MiB grant; the test events S13grant and grant pass, the kernel's counts
+   around the refused grants and around the 1 GiB process are equal, and while that process
+   held its 1 GiB the pool had at least 262,144 frames fewer free; every process ended; no
+   "halted" line.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, rustc with the x86_64-unknown-none target.
 """
@@ -41,8 +46,10 @@ FIX = os.path.join(ROOT, 'tools', 'fixtures')
 OUT = os.path.join(ROOT, 'target', 'ad7')
 IMAGES = [('Loader.ELF', 'ad7/loader.rs'), ('Peer.ELF', 'ad6/peer.rs'), ('App.ELF', 'ad7/app.rs')]
 ARGS = ['alpha', 'beta-2', 'x']
-TESTS = ['S11', 'S13', 'peer']
+TESTS = ['S11', 'S13', 'S13grant', 'grant', 'peer']
 PROC_FRAMES = 4096
+GRANT_FRAMES = 16384  # the 64 MiB grant of S13grant
+GIB_FRAMES = 262144
 
 
 def phdrs(d):
@@ -164,7 +171,7 @@ def judge(log, bad):
             fails.append(f'{name} (image {i}) started a process')
     counts = {m.group(1): re.sub(r' heap \d+', '', m.group(2)) for m in
               (re.match(r'modern counts (\w+): (.*)', l) for l in lines) if m}
-    for a, b in [('start', 'end'), ('before', 'refused')]:
+    for a, b in [('start', 'end'), ('before', 'refused'), ('grant', 'nogrant'), ('grant', 'freed')]:
         if a not in counts or counts[a] != counts.get(b):
             fails.append(f'counts {a} and {b} differ: {counts}')
     if not counts.get('end', '').endswith('handles 0 channels 0 queued 0'):
@@ -176,8 +183,16 @@ def judge(log, bad):
         fails.append('the application did not exit 42')
     held = [int(m.group(1)) for m in re.finditer(r'map_anon 0x1000 refused: (\d+) frames held', log)]
     # A refused page may have needed one or two new page-table pages.
-    if not held or not all(PROC_FRAMES - 2 <= h <= PROC_FRAMES for h in held):
-        fails.append(f'map_anon refusals of a page at {held} frames, not at the 16 MiB bound')
+    for bound in (PROC_FRAMES, GRANT_FRAMES):
+        if not any(bound - 2 <= h <= bound for h in held):
+            fails.append(f'map_anon refusals of a page at {held} frames, none at the bound {bound}')
+    if not all(any(b - 2 <= h <= b for b in (PROC_FRAMES, GRANT_FRAMES)) for h in held):
+        fails.append(f'map_anon refusals of a page at {held} frames, not at a bound')
+    free = {k: int(m.group(1)) for k, v in counts.items() if (m := re.match(r'free frames (\d+)', v))}
+    if not ('grant' in free and 'held' in free and free['held'] <= free['grant'] - GIB_FRAMES):
+        fails.append(f'free frames while 1 GiB was held: {free}')
+    if not any(l.startswith('proc grant refused: 1048576 MiB') for l in lines):
+        fails.append('missing: proc grant refused: 1048576 MiB')
     if 'modern: every process has ended' not in lines:
         fails.append('missing: modern: every process has ended')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):

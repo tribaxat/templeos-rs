@@ -399,7 +399,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     log_counts("start");
     workspace::refresh_apps();
     let k = state();
-    match load(k, 0, None, 0, [0; 4]) {
+    match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
         Ok(p) => k.procs[0] = Some(p),
         Err(e) => refuse(
             "profile.modern",
@@ -424,13 +424,14 @@ fn log_counts(when: &str) {
 }
 
 /// A new process `pid` from `img` (named `label` in the log) in slot `slot`, runnable, with
-/// `handles` in its start block.
+/// `handles` in its start block and at most `bound` frames.
 fn new_proc(
     pid: u32,
     slot: usize,
     img: &mut Img,
     label: &str,
     handles: [u64; 4],
+    bound: u64,
 ) -> Result<Box<Proc>, i64> {
     let table = Table::new(pid).ok_or(E_LIMIT)?;
     let Img {
@@ -453,7 +454,7 @@ fn new_proc(
     pages
         .try_reserve_exact(info.size.div_ceil(PAGE as usize))
         .map_err(|_| E_LIMIT)?;
-    let mut space = Space::new()?;
+    let mut space = Space::new(bound)?;
     let mut fill = |space: &mut Space| -> Result<(), i64> {
         for i in 0..info.size.div_ceil(PAGE as usize) as u64 {
             let (lo, hi) = (i * PAGE, (i + 1) * PAGE);
@@ -509,7 +510,10 @@ fn new_proc(
         }
     };
     let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
-    log!("proc {pid} start: {label}, {} frames", space.frames());
+    log!(
+        "proc {pid} start: {label}, {} frames of {bound}",
+        space.frames()
+    );
     serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
         pid,
@@ -537,6 +541,7 @@ fn load(
     app: Option<&mut Img>,
     index: usize,
     handles: [u64; 4],
+    bound: u64,
 ) -> Result<Box<Proc>, i64> {
     let mut made = Err(E_LIMIT);
     let (top, pid) = (k.load_top, k.next_pid);
@@ -546,7 +551,11 @@ fn load(
     };
     // SAFETY: the load stack is heap memory used by nothing else, and one load runs at a time:
     // interrupts are off and a load never switches processes.
-    unsafe { ring3::call_on(top, || made = new_proc(pid, slot, img, &label, handles)) };
+    unsafe {
+        ring3::call_on(top, || {
+            made = new_proc(pid, slot, img, &label, handles, bound)
+        })
+    };
     if made.is_ok() {
         k.next_pid += 1;
     }
@@ -825,6 +834,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         PROCESS_WAIT => process_wait(a[0]),
         PROCESS_CANCEL => process_cancel(a[0]),
         PROCESS_SPAWN => process_spawn(a[0], a[1], a[2]),
+        PROCESS_SPAWN_GRANT => process_spawn_grant(a[0], a[1], a[2], a[3]),
         MAP_ANON => map_anon(a[0]),
         UNMAP => unmap(a[0], a[1]),
         FILE_OPEN => file_open(a[0], a[1], a[2], a[3]),
@@ -1392,7 +1402,7 @@ fn process_cancel(h: u64) -> Result<i64, i64> {
 }
 
 /// Maps `len` bytes, rounded up to pages, read and write, zero-filled, at the lowest free
-/// address of the `ANON` window; all or nothing within the process's 16 MiB of frames.
+/// address of the `ANON` window; all or nothing within the process's bound of frames.
 fn map_anon(len: u64) -> Result<i64, i64> {
     if len == 0 {
         return Err(E_INVAL);
@@ -1409,7 +1419,7 @@ fn map_anon(len: u64) -> Result<i64, i64> {
         );
         Err(E_LIMIT)
     };
-    if pages > vm::PROC_FRAMES - space.frames() {
+    if pages > space.room() {
         return refused(space.frames());
     }
     // First fit between the regions, which are in address order.
@@ -1522,12 +1532,36 @@ fn image(index: u64) -> Result<usize, i64> {
 
 fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    spawn(None, image(index)?, out, flags, false, None)
+    spawn(
+        None,
+        image(index)?,
+        out,
+        flags,
+        false,
+        None,
+        vm::PROC_FRAMES,
+    )
+}
+
+/// `process_spawn_grant(index, out, flags, mib)` (X2): `process_spawn` with a bound of `mib` MiB
+/// instead of 16; the supervisor only, so no other process, confined or not, raises a bound.
+/// `E_INVAL` below 16 MiB.
+fn process_spawn_grant(index: u64, out: u64, flags: u64, mib: u64) -> Result<i64, i64> {
+    supervisor()?;
+    let index = image(index)?;
+    let bound = mib
+        .checked_mul(1 << 20)
+        .map(|b| b / PAGE)
+        .filter(|&b| b >= vm::PROC_FRAMES)
+        .ok_or(E_INVAL)?;
+    spawn(None, index, out, flags, false, None, bound)
 }
 
 /// Starts a child of the caller (the supervisor, or any process for `app_launch`) from `app`
-/// or else image `index`, with its channels, and writes the parent's handles to `out` (AD6
-/// `process_spawn`); all or nothing.
+/// or else image `index`, with its channels and at most `bound` frames, and writes the
+/// parent's handles to `out` (AD6 `process_spawn`); all or nothing. A bound above the default
+/// that the pool's free frames cannot cover is refused with `E_LIMIT` before anything is made
+/// (X2); it is a bound, not a reservation.
 fn spawn(
     app: Option<&mut Img>,
     index: usize,
@@ -1535,8 +1569,17 @@ fn spawn(
     flags: u64,
     launched: bool,
     confine: Option<Confine>,
+    bound: u64,
 ) -> Result<i64, i64> {
     let k = state();
+    if bound > vm::PROC_FRAMES && bound > vm::free_frames() {
+        log!(
+            "proc grant refused: {} MiB, the pool has {} MiB free",
+            (bound * PAGE) >> 20,
+            (vm::free_frames() * PAGE) >> 20
+        );
+        return Err(E_LIMIT);
+    }
     // Exactly `SPAWN_STDERR` adds a third channel for the child's standard error (AD7); any
     // other value is AD6's spawn, since callers before #41 left `rdx` unset.
     let n = if flags == SPAWN_STDERR { 3 } else { 2 };
@@ -1579,7 +1622,7 @@ fn spawn(
             .insert(chan_end(err, handle::SEND))
             .unwrap_or(0);
     }
-    let mut child = match load(k, slot, app, index, start) {
+    let mut child = match load(k, slot, app, index, start, bound) {
         Ok(c) => c,
         Err(e) => {
             close_chans(k, &chans[..n]);

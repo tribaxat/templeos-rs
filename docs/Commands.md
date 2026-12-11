@@ -180,7 +180,10 @@ py -I tools/scripts/test_ad6_sched.py
 # "-accel whpx -cpu host". Checks the S11 and S13 test events, each copy refused with its klib::elf reason (the last,
 # too large to map, with its mapping failure) and no process,
 # equal counts around the refusals and at the start and the end, the arguments and exit status 42, the map_anon
-# refusal at the 16 MiB bound, and no halt (about 30 seconds). Exit 2 means not run.
+# refusal at the 16 MiB bound, and no halt. Also the memory grants of X2 (#321): the S13grant event (S13 at a
+# 64 MiB grant, its page refusal at that bound) and the grant event (refused grants and a cancelled process
+# holding 1 GiB, with equal counts around both and the pool 1 GiB lower while it held it); QEMU's default -m 2048
+# gives a pool of about 1,450 MiB (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad7_loader.py
 # AD7 application services (#41, docs/AD7-Services.md): installs onto target/ad7svc/disk.img with a
 # KERNEL_NVME=qemu compatibility boot and puts an oversized and a compressed file on drive C with a second
@@ -194,7 +197,8 @@ py -I tools/scripts/test_ad7_services.py
 # AD8 projects, checkpoints and installed applications (#43, docs/AD8-Install.md): installs onto
 # target/ad8inst/disk.img, seeds it with what the file service cannot write in a second compatibility boot,
 # then six modern-profile boots on that disk: projects, checkpoints and restore, their bounds,
-# manifest refusals, install and launch, the same after a reboot, an install cut after and one cut before the
+# manifest refusals, install and launch, the same after a reboot, a version-2 manifest whose memory=64 grant the
+# launched process gets (X2, #321), an install cut after and one cut before the
 # journal's commit point (KERNEL_JOURNAL_FAULT=commit and data kernels), removal, and a host read of the disk
 # (about 3 minutes under WHPX). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad8_install.py

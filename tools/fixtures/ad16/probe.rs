@@ -130,6 +130,8 @@ fn confine(c: &mut Checks) {
     let mut h = [0u64; 4];
     c.eq(app_spawn(b"probe", 0, &mut h), E_RIGHTS);
     c.eq(spawn(1, 0, &mut h), E_RIGHTS);
+    // X2: no confined process raises a bound, its own or a child's.
+    c.eq(spawn_grant(1, 0, &mut h, 64), E_RIGHTS);
 }
 
 fn inherit(c: &mut Checks) {

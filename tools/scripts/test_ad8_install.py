@@ -17,10 +17,12 @@ Usage: py -I tools/scripts/test_ad8_install.py
      reboot     ad8.survive: the project, its checkpoints and the installed app after a reboot
      update     a KERNEL_JOURNAL_FAULT=commit kernel: installing version 2 stops at the commit
                 point; the host finds a committed journal header
-     committed  the replay installs version 2 (ad8.recover)
+     committed  the replay installs version 2, whose manifest of version 2 grants 64 MiB, which
+                its process gets (ad8.recover, X2)
      update     a KERNEL_JOURNAL_FAULT=data kernel: installing version 3 stops before the commit
                 point; the host finds a clear header
-     discarded  version 2 is still installed and runs (ad8.recover), then ad8.remove
+     discarded  version 2 is still installed and runs with its grant (ad8.recover), then
+                ad8.remove
    Each normal boot needs drive C mounted with its journal, its test events passing, the kernel's
    counts equal at the start and the end with no file, handle, channel or queued byte left, and
    no halt or fault dump.
@@ -228,6 +230,10 @@ def main():
                 f.append(f'journal header after the {fault} cut: {got}, expected {header}')
         if not fault and 'replayed 0 blocks' in log and phase == 'committed':
             f.append('the boot after the commit cut replayed nothing')
+        # Version 2's manifest grants 64 MiB, 16,384 frames (X2).
+        if phase in ('committed', 'discarded') and \
+                not re.search(r'start: an installed app, \d+ frames of 16384\b', log):
+            f.append('the installed version 2 did not run with its 64 MiB grant')
         fails += [f'{phase}: {x}' for x in f]
         print(f'{"FAIL" if f else "ok  "} phase {phase}' + (f' ({fault} cut)' if fault else ''))
         if f:

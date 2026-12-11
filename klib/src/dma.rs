@@ -131,24 +131,47 @@ pub type Desc = (u64, u64, bool);
 /// of `n`. `None` when nothing qualifies, `pages` is 0, or any descriptor's end
 /// overflows. Read-only: the caller shrinks the chosen descriptor.
 pub fn carve(n: usize, at: impl Fn(usize) -> Desc, pages: u64, lo: u64, hi: u64) -> Option<usize> {
-    let end = |(s, p, _): Desc| p.checked_mul(4096).and_then(|b| s.checked_add(b));
     let want = pages.checked_mul(4096).filter(|_| pages != 0)?;
-    for i in 0..n {
-        end(at(i))?;
-    }
-    // Every end was checked above.
-    let end = |d: Desc| end(d).unwrap_or(u64::MAX);
+    ends(n, &at)?;
     (0..n).find(|&i| {
         let d = at(i);
-        let (s, e) = (d.0, end(d));
-        d.2 && d.1 >= pages
-            && s >= lo
-            && s.checked_add(want).is_some_and(|w| w <= hi)
-            && (0..n).all(|j| {
-                let o = at(j);
-                j == i || o.1 == 0 || !(o.0 < e && s < end(o))
-            })
+        d.1 >= pages && d.0.checked_add(want).is_some_and(|w| w <= hi) && alone(n, &at, i, lo)
     })
+}
+
+/// The conventional descriptor with the highest start at or above `lo` that is not empty and
+/// overlaps no other non-empty descriptor, as for [`carve`]. The modern profile's frame pool
+/// takes its pages from the end of this one, again and again, so it fills from the top of
+/// memory down and the heaps keep the low memory the code pool needs (X2, I90). `None` when
+/// nothing qualifies or any descriptor's end overflows.
+pub fn highest(n: usize, at: impl Fn(usize) -> Desc, lo: u64) -> Option<usize> {
+    ends(n, &at)?;
+    (0..n)
+        .filter(|&i| alone(n, &at, i, lo))
+        .max_by_key(|&i| at(i).0)
+}
+
+/// A descriptor's end, `None` when it overflows.
+fn end((s, p, _): Desc) -> Option<u64> {
+    p.checked_mul(4096).and_then(|b| s.checked_add(b))
+}
+
+/// `Some` when no descriptor's end overflows.
+fn ends(n: usize, at: &impl Fn(usize) -> Desc) -> Option<()> {
+    (0..n).try_for_each(|i| end(at(i)).map(|_| ()))
+}
+
+/// Whether descriptor `i` is conventional, not empty, starts at or above `lo` and overlaps no
+/// other non-empty descriptor of any type. [`ends`] checked every end.
+fn alone(n: usize, at: &impl Fn(usize) -> Desc, i: usize, lo: u64) -> bool {
+    let d = at(i);
+    let (s, e) = (d.0, end(d).unwrap_or(u64::MAX));
+    d.2 && d.1 > 0
+        && s >= lo
+        && (0..n).all(|j| {
+            let o = at(j);
+            j == i || o.1 == 0 || !(o.0 < e && s < end(o).unwrap_or(u64::MAX))
+        })
 }
 
 #[cfg(test)]
@@ -203,6 +226,21 @@ mod tests {
         // A descriptor whose end overflows refuses the whole map.
         assert_eq!(pick(&[c, (u64::MAX - 4095, 2, false)], hi), None);
         assert_eq!(pick(&[c, (0, u64::MAX, false)], hi), None);
+    }
+
+    #[test]
+    fn highest_first() {
+        let top = |map: &[Desc]| highest(map.len(), |i| map[i], MB);
+        let (a, b, c) = ((MB, P, true), (8 * MB, P, true), (4 * MB, P, true));
+        assert_eq!(top(&[a, b, c]), Some(1));
+        // Empty, not conventional, below `lo` or overlapping another: skipped.
+        assert_eq!(top(&[a, (8 * MB, 0, true), c]), Some(2));
+        assert_eq!(top(&[a, (8 * MB, P, false), c]), Some(2));
+        assert_eq!(top(&[(0, P, true)]), None);
+        assert_eq!(top(&[a, b, (8 * MB, 1, false)]), Some(0));
+        // An end that overflows refuses the whole map.
+        assert_eq!(top(&[a, (u64::MAX - 4095, 2, false)]), None);
+        assert_eq!(top(&[]), None);
     }
 
     #[test]
