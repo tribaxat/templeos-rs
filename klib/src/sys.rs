@@ -66,6 +66,13 @@ pub const FILES_WRITE: u64 = 40;
 /// A window's title (GUI1, #352, docs/AD11-Windows.md), appended to version 1:
 /// `window_title(h, ptr, len)`.
 pub const WINDOW_TITLE: u64 = 42;
+/// The process and resource calls (GUI26, #377, docs/AD6-Process-Contract.md), appended to
+/// version 1, with `klib::procs`'s records: `process_list(buf, cap)`, `system_totals(out, cap)`,
+/// `process_end(pid)` and the supervisor's `process_grant(h, right)`.
+pub const PROCESS_LIST: u64 = 43;
+pub const SYSTEM_TOTALS: u64 = 45;
+pub const PROCESS_END: u64 = 46;
+pub const PROCESS_GRANT: u64 = 47;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
 pub const DNS_RESOLVE: u64 = 44;
@@ -329,6 +336,10 @@ mod tests {
             (37, 38, 40, 44)
         );
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY, LAUNCH_NET), (4, 8, 16));
+        assert_eq!(
+            (PROCESS_LIST, SYSTEM_TOTALS, PROCESS_END, PROCESS_GRANT),
+            (43, 45, 46, 47)
+        );
     }
 
     #[test]

@@ -242,13 +242,17 @@ fn check_reads(m: &Machine, files: &Tree) {
 }
 
 /// `red_sea_free_run`, the modern file service's check before a write (AD7): a file of the
-/// whole run fits, one block more does not, and the failed write changes nothing.
+/// whole run fits, one block more does not, and the failed write changes nothing. The free
+/// blocks GUI26's totals report shrink by exactly the file's blocks.
 #[test]
 fn free_run_bounds_a_write() {
     let m = machine(image("freerun", &small_tree(), "1"), 0).unwrap();
     // SAFETY: the machine is set up.
     let run = unsafe { red_sea_free_run(&m.cx, b'B') }.unwrap() as usize;
     assert!(run > 0);
+    // SAFETY: as above.
+    let (best, free, size) = unsafe { red_sea_free(&m.cx, b'B') }.unwrap();
+    assert!(best == run as i64 && free >= best && size > free);
     let (over, fits) = (
         vec![1; (run + 1) * BLK_SIZE as usize],
         vec![2; run * BLK_SIZE as usize],
@@ -259,6 +263,10 @@ fn free_run_bounds_a_write() {
         assert_eq!(red_sea_free_run(&m.cx, b'B'), Ok(run as i64));
         assert!(file_write(&m.cx, b"/Sub/Fits.BIN", &fits, 0, 0).unwrap() > 0);
         assert!(red_sea_free_run(&m.cx, b'B').unwrap() < run as i64);
+        assert_eq!(
+            red_sea_free(&m.cx, b'B').map(|f| (f.1, f.2)),
+            Ok((free - run as i64, size))
+        );
     }
     assert_eq!(m.read("/Sub/Over.BIN").unwrap(), None);
     assert_eq!(m.read("/Sub/Fits.BIN").unwrap(), Some(fits));

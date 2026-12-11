@@ -328,6 +328,13 @@ py -I tools/scripts/make_fonts.py <dir>
 # start and the end must match (about 2 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
 # "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib policy
 py -I tools/scripts/test_ad16_policy.py
+# GUI26 process and resource calls (#377, docs/AD6-Process-Contract.md, I111): installs onto target/gui26procs/disk.img,
+# then two modern-profile boots of a KERNEL_NVME=qemu kernel from a copy of it, at 1280x800 and 1920x1080: the supervisor
+# checks the list and the totals, a confined probe that sees only itself, a culprit's bad arguments and its end of a
+# spinner once granted the right, and a window drawing both records; the counts before and after must match, and each
+# boot ends at its 120 s timeout with a screen dump whose hash must equal the logged one (about 8 minutes). Exit 2 means
+# not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib procs
+py -I tools/scripts/test_gui26_procs.py
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release

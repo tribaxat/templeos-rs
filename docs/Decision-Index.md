@@ -15,6 +15,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | AD5 runner | I51 | `docs/AD5-Prototype.md` |
 | Boot profile and the protected-process contract | I54 | `docs/AD6-Process-Contract.md` |
 | Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
+| Process and resource calls, ending another process (GUI26) | I111 | `docs/AD6-Process-Contract.md` |
 | Application services: streams, files, diagnostics (AD7), large files (X1) | I63, I84 | `docs/AD7-Services.md` |
 | Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |
 | Command shell, launches and stream relay (AD9) | I66, I69 | `docs/AD9-Shell-Contract.md` |
