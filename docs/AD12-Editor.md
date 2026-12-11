@@ -59,7 +59,7 @@ The path ends at the first colon, as no name of the file service holds one; the 
 | A location argument | the supervisor launches `Edit hits.txt:2` in `/w`; Ctrl+G | `open /w/hits.txt line 2 col 1`, `open /w/b.txt line 3 col 1` |
 | Resize | Alt+Shift+Left and Alt+Shift+Up three times each; Ctrl+G | `size 616x376`, `no location`: the editor still runs and draws at its new size (no `draw failed`); it stays open for the screen dump |
 
-The supervisor's `edit.setup`, `edit.saved` and `edit.discarded` pass. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged. Nothing in the run needs a network, an agent or a model: every step is a manual operation.
+The supervisor's `edit.setup`, `edit.saved` and `edit.discarded` pass. The editor waits on its window and the supervisor on the editor, so between keys the desk is idle and the log has `modern idle: the processor halts until input` (GUI11, I104). Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged. Nothing in the run needs a network, an agent or a model: every step is a manual operation.
 
 ## Tests
 

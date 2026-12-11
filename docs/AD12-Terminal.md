@@ -8,7 +8,7 @@ The terminal is an installed application with a 640 by 400 window. At start it l
 
 The window has two parts. The scrollback (`klib::term::Term`) shows what the shell writes. Below it, a `klib::ui::TextField` edits the command line and carries the window's focus indicator. Enter appends the line to the scrollback after the shell's prompt and clears any selection there. It sends the line to the shell as one message that ends in a line feed, which the shell strips from a command line. While a command runs, the line is that command's input, as AD9 defines. Nothing typed is sent before Enter.
 
-The terminal never blocks. It polls its window's events. It reads the shell's output and error, at most 16 messages each turn and the two streams in turn, so a flood on one does not hold off the other, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal; past that, Enter leaves the line in the field and shows `[input waiting: the line stays in the field]`, and Ctrl+D is dropped. One cancel more may wait, at the front. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
+The terminal never blocks on one source. It waits with `handle_wait` on its window and on every handle it would act on (GUI11, I104), then reads its window's events. It reads the shell's output and error, at most 16 messages each turn and the two streams in turn, so a flood on one does not hold off the other, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal; past that, Enter leaves the line in the field and shows `[input waiting: the line stays in the field]`, and Ctrl+D is dropped. One cancel more may wait, at the front. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
 
 | Key | Effect |
 |---|---|
@@ -77,4 +77,3 @@ Once both applications have ended, the supervisor logs the counts again. The fil
 - Up and Down replace the field. The line being typed is not kept as a draft.
 - A forced restart loses the shell's current directory and variables. The scrollback is kept.
 - Recall and scrollback are lost when the terminal ends. Nothing is saved.
-- The terminal waits by polling and yielding, as every window application of version 1 does, because `window_event` has no blocking form.
