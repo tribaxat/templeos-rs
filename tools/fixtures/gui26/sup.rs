@@ -84,9 +84,10 @@ fn counts(me: u32, tag: &[u8]) {
     let mut buf = [0u8; LIST_BYTES];
     let n = process_list(&mut buf).max(0) as usize;
     let frames = (0..n)
-        .map(|i| &buf[HEAD + i * RECORD..HEAD + (i + 1) * RECORD])
-        .find(|r| r[..4] == me.to_le_bytes())
-        .map_or(0, |r| u64::from_le_bytes(r[24..32].try_into().unwrap_or_default()));
+        .map(|i| Entry::parse(&buf[HEAD + i * RECORD..]))
+        .find(|e| e.pid == me)
+        .map_or(0, |e| e.frames);
+    // Formatted by hand: `format!` would allocate, and with it change the frames counted.
     let mut line = [0u8; 48];
     let mut len = 0;
     for part in [b"sup frames " as &[u8], tag, b" "] {

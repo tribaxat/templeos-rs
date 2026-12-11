@@ -132,8 +132,8 @@ impl Entry {
         b
     }
 
-    /// The version 1 fields of a record of at least `RECORD` bytes.
-    fn parse(b: &[u8]) -> Entry {
+    /// The version 1 fields of a record of at least `RECORD` bytes; allocates nothing.
+    pub fn parse(b: &[u8]) -> Entry {
         let mut name = [0; NAME];
         name.copy_from_slice(&b[40..RECORD]);
         Entry {
@@ -229,10 +229,10 @@ pub fn visible(viewer: u32, confined: bool, target: u32) -> bool {
 }
 
 /// Whether `caller` may end `target` with `process_end`, before the kernel looks the target
-/// up: only the supervisor or a process it granted `GRANT_END`, never while confined
-/// (`E_RIGHTS`); not itself (`E_INVAL`, it exits instead) and never the supervisor (`E_RIGHTS`).
+/// up: only with `right`, which the supervisor holds and grants (`GRANT_END`), never while
+/// confined (`E_RIGHTS`); not itself (`E_INVAL`, it exits instead) and never the supervisor (`E_RIGHTS`).
 pub fn may_end(caller: u32, right: bool, confined: bool, target: u32) -> Result<(), i64> {
-    if !(right || caller == SUPERVISOR) || confined {
+    if !right || confined {
         Err(E_RIGHTS)
     } else if target == caller {
         Err(E_INVAL)
@@ -341,14 +341,15 @@ mod tests {
         assert!(visible(5, true, 5));
         assert!(!visible(5, true, 9));
         assert!(!visible(5, true, SUPERVISOR));
-        assert_eq!(may_end(SUPERVISOR, false, false, 4), Ok(()));
+        assert_eq!(may_end(SUPERVISOR, true, false, 4), Ok(()));
+        assert_eq!(may_end(SUPERVISOR, false, false, 4), Err(E_RIGHTS));
         assert_eq!(may_end(5, true, false, 4), Ok(()));
         assert_eq!(may_end(5, false, false, 4), Err(E_RIGHTS));
         assert_eq!(may_end(5, true, true, 4), Err(E_RIGHTS));
         assert_eq!(may_end(5, false, true, 5), Err(E_RIGHTS));
         assert_eq!(may_end(5, true, false, 5), Err(E_INVAL));
         assert_eq!(may_end(5, true, false, SUPERVISOR), Err(E_RIGHTS));
-        assert_eq!(may_end(SUPERVISOR, false, false, SUPERVISOR), Err(E_INVAL));
+        assert_eq!(may_end(SUPERVISOR, true, false, SUPERVISOR), Err(E_INVAL));
         use crate::sys;
         assert_eq!(
             (E_RIGHTS, E_LIMIT, E_INVAL),

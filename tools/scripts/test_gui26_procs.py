@@ -33,6 +33,7 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
+from test_ad11_windows import counts  # noqa: E402
 from test_display import fnv, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
@@ -70,13 +71,6 @@ def image(probe):
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
-
-
-def counts(log, name):
-    """The kernel's counts `name`, heap left out, with the window service's."""
-    m = re.search(rf'modern counts {name}: free frames (\d+) heap \d+ (files [^\r\n]*)', log)
-    w = re.search(rf'win counts {name}: ([^\r\n]*)', log)
-    return (m[1], m[2], w[1] if w else None) if m else None
 
 
 def judge(log, shot, size):

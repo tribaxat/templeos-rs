@@ -202,7 +202,8 @@ struct Proc {
     parent: u32,
     /// Timer ticks of 1 ms it took in ring 3.
     ms: u64,
-    /// The supervisor granted it `process_end` (`procs::GRANT_END`).
+    /// It may end others with `process_end`: the supervisor, or a process it granted
+    /// `procs::GRANT_END`.
     may_end: bool,
 }
 
@@ -605,7 +606,7 @@ fn new_proc(
         name: name.clone(),
         parent: 0,
         ms: 0,
-        may_end: false,
+        may_end: pid == procs::SUPERVISOR,
     }))
 }
 
@@ -881,10 +882,7 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
         if launched {
             log!("proc {pid} ends: cancelling what it launched");
             terminate(k, c, Cause::Cancel);
-            if let Some(space) = k.procs[c].as_deref_mut().and_then(|p| p.space.take()) {
-                space.free();
-                vm::kstack_free(c);
-            }
+            free_space(k, c);
         }
     }
     let Some(p) = k.procs[slot].as_deref_mut() else {
@@ -919,6 +917,14 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
         release(k, e);
     }
     serial::event("diagnostic", &["info", "proc.end", &format!("{pid}")]);
+}
+
+/// Frees the address space and kernel stack of the ended process in `slot`, not running.
+fn free_space(k: &mut Kernel, slot: usize) {
+    if let Some(space) = k.procs[slot].as_deref_mut().and_then(|p| p.space.take()) {
+        space.free();
+        vm::kstack_free(slot);
+    }
 }
 
 /// Ends the running process with its terminal record and leaves its kernel stack for good;
@@ -1639,14 +1645,8 @@ fn process_cancel(h: u64) -> Result<i64, i64> {
         end(Cause::Cancel); // a process never holds its own handle; kept for safety
     }
     terminate(k, t, Cause::Cancel);
-    let Some(p) = k.procs[t].as_deref_mut() else {
-        return Ok(0);
-    };
-    let pid = p.pid;
-    if let Some(space) = p.space.take() {
-        space.free();
-        vm::kstack_free(t);
-    }
+    free_space(k, t);
+    let pid = k.procs[t].as_deref().map_or(0, |p| p.pid);
     let us = crate::timer::us_since(start);
     log!("proc {pid} cancel: not running at the request, released in {us} us");
     Ok(0)
@@ -1673,7 +1673,7 @@ fn process_list(buf: u64, cap: u64) -> Result<i64, i64> {
                     State::Ended => procs::ENDED,
                 },
                 flags: ((p.confine.is_some() as u32) * procs::CONFINED)
-                    | (((p.may_end || p.pid == procs::SUPERVISOR) as u32) * procs::MAY_END),
+                    | ((p.may_end as u32) * procs::MAY_END),
                 cpu_ms: p.ms,
                 frames: p.space.as_ref().map_or(0, Space::frames),
                 handles: p.handles.held() as u32,
@@ -1756,10 +1756,7 @@ fn process_end(pid: u64) -> Result<i64, i64> {
     }
     log!("proc {pid} ended by proc {}", cur(k).pid);
     terminate(k, t, Cause::Cancel);
-    if let Some(space) = k.procs[t].as_deref_mut().and_then(|p| p.space.take()) {
-        space.free();
-        vm::kstack_free(t);
-    }
+    free_space(k, t);
     // A record no handle names is freed here; the scheduler frees only the running one's.
     if k.procs[t].as_deref().is_some_and(|p| p.refs == 0) {
         k.procs[t] = None;
