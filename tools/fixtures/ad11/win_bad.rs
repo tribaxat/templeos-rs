@@ -2,9 +2,9 @@
 //! It reads another application's window handle (decimal) from standard input, then makes
 //! every refused window call it can: sizes out of range, the pixel bound, the per-process
 //! bound, malformed rectangles and lengths, buffers it cannot reach, forged, foreign, closed
-//! and wrong-class handles, and `handle_wait` on windows (GUI11). It writes each result as a little-endian `i64` to standard output
-//! (the order of `win_sup.rs`'s `MALFORMED`), and then writes to a kernel address while it
-//! holds four windows, so the kernel must close them.
+//! and wrong-class handles, and `handle_wait` on windows (GUI11). It writes each result as a
+//! little-endian `i64` to standard output (the order of `win_sup.rs`'s `MALFORMED`), and then
+//! writes to a kernel address while it holds four windows, so the kernel must close them.
 #![no_std]
 #![no_main]
 

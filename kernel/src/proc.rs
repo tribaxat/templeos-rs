@@ -641,11 +641,6 @@ fn schedule() -> ! {
             .map(|i| (k.current + i) % MAX_PROCS)
             .find(|&s| runnable(k, s));
         let Some(s) = next else {
-            // Input can still wake a process that waits on a window: halt until the next tick.
-            if k.procs.iter().flatten().any(|p| p.waits_window()) {
-                window::idle();
-                continue;
-            }
             if k.procs.iter().flatten().all(|p| p.state == State::Ended) {
                 if let Some(mut r) = k.relay.take() {
                     r.end(&mut k.chans);
@@ -654,6 +649,12 @@ fn schedule() -> ! {
             }
             if crate::net::step() {
                 continue; // the NIC run ends (and stops the device) before the machine does
+            }
+            // No NIC to step, and input can still wake a process that waits on a window:
+            // halt until the next tick (GUI11).
+            if k.procs.iter().flatten().any(|p| p.waits_window()) {
+                window::idle();
+                continue;
             }
             finish()
         };
