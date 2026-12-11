@@ -36,7 +36,7 @@ A build with the USB development admission (`usb::admitted_build`: debug and `KE
 
 ## Limits
 
-* No debugger input from USB. The debugger polls with interrupts off (`Kernel/SerialDev/Message.HC:159-166`), when neither the USB task nor the timer runs. On a USB-only machine the debugger therefore cannot be left with the keyboard.
+* No debugger input from USB. The debugger polls with interrupts off (`Kernel/SerialDev/Message.HC:159-167`), when neither the USB task nor the timer runs. On a USB-only machine the debugger therefore cannot be left with the keyboard.
 * Pause is ignored until `kbd_build_sc` handles the E1 prefix (`klib/src/hid.rs:83-85`).
 * Keyboard LEDs are not driven.
 * Modifier flags are shared, as for two PS/2 shift keys: a release from one device clears a flag that another still holds.
