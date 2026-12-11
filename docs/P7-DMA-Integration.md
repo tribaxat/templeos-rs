@@ -232,7 +232,7 @@ The driver takes one region of 38 pages (`Owner::Nvme`, the whole cap):
 * page 5: the PRP list;
 * pages 6 to 37: the 128 KiB bounce buffer.
 
-Its pages are never freed. The queue sizes are checked before they are allocated. On a failure after the controller is enabled, other than an error status, the driver clears bus mastering (`disable_master`, or `disable` if that fails), marks itself offline and keeps the region owned. Since no re-initialisation exists, a stop proof is never needed to reuse memory, and none is attempted after a failure. A failure before the region is allocated only clears bus mastering. When the disk has no usable GPT, or a GPT with no mountable RedSea partition, the controller is idle but unusable. The driver then deletes the empty `BDT_ATA` device and takes the controller offline. Only the first NVMe function is used; each further one is logged as `nvme: ignored, one controller only`.
+Its pages are never freed. The queue sizes are checked before they are allocated. On a failure after the controller is enabled, other than an error status, the driver clears bus mastering (`disable_master`, or `disable` if that fails), marks itself offline and keeps the region owned. Since no re-initialisation exists, a stop proof is never needed to reuse memory, and none is attempted after a failure. A failure before the region is allocated only clears bus mastering. When the disk has no usable GPT, or a GPT with no mountable RedSea partition, the controller is idle but unusable. The driver then deletes the empty `BDT_ATA` device and takes the controller offline, unless drive `L` serves the SDK namespace ([AD17-SDK.md](AD17-SDK.md)), which keeps it online. Only the first NVMe function is used; each further one is logged as `nvme: ignored, one controller only`.
 
 ## High BARs
 
@@ -245,10 +245,10 @@ OVMF places the controller's 64-bit BAR0 at `0xC000000000`, above the identity m
 | 1 | `main`, after `task::init`, before `mp::start` | `nvme::attach(&boot)`: scan, admission, `claim`, `probe_bars`, `map_bar(0)` and `enable_decode`. Mapping must precede the APs, which seal page-table changes. |
 | 2 | `adam()`, right after `interrupts::enable()`, the RAM disk mounted | `nvme::start()`: `Cap::decode`, `version`, then the state table: `EN`=1 is cleared only after `RDY`=1, and `RDY`=0 is awaited within `ready_ms`. Allocate the 38 pages, write `AQA`, `ASQ` and `ACQ`, `enable_master`, write `CC_ENABLE` and await `RDY`=1. |
 | 3 | same | Identify Controller and Namespace 1, then Create I/O CQ 1 and SQ 1, one command at a time on the admin queue. |
-| 4 | same | `blk::drives` reads the GPT through the driver. Then, under `without_interrupts`, a `BDT_ATA` device is made in slot `C` with `max_blk` = `NSZE` − 1, and `gpt_drvs_add` mounts its RedSea partitions as drives C to L, each with its Rust-owned bound. |
+| 4 | same | `blk::drives` reads the GPT through the driver. Then, under `without_interrupts`, a `BDT_ATA` device is made in slot `C` with `max_blk` = `NSZE` − 1, and `gpt_drvs_add` mounts its RedSea partitions as drives C to L (C to K beside the SDK's drive L), each with its Rust-owned bound. A partition past the last free letter is not mounted; the drives before it stay. |
 | 5 | any task, through `BlkRead` and `BlkWrite` | `klib::dsk` checks the drive, its bound, the read-only state and the device size. A hardware device is served only through a drive with a bound, so a device that HolyC code builds in a freed slot is refused with `'Drv'` (`hw_replacement_device_is_refused`). `klib::dsk` then calls `Ctx::hw` (`nvme::io`), which serves only the registered `CBlkDev` pointer; `BlkDevDel` clears that pointer (`nvme::forget`), so the check is not by pointer identity alone. `BlkWrite` is a `Write` then a `Flush`. `io` splits a request with `chunks` at `MAX_TRANSFER` and copies through the bounce buffer with `MemCpy`. Each chunk gets PRPs from `prp`, a `Sqe::rw`, and a completion checked by `Queue::complete`. `Flush` sends `Sqe::flush` only when `VWC` is set. |
 
-The side table of conflict 2 is a single `CBlkDev` pointer, because one controller and one namespace are supported. A namespace with 4096-byte blocks, more than `i64::MAX` blocks, or no GPT gets no drives. A namespace with no MBR signature in LBA 0 (`Gpt(NoMbr)`) is a blank disk: the controller stays online, with no drive, for the installer ([P7-Install.md](P7-Install.md)); any other table failure takes it offline.
+The side table of conflict 2 is a single `CBlkDev` pointer, because one controller and one namespace are supported. A namespace with 4096-byte blocks, more than `i64::MAX` blocks, or no GPT gets no drives. A namespace with no MBR signature in LBA 0 (`Gpt(NoMbr)`) is a blank disk: the controller stays online, with no drive, for the installer ([P7-Install.md](P7-Install.md)); any other table failure takes it offline, unless the SDK is mounted.
 
 ## NVMe QEMU fixture and oracles
 
@@ -289,6 +289,8 @@ QEMU's NVMe model cannot inject faults, so the driver can inject one itself in a
 | `cid` | The completion's command identifier is changed before `Queue::complete` sees it | `first throws ...`, `completion refused`, `nvme: offline`, `second throws ...` |
 | `status` | The command names namespace `0xFFFF`, so the device answers with an error status | `first throws ...`, `nvme: status sct=0 sc=0xb dnr=true` (Invalid Namespace or Format), `second ok`, and no `nvme: offline` |
 | `offline` | The controller is taken offline before the command | `first throws ...`, `nvme: offline`, `second throws ...` |
+
+`sdkwrite` is not armed and is not one of these runs: once the SDK namespace is mounted, the driver writes its block 0 through `rw_ns` directly, past every bound of `klib::dsk`, and logs the refusal (`nvme: sdk: injected write of lba 0: Err(BlkDev)`); `test_sdk.py` uses it ([AD17-SDK.md](AD17-SDK.md)).
 
 Every fault run reaches `=== end`, so no path hangs. A timeout takes about two seconds, both waits of a read; a slow command about one. The out-of-range path ends in `'Drv'` in run 1.
 

@@ -60,7 +60,8 @@ py -I tools/prototypes/ad17/probe.py --native ad15_agent
 # setup.sh, build.sh and wild_nozstd.sh). mksdk.py build writes the GPT + RedSea image and Manifest.TXT, the same
 # bytes from the same stage (about a second); check rereads the image independently and compares the manifest with
 # the pinned one. test_sdk.py boots a KERNEL_NVME=qemu kernel with an SDK as NVMe namespace 2 (drive L): fixture
-# twice, and with --real target/sdk/sdk.img read-only (about 2 minutes with --real). Needs TOS_TREE or extracted/.
+# five times (two SDKs, namespace 1 without a usable table or RedSea partition, and with ten partitions),
+# and with --real target/sdk/sdk.img read-only (about 2 minutes with --real). Needs TOS_TREE or extracted/.
 wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/sdk/stage.sh
 py -I tools/scripts/mksdk.py build target/sdk/stage target/sdk/sdk.img --pins target/sdk/pins.txt
 py -I tools/scripts/mksdk.py check target/sdk/sdk.img --expect tools/sdk/Manifest.TXT
@@ -326,7 +327,7 @@ py -I tools/scripts/test_power.py
 # NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
 # admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
 # image, persistence in a second QEMU process, a blank disk, a default build refused at admission, a corrupt table, and
-# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline|slow; another value fails a debug build, release builds ignore it), about 3 minutes.
+# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline|slow; sdkwrite is test_sdk.py's; another value fails a debug build, release builds ignore it), about 3 minutes.
 # mknvme_fixture.py makes the 64 MiB GPT and RedSea image (or a corrupt one) and checks it afterwards.
 py -I tools/scripts/test_nvme.py
 py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
