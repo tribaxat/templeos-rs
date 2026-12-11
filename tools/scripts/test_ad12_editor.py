@@ -22,7 +22,8 @@ Usage: py -I tools/scripts/test_ad12_editor.py
    with a screen dump of it kept as target/ad12edit/<size>-asks.ppm), the editor closed by a click
    on its close button, the supervisor's check of the saved and the discarded file, a second
    editor started with "hits.txt:2" in /w, left open, and the screen dump's size and hash against
-   the kernel's last composition; no "halted" or "panic".
+   the kernel's last composition; the kernel's line that the idle desk halts the processor
+   (GUI11); no "halted" or "panic".
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -142,7 +143,9 @@ def judge(log, shot, size):
     if 'refused: CPU lacks' in log:
         return [], next((ln for ln in log.splitlines() if ln.startswith('modern CPU:')), 'CPU check refused')
     fails = [] if 'test\tedit.setup\tpass' in log else ['test edit.setup did not pass']
-    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 6 partitions mounted'):
+    # The editor waits on its window and the supervisor on the editor: the idle desk halts (GUI11).
+    for need in ('modern input: PS/2 keyboard and mouse polled', 'nvme: 1 of 6 partitions mounted',
+                 'modern idle: the processor halts until input'):
         if need not in log:
             fails.append(f'missing {need!r}')
     pids = {}

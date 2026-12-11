@@ -333,6 +333,18 @@ impl App {
         }
     }
 
+    /// What the main loop waits on: the window and every handle `pump` would act on.
+    fn waits(&self) -> Vec<u64> {
+        let mut hs = alloc::vec![self.h];
+        if self.stdin_open {
+            hs.push(block().handles[1]);
+        }
+        if let Some(a) = &self.agent {
+            hs.push(a.from.unwrap_or(a.proc));
+        }
+        hs
+    }
+
     /// Reads what the agent and the supervisor wrote, without blocking; whether anything did.
     fn pump(&mut self) -> bool {
         let mut changed = false;
@@ -491,6 +503,6 @@ fn main() -> u32 {
         if app.confirm && !app.armed {
             app.arm();
         }
-        yield_now();
+        wait_any(&app.waits()); // until an event, a line or the agent's end (GUI11)
     }
 }

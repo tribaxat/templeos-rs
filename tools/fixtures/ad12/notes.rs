@@ -194,7 +194,7 @@ fn main() -> u32 {
         let ev = match window_event(h) {
             Ok(Some(ev)) => ev,
             Ok(None) => {
-                yield_now();
+                wait_any(&[h]);
                 continue;
             }
             Err(_) => return 1,

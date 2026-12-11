@@ -934,6 +934,15 @@ impl Desk {
         self.wins.get_mut(slot)?.as_mut()?.queue.pop_front()
     }
 
+    /// Whether a wait on `slot` ends (`handle_wait`, GUI11): an event is queued, or the slot
+    /// holds no window, so the waiter learns of it from `event` instead of sleeping for good.
+    pub fn pending(&self, slot: usize) -> bool {
+        self.wins
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_none_or(|w| !w.queue.is_empty())
+    }
+
     fn send(&mut self, slot: usize, e: Event) {
         if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut) {
             w.push(e);
@@ -1527,6 +1536,22 @@ mod tests {
 
     fn events(d: &mut Desk, slot: usize) -> Vec<Event> {
         core::iter::from_fn(|| d.event(slot)).collect()
+    }
+
+    #[test]
+    fn pending_wakes_a_waiter() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        assert!(d.pending(a)); // its focus event
+        events(&mut d, a);
+        assert!(!d.pending(a));
+        d.key(u32::from(b'x'), 0);
+        assert!(d.pending(a));
+        events(&mut d, a);
+        assert!(!d.pending(a));
+        d.close(a);
+        assert!(d.pending(a)); // no window: the wait ends, `event` says why
+        assert!(d.pending(99));
     }
 
     #[test]
