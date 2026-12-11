@@ -154,10 +154,10 @@ fn input<T>(f: impl FnOnce(&mut InputRing) -> T) -> T {
 /// every byte the controller holds into the ring, each with whether it came from the mouse.
 /// Bounded, so a controller that never empties cannot hold the core.
 pub fn modern_irq() {
+    if !ps2() {
+        return;
+    }
     for _ in 0..INPUT_RING {
-        if !ps2() {
-            return;
-        }
         let st = status();
         if st & 1 == 0 {
             return;
