@@ -1,0 +1,120 @@
+"""Keeps UI screenshots as a record of progress in docs/screenshots/.
+
+Usage: py -I tools/scripts/shots.py add AREA IMAGE... [--date YYYY-MM-DD] [--note TEXT]
+       py -I tools/scripts/shots.py --test      self-check, writes only to a temporary directory
+
+AREA is a short lowercase tag for what the image shows: compat-desktop, compat-apps, ad11-display,
+ad11-windows, ad12-shell, ad12-editor, ad12-terminal and so on. IMAGE is a binary PPM as QEMU's
+screendump writes it, or a PNG. Each image is stored as docs/screenshots/DATE-AREA-NAME.png, where NAME
+is the image's file name without its extension and DATE is today, or --date, or the file's modification
+date with --date mtime. A row with the date, file, pixel hash, source path and note is appended to the
+table in docs/screenshots/README.md. An image whose pixels are already recorded is skipped, so the same
+command can run again over a whole directory.
+"""
+import datetime
+import hashlib
+import os
+import re
+import struct
+import sys
+import tempfile
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DIR = os.path.join(ROOT, 'docs', 'screenshots')
+HEAD = ('# Screenshots\n\n'
+        'UI screenshots kept as a record of progress, in the order they were added. Add one with\n'
+        '`py -I tools/scripts/shots.py add AREA IMAGE...`; the script converts, names, deduplicates and lists it.\n\n'
+        '| Date | Image | Pixels | Source | Note |\n|---|---|---|---|---|\n')
+
+
+def ppm(data):
+    """Width, height and RGB bytes of a binary PPM with no comments and maxval 255."""
+    m = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', data)
+    if not m:
+        raise ValueError('not a binary PPM with maxval 255')
+    w, h = int(m.group(1)), int(m.group(2))
+    rgb = data[m.end():m.end() + w * h * 3]
+    if len(rgb) != w * h * 3:
+        raise ValueError('PPM is truncated')
+    return w, h, rgb
+
+
+def png(w, h, rgb):
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    rows = b''.join(b'\0' + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b''))
+
+
+def add(area, paths, date, note, out=DIR):
+    index = os.path.join(out, 'README.md')
+    os.makedirs(out, exist_ok=True)
+    text = open(index, encoding='utf-8').read() if os.path.exists(index) else HEAD
+    for path in paths:
+        data = open(path, 'rb').read()
+        if data.startswith(b'P6'):
+            w, h, rgb = ppm(data)
+            pixels, data = hashlib.sha256(rgb).hexdigest()[:12], png(w, h, rgb)
+        elif data.startswith(b'\x89PNG'):
+            pixels = hashlib.sha256(data).hexdigest()[:12]   # shortcut: a PNG is hashed by its bytes, not decoded
+        else:
+            print(f'skip {path}: neither PPM nor PNG')
+            continue
+        if f'| {pixels} |' in text:
+            print(f'skip {path}: already recorded as {pixels}')
+            continue
+        day = date or datetime.date.today().isoformat()
+        if day == 'mtime':
+            day = datetime.date.fromtimestamp(os.path.getmtime(path)).isoformat()
+        stem = re.sub(r'[^A-Za-z0-9.-]+', '-', os.path.splitext(os.path.basename(path))[0])
+        name, n = f'{day}-{area}-{stem}.png', 2
+        while os.path.exists(os.path.join(out, name)):
+            name, n = f'{day}-{area}-{stem}-{n}.png', n + 1
+        with open(os.path.join(out, name), 'wb') as f:
+            f.write(data)
+        source = os.path.abspath(path).replace(os.sep, '/')
+        source = source[source.find('/target/') + 1:] if '/target/' in source else os.path.basename(path)
+        text += f'| {day} | [{name}]({name}) | {pixels} | `{source}` | {note} |\n'
+        print(f'added {name}')
+    with open(index, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+
+
+def test():
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, 'a b.ppm')
+        with open(src, 'wb') as f:
+            f.write(b'P6\n2 1\n255\n' + bytes([255, 0, 0, 0, 0, 255]))
+        out = os.path.join(tmp, 'shots')
+        add('t', [src, src], '2026-01-02', 'n', out)
+        files = sorted(os.listdir(out))
+        assert files == ['2026-01-02-t-a-b.png', 'README.md'], files
+        data = open(os.path.join(out, files[0]), 'rb').read()
+        assert data.startswith(b'\x89PNG') and zlib.decompress(data[41:-16]) == bytes([0, 255, 0, 0, 0, 0, 255])
+        assert open(os.path.join(out, 'README.md')).read().count('| 2026-01-02 |') == 1
+        try:
+            ppm(b'P6\n2 2\n255\n\0')
+            raise AssertionError('truncated PPM accepted')
+        except ValueError:
+            pass
+    print('ok')
+
+
+def main(args):
+    if args == ['--test']:
+        return test()
+    opts = {}
+    for key in ('--date', '--note'):
+        if key in args:
+            i = args.index(key)
+            opts[key] = args[i + 1]
+            del args[i:i + 2]
+    if len(args) < 3 or args[0] != 'add':
+        sys.exit(__doc__)
+    add(args[1], args[2:], opts.get('--date'), opts.get('--note', ''))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

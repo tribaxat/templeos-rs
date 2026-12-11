@@ -7,7 +7,10 @@ Every build, test and run command of the project. `CLAUDE.md` keeps only the eve
 py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
 # Build a RedSea data ISO from a directory
 py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
+# Keep UI screenshots (PPM or PNG) as progress records in docs/screenshots/; --date mtime dates them by file
+py -I tools/scripts/shots.py add <area> <image>... [--date YYYY-MM-DD|mtime] [--note <text>]
 # Host tool tests
+py -I tools/scripts/shots.py --test
 py -I tools/scripts/test_redsea.py
 py -I tools/scripts/test_guest_events.py
 # Recovery: deterministic host fixtures, then real WHPX acceptance (requires VM/cargo leases).
