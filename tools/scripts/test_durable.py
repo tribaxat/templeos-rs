@@ -5,7 +5,8 @@ Usage: py -I tools/scripts/test_durable.py
 Every kernel is built with KERNEL_NVME=qemu, the cut runs also with KERNEL_JOURNAL_FAULT; every boot
 uses -accel whpx (TOS_QEMU_ARGS_BASE overrides), one QEMU at a time, boots from the run's ESP and has
 target/durable/disk.img as its NVMe disk. Test.HC reads C:/Dur.TXT, reports its first byte, size and
-how many bytes equal the first, then replaces it with 3000 bytes of the next version letter:
+how many bytes equal the first, then replaces it with SIZE bytes of the next version letter, 4 MiB,
+the file service's largest write (FILE_MAX, X1), so a cut shows a large write old or new:
   1. the installer makes the disk (blank 256 MiB); the next boot finds a clear journal and writes A;
   2. for each cut point, a fault kernel reads the last version (it survived the reboot) and writes the
      next one, and QEMU stops at that point of the commit. The host reads the journal header: clear
@@ -35,6 +36,7 @@ AHCI = 'target/durable/ahci.img'
 QEMU_IMG = os.path.join(run_kernel.QEMU_DIR, 'qemu-img')
 CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
 INSTALL = '"r=%d\\n",NVMeInstall();\n'
+SIZE = 4 << 20
 STEP = '''I64 i,same=0,size=0;
 U8 *s=FileRead("C:/Dur.TXT",&size),*b=MAlloc(3000);
 if (s) {
@@ -89,7 +91,7 @@ def journal_header(disk=DISK):
 
 
 def step(new):
-    return STEP.replace("'%s'", f"'{new}'").replace('wrote=%s', f'wrote={new}')
+    return STEP.replace("'%s'", f"'{new}'").replace('wrote=%s', f'wrote={new}').replace('3000', str(SIZE))
 
 
 if __name__ == '__main__':
@@ -111,7 +113,7 @@ if __name__ == '__main__':
     last = 'A'
     for fault, new, kept in (('data', 'B', 'A'), ('commit', 'C', 'C'), ('home', 'D', 'D')):
         log = boot(step(new), fault)
-        need(log, f'dur={last} size=3000 same=3000', f'journal: fault {fault} stops the machine')
+        need(log, f'dur={last} size={SIZE} same={SIZE}', f'journal: fault {fault} stops the machine')
         if f'wrote={new}' in log:
             raise SystemExit('the cut run went on after its fault')
         header = journal_header()
@@ -121,7 +123,7 @@ if __name__ == '__main__':
             raise SystemExit(f'unexpected journal header after {fault}: {header[:40].hex()}')
         log = boot(step(kept))
         replayed = 'replayed 0 blocks' not in log
-        need(log, 'nvme: 1 of 3 partitions mounted', 'journal: partition', f'dur={kept} size=3000 same=3000')
+        need(log, 'nvme: 1 of 3 partitions mounted', 'journal: partition', f'dur={kept} size={SIZE} same={SIZE}')
         if replayed != (fault != 'data'):
             raise SystemExit(f'replay after {fault}: {replayed}')
         print(f'ok   after the {fault} cut the drive holds {kept}, replayed={replayed}')
@@ -132,20 +134,20 @@ if __name__ == '__main__':
     subprocess.run(CHECK + ['check', DISK, efi, img, data], check=True)
     with open(os.path.join(data, 'Dur.TXT'), 'rb') as f:
         got = f.read()
-    if got != last.encode() * 3000:
+    if got != last.encode() * SIZE:
         raise SystemExit(f'Dur.TXT holds {got[:16]!r}... {len(got)} bytes')
-    print(f'ok   the host reads Dur.TXT = 3000 x {last}')
+    print(f'ok   the host reads Dur.TXT = {SIZE} x {last}')
 
     # The same disk on AHCI: a cut at the commit point, then a boot that must replay it.
     shutil.copyfile(full, os.path.join(ROOT, AHCI))
     log = boot(step('E'), 'commit', ahci=True)
-    need(log, 'ahci: 1 of 3 partitions mounted', 'journal: partition', f'dur={last} size=3000 same=3000',
+    need(log, 'ahci: 1 of 3 partitions mounted', 'journal: partition', f'dur={last} size={SIZE} same={SIZE}',
          'journal: fault commit stops the machine')
     if journal_header(AHCI)[:8] != b'TOSJRNL1':
         raise SystemExit('no committed header on the AHCI disk after the commit cut')
     print('ok   journal header after the AHCI commit cut: committed')
     log = boot(step('E'), ahci=True)
-    need(log, 'ahci: 1 of 3 partitions mounted', 'dur=E size=3000 same=3000')
+    need(log, 'ahci: 1 of 3 partitions mounted', f'dur=E size={SIZE} same={SIZE}')
     if 'replayed 0 blocks' in log:
         raise SystemExit('the AHCI boot after the commit cut replayed nothing')
     print('ok   after the AHCI commit cut the drive holds E, replayed=True')

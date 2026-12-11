@@ -297,7 +297,7 @@ pub enum PatchError {
 }
 
 /// Bytes of a file of the file service (`tos::FILE_MAX`); a longer result is refused.
-pub const FILE_MAX: usize = 64 << 10;
+pub const FILE_MAX: usize = 4 << 20;
 
 /// The new bytes of a file: `old` replaced by `new` where `old` occurs exactly once, or a new
 /// file with `new` when `expect` is `new` and the file is absent. `cur` is the file (None when
@@ -339,7 +339,7 @@ pub fn patch(cur: Option<&[u8]>, expect: Option<&str>, body: &str) -> Result<Vec
         return Err(PatchError::Conflict("old text is not unique"));
     }
     if text.len() - old.len() + new.len() > FILE_MAX {
-        return Err(PatchError::Invalid("result is over the 64 KiB file limit"));
+        return Err(PatchError::Invalid("result is over the 4 MiB file limit"));
     }
     let mut out = String::with_capacity(text.len() + new.len());
     out.push_str(&text[..i]);
@@ -1211,7 +1211,7 @@ mod tests {
             Err(PatchError::Invalid("patch body too large"))
         );
         // A replacement at the file limit and one byte past it.
-        let big = Err(PatchError::Invalid("result is over the 64 KiB file limit"));
+        let big = Err(PatchError::Invalid("result is over the 4 MiB file limit"));
         let f = "a".repeat(FILE_MAX - 1) + "b";
         let v = version_text(version(f.as_bytes()));
         let got = patch(Some(f.as_bytes()), Some(&v), "b\n@with\nc").unwrap();

@@ -11,7 +11,7 @@ keep-alive HTTP/1.1, every body with a Content-Length:
   GET    /v1/builds/<job>/result        signature hex, LF, then the signed manifest's bytes
   GET    /v1/builds/<job>/artifacts/<n> the output's raw bytes
   DELETE /v1/builds/<job>               cancels; "state cancelled" (or the terminal state)
-Modes: good; badsig (the manifest signed by a second key); digest (App.ELF served with one byte
+Modes: good; large (as good, for the test's application over 64 KiB); badsig (the manifest signed by a second key); digest (App.ELF served with one byte
 flipped); mismatch (the manifest names another request); cut (App.ELF cut halfway, then a TCP
 close without close_notify); drip (App.ELF sent one byte a second, past the adapter's
 deadline); slow (the job stays running until cancelled); rogue (the leaf signed by the untrusted
@@ -45,7 +45,7 @@ import https_server  # noqa: E402
 
 SERVICE = 'fixture-builder'
 TARGET = 'x86_64-unknown-none'
-MODES = ['good', 'badsig', 'digest', 'mismatch', 'cut', 'drip', 'slow', 'rogue']
+MODES = ['good', 'large', 'badsig', 'digest', 'mismatch', 'cut', 'drip', 'slow', 'rogue']
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 OPENSSL = shutil.which('openssl') or 'openssl'
 # The DER prefix of a named-curve P-256 SubjectPublicKeyInfo; the 65-byte point follows it.

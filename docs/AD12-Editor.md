@@ -41,7 +41,7 @@ The path ends at the first colon, as no name of the file service holds one; the 
 
 ## Scenario
 
-`test_ad12_editor.py` installs onto a QEMU NVMe image (with `Big.TXT`, 70,000 bytes, in the file service's directory, as AD7's run makes it) and boots the modern profile of a `KERNEL_NVME=qemu` kernel twice on it, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`. `/Modern/Run.TXT` lists the supervisor `tools/fixtures/ad12/edit_sup.rs` and the editor. The supervisor installs the editor as `Edit`, writes the project `w` with `a.txt`, `b.txt` (`line 1` to `line 9`), `hits.txt` (`a.txt:1:alpha` and `b.txt:3:line 3`) and `build.txt` (`error[E0425]: ...` and ` --> /w/b.txt:7:5`), reports `ready editor` and serves the launcher once. The host only types:
+`test_ad12_editor.py` installs onto a QEMU NVMe image (with `Big.TXT`, over 4 MiB, in the file service's directory, as AD7's run makes it) and boots the modern profile of a `KERNEL_NVME=qemu` kernel twice on it, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`. `/Modern/Run.TXT` lists the supervisor `tools/fixtures/ad12/edit_sup.rs` and the editor. The supervisor installs the editor as `Edit`, writes the project `w` with `a.txt`, `b.txt` (`line 1` to `line 9`), `hits.txt` (`a.txt:1:alpha` and `b.txt:3:line 3`) and `build.txt` (`error[E0425]: ...` and ` --> /w/b.txt:7:5`), reports `ready editor` and serves the launcher once. The host only types:
 
 | Step | Keys | Oracle in the log, in order |
 |---|---|---|
@@ -65,7 +65,7 @@ The supervisor's `edit.setup`, `edit.saved` and `edit.discarded` pass. Each boot
 
 ## Limitations
 
-- Files are at most 64 KiB (`FILE_MAX`), as the file service allows; a larger file is refused, never cut. That bound keeps a file within 65,537 lines, which the five-digit line-number gutter shows; `klib::edit` itself does not bound the line count.
+- Files are at most 64 KiB (`TEXT_MAX`), below the file service's 4 MiB; a larger file is refused, never cut. That bound keeps a file within 65,537 lines, which the five-digit line-number gutter shows; `klib::edit` itself does not bound the line count.
 - Text is bytes: a byte shows as its 8x8 glyph, a tab as one cell, and columns count bytes, in the status line and in a location alike; rustc counts characters, so a location's column past a multi-byte character lands earlier on the line. The cursor never rests inside a UTF-8 sequence: moves, Backspace and columns step over a character whole, and a stray continuation byte joins the character before it. Typing and pasting keep printable ASCII, tab, line feed and bytes from 0x80; other control bytes are dropped, carriage returns included.
 - Up on the first line and Down on the last keep the cursor on that line. A failed allocation ends the application (the SDK's allocator returns null, which Rust's `alloc` treats as fatal), as for `ui::TextField`; the file on the disk is unchanged until a save completes.
 - Tab moves the focus, so it cannot be typed; a tab can be pasted. There is no redo, search inside the editor, Save As, new-file command in the browser, or removal and renaming (the AD10 commands do those).

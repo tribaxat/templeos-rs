@@ -51,6 +51,8 @@ pub const FILE_RENAME: u64 = 33;
 /// The wall clock and the TCP service of AD13 (#55, docs/AD13-TLS.md), appended to version 1.
 pub const CLOCK_TIME: u64 = 34;
 pub const TCP_CONNECT: u64 = 35;
+/// Large files (X1, #301, docs/AD7-Services.md), appended to version 1: a read at an offset.
+pub const FILE_READ_AT: u64 = 36;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
@@ -73,8 +75,11 @@ pub const WAIT_POLL: u64 = 1;
 /// `file_open` modes: read a file that exists, or write a new content that replaces it at close.
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
-/// Bytes of a file the service reads or writes at most.
-pub const FILE_MAX: usize = 64 << 10;
+/// Bytes of a file the service writes, and of an installed image, at most (X1): well within
+/// one journal transaction (16,131 blocks, docs/AD8-Durability.md). Reads have no bound.
+pub const FILE_MAX: usize = 4 << 20;
+/// Bytes one `file_read` or `file_read_at` returns at most; a longer read returns this many.
+pub const READ_MAX: usize = 64 << 10;
 /// The start block's `handles` slots of the standard streams.
 pub const STDOUT: usize = 0;
 pub const STDIN: usize = 1;
@@ -263,8 +268,8 @@ mod tests {
         assert_eq!(errors, [-1, -2, -3, -4, -5, -6, -8, -9, -10]);
         assert_eq!((STDOUT, STDIN, STDERR), (0, 1, 2));
         assert_eq!(
-            (OPEN_READ, OPEN_WRITE, SPAWN_STDERR, FILE_MAX),
-            (1, 2, 1, 65536)
+            (OPEN_READ, OPEN_WRITE, SPAWN_STDERR, FILE_MAX, READ_MAX),
+            (1, 2, 1, 4 << 20, 65536)
         );
         assert_eq!((FAULT_BASE - 14, CANCELLED), (-114, -200));
         assert_eq!(
@@ -279,8 +284,14 @@ mod tests {
             (22, 23, 24, 2, 8, 1)
         );
         assert_eq!(
-            (FILE_REMOVE, FILE_RENAME, CLOCK_TIME, TCP_CONNECT),
-            (32, 33, 34, 35)
+            (
+                FILE_REMOVE,
+                FILE_RENAME,
+                CLOCK_TIME,
+                TCP_CONNECT,
+                FILE_READ_AT
+            ),
+            (32, 33, 34, 35, 36)
         );
         assert_eq!((LAUNCH_CONFINE, LAUNCH_READ_ONLY, LAUNCH_NET), (4, 8, 16));
     }

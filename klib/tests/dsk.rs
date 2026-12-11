@@ -370,6 +370,71 @@ fn exact_read_stays_in_its_directory() {
     assert_eq!(used(), after_first);
 }
 
+/// `file_read_at` (X1): any range of a file, at any offset, read from its run of blocks
+/// without the rest of the file and without a heap allocation; found as `file_read_exact`
+/// finds it; a range past the end reads nothing; a replaced file shows another run.
+#[test]
+fn read_at_reads_any_range() {
+    let files = small_tree();
+    let m = machine(image("read_at", &files, "1"), 0).unwrap();
+    let big = &files["/Big.BIN"];
+    let used = || unsafe { (*(*m.cx.fs).data_heap).used_u8s }; // SAFETY: the task's heap
+    let at = |name: &str, off: u64, n: usize| {
+        let mut buf = vec![0xEEu8; n];
+        // SAFETY: the machine is set up.
+        let run = unsafe { file_read_at(&m.cx, name.as_bytes(), off, &mut buf) }.unwrap();
+        (run, buf)
+    };
+    let (run, _) = at("/Big.BIN", 0, 0);
+    let run = run.unwrap();
+    assert_eq!(run.size, 70_000);
+    let before = used();
+    for (off, n) in [
+        (0, 512),
+        (1, 511),
+        (100, 1500),
+        (511, 2),
+        (512, 4096),
+        (69_000, 1000),
+        (0, 70_000),
+    ] {
+        let (r, buf) = at("/Big.BIN", off as u64, n);
+        assert_eq!((r, &buf[..]), (Some(run), &big[off..off + n]), "{off} {n}");
+    }
+    assert_eq!(used(), before);
+    // `run_read`: the same bytes from the run alone, nothing past its size.
+    let mut buf = vec![0u8; 3000];
+    // SAFETY: the machine is set up.
+    unsafe { run_read(&m.cx, b'B', run, 1234, &mut buf) }.unwrap();
+    assert_eq!(&buf[..], &big[1234..4234]);
+    // SAFETY: as above.
+    assert!(unsafe { run_read(&m.cx, b'B', run, 69_000, &mut buf) }.is_err());
+    // Past the end, even by one byte: the run, nothing read.
+    for (off, n) in [(69_999, 2), (70_000, 1), (u64::MAX, 1)] {
+        let (r, buf) = at("/Big.BIN", off, n);
+        assert_eq!(
+            (r, buf.iter().all(|&b| b == 0xEE)),
+            (Some(run), true),
+            "{off}"
+        );
+    }
+    assert_eq!(at("/Big.BIN", 70_000, 0).0, Some(run));
+    // Exactly that name, a file: no `.Z` twin, no directory above, no directory.
+    assert_eq!(at("/Sub/Deep/A.HC", 0, 1).0, None);
+    assert_eq!(at("/Sub/Packed.DD", 0, 1).0, None);
+    assert_eq!(at("/Sub", 0, 0).0, None);
+    let (r, buf) = at("/Sub/Packed.DD.Z", 0, 4);
+    assert_eq!(
+        (r.is_some(), &buf[..]),
+        (true, &files["/Sub/Packed.DD.Z"][..4])
+    );
+    // SAFETY: the machine is set up.
+    assert!(unsafe { file_write(&m.cx, b"/Big.BIN", b"new", 0, 0) }.unwrap() > 0);
+    let (r, buf) = at("/Big.BIN", 0, 3);
+    assert!(r.is_some_and(|r| r != run && r.size == 3));
+    assert_eq!(buf, b"new");
+}
+
 #[test]
 fn reads_a_small_image() {
     let files = small_tree();

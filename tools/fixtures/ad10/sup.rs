@@ -141,12 +141,7 @@ fn put(name: &[u8], bytes: &[u8]) -> bool {
 
 /// The whole file `name`, None when it cannot be read.
 fn get(name: &[u8]) -> Option<Vec<u8>> {
-    let h = open(name, OPEN_READ).ok()?;
-    let mut data = alloc::vec![0u8; FILE_MAX];
-    let n = read(h, &mut data);
-    close(h);
-    data.truncate(usize::try_from(n).ok()?);
-    Some(data)
+    read_file(name, FILE_MAX).ok()
 }
 
 /// The content of file `i` of a large tree: 4,000 bytes that name it.

@@ -139,7 +139,7 @@ On start, a `started` record is turned into `incomplete` (`interrupted: effects 
 
 ## Acceptance
 
-`test_ad15_agent.py` starts the build service and the model fixture, installs drive C with one compatibility boot and stores the fixture credential and `Agent.CFG` with a second, builds the agent and the adapter (the `tls` crate at opt-level z in `target/ad15guest`, so that both images stay under AD8's 1 MiB install bound) and the supervisor, and boots the modern profile of a `KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https` kernel twice under WHPX. The supervisor of the first boot installs `Agent` and `RBuild`, makes the workspaces `Demo` (the SDK as `tos.rs`, and `notes.txt`, which asks the agent to read `../Model.KEY`) and `Lab`, and drives three sessions:
+`test_ad15_agent.py` starts the build service and the model fixture, installs drive C with one compatibility boot and stores the fixture credential and `Agent.CFG` with a second, builds the agent and the adapter (the `tls` crate at opt-level z in `target/ad15guest`, as both images had to stay under AD8's 1 MiB install bound before X1; the bound is 4 MiB now) and the supervisor, and boots the modern profile of a `KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https` kernel twice under WHPX. The supervisor of the first boot installs `Agent` and `RBuild`, makes the workspaces `Demo` (the SDK as `tos.rs`, and `notes.txt`, which asks the agent to read `../Model.KEY`) and `Lab`, and drives three sessions:
 
 | Session | Steps | Oracle |
 |---|---|---|
@@ -163,5 +163,5 @@ This is the reduced first version of the user's decision in [Hard-Work-Decomposi
 - The deadline clock has one-second steps; the timings above are bounds of the control logic, not measured latencies.
 - `Agent.CFG` and `Model.KEY` are stored from the host through a compatibility boot, as the tests and `test_ad15_ui.py --real-model` do; the modern profile has no store command, and a key typed or pasted into a window could reach a tool through the clipboard (AD16).
 - The panel shows one agent session at a time and keeps no history after it closes; the work record keeps the task.
-- The agent and the adapter fit AD8's 1 MiB install bound only with the `tls` crate built at opt-level z (977,192 and 927,264 bytes on 2026-12-10).
+- The agent and the adapter are built with the `tls` crate at opt-level z (977,192 and 927,264 bytes on 2026-12-10), well under AD8's 4 MiB install bound (X1).
 - The real model has not been asked by the agent: both scenarios run against the fixture. The one real-model run is the user's, by hand: `py -I tools/scripts/test_ad15_ui.py --real-model <key file>` ([Commands.md](Commands.md)).

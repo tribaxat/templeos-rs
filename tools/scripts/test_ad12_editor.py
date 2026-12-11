@@ -79,6 +79,8 @@ INPUT = ''.join([
 ])
 
 # In order, per boot; {e} is the first editor's pid and {f} the second's.
+# The supervisor's line after it launches the second editor; checked apart from STEPS' order.
+LAUNCHED = 'proc 1: launched Edit hits.txt:2'
 STEPS = [
     'shell launch Edit', 'proc 1: launched Edit', 'win 1 open: proc {e}',
     'proc {e}: cannot open /Big.TXT: io-error: over 64 KiB or out of resources',
@@ -89,8 +91,9 @@ STEPS = [
     'proc {e}: cut 1: 0', 'proc {e}: unsaved /w/b.txt: again to discard',
     'proc {e}: unsaved /w/b.txt: again to discard', 'proc {e}: bye', 'win 1 closed', 'proc 1: edit exit 0',
     'test\tedit.saved\tpass', 'test\tedit.discarded\tpass',
-    # The supervisor's "launched" and the kernel's "win 2 open" may log in either order.
-    'proc 1: launched Edit hits.txt:2', 'proc {f}: open /w/hits.txt line 2 col 1',
+    # The supervisor's "launched" and the kernel's "win 2 open" may log in either order, and so
+    # may "launched" and the second editor's first lines: LAUNCHED is checked apart (below).
+    'proc {f}: open /w/hits.txt line 2 col 1',
     'proc {f}: open /w/b.txt line 3 col 1', 'size 616x376', 'proc {f}: no location', 'win screen hash',
 ]
 
@@ -145,6 +148,10 @@ def judge(log, shot, size):
             fails.append(f'{s!r} missing or out of order')
             break
         pos = at + len(s)
+    # The supervisor logs this after `app_launch` returns, but the launched editor may run first
+    # (the scheduler's slice, not the contract, decides), so only "after the first editor" holds.
+    if log.find(LAUNCHED, log.find('test\tedit.discarded\tpass')) < 0:
+        fails.append(f'{LAUNCHED!r} missing after edit.discarded')
     for bad in ('halted', 'panic', 'draw failed'):
         if bad in log:
             fails.append(f'the log has {bad!r}')

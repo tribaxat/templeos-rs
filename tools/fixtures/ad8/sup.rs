@@ -1,7 +1,7 @@
 //! AD8 workspace and installation supervisor (#43), image 0 of `test_ad8_install.py`'s
 //! `/Modern/Run.TXT`, with the arguments `<phase> <size> <crc> <junk size> <junk crc>`: the
 //! size and CRC-32 of image 1 (`hello.rs`) and of image 2, a file that is no ELF image; image
-//! 3 is a file over 1 MiB. A compatibility boot before `setup` seeds the projects `Large`,
+//! 3 is a file over 4 MiB (`FILE_MAX`). A compatibility boot before `setup` seeds the projects `Large`,
 //! `Packed`, `Odd` and `Clash` and the applications `Alias`, `Tamp`, `Sub`, `Dot` and `Clash`. Each boot of the test
 //! runs one phase on the same disk and reports `test <name> pass|fail`:
 //! - `setup`: `ad8.project`, `ad8.checkpoint`, `ad8.manifest` and `ad8.install`;
@@ -20,7 +20,7 @@ use tos::*;
 
 const HELLO: u64 = 1;
 const JUNK: u64 = 2;
-/// Image 3: 1 MiB and one byte.
+/// Image 3: 4 MiB and one byte, over `FILE_MAX`.
 const LARGE: u64 = 3;
 
 /// The concatenation of `parts`, at most 256 bytes.
@@ -151,15 +151,22 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && restore(b"Hello", 9) == E_NOENT
         && restore(b"Nope", 1) == E_NOENT
         && checkpoint(b"Nope") == E_NOENT;
-    // The bounds: a file over 64 KiB, a compressed file and a name with a leading dot, put
-    // there by the seed boot, refuse a checkpoint; so do 33 files. 32 files of 64 KiB, the
-    // largest checkpoint, are copied and restored.
+    // The bounds: a file over `FILE_MAX`, a compressed file and a name with a leading dot, put
+    // there by the seed boot, refuse a checkpoint; so do 33 files, and two files of `FILE_MAX`,
+    // over the 6 MiB a checkpoint copies (X1). 32 files of 64 KiB are copied and restored.
     let mut ok = ok
         && checkpoint(b"Large") == E_LIMIT
         && checkpoint(b"Packed") == E_LIMIT
         && checkpoint(b"Odd") == E_LIMIT
         // A checkpoint file whose name is a directory in the project: never replaced.
         && restore(b"Clash", 1) == E_EXIST
+        && project_create(b"Heavy") == 0
+        && put_n(b"Heavy/A", 1, FILE_MAX)
+        && put_n(b"Heavy/B", 2, FILE_MAX)
+        && checkpoint(b"Heavy") == E_LIMIT
+        && remove(b"Heavy/A") == 0
+        && remove(b"Heavy/B") == 0
+        && remove(b"Heavy") == 0
         && project_create(b"Max") == 0;
     for i in 0..32u8 {
         ok &= put_n(&[b'M', b'a', b'x', b'/', b'F', b'0' + i / 10, b'0' + i % 10], i, 1 << 16);

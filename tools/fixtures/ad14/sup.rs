@@ -7,7 +7,9 @@
 //! cases is `rbuild check Remote <key>`: the supervisor runs it before any build (no stored
 //! build: refused), after `good` with `App.ELF` changed by one byte (refused, nothing is
 //! installed), and with the bytes restored; only then does it install the project's image
-//! (`app_install` image 0) and run it.
+//! (`app_install` image 0) and run it. The case `large` (X1) builds `files.rs` in the project
+//! `Big`, flattened by the test into `$AD14_BIG`; its image, over 64 KiB, is installed as `ls`
+//! and launched as `ls /Big`.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -21,6 +23,12 @@ use tos::*;
 
 const MAIN: &[u8] = include_bytes!("main.rs");
 const SDK: &[u8] = include_bytes!("../../sdk/tos.rs");
+/// `files.rs` and the shell module it uses, flattened into one directory by the test.
+const BIG: [(&[u8], &[u8]); 3] = [
+    (b"Big/main.rs", include_bytes!(concat!(env!("AD14_BIG"), "/main.rs"))),
+    (b"Big/shell.rs", include_bytes!(concat!(env!("AD14_BIG"), "/shell.rs"))),
+    (b"Big/expand.rs", include_bytes!(concat!(env!("AD14_BIG"), "/expand.rs"))),
+];
 
 fn put(name: &[u8], data: &[u8]) -> bool {
     let Ok(h) = open(name, OPEN_WRITE) else { return false };
@@ -29,12 +37,7 @@ fn put(name: &[u8], data: &[u8]) -> bool {
 }
 
 fn get(name: &[u8]) -> Option<Vec<u8>> {
-    let h = open(name, OPEN_READ).ok()?;
-    let mut data = alloc::vec![0; FILE_MAX];
-    let n = read(h, &mut data);
-    close(h);
-    data.truncate(usize::try_from(n).ok()?);
-    Some(data)
+    read_file(name, FILE_MAX).ok()
 }
 
 /// Reads the child's standard output to its end, line by line, calling `line` on each.
@@ -79,6 +82,9 @@ fn case(index: u64, name: &[u8], check: u64) {
     let code = run(index, cancel_on);
     let case = core::str::from_utf8(name).unwrap_or("?");
     debug(format!("sup {case} exit {code}").as_bytes());
+    if name == b"large" {
+        return large();
+    }
     if name != b"good" {
         let none = |n: &[u8]| open(n, OPEN_READ).map(close) == Err(E_NOENT);
         let staged = none(b"Remote/App.ELF") && none(b"Remote/App.TXT");
@@ -118,8 +124,35 @@ fn case(index: u64, name: &[u8], check: u64) {
     debug(format!("sup run said {said:?} exit {code}").as_bytes());
 }
 
+/// `large` (X1): the verified build of `files.rs`, over 64 KiB, installed from `Big` as `ls`
+/// and launched as `ls /Big`; its listing names the project's files.
+fn large() {
+    let size = get(b"Big/App.ELF").map_or(0, |e| e.len());
+    debug(format!("sup large image {size} bytes").as_bytes());
+    debug(format!("sup large install {}", app_install(b"Big", 0)).as_bytes());
+    let mut req = 2u32.to_le_bytes().to_vec();
+    req.extend_from_slice(b"ls\0/Big\0/\0");
+    let mut h = [0; 4];
+    if launch(&req, 0, &mut h) != 0 {
+        debug(b"sup large run failed");
+        return;
+    }
+    let mut said = Vec::new();
+    lines(h[2], |l| {
+        said.extend_from_slice(l);
+        said.push(b' ');
+    });
+    let code = wait(h[0]);
+    for x in &h[..3] {
+        close(*x);
+    }
+    let said = core::str::from_utf8(&said).unwrap_or("?");
+    debug(format!("sup large said {said:?} exit {code}").as_bytes());
+}
+
 fn main() -> u32 {
     let ok = project_create(b"Remote") == 0 && put(b"Remote/main.rs", MAIN) && put(b"Remote/tos.rs", SDK);
+    let ok = ok && project_create(b"Big") == 0 && put(b"Big/tos.rs", SDK) && BIG.iter().all(|(n, d)| put(n, d));
     debug(format!("sup project {}", if ok { "ready" } else { "failed" }).as_bytes());
     if !ok {
         return 1;

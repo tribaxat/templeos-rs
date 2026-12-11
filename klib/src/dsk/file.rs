@@ -594,6 +594,113 @@ pub unsafe fn file_read_exact(
     }
 }
 
+/// Where a file lies on a RedSea drive: its first block, size and date, from its directory
+/// entry. A reader by offset compares it between reads to see that the file was not replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub blk: i64,
+    pub size: i64,
+    pub date: i64,
+}
+
+/// Not in the original (X1): reads `buf.len()` bytes at `off` of the file `filename`, found as
+/// `file_read_exact` finds it (exactly that name, a file), without reading the rest: RedSea
+/// keeps a file in one run of blocks. Returns where the file lies, or None without such a file
+/// on a RedSea drive. When `off + buf.len()` passes the size nothing is read; the caller
+/// bounds the read by the run's size. Bytes are as stored, never expanded.
+pub unsafe fn file_read_at(
+    cx: &Ctx,
+    filename: &[u8],
+    off: u64,
+    buf: &mut [u8],
+) -> Result<Option<Run>, Throw> {
+    // SAFETY: see the parent module.
+    unsafe {
+        let absname = file_name_abs_vec(cx, filename, 0)?;
+        let dirc = dir_context_new(cx, &absname, false, false, false)?;
+        with_dir(cx, dirc, |dirc, _, mask| {
+            let dv = (*dirc).dv;
+            if (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
+                return Ok(None);
+            }
+            let dir = name2dir_clus(cx, dv, &cx.cur_dir())?;
+            let mut de = de_zero();
+            if !red_sea_file_find(cx, dv, dir, mask, &mut de, FUF_JUST_FILES)? {
+                return Ok(None);
+            }
+            // An entry from the disk, which HolyC code can write.
+            let blks = blk_cnt(de.size);
+            if de.size < 0 || blks < 0 || blks > (*dv).size {
+                return Err(Throw::Drv);
+            }
+            let end = off.checked_add(buf.len() as u64);
+            if end.is_some_and(|e| e <= de.size as u64) {
+                read_run(cx, dv, de.clus, off, buf)?;
+            }
+            Ok(Some(Run {
+                blk: de.clus,
+                size: de.size,
+                date: de.datetime,
+            }))
+        })
+    }
+}
+
+/// Not in the original (X1): reads `buf.len()` bytes at `off` of `run` on drive `drv_let`
+/// without looking the file up again: the caller found the run with `file_read_at` and knows
+/// that nothing wrote the drive since. `Throw::Drv` past the run's size.
+pub unsafe fn run_read(
+    cx: &Ctx,
+    drv_let: u8,
+    run: Run,
+    off: u64,
+    buf: &mut [u8],
+) -> Result<(), Throw> {
+    if run.size < 0
+        || off
+            .checked_add(buf.len() as u64)
+            .is_none_or(|e| e > run.size as u64)
+    {
+        return Err(Throw::Drv);
+    }
+    // SAFETY: see the parent module; `ram_blks` bounds the blocks to the drive.
+    unsafe { read_run(cx, let2drv(cx, drv_let)?, run.blk, off, buf) }
+}
+
+/// `buf.len()` bytes at `off` of the run of blocks from `blk`: whole blocks straight into
+/// `buf`, a partial first or last block through one block on the stack.
+unsafe fn read_run(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    blk: i64,
+    off: u64,
+    buf: &mut [u8],
+) -> Result<(), Throw> {
+    const B: usize = BLK_SIZE as usize;
+    let mut done = 0;
+    while done < buf.len() {
+        let at = off + done as u64;
+        // `blk` comes from the disk: `ram_blks` bounds the run, but the sum must not overflow.
+        let b = blk.checked_add((at / B as u64) as i64).ok_or(Throw::Drv)?;
+        let (skip, left) = (at as usize % B, buf.len() - done);
+        // SAFETY: as for `blk_read`: each buffer has room for the blocks read into it.
+        unsafe {
+            if skip == 0 && left >= B {
+                let n = left / B;
+                blk_read(cx, dv, buf[done..].as_mut_ptr(), b, n as i64)?;
+                done += n * B;
+            } else {
+                let mut one = [0u8; B];
+                blk_read(cx, dv, one.as_mut_ptr(), b, 1)?;
+                let n = (B - skip).min(left);
+                buf[done..done + n].copy_from_slice(&one[skip..skip + n]);
+                done += n;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `FileWrite` (DskFile.HC:79): writes a whole file, compressed when its name ends in
 /// `.Z`, and makes the directories of its path. A date of 0 is now. Returns the first
 /// block, -1 for an empty file, 0 on failure.

@@ -55,9 +55,10 @@ about files outside its workspace and changes nothing.
 
 ## Space
 
-Confined processes cannot use the last 4 MiB of drive C (decision I77, #269). When a confined
+Confined processes cannot use the last 8 MiB of drive C (decision I77, #269). When a confined
 process closes a file it wrote, the kernel needs one free run of the file's blocks, its project
-directory's blocks plus one (the directory may move to a longer run) and `RESERVE` (8,192 blocks).
+directory's blocks plus one (the directory may move to a longer run) and `RESERVE` (16,384 blocks, 8 MiB, more than the 16,131 blocks one journal transaction holds, so the
+supervisor can still take a 6 MiB checkpoint or install a 4 MiB application).
 Otherwise the close is `E_IO` and nothing is written: the same error as a full drive, so a tool
 cannot tell the two apart. RedSea allocates best fit, so after any confined write a run of the
 reserve is still free. The
@@ -135,7 +136,7 @@ These are not enforced by the kernel. AD15 must account for them.
 - **Files per project.** A confined tool can make any number of files in its project.
   `PROJECT_FILES` (32) is enforced only by `checkpoint` and `restore`, so a checkpoint of a
   project with more files returns `E_LIMIT`.
-- **Near the reserve.** With less than about 4 MiB plus the file (and its directory) free in one
+- **Near the reserve.** With less than about 8 MiB plus the file (and its directory) free in one
   run, every confined write fails with `E_IO` by design, while unconfined writers still succeed.
 - **Names, not handles.** A confinement names its project. If an unconfined process renames or
   removes the project and makes another one of that name, the confined process then reaches the

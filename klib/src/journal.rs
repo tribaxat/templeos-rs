@@ -308,7 +308,9 @@ impl Journal {
         if let Some(b) = self.held(self.home.0) {
             self.id = le64(b, 40);
         }
+        // A large transaction would otherwise keep its up to 8 MiB (X1).
         self.pending.clear();
+        self.pending.shrink_to(CHUNK);
         Ok(())
     }
 }

@@ -198,28 +198,9 @@ fn cancel_asked(open: &mut bool) -> bool {
 /// signature in hex. None of them is part of a snapshot.
 const STORED: [&str; 4] = ["App.ELF", "App.TXT", "Build.MAN", "Build.SIG"];
 
-/// The project file `name`, at most `FILE_MAX` bytes.
-fn read(project: &str, name: &str) -> Result<Vec<u8>, Class> {
-    let h = tos::open(format!("{project}/{name}").as_bytes(), tos::OPEN_READ).map_err(|_| Class::InvalidInput)?;
-    // One byte more than the file service gives, so a longer file cannot pass as cut.
-    let mut data = alloc::vec![0; tos::FILE_MAX + 1];
-    let mut len = 0;
-    loop {
-        match tos::read(h, &mut data[len..]) {
-            0 => break,
-            r if r < 0 => {
-                tos::close(h);
-                return Err(Class::InvalidInput);
-            }
-            r => len += r as usize,
-        }
-    }
-    tos::close(h);
-    if len > tos::FILE_MAX {
-        return Err(Class::InvalidInput);
-    }
-    data.truncate(len);
-    Ok(data)
+/// The project file `name`, at most `max` bytes.
+fn read(project: &str, name: &str, max: usize) -> Result<Vec<u8>, Class> {
+    tos::read_file(format!("{project}/{name}").as_bytes(), max).map_err(|_| Class::InvalidInput)
 }
 
 /// The project's files but what a build stored, sorted by name, with their bytes.
@@ -227,11 +208,13 @@ fn snapshot(project: &str) -> Result<Vec<(String, Vec<u8>)>, Class> {
     let mut list = alloc::vec![0; 4096];
     let n = tos::dir_list(project.as_bytes(), &mut list);
     let list = usize::try_from(n).ok().and_then(|n| list.get(..n)).ok_or(Class::InvalidInput)?;
-    let mut files = Vec::new();
+    let (mut files, mut left) = (Vec::new(), rbuild::SNAPSHOT_MAX as usize);
     for e in list.split(|&b| b == 0).filter(|e| e.first() == Some(&b'f')) {
         let name = core::str::from_utf8(&e[1..]).map_err(|_| Class::InvalidInput)?;
         if !STORED.contains(&name) {
-            files.push((String::from(name), read(project, name)?));
+            let data = read(project, name, left)?;
+            left -= data.len();
+            files.push((String::from(name), data));
         }
     }
     files.sort();
@@ -472,8 +455,8 @@ fn build(p: &Profile, req: &Request, rsha: &[u8; 32], job: &str, http: &mut Http
 /// `App.ELF` and `App.TXT` have the sizes and SHA-256 its output lines name. A supervisor runs
 /// it right before `app_install(project, 0)`. Any file missing is `integrity_failure`.
 fn check(project: &str, key: &[u8]) -> Result<(), Class> {
-    let man = read(project, "Build.MAN").map_err(|_| Class::Integrity)?;
-    let sig = read(project, "Build.SIG").map_err(|_| Class::Integrity)?;
+    let man = read(project, "Build.MAN", tos::FILE_MAX).map_err(|_| Class::Integrity)?;
+    let sig = read(project, "Build.SIG", tos::FILE_MAX).map_err(|_| Class::Integrity)?;
     let sig = sig.strip_suffix(b"\n").and_then(rbuild::unhex).ok_or(Class::Signature)?;
     if !tls::verify_p256(key, &man, &sig) {
         return Err(Class::Signature);
@@ -484,7 +467,7 @@ fn check(project: &str, key: &[u8]) -> Result<(), Class> {
         return Err(Class::Protocol);
     }
     for (line, name) in outs.iter().zip(rbuild::OUTPUTS) {
-        let data = read(project, name).map_err(|_| Class::Integrity)?;
+        let data = read(project, name, tos::FILE_MAX).map_err(|_| Class::Integrity)?;
         if *line != format!("output {name} {} {}", data.len(), rbuild::hex(&sha256(&data))) {
             return Err(Class::Integrity);
         }

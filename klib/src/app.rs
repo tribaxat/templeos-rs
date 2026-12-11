@@ -109,10 +109,21 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
 impl Manifest<'_> {
     /// Checks that `image` is the one the manifest describes, by its size and CRC-32, and that
     /// it passes `elf::check_app`, whose ABI note version 1 is the manifest's `abi` line.
-    /// Nothing of the image runs. `E_INVAL` otherwise.
-    pub fn check(&self, image: &[u8]) -> Result<(), i64> {
-        let crc = format!("{:08x}", crate::gpt::crc32(&[image]));
-        if self.size as usize != image.len() || self.crc != crc.as_bytes() {
+    /// Nothing of the image runs. `E_INVAL` otherwise, also when the image cannot be read. The
+    /// image is read in pieces, so a file need not be held whole (X1).
+    pub fn check(&self, mut image: impl crate::elf::Src) -> Result<(), i64> {
+        let size = image.size();
+        if u64::from(self.size) != size {
+            return Err(E_INVAL);
+        }
+        let (mut crc, mut buf, mut off) = (0, [0u8; 512], 0);
+        while off < size {
+            let n = (size - off).min(buf.len() as u64) as usize;
+            image.read(off, &mut buf[..n]).map_err(|_| E_INVAL)?;
+            crc = crate::gpt::crc32_more(crc, &buf[..n]);
+            off += n as u64;
+        }
+        if self.crc != format!("{crc:08x}").as_bytes() {
             return Err(E_INVAL);
         }
         crate::elf::check_app(image).map_err(|_| E_INVAL)?;

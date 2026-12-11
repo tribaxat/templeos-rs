@@ -122,7 +122,7 @@ fn load() -> Result<(*mut u8, u64), &'static str> {
     // `file` is owned across `malloc_aligned`, whose out-of-memory throw finds no try on this
     // task and panics the kernel, so no frame with it is ever skipped.
     let file = ramdisk::read(b"/Proto.ELF").ok_or("no /Proto.ELF")?;
-    let img = klib::elf::check(&file)?;
+    let img = klib::elf::check(&file[..])?;
     let base = mem::malloc_aligned(
         img.size as i64,
         klib::elf::ALIGN as i64,
@@ -134,7 +134,7 @@ fn load() -> Result<(*mut u8, u64), &'static str> {
         base.write_bytes(0, img.size);
         core::slice::from_raw_parts_mut(base, img.size)
     };
-    match klib::elf::load(&file, dest, base as u64) {
+    match klib::elf::load_into(&file, dest, base as u64) {
         Ok(relocs) => {
             log!(
                 "ad5 loaded {} bytes at {base:p}, entry {:#x}, {relocs} relocations",

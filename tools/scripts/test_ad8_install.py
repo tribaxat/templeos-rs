@@ -9,7 +9,7 @@ Usage: py -I tools/scripts/test_ad8_install.py
 2. Builds tools/fixtures/ad8/sup.rs (the supervisor) and hello.rs (the application to install)
    with rustc for x86_64-unknown-none as static PIE ELF images (D15), on the SDK tools/sdk/tos.rs.
    Modern/Run.TXT lists the supervisor with its phase and the size and CRC-32 of hello's image
-   and of image 2, Junk.BIN, a file that is no ELF image; image 3, Large.BIN, is over 1 MiB.
+   and of image 2, Junk.BIN, a file that is no ELF image; image 3, Large.BIN, is over 4 MiB.
    A second compatibility boot seeds drive C with what the file service cannot write (SEED).
 3. Boots the modern profile once per phase, each on the disk the boot before left, under
    TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"):
@@ -49,19 +49,19 @@ OUT = os.path.join(ROOT, 'target', 'ad8inst')
 DISK = 'target/ad8inst/disk.img'
 SRC = 'tools/fixtures/ad8/'
 JUNK = b'not an ELF image\n' * 8
-LARGE = bytes((1 << 20) + 1)   # image 3, over app_install's 1 MiB
+LARGE = bytes((4 << 20) + 1)   # image 3, over app_install's 4 MiB (FILE_MAX, X1)
 # The seed boot (compatibility profile) puts on drive C what the file service cannot write: a
-# file over 64 KiB, a compressed file and a name with a leading dot in their own projects, and
+# file over 4 MiB (FILE_MAX), a compressed file and a name with a leading dot in their own projects, and
 # installed applications whose manifest names another directory (Alias), whose image changed
 # after its manifest (Tamp), whose directory holds a directory (Sub) or a dot name (Dot); and
 # directories where a restore (Clash/A.TXT) or an install (Apps/Clash/App.ELF) would write a
 # file. B: is the RAM disk.
-SEED = ('U8 *b=CAlloc(70000),*s;\nI64 n=0,z;\n'
+SEED = (f'U8 *b=CAlloc({(4 << 20) + 1}),*s;\nI64 n=0,z;\n'
         + ''.join(f'DirMk("C:/Modern/{d}");\n' for d in (
             'Files/Large', 'Files/Packed', 'Files/Odd', 'Apps', 'Apps/Alias', 'Apps/Tamp', 'Apps/Sub', 'Apps/Sub/D',
             'Apps/Dot', 'Apps/Clash', 'Apps/Clash/App.ELF', 'Files/Clash', 'Files/Clash/A.TXT', 'History',
             'History/Clash', 'History/Clash/1'))
-        + 'n+=FileWrite("C:/Modern/Files/Large/Big.TXT",b,70000)>0;\n'
+        + f'n+=FileWrite("C:/Modern/Files/Large/Big.TXT",b,{(4 << 20) + 1})>0;\n'
         'n+=FileWrite("C:/Modern/Files/Packed/A.TXT.Z","zip",3)>0;\n'
         'n+=FileWrite("C:/Modern/Files/Odd/.x","x",1)>0;\n'
         'n+=FileWrite("C:/Modern/Apps/Sub/App.TXT","x",1)>0;\n'

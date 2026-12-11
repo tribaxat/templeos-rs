@@ -157,7 +157,7 @@ fn class(e: i64) -> &'static str {
         E_EXIST => "exists",
         E_INVAL => "invalid-name",
         E_RIGHTS => "permission-denied",
-        E_LIMIT => "io-error: over 64 KiB or out of resources",
+        E_LIMIT => "io-error: over 4 MiB or out of resources",
         _ => "io-error",
     }
 }
@@ -205,15 +205,7 @@ fn opts<'a>(args: &[&'a [u8]], allowed: &[u8]) -> Result<(Vec<u8>, Vec<&'a [u8]>
 
 /// The whole content of the file `sp`.
 fn slurp(sp: &[u8]) -> Result<Vec<u8>, i64> {
-    let h = open(sp, OPEN_READ)?;
-    let mut data = alloc::vec![0u8; FILE_MAX];
-    let n = read(h, &mut data);
-    close(h);
-    if n < 0 {
-        return Err(n);
-    }
-    data.truncate(n as usize);
-    Ok(data)
+    read_file(sp, FILE_MAX)
 }
 
 /// Replaces the file `sp` with `data`: on the disk at close, whole or not at all.

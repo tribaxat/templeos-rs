@@ -10,7 +10,9 @@
 //! - `services.poll`: `handle_wait` with `WAIT_POLL` returns the handle count while the serving
 //!   worker is silent and the index of its output once it answers, without blocking; a third
 //!   argument of 2, right after the ping and before anything has waited, still blocks until the
-//!   answer (a kernel that polled for it would return 2); a count of 0 is still `E_INVAL` (I73).
+//!   answer (a kernel that polled for it would return 2); a count of 0 is still `E_INVAL` (I73);
+//! - `services.large`: 16 read handles on `Big.TXT`, over `FILE_MAX`, each read at an offset,
+//!   with the kernel's counts logged while they are open (X1).
 //!
 //! With an argument (`nodrive`, `fault`) it runs only `services.broken`: the worker's checks of
 //! a missing or failed drive C (#235).
@@ -135,6 +137,28 @@ fn handles() -> bool {
     ok
 }
 
+/// `services.large` (X1): the kernel's 16 files all open on `Big.TXT`, which is over
+/// `FILE_MAX`; each reads `m` at offset `FILE_MAX`. `counts open` and `counts large` let the
+/// test see that the heap holds no whole file meanwhile.
+fn large() -> bool {
+    debug(b"counts open");
+    let mut held = [0u64; 16];
+    let mut n = 0;
+    for slot in &mut held {
+        if let Ok(h) = open(b"Big.TXT", OPEN_READ) {
+            (*slot, n) = (h, n + 1);
+        }
+    }
+    let mut ok = n == 16;
+    for &h in &held[..n] {
+        let mut one = [0u8; 1];
+        ok &= read_at(h, FILE_MAX as u64, &mut one) == 1 && one[0] == b'm';
+    }
+    debug(b"counts large");
+    close_all(&held[..n]);
+    ok
+}
+
 /// `services.broken` (`nodrive`, `fault`): the worker's failed-disk checks exit 0.
 fn broken(mode: &[u8]) -> u32 {
     let mut h = [0u64; 4];
@@ -193,6 +217,7 @@ fn main() -> u32 {
     verdict(b"services.crash", ok);
     verdict(b"services.handles", handles());
     verdict(b"services.poll", polled);
+    verdict(b"services.large", large());
     debug(b"counts after");
     0
 }

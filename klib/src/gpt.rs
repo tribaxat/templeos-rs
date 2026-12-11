@@ -73,8 +73,14 @@ const USED_MAX: usize = 128;
 
 /// CRC-32 (IEEE, reflected) of the concatenation of `parts`.
 pub fn crc32(parts: &[&[u8]]) -> u32 {
-    let mut c = !0u32;
-    for &b in parts.iter().flat_map(|p| p.iter()) {
+    parts.iter().fold(0, |c, p| crc32_more(c, p))
+}
+
+/// The CRC-32 of the bytes whose CRC-32 is `crc` followed by `part`, so a long input is
+/// checked in pieces; `crc32_more(0, x)` is `crc32(&[x])`.
+pub fn crc32_more(crc: u32, part: &[u8]) -> u32 {
+    let mut c = !crc;
+    for &b in part {
         c ^= u32::from(b);
         for _ in 0..8 {
             c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
