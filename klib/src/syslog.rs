@@ -76,7 +76,8 @@ impl Log {
     }
 
     /// What `log_read` writes into a buffer of `cap` bytes for `viewer`: the header and, from
-    /// sequence `from` on, as many of the records it sees (`visible`) as fit, oldest first.
+    /// sequence `from` on, as many of the records it sees as fit, oldest first: a confined process
+    /// sees only its own (AD16, I113), as `procs::visible` shows it only itself in the list.
     /// The header's next sequence is the one to read from next: after the last record written
     /// when the buffer cut the read, else the ring's. `E_LIMIT` when not even the header fits.
     pub fn read(&self, viewer: u32, confined: bool, from: u64, cap: u64) -> Result<Vec<u8>, i64> {
@@ -89,7 +90,7 @@ impl Log {
         for l in self
             .lines
             .iter()
-            .filter(|l| l.seq >= from && visible(viewer, confined, l.pid))
+            .filter(|l| l.seq >= from && crate::procs::visible(viewer, confined, l.pid))
         {
             if out.len() + REC + l.name.len() + l.text.len() > cap {
                 next = l.seq;
@@ -108,12 +109,6 @@ impl Log {
         out[8..16].copy_from_slice(&next.to_le_bytes());
         Ok(out)
     }
-}
-
-/// Whether `viewer` sees the records of process `pid`: a confined process sees only its own
-/// (AD16, I113), as `procs::visible` lets it see only itself in the list.
-pub fn visible(viewer: u32, confined: bool, pid: u32) -> bool {
-    !confined || viewer == pid
 }
 
 /// The records of a read and the next sequence number; None for a malformed read or a version

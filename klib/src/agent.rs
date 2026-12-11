@@ -128,8 +128,14 @@ impl Tool {
     /// Seconds from dispatch to a terminal result, cleanup excluded (`GRACE_SECS`).
     pub fn deadline(self) -> u64 {
         match self {
-            Tool::List | Tool::Read | Tool::Diagnostics | Tool::Inspect => 5,
-            Tool::Doc | Tool::Procs | Tool::Log | Tool::Source => 5,
+            Tool::List
+            | Tool::Read
+            | Tool::Diagnostics
+            | Tool::Inspect
+            | Tool::Doc
+            | Tool::Procs
+            | Tool::Log
+            | Tool::Source => 5,
             Tool::Search | Tool::Patch | Tool::Launch => 10,
             Tool::Run => 30,
             // The build adapter stops itself at 120 s; this bound catches an adapter that hangs.

@@ -140,8 +140,9 @@ def keys(width):
 def judge(log, served, width):
     lines = ad15.text(log)
     bad = ad15.common(log, lines)
-    app = re.search(r'^proc (\d+) start: App,', log, re.M)
-    if not app or not re.search(rf'^proc {app[1]} fault 14 ', log, re.M):
+    # The supervisor runs App before it reports ready; the kernel logs its fault record.
+    setup = log[:log.find('proc 1: ready ad15ui')]
+    if not re.search(r'^proc \d+ fault 14 err \S+ rip \S+ cr2 0x1c\r?$', setup, re.M):
         bad.append('the installed App did not fault with vector 14 before the agent ran')
     p = 'panel agent agent '
     ui.ordered(bad, lines, [
@@ -173,7 +174,7 @@ def judge(log, served, width):
     notes = [n for m, n in served if m == 'agent']
     for w in ('repair 1 r1 log success', 'repair 2 r2 source success', 'repair 6 r6 patch success',
               'repair 7 r7 build success', 'repair 9 r9 test success'):
-        if not any(n == w or n.startswith(w + ' ') for n in notes):
+        if not any(n == 'served ' + w or n.startswith('served ' + w + ' ') for n in notes):
             bad.append(f'model server: missing {w!r} in {notes}')
     if not os.path.exists(os.path.join(OUT, f'panel-{width}.ppm')):
         bad.append('no screen dump of the panel')

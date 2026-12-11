@@ -264,7 +264,7 @@ static mut K: Option<Kernel> = None;
 static mut SYSLOG: syslog::Log = syslog::Log::new();
 
 /// Logs `text` and keeps it in the system log as a record of process `pid`, named `name`.
-fn note(pid: u32, kind: u8, name: &[u8], text: String) {
+fn note(pid: u32, kind: u8, name: &[u8], text: &str) {
     log!("{text}");
     // SAFETY: as in `state`: one core, no interrupt handler, no reference kept.
     unsafe {
@@ -603,7 +603,7 @@ fn new_proc(
         "proc {pid} start: {label}, {} frames of {bound}",
         space.frames()
     );
-    note(pid, syslog::START, name, line);
+    note(pid, syslog::START, name, &line);
     serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
         pid,
@@ -911,7 +911,7 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
                 pid,
                 syslog::EXIT,
                 &name,
-                format!("proc {pid} exit {status}"),
+                &format!("proc {pid} exit {status}"),
             );
             status as i64
         }
@@ -922,11 +922,11 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
             cr2,
         } => {
             let line = format!("proc {pid} fault {vector} err {err:#x} rip {rip:#x} cr2 {cr2:#x}");
-            note(pid, syslog::FAULT, &name, line);
+            note(pid, syslog::FAULT, &name, &line);
             FAULT_BASE - vector as i64
         }
         Cause::Cancel => {
-            note(pid, syslog::CANCEL, &name, format!("proc {pid} cancelled"));
+            note(pid, syslog::CANCEL, &name, &format!("proc {pid} cancelled"));
             CANCELLED
         }
     };
@@ -1410,7 +1410,7 @@ fn diagnose(ptr: u64, len: u64) -> Result<i64, i64> {
     }
     p.diags += 1;
     let msg = d.message(p.pid);
-    note(p.pid, syslog::DIAG, &p.name, msg.clone());
+    note(p.pid, syslog::DIAG, &p.name, &msg);
     serial::event("diagnostic", &[d.level, "app.source", &msg]);
     Ok(0)
 }

@@ -1077,16 +1077,12 @@ impl Rt {
                 let d = format!("{n} earlier invocations retained; nothing was run");
                 self.in_runtime(call, Status::Success, d, ran)
             }
-            Tool::Procs => {
-                let (st, d, ran) = observe_procs();
-                self.in_runtime(call, st, d, ran)
-            }
-            Tool::Log => {
-                let (st, d, ran) = observe_log(call.args.first().map(String::as_str));
-                self.in_runtime(call, st, d, ran)
-            }
-            Tool::Source => {
-                let (st, d, ran) = observe_source(&call.args[0], &self.project);
+            Tool::Procs | Tool::Log | Tool::Source => {
+                let (st, d, ran) = match call.tool {
+                    Tool::Procs => observe_procs(),
+                    Tool::Log => observe_log(call.args.first().map(String::as_str)),
+                    _ => observe_source(&call.args[0], &self.project),
+                };
                 self.in_runtime(call, st, d, ran)
             }
             Tool::Launch => {
