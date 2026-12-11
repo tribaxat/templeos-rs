@@ -129,10 +129,7 @@ fn list(proj: &[u8]) -> ToolResult {
     let mut out = String::new();
     let names = files(proj)?;
     for n in &names {
-        match get(&path(proj, n)) {
-            Ok(Some(d)) => out.push_str(&format!("{n} {} {}\n", d.len(), agent::version_text(agent::version(&d)))),
-            _ => out.push_str(&format!("{n} unreadable\n")),
-        }
+        out.push_str(&agent::list_line(n, get(&path(proj, n)).ok().flatten().as_deref()));
     }
     Ok((format!("{} files", names.len()), out))
 }
@@ -574,11 +571,7 @@ fn config() -> Config {
                 }
             }
             ["build", rest @ ..] if rest.len() == 9 => build = Some(rest.iter().map(|s| String::from(*s)).collect()),
-            ["limits", e, s] => {
-                for (v, l) in [e, s].into_iter().zip(&mut limits) {
-                    *l = v.parse::<u64>().ok().filter(|&v| v > 0).map_or(*l, |v| v.min(*l));
-                }
-            }
+            ["limits", e, s] => limits = agent::limits([e, s], limits),
             _ => {}
         }
     }
@@ -635,14 +628,20 @@ impl Rt {
     }
 
     /// The digest of the workspace's files: each name, size and version, as `list` shows them.
-    fn workspace(&self) -> u64 {
-        list(self.project.as_bytes()).map_or(0, |(_, l)| agent::version(l.as_bytes()))
+    /// None when the files cannot be listed or pass `SNAP_BYTES` (#409).
+    fn workspace(&self) -> Option<u64> {
+        let p = self.project.as_bytes();
+        let names = files(p).ok()?;
+        agent::snapshot(names.into_iter().map(|n| {
+            let d = get(&path(p, &n)).ok().flatten();
+            (n, d)
+        }))
     }
 
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
         let name = self.state_name();
-        self.work.snap = Some([self.workspace(), self.profiles]);
+        self.work.snap = self.workspace().map(|ws| [ws, self.profiles]);
         match self.work.save() {
             Some(bytes) => {
                 let r = put(&name, &bytes);
@@ -1161,7 +1160,7 @@ fn runtime(project: &[u8]) -> u32 {
                 // an interrupted tool, another process or the user): the record proves nothing
                 // about them until they are inspected, and nothing is run again.
                 let changed = rt.work.snap.map(|[ws, prof]| {
-                    [(ws != rt.workspace(), "the workspace's files"), (prof != profiles, "the profiles in Agent.CFG")]
+                    [(Some(ws) != rt.workspace(), "the workspace's files"), (prof != profiles, "the profiles in Agent.CFG")]
                         .into_iter()
                         .filter_map(|(c, what)| c.then_some(what))
                         .collect::<Vec<_>>()

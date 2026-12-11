@@ -351,6 +351,41 @@ pub fn version_parse(s: &str) -> Option<u64> {
         .then(|| u64::from_str_radix(s, 16).ok())?
 }
 
+/// Most bytes of file contents one workspace snapshot hashes (#409).
+pub const SNAP_BYTES: usize = 8 << 20;
+
+/// A line of `list`: the file's name, size and version, or `unreadable`.
+pub fn list_line(name: &str, data: Option<&[u8]>) -> String {
+    match data {
+        Some(d) => format!("{name} {} {}\n", d.len(), version_text(version(d))),
+        None => format!("{name} unreadable\n"),
+    }
+}
+
+/// The workspace's digest: FNV-1a over its `list` lines, the files read one at a time in
+/// order. None once the contents pass `SNAP_BYTES`, so the reads stop there and the
+/// snapshot is not known rather than partial.
+pub fn snapshot(files: impl IntoIterator<Item = (String, Option<Vec<u8>>)>) -> Option<u64> {
+    let (mut lines, mut bytes) = (String::new(), 0);
+    for (name, data) in files {
+        bytes += data.as_ref().map_or(0, Vec::len);
+        if bytes > SNAP_BYTES {
+            return None;
+        }
+        lines.push_str(&list_line(&name, data.as_deref()));
+    }
+    Some(version(lines.as_bytes()))
+}
+
+/// The bounds `[exchange, session]` after a `limits` line's two values: each can only
+/// shorten its bound, and a line with a value that is not a positive number changes neither.
+pub fn limits(values: [&str; 2], cur: [u64; 2]) -> [u64; 2] {
+    match values.map(|v| v.parse::<u64>().ok().filter(|&v| v > 0)) {
+        [Some(e), Some(s)] => [e.min(cur[0]), s.min(cur[1])],
+        _ => cur,
+    }
+}
+
 /// Why a patch was not applied; the file is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PatchError {
@@ -2254,6 +2289,52 @@ mod tests {
             ),
         ] {
             assert!(Work::load(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// #409: the workspace snapshot is the digest of the `list` lines, and past `SNAP_BYTES`
+    /// it is not known and no further file is read.
+    #[test]
+    fn snapshot_bound() {
+        let f = |n: &str, len: usize| (String::from(n), Some(vec![b'x'; len]));
+        let lines = format!("{}{}", list_line("a", Some(b"xx")), list_line("b", None));
+        assert_eq!(
+            snapshot([f("a", 2), (String::from("b"), None)]),
+            Some(version(lines.as_bytes()))
+        );
+        assert_eq!(snapshot([]), Some(version(b"")));
+        assert!(snapshot([f("a", SNAP_BYTES - 1), f("b", 1)]).is_some());
+        assert_eq!(snapshot([f("a", SNAP_BYTES - 1), f("b", 2)]), None);
+        assert_eq!(snapshot([f("a", SNAP_BYTES + 1)]), None);
+        let mut read = 0;
+        let files = (0..4).map(|i| {
+            read += 1;
+            f(&format!("{i}"), SNAP_BYTES / 2 + 1)
+        });
+        assert_eq!(snapshot(files), None);
+        assert_eq!(read, 2);
+        assert_ne!(
+            snapshot([f("a", 2)]),
+            snapshot([(String::from("a"), Some(b"xz".to_vec()))])
+        );
+    }
+
+    /// #409: a `limits` line only shortens the bounds, and a bad value drops the whole line.
+    #[test]
+    fn limits_line() {
+        let cur = [120, 1800];
+        assert_eq!(limits(["10", "5"], cur), [10, 5]);
+        assert_eq!(limits(["300", "5000"], cur), cur);
+        assert_eq!(limits(["10", "1800"], cur), [10, 1800]);
+        for bad in [
+            ["10", "abc"],
+            ["abc", "5"],
+            ["0", "5"],
+            ["10", "0"],
+            ["-1", "5"],
+            ["", ""],
+        ] {
+            assert_eq!(limits(bad, cur), cur, "{bad:?}");
         }
     }
 
