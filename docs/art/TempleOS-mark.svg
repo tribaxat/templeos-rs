@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="5 5 54 54">
-  <!-- The logo cut down for the panel's launcher button at 24 logical pixels, GUI47: sword, beam and two pans, no lines. -->
+  <!-- The logo cut down for the panel's launcher button at 32 logical pixels, GUI47: sword, beam and two pans, no lines. -->
   <g transform="translate(32 32) rotate(37)">
     <path d="M0 -30 L3.5 -24 L3.5 14 L-3.5 14 L-3.5 -24 Z" fill="#E8EAEE"/>
     <rect x="-10" y="14" width="20" height="5" rx="2" fill="#FFC93C"/>
