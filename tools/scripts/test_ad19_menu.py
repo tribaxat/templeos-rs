@@ -19,8 +19,10 @@ confirmed (B is the confirmed previous slot). That is base.img.
   unvouched the record's stamp of A changed to 1: a key opens the menu, `c` is refused (slot A is not confirmed and
            vouched), nothing is booted and the image keeps its SHA-256 (#340)
   badkernel slot B rewritten with bytes that are not an EFI image under a matching manifest and vouched: `b`
-           fails in LoadImage, the selector gives back its three page allocations and the menu returns; `a` then
-           boots A (#408)
+           fails in LoadImage, the selector gives back its three page allocations, writes the record back with A
+           active and the menu returns (#408, #416); `r` ends the boot, and the next boot, without a key, runs A
+  startfail slot B holds a minimal EFI application that returns EFI_LOAD_ERROR: `b` loads it, StartImage fails,
+           the pages and the record go back as above, and `a` then boots A from the same menu (#416)
   norecord both record copies zeroed: without a key the selector boots A and writes copy 0 (A active, sequence 1)
 The menu screen of `b` and the "no slot can be booted" screen are saved as menu.ppm and none.ppm.
 Exits 1 on the first failed oracle.
@@ -28,6 +30,7 @@ Exits 1 on the first failed oracle.
 import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -109,6 +112,28 @@ def state_sha():
         return hashlib.sha256(ci.read_blocks(f, ci.STATE_START, ci.STATE_BLKS)).hexdigest()
 
 
+def efi_failing():
+    """A minimal PE32+ EFI application that returns EFI_LOAD_ERROR at once: LoadImage takes it, StartImage fails."""
+    code = b'\x48\xb8' + struct.pack('<Q', 0x8000000000000001) + b'\xc3'   # mov rax, EFI_LOAD_ERROR; ret
+    coff = struct.pack('<HHIIIHH', 0x8664, 1, 0, 0, 0, 240, 0x22)
+    opt = struct.pack('<HBBIIIIIQIIHHHHHHIIIIHHQQQQII', 0x20B, 0, 0, 0x200, 0, 0, 0x1000, 0x1000, 0x140000000,
+                      0x1000, 0x200, 0, 0, 0, 0, 0, 0, 0, 0x2000, 0x200, 0, 10, 0, 0x100000, 0x1000, 0x100000,
+                      0x1000, 0, 16) + bytes(128)
+    sect = struct.pack('<8sIIIIIIHHI', b'.text', len(code), 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
+    head = b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\0\0' + coff + opt + sect
+    return head.ljust(0x200, b'\0') + code.ljust(0x200, b'\0')
+
+
+def bad_slot(kernel, img):
+    """Slot B holds `kernel` and the installed image under a matching manifest, confirmed and vouched."""
+    bad, bad_man = os.path.join(OUT, 'BAD.EFI'), os.path.join(OUT, 'BAD.MAN')
+    with open(bad, 'wb') as k, open(img, 'rb') as i, open(bad_man, 'wb') as m:
+        k.write(kernel)
+        m.write(ci.manifest(kernel, i.read(), b'u7-bad'))
+    tool('write-slot', DISK, 'b', bad, img, bad_man, os.path.join(OUT, 'B.SIG'))
+    tool('write-record', DISK, str(record()[2]), 'confirmed=3', 'stamp_b=slot')
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(test_install.DIR, exist_ok=True)   # source_boot writes its Test.HC there
@@ -175,18 +200,28 @@ def main():
     test_install.unchanged(DISK, before)
 
     fresh('badkernel')
-    bad, bad_man = os.path.join(OUT, 'BAD.EFI'), os.path.join(OUT, 'BAD.MAN')
-    junk = b'not an EFI image\n' * 256
-    with open(bad, 'wb') as k, open(img, 'rb') as i, open(bad_man, 'wb') as m:
-        k.write(junk)
-        m.write(ci.manifest(junk, i.read(), b'u7-bad'))
-    tool('write-slot', DISK, 'b', bad, img, bad_man, sig)
-    tool('write-record', DISK, str(record()[2]), 'confirmed=3', 'stamp_b=slot')
-    log = boot(OPENS + 'm' + KEYLINE + 'b' + KEYLINE + 'a')
+    bad_slot(b'not an EFI image\n' * 256, img)
+    log = boot(OPENS + 'm' + KEYLINE + 'b' + KEYLINE + 'r')
     test_install.need(log, 'select: menu: slot B confirmed, version u7-bad, verifies',
                       'select: gave back 3 of 3 page allocations',
-                      'select: menu: the firmware does not load the kernel', 'menu test ran')
+                      'select: menu: the firmware does not load the kernel', 'select: menu: the record was written back')
+    if 'select: starting' in log:
+        raise SystemExit('badkernel: a slot was started')
+    expect(active=0, trial=0xFF, confirmed=3)
+    log = boot()
+    test_install.need(log, 'menu test ran')
     started(log, 'A')
+    expect(active=0, trial=0xFF, confirmed=3)
+
+    fresh('startfail')
+    bad_slot(efi_failing(), img)
+    log = boot(OPENS + 'm' + KEYLINE + 'b' + KEYLINE + 'a')
+    test_install.need(log, 'select: slot B\'s kernel loaded', 'select: menu: the kernel did not start',
+                      'select: gave back 3 of 3 page allocations', 'select: menu: the record was written back',
+                      'menu test ran')
+    lines = [x.strip() for x in log.splitlines() if x.startswith('select: starting')]
+    if lines != ['select: starting slot B', 'select: starting slot A']:
+        raise SystemExit(f'startfail: want B then A started, got {lines}')
     expect(active=0, trial=0xFF, confirmed=3)
 
     fresh('norecord')
