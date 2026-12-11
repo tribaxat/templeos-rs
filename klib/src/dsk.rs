@@ -457,7 +457,7 @@ pub unsafe fn gpt_drvs_add(
                 Ok(l) => l,
                 // Out of letters of the device's type: the drives already mounted stay, so a
                 // tenth partition beside drive L does not cost the device drive C (#437).
-                Err(_) if res > 0 => break,
+                Err(Throw::Drv) if res > 0 => break,
                 Err(e) => return Err(e),
             };
             let dv = drv_make_free_slot(cx, l)?;

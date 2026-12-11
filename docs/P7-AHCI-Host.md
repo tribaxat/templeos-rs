@@ -1,6 +1,6 @@
 # P7-ahci: command model and QEMU disk driver
 
-The driver for [#23](https://github.com/AMisljenovic/templeos-rs/issues/23) is `kernel/src/ahci.rs`, using `klib::ahci`, the merged [block contract](P7-Block-Readiness.md), [PCI ownership](P7-PCI-Host.md) and [DMA reservation](P7-DMA-Integration.md). It discovers an emulated AHCI controller, resets it, identifies one SATA disk and mounts its GPT RedSea partitions through `klib::dsk::gpt_drvs_add`. HolyC accesses that disk through the hardware callback as `BDT_ATA`; no HolyC layout or export changes.
+The driver for [#23](https://github.com/AMisljenovic/templeos-rs/issues/23) is `kernel/src/ahci.rs`, using `klib::ahci`, the merged [block contract](P7-Block-Readiness.md), [PCI ownership](P7-PCI-Host.md) and [DMA reservation](P7-DMA-Integration.md). It discovers an emulated AHCI controller, resets it, identifies one SATA disk and mounts its GPT RedSea partitions through `klib::dsk::gpt_drvs_add`. When the disk has more RedSea partitions than free ATA letters from `C`, the ones that got a letter stay mounted and the rest are not mounted; the log reads `ahci: <n> of <m> partitions mounted`, as for NVMe ([AD17-SDK.md](AD17-SDK.md)). HolyC accesses that disk through the hardware callback as `BDT_ATA`; no HolyC layout or export changes.
 
 ## Admission and ownership
 
