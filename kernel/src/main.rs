@@ -193,7 +193,7 @@ fn main() -> Status {
 
     // SAFETY: no task runs yet.
     unsafe { (&raw mut TEST).write(boot.test) };
-    install::set_efi(boot.efi);
+    install::set_source(boot.install);
     task::init();
     pci::set_bus_count();
     nvme::attach(&boot); // before the APs share the page tables

@@ -19,7 +19,12 @@ file under target/install/:
      partition. Both runs attach no other disk (no fat:rw ESP), and the kernel the runner built for
      them, recorded in run.json, is byte-identical to the installed BOOTX64.EFI: a deterministic rebuild,
      not a hash taken from the booted machine;
-  5. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
+  5. installed modern desktop (#330): a compatibility boot whose boot volume has the desktop's fonts in
+     Fonts/ and EFI/TOS/PROFILE.TXT "modern", with test_ad11_windows' RAM disk image, installs onto a
+     blank 256 MiB disk; check_install.py finds \\PROFILE.TXT and both fonts byte-identical to the
+     source's; the installed image alone then boots in the modern profile (-cpu host) and logs both
+     fonts loaded; the screen is saved to target/install/modern.ppm;
+  6. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
      the blank disk unchanged.
 Exits 1 on the first failed oracle.
 """
@@ -33,11 +38,14 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import run_kernel   # noqa: E402
+import test_ad11_windows as ad11   # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
 DIR = os.path.join(ROOT, 'target/install')
 DISK = 'target/install/disk.img'
 SMALL = 'target/install/small.img'
+MODERN = 'target/install/modern.img'
+SHOT = os.path.join(DIR, 'modern.ppm')
 GOOD = 'target/install/last-good.img'
 QEMU_IMG = os.path.join(run_kernel.QEMU_DIR, 'qemu-img')
 CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
@@ -61,7 +69,7 @@ def blank(path, size):
 
 def last_run():
     runs = os.path.join(ROOT, run_kernel.RUNS)
-    return max((os.path.join(runs, d) for d in os.listdir(runs)), key=os.path.getmtime)
+    return max((os.path.join(runs, d) for d in os.listdir(runs) if not d.startswith('.')), key=os.path.getmtime)
 
 
 def env(nvme='qemu', fault=None):
@@ -74,15 +82,23 @@ def env(nvme='qemu', fault=None):
         os.environ['KERNEL_INSTALL_FAULT'] = fault
 
 
-def source_boot(img, test=INSTALL):
-    """Boots from the run's ESP with `img` as the NVMe disk and runs `test`."""
+def source_boot(img, test=INSTALL, **kw):
+    """Boots from the run's ESP with `img` as the NVMe disk and runs `test`; `kw` goes to run_kernel.run."""
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={img},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=p7inst0,drive=nv0')
     path = os.path.join(DIR, 'Test.HC')
     with open(path, 'w', newline='\n') as f:
         f.write(test)
-    return run_kernel.run(timeout=180, test=path, keys=None)
+    return run_kernel.run(timeout=180, test=path, keys=None, **kw)
+
+
+def no_esp():
+    with open(os.path.join(last_run(), 'run.json')) as f:
+        m = json.load(f)
+    if any('fat:rw' in a for a in m['qemu']['args']):
+        raise SystemExit('the run attached its own ESP')
+    return m
 
 
 def installed_boot(img, keys):
@@ -122,12 +138,36 @@ def persist(write, read_first=None):
         need(log, f'persist={read_first}')
         if log.index(f'persist={read_first}') > log.index(f'persist={write}'):
             raise SystemExit('the earlier generation was not read first')
-    run = last_run()
-    with open(os.path.join(run, 'run.json')) as f:
-        m = json.load(f)
-    if any('fat:rw' in a for a in m['qemu']['args']):
-        raise SystemExit('the run attached its own ESP')
-    return m['build']['kernel_sha256']
+    return no_esp()['build']['kernel_sha256']
+
+
+def modern_desktop():
+    """Installs with the fonts and the profile "modern", then boots the installed image alone."""
+    ad11.build()
+    image = ad11.image()
+    blank(MODERN, '256M')
+    sizes = [os.path.getsize(os.path.join(ROOT, 'tools/fonts', n)) for n in ('Sans.TTF', 'Mono.TTF')]
+    log = source_boot(MODERN, image=image, boot_profile=b'compatibility\n', install_profile=b'modern\n')
+    need(log, 'boot profile: compatibility (Profile.TXT)',
+         f'install: profile 7 bytes, fonts Sans.TTF {sizes[0]} Mono.TTF {sizes[1]} bytes', 'install: done', 'r=1')
+    src = last_run()
+    subprocess.run(CHECK + ['check', MODERN, os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'),
+                            os.path.join(src, 'esp/TempleOS.IMG')], check=True)
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -cpu host -machine q35 -smp 1 -nic none '
+                                   f'-drive file={MODERN},format=raw,if=none,id=nv0 '
+                                   '-device nvme,serial=p7inst0,drive=nv0,bootindex=0')
+    if os.path.exists(SHOT):
+        os.remove(SHOT)
+    log = run_kernel.run(timeout=120, shot=SHOT, keys=None, esp=False)
+    no_esp()
+    if 'refused: CPU lacks' in log:
+        raise SystemExit('not run: the CPU lacks what the modern profile needs')
+    need(log, 'boot profile: modern', f'modern font: Sans.TTF loaded, {sizes[0]} bytes',
+         f'modern font: Mono.TTF loaded, {sizes[1]} bytes', 'ready\twindows')
+    if not os.path.exists(SHOT):
+        raise SystemExit('no screen dump of the installed modern desktop')
+    print(f'ok   installed modern desktop with both fonts; screen {SHOT}')
 
 
 if __name__ == '__main__':
@@ -187,6 +227,8 @@ if __name__ == '__main__':
     if got != b'gen2':
         raise SystemExit(f'P7Persist.TXT holds {got!r}')
     print('ok   P7Persist.TXT holds gen2 after two installed boots')
+
+    modern_desktop()
 
     env(nvme=None)
     blank(SMALL, '256M')

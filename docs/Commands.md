@@ -291,9 +291,11 @@ py -I tools/scripts/test_power.py
 # mknvme_fixture.py makes the 64 MiB GPT and RedSea image (or a corrupt one) and checks it afterwards.
 py -I tools/scripts/test_nvme.py
 py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
-# Install onto QEMU NVMe images under target/install only (KERNEL_NVME=qemu KERNEL_USB=qemu, WHPX, about 4 minutes):
+# Install onto QEMU NVMe images under target/install only (KERNEL_NVME=qemu KERNEL_USB=qemu, WHPX, about 7 minutes):
 # an install stopped before the MBR (KERNEL_INSTALL_FAULT=stop), its recovery, refusals with unchanged hashes, and two boots
-# of the installed image alone (run_kernel.run(esp=False)) with USB input, writing C:/P7Persist.TXT gen1 then gen2.
+# of the installed image alone (run_kernel.run(esp=False)) with USB input, writing C:/P7Persist.TXT gen1 then gen2,
+# then an install with the desktop's fonts and EFI/TOS/PROFILE.TXT "modern" (run_kernel.run(install_profile=...))
+# whose installed image boots the modern profile with both fonts loaded; its screen goes to target/install/modern.ppm.
 # check_install.py reads an installed image independently (GPT, FAT32 ESP files, RedSea data) or reports blank/installed.
 py -I tools/scripts/test_install.py
 py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir] | state <img>

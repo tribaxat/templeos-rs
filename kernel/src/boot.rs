@@ -65,9 +65,9 @@ pub struct BootInfo {
     pub profile: Result<Option<&'static [u8]>, &'static str>,
     /// `TempleOS.IMG` of the boot volume: the RedSea image that becomes the RAM disk.
     pub image: Option<&'static mut [u8]>,
-    /// `\EFI\BOOT\BOOTX64.EFI` of the boot volume, which the installer copies; loaded
-    /// only in a `KERNEL_NVME=qemu` build.
-    pub efi: Option<&'static [u8]>,
+    /// The boot volume's files the installer copies; read only in a `KERNEL_NVME=qemu`
+    /// build.
+    pub install: crate::install::Source,
 }
 
 impl BootInfo {
@@ -323,13 +323,18 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     let image = load(uefi::cstr16!("TempleOS.IMG"), usize::MAX)
         .ok()
         .flatten();
-    let efi = if crate::nvme::INSTALL {
-        load(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI"), usize::MAX)
-            .ok()
-            .flatten()
-            .map(|b| &*b)
+    let install = if crate::nvme::INSTALL {
+        let file = |name, max| load(name, max).ok().flatten().map(|b| &*b);
+        crate::install::Source {
+            efi: file(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI"), usize::MAX),
+            profile: load(uefi::cstr16!("EFI\\TOS\\PROFILE.TXT"), 64).map(|f| f.map(|b| &*b)),
+            fonts: [
+                file(uefi::cstr16!("Fonts\\Sans.TTF"), klib::look::FONT_MAX),
+                file(uefi::cstr16!("Fonts\\Mono.TTF"), klib::look::FONT_MAX),
+            ],
+        }
     } else {
-        None
+        crate::install::Source::NONE
     };
 
     // SAFETY: no protocol, pool allocation or other boot-services reference is alive here.
@@ -367,6 +372,6 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         test,
         profile,
         image,
-        efi,
+        install,
     })
 }
