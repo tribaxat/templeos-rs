@@ -46,3 +46,4 @@ UI screenshots kept as a record of progress, in the order they were added. Add o
 | 2026-12-11 | [2026-12-11-ad12-terminal-v-term1.png](2026-12-11-ad12-terminal-v-term1.png) | 5b7757f2c5d4 | `target/v_term1.png` | backfill: terminal with D18 fonts |
 | 2026-12-11 | [2026-12-11-ad12-shell-preview-1280.png](2026-12-11-ad12-shell-preview-1280.png) | a7c4f56b29c7 | `target/preview-1280.ppm` | backfill: D18 fonts preview |
 | 2026-12-11 | [2026-12-11-ad12-shell-preview-1920.png](2026-12-11-ad12-shell-preview-1920.png) | 03baf4b3c1dc | `target/preview-1920.ppm` | backfill: D18 fonts preview |
+| 2026-12-11 | [2026-12-11-ad15-panel-confirm.png](2026-12-11-ad15-panel-confirm.png) | 9af0e7c5613a | `target/ad15ui/confirm.ppm` | Agent panel at the second install confirmation (test_ad15_ui.py, #60) |
