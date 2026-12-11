@@ -197,6 +197,9 @@ fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
         }
     }
     let body = core::str::from_utf8(&body).map_err(|_| (Status::Failed, String::from("body is not UTF-8")))?;
+    if args.len() > 2 {
+        return patch_files(proj, args, body);
+    }
     let name = path(proj, args[0]);
     let cur = get(&name).map_err(denied)?;
     let new = agent::patch(cur.as_deref(), args.get(1).copied(), body).map_err(|e| match e {
@@ -211,6 +214,45 @@ fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
     let before = cur.as_deref().map_or(String::from("absent"), |c| agent::version_text(agent::version(c)));
     let summary = format!("version {before} -> {}", agent::version_text(agent::version(&new)));
     Ok((summary, agent::diff(args[0], cur.as_deref(), body)))
+}
+
+// A multi-file patch is one `files_write`, so its bounds are that call's.
+const _: () = assert!(agent::PATCH_FILES == tos::FILES_MAX && agent::PATCH_BYTES == tos::FILES_BYTES);
+
+/// A patch of several files (F04, I93): every file's version and old text are checked and its
+/// result built before anything is written, then all are written in one transaction, so the
+/// workspace shows all the new contents or none.
+fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
+    let none = "; no file was written";
+    let mut writes: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut olds = Vec::new();
+    let mut summary = String::from("versions");
+    let secs = agent::sections(body);
+    for (i, sec) in secs.iter().enumerate() {
+        let (f, v) = (args[2 * i], args[2 * i + 1]);
+        let name = path(proj, f);
+        let cur = get(&name).map_err(denied)?;
+        let new = agent::patch(cur.as_deref(), Some(v), sec).map_err(|e| match e {
+            agent::PatchError::Conflict(w) => (Status::Conflict, format!("{f}: {w}{none}")),
+            agent::PatchError::Invalid(w) => (Status::Failed, format!("{f}: {w}{none}")),
+        })?;
+        let before = cur.as_deref().map_or(String::from("absent"), |c| agent::version_text(agent::version(c)));
+        summary.push_str(&format!(" {f} {before} -> {}", agent::version_text(agent::version(&new))));
+        olds.push(cur);
+        writes.push((name, new));
+    }
+    if writes.iter().map(|(_, d)| d.len()).sum::<usize>() > agent::PATCH_BYTES {
+        return Err((Status::Limited, format!("the files' new contents pass 1 MiB together{none}")));
+    }
+    let set: Vec<(&[u8], &[u8])> = writes.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+    match tos::files_write(&set) {
+        n if n == set.len() as i64 => {}
+        tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
+        e => return Err((Status::Failed, format!("write failed ({e}){none}"))),
+    }
+    let shown: Vec<(&str, Option<&[u8]>, &str)> =
+        secs.iter().enumerate().map(|(i, sec)| (args[2 * i], olds[i].as_deref(), *sec)).collect();
+    Ok((summary, agent::diffs(&shown)))
 }
 
 fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
@@ -637,7 +679,8 @@ impl Rt {
                 Some(Status::Limited)
             } else if ended {
                 None
-            } else if self.input.cancel() {
+            } else if ran.stopped.is_none() && self.input.cancel() {
+                // Once stopping, a further `cancel` is left for the session, which answers it.
                 Some(Status::Cancelled)
             } else if now() >= deadline {
                 Some(Status::Deadline)

@@ -46,7 +46,7 @@ about files outside its workspace and changes nothing.
 | Calls | Confined process |
 |---|---|
 | `file_open` (12) | Only a path `<project>/<name>` of its own project. `OPEN_WRITE` needs write. Otherwise `E_RIGHTS` |
-| `file_remove` (32), `file_rename` (33) | Both paths must name files of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS` |
+| `file_remove` (32), `file_rename` (33), `files_write` (40) | Every path must name a file of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS`, and `files_write` writes none of its files |
 | `dir_list` (23) | Only its own project (`Confine::dir`). The service's top level and other projects are `E_RIGHTS` |
 | `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. They create projects or write `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |
 | `app_install` (19), `app_spawn` (20), `app_remove` (21), `process_spawn` (9), `shell_take` (30), `shell_notice` (31), `update_stage` (37), `boot_slot` (38), `process_spawn_grant` (39) | `E_RIGHTS`, as for every process but the supervisor |

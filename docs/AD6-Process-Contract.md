@@ -99,6 +99,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 37 | `update_stage(op, ptr, len)` | #310 | Supervisor only (`E_RIGHTS` otherwise): stages an AD19 update candidate into the slot that is not running (`BEGIN`, `DATA`, `END`, `ABORT`; [AD19-Update.md](AD19-Update.md) "The two calls") |
 | 38 | `boot_slot(op, slot, ptr, cap)` | #310 | Supervisor only (`E_RIGHTS` otherwise): the boot state (`STATUS`), activation of a staged slot as the trial (`ACTIVATE`) and confirmation of this boot's trial (`CONFIRM`) ([AD19-Update.md](AD19-Update.md)) |
 | 39 | `process_spawn_grant(index, out, flags, mib)` | #321 | Supervisor only (`E_RIGHTS` otherwise): `process_spawn` whose child may hold `mib` MiB (`r10`) instead of 16 (X2, "Bounds"). `E_INVAL` below 16; `E_LIMIT`, with nothing made, when the pool's free frames cannot cover the grant |
+| 40 | `files_write(ptr, len)` | #299 | Writes up to 8 files of the file service, 1 MiB of contents together, in one journal transaction, so after a crash all or none of them have their new contents (I93). The request is `klib::app::files_request`: per file a 2-byte path length, a 4-byte content length, the path and the content. Each file is checked as `file_open` and `handle_close` check a write, before anything is written; returns the number written. `E_INVAL` for a malformed request, a bad path or a file named twice, `E_LIMIT` past a bound, `E_NOENT` without the project, `E_EXIST` over a directory, `E_IO` when drive C has no room |
 
 
 ## Handles (#38, #39)

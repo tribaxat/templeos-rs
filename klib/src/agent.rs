@@ -34,6 +34,10 @@ pub const BODY_MAX: usize = 32 << 10;
 pub const HITS_MAX: usize = 256;
 /// Arguments of a call.
 pub const ARGS_MAX: usize = 16;
+/// Files one patch changes, written all or none (`files_write`, I93).
+pub const PATCH_FILES: usize = 8;
+/// Bytes of a multi-file patch's results together, `files_write`'s bound.
+pub const PATCH_BYTES: usize = 1 << 20;
 
 /// The instructions every request carries: the protocol below, as the model must use it.
 pub const SYSTEM: &str = "You are the agent of a TempleOS modern-profile workspace. Begin with a short plan. \
@@ -41,7 +45,7 @@ Ask for one tool at a time, as the last part of a reply, in this form:\n\
 @tool <name> <arguments>\n<body lines, only for patch>\n@end\n\
 Tools: list; read <file> [offset] [length]; search <literal text>; \
 patch <file> <version>|new with the old text, a line @with, then the new text as its body \
-(the version is the one list or read gave; old text empty and new to create a file); run <app> [arguments]; build <app> <version>; \
+(the version is the one list or read gave; old text empty and new to create a file); to change up to 8 files together, all or none, name each file with its version and separate their bodies by a line @next; run <app> [arguments]; build <app> <version>; \
 install; test <app>; diagnostics <invocation>; launch <app> [arguments]. \
 Files are names inside the workspace. Each result comes back as @result. \
 When the task is complete, end with a line @done and a summary. \
@@ -192,13 +196,37 @@ fn check(tool: Tool, args: &[String], body: &str) -> Result<(), ReplyError> {
         }
         Tool::Read => args[1..].iter().try_for_each(|a| number(a).map(drop))?,
         Tool::Search if n != 1 || args[0].len() > 256 => return Err(bad("search <literal text>")),
-        Tool::Patch if !(1..=2).contains(&n) || !names(1) => {
-            return Err(bad("patch <file> <version>|new"));
+        Tool::Patch if n == 0 || (n > 2 && (!n.is_multiple_of(2) || n > 2 * PATCH_FILES)) => {
+            return Err(bad("patch <file> <version>|new ..."));
         }
-        Tool::Patch if n == 2 && args[1] != "new" && version_parse(&args[1]).is_none() => {
+        Tool::Patch if args.iter().step_by(2).any(|a| !name_ok(a)) => {
+            return Err(bad("patch <file> <version>|new ..."));
+        }
+        Tool::Patch
+            if args
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .any(|v| v != "new" && version_parse(v).is_none()) =>
+        {
             return Err(bad("version is 16 hex digits or new"));
         }
-        Tool::Patch if !body.split('\n').any(|l| l == "@with") => {
+        Tool::Patch if n > 2 && sections(body).len() != n / 2 => {
+            return Err(bad("one body section per file, separated by @next"));
+        }
+        Tool::Patch if n > 2 && has_duplicates(args) => {
+            return Err(bad("a file is named twice"));
+        }
+        // A single file's body is one section: a line `@next` in it is its text.
+        Tool::Patch
+            if (if n > 2 {
+                sections(body)
+            } else {
+                alloc::vec![body]
+            })
+            .iter()
+            .any(|b| !b.split('\n').any(|l| l == "@with")) =>
+        {
             return Err(bad("patch body needs @with"));
         }
         Tool::Patch if body.len() > BODY_MAX => return Err(bad("patch body too large")),
@@ -217,6 +245,35 @@ fn check(tool: Tool, args: &[String], body: &str) -> Result<(), ReplyError> {
         return Err(bad("only patch has a body"));
     }
     Ok(())
+}
+
+/// The body sections of a multi-file patch, one per file, split at the lines `@next`.
+pub fn sections(body: &str) -> Vec<&str> {
+    let mut v = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    for line in body.split('\n') {
+        if line == "@next" {
+            v.push(
+                body[start..at]
+                    .strip_suffix('\n')
+                    .unwrap_or(&body[start..at]),
+            );
+            start = at + line.len() + 1;
+        }
+        at += line.len() + 1;
+    }
+    v.push(body.get(start..).unwrap_or(""));
+    v
+}
+
+/// Whether a multi-file patch names one file twice: its writes would not be all or none.
+fn has_duplicates(args: &[String]) -> bool {
+    let files: Vec<&String> = args.iter().step_by(2).collect();
+    files
+        .iter()
+        .enumerate()
+        .any(|(i, f)| files[..i].iter().any(|g| g.eq_ignore_ascii_case(f)))
 }
 
 /// Parses a reply. A call starts at a line `@tool <name> <arguments>` and ends at a line
@@ -390,13 +447,26 @@ pub fn diff(name: &str, cur: Option<&[u8]>, body: &str) -> String {
     for l in new.lines() {
         s.push_str(&format!("+{l}\n"));
     }
+    cut(&mut s);
+    s
+}
+
+/// The diffs of a multi-file patch, one per `(name, file, section)`, together at most
+/// `DIFF_MAX` bytes.
+pub fn diffs(files: &[(&str, Option<&[u8]>, &str)]) -> String {
+    let mut s: String = files.iter().map(|(n, c, b)| diff(n, *c, b)).collect();
+    cut(&mut s);
+    s
+}
+
+/// Cuts a displayed diff at `DIFF_MAX` bytes and says so.
+fn cut(s: &mut String) {
     if s.len() > DIFF_MAX {
         let n = s.len();
-        let cut = (0..=DIFF_MAX).rev().find(|&k| s.is_char_boundary(k));
-        s.truncate(cut.unwrap_or(0));
+        let at = (0..=DIFF_MAX).rev().find(|&k| s.is_char_boundary(k));
+        s.truncate(at.unwrap_or(0));
         s.push_str(&format!("\n[diff cut: {DIFF_MAX} of {n} bytes shown]\n"));
     }
-    s
 }
 
 /// Literal matches of `needle` in a file, as `name:line: text` (the line cut at 120 bytes),
@@ -1895,5 +1965,73 @@ mod tests {
             search("m", "x".repeat(n).as_bytes(), "x", &mut hits);
             assert_eq!(hits[0].len(), "m:1: ".len() + n.min(120), "{n}");
         }
+    }
+
+    /// Contract fixture F04 (#299): a patch of several files, all checked before any is written.
+    #[test]
+    fn f04_multi_file_patches() {
+        let call = |r: &str| parse_reply(r).map(|r| r.call.map(|c| (c.args.len(), c.body)));
+        let v = "0123456789abcdef";
+        let two = format!("@tool patch a.rs {v} b.rs new\nx\n@with\ny\n@next\n@with\nz\n@end");
+        let got = call(&two).unwrap().unwrap();
+        assert_eq!(got.0, 4);
+        assert_eq!(sections(&got.1), ["x\n@with\ny", "@with\nz"]);
+        let bad = |r: &str| match parse_reply(r) {
+            Err(ReplyError::BadArgs(w)) => w,
+            other => panic!("{r}: {other:?}"),
+        };
+        // An odd count, a bad name or version, sections that do not match, a file twice.
+        assert_eq!(
+            bad("@tool patch a.rs new b.rs\n@with\nx\n@end"),
+            "patch <file> <version>|new ..."
+        );
+        assert_eq!(
+            bad("@tool patch a.rs new ../b new\n@with\nx\n@next\n@with\ny\n@end"),
+            "patch <file> <version>|new ..."
+        );
+        assert_eq!(
+            bad("@tool patch a.rs new b.rs 12\n@with\nx\n@next\n@with\ny\n@end"),
+            "version is 16 hex digits or new"
+        );
+        assert_eq!(
+            bad("@tool patch a.rs new b.rs new\n@with\nx\n@end"),
+            "one body section per file, separated by @next"
+        );
+        assert_eq!(
+            bad("@tool patch a.rs new A.rs new\n@with\nx\n@next\n@with\ny\n@end"),
+            "a file is named twice"
+        );
+        assert_eq!(
+            bad("@tool patch a.rs new b.rs new\n@with\nx\n@next\ny\n@end"),
+            "patch body needs @with"
+        );
+        assert_eq!(
+            bad("@tool patch\n@with\nx\n@end"),
+            "patch <file> <version>|new ..."
+        );
+        // `PATCH_FILES` files; one more is refused.
+        for (n, ok) in [(PATCH_FILES, true), (PATCH_FILES + 1, false)] {
+            let args: String = (0..n).map(|i| format!(" f{i} new")).collect();
+            let body = vec!["@with\nx"; n].join("\n@next\n");
+            let r = format!("@tool patch{args}\n{body}\n@end");
+            assert_eq!(call(&r).is_ok(), ok, "{n}");
+        }
+        // One file keeps its body whole: a line `@next` in it is text.
+        let one = call("@tool patch a.rs new\n@with\nx\n@next\ny\n@end")
+            .unwrap()
+            .unwrap();
+        assert_eq!(one, (2, "@with\nx\n@next\ny".into()));
+        // The diffs of all files, cut together.
+        let d = diffs(&[
+            ("a.rs", Some(b"x\n"), "x\n@with\ny"),
+            ("b.rs", None, "@with\nz"),
+        ]);
+        assert_eq!(
+            d,
+            "--- a.rs\n+++ a.rs\n@@ line 1 @@\n-x\n+y\n--- b.rs\n+++ b.rs\n@@ line 1 @@\n+z\n"
+        );
+        let big = format!("@with\n{}", "w".repeat(3000));
+        let d = diffs(&[("a", None, &big), ("b", None, &big)]);
+        assert!(d.len() <= DIFF_MAX + 64 && d.contains("[diff cut: 4096 of "));
     }
 }

@@ -51,6 +51,60 @@ pub fn path(p: &[u8]) -> Result<(), i64> {
     }
 }
 
+/// Files one `files_write` call (40, I93) writes at most.
+pub const FILES_MAX: usize = 8;
+/// Bytes of their contents together, at most; with the paths and lengths the request is at
+/// most `FILES_REQUEST_MAX`.
+pub const FILES_BYTES: usize = 1 << 20;
+pub const FILES_REQUEST_MAX: usize = FILES_BYTES + FILES_MAX * (6 + PATH_MAX);
+
+/// A file of a `files_write` request: its path and its content.
+pub type File<'a> = (&'a [u8], &'a [u8]);
+
+/// A `files_write` request: per file its path's length (2 bytes) and its content's (4 bytes),
+/// little-endian, then the path and the content.
+pub fn files_request(files: &[(&[u8], &[u8])]) -> alloc::vec::Vec<u8> {
+    let mut r = alloc::vec::Vec::new();
+    for (p, d) in files {
+        r.extend_from_slice(&(p.len() as u16).to_le_bytes());
+        r.extend_from_slice(&(d.len() as u32).to_le_bytes());
+        r.extend_from_slice(p);
+        r.extend_from_slice(d);
+    }
+    r
+}
+
+/// The files of a `files_write` request, each path checked (`path`) and named once in any
+/// case: 1 to `FILES_MAX` files of `FILES_BYTES` together. `E_INVAL` for a malformed request,
+/// `E_LIMIT` past a bound.
+pub fn files(mut req: &[u8]) -> Result<alloc::vec::Vec<File<'_>>, i64> {
+    let mut v: alloc::vec::Vec<File<'_>> = alloc::vec::Vec::new();
+    let mut total = 0usize;
+    while !req.is_empty() {
+        if v.len() == FILES_MAX {
+            return Err(crate::sys::E_LIMIT);
+        }
+        let (Some(pl), Some(dl)) = (req.get(..2), req.get(2..6)) else {
+            return Err(E_INVAL);
+        };
+        let pl = u16::from_le_bytes([pl[0], pl[1]]) as usize;
+        let dl = u32::from_le_bytes([dl[0], dl[1], dl[2], dl[3]]) as usize;
+        total = total.saturating_add(dl);
+        if total > FILES_BYTES {
+            return Err(crate::sys::E_LIMIT);
+        }
+        let p = req.get(6..6 + pl).ok_or(E_INVAL)?;
+        let d = req.get(6 + pl..6 + pl + dl).ok_or(E_INVAL)?;
+        path(p)?;
+        if v.iter().any(|(q, _)| q.eq_ignore_ascii_case(p)) {
+            return Err(E_INVAL);
+        }
+        v.push((p, d));
+        req = &req[6 + pl + dl..];
+    }
+    if v.is_empty() { Err(E_INVAL) } else { Ok(v) }
+}
+
 /// Bytes of an application manifest at most.
 pub const MANIFEST_MAX: usize = 256;
 
@@ -434,5 +488,42 @@ mod tests {
         let mut long = r.clone();
         long.push(b'e');
         assert_eq!(diag(&long), Err(E_INVAL));
+    }
+
+    #[test]
+    fn files_requests() {
+        use crate::sys::E_LIMIT;
+        let set: [(&[u8], &[u8]); 2] = [(b"P/a.rs", b"one\n"), (b"P/b.rs", b"")];
+        let r = files_request(&set);
+        assert_eq!(files(&r), Ok(set.to_vec()));
+        // Every cut is refused, never read past, but the one between whole files.
+        let first = 6 + set[0].0.len() + set[0].1.len();
+        for n in 0..r.len() {
+            assert_eq!(files(&r[..n]).is_ok(), n == first, "{n}");
+        }
+        // The number of files a request admits, or its error.
+        let count = |set: &[(&[u8], &[u8])]| files(&files_request(set)).map(|v| v.len());
+        let one = |p: &[u8], d: &[u8]| count(&[(p, d)]);
+        assert_eq!(one(b"P/../x", b""), Err(E_INVAL));
+        assert_eq!(one(b"P/x.Z", b""), Err(E_INVAL));
+        assert_eq!(count(&[(b"P/a", b"1"), (b"P/A", b"2")]), Err(E_INVAL));
+        // Bounds: FILES_MAX files and FILES_BYTES bytes, one more of either is refused.
+        let names: Vec<Vec<u8>> = (0..=FILES_MAX)
+            .map(|i| format!("P/f{i}").into_bytes())
+            .collect();
+        for (n, want) in [(FILES_MAX, true), (FILES_MAX + 1, false)] {
+            let set: Vec<(&[u8], &[u8])> = names[..n].iter().map(|p| (&p[..], &b"x"[..])).collect();
+            let r = count(&set);
+            assert_eq!(r.is_ok(), want, "{n}");
+            if !want {
+                assert_eq!(r, Err(E_LIMIT));
+            }
+        }
+        let big = alloc::vec![b'x'; FILES_BYTES];
+        assert!(one(b"P/a", &big).is_ok());
+        let more = count(&[(b"P/a", &big[..]), (b"P/b", b"y")]);
+        assert_eq!(more, Err(E_LIMIT));
+        let req = files_request(&[(b"P/a", &big[..])]);
+        assert!(req.len() <= FILES_REQUEST_MAX);
     }
 }

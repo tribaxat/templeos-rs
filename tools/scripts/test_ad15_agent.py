@@ -100,6 +100,18 @@ fn main() -> u32 {
         Some(b"flood") => loop {
             tos::stdout(&[b'x'; 4000]);
         },
+        Some(b"cross") => {
+            // files_write with a file of another workspace is refused whole: nothing is written.
+            let ws = tos::cwd().unwrap_or(b"/");
+            let ws = ws.strip_prefix(b"/").unwrap_or(ws);
+            let mut p = [0u8; 64];
+            let n = ws.len().min(48);
+            p[..n].copy_from_slice(&ws[..n]);
+            p[n..n + 7].copy_from_slice(b"/ok.txt");
+            let r = tos::files_write(&[(&p[..n + 7], b"ok\n"), (b"Demo/cross.txt", b"x\n")]);
+            tos::stdout(if r == tos::E_RIGHTS { b"cross refused\n" } else { b"cross written\n" });
+            0
+        }
         Some(b"out") => {
             // Exactly n bytes, in lines of 64, for the output bound.
             let n = tos::args().nth(2).unwrap_or(b"0");
@@ -189,10 +201,21 @@ for task, n in REPLIES.items():
 STALL = 'Stall every tool.'
 SCRIPTS[STALL] = ['@tool run App spin\n@end', '@tool test App\n@end', '@tool launch App spin\n@end',
                   '@tool build App 1\n@end', '@tool install\n@end', 'Stalls done.']
+# F04: patches of several files, written all or none in one files_write (call 40, I93).
+MULTI = 'Patch several files.'
+ALPHA, BETA, ALPHA2 = fnv(b'alpha\n'), fnv(b'beta\n'), fnv(b'ALPHA\n')
+SCRIPTS[MULTI] = [
+    f'@tool patch a.txt {ALPHA} b.txt {BETA}\nalpha\n@with\nALPHA\n@next\nbeta\n@with\nBETA\n@end',
+    # b.txt changed with the first patch: the whole patch is a conflict and a.txt stays.
+    f'@tool patch a.txt {ALPHA2} b.txt {BETA}\nALPHA\n@with\nx\n@next\nbeta\n@with\ny\n@end',
+    '@tool patch c.txt new d.txt new\n@with\nC\n@next\n@with\nD\n@end',
+    '@tool run App cross\n@end',
+    'Files patched.',
+]
 # F18: Agent.CFG without its build line for one session.
 NOBUILD = 'Build without a service.'
 SCRIPTS[NOBUILD] = ['@tool build App 1\n@end', 'No build service.']
-NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', STALL: 'stall', **{t: t.replace(' ', '') for t in REPLIES}}
+NAMES = {DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', NOBUILD: 'nobuild', STALL: 'stall', MULTI: 'multi', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
 def script(req):
@@ -450,20 +473,44 @@ def judge_stall(lines, built):
     want = [('1', 'cancelled'), ('2', 'cancelled'), ('3', 'deadline'), ('4', 'cancelled'), ('5', 'cancelled')]
     if st[0] != want:
         bad.append(f'stall results {st[0]}, want {want}')
-    # The duplicate cancel may be taken by the stopping run or answered `nothing to cancel`; either
-    # way the run has one status and the next exchange runs (its test is invocation 2 above).
+    # The stopping run takes one cancel; the session answers the duplicate, and no exchange sees it.
     if any(l == 'agent work cancelled the user cancelled the exchange' for l in st[1]):
         bad.append('stall: the duplicate cancel reached an exchange')
-    need(bad, st[1], 'agent no install was requested',
+    need(bad, st[1], 'agent nothing to cancel', 'agent no install was requested',
          'agent | cancelled while waiting', 'agent work waiting the model waits for the user', 'sup session Stall exit 0')
+    # The test was spinning when the cancel came 2 s after its start: no case, no count.
+    need(bad, st[1], 'agent | passed 0 failed [] declared None exit Some(-200)')
+    if sum(l == 'sup config restored' for l in lines) != 2:
+        bad.append('stall: Agent.CFG was not restored after Stall')
     # Seconds from launch to the terminal status, against the tool's deadline D and the grace.
+    # Cancels sent 2 s (run, test) or 5 s (build) after the tool's line may land a clock tick
+    # earlier; a confirmed build cancel ends well before the adapter's 10 s grace.
     secs = [int(m.group(1)) for m in (re.match(r'agent \| status \S+ exit \S+ secs (\d+) ', l) for l in st[1]) if m]
-    bounds = [(0, 3), (0, 3), (10, 13), (5, 5 + 13), (0, 3)]
+    bounds = [(1, 5), (1, 5), (10, 13), (4, 8), (0, 3)]
     if len(secs) != len(bounds) or any(not lo <= s <= hi for s, (lo, hi) in zip(secs, bounds)):
         bad.append(f'stall seconds {secs}, want within {bounds}')
     # The cancelled build cancelled its remote job.
     if not any(m == 'slow' and e.startswith('cancel ') for m, e in built):
         bad.append(f'the slow build was not cancelled at the service: {built}')
+    return bad
+
+
+def judge_multi(lines):
+    """F04 (#299): a two-file patch written whole, a stale one writing nothing, two files made
+    together, and a cross-workspace files_write refused whole."""
+    bad = []
+    need(bad, lines, 'sup multi ready')
+    m = results(lines, 'Multi')
+    if not m:
+        return bad + ['session Multi is missing']
+    want = [('1', 'success'), ('2', 'conflict'), ('3', 'success'), ('4', 'success')]
+    if m[0] != want:
+        bad.append(f'multi results {m[0]}, want {want}')
+    need(bad, m[1], f'agent | versions a.txt {ALPHA} -> {ALPHA2} b.txt {BETA} -> ',
+         'agent | -alpha', 'agent | +BETA', 'agent | b.txt: version changed; no file was written',
+         'agent | versions c.txt absent -> ', 'agent | cross refused')
+    need(bad, lines, 'sup multi files Multi/a.txt=ALPHA Multi/b.txt=BETA Multi/c.txt=C Multi/d.txt=D '
+                     'Multi/ok.txt=absent Demo/cross.txt=absent')
     return bad
 
 
@@ -519,7 +566,7 @@ def main():
         for l in text(log):
             if l.startswith(('agent ', 'sup ', 'modern counts')):
                 print(' ', l[:160])
-        bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log) + judge_stall(text(log), svc.log)
+        bad += [f'{phase}: {b}' for b in (judge_first(log, srv.log) + judge_stall(text(log), svc.log) + judge_multi(text(log))
                                           if phase == 'first' else judge_second(log))]
     print('  model server:', srv.log)
     print('  build service:', svc.log)
