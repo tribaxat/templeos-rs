@@ -84,6 +84,28 @@ impl Layout {
     fn last(&self) -> u64 {
         self.blocks - 1
     }
+
+    /// The six partitions in array order: type, first and last block, name.
+    pub fn parts(&self) -> [([u8; 16], u64, u64, &'static str); 6] {
+        [
+            (ESP_TYPE, ESP_START, STATE_START - 1, "EFI system"),
+            (
+                crate::update::STATE_TYPE,
+                STATE_START,
+                SLOT_A - 1,
+                "Boot state",
+            ),
+            (crate::update::SLOT_TYPE, SLOT_A, SLOT_B - 1, "System A"),
+            (crate::update::SLOT_TYPE, SLOT_B, DATA_START - 1, "System B"),
+            (DATA_TYPE, DATA_START, self.data_end - 1, "TempleOS"),
+            (
+                crate::journal::TYPE,
+                self.data_end,
+                self.data_end + JOURNAL_BLKS - 1,
+                "Journal",
+            ),
+        ]
+    }
 }
 
 fn put(b: &mut [u8], at: usize, v: &[u8]) {
@@ -119,25 +141,7 @@ impl Gpt {
         );
         put(&mut mbr, 510, &[0x55, 0xAA]);
         let mut array = [0; ARRAY_BLKS as usize * BLK];
-        let parts = [
-            (ESP_TYPE, ESP_START, STATE_START - 1, "EFI system"),
-            (
-                crate::update::STATE_TYPE,
-                STATE_START,
-                SLOT_A - 1,
-                "Boot state",
-            ),
-            (crate::update::SLOT_TYPE, SLOT_A, SLOT_B - 1, "System A"),
-            (crate::update::SLOT_TYPE, SLOT_B, DATA_START - 1, "System B"),
-            (DATA_TYPE, DATA_START, l.data_end - 1, "TempleOS"),
-            (
-                crate::journal::TYPE,
-                l.data_end,
-                l.data_end + JOURNAL_BLKS - 1,
-                "Journal",
-            ),
-        ];
-        for (i, (ty, start, end, name)) in parts.into_iter().enumerate() {
+        for (i, (ty, start, end, name)) in l.parts().into_iter().enumerate() {
             let e = &mut array[i * 128..(i + 1) * 128];
             put(e, 0, &ty);
             put(e, 16, &guids[i + 1]);
@@ -712,7 +716,7 @@ mod tests {
         let copy = |c: usize| d.blk(STATE_START + COPY_AT[c]).try_into().unwrap();
         let st = update::state([&copy(0), &copy(1)]);
         assert_eq!(st.winner, Some((0, Record::installed(42))));
-        assert_eq!((st.next_copy, st.next_seq), (1, 2));
+        assert_eq!((st.next_copy, st.next_seq), (1, Some(2)));
     }
 
     #[test]

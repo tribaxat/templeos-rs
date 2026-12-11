@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["holyc", "hcbindgen", "klib", "kernel", "tls"]
-# The kernel builds only for x86_64-unknown-uefi, so plain `cargo test` leaves it out.
+members = ["holyc", "hcbindgen", "klib", "kernel", "select", "tls"]
+# The kernel and the boot selector build only for x86_64-unknown-uefi, so plain `cargo test` leaves
+# them out.
 default-members = ["holyc", "hcbindgen", "klib", "tls"]
 
 # The compiler runs on task stacks of 256 KB (Kernel/KernelA.HH:2840) and compiles all of

@@ -312,6 +312,16 @@ py -I tools/scripts/check_install.py slots <img> | record <img>
 py -I tools/scripts/check_install.py write-slot <img> <a|b> <kernel> <image> [manifest signature] | write-slot <img> <a|b> zero
 py -I tools/scripts/check_install.py flip <img> <a|b> <offset> | write-record <img> <0|1> zero | write-record <img> <0|1> [torn=N] [field=value ...]
 py -I tools/scripts/test_check_install.py [--write]
+# AD19 boot selector (docs/AD19-Update.md): a second UEFI program, built only for x86_64-unknown-uefi. It writes the
+# boot-state record only when built with KERNEL_NVME=qemu (D16). run_kernel.run(selector=True) builds it with the run's
+# KERNEL_NVME, makes it EFI/BOOT/BOOTX64.EFI of the run's ESP with bootindex=0 and keeps the run's kernel as kernel.efi
+# beside the ESP. test_ad19_select.py (WHPX, about 6 minutes, disks under target/select/) installs a 512 MiB disk,
+# boots slot A through the selector in test mode, boots a disk with both record copies zeroed (the selector writes
+# copy 0), checks that a disk with another layout and a selector built without KERNEL_NVME write nothing, and
+# measures the verification of a full slot.
+KERNEL_NVME=qemu cargo build -p select --target x86_64-unknown-uefi
+KERNEL_NVME=qemu cargo clippy -p select --target x86_64-unknown-uefi
+py -I tools/scripts/test_ad19_select.py
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
 # install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
 # check the journal header on the host and what the next boot replays and reads, then check_install.py reads the image;

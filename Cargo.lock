@@ -858,6 +858,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "select"
+version = "0.1.0"
+dependencies = [
+ "klib",
+ "uefi",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
