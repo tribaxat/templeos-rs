@@ -95,7 +95,7 @@ struct App {
     agent: Option<Agent>,
     project: Vec<u8>,
     view: [Vec<u8>; 5],
-    /// The next `say` line is the plan: the first line of a reply.
+    /// The next `say` line that is not a call is the plan: the first text of a reply.
     plan_next: bool,
     /// An install request of the agent waits for the user's key.
     confirm: bool,
@@ -253,7 +253,8 @@ impl App {
         self.term.push(&[l, b"\n"].concat(), l.starts_with(b"@error"));
         let field = |p: &[u8]| l.strip_prefix(p);
         if let Some(r) = field(b"say ") {
-            if core::mem::take(&mut self.plan_next) {
+            if self.plan_next && !r.starts_with(b"@") {
+                self.plan_next = false;
                 self.set(1, r);
             }
         } else if let Some(r) = field(b"exchange ") {

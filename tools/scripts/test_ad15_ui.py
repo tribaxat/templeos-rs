@@ -216,7 +216,7 @@ def judge_first(log, served, dump):
         'panel view Build Remote - fixture-builder (https://tls.test:',
         'panel view Result 3 success',
         'panel view Running 4 install location supervisor deadline 120s',
-        'panel confirm? Demo', 'panel view Status install Demo? y installs, n refuses',
+        'panel view Status install Demo? y installs, n refuses', 'panel confirm? Demo',
         'panel cancel', 'panel agent agent result 4 cancelled', 'panel view Status cancelled the user cancelled a tool',
         'panel agent agent tool 5 install', 'panel confirm? Demo', 'panel confirmed Demo',
         'sup install check exit 0', 'panel agent agent result 5 success',

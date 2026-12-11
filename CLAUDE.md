@@ -109,6 +109,7 @@ The full text and the reasons are in section 10 of `docs/RustPort-Plan.md`: D1 t
 | Model contract, adapter and credentials (AD14) | I79 | `docs/AD14-Model.md` |
 | Remote builds (AD14) | I80 | `docs/AD14-Remote-Build.md` |
 | Agent runtime and workspace tools (AD15) | I81 | `docs/AD15-Agent.md` |
+| Agent desktop panel and install confirmation (AD15) | I87 | `docs/AD15-Agent.md` |
 | Claude Code bridge to the user's subscription (AD14) | I82 | `docs/AD14-Bridge.md` |
 | Recoverable system updates: selector, slots, boot-state record (AD19) | D20, D21, I85 | `docs/AD19-Update.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |

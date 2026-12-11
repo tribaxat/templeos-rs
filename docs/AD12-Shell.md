@@ -12,7 +12,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Launcher | A list titled `Applications` above `Apps`, of the installed applications in name order (at most 16; 8 rows show at once and the rest scroll), or `(empty)`. Up and Down select, Enter or a click launches, Esc closes. Each opening starts on the first row |
 | Launching | The launcher queues the chosen name (at most 4 wait; a fifth shows `launches are waiting`) and closes. The session supervisor takes it with `shell_take`, starts it with `app_spawn` and reports a failure with `shell_notice`; the new window takes the focus when it opens |
 | Installed applications | Each directory of `C:/Modern/Apps/` whose manifest and image check as `app_spawn` checks them. The kernel reads the list at start-up and again after each `app_install` and `app_remove`, so an install shows without a restart and a removed application leaves the list. Past 16 applications the panel shows `more apps than the launcher lists`. A launch of an entry removed after it was chosen fails in `app_spawn` with `E_NOENT`, which the supervisor shows |
-| Agent placeholder | `Agent` opens an area above the panel's right end with the fixed text `Agent: not available`, `Reason: not installed` and `Manual use is unaffected.`, and a `Close` button that has the focus. It accepts no other key, sends nothing anywhere and never opens by itself. Before AD15 the agent is always unavailable, and nothing else in the shell depends on it, the network or a model |
+| Agent | When an application named `AgentPanel` is installed, `Agent` queues its launch like a launcher row, and the supervisor starts the agent panel of AD15 ([AD15-Agent.md](AD15-Agent.md), #60). Otherwise it opens the placeholder: an area above the panel's right end with the fixed text `Agent: not available`, `Reason: not installed` and `Manual use is unaffected.`, and a `Close` button that has the focus. The placeholder accepts no other key, sends nothing anywhere and never opens by itself. Nothing else in the shell depends on the agent, the network or a model |
 
 | Keys | Effect |
 |---|---|
@@ -92,4 +92,4 @@ The supervisor's `shell.install`, `shell.clipboard_guard` and `shell.take_fault`
 - The launcher shows names, not icons, and has no search; the panel has no clock or tray. Windows still have no minimise or maximise, and task buttons that do not fit are not shown (Alt+Tab reaches them).
 - The clipboard holds bytes of one kind, text; other content types wait for a later decision. It is lost at a reboot.
 - A launch needs a session supervisor that serves `shell_take`; without one the launcher queues up to 4 names and starts nothing.
-- The agent placeholder states one reason, `not installed`, until AD15 provides an agent whose state can be read.
+- The agent placeholder states one reason, `not installed`; the installed panel shows the agent's own state, a missing model included.
