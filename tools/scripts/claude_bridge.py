@@ -312,17 +312,34 @@ class Bridge:
         self.busy = threading.Lock()
         self.log = []
         self.ids = itertools.count(1)  # next() is atomic across the handler threads
+        self.handlers = []
         self.sock = socket.create_server(('127.0.0.1', port))
         self.port = self.sock.getsockname()[1]
 
     def start(self):
-        threading.Thread(target=self.serve, daemon=True).start()
+        self.server = threading.Thread(target=self.serve, daemon=True)
+        self.server.start()
         return self
 
     def serve(self):
         while True:
-            conn, _ = self.sock.accept()
-            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return  # stop() closed the socket
+            t = threading.Thread(target=self.handle, args=(conn,), daemon=True)
+            self.handlers = [h for h in self.handlers if h.is_alive()] + [t]
+            t.start()
+
+    def stop(self, timeout=30):
+        """Stops listening and waits, at most `timeout` seconds in all, for the requests in flight,
+        each up to its CLI's exit; True if all ended. Then `log` is final."""
+        self.sock.close()
+        end = time.monotonic() + timeout
+        self.server.join(max(0, end - time.monotonic()))
+        for h in self.handlers:
+            h.join(max(0, end - time.monotonic()))
+        return not self.server.is_alive() and not any(h.is_alive() for h in self.handlers)
 
     def note(self, n, outcome):
         self.log.append(outcome)

@@ -32,6 +32,7 @@ Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, openssl, and the x86_64-un
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -137,13 +138,26 @@ def judge(log, out, bridge, impostor, ws, secrets, cases, want):
     return bad
 
 
+def remove(tmp):
+    """Removes the temporary directory; on Windows a CLI's process may hold its workspace for a
+    moment after the process tree was ended."""
+    for _ in range(20):
+        try:
+            return shutil.rmtree(tmp)
+        except PermissionError:
+            time.sleep(0.5)
+    shutil.rmtree(tmp)
+
+
 def main():
     live = sys.argv[1:] == ['--live']
     if sys.argv[1:] not in ([], ['--live']):
         sys.exit(__doc__)
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
-    with tempfile.TemporaryDirectory(prefix='tos-bridge-') as tmp:
+    tmp = tempfile.mkdtemp(prefix='tos-bridge-')
+    bridges = []
+    try:
         out = []
         d = claude_bridge.init(os.path.join(tmp, 'bridge'))
         other = claude_bridge.init(os.path.join(tmp, 'impostor'))
@@ -152,6 +166,7 @@ def main():
             os.environ['ANTHROPIC_API_KEY'] = 'sk-test-must-not-reach-the-cli'  # the stand-in refuses it
         bridge = claude_bridge.Bridge(d, port=0, cli=fake, deadline=300 if live else 5, out=out.append).start()
         impostor = claude_bridge.Bridge(other, port=0, cli=fake, out=out.append).start()
+        bridges = [bridge, impostor]
         https.build_app(os.path.join('tools', 'fixtures', 'ad14', 'model.rs'), 'Model.ELF')
         install(base, d)
         cases, want = CASES, WANT
@@ -164,14 +179,24 @@ def main():
                          boot_profile=b'modern', ready=('modern', 1))
         with open(os.path.join(OUT, 'serial.log'), 'w', newline='\n') as f:
             f.write(log)
+        # The guest's boot may end before the bridge's handler has seen the CLI exit (#313).
+        stopped = all([b.stop() for b in bridges])
         for l in log.splitlines():
             if 'model ' in l or l.startswith(('net: ', 'nvme: ', 'modern counts')):
                 print(' ', l)
         print('  bridge:', bridge.log, 'impostor:', impostor.log)
         secrets = [guest_files(d)[0], guest_files(other)[0], *standin.sessions(bridge.ws)]
         bad = judge(log, '\n'.join(out), None if live else bridge, impostor, bridge.ws, secrets, cases, want)
+        if not stopped:
+            bad.append('a request was still in flight 30 s after the boot ended')
+        if live and bridge.log != ['served']:
+            bad.append(f'live: bridge log {bridge.log}')
         if live and not any('model live ok end_turn' in l and 'pong' in l.lower() for l in log.splitlines()):
             bad.append('live: the reply does not contain pong')
+    finally:
+        for b in bridges:
+            b.stop()
+        remove(tmp)
     for b in bad:
         print('FAIL', ascii(b))
     print('test_ad14_bridge:', 'FAIL' if bad else 'ok')

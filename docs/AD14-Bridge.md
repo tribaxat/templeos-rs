@@ -4,7 +4,7 @@ This document describes the bridge of [issue #292](https://github.com/AMisljenov
 
 ## Status
 
-Implemented: the host bridge `tools/scripts/claude_bridge.py` with its `--selftest`, the guest provider `klib::model::bridge` with host tests, the bridge mode of the fixture `tools/fixtures/ad14/model.rs`, and the QEMU test `tools/scripts/test_ad14_bridge.py`, which runs the guest against the bridge with the stand-in `tools/scripts/claude_standin.py` in place of the CLI, so no subscription is used. The run against the real subscription is a manual check by the user (the command is in [Commands.md](Commands.md)); it has not been run by an agent.
+Implemented: the host bridge `tools/scripts/claude_bridge.py` with its `--selftest`, the guest provider `klib::model::bridge` with host tests, the bridge mode of the fixture `tools/fixtures/ad14/model.rs`, and the QEMU test `tools/scripts/test_ad14_bridge.py`, which runs the guest against the bridge with the stand-in `tools/scripts/claude_standin.py` in place of the CLI, so no subscription is used. The run against the real subscription is a manual check by the user (the command is in [Commands.md](Commands.md)); with the user's leave an agent ran it on 2026-12-11 (#313): `ok end_turn "pong"`, bridge log `served`. Before judging, the test stops both bridges with `Bridge.stop`, which waits up to 30 s for the request in flight, including the CLI's exit, and then removes its temporary directory, retrying for 10 s while Windows still holds the workspace.
 
 ## Parts
 
