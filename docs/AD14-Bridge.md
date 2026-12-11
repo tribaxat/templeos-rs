@@ -27,7 +27,7 @@ Python's standard library is the only dependency of the bridge (decision 2 of `C
 |---|---|
 | `token` | 64 hex digits (256 bits from `secrets`), the guest's credential |
 | `server.key`, `server.pem` | The bridge's P-256 key and its certificate for `claude-bridge.internal`, signed by the root |
-| `workspace/` | The CLI's working directory, and the only directory its tools may use |
+| `workspace/` | The CLI's working directory; the CLI is offered no tools |
 | `guest/Bridge.KEY` | The token again, for the guest |
 | `guest/Bridge.CA` | The root certificate's DER in hex digits, for the guest |
 
@@ -53,9 +53,11 @@ Why both: the bridge must listen on the host's loopback (below), where every loc
 The bridge accepts what `anthropic::request` sends and nothing more:
 
 - `POST /v1/messages HTTP/1.1`, a head of at most 16 KiB, no repeated or malformed header, `content-type: application/json`, a `content-length` of at most 1 MiB and no `transfer-encoding`. The whole request must arrive within 10 seconds of the connection.
-- A JSON object with `"stream": true`, a model name of 1 to 64 letters, digits and `._:[]-` that starts with a letter or digit, a positive integer `max_tokens`, an optional system prompt of at most 8 KiB (it travels on the command line, which Windows caps at 32,767 characters after quoting), and exactly one message, from the user, of non-empty text. No NUL anywhere.
+- A JSON object with `"stream": true`, a model name of 1 to 64 letters, digits and `._:[]-` that starts with a letter or digit, a positive integer `max_tokens`, an optional system prompt of at most 8 KiB (it travels on the command line, which Windows caps at 32,767 characters after quoting), and a conversation of 1 to 64 messages of non-empty text that alternate from the user to the assistant and end with the user's. No NUL anywhere.
 
-Refusals use the documented error object, which the guest decodes as `Refused`: 401 `authentication_error`, 404 `not_found_error` for another method or path, 400 `invalid_request_error`, 413 `request_too_large`, 429 `rate_limit_error` while another request runs, since the bridge runs one at a time, and 500 `api_error` when the CLI cannot be started. A conversation of several messages is refused: `claude -p` takes one prompt, and the bridge does not keep sessions (below). `max_tokens` is checked but not applied; the CLI has no such limit.
+Refusals use the documented error object, which the guest decodes as `Refused`: 401 `authentication_error`, 404 `not_found_error` for another method or path, 400 `invalid_request_error`, 413 `request_too_large`, 429 `rate_limit_error` while another request runs, since the bridge runs one at a time, and 500 `api_error` when the CLI cannot be started. `max_tokens` is checked but not applied; the CLI has no such limit.
+
+`claude -p` takes one prompt, and the bridge keeps no session (below), so a conversation travels as one prompt. A single message is the prompt unchanged. A longer conversation becomes a short instruction to write only the assistant's next reply, followed by each message in order, fenced as `<turn-N role="user|assistant">` ... `</turn-N>`. N is 16 random hex digits chosen per request, so text inside a message cannot close its fence or pose as another turn. This is how the guest agent (AD15), which sends its whole conversation with every exchange, uses the bridge.
 
 ## The CLI run
 
@@ -66,15 +68,14 @@ For an accepted request the bridge answers `200` with `content-type: text/event-
 | `-p` | Print mode: one prompt, no interactive session; it skips the workspace trust dialog |
 | `--output-format=stream-json --verbose --include-partial-messages` | One JSON object per line, with the model's stream events as they arrive |
 | `--model=<model>` | The request's model |
-| `--tools=Read,Write,Edit,Glob,Grep` | The only built-in tools offered to the model |
-| `--allowedTools=Read,Write,Edit,Glob,Grep` | The same tools run without asking |
-| `--permission-mode=dontAsk`, `--permission-prompts=none` | Anything not allowed above is denied; nobody is asked |
-| `--restricted` | Removes the code-running tools and WebFetch, ignores the user, project and local settings files, confines the file tools to the working directory and refuses `bypassPermissions` |
+| `--tools=` | No built-in tool is offered to the model (the CLI's `init` line lists `tools: []`): the model only answers, and the guest runs its own tools |
+| `--permission-mode=dontAsk`, `--permission-prompts=none` | Anything not allowed is denied; nobody is asked |
+| `--restricted` | Removes the code-running tools and WebFetch, ignores the user, project and local settings files, confines file tools to the working directory and refuses `bypassPermissions` |
 | `--safe-mode` | Disables `CLAUDE.md` and memory files, skills, plugins, hooks, MCP servers, custom commands and agents; authentication works normally |
 | `--strict-mcp-config` | No MCP server, since none is given |
 | `--disable-slash-commands` | No skills or commands from the prompt |
 | `--no-session-persistence` | No transcript is saved; no session can be resumed |
-| `--append-system-prompt=<system>` | The request's system prompt, after Claude Code's own, which explains the tools |
+| `--append-system-prompt=<system>` | The request's system prompt, after Claude Code's own |
 
 Every value is passed as `--flag=value`, so a model name or system prompt cannot become another flag, and the prompt itself travels on standard input. The bridge refuses a CLI path ending in `.cmd` or `.bat`, because `cmd.exe` would parse the arguments again. The CLI gets the bridge's environment without every variable that starts with `ANTHROPIC_` (API keys, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, the Foundry settings), `CLAUDE_CODE_USE_` (the Bedrock, Vertex and Foundry switches) or `AWS_BEARER_TOKEN_BEDROCK`. With any of them the CLI would silently bill an API account or another provider instead of the subscription. `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token from `claude setup-token`, stays; otherwise the CLI finds the user's sign-in in its configuration directory as usual. The bridge never reads, copies or passes the credentials itself.
 
@@ -87,10 +88,9 @@ The CLI's output is translated, not forwarded: of its lines, only the top-level 
 Through the bridge, the guest reaches exactly what the CLI run above can do, and through its prompts it decides what the model asks for:
 
 - The model, under the user's subscription and its usage limits, with any model name the CLI accepts.
-- Reading, creating, changing and searching files in `DIR/workspace` with Read, Write, Edit, Glob and Grep. That directory holds only what earlier requests left there; the bridge's own files lie beside it in `DIR`, not in it.
-- Nothing else that this bridge offers: no command execution, no web fetch or search, no MCP server, no other directory, no settings, hooks, plugins or memory files, no earlier session. The bridge's request format carries no tool definitions or files, only text.
+- Nothing else: no tool at all (no file access, command execution, web fetch or search), no MCP server, no settings, hooks, plugins or memory files, no earlier session. The bridge's request format carries no tool definitions or files, only text. The user chose this on 2026-12-11, replacing the file tools in `DIR/workspace` that the bridge first offered: the agent runs its tools in the guest (AD15), and host tools would let the model act on the host instead.
 
-These limits are Claude Code's own: the bridge chooses the flags, and Claude Code enforces them. The confinement of the file tools to the working directory is `--restricted`'s; what Claude Code does with symbolic links or junctions placed inside the workspace from outside is not checked here, so nothing but the bridge should write into `DIR/workspace`. Claude Code's administrator-managed settings and the hooks of managed plugins still apply, as both `--restricted` and `--safe-mode` state. The CLI keeps its own state in the user's Claude Code configuration directory (sign-in, settings, caches); it saves no transcript of bridge requests.
+These limits are Claude Code's own: the bridge chooses the flags, and Claude Code enforces them. `DIR/workspace` remains the CLI's working directory, and the bridge still cleans it before each run. Claude Code's administrator-managed settings and the hooks of managed plugins still apply, as both `--restricted` and `--safe-mode` state. The CLI keeps its own state in the user's Claude Code configuration directory (sign-in, settings, caches); it saves no transcript of bridge requests.
 
 ## Cancellation and deadlines
 
@@ -111,7 +111,7 @@ py -I tools/scripts/claude_bridge.py init
 py -I tools/scripts/claude_bridge.py serve
 ```
 
-Then copy `guest/Bridge.KEY` and `guest/Bridge.CA` to `C:/Modern/Files/` on drive C. The agent runtime of AD15 (#59) will be the guest client; until then the fixture is the only one. The user's manual check against the real subscription is `test_ad14_bridge.py --live` (see [Commands.md](Commands.md)): it makes a bridge directory in a temporary directory, runs the real `claude` from `PATH`, boots the guest and wants one reply that ends with `end_turn` and contains "pong".
+Then copy `guest/Bridge.KEY` and `guest/Bridge.CA` to `C:/Modern/Files/` on drive C. The guest clients are the fixture and the AD15 agent, which uses the bridge when the model line of its `Agent.CFG` names the host `claude-bridge.internal` ([AD15-Agent.md](AD15-Agent.md)); `test_ad15_ui.py --bridge` runs the agent panel through it. The user's manual check against the real subscription is `test_ad14_bridge.py --live` (see [Commands.md](Commands.md)): it makes a bridge directory in a temporary directory, runs the real `claude` from `PATH`, boots the guest and wants one reply that ends with `end_turn` and contains "pong".
 
 ## Tests
 
@@ -138,7 +138,7 @@ The oracle also wants the redacted request line; neither token nor any of the st
 - On Windows the CLI's tree is found through the CLI's own process, so a process the CLI started is not reached once the CLI itself has exited; POSIX systems kill the whole process group in every case. The stand-in's grandchild shows the tree dies when the CLI is cancelled while running.
 - The bridge reads the CLI's output in lines of at most 1 MiB (a longer line arrives in parts that are not JSON and is dropped) into a queue without a bound; the CLI's output rate and the deadline bound it.
 
-- One message per request and no sessions: the guest sends the whole conversation each time, and the bridge refuses more than one message. A conversation needs the agent runtime (AD15) to fold it into one prompt or a session design that keeps the CLI's state, which this version does not have.
+- No sessions: the guest sends the whole conversation each time, and the bridge folds it into one fenced prompt, so each exchange costs the whole conversation again and the model sees past turns as quoted text, not as its own messages.
 - One request at a time, as `klib::net` holds one TCP connection for the machine anyway.
 - `max_tokens` is not enforced, the usage numbers of `message_start` and `message_delta` are zero, and the stop reason is the CLI's (`end_turn` when it gives none).
 - The token is stored in plain text on the host and in the guest; see "The bridge directory".

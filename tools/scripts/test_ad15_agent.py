@@ -187,8 +187,9 @@ def script(req):
     return replies[step], note
 
 
-def install(base, cfg, key=model_server.KEY):
-    """The installed disk with the credential `key` and Agent.CFG; exits on a failed step."""
+def install(base, cfg, key=model_server.KEY, files=()):
+    """The installed disk with the credential `key`, Agent.CFG and the top-level (name, one line
+    of text) `files`; exits on a failed step."""
     full = os.path.join(ROOT, DISK)
     if os.path.exists(full):
         os.remove(full)
@@ -197,8 +198,10 @@ def install(base, cfg, key=model_server.KEY):
     prep = (f'"key=%d\\n",FileWrite("C:/Modern/Files/Model.KEY","{key.strip()}\\n",{len(key)})>0;\n'
             f'"cfg=%d\\n",FileWrite("C:/Modern/Files/Agent.CFG","{cfg.replace(chr(10), chr(92) + "n")}",'
             f'{len(cfg)})>0;\n')
+    prep += ''.join(f'"{n}=%d\\n",FileWrite("C:/Modern/Files/{n}","{t}\\n",{len(t) + 1})>0;\n' for n, t in files)
     test = os.path.join(OUT, 'Test.HC')
-    for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (prep, ('key=1', 'cfg=1'))):
+    want_prep = ('key=1', 'cfg=1', *(f'{n}=1' for n, _ in files))
+    for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (prep, want_prep)):
         with open(test, 'w', newline='\n') as f:
             f.write(text)
         log = ad14m.boot({'KERNEL_NVME': 'qemu'}, base + DRIVE, timeout=180, test=test)
