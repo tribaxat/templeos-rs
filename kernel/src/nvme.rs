@@ -359,7 +359,8 @@ pub fn forget(bd: *mut CBlkDev) {
 /// Development fault injection (`KERNEL_NVME_FAULT`, read at build time, debug builds
 /// only): the first I/O command after the drives are mounted gets one fault, so a boot
 /// can show each failure path. `timeout` and `frozen` never ring the doorbell, `frozen`
-/// also freezes the clock the wait reads; `cid` alters the completion's command
+/// also freezes the clock the wait reads; `slow` rings it only in the second wait, so the
+/// command completes late (I99); `cid` alters the completion's command
 /// identifier; `status` names a namespace that does not exist, so the device answers
 /// with an error status; `offline` takes the controller offline before the command.
 const FAULT: Option<&str> = if cfg!(debug_assertions) {
@@ -367,7 +368,7 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-const FAULTS: [&str; 5] = ["timeout", "frozen", "cid", "status", "offline"];
+const FAULTS: [&str; 6] = ["timeout", "frozen", "slow", "cid", "status", "offline"];
 
 pub const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -432,14 +433,17 @@ fn w64(regs: *mut u8, off: usize, v: u64) {
 /// counter, so this never shortens a deadline.
 const FROZEN: u32 = 1_000_000;
 
+/// The error of a wait that reached its deadline.
+const TIMED_OUT: &str = "command timed out";
+
 /// Polls `ready` until it is true, for up to `us` of HPET time. A frozen clock fails the
 /// wait instead of making it last forever.
-fn wait(us: u32, mut ready: impl FnMut() -> bool) -> bool {
+fn wait(us: u32, mut ready: impl FnMut() -> bool) -> Result<(), &'static str> {
     let end = timer::hpet_after(i64::from(us));
     let (mut last, mut same) = (timer::hpet(), 0);
     loop {
         if ready() {
-            return true;
+            return Ok(());
         }
         let now = if FREEZE.load(Ordering::Relaxed) {
             last
@@ -447,13 +451,13 @@ fn wait(us: u32, mut ready: impl FnMut() -> bool) -> bool {
             timer::hpet()
         };
         if now >= end {
-            return false;
+            return Err(TIMED_OUT);
         }
         if now != last {
             (last, same) = (now, 0);
         } else if same == FROZEN {
             log!("nvme: the HPET is frozen");
-            return false;
+            return Err("the HPET is frozen");
         } else {
             same += 1;
         }
@@ -468,7 +472,8 @@ fn wait_rdy(regs: *mut u8, rdy: bool, ms: u32) -> Result<(), &'static str> {
     let ok = wait(ms.saturating_mul(1000), || {
         seen = n::ready(r32(regs, n::REG_CSTS));
         seen != Ok(!rdy)
-    });
+    })
+    .is_ok();
     match seen {
         Ok(r) if ok && r == rdy => Ok(()),
         Err(n::Error::Fault) => Err("CSTS.CFS"),
@@ -642,13 +647,14 @@ impl Nvme {
         }
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
         let db = |cq: bool| self.cap.doorbell(qid, cq, usize::MAX).unwrap_or(0x1000);
-        if !matches!(fault, Some("timeout" | "frozen")) {
+        if !matches!(fault, Some("timeout" | "frozen" | "slow")) {
             w32(self.regs, db(false), u32::from(s.tail));
         }
         FREEZE.store(fault == Some("frozen"), Ordering::Relaxed);
         let mut got: Result<Option<(Cqe, u16)>, &'static str> = Ok(None);
         let slot = usize::from(q.cq_slot()) * 4;
-        wait(n::COMMAND_MS * 1000, || {
+        let ms = n::wait_ms(&sqe, admin);
+        let mut poll = || {
             // SAFETY: the completion slot lies in the owned CQ page; dword 3 first, for
             // the phase tag, then the rest after an acquire fence.
             let b = unsafe {
@@ -679,9 +685,31 @@ impl Nvme {
                 Err(_) => Err("completion refused"),
             };
             got != Ok(None)
-        });
+        };
+        // A wait that reaches its deadline gets one more (I99). The command stays the same
+        // submission, so a late completion is still its own, matched by `Queue::complete`;
+        // the doorbell is written again with the same tail, which adds no command.
+        let mut waited = wait(ms * 1000, &mut poll);
+        for _ in 1..n::WAITS {
+            if waited != Err(TIMED_OUT) {
+                break;
+            }
+            log!(
+                "nvme: {} opcode {:#x} cid {}: no completion in {ms} ms; waiting once more",
+                if admin { "admin" } else { "I/O" },
+                sqe.0[0] as u8,
+                s.cid
+            );
+            if fault != Some("timeout") {
+                w32(self.regs, db(false), u32::from(s.tail));
+            }
+            waited = wait(ms * 1000, &mut poll);
+        }
         FREEZE.store(false, Ordering::Relaxed);
-        let (c, head) = got?.ok_or("command timed out")?;
+        let (c, head) = match got? {
+            Some(done) => done,
+            None => return Err(waited.err().unwrap_or(TIMED_OUT)),
+        };
         w32(self.regs, db(true), u32::from(head));
         if c.cid != s.cid {
             return Err("completion for another command");
