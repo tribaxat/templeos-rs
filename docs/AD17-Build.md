@@ -28,7 +28,7 @@ The runtime's output is relayed between that line and the last one as it arrives
 main.rs:9:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope
 ```
 
-which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Editor.md](AD12-Editor.md), resolved against the project when the output is saved there, as `build Fixed 1 > build.txt` does) and which the agent's `diagnostics` tool reads as a record ([AD15-Agent.md](AD15-Agent.md)). The runtime's notes (`wasirt: rustc: exit 1 after 21 s`) are relayed too. At most 12 KiB of this output is relayed; the lines past it are counted in `build <n> more lines of the compiler not shown`. The last line is one of:
+which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Editor.md](AD12-Editor.md), resolved against the project when the output is saved there, as `build Fixed 1 > build.txt` does) and which the agent's `diagnostics` tool reads as a record ([AD15-Agent.md](AD15-Agent.md)). The runtime's notes (`wasirt: rustc: exit 1 after 21 s`) are relayed too. At most 12 KiB of this output is relayed; what is past it, and any line the reader did not take, is counted in `build <n> more bytes of the compiler's output not shown`. The last line is one of:
 
 | Line | Exit |
 |---|---|
@@ -36,7 +36,7 @@ which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Edit
 | `failed: <module>: exit <n> after <s> s (runtime status <n>)`, from the runtime's last note | 1 |
 | `failed timeout: the build passed 120 seconds` | 1 |
 | `failed clock: the clock could not be read` | 1 |
-| `failed check: App.ELF fails AD8's image checks`, `failed: no App.ELF after the link`, `failed: App.ELF could not be written`, `failed: App.TXT could not be written`, `failed: the runtime `wasi` could not be launched (<error>)` | 1 |
+| `failed check: the linked Link.TMP fails AD8's image checks`, `failed: the linker left no Link.TMP`, `failed: App.ELF could not be written`, `failed: App.TXT could not be written`, `failed: the runtime `wasi` could not be launched (<error>)` | 1 |
 | `cancelled: nothing was built` | 3 |
 
 A line `cancel` on standard input, or 120 seconds from the runtime's launch (AD15's bound for a build), ends the runtime with `process_cancel`. This bound is what stops a module that never ends: Wasmi runs without fuel. A clock that cannot be read, at the launch or later, ends the runtime the same way at once, reported as a clock failure; an ended runtime's output is then relayed until its streams close. Any failure, timeout or cancel removes `App.ELF` again.
@@ -70,18 +70,20 @@ The kernel's counts at the end must still equal those at the start.
 
 | Step | What the user does | Oracle |
 |---|---|---|
-| No network | — | `tcp_connect` and `dns_resolve` fail (`ad17.nonet`); no network device in the log |
+| No network | — | `tcp_connect` and `dns_resolve` fail (`ad17.nonet`); no network device in the log. The proof is QEMU's `-nic none`, which the test sets and refuses to combine with another network option in `TOS_QEMU_ARGS_BASE`: the kernel is built without `KERNEL_NET`, so the two calls would fail with a network device too |
 | Edit | The launcher starts the terminal; `cd app`; `Edit main.rs:9` opens the editor at line 9; the user types `missing();` there, saves and leaves | The editor's `open`, `saved` and `bye` |
 | Error | `build Fixed 1` | The location line, `main.rs:9:5: error[E0425]: cannot find function `missing` in this scope...` and `build failed: rustc: exit 1` in the terminal |
 | Fix | `Edit main.rs:9:5` opens the diagnostic's location; the user deletes the line and saves | The editor's `open ... line 9 col 5` and `saved` |
 | Build, install | `build Fixed 1`; the supervisor installs the project once `App.TXT` appears, as after a confirmation | `build built: app/App.ELF ...` in the terminal; the install returns 0 |
 | Launch | The launcher starts `Fixed` | `built in the guest`, exit 7 |
-| Cancel | `build Fixed 1`, Ctrl+C four seconds later, while rustc runs: the shell ends `build` with `process_cancel`, which runs none of its code, and the kernel ends the runtime with it | Both processes cancelled, rustc never reports an end, no `App.ELF` or `App.TXT` in the project (`ad17.cancel`) |
+| Cancel | `build Fixed 1`, Ctrl+C four seconds later, while rustc runs: the shell ends `build` with `process_cancel`, which runs none of its code, and the kernel ends the runtime with it | The runtime and then `build` cancelled, rustc never reports an end, no `App.ELF` or `App.TXT` in the project (`ad17.cancel`) |
+| Floating point | The supervisor writes `tools/fixtures/ad17/float.rs` as the project's `main.rs`, runs `build Float 1`, installs `Float` and launches it: `%` on `f64` and `f32`, `u128 as f64`, `f64 as i128`, `floor`, `ceil`, `trunc`, `mul_add`, and floats passed to and returned from functions | `Float` writes `float ok` and exits 0 (`ad17.float`); a wrong result sets its bit in the status |
+| Cancel during the link | The supervisor installs `tools/fixtures/ad17/spew.rs` as `wasi`, which writes a stand-in image to its last argument, the linker's output `Link.TMP`, and never ends; it runs `build Fixed 1` and ends it with `process_cancel` once `Link.TMP` exists | `build` cancelled (status -200), no `App.ELF` or `App.TXT`, only the stale `Link.TMP` (`ad17.link`), which the next build removes (`ad17.grant`) |
 | Memory grant | The supervisor installs `wasi` with a 64 MiB grant and runs `build Fixed 1` | The runtime's mapping of `rustc.wasm` is refused, `build failed: /sdk/rustc.wasm: E_LIMIT (runtime status 125)`, no `App.ELF` or `Link.TMP` (`ad17.grant`) |
-| Timeout, relay | The supervisor installs `tools/fixtures/ad17/spew.rs` as `wasi`: 400 lines, then one line that never ends, written without end | Exit 1 after 120 to 129 seconds with `build failed timeout: the build passed 120 seconds` last, the first lines relayed, the 400th not, the count of lines not shown, at most 12 KiB plus 512 bytes of output (`ad17.timeout`) |
+| Timeout, relay | The supervisor installs `spew.rs` as `wasi` again: after `Link.TMP`, 400 lines, then one line that never ends, written without end | Exit 1 after 120 to 129 seconds with `build failed timeout: the build passed 120 seconds` last, the first lines relayed, the 400th not, the count of bytes not shown, at most 12 KiB plus 512 bytes of output, no `App.ELF` or `Link.TMP` (`ad17.timeout`) |
 | Reboot, launch | The second boot on the same drive C: the launcher starts `Fixed` | `built in the guest`, exit 7 |
 
-The kernel's counts at the end of the first boot, when every process has ended, equal those at its start. The terminal's screen dumps after the failed and the successful build are kept in `docs/screenshots/` (`ad17-build`). The link takes about a second, too short to aim a key at, so the cancel lands in rustc; a cancel during the link leaves at most `Link.TMP`, by the rename above, and the next build removes it. A clock that cannot be read cannot be caused in QEMU; that path is not run.
+The kernel's counts at the end of the first boot, when every process has ended, equal those at its start. The terminal's screen dumps after the failed and the successful build are kept in `docs/screenshots/` (`ad17-build`). The link takes about a second, too short to aim a key at, so the user's cancel lands in rustc; the stand-in runtime of `ad17.link` holds the link open instead. A failed rename of `Link.TMP` cannot be caused in QEMU; that path is not run. A clock that cannot be read cannot be caused in QEMU; that path is not run.
 
 ## Limits
 

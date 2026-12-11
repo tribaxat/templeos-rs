@@ -19,8 +19,8 @@ With --gates it prints the commands to run before the pull request. Every boot o
 Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
 host tests are left out when holyc, klib and hcbindgen are untouched. Nothing boots for a change to ungated
 files, to a crate's tests/ directory, to a script the kernel gates do not import, or to a test script alone; a
-changed test script is listed to be run itself, and a change to AD17's guest build (AD17 below) lists
-test_ad17_wasi.py and test_ad17_local.py.
+changed test script is listed to be run itself, and a change to what a QEMU test builds or boots (RUNS
+below) lists that test: AD17's guest build lists test_ad17_wasi.py and test_ad17_local.py.
 """
 import json
 import os
@@ -44,6 +44,13 @@ BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
 # What AD17's guest build runs (docs/AD17-Build.md): a change to any of it runs both of its QEMU tests.
 AD17 = ('wasirt/', 'tools/apps/build.rs', 'tools/apps/wasi.rs', 'tools/sdk/', 'tools/fixtures/ad17/')
 AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.py']
+# Paths and the QEMU tests that build or boot them, beyond a script's own test: test_ad17_local.py
+# imports test_ad17_wasi.py and boots the terminal, its shell and the editor; test_ad15_ui.py's local
+# phase runs `build`.
+RUNS = {AD17: AD17_TESTS,
+        ('tools/scripts/test_ad17_wasi.py', 'tools/apps/term.rs', 'tools/apps/shell.rs', 'tools/apps/edit.rs'):
+            ['tools/scripts/test_ad17_local.py'],
+        ('tools/apps/build.rs',): ['tools/scripts/test_ad15_ui.py']}
 
 
 def gates(paths):
@@ -56,8 +63,7 @@ def gates(paths):
         test = p if stem.startswith('test_') and p.endswith('.py') else f'tools/scripts/test_{stem.removeprefix("test_")}.py'
         if p.startswith('tools/scripts/') and (test == p or os.path.exists(os.path.join(ROOT, test))):
             tests.append(test)
-        if p.startswith(AD17):
-            tests += AD17_TESTS
+        tests += [t for prefixes, ts in RUNS.items() if p.startswith(prefixes) for t in ts]
     # A crate's tests/ directory is host-only, except the programs test_kernel_diff.py boots; a path this
     # table does not know is taken to boot.
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
@@ -151,7 +157,9 @@ def test():
     assert gates(['tools/scripts/test_terminal_stall.HC']) == ['py -I tools/scripts/test_terminal_stall.py']
     assert gates(['tools/scripts/run_kernel.py'])[-4:] == kernel + ['py -I tools/scripts/test_run_kernel.py']
     ad17 = [f'py -I {t}' for t in AD17_TESTS]
-    assert gates(['tools/apps/build.rs']) == ['cargo fmt'] + ad17
+    assert gates(['tools/apps/build.rs']) == ['cargo fmt'] + ad17 + ['py -I tools/scripts/test_ad15_ui.py']
+    assert gates(['tools/apps/term.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad17_local.py']
+    assert gates(['tools/scripts/test_ad17_wasi.py']) == ad17
     assert gates(['wasirt/src/lib.rs'])[-5:] == kernel + ad17
     print('ok')
     return 0

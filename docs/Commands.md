@@ -78,12 +78,15 @@ cargo test -p wasirt --release --test host -- --ignored --nocapture
 py -I tools/scripts/test_ad17_wasi.py
 # T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
-# while rustc runs, then the supervisor runs a build past its memory grant and one stopped at 120 s (about 10 minutes).
+# while rustc runs, then the supervisor builds and runs a floating-point program, cancels a build during its link,
+# runs a build past its memory grant and one stopped at 120 s (about 11 minutes).
 py -I tools/scripts/test_ad17_local.py
 # T9 evidence (docs/AD17-SDK.md, "Host and guest builds"): runs test_ad17_wasi.py, reads the installed hello, pwd
 # (files.rs) and Fixed images back from its drive C, rebuilds the three on the host with the SDK image's own
 # rustc.wasm, wild.wasm and sysroot under Wasmtime in WSL (templeos-build, T1's /work) with the guest's arguments
-# and paths, and compares each pair byte for byte (about 6 minutes; --reuse skips the boot, about 40 s).
+# and paths, and compares each pair byte for byte (about 6 minutes; --reuse skips the boot, about 40 s, and
+# needs a disk built from this checkout's sources). Needs Wasmtime already installed in templeos-build by
+# tools/prototypes/ad17/setup.sh; without it, or without target/sdk/sdk.img, it exits 2 (not run).
 py -I tools/scripts/test_ad17_bytes.py [--reuse]
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe

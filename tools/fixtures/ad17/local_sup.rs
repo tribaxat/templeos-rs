@@ -9,8 +9,9 @@
 //! while the user works in the terminal and the editor. Once `app/App.TXT` appears it installs
 //! the project, as the supervisor does after a confirmation (AD16), and logs `sup installed
 //! Fixed <result>`. An application the launcher starts has its output and status logged. When
-//! the terminal has ended: the rows after the user's cancel, a build past its memory grant, and
-//! a runtime that floods output and never ends. Phase `second`, after the
+//! the terminal has ended: the rows after the user's cancel, a build hard-cancelled while its
+//! linker writes, a build past its memory grant, and a runtime that floods output and never
+//! ends. Phase `second`, after the
 //! reboot, serves the launcher until `Fixed` has run once.
 //! Each row is reported as `test ad17.<row> pass|fail`.
 #![no_std]
@@ -29,6 +30,8 @@ use tos::*;
 
 const RUNTIME: u64 = 1;
 const SPEW: u64 = 6;
+/// The status of a cancelled process (`klib::sys::CANCELLED`).
+const CANCELLED: i64 = -200;
 /// The grant `build` passes in `ad17.grant`, in MiB: the runtime loads, rustc.wasm does not fit.
 const GRANT: &[u8] = b"64";
 
@@ -91,13 +94,18 @@ fn collect(h: &[u64; 4]) -> (Vec<u8>, i64) {
     (out, status)
 }
 
-/// `build Fixed 1` confined to `app`, as the agent runs it: its output (the first and last
-/// lines logged) and status, and the seconds it took.
-fn build() -> (Vec<u8>, i64, u64) {
+/// Launches `build <name> 1` confined to `app`, as the agent runs it.
+fn launch_build(h: &mut [u64; 4], name: &[u8]) -> bool {
+    let req = [&3u32.to_le_bytes()[..], b"build\0", name, b"\01\0/app\0"].concat();
+    launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, h) == 0
+}
+
+/// `build <name> 1` to its end: its output (the first and last lines logged) and status, and
+/// the seconds it took.
+fn build(name: &[u8]) -> (Vec<u8>, i64, u64) {
     let t = clock_time().unwrap_or(0);
-    let req = [&3u32.to_le_bytes()[..], b"build\0Fixed\01\0/app\0"].concat();
     let mut h = [0u64; 4];
-    if launch(&req, LAUNCH_CONFINE | SPAWN_STDERR, &mut h) != 0 {
+    if !launch_build(&mut h, name) {
         debug(b"sup launch build refused");
         return (Vec::new(), -1, 0);
     }
@@ -191,10 +199,47 @@ fn first(a: &[&[u8]]) -> u32 {
     debug(format!("sup after the cancel: Link.TMP {tmp}").as_bytes());
     verdict("ad17.cancel", !exists(b"app/App.ELF") && !exists(b"app/App.TXT"));
 
+    // Floating point across calls and into the LLVM-built sysroot (#459): `float.rs` built in
+    // the guest, installed as `Float` beside `Fixed`, exits 0 when every result is right.
+    let mut h = [0u64; 4];
+    let built = put(b"app/main.rs", include_bytes!("float.rs")) && build(b"Float").1 == 0;
+    let run = built && app_install(b"app", 0) == 0 && app_spawn(b"Float", SPAWN_STDERR, &mut h) == 0;
+    let (out, code) = if run { collect(&h) } else { (Vec::new(), -1) };
+    debug(&[format!("sup Float exit {code}: ").as_bytes(), &out].concat());
+    verdict("ad17.float", code == 0 && out == b"float ok\n");
+
+    // A hard cancel of `build` while its linker writes, which runs none of build's code: the
+    // stand-in runtime writes the linker's output first, then never ends. No App.ELF stays,
+    // only the stale Link.TMP, which the next build removes (`ad17.grant`).
+    let (ss, sc) = img(SPEW as usize);
+    let set = runtime(SPEW, ss, sc, b"16");
+    let mut h = [0u64; 4];
+    let launched = set && launch_build(&mut h, b"Fixed");
+    let t = clock_time().unwrap_or(0);
+    while launched && !exists(b"app/Link.TMP") && clock_time().unwrap_or(u64::MAX) < t + 30 {
+        yield_now();
+    }
+    let linking = exists(b"app/Link.TMP");
+    let status = if launched {
+        cancel(h[0]);
+        collect(&h).1
+    } else {
+        -1
+    };
+    debug(format!("sup link cancel: Link.TMP {linking}, status {status}").as_bytes());
+    verdict(
+        "ad17.link",
+        linking
+            && status == CANCELLED
+            && !exists(b"app/App.ELF")
+            && !exists(b"app/App.TXT")
+            && exists(b"app/Link.TMP"),
+    );
+
     // A runtime whose grant rustc.wasm exceeds fails at its mapping, not for another reason,
     // and the next build removed Link.TMP.
     let set = runtime(RUNTIME, rs, rc, GRANT);
-    let (out, status, _) = build();
+    let (out, status, _) = build(b"Fixed");
     verdict(
         "ad17.grant",
         set && status == 1
@@ -207,7 +252,7 @@ fn first(a: &[&[u8]]) -> u32 {
     // endless line, and the build ends at 120 seconds.
     let (ss, sc) = img(SPEW as usize);
     let set = runtime(SPEW, ss, sc, b"16");
-    let (out, status, secs) = build();
+    let (out, status, secs) = build(b"Fixed");
     verdict(
         "ad17.timeout",
         set && status == 1
@@ -215,10 +260,11 @@ fn first(a: &[&[u8]]) -> u32 {
             && out.starts_with(b"build Build location: Local - ")
             && has(&out, b"\nspew line 000 of the relay bound....\n")
             && !has(&out, b"spew line 399")
-            && has(&out, b" more lines of the compiler not shown\n")
+            && has(&out, b" more bytes of the compiler's output not shown\n")
             && out.ends_with(b"\nbuild failed timeout: the build passed 120 seconds\n")
             && out.len() < (12 << 10) + 512
-            && !exists(b"app/App.ELF"),
+            && !exists(b"app/App.ELF")
+            && !exists(b"app/Link.TMP"),
     );
     ok = runtime(RUNTIME, rs, rc, b"1024") && remove(b"Pkg/App.TXT") == 0;
     debug(if ok { b"sup runtime restored" } else { b"sup runtime not restored" });

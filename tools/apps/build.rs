@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 const DEADLINE: u64 = 120;
 /// Seconds a cancelled runtime gets to end.
 const GRACE: u64 = 3;
-/// Bytes of compiler output relayed; later lines are counted, not shown.
+/// Bytes of compiler output relayed; later output is counted in bytes, not shown.
 const RELAY_MAX: usize = 12 << 10;
 /// The linker's output, renamed to `App.ELF` only after the checks: a build ended during the
 /// link, even by a hard cancel that runs none of this command's code, leaves no partial `App.ELF`.
@@ -87,6 +87,9 @@ struct Relay {
     prefix: Vec<u8>,
     held: [Vec<u8>; 2],
     shown: usize,
+    /// Set once a line does not fit; no later line is shown either.
+    full: bool,
+    /// Bytes not shown: past `RELAY_MAX`, or lost because the reader did not take them.
     omitted: usize,
     /// The runtime's last own note, `wasirt: <module>: <end>`.
     last: Vec<u8>,
@@ -98,12 +101,11 @@ impl Relay {
         if let Some(n) = l.strip_prefix(b"wasirt: ") {
             self.last = n.to_vec();
         }
-        // Once one line does not fit, no later line is shown either.
-        if self.omitted == 0 && self.shown + l.len() < RELAY_MAX {
+        self.full |= self.shown + l.len() >= RELAY_MAX;
+        if !self.full && tos::stdout(&[l, b"\n"].concat()) >= 0 {
             self.shown += l.len() + 1;
-            tos::stdout(&[l, b"\n"].concat());
         } else {
-            self.omitted += 1;
+            self.omitted += l.len() + 1;
         }
     }
 
@@ -215,12 +217,13 @@ fn build(project: &str, head: &str) -> (String, u32) {
         prefix: format!("/{project}/").into_bytes(),
         held: [Vec::new(), Vec::new()],
         shown: 0,
+        full: false,
         omitted: 0,
         last: Vec::new(),
     };
     let end = run(project, &mut relay);
     if relay.omitted > 0 {
-        say(&format!("{} more lines of the compiler not shown", relay.omitted));
+        say(&format!("{} more bytes of the compiler's output not shown", relay.omitted));
     }
     let last = String::from_utf8_lossy(&relay.last);
     match end {
@@ -231,12 +234,12 @@ fn build(project: &str, head: &str) -> (String, u32) {
         Ok(End::Status(s)) if s != 0 => (format!("failed: {last} (runtime status {s})"), 1),
         Ok(End::Status(_)) => {
             let Ok(image) = tos::read_file(format!("{project}/{LINKED}").as_bytes(), tos::FILE_MAX) else {
-                return (String::from("failed: no App.ELF after the link"), 1);
+                return (format!("failed: the linker left no {LINKED}"), 1);
             };
             let text = format!("{head}size={}\ncrc={:08x}\n", image.len(), gpt::crc32(&[&image]));
             // AD8's own checks, which the install repeats: the manifest and `elf::check_app`.
             if app::manifest(text.as_bytes()).and_then(|m| m.check(&image[..])).is_err() {
-                return (String::from("failed check: App.ELF fails AD8's image checks"), 1);
+                return (format!("failed check: the linked {LINKED} fails AD8's image checks"), 1);
             }
             // `App.TXT` only beside a whole `App.ELF`.
             if tos::rename(format!("{project}/{LINKED}").as_bytes(), format!("{project}/App.ELF").as_bytes()) != 0 {

@@ -83,4 +83,3 @@ The same boot then runs T7's `build` rows, listed in [AD17-Build.md](AD17-Build.
 - A failed `file_write` at close keeps the kernel's write handle open, so the process's end drops it and the old file stays; the module sees the error from `fd_close`. After a trap, a project file the module still had open is not written either, and the runtime stops. Files a module leaves open at a normal exit are written.
 - Each open SDK descriptor and each project file open to write holds one of the kernel's 16 open files until it is closed; past them an open fails with `ENOSPC` (the kernel's `E_LIMIT`). Both builds stay well below. A project file's size for `stat` is found by reading it, which costs a read per call of files at most 4 MiB.
 - The SDK manifest's digests are not checked by the runtime; `SdkChk` (T5) checks them.
-- Soft float: images built in the guest must not pass floating-point values to the sysroot ([AD17-SDK.md](AD17-SDK.md)).

@@ -1,6 +1,6 @@
 TempleOS SDK 1
 # rust-base b6eeb93c992027a03e1fd120b6652546396b142c nightly-2026-10-19
-# rust-patched 3ec30372351cd6c20a5d6a2334f6afaf5063fa56
+# rust-patched dbb6b485d83ee96e47939a1e2b08e2707a490583
 # rust-patch 3bbbe857afd86a49eb91ab6b8f9ef020e489d6f381ad56c94dd006f09619d9c5 0001-WIP-Support-compiling-rustc-to-WebAssembly.patch
 # rust-patch 8d34877627e6bd50b7011a6e180e1a8ce69e2f9c540d0a2c7a2e635adcb89552 0002-Build-config-for-the-playground-s-rustc.wasm.patch
 # rust-patch fb39ebb1326f18abd339b06f4ff5e1eb425bcccf560c75081eb3f17a49928c61 0003-Run-the-linker-through-the-host-s-playground.spawn-o.patch
@@ -29,6 +29,7 @@ TempleOS SDK 1
 # rust-patch 23cd821539c3e1eba65c2dbec2a6b97b7032c9cb4bdf541ff91025d260b78169 0002-cg_clif-keep-the-x86-64-backend-in-a-wasm-hosted-com.patch
 # rust-patch eb26d7776087872c14fb849e2fb56b55faeb1d7bc7c8cdf527af7e0a3f12ef1d 0003-cg_clif-emit-statics-in-.note.-sections-as-SHT_NOTE.patch
 # rust-patch 757dafa778bc4329268909fd8a457f41113bd3a4bb5590b8a0bc2882cf85f14c 0004-cg_clif-put-writable-all-zero-statics-in-.bss.patch
+# rust-patch a4255826755a61ad09771a06ad4d00d913f6051da64404f6f4e10889f4391f73 0005-cg_clif-pass-floats-in-integer-registers-on-soft-flo.patch
 # bootstrap.toml 2f143ba0ae11683e0e49754139f9c440831c0438c7c14c7b50b7a1b74a151e17
 # wild fd79578abb968275788428a6c639d967d974128f --no-default-features
 # wild-patch 8589abdaa56d59f092dcaeb6dab2cad85cb6923cac630e88f52c837f759ed88c 0001-wasm-omit-zero-data-segments.patch
@@ -39,7 +40,7 @@ TempleOS SDK 1
 b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1 1068 licenses/rust/LICENSE-MIT
 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a 9723 licenses/wild/LICENSE-APACHE
 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 1023 licenses/wild/LICENSE-MIT
-87bcce32812a26023d3e5a784481ef9bbc5e2e2ae669a000a3e14d9af5e4a23d 147100296 rustc.wasm
+121935946be752dc7a05134780ed80464d21ef824379ac2e158430e60fe33be8 147095863 rustc.wasm
 45e215e4a65608ace4fbbe3f7fddb95d2b08256c25f4d59964bc6bd2d580b77a 443338 sysroot/lib/rustlib/x86_64-unknown-none/lib/liballoc.rlib
 503f7b485907e4f234df25a5fec3109d8463e1dff913b8c1b8fa51f6bc2948b6 8569511 sysroot/lib/rustlib/x86_64-unknown-none/lib/liballoc.rmeta
 57b7a97caf1383d6ec534f9b72c62e94f38495c89a4478ece533dc01a8bdd624 4259194 sysroot/lib/rustlib/x86_64-unknown-none/lib/libcompiler_builtins.rlib
