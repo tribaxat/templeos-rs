@@ -8,7 +8,7 @@ The window service draws the shell over the windows, so no application can draw 
 
 | Part | Behaviour |
 |---|---|
-| Panel | A strip of 28 logical pixels along the bottom of the screen, drawn over every window. Left to right: `Apps` (the launcher), one task button `win <id>` per window in creation order (as many as fit; Alt+Tab reaches the rest), the panel's notice, and `Agent` at the right edge. The task of the window with the keyboard focus has an accent bar under its name. A window cannot be moved below the top of the panel, and pointer motion over the panel reaches no window |
+| Panel | A strip of 28 logical pixels along the bottom of the screen, drawn over every window. Left to right: `Apps` (the launcher), one task button `win <id>` per window in creation order (as many as fit; Alt+Tab reaches the rest), the panel's notice, and `Agent` at the right edge. The task of the window with the keyboard focus has an accent bar under its name, and the task of a minimised window has dim text (GUI6). A window cannot be moved below the top of the panel, and pointer motion over the panel reaches no window |
 | Launcher | A list titled `Applications` above `Apps`, of the installed applications in name order (at most 16; 8 rows show at once and the rest scroll), or `(empty)`. Up and Down select, Enter or a click launches, Esc closes. Each opening starts on the first row |
 | Launching | The launcher queues the chosen name (at most 4 wait; a fifth shows `launches are waiting`) and closes. The session supervisor takes it with `shell_take`, starts it with `app_spawn` and reports a failure with `shell_notice`; the new window takes the focus when it opens |
 | Installed applications | Each directory of `C:/Modern/Apps/` whose manifest and image check as `app_spawn` checks them. The kernel reads the list at start-up and again after each `app_install` and `app_remove`, so an install shows without a restart and a removed application leaves the list. Past 16 applications the panel shows `more apps than the launcher lists`. A launch of an entry removed after it was chosen fails in `app_spawn` with `E_NOENT`, which the supervisor shows |
@@ -17,12 +17,12 @@ The window service draws the shell over the windows, so no application can draw 
 | Keys | Effect |
 |---|---|
 | Super+Space, Alt+Space | Opens the launcher, or closes it when open |
-| Alt+P | Gives the keyboard focus to the panel's `Apps` button; Left, Right, Tab and Shift+Tab move along the panel, Enter or space activates (a task button focuses and raises its window), Esc gives the focus back |
+| Alt+P | Gives the keyboard focus to the panel's `Apps` button; Left, Right, Tab and Shift+Tab move along the panel, Enter or space activates (a task button focuses and raises its window, restoring it when minimised), Esc gives the focus back |
 | Alt+Tab | As in AD11: the bottom window comes on top with the focus. It also leaves the shell |
 | Alt+Shift+Tab | The top window goes to the bottom and the new top window takes the focus, so it undoes Alt+Tab |
 | Esc | Closes the launcher or agent area, or leaves the panel |
 
-A press of the left button on a task button focuses and raises its window; on `Apps` or `Agent` it opens that area or, when it is open, closes it. A press outside an open area closes it and then acts as usual, so a press on a window focuses that window.
+A press of the left button on a task button focuses and raises its window, restoring it when minimised; on `Apps` or `Agent` it opens that area or, when it is open, closes it. A press outside an open area closes it and then acts as usual, so a press on a window focuses that window.
 
 Focus indicators: the focused window has a lighter frame and title bar, bright title text and an accent line under its title bar, where the others have darker ones and dim text, and its task has the accent bar; the focused shell element has the 2-pixel accent outline of `klib::ui`, and inside a window the application's widgets show theirs. The difference is in brightness and shape as well as hue, so a monochrome capture still shows it.
 
@@ -89,7 +89,7 @@ The supervisor's `shell.install`, `shell.clipboard_guard` and `shell.take_fault`
 
 - The terminal, editor, file browser, undo, save feedback and source navigation of AD12 are not part of this issue.
 - The shell is claimed for QEMU only (D16), with the polled PS/2 input of AD11.
-- The launcher shows names, not icons, and has no search; the panel has no clock or tray. Windows still have no minimise or maximise, and task buttons that do not fit are not shown (Alt+Tab reaches them).
+- The launcher shows names, not icons, and has no search; the panel has no clock or tray. A click on a task button does not yet minimise its window (GUI7), and task buttons that do not fit are not shown (Alt+Tab reaches them).
 - The clipboard holds bytes of one kind, text; other content types wait for a later decision. It is lost at a reboot.
 - A launch needs a session supervisor that serves `shell_take`; without one the launcher queues up to 4 names and starts nothing.
 - The agent placeholder states one reason, `not installed`; the installed panel shows the agent's own state, a missing model included.
