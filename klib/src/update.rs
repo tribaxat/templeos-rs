@@ -6,6 +6,7 @@
 //! header; the boot-state partition holds two copies of the record, and the valid copy with
 //! the higher sequence number wins.
 use crate::gpt::crc32;
+use crate::journal::Io;
 use crate::rbuild::{hex, unhex};
 use alloc::format;
 use alloc::vec::Vec;
@@ -332,7 +333,8 @@ pub struct State {
     pub winner: Option<(usize, Record)>,
     /// The copy the next record is written over: never the winner.
     pub next_copy: usize,
-    pub next_seq: u64,
+    /// `None` once a copy holds `u64::MAX`: the record is terminal and is never written again.
+    pub next_seq: Option<u64>,
 }
 
 pub fn state(copies: [&[u8; BLK]; 2]) -> State {
@@ -347,7 +349,7 @@ pub fn state(copies: [&[u8; BLK]; 2]) -> State {
         Some((c, r)) => State {
             winner,
             next_copy: 1 - c,
-            next_seq: r.seq.saturating_add(1),
+            next_seq: r.seq.checked_add(1),
         },
         None => {
             // Above every copy whose CRC holds, so an older torn copy never wins later.
@@ -360,10 +362,288 @@ pub fn state(copies: [&[u8; BLK]; 2]) -> State {
             State {
                 winner,
                 next_copy: 0,
-                next_seq: seq.saturating_add(1),
+                next_seq: seq.checked_add(1),
             }
         }
     }
+}
+
+/// The first block of slot A and of slot B.
+pub const SLOTS: [u64; 2] = [crate::install::SLOT_A, crate::install::SLOT_B];
+
+/// Writes slot `s` at block `start` in the order of docs/AD19-Update.md "Write order": the
+/// header as zeros, flush; the parts in requests of at most 64 KiB, flush; the body read back
+/// and checked against the new header's digests; the header, flush; the whole slot verified
+/// once more. The blocks between the parts are not written: verification reads only the parts.
+pub fn write_slot<E>(
+    start: u64,
+    s: &Slot,
+    mut io: impl FnMut(Io) -> Result<(), E>,
+) -> Result<(), &'static str> {
+    const FAIL: &str = "the device failed";
+    io(Io::Write(start, &[0; BLK])).map_err(|_| FAIL)?;
+    io(Io::Flush).map_err(|_| FAIL)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(128 * BLK).map_err(|_| "no memory")?;
+    buf.resize(128 * BLK, 0);
+    for (p, at) in s
+        .parts
+        .iter()
+        .zip([MANIFEST_AT, SIG_AT, KERNEL_AT, IMAGE_AT])
+    {
+        let end = at + (p.len() as u64).div_ceil(BLK as u64);
+        let mut i = at;
+        while i < end {
+            let n = (end - i).min(128) as usize;
+            for (j, b) in buf[..n * BLK].chunks_mut(BLK).enumerate() {
+                s.block(i + j as u64, b);
+            }
+            io(Io::Write(start + i, &buf[..n * BLK])).map_err(|_| FAIL)?;
+            i += n as u64;
+        }
+    }
+    io(Io::Flush).map_err(|_| FAIL)?;
+    let head = s.header.encode();
+    let body = verify(|l, b| {
+        if l == 0 {
+            b.copy_from_slice(&head);
+            true
+        } else {
+            io(Io::Read(start + l, b)).is_ok()
+        }
+    })?;
+    if body != s.header {
+        return Err("the body read back differs");
+    }
+    io(Io::Write(start, &head)).map_err(|_| FAIL)?;
+    io(Io::Flush).map_err(|_| FAIL)?;
+    match verify(|l, b| io(Io::Read(start + l, b)).is_ok())? {
+        h if h == s.header => Ok(()),
+        _ => Err("the header read back differs"),
+    }
+}
+
+/// Both record copies of a disk with the layout, through `io`; `None` when a read fails.
+pub fn read_state<E>(io: &mut impl FnMut(Io) -> Result<(), E>) -> Option<State> {
+    let mut c = [[0; BLK]; 2];
+    for (b, at) in c.iter_mut().zip(COPY_AT) {
+        io(Io::Read(crate::install::STATE_START + at, b)).ok()?;
+    }
+    Some(state([&c[0], &c[1]]))
+}
+
+/// Writes `r` with the next sequence number over the copy that is not the winner, then
+/// flushes ("Writing"). False when the record is terminal or the device failed: the record is
+/// then the old one or the new one, and the caller treats the change as not made.
+pub fn write_record<E>(st: &State, r: &Record, io: &mut impl FnMut(Io) -> Result<(), E>) -> bool {
+    let Some(seq) = st.next_seq else {
+        return false;
+    };
+    let b = Record { seq, ..*r }.encode();
+    let at = crate::install::STATE_START + COPY_AT[st.next_copy];
+    io(Io::Write(at, &b)).is_ok() && io(Io::Flush).is_ok()
+}
+
+/// What the selector may do with the record this boot (docs/AD19-Update.md "Safety").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A `KERNEL_NVME=qemu` build on a disk that passed both checks.
+    Write,
+    /// A record write failed this boot: nothing is written again, and the rows that wanted a
+    /// write act as if the record were unchanged.
+    Failed,
+    /// Any other build or disk: no write, no trial, no rollback.
+    ReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Boot {
+    pub slot: u8,
+    pub trial: bool,
+}
+
+/// One step of the decision table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// Write the record (the writer sets its sequence number) and flush; then boot, or with
+    /// `None` decide again on the new record. A failed write decides again in `Mode::Failed`.
+    Write(Record, Option<Boot>),
+    Boot(Boot),
+    /// Open the menu, with the reason.
+    Menu(&'static str),
+}
+
+impl Record {
+    /// Slot `s` active and the trial dropped: the menu's choice, and the fallback to the other
+    /// confirmed slot.
+    pub fn make_active(&self, s: u8) -> Record {
+        Record {
+            active: s,
+            trial: NONE,
+            tries: 0,
+            ..*self
+        }
+    }
+}
+
+/// The decision table of docs/AD19-Update.md for the winning record `w`. `stamp(s)` is slot
+/// `s`'s header stamp when the slot verifies; it is asked only for the slots a row needs.
+pub fn decide(w: Option<&Record>, mode: Mode, mut stamp: impl FnMut(u8) -> Option<u64>) -> Act {
+    let Some(w) = w else {
+        let Some((s, x)) = (0..2).find_map(|s| stamp(s).map(|x| (s, x))) else {
+            return Act::Menu("there is no boot-state record and no slot verifies");
+        };
+        let boot = Boot {
+            slot: s,
+            trial: false,
+        };
+        let mut stamps = [0; 2];
+        stamps[usize::from(s)] = x;
+        return match mode {
+            Mode::ReadOnly => Act::Menu("there is no boot-state record"),
+            Mode::Failed => Act::Boot(boot),
+            Mode::Write => Act::Write(
+                Record {
+                    seq: 0,
+                    active: s,
+                    trial: NONE,
+                    tries: 0,
+                    confirmed: 1 << s,
+                    failed: NONE,
+                    reason: 0,
+                    stamps,
+                    failed_stamp: 0,
+                },
+                Some(boot),
+            ),
+        };
+    };
+    let mut vouched = |s: u8| stamp(s) == Some(w.stamps[usize::from(s)]);
+    if mode == Mode::Write && w.trial != NONE {
+        let t = w.trial;
+        if w.tries > 0 && vouched(t) {
+            let r = Record {
+                tries: w.tries - 1,
+                ..*w
+            };
+            return Act::Write(
+                r,
+                Some(Boot {
+                    slot: t,
+                    trial: true,
+                }),
+            );
+        }
+        let mut r = Record {
+            trial: NONE,
+            tries: 0,
+            failed: t,
+            reason: if w.tries > 0 { 1 } else { 2 },
+            failed_stamp: w.stamps[usize::from(t)],
+            ..*w
+        };
+        if w.tries == 0 {
+            r.confirmed &= !(1 << t);
+        }
+        return Act::Write(r, None);
+    }
+    let (a, o) = (w.active, 1 - w.active);
+    if vouched(a) {
+        return Act::Boot(Boot {
+            slot: a,
+            trial: false,
+        });
+    }
+    if w.confirmed & 1 << o != 0 && vouched(o) {
+        let boot = Boot {
+            slot: o,
+            trial: false,
+        };
+        return match mode {
+            Mode::Write => Act::Write(w.make_active(o), Some(boot)),
+            Mode::Failed => Act::Boot(boot),
+            Mode::ReadOnly => Act::Menu("the active slot cannot be booted"),
+        };
+    }
+    Act::Menu("no slot can be booted")
+}
+
+/// What `select` decided, and each slot's verification where a row needed it.
+#[derive(Debug)]
+pub struct Selected {
+    /// `Boot` or `Menu`, never `Write`.
+    pub act: Act,
+    pub slots: [Option<Result<Header, &'static str>>; 2],
+}
+
+/// The selector's decision on a disk with the layout, through `io` on the disk's blocks: it
+/// reads both record copies, verifies the slots the table's rows ask for (each at most once),
+/// and writes each record the table asks for over the losing copy, flushed, before it boots.
+pub fn select<E>(mode: Mode, mut io: impl FnMut(Io) -> Result<(), E>) -> Selected {
+    let mut slots = [None, None];
+    let mut stamp = |io: &mut _, s: u8| {
+        let at = SLOTS[usize::from(s)];
+        slots[usize::from(s)]
+            .get_or_insert_with(|| verify(|l, b| read_at(io, at + l, b)))
+            .as_ref()
+            .ok()
+            .map(|h: &Header| h.stamp)
+    };
+    let mut act = Act::Menu("the boot-state record does not settle");
+    // A row that writes without booting leaves a record no row writes again.
+    for _ in 0..3 {
+        let Some(st) = read_state(&mut io) else {
+            act = Act::Menu("the boot-state record cannot be read");
+            break;
+        };
+        let w = st.winner.map(|(_, r)| r);
+        let m = if st.next_seq.is_none() {
+            Mode::ReadOnly
+        } else {
+            mode
+        };
+        match decide(w.as_ref(), m, |s| stamp(&mut io, s)) {
+            Act::Write(r, then) => {
+                if !write_record(&st, &r, &mut io) {
+                    act = decide(w.as_ref(), Mode::Failed, |s| stamp(&mut io, s));
+                    break;
+                }
+                if let Some(b) = then {
+                    act = Act::Boot(b);
+                    break;
+                }
+            }
+            a => {
+                act = a;
+                break;
+            }
+        }
+    }
+    Selected { act, slots }
+}
+
+fn read_at<E>(io: &mut impl FnMut(Io) -> Result<(), E>, lba: u64, b: &mut [u8]) -> bool {
+    io(Io::Read(lba, b)).is_ok()
+}
+
+/// Whether a disk whose last block is `last` has exactly the layout of docs/AD19-Update.md:
+/// both GPT copies valid and equal, and the six partitions at array indices 0 to 5 with their
+/// types and blocks, the data partition ending where the disk's size puts it.
+pub fn layout_ok(g: &crate::gpt::Gpt, last: u64) -> Result<(), &'static str> {
+    if g.degraded {
+        return Err("the GPT is degraded");
+    }
+    let blocks = last.checked_add(1).ok_or("the disk is too large")?;
+    let l = crate::install::Layout::new(blocks).map_err(|_| "the disk does not fit the layout")?;
+    if g.parts.len() != 6 {
+        return Err("the disk does not have six partitions");
+    }
+    for (i, (p, (ty, start, end, _))) in g.parts.iter().zip(l.parts()).enumerate() {
+        if (p.index as usize, p.type_guid, p.start, p.end) != (i, ty, start, end) {
+            return Err("a partition differs from the layout");
+        }
+    }
+    Ok(())
 }
 
 /// An update manifest: LF-terminated lines in a fixed order (docs/AD19-Update.md).
@@ -668,7 +948,11 @@ mod tests {
         };
         let st = |a: &[u8; BLK], b: &[u8; BLK]| {
             let s = state([a, b]);
-            (s.winner.map(|(c, r)| (c, r.seq)), s.next_copy, s.next_seq)
+            (
+                s.winner.map(|(c, r)| (c, r.seq)),
+                s.next_copy,
+                s.next_seq.unwrap_or(0),
+            )
         };
         assert_eq!(st(&r(1), &zero), (Some((0, 1)), 1, 2));
         assert_eq!(st(&r(1), &r(2)), (Some((1, 2)), 0, 3));
@@ -688,7 +972,526 @@ mod tests {
         }
         .encode();
         assert_eq!(st(&broken, &torn), (None, 0, 8));
-        assert_eq!(st(&r(u64::MAX), &zero).2, u64::MAX);
+        assert_eq!(state([&r(u64::MAX), &zero]).next_seq, None);
+    }
+
+    /// A sparse disk whose writes stay volatile until a flush, as in `journal`'s tests: from
+    /// request `crash_after` on every request fails, as a power cut there would; request
+    /// `fail_at` alone fails, as a device error.
+    #[derive(Clone, Default)]
+    struct Disk {
+        durable: BTreeMap<u64, [u8; BLK]>,
+        volatile: Vec<(u64, Vec<u8>)>,
+        reqs: usize,
+        crash_after: Option<usize>,
+        fail_at: Option<usize>,
+    }
+
+    impl Disk {
+        fn peek(&self, lba: u64) -> [u8; BLK] {
+            let mut b = *self.durable.get(&lba).unwrap_or(&[0; BLK]);
+            for (at, w) in &self.volatile {
+                if let Some(c) = lba
+                    .checked_sub(*at)
+                    .and_then(|k| w.chunks(BLK).nth(k as usize))
+                {
+                    b.copy_from_slice(c);
+                }
+            }
+            b
+        }
+
+        fn apply(&mut self, lba: u64, w: &[u8]) {
+            for (k, c) in w.chunks(BLK).enumerate() {
+                let b = self.durable.entry(lba + k as u64).or_insert([0; BLK]);
+                b[..c.len()].copy_from_slice(c);
+            }
+        }
+
+        fn io(&mut self, r: Io) -> Result<(), ()> {
+            if self.crash_after.is_some_and(|c| self.reqs >= c) {
+                return Err(());
+            }
+            self.reqs += 1;
+            if self.fail_at == Some(self.reqs - 1) {
+                return Err(());
+            }
+            match r {
+                Io::Read(lba, b) => {
+                    for (k, c) in b.chunks_mut(BLK).enumerate() {
+                        c.copy_from_slice(&self.peek(lba + k as u64));
+                    }
+                }
+                Io::Write(lba, b) => self.volatile.push((lba, b.to_vec())),
+                Io::Flush => {
+                    for (lba, w) in core::mem::take(&mut self.volatile) {
+                        self.apply(lba, &w);
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        /// The disks a power cut can leave: every subset of the unflushed writes, and the last
+        /// of a subset torn inside its first block, after it, and before its last.
+        fn after_crash(&self) -> Vec<Disk> {
+            let m = self.volatile.len();
+            assert!(m <= 10, "too many unflushed writes to enumerate");
+            let mut out = Vec::new();
+            for mask in 0u32..1 << m {
+                let picked: Vec<_> = (0..m).filter(|i| mask & 1 << i != 0).collect();
+                let mut tears = vec![None];
+                if let Some(&last) = picked.last() {
+                    let len = self.volatile[last].1.len();
+                    tears.push(Some(BLK / 2));
+                    tears.extend(
+                        [BLK, len - BLK]
+                            .into_iter()
+                            .filter(|&t| 0 < t && t < len)
+                            .map(Some),
+                    );
+                }
+                for tear in tears {
+                    let mut d = Disk {
+                        durable: self.durable.clone(),
+                        ..Disk::default()
+                    };
+                    for &i in &picked {
+                        let (lba, w) = &self.volatile[i];
+                        let k = match tear {
+                            Some(t) if Some(&i) == picked.last() => t,
+                            _ => w.len(),
+                        };
+                        d.apply(*lba, &w[..k]);
+                    }
+                    out.push(d);
+                }
+            }
+            out
+        }
+
+        fn verify(&self, s: u8) -> Result<Header, &'static str> {
+            verify(|l, b| {
+                for (k, c) in b.chunks_mut(BLK).enumerate() {
+                    c.copy_from_slice(&self.peek(SLOTS[usize::from(s)] + l + k as u64));
+                }
+                true
+            })
+        }
+
+        fn state(&self) -> State {
+            let at = |c: usize| self.peek(crate::install::STATE_START + COPY_AT[c]);
+            state([&at(0), &at(1)])
+        }
+
+        fn winner(&self) -> Option<Record> {
+            self.state().winner.map(|(_, r)| r)
+        }
+
+        /// What a cut may change: the winning record and the slot headers.
+        fn snap(&self) -> (Option<Record>, [Option<Header>; 2]) {
+            let h = |s: usize| Header::decode(&self.peek(SLOTS[s]));
+            (self.winner(), [h(0), h(1)])
+        }
+
+        fn select(&mut self, mode: Mode) -> Act {
+            self.select_full(mode).act
+        }
+
+        fn select_full(&mut self, mode: Mode) -> Selected {
+            select(mode, |r| self.io(r))
+        }
+
+        fn record(&mut self, r: &Record) -> bool {
+            let st = self.state();
+            write_record(&st, r, &mut |q| self.io(q))
+        }
+    }
+
+    const BOOT_A: Act = Act::Boot(Boot {
+        slot: 0,
+        trial: false,
+    });
+    const TRIAL_B: Act = Act::Boot(Boot {
+        slot: 1,
+        trial: true,
+    });
+
+    /// A small system for slot `s`: its manifest, kernel and image.
+    fn system(tag: u8) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let kernel: Vec<u8> = (0..1300u32).map(|i| i as u8 ^ tag).collect();
+        let image: Vec<u8> = (0..1700u32).map(|i| (i >> 3) as u8 ^ tag).collect();
+        (installed(&kernel, &image), kernel, image)
+    }
+
+    fn stage(d: &mut Disk, s: u8, stamp: u64) -> Result<(), &'static str> {
+        let (m, k, i) = system(s + 1);
+        let slot = Slot::new(&m, &[], &k, &i, stamp).unwrap();
+        write_slot(SLOTS[usize::from(s)], &slot, |r| d.io(r))
+    }
+
+    /// What the kernel's activation (U5) writes: `s` the trial with two tries, vouched for at
+    /// `stamp`, not confirmed.
+    fn activate(w: &Record, s: u8, stamp: u64) -> Record {
+        let mut r = Record {
+            trial: s,
+            tries: 2,
+            ..*w
+        };
+        r.stamps[usize::from(s)] = stamp;
+        r.confirmed &= !(1 << s);
+        r
+    }
+
+    /// What the kernel's confirmation (U4) writes: the trial active and confirmed.
+    fn confirm(w: &Record) -> Record {
+        Record {
+            confirmed: w.confirmed | 1 << w.trial,
+            ..w.make_active(w.trial)
+        }
+    }
+
+    const A: u64 = 0xA0A0;
+    const B: u64 = 0xB0B0;
+
+    /// A disk as the installer leaves it: slot A, record copy 0, slot B and copy 1 blank.
+    fn installed_disk() -> Disk {
+        let mut d = Disk::default();
+        stage(&mut d, 0, A).unwrap();
+        d.apply(crate::install::STATE_START, &Record::installed(A).encode());
+        d.reqs = 0;
+        d
+    }
+
+    fn staged() -> Disk {
+        let mut d = installed_disk();
+        stage(&mut d, 1, B).unwrap();
+        d
+    }
+
+    fn activated(tries: u8) -> Disk {
+        let mut d = staged();
+        let w = d.winner().unwrap();
+        assert!(d.record(&Record {
+            tries,
+            ..activate(&w, 1, B)
+        }));
+        d.reqs = 0;
+        d
+    }
+
+    fn flip(d: &mut Disk, lba: u64) {
+        let mut b = d.peek(lba);
+        b[0] ^= 1;
+        d.apply(lba, &b);
+    }
+
+    /// The selector's next decision on a disk a cut left: it boots only a vouched slot, makes
+    /// every write durable before it boots, and keeps slot `keep`, the last confirmed one,
+    /// confirmed, vouched and verifying.
+    fn next(mut d: Disk, keep: Option<u8>, what: &str) {
+        let act = d.select(Mode::Write);
+        assert!(
+            d.volatile.is_empty(),
+            "{what}: unflushed writes at the boot"
+        );
+        let w = d.winner();
+        if let Act::Boot(b) = act {
+            let w = w.unwrap_or_else(|| panic!("{what}: a boot without a record"));
+            let h = d
+                .verify(b.slot)
+                .unwrap_or_else(|e| panic!("{what}: booted slot {}: {e}", b.slot));
+            assert_eq!(
+                h.stamp,
+                w.stamps[usize::from(b.slot)],
+                "{what}: not vouched"
+            );
+            assert_eq!(b.trial, w.trial == b.slot, "{what}: {w:?}");
+        }
+        if let Some(k) = keep {
+            let w = w.unwrap_or_else(|| panic!("{what}: the record is lost"));
+            let h = d.verify(k).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(w.confirmed & 1 << k != 0, "{what}: {w:?}");
+            assert_eq!(w.stamps[usize::from(k)], h.stamp, "{what}");
+        }
+    }
+
+    /// Runs `op` on `before` whole, then cut before each of its requests. Every disk a cut can
+    /// leave holds the old state or the new one (the winning record and the slot headers), a
+    /// slot header that decodes always describes a slot that verifies, and the selector's next
+    /// decision on it passes `next`. Returns the number of disks checked.
+    fn cuts(what: &str, before: &Disk, keep: Option<u8>, op: &dyn Fn(&mut Disk)) -> usize {
+        let before = &Disk {
+            reqs: 0,
+            ..before.clone()
+        };
+        let mut whole = before.clone();
+        op(&mut whole);
+        assert!(
+            whole.volatile.is_empty(),
+            "{what}: unflushed writes at the end"
+        );
+        let (old, new) = (before.snap(), whole.snap());
+        let mut n = 0;
+        for k in 0..=whole.reqs {
+            let mut d = before.clone();
+            d.crash_after = Some(k);
+            op(&mut d);
+            for pre in d.after_crash() {
+                n += 1;
+                let at = format!("{what}, cut at {k}");
+                let s = pre.snap();
+                assert!(s == old || s == new, "{at}: {s:?}");
+                if k == whole.reqs {
+                    assert_eq!(s, new, "{at}");
+                }
+                // Only a slot the operation writes: a fixture may damage one on purpose.
+                for (slot, h) in s.1.iter().enumerate() {
+                    if h.is_some() && old.1[slot] != new.1[slot] {
+                        assert!(pre.verify(slot as u8).is_ok(), "{at}: slot {slot}");
+                    }
+                }
+                next(pre, keep, &at);
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn crash_points() {
+        let mut n = 0;
+        n += cuts("stage B", &installed_disk(), Some(0), &|d| {
+            let _ = stage(d, 1, B);
+        });
+        n += cuts("activate B", &staged(), Some(0), &|d| {
+            let w = d.winner().unwrap();
+            d.record(&activate(&w, 1, B));
+        });
+        n += cuts("selector: trial", &activated(2), Some(0), &|d| {
+            d.select(Mode::Write);
+        });
+        let mut running = activated(1);
+        n += cuts("confirm B", &running, Some(0), &|d| {
+            let w = d.winner().unwrap();
+            d.record(&confirm(&w));
+        });
+        n += cuts("selector: tries used up", &activated(0), Some(0), &|d| {
+            d.select(Mode::Write);
+        });
+        flip(&mut running, SLOTS[1] + KERNEL_AT);
+        n += cuts("selector: trial does not verify", &running, Some(0), &|d| {
+            d.select(Mode::Write);
+        });
+        let mut blank = installed_disk();
+        blank.apply(crate::install::STATE_START, &[0; BLK]);
+        n += cuts("selector: no record", &blank, None, &|d| {
+            d.select(Mode::Write);
+        });
+        let mut b_active = activated(1);
+        let w = b_active.winner().unwrap();
+        assert!(b_active.record(&confirm(&w)));
+        flip(&mut b_active, SLOTS[1] + IMAGE_AT);
+        n += cuts("selector: back to A", &b_active, Some(0), &|d| {
+            d.select(Mode::Write);
+        });
+        assert!(n > 100, "{n}");
+    }
+
+    #[test]
+    fn decision_table() {
+        // Install, stage B, activate: two trial boots, then back to A for good.
+        let mut d = activated(2);
+        assert_eq!(d.select(Mode::Write), TRIAL_B);
+        assert_eq!(d.winner().unwrap().tries, 1);
+        assert_eq!(d.select(Mode::Write), TRIAL_B);
+        assert_eq!(d.select(Mode::Write), BOOT_A);
+        let w = d.winner().unwrap();
+        assert_eq!(
+            (w.trial, w.failed, w.reason, w.failed_stamp),
+            (NONE, 1, 2, B)
+        );
+        assert_eq!((w.active, w.confirmed, w.seq), (0, 1, 5));
+        assert_eq!(d.select(Mode::Write), BOOT_A);
+        assert_eq!(d.winner().unwrap().seq, 5, "a plain boot writes nothing");
+        // A trial that confirms: B active, A still confirmed.
+        let mut d = activated(2);
+        assert_eq!(d.select(Mode::Write), TRIAL_B);
+        let w = d.winner().unwrap();
+        assert!(d.record(&confirm(&w)));
+        let b = Act::Boot(Boot {
+            slot: 1,
+            trial: false,
+        });
+        assert_eq!(d.select(Mode::Write), b);
+        let w = d.winner().unwrap();
+        assert_eq!(
+            (w.active, w.confirmed, w.trial, w.stamps),
+            (1, 3, NONE, [A, B])
+        );
+        // A trial that does not verify is dropped with reason 1 and costs no try.
+        let mut d = activated(2);
+        flip(&mut d, SLOTS[1] + IMAGE_AT);
+        assert_eq!(d.select(Mode::Write), BOOT_A);
+        let w = d.winner().unwrap();
+        assert_eq!((w.trial, w.failed, w.reason, w.confirmed), (NONE, 1, 1, 1));
+        // A slot rewritten behind the record's back is not vouched, though it verifies.
+        let mut d = activated(2);
+        stage(&mut d, 1, B + 1).unwrap();
+        assert_eq!(d.select(Mode::Write), BOOT_A);
+        assert_eq!(d.winner().unwrap().reason, 1);
+        // No record: A, else B, else the menu; the record written names the slot booted.
+        let mut d = staged();
+        d.apply(crate::install::STATE_START, &[0; BLK]);
+        flip(&mut d, SLOTS[0]);
+        let b = Act::Boot(Boot {
+            slot: 1,
+            trial: false,
+        });
+        assert_eq!(d.select(Mode::Write), b);
+        let w = d.winner().unwrap();
+        assert_eq!((w.seq, w.active, w.confirmed, w.stamps), (1, 1, 2, [0, B]));
+        flip(&mut d, SLOTS[1] + MANIFEST_AT);
+        assert_eq!(d.select(Mode::Write), Act::Menu("no slot can be booted"));
+        let mut d = Disk::default();
+        assert_eq!(
+            d.select(Mode::Write),
+            Act::Menu("there is no boot-state record and no slot verifies")
+        );
+        // The active slot damaged: the other confirmed slot becomes active.
+        let mut d = activated(1);
+        let w = d.winner().unwrap();
+        assert!(d.record(&confirm(&w)));
+        flip(&mut d, SLOTS[1] + IMAGE_AT);
+        assert_eq!(d.select(Mode::Write), BOOT_A);
+        assert_eq!(d.winner().unwrap().active, 0);
+        // A record that cannot be read opens the menu.
+        let mut d = activated(2);
+        d.fail_at = Some(0);
+        assert_eq!(
+            d.select(Mode::Write),
+            Act::Menu("the boot-state record cannot be read")
+        );
+        // Only the rows that need a slot verify it.
+        let mut d = installed_disk();
+        let s = d.select_full(Mode::Write);
+        assert_eq!(
+            (s.act, s.slots[0].is_some(), s.slots[1].is_none()),
+            (BOOT_A, true, true)
+        );
+    }
+
+    #[test]
+    fn failed_write_never_starts_a_trial() {
+        let d = activated(2);
+        let mut whole = d.clone();
+        assert_eq!(whole.select(Mode::Write), TRIAL_B);
+        for r in 0..whole.reqs {
+            let mut e = d.clone();
+            e.fail_at = Some(r);
+            let act = e.select(Mode::Write);
+            assert!(act == BOOT_A || matches!(act, Act::Menu(_)), "{r}: {act:?}");
+        }
+        // The record write itself failing boots A by the rows without a trial.
+        for r in [0, 1] {
+            let mut e = d.clone();
+            let wrote = core::cell::Cell::new(0);
+            let act = select(Mode::Write, |q| {
+                if !matches!(q, Io::Read(..)) {
+                    wrote.set(wrote.get() + 1);
+                    if wrote.get() > r {
+                        return Err(());
+                    }
+                }
+                e.io(q)
+            });
+            assert_eq!(act.act, BOOT_A, "{r}");
+        }
+    }
+
+    #[test]
+    fn no_write_without_permission() {
+        let no_write = |d: &mut Disk, mode| {
+            select(mode, |q| match q {
+                Io::Read(..) => d.io(q),
+                _ => panic!("a write in {mode:?}"),
+            })
+            .act
+        };
+        let mut blank = installed_disk();
+        blank.apply(crate::install::STATE_START, &[0; BLK]);
+        let menu = Act::Menu("there is no boot-state record");
+        assert_eq!(no_write(&mut blank, Mode::ReadOnly), menu);
+        assert_eq!(no_write(&mut blank, Mode::Failed), BOOT_A);
+        for tries in [0, 1, 2] {
+            assert_eq!(no_write(&mut activated(tries), Mode::ReadOnly), BOOT_A);
+        }
+        let mut d = activated(1);
+        let w = d.winner().unwrap();
+        assert!(d.record(&confirm(&w)));
+        flip(&mut d, SLOTS[1] + IMAGE_AT);
+        let menu = Act::Menu("the active slot cannot be booted");
+        assert_eq!(no_write(&mut d, Mode::ReadOnly), menu);
+        // A record at the last sequence number is terminal: read only.
+        let mut d = activated(2);
+        let w = d.winner().unwrap();
+        d.apply(
+            crate::install::STATE_START + COPY_AT[1],
+            &Record { seq: u64::MAX, ..w }.encode(),
+        );
+        assert_eq!(no_write(&mut d, Mode::Write), BOOT_A);
+        assert!(!d.record(&w));
+    }
+
+    #[test]
+    fn layout_check() {
+        use crate::install::{Gpt as Written, Layout};
+        let blocks = 1 << 20;
+        let g = Written::new(
+            &Layout::new(blocks).unwrap(),
+            core::array::from_fn(|i| [i as u8 + 1; 16]),
+        );
+        let mut d = Disk::default();
+        d.apply(0, &g.mbr);
+        d.apply(1, &g.primary);
+        d.apply(2, &g.array);
+        d.apply(
+            Written::backup_array_lba(&Layout::new(blocks).unwrap()),
+            &g.array,
+        );
+        d.apply(blocks - 1, &g.backup);
+        let read = |d: &Disk| {
+            crate::gpt::parse(BLK, blocks - 1, |l, b| {
+                for (k, c) in b.chunks_mut(BLK).enumerate() {
+                    c.copy_from_slice(&d.peek(l + k as u64));
+                }
+                true
+            })
+            .unwrap()
+        };
+        assert_eq!(layout_ok(&read(&d), blocks - 1), Ok(()));
+        // The table of a disk of another size puts the data partition's end elsewhere.
+        let mut p = read(&d);
+        assert_eq!(
+            layout_ok(&p, blocks),
+            Err("a partition differs from the layout")
+        );
+        p.parts[3].type_guid = crate::install::DATA_TYPE;
+        assert_eq!(
+            layout_ok(&p, blocks - 1),
+            Err("a partition differs from the layout")
+        );
+        p.parts.pop();
+        assert_eq!(
+            layout_ok(&p, blocks - 1),
+            Err("the disk does not have six partitions")
+        );
+        let mut p = read(&d);
+        p.degraded = true;
+        assert_eq!(layout_ok(&p, blocks - 1), Err("the GPT is degraded"));
+        assert_eq!(
+            layout_ok(&read(&d), 1000),
+            Err("the disk does not fit the layout")
+        );
     }
 
     #[test]

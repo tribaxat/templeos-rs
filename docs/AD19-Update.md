@@ -1,6 +1,6 @@
 # AD19: recoverable system updates
 
-Status: designed in step U1 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) ([issue #305](https://github.com/AMisljenovic/templeos-rs/issues/305)). U2 ([#307](https://github.com/AMisljenovic/templeos-rs/issues/307)) is implemented: `klib::update` holds the slot header, the record and the manifest, the installer writes the disk layout below with slot A and the record, and `check_install.py` reads and writes it. The selector, the hand-over, the calls and their tests (U3 to U7) are not. It records the details of the layout the user chose in D20 (section 10 of [RustPort-Plan.md](RustPort-Plan.md)); decision I85 there summarises it. Steps U2 to U7 implement it in the order of "Steps" below. When U4 lands, this layout replaces the one of I52 ([P7-Install.md](P7-Install.md)), and disks installed before it are installed again.
+Status: designed in step U1 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) ([issue #305](https://github.com/AMisljenovic/templeos-rs/issues/305)). U2 ([#307](https://github.com/AMisljenovic/templeos-rs/issues/307)) is implemented: `klib::update` holds the slot header, the record and the manifest, the installer writes the disk layout below with slot A and the record, and `check_install.py` reads and writes it. U3 ([#308](https://github.com/AMisljenovic/templeos-rs/issues/308)) is implemented: `klib::update` holds the layout check, the decision table and the selector's procedure with the record and slot writers under cut tests, and `select/` is the selector, which boots slot A of a U2 disk from a test run's ESP (`test_ad19_select.py`). The hand-over, the calls and their tests (U4 to U7) are not. It records the details of the layout the user chose in D20 (section 10 of [RustPort-Plan.md](RustPort-Plan.md)); decision I85 there summarises it. Steps U2 to U7 implement it in the order of "Steps" below. When U4 lands, this layout replaces the one of I52 ([P7-Install.md](P7-Install.md)), and disks installed before it are installed again.
 
 D20 fixes the frame: a boot selector that is the permanent `\EFI\BOOT\BOOTX64.EFI` and also the recovery entry, two system slots A and B as raw GPT partitions, a boot-state record stored twice in a partition of its own with a try counter, and drive C with its journal unchanged. D21 adds that SHA-256 comes from the RustCrypto `sha2` crate. This document settles the rest. The requirement list AD19-R01 to R20 of the closed preparation pull request #126 was read; where this design meets one of them, the text says so, and where it does not, "Limits" says so.
 
@@ -85,6 +85,8 @@ A slot is **vouched** when it verifies and its header's stamp equals the stamp t
 4. The header. **Flush.**
 5. The header is read back and the slot is verified once more.
 
+Only the blocks of the four parts are written in step 2. The blocks between them keep whatever they held, since verification reads only the parts. `klib::update::write_slot` follows this order; the staging call (U5) uses it.
+
 A cut before the flush of step 4 completes leaves a zero or torn header: its magic or CRC fails, so the slot does not verify. The header is submitted only after the flush of step 2 completed, so a header with a valid CRC never describes a body that was not durable. The digests also catch a body damaged after the write. The stamp ties the slot's present content to the boot-state record: rewriting a slot always changes its stamp.
 
 ## Boot-state record
@@ -121,7 +123,7 @@ A slot counts as confirmed or as the trial only while its header's stamp equals 
 | Written but not flushed, then lost | Older content | The old record |
 | Written and flushed | The new record, higher sequence number | The new record |
 
-So every cut leaves the old record or the new one, never a mixture. A reader reads both copies before every write, so the selector and the kernel always write over the loser of the current state. When neither copy is valid, the next write goes to copy 0 with a sequence number one above the highest sequence number of any copy whose CRC holds, or 1 when none does. The installer writes copy 0 with sequence number 1 (active A, A confirmed, A's stamp, no trial) and writes copy 1 as zeros (see "Installer").
+So every cut leaves the old record or the new one, never a mixture. A record whose sequence number is `u64::MAX` is terminal: no number lies above it, so nothing writes the record again, and the selector treats the disk as it treats one it may not write. A reader reads both copies before every write, so the selector and the kernel always write over the loser of the current state. When neither copy is valid, the next write goes to copy 0 with a sequence number one above the highest sequence number of any copy whose CRC holds, or 1 when none does. The installer writes copy 0 with sequence number 1 (active A, A confirmed, A's stamp, no trial) and writes copy 1 as zeros (see "Installer").
 
 A record write that fails (a device error on the write or its flush) leaves the record old or new, as a cut does. The writer then treats the change as not made: the selector boots as if the record were unchanged, and never starts a trial whose try it could not record (see "Decision table").
 
@@ -133,7 +135,7 @@ The selector is a second small UEFI program on the approved `uefi` crate and `sh
 
 **Test mode.** A selector built with `KERNEL_NVME=qemu` that finds its own disk without the layout (in a test run its own disk is the runner's `fat:rw` ESP) looks at every other block I/O handle that is a whole disk with 512-byte blocks, in handle order. It takes the first whose GPT has exactly the layout and which passes the QEMU NVMe check of "Safety". A release build never searches. In a test run, `run_kernel.py` with its `selector` option puts the selector at `\EFI\BOOT\BOOTX64.EFI` of the run's ESP. It gives that drive `bootindex=0` and the NVMe disk none, so OVMF starts the selector from the run's ESP. No `startup.nsh` is used. The kernel then stays on that ESP only as `\TEMPLEOS.IMG` and `\Test.HC` need it; the kernel the selector starts comes from the slot.
 
-It writes its log to the firmware console, which OVMF also sends to the serial port, as lines that start with `select: `.
+It writes its log to the firmware console, which OVMF also sends to the serial port, as lines that start with `select: `. The rules are `klib::update::select`: it reads both record copies, verifies only the slots the table's rows ask for, at most once each, and writes each record a row asks for before it boots. The selector's block I/O refuses every write and flush unless both checks of "Safety" passed in a `KERNEL_NVME=qemu` build, so the read-only rule does not rest on the decision code alone.
 
 **The menu key.** The selector prints `select: any key opens the menu` and reads the console for two seconds. Any keystroke in that time, including one typed before the selector started and still buffered, opens the menu. Without one it decides by the table below.
 
@@ -153,7 +155,7 @@ A failed write in the rollback rows is not retried. The selector goes on to the 
 
 The try is spent before the trial starts, so a trial that halts, faults or resets has used its try whatever happens after. A trial gets two tries: one power cut during an otherwise good trial does not cost the update. A trial that halts needs a reset to return to the selector; on QEMU the test harness stops it at a deadline and starts the machine again. After two such boots the selector returns to the active slot without a key (R08). There is no watchdog: on a machine, a hang waits for the user to switch it off.
 
-**The menu.** Text only. It lists each slot with its letter, its state in the record (active, trial with tries left, confirmed, failed, not confirmed), the `version` line of its manifest and whether it verifies (it verifies both slots when it opens). Keys:
+**The menu.** Text only. Until U7 it is minimal: it lists the slots and takes `a`, `b` and `r`; `c` needs the hand-over of U4. It lists each slot with its letter, its state in the record (active, trial with tries left, confirmed, failed, not confirmed), the `version` line of its manifest and whether it verifies (it verifies both slots when it opens). Keys:
 
 | Key | Action |
 |---|---|
@@ -167,10 +169,10 @@ The menu never boots a slot that is not vouched or that was never confirmed. It 
 
 Today `boot::collect_and_exit` reads `TempleOS.IMG` and `Profile.TXT` from the volume the kernel was started from. Under the selector the kernel is not a file on any volume, so the selector hands everything over in memory.
 
-1. The selector reads the slot's kernel and image into `LOADER_DATA` pages, the memory type the kernel's own `load` uses for the image today, and verifies them in memory, so the bytes it boots are the bytes it hashed.
+1. The selector reads the slot's kernel and image into `LOADER_DATA` pages (in U3 the kernel only, since the kernel still reads `TEMPLEOS.IMG` from the ESP), the memory type the kernel's own `load` uses for the image today, and verifies them in memory, so the bytes it boots are the bytes it hashed.
 2. It reads `\PROFILE.TXT` of its own volume, at most 64 bytes, if present. `c` in the menu replaces it with `compatibility`.
 3. It fills one `LOADER_DATA` page with the hand-over record and installs it as a UEFI configuration table under the GUID `569448F7-E676-403A-A54D-E05DA42AB57C`.
-4. It starts the kernel with `LoadImage` from the buffer and `StartImage`. The device path it passes is its own loaded image's device path, which names the ESP it was started from, with its file node replaced by `\EFI\TOS\SLOTA.EFI` or `\EFI\TOS\SLOTB.EFI`. No such file exists. The firmware resolves the device part to the ESP's simple file system, so the kernel's loaded image gets the ESP as its device handle and `boot::get_image_file_system` opens the ESP. In a test run that is the runner's ESP, so the kernel finds `\TEMPLEOS.IMG` and `\Test.HC` there until U4, and the files of every test after it. EDK2 resolves a `LoadImage` from a buffer in this way; U3's first boot checks it on OVMF.
+4. It starts the kernel with `LoadImage` from the buffer and `StartImage`. The device path it passes is its own loaded image's device path, which names the ESP it was started from, with its file node replaced by `\EFI\TOS\SLOTA.EFI` or `\EFI\TOS\SLOTB.EFI`. No such file exists. The firmware resolves the device part to the ESP's simple file system, so the kernel's loaded image gets the ESP as its device handle and `boot::get_image_file_system` opens the ESP. In a test run that is the runner's ESP, so the kernel finds `\TEMPLEOS.IMG` and `\Test.HC` there until U4, and the files of every test after it. EDK2 resolves a `LoadImage` from a buffer in this way. U3 checked it on OVMF: after `LoadImage` the selector compares the child's `LoadedImage` device handle with its own, logs that it is the selector's ESP, and the kernel reads `\TEMPLEOS.IMG` and `\Test.HC` from it.
 
 The hand-over record:
 
@@ -269,6 +271,12 @@ Version 1 allows no migration of drive C: the candidate's kernel must read drive
 
 `klib::update` holds the slot header, the record, the manifest parser, the digest through `sha2` (D21), and the decision function of the table above, all pure. A simulated disk on which writes stay volatile until a flush, as in `klib::journal`'s `crash_points`, cuts the slot write, every record write of the selector, staging, activation and confirmation before each request, applies every subset of the unflushed writes with tears in the last, and runs the next decision on each result. It must give the old or the new state for every cut, never boot a slot that is not vouched, and never lose the last confirmed slot. Removing the flush after the body or after a record write must make it fail. The slot digests are checked against Python's `hashlib` on a fixed slot.
 
+The cut test is `klib::update`'s `crash_points`, with `decision_table`, `failed_write_never_starts_a_trial`, `no_write_without_permission` and `layout_check` beside it. Without the flush after the body, or after a record write, `crash_points` fails.
+
+### `test_ad19_select.py` (U3)
+
+The selector is `\EFI\BOOT\BOOTX64.EFI` of the run's ESP (`run_kernel.run(selector=True)`), the U2 disk is QEMU's NVMe without a boot index. It boots slot A of a freshly installed disk, which writes nothing; boots a disk with both record copies zeroed and writes copy 0; writes nothing to a disk with another layout (slot B's entry given the data type) or when built without `KERNEL_NVME`; and verifies a full slot (a 15 MiB kernel and a 112 MiB image), logging the time.
+
 ### `test_ad19_update.py` (U6)
 
 Each fixture starts from a copy of one installed 512 MiB image whose drive C holds the project file `C:/Modern/Files/u/Keep.TXT`, and boots it through the selector in the modern profile with the AD19 supervisor fixture. A good candidate differs from the installed system by a marker its supervisor logs. Every fixture also requires that `Keep.TXT` keeps its SHA-256, that the slot that was confirmed before the fixture still verifies unless the fixture overwrote it, and that the kernel never halts except where the fixture makes it. `check_install.py` reads the slots and the record on the host after each fixture.
@@ -343,4 +351,4 @@ U2 onwards change the kernel's boot or installer files, so each holds the kernel
 * R18 in part: one update at a time is enforced. Free space needs no check, because the slots have a fixed size.
 * R19: there are no named statuses beyond the record's fields and `STATUS`. The last rollback's slot and reason survive, but staging results do not.
 * A slot holds at most a 15 MiB kernel and a 112 MiB RAM disk image.
-* Verification hashes the whole slot at every boot; its cost is measured in U3.
+* Verification hashes the whole slot at every boot. U3 measured it under WHPX with the debug selector (`sha2` built at `opt-level` 2): a full slot of 133,169,399 bytes, a 15 MiB kernel and a 112 MiB image, verified and decided in 628 ms, and a freshly installed slot A of about 57 MiB in 291 ms.

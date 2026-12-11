@@ -335,7 +335,7 @@ def key_tokens(keys):
 
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
-        esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None):
+        esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
@@ -355,6 +355,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     recorded run directory whose kernel, image, Test.HC, firmware, QEMU arguments and keys are used again; the other arguments
     are ignored. With `esp` False the run's own ESP is not attached, so the machine boots only from
     the disks TOS_QEMU_ARGS names (an installed image); the kernel built for the run is still recorded.
+    With `selector` the AD19 boot selector is built with the same KERNEL_NVME and becomes EFI/BOOT/BOOTX64.EFI
+    of the run's ESP, whose drive gets bootindex=0 (the caller's NVMe disk gets none), with no startup.nsh; the
+    run's kernel is kept as kernel.efi beside the ESP, and the ESP still holds TempleOS.IMG and Test.HC.
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
@@ -369,6 +372,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         if replay:
             stage = 'replay'
             old = replay_inputs(replay, abs_dir, manifest)
+            # shortcut: no replay of selector runs; their ESP holds the selector, not the recorded kernel.
+            if 'selector' in old:
+                raise SystemExit('replay: a run with the boot selector cannot be replayed')
             code, template = old['firmware']['code'], old['firmware']['vars_template']
             timeout, keys, ready, shot = old['timeout'], old['keys'], tuple(old['ready']), None
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
@@ -394,6 +400,18 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
                 shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), os.path.join(abs_dir, 'kernel.map'))
             manifest['build']['kernel_sha256'] = sha256(boot_efi)
+            if selector:
+                stage = 'build'
+                cmd = [cargo(), 'build', '-p', 'select', '--target', 'x86_64-unknown-uefi']
+                if profile == 'release':
+                    cmd.append('--release')
+                manifest['selector'] = {'command': cmd[1:]}
+                if subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr).returncode:
+                    raise SystemExit('cargo build of the selector failed')
+                stage = 'inputs'
+                shutil.copyfile(boot_efi, os.path.join(abs_dir, 'kernel.efi'))
+                shutil.copyfile(os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/select.efi'), boot_efi)
+                manifest['selector']['sha256'] = sha256(boot_efi)
             manifest['image'] = image_into(os.path.join(abs_dir, 'esp/TempleOS.IMG'), image)
             manifest['image']['sha256'] = sha256(os.path.join(abs_dir, 'esp/TempleOS.IMG'))
             if test:
@@ -445,7 +463,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         args = [os.path.join(QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *extra,
                 '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
                 '-drive', f'if=pflash,format=raw,file={run_dir}/ovmf-vars.fd',
-                *(['-drive', f'format=raw,file=fat:rw:{run_dir}/esp'] if esp else []),
+                *(['-drive', f'if=none,id=esp,format=raw,file=fat:rw:{run_dir}/esp',
+                   '-device', 'ide-hd,drive=esp,bootindex=0'] if esp and selector else
+                  ['-drive', f'format=raw,file=fat:rw:{run_dir}/esp'] if esp else []),
                 '-serial', f'file:{run_dir}/serial.log', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
         if debug_exit:
             args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']

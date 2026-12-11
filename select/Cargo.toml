@@ -1,0 +1,10 @@
+[package]
+name = "select"
+version = "0.1.0"
+edition = "2024"
+
+# The AD19 boot selector (docs/AD19-Update.md). Its only third-party crates are `uefi`
+# (decision 2) and, through `klib::update`, `sha2` (D21); no code of klib's D18 crates is linked.
+[dependencies]
+uefi = { version = "0.41.0", default-features = false }
+klib = { path = "../klib" }
