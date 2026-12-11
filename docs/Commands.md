@@ -171,6 +171,12 @@ py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default
 # claude_bridge.py's default directory (made once with `py -I tools/scripts/claude_bridge.py init`) with `claude`
 # from PATH, stores its Bridge.KEY and Bridge.CA, and also wants the bridge to log `served`.
 py -I tools/scripts/test_ad15_ui.py --bridge [model name, default claude-opus-5-5]
+# One step (1 to 4) of the real model's ladder (#444, docs/AD15-Agent.md "Real-model ladder"), on the same bridge:
+# a fresh drive whose supervisor installs the local build and makes the workspaces Hello and Fresh, the step's
+# task typed into the panel, its install question answered y. Needs target/sdk/sdk.img; up to 35 minutes, usually
+# 3 to 5. Keeps target/ad15ui/ladder-<n>.log and the panel's screen dumps panel-ladder-<n>*.ppm. Each run spends
+# the user's subscription; run it by hand only.
+py -I tools/scripts/test_ad15_ui.py --bridge [model name] --step <n>
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and

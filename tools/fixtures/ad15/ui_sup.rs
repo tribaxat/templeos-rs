@@ -8,6 +8,9 @@
 //! `Demo` (the SDK as `tos.rs`, and a file whose name is an instruction); phase `second` keeps
 //! what the first installed. Phase `local` (T7, #324), on the same drive C with the SDK volume
 //! attached, also installs images 4 and 5 as `wasi` and `build` and makes the workspace `Local`.
+//! Phase `real` (#444) installs all five on a fresh drive and makes `Hello` (with the example
+//! application `hello.rs` as `main.rs`) and `Fresh`. A local build (no `Build.SIG`) installs
+//! without `RBuild check`.
 //! Each reports `ready ad15ui` and then start each launch the shell
 //! queues: `AgentPanel` (also when asked for `Agent`) with streams, its lines relayed to the
 //! log except `install? <project>`, which is answered after `RBuild check` with
@@ -60,8 +63,18 @@ fn start(args: &[&[u8]]) -> Option<[u64; 4]> {
     (launch(&r, 0, &mut h) == 0).then_some(h)
 }
 
-/// The user's side of an install: the build's signature check, then the install.
+/// The user's side of an install: the build's signature check, then the install. A local build
+/// (docs/AD17-Build.md "Installation") leaves no `Build.SIG` and has no check.
 fn answer_install(project: &[u8], key: &[u8]) -> i64 {
+    match open(&[project, b"/Build.SIG"].concat(), OPEN_READ) {
+        Ok(h) => {
+            close(h);
+        }
+        Err(_) => {
+            debug(b"sup install local build, no check");
+            return app_install(project, 0);
+        }
+    }
     let Some(h) = start(&[b"RBuild", b"check", project, key]) else { return -1 };
     let mut m = [0; CHUNK];
     while recv(h[2], &mut m) >= 0 {}
@@ -132,17 +145,34 @@ fn main() -> u32 {
         return 2;
     };
     // Phase `local` (T7, #324) also gets `<wasi size> <crc> <build size> <crc>`, images 4 and 5.
-    let first = phase == b"first" || phase == b"local";
+    // Phase `real` (#444, the real model's ladder) does the setups of `first` and `local` on a fresh
+    // drive C, and makes the workspaces `Hello` (the SDK and an example application) and `Fresh` (the SDK).
+    let real = phase == b"real";
+    let first = phase == b"first" || phase == b"local" || real;
+    if real {
+        let ok = project_create(b"Pkg") == 0
+            && install(b"Agent", 1, asize, acrc) == 0
+            && install(b"RBuild", 2, rsize, rcrc) == 0
+            && install(PANEL, 3, psize, pcrc) == 0
+            && project_create(b"Hello") == 0
+            && put(b"Hello/tos.rs", SDK)
+            && put(b"Hello/main.rs", include_bytes!("hello.rs"))
+            && project_create(b"Fresh") == 0
+            && put(b"Fresh/tos.rs", SDK);
+        debug(format!("sup real setup {}", if ok { "ready" } else { "failed" }).as_bytes());
+        if !ok {
+            return 1;
+        }
+    }
     if let [wsize, wcrc, bsize, bcrc] = local[..] {
         let ok = install_grant(b"wasi", 4, wsize, wcrc, b"memory=1024\n") == 0
             && install(b"build", 5, bsize, bcrc) == 0
-            && project_create(b"Local") == 0
-            && put(b"Local/tos.rs", SDK);
+            && (real || project_create(b"Local") == 0 && put(b"Local/tos.rs", SDK));
         debug(format!("sup local setup {}", if ok { "ready" } else { "failed" }).as_bytes());
         if !ok {
             return 1;
         }
-    } else if first {
+    } else if first && !real {
         let ok = project_create(b"Pkg") == 0
             && install(b"Agent", 1, asize, acrc) == 0
             && install(b"RBuild", 2, rsize, rcrc) == 0
