@@ -129,12 +129,12 @@ def keys_first(dump):
         PROMPT + '\n', wait('panel confirm? Demo'),
         key('ctrl-c'), wait('agent work cancelled'),
         'continue\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
-        'y', wait('agent work done'), key('ctrl-q'),
+        'y', wait('panel view Status done'), key('ctrl-q'),
     ])
 
 
 KEYS_SECOND = ''.join([
-    AGENT_BUTTON, 'Demo\n', wait('agent work done'), key('ctrl-q'), wait('sup model key removed'),
+    AGENT_BUTTON, 'Demo\n', wait('panel view Status done'), key('ctrl-q'), wait('sup model key removed'),
     AGENT_BUTTON, 'Demo\n', wait('agent model unavailable'),
     'hello\n', wait('agent work incomplete model unavailable'),
     key('alt-spc'), key('down'), key('down'), key('ret'),       # Agent, AgentPanel, App, RBuild
