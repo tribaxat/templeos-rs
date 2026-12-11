@@ -1,0 +1,17 @@
+[package]
+name = "wasirt"
+version = "0.1.0"
+edition = "2024"
+
+# AD17 T6 (docs/AD17-WASI.md, I105): the WASI layer of the guest runtime, never a dependency of
+# the kernel. D25 approved Wasmi and exactly its 8 crates (wasmi, wasmi_core, wasmi_ir,
+# wasmi_collections, wasmparser, libm, spin, bitflags); `cargo tree -p wasirt -e normal` lists
+# them. `validate` checks every module before it runs, `simd` is for rustc.wasm's SIMD128, and
+# `portable-dispatch` makes the interpreter a loop: its default dispatch chains handlers by tail
+# calls, which LLVM cannot make on soft-float x86_64-unknown-none (two of the nine handler
+# arguments are float registers passed in memory there), so every instruction took stack.
+[dependencies]
+wasmi = { version = "=2.0.5", default-features = false, features = ["validate", "simd", "portable-dispatch"] }
+
+[dev-dependencies]
+klib = { path = "../klib" }

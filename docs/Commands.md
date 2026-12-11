@@ -65,6 +65,14 @@ wsl -d templeos-build -u root -- sh /mnt/c/<worktree>/tools/sdk/stage.sh
 py -I tools/scripts/mksdk.py build target/sdk/stage target/sdk/sdk.img --pins target/sdk/pins.txt
 py -I tools/scripts/mksdk.py check target/sdk/sdk.img --expect tools/sdk/Manifest.TXT
 py -I tools/scripts/test_sdk.py --real
+# T6 runtime (docs/AD17-WASI.md): the wasirt crate for the guest, then the runtime linked with plain rustc and
+# --cfg tos_heap against it (test_ad17_wasi.py does both; -L dependency= for each build/*/*/out directory, as for
+# tls). The host test runs rustc.wasm and wild.wasm from target/sdk/stage through wasirt on hello.rs and files.rs
+# (about 25 s, ignored by plain cargo test). test_ad17_wasi.py boots the modern profile with target/sdk/sdk.img as
+# drive L and builds both in the guest (see the document for its time); the stage's tos.rs must be this checkout's.
+cargo build -p wasirt --release --target x86_64-unknown-none
+cargo test -p wasirt --release --test host -- --ignored --nocapture
+py -I tools/scripts/test_ad17_wasi.py
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
 ./target/test-serial-events.exe

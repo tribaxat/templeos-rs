@@ -45,7 +45,7 @@ about files outside its workspace and changes nothing.
 
 | Calls | Confined process |
 |---|---|
-| `file_open` (12) | Only a path `<project>/<name>` of its own project. `OPEN_WRITE` needs write. Otherwise `E_RIGHTS` |
+| `file_open` (12) | Only a path `<project>/<name>` of its own project. `OPEN_WRITE` needs write. Otherwise `E_RIGHTS`. `OPEN_SDK` reads the read-only SDK volume (drive `L`, T6), which holds no project, so it is allowed |
 | `file_remove` (32), `file_rename` (33), `files_write` (40) | Every path must name a file of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS`, and `files_write` writes none of its files |
 | `dir_list` (23) | Only its own project (`Confine::dir`). The service's top level and other projects are `E_RIGHTS` |
 | `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. They create projects or write `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |

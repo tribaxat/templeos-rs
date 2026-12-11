@@ -34,6 +34,8 @@ pub const LAUNCH_READ_ONLY: u64 = 8;
 pub const LAUNCH_NET: u64 = 16;
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
+/// [`open`] a file of the read-only SDK volume by its path from the volume's root (AD17 T6).
+pub const OPEN_SDK: u64 = 4;
 /// Bytes of a file the service writes at most (X1); a read returns at most `READ_MAX`.
 pub const FILE_MAX: usize = 4 << 20;
 pub const READ_MAX: usize = 64 << 10;
@@ -568,6 +570,9 @@ unsafe impl core::alloc::GlobalAlloc for Pages {
     }
 }
 
+/// An application built with `--cfg tos_heap` brings its own allocator (the AD17 runtime does,
+/// for millions of small allocations); it may build it on [`Pages`].
+#[cfg(not(tos_heap))]
 #[global_allocator]
 static ALLOC: Pages = Pages;
 

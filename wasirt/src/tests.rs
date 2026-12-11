@@ -1,0 +1,308 @@
+//! Host tests of the layer: two hand-assembled modules through Wasmi, and the file system's
+//! three kinds of directory over a fake system. `tests/host.rs` runs the real compiler.
+extern crate std;
+use super::*;
+use alloc::rc::Rc;
+use alloc::vec;
+use core::cell::RefCell;
+use std::collections::BTreeMap as Map;
+
+/// A module importing `wasi_snapshot_preview1::sock_accept`, outside the recorded set, whose
+/// `_start` calls it. `test_ad17_wasi.py` runs the same bytes in the guest (`tools/fixtures/ad17`).
+pub const SOCK: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // magic, version 1
+    0x01, 0x0B, 0x02, 0x60, 0x00, 0x00, 0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x01, 0x7F, // types
+    0x02, 0x26, 0x01, 0x16, b'w', b'a', b's', b'i', b'_', b's', b'n', b'a', b'p', b's', b'h', b'o',
+    b't', b'_', b'p', b'r', b'e', b'v', b'i', b'e', b'w', b'1', 0x0B, b's', b'o', b'c', b'k', b'_',
+    b'a', b'c', b'c', b'e', b'p', b't', 0x00, 0x01, // import
+    0x03, 0x02, 0x01, 0x00, // one function of type 0
+    0x05, 0x03, 0x01, 0x00, 0x01, // one page of memory
+    0x07, 0x13, 0x02, 0x06, b'_', b's', b't', b'a', b'r', b't', 0x00, 0x01, 0x06, b'm', b'e', b'm',
+    b'o', b'r', b'y', 0x02, 0x00, // exports
+    0x0A, 0x0D, 0x01, 0x0B, 0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x00, 0x10, 0x00, 0x1A,
+    0x0B, // sock_accept(0, 0, 0)
+];
+
+/// Writes `hi` to standard output with `fd_write` and exits 7 with `proc_exit`.
+const HI: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // magic, version 1
+    0x01, 0x10, 0x03, 0x60, 0x00, 0x00, 0x60, 0x04, 0x7F, 0x7F, 0x7F, 0x7F, 0x01, 0x7F, 0x60, 0x01,
+    0x7F, 0x00, // types
+    0x02, 0x46, 0x02, 0x16, b'w', b'a', b's', b'i', b'_', b's', b'n', b'a', b'p', b's', b'h', b'o',
+    b't', b'_', b'p', b'r', b'e', b'v', b'i', b'e', b'w', b'1', 0x08, b'f', b'd', b'_', b'w', b'r',
+    b'i', b't', b'e', 0x00, 0x01, 0x16, b'w', b'a', b's', b'i', b'_', b's', b'n', b'a', b'p', b's',
+    b'h', b'o', b't', b'_', b'p', b'r', b'e', b'v', b'i', b'e', b'w', b'1', 0x09, b'p', b'r', b'o',
+    b'c', b'_', b'e', b'x', b'i', b't', 0x00, 0x02, // imports
+    0x03, 0x02, 0x01, 0x00, // one function of type 0
+    0x05, 0x03, 0x01, 0x00, 0x01, // one page of memory
+    0x07, 0x13, 0x02, 0x06, b'_', b's', b't', b'a', b'r', b't', 0x00, 0x02, 0x06, b'm', b'e', b'm',
+    b'o', b'r', b'y', 0x02, 0x00, // exports
+    0x0A, 0x13, 0x01, 0x11, 0x00, 0x41, 0x01, 0x41, 0x00, 0x41, 0x01, 0x41, 0x08, 0x10, 0x00, 0x1A,
+    0x41, 0x07, 0x10, 0x01, 0x0B, // fd_write(1, 0, 1, 8); proc_exit(7)
+    0x0B, 0x18, 0x01, 0x00, 0x41, 0x00, 0x0B, 0x12, 0x10, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+    0, 0, 0, 0, 0, 0, 0, 0, b'h', b'i', // the iovec at 0 names "hi" at 16
+];
+
+#[derive(Default)]
+struct Fake {
+    files: Map<Vec<u8>, Vec<u8>>,
+    sdk: Map<Vec<u8>, Vec<u8>>,
+    open: Vec<Vec<u8>>,
+    out: Vec<u8>,
+    notes: Vec<Vec<u8>>,
+}
+
+/// The fake, shared with the test after the runtime takes its box.
+#[derive(Clone, Default)]
+struct Shared(Rc<RefCell<Fake>>);
+
+impl Sys for Shared {
+    fn read(&mut self, path: &[u8]) -> Result<Vec<u8>, i64> {
+        if path.starts_with(b"other/") {
+            return Err(E_RIGHTS);
+        }
+        self.0.borrow().files.get(path).cloned().ok_or(E_NOENT)
+    }
+    fn create(&mut self, path: &[u8]) -> Result<u64, i64> {
+        let mut f = self.0.borrow_mut();
+        f.open.push(path.to_vec());
+        Ok(f.open.len() as u64)
+    }
+    fn commit(&mut self, h: u64, data: &[u8]) -> Result<(), i64> {
+        let mut f = self.0.borrow_mut();
+        let p = f.open[h as usize - 1].clone();
+        f.files.insert(p, data.to_vec());
+        Ok(())
+    }
+    fn remove(&mut self, path: &[u8]) -> Result<(), i64> {
+        self.0
+            .borrow_mut()
+            .files
+            .remove(path)
+            .map(|_| ())
+            .ok_or(E_NOENT)
+    }
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), i64> {
+        let mut f = self.0.borrow_mut();
+        let d = f.files.remove(from).ok_or(E_NOENT)?;
+        f.files.insert(to.to_vec(), d);
+        Ok(())
+    }
+    fn list(&mut self, project: &[u8]) -> Result<Vec<Vec<u8>>, i64> {
+        let pre = [project, b"/"].concat();
+        let f = self.0.borrow();
+        Ok(f.files
+            .keys()
+            .filter_map(|k| k.strip_prefix(&pre[..]))
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+    fn sdk_open(&mut self, path: &[u8]) -> Result<u64, i64> {
+        let mut f = self.0.borrow_mut();
+        if !f.sdk.contains_key(path) {
+            return Err(E_NOENT);
+        }
+        f.open.push(path.to_vec());
+        Ok(f.open.len() as u64)
+    }
+    fn sdk_read(&mut self, h: u64, off: u64, buf: &mut [u8]) -> Result<usize, i64> {
+        let f = self.0.borrow();
+        let d = &f.sdk[&f.open[h as usize - 1]];
+        let at = (off as usize).min(d.len());
+        let n = buf.len().min(d.len() - at).min(3); // short reads, as the kernel may give
+        buf[..n].copy_from_slice(&d[at..at + n]);
+        Ok(n)
+    }
+    fn close(&mut self, _h: u64) {}
+    fn output(&mut self, _fd: u32, bytes: &[u8]) {
+        self.0.borrow_mut().out.extend_from_slice(bytes);
+    }
+    fn now(&mut self, _realtime: bool) -> u64 {
+        0
+    }
+    fn note(&mut self, text: &[u8]) {
+        self.0.borrow_mut().notes.push(text.to_vec());
+    }
+}
+
+fn setup() -> (Shared, Wasi) {
+    let s = Shared::default();
+    {
+        let mut f = s.0.borrow_mut();
+        f.sdk.insert(
+            b"Manifest.TXT".to_vec(),
+            b"TempleOS SDK 1\n# pin\nx 5 lib/a.rlib\nx 2 top\n".to_vec(),
+        );
+        f.sdk.insert(b"lib/a.rlib".to_vec(), b"hello".to_vec());
+        f.sdk.insert(b"top".to_vec(), b"ok".to_vec());
+        f.files.insert(b"p/m.rs".to_vec(), b"fn".to_vec());
+        f.files.insert(b"p/hi.wasm".to_vec(), HI.to_vec());
+    }
+    let mounts = vec![
+        (b"/src/app".to_vec(), Src::Project(b"p".to_vec())),
+        (b"/src/sdk".to_vec(), Src::Sdk(Vec::new())),
+        (b"/o".to_vec(), Src::Project(b"other".to_vec())),
+    ];
+    let w = Wasi::new(Box::new(s.clone()), mounts).unwrap();
+    (s, w)
+}
+
+#[test]
+fn runs_a_module_and_names_an_unrecorded_call() {
+    let (s, mut w) = setup();
+    let hi = w.load(b"/src/app/hi.wasm").unwrap();
+    let (w, r) = w.run(hi, vec![b"hi".to_vec()], Vec::new());
+    assert_eq!(r, Ok(7));
+    assert_eq!(s.0.borrow().out, b"hi");
+    let (_, r) = w.run(SOCK.to_vec(), vec![b"sock".to_vec()], Vec::new());
+    let e = r.unwrap_err();
+    assert!(
+        e.contains("call outside the recorded set: wasi_snapshot_preview1::sock_accept"),
+        "{e}"
+    );
+    let (_, r) = setup().1.run(b"\0asm\x02".to_vec(), Vec::new(), Vec::new());
+    assert!(r.unwrap_err().starts_with("invalid module"));
+}
+
+#[test]
+fn every_recorded_call_is_linked() {
+    // `HI` imports two of them; the rest are defined whether or not a module imports them.
+    assert_eq!(CALLS.len(), 27);
+    let mut sorted = CALLS.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 27);
+}
+
+#[test]
+fn resolves_paths() {
+    assert_eq!(join(b"/a", b"b/../c/./d").unwrap(), b"/a/c/d");
+    assert_eq!(join(b"/", b".").unwrap(), b"/");
+    assert_eq!(join(b"/a", b"../..").unwrap_err(), ENOTCAPABLE);
+    assert_eq!(join(b"/", b"/etc").unwrap_err(), ENOTCAPABLE);
+    let (_, w) = setup();
+    assert!(matches!(w.at(b"/src/sdk/lib/a.rlib"), At::Sdk(p) if p == b"lib/a.rlib"));
+    assert!(matches!(w.at(b"/src/app/m.rs"), At::Proj(p) if p == b"p/m.rs"));
+    assert!(matches!(w.at(b"/src/app/x/m.rs"), At::Nothing));
+    assert!(matches!(w.at(b"/src"), At::Virt));
+    assert!(matches!(w.at(b"/tmp/x"), At::Mem));
+    assert!(
+        Wasi::new(
+            Box::new(Shared::default()),
+            vec![(b"/".to_vec(), Src::Sdk(Vec::new()))]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn reads_the_sdk_and_refuses_to_change_it() {
+    let (_, mut w) = setup();
+    w.fds = vec![None, None, None, None];
+    let fd = w.open(b"/src/sdk/lib/a.rlib".to_vec(), 0, 0, 0).unwrap() as i32;
+    let mut b = [0u8; 8];
+    assert_eq!(w.read(fd, &mut b), Ok(5));
+    assert_eq!(&b[..5], b"hello");
+    assert_eq!(w.write(fd, b"x"), Err(EBADF));
+    assert_eq!(w.open(b"/src/sdk/top".to_vec(), O_TRUNC, 0, 0), Err(EROFS));
+    assert_eq!(w.open(b"/src/sdk/new".to_vec(), O_CREAT, 0, 0), Err(EROFS));
+    assert_eq!(w.unlink(b"/src/sdk/top".to_vec()), Err(EROFS));
+    assert_eq!(w.mkdir(b"/src/sdk/d".to_vec()), Err(EROFS));
+    assert!(matches!(w.stat(b"/src/sdk/lib"), Ok(Kind::Dir)));
+    assert_eq!(w.stat(b"/src/sdk/none").err(), Some(ENOENT));
+    let names: Vec<_> = w.entries(b"/src/sdk").unwrap();
+    assert_eq!(names, vec![(b"lib".to_vec(), DIR), (b"top".to_vec(), FILE)]);
+    assert_eq!(
+        w.entries(b"/src").unwrap(),
+        vec![(b"app".to_vec(), DIR), (b"sdk".to_vec(), DIR)]
+    );
+}
+
+#[test]
+fn keeps_temporary_files_in_memory_and_writes_projects_at_close() {
+    let (s, mut w) = setup();
+    w.fds = vec![None, None, None, None];
+    w.mkdir(b"/tmp/rustcX".to_vec()).unwrap();
+    let fd = w
+        .open(b"/tmp/rustcX/a.o".to_vec(), O_CREAT, RIGHT_FD_WRITE, 0)
+        .unwrap() as i32;
+    assert_eq!(w.write(fd, b"obj"), Ok(3));
+    w.close(fd).unwrap();
+    assert_eq!(w.rmdir(b"/tmp/rustcX".to_vec()), Err(ENOTEMPTY));
+    w.rename(b"/tmp/rustcX/a.o".to_vec(), b"/tmp/x.a".to_vec())
+        .unwrap();
+    w.rmdir(b"/tmp/rustcX".to_vec()).unwrap();
+    assert!(matches!(w.stat(b"/tmp/x.a"), Ok(Kind::File(3))));
+    assert_eq!(
+        w.rename(b"/tmp/x.a".to_vec(), b"/src/app/x.a".to_vec()),
+        Err(EXDEV)
+    );
+    // Renames inside memory keep the tree whole.
+    w.mkdir(b"/tmp/d".to_vec()).unwrap();
+    w.mkdir(b"/tmp/d/e".to_vec()).unwrap();
+    assert_eq!(
+        w.rename(b"/tmp/d".to_vec(), b"/tmp/d/e/f".to_vec()),
+        Err(EINVAL)
+    );
+    assert_eq!(
+        w.rename(b"/tmp/x.a".to_vec(), b"/tmp/d".to_vec()),
+        Err(EISDIR)
+    );
+    assert_eq!(
+        w.rename(b"/tmp/d".to_vec(), b"/tmp/x.a".to_vec()),
+        Err(ENOTDIR)
+    );
+    w.mkdir(b"/tmp/g".to_vec()).unwrap();
+    assert_eq!(
+        w.rename(b"/tmp/g".to_vec(), b"/tmp/d".to_vec()),
+        Err(ENOTEMPTY)
+    );
+    w.rename(b"/tmp/d".to_vec(), b"/tmp/g".to_vec()).unwrap();
+    assert!(matches!(w.stat(b"/tmp/g/e"), Ok(Kind::Dir)));
+    assert_eq!(w.rename(b"/tmp/g".to_vec(), b"/".to_vec()), Err(EINVAL));
+    // A project file: nothing reaches the project before the close.
+    let fd = w
+        .open(
+            b"/src/app/Out.ELF".to_vec(),
+            O_CREAT | O_TRUNC,
+            RIGHT_FD_WRITE,
+            0,
+        )
+        .unwrap() as i32;
+    assert_eq!(w.write(fd, b"elf"), Ok(3));
+    assert!(!s.0.borrow().files.contains_key(&b"p/Out.ELF"[..]));
+    w.close(fd).unwrap();
+    assert_eq!(s.0.borrow().files[&b"p/Out.ELF"[..]], b"elf");
+    assert_eq!(w.mkdir(b"/src/app/d".to_vec()), Err(EPERM));
+    assert_eq!(w.open(b"/src/app/none".to_vec(), 0, 0, 0), Err(ENOENT));
+    // Only the project's files and nothing of /tmp went to the fake.
+    let keys: Vec<_> = s.0.borrow().files.keys().cloned().collect();
+    assert_eq!(
+        keys,
+        vec![
+            b"p/Out.ELF".to_vec(),
+            b"p/hi.wasm".to_vec(),
+            b"p/m.rs".to_vec()
+        ]
+    );
+}
+
+#[test]
+fn names_a_refusal_outside_the_workspace() {
+    let (s, mut w) = setup();
+    w.fds = vec![None, None, None, None];
+    assert_eq!(w.open(b"/o/x.rs".to_vec(), 0, 0, 0), Err(EACCES));
+    assert_eq!(
+        s.0.borrow().notes,
+        vec![b"wasirt: other/x.rs: E_RIGHTS".to_vec()]
+    );
+}
+
+#[test]
+fn parses_a_manifest() {
+    let m = manifest(b"TempleOS SDK 1\n# a pin\nab 12 a/b\n").unwrap();
+    assert_eq!(m.get(&b"a/b"[..]), Some(&12));
+    assert_eq!(manifest(b"TempleOS SDK 2\n"), Err(1));
+    assert_eq!(manifest(b"TempleOS SDK 1\nab x a\n"), Err(2));
+    assert_eq!(manifest(b"TempleOS SDK 1\nab 1 /a\n"), Err(2));
+}

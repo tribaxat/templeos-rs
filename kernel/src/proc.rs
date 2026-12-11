@@ -1037,28 +1037,50 @@ fn file_run(path: &[u8]) -> Result<dsk::Run, i64> {
 
 /// Opens the file `name` (`len` bytes) of the service's directory to read (`OPEN_READ`, a
 /// file of any size, of which nothing is read yet) or to write (`OPEN_WRITE`, an empty
-/// content) and writes the handle to `out`. Every check comes before anything is made.
+/// content), or the file of the read-only SDK volume at that path (`OPEN_SDK`, T6), and writes
+/// the handle to `out`. Every check comes before anything is made.
 fn file_open(ptr: u64, len: u64, mode: u64, out: u64) -> Result<i64, i64> {
-    let write = match mode {
-        OPEN_READ => false,
-        OPEN_WRITE => true,
+    let (write, sdk) = match mode {
+        OPEN_READ => (false, false),
+        OPEN_WRITE => (true, false),
+        OPEN_SDK => (false, true),
         _ => return Err(E_INVAL),
     };
-    if len > app::PATH_MAX as u64 {
+    if len
+        > if sdk {
+            klib::sdk::PATH_MAX
+        } else {
+            app::PATH_MAX
+        } as u64
+    {
         return Err(E_INVAL);
     }
-    let mut buf = [0u8; app::PATH_MAX];
+    const _: () = assert!(app::PATH_MAX <= klib::sdk::PATH_MAX);
+    let mut buf = [0u8; klib::sdk::PATH_MAX];
     let name = &mut buf[..len as usize];
     copy_in(ptr, name)?;
-    app::path(name)?;
-    allowed(name, write)?;
+    if sdk {
+        // The volume is read-only and holds no project, so confinement does not reach it.
+        if !klib::sdk::path_ok(name) {
+            return Err(E_INVAL);
+        }
+    } else {
+        app::path(name)?;
+        allowed(name, write)?;
+    }
     let k = state();
     writable(k, out, 8)?;
     let slot = k.files.iter().position(Option::is_none).ok_or(E_LIMIT)?;
     if cur(k).handles.free() == 0 {
         return Err(E_LIMIT);
     }
-    let path = [FILES_DIR, name].concat();
+    let path = if !sdk {
+        [FILES_DIR, name].concat()
+    } else if crate::nvme::sdk_mounted() {
+        [&[crate::nvme::SDK_LET, b':', b'/'], &name[..]].concat()
+    } else {
+        return Err(E_IO); // no drive `L`, which `klib::dsk` would fail on
+    };
     if write {
         workspace::writable_path(&path)?;
     }
