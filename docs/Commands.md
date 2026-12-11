@@ -331,10 +331,18 @@ py -I tools/scripts/test_ad19_select.py
 # the public key's 130 hex digits. test_ad19_stage.py (WHPX with -cpu host, about 5 minutes, disk under
 # target/ad19stage/) installs, copies a signed candidate to drive C and runs the supervisor fixture through the
 # selector: staging and activation with calls 37 and 38 on A, the trial's confirmation on B, then B kept.
-# KERNEL_UPDATE_FAULT=halt|slot|state|state-flushed|confirm|confirm-flushed (debug kernels) halts at that AD19 write.
+# KERNEL_UPDATE_FAULT=halt|slot|state|state-flushed|confirm|confirm-flushed (debug kernels) halts at that AD19 write;
+# any other value fails the build.
 py -I tools/scripts/update_sign.py init [--dir DIR]
 py -I tools/scripts/update_sign.py sign <kernel> <image> <version> <out> [--dir DIR] [--source REV]
 py -I tools/scripts/test_ad19_stage.py
+# AD19 good, bad and cut updates (U6): test_ad19_update.py (WHPX with -cpu host and QEMU's user network, about
+# 8 minutes, disks under target/ad19update/) serves a signed candidate over TCP from update_server.py and runs the
+# good update, bad manifests, wrong signature, a candidate that halts, the slot, state and confirmation cuts, a flipped
+# byte, a torn record copy and an activation of a damaged slot; Keep.TXT on drive C keeps its SHA-256 throughout.
+# update_server.py alone runs its self-check.
+py -I tools/scripts/test_ad19_update.py
+py -I tools/scripts/update_server.py
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
 # install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
 # check the journal header on the host and what the next boot replays and reads, then check_install.py reads the image;

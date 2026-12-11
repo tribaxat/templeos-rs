@@ -23,15 +23,36 @@ pub fn handover() -> Option<Handover> {
     unsafe { (&raw const HANDOVER).read() }
 }
 
+const FAULT: Option<&str> = if cfg!(debug_assertions) {
+    option_env!("KERNEL_UPDATE_FAULT")
+} else {
+    None
+};
+const FAULTS: [&str; 6] = [
+    "halt",
+    "slot",
+    "state",
+    "state-flushed",
+    "confirm",
+    "confirm-flushed",
+];
+
+// An unknown `KERNEL_UPDATE_FAULT` fails the build instead of injecting nothing (#340, U5-4).
+const _: () = if let Some(f) = FAULT {
+    let mut i = 0;
+    while i < FAULTS.len() && !nvme::same(f, FAULTS[i]) {
+        i += 1;
+    }
+    assert!(i < FAULTS.len(), "unknown KERNEL_UPDATE_FAULT");
+};
+
 /// Development fault points for the U6 cut fixtures (`KERNEL_UPDATE_FAULT`, debug builds only):
 /// `halt` at a boot the selector started; `slot` after the staged body's flush, before its
 /// header; `state` and `state-flushed` before the activation's record write and after its flush;
 /// `confirm` and `confirm-flushed` likewise for the confirmation. The kernel logs the point and
 /// halts there.
 pub fn fault(point: &str) {
-    if cfg!(debug_assertions)
-        && option_env!("KERNEL_UPDATE_FAULT").is_some_and(|f| nvme::same(f, point))
-    {
+    if FAULT.is_some_and(|f| nvme::same(f, point)) {
         log!("update: fault point {point}, halting");
         cpu::halt()
     }
