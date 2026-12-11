@@ -69,8 +69,9 @@ pub const WINDOW_TITLE: u64 = 42;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
 pub const DNS_RESOLVE: u64 = 44;
-/// The most addresses `dns_resolve` writes, as `klib::net` collects at most.
-pub const DNS_MAX: usize = crate::net::DNS_MAX_ADDRS;
+/// The most addresses `dns_resolve` writes, as `klib::net` collects at most (asserted there). A
+/// literal: applications include this file by `#[path]` without `net`.
+pub const DNS_MAX: usize = 8;
 
 /// `process_spawn`'s third argument: also make a standard error channel.
 pub const SPAWN_STDERR: u64 = 1;
