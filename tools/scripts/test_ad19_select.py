@@ -7,7 +7,8 @@ Every boot uses -accel whpx (TOS_QEMU_ARGS_BASE overrides) and every disk is a f
   2. boot: the KERNEL_NVME=qemu selector is BOOTX64.EFI of the run's ESP (bootindex=0), the installed disk
      is QEMU's NVMe without a boot index. The selector finds that disk in test mode, verifies slot A and
      starts slot A's kernel with LoadImage from memory; the child's device handle is the run's ESP, so the
-     kernel reads TEMPLEOS.IMG and Test.HC from it and runs Test.HC. The record is valid, so nothing is
+     kernel reads Test.HC from it and runs Test.HC, with slot A's image from the hand-over (U4, #309), not
+     the ESP's TEMPLEOS.IMG. The record is valid, so nothing is
      written: the image's SHA-256 is unchanged;
   3. no record: both record copies zeroed; the selector boots A and writes copy 0 (A active and confirmed
      with A's stamp), which check_install.py reads;
@@ -112,7 +113,8 @@ if __name__ == '__main__':
     log = select_boot(WORK)
     test_install.need(log, 'select: started, a KERNEL_NVME=qemu build', 'select: any key opens the menu',
                       'select: test mode: a QEMU NVMe disk with the layout', 'select: slot A verifies',
-                      "its device is the selector's ESP", 'select: starting slot A', 'select test ran')
+                      "its device is the selector's ESP", 'select: starting slot A', 'hand-over: slot A, stamp',
+                      'select test ran')
     test_install.unchanged(WORK, before)
     print('ok   ' + re.search(r'select: decided in .*', log).group(0))
 

@@ -646,6 +646,109 @@ pub fn layout_ok(g: &crate::gpt::Gpt, last: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The record after the kernel confirms its trial ("Confirmation"): `None` unless `w` still
+/// names `slot` as the trial with `stamp`. The slot becomes active and confirmed, the trial is
+/// dropped, and the previous slot stays confirmed.
+pub fn confirm(w: &Record, slot: u8, stamp: u64) -> Option<Record> {
+    (slot <= 1 && w.trial == slot && w.stamps[usize::from(slot)] == stamp).then(|| Record {
+        confirmed: w.confirmed | 1 << slot,
+        ..w.make_active(slot)
+    })
+}
+
+/// The hand-over table's GUID, 569448F7-E676-403A-A54D-E05DA42AB57C, in on-disk byte order.
+pub const HANDOVER_GUID: [u8; 16] = 0xf748_9456_76e6_3a40_a54d_e05d_a42a_b57cu128.to_be_bytes();
+pub const HANDOVER_LEN: usize = 144;
+const HANDOVER_MAGIC: &[u8; 8] = b"TOSHAND1";
+/// The longest profile text the hand-over carries, as `\PROFILE.TXT` (I54).
+pub const PROFILE_MAX: usize = 64;
+
+/// The record the selector hands the kernel as a UEFI configuration table ("Hand-over to the
+/// kernel"): where the verified RAM disk image lies, the profile text, the booted slot, its
+/// stamp, the sequence number of the record and the disk's GPT GUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handover {
+    pub trial: bool,
+    /// The profile was forced from the menu.
+    pub forced: bool,
+    pub image: u64,
+    pub image_len: u64,
+    pub slot: u8,
+    pub stamp: u64,
+    pub seq: u64,
+    pub profile: [u8; PROFILE_MAX],
+    pub profile_len: usize,
+    pub disk: [u8; 16],
+}
+
+impl Handover {
+    pub fn encode(&self) -> [u8; HANDOVER_LEN] {
+        let mut b = [0; HANDOVER_LEN];
+        put(&mut b, 0, HANDOVER_MAGIC);
+        put(&mut b, 8, &1u32.to_le_bytes());
+        let flags = u32::from(self.trial) | u32::from(self.forced) << 1;
+        put(&mut b, 12, &flags.to_le_bytes());
+        put(&mut b, 16, &self.image.to_le_bytes());
+        put(&mut b, 24, &self.image_len.to_le_bytes());
+        b[32] = self.slot;
+        put(&mut b, 40, &self.stamp.to_le_bytes());
+        put(&mut b, 48, &self.seq.to_le_bytes());
+        put(&mut b, 56, &(self.profile_len as u32).to_le_bytes());
+        put(
+            &mut b,
+            64,
+            &self.profile[..self.profile_len.min(PROFILE_MAX)],
+        );
+        put(&mut b, 128, &self.disk);
+        b
+    }
+
+    /// The record if every field is in range: magic, version 1, known flags, an image of 1 to
+    /// 112 MiB at a nonzero address that does not wrap, slot 0 or 1 with a nonzero stamp, a
+    /// profile of at most 64 bytes, and zero padding. Where the image lies in memory is the
+    /// caller's check.
+    pub fn decode(b: &[u8; HANDOVER_LEN]) -> Result<Handover, &'static str> {
+        if &b[..8] != HANDOVER_MAGIC || u32at(b, 8) != 1 {
+            return Err("the magic or the version is wrong");
+        }
+        let flags = u32at(b, 12);
+        let (image, image_len) = (u64at(b, 16), u64at(b, 24));
+        let profile_len = u32at(b, 56) as usize;
+        if flags & !3 != 0 || b[32] > 1 || b[33..40].iter().any(|&x| x != 0) || u32at(b, 60) != 0 {
+            return Err("a flag, the slot or padding is out of range");
+        }
+        if image == 0
+            || !(1..=IMAGE_MAX).contains(&image_len)
+            || image.checked_add(image_len).is_none()
+        {
+            return Err("the image's address or length is out of range");
+        }
+        if profile_len > PROFILE_MAX || b[64 + profile_len..128].iter().any(|&x| x != 0) {
+            return Err("the profile text is over 64 bytes");
+        }
+        let stamp = u64at(b, 40);
+        if stamp == 0 {
+            return Err("the slot's stamp is zero");
+        }
+        let mut profile = [0; PROFILE_MAX];
+        profile.copy_from_slice(&b[64..128]);
+        let mut disk = [0; 16];
+        disk.copy_from_slice(&b[128..144]);
+        Ok(Handover {
+            trial: flags & 1 != 0,
+            forced: flags & 2 != 0,
+            image,
+            image_len,
+            slot: b[32],
+            stamp,
+            seq: u64at(b, 48),
+            profile,
+            profile_len,
+            disk,
+        })
+    }
+}
+
 /// An update manifest: LF-terminated lines in a fixed order (docs/AD19-Update.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Manifest<'a> {
@@ -1143,12 +1246,10 @@ mod tests {
         r
     }
 
-    /// What the kernel's confirmation (U4) writes: the trial active and confirmed.
+    /// What the kernel's confirmation writes: the trial active and confirmed.
     fn confirm(w: &Record) -> Record {
-        Record {
-            confirmed: w.confirmed | 1 << w.trial,
-            ..w.make_active(w.trial)
-        }
+        let t = w.trial;
+        super::confirm(w, t, w.stamps[usize::from(t)]).expect("a trial")
     }
 
     const A: u64 = 0xA0A0;
@@ -1583,5 +1684,91 @@ mod tests {
         let rep = lines[..5].join("\n") + "\n" + lines[4] + "\n";
         assert!(parse(rep.as_bytes()).is_err());
         assert!(parse(&with(4, &format!("image {IMAGE_MAX} {ksha}")).into_bytes()).is_ok());
+    }
+
+    #[test]
+    fn handover_round_trip_and_refusals() {
+        let mut profile = [0; PROFILE_MAX];
+        profile[..7].copy_from_slice(b"modern\n");
+        let h = Handover {
+            trial: true,
+            forced: false,
+            image: 0x1000_0000,
+            image_len: 57 << 20,
+            slot: 1,
+            stamp: 0xABCD,
+            seq: 7,
+            profile,
+            profile_len: 7,
+            disk: [9; 16],
+        };
+        let b = h.encode();
+        assert_eq!(Handover::decode(&b), Ok(h));
+        assert_eq!(&b[..8], b"TOSHAND1");
+        assert_eq!((b[12], b[32], b[56], b[64]), (1, 1, 7, b'm'));
+        let full = Handover {
+            profile: [b'x'; PROFILE_MAX],
+            profile_len: PROFILE_MAX,
+            image_len: IMAGE_MAX,
+            ..h
+        };
+        assert_eq!(Handover::decode(&full.encode()), Ok(full));
+        let bad = |at: usize, v: u8| {
+            let mut c = b;
+            c[at] = v;
+            Handover::decode(&c).err()
+        };
+        assert_eq!(bad(0, b'X'), Some("the magic or the version is wrong"));
+        assert_eq!(bad(8, 2), Some("the magic or the version is wrong"));
+        for (at, v) in [(12, 4), (32, 2), (35, 1), (61, 1)] {
+            assert_eq!(
+                bad(at, v),
+                Some("a flag, the slot or padding is out of range")
+            );
+        }
+        assert_eq!(bad(56, 65), Some("the profile text is over 64 bytes"));
+        assert_eq!(bad(80, 1), Some("the profile text is over 64 bytes"));
+        for (image, len) in [(0, 1), (1, 0), (1, IMAGE_MAX + 1), (u64::MAX, 1)] {
+            let c = Handover {
+                image,
+                image_len: len,
+                ..h
+            };
+            assert_eq!(
+                Handover::decode(&c.encode()).err(),
+                Some("the image's address or length is out of range")
+            );
+        }
+        let c = Handover { stamp: 0, ..h };
+        assert_eq!(
+            Handover::decode(&c.encode()).err(),
+            Some("the slot's stamp is zero")
+        );
+    }
+
+    #[test]
+    fn confirmation() {
+        let w = Record {
+            seq: 4,
+            trial: 1,
+            tries: 1,
+            stamps: [5, 6],
+            ..Record::installed(5)
+        };
+        let r = super::confirm(&w, 1, 6).unwrap();
+        assert_eq!(
+            (r.active, r.trial, r.tries, r.confirmed, r.stamps),
+            (1, NONE, 0, 3, [5, 6])
+        );
+        assert_eq!(Record::decode(&r.encode()), Some(r));
+        // Not the trial, another stamp, or no trial at all: nothing to confirm.
+        assert_eq!(super::confirm(&w, 0, 5), None);
+        assert_eq!(super::confirm(&w, 1, 7), None);
+        assert_eq!(super::confirm(&Record::installed(5), 0, 5), None);
+        assert_eq!(super::confirm(&w, NONE, 6), None);
+        // A trial whose tries are used up is still confirmed while the record names it.
+        let spent = Record { tries: 0, ..w };
+        assert_eq!(Record::decode(&spent.encode()), Some(spent));
+        assert!(super::confirm(&spent, 1, 6).is_some());
     }
 }

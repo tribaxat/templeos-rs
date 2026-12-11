@@ -43,6 +43,7 @@ mod serial_events;
 mod snd;
 mod task;
 mod timer;
+mod update;
 mod usb;
 
 use core::arch::asm;
@@ -93,6 +94,7 @@ fn main() -> Status {
 
     cpu::init();
     log!("GDT, TSS and IDT loaded");
+    update::set(boot.handover);
     if select_profile(boot.profile, boot.display.take()) == klib::profile::Profile::Modern {
         proc::run(boot)
     }
@@ -453,6 +455,8 @@ fn start_os() {
         api::Raw(true);
         api::Silent(false);
         task::put_except(true);
+    } else {
+        update::confirm(); // AD19: the compatibility desktop is up
     }
     // SAFETY: a bit of a variable HolyC code reads.
     unsafe { klib::que::lbts(&raw mut api::sys_run_level, klib::hc::RLf_ADAM_SERVER) };

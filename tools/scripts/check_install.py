@@ -14,14 +14,14 @@ Usage:
 check verifies the protective MBR, both GPT headers and entry arrays (zlib's CRC32), the six partitions
 of AD19 in order with their types and blocks (EFI system, boot state, slots A and B, the project's RedSea
 data type, then the AD8 journal type, whose first block must be all zero: no transaction left to replay),
-the FAT32 boot sector, reads \\EFI\\BOOT\\BOOTX64.EFI and \\TEMPLEOS.IMG through the FAT and compares them
-with the given files (BOOTX64.EFI must be byte-identical; TEMPLEOS.IMG must have the same size and is
-reported with the number of 512-byte blocks that differ, since the installer copies drive B as the running
-system has it), checks that \\PROFILE.TXT, \\FONTS\\SANS.TTF and \\FONTS\\MONO.TTF are byte-identical to
-EFI/TOS/PROFILE.TXT, Fonts/Sans.TTF and Fonts/Mono.TTF of the volume BOOTX64.EFI lies on, or absent where
+the FAT32 boot sector, reads \\EFI\\BOOT\\BOOTX64.EFI through the FAT, which must be byte-identical to
+EFI/TOS/SELECT.EFI (the boot selector) of the volume the given BOOTX64.EFI (the kernel) lies on, requires
+that the ESP holds no \\TEMPLEOS.IMG, and checks that \\PROFILE.TXT, \\FONTS\\SANS.TTF and \\FONTS\\MONO.TTF
+are byte-identical to EFI/TOS/PROFILE.TXT, Fonts/Sans.TTF and Fonts/Mono.TTF of that volume, or absent where
 the volume lacks them. It verifies slot A (header, the three SHA-256 digests through hashlib, the manifest
 of the installer: version installed, the sizes and digests, source of 40 zeros, no signature), its kernel
-byte-identical to BOOTX64.EFI and its image the size of TEMPLEOS.IMG; slot B's header block all zero;
+byte-identical to the given BOOTX64.EFI and its image the size of the given TempleOS.IMG (the installer
+copies drive B as the running system has it); slot B's header block all zero;
 record copy 0 valid with sequence number 1, A active and confirmed with A's stamp and no trial, and copy 1
 all zero; and the RedSea boot block of the data partition. With data-out-dir the data partition's files are
 extracted there (redsea_extract.walk). Exits 1 on the first failed check.
@@ -295,9 +295,9 @@ def check_slots(f, efi, image_len):
     m = slot_part(f, SLOT_A, MANIFEST_AT, h['manifest_len'])
     kernel = slot_part(f, SLOT_A, KERNEL_AT, h['kernel_len'])
     if kernel != efi:
-        fail('slot A: the kernel differs from BOOTX64.EFI')
+        fail('slot A: the kernel differs from the source\'s BOOTX64.EFI')
     if h['image_len'] != image_len:
-        fail(f'slot A: image of {h["image_len"]} bytes, TEMPLEOS.IMG has {image_len}')
+        fail(f'slot A: image of {h["image_len"]} bytes, the source\'s TempleOS.IMG has {image_len}')
     image = slot_part(f, SLOT_A, IMAGE_AT, h['image_len'])
     if m != manifest(kernel, image) or h['sig_len'] != 0:
         fail(f'slot A: manifest {m!r} with a signature of {h["sig_len"]} bytes is not the installer\'s')
@@ -324,25 +324,21 @@ def check(img, efi_path, image_path, out=None):
         print('gpt ok:', parts)
         (_, es, _), _, _, _, (_, ds, de), (_, js, je) = parts
         find = fat_read(f, es)
-        for path, want_path in (([b'EFI        ', b'BOOT       ', b'BOOTX64 EFI'], efi_path),
-                                ([b'TEMPLEOSIMG'], image_path)):
-            got = find(path)
-            with open(want_path, 'rb') as w:
-                want = w.read()
-            name = '/'.join(p.decode().strip() for p in path)
-            if len(got) != len(want):
-                fail(f'{name}: {len(got)} bytes, {len(want)} expected')
-            diff = sum(got[i:i + BLK] != want[i:i + BLK] for i in range(0, len(got), BLK))
-            print(f'{name}: {len(got)} bytes sha256={hashlib.sha256(got).hexdigest()} '
-                  f'blocks differing from {want_path}: {diff}')
-            if path[-1] == b'BOOTX64 EFI':
-                if diff:
-                    fail('BOOTX64.EFI differs')
-                efi = got
-            else:
-                image_len = len(got)
-        # The source's profile to install and fonts, from the volume BOOTX64.EFI was read from.
+        # The source volume BOOTX64.EFI (the kernel) was read from holds the selector to install.
         vol = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(efi_path))))
+        with open(os.path.join(vol, 'EFI/TOS/SELECT.EFI'), 'rb') as w:
+            want = w.read()
+        got = find([b'EFI        ', b'BOOT       ', b'BOOTX64 EFI'])
+        if got != want:
+            fail(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes, not the source\'s EFI/TOS/SELECT.EFI of {len(want)}')
+        print(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes sha256={hashlib.sha256(got).hexdigest()}, '
+              'identical to the source\'s EFI/TOS/SELECT.EFI')
+        if find([b'TEMPLEOSIMG'], optional=True) is not None:
+            fail('the ESP holds TEMPLEOS.IMG')
+        print('TEMPLEOS.IMG: absent')
+        with open(efi_path, 'rb') as w:
+            efi = w.read()
+        image_len = os.path.getsize(image_path)
         for path, src in (([b'PROFILE TXT'], 'EFI/TOS/PROFILE.TXT'),
                           ([b'FONTS      ', b'SANS    TTF'], 'Fonts/Sans.TTF'),
                           ([b'FONTS      ', b'MONO    TTF'], 'Fonts/Mono.TTF')):

@@ -306,7 +306,8 @@ def replay_inputs(replay, abs_dir, manifest):
             'esp/Test.HC': old.get('test', {}).get('sha256'),
             'esp/Profile.TXT': old.get('profile', {}).get('sha256'),
             'esp/Display.TXT': old.get('display', {}).get('sha256'),
-            'esp/EFI/TOS/PROFILE.TXT': old.get('install_profile', {}).get('sha256')}
+            'esp/EFI/TOS/PROFILE.TXT': old.get('install_profile', {}).get('sha256'),
+            'esp/EFI/TOS/SELECT.EFI': old.get('install_selector', {}).get('sha256')}
     want.update({f'esp/Fonts/{n}': sha for n, sha in old.get('fonts', {}).items()})
     fw = old.get('firmware', {})
     want.update({fw.get('code'): fw.get('code_sha256'), fw.get('vars_template'): fw.get('vars_sha256')})
@@ -316,7 +317,8 @@ def replay_inputs(replay, abs_dir, manifest):
         if not path or got != sha:
             raise SystemExit(f'replay: {path} does not match the recording of {old.get("id")}: '
                              f'recorded {sha}, found {got}')
-    for key in ('build', 'image', 'test', 'profile', 'display', 'fonts', 'install_profile', 'firmware'):   # the recorded provenance, checked above
+    for key in ('build', 'image', 'test', 'profile', 'display', 'fonts', 'install_profile', 'install_selector',
+                'firmware'):   # the recorded provenance, checked above
         if key in old:
             manifest[key] = old[key]
     manifest['replay_of'] = {'id': old['id'], 'source': old['source'], 'toolchain': old['toolchain']}
@@ -357,7 +359,11 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     the disks TOS_QEMU_ARGS names (an installed image); the kernel built for the run is still recorded.
     With `selector` the AD19 boot selector is built with the same KERNEL_NVME and becomes EFI/BOOT/BOOTX64.EFI
     of the run's ESP, whose drive gets bootindex=0 (the caller's NVMe disk gets none), with no startup.nsh; the
-    run's kernel is kept as kernel.efi beside the ESP, and the ESP still holds TempleOS.IMG and Test.HC.
+    run's kernel is kept as kernel.efi beside the ESP, and the ESP still holds TempleOS.IMG and Test.HC; the
+    kernel the selector starts takes its image from the slot (the hand-over) and Test.HC from the ESP.
+    Every KERNEL_NVME=qemu build also gets that selector as EFI/TOS/SELECT.EFI, which NVMeInstall writes as
+    the installed disk's EFI/BOOT/BOOTX64.EFI; run.json records it as install_selector, also for runs with
+    esp False, so a test can compare it with an installed disk.
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
@@ -400,18 +406,25 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
                 shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), os.path.join(abs_dir, 'kernel.map'))
             manifest['build']['kernel_sha256'] = sha256(boot_efi)
-            if selector:
+            if selector or env['KERNEL_NVME'] == 'qemu':
                 stage = 'build'
                 cmd = [cargo(), 'build', '-p', 'select', '--target', 'x86_64-unknown-uefi']
                 if profile == 'release':
                     cmd.append('--release')
-                manifest['selector'] = {'command': cmd[1:]}
                 if subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr).returncode:
                     raise SystemExit('cargo build of the selector failed')
                 stage = 'inputs'
+                built_select = os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/select.efi')
+            if env['KERNEL_NVME'] == 'qemu':
+                # What NVMeInstall writes as the installed disk's BOOTX64.EFI (docs/AD19-Update.md).
+                path = os.path.join(abs_dir, 'esp/EFI/TOS/SELECT.EFI')
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                shutil.copyfile(built_select, path)
+                manifest['install_selector'] = {'command': cmd[1:], 'sha256': sha256(path)}
+            if selector:
                 shutil.copyfile(boot_efi, os.path.join(abs_dir, 'kernel.efi'))
-                shutil.copyfile(os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/select.efi'), boot_efi)
-                manifest['selector']['sha256'] = sha256(boot_efi)
+                shutil.copyfile(built_select, boot_efi)
+                manifest['selector'] = {'command': cmd[1:], 'sha256': sha256(boot_efi)}
             manifest['image'] = image_into(os.path.join(abs_dir, 'esp/TempleOS.IMG'), image)
             manifest['image']['sha256'] = sha256(os.path.join(abs_dir, 'esp/TempleOS.IMG'))
             if test:

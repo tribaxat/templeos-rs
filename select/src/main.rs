@@ -18,7 +18,7 @@ use core::mem::MaybeUninit;
 use core::ptr::{NonNull, null_mut};
 use core::time::Duration;
 use klib::journal::Io;
-use klib::update::{self, Act, Boot, Header, Mode, NONE, Record, SLOTS};
+use klib::update::{self, Act, Boot, Header, Mode, NONE, PROFILE_MAX, Record, SLOTS};
 use uefi::boot::{
     self, AllocateType, LoadImageSource, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
     ScopedProtocol, SearchType,
@@ -31,6 +31,7 @@ use uefi::proto::device_path::{
 };
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::block::BlockIO;
+use uefi::proto::media::file::{File, FileAttribute, FileMode};
 use uefi::proto::unsafe_protocol;
 use uefi::runtime::{self, ResetType};
 use uefi::{Identify, cstr16};
@@ -181,6 +182,8 @@ fn qemu_nvme(path: &DevicePath) -> bool {
 struct Disk {
     blk: ScopedProtocol<BlockIO>,
     last: u64,
+    /// The GPT's disk GUID, once `layout` read it.
+    guid: [u8; 16],
     /// Set only after every check of D16 passed in a `KERNEL_NVME=qemu` build.
     write: bool,
     bounce: &'static mut [u8],
@@ -198,6 +201,7 @@ impl Disk {
         Ok(Disk {
             blk,
             last,
+            guid: [0; 16],
             write: false,
             bounce,
         })
@@ -237,6 +241,7 @@ impl Disk {
         let last = self.last;
         let g = klib::gpt::parse(BLK, last, |l, b| self.read(l, b))
             .map_err(|_| "the disk has no valid GPT")?;
+        self.guid = g.disk_guid;
         update::layout_ok(&g, last)
     }
 }
@@ -336,29 +341,113 @@ fn slot_path<'a>(
     b.push(&FilePath { path_name: name }).ok()?.finalize().ok()
 }
 
-/// Reads the slot's kernel into `LOADER_DATA` pages, checks it against the header's digest
-/// (the bytes started are the bytes hashed), and starts it. Returns only on failure.
+/// `len` bytes of slot `s` from block `at`, read into `LOADER_DATA` pages of their own and
+/// checked against `sha`, so the bytes handed on are the bytes hashed.
+fn part(
+    d: &mut Disk,
+    s: usize,
+    at: u64,
+    len: u64,
+    sha: &[u8; 32],
+) -> Result<&'static mut [u8], &'static str> {
+    let len = len as usize; // at most 112 MiB: `Header::decode` checked it
+    let buf = pages(len.div_ceil(PAGE)).ok_or("no memory for the slot")?;
+    if !d.read(SLOTS[s] + at, &mut buf[..len.div_ceil(BLK) * BLK]) {
+        return Err("the slot cannot be read");
+    }
+    if update::sha256(&buf[..len]) != *sha {
+        return Err("the slot differs from its digests");
+    }
+    Ok(&mut buf[..len])
+}
+
+/// `\PROFILE.TXT` of the selector's own volume, at most 64 bytes; empty when the volume says
+/// it does not exist.
+fn profile() -> Result<([u8; PROFILE_MAX], usize), &'static str> {
+    const UNREADABLE: &str = "\\PROFILE.TXT cannot be read";
+    let mut out = [0; PROFILE_MAX + 1];
+    let mut fs = boot::get_image_file_system(boot::image_handle()).map_err(|_| UNREADABLE)?;
+    let mut root = fs.open_volume().map_err(|_| UNREADABLE)?;
+    let file = match root.open(
+        cstr16!("PROFILE.TXT"),
+        FileMode::Read,
+        FileAttribute::empty(),
+    ) {
+        Err(e) if e.status() == Status::NOT_FOUND => return Ok(([0; PROFILE_MAX], 0)),
+        f => f.map_err(|_| UNREADABLE)?,
+    };
+    let mut file = file.into_regular_file().ok_or(UNREADABLE)?;
+    let mut n = 0;
+    while n <= PROFILE_MAX {
+        match file.read(&mut out[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return Err(UNREADABLE),
+        }
+    }
+    if n > PROFILE_MAX {
+        return Err("\\PROFILE.TXT is over 64 bytes");
+    }
+    let mut p = [0; PROFILE_MAX];
+    p.copy_from_slice(&out[..PROFILE_MAX]);
+    Ok((p, n))
+}
+
+static HANDOVER: uefi::Guid = uefi::Guid::from_bytes(update::HANDOVER_GUID);
+
+/// Reads the slot's kernel and image into `LOADER_DATA` pages and checks them against the
+/// header's digests, hands the image, the profile and the slot over in a configuration table
+/// (docs/AD19-Update.md "Hand-over to the kernel"), and starts the kernel. Returns only on
+/// failure.
 fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header) -> &'static str {
     let s = usize::from(b.slot);
-    let len = h.kernel_len as usize; // at most 15 MiB: `Header::decode` checked it
-    let Some(buf) = pages(len.div_ceil(PAGE)) else {
-        return "no memory for the kernel";
+    let kernel = match part(d, s, update::KERNEL_AT, h.kernel_len, &h.kernel_sha) {
+        Ok(k) => k,
+        Err(e) => return e,
     };
-    if !d.read(
-        SLOTS[s] + update::KERNEL_AT,
-        &mut buf[..len.div_ceil(BLK) * BLK],
-    ) {
-        return "the kernel cannot be read";
+    let image = match part(d, s, update::IMAGE_AT, h.image_len, &h.image_sha) {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let (profile, profile_len) = match profile() {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let seq = update::read_state(&mut |r| d.io(r))
+        .and_then(|st| st.winner)
+        .map_or(0, |(_, r)| r.seq);
+    let rec = update::Handover {
+        trial: b.trial,
+        forced: false,
+        image: image.as_ptr() as u64,
+        image_len: image.len() as u64,
+        slot: b.slot,
+        stamp: h.stamp,
+        seq,
+        profile,
+        profile_len,
+        disk: d.guid,
+    };
+    let Some(page) = pages(1) else {
+        return "no memory for the hand-over";
+    };
+    page[..update::HANDOVER_LEN].copy_from_slice(&rec.encode());
+    // SAFETY: the page is LOADER_DATA that is never freed, so the table stays valid for the
+    // kernel; the GUID is a static.
+    if unsafe { boot::install_configuration_table(&HANDOVER, page.as_ptr().cast()) }.is_err() {
+        return "the hand-over table cannot be installed";
     }
-    if update::sha256(&buf[..len]) != h.kernel_sha {
-        return "the kernel differs from the slot's digest";
-    }
+    log!(
+        "hand-over: image {} bytes, profile {profile_len} bytes, record sequence {seq}",
+        image.len()
+    );
     let mut pbuf = [MaybeUninit::uninit(); 1024];
     let Some(path) = slot_path(own, b.slot, &mut pbuf) else {
         return "the selector's device path is too long";
     };
+    let len = kernel.len();
     let src = LoadImageSource::FromBuffer {
-        buffer: &buf[..len],
+        buffer: kernel,
         file_path: Some(path),
     };
     let child = match boot::load_image(boot::image_handle(), src) {

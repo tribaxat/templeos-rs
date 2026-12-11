@@ -1,7 +1,8 @@
 //! What the installer writes to a blank disk of 512-byte blocks (docs/P7-Install.md,
 //! docs/AD19-Update.md "Disk layout"): a GPT with a FAT32 EFI system partition holding
-//! `\EFI\BOOT\BOOTX64.EFI`, `\TempleOS.IMG` and, when the source has them, `\Profile.TXT`
-//! and the desktop's fonts `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, the AD19 boot-state
+//! `\EFI\BOOT\BOOTX64.EFI` (the AD19 boot selector) and, when the source has them,
+//! `\Profile.TXT` and the desktop's fonts `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`
+//! (`Esp` can still hold `\TempleOS.IMG`; the installer leaves it out), the AD19 boot-state
 //! partition and system slots A and B (`klib::update`), a data partition holding an empty
 //! RedSea file system that becomes drive C, and the journal partition of drive C
 //! (`klib::journal`, docs/AD8-Durability.md).
@@ -17,7 +18,7 @@ use crate::gpt::crc32;
 pub const BLK: usize = 512;
 /// The ESP starts at 1 MiB, the usual alignment.
 pub const ESP_START: u64 = 2048;
-/// 128 MiB: the RAM disk image of the compatibility profile is about 56 MiB.
+/// 128 MiB, the size it had while it held the RAM disk image (docs/AD19-Update.md).
 pub const ESP_BLKS: u64 = 128 << 11;
 /// The AD19 boot-state partition and the two system slots follow the ESP.
 pub const STATE_START: u64 = ESP_START + ESP_BLKS;
@@ -225,7 +226,7 @@ fn clusters(len: usize) -> u32 {
 impl<'a> Esp<'a> {
     pub fn new(
         efi: &'a [u8],
-        img: &'a [u8],
+        img: Option<&'a [u8]>,
         profile: Option<&'a [u8]>,
         [sans, mono]: [Option<&'a [u8]>; 2],
     ) -> Result<Esp<'a>, Error> {
@@ -238,7 +239,7 @@ impl<'a> Esp<'a> {
             }
             fat = need;
         };
-        let files = [Some(img), Some(efi), profile, sans, mono];
+        let files = [img, Some(efi), profile, sans, mono];
         if files.iter().flatten().any(|f| f.len() > u32::MAX as usize) {
             return Err(Error::TooBig);
         }
@@ -509,7 +510,7 @@ mod tests {
     }
 
     fn install(blocks: u64, efi: &[u8], img: &[u8]) -> Disk {
-        install_with(blocks, Esp::new(efi, img, None, [None; 2]).unwrap())
+        install_with(blocks, Esp::new(efi, Some(img), None, [None; 2]).unwrap())
     }
 
     fn install_with(blocks: u64, esp: Esp) -> Disk {
@@ -597,23 +598,23 @@ mod tests {
         // 258016 data clusters; the root, the two EFI directories and Fonts take four.
         let fit = (258_016 - 4) * BLK;
         let big = vec![0u8; fit + 1];
-        let esp = Esp::new(&big[..fit], &[], None, [None; 2]).unwrap();
+        let esp = Esp::new(&big[..fit], None, None, [None; 2]).unwrap();
         assert_eq!(esp.data_clusters(), 258_016);
         assert_eq!(esp.used(), ESP_BLKS);
         assert_eq!(
-            Esp::new(&big, &[], None, [None; 2]).err(),
+            Esp::new(&big, None, None, [None; 2]).err(),
             Some(Error::TooBig)
         );
         assert_eq!(
-            Esp::new(&big[..fit - BLK], &[1], None, [None; 2]).map(|e| e.used()),
+            Esp::new(&big[..fit - BLK], Some(&[1]), None, [None; 2]).map(|e| e.used()),
             Ok(ESP_BLKS)
         );
         assert_eq!(
-            Esp::new(&big[..fit - BLK], &[1, 2], None, [None; 2]).err(),
+            Esp::new(&big[..fit - BLK], Some(&[1, 2]), None, [None; 2]).err(),
             None
         );
         assert_eq!(
-            Esp::new(&big[..fit - BLK + 1], &[1], None, [None; 2]).err(),
+            Esp::new(&big[..fit - BLK + 1], Some(&[1]), None, [None; 2]).err(),
             Some(Error::TooBig)
         );
     }
@@ -726,7 +727,7 @@ mod tests {
         assert!(fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]).is_empty());
         let big = vec![0u8; ESP_BLKS as usize * BLK];
         assert_eq!(
-            Esp::new(&big, &[], None, [None; 2]).err(),
+            Esp::new(&big, None, None, [None; 2]).err(),
             Some(Error::TooBig)
         );
     }
@@ -737,9 +738,10 @@ mod tests {
         let (efi, img, sans) = ([1; 700], [2; 1025], [3; 513]);
         let d = install_with(
             blocks,
-            Esp::new(&efi, &img, Some(b"modern\n"), [Some(&sans), Some(&[])]).unwrap(),
+            Esp::new(&efi, None, Some(b"modern\n"), [Some(&sans), Some(&[])]).unwrap(),
         );
-        assert_eq!(fat_file(&d, &[b"TEMPLEOSIMG"]), img);
+        // The ESP of an AD19 install: the selector, the profile and the fonts, no image.
+        assert_eq!(fat_find(&d, &[b"TEMPLEOSIMG"]), None);
         assert_eq!(
             fat_file(&d, &[b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"]),
             efi
@@ -755,7 +757,7 @@ mod tests {
         // Every file counts against the ESP.
         let big = vec![0u8; (258_016 - 4) * BLK];
         assert_eq!(
-            Esp::new(&big[..BLK], &big[BLK..], Some(&[1]), [None; 2]).err(),
+            Esp::new(&big[..BLK], Some(&big[BLK..]), Some(&[1]), [None; 2]).err(),
             Some(Error::TooBig)
         );
     }

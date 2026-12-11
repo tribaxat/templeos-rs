@@ -2,6 +2,7 @@
 //! It replaces the BIOS calls of `Kernel/KStart16.HC:80-151`.
 use crate::log;
 use klib::display::{self, Mode, Pick};
+use klib::update::{self, HANDOVER_LEN, Handover};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
@@ -62,9 +63,13 @@ pub struct BootInfo {
     pub test: Option<&'static [u8]>,
     /// `\Profile.TXT` of the boot volume, at most 64 bytes: the boot profile (`klib::profile`).
     /// `Ok(None)` when the volume says it is missing; `Err` when it is there but unusable.
+    /// Under the AD19 selector, the profile text of the hand-over instead.
     pub profile: Result<Option<&'static [u8]>, &'static str>,
-    /// `TempleOS.IMG` of the boot volume: the RedSea image that becomes the RAM disk.
+    /// `TempleOS.IMG` of the boot volume: the RedSea image that becomes the RAM disk. Under
+    /// the AD19 selector, the image it verified and handed over.
     pub image: Option<&'static mut [u8]>,
+    /// The AD19 selector's hand-over (docs/AD19-Update.md), when it started this kernel.
+    pub handover: Option<Handover>,
     /// The boot volume's files the installer copies; read only in a `KERNEL_NVME=qemu`
     /// build.
     pub install: crate::install::Source,
@@ -115,6 +120,18 @@ impl BootInfo {
             None => log!("time: not available"),
         }
         log!("low memory page: {:#x}", self.low_page);
+        if let Some(h) = &self.handover {
+            log!(
+                "hand-over: slot {}{}, stamp {:#018x}, record sequence {}, image {} bytes at {:#x}, profile {} bytes",
+                if h.slot == 0 { 'A' } else { 'B' },
+                if h.trial { " as a trial" } else { "" },
+                h.stamp,
+                h.seq,
+                h.image_len,
+                h.image,
+                h.profile_len
+            );
+        }
     }
 }
 
@@ -289,10 +306,72 @@ fn load(name: &uefi::CStr16, max: usize) -> Result<Option<&'static mut [u8]>, &'
     Ok(Some(buf))
 }
 
+/// The decoded hand-over and its profile text.
+type HandoverFound = (Handover, &'static [u8]);
+
+/// The AD19 hand-over table, when the selector installed one: decoded from a copy in a page of
+/// the kernel's own, so the profile text it lends stays put. A table
+/// that is not inside one `LOADER_DATA` descriptor or does not decode halts the boot.
+fn handover() -> Result<Option<HandoverFound>, &'static str> {
+    let guid = uefi::Guid::from_bytes(update::HANDOVER_GUID);
+    let found = uefi::system::with_config_table(|t| {
+        t.iter().find(|e| e.guid == guid).map(|e| e.address as u64)
+    });
+    let Some(at) = found else {
+        return Ok(None);
+    };
+    let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| "no memory map")?;
+    if !in_loader_data(&map, at, HANDOVER_LEN as u64) {
+        return Err("the hand-over table lies outside one LOADER_DATA descriptor");
+    }
+    drop(map);
+    let page = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 1)
+        .map_err(|_| "no memory for the hand-over")?;
+    // SAFETY: the page was just allocated for this and is never freed. The source is
+    // HANDOVER_LEN bytes inside one LOADER_DATA descriptor of the current memory map (checked
+    // above), memory the selector allocated and never frees, so the read cannot fault; the
+    // bytes are decoded from the copy only.
+    let copy = unsafe {
+        core::ptr::copy_nonoverlapping(at as *const u8, page.as_ptr(), HANDOVER_LEN);
+        core::slice::from_raw_parts(page.as_ptr(), HANDOVER_LEN)
+    };
+    let raw: &[u8; HANDOVER_LEN] = copy.try_into().map_err(|_| "hand-over copy")?;
+    match Handover::decode(raw) {
+        Ok(h) => {
+            let text = copy
+                .get(64..64 + h.profile_len)
+                .ok_or("hand-over profile")?;
+            Ok(Some((h, text)))
+        }
+        Err(e) => {
+            log!("hand-over refused: {e}");
+            Err("the selector's hand-over record is invalid")
+        }
+    }
+}
+
+/// Whether `len` bytes at `at` lie inside one `LOADER_DATA` descriptor of `map`.
+fn in_loader_data(map: &MemoryMapOwned, at: u64, len: u64) -> bool {
+    let Some(end) = at.checked_add(len) else {
+        return false;
+    };
+    map.entries().any(|d| {
+        let top = d
+            .page_count
+            .checked_mul(PAGE)
+            .and_then(|n| n.checked_add(d.phys_start));
+        d.ty == MemoryType::LOADER_DATA && d.phys_start <= at && top.is_some_and(|t| end <= t)
+    })
+}
+
 /// Collects the boot information and leaves boot services.
 /// After an `Ok` nothing may call boot services or the firmware console.
 pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
-    let profile = load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b));
+    let handover = handover()?;
+    let profile = match handover {
+        Some((h, text)) => Ok((h.profile_len > 0).then_some(text)),
+        None => load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b)),
+    };
     // Only the modern profile changes the firmware's mode; `main` reports the profile.
     let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
         let request = load(uefi::cstr16!("Display.TXT"), 64)
@@ -320,13 +399,19 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         .ok()
         .flatten()
         .map(|b| &*b);
-    let image = load(uefi::cstr16!("TempleOS.IMG"), usize::MAX)
-        .ok()
-        .flatten();
-    let install = if crate::nvme::INSTALL {
+    let mut image = None;
+    if handover.is_none() {
+        image = load(uefi::cstr16!("TempleOS.IMG"), usize::MAX)
+            .ok()
+            .flatten();
+    }
+    // Under the selector the volume's BOOTX64.EFI is the selector, not this kernel: the
+    // installer runs only from an install medium.
+    let install = if crate::nvme::INSTALL && handover.is_none() {
         let file = |name, max| load(name, max).ok().flatten().map(|b| &*b);
         crate::install::Source {
             efi: file(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI"), usize::MAX),
+            select: file(uefi::cstr16!("EFI\\TOS\\SELECT.EFI"), usize::MAX),
             profile: load(uefi::cstr16!("EFI\\TOS\\PROFILE.TXT"), 64).map(|f| f.map(|b| &*b)),
             fonts: [
                 file(uefi::cstr16!("Fonts\\Sans.TTF"), klib::look::FONT_MAX),
@@ -361,6 +446,17 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             ram_top = ram_top.max(end);
         }
     }
+    if let Some((h, _)) = handover {
+        if !in_loader_data(&map, h.image, h.image_len) {
+            return Err("the handed-over image lies outside one LOADER_DATA descriptor");
+        }
+        // SAFETY: the range lies inside one LOADER_DATA descriptor, pages the selector
+        // allocated for the image alone and never frees; the kernel takes only CONVENTIONAL
+        // memory for itself. `decode` bounded the length to 112 MiB.
+        image = Some(unsafe {
+            core::slice::from_raw_parts_mut(h.image as *mut u8, h.image_len as usize)
+        });
+    }
     Ok(BootInfo {
         fb,
         display,
@@ -373,5 +469,6 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         profile,
         image,
         install,
+        handover: handover.map(|(h, _)| h),
     })
 }
