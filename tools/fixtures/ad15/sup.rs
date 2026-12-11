@@ -8,7 +8,8 @@
 //! drives three agent sessions through their standard input: `Demo` builds, installs, tests
 //! and launches an application; `Lab` is cancelled, reaches a deadline, the output limit and
 //! the repeated-failure stop, and is ended while a tool runs; a second `Lab` session resumes
-//! that record and loses its model connection. Phase `second`, after a reboot, resumes both
+//! that record and loses its model connection; `bounds` runs the runtime's bounds around
+//! their limits. Phase `second`, after a reboot, resumes both
 //! records, looks for the credential in them, starts the agent on a torn, a foreign and an
 //! unsupported record (`records`), and runs the installed application. Every line an agent writes is logged; an
 //! `agent install? <project>` line is answered after `RBuild check` with `app_install`'s
@@ -135,6 +136,23 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
     debug(format!("sup session {name} exit {}", finish(h)).as_bytes());
 }
 
+/// Contract fixture F13 (#299): the read window, the output bound and a reply's size at the
+/// limit minus one, the limit and one past it; the model's script holds the calls and replies.
+fn bounds(key: &[u8]) {
+    let big: Vec<u8> = (0..17_000).map(|i| if i % 64 == 63 { b'\n' } else { b'b' }).collect();
+    let ok = project_create(b"Bounds") == 0 && put(b"Bounds/big.txt", &big);
+    debug(format!("sup bounds {}", if ok { "ready" } else { "failed" }).as_bytes());
+    let mut runs: Vec<(&str, &str)> = alloc::vec![("Bounds", "Measure the bounds.")];
+    for (p, t) in [("Reply32767", "Reply 32767"), ("Reply32768", "Reply 32768"), ("Reply32769", "Reply 32769")] {
+        if project_create(p.as_bytes()) == 0 {
+            runs.push((p, t));
+        }
+    }
+    for (p, t) in runs {
+        session(p, p.as_bytes(), key, &[("work waiting no task yet", Act::Send(t)), ("work ", Act::Send("quit"))]);
+    }
+}
+
 /// Contract fixture F20 (#299): the stored records hold no credential, and the agent refuses a
 /// torn, foreign or unsupported record without changing it.
 fn records() {
@@ -202,6 +220,7 @@ fn main() -> u32 {
             key,
             &[("work incomplete", Act::Send("continue")), ("work incomplete model error", Act::Send("quit"))],
         );
+        bounds(key);
     } else {
         session("demo2", b"Demo", key, &[("work done", Act::Send("quit"))]);
         session("lab2", b"Lab", key, &[("work incomplete", Act::Send("quit"))]);

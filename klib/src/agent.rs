@@ -1758,4 +1758,87 @@ mod tests {
         r.msgs.push(Msg::Result(7));
         assert_eq!(r.verify(), Err("an invocation has unknown effects"));
     }
+
+    /// Contract fixture F13 per tool (#299): each bound of a request and of a result at its
+    /// limit minus one, at the limit and one past it. The runtime's own bounds (the read
+    /// window, the output bound, the reply's size) are run in QEMU by `test_ad15_agent.py`.
+    #[test]
+    fn f13_tool_bounds() {
+        let call = |r: &str| parse_reply(r).map(|r| r.call.map(|c| c.tool));
+        let around = |limit: usize| [(limit - 1, true), (limit, true), (limit + 1, false)];
+        let too = |r: Result<Option<Tool>, ReplyError>| matches!(r, Err(ReplyError::BadArgs(_)));
+        // A file name, for every tool that names one: 37 bytes.
+        for (n, ok) in around(37) {
+            let f = "f".repeat(n);
+            for r in [
+                format!("@tool read {f}\n@end"),
+                format!("@tool patch {f} new\n@with\nx\n@end"),
+                format!("@tool run {f}\n@end"),
+                format!("@tool build {f} 1\n@end"),
+                format!("@tool test {f}\n@end"),
+                format!("@tool launch {f}\n@end"),
+            ] {
+                assert_eq!(!too(call(&r)), ok, "{n}: {r:.20}");
+            }
+        }
+        // A search's literal: 256 bytes.
+        for (n, ok) in around(256) {
+            let r = format!("@tool search {}\n@end", "s".repeat(n));
+            assert_eq!(call(&r) == Ok(Some(Tool::Search)), ok, "{n}");
+            assert_eq!(too(call(&r)), !ok);
+        }
+        // Arguments of run and launch, the application included: 16.
+        for (n, ok) in around(ARGS_MAX) {
+            for t in ["run", "launch"] {
+                let r = format!("@tool {t} App{}\n@end", " a".repeat(n - 1));
+                assert_eq!(!too(call(&r)), ok, "{t} {n}");
+            }
+        }
+        // A patch's body: `BODY_MAX` bytes, refused by the protocol and by `patch` itself.
+        for (n, ok) in around(BODY_MAX) {
+            let body = format!("@with\n{}", "x".repeat(n - 6));
+            assert_eq!(body.len(), n);
+            let r = format!("@tool patch a.rs new\n{body}\n@end");
+            assert_eq!(!too(call(&r)), ok, "{n}");
+            assert_eq!(patch(None, Some("new"), &body).is_ok(), ok, "{n}");
+        }
+        // A patch's result: `FILE_MAX` bytes, refused before anything is built.
+        let mut cur = vec![b'.'; FILE_MAX - 1];
+        cur[0] = b'A';
+        let v = version_text(version(&cur));
+        for (new, len) in [("B", FILE_MAX - 1), ("BC", FILE_MAX), ("BCD", FILE_MAX + 1)] {
+            let got = patch(Some(&cur), Some(&v), &format!("A\n@with\n{new}"));
+            match got {
+                Ok(b) => assert!(b.len() == len && len <= FILE_MAX),
+                Err(e) => assert_eq!(
+                    (len, e),
+                    (
+                        FILE_MAX + 1,
+                        PatchError::Invalid("result is over the 4 MiB file limit")
+                    )
+                ),
+            }
+        }
+        // A displayed diff: `DIFF_MAX` bytes; one more is cut, and says so.
+        for (n, ok) in around(DIFF_MAX) {
+            let d = diff("a", None, &format!("@with\n{}", "x".repeat(n - 27)));
+            assert_eq!(!d.contains("[diff cut: "), ok, "{n}");
+            assert_eq!(d.len() == n, ok);
+            assert!(d.len() <= DIFF_MAX + 64);
+        }
+        // Search hits and diagnostic records: `HITS_MAX`; the count stays exact past it.
+        for (n, _) in around(HITS_MAX) {
+            let mut hits = Vec::new();
+            let lines = "x\n".repeat(n);
+            assert_eq!(search("m", lines.as_bytes(), "x", &mut hits), Some(n));
+            assert_eq!(hits.len(), n.min(HITS_MAX));
+            assert_eq!(diagnostics(&"a.rs:1: e\n".repeat(n)).len(), n.min(HITS_MAX));
+        }
+        // A hit's line: 120 bytes.
+        for (n, ok) in around(120) {
+            let mut hits = Vec::new();
+            search("m", "x".repeat(n).as_bytes(), "x", &mut hits);
+            assert_eq!(hits[0].len() == "m:1: ".len() + n, ok, "{n}");
+        }
+    }
 }
