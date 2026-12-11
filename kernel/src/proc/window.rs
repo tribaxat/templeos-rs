@@ -13,7 +13,7 @@ use klib::display::ui_scale;
 use klib::handle::{self, Entry, Kind};
 use klib::look::Look;
 use klib::sys::*;
-use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX};
+use klib::win::{Chrome, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
 
 /// Ticks of 1 ms between two compositions at most.
 const PERIOD: u64 = 16;
@@ -218,8 +218,13 @@ pub fn create(w: u64, h: u64, out: u64) -> Result<i64, i64> {
     };
     let hd = p.handles.insert(e)?; // a slot is free
     s.live = true;
+    // The application's name, if it is a title `set_title` takes; else the frame shows the id.
+    let named = s.desk.set_title(slot, &p.name).is_ok();
     if let Some(win) = s.desk.window(slot) {
         log!("win {} open: proc {} {w}x{h}", win.id, p.pid);
+        if named {
+            log!("win {} title {}", win.id, text(&p.name));
+        }
     }
     copy_out(out, &hd.to_le_bytes())?;
     Ok(0)
@@ -265,6 +270,28 @@ pub fn event(h: u64, out: u64) -> Result<i64, i64> {
     };
     copy_out(out, &e.record())?;
     Ok(1)
+}
+
+/// `window_title(h, ptr, len)` (GUI1): the `len` bytes at `ptr` become the title of the window
+/// `h`. `E_INVAL` unless they are 1 to `TITLE_MAX` bytes of printable ASCII, checked before
+/// anything is read; the title is unchanged on any error.
+pub fn title(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
+    let slot = cur(state())
+        .handles
+        .get(h, Kind::Window, handle::WRITE)?
+        .obj as usize;
+    if !(1..=TITLE_MAX as u64).contains(&len) {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; TITLE_MAX];
+    let t = &mut buf[..len as usize];
+    copy_in(ptr, t)?;
+    let s = svc().ok_or(E_BADHANDLE)?;
+    s.desk.set_title(slot, t)?;
+    if let Some(win) = s.desk.window(slot) {
+        log!("win {} title {}", win.id, text(t));
+    }
+    Ok(0)
 }
 
 /// The names separated by spaces.

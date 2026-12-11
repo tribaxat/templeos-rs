@@ -188,6 +188,8 @@ struct Proc {
     launcher: Option<(usize, u32)>,
     /// The workspace it is confined to (AD16, I75); None when unconfined. Set at its start.
     confine: Option<Confine>,
+    /// Its application's name (`Img::name`).
+    name: Vec<u8>,
 }
 
 /// A line of `/Modern/Run.TXT`: the image and its arguments, each ending in NUL.
@@ -195,6 +197,9 @@ struct Img {
     elf: Elf,
     args: Vec<u8>,
     argc: u32,
+    /// The application's name, its windows' first title (GUI1): the installed name, else the
+    /// image file's name without directory and extension.
+    name: Vec<u8>,
 }
 
 struct Kernel {
@@ -319,10 +324,12 @@ fn images() -> Vec<Img> {
                 &format!("{name}: arguments over {ARGS_MAX} bytes"),
             );
         }
+        let file = path.rsplit(|&c| c == b'/').next().unwrap_or(path);
         out.push(Img {
             elf: Elf::Mem(elf),
             args,
             argc,
+            name: file.split(|&c| c == b'.').next().unwrap_or(file).to_vec(),
         });
     }
     if out.is_empty() {
@@ -438,6 +445,7 @@ fn new_proc(
         elf: img,
         args,
         argc,
+        name,
     } = img;
     // Every rule is checked before anything is made for the process (S11).
     let info = elf::check_app(&mut *img).map_err(|e| {
@@ -529,6 +537,7 @@ fn new_proc(
         waits: [Wait::Proc(0); WAIT_MAX],
         launcher: None,
         confine: None,
+        name: name.clone(),
     }))
 }
 
@@ -861,6 +870,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         CLIP_GET => window::clip_get(a[0], a[1]),
         SHELL_TAKE => window::shell_take(a[0], a[1]),
         SHELL_NOTICE => window::shell_notice(a[0], a[1]),
+        WINDOW_TITLE => window::title(a[0], a[1], a[2]),
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
         FILES_WRITE => workspace::files_write(a[0], a[1]),

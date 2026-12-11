@@ -15,10 +15,12 @@ mod tos;
 use tos::*;
 
 /// The culprit's results, in its order.
-const MALFORMED: [i64; 26] = [
+const MALFORMED: [i64; 37] = [
     E_LIMIT, E_INVAL, E_INVAL, E_INVAL, 1, E_LIMIT, 0, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL,
     E_FAULT, E_FAULT, E_FAULT, E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, E_FAULT, E_FAULT,
-    E_BADHANDLE, 0, E_BADHANDLE, E_BADHANDLE, 1, 3,
+    E_BADHANDLE, 0, E_BADHANDLE, E_BADHANDLE, 1, 3, // titles from here (GUI1)
+    0, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_FAULT, E_FAULT, E_INVAL, E_BADHANDLE, E_BADHANDLE,
+    E_BADHANDLE,
 ];
 /// What the host's input leaves with a and b (docs/AD11-Windows.md, "Scenario").
 const REPORT_A: &[u8] = b"a keys yq focus +-+-+ press none size 168x100";

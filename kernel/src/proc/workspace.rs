@@ -441,6 +441,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         elf: Elf::File(image),
         args: Vec::new(),
         argc: 0,
+        name,
     };
     spawn(Some(&mut img), 0, out, flags, false, None, bound)
 }
@@ -473,6 +474,7 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     }
     let mut img = Img {
         elf,
+        name: name.to_vec(),
         args: req.split_off(4),
         argc,
     };

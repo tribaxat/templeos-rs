@@ -12,7 +12,8 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the monitor
    (inputs below); the screen is saved when the run's time is up.
 3. The oracle is the serial log and the screen dump: the test events windows.malformed and
-   windows.input pass; the culprit ends with fault 14 and its four windows close; the kernel's
+   windows.input pass; the culprit ends with fault 14 and its four windows close; the titles
+   logged are exactly TITLES (GUI1); the kernel's
    counts before and after the culprit are equal (frames, files, handles, channels, queued bytes,
    windows and their pixels); the moves and resizes of the input are logged with the expected
    geometry; the first boot loads the fonts, the second logs the 8x8 fallback for both faces
@@ -43,6 +44,10 @@ BUILDS = [('WinSup.ELF', 'win_sup.rs'), ('WinApp.ELF', 'win_app.rs'), ('WinBad.E
 RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/Modern/WinBad.ELF',
        '/Modern/WinApp.ELF spin']
 TESTS = ['windows.malformed', 'windows.input']
+# Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
+# calls only the valid one on its first window takes; the refused ones, b's included, log nothing.
+TITLES = ['1 title WinApp', '2 title WinApp'] + [f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
+    '3 title culprit', '8 title WinApp']
 
 
 def mon(cmd):
@@ -142,6 +147,9 @@ def judge(log, shot, size, scale, fonts):
     for w in (3, 4, 5, 7):
         if f'win {w} closed' not in log:
             fails.append(f'the culprit\'s window {w} was not closed')
+    titles = re.findall(r'^win (\d+ title .*?)\r?$', log, re.M)
+    if titles != TITLES:
+        fails.append(f'titles {titles}, expected {TITLES}')
     before, after = counts(log, 'before'), counts(log, 'after')
     if before is None or before != after:
         fails.append(f'counts before {before} and after {after} the culprit differ')

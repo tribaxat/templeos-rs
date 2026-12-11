@@ -131,10 +131,11 @@ def inputs(session, resized, origin):
 
 # In order; {t} is the terminal's pid, {n} Notes'. A step ending in "*" is the start of a line.
 STEPS = [
-    'proc 1: session setup ok', 'proc 1: launched Term', 'win 1 open: proc {t}*', 'proc {t}: term shell started',
+    'proc 1: session setup ok', 'proc 1: launched Term', 'win 1 open: proc {t}*', 'win 1 title Term',
+    'proc {t}: term shell started',
     'proc {t}: term out $ cd t', f'proc {{t}}: term out $ {PIPELINE}', 'proc {t}: term out error a',
     'proc {t}: term out error b', 'proc {t}: term out $ spin', 'proc {t}: term err spinning',
-    'proc 1: launched Notes', 'win 2 open: proc {n}*', 'proc {n}: text hi',
+    'proc 1: launched Notes', 'win 2 open: proc {n}*', 'win 2 title Notes', 'proc {n}: text hi',
     'win focus 1', 'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term out $ args $?',
     'proc {t}: term out [130]',
     'proc {t}: term copy 7: 0', 'proc {t}: term paste 7', 'proc {t}: term out $ args error a',
