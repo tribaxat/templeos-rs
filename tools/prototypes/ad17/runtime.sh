@@ -8,7 +8,8 @@
 #   measure    build files.rs and shell.rs three times under each way; times, peak resident
 #              set, output compared byte for byte with Wasmtime's; peak linear memory of
 #              shell.rs; native stack the translated rustc needs
-#   size       Wasmi alone as a no_std static PIE for x86_64-unknown-none (wasmi_size.rs)
+#   size       Wasmi (wasmi_size.rs) and Wasmtime with Pulley (wasmtime_size.rs), each alone
+#              as a no_std static PIE for x86_64-unknown-none at opt-level 1 and 3
 # Everything it fetches or builds stays in $WORK/t3 inside the distribution.
 set -eu
 WORK=${WORK:-/work}
@@ -183,5 +184,5 @@ case ${1:-} in
   size) guest_size ;;
   translate) translate ;;
   measure) measure ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac
