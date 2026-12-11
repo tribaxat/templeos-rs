@@ -363,7 +363,7 @@ fn observe_procs() -> (Status, String, Ran) {
 fn observe_log(app: Option<&str>) -> (Status, String, Ran) {
     let mut buf = alloc::vec![0; syslog::READ_MAX];
     let n = tos::log_read(&mut buf, 0);
-    let Some((lines, next)) = (n >= 0).then(|| syslog::parse(&buf)).flatten() else {
+    let Some((lines, next, oldest)) = (n >= 0).then(|| syslog::parse(&buf)).flatten() else {
         return (Status::Failed, format!("log_read error {n}"), Ran::default());
     };
     let shown: Vec<String> = lines
@@ -374,10 +374,9 @@ fn observe_log(app: Option<&str>) -> (Status, String, Ran) {
     let mut ran = Ran::default();
     let kept;
     (ran.out, kept) = agent::newest_fit(&shown, agent::OUTPUT_MAX - 1024);
-    let first = lines.first().map_or(next, |l| l.seq);
     let which = app.map_or(String::from("all processes"), |a| format!("application {a}"));
     let d = format!(
-        "{kept} of {} records of {which} shown; the log holds #{first} to #{} of every process, the last {} at most; older records are gone",
+        "{kept} of {} records of {which} shown; the log holds #{oldest} to #{} of every process, the last {} at most; older records are gone",
         shown.len(),
         next.saturating_sub(1),
         syslog::KEEP

@@ -19,12 +19,14 @@ No.  tos.rs                 What, and its limits
 1    debug(text)            up to 256 bytes to the serial log
 2    close(h)               closes a handle
 3    yield_now()            gives up the time slice
+4    channel_create(out)    a send and a receive handle of a new channel
 5    send(h, msg)           up to 4096 bytes a message
 6    recv(h, buf)           the next message; E_LIMIT when buf is shorter
 7    wait(h)                waits for a process to end; its status
 8    cancel(h)              ends a process this one launched
 10   map_anon(len)          (the allocator) zeroed read-write memory; 16 MiB a process unless
                             the manifest grants more with a line memory=<MiB>
+11   unmap(addr, len)       (the allocator) unmaps whole pages map_anon mapped
 12   open(name, mode)       OPEN_READ, OPEN_WRITE (replaces the file at close), OPEN_SDK
                             (a file of the SDK drive L by its path, for example doc/SDK.TXT);
                             at most 16 files open in the whole system
@@ -32,6 +34,8 @@ No.  tos.rs                 What, and its limits
 14   write(h, bytes)        a file is at most 4 MiB (FILE_MAX)
 15   diagnose(...)          a source-linked record; 64 a process, one error more
 16   project_create(name)   a project: a directory of the file service
+17   checkpoint(project)    copies the project's files into its next checkpoint; its number
+18   restore(project, n)    the project's files become those of checkpoint n
 22   launch(req, flags, out) starts an installed application with arguments
 23   dir_list(name, buf)    a kind byte (f or d), the name and a NUL per entry
 24   wait_any / wait_poll   up to 8 handles
@@ -47,8 +51,11 @@ No.  tos.rs                 What, and its limits
 43   process_list(buf)      the processes this one sees (a confined one: itself)
 44   dns_resolve(name)      up to 8 IPv4 addresses
 45   system_totals(buf)     uptime, memory, drive and network totals; not when confined
-48   log_read(buf, from)    the system log's records this one sees (a confined one: its own)
+48   log_read(buf, from)    the system log's records this one sees (a confined one: its own);
+                            buf at least 528 bytes; the header gives the sequence to read from
+                            next and the oldest kept (the last 256 records)
 49   app_source(name, buf)  the project an installed application came from; not when confined
+Calls 4 and 11 are open to every process; 17 and 18 refuse a confined process (E_RIGHTS).
 Supervisor only: 9 spawn, 19 app_install, 20 app_spawn, 21 app_remove, 30 shell_take,
 31 shell_notice, 37 update_stage, 38 boot_slot, 39 spawn_grant, 46 process_end (or a process
 granted the right), 47 process_grant. 41 is not assigned.

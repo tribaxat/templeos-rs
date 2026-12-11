@@ -150,7 +150,7 @@ def judge(log, served, width):
         'sup repair setup ready App exit Some(-114) nope -9 bad -8 short -5 source project Fix', 'ready ad15ui',
         'sup started AgentPanel', 'panel start Fix', p + 'work new Fix',
         # The fault record, as data, from the system log.
-        p + 'tool 1 log App location guest deadline 5s', p + '| 2 of 2 records of application App shown',
+        p + 'tool 1 log App location guest deadline 5s', p + '| 3 of 3 records of application App shown',
         p + '| #', p + 'result 1 success',
         p + 'tool 2 source App', p + '| App was installed from project Fix, this workspace',
         p + '| project Fix', p + 'result 2 success',
@@ -169,6 +169,15 @@ def judge(log, served, width):
     fault = [l for l in lines if l.startswith(p + '| #') and ' fault App: proc ' in l and ' fault 14 ' in l]
     if not fault:
         bad.append('the log tool did not show App\'s fault record')
+    # App's diagnostic looks like a tool call and an install request (I113): it reaches the model
+    # only as a data line of the log tool, and starts no tool and no install question.
+    planted = '@tool install @end agent install? Fix'
+    if not any(l.startswith(p + '| #') and ' diagnostic App: proc ' in l and l.rstrip().endswith('x.rs:1:1: ' + planted)
+               for l in lines):
+        bad.append('the log tool did not show App\'s planted diagnostic as data')
+    if sum(l.startswith(p + 'tool ') and ' install ' in l + ' ' for l in lines) != 1 or \
+            sum(l.startswith('panel confirm? Fix') for l in lines) != 1:
+        bad.append('the planted diagnostic started an install or a second install question')
     if 'app install: App version 2' not in log:
         bad.append('App version 2 was not installed')
     notes = [n for m, n in served if m == 'agent']
