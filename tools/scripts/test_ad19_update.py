@@ -70,6 +70,7 @@ KEEP_TEXT = 'AD19 U6: this project file outlives every update.\n'
 KEEP = ('DirMk("C:/Modern");\nDirMk("C:/Modern/Files");\nDirMk("C:/Modern/Files/u");\n'
         f'"keep=%d\\n",FileWrite("C:/Modern/Files/u/Keep.TXT","{KEEP_TEXT[:-1]}\\n",{len(KEEP_TEXT)})>0;\n')
 MODERN = b'modern\n'
+REQUESTS = 46   # the plans and files the fixtures ask update_server.py for
 
 
 def path(name):
@@ -275,7 +276,9 @@ def main():
                       'ad19 done ok')
     expect([True, True], active=0, trial=1, tries=2, confirmed=1)
     copy(os.path.join(ROOT, DISK), os.path.join(ROOT, ACTIVATED))
+    # One try left on the first trial boot (the selector spent one).
     test_install.need(boot(srv), 'select: starting slot B as a trial', 'ad19 candidate running',
+                      'ad19 status booted 1 trial_boot true active 0 trial 1 tries 1 ',
                       'test ad19.confirm pass', 'update: slot B confirmed', 'ad19 done ok')
     test_install.need(boot(srv), 'select: starting slot B', 'ad19 candidate running', 'test ad19.kept pass',
                       'ad19 done ok')
@@ -316,8 +319,12 @@ def main():
                       'update: slot B staged', 'ad19 done ok')
     expect([True, True], active=0, trial=0xFF, confirmed=1)
     tool('flip', DISK, 'b', str(ci.IMAGE_AT * ci.BLK + 4096))
+    before = region_sha(ci.STATE_START, ci.STATE_BLKS)
     test_install.need(boot(srv, 'activate-refused'), 'update: slot B does not verify', 'test ad19.reverify pass',
                       'ad19 done ok')
+    if region_sha(ci.STATE_START, ci.STATE_BLKS) != before:
+        raise SystemExit('slot: the refused ACTIVATE wrote the boot-state partition')
+    print('     boot-state partition unchanged')
     expect([True, False], active=0, trial=0xFF, confirmed=1)
     keep(want)
 
@@ -334,6 +341,7 @@ def main():
     expect([True, True], active=0, trial=0xFF, confirmed=1)
     test_install.need(boot(srv), 'select: starting slot A', 'ad19 status booted 0 trial_boot false active 0 '
                       'trial 255')
+    keep(want)
     fresh('state-flushed')
     write_slot('a', path('K-state-flushed.efi'), path('SlotA.IMG'))
     test_install.need(boot(srv, 'good', halt='state-flushed'), 'test ad19.stage pass')
@@ -362,6 +370,7 @@ def main():
     test_install.need(boot(srv), 'select: starting slot B as a trial', 'test ad19.confirm pass',
                       'update: slot B confirmed')
     expect([True, True], active=1, trial=0xFF, confirmed=3)
+    keep(want)
     fresh('confirm-flushed')
     trial('ConfF')
     test_install.need(boot(srv, halt='confirm-flushed'), 'select: starting slot B as a trial')
@@ -369,6 +378,8 @@ def main():
     test_install.need(boot(srv), 'select: starting slot B', 'test ad19.kept pass')
     keep(want)
     print(f'server: {len(srv.log)} requests, {sorted(set(x.split()[0] for x in srv.log))}')
+    if len(srv.log) != REQUESTS or any(x.startswith('error') for x in srv.log):
+        raise SystemExit(f'server: want {REQUESTS} requests without an error, got {srv.log}')
     print('test_ad19_update: ok')
     return 0
 

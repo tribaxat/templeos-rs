@@ -296,7 +296,7 @@ py -I tools/scripts/test_power.py
 # NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
 # admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
 # image, persistence in a second QEMU process, a blank disk, a default build refused at admission, a corrupt table, and
-# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline, debug builds only), about 3 minutes.
+# one boot per injected fault (KERNEL_NVME_FAULT=timeout|frozen|cid|status|offline; another value fails a debug build, release builds ignore it), about 3 minutes.
 # mknvme_fixture.py makes the 64 MiB GPT and RedSea image (or a corrupt one) and checks it afterwards.
 py -I tools/scripts/test_nvme.py
 py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
@@ -332,7 +332,7 @@ py -I tools/scripts/test_ad19_select.py
 # target/ad19stage/) installs, copies a signed candidate to drive C and runs the supervisor fixture through the
 # selector: staging and activation with calls 37 and 38 on A, the trial's confirmation on B, then B kept.
 # KERNEL_UPDATE_FAULT=halt|slot|state|state-flushed|confirm|confirm-flushed (debug kernels) halts at that AD19 write;
-# any other value fails the build.
+# any other value fails a debug build, and release builds ignore the variable.
 py -I tools/scripts/update_sign.py init [--dir DIR]
 py -I tools/scripts/update_sign.py sign <kernel> <image> <version> <out> [--dir DIR] [--source REV]
 py -I tools/scripts/test_ad19_stage.py
@@ -342,6 +342,12 @@ py -I tools/scripts/test_ad19_stage.py
 # byte, a torn record copy and an activation of a damaged slot; Keep.TXT on drive C keeps its SHA-256 throughout.
 # update_server.py alone runs its self-check.
 py -I tools/scripts/test_ad19_update.py
+# AD19 recovery menu (U7): test_ad19_menu.py (WHPX with -cpu host, about 5 minutes, disks under target/ad19menu/)
+# types keys after `select: any key opens the menu` with QEMU's sendkey: the menu's list, `b` boots the confirmed
+# previous slot and makes it active, `c` boots the active slot in the compatibility profile once and keeps a pending
+# trial, both slot headers zeroed give "no slot can be booted" and no boot, both record copies zeroed boot A with a
+# fresh record. It saves the menu and the no-slot screen as menu.ppm and none.ppm there.
+py -I tools/scripts/test_ad19_menu.py
 py -I tools/scripts/update_server.py
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
 # install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
