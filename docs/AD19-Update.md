@@ -335,7 +335,7 @@ Evidence: on 2026-12-11, on `3b6920e2` with this change, `py -I tools/scripts/te
 
 The menu of the `b` fixture and the no-slot screen are saved as `target/ad19menu/menu.ppm` and `none.ppm` and recorded in `docs/screenshots/`.
 
-Evidence: on 2026-12-11, on `1d0fe874` with this change, `py -I tools/scripts/test_ad19_menu.py` passed under `-accel whpx -cpu host` in about 6 minutes with the builds: the install and five boots through the selector, every key typed on the first attempt. `b` left record sequence 3 with B active and A and B confirmed; `c` started A with the 13-byte profile `compatibility` while B stayed the trial with two tries, and the next boot started B as a trial (sequence 4, one try left); the zeroed headers gave the menu and no boot; the zeroed records gave A and copy 0 with sequence 1.
+Evidence: on 2026-12-11, on `1d0fe874` with this change, `py -I tools/scripts/test_ad19_menu.py` passed under `-accel whpx -cpu host` in about 6 minutes with the builds: the install and five boots through the selector, every key typed on the first attempt. `b` left record sequence 3 with B active and A and B confirmed; `c` started A with the 13-byte profile `compatibility` while B stayed the trial with two tries, and the next boot started B as a trial (sequence 4, one try left); the zeroed headers gave the menu and no boot; the zeroed records gave A and copy 0 with sequence 1. With the unvouched fixture (#340) it passed on 2026-12-11 on `9d84aa8a`: `c` with the record's stamp of A changed was refused with `slot A is not confirmed and vouched`, and the image kept its SHA-256.
 
 ### Install tests (U2, U4)
 
