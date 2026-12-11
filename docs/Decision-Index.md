@@ -1,0 +1,34 @@
+# Decision index by area
+
+The full text and the reasons of every decision are in section 10 of [RustPort-Plan.md](RustPort-Plan.md): D1 to D17 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document.
+
+| Area | Decisions | Document |
+|---|---|---|
+| Multicore: AP start-up, Seth tasks, shared-state locks, `lock{}` | I40, I46 | `docs/P6-AP-Startup.md`, `docs/P6-Jobs-Design.md` |
+| Guest serial events | I41 | `docs/AD2-Guest-Events.md` |
+| NVMe | I43 | `docs/P7-DMA-Integration.md` |
+| AHCI | I48 | `docs/P7-AHCI-Host.md` |
+| xHCI | I45 | `docs/P7-USB-Runtime.md` |
+| USB keyboards and mice | I49 | `docs/P7-HID-Integration.md` |
+| HD Audio | I39, I50 | `docs/P7-Audio-Host.md`, `docs/P7-Audio-Runtime.md` |
+| NVMe installer (I52, replaced by I85's layout) | I85 | `docs/P7-Install.md` |
+| AD5 runner | I51 | `docs/AD5-Prototype.md` |
+| Boot profile and the protected-process contract | I54 | `docs/AD6-Process-Contract.md` |
+| Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
+| Application services: streams, files, diagnostics (AD7), large files (X1) | I63, I84 | `docs/AD7-Services.md` |
+| Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |
+| Command shell, launches and stream relay (AD9) | I66, I69 | `docs/AD9-Shell-Contract.md` |
+| File commands, `file_remove` and `file_rename` (AD10) | I70 | `docs/AD10-Files-Contract.md` |
+| Text commands (AD10) | I71 | `docs/AD10-Text-Contract.md` |
+| Modern display, windows and input (AD11), and the desktop's text and look | I57, I58, I67, I83 | `docs/AD11-Display.md`, `docs/AD11-Windows.md`, `docs/AD12-Look.md` |
+| Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12) | I68, I72, I73 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
+| Networking (AD13) | I60, I74 | `docs/AD13-IP-Stack.md`, `docs/AD13-Net-Device.md` |
+| Tool authority and workspaces (AD16) | I75, I77 | `docs/AD16-Policy.md` |
+| TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
+| Model contract, adapter and credentials (AD14) | I79 | `docs/AD14-Model.md` |
+| Remote builds (AD14) | I80 | `docs/AD14-Remote-Build.md` |
+| Agent runtime and workspace tools (AD15), multi-file writes, resume snapshots | I81, I92, I93 | `docs/AD15-Agent.md` |
+| Agent desktop panel and install confirmation (AD15) | I87 | `docs/AD15-Agent.md` |
+| Claude Code bridge to the user's subscription (AD14) | I82 | `docs/AD14-Bridge.md` |
+| Recoverable system updates: selector, slots, boot-state record (AD19) | D20, D21, I85 | `docs/AD19-Update.md` |
+| The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |
