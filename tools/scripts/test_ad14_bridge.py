@@ -144,7 +144,7 @@ def remove(tmp):
     for _ in range(20):
         try:
             return shutil.rmtree(tmp)
-        except PermissionError:
+        except OSError:  # WinError 32 or 145 while a process still holds the workspace
             time.sleep(0.5)
     shutil.rmtree(tmp)
 
@@ -156,7 +156,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     tmp = tempfile.mkdtemp(prefix='tos-bridge-')
-    bridges = []
+    bridges, bad = [], []
     try:
         out = []
         d = claude_bridge.init(os.path.join(tmp, 'bridge'))
@@ -181,6 +181,7 @@ def main():
             f.write(log)
         # The guest's boot may end before the bridge's handler has seen the CLI exit (#313).
         stopped = all([b.stop() for b in bridges])
+        bridges = []  # stopped once; a second stop would wait again for a request still in flight
         for l in log.splitlines():
             if 'model ' in l or l.startswith(('net: ', 'nvme: ', 'modern counts')):
                 print(' ', l)
@@ -196,7 +197,10 @@ def main():
     finally:
         for b in bridges:
             b.stop()
-        remove(tmp)
+        try:
+            remove(tmp)
+        except OSError:
+            bad.append(f'temp dir with bridge key left at {tmp}')
     for b in bad:
         print('FAIL', ascii(b))
     print('test_ad14_bridge:', 'FAIL' if bad else 'ok')

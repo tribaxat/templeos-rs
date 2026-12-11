@@ -328,12 +328,16 @@ class Bridge:
             except OSError:
                 return  # stop() closed the socket
             t = threading.Thread(target=self.handle, args=(conn,), daemon=True)
-            self.handlers = [h for h in self.handlers if h.is_alive()] + [t]
             t.start()
+            self.handlers = [h for h in self.handlers if h.is_alive()] + [t]
 
     def stop(self, timeout=30):
         """Stops listening and waits, at most `timeout` seconds in all, for the requests in flight,
         each up to its CLI's exit; True if all ended. Then `log` is final."""
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # on POSIX close() alone leaves accept() blocked
+        except OSError:
+            pass  # Windows refuses it on a listening socket; close() wakes accept() there
         self.sock.close()
         end = time.monotonic() + timeout
         self.server.join(max(0, end - time.monotonic()))
@@ -607,6 +611,8 @@ def selftest():
                    'cli failed error_during_execution', 'cli ended 3', 'deadline', 'cancelled'])
         if sorted(b.log) != sorted(want):
             bad.append(f'bridge log {b.log}')
+        if not b.stop():
+            bad.append('a request was still in flight 30 s after the checks')
     if bad:
         sys.exit(f'selftest failed: {bad}')
     print('bridge selftest ok')
