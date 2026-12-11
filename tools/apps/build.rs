@@ -40,9 +40,12 @@ const DEADLINE: u64 = 120;
 const GRACE: u64 = 3;
 /// Bytes of compiler output relayed; later lines are counted, not shown.
 const RELAY_MAX: usize = 12 << 10;
+/// The linker's output, renamed to `App.ELF` only after the checks: a build ended during the
+/// link, even by a hard cancel that runs none of this command's code, leaves no partial `App.ELF`.
+const LINKED: &str = "Link.TMP";
 /// What a build leaves in the project, and a remote build's manifest and signature, which a
 /// local build makes stale; all are removed first, so a failed build leaves none of them.
-const STORED: [&str; 4] = ["App.ELF", "App.TXT", "Build.MAN", "Build.SIG"];
+const STORED: [&str; 5] = ["App.ELF", "App.TXT", "Build.MAN", "Build.SIG", LINKED];
 const RUSTC: &str = "/sdk/rustc.wasm --edition 2024 --target x86_64-unknown-none -C code-model=small \
     -C relocation-model=pie -C panic=abort -C opt-level=1 -C strip=debuginfo --error-format=short \
     --sysroot /sdk/sysroot --crate-type staticlib -o /tmp/App.a";
@@ -56,8 +59,9 @@ fn say(line: &str) {
     tos::stdout(format!("{line}\n").as_bytes());
 }
 
+/// Seconds on the clock; `u64::MAX` when it cannot be read, which ends the build at once as a
+/// clock failure (fails closed).
 fn now() -> u64 {
-    // A clock that stops working ends the deadline at once (fails closed).
     tos::clock_time().unwrap_or(u64::MAX)
 }
 
@@ -130,12 +134,13 @@ enum End {
     Status(i64),
     Cancelled,
     Timeout,
+    Clock,
 }
 
 /// Runs the runtime confined to `project` without the network, relaying its output, to its
 /// end, a cancel or the deadline.
 fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
-    let line = format!("wasi --map /{project}=. --map /sdk=L: {RUSTC} /{project}/main.rs {WILD} /{project}/App.ELF");
+    let line = format!("wasi --map /{project}=. --map /sdk=L: {RUSTC} /{project}/main.rs {WILD} /{project}/{LINKED}");
     let words: Vec<&str> = line.split_whitespace().collect();
     let mut req = (words.len() as u32).to_le_bytes().to_vec();
     for w in &words {
@@ -177,6 +182,8 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
         if stop.is_none() && !ended {
             stop = if cancel_asked(&mut input) {
                 Some(End::Cancelled)
+            } else if t == u64::MAX {
+                Some(End::Clock)
             } else if t >= deadline {
                 Some(End::Timeout)
             } else {
@@ -217,15 +224,20 @@ fn build(project: &str, head: &str) -> (String, u32) {
         Err(e) => (format!("failed: the runtime `wasi` could not be launched ({e})"), 1),
         Ok(End::Cancelled) => (String::from("cancelled: nothing was built"), 3),
         Ok(End::Timeout) => (format!("failed timeout: the build passed {DEADLINE} seconds"), 1),
+        Ok(End::Clock) => (String::from("failed clock: the clock could not be read"), 1),
         Ok(End::Status(s)) if s != 0 => (format!("failed: {last} (runtime status {s})"), 1),
         Ok(End::Status(_)) => {
-            let Ok(image) = tos::read_file(format!("{project}/App.ELF").as_bytes(), tos::FILE_MAX) else {
+            let Ok(image) = tos::read_file(format!("{project}/{LINKED}").as_bytes(), tos::FILE_MAX) else {
                 return (String::from("failed: no App.ELF after the link"), 1);
             };
             let text = format!("{head}size={}\ncrc={:08x}\n", image.len(), gpt::crc32(&[&image]));
             // AD8's own checks, which the install repeats: the manifest and `elf::check_app`.
             if app::manifest(text.as_bytes()).and_then(|m| m.check(&image[..])).is_err() {
                 return (String::from("failed check: App.ELF fails AD8's image checks"), 1);
+            }
+            // `App.TXT` only beside a whole `App.ELF`.
+            if tos::rename(format!("{project}/{LINKED}").as_bytes(), format!("{project}/App.ELF").as_bytes()) != 0 {
+                return (String::from("failed: App.ELF could not be written"), 1);
             }
             match tos::files_write(&[(format!("{project}/App.TXT").as_bytes(), text.as_bytes())]) {
                 1 => (format!("built: {project}/App.ELF {} bytes; ready to review installation", image.len()), 0),
@@ -260,6 +272,7 @@ fn main() -> u32 {
     if code != 0 {
         tos::remove(format!("{project}/App.ELF").as_bytes());
     }
+    tos::remove(format!("{project}/{LINKED}").as_bytes());
     say(&line);
     code
 }

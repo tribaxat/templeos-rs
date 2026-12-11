@@ -76,6 +76,10 @@ py -I tools/scripts/test_sdk.py --real
 cargo build -p wasirt --release --target x86_64-unknown-none
 cargo test -p wasirt --release --test host -- --ignored --nocapture
 py -I tools/scripts/test_ad17_wasi.py
+# T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
+# drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
+# during its link, then the supervisor runs a build past its memory grant and one stopped at 120 s (about 10 minutes).
+py -I tools/scripts/test_ad17_local.py
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
 ./target/test-serial-events.exe

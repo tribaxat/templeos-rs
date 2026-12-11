@@ -12,7 +12,7 @@ build <app> <version>          from the project's directory, /<project>
 
 The crate root is the project's `main.rs`; its modules are files of the same project (`mod tos;` is the project's `tos.rs`, a copy of the SDK's). The application name and version follow AD8's manifest rule (`klib::app::manifest`); a name or version it refuses, or a current directory that is not a project, ends the command with exit 2 before anything is removed.
 
-The command removes `App.ELF`, `App.TXT`, `Build.MAN` and `Build.SIG` from the project first: a remote build's manifest and signature would describe another image, and a failed build leaves none of these files. It then launches `wasi` with `LAUNCH_CONFINE` from `/<project>` and without `LAUNCH_NET`, so the compiler and the linker reach only this project, the SDK volume and the runtime's memory, whoever started `build`. The runtime runs the two modules as T1's `compile.sh` does: `rustc.wasm` with the D15 flags, `-C opt-level=1`, `--error-format=short` and `--crate-type staticlib` writes `/tmp/App.a` in memory, then `wild.wasm` links it into `/<project>/App.ELF`. After the link the command checks the image with AD8's own rules (the manifest's size and CRC-32 and `klib::elf::check_app`, which the install repeats) and writes `App.TXT`: `name=`, `abi=1`, `version=`, `size=` and `crc=`, without a `memory=` line.
+The command removes `App.ELF`, `App.TXT`, `Build.MAN`, `Build.SIG` and `Link.TMP` from the project first: a remote build's manifest and signature would describe another image, and a failed build leaves none of these files. It then launches `wasi` with `LAUNCH_CONFINE` from `/<project>` and without `LAUNCH_NET`, so the compiler and the linker reach only this project, the SDK volume and the runtime's memory, whoever started `build`. The runtime runs the two modules as T1's `compile.sh` does: `rustc.wasm` with the D15 flags, `-C opt-level=1`, `--error-format=short` and `--crate-type staticlib` writes `/tmp/App.a` in memory, then `wild.wasm` links it into `/<project>/Link.TMP`. After the link the command checks the image with AD8's own rules (the manifest's size and CRC-32 and `klib::elf::check_app`, which the install repeats), renames it to `App.ELF` in one transaction and then writes `App.TXT`: `name=`, `abi=1`, `version=`, `size=` and `crc=`, without a `memory=` line. A build ended during the link, even by a hard cancel that runs none of the command's code (the terminal's Ctrl+C, the agent's deadline), therefore never leaves a partial `App.ELF`, and `App.TXT` exists only beside a whole one; a partial `Link.TMP` it may leave is removed by the next build.
 
 ## What the user sees
 
@@ -35,10 +35,11 @@ which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Edit
 | `built: <project>/App.ELF <size> bytes; ready to review installation` | 0 |
 | `failed: <module>: exit <n> after <s> s (runtime status <n>)`, from the runtime's last note | 1 |
 | `failed timeout: the build passed 120 seconds` | 1 |
-| `failed check: App.ELF fails AD8's image checks`, `failed: no App.ELF after the link`, `failed: App.TXT could not be written`, `failed: the runtime `wasi` could not be launched (<error>)` | 1 |
+| `failed clock: the clock could not be read` | 1 |
+| `failed check: App.ELF fails AD8's image checks`, `failed: no App.ELF after the link`, `failed: App.ELF could not be written`, `failed: App.TXT could not be written`, `failed: the runtime `wasi` could not be launched (<error>)` | 1 |
 | `cancelled: nothing was built` | 3 |
 
-A line `cancel` on standard input, or 120 seconds from the runtime's launch (AD15's bound for a build), ends the runtime with `process_cancel`. This bound is what stops a module that never ends: Wasmi runs without fuel. Any failure, timeout or cancel removes `App.ELF` again.
+A line `cancel` on standard input, or 120 seconds from the runtime's launch (AD15's bound for a build), ends the runtime with `process_cancel`. This bound is what stops a module that never ends: Wasmi runs without fuel. A clock that cannot be read ends the runtime the same way at once, reported as a clock failure. Any failure, timeout or cancel removes `App.ELF` again.
 
 ## Installation
 
