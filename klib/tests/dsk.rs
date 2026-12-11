@@ -1696,6 +1696,39 @@ fn gpt_mount_rechecks_size() {
     }
 }
 
+/// More RedSea partitions than letters of the device's type (#441): a RAM device has A and
+/// B, so the first two are mounted, the third is left out, and the count is returned.
+#[test]
+fn gpt_mount_letters_run_out() {
+    use klib::blk::{Dev, Drive, Fs, drives, read_mem};
+    let (_, mut disk) = gpt_redsea_disk();
+    let m = machine(vec![0; 2 << 20], 0).unwrap();
+    let dev = Dev {
+        blk_size: 512,
+        blocks: BLOCKS,
+        read_only: false,
+    };
+    let ds = drives(&dev, |lba, buf| read_mem(&dev, &disk, lba, buf).is_ok()).unwrap();
+    let d = *ds.iter().find(|d| d.fs == Fs::RedSea).unwrap();
+    // The one partition three times over: three drives that all fit and mount.
+    let ds: Vec<Drive> = (1..=3).map(|index| Drive { index, ..d }).collect();
+    // SAFETY: the machine is set up; `disk` outlives the device.
+    unsafe {
+        drv_make_free_slot(&m.cx, b'B').unwrap(); // the machine's own drive
+        let bd = blk_dev_next_free_slot(&m.cx, b'A', BDT_RAM).unwrap();
+        (*bd).RAM_dsk = disk.as_mut_ptr();
+        (*bd).max_blk = BLOCKS as i64 - 1;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        assert_eq!(gpt_drvs_add(&m.cx, bd, &ds), Ok(2));
+        for (l, prt) in [(b'A', 1), (b'B', 2)] {
+            let dv = let2drv(&m.cx, l).unwrap();
+            assert_eq!(((*dv).bd, (*dv).prt_num), (bd, prt));
+        }
+        assert_eq!((*bd).first_drv_let, b'A');
+        assert!((&(*m.cx.bounds))[2..].iter().all(|b| *b == Bound::NONE));
+    }
+}
+
 /// Fixture G-redsea end to end: a RedSea file system formatted in place in GPT
 /// partition 2 is found by `blk::drives`, mounted at its offset by `gpt_drvs_add`, and
 /// read the same way by `redsea_extract.py`.
