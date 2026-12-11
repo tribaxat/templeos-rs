@@ -87,6 +87,8 @@ struct Relay {
     prefix: Vec<u8>,
     held: [Vec<u8>; 2],
     shown: usize,
+    /// Set once a line does not fit; no later line is shown either.
+    full: bool,
     /// Bytes not shown: past `RELAY_MAX`, or lost because the reader did not take them.
     omitted: usize,
     /// The runtime's last own note, `wasirt: <module>: <end>`.
@@ -99,14 +101,12 @@ impl Relay {
         if let Some(n) = l.strip_prefix(b"wasirt: ") {
             self.last = n.to_vec();
         }
-        // Once one line does not fit, no later line is shown either.
-        if self.omitted == 0 && self.shown + l.len() < RELAY_MAX {
+        self.full |= self.shown + l.len() >= RELAY_MAX;
+        if !self.full && tos::stdout(&[l, b"\n"].concat()) >= 0 {
             self.shown += l.len() + 1;
-            if tos::stdout(&[l, b"\n"].concat()) >= 0 {
-                return;
-            }
+        } else {
+            self.omitted += l.len() + 1;
         }
-        self.omitted += l.len() + 1;
     }
 
     fn take(&mut self, k: usize, bytes: &[u8]) {
@@ -217,6 +217,7 @@ fn build(project: &str, head: &str) -> (String, u32) {
         prefix: format!("/{project}/").into_bytes(),
         held: [Vec::new(), Vec::new()],
         shown: 0,
+        full: false,
         omitted: 0,
         last: Vec::new(),
     };

@@ -236,7 +236,7 @@ def main():
             os.remove(os.path.join(OUT, name + '.ppm'))
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     if any(o in base for o in NET_OPTIONS):
-        print(f'not run: TOS_QEMU_ARGS_BASE adds a network option ({base}); the test needs "-nic none" alone')
+        print(f'not run: TOS_QEMU_ARGS_BASE adds a network option ({base}); boot() adds "-nic none" and nothing else may add a network')
         return 2
     ad7.OUT, ad7.DISK = OUT, DISK
     ad7.install(base)
