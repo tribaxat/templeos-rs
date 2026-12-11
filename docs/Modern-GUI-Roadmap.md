@@ -1,6 +1,6 @@
 # Plan: the next GUI features of the modern desktop
 
-Status: accepted by the user on 2026-12-11 with the six decisions below (D23 in section 10 of [RustPort-Plan.md](RustPort-Plan.md)). Nothing here is implemented yet. Each row of the tables below is one GitHub issue, named after its ID. The IDs `GUI1` to `GUI46` are stable.
+Status: accepted by the user on 2026-12-11 with the six decisions below (D23 in section 10 of [RustPort-Plan.md](RustPort-Plan.md)). Nothing here is implemented yet. Each row of the tables below is one GitHub issue, named after its ID. The IDs `GUI1` to `GUI47` are stable.
 
 This document continues AD11 and AD12 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It does not change phases 11 to 14, and it can run beside them, because most rows touch only `klib::win`, `klib::ui`, `kernel/src/proc/window.rs` and the applications in `tools/apps/`.
 
@@ -112,6 +112,7 @@ The user chose these on 2026-12-11 (D23).
 | GUI44 (#395) | Session restore | Window places and sizes per application are kept in the settings store, and the applications open at shut-down are started again at the next boot when the user chooses so | GUI24, GUI28 | S |
 | GUI45 (#396) | Wallpaper | A picture behind the windows in the format of decision 5, scaled once at start-up, chosen in the settings; the gradient stays the default | decision 5, GUI33 | S |
 | GUI46 (#397) | Accessibility pass | Every new element reachable and usable by keyboard alone, a text size setting above the screen's scale, the high-contrast theme checked for contrast, and focus never shown by colour alone. A screen reader is not proposed | GUI33 | M |
+| GUI47 (#403) | TempleOS logo as the default wallpaper and on the launcher button | The sword and scales of the templeos.org home page, redrawn as smooth vector shapes (drafts in `docs/art/TempleOS-logo.svg` and `TempleOS-mark.svg`, which the user judges), converted on the host. The full mark is the default wallpaper on the gradient, and the cut-down mark stands on the `Apps` button in the panel's left corner. Done when the AD12 screen dumps show both with smooth edges at scales 1 and 2 | GUI45, GUI34 | S |
 
 ## Left out, with the reason
 

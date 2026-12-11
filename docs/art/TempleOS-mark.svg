@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The logo cut down for the panel's launcher button at 20 logical pixels, GUI47: sword, beam and two pans, no lines. -->
+  <g transform="translate(32 32) rotate(37)">
+    <path d="M0 -30 L3.5 -24 L3.5 14 L-3.5 14 L-3.5 -24 Z" fill="#E8EAEE"/>
+    <rect x="-10" y="14" width="20" height="5" rx="2" fill="#FFC93C"/>
+    <rect x="-2.5" y="19" width="5" height="10" rx="2" fill="#8E99A8"/>
+  </g>
+  <path d="M12 23 L30 13 L48 23 Z" fill="#FFC93C" stroke="#FFC93C" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M6 33 H20 A7 5 0 0 1 6 33 Z M40 33 H54 A7 5 0 0 1 40 33 Z" fill="#FFC93C"/>
+</svg>
