@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <!-- Vector redraw of the header of templeos.org (Templeos-header.png): sky, birds, sword and scales, wordmark. GUI47. -->
+  <defs>
+    <linearGradient id="sky" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#1596C8"/>
+      <stop offset="1" stop-color="#7FE6F3"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="steel" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0.5" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#C3CDD8"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#FFE066"/>
+      <stop offset="1" stop-color="#E8A91C"/>
+    </linearGradient>
+    <path id="bird" d="M-30 -6 Q-12 -16 0 4 Q12 -18 34 -12" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <rect width="1600" height="900" fill="url(#glow)"/>
+  <use href="#bird" transform="translate(470 190) rotate(-12)"/>
+  <use href="#bird" transform="translate(540 250) scale(0.8) rotate(8)"/>
+  <use href="#bird" transform="translate(620 205) scale(0.9) rotate(-4)"/>
+  <use href="#bird" transform="translate(585 360) scale(0.55) rotate(10)"/>
+  <use href="#bird" transform="translate(690 345) scale(0.5) rotate(-8)"/>
+  <g transform="translate(416 66) scale(1.5)">
+    <g transform="translate(256 256) rotate(37)">
+      <path d="M0 -235 L14 -205 L16 120 L-16 120 L-14 -205 Z" fill="url(#steel)"/>
+      <rect x="-9" y="134" width="18" height="64" rx="4" fill="#9AA6B5"/>
+      <path d="M-56 114 Q-56 122 -46 122 L46 122 Q56 122 56 114 L60 134 Q60 138 54 138 L-54 138 Q-60 138 -60 134 Z" fill="url(#gold)"/>
+      <circle cx="0" cy="208" r="13" fill="url(#gold)"/>
+    </g>
+    <path d="M138 170 L106 250 M138 170 L170 250 M342 170 L310 250 M342 170 L374 250" stroke="#12324A" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+    <path d="M126 172 L240 122 L354 172 Z" fill="url(#gold)" stroke="url(#gold)" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M98 250 H178 A40 18 0 0 1 98 250 Z" fill="url(#gold)"/>
+    <path d="M302 250 H382 A40 18 0 0 1 302 250 Z" fill="url(#gold)"/>
+  </g>
+  <!-- The wordmark is outlined to paths before it ships, so the result does not depend on the host's fonts. -->
+  <text x="776" y="500" text-anchor="middle" textLength="640" lengthAdjust="spacingAndGlyphs"
+        font-family="DejaVu Sans, Verdana, Arial, sans-serif" font-weight="bold" font-size="112"
+        fill="url(#gold)" stroke="#12324A" stroke-width="10" stroke-linejoin="round" paint-order="stroke">TempleOS</text>
+</svg>
