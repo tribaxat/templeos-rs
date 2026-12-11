@@ -54,7 +54,7 @@ The path ends at the first colon, as no name of the file service holds one; the 
 | Save | Ctrl+S | `saved /w/a.txt 22 bytes` |
 | A search result | Tab, Down three times, Enter; Down, Ctrl+G | `open /w/hits.txt line 1 col 1`, `open /w/b.txt line 3 col 1` |
 | A diagnostic | Tab, Up, Enter; Ctrl+G; Down, Ctrl+G | `open /w/build.txt line 1 col 1`, `no location`, `open /w/b.txt line 7 col 5` |
-| Cut and unsaved changes | `x`, Shift+Right, Ctrl+X; Tab, Enter (open `build.txt`); Tab, Super+W; Alt+F4 | `cut 1: 0`, `unsaved /w/b.txt: again to discard` for the open and again for the close request of Super+W (the Tab withdrew the first; a screen dump `target/ad12edit/<size>-asks.ppm` is taken), then Alt+F4's request discards: `bye`, `win 1 closed`, the supervisor's `edit exit 0` |
+| Cut and unsaved changes | `x`, Shift+Right, Ctrl+X; Tab, Enter (open `build.txt`); Tab, Super+W; Tab, Alt+F4; a click on the close button | `cut 1: 0`, `unsaved /w/b.txt: again to discard` for the open and again for each close request of Super+W and Alt+F4 (each Tab withdrew the one before; a screen dump `target/ad12edit/<size>-asks.ppm` is taken after Super+W), then the close button's request discards: `bye`, `win 1 closed`, the supervisor's `edit exit 0` |
 | The files | | `edit.saved`: `a.txt` is `alpha\nbeta\ngamma\nalpha`; `edit.discarded`: `b.txt` is unchanged |
 | A location argument | the supervisor launches `Edit hits.txt:2` in `/w`; Ctrl+G | `open /w/hits.txt line 2 col 1`, `open /w/b.txt line 3 col 1` |
 | Resize | Alt+Shift+Left and Alt+Shift+Up three times each; Ctrl+G | `size 616x376`, `no location`: the editor still runs and draws at its new size (no `draw failed`); it stays open for the screen dump |

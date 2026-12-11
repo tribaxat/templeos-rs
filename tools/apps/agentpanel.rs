@@ -259,13 +259,15 @@ impl App {
     }
 
     /// Once the question is drawn, the key events queued before answer nothing: they were
-    /// typed before the question was on the screen.
+    /// typed before the question was on the screen. A close request is no answer: it still
+    /// ends the agent and the panel.
     fn arm(&mut self) {
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
                 EV_POINTER => self.buttons = ev[3],
                 EV_FOCUS => self.active = ev[1] == 1,
                 EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
+                EV_CLOSE => self.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                 _ => {}
             }
         }
