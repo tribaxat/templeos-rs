@@ -74,11 +74,15 @@ def manifest(tree, pins=b''):
     return ('\n'.join(lines) + '\n').encode('ascii')
 
 
-def gpt(blocks, first, last):
-    """Protective MBR and both GPT copies of a disk of `blocks` blocks with one partition."""
+def gpt(blocks, parts):
+    """Protective MBR and both GPT copies of a disk of `blocks` blocks with the partitions
+    `parts`, (first, last) pairs. The SDK has one; test_sdk.py builds a disk with ten."""
+    assert len(parts) <= 128   # the entry array's size in the headers
     arr = bytearray(128 * 128)
-    arr[:48] = TYPE + PART_GUID + struct.pack('<QQ', first, last)
-    arr[56:56 + 6] = 'SDK'.encode('utf-16-le')
+    for i, (first, last) in enumerate(parts):
+        guid = PART_GUID[:15] + bytes([PART_GUID[15] + i])
+        arr[i * 128:i * 128 + 48] = TYPE + guid + struct.pack('<QQ', first, last)
+        arr[i * 128 + 56:i * 128 + 62] = 'SDK'.encode('utf-16-le')
     crc = zlib.crc32(arr)
     mbr = bytearray(BLK)
     mbr[446 + 4] = 0xEE
@@ -109,7 +113,7 @@ def build(stage, out, pins=b''):
     blocks = (last + 1 + 33 + 2047) // 2048 * 2048   # the backup GPT, whole MiB
     with open(out, 'wb') as f:
         f.truncate(blocks * BLK)
-        for lba, data in sorted(gpt(blocks, START, last).items()):
+        for lba, data in sorted(gpt(blocks, [(START, last)]).items()):
             f.seek(lba * BLK)
             f.write(data)
         f.seek(START * BLK)

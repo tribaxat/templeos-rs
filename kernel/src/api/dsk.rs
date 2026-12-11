@@ -487,14 +487,17 @@ pub(super) fn prompt_dir() -> alloc::vec::Vec<u8> {
 
 /// Checks every file the manifest of the SDK drive `drv_let` lists against its size and
 /// SHA-256 (`klib::sdk`), and returns how many match, or -1 when the manifest is missing or
-/// refused. Each failure is logged as `sdk: <path>: <why>`. It throws nothing and runs no
-/// HolyC code until everything it owns is dropped.
+/// refused or `drv_let` is neither 0 nor the SDK drive. Each failure is logged as
+/// `sdk: <path>: <why>`. It throws nothing and runs no HolyC code until everything it owns
+/// is dropped.
 pub fn SdkChk(drv_let: u8) -> i64 {
-    let r = sdk_chk(if drv_let == 0 {
-        crate::nvme::SDK_LET
+    let sdk = crate::nvme::SDK_LET;
+    let r = if drv_let == 0 || drv_let.to_ascii_uppercase() == sdk {
+        sdk_chk(sdk)
     } else {
-        drv_let
-    });
+        crate::log!("sdk: drive {:#04x} is not the SDK drive", drv_let);
+        -1
+    };
     mem::heaplog_deliver();
     task::yield_now();
     r
