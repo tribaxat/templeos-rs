@@ -327,7 +327,7 @@ def key_tokens(keys):
     while i < len(keys):
         j = keys.find('\n', i) if keys[i] in '\x02\x05' else i
         if j < 0:
-            raise SystemExit(f'keys: monitor command {keys[i + 1:]!r} has no line feed')
+            raise SystemExit(f'keys: monitor command or wait {keys[i + 1:]!r} has no line feed')
         yield keys[i:j] if j > i else keys[i]
         i = j + 1
 

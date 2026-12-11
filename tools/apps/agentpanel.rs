@@ -65,18 +65,26 @@ fn report(parts: &[&[u8]]) {
 #[derive(Default)]
 struct Lines {
     held: Vec<u8>,
+    /// A line was cut at `LINE_MAX`: its rest, up to its newline, is dropped, so no part of it
+    /// is ever read as a line of its own.
+    skip: bool,
 }
 
 impl Lines {
     fn push(&mut self, m: &[u8], mut line: impl FnMut(&[u8])) {
         self.held.extend_from_slice(m);
         while let Some(i) = self.held.iter().position(|&c| c == b'\n') {
-            line(&self.held[..i]);
+            if !core::mem::take(&mut self.skip) {
+                line(&self.held[..i]);
+            }
             self.held.drain(..=i);
         }
         if self.held.len() > LINE_MAX {
-            line(&self.held[..LINE_MAX]);
+            if !self.skip {
+                line(&self.held[..LINE_MAX]);
+            }
             self.held.clear();
+            self.skip = true;
         }
     }
 }
@@ -99,6 +107,8 @@ struct App {
     plan_next: bool,
     /// An install request of the agent waits for the user's key.
     confirm: bool,
+    /// The question has been drawn and the keys queued before it dropped: keys may answer.
+    armed: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
     /// The supervisor's lines on standard input.
@@ -178,6 +188,7 @@ impl App {
     fn cancel(&mut self) {
         if self.agent.is_some() {
             self.confirm = false;
+            self.asked = false;
             self.send(b"cancel");
             self.note(b"cancel");
         }
@@ -202,19 +213,22 @@ impl App {
         match (code | 0x20, ctrl) {
             (0x63, true) => return self.cancel(),
             (0x71, true) => {
-                if self.confirm {
-                    self.cancel();
-                }
-                self.quitting = true;
                 if self.agent.is_none() {
                     report(&[b"panel bye"]);
                     exit(0);
                 }
+                // What runs is cancelled first, so the agent reads the quit soon.
+                self.cancel();
+                self.quitting = true;
+                self.note(b"closing when the agent has ended");
                 return self.send(b"quit");
             }
             _ => {}
         }
         if self.confirm {
+            if !self.armed {
+                return;
+            }
             match code {
                 0x79 if mods == 0 => self.answer(true),
                 0x6E | 0x1B if mods == 0 => self.answer(false),
@@ -232,16 +246,18 @@ impl App {
         }
     }
 
-    /// Key events already queued when a confirmation is asked answer nothing: they were typed
-    /// before the question was on the screen.
-    fn drain_keys(&mut self) {
+    /// Once the question is drawn, the key events queued before answer nothing: they were
+    /// typed before the question was on the screen.
+    fn arm(&mut self) {
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
+                EV_POINTER => self.buttons = ev[3],
                 EV_FOCUS => self.active = ev[1] == 1,
                 EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                 _ => {}
             }
         }
+        self.armed = true;
     }
 
     /// One line of the agent's standard output.
@@ -272,17 +288,20 @@ impl App {
                 self.set(4, &r[i + 16..]);
             }
         } else if let Some(r) = field(b"result ") {
+            self.confirm = false;
+            self.asked = false;
             self.set(3, r);
             self.set(2, b"-");
         } else if let Some(p) = field(b"install? ") {
             if p == &self.project[..] && !self.asked {
-                self.drain_keys();
                 self.confirm = true;
+                self.armed = false;
                 self.set(0, &[b"install ", p, b"? y installs, n refuses"].concat());
                 self.note(&[b"confirm? ", p].concat());
             }
         } else if let Some(r) = field(b"work ").or_else(|| field(b"end ")) {
             self.confirm = false;
+            self.asked = false;
             self.set(0, r);
             self.set(2, b"-");
         } else if l.starts_with(b"model unavailable") {
@@ -390,6 +409,7 @@ fn main() -> u32 {
         view: Default::default(),
         plan_next: false,
         confirm: false,
+        armed: false,
         asked: false,
         input: Lines::default(),
         stdin_open: true,
@@ -431,6 +451,9 @@ fn main() -> u32 {
         if dirty {
             app.draw();
             dirty = false;
+        }
+        if app.confirm && !app.armed {
+            app.arm();
         }
         yield_now();
     }

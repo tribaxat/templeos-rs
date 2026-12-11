@@ -87,6 +87,9 @@ impl Proc {
                 self.out = false;
                 break;
             }
+            if self.held.len() > 16 << 10 {
+                self.held.clear(); // a line without end is dropped, not held
+            }
             self.held.extend_from_slice(&m[..n as usize]);
             while let Some(i) = self.held.iter().position(|&b| b == b'\n') {
                 let l: Vec<u8> = self.held.drain(..=i).take(i).collect();
