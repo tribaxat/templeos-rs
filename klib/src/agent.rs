@@ -881,6 +881,16 @@ impl Work {
         out
     }
 
+    /// Whether an invocation that did not succeed may still have written the workspace: one
+    /// `changed` counts, and also a failed run, launch or build, whose process ran with write
+    /// access before it failed. `verify` does not count the failed ones, which a later build,
+    /// install and test supersede anyway.
+    fn may_have_written(r: &Record) -> bool {
+        Self::changed(r)
+            || (matches!(r.tool, Tool::Run | Tool::Launch | Tool::Build)
+                && r.status == Status::Failed)
+    }
+
     /// The retained record as resume inspection shows it (the `inspect` tool): the task's status
     /// and revision, the invocations that succeeded, failed or were refused, were stopped, or have
     /// unknown effects, what must be reconciled before a call is repeated, and whether the records
@@ -889,17 +899,24 @@ impl Work {
     pub fn inspect(&self) -> String {
         let mut w = self.clone();
         w.records.retain(|r| r.status != Status::Started);
+        // Each text cut at 120 bytes, so 16 invocations stay far inside `OUTPUT_MAX`.
+        let short = |t: &str| {
+            let at = (0..=t.len().min(120))
+                .rev()
+                .find(|&k| t.is_char_boundary(k));
+            String::from(&t[..at.unwrap_or(0)])
+        };
         if w.records.is_empty() {
             return format!(
                 "task {} ({}); no invocation is retained\n",
                 w.status.label(),
-                w.reason
+                short(&w.reason)
             );
         }
         let mut s = format!(
             "task {} ({}) revision {} exchanges {}\n",
             w.status.label(),
-            w.reason,
+            short(&w.reason),
             w.rev,
             w.exchanges
         );
@@ -939,12 +956,12 @@ impl Work {
         for r in w
             .records
             .iter()
-            .filter(|r| Self::changed(r) && r.status != Status::Success)
+            .filter(|r| r.status != Status::Success && Self::may_have_written(r))
         {
             s.push_str(&format!(
                 "reconcile {} {} ({}): it may have changed files; inspect them before repeating it\n",
                 r.id,
-                r.call,
+                short(&r.call),
                 r.status.label()
             ));
         }
@@ -2159,6 +2176,44 @@ mod tests {
             done.inspect()
                 .ends_with("effects unknown: -\ncompletion: the records prove it\n")
         );
+        // A cancelled patch, a limited and a failed run may have written; a refused or failed
+        // patch and a failed read did not.
+        let w = task(
+            chain(&[
+                (Tool::Patch, Cancelled),
+                (Tool::Run, Limited),
+                (Tool::Run, Failed),
+                (Tool::Patch, Refused),
+                (Tool::Patch, Failed),
+                (Tool::Read, Failed),
+            ]),
+            WorkStatus::Waiting,
+        );
+        let got = w.inspect();
+        let lines: Vec<&str> = got
+            .lines()
+            .filter(|l| l.starts_with("reconcile "))
+            .collect();
+        assert_eq!(
+            lines
+                .iter()
+                .map(|l| &l[..l.find(" (").unwrap()])
+                .collect::<Vec<_>>(),
+            ["reconcile 1 patch", "reconcile 2 run", "reconcile 3 run"]
+        );
+        // Long calls and reasons are cut, so the whole inspection stays small.
+        let mut w = task(
+            (1..=EXCHANGES_MAX)
+                .map(|i| {
+                    let mut r = rec(i, Tool::Run, Deadline);
+                    r.call = format!("run {}", "a".repeat(4000));
+                    r
+                })
+                .collect(),
+            WorkStatus::Waiting,
+        );
+        w.reason = "r".repeat(4000);
+        assert!(w.inspect().len() < OUTPUT_MAX / 4);
         assert_eq!(
             parse_reply("@tool inspect x\n@end"),
             Err(ReplyError::BadArgs("takes no arguments"))
