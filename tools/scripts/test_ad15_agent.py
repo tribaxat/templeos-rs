@@ -564,9 +564,9 @@ def judge_fix(lines, served):
         if not 0 < size <= STATE_MAX:
             bad.append(f'{name}: record of {size} bytes')
     notes = [n for m, n in served if m == 'agent']
-    if not any(n.startswith('exch65 ') and n.endswith(' omitted') for n in notes):
+    if not any(n.startswith('served exch65 ') and n.endswith(' omitted') for n in notes):
         bad.append('exch65: no request showed the oldest data omitted')
-    if any(n.startswith(('exch63 ', 'exch64 ', 'fix ')) and n.endswith(' omitted') for n in notes):
+    if any(n.startswith(('served exch63 ', 'served exch64 ', 'served fix ')) and n.endswith(' omitted') for n in notes):
         bad.append('data omitted below the record bound')
     return bad
 
