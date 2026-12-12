@@ -1,8 +1,7 @@
 //! The modern profile's file commands, AD10 (#46, docs/AD10-Files-Contract.md): `pwd`, `ls`,
 //! `find`, `cp`, `mv`, `rm` and `mkdir`, one image installed under each name, acting by the
 //! name it was launched as. `cd` is the shell's built-in (AD9). Paths map onto the file
-//! service as in the shell (AD9 "Version 1"): `/` is its directory, `/<p>` a project or a file,
-//! `/<p>/<name>` a file of a project; a deeper path is outside what the service reaches.
+//! service as in the shell. Directories below projects use the same relative paths.
 //!
 //! Each command writes records to standard output, a line each, and one line per error to
 //! standard error, `<command>: <path>: <class>`, and exits 0, 1 when an operand failed, or 2
@@ -80,11 +79,7 @@ impl Cmd {
         if p.len() > PATH_MAX {
             return Err("name-too-long");
         }
-        let sp = p[1..].to_vec();
-        if sp.iter().filter(|&&c| c == b'/').count() > 1 {
-            return Err("permission-denied");
-        }
-        Ok(sp)
+        Ok(p[1..].to_vec())
     }
 
     /// Whether `sp` is a directory (Some(true)), a file (Some(false)) or nothing.
@@ -118,7 +113,7 @@ impl Cmd {
     }
 }
 
-/// The directory part (`` or the project) and the last name of a service path.
+/// The directory part and the last name of a service path.
 fn split(sp: &[u8]) -> (&[u8], &[u8]) {
     match sp.iter().rposition(|&c| c == b'/') {
         Some(i) => (&sp[..i], &sp[i + 1..]),
@@ -134,7 +129,7 @@ fn under(dir: &[u8], name: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The entries of the service's directory (`dir` empty) or a project, in byte order.
+/// The entries of the service's directory (`dir` empty) or a descendant, in byte order.
 fn list(dir: &[u8]) -> Result<Entries, i64> {
     let mut buf = alloc::vec![0u8; LIST_MAX];
     let n = dir_list(dir, &mut buf);
@@ -344,7 +339,6 @@ fn find(c: &mut Cmd, args: &[&[u8]]) -> u32 {
         if !d || max == 0 {
             continue;
         }
-        // The service holds directories at depth 1 only, so a walk is at most two levels.
         let prefix: Vec<u8> = if op.ends_with(b"/") {
             op.to_vec()
         } else {
@@ -436,7 +430,7 @@ fn plan<'a>(c: &mut Cmd, ops: &[&'a [u8]]) -> Option<Plan<'a>> {
 }
 
 /// Checks before anything is written for one source: the root, the same entry, a directory
-/// into itself, a directory below depth 1 (outside what the service reaches).
+/// into itself.
 fn refuse(c: &mut Cmd, op: &[u8], sp: &[u8], d: bool, t: &[u8]) -> bool {
     let cl = if sp.is_empty() {
         "refused"
@@ -444,8 +438,6 @@ fn refuse(c: &mut Cmd, op: &[u8], sp: &[u8], d: bool, t: &[u8]) -> bool {
         "same-file"
     } else if d && t.starts_with(sp) && t.get(sp.len()) == Some(&b'/') {
         "into-self"
-    } else if d && t.contains(&b'/') {
-        "permission-denied"
     } else {
         return false;
     };
@@ -530,6 +522,10 @@ fn mv(c: &mut Cmd, args: &[&[u8]]) -> u32 {
         if refuse(c, op, sp, *d, t) {
             continue;
         }
+        if *d && split(sp).0 != split(t).0 {
+            c.fail(op, "permission-denied");
+            continue;
+        }
         let shown = [b"/", &t[..]].concat();
         match (c.kind(t), d) {
             (Err(cl), _) => {
@@ -578,33 +574,36 @@ fn rm(c: &mut Cmd, args: &[&[u8]]) -> u32 {
             Ok(None) => c.fail(op, "not-found"),
             Ok(Some(true)) if !rec => c.fail(op, "is-a-directory"),
             Ok(Some(d)) => {
-                let mut ok = true;
-                if d {
-                    match list(&sp) {
-                        Ok(es) => {
-                            for (n, _) in es {
-                                let r = remove(&under(&sp, &n));
-                                if r < 0 {
-                                    c.fail(&[op, b"/", &n].concat(), class(r));
-                                    ok = false;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            c.fail(op, class(e));
-                            ok = false;
-                        }
-                    }
-                }
-                // A directory whose entry could not be removed stays, with that entry.
-                let r = if ok { remove(&sp) } else { 0 };
-                if r < 0 {
-                    c.fail(op, if r == E_EXIST { "not-empty" } else { class(r) });
-                }
+                erase(c, op, &sp, d);
             }
         }
     }
     c.status
+}
+
+/// Postorder, bounded by the service path depth. Leave a parent after a child fails.
+fn erase(c: &mut Cmd, op: &[u8], sp: &[u8], directory: bool) -> bool {
+    if directory {
+        let entries = match list(sp) {
+            Ok(es) => es,
+            Err(e) => {
+                c.fail(op, class(e));
+                return false;
+            }
+        };
+        let mut ok = true;
+        for (name, d) in entries {
+            ok &= erase(c, &under(op, &name), &under(sp, &name), d);
+        }
+        if !ok {
+            return false;
+        }
+    }
+    let r = remove(sp);
+    if r < 0 {
+        c.fail(op, if r == E_EXIST { "not-empty" } else { class(r) });
+    }
+    r == 0
 }
 
 fn mkdir(c: &mut Cmd, args: &[&[u8]]) -> u32 {
@@ -619,25 +618,28 @@ fn mkdir(c: &mut Cmd, args: &[&[u8]]) -> u32 {
         let Ok(sp) = c.locate(op).map_err(|cl| c.fail(op, cl)) else {
             continue;
         };
-        let (dir, _) = split(&sp);
-        if !dir.is_empty() {
-            // A directory below depth 1 lies outside what the service reaches; nothing is made.
-            let cl = match c.kind(dir) {
-                Ok(None) if !parents => "not-found",
-                Err(cl) => cl,
-                _ => "permission-denied",
-            };
-            c.fail(op, cl);
-            continue;
+        for end in 0..=sp.len() {
+            if end != sp.len() && !(parents && sp[end] == b'/') {
+                continue;
+            }
+            let prefix = &sp[..end];
+            let r = project_create(prefix);
+            if r == 0 {
+                continue;
+            }
+            if r == E_EXIST && parents {
+                match c.kind(prefix) {
+                    Ok(Some(true)) => continue,
+                    Ok(Some(false)) => {
+                        c.fail(op, "not-a-directory");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            c.fail(op, class(r));
+            break;
         }
-        let r = project_create(&sp);
-        let cl = match (r, c.kind(&sp)) {
-            (0, _) => continue,
-            (E_EXIST, Ok(Some(true))) if parents => continue,
-            (E_EXIST, Ok(Some(false))) if parents => "not-a-directory",
-            (e, _) => class(e),
-        };
-        c.fail(op, cl);
     }
     c.status
 }

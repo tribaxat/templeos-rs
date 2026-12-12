@@ -74,6 +74,16 @@ const SCRIPT: &[(&[u8], Then)] = &[
     (b"ls /copy", Nothing),
     (b"cp -r ../sub ..", Nothing),
     (b"cp -r ../sub .", Nothing),
+    (b"cd sub", Nothing),
+    (b"pwd", Nothing),
+    (b"cat <c.txt", Nothing),
+    (b"cd ..", Nothing),
+    (b"mkdir -p sub/src/lib", Nothing),
+    (b"mv sub/c.txt sub/src/lib/main", Nothing),
+    (b"find sub/src", Nothing),
+    (b"cp -r sub/src sub/copy", Nothing),
+    (b"cat <sub/copy/lib/main", Nothing),
+    (b"rm -r sub", Nothing),
     (b"cp a.txt ../sub/c.txt", Nothing),
     (b"cp -n b.bin ../sub/c.txt", Nothing),
     (b"cat <../sub/c.txt", Nothing),
@@ -275,7 +285,7 @@ fn calls() {
         rename(b"h", b"h2"),
     ];
     let want = [
-        E_FAULT, E_NOENT, E_NOENT, E_INVAL, E_INVAL, E_EXIST, E_FAULT, E_NOENT, E_NOENT, E_EXIST,
+        E_FAULT, E_NOENT, E_NOENT, E_INVAL, E_NOENT, E_EXIST, E_FAULT, E_NOENT, E_NOENT, E_EXIST,
         E_EXIST, E_INVAL, E_INVAL, E_INVAL, E_INVAL, 0, 0, 0, 0, 0, 0, 0, 0, E_NOENT, E_RIGHTS,
         E_RIGHTS,
     ];

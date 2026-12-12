@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use text::{Fail, Src};
 use tos::*;
 
-/// The file service: `/` and the projects are its directories (AD8).
+/// Paths are relative to the shell's current directory.
 struct Service {
     cwd: Vec<u8>,
 }
@@ -44,11 +44,7 @@ impl text::Io for Service {
     fn open(&mut self, path: &[u8]) -> Result<u64, Fail> {
         let name = self.name(path);
         // A directory lists (into no room, so E_LIMIT unless it is empty); a file does not.
-        let r = if name.contains(&b'/') {
-            E_NOENT
-        } else {
-            dir_list(&name, &mut [])
-        };
+        let r = dir_list(&name, &mut []);
         if r >= 0 || r == E_LIMIT {
             return Err(Fail::IsDir);
         }
@@ -72,9 +68,6 @@ impl text::Io for Service {
 
     fn list(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, Fail> {
         let name = self.name(path);
-        if name.contains(&b'/') {
-            return Ok(None);
-        }
         // shortcut: a listing past 64 KiB (about 1,700 names) is refused; grow the buffer on
         // E_LIMIT when a directory can hold that many.
         let mut buf = alloc::vec![0u8; 64 << 10];
