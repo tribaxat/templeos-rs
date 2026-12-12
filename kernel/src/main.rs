@@ -205,7 +205,10 @@ fn main() -> Status {
     ahci::attach(&boot);
     usb::attach(&boot);
     hda::attach(&boot);
-    net::attach(&boot);
+    // The compatibility profile has no network; only a debug build runs the NIC's self-tests (I119).
+    if cfg!(debug_assertions) {
+        net::attach(&boot);
+    }
     mp::start(&boot, top, madt_bytes);
     match boot.image.take().map(ramdisk::init) {
         Some(Ok(())) => log!("RAM disk mounted"),
