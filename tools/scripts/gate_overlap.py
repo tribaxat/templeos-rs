@@ -43,15 +43,16 @@ BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
     'run_kernel.py', 'guest_events.py', 'tos_ref.py', 'mkimage.py', 'redsea_', 'gen.sh', 'probes/', 'test_jobs.HC',
     'test_kernel.py', 'test_kernel_ref.py', 'test_kernel_diff.py'))
 # What AD17's guest build runs (docs/AD17-Build.md): a change to any of it runs both of its QEMU tests.
-AD17 = ('wasirt/', 'tools/apps/build.rs', 'tools/apps/wasi.rs', 'tools/sdk/', 'tools/fixtures/ad17/')
+AD17 = ('wasirt/', 'tools/apps/build.rs', 'tools/apps/relay.rs', 'tools/apps/wasi.rs', 'tools/sdk/',
+        'tools/fixtures/ad17/')
 AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.py']
 # Paths and the QEMU tests that build or boot them, beyond a script's own test: test_ad17_local.py
-# imports test_ad17_wasi.py and boots the terminal, its shell and the editor; test_ad15_ui.py's local
-# phase runs `build`.
+# imports test_ad17_wasi.py and test_ad7_services.py and boots the terminal, its shell and the
+# editor; test_ad15_ui.py's local phase runs `build`.
 RUNS = {AD17: AD17_TESTS,
-        ('tools/scripts/test_ad17_wasi.py', 'tools/apps/term.rs', 'tools/apps/shell.rs', 'tools/apps/edit.rs'):
-            ['tools/scripts/test_ad17_local.py'],
-        ('tools/apps/build.rs',): ['tools/scripts/test_ad15_ui.py']}
+        ('tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad7_services.py', 'tools/apps/term.rs',
+         'tools/apps/shell.rs', 'tools/apps/edit.rs'): ['tools/scripts/test_ad17_local.py'],
+        ('tools/apps/build.rs', 'tools/apps/relay.rs'): ['tools/scripts/test_ad15_ui.py']}
 
 
 def gates(paths):
@@ -70,7 +71,8 @@ def gates(paths):
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
     out = ['cargo fmt'] if any(p.endswith('.rs') for p in paths) else []
-    if any(p.startswith(HOST) for p in paths):
+    # wasirt is a default member too, and its tests/relay.rs includes build's relay (not booted).
+    if any(p.startswith(HOST + ('wasirt/', 'tools/apps/relay.rs')) for p in paths):
         out += ['cargo clippy --all-targets', 'cargo test']
     if boots:
         out += ['cargo clippy -p kernel --target x86_64-unknown-uefi'] + [
@@ -162,6 +164,11 @@ def test():
     assert gates(['tools/apps/term.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad17_local.py']
     assert gates(['tools/scripts/test_ad17_wasi.py']) == ad17
     assert gates(['wasirt/src/lib.rs'])[-5:] == kernel + ad17
+    host = ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
+    assert gates(['wasirt/tests/relay.rs']) == host + ad17
+    assert gates(['tools/apps/relay.rs']) == host + ad17 + ['py -I tools/scripts/test_ad15_ui.py']
+    assert gates(['tools/scripts/test_ad7_services.py']) == [
+        'py -I tools/scripts/test_ad7_services.py', 'py -I tools/scripts/test_ad17_local.py']
     print('ok')
     return 0
 

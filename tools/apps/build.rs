@@ -35,17 +35,17 @@ mod pkg;
 mod sys;
 #[path = "../sdk/tos.rs"]
 mod tos;
+mod relay;
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use relay::Relay;
 
 /// Seconds from the launch of the runtime to its end, link included (AD15's build bound).
 const DEADLINE: u64 = 120;
 /// Seconds a cancelled runtime gets to end.
 const GRACE: u64 = 3;
-/// Bytes of compiler output relayed; later output is counted in bytes, not shown.
-const RELAY_MAX: usize = 12 << 10;
 /// The linker's output, renamed to `App.ELF` only after the checks: a build ended during the
 /// link, even by a hard cancel that runs none of this command's code, leaves no partial `App.ELF`.
 const LINKED: &str = "Link.TMP";
@@ -86,57 +86,6 @@ fn cancel_asked(open: &mut bool) -> bool {
             false
         }
         n => m[..n as usize].starts_with(b"cancel"),
-    }
-}
-
-/// The runtime's output as it is relayed: whole lines, the project's guest directory cut from
-/// their start, at most `RELAY_MAX` bytes.
-struct Relay {
-    prefix: Vec<u8>,
-    held: [Vec<u8>; 2],
-    shown: usize,
-    /// Set once a line does not fit; no later line is shown either.
-    full: bool,
-    /// Bytes not shown: past `RELAY_MAX`, or lost because the reader did not take them.
-    omitted: usize,
-    /// The runtime's last own note, `wasirt: <module>: <end>`.
-    last: Vec<u8>,
-}
-
-impl Relay {
-    fn line(&mut self, l: &[u8]) {
-        let l = l.strip_prefix(&self.prefix[..]).unwrap_or(l);
-        if let Some(n) = l.strip_prefix(b"wasirt: ") {
-            self.last = n.to_vec();
-        }
-        self.full |= self.shown + l.len() >= RELAY_MAX;
-        if !self.full && tos::stdout(&[l, b"\n"].concat()) >= 0 {
-            self.shown += l.len() + 1;
-        } else {
-            self.omitted += l.len() + 1;
-        }
-    }
-
-    fn take(&mut self, k: usize, bytes: &[u8]) {
-        self.held[k].extend_from_slice(bytes);
-        while let Some(i) = self.held[k].iter().position(|&c| c == b'\n') {
-            let l: Vec<u8> = self.held[k].drain(..=i).collect();
-            self.line(&l[..i]);
-        }
-        // A line that never ends is cut, so the runtime's output cannot exhaust this heap.
-        if self.held[k].len() > RELAY_MAX {
-            let l = core::mem::take(&mut self.held[k]);
-            self.line(&l);
-        }
-    }
-
-    fn flush(&mut self) {
-        for k in 0..2 {
-            let l = core::mem::take(&mut self.held[k]);
-            if !l.is_empty() {
-                self.line(&l);
-            }
-        }
     }
 }
 
@@ -300,14 +249,7 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
 /// what the build record needs besides the image and the dep-info: the application, the toolchain
 /// lines and the snapshot of the project's files.
 fn build(project: &str, head: &str, inputs: &Inputs) -> (String, u32) {
-    let mut relay = Relay {
-        prefix: format!("/{project}/").into_bytes(),
-        held: [Vec::new(), Vec::new()],
-        shown: 0,
-        full: false,
-        omitted: 0,
-        last: Vec::new(),
-    };
+    let mut relay = Relay::new(format!("/{project}/").into_bytes(), |l| tos::stdout(l) >= 0);
     let end = run(project, &mut relay);
     if relay.omitted > 0 {
         say(&format!("{} more bytes of the compiler's output not shown", relay.omitted));
