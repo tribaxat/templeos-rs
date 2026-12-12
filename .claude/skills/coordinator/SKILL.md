@@ -11,6 +11,8 @@ The scripts, the task template and the handoff and review packets are in `C:/Use
 
 ## The points most often missed
 
+- Before every new implementer, reviewer or recheck, follow Fast path item 13 to fast-forward the shared main checkout. Start new issues from the refreshed origin/main and review the assigned PR head.
+
 - The milestone is the ledger's `milestone` record and nothing else. Check the ledger and the tracker before saying which phase is current. Phase 8 waits on the user and is never a milestone.
 - Count running, parked and approved-waiting owners against the cap of six implementers before a dispatch.
 - A free slot takes an independent issue that one owner can implement now to a mergeable pull request, never an investigation-only one. At most three non-milestone owners run at once.
