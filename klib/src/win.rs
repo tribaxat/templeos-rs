@@ -913,7 +913,6 @@ impl Desk {
         self.damage_shell();
     }
 
-    /// Allow up to 36 cells and the gap before Agent. Leave at least one position for More.
     /// Redraw only on a minute change. The first valid sample reserves a button.
     pub fn set_clock(&mut self, date: Calendar) {
         if self.clock == Some(date) {
@@ -929,6 +928,7 @@ impl Desk {
         if self.clock.is_some() { CLOCK_W } else { 0 }
     }
 
+    /// Allow up to 36 cells before the clock and Agent. Leave one position for More.
     fn notice_room(&self) -> i64 {
         if self.notice.is_empty() {
             return 0;
@@ -1071,8 +1071,7 @@ impl Desk {
         self.damage_shell();
     }
 
-    /// Activates the panel's element `i`: the launcher, a window, or the agent: the installed
-    /// agent panel's launch, else the placeholder area.
+    /// Activates Apps, a task, More, the calendar or Agent.
     fn activate(&mut self, i: usize) {
         let layout = self.layout();
         if i == 0 {

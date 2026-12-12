@@ -161,7 +161,8 @@ def task_inputs(w, h, agent):
     step = (w - TASK_X - CLOCK_W - AGENT_W - 4) // buttons
     first = TASK_X + 12
     more = first + (buttons - 1) * step
-    row = h - PANEL - 4 - (28 + 16 * (17 - buttons)) + 32
+    # More shares the launcher's eight-row viewport. Extra rows scroll.
+    row = h - PANEL - 4 - (28 + 16 * min(8, 17 - buttons)) + 32
     launch = key('alt-spc') + key('down') + key('ret') + WAIT
     return ''.join([
         key('ctrl-t'), '\x01',
@@ -194,7 +195,7 @@ def task_pixels(path, size, scale):
         x = TASK_X + i * step
         if len(colours(x + 5, y + 6, step - 14, 16)) < 8 or colours(x + step - 4, y + 6, 4, 16) != {PANEL_BG}:
             return [f'blank task or label outside button {i}']
-    for i in range(17 - count):
+    for i in range(min(8, 17 - count)):
         if len(colours(width - CLOCK_W - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
             return [f'blank overflow row {i}']
     return []
