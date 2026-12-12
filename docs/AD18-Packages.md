@@ -85,7 +85,7 @@ member src/<name> <size>       the record's sources, in ascending name order
 sha256 <64 hex digits>         over every byte before this line
 ```
 
-A package without `Build.REC` holds no sources. Any other order, name, size or digest is `E_INVAL`.
+A package without `Build.REC` holds no sources, and one with it holds exactly the record's sources, at most 29: the install's checkpoint holds them with the three other members, within the 32 files a checkpoint copies and restores. Any other order, name, count, size or digest is `E_INVAL`; `app_export` refuses an application whose record lists more than 29 sources with `E_LIMIT`.
 
 | No. | Call | Meaning |
 |---|---|---|
@@ -122,5 +122,6 @@ Every normal boot also needs the kernel's counts equal at its start and end, eve
 * A package carries the sources and the record of one revision, not the project's history; the checkpoints stay on drive C.
 * A package adds member headers and a digest line to the image, so an application whose image lies within a few hundred bytes of the 4 MiB install bound installs but does not export (`E_LIMIT`).
 * The project of a package's path receives the revision checkpoint of the package's members, whatever it held before; the supervisor chooses that path.
+* A package exported into a project is one of its files: every later checkpoint copies it, and it counts against the 32 files and 6 MiB a checkpoint holds. Export to a project of its own, or remove the package once it has left the VM. Checkpoints do not skip it, because a restore replaces all of the project's files and would delete it.
 * The checkpoint of an install and the install are two transactions (above).
 * Projects and checkpoints keep AD8's bounds and its lack of pruning.

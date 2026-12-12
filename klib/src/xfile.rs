@@ -19,6 +19,9 @@ use alloc::vec::Vec;
 /// Bytes of a package at most: a file of the file service (X1).
 pub const MAX: usize = FILE_MAX;
 const MAGIC: &[u8] = b"XFILE 1\n";
+/// Sources a package carries at most: its install's checkpoint holds them and the three other
+/// members, within the 32 files a checkpoint copies and restores (AD8).
+pub const SOURCES_MAX: usize = 29;
 /// `sha256 `, 64 hex digits and a line feed.
 const DIGEST_LINE: usize = 72;
 
@@ -38,8 +41,11 @@ fn hex(d: &[u8]) -> alloc::string::String {
 }
 
 /// The package of `p`, sources in the order given (the caller sorts them). `E_LIMIT` past
-/// [`MAX`] bytes.
+/// [`MAX`] bytes or [`SOURCES_MAX`] sources.
 pub fn pack(p: &Package<'_>) -> Result<Vec<u8>, i64> {
+    if p.sources.len() > SOURCES_MAX {
+        return Err(E_LIMIT); // `unpack` would refuse it
+    }
     let mut out = MAGIC.to_vec();
     let mut add = |name: &[u8], data: &[u8]| {
         out.extend_from_slice(b"member ");
@@ -100,7 +106,7 @@ fn member<'a>(rest: &'a [u8], want: Option<&[u8]>) -> Result<Member<'a>, i64> {
 }
 
 /// Reads a package: the magic line, `App.TXT`, `App.ELF`, optionally `Build.REC` followed by its
-/// sources in ascending name order (at most `pkg::SOURCES_MAX`), and the digest line over the rest,
+/// sources in ascending name order (at most [`SOURCES_MAX`]), and the digest line over the rest,
 /// at most [`MAX`] bytes. Anything else is `E_INVAL` (`E_LIMIT` past the bound).
 pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
     if bytes.len() > MAX {
@@ -126,7 +132,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
             if sources
                 .last()
                 .is_some_and(|&(m, _): &(&[u8], &[u8])| m >= n)
-                || sources.len() == pkg::SOURCES_MAX
+                || sources.len() == SOURCES_MAX
             {
                 return Err(E_INVAL);
             }
@@ -234,6 +240,48 @@ mod tests {
             );
         }
         assert_eq!(unpack(&alloc::vec![0; MAX + 1]), Err(E_LIMIT));
+        // At most 29 sources, so the install's checkpoint stays within 32 files.
+        let names: Vec<Vec<u8>> = (0..=SOURCES_MAX)
+            .map(|i| format!("s{i:02}.rs").into_bytes())
+            .collect();
+        let with = |n: usize| {
+            let sources = names[..n].iter().map(|m| (&m[..], &b""[..])).collect();
+            unpack(
+                &pack(&Package {
+                    manifest: b"m",
+                    image: b"i",
+                    record: Some(b"r"),
+                    sources,
+                })
+                .unwrap(),
+            )
+            .map(|p| p.sources.len())
+        };
+        assert_eq!(with(SOURCES_MAX), Ok(SOURCES_MAX));
+        // A 30th member, sealed by hand: `pack` would refuse it.
+        let sources = names[..SOURCES_MAX]
+            .iter()
+            .map(|m| (&m[..], &b""[..]))
+            .collect();
+        let full = pack(&Package {
+            manifest: b"m",
+            image: b"i",
+            record: Some(b"r"),
+            sources,
+        })
+        .unwrap();
+        let more = reseal(&[&full[..full.len() - DIGEST_LINE], b"member s29.rs 0\n"].concat());
+        assert_eq!(unpack(&more), Err(E_INVAL));
+        let sources = names.iter().map(|m| (&m[..], &b""[..])).collect();
+        assert_eq!(
+            pack(&Package {
+                manifest: b"m",
+                image: b"i",
+                record: Some(b"r"),
+                sources
+            }),
+            Err(E_LIMIT)
+        );
         let big = Package {
             manifest: b"m",
             image: &alloc::vec![0; MAX],

@@ -81,6 +81,8 @@ def record(text):
 
 def pack(manifest, image, record, sources):
     """The package bytes (klib::xfile::pack): sources [(name, bytes)] in name order."""
+    if len(sources) > 29:
+        raise SystemExit(f'{len(sources)} sources, more than a package carries (29)')
     out = b'XFILE 1\n'
     members = [('App.TXT', manifest), ('App.ELF', image)]
     if record is not None:
@@ -108,9 +110,10 @@ def unpack(data):
     names = [n for n, _ in out]
     srcs = names[3:]
     sizes = dict(out)
-    # The bounds of klib::xfile::unpack: 32 sources, a 256-byte manifest and an 8 KiB record.
+    # The bounds of klib::xfile::unpack: 29 sources (with the three other members, the 32 files of a
+    # checkpoint), a 256-byte manifest and an 8 KiB record.
     if names[:2] != ['App.TXT', 'App.ELF'] or names[2:3] not in ([], ['Build.REC']) or srcs != sorted(set(srcs)) \
-            or len(srcs) > 32 or len(sizes['App.TXT']) > 256 or len(sizes.get('Build.REC', b'')) > 8192 \
+            or len(srcs) > 29 or len(sizes['App.TXT']) > 256 or len(sizes.get('Build.REC', b'')) > 8192 \
             or any(not n.startswith('src/') or not name_ok(n[4:]) or n[4:] in MADE or n.endswith('.XFILE') for n in srcs):
         raise SystemExit(f'the members are not those of the format: {names}')
     return out

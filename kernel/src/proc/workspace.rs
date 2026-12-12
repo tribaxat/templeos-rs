@@ -51,6 +51,13 @@ const APP_MAX: usize = FILE_MAX;
 const DIR_SLACK: i64 = 24;
 
 type Files = Vec<(Vec<u8>, Vec<u8>)>;
+/// Files by name and content, borrowed.
+type View<'a> = [(&'a [u8], &'a [u8])];
+
+/// `files` borrowed.
+fn view(files: &Files) -> Vec<(&[u8], &[u8])> {
+    files.iter().map(|(n, d)| (&n[..], &d[..])).collect()
+}
 
 /// The name of `len` bytes at `ptr`, copied once and checked (`app::name`).
 fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
@@ -188,12 +195,12 @@ unsafe fn read_all(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<Files, i64>, dsk:
 unsafe fn write_all(
     cx: &dsk::Ctx,
     dir: &[u8],
-    files: &Files,
+    files: &View<'_>,
     clear: bool,
 ) -> Result<Result<(), i64>, dsk::Throw> {
     // SAFETY: the caller's.
     unsafe {
-        for (n, _) in files {
+        for &(n, _) in files {
             if dsk::is_dir(cx, &[dir, n].concat())? {
                 return Ok(Err(E_EXIST));
             }
@@ -204,7 +211,7 @@ unsafe fn write_all(
             dsk::del(cx, &[dir, b"*"].concat(), false, false)?;
         }
         mkdirs(cx, dir)?;
-        for (n, data) in files {
+        for &(n, data) in files {
             if dsk::file_write(cx, &[dir, n].concat(), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
@@ -294,7 +301,7 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
     let p = name_in(ptr, len)?;
-    Ok(keep(&p, &project_files(&p)?)? as i64)
+    Ok(keep(&p, &view(&project_files(&p)?))? as i64)
 }
 
 /// Every file of the project `p`, as a checkpoint copies them (`read_all`).
@@ -305,7 +312,7 @@ fn project_files(p: &[u8]) -> Result<Files, i64> {
 }
 
 /// Writes `files` as the project `p`'s next checkpoint, in one transaction; its number.
-fn keep(p: &[u8], files: &Files) -> Result<u32, i64> {
+fn keep(p: &[u8], files: &View<'_>) -> Result<u32, i64> {
     let hist = [HISTORY, p, b"/"].concat();
     // SAFETY: `disk`'s context.
     let n = disk(|cx| unsafe {
@@ -338,7 +345,7 @@ pub(super) fn restore(ptr: u64, len: u64, n: u64) -> Result<i64, i64> {
         read_all(cx, &from)
     })??;
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe { write_all(cx, &dir, &files, true) })??;
+    disk(|cx| unsafe { write_all(cx, &dir, &view(&files), true) })??;
     Ok(0)
 }
 
@@ -485,20 +492,23 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     let revision = match &record {
         None => None,
         Some(t) => {
-            let files = match &pack {
-                // The checkpoint of a package holds its members.
-                Some(k) => {
-                    let mut f: Files = alloc::vec![
-                        (MANIFEST.to_vec(), text.to_vec()),
-                        (b"App.ELF".to_vec(), image.to_vec())
-                    ];
-                    f.push((pkg::NAME.to_vec(), t.to_vec()));
-                    f.extend(k.sources.iter().map(|(n, d)| (n.to_vec(), d.to_vec())));
-                    f
-                }
+            // The checkpoint of a package holds its members, borrowed from it.
+            let own = match &pack {
+                Some(_) => Files::new(),
                 None => project_files(&p)?,
             };
-            let view: Vec<(&[u8], &[u8])> = files.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+            let view = match &pack {
+                Some(k) => {
+                    let mut f = alloc::vec![
+                        (MANIFEST, text),
+                        (&b"App.ELF"[..], image),
+                        (pkg::NAME, &t[..])
+                    ];
+                    f.extend(k.sources.iter().copied());
+                    f
+                }
+                None => view(&own),
+            };
             // A package carries exactly the record's sources; a project may hold more files.
             let exact = |r: &pkg::Record<'_>| {
                 pack.as_ref()
@@ -515,7 +525,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
             // The install's own refusals come before the checkpoint, so a refused install
             // makes none; only a crash or a device error between the two can.
-            let copy: i64 = files.iter().map(|(_, d)| blocks(d.len())).sum();
+            let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
             // SAFETY: `disk`'s context.
             disk(|cx| unsafe {
                 Ok(match kept_files(cx, &dir)? {
@@ -523,7 +533,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                     e => e,
                 })
             })??;
-            Some(keep(&p, &files)?)
+            Some(keep(&p, &view)?)
         }
     };
     let source = app::source_record(&p, index, revision);
@@ -599,7 +609,7 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
         let from = [HISTORY, project, alloc::format!("/{rev}/").as_bytes()].concat();
         // SAFETY: `disk`'s context.
         let files = disk(|cx| unsafe { read_all(cx, &from) })??;
-        let view: Vec<(&[u8], &[u8])> = files.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+        let view = view(&files);
         let r = pkg::record(t)?;
         r.check(&m, &image, &view)?;
         // The record's sources, in its (ascending) order; the checkpoint may hold more files.
@@ -882,7 +892,7 @@ fn path_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
     let p = &mut buf[..len as usize];
     copy_in(ptr, p)?;
     app::path(p)?;
-    // Both of its callers change the file service (AD16, I75).
+    // Its callers write the file service or install from it, each a change (AD16, I75).
     allowed(p, true)?;
     Ok([FILES_DIR, p].concat())
 }
