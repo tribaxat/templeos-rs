@@ -93,6 +93,7 @@ def inputs(size, scale, *, usb=False):
         'y',
         mon('sendkey alt-right'), mon('sendkey alt-down'),          # a 8 lower right
         mon('sendkey alt-shift-right'),                             # a to 168x100
+        f'\x05win 1 at {ax + 8},{ay + 8} size 168x100\n',          # mouse must not overtake the keys
         move(-4000, -4000),                                         # the pointer to 0,0
         move(ax + 84, ay + 141),                                    # b's content, below a
         # The wheel over b, which has no focus (GUI9): three steps toward the user, one away.
