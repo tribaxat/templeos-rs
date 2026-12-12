@@ -3,17 +3,16 @@
 Usage: py -I tools/scripts/test_ad19_menu.py
 
 Every boot uses -accel whpx -cpu host (TOS_QEMU_ARGS_BASE overrides) and every disk is a copy under target/ad19menu/.
-The selector is BOOTX64.EFI of the run's ESP, the disk QEMU's NVMe without a boot index (as test_ad19_select.py).
+The profile cases boot the installed NVMe alone. Other cases use the run's ESP (as test_ad19_select.py).
 Keys go in with QEMU's sendkey once the log holds `select: any key opens the menu`, and again once the menu has
-printed its key line. A boot that reaches the kernel in the compatibility profile runs Test.HC and halts.
+printed its key line. Compatibility boots from the run's ESP run Test.HC and halt.
 Set-up: a KERNEL_NVME=qemu kernel installs onto a blank 512 MiB disk; on the host, check_install.py writes slot B
 with the same kernel and image under a manifest of version u7-menu, and a record with A active and A and B
 confirmed (B is the confirmed previous slot). That is base.img.
   b        a key opens the menu, which lists A active and B confirmed with versions; `b` boots B and the record
            makes B active (trial none, A and B confirmed)
-  c        B made the trial with two tries; the menu lists it so; `c` boots A in the compatibility profile though
-           Profile.TXT says modern, and the boot-state partition keeps its SHA-256; the next boot, without a key,
-           runs B as a trial in the modern profile with one try left
+  c, e     fresh installations with the opposite default and B pending. Boot Adam or Eve on A without changing
+           Profile.TXT or the boot-state partition. The next unattended boot tries B with the saved default.
   none     both slot headers zeroed: without a key the menu says no slot can be booted, `a` is refused, nothing
            is booted and the image keeps its SHA-256
   unvouched the record's stamp of A changed to 1: a key opens the menu, `c` is refused (slot A is not confirmed and
@@ -38,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import check_install as ci   # noqa: E402
 import run_kernel   # noqa: E402
+import test_ad11_windows as ad11   # noqa: E402
 import test_install   # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -46,22 +46,24 @@ BASE, DISK = 'target/ad19menu/base.img', 'target/ad19menu/disk.img'
 CHECK = test_install.CHECK
 TEST = 'RawPrint(500,"menu test ran\\n");\n'
 OPENS = '\x05select: any key opens the menu\n'
-KEYLINE = '\x05select: menu: a or b boots\n'
+KEYLINE = '\x05select: menu: [r] Restart\n'
 
 
 def shot(name):
     return f'\x02screendump target/ad19menu/{name}.ppm\n'
 
 
-def boot(keys=None, profile=None, timeout=120):
+def boot(keys=None, installed=False, timeout=120):
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=menu0,drive=nv0')
     path = os.path.join(OUT, 'Test.HC')
     with open(path, 'w', newline='\n') as f:
         f.write(TEST)
-    log = run_kernel.run(timeout=timeout, test=path, keys=keys, ready=('select', 0), selector=True,
-                         boot_profile=profile)
+    log = run_kernel.run(timeout=timeout, test=None if installed else path, keys=keys, ready=('select', 0),
+                         esp=not installed, selector=not installed)
+    if installed:
+        test_install.no_esp()
     boot.n += 1
     with open(os.path.join(OUT, f'boot{boot.n:02}.log'), 'w', newline='\n') as f:
         f.write(log)
@@ -134,6 +136,43 @@ def bad_slot(kernel, img):
     tool('write-record', DISK, str(record()[2]), 'confirmed=3', 'stamp_b=slot')
 
 
+def check_profile(expected):
+    with open(os.path.join(ROOT, DISK), 'rb') as f:
+        actual = ci.fat_read(f, ci.ESP_START)([b'PROFILE TXT'])
+    if actual != expected:
+        raise SystemExit(f'installed PROFILE.TXT: want {expected!r}, got {actual!r}')
+
+
+def override(image, key, default, selected):
+    print(f'== {key}: {selected} over {default}')
+    saved = (default + '\n').encode()
+    test_install.blank(DISK, '512M')
+    test_install.need(test_install.source_boot(DISK, image=image, boot_profile=b'compatibility\n',
+                                               install_profile=saved), 'install: done', 'r=1')
+    kernel = os.path.join(test_install.last_run(), 'esp/EFI/BOOT/BOOTX64.EFI')
+    tool('write-slot', DISK, 'b', kernel, image)
+    tool('write-record', DISK, str(record()[2]), 'trial=1', 'tries=2', 'confirmed=1', 'stamp_b=slot')
+    check_profile(saved)
+    before = state_sha()
+    ready = {'compatibility': 'Adam serves', 'modern': 'proc 1: ready windows'}
+    log = boot(OPENS + 'm' + KEYLINE + key + f'\x05{ready[selected]}\n\x02quit\n', installed=True)
+    test_install.need(log, 'select: menu: slot B trial, 2 tries left', '[c] Adam  [e] Eve',
+                      f'select: menu: slot A in the {selected} profile, this boot only', 'hand-over: slot A,',
+                      f'boot profile: {selected}', ready[selected])
+    started(log, 'A')
+    check_profile(saved)
+    if state_sha() != before:
+        raise SystemExit(f'{key}: the boot-state partition changed')
+    print('     PROFILE.TXT and boot-state partition unchanged')
+    log = boot(f'\x05{ready[default]}\n\x02quit\n', installed=True)
+    test_install.need(log, 'select: starting slot B as a trial', 'hand-over: slot B as a trial',
+                      f'boot profile: {default}', ready[default])
+    if default == 'modern':
+        expect(active=0, trial=1, tries=1, confirmed=1)
+    else:
+        expect(active=1, trial=0xFF, tries=0, confirmed=3)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(test_install.DIR, exist_ok=True)   # source_boot writes its Test.HC there
@@ -165,20 +204,10 @@ def main():
     started(log, 'B')
     expect(active=1, trial=0xFF, tries=0, confirmed=3)
 
-    fresh('c')
-    tool('write-record', DISK, str(record()[2]), 'trial=1', 'tries=2', 'confirmed=1')
-    before = state_sha()
-    log = boot(OPENS + 'm' + KEYLINE + 'c', profile=b'modern\n')
-    test_install.need(log, 'select: menu: slot B trial, 2 tries left, version u7-menu, verifies',
-                      'select: menu: slot A in the compatibility profile, this boot only', 'hand-over: slot A,',
-                      'boot profile: compatibility', 'menu test ran')
-    started(log, 'A')
-    if state_sha() != before:
-        raise SystemExit('c: the boot-state partition changed')
-    print('     boot-state partition unchanged')
-    log = boot(profile=b'modern\n', timeout=60)
-    test_install.need(log, 'select: starting slot B as a trial', 'hand-over: slot B as a trial', 'boot profile: modern')
-    expect(active=0, trial=1, tries=1, confirmed=1)
+    ad11.build()
+    image = ad11.image()
+    override(image, 'c', 'modern', 'compatibility')
+    override(image, 'e', 'compatibility', 'modern')
 
     fresh('none')
     tool('write-slot', DISK, 'a', 'zero')
