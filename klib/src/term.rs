@@ -103,23 +103,43 @@ impl Term {
     /// change every line is wrapped again at the new count: a line and the ones continuing it
     /// make one text, which takes the stream mark of any part. The numbers of the lines
     /// therefore change, so the selection is cleared and the view goes to the bottom; past
-    /// `LINES` the oldest lines go.
-    pub fn set_size(&mut self, w: i64, h: i64) {
+    /// `LINES` the oldest lines go. Returns the new number of the line that holds the first
+    /// byte of line `mark` (`done()` and past it: the new `done()`), so a reader of the
+    /// finished lines, such as the terminal's log, skips none of the parts of an open line
+    /// that the new width finishes; a part that holds bytes it read already is read again.
+    pub fn set_size(&mut self, w: i64, h: i64, mark: u64) -> u64 {
         self.w = w.clamp(0, LIMIT);
         let cols = (((self.w - 2 * PAD) / 8).max(1) as usize).min(COLS_MAX);
+        let mut mark = mark.max(self.first);
         if cols != self.cols {
             self.cols = cols;
+            let at = (mark - self.first) as usize;
+            // The text holding the mark's first byte, and that byte's offset in it.
+            let mut held = None;
             let mut texts: Vec<Line> = Vec::new();
-            for l in core::mem::take(&mut self.lines) {
+            for (i, l) in core::mem::take(&mut self.lines).into_iter().enumerate() {
+                let k = texts.len();
                 match texts.last_mut() {
                     Some(t) if l.cont => {
+                        if i == at {
+                            held = Some((k - 1, t.text.len()));
+                        }
                         t.text.extend_from_slice(&l.text);
                         t.err |= l.err;
                     }
-                    _ => texts.push(Line { cont: false, ..l }),
+                    _ => {
+                        if i == at {
+                            held = Some((k, 0));
+                        }
+                        texts.push(Line { cont: false, ..l });
+                    }
                 }
             }
-            for t in texts {
+            mark = u64::MAX;
+            for (j, t) in texts.into_iter().enumerate() {
+                if let Some((_, off)) = held.filter(|h| h.0 == j) {
+                    mark = self.first + (self.lines.len() + off / cols) as u64;
+                }
                 let mut parts = t.text.chunks(cols).peekable();
                 if parts.peek().is_none() {
                     self.lines.push_back(t);
@@ -140,6 +160,7 @@ impl Term {
             self.scroll = 0;
         }
         self.set_height(h);
+        mark.min(self.done())
     }
 
     /// The number one past the last line that a newline has ended.
@@ -689,7 +710,7 @@ mod tests {
         // 10 columns: abcdefghij, kl, 0123456789, xyz, (empty), open.
         assert_eq!(t.lines.len(), 6);
         // Wider, 20 columns: each text on one line, the stream mark kept.
-        t.set_size(8 * 20 + 6, 54);
+        assert_eq!(t.set_size(8 * 20 + 6, 54, 3), 1);
         assert_eq!(t.cols(), 20);
         assert_eq!(
             texts(&t),
@@ -706,25 +727,47 @@ mod tests {
         assert_eq!(t.done(), 3);
         // The open line takes more bytes; narrower, 4 columns, wraps again.
         t.push(b"!\n", false);
-        t.set_size(8 * 4 + 6, 54);
+        assert_eq!(t.set_size(8 * 4 + 6, 54, 4), 10);
         assert_eq!(t.lines.len(), 3 + 4 + 1 + 2);
         assert_eq!(t.line(5).unwrap(), (&b"89xy"[..], true));
         assert!(t.lines[1].cont && !t.lines[3].cont && t.lines[4].cont);
         assert_eq!(t.selected(), Vec::<u8>::new());
-        // The same width changes the rows only.
-        t.set_size(8 * 4 + 6, 7 * 16 + 6);
+        // The same width changes the rows only; the mark stays.
+        assert_eq!(t.set_size(8 * 4 + 6, 7 * 16 + 6, 6), 6);
         assert_eq!((t.cols(), t.rows(), t.lines.len()), (4, 7, 10));
         // Past LINES the oldest lines go.
         let mut t = Term::new(0, 0, 8 * 20 + 6, 54);
         for _ in 0..LINES {
             t.push(b"abcdefghijklmnopqrst\n", false);
         }
-        t.set_size(8 * 10 + 6, 54);
+        t.set_size(8 * 10 + 6, 54, 0);
         assert_eq!((t.lines.len(), t.first()), (LINES, LINES as u64));
         assert!(!t.lines[0].cont && t.lines[1].cont);
         // Wider again: each two lines make one.
-        t.set_size(8 * 20 + 6, 54);
+        t.set_size(8 * 20 + 6, 54, 0);
         assert_eq!(t.lines.len(), LINES / 2);
+    }
+
+    /// An open line that a narrower width splits: the mark moves to the part holding the
+    /// first byte not yet read, so the finished parts after it are still read (#432).
+    #[test]
+    fn set_size_moves_the_mark() {
+        let mut t = Term::new(0, 0, 8 * 10 + 6, 54);
+        t.push(b"done\n", false);
+        t.push(b"abcdefghijkl", false);
+        // abcdefghij is finished and read; kl is open.
+        assert_eq!(t.done(), 2);
+        // 4 columns: abcd, efgh, ijkl (open); ijkl holds byte 10, the first unread.
+        assert_eq!(t.set_size(8 * 4 + 6, 54, 2), 3);
+        assert_eq!(t.line(3).unwrap().0, b"ijkl");
+        assert_eq!(t.done(), 3);
+        // A mark on the first part of a text: 3 columns split done into don and e first.
+        assert_eq!(t.set_size(8 * 3 + 6, 54, 1), 2);
+        assert_eq!(t.line(2).unwrap().0, b"abc");
+        assert_eq!(t.set_size(8 * 20 + 6, 54, 0), 0);
+        // Wider: abcdefghijkl joins one open line; a mark past it becomes done().
+        assert_eq!(t.set_size(8 * 30 + 6, 54, 9), t.done());
+        assert_eq!(t.done(), 1);
     }
 
     #[test]

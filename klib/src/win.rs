@@ -58,8 +58,9 @@ pub const EVENT_SIZE: usize = 16;
 /// right edge and top.
 const CLOSE: i64 = 18;
 const CLOSE_GAP: i64 = 3;
-/// The close button under the pointer.
+/// The close button under the pointer, and the maximise or minimise button under it.
 const CLOSE_HOT: u32 = 0xC4_2B1C;
+const BUTTON_HOT: u32 = 0x55_6380;
 /// Milliseconds and logical pixels within which a second press on a title bar is a double
 /// click (GUI5).
 const DOUBLE_MS: u64 = 500;
@@ -564,8 +565,8 @@ pub struct Desk {
     notice: Vec<u8>,
     /// The faces and shapes the frames and the shell are drawn with.
     look: Look,
-    /// The window whose close button was last drawn red (`hot`).
-    drawn_hot: Option<usize>,
+    /// The window and button last drawn under the pointer (`hot`).
+    drawn_hot: Option<(usize, (i64, i64, i64, i64))>,
     /// Milliseconds as the kernel last gave them (`set_time`).
     now: u64,
     /// The last left press on a title bar: the window, when and where, for a double click.
@@ -1169,9 +1170,17 @@ impl Desk {
         let Some(win) = self.wins[slot].as_ref() else {
             return false;
         };
+        let w = w.clamp(win.min.0.min(win.w) as i64, MAX_SIDE as i64) as usize;
+        let h = h.clamp(win.min.1.min(win.h) as i64, MAX_SIDE as i64) as usize;
+        self.set_size(slot, w, h)
+    }
+
+    /// `resize` without the clamp, for a size the window had before (a restore).
+    fn set_size(&mut self, slot: usize, w: usize, h: usize) -> bool {
+        let Some(win) = self.wins[slot].as_ref() else {
+            return false;
+        };
         let (ow, oh) = (win.w, win.h);
-        let w = w.clamp(win.min.0.min(ow) as i64, MAX_SIDE as i64) as usize;
-        let h = h.clamp(win.min.1.min(oh) as i64, MAX_SIDE as i64) as usize;
         if (w, h) == (ow, oh) {
             return true;
         }
@@ -1267,8 +1276,8 @@ impl Desk {
     }
 
     /// Maximises `slot` to fill the area above the panel, keeping its geometry, or restores
-    /// that geometry when it is maximised (GUI5). A size the pixel bound or the heap refuses
-    /// changes nothing.
+    /// that geometry when it is maximised (GUI5), also a size under the minimum. A size the
+    /// pixel bound or the heap refuses changes nothing.
     fn toggle_max(&mut self, slot: usize) {
         let Some(win) = self.window(slot) else { return };
         let (keep, (x, y, w, h)) = match win.restore {
@@ -1279,7 +1288,12 @@ impl Desk {
                 (Some(was), (0, 0, full.0, full.1))
             }
         };
-        if self.resize(slot, w, h) {
+        let done = if keep.is_some() {
+            self.resize(slot, w, h)
+        } else {
+            self.set_size(slot, w as usize, h as usize)
+        };
+        if done {
             self.move_to(slot, x, y);
             if let Some(win) = self.wins[slot].as_mut() {
                 win.restore = keep;
@@ -1335,9 +1349,12 @@ impl Desk {
             // Minimised windows are skipped until GUI10's switcher lists them.
             Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
             Act::PrevWindow => {
+                // The topmost shown window goes just below the lowest shown one, so it stays
+                // above the minimised windows under that one (#432).
                 if let Some(top) = self.top() {
                     self.z.retain(|&s| s != top);
-                    self.z.insert(0, top);
+                    let at = self.z.iter().position(|&s| self.shown(s));
+                    self.z.insert(at.unwrap_or(self.z.len()), top);
                     self.damage_window(top);
                 }
                 self.set_focus(self.top());
@@ -1386,13 +1403,22 @@ impl Desk {
         })
     }
 
-    /// The window whose close button is under the pointer, drawn red; none during a grab.
-    fn hot(&self) -> Option<usize> {
+    /// The window and its title-bar button under the pointer: the close button is drawn red,
+    /// the others lighter (#432); none during a grab.
+    fn hot(&self) -> Option<(usize, (i64, i64, i64, i64))> {
         if self.grab.is_some() {
             return None;
         }
         let s = self.hit()?;
-        self.window(s)?.on_close(self.ptr).then_some(s)
+        let win = self.window(s)?;
+        let (px, py) = self.ptr;
+        let on = |b: Option<(i64, i64, i64, i64)>| {
+            b.filter(|&(x, y, w, h)| Rect::new(x, y, w, h).contains(px, py))
+        };
+        let b = on(win.close_box())
+            .or(on(win.max_box()))
+            .or(on(win.min_box()))?;
+        Some((s, b))
     }
 
     /// The pointer in the content coordinates of the window in `slot`, as an event carries it.
@@ -1558,10 +1584,8 @@ impl Desk {
     pub fn compose(&mut self, s: &mut Surface) -> Option<Area> {
         let hot = self.hot();
         if hot != self.drawn_hot {
-            for slot in [hot, self.drawn_hot].into_iter().flatten() {
-                if let Some(b) = self.window(slot).and_then(Window::close_box) {
-                    self.damage(b);
-                }
+            for (_, b) in [hot, self.drawn_hot].into_iter().flatten() {
+                self.damage(b);
             }
             self.drawn_hot = hot;
         }
@@ -1627,10 +1651,16 @@ impl Desk {
             let buttons = [max, min].iter().flatten().count() as i64 * CLOSE;
             let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - buttons;
             look.text(s, Face::Sans, at, k, win.shown(&mut buf), room, fg);
-            // The close button: a cross, white on red under the pointer.
+            // The button under the pointer: the close button white on red, the others on a
+            // lighter square.
+            let lit = |b: Option<(i64, i64, i64, i64)>| b.is_some_and(|b| hot == Some((slot, b)));
+            for (bx, by, bw, _) in [max, min].into_iter().flatten().filter(|&b| lit(Some(b))) {
+                s.fill(bx * k, by * k, bw * k, bw * k, BUTTON_HOT);
+            }
+            // The close button: a cross.
             if let Some((bx, by, bw, _)) = close {
                 let (bx, by, bw) = (bx * k, by * k, bw * k);
-                let fg = if hot == Some(slot) {
+                let fg = if lit(close) {
                     s.fill(bx, by, bw, bw, CLOSE_HOT);
                     0xFF_FFFF
                 } else {
@@ -2880,6 +2910,22 @@ mod tests {
             assert_eq!(corner(&s), CLOSE_HOT);
             d.pointer(-3, 0, 0);
             d.compose(&mut s).unwrap();
+            // The maximise and minimise buttons turn lighter, one at a time (#432).
+            let (mx, nx) = {
+                let win = d.window(a).unwrap();
+                (win.max_box().unwrap().0, win.min_box().unwrap().0)
+            };
+            let at = d.ptr;
+            d.pointer(mx + 1 - at.0, y + 1 - at.1, 0);
+            d.compose(&mut s).unwrap();
+            let lit = |s: &Surface, bx: i64| s.get((bx * k) as usize, (y * k) as usize);
+            assert_eq!(
+                (lit(&s, mx), lit(&s, nx), corner(&s)),
+                (BUTTON_HOT, IDLE_BAR, IDLE_BAR)
+            );
+            d.pointer(nx - mx, 0, 0);
+            d.compose(&mut s).unwrap();
+            assert_eq!((lit(&s, mx), lit(&s, nx)), (IDLE_BAR, BUTTON_HOT));
             let mut fresh = vec![0; w * h];
             let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
             d.damage((0, 0, d.w, d.h));
@@ -2976,6 +3022,16 @@ mod tests {
         let n = d.create(1, 60, 20).unwrap();
         assert!(d.window(n).unwrap().close_box().is_some());
         assert_eq!(d.window(n).unwrap().max_box(), None);
+        // A window under the minimum size comes back at its own size (#432).
+        let t = d.create(1, MIN_W - 6, MIN_H - 4).unwrap();
+        d.key(K_UP, SUPER);
+        assert!(geo(&d, t).4);
+        d.key(K_UP, SUPER);
+        let size = (MIN_W as i64 - 6, MIN_H as i64 - 4);
+        assert_eq!(
+            (geo(&d, t).2, geo(&d, t).3, geo(&d, t).4),
+            (size.0, size.1, false)
+        );
         // A maximise past the pixel bound changes nothing.
         let mut d = Desk::new(4000, 2200, 1);
         let big = d.create(1, 2048, 2000).unwrap();
@@ -3078,10 +3134,12 @@ mod tests {
             (geo(&d, a), d.focus()),
             ((30, 40, 200, 100, true, 0x12_3456), Some(b))
         );
-        // Alt+Tab skips a; the task list keeps it.
+        // Alt+Tab skips a; the task list keeps it. Alt+Shift+Tab keeps b above a (#432).
         d.key(9, ALT);
         assert_eq!(d.focus(), Some(b));
         assert_eq!(d.tasks(), [(a, 1), (b, 2)]);
+        d.key(9, ALT | SHIFT);
+        assert_eq!((d.focus(), &d.z[..]), (Some(b), &[a, b][..]));
         // A click on a's task button restores it on top with the focus.
         d.pointer(-1000, -1000, 0);
         d.pointer(TASK_X + 10, d.h - PANEL / 2, 1);
