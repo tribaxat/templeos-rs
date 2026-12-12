@@ -7,6 +7,7 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-12 20:31:07 | [2026-12-12-203107-select-menu.png](2026-12-12-203107-select-menu.png) | 681c0eb3a40e | `target/ad19menu/menu.ppm` | #495 Installed selector offers Adam and Eve for one boot alongside verified slot choices |
 | 2026-12-12 16:29:52 | [2026-12-12-162952-gui41-detach-1920x1080.png](2026-12-12-162952-gui41-detach-1920x1080.png) | af1aba5f16c0 | `target/ad11win/detach-1920x1080.ppm` | #361 Spinner selected while Alt+Shift+Tab is held just before USB keyboard removal |
 | 2026-12-12 16:28:28 | [2026-12-12-162828-gui41-detach-1280x800.png](2026-12-12-162828-gui41-detach-1280x800.png) | 4205093d345b | `target/ad11win/detach-1280x800.ppm` | #361 Spinner selected while Alt+Shift+Tab is held just before USB keyboard removal |
 | 2026-12-12 15:22:26 | [2026-12-12-152226-ad11-windows-switcher-1920x1080.png](2026-12-12-152226-ad11-windows-switcher-1920x1080.png) | 816324d1b9b4 | `target/ad11win/switcher-1920x1080.ppm` | #361 Alt+Tab highlights the minimised Spinner between Green grid and Red grid in focus order |

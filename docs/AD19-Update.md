@@ -160,7 +160,7 @@ The try is spent before the trial starts, so a trial that halts, faults or reset
 | Key | Action |
 |---|---|
 | `a`, `b` | Boot that slot, if it is confirmed and vouched; it becomes the active slot, the trial is dropped. Anything else prints why (with no valid record, that the record is missing) and stays in the menu. A slot whose start fails returns its memory to the firmware, so the menu can try again, and the record the key wrote is written again as it was before the key, so an unattended boot does not pick the failed slot (#416). A write that failed at its flush may still have landed, so after any attempted write the selector reads both copies and writes the old record back unless it still wins (`klib::update::restore`); a write-back that landed without its flush wins with a newer sequence number and is flushed, not written again (#432). A failed write-back is retried once from a fresh read. The menu logs that the record `was written back`, `is unchanged` or `was not written back` (#421) |
-| `c` | Boot the active slot in the compatibility profile, this boot only: the hand-over carries the profile `compatibility` and its forced flag instead of `\PROFILE.TXT`. The record is not written, so a pending trial stays pending with its tries; `c` never boots the trial and spends no try. The active slot must be vouched, as for `a` and `b` |
+| `c`, `e` | Boot the active slot once as Adam (`c`, `compatibility`) or Eve (`e`, `modern`). The slot must verify and be confirmed and vouched. Neither key writes the record or `\PROFILE.TXT`, so a pending trial keeps all its tries. |
 | `r` | Restart the machine |
 
 The menu never boots a slot that is not vouched or that was never confirmed. It does not mount drive C or copy data (part of R11 is left out; see "Limits").
@@ -170,7 +170,7 @@ The menu never boots a slot that is not vouched or that was never confirmed. It 
 Direct kernel boots read the image and profile from the boot volume. Installed and live selectors pass both in memory. The installed path works as follows.
 
 1. The selector reads the slot's kernel and image into `LOADER_DATA` pages, the memory type the kernel's own `load` uses for files, and verifies them in memory, so the bytes it boots are the bytes it hashed.
-2. It reads `\PROFILE.TXT` of its own volume, at most 64 bytes, if present. A file that cannot be read or is longer refuses the boot, which returns to the menu with that reason. `c` in the menu replaces it with `compatibility` and sets the forced flag, without reading the file.
+2. It reads `\PROFILE.TXT` of its own volume, at most 64 bytes, if present. A file that cannot be read or is longer refuses the boot, which returns to the menu with that reason. For `c` or `e`, the selector skips this read and passes `compatibility` or `modern` respectively with the forced flag set.
 3. It fills one `LOADER_DATA` page with the hand-over record and installs it as a UEFI configuration table under the GUID `569448F7-E676-403A-A54D-E05DA42AB57C`.
 4. It starts the kernel with `LoadImage` from the buffer and `StartImage`. The device path it passes is its own loaded image's device path, which names the ESP it was started from, with its file node replaced by `\EFI\TOS\SLOTA.EFI` or `\EFI\TOS\SLOTB.EFI`. No such file exists. The firmware resolves the device part to the ESP's simple file system, so the kernel's loaded image gets the ESP as its device handle and `boot::get_image_file_system` opens the ESP. In a test run that is the runner's ESP, so the kernel finds `\Test.HC` and the files of every test there. EDK2 resolves a `LoadImage` from a buffer in this way. U3 checked it on OVMF: after `LoadImage` the selector compares the child's `LoadedImage` device handle with its own and logs that it is the selector's ESP.
 
@@ -279,7 +279,7 @@ A rollback, automatic or manual, returns the kernel and the RAM disk image of th
 * The selector: it is never updated, so it never rolls back (R13 has no operation to protect).
 * What was written to drive B while the candidate ran: it is the RAM disk and is lost at every power-off anyway (I32).
 
-Version 1 allows no migration of drive C: the candidate's kernel must read drive C as the active one does, and the manifest has no migration field (R16). The compatibility profile is not a separate image: it boots from whichever slot is active, so an update replaces it together with the modern system, and a rollback returns both (a consequence of D20 that differs from R14). The menu's `c` boots the active slot in the compatibility profile whatever `\PROFILE.TXT` says.
+Version 1 allows no migration of drive C: the candidate's kernel must read drive C as the active one does, and the manifest has no migration field (R16). The compatibility profile is not a separate image: it boots from whichever slot is active, so an update replaces it together with the modern system, and a rollback returns both (a consequence of D20 that differs from R14). The menu can boot either profile once from the active slot.
 
 ## Tests
 
@@ -325,12 +325,13 @@ Evidence: on 2026-12-11, on `3b6920e2` with this change, `py -I tools/scripts/te
 
 ### Recovery menu (U7)
 
-`py -I tools/scripts/test_ad19_menu.py` (U7) runs the selector as `test_ad19_select.py` does, from the run's ESP with the disk as QEMU's NVMe, and types with QEMU's `sendkey` (`run_kernel.run` with `ready=('select', 0)`, whose wait byte holds each key until its log line): one key after `select: any key opens the menu`, and the menu's key after the menu's key line. The set-up installs a 512 MiB disk and, on the host, writes slot B with the same kernel and image under a manifest of version `u7-menu`, and a record with A active and A and B confirmed, so B is the confirmed previous slot. Each fixture starts from a copy of that disk.
+`py -I tools/scripts/test_ad19_menu.py` (U7) normally runs the selector as `test_ad19_select.py` does, from the run's ESP with the disk as QEMU's NVMe, and types with QEMU's `sendkey` (`run_kernel.run` with `ready=('select', 0)`, whose wait byte holds each key until its log line): one key after `select: any key opens the menu`, and the menu's key after the menu's key line. The set-up installs a 512 MiB disk and, on the host, writes slot B with the same kernel and image under a manifest of version `u7-menu`, and a record with A active and A and B confirmed, so B is the confirmed previous slot. The `c` and `e` fixtures instead boot fresh installations from NVMe alone, with the AD11 windows fixture in both slots and B pending with two tries. They compare the installed FAT profile bytes and the boot-state partition hash before and after each override.
 
 | Fixture | Steps | Oracle |
 |---|---|---|
 | `b` | A key, then `b` | The menu lists `slot A active, version installed, verifies` and `slot B confirmed, version u7-menu, verifies`; the selector starts B (not as a trial) and its kernel runs `Test.HC`; the record has B active, no trial, A and B confirmed |
-| `c` | B made the trial with two tries on the host; `\PROFILE.TXT` of the run's ESP says `modern`; a key, then `c`; then a boot without a key | The menu lists `slot B trial, 2 tries left`; the selector starts A, not B, and the kernel logs `boot profile: compatibility`; the boot-state partition keeps its SHA-256. The next boot runs B as a trial in the modern profile with one try left |
+| `c` | Save `modern`, select Adam, then reboot unattended | Adam reaches `Adam serves` on A. The next boot starts Eve on trial B with one try left. |
+| `e` | Save `compatibility`, select Eve, then reboot unattended | Eve reaches `ready windows` on A. The next boot starts Adam on trial B and confirms it. |
 | No slot | Both slot headers zeroed on the host; no key, then `a` | `menu: no slot can be booted`; `a` is refused (`slot A cannot be booted`); no slot is started and the image keeps its SHA-256 |
 | Unvouched | The record's stamp of A changed to 1 on the host; a key, then `c` | `slot A is not confirmed and vouched`; no slot is started and the image keeps its SHA-256 |
 | Bad kernel | Slot B holds bytes that are not an EFI image under a matching manifest, confirmed and vouched; a key, then `b`, then `r`; then a boot without a key | `b` fails in `LoadImage` with `the firmware does not load the kernel`, the selector gives back its three page allocations and writes the record back with A active; the next boot runs A |
