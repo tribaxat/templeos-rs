@@ -225,8 +225,8 @@ impl Journal {
     }
 
     /// Reserve one unsplittable transaction. Only an idle journal can start one.
-    pub fn begin_single(&mut self) -> bool {
-        if self.failed || self.single || !self.is_empty() {
+    pub fn begin_single(&mut self, required: usize) -> bool {
+        if self.failed || self.single || !self.is_empty() || required > capacity(self.len) {
             return false;
         }
         self.single = true;
@@ -516,7 +516,7 @@ mod tests {
         let mut d = old();
         let before = d.home().to_vec();
         let (mut j, _) = open(&mut d).unwrap();
-        assert!(j.begin_single());
+        assert!(j.begin_single(0));
         for (l, b) in txn() {
             j.write(l, &b, |r| d.io(r)).unwrap();
         }
@@ -535,7 +535,7 @@ mod tests {
         assert!(!committed && flushed.get() && j.is_empty());
         assert_eq!(d.home(), before);
         assert_eq!(open(&mut d).unwrap().1, 0);
-        assert!(j.begin_single());
+        assert!(j.begin_single(0));
         for (l, b) in txn() {
             j.write(l, &b, |r| d.io(r)).unwrap();
         }
@@ -568,6 +568,21 @@ mod tests {
         assert_eq!(d.reqs, 1 + 7 + 4);
         assert_eq!(j.write(9, &[0; BLK], |r| d.io(r)), Err(Error::Outside));
         assert_eq!(j.write(290, &[0; BLK], |r| d.io(r)), Err(Error::Outside));
+    }
+
+    #[test]
+    fn guarded_transaction_cannot_roll_over() {
+        let mut d = old();
+        let (mut j, _) = Journal::open(START, 4, HOME, ID, |r| d.io(r)).unwrap();
+        assert!(!j.begin_single(3));
+        assert!(j.begin_single(2));
+        for l in [20, 21] {
+            j.write(l, &[1; BLK], |r| d.io(r)).unwrap();
+        }
+        assert_eq!(j.write(22, &[2; BLK], |r| d.io(r)), Err(Error::Outside));
+        assert_eq!(d.reqs, 1);
+        assert!(!j.commit_if(|r| d.io(r), || false).unwrap());
+        assert_eq!(d.durable[20 * BLK], 20);
     }
 
     #[test]

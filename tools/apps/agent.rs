@@ -1169,6 +1169,7 @@ impl Rt {
                 }
                 return match answer {
                     "refused" if op == "launch" => (Status::Refused, String::from("the user refused the launch"), Ran::default()),
+                    "0" if op == "launch" => (Status::Success, String::from("launch approved"), Ran::default()),
                     "0" => (Status::Success, String::from("installed by the launcher"), Ran::default()),
                     "refused" => (Status::Refused, String::from("the user refused the install"), Ran::default()),
                     e => (Status::Failed, format!("{op} failed: {e}"), Ran::default()),

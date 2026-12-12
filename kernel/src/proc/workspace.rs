@@ -428,8 +428,8 @@ pub(super) fn refresh_apps() {
 /// must name the manifest's application, version and image, and every source of the record must
 /// be a project file with that size and CRC-32 (`E_INVAL`); the install then makes a checkpoint of the project, the revision the source
 /// record names, and keeps the record beside the image. A project a checkpoint cannot copy is
-/// `E_LIMIT`. The checkpoint is a transaction of its own before the install's: a crash between
-/// them leaves an extra checkpoint and the old version installed.
+/// `E_LIMIT`. Product installs publish the checkpoint and package under a single
+/// deadline-checked journal header. Other callers retain separate transactions.
 ///
 /// With `index` `INSTALL_PACKAGE` the first argument is the path `<project>/<file>` of an
 /// `.XFILE` (D27, `klib::xfile`): its digest and format are checked (`E_INVAL`), and its
@@ -569,8 +569,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                     }
                 })
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
-            // The install's own refusals come before the checkpoint, so a refused install
-            // makes none; only a crash or a device error between the two can.
+            // Preflight both copies before staging any writes.
             let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
             // SAFETY: `disk`'s context.
             disk(|cx| unsafe {
@@ -587,7 +586,11 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 if n == u32::MAX {
                     return Err(E_LIMIT);
                 }
-                checkpoint = Some(([&hist[..], alloc::format!("{n}/").as_bytes()].concat(), own));
+                checkpoint = Some((
+                    [&hist[..], alloc::format!("{n}/").as_bytes()].concat(),
+                    own,
+                    copy,
+                ));
                 Some(n)
             } else {
                 Some(keep(&p, &view)?)
@@ -610,9 +613,11 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
             return Ok(Err(e));
         }
         room(cx, need + DIR_SLACK)?;
-        let device = if let Some((to, contents)) = &checkpoint {
+        let device = if let Some((to, contents, copy)) = &checkpoint {
             let bd = dsk::drv_is_writable(cx, b'C')?;
-            crate::journal::begin_install(bd)?;
+            if !crate::journal::begin_install(bd, (need + copy + 2 * DIR_SLACK) as usize) {
+                return Ok(Err(E_LIMIT));
+            }
             if let Err(e) = write_all(cx, to, &view(contents), false)? {
                 return Ok(Err(e));
             }

@@ -135,7 +135,7 @@ struct App {
     plan_next: bool,
     /// The running tool is the remote build, whose adapter names the build location.
     building: bool,
-    /// An install request of the agent waits for the user's key.
+    /// An install or launch request waits for the user's own key.
     confirm: bool,
     /// The question has been drawn and the keys queued before it dropped: keys may answer.
     armed: bool,
@@ -287,7 +287,7 @@ impl App {
         }
     }
 
-    /// The user's answer to an install request, from this window's keys.
+    /// The user's answer to an install or launch request, from this window's keys.
     fn answer(&mut self, yes: bool) {
         self.confirm = false;
         let p = self.project.clone();

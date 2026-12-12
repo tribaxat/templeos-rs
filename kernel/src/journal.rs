@@ -233,14 +233,12 @@ pub fn commit() -> Result<(), Throw> {
 }
 
 /// A local install and its checkpoint must fit one journal transaction.
-pub fn begin_install(bd: *mut CBlkDev) -> Result<(), Throw> {
+pub fn begin_install(bd: *mut CBlkDev, required: usize) -> bool {
     devs()
         .iter_mut()
         .flatten()
         .find(|(d, _)| *d == bd)
-        .is_some_and(|(_, j)| j.begin_single())
-        .then_some(())
-        .ok_or(Throw::Drv)
+        .is_some_and(|(_, j)| j.begin_single(required))
 }
 
 pub fn commit_install(bd: *mut CBlkDev, valid: impl FnOnce() -> bool) -> Result<bool, Throw> {

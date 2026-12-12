@@ -338,7 +338,8 @@ def main():
                   + 'export Find\n' + W('panel exported Find.XFILE') + close,
         'launch': None,
         'restart': None,
-        'reboot': launcher(2, 'Find') + ad.RESUME + ad.FAIL + '\n' + confirm('Find') + W(P + 'work waiting')
+        'reboot': launcher(2, 'Find') + ad.RESUME + launcher(2, 'Find') + ad.FAIL + '\n'
+                  + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
                   + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
                   + W(P + 'work waiting') + close,
