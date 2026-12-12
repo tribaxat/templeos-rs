@@ -1,0 +1,52 @@
+# AD20: the product scenario
+
+Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20). The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). The real model's smoke test of the scenario has not run: it needs the user's authorization to use the subscription bridge ([AD14-Bridge.md](AD14-Bridge.md)). Until it runs, AD20 stays open.
+
+The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
+
+## The machine
+
+One 512 MiB NVMe disk, installed by `NVMeInstall` with compatibility boots, as for every modern test; its credential and `Agent.CFG` are written by a second compatibility boot. `Agent.CFG` holds only a model line: there is no build line, and no build service runs on the host. Slot A then gets the network kernel (`KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https`) and one RAM disk image, written with `check_install.py write-slot` under an unsigned manifest of version `installed`, as the installer makes it. Every boot of the scenario starts in the AD19 boot selector, which verifies and starts a slot; nothing boots the kernel from the host's own volume. The SDK image is NVMe namespace 2 (drive `L`), the display 1280x800 at scale 1, and the host types through the QEMU monitor after the line it needs.
+
+The image's `Run.TXT` starts the supervisor fixture `tools/fixtures/ad20/sup.rs` for every boot. The stage is the file `C:/Modern/Files/Stage.TXT`, absent on a fresh drive; the supervisor writes the next stage there when its own ends. So the scenario's progress lives on drive C, like the user's projects, and a rollback of the system slot returns the same supervisor.
+
+The model is `model_server.py` with a scripted reply per request, chosen by the user's latest prompt. The scripted model tests the orchestration, not a model's ability.
+
+## Stages
+
+Each stage runs on the disk the stage before left. After a stage passes, its disk is saved as `target/ad20/after-<stage>.img`, and `--from <stage>` reruns the chain from that stage on its predecessor's disk (Q3 in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md)).
+
+| Stage | Steps | Oracle |
+|---|---|---|
+| `create` | The supervisor installs `Agent`, `AgentPanel`, `wasi` and `build` and makes the workspace `Find` (the SDK and `notes.txt`). The user opens the panel on `Find` and asks for a file-search application. The model lists the workspace, writes `main.rs` (the panel shows the diff), builds `Find 1` in the guest, asks for the install (the user answers `y`), tests it, runs `Find needle`, opens `main.rs` with `read`, launches `Find` and claims completion. The user closes the panel and starts `Find` from the launcher. The supervisor exports `Find` as `C:/Modern/Files/Find.XFILE` | Results 1 to 8 succeed; the build is `location local` with the SDK drive's toolchain; `notes.txt:2: the needle is here` in the run's output; `work done`; the launcher's `Find` prints its usage and exits 0. On the host, `app_export.py export` of the same disk gives the guest's package byte for byte, with the members `App.TXT`, `App.ELF`, `Build.REC`, `src/main.rs` and `src/tos.rs` |
+| `reboot` | A new boot. The launcher starts `Find` again. The panel resumes `Find`'s record (`8 invocations, 9 exchanges`), and the user asks for a deliberately failing change: match only at the start of a line. The model reads and patches `main.rs`, builds `Find 2`, which installs (`y`), and its test fails; the model reads the test's diagnostics and stops, asking to return to the last working version. The user does that: `app_previous` returns `Find 1`, and `restore` returns the workspace to that version's revision (the checkpoint its install made) | Test 13 `failed`, diagnostics 14 shows `main.rs:<line>:16: error: find missed notes.txt:2` at the changed line, `work waiting`; then `sup previous Find 1 revision Some(1) restore 0`, the restored `main.rs` without the change, and `Find needle` running confined in the workspace finds `notes.txt:2` again |
+| `update` | A bad system update. The host writes a signed candidate whose kernel halts at boot (`KERNEL_UPDATE_FAULT=halt`) into slot B as the trial with two tries, the state an activation leaves (`test_ad19_update.py` covers staging and activation in the guest). Two boots | Both boots start slot B as a trial and halt at the fault point; the supervisor never runs |
+| `fault` | The third boot: the selector rolls back to slot A. The supervisor logs the boot slots, installs AD25's `broken.rs` (built on the host) as `App` from the workspace `Fix` and runs it: it faults. The user asks the panel on `Fix` what went wrong; the model runs `test_ad25_repair.py`'s script: `log App`, `source App`, `doc`, `procs`, `read`, a patch, `build App 2`, install (`y`), `test`, `run App probe`, `launch` | `select: starting slot A`; `sup slots booted 0 active 0 trial 255 confirmed 1 failed 1 reason 2`, and the host reads the same record; `App` ends with the page fault (-114) before the agent runs; the log tool shows its fault record; results 1 to 11 succeed, `App 2` installs and prints `the square of 7 is 49`; `work done`. Drive C kept `Find` and its record across the rollback |
+| `offline` | The panel resumes `Find`; the user asks for a small change. The model server cuts the first reply: the model fails. The user closes the panel and starts `Find` from the launcher, which works. A new panel session resumes the record, and `continue` runs the change: read, patch, `build Find 3`, install (`y`), test, launch | `work incomplete model error Disconnected; manual use is unaffected`; the launcher's `Find` exits 0; then results 15 to 20 succeed and `work done`; `Find 3` installed |
+
+Every boot but the two halting ones also needs the kernel's counts equal at its start and end with no file, handle, channel or queued byte left, every process ended, nothing halted or faulted outside the expected `App` fault, and the fixture credential nowhere in the serial log. No line may name a remote build location or the build adapter: all builds are the guest's own, without a build host.
+
+## Evidence
+
+On 2026-12-12, on `df3171dd` (this change's code; only the documents were edited in the worktree), `py -I tools/scripts/test_ad20_product.py` passed under `-accel whpx -cpu host` with cached builds, after the install's two compatibility boots:
+
+| Stage | Run directory | Seconds | Recorded |
+|---|---|---|---|
+| `create` | `20261212-054306-3608-0` | 77 | `Find 1` built locally, 114,576 bytes; `Find.XFILE` 142,070 bytes, SHA-256 `6f6a6886…44bf1`, equal to the host's export |
+| `reboot` | `20261212-054424-3608-0` | 71 | `Find 2` built (113,112 bytes) and installed; test 13 failed with `main.rs:25:16: error: find missed notes.txt:2`; `Find 1` and revision 1 back, the needle found again |
+| `update` | `20261212-054536-3608-0`, `20261212-054543-3608-0` | 7 each | Slot B started as a trial and halted at `update: fault point halt, halting`, twice |
+| `fault` | `20261212-054551-3608-0` | 66 | Rolled back to A: record sequence 6, active 0, failed 1 (B), reason 2, both slots verifying; `App` faulted (-114); `App 2` built (80,640 bytes), installed, tested and launched |
+| `offline` | `20261212-054658-3608-0` | 76 | `work incomplete model error Disconnected`; the launcher's `Find` ran; after `continue`, `Find 3` built (114,600 bytes), installed, tested and launched, `work done` |
+
+The image identities of that run: SDK image `c23f7387…1fff75`, slot kernel `K.efi` `75a61443…5447c4`, slot image `Slot.IMG` `8fc697e0…f2f7fa`, the halting candidate's kernel `3dba3cb6…61dc9c9`.
+
+An earlier run of the same chain found that `Find` searched its own `App.ELF` and printed binary bytes as a match; the application the model writes now skips a file that holds a NUL, as the agent's `search` does. The run writes `target/ad20/evidence.txt` with the source revision, the SHA-256 of the SDK image, both kernels, the slot image, the halting candidate's manifest and every guest image, each stage's run directory under `target/runs/` and serial log `target/ad20/<stage>.log`, and the screen dumps. The key screens are in [screenshots/](screenshots/README.md) as `2026-12-12-ad20-*.png`: the diff of `create`, its end, the failed update with its diagnostic, the repaired fault, the model down and the continued task, for example [the failed update](screenshots/2026-12-12-ad20-reboot-failed.png).
+
+While the harness was written, a NVMe serial number holding the readiness word (`ad20`) made `run_kernel.py` type the keys at boot: before the first guest event it counts the word in the plain text. The disk's serial is `prod0` for that reason.
+
+## Limits
+
+* The real model's smoke test has not run (above). The scripted model gives the same replies each run, so a pass proves the orchestration, the kernel and the tools, not that a model finds these steps. The real model's ladder of [AD15-Agent.md](AD15-Agent.md) ran the create, build, install, test and launch part on 2026-12-11.
+* The supervisor is a test fixture of `Run.TXT` in a debug kernel, not the release session supervisor (I106), and the network is the debug-only `KERNEL_NET_CASE=https` build: X3 and X4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) are still open.
+* The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s.
+* The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.

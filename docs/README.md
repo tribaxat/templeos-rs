@@ -147,6 +147,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [AD17-Build.md](AD17-Build.md) | Design | T7 and T8: the local `build` command and its acceptance |
 | [AD18-Packages.md](AD18-Packages.md) | Design | Application packages: the build record, revisions, the previous version and the export |
 | [AD19-Update.md](AD19-Update.md) | Design | Recoverable system updates: slots, the boot selector, signing, the recovery menu |
+| [AD20-Product.md](AD20-Product.md) | Record | The product scenario: create, rebuild after a reboot, a failed update and its recovery, a repaired fault, the model down |
 | [AD22-Driver-Agent.md](AD22-Driver-Agent.md) | Plan | Phase 14: isolated drivers and agent-written drivers; nothing implemented |
 
 ## Directories

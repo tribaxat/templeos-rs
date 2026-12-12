@@ -220,6 +220,12 @@ py -I tools/scripts/test_ad25_repair.py [sdk image]
 # package in a blank VM, where its sources rebuild the same bytes. WHPX, -nic none; needs target/sdk/sdk.img by
 # default; about 15 minutes; logs and Tally.XFILE in target/ad18pkg/.
 py -I tools/scripts/test_ad18_packages.py [sdk image]
+# AD20 (#65, docs/AD20-Product.md): the product scenario on one installed disk booted through the AD19 selector,
+# scripted model, no build host: stages create, reboot, update (a halting system candidate, rolled back), fault
+# (AD25's repair) and offline (the model fails, then continues). Each passed stage saves target/ad20/after-<stage>.img,
+# and --from <stage> reruns from its predecessor's disk. WHPX; needs target/sdk/sdk.img by default; about 10 minutes
+# with cached builds. Logs, screen dumps and evidence.txt (revision, image digests, run directories) in target/ad20/.
+py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offline] [sdk image]
 # Exports an installed application of a disk image as one .XFILE package (D27), the bytes the guest's app_export
 # writes for the same disk; check verifies a package's digest and format and lists its members (AD18).
 py -I tools/scripts/app_export.py export <disk.img> <app> <out.XFILE>
