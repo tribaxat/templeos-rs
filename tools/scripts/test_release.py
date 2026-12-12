@@ -1,4 +1,4 @@
-"""AD27 host checks and two boots from the same release medium. Pass --host to skip QEMU."""
+"""AD27 host checks and AD28 live boots from the same release medium. Pass --host to skip QEMU."""
 import hashlib
 import os
 from pathlib import Path
@@ -179,16 +179,50 @@ def boots(files, tmp):
     base = ('-accel whpx -cpu host -nic none -drive file=target/TempleOS.img,format=raw,if=none,id=src,snapshot=on '
             '-device ide-hd,drive=src,bootindex=0')
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
-    log = run_kernel.run(timeout=150, esp=False, image=str(ram))
-    require('boot profile: compatibility (Profile.TXT)' in log and 'Adam serves' in log, log[-2000:])
-    print('release medium alone booted Adam')
     with disk.open('xb') as f:
         f.truncate(512 << 20)
     os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
                                    'if=none,id=nv0 -device nvme,serial=ad27,drive=nv0')
-    keys = '\x14RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=1\n\x01Reboot;\n'
-    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=keys)
-    require('install: done' in log and 'installed=1' in log, log[-2000:])
+    menu = '\x05select: waiting for A, E or I\n'
+    confirm = 'i\x05select: Confirm with Y\n'
+    adam = '\x05Adam serves\n'
+    quit_vm = '\x02quit\n'
+    source_digest = run_kernel.sha256(media.OUTPUT)
+
+    def boot(keys, shot=None, writes=False):
+        before = run_kernel.sha256(disk)
+        if shot:
+            path = media.TARGET / f'live-{shot}.ppm'
+            path.unlink(missing_ok=True)
+            keys += f'\x02screendump target/live-{shot}.ppm\n'
+        log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=menu + keys + quit_vm,
+                             ready=('select', 0))
+        require('select: waiting for A, E or I' in log and 'panic' not in log, log[-2000:])
+        require(run_kernel.sha256(media.OUTPUT) == source_digest, 'source changed')
+        if not writes:
+            require(run_kernel.sha256(disk) == before, 'unexpected target write')
+        if shot:
+            require(path.is_file(), f'missing {shot} screen')
+        return log
+
+    log = boot('\x01\x01\x01', 'menu')
+    require('starting live' not in log and 'boot profile:' not in log, log[-2000:])
+    log = boot(confirm + 'n' + menu + 'a' + adam, 'adam')
+    require('boot profile: compatibility' in log and 'hand-over: live, installer=false' in log
+            and 'nvme: skipped for live session' in log, log[-2000:])
+    log = boot('e\x05proc 1: ready session\n\x01', 'eve')
+    require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
+            and 'nvme: skipped for live session' in log, log[-2000:])
+    command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
+               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=')
+    with disk.open('r+b') as f:
+        f.write(b'occupied')
+    log = boot(command + '0\n')
+    require('LBA 0 is not all zero' in log, log[-2000:])
+    with disk.open('r+b') as f:
+        f.write(bytes(512))
+    log = boot(command + '1\n', writes=True)
+    require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
 
 

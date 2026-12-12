@@ -33,7 +33,7 @@ use uefi::proto::device_path::{
 };
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::block::BlockIO;
-use uefi::proto::media::file::{File, FileAttribute, FileMode};
+use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::proto::unsafe_protocol;
 use uefi::runtime::{self, ResetType};
 use uefi::{Identify, cstr16};
@@ -285,6 +285,13 @@ fn find(own: &DevicePath) -> Result<Disk, &'static str> {
             Err(e) => log!("the selector's own disk: {e}"),
         }
     }
+    // Never let the runner's fallback spend a trial on a different disk while
+    // the user is booting the release medium.
+    if let Some(kernel) = live_file(cstr16!("EFI\\TOS\\KERNEL.EFI"), update::KERNEL_MAX)? {
+        let image =
+            live_file(cstr16!("TEMPLEOS.IMG"), update::IMAGE_MAX)?.ok_or("live image missing")?;
+        live_menu(own, kernel, image);
+    }
     if !qemu_build() {
         return Err("the selector's own disk does not have the layout");
     }
@@ -330,6 +337,88 @@ fn key(ms: u64) -> (Option<char>, u64) {
     (k, tsc().wrapping_sub(t0) / waited.max(1))
 }
 
+fn live_file(name: &uefi::CStr16, max: u64) -> Result<Option<&'static [u8]>, &'static str> {
+    const ERR: &str = "cannot read live boot files";
+    let mut fs = boot::get_image_file_system(boot::image_handle()).map_err(|_| ERR)?;
+    let mut root = fs.open_volume().map_err(|_| ERR)?;
+    let mut f = match root.open(name, FileMode::Read, FileAttribute::empty()) {
+        Err(e) if e.status() == Status::NOT_FOUND => return Ok(None),
+        file => file.map_err(|_| ERR)?.into_regular_file().ok_or(ERR)?,
+    };
+    f.set_position(RegularFile::END_OF_FILE).map_err(|_| ERR)?;
+    let len = f.get_position().map_err(|_| ERR)?;
+    if !(1..=max).contains(&len) {
+        return Err("live file size out of range");
+    }
+    f.set_position(0).map_err(|_| ERR)?;
+    let len = len as usize;
+    let buf = pages(len.div_ceil(PAGE)).ok_or("no memory for live files")?;
+    let mut at = 0;
+    while at < len {
+        match f.read(&mut buf[at..len]) {
+            Ok(n) if n > 0 && n <= len - at => at += n,
+            _ => return Err(ERR),
+        }
+    }
+    Ok(Some(&buf[..len]))
+}
+
+fn choice() -> char {
+    loop {
+        if let (Some(c), _) = key(1000) {
+            return c.to_ascii_lowercase();
+        }
+    }
+}
+
+fn live_menu(own: &DevicePath, kernel: &'static [u8], image: &'static [u8]) -> ! {
+    loop {
+        uefi::system::with_stdout(|o| {
+            let _ = o.clear();
+            let _ = writeln!(
+                o,
+                "\n  TempleOS   /   Live system\n\n  [A]  Try Adam\n  [E]  Try Eve\n  [I]  Install\n"
+            );
+        });
+        log!("waiting for A, E or I");
+        let (text, install): (&[u8], _) = match choice() {
+            'a' => (b"compatibility", false),
+            'e' => (b"modern", false),
+            'i' => {
+                log!("Install Eve on the first QEMU NVMe disk (blank only).");
+                log!("In Adam, run NVMeInstall(); to write the disk.");
+                log!("Confirm with Y. Any other key cancels.");
+                if choice() != 'y' {
+                    continue;
+                }
+                (b"compatibility", true)
+            }
+            _ => continue,
+        };
+        let mut profile = [0; PROFILE_MAX];
+        profile[..text.len()].copy_from_slice(text);
+        let rec = update::Handover {
+            install,
+            trial: false,
+            forced: false,
+            slot: NONE,
+            stamp: 0,
+            seq: 0,
+            disk: [0; 16],
+            image: image.as_ptr() as u64,
+            image_len: image.len() as u64,
+            profile,
+            profile_len: text.len(),
+        };
+        let mut held = [&[][..]; 3];
+        let why = boot_kernel(own, kernel, rec, &mut held);
+        cleanup(&held);
+        log!("live boot failed: {why}");
+        log!("press any key to return");
+        choice();
+    }
+}
+
 fn tsc() -> u64 {
     // SAFETY: RDTSC only reads the time-stamp counter.
     unsafe { core::arch::x86_64::_rdtsc() }
@@ -345,7 +434,9 @@ fn slot_path<'a>(
 ) -> Option<&'a DevicePath> {
     let file =
         |n: &DevicePathNode| n.full_type() == (DeviceType::MEDIA, DeviceSubType::MEDIA_FILE_PATH);
-    let name = if slot == 0 {
+    let name = if slot == NONE {
+        cstr16!("\\EFI\\TOS\\KERNEL.EFI")
+    } else if slot == 0 {
         cstr16!("\\EFI\\TOS\\SLOTA.EFI")
     } else {
         cstr16!("\\EFI\\TOS\\SLOTB.EFI")
@@ -423,13 +514,17 @@ static HANDOVER: uefi::Guid = uefi::Guid::from_bytes(update::HANDOVER_GUID);
 fn start(d: &mut Disk, own: &DevicePath, b: Boot, h: &Header, forced: bool) -> &'static str {
     let mut held: [&[u8]; 3] = [&[]; 3];
     let why = launch(d, own, b, h, forced, &mut held);
+    cleanup(&held);
+    why
+}
+
+fn cleanup(held: &[&[u8]; 3]) {
     // SAFETY: a null table removes the selector's entry, if there is one.
     let _ = unsafe { boot::install_configuration_table(&HANDOVER, null_mut()) };
     // An empty slot was never filled; its dangling pointer is not a page to give back.
     let taken = held.iter().filter(|b| !b.is_empty());
     let freed = taken.clone().filter(|b| free(b)).count();
     log!("gave back {freed} of {} page allocations", taken.count());
-    why
 }
 
 /// `start` without the clean-up: records in `held` the pages it takes.
@@ -465,6 +560,7 @@ fn launch(
         .and_then(|st| st.winner)
         .map_or(0, |(_, r)| r.seq);
     let rec = update::Handover {
+        install: false,
         trial: b.trial,
         forced,
         image: image.as_ptr() as u64,
@@ -476,6 +572,15 @@ fn launch(
         profile_len,
         disk: d.guid,
     };
+    boot_kernel(own, kernel, rec, held)
+}
+
+fn boot_kernel(
+    own: &DevicePath,
+    kernel: &[u8],
+    rec: update::Handover,
+    held: &mut [&'static [u8]; 3],
+) -> &'static str {
     let Some(page) = pages(1) else {
         return "no memory for the hand-over";
     };
@@ -487,11 +592,13 @@ fn launch(
         return "the hand-over table cannot be installed";
     }
     log!(
-        "hand-over: image {} bytes, profile {profile_len} bytes, record sequence {seq}",
-        image.len()
+        "hand-over: image {} bytes, profile {} bytes, record sequence {}",
+        rec.image_len,
+        rec.profile_len,
+        rec.seq
     );
     let mut pbuf = [MaybeUninit::uninit(); 1024];
-    let Some(path) = slot_path(own, b.slot, &mut pbuf) else {
+    let Some(path) = slot_path(own, rec.slot, &mut pbuf) else {
         return "the selector's device path is too long";
     };
     let len = kernel.len();
@@ -509,20 +616,29 @@ fn launch(
             .device()
     };
     let (mine, its) = (device(boot::image_handle()), device(child));
-    log!(
-        "slot {}'s kernel loaded, {len} bytes; its device is {} ESP",
-        LETTER[s],
-        if mine.is_some() && its == mine {
-            "the selector's"
-        } else {
-            "not the selector's"
+    if rec.slot == NONE {
+        if mine.is_none() || its != mine {
+            let _ = boot::unload_image(child);
+            return "live kernel device mismatch";
         }
-    );
-    log!(
-        "starting slot {}{}",
-        LETTER[s],
-        if b.trial { " as a trial" } else { "" }
-    );
+        log!("starting live kernel, install={}", rec.install);
+    } else {
+        let s = usize::from(rec.slot);
+        log!(
+            "slot {}'s kernel loaded, {len} bytes; its device is {} ESP",
+            LETTER[s],
+            if mine.is_some() && its == mine {
+                "the selector's"
+            } else {
+                "not the selector's"
+            }
+        );
+        log!(
+            "starting slot {}{}",
+            LETTER[s],
+            if rec.trial { " as a trial" } else { "" }
+        );
+    }
     match boot::start_image(child) {
         Ok(()) => "the kernel returned",
         Err(_) => {
@@ -586,11 +702,7 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
         log!(
             "menu: a or b boots that slot if it is confirmed and vouched; c boots the active slot in the compatibility profile; r restarts"
         );
-        let c = loop {
-            if let (Some(c), _) = key(1000) {
-                break c;
-            }
-        };
+        let c = choice();
         let w = st.and_then(|s| s.winner).map(|(_, r)| r);
         let s = match (c, &w) {
             ('r', _) => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
@@ -668,8 +780,6 @@ fn main() -> Status {
         log!("no loaded image device path");
         return Status::LOAD_ERROR;
     };
-    log!("any key opens the menu");
-    let (k, per_ms) = key(2000);
     let mut disk = match find(&own) {
         Ok(d) => Some(d),
         Err(e) => {
@@ -677,6 +787,8 @@ fn main() -> Status {
             None
         }
     };
+    log!("any key opens the menu");
+    let (k, per_ms) = key(2000);
     let Some(d) = disk.as_mut() else {
         menu(None, &own, "no disk to boot from")
     };
