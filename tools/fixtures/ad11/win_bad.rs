@@ -2,7 +2,7 @@
 //! It reads another application's window handle (decimal) from standard input, then makes
 //! every refused window call it can: sizes out of range, the pixel bound, the per-process
 //! bound, malformed rectangles and lengths, buffers it cannot reach, forged, foreign, closed
-//! and wrong-class handles, and `handle_wait` on windows (GUI11). It writes each result as a
+//! and wrong-class handles, `handle_wait` on windows (GUI11) and `window_set` (GUI8). It writes each result as a
 //! little-endian `i64` to standard output (the order of `win_sup.rs`'s `MALFORMED`), and then
 //! writes to a kernel address while it holds four windows, so the kernel must close them.
 #![no_std]
@@ -25,7 +25,7 @@ fn main() -> u32 {
     let foreign = m[..n]
         .iter()
         .fold(0u64, |v, &c| v.wrapping_mul(10).wrapping_add(u64::from(c.wrapping_sub(b'0'))));
-    let mut r = [0i64; 48];
+    let mut r = [0i64; 64];
     let mut i = 0;
     let mut put = |v: i64| {
         r[i] = v;
@@ -88,7 +88,23 @@ fn main() -> u32 {
     put(wait_poll(&[foreign]));
     put(wait_poll(&[gone]));
     put(wait_any(&[hs[0], 0x1234]));
-    let mut out = [0u8; 8 * 48];
+    // `window_set` (GUI8): one valid minimum, then sizes, areas and a kind out of range, and
+    // foreign, wrong-class and forged handles.
+    put(sc(50, hs[0], 1, 40, 20));
+    put(sc(50, hs[0], 2, 1 | 2 << 32, 3 | 4 << 32)); // a valid text area
+    put(sc(50, hs[0], 1, 0, 5));
+    put(sc(50, hs[0], 1, 5, 2049));
+    put(sc(50, hs[0], 1, 1 << 63, 1));
+    put(sc(50, hs[0], 9, 1, 1)); // no such kind
+    put(sc(50, hs[0], 2, 0, 2049 | 1 << 32));
+    put(sc(50, hs[0], 2, 2049 << 32, 1 | 1 << 32)); // y alone too big
+    put(sc(50, hs[0], 2, 0, 1 | 2049 << 32)); // h alone too big
+    put(sc(50, hs[0], 2, u64::MAX, u64::MAX));
+    put(sc(50, foreign, 1, 40, 20));
+    put(sc(50, block().handles[0], 1, 40, 20));
+    put(sc(50, 0x1234, 2, 0, 1 | 1 << 32));
+    put(sc(50, gone, 1, 40, 20)); // closed
+    let mut out = [0u8; 8 * 64];
     for (d, v) in out.chunks_exact_mut(8).zip(&r[..i]) {
         d.copy_from_slice(&v.to_le_bytes());
     }

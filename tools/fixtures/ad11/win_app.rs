@@ -1,6 +1,7 @@
-//! AD11 window application (#49), images 1, 2, 4 and 5 of `test_ad11_windows.py`'s
+//! AD11 window application (#49), images 1, 2, 4, 5 and 6 of `test_ad11_windows.py`'s
 //! `/Modern/Run.TXT`, built on the SDK `tools/sdk/tos.rs`. It opens a 160 by 100 window (64 by
-//! 32 with `spin`), paints it and writes `ready <handle>` to standard output. With `spin` it
+//! 32 with `spin`), paints it and writes `ready <handle>` to standard output. With `d` it
+//! first sets a minimum size of 120 by 80 and a text area of 64 by 16 at 16,16 (GUI8). With `spin` it
 //! then spins without a system call for good. Otherwise (`a`, `b`, `c`) it handles its events: it
 //! paints again at each resize, records the keys, the focus changes, the first left press in
 //! its content, the sum of the wheel's steps with the place of the last (GUI9) and its size,
@@ -42,6 +43,10 @@ fn main() -> u32 {
     };
     if !paint(h, w, rows, colour) {
         return 2;
+    }
+    // `window_set` (50): a minimum of 120 by 80 (1), a text area of 64 by 16 at 16,16 (2).
+    if name == b"d" && (sc(50, h, 1, 120, 80) != 0 || sc(50, h, 2, 16 | 16 << 32, 64 | 16 << 32) != 0) {
+        return 5;
     }
     // Reserved before `ready`, and `ready` written from the stack, so that nothing is mapped or
     // unmapped while the supervisor compares the kernel's counts.

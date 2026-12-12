@@ -4,22 +4,27 @@ debug kernel under QEMU at two resolutions.
 Usage: py -I tools/scripts/test_ad11_windows.py
 
 1. Builds the fixtures with rustc for x86_64-unknown-none as static PIE ELF images (D15): the
-   supervisor tools/fixtures/ad11/win_sup.rs, the application win_app.rs (as "a", "b", "spin" and "c")
+   supervisor tools/fixtures/ad11/win_sup.rs, the application win_app.rs (as "a", "b", "spin", "c" and "d")
    and the culprit win_bad.rs, all on the SDK tools/sdk/tos.rs.
 2. Boots the modern profile twice, at the firmware's 1280x800 (scale 1) and with Display.TXT asking
    for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host"; the second boot has
    a damaged Sans.TTF and no Mono.TTF on the boot volume. Once the supervisor reports "ready
    windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the monitor
    (inputs below); then, once the supervisor has started c and entered its six-second "busy" call,
-   it types 13 keys for c (GUI12); the screen is saved when the run's time is up.
-3. The oracle is the serial log and the screen dump: the test events windows.malformed,
-   windows.input and windows.busy pass, and the kernel took more than 16 input bytes (QEMU's
+   it types 13 keys for c (GUI12); once the supervisor has started d, it hovers over the spinner's
+   window and resizes d by its left and top edges and its top left corner, past d's minimum size,
+   and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
+   the screen is saved when the run's time is up.
+3. The oracle is the serial log and the screen dumps: the test events windows.malformed,
+   windows.input, windows.busy and windows.resize pass, and the kernel took more than 16 input bytes (QEMU's
    keyboard queue) on interrupts during the busy call and dropped none; the culprit ends with
    fault 14 and its four windows close; the titles
    logged are exactly TITLES (GUI1); the kernel's
    counts before and after the culprit are equal (frames, files, handles, channels, queued bytes,
    windows and their pixels); the moves and resizes of the input are logged with the expected
-   geometry; the first boot loads the fonts, the second logs the 8x8 fallback for both faces
+   geometry; the pointer's shapes are logged in the order of the input (busy, the four resize
+   shapes, text, arrow) and the two dumps of GUI8 show the corner's and the text bar's shapes at
+   the pointer; the first boot loads the fonts, the second logs the 8x8 fallback for both faces
    (docs/AD12-Look.md) and passes the rest without a fault; the screen dump has the size of the
    frame buffer and the hash the kernel logged for its last composition; no "halted" or "panic"
    line.
@@ -45,12 +50,12 @@ SRC = 'tools/fixtures/ad11/'
 BUILDS = [('WinSup.ELF', 'win_sup.rs'), ('WinApp.ELF', 'win_app.rs'), ('WinBad.ELF', 'win_bad.rs')]
 # Run.TXT: image 0 the supervisor, 1 and 2 the applications a and b, 3 the culprit, 4 the spinner.
 RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/Modern/WinBad.ELF',
-       '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c']
-TESTS = ['windows.malformed', 'windows.input', 'windows.busy']
+       '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c', '/Modern/WinApp.ELF d']
+TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
 # calls only the valid one on its first window takes; the refused ones, b's included, log nothing.
 TITLES = ['1 title WinApp', '2 title WinApp'] + [f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
-    '3 title culprit', '8 title WinApp', '9 title WinApp']
+    '3 title culprit', '8 title WinApp', '9 title WinApp', '10 title WinApp']
 
 
 def mon(cmd):
@@ -71,7 +76,8 @@ def move(dx, dy):
 # Window 1 is a at (ax, ay), centred (test_display.placed), and window 2 is b 24 lower right, both
 # 160x100 with a frame of 166x127; the culprit's windows are gone and the spinner's window 8, 168
 # lower right of a, has the focus. Positions are logical pixels.
-def inputs(ax, ay):
+def inputs(size, scale):
+    ax, ay = placed(size, scale, 160, 100)
     return ''.join([
         'x',                                    # to the spinner, which never reads it
         mon('sendkey alt-tab'),                 # a comes on top with the focus
@@ -91,13 +97,75 @@ def inputs(ax, ay):
         'q',                                    # a reports and ends
         '\x05proc 1: busy\n',                   # c has the focus; the supervisor's call has begun
         'abcdefghijkl', 'q',                    # typed during the call (GUI12); c reports and ends
+    ]) + resize_inputs(size, scale)
+
+
+def shot_path(size, what):
+    return os.path.join(OUT, f'{what}-{size[0]}x{size[1]}.ppm')
+
+
+def resize_points(size, scale):
+    """The spinner's window 8 and d's window 10, and where the pointer is for the two dumps of GUI8:
+    d's bottom left corner and a point of its text area, after the resizes of `resize_inputs`."""
+    sx, sy = placed(size, scale, 64, 32, 8)
+    dx, dy = placed(size, scale, 160, 100, 10)
+    return (sx, sy), (dx, dy), (dx + 40, dy + 126), (dx + 73, dy + 64)
+
+
+# GUI8: d (window 10, 160x100, minimum 120x80, text area 64x16 at 16,16) is at (dx, dy).
+def resize_inputs(size, scale):
+    (sx, sy), (dx, dy), _, _ = resize_points(size, scale)
+    wait = '\x01'                       # two seconds: the shape is composed before the dump
+    return ''.join([
+        '\x05proc 1: resize\n',          # d's window is open with the focus
+        move(-4000, -4000), move(sx + 23, sy + 34),                 # the spinner's content: busy
+        move(dx + 1 - sx - 23, dy + 60 - sy - 34),                  # d's left border
+        mon('mouse_button 1'), move(-20, 0), mon('mouse_button 0'),  # d 20 wider to the left
+        move(89, -59),                                              # d's top edge
+        mon('mouse_button 1'), move(0, -10), mon('mouse_button 0'),  # d 10 higher
+        move(-90, -1),                                              # d's top left corner
+        mon('mouse_button 1'), move(100, 100), mon('mouse_button 0'),  # d to its minimum, 120x80
+        move(-40, 36), wait, dump(shot_path(size, 'corner')),       # d's bottom left corner
+        move(33, -62), wait, dump(shot_path(size, 'text')),         # d's text area
+        move(-4000, -4000),                                         # the desk: the arrow
+        'q',                                                        # d reports and ends
     ])
 
 
-def geometry(ax, ay):
+def dump(path):
+    return mon('screendump ' + path.replace(os.sep, '/'))
+
+
+def geometry(size, scale):
+    ax, ay = placed(size, scale, 160, 100)
+    _, (dx, dy), _, _ = resize_points(size, scale)
     a, b = f'{ax + 8},{ay + 8}', f'{ax + 124},{ay + 74}'
+    # d's first geometry is logged at a tick, before or after its `window_set` calls.
     return [f'win 1 at {a} size 160x100', f'win 1 at {a} size 168x100', f'win 2 at {b} size 160x100',
-            f'win 2 at {b} size 200x120', 'win 2 closed', 'win 1 closed']
+            f'win 2 at {b} size 200x120', 'win 2 closed', 'win 1 closed', 'win 10 min 120x80',
+            'win 10 text 16,16 64x16', f'win 10 at {dx - 20},{dy} size 180x100', f'win 10 at {dx - 20},{dy - 10} size 180x110',
+            f'win 10 at {dx + 40},{dy + 20} size 120x80', 'win 10 closed']
+
+
+# The pointer's shapes the GUI8 input passes through, in order; others may come between.
+CURSORS = ['Busy', 'Ew', 'Ns', 'Nwse', 'Nesw', 'Text', 'Arrow']
+
+
+def shapes(size, scale):
+    """Failures of the two GUI8 dumps: at the hot spot the shape's white, at an offset its black edge
+    (klib::win's NWSE mirrored, and TEXT), where the arrow would leave the frame or the content."""
+    _, _, corner, text = resize_points(size, scale)
+    fails = []
+    for what, (x, y), (ox, oy) in (('corner', corner, (5, -5)), ('text', text, (-3, -7))):
+        path = shot_path(size, what)
+        if not os.path.exists(path):
+            fails.append(f'no {what} dump')
+            continue
+        w, h, px = ppm(path)
+        at = lambda x, y: px[(y * scale * w + x * scale) * 3:][:3]
+        if at(x, y) != b'\xff\xff\xff' or at(x + ox, y + oy) != b'\0\0\0':
+            fails.append(f'the {what} dump has {at(x, y).hex()} and {at(x + ox, y + oy).hex()}, not the shape')
+    return fails
 
 
 # The second boot has a damaged Sans.TTF and no Mono.TTF: the desk falls back to the 8x8 font
@@ -169,7 +237,12 @@ def judge(log, shot, size, scale, fonts):
         if line not in log:
             fails.append(f'missing {line!r}')
     pos = 0
-    for g in geometry(*placed(size, scale, 160, 100)):
+    cursors = re.findall(r'^win cursor (\w+)\r?$', log, re.M)
+    it = iter(cursors)
+    if not all(c in it for c in CURSORS):
+        fails.append(f'pointer shapes {cursors}, expected {CURSORS} in order')
+    fails += shapes(size, scale)
+    for g in geometry(size, scale):
         at = log.find(g, pos)
         if at < 0:
             fails.append(f'{g!r} missing or out of order')
@@ -202,7 +275,10 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        log = run_kernel.run(timeout=90, shot=shot, keys=inputs(*placed(size, scale, 160, 100)),
+        for what in ('corner', 'text'):
+            if os.path.exists(shot_path(size, what)):
+                os.remove(shot_path(size, what))
+        log = run_kernel.run(timeout=110, shot=shot, keys=inputs(size, scale),
                              ready=('windows', 1), image=img, boot_profile=b'modern\n', boot_display=display,
                              boot_fonts=fonts)
         fails, not_run = judge(log, shot, size, scale, fonts)

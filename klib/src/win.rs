@@ -35,8 +35,18 @@ pub const BORDER: i64 = 3;
 pub const TITLE: i64 = 24;
 /// Logical pixels a keyboard move or resize takes.
 pub const STEP: i64 = 8;
-/// The square the pointer's arrow is drawn in.
-const POINTER: i64 = 16;
+/// The pointer's shapes lie within this many logical pixels left of and above the pointer and
+/// `2 * POINTER` right of and below it: the arrow from the pointer, the others around it.
+const POINTER: i64 = 8;
+/// How far along a frame's edge from a corner a press resizes both sides (GUI8).
+const CORNER: i64 = 16;
+/// Milliseconds an event waits unread before the pointer over its window shows `Cursor::Busy`.
+pub const BUSY_MS: u64 = 1000;
+/// The edges of a frame a press resizes (GUI8).
+const LEFT: u8 = 1;
+const RIGHT: u8 = 2;
+const TOP: u8 = 4;
+const BOTTOM: u8 = 8;
 /// The rounded corners of a frame, and the shadow around it, 2 pixels lower.
 const RADIUS: i64 = 8;
 const SHADOW: i64 = 8;
@@ -205,6 +215,50 @@ impl Event {
     }
 }
 
+/// The pointer's shape (GUI8): an arrow, a resize shape for each pair of opposite edges and
+/// corners, a text bar over an application's text area, and a busy mark over a window whose
+/// application has left an event unread for `BUSY_MS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Arrow,
+    /// Left or right edge.
+    Ew,
+    /// Top or bottom edge.
+    Ns,
+    /// Top left or bottom right corner.
+    Nwse,
+    /// Top right or bottom left corner.
+    Nesw,
+    Text,
+    Busy,
+}
+
+impl Cursor {
+    /// The shape of a resize of `edges`.
+    fn of(edges: u8) -> Cursor {
+        match edges {
+            0 => Cursor::Arrow,
+            LEFT | RIGHT => Cursor::Ew,
+            TOP | BOTTOM => Cursor::Ns,
+            e if e == LEFT | TOP || e == RIGHT | BOTTOM => Cursor::Nwse,
+            _ => Cursor::Nesw,
+        }
+    }
+
+    /// The drawing, its hot spot, and whether it is drawn transposed or mirrored left to right.
+    fn art(self) -> (&'static [&'static [u8]], (i64, i64), bool, bool) {
+        match self {
+            Cursor::Arrow => (&ARROW, (0, 0), false, false),
+            Cursor::Ew => (&EW, (7, 3), false, false),
+            Cursor::Ns => (&EW, (7, 3), true, false),
+            Cursor::Nwse => (&NWSE, (5, 5), false, false),
+            Cursor::Nesw => (&NWSE, (5, 5), false, true),
+            Cursor::Text => (&TEXT, (3, 7), false, false),
+            Cursor::Busy => (&BUSY, (5, 6), false, false),
+        }
+    }
+}
+
 pub struct Window {
     /// Numbered from 1 in creation order; shown in the title bar and the kernel's log.
     pub id: u32,
@@ -225,6 +279,13 @@ pub struct Window {
     restore: Option<(i64, i64, i64, i64)>,
     /// Hidden: not composed and no input, until it takes the focus again (GUI6).
     minimised: bool,
+    /// The smallest content a resize leaves, `MIN_W` by `MIN_H` unless the application set
+    /// another (GUI8).
+    min: (usize, usize),
+    /// The part of the content, as x, y, width and height, over which the pointer is a text bar.
+    text: (i64, i64, i64, i64),
+    /// When the oldest event in the queue was queued, about: for the busy mark.
+    since: u64,
 }
 
 impl Window {
@@ -295,6 +356,42 @@ impl Window {
     /// Whether the window is hidden by a minimise (GUI6).
     pub fn minimised(&self) -> bool {
         self.minimised
+    }
+
+    /// The edges a press at the point resizes (GUI8): `LEFT`, `RIGHT` and `BOTTOM` on the
+    /// border, `TOP` on the title bar's first `BORDER` rows, and both sides of a corner within
+    /// `CORNER` of it along the edge; 0 elsewhere or off the frame. On a frame under
+    /// `2 * CORNER` the zones overlap and `LEFT` and `TOP` win.
+    fn edges(&self, (px, py): (i64, i64)) -> u8 {
+        let (x, y, w, h) = self.outer();
+        if !self.contains((px, py)) {
+            return 0;
+        }
+        let side = |p: i64, lo: i64, n: i64, d: i64, (a, b): (u8, u8)| {
+            if p < lo + d {
+                a
+            } else if p >= lo + n - d {
+                b
+            } else {
+                0
+            }
+        };
+        let (ex, ey) = (
+            side(px, x, w, BORDER, (LEFT, RIGHT)),
+            side(py, y, h, BORDER, (TOP, BOTTOM)),
+        );
+        match (ex, ey) {
+            (0, 0) => 0,
+            (0, _) => ey | side(px, x, w, CORNER, (LEFT, RIGHT)),
+            (_, 0) => ex | side(py, y, h, CORNER, (TOP, BOTTOM)),
+            _ => ex | ey,
+        }
+    }
+
+    /// Whether the content point `(x, y)` lies in the application's text area.
+    fn in_text(&self, (x, y): (i64, i64)) -> bool {
+        let (tx, ty, tw, th) = self.text;
+        (tx..tx + tw).contains(&x) && (ty..ty + th).contains(&y)
     }
 
     /// The point relative to the content's top left.
@@ -426,13 +523,13 @@ enum Grab {
         dx: i64,
         dy: i64,
     },
-    /// The right or bottom border, pressed at this point with the content at this size.
+    /// These edges of the frame (GUI8), pressed at this point with the frame at this place and
+    /// the content at this size.
     Resize {
         slot: usize,
-        px: i64,
-        py: i64,
-        w: usize,
-        h: usize,
+        edges: u8,
+        at: (i64, i64),
+        frame: (i64, i64, i64, i64),
     },
     Content(usize),
 }
@@ -476,6 +573,8 @@ pub struct Desk {
     /// After a press on a minimise button, the pointer reaches no window until the left
     /// button is released, so the window that was beneath gets no press it did not see (GUI6).
     swallow: bool,
+    /// The pointer's shape as last drawn.
+    drawn_cursor: Cursor,
 }
 
 impl Desk {
@@ -510,6 +609,7 @@ impl Desk {
             now: 0,
             click: None,
             swallow: false,
+            drawn_cursor: Cursor::Arrow,
         }
     }
 
@@ -866,6 +966,9 @@ impl Desk {
             title: Vec::new(),
             restore: None,
             minimised: false,
+            min: (MIN_W, MIN_H),
+            text: (0, 0, 0, 0),
+            since: 0,
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
@@ -885,6 +988,29 @@ impl Desk {
         win.title = t.to_vec();
         self.damage_window(slot);
         self.damage_shell();
+        Ok(())
+    }
+
+    /// Sets the smallest content a resize of `slot` leaves (GUI8); a window already smaller is
+    /// not grown, as with the default `MIN_W` by `MIN_H`. `E_INVAL` unless each side is 1 to
+    /// `MAX_SIDE` and `slot` holds a window; nothing changes then.
+    pub fn set_min(&mut self, slot: usize, w: u64, h: u64) -> Result<(), i64> {
+        let side = |v: u64| (1..=MAX_SIDE as u64).contains(&v).then_some(v as usize);
+        let win = self.wins.get_mut(slot).and_then(Option::as_mut);
+        let (Some(win), Some(w), Some(h)) = (win, side(w), side(h)) else {
+            return Err(E_INVAL);
+        };
+        win.min = (w, h);
+        Ok(())
+    }
+
+    /// The pointer over `(x, y, w, h)` of the content of `slot` is a text bar (GUI8); an empty
+    /// area has none. `E_INVAL` unless each value is at most `MAX_SIDE` and `slot` holds a
+    /// window; nothing changes then. The area may reach past the content.
+    pub fn set_text_area(&mut self, slot: usize, r: [u64; 4]) -> Result<(), i64> {
+        let win = self.wins.get_mut(slot).and_then(Option::as_mut);
+        let win = win.filter(|_| r.iter().all(|&v| v <= MAX_SIDE as u64));
+        win.ok_or(E_INVAL)?.text = (r[0] as i64, r[1] as i64, r[2] as i64, r[3] as i64);
         Ok(())
     }
 
@@ -956,7 +1082,9 @@ impl Desk {
 
     /// The next event of `slot`'s queue.
     pub fn event(&mut self, slot: usize) -> Option<Event> {
-        self.wins.get_mut(slot)?.as_mut()?.queue.pop_front()
+        let win = self.wins.get_mut(slot)?.as_mut()?;
+        win.since = self.now; // the application reads: the next event has waited no longer
+        win.queue.pop_front()
     }
 
     /// Whether a wait on `slot` ends (`handle_wait`, GUI11): an event is queued, or the slot
@@ -970,6 +1098,9 @@ impl Desk {
 
     fn send(&mut self, slot: usize, e: Event) {
         if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut) {
+            if w.queue.is_empty() {
+                w.since = self.now;
+            }
             w.push(e);
         }
     }
@@ -1029,17 +1160,18 @@ impl Desk {
         self.damage_window(slot);
     }
 
-    /// Resizes the content of `slot`, clamped to `MAX_SIDE` and to `MIN_W` by `MIN_H` (or the
-    /// current side, if smaller, so a shrink never grows a small window); the content is kept
-    /// from the top left. A size past the pixel bound, or one the heap has no room for, is
-    /// refused and nothing changes. Whether the content has the clamped size now.
+    /// Resizes the content of `slot`, clamped to `MAX_SIDE` and to the window's minimum, `MIN_W`
+    /// by `MIN_H` unless its application set one (or the current side, if smaller, so a shrink
+    /// never grows a small window); the content is kept from the top left. A size past the
+    /// pixel bound, or one the heap has no room for, is refused and nothing changes. Whether the
+    /// content has the clamped size now.
     fn resize(&mut self, slot: usize, w: i64, h: i64) -> bool {
         let Some(win) = self.wins[slot].as_ref() else {
             return false;
         };
         let (ow, oh) = (win.w, win.h);
-        let w = w.clamp(MIN_W.min(ow) as i64, MAX_SIDE as i64) as usize;
-        let h = h.clamp(MIN_H.min(oh) as i64, MAX_SIDE as i64) as usize;
+        let w = w.clamp(win.min.0.min(ow) as i64, MAX_SIDE as i64) as usize;
+        let h = h.clamp(win.min.1.min(oh) as i64, MAX_SIDE as i64) as usize;
         if (w, h) == (ow, oh) {
             return true;
         }
@@ -1067,6 +1199,71 @@ impl Desk {
             },
         );
         true
+    }
+
+    /// A resize by the pointer (GUI8): `edges` of `slot`'s frame, pressed at `at` with the frame
+    /// at `(x, y)` and the content `w` by `h`, follow the pointer. The opposite edges stay
+    /// where they were, also when the size is clamped; the top edge stops at the screen's top.
+    /// shortcut: a shrink that would push the title bar off the screen's right or bottom is
+    /// held there by `move_to`, so the opposite edge moves; bound the shrink if that matters.
+    fn drag_edges(
+        &mut self,
+        slot: usize,
+        edges: u8,
+        at: (i64, i64),
+        (x, y, w, h): (i64, i64, i64, i64),
+    ) {
+        let (dx, dy) = (self.ptr.0 - at.0, self.ptr.1 - at.1);
+        let dw = if edges & LEFT != 0 {
+            -dx
+        } else {
+            dx * i64::from(edges & RIGHT != 0)
+        };
+        let dh = if edges & TOP != 0 {
+            (-dy).min(y.max(0))
+        } else {
+            dy * i64::from(edges & BOTTOM != 0)
+        };
+        self.resize(slot, w + dw, h + dh);
+        let Some(win) = self.window(slot) else { return };
+        let (nw, nh) = (win.w as i64, win.h as i64);
+        if edges & (LEFT | TOP) != 0 {
+            let nx = if edges & LEFT != 0 { x + w - nw } else { win.x };
+            let ny = if edges & TOP != 0 { y + h - nh } else { win.y };
+            self.move_to(slot, nx, ny);
+        }
+    }
+
+    /// Where the pointer's shape is drawn around `(x, y)`.
+    fn damage_pointer(&mut self, (x, y): (i64, i64)) {
+        self.damage((x - POINTER, y - POINTER, 3 * POINTER, 3 * POINTER));
+    }
+
+    /// The pointer's shape (GUI8): during a resize the shape of its edges; else over a frame's
+    /// edge that edge's, over a window whose application has left an event unread for `BUSY_MS`
+    /// the busy mark, over a content's text area the text bar, and the arrow elsewhere, also
+    /// during a move and over the panel.
+    pub fn cursor(&self) -> Cursor {
+        let slot = match self.grab {
+            Some(Grab::Resize { edges, .. }) => return Cursor::of(edges),
+            Some(Grab::Move { .. }) => return Cursor::Arrow,
+            Some(Grab::Content(s)) => Some(s),
+            None if self.swallow => return Cursor::Arrow,
+            None => self.hit(),
+        };
+        let Some(win) = slot.and_then(|s| self.window(s)) else {
+            return Cursor::Arrow;
+        };
+        let edges = win.edges(self.ptr);
+        if edges != 0 && self.grab.is_none() {
+            Cursor::of(edges)
+        } else if !win.queue.is_empty() && self.now.saturating_sub(win.since) >= BUSY_MS {
+            Cursor::Busy
+        } else if win.in_text(win.local(self.ptr)) {
+            Cursor::Text
+        } else {
+            Cursor::Arrow
+        }
     }
 
     /// Maximises `slot` to fill the area above the panel, keeping its geometry, or restores
@@ -1215,7 +1412,8 @@ impl Desk {
 
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
-    /// the right or bottom border (resize) or the content (its pointer events); any press
+    /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
+    /// `Window::edges`) or the content (its pointer events); any press
     /// focuses. Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
@@ -1224,8 +1422,8 @@ impl Desk {
             old.1.saturating_add(dy).clamp(0, (self.h - 1).max(0)),
         );
         if self.ptr != old {
-            self.damage((old.0, old.1, POINTER, POINTER));
-            self.damage((self.ptr.0, self.ptr.1, POINTER, POINTER));
+            self.damage_pointer(old);
+            self.damage_pointer(self.ptr);
         }
         let pressed = buttons & !self.buttons;
         self.buttons = buttons;
@@ -1245,11 +1443,13 @@ impl Desk {
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
                 let (w, h, wx, wy) = (win.w, win.h, win.x, win.y);
+                let edges = win.edges(self.ptr);
+                let bar = ly < 0 && edges == 0;
                 let close = win.on_close(self.ptr);
                 let max = win.on_max(self.ptr);
                 let min = win.on_min(self.ptr);
                 let (now, ptr) = (self.now, self.ptr);
-                let double = ly < 0
+                let double = bar
                     && self.click.is_some_and(|(c, t, (cx, cy))| {
                         c == s
                             && now.saturating_sub(t) <= DOUBLE_MS
@@ -1258,7 +1458,7 @@ impl Desk {
                     });
                 if pressed & 1 != 0 {
                     let button = close || max || min;
-                    self.click = (ly < 0 && !button && !double).then_some((s, now, ptr));
+                    self.click = (bar && !button && !double).then_some((s, now, ptr));
                 }
                 self.grab = if pressed & 1 == 0 {
                     None
@@ -1272,21 +1472,20 @@ impl Desk {
                 } else if max || double {
                     self.toggle_max(s);
                     None
-                } else if ly < 0 {
+                } else if edges != 0 {
+                    Some(Grab::Resize {
+                        slot: s,
+                        edges,
+                        at: self.ptr,
+                        frame: (wx, wy, w as i64, h as i64),
+                    })
+                } else if bar {
                     Some(Grab::Move {
                         slot: s,
                         dx: self.ptr.0 - wx,
                         dy: self.ptr.1 - wy,
                     })
-                } else if lx >= w as i64 || ly >= h as i64 {
-                    Some(Grab::Resize {
-                        slot: s,
-                        px: self.ptr.0,
-                        py: self.ptr.1,
-                        w,
-                        h,
-                    })
-                } else if lx >= 0 {
+                } else if (0..w as i64).contains(&lx) && ly < h as i64 {
                     Some(Grab::Content(s))
                 } else {
                     None
@@ -1300,9 +1499,12 @@ impl Desk {
             Some(Grab::Move { slot, dx, dy }) => {
                 self.move_to(slot, self.ptr.0 - dx, self.ptr.1 - dy)
             }
-            Some(Grab::Resize { slot, px, py, w, h }) => {
-                self.resize(slot, w as i64 + self.ptr.0 - px, h as i64 + self.ptr.1 - py);
-            }
+            Some(Grab::Resize {
+                slot,
+                edges,
+                at,
+                frame,
+            }) => self.drag_edges(slot, edges, at, frame),
             Some(Grab::Content(slot)) => self.pointer_event(slot),
             None => {
                 let over = self.hit().filter(|&s| {
@@ -1362,6 +1564,11 @@ impl Desk {
                 }
             }
             self.drawn_hot = hot;
+        }
+        let cursor = self.cursor();
+        if cursor != self.drawn_cursor {
+            self.damage_pointer(self.ptr);
+            self.drawn_cursor = cursor;
         }
         let (x0, y0, x1, y1) = self.damage.take()?;
         let k = self.scale as i64;
@@ -1468,16 +1675,24 @@ impl Desk {
         }
         self.draw_shell(s, &mut look);
         self.look = look;
-        // The pointer: an arrow, black edged.
+        // The pointer: white, black edged, its hot spot on the pointer.
         let (px, py) = self.ptr;
-        for (row, line) in ARROW.iter().enumerate() {
+        let (art, hot, transpose, mirror) = cursor.art();
+        for (row, line) in art.iter().enumerate() {
             for (col, &b) in line.iter().enumerate() {
                 let c = match b {
                     b'X' => 0,
                     b'o' => 0xFF_FFFF,
                     _ => continue,
                 };
-                s.fill((px + col as i64) * k, (py + row as i64) * k, k, k, c);
+                let (mut dx, mut dy) = (col as i64 - hot.0, row as i64 - hot.1);
+                if transpose {
+                    (dx, dy) = (dy, dx);
+                }
+                if mirror {
+                    dx = -dx;
+                }
+                s.fill((px + dx) * k, (py + dy) * k, k, k, c);
             }
         }
         s.set_clip(None);
@@ -1508,6 +1723,55 @@ const ARROW: [&[u8]; 15] = [
     b"X  XooX",
     b"    XooX",
     b"     XX",
+];
+
+/// The left and right resize shape; transposed, the top and bottom one.
+const EW: [&[u8]; 7] = [
+    b"    X     X",
+    b"   XX     XX",
+    b"  XoXXXXXXXoX",
+    b" XoooooooooooX",
+    b"  XoXXXXXXXoX",
+    b"   XX     XX",
+    b"    X     X",
+];
+
+/// The top left and bottom right resize shape; mirrored, the other diagonal.
+const NWSE: [&[u8]; 11] = [
+    b"XXXXX",
+    b"XoooX",
+    b"XooX",
+    b"XoXoX",
+    b"XX XoX",
+    b"    XoX",
+    b"     XoX XX",
+    b"      XoXoX",
+    b"       XooX",
+    b"      XoooX",
+    b"      XXXXX",
+];
+
+/// The text bar.
+const TEXT: [&[u8]; 15] = [
+    b"XXX XXX", b"XooXooX", b"XXXoXXX", b"  XoX", b"  XoX", b"  XoX", b"  XoX", b"  XoX", b"  XoX",
+    b"  XoX", b"  XoX", b"  XoX", b"XXXoXXX", b"XooXooX", b"XXX XXX",
+];
+
+/// The busy mark, an hourglass.
+const BUSY: [&[u8]; 13] = [
+    b"XXXXXXXXXXX",
+    b" XoooooooX",
+    b" XoXXXXXoX",
+    b"  XoXXXoX",
+    b"   XoXoX",
+    b"    XoX",
+    b"    XoX",
+    b"   XoooX",
+    b"  XoooooX",
+    b" XoooXoooX",
+    b" XooXXXooX",
+    b" XoXXXXXoX",
+    b"XXXXXXXXXXX",
 ];
 
 /// The launcher's height with `n` applications: its title and a list of 1 to 8 rows.
@@ -1984,13 +2248,17 @@ mod tests {
         d.pointer(0, 0, 0);
         assert_eq!((d.window(b).unwrap().x, d.window(b).unwrap().y), (50, 40));
         assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
-        // A left press on a's left border focuses a and grabs nothing.
+        // A left press on a's left border focuses a and resizes it from the left only (GUI8).
         d.pointer(17 - d.ptr.0, 40 - d.ptr.1, 1);
         d.pointer(30, 30, 1);
         d.pointer(0, 0, 0);
         assert_eq!(d.focus(), Some(a));
-        assert_eq!((d.window(a).unwrap().x, d.window(a).unwrap().y), (16, 16));
-        assert_eq!(events(&mut d, a)[0], Event::Focus(true));
+        let w = d.window(a).unwrap();
+        assert_eq!((w.x, w.y, w.w, w.h), (46, 16, 70, 50));
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Focus(true), Event::Resize { w: 70, h: 50 }]
+        );
     }
 
     /// The wheel goes to the window under the pointer whatever has the focus, adds up in the
@@ -2135,8 +2403,8 @@ mod tests {
             d.draw(b, (0, 0, 40, 40), &vec![0x00_FF00; 1600]).unwrap();
             step(&mut d, &mut s);
             d.pointer(-1000, -1000, 0);
-            d.pointer(17, 17, 1); // a's title bar, left of b
-            d.pointer(100, 3, 1);
+            d.pointer(25, 25, 1); // a's title bar, left of b
+            d.pointer(92, -5, 1);
             d.pointer(0, 0, 0);
             step(&mut d, &mut s);
             d.key(9, ALT);
@@ -3006,5 +3274,245 @@ mod tests {
         assert_eq!(&t[..n], b"win 12 proc 3");
         let n = title_text(&mut t, u32::MAX, u32::MAX);
         assert_eq!(&t[..n], b"win 4294967295 proc 4294967295");
+    }
+
+    /// Moves the pointer to `at`.
+    fn to_at(d: &mut Desk, at: (i64, i64)) {
+        let p = d.ptr;
+        d.pointer(at.0 - p.0, at.1 - p.1, d.buttons);
+    }
+
+    /// A desk with one 100 by 50 window, frame at 100,100 (106 by 77), its events read.
+    fn one_window() -> (Desk, usize) {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        put(&mut d, a, 100, 100);
+        events(&mut d, a);
+        (d, a)
+    }
+
+    fn geometry(d: &Desk, s: usize) -> (i64, i64, usize, usize) {
+        let w = d.window(s).unwrap();
+        (w.x, w.y, w.w, w.h)
+    }
+
+    /// GUI8: each border and corner resizes, with the opposite edges kept, and shows its shape.
+    #[test]
+    fn resize_from_every_edge_and_corner() {
+        use Cursor::*;
+        let cases = [
+            ((101, 140), (-10, 0), (90, 100, 110, 50), Ew), // left
+            ((205, 140), (10, 0), (100, 100, 110, 50), Ew), // right
+            ((150, 101), (0, -10), (100, 90, 100, 60), Ns), // top
+            ((150, 176), (0, 10), (100, 100, 100, 60), Ns), // bottom
+            ((100, 100), (-10, -10), (90, 90, 110, 60), Nwse), // top left
+            ((205, 176), (10, 10), (100, 100, 110, 60), Nwse), // bottom right
+            ((205, 100), (10, -10), (100, 90, 110, 60), Nesw), // top right
+            ((100, 176), (-10, 10), (90, 100, 110, 60), Nesw), // bottom left
+            ((101, 110), (-10, -10), (90, 90, 110, 60), Nwse), // the left border near the top
+            ((200, 101), (10, -10), (100, 90, 110, 60), Nesw), // the top edge near the right
+            ((101, 175), (-10, 10), (90, 100, 110, 60), Nesw), // the left border near the bottom
+            ((120, 110), (5, 5), (105, 105, 100, 50), Arrow), // the title bar still moves
+        ];
+        for (at, by, want, shape) in cases {
+            let (mut d, a) = one_window();
+            to_at(&mut d, at);
+            assert_eq!(d.cursor(), shape, "{at:?}");
+            d.pointer(0, 0, 1);
+            d.pointer(by.0, by.1, 1);
+            assert_eq!(d.cursor(), shape, "{at:?} held");
+            d.pointer(0, 0, 0);
+            assert_eq!(geometry(&d, a), want, "{at:?}");
+            let resized = (want.2, want.3) != (100, 50);
+            let got = events(&mut d, a);
+            assert_eq!(got.len(), usize::from(resized), "{at:?}");
+        }
+        // The top edge stops at the screen's top; a shrink from the left stops at the minimum
+        // with the right edge kept.
+        let (mut d, a) = one_window();
+        put(&mut d, a, 100, 5);
+        to_at(&mut d, (150, 6));
+        d.pointer(0, 0, 1);
+        d.pointer(0, -50, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, a), (100, 0, 100, 55));
+        to_at(&mut d, (101, 40));
+        d.pointer(0, 0, 1);
+        d.pointer(200, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, a), (184, 0, MIN_W, 55));
+        // The documented shortcut: a shrink from the left near the screen's right edge is held
+        // by `move_to`, so the right edge moves in (from 706 to 692).
+        let (mut d, a) = one_window();
+        put(&mut d, a, 600, 100);
+        to_at(&mut d, (601, 140));
+        d.pointer(0, 0, 1);
+        d.pointer(30, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, a), (640 - 24, 100, 70, 50));
+        // On a frame under two corner zones wide the zones overlap, and the left one wins.
+        let mut d = desk();
+        let s = d.create(1, MIN_W, MIN_H).unwrap();
+        put(&mut d, s, 100, 100);
+        to_at(&mut d, (100 + 15, 100));
+        assert_eq!(d.cursor(), Cursor::Nwse);
+        // The buttons are not edges: the close button still asks to close.
+        let (mut d, a) = one_window();
+        let (bx, by, _, _) = d.window(a).unwrap().close_box().unwrap();
+        to_at(&mut d, (bx + 2, by + 2));
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, a), [Event::Close]);
+    }
+
+    /// GUI8: an application's minimum size bounds the pointer's and the keyboard's resizes.
+    #[test]
+    fn minimum_size() {
+        let (mut d, a) = one_window();
+        for (s, w, h) in [
+            (a, 0, 5),
+            (a, 5, MAX_SIDE as u64 + 1),
+            (a, u64::MAX, 5),
+            (99, 10, 10),
+            (3, 10, 10),
+        ] {
+            assert_eq!(d.set_min(s, w, h), Err(E_INVAL));
+        }
+        assert_eq!(d.window(a).unwrap().min, (MIN_W, MIN_H));
+        d.set_min(a, 60, 40).unwrap();
+        to_at(&mut d, (205, 176));
+        d.pointer(0, 0, 1);
+        d.pointer(-100, -100, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, a), (100, 100, 60, 40));
+        d.key(K_LEFT, ALT | SHIFT);
+        assert_eq!(geometry(&d, a), (100, 100, 60, 40));
+        // From the top left, the bottom right corner stays.
+        d.key(K_RIGHT, ALT | SHIFT);
+        to_at(&mut d, (100, 100));
+        d.pointer(0, 0, 1);
+        d.pointer(50, 50, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, a), (108, 100, 60, 40));
+        // A window below its minimum is not grown by a shrink, and may grow.
+        d.set_min(a, 1, 1).unwrap();
+        d.key(K_LEFT, ALT | SHIFT);
+        d.set_min(a, 200, 200).unwrap();
+        d.key(K_UP, ALT | SHIFT);
+        assert_eq!(geometry(&d, a), (108, 100, 52, 40));
+        d.key(K_DOWN, ALT | SHIFT);
+        assert_eq!(geometry(&d, a).3, 48);
+    }
+
+    /// GUI8: the text bar over a text area, the busy mark over a window that leaves an event
+    /// unread, and the arrow elsewhere.
+    #[test]
+    fn cursor_shapes() {
+        let (mut d, a) = one_window();
+        let b = d.create(2, 40, 20).unwrap();
+        put(&mut d, b, 300, 300);
+        events(&mut d, b);
+        d.key(9, ALT); // a has the focus again
+        events(&mut d, a);
+        events(&mut d, b);
+        let (cx, cy) = (100 + BORDER, 100 + TITLE); // a's content
+        to_at(&mut d, (10, 10));
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        to_at(&mut d, (cx + 15, cy + 15));
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        for bad in [[MAX_SIDE as u64 + 1, 0, 1, 1], [0, 0, 1, u64::MAX]] {
+            assert_eq!(d.set_text_area(a, bad), Err(E_INVAL));
+        }
+        assert_eq!(d.set_text_area(99, [0, 0, 1, 1]), Err(E_INVAL));
+        d.set_text_area(a, [10, 10, 20, 10]).unwrap();
+        assert_eq!(d.cursor(), Cursor::Text);
+        to_at(&mut d, (cx + 5, cy + 15));
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        // A press in the content that leaves the text area: the arrow; back over it, the bar.
+        d.pointer(0, 0, 1);
+        d.pointer(10, 0, 1);
+        assert_eq!(d.cursor(), Cursor::Text);
+        d.pointer(-200, 0, 1);
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        d.pointer(0, 0, 0);
+        events(&mut d, a);
+        // The panel and an empty text area: the arrow.
+        to_at(&mut d, (cx + 15, 480 - 2));
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        d.set_text_area(a, [0, 0, 0, 0]).unwrap();
+        to_at(&mut d, (cx + 15, cy + 15));
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        events(&mut d, a);
+        // Busy: an event that has waited `BUSY_MS` unread; reading it ends the mark. Hover
+        // events queue too, so b's application, which reads nothing, is busy under the pointer.
+        d.set_time(5000);
+        d.key(u32::from(b'k'), 0);
+        d.set_time(5000 + BUSY_MS - 1);
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        d.set_time(5000 + BUSY_MS);
+        assert_eq!(d.cursor(), Cursor::Busy);
+        to_at(&mut d, (101, 140)); // an edge of a busy window still resizes
+        assert_eq!(d.cursor(), Cursor::Ew);
+        to_at(&mut d, (cx + 15, cy + 15));
+        events(&mut d, a);
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        to_at(&mut d, (310, 335));
+        d.set_time(9000);
+        assert_eq!(d.cursor(), Cursor::Busy);
+        // A move shows the arrow, also over a busy window.
+        to_at(&mut d, (310, 310));
+        d.pointer(0, 0, 1);
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        d.pointer(0, 0, 0);
+    }
+
+    /// GUI8: each shape drawn, and composition by damage equal to a full one at scales 1 and 2.
+    #[test]
+    fn cursor_composition() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
+            let a = d.create(1, 100, 50).unwrap();
+            put(&mut d, a, 100, 100);
+            d.set_text_area(a, [0, 0, 100, 50]).unwrap();
+            d.compose(&mut s);
+            let k = scale;
+            // A point of each shape left of its hot spot: black for all but the arrow, which
+            // is drawn right of the pointer.
+            for (at, shape, off) in [
+                ((10, 10), Cursor::Arrow, (1, 1)),
+                ((101, 140), Cursor::Ew, (-6, 0)),
+                ((150, 101), Cursor::Ns, (0, 6)),
+                ((100, 100), Cursor::Nwse, (-5, -5)),
+                ((205, 100), Cursor::Nesw, (5, -5)),
+                ((150, 150), Cursor::Text, (-3, -7)),
+            ] {
+                to_at(&mut d, at);
+                assert_eq!(d.cursor(), shape);
+                d.compose(&mut s).unwrap();
+                let (x, y) = ((at.0 + off.0) as usize * k, (at.1 + off.1) as usize * k);
+                assert_eq!(s.get(x, y), 0, "{shape:?} at scale {scale}");
+                assert_eq!(
+                    s.get(at.0 as usize * k + k - 1, at.1 as usize * k),
+                    if shape == Cursor::Arrow { 0 } else { 0xFF_FFFF },
+                    "{shape:?}"
+                );
+            }
+            // The busy mark comes with time alone, with no motion.
+            d.set_time(100);
+            d.key(u32::from(b'k'), 0);
+            d.compose(&mut s);
+            d.set_time(100 + BUSY_MS);
+            assert_eq!(d.cursor(), Cursor::Busy);
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.get(145 * k, 144 * k), 0, "the hourglass's top");
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {scale}");
+        }
     }
 }
