@@ -120,7 +120,16 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && open(b"Nope/Main.rs", OPEN_WRITE) == Err(E_NOENT)
         && open(b"Hello", OPEN_WRITE) == Err(E_EXIST)
         && open(b"Hello/../x", OPEN_WRITE) == Err(E_INVAL)
-        && open(b"Hello/a/b", OPEN_WRITE) == Err(E_INVAL)
+        && open(b"Hello/a/b", OPEN_WRITE) == Err(E_NOENT)
+        && project_create(b"Hello/a") == 0
+        && put(b"Hello/a/b", b"old")
+        && project_create(b"Hello/a/b") == E_EXIST
+        && open(b"Hello/a/b/child", OPEN_WRITE) == Err(E_NOENT)
+        && rename(b"Hello/a", b"Hello/src") == 0
+        && holds(b"Hello/src/b", b"old")
+        && put(b"Hello/src/abcdefghijklmnopqrstuvwxyz0123456789", b"long")
+        && rename(b"Hello/src", b"Hello/abcdefghijklmnopqrstuvwxyz0123456789") == E_LIMIT
+        && holds(b"Hello/src/abcdefghijklmnopqrstuvwxyz0123456789", b"long")
         && put(b"Hello/Main.rs", b"v1\n")
         && holds(b"Hello/Main.rs", b"v1\n")
         && put(b"Note.TXT", b"top\n")
@@ -142,10 +151,12 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
     verdict(b"ad8.project", ok);
 
     let ok = checkpoint(b"Hello") == 1
+        && put(b"Hello/src/b", b"new")
         && put(b"Hello/Main.rs", b"v2\n")
         && put(b"Hello/Extra.rs", b"x\n")
         && checkpoint(b"Hello") == 2
         && restore(b"Hello", 1) == 0
+        && holds(b"Hello/src/b", b"new")
         && holds(b"Hello/Main.rs", b"v1\n")
         && open(b"Hello/Extra.rs", OPEN_READ) == Err(E_NOENT)
         && restore(b"Hello", 9) == E_NOENT
@@ -257,6 +268,7 @@ fn main() -> u32 {
                 && restore(b"Hello", 2) == 0
                 && holds(b"Hello/Main.rs", b"v2\n")
                 && holds(b"Hello/Extra.rs", b"x\n")
+                && holds(b"Hello/src/b", b"new")
                 && checkpoint(b"Hello") == 3;
             verdict(b"ad8.survive", ok);
             // Version 2 is a manifest of version 2 (X2): it grants 64 MiB.
