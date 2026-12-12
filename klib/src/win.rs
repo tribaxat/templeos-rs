@@ -1176,6 +1176,8 @@ impl Desk {
     }
 
     /// `resize` without the clamp, for a size the window had before (a restore).
+    /// A restore therefore ignores a minimum that `set_min` raised meanwhile: the window gets
+    /// back its own size, even below that minimum (#510).
     fn set_size(&mut self, slot: usize, w: usize, h: usize) -> bool {
         let Some(win) = self.wins[slot].as_ref() else {
             return false;
@@ -3086,6 +3088,24 @@ mod tests {
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash());
         }
+    }
+
+    /// Alt+Shift+Tab sends the top window below the other shown ones, never below a
+    /// minimised window (#510).
+    #[test]
+    fn prev_window_skips_minimised() {
+        let mut d = desk();
+        let m = d.create(1, 40, 20).unwrap();
+        let a = d.create(2, 40, 20).unwrap();
+        let b = d.create(3, 40, 20).unwrap();
+        d.key(9, ALT); // m takes the focus and comes on top
+        d.key(K_DOWN, SUPER); // m hides; b takes the focus
+        d.key(9, ALT); // a comes on top
+        d.key(9, ALT); // b comes on top again
+        assert_eq!((d.focus(), &d.z[..]), (Some(b), &[m, a, b][..]));
+        assert!(d.window(m).unwrap().minimised());
+        d.key(9, ALT | SHIFT);
+        assert_eq!((d.focus(), &d.z[..]), (Some(a), &[m, b, a][..]));
     }
 
     /// Super+Down and the minimise button hide a window, which then takes no input and passes
