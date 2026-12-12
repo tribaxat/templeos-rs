@@ -1,6 +1,6 @@
 ---
 name: templeos-ship
-description: Check completion of TempleOS work and report results. Only publish, merge or clean up when authorized.
+description: Check completion of TempleOS work and report results. Use --commit, --pr, --merge or --full only as authorized.
 ---
 
 Read the [shared ship procedure](../../../.claude/skills/ship/SKILL.md)

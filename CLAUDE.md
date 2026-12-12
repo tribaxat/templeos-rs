@@ -12,6 +12,8 @@ Start at the [documentation index](docs/README.md). Read the [decisions](docs/De
 
 Before editing or reviewing, read every applicable local guide, including parents, even from a root session. Follow these routes across directories too.
 
+Apply matching [.claude/rules](.claude/rules/) for intended paths, including reviews through CodeGraph. If automatic loading is uncertain, run `py -I tools/scripts/check_docs.py --rules PATH...` from the root and read the listed files. Incidental search hits do not count. Keep global constraints even without a match.
+
 - [Compiler](holyc/CLAUDE.md), [kernel library](klib/CLAUDE.md), [reference probes](tools/scripts/probes/CLAUDE.md).
 - [Kernel](kernel/CLAUDE.md), [HolyC API](kernel/src/api/CLAUDE.md), [bindings](hcbindgen/CLAUDE.md), [HolyC patches](patches/CLAUDE.md).
 - [Guest apps](tools/apps/CLAUDE.md), [host scripts](tools/scripts/CLAUDE.md), [documentation](docs/CLAUDE.md).
@@ -114,21 +116,16 @@ Use separate worktrees for concurrent builds with different fault or trace setti
 
 ## Skills to use
 
-Codex uses [AGENTS.md](AGENTS.md) for equivalents. Use the shared procedures below.
+See [usage](docs/Commands.md#agent-commands) and [Codex equivalents](AGENTS.md).
 
-| Situation | Skill or note |
+| Area | Claude skills |
 |---|---|
-| Starting a new piece of a phase | `caveman:lean-build` |
-| Small fix or behaviour change | `caveman:surgical-patch` |
-| Choosing and running gates, a gate that fails, a late rebase | [kernel-gates](.claude/skills/kernel-gates/SKILL.md) |
-| Kernel hang, reset, triple fault, memory corruption | [debug-hung-kernel](.claude/skills/debug-hung-kernel/SKILL.md); rebuild the image before sampling it |
-| What the original does: a screen that looks wrong, a review finding about HolyC, a ported function | [ref-check](.claude/skills/ref-check/SKILL.md) |
-| Reporting work as done, creating a pull request, merging | [ship](.claude/skills/ship/SKILL.md) |
-| Briefing a delegate, a subagent or a reviewer | [delegate-brief](.claude/skills/delegate-brief/SKILL.md) |
-| Coordinating the T3 backlog, or working under its coordinator | [coordinator](.claude/skills/coordinator/SKILL.md) and [docs/Coordination-Policy.md](docs/Coordination-Policy.md) |
-| Split or trim guides, including coordinator rollover | [guide-maintenance](.claude/skills/guide-maintenance/SKILL.md) |
-| Finding where something lives in the original source | The `Explore` agent |
-| Commit messages | `caveman:caveman-commit` |
+| Status | [/progress](.claude/skills/progress/SKILL.md), [/fleet](.claude/skills/fleet/SKILL.md), [/blockers](.claude/skills/blockers/SKILL.md), [/next](.claude/skills/next/SKILL.md) |
+| Delivery | [/investigate](.claude/skills/investigate/SKILL.md), [/implement](.claude/skills/implement/SKILL.md), [/ship](.claude/skills/ship/SKILL.md), [/review-change](.claude/skills/review-change/SKILL.md) |
+| Project | [/roadmap-audit](.claude/skills/roadmap-audit/SKILL.md), [/agent-doctor](.claude/skills/agent-doctor/SKILL.md), [/cleanup](.claude/skills/cleanup/SKILL.md), [/screenshots](.claude/skills/screenshots/SKILL.md) |
+| Support | [/kernel-gates](.claude/skills/kernel-gates/SKILL.md), [/debug-hung-kernel](.claude/skills/debug-hung-kernel/SKILL.md), [/ref-check](.claude/skills/ref-check/SKILL.md), [/delegate-brief](.claude/skills/delegate-brief/SKILL.md), [/coordinator](.claude/skills/coordinator/SKILL.md), [/guide-maintenance](.claude/skills/guide-maintenance/SKILL.md) |
+
+Use `caveman:lean-build` for phase work, `caveman:surgical-patch` for small fixes, `Explore` for original source location and `caveman:caveman-commit` for commits. Rebuild before sampling hangs. For coordinated work follow the [policy](docs/Coordination-Policy.md).
 
 ## Commands
 
