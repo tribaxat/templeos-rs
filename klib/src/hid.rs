@@ -222,6 +222,54 @@ pub fn typematic(byte: u8) -> (i64, i64) {
     (delay, period)
 }
 
+/// A keyboard with the key repeat a PS/2 keyboard does itself, timed in milliseconds: the
+/// modern profile's USB keyboards (GUI41), whose bytes go straight to the desk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Typist {
+    kbd: Keyboard,
+    /// The delay and the period of `typematic`.
+    rate: (i64, i64),
+    held: u8,
+    /// When the held key repeats next.
+    at: i64,
+}
+
+impl Typist {
+    /// A keyboard with nothing held, repeating as the typematic byte says.
+    pub fn new(typematic_byte: u8) -> Self {
+        Self {
+            kbd: Keyboard::default(),
+            rate: typematic(typematic_byte),
+            held: 0,
+            at: 0,
+        }
+    }
+
+    /// One report at `now`, as `Keyboard::report`; a newly held key repeats after the delay.
+    pub fn report(&mut self, r: &[u8], now: i64, emit: &mut impl FnMut(u8)) -> Result<(), Error> {
+        self.kbd.report(r, emit)?;
+        if self.kbd.held() != self.held {
+            (self.held, self.at) = (self.kbd.held(), now + self.rate.0);
+        }
+        Ok(())
+    }
+
+    /// The held key's repeat when it is due at `now`, then one each period. A caller that
+    /// polls late gets one repeat, not the ones it missed.
+    pub fn poll(&mut self, now: i64, emit: &mut impl FnMut(u8)) {
+        if self.held != 0 && now >= self.at {
+            self.kbd.repeat(emit);
+            self.at = now + self.rate.1;
+        }
+    }
+
+    /// Releases every held key and modifier: the device is gone.
+    pub fn release_all(&mut self, emit: &mut impl FnMut(u8)) {
+        self.kbd.release_all(emit);
+        self.held = 0;
+    }
+}
+
 /// What `kernel/src/ms.rs` `hndlr` derives from a PS/2 packet: buttons left, right,
 /// middle, 4 and 5, and the deltas added to `ms_hard.prescale` (y grows downwards, z
 /// grows when the wheel turns towards the user).
@@ -483,6 +531,48 @@ mod tests {
         for n in 0..3 {
             assert_eq!(mouse(&[0; 3][..n]), Err(Error::Invalid));
         }
+    }
+
+    /// The modern profile's repeat (GUI41): after the delay, then each period; a late poll
+    /// gives one repeat; a release, a new modifier and a detach stop it.
+    #[test]
+    fn typist_repeats() {
+        let mut t = Typist::new(0x2B); // 500 ms, then 11 * 2 * 1000 / 240 = 91 ms
+        let (delay, period) = typematic(0x2B);
+        // The bytes one call emits.
+        let report = |t: &mut Typist, r: &[u8], now| {
+            let mut out = Vec::new();
+            t.report(r, now, &mut |b| out.push(b)).unwrap();
+            out
+        };
+        let poll = |t: &mut Typist, now| {
+            let mut out = Vec::new();
+            t.poll(now, &mut |b| out.push(b));
+            out
+        };
+        assert_eq!(report(&mut t, &[0, 0, 4, 0, 0, 0, 0, 0], 1000), [0x1E]); // a down
+        assert!(poll(&mut t, 1000 + delay - 1).is_empty());
+        assert_eq!(poll(&mut t, 1000 + delay), [0x1E]);
+        assert!(poll(&mut t, 1000 + delay + period - 1).is_empty());
+        assert_eq!(poll(&mut t, 1000 + delay + period), [0x1E]);
+        // Late: one repeat, not eight, and the next a period after it.
+        let late = 1000 + delay + 10 * period;
+        assert_eq!(poll(&mut t, late), [0x1E]);
+        assert!(poll(&mut t, late + period - 1).is_empty());
+        // Shift pressed: no repeat, as on a PS/2 keyboard.
+        assert_eq!(report(&mut t, &[2, 0, 4, 0, 0, 0, 0, 0], 9000), [0x2A]);
+        assert!(poll(&mut t, 20_000).is_empty());
+        // b down repeats after the delay from its own press.
+        assert_eq!(report(&mut t, &[2, 0, 4, 5, 0, 0, 0, 0], 30_000), [0x30]);
+        assert!(poll(&mut t, 30_000 + delay - 1).is_empty());
+        assert_eq!(poll(&mut t, 30_000 + delay), [0x30]);
+        // Detach releases a, b and shift, and the repeat stops.
+        let mut out = Vec::new();
+        t.release_all(&mut |b| out.push(b));
+        assert_eq!(out, [0x9E, 0xB0, 0xAA]);
+        assert!(poll(&mut t, 90_000).is_empty());
+        // A short report is refused and emits nothing.
+        assert_eq!(t.report(&[0; 7], 0, &mut |_| panic!()), Err(Error::Invalid));
     }
 
     #[test]

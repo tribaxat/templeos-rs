@@ -17,7 +17,7 @@ The facts are from [AD11-Windows.md](AD11-Windows.md), [AD12-Shell.md](AD12-Shel
 | Applications | Terminal, editor with a file browser inside it, shell, file and text commands, agent panel | A task manager, settings, a file manager of its own, dialogs to open and save, a viewer for logs |
 | Widgets | Button, list, one-line text field, focus order | Check box, menu, drop-down, tabs, scroll view, slider, progress bar, tooltip, message box |
 | Look | One dark palette as constants, two faces in printable ASCII, a gradient desk, pointer shapes (GUI8) | Themes, icons, a wallpaper, text beyond ASCII |
-| System | Processes on core 0, PS/2 keyboard and mouse on interrupts, handed on in the tick (GUI12), composition in the tick of core 0, a fixed session supervisor the kernel restarts (GUI24, I106) | A process list call, a power call, USB input and sound in the modern profile, keyboard layouts |
+| System | Processes on core 0, PS/2 keyboard and mouse on interrupts, handed on in the tick (GUI12), USB keyboard and mouse polled between slices in a `KERNEL_USB=qemu` build (GUI41, I115), composition in the tick of core 0, a fixed session supervisor the kernel restarts (GUI24, I106) | A process list call, a power call and sound in the modern profile, keyboard layouts |
 
 ## What a modern desktop does
 

@@ -9,7 +9,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | NVMe | I43 | `docs/P7-DMA-Integration.md` |
 | AHCI | I48 | `docs/P7-AHCI-Host.md` |
 | xHCI | I45 | `docs/P7-USB-Runtime.md` |
-| USB keyboards and mice | I49 | `docs/P7-HID-Integration.md` |
+| USB keyboards and mice, in the modern profile too (GUI41) | I49, I115 | `docs/P7-HID-Integration.md`, `docs/AD11-Windows.md` |
 | HD Audio | I39, I50 | `docs/P7-Audio-Host.md`, `docs/P7-Audio-Runtime.md` |
 | NVMe installer (I52, replaced by I85's layout) | I85 | `docs/P7-Install.md` |
 | AD5 runner | I51 | `docs/AD5-Prototype.md` |
