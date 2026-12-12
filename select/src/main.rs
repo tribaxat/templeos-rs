@@ -292,7 +292,8 @@ fn find(own: &DevicePath) -> Result<Disk, &'static str> {
             live_file(cstr16!("TEMPLEOS.IMG"), update::IMAGE_MAX)?.ok_or("live image missing")?;
         live_menu(own, kernel, image);
     }
-    if !qemu_build() {
+    // A damaged release medium must not fall through to another disk.
+    if !cfg!(debug_assertions) || !qemu_build() {
         return Err("the selector's own disk does not have the layout");
     }
     // OVMF connects only the devices of QEMU's boot order, and the test disk has no boot index.
@@ -424,7 +425,7 @@ fn tsc() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 
-/// The selector's own loaded image's device path with its file node replaced by
+/// The selector's device path with its file node replaced by the live kernel or
 /// `\EFI\TOS\SLOTA.EFI` or `SLOTB.EFI`, which does not exist: the firmware resolves the
 /// device part to the ESP the selector was started from, which becomes the kernel's device.
 fn slot_path<'a>(

@@ -1,11 +1,11 @@
 //! The installer of the compatibility profile (docs/P7-Install.md): copies the running
 //! system onto the blank QEMU NVMe disk that `nvme` admitted, in the layout of
-//! `klib::install`. The ESP gets the boot volume's `\EFI\TOS\SELECT.EFI`, the AD19 boot
+//! `klib::install`. The ESP gets the boot volume's AD19 boot
 //! selector, as `\EFI\BOOT\BOOTX64.EFI`, and, when the boot volume has them,
 //! `\EFI\TOS\PROFILE.TXT` as `\Profile.TXT` and the desktop's fonts `\Fonts\Sans.TTF` and
 //! `\Fonts\Mono.TTF`; the data partition gets an empty RedSea file system, drive C at the
 //! next boot, and the journal partition a clear header (docs/AD8-Durability.md). Slot A of
-//! AD19 gets the boot volume's `\EFI\BOOT\BOOTX64.EFI`, the kernel, and drive B under an
+//! AD19 gets the source kernel and drive B under an
 //! unsigned manifest, and the boot-state record names it active and confirmed
 //! (docs/AD19-Update.md, "Installer"); slot B stays empty.
 //!
@@ -24,9 +24,9 @@ use klib::update::{COPY_AT, Record, Slot};
 /// The boot volume's files the installer copies, as `boot` read them.
 #[derive(Clone, Copy)]
 pub struct Source {
-    /// `\EFI\BOOT\BOOTX64.EFI`, the kernel.
+    /// The live kernel in EFI/TOS/KERNEL.EFI or the direct boot kernel.
     pub efi: Option<&'static [u8]>,
-    /// `\EFI\TOS\SELECT.EFI`, the boot selector.
+    /// The live BOOTX64.EFI or the direct boot source’s SELECT.EFI.
     pub select: Option<&'static [u8]>,
     /// `\EFI\TOS\PROFILE.TXT`, at most 64 bytes: the profile the installed disk boots,
     /// written to its ESP as `\Profile.TXT` (I89). `Err` when it is there but unusable.
@@ -130,8 +130,8 @@ pub fn run() -> Result<(), &'static str> {
         let blocks = nvme::blank()?;
         // SAFETY: written once before tasks run.
         let src = unsafe { (&raw const SOURCE).read() };
-        let efi = src.efi.ok_or("no EFI/BOOT/BOOTX64.EFI was loaded")?;
-        let select = src.select.ok_or("no EFI/TOS/SELECT.EFI was loaded")?;
+        let efi = src.efi.ok_or("no source kernel was loaded")?;
+        let select = src.select.ok_or("no source selector was loaded")?;
         let profile = src
             .profile
             .map_err(|_| "EFI/TOS/PROFILE.TXT cannot be read or is over 64 bytes")?;

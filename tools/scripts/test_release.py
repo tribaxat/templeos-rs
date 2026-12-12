@@ -181,8 +181,6 @@ def boots(files, tmp):
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
     with disk.open('xb') as f:
         f.truncate(512 << 20)
-    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
-                                   'if=none,id=nv0 -device nvme,serial=ad27,drive=nv0')
     menu = '\x05select: waiting for A, E or I\n'
     confirm = 'i\x05select: Confirm with Y\n'
     adam = '\x05Adam serves\n'
@@ -197,7 +195,8 @@ def boots(files, tmp):
             keys += f'\x02screendump target/live-{shot}.ppm\n'
         log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=menu + keys + quit_vm,
                              ready=('select', 0))
-        require('select: waiting for A, E or I' in log and 'panic' not in log, log[-2000:])
+        require(all(s in log for s in ('Try Adam', 'Try Eve', 'Install', 'select: waiting for A, E or I'))
+                and 'panic' not in log, log[-2000:])
         require(run_kernel.sha256(media.OUTPUT) == source_digest, 'source changed')
         if not writes:
             require(run_kernel.sha256(disk) == before, 'unexpected target write')
@@ -207,12 +206,13 @@ def boots(files, tmp):
 
     log = boot('\x01\x01\x01', 'menu')
     require('starting live' not in log and 'boot profile:' not in log, log[-2000:])
-    log = boot(confirm + 'n' + menu + 'a' + adam, 'adam')
+    log = boot('a' + adam, 'adam')
     require('boot profile: compatibility' in log and 'hand-over: live, installer=false' in log
             and 'nvme: skipped for live session' in log, log[-2000:])
-    log = boot('e\x05proc 1: ready session\n\x01', 'eve')
-    require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
-            and 'nvme: skipped for live session' in log, log[-2000:])
+    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+                                   'if=none,id=nv0 -device nvme,serial=ad28,drive=nv0')
+    log = boot(confirm + 'n' + menu)
+    require('starting live' not in log, log[-2000:])
     command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
                'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=')
     with disk.open('r+b') as f:
@@ -224,6 +224,11 @@ def boots(files, tmp):
     log = boot(command + '1\n', writes=True)
     require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
+    # An installed selector would repair this missing record. A live boot must ignore it.
+    check.write_record(disk, 0, ['zero'])
+    log = boot('e\x05proc 1: ready session\n\x01', 'eve')
+    require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
+            and 'nvme: skipped for live session' in log, log[-2000:])
 
 
 if __name__ == '__main__':
