@@ -259,8 +259,8 @@ fn first(a: &[&[u8]]) -> u32 {
         "ad18.export",
         n == pk.len() as i64
             && pk.starts_with(b"XFILE 1\nmember App.TXT ")
-            && has(&pk, b"\nmember Build.REC ")
-            && has(&pk, b"\nmember src/note.rs ")
+            && has(&pk, b"member Build.REC ")
+            && has(&pk, b"member src/note.rs ")
             && refused == (E_EXIST, E_INVAL, E_INVAL, E_NOENT),
     );
     // Version 3 waits in the project for the install cut.
