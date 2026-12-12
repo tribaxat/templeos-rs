@@ -20,6 +20,8 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Process and resource calls, ending another process (GUI26) | I111 | `docs/AD6-Process-Contract.md` |
 | Agent's system context, system log and source records (AD25) | I113, D26 | `docs/AD15-Agent.md`, `docs/AD6-Process-Contract.md` |
 | Eve preview and release session (AD20) | D29, I106, I120 | [Checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1), [acceptance](Hard-Work-Decomposition.md#ad20-65-the-product-scenario), [fixture evidence](AD20-Product.md) |
+| Driver isolation before physical validation | D16, D22, D31 | [Phase order](RustPort-Plan.md#6-phases), [driver isolation](AD22-Driver-Agent.md) |
+| Third-party WASI applications and optional browser | D25, D27, D32 | [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications), [AD17 runtime](AD17-WASI.md) |
 | Application packages: build record, revisions, previous version, export (AD18) | I116, D27, I64 | `docs/AD18-Packages.md`, `docs/AD8-Install.md` |
 | Application services: streams, files, diagnostics (AD7), large files (X1) | I63, I84 | `docs/AD7-Services.md` |
 | Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |

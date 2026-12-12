@@ -16,7 +16,7 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 
 - [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort. Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
 
-Phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
+Phases 0 to 7 and 9 to 11 are done. Phase 8 physical validation waits for Phase 14 QEMU acceptance and driver isolation for the hardware test configuration (D16, D31). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
 
 - Phase 5 closed on 2026-12-09. It added the suite runner, the missing names, the unassembler, line tables, the debugger with breakpoints and single step, `Cmp` as a compile check and the profiler call. On clean main `01ac06b`, `Misc/OSTestSuite.HC` ran 171 of 171 entries or skipped them on one core, BattleLines included after the I44 fix (#177).
 - Phase 6 closed on 2026-12-09: under WHPX, the eight programs of `Demo/MultiCore` and `CPURep(TRUE)` match the original at 2 and 4 cores, the three that need no second core also at 1 core, and the suite runs every entry at 1, 2 and 4 cores, Titanium aside (I31), except BattleLines' body, skipped by user decision (#177) ([P6-Acceptance.md](P6-Acceptance.md)).
@@ -26,6 +26,7 @@ Phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16). 
 - Phase 11 closed on 2026-12-11 by user decision: in the modern profile on QEMU, the guest agent creates an application from a prompt, shows its diff, builds it remotely with the build location disclosed, installs it after the user's confirmation, tests and launches it, within workspaces the kernel enforces ([AD15-Agent.md](AD15-Agent.md), [AD16-Policy.md](AD16-Policy.md)). DNS is tested by `test_ad13_dns.py` (#54).
 - Phase 12 has implementation evidence for [local builds](AD17-Build.md) without a build host, [package export and restoration](AD18-Packages.md), [system rollback with project preservation](AD19-Update.md) and [repair of a faulting application](AD15-Agent.md) (#445). D26 orders AD20 next.
 - Phase 13 is in progress. The [scripted AD20 chain](AD20-Product.md) passes with a fixture supervisor. The [release session](AD20-Product.md#installed-release-session) provisions the product apps, serves the workspace panel and supports export and recovery (#543). Repeatability (#65) remains open. AD21 waits for phase 8 and explicit hardware authorization.
+- [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications) is planned after AD20. AD26 and its first three follow-ups cover the runner, compatibility measurements, offline workflows and module packages. Browser evaluation is optional.
 
 ## Change from the first plan
 
