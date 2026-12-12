@@ -180,7 +180,7 @@ P7-close ([issue #30](https://github.com/AMisljenovic/templeos-rs/issues/30)): P
 |---|---|---|
 | 6 Multicore | Start cores listed in the MADT, Seth tasks, multicore jobs, tick forwarding | `Demo/MultiCore/*` run |
 | 7 Drivers (done) | AHCI, NVMe, GPT, xHCI with HID keyboard and mouse, HD Audio tone, ACPI reset and power-off, installer that writes to the EFI partition | Installs to and boots from an NVMe image with USB input in QEMU |
-| 8 Hardware | Three physical machines; never the development machine's own disk | Boots, input and disk work, test suite passes |
+| 8 Hardware | Three physical machines; never the development machine's own disk. Its preparation in QEMU is the live medium and installer, AD28 to AD32 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) (D28) | Boots, input and disk work, test suite passes |
 
 ## Phases 9 to 14: agent-first modern environment
 
