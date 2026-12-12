@@ -83,9 +83,9 @@ pub enum Act {
     Launcher,
     /// Gives the keyboard focus to the panel's `Apps` button.
     Panel,
-    /// The bottom window comes on top with the focus, so repeated presses visit every window.
+    /// Preview the next window in focus order.
     NextWindow,
-    /// The top window goes to the bottom and the new top takes the focus.
+    /// Preview the preceding window in focus order.
     PrevWindow,
     /// Moves the focused window by this many logical pixels.
     Move(i64, i64),
@@ -574,9 +574,25 @@ pub struct Keys {
 impl Keys {
     /// A key press, or `None` for a release, a modifier or a key without a code.
     pub fn scan(&mut self, b: u8) -> Option<(u32, u32)> {
+        self.scan_with(b, 0, None)
+    }
+
+    fn mods(&self) -> u32 {
+        self.held[0] | self.held[1]
+    }
+
+    fn scan_with(
+        &mut self,
+        b: u8,
+        other: u32,
+        owners: Option<&mut [[u8; 4]; 2]>,
+    ) -> Option<(u32, u32)> {
         if b == 0xFF {
             // The keyboard's overrun code: a release may be lost, so no modifier stays held.
             *self = Keys::default();
+            if let Some(counts) = owners {
+                *counts = Default::default();
+            }
             return None;
         }
         if b == 0xE0 {
@@ -595,11 +611,25 @@ impl Keys {
         };
         if m != 0 {
             let right = matches!((e0, code), (_, 0x36 | 0x5C) | (true, 0x1D | 0x38));
-            let h = &mut self.held[usize::from(right)];
+            let side = usize::from(right);
+            if let Some(counts) = owners {
+                // Each USB pipe emits one make and one break per modifier hold, even
+                // across repeated reports. PS/2 makes can repeat, so never count them.
+                let n = &mut counts[side][m.trailing_zeros() as usize];
+                *n = if up {
+                    n.saturating_sub(1)
+                } else {
+                    n.saturating_add(1)
+                };
+                if up && *n != 0 {
+                    return None;
+                }
+            }
+            let h = &mut self.held[side];
             *h = if up { *h & !m } else { *h | m };
             return None;
         }
-        let mods = self.held[0] | self.held[1];
+        let mods = self.mods() | other;
         if up {
             return None;
         }
@@ -648,8 +678,10 @@ pub struct Desk {
     h: i64,
     scale: usize,
     wins: [Option<Window>; MAX_WINDOWS],
-    /// Slots from the bottom of the stack to the top.
+    /// Only focus raises a window, so reading backwards gives MRU order, hidden ones included.
     z: Vec<usize>,
+    /// Highlighted slot. Browsing leaves focus and stacking alone until the last Alt goes up.
+    switching: Option<usize>,
     focus: Option<usize>,
     ptr: (i64, i64),
     buttons: u32,
@@ -659,7 +691,9 @@ pub struct Desk {
     next_id: u32,
     /// The logical area to compose again, as x0, y0, x1, y1.
     damage: Option<(i64, i64, i64, i64)>,
-    keys: Keys,
+    ps2: Keys,
+    usb: Keys,
+    usb_owners: [[u8; 4]; 2],
     /// See `engaged`.
     engaged: bool,
     chrome: Option<Chrome>,
@@ -680,6 +714,8 @@ pub struct Desk {
     click: Option<(usize, u64, (i64, i64))>,
     /// A shell press or cancelled grab reaches no other target before the last release.
     swallow: bool,
+    /// Buttons that dismissed the preview stay invisible to a grab until released.
+    dismissed: u32,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
     /// Owners to end, each of a window marked not responding that was asked again to close
@@ -699,6 +735,7 @@ impl Desk {
             scale,
             wins: Default::default(),
             z: Vec::with_capacity(MAX_WINDOWS),
+            switching: None,
             focus: None,
             ptr: (w / 2, h / 2),
             buttons: 0,
@@ -706,7 +743,9 @@ impl Desk {
             pixels: 0,
             next_id: 1,
             damage: Some((0, 0, w, h)),
-            keys: Keys::default(),
+            ps2: Keys::default(),
+            usb: Keys::default(),
+            usb_owners: Default::default(),
             engaged: false,
             chrome: None,
             back: None,
@@ -720,6 +759,7 @@ impl Desk {
             now: 0,
             click: None,
             swallow: false,
+            dismissed: 0,
             drawn_cursor: Cursor::Arrow,
             ends: Vec::new(),
         }
@@ -802,6 +842,11 @@ impl Desk {
 
     pub fn focus(&self) -> Option<usize> {
         self.focus
+    }
+
+    /// The window id highlighted in the Alt+Tab preview, independent of keyboard focus.
+    pub fn preview(&self) -> Option<u32> {
+        self.window(self.switching?).map(|w| w.id)
     }
 
     pub fn chrome(&self) -> Option<Chrome> {
@@ -893,9 +938,19 @@ impl Desk {
         }
     }
 
-    /// The open launcher, agent area or key list on the screen, as x, y, width and height.
+    fn switch_rows(&self) -> usize {
+        let room = self.h - PANEL - 4 - HEADER - 6;
+        self.z.len().min((room / (LINE + 4)).max(1) as usize)
+    }
+
+    /// The visible shell popup on the screen, as x, y, width and height.
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
         let bottom = self.h - PANEL - 4;
+        if self.switching.is_some() {
+            let w = self.w.min(360);
+            let h = HEADER + 6 + (LINE + 4) * self.switch_rows() as i64;
+            return Some(((self.w - w) / 2, ((bottom - h) / 2).max(0), w, h));
+        }
         match self.chrome? {
             Chrome::More => {
                 let h = HEADER + self.more.r.parts().3;
@@ -1123,7 +1178,42 @@ impl Desk {
             c.text(x, (PANEL - LINE) / 2, &self.notice, cols, ui::DIM);
         });
         let Some(p) = self.popup() else { return };
-        if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
+        if let Some(selected) = self.switching {
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.text(12, 3, b"Windows", 12, ui::DIM);
+                let rows = self.switch_rows();
+                let at = self
+                    .z
+                    .iter()
+                    .rev()
+                    .position(|&s| s == selected)
+                    .unwrap_or(0);
+                let first = (at + 1).saturating_sub(rows);
+                for (i, &slot) in self.z.iter().rev().skip(first).take(rows).enumerate() {
+                    let Some(win) = self.window(slot) else {
+                        continue;
+                    };
+                    let y = HEADER + (LINE + 4) * i as i64;
+                    if slot == selected {
+                        c.fill(Rect::new(6, y, p.2 - 12, LINE + 4), ui::SEL);
+                    }
+                    let mut buf = [0; 32];
+                    let cols = ((p.2 - 24) / look::CELL).max(0) as usize;
+                    let label = win.shown(&mut buf);
+                    if win.minimised {
+                        c.text(p.2 - 100, y + 2, b"Minimised", 10, ui::DIM);
+                    }
+                    c.text(
+                        12,
+                        y + 2,
+                        label,
+                        cols.saturating_sub(if win.minimised { 12 } else { 0 }),
+                        ui::FG,
+                    );
+                }
+            });
+        } else if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 if self.chrome == Some(Chrome::More) {
@@ -1234,7 +1324,6 @@ impl Desk {
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
-        self.z.push(slot);
         self.set_focus(Some(slot));
         self.damage_shell();
         Ok(slot)
@@ -1289,6 +1378,12 @@ impl Desk {
 
     /// Removes the window in `slot`; the focus passes to the top window left.
     pub fn close(&mut self, slot: usize) {
+        if self.switching.is_some() {
+            self.damage_shell();
+            if self.switching == Some(slot) {
+                self.switching = None;
+            }
+        }
         self.damage_window(slot);
         let Some(win) = self.wins.get_mut(slot).and_then(Option::take) else {
             return;
@@ -1390,6 +1485,7 @@ impl Desk {
     /// Raises `slot`, restoring it when minimised, and gives it the focus, which a shell element
     /// then loses; each side of a change gets a focus event.
     fn set_focus(&mut self, slot: Option<usize>) {
+        self.dismiss_switcher();
         if let Some(s) = slot {
             if let Some(win) = self.wins[s].as_mut().filter(|w| w.minimised) {
                 win.minimised = false;
@@ -1607,15 +1703,58 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        if let Some((code, mods)) = self.keys.scan(b) {
+        let press = self.ps2.scan_with(b, self.usb.mods(), None);
+        self.scanned(b, press);
+    }
+
+    /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
+    pub fn usb_scan(&mut self, b: u8) {
+        let press = self
+            .usb
+            .scan_with(b, self.ps2.mods(), Some(&mut self.usb_owners));
+        self.scanned(b, press);
+    }
+
+    /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
+    pub fn usb_detach(&mut self, keyboard: &mut crate::hid::Typist) {
+        self.dismiss_switcher();
+        keyboard.release_all(&mut |b| self.usb_scan(b));
+    }
+
+    fn scanned(&mut self, b: u8, press: Option<(u32, u32)>) {
+        if let Some((code, mods)) = press {
             self.key(code, mods);
+        } else if b == 0xFF {
+            self.dismiss_switcher();
+        } else if b == 0xB8
+            && (self.ps2.mods() | self.usb.mods()) & ALT == 0
+            && let Some(slot) = self.switching
+        {
+            self.set_focus(Some(slot));
         }
     }
 
-    /// A key press. A key of `GLOBAL_KEYS` does its action; every other key goes to the shell
-    /// element or the window with the focus.
+    fn dismiss_switcher(&mut self) {
+        if self.switching.is_some() {
+            self.damage_shell();
+            self.switching = None;
+            self.damage_shell();
+        }
+    }
+
+    /// The switcher consumes all presses while open. Otherwise route global keys first.
     pub fn key(&mut self, code: u32, mods: u32) {
-        if let Some(&(_, _, act)) = GLOBAL_KEYS.iter().find(|g| (g.0, g.1) == (mods, code)) {
+        let action = GLOBAL_KEYS
+            .iter()
+            .find(|g| (g.0, g.1) == (mods, code))
+            .map(|g| g.2);
+        if self.switching.is_some() && !matches!(action, Some(Act::NextWindow | Act::PrevWindow)) {
+            if code == 0x1B {
+                self.dismiss_switcher();
+            }
+            return;
+        }
+        if let Some(act) = action {
             return self.act(act);
         }
         if let Some(c) = self.chrome {
@@ -1634,18 +1773,21 @@ impl Desk {
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
-            // Minimised windows are skipped until GUI10's switcher lists them.
-            Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
-            Act::PrevWindow => {
-                // The topmost shown window goes just below the lowest shown one, so it stays
-                // above the minimised windows under that one (#432).
-                if let Some(top) = self.top() {
-                    self.z.retain(|&s| s != top);
-                    let at = self.z.iter().position(|&s| self.shown(s));
-                    self.z.insert(at.unwrap_or(self.z.len()), top);
-                    self.damage_window(top);
+            Act::NextWindow | Act::PrevWindow => {
+                let n = self.z.len();
+                if n == 0 {
+                    return;
                 }
-                self.set_focus(self.top());
+                let current = self.switching.or(self.focus).or(self.back);
+                let at = self.z.iter().rev().position(|&s| Some(s) == current);
+                let next = if act == Act::NextWindow {
+                    at.map_or(0, |i| (i + 1) % n)
+                } else {
+                    (at.unwrap_or(0) + n - 1) % n
+                };
+                self.damage_shell();
+                self.switching = Some(self.z[n - 1 - next]);
+                self.damage_shell();
             }
             Act::Close => {
                 if let Some(f) = self.focus {
@@ -1723,6 +1865,15 @@ impl Desk {
         self.send(slot, Event::Pointer { x, y, buttons });
     }
 
+    /// Only the report that dismisses the preview loses its accompanying wheel steps.
+    pub fn mouse_report(&mut self, dx: i64, dy: i64, buttons: u32, dz: i32) {
+        let preview = self.switching.is_some();
+        self.pointer(dx, dy, buttons);
+        if !preview {
+            self.wheel(dz);
+        }
+    }
+
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
     /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
@@ -1737,6 +1888,17 @@ impl Desk {
         if self.ptr != old {
             self.damage_pointer(old);
             self.damage_pointer(self.ptr);
+        }
+        let masked = self.dismissed;
+        self.dismissed &= buttons;
+        let pressed = buttons & !self.buttons & !self.dismissed;
+        if pressed != 0 && self.switching.is_some() {
+            self.dismiss_switcher();
+            self.dismissed |= pressed;
+        }
+        let buttons = buttons & !self.dismissed;
+        if (masked != 0 || self.dismissed != 0) && buttons == self.buttons && old == self.ptr {
+            return;
         }
         let pressed = buttons & !self.buttons;
         self.buttons = buttons;
@@ -1847,7 +2009,7 @@ impl Desk {
     /// launcher under the pointer scrolls its list, or the window under it gets a wheel event.
     /// Focus and stacking stay (GUI9).
     pub fn wheel(&mut self, dz: i32) {
-        if dz == 0 {
+        if dz == 0 || self.switching.is_some() {
             return;
         }
         let (px, py) = self.ptr;
@@ -1919,6 +2081,37 @@ impl Desk {
             s.fill(0, row as i64, sw, 1, look::mix(DESK_TOP, DESK_BOTTOM, t));
         }
         let mut look = core::mem::take(&mut self.look);
+        self.draw_windows(s, &mut look, a);
+        self.draw_shell(s, &mut look);
+        self.look = look;
+        // The pointer: white, black edged, its hot spot on the pointer.
+        let (px, py) = self.ptr;
+        let (art, hot, transpose, mirror) = cursor.art();
+        for (row, line) in art.iter().enumerate() {
+            for (col, &b) in line.iter().enumerate() {
+                let c = match b {
+                    b'X' => 0,
+                    b'o' => 0xFF_FFFF,
+                    _ => continue,
+                };
+                let (mut dx, mut dy) = (col as i64 - hot.0, row as i64 - hot.1);
+                if transpose {
+                    (dx, dy) = (dy, dx);
+                }
+                if mirror {
+                    dx = -dx;
+                }
+                s.fill((px + dx) * k, (py + dy) * k, k, k, c);
+            }
+        }
+        s.set_clip(None);
+        Some(a)
+    }
+
+    // Return the frame painting locals before drawing the shell on a 16 KiB syscall stack.
+    fn draw_windows(&self, s: &mut Surface, look: &mut Look, a: Area) {
+        let k = self.scale as i64;
+        let hot = self.drawn_hot;
         for (slot, win) in self.stack() {
             let (x, y, w, h) = win.outer();
             let shadowed = (x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2);
@@ -2017,30 +2210,6 @@ impl Desk {
                 self.scale,
             );
         }
-        self.draw_shell(s, &mut look);
-        self.look = look;
-        // The pointer: white, black edged, its hot spot on the pointer.
-        let (px, py) = self.ptr;
-        let (art, hot, transpose, mirror) = cursor.art();
-        for (row, line) in art.iter().enumerate() {
-            for (col, &b) in line.iter().enumerate() {
-                let c = match b {
-                    b'X' => 0,
-                    b'o' => 0xFF_FFFF,
-                    _ => continue,
-                };
-                let (mut dx, mut dy) = (col as i64 - hot.0, row as i64 - hot.1);
-                if transpose {
-                    (dx, dy) = (dy, dx);
-                }
-                if mirror {
-                    dx = -dx;
-                }
-                s.fill((px + dx) * k, (py + dy) * k, k, k, c);
-            }
-        }
-        s.set_clip(None);
-        Some(a)
     }
 }
 
@@ -2196,6 +2365,12 @@ mod tests {
     use super::*;
     use alloc::vec;
 
+    fn switch(d: &mut Desk, mods: u32) {
+        d.scan(0x38);
+        d.key(9, mods);
+        d.scan(0xB8);
+    }
+
     fn desk() -> Desk {
         Desk::new(640, 480, 1)
     }
@@ -2299,13 +2474,13 @@ mod tests {
         assert_eq!(events(&mut d, b), [Event::Focus(true)]);
         d.key(u32::from(b'x'), 0);
         assert_eq!(events(&mut d, b), [Event::Key { code: 120, mods: 0 }]);
-        // Alt+Tab gives the focus to the bottom window, which comes on top.
-        d.key(9, ALT);
+        // Alt+Tab returns to the previously focused window.
+        switch(&mut d, ALT);
         assert_eq!(d.focus(), Some(a));
         assert_eq!(d.stack().map(|w| w.0).collect::<Vec<_>>(), [b, a]);
         assert_eq!(events(&mut d, a), [Event::Focus(true)]);
         assert_eq!(events(&mut d, b), [Event::Focus(false)]);
-        d.key(9, ALT);
+        switch(&mut d, ALT);
         assert_eq!(d.focus(), Some(b));
         // Alt+arrows move the focused window, Alt+Shift+arrows resize it.
         let (x, y) = (d.window(b).unwrap().x, d.window(b).unwrap().y);
@@ -2566,7 +2741,7 @@ mod tests {
         let mut d = desk();
         let a = d.create(1, MAX_SIDE, MAX_SIDE - 8).unwrap();
         let b = d.create(2, 128, 128).unwrap(); // the pixel budget is now full
-        d.key(9, ALT);
+        switch(&mut d, ALT);
         events(&mut d, a);
         d.key(K_DOWN, ALT | SHIFT); // 16,384 more: refused
         assert_eq!((d.window(a).unwrap().h, d.event(a)), (MAX_SIDE - 8, None));
@@ -2730,11 +2905,14 @@ mod tests {
     #[test]
     fn focus_after_close_and_alt_tab_edges() {
         let mut d = desk();
-        d.key(9, ALT); // no window: nothing happens
-        assert_eq!(d.focus(), None);
+        d.key(9, ALT);
+        assert_eq!((d.popup(), d.focus()), (None, None));
         let a = d.create(1, 10, 10).unwrap();
         events(&mut d, a);
-        d.key(9, ALT); // one window: it keeps the focus, with no event
+        d.scan(0x38);
+        d.scan(0x0F);
+        assert_eq!(d.switching, Some(a));
+        d.scan(0xB8);
         assert_eq!((d.focus(), d.event(a)), (Some(a), None));
         let b = d.create(2, 10, 10).unwrap();
         let c = d.create(3, 10, 10).unwrap();
@@ -2775,7 +2953,7 @@ mod tests {
             d.pointer(92, -5, 1);
             d.pointer(0, 0, 0);
             step(&mut d, &mut s);
-            d.key(9, ALT);
+            switch(&mut d, ALT);
             d.key(K_DOWN, ALT | SHIFT);
             d.pointer(-1000, -1000, 0);
             step(&mut d, &mut s);
@@ -2844,7 +3022,7 @@ mod tests {
         assert!(d.engaged());
         let c = d.create(3, 40, 20).unwrap();
         assert!(!d.engaged() && d.focus() == Some(c));
-        d.key(u32::from(b'\t'), ALT); // focus to a: no input yet
+        switch(&mut d, ALT | SHIFT); // focus to a: no input yet
         assert!(!d.engaged() && d.focus() == Some(a));
         let wb = d.window(b).map(|w| (w.x, w.y)).unwrap();
         d.pointer(-2000, -2000, 0);
@@ -2933,14 +3111,14 @@ mod tests {
         assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
         d.key(0x1B, 0);
         assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
-        // Alt+Tab with the panel focused leaves it for the bottom window.
+        // From the panel, advance from its return window.
         d.key(u32::from(b'p'), ALT);
-        d.key(u32::from(b'\t'), ALT);
+        switch(&mut d, ALT);
         assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
         // Alt+Shift+Tab goes the other way.
-        d.key(u32::from(b'\t'), ALT | SHIFT);
+        switch(&mut d, ALT | SHIFT);
         assert_eq!(d.focus(), Some(a));
-        d.key(u32::from(b'\t'), ALT | SHIFT);
+        switch(&mut d, ALT | SHIFT);
         assert_eq!(d.focus(), Some(b));
         // The window to go back to closed meanwhile: the top window takes the focus.
         d.key(u32::from(b'p'), ALT);
@@ -2966,7 +3144,7 @@ mod tests {
         d.key(u32::from(b'p'), ALT);
         d.key(0x1B, 0);
         assert_eq!((d.chrome(), d.focus()), (None, None));
-        d.key(u32::from(b'\t'), ALT | SHIFT);
+        switch(&mut d, ALT | SHIFT);
         assert_eq!(d.focus(), None);
     }
 
@@ -3398,7 +3576,7 @@ mod tests {
         d.resize(a, 100, 20);
         events(&mut d, a);
         let (x, y, _, _) = d.window(a).unwrap().close_box().unwrap();
-        d.key(9, ALT); // b takes the focus again
+        switch(&mut d, ALT); // b takes the focus again
         events(&mut d, b);
         events(&mut d, a);
         d.pointer(-1000, -1000, 0);
@@ -3710,22 +3888,359 @@ mod tests {
         }
     }
 
-    /// Alt+Shift+Tab sends the top window below the other shown ones, never below a
-    /// minimised window (#510).
     #[test]
-    fn prev_window_skips_minimised() {
+    fn switcher_tracks_focus_and_commits_on_last_alt_release() {
         let mut d = desk();
-        let m = d.create(1, 40, 20).unwrap();
-        let a = d.create(2, 40, 20).unwrap();
-        let b = d.create(3, 40, 20).unwrap();
-        d.key(9, ALT); // m takes the focus and comes on top
-        d.key(K_DOWN, SUPER); // m hides; b takes the focus
-        d.key(9, ALT); // a comes on top
-        d.key(9, ALT); // b comes on top again
-        assert_eq!((d.focus(), &d.z[..]), (Some(b), &[m, a, b][..]));
-        assert!(d.window(m).unwrap().minimised());
-        d.key(9, ALT | SHIFT);
-        assert_eq!((d.focus(), &d.z[..]), (Some(a), &[m, b, a][..]));
+        let a = d.create(1, 40, 20).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        let c = d.create(3, 40, 20).unwrap();
+        d.set_focus(Some(a));
+        d.key(K_DOWN, SUPER);
+        assert_eq!(d.focus(), Some(c));
+        for slot in [a, b, c] {
+            events(&mut d, slot);
+        }
+        for scan in [0x38, 0xE0, 0x38, 0x0F, 0x8F] {
+            d.scan(scan);
+        }
+        assert_eq!(d.switching, Some(a));
+        d.scan(0x0F);
+        assert_eq!(d.switching, Some(b));
+        d.scan(0x0F);
+        assert_eq!(d.switching, Some(c));
+        for scan in [0x2A, 0x0F, 0xAA, 0x0F, 0x0F, 0xB8, 0x1E, 0x3E] {
+            d.scan(scan);
+        }
+        assert_eq!((d.switching, d.focus()), (Some(a), Some(c)));
+        assert!(d.window(a).unwrap().minimised());
+        for slot in [a, b, c] {
+            assert!(events(&mut d, slot).is_empty());
+        }
+        d.scan(0xE0);
+        d.scan(0xB8);
+        assert_eq!((d.switching, d.focus()), (None, Some(a)));
+        assert!(!d.window(a).unwrap().minimised());
+        assert_eq!(events(&mut d, c), [Event::Focus(false)]);
+        assert_eq!(events(&mut d, a), [Event::Focus(true)]);
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(c));
+    }
+
+    #[test]
+    fn switcher_redraws_over_the_launcher() {
+        for k in [1, 2] {
+            let (w, h) = (640 * k, 480 * k);
+            let mut d = Desk::new(w, h, k);
+            let a = d.create(1, 80, 40).unwrap();
+            let b = d.create(2, 80, 40).unwrap();
+            d.key(0x20, ALT);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.compose(&mut s).unwrap();
+            let before = s.hash();
+            d.key(9, ALT);
+            d.compose(&mut s).unwrap();
+            let (x, y, _, _) = d.popup().unwrap();
+            let selected = |s: &Surface, row| {
+                s.get(
+                    (x as usize + 8) * k,
+                    (y as usize + HEADER as usize + 8 + row * (LINE as usize + 4)) * k,
+                )
+            };
+            assert_eq!(selected(&s, 1), ui::SEL);
+            d.key(9, ALT);
+            d.compose(&mut s).unwrap();
+            assert_eq!(selected(&s, 0), ui::SEL);
+            assert_ne!(selected(&s, 1), ui::SEL);
+            d.key(0x1B, ALT);
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), before);
+            assert_eq!((d.focus(), d.chrome()), (None, Some(Chrome::Launcher)));
+            assert_eq!(d.z, [a, b]);
+        }
+    }
+
+    type Scan = fn(&mut Desk, u8);
+    const SOURCES: [(Scan, Scan); 2] = [(Desk::scan, Desk::usb_scan), (Desk::usb_scan, Desk::scan)];
+
+    use crate::hid::Typist;
+
+    fn report(d: &mut Desk, k: &mut Typist, mods: u8, key: u8) {
+        k.report(&[mods, 0, key, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
+            .unwrap();
+    }
+
+    #[test]
+    fn usb_alt_handoff_keeps_preview_until_all_up() {
+        for (from, to) in [(4, 64), (64, 4)] {
+            let (mut d, a, b) = shell_desk();
+            d.minimise(b);
+            let mut k = Typist::new(0x2B);
+            report(&mut d, &mut k, from, 43);
+            assert_eq!(d.switching, Some(b));
+            assert!(k.report(&[to, 0, 43], 0, &mut |_| panic!()).is_err());
+            report(&mut d, &mut k, to, 43); // Tab stays down across the handoff
+            assert_eq!((d.switching, d.focus()), (Some(b), Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            report(&mut d, &mut k, 0, 0);
+            assert_eq!((d.switching, d.focus()), (None, Some(b)));
+            assert!(!d.window(b).unwrap().minimised());
+        }
+    }
+
+    #[test]
+    fn idle_usb_detach_cancels_preview_but_preserves_held_alt() {
+        let (mut d, a, b) = shell_desk();
+        d.minimise(b);
+        let mut first = Typist::new(0x2B);
+        let mut idle = Typist::new(0x2B);
+        report(&mut d, &mut first, 4, 43);
+        assert_eq!(d.switching, Some(b));
+        d.usb_detach(&mut idle);
+        assert_eq!((d.switching, d.focus()), (None, Some(a)));
+        assert!(d.window(b).unwrap().minimised());
+        report(&mut d, &mut first, 4, 0);
+        report(&mut d, &mut first, 4, 43); // no new Alt make
+        assert_eq!(d.switching, Some(b));
+        report(&mut d, &mut first, 0, 0);
+        assert_eq!(d.focus(), Some(b));
+    }
+
+    #[test]
+    fn usb_detach_releases_only_the_departing_keyboards_holds() {
+        let (mut d, a, b) = shell_desk();
+        let mut first = Typist::new(0x2B);
+        let mut second = Typist::new(0x2B);
+        report(&mut d, &mut first, 2, 0); // left Shift
+        d.usb_detach(&mut second); // idle
+        report(&mut d, &mut first, 2, 4);
+        report(&mut d, &mut first, 0, 0);
+        report(&mut d, &mut first, 0, 4);
+        assert_eq!(
+            events(&mut d, b),
+            [
+                Event::Key {
+                    code: 65,
+                    mods: SHIFT
+                },
+                Event::Key { code: 97, mods: 0 },
+            ]
+        );
+        d.minimise(b);
+        for alt in [4, 64] {
+            // both keyboards use the same left or right Alt
+            report(&mut d, &mut first, alt, 0);
+            d.usb_detach(&mut second);
+            report(&mut d, &mut second, alt, 43); // Tab
+            report(&mut d, &mut second, alt, 43); // duplicate report
+            assert_eq!(d.switching, Some(b));
+            d.usb_detach(&mut second);
+            assert_eq!((d.switching, d.focus()), (None, Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            report(&mut d, &mut second, 0, 43); // first Alt survived the detach
+            assert_eq!(d.switching, Some(b));
+            report(&mut d, &mut second, alt, 0);
+            report(&mut d, &mut first, 0, 0);
+            assert_eq!((d.switching, d.focus()), (Some(b), Some(a)));
+            report(&mut d, &mut second, 0, 0); // ordinary last release restores
+            assert_eq!(d.focus(), Some(b));
+            assert!(!d.window(b).unwrap().minimised());
+            d.minimise(b);
+        }
+    }
+
+    #[test]
+    fn mixed_keyboards_commit_only_on_last_alt() {
+        for (first, last) in SOURCES {
+            let (mut d, a, b) = shell_desk();
+            d.minimise(b);
+            first(&mut d, 0x38);
+            last(&mut d, 0x38);
+            first(&mut d, 0x0F);
+            first(&mut d, 0xB8);
+            assert_eq!((d.switching, d.focus()), (Some(b), Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            last(&mut d, 0xB8);
+            assert_eq!((d.switching, d.focus()), (None, Some(b)));
+            assert!(!d.window(b).unwrap().minimised());
+        }
+    }
+
+    #[test]
+    fn mixed_keyboard_loss_cancels_without_clearing_the_other_source() {
+        for (lost, kept) in SOURCES {
+            let (mut d, a, b) = shell_desk();
+            d.minimise(b);
+            events(&mut d, a);
+            kept(&mut d, 0x38);
+            lost(&mut d, 0x38);
+            lost(&mut d, 0x0F);
+            assert_eq!(d.switching, Some(b));
+            kept(&mut d, 0x2A);
+            lost(&mut d, 0x1D);
+            kept(&mut d, 0xE0);
+            lost(&mut d, 0xFF);
+            assert_eq!((d.switching, d.focus()), (None, Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            lost(&mut d, 0x1E);
+            kept(&mut d, 0x5B); // left Super completes the other source's prefix
+            lost(&mut d, 0x1E);
+            kept(&mut d, 0xE0);
+            kept(&mut d, 0xDB);
+            kept(&mut d, 0xB8);
+            kept(&mut d, 0xAA);
+            lost(&mut d, 0x1E);
+            assert_eq!(
+                events(&mut d, a),
+                [
+                    Event::Key {
+                        code: u32::from(b'A'),
+                        mods: ALT | SHIFT
+                    },
+                    Event::Key {
+                        code: u32::from(b'A'),
+                        mods: ALT | SHIFT | SUPER
+                    },
+                    Event::Key {
+                        code: u32::from(b'a'),
+                        mods: 0
+                    },
+                ]
+            );
+            assert!(d.window(b).unwrap().minimised());
+        }
+    }
+
+    #[test]
+    fn dismissal_report_preserves_content_grab_and_later_wheel() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        put(&mut d, a, 300, 208);
+        d.mouse_report(0, 0, 1, 0);
+        events(&mut d, a);
+        d.key(9, ALT);
+        d.mouse_report(0, 0, 3, 1);
+        assert_eq!(d.switching, None);
+        assert!(events(&mut d, a).is_empty());
+        d.mouse_report(1, 0, 3, 2);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [
+                Event::Pointer { buttons: 1, .. },
+                Event::Wheel { dz: 2, .. }
+            ]
+        ));
+        d.mouse_report(0, 0, 2, 0);
+        d.mouse_report(0, 0, 0, 0);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [Event::Pointer { buttons: 0, .. }]
+        ));
+        assert!(d.grab.is_none());
+
+        // A held panel press suppresses clicks, not wheel reports over a window.
+        d.mouse_report(-1000, 1000, 1, 0);
+        events(&mut d, a);
+        d.mouse_report(320, 240 - d.h + 1, 1, -1);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [Event::Wheel { dz: -1, .. }]
+        ));
+    }
+
+    #[test]
+    fn keyboard_loss_after_queued_alt_tab() {
+        use crate::kbd::{INPUT_RING, InputRing, Src};
+        for mouse in [true, false] {
+            let mut d = desk();
+            let a = d.create(1, 40, 20).unwrap();
+            let b = d.create(2, 40, 20).unwrap();
+            events(&mut d, b);
+            let mut ring = InputRing::new();
+            for _ in 0..INPUT_RING - 3 {
+                ring.push(false, 0x9E); // harmless key releases
+            }
+            for byte in [0x38, 0x0F, 0xE0] {
+                ring.push(false, byte);
+            }
+            ring.push(mouse, 0xB8); // mouse loss or a lost Alt release
+            for _ in 0..INPUT_RING {
+                let (src, byte) = ring.pop().unwrap();
+                assert_eq!(src, Src::Kbd);
+                d.scan(byte);
+            }
+            assert_eq!(d.switching, Some(a));
+            if mouse {
+                assert_eq!(ring.pop(), None);
+                d.scan(0xB8); // extended release leaves left Alt held
+                assert_eq!(d.switching, Some(a));
+                d.scan(0xB8);
+                assert_eq!(d.focus(), Some(a));
+            } else {
+                ring.push(false, 0x1E);
+                while let Some((Src::Kbd, byte)) = ring.pop() {
+                    d.scan(byte);
+                }
+                assert_eq!((d.switching, d.focus()), (None, Some(b)));
+                assert_eq!(events(&mut d, b), [Event::Key { code: 97, mods: 0 }]);
+            }
+        }
+    }
+
+    #[test]
+    fn switcher_keeps_selection_on_short_screen() {
+        let mut d = Desk::new(320, 200, 1);
+        for owner in 1..=MAX_WINDOWS {
+            d.create(owner as u32, 40, 20).unwrap();
+        }
+        let mut px = vec![0; 320 * 200];
+        let mut s = Surface::new(320, 200, 320, true, &mut px).unwrap();
+        for _ in 0..MAX_WINDOWS {
+            d.key(9, ALT);
+            d.compose(&mut s).unwrap();
+            let (x, y, _, h) = d.popup().unwrap();
+            assert!(y + h <= d.h - PANEL);
+            assert!(
+                (y + HEADER..y + h).any(|row| s.get((x + 8) as usize, row as usize) == ui::SEL)
+            );
+        }
+    }
+
+    #[test]
+    fn switcher_cancel_close_and_slot_reuse() {
+        let mut d = desk();
+        let a = d.create(1, 40, 20).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        let c = d.create(3, 40, 20).unwrap();
+        for cancel in [0x01, 0xFF] {
+            for scan in [0x38, 0x0F, cancel, 0xB8] {
+                d.scan(scan);
+            }
+            assert_eq!((d.switching, d.focus()), (None, Some(c)));
+        }
+        put(&mut d, c, 300, 208); // the pointer is in c's content, under the preview
+        events(&mut d, c);
+        d.scan(0x38);
+        d.scan(0x0F);
+        d.mouse_report(0, 0, 1, 1);
+        d.pointer(0, 0, 0);
+        d.scan(0xB8);
+        assert_eq!((d.switching, d.focus()), (None, Some(c)));
+        assert!(events(&mut d, c).is_empty());
+        d.scan(0x38);
+        d.scan(0x0F);
+        d.close(a);
+        assert_eq!(d.switching, Some(b));
+        d.close(b);
+        assert_eq!(d.switching, None);
+        let new = d.create(4, 40, 20).unwrap();
+        d.set_focus(Some(c));
+        d.scan(0xB8);
+        assert_eq!(d.focus(), Some(c));
+        d.minimise(c);
+        d.minimise(new);
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(new));
     }
 
     /// Super+Down and the minimise button hide a window, which then takes no input and passes
@@ -3744,7 +4259,7 @@ mod tests {
         put(&mut d, b, 300, 200);
         d.draw(a, (7, 5, 1, 1), &[0x12_3456]).unwrap();
         let shown = (30, 40, 200, 100, false, 0x12_3456);
-        d.key(9, ALT); // a takes the focus
+        switch(&mut d, ALT); // a takes the focus
         events(&mut d, a);
         events(&mut d, b);
         // Super+Down: a hides and b takes the focus.
@@ -3774,11 +4289,11 @@ mod tests {
             (geo(&d, a), d.focus()),
             ((30, 40, 200, 100, true, 0x12_3456), Some(b))
         );
-        // Alt+Tab skips a; the task list keeps it. Alt+Shift+Tab keeps b above a (#432).
+        // The task list keeps a. Cancelling the preview leaves it hidden.
         d.key(9, ALT);
-        assert_eq!(d.focus(), Some(b));
+        assert_eq!(d.switching, Some(a));
+        d.key(0x1B, ALT);
         assert_eq!(d.tasks(), [(a, 1), (b, 2)]);
-        d.key(9, ALT | SHIFT);
         assert_eq!((d.focus(), &d.z[..]), (Some(b), &[a, b][..]));
         // A click on a's task button restores it on top with the focus.
         d.pointer(-1000, -1000, 0);
@@ -3813,7 +4328,7 @@ mod tests {
         assert!(d.window(a).unwrap().maximised() && !geo(&d, a).4);
         d.key(K_UP, SUPER);
         assert_eq!(geo(&d, a), shown);
-        // Both hidden: no focus, and keys, Alt+Tab, the launcher and Super+Down change nothing.
+        // Both hidden: cancelling the preview leaves both hidden.
         d.key(K_DOWN, SUPER);
         d.key(K_DOWN, SUPER);
         events(&mut d, a);
@@ -3821,7 +4336,7 @@ mod tests {
         assert_eq!(d.focus(), None);
         d.key(u32::from(b'k'), 0);
         d.key(9, ALT);
-        d.key(9, ALT | SHIFT);
+        d.key(0x1B, ALT);
         d.key(u32::from(b' '), SUPER);
         d.key(K_DOWN, SUPER);
         d.key(0x1B, 0);
@@ -3923,7 +4438,7 @@ mod tests {
                 c
             };
             assert!(task(&s).contains(&ui::FG));
-            d.key(9, ALT);
+            switch(&mut d, ALT);
             d.key(K_DOWN, SUPER);
             d.compose(&mut s).unwrap();
             let seen = task(&s);
@@ -4110,7 +4625,7 @@ mod tests {
         let b = d.create(2, 40, 20).unwrap();
         put(&mut d, b, 300, 300);
         events(&mut d, b);
-        d.key(9, ALT); // a has the focus again
+        switch(&mut d, ALT); // a has the focus again
         events(&mut d, a);
         events(&mut d, b);
         let (cx, cy) = (100 + BORDER, 100 + TITLE); // a's content

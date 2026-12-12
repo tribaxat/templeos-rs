@@ -34,7 +34,7 @@ const MALFORMED: [i64; 57] = [
 ];
 /// What the host's input leaves with a and b (docs/AD11-Windows.md, "Scenario").
 const REPORT_A: &[u8] = b"a keys yq focus +-+-+ press none wheel none size 168x100";
-const REPORT_B: &[u8] = b"b keys zq focus +-+-+ press 57,93 wheel 2 at 57,93 size 200x120";
+const REPORT_B: &[u8] = b"b keys zq focus +-+-+-+ press 57,93 wheel 2 at 57,93 size 200x120";
 /// The keys the host types during the supervisor's `busy` call: more bytes than QEMU's PS/2
 /// keyboard queues (16), so a kernel that took no interrupt in the call would lose some.
 const REPORT_C: &[u8] = b"c keys abcdefghijklq focus + press none wheel none size 160x100";

@@ -21,8 +21,8 @@ The window service draws the shell over the windows, so no application can draw 
 |---|---|
 | Super+Space, Alt+Space | Opens the launcher, or closes it when open |
 | Alt+P | Gives the keyboard focus to the panel's `Apps` button; Left, Right, Tab and Shift+Tab move along the panel, Enter or space activates (a task button focuses and raises its window, restoring it when minimised), Esc gives the focus back |
-| Alt+Tab | As in AD11: the bottom window comes on top with the focus; minimised windows are skipped (GUI6). It also leaves the shell |
-| Alt+Shift+Tab | The top window goes just below the lowest shown window, above the minimised ones under it, and the new top window takes the focus, so it undoes Alt+Tab; minimised windows are skipped |
+| Alt+Tab | Preview the next window in [focus order](AD11-Windows.md), including minimised windows. Releasing Alt leaves the shell and focuses the choice. Esc cancels. |
+| Alt+Shift+Tab | Move backwards through the same list. |
 | Super+K | Opens the key list, or closes it when open; Enter and space close it too |
 | Esc | Closes the launcher, overflow list, agent area or key list, or leaves the panel |
 

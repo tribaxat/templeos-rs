@@ -180,7 +180,7 @@ impl Pipe {
         if modern() {
             let held = self.buttons;
             return match self.kind {
-                hid::Kind::Keyboard => self.typist.release_all(&mut window::usb_key),
+                hid::Kind::Keyboard => window::usb_detach(&mut self.typist),
                 hid::Kind::Mouse if held => window::usb_pointer(0, 0, 0, 0),
                 hid::Kind::Mouse => {}
             };

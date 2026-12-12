@@ -10,7 +10,7 @@ The facts are from [AD11-Windows.md](AD11-Windows.md), [AD12-Shell.md](AD12-Shel
 
 | Area | Present | Missing |
 |---|---|---|
-| Windows | Floating windows with application titles (GUI1), a title bar, shadow and rounded frame; move by title bar; resize by every border and corner, with a minimum size an application may set (GUI8); Alt+Tab; at most 16 windows, 4 per process; close, maximise and minimise buttons (GUI3, GUI5, GUI6) | snapping; workspaces; dialogs, menus and other child windows |
+| Windows | Floating windows with application titles (GUI1), a title bar, shadow and rounded frame; move by title bar; resize by every border and corner, with a minimum size an application may set (GUI8); [Alt+Tab switcher](AD11-Windows.md) with minimised windows in focus order (GUI10); at most 16 windows, 4 per process; close, maximise and minimise buttons (GUI3, GUI5, GUI6) | snapping; workspaces; dialogs, menus and other child windows |
 | Events | Key, pointer, focus, resize and wheel records (the wheel since GUI9); `window_event` is nonblocking and `handle_wait` can wait on a window (GUI11). Close requests, Super and the Super+K list work | Configurable shortcuts and application help |
 | Panel | `Apps`, task titles cut to fit (dim while minimised), a `More` list, a notice and `Agent`. A click minimises or raises a task and a middle click requests close (GUI7) | Full titles on focus and hover, task icons, a clock, a status area, notifications and a power menu |
 | Launcher | A list of at most 16 installed applications by name | Search, icons, recent entries, system actions |

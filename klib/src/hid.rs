@@ -178,12 +178,7 @@ impl Keyboard {
                 code(c, false, emit);
             }
         }
-        for (bit, &c) in MODIFIER.iter().enumerate() {
-            if new & !old & 1 << bit != 0 {
-                code(c, true, emit);
-                self.last = 0; // a new modifier stops the repeat, as on a PS/2 keyboard
-            }
-        }
+        self.press_modifiers(new, emit);
         for k in distinct(&keys).filter(|k| !self.keys.contains(k)) {
             key(k, true, emit);
             // Pause and unknown usages emit nothing, so they leave the held key repeating.
@@ -193,6 +188,16 @@ impl Keyboard {
         }
         (self.modifiers, self.keys) = (new, keys);
         Ok(())
+    }
+
+    fn press_modifiers(&mut self, bits: u8, emit: &mut impl FnMut(u8)) {
+        for (bit, &c) in MODIFIER.iter().enumerate() {
+            if bits & !self.modifiers & 1 << bit != 0 {
+                code(c, true, emit);
+                self.last = 0; // a new modifier stops the repeat, as on a PS/2 keyboard
+            }
+        }
+        self.modifiers |= bits;
     }
 
     /// Releases every held key and modifier: call on detach, before a reconnected
@@ -247,6 +252,16 @@ impl Typist {
 
     /// One report at `now`, as `Keyboard::report`; a newly held key repeats after the delay.
     pub fn report(&mut self, r: &[u8], now: i64, emit: &mut impl FnMut(u8)) -> Result<(), Error> {
+        // The desktop commits on the last Alt break. When one report swaps sides,
+        // register the incoming Alt first so the desk never observes a false release.
+        const ALT: u8 = (1 << 2) | (1 << 6);
+        if let Some(report) = r.first_chunk::<8>() {
+            let old = self.kbd.modifiers & ALT;
+            let new = report[0] & ALT;
+            if old != 0 && new != 0 && old & new == 0 {
+                self.kbd.press_modifiers(new, emit);
+            }
+        }
         self.kbd.report(r, emit)?;
         if self.kbd.held() != self.held {
             (self.held, self.at) = (self.kbd.held(), now + self.rate.0);

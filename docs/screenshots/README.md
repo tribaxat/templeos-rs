@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-12 16:29:52 | [2026-12-12-162952-gui41-detach-1920x1080.png](2026-12-12-162952-gui41-detach-1920x1080.png) | af1aba5f16c0 | `target/ad11win/detach-1920x1080.ppm` | #361 Spinner selected while Alt+Shift+Tab is held just before USB keyboard removal |
+| 2026-12-12 16:28:28 | [2026-12-12-162828-gui41-detach-1280x800.png](2026-12-12-162828-gui41-detach-1280x800.png) | 4205093d345b | `target/ad11win/detach-1280x800.ppm` | #361 Spinner selected while Alt+Shift+Tab is held just before USB keyboard removal |
+| 2026-12-12 15:22:26 | [2026-12-12-152226-ad11-windows-switcher-1920x1080.png](2026-12-12-152226-ad11-windows-switcher-1920x1080.png) | 816324d1b9b4 | `target/ad11win/switcher-1920x1080.ppm` | #361 Alt+Tab highlights the minimised Spinner between Green grid and Red grid in focus order |
+| 2026-12-12 15:20:13 | [2026-12-12-152013-ad11-windows-switcher-1280x800.png](2026-12-12-152013-ad11-windows-switcher-1280x800.png) | e37de65c07df | `target/ad11win/switcher-1280x800.ppm` | #361 Alt+Tab highlights the minimised Spinner between Green grid and Red grid in focus order |
 | 2026-12-12 14:33:43 | [2026-12-12-143343-ad28-live-eve.png](2026-12-12-143343-ad28-live-eve.png) | b9dc2f5cc3ea | `target/live-eve.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 14:31:52 | [2026-12-12-143152-ad28-live-adam-4.png](2026-12-12-143152-ad28-live-adam-4.png) | 83d505f96fea | `target/live-adam.ppm` | #492 Integrated release menu and live profiles after distribution merge |
 | 2026-12-12 14:31:34 | [2026-12-12-143134-ad28-live-menu.png](2026-12-12-143134-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
