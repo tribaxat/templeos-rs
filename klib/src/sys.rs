@@ -85,6 +85,10 @@ pub const WINDOW_SET: u64 = 50;
 pub const WS_MIN: u64 = 1;
 /// The pointer is a text bar over the content's `x | y << 32` (`a`) by `w | h << 32` (`b`).
 pub const WS_TEXT: u64 = 2;
+/// The return to the previous version of an installed application (AD18, #63,
+/// docs/AD18-Packages.md, I116), appended to version 1: `app_previous(name, len)`, the supervisor
+/// only.
+pub const APP_PREVIOUS: u64 = 51;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
 pub const DNS_RESOLVE: u64 = 44;
@@ -352,7 +356,7 @@ mod tests {
             (PROCESS_LIST, SYSTEM_TOTALS, PROCESS_END, PROCESS_GRANT),
             (43, 45, 46, 47)
         );
-        assert_eq!((LOG_READ, APP_SOURCE), (48, 49));
+        assert_eq!((LOG_READ, APP_SOURCE, APP_PREVIOUS), (48, 49, 51));
         assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (50, 1, 2));
     }
 
