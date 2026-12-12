@@ -155,9 +155,9 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 
 ### Code search
 
-- The user chose CodeGraph for this project on 2026-12-09, for Claude and Codex alike. Each checkout and worktree keeps its own index in `.codegraph/`, which `.git/info/exclude` keeps out of git for every worktree.
-- In a checkout or worktree without `.codegraph/`, run `codegraph init .` once before searching Rust or Python code (about 15 seconds). After a pull or rebase, run `codegraph sync .`.
-- Then use `codegraph_explore` (MCP) or `codegraph explore "<symbols or question>"` before grep for "where is X" and "who calls X" questions.
+- Use CodeGraph in checkouts with a `.codegraph/` index. When it is absent, skip CodeGraph. The user decides whether to index a checkout.
+- After a pull or rebase in an indexed checkout, run `codegraph sync .`.
+- In an indexed checkout use `codegraph_explore` (MCP) or `codegraph explore "<symbols or question>"` before grep for "where is X" and "who calls X" questions.
 - CodeGraph indexes Rust and Python only. It does not read HolyC, so the original source in `extracted/TempleOS/` is still searched with grep or the `Explore` agent.
 
 ### Git and shipping
@@ -199,7 +199,7 @@ The report names which of these ran and which were skipped.
 
 ## Skills to use
 
-The review skills and their order are in "Definition of done". The project's own skills are in `.claude/skills/`; each holds a procedure, and the rules it applies stay in this file. Besides the review skills:
+The review skills and their order are in "Definition of done". Codex discovers the project procedures through `.agents/skills/` as described in [AGENTS.md](AGENTS.md). The shared skills are in `.claude/skills/`; each holds a procedure, and the rules it applies stay in this file. Besides the review skills:
 
 | Situation | Skill or note |
 |---|---|

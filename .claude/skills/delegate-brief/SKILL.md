@@ -25,11 +25,11 @@ A delegate follows its brief. It does not read `CLAUDE.md` reliably and cannot s
 
 ### Shell block
 
-> The Bash tool mangles backslashes in heredocs, `sed -i` scripts and `-c` one-liners. Write any text that holds a backslash, or a script that holds it, with the Write or Edit tool, and run scripts as `py -I file.py`. Write paths and values in docs or config with Write or Edit too. Files are LF; a Python script that writes a file opens it with `newline="\n"`. Regenerate `klib/src/hc.rs` and `kernel/src/exports.rs` only with `sh tools/scripts/gen.sh`, and never edit them. HolyC sources hold control bytes that `cat` hides; inspect them with `xxd` or `od -c`. Never write to a physical disk or partition. Never modify `extracted/TempleOS/` or the ISO.
+> The Bash tool mangles backslashes in heredocs, `sed -i` scripts and `-c` one-liners. Write any text that holds a backslash, or a script that holds it, with the Write or Edit tool (`apply_patch` in Codex), and run scripts as `py -I file.py`. Write paths and values in docs or config with Write or Edit too. Files are LF; a Python script that writes a file opens it with `newline="\n"`. Regenerate `klib/src/hc.rs` and `kernel/src/exports.rs` only with `sh tools/scripts/gen.sh`, and never edit them. HolyC sources hold control bytes that `cat` hides; inspect them with `xxd` or `od -c`. Never write to a physical disk or partition. Never modify `extracted/TempleOS/` or the ISO.
 
 ### Code search block
 
-> Code search: this worktree has a CodeGraph index (.codegraph/). If it is missing, run `codegraph init .` (about 15 s); after a rebase run `codegraph sync .`. For Rust and Python questions (where X is defined, who calls X, what a change affects), use `codegraph explore "<symbols or question>"` or the codegraph_explore MCP tool before grep or reading whole files. For a review, also run `codegraph impact <changed symbol>` on each changed function. HolyC in extracted/TempleOS is not indexed; use grep there.
+> Code search: skip CodeGraph if `.codegraph/` is absent. If indexed, run `codegraph sync .` after a rebase. For Rust and Python questions in that index (where X is defined, who calls X, what a change affects), use `codegraph explore "<symbols or question>"` or the codegraph_explore MCP tool before grep or reading whole files. For a review in an indexed worktree, also run `codegraph impact <changed symbol>` on each changed function. HolyC in extracted/TempleOS is not indexed; use grep there.
 
 ### Worktree block
 

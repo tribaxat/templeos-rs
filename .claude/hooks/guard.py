@@ -9,9 +9,9 @@ The Bash tool on this host loses or doubles backslashes in heredocs, `sed -i` sc
 `-c` one-liners (NUL bytes, BEL, split string literals in kernel/holyc sources), so such
 text must go through the Write or Edit tool instead.
 
-A merge is refused when tools/scripts/check_docs.py fails on the pull request's head. The script is
-read from that head, so the session's own checkout may be stale. A head without the script, and a
-failure to find or fetch the head, let the merge through: only a finding of the check blocks.
+A merge is refused when the checker from origin/main finds problems in the pull request's head.
+The local checkout may be stale. Never run code from a proposed merge in a hook.
+Only a finding of the check blocks.
 """
 
 import json
@@ -55,7 +55,7 @@ def merge(data):
             return
         if run("git", "cat-file", "-e", sha + "^{commit}").returncode:
             run("git", "fetch", "-q", "origin", sha)
-        script = run("git", "show", sha + ":tools/scripts/check_docs.py")
+        script = run("git", "show", "origin/main:tools/scripts/check_docs.py")
         if script.returncode:
             return
         result = run(sys.executable, "-I", "-", "--rev", sha, input=script.stdout)
