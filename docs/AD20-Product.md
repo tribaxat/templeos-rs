@@ -12,7 +12,7 @@ The readiness report reads these rows. Update the relevant row with the revision
 |---|---|
 | Fixture regression | Passed on `0ffb677e` with the debug HTTPS network case and the `Run.TXT` fixture supervisor. See [Evidence](#evidence). |
 | Release qualification | Pending. X3, X4 and the isolated and fresh-install [Q4 runs](Hard-Work-Decomposition.md#ad20-65-the-product-scenario) are required. |
-| Live bridge (Claude) | Pending merged AD20 evidence. The earlier AD15 run covers a different scenario. |
+| Live bridge (Claude) | [Create smoke](#real-model) passed at `5ac318eb` with `claude-opus-5-5` in the debug fixture. Release qualification remains pending. |
 | Live bridge (Codex) | Pending bridge integration and separately authorized AD20 evidence. |
 
 ## The machine
