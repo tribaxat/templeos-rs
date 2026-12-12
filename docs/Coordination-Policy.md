@@ -35,11 +35,11 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
     | Role | Model ID | `reasoningEffort` |
     | --- | --- | --- |
-    | Coordinator and discovery | `gpt-6.2-sol` | `high` |
+    | Coordinator and discovery | `gpt-6.2-sol` | `medium` |
     | Implementer and repairs | `gpt-6.3-astra` | `medium` |
     | Independent reviewer and rechecks | `gpt-6.2-sol` | `medium` |
 
-    Configure existing owners before their next turn and preserve useful in-flight work and historical model evidence. An unavailable profile blocks its role. A quota stop waits for the evidenced Codex reset. A provider content or safety block stops the affected task pending permitted resolution.
+    The coordinator and its successors explicitly set `serviceTier` to `priority` for Fast mode. Configure existing owners before their next turn and preserve useful in-flight work and historical model evidence. An unavailable profile blocks its role. A quota stop waits for the evidenced Codex reset. A provider content or safety block stops the affected task pending permitted resolution.
 
 ## Creating the backlog comes first
 
