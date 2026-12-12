@@ -41,7 +41,7 @@ The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whos
 | Left press on the minimise button | Minimises the window; the pointer reaches no window until the release |
 | Left press on the rest of a title bar | Raises and focuses the window; moving the pointer moves it until the release |
 | Left press on a border, on the top 3 rows of the title bar, or within 16 logical pixels of a corner along an edge | Raises and focuses; moving the pointer moves those edges, one or a corner's two, until the release, and the opposite edges stay (GUI8) |
-| Left press in a content | Raises and focuses; the window gets `Pointer` events, also outside its content, until the release |
+| Any press in a window's content | Raises and focuses the window. It gets `Pointer` events for all buttons, even outside its content, until the last release. Minimising it first sends a release. After a minimise or close cancels the grab, the remaining presses and releases reach no other window or shell control. |
 | Other presses on a window | Raise and focus it |
 | Pointer motion without a press | A `Pointer` event to the topmost window whose content is under the pointer, without changing the focus |
 | Mouse wheel | While a press held in a content lasts, a `Wheel` event to that window, and during a move or resize none; else over an open launcher it scrolls the launcher's list, over the agent placeholder or the panel it is dropped, and elsewhere a `Wheel` event goes to the topmost window whose frame is under the pointer. Focus and stacking do not change (GUI9, I112) |

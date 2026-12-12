@@ -258,10 +258,13 @@ impl List {
         (self.sel < self.items.len()).then_some(self.sel)
     }
 
-    /// Replaces the rows; the selection stays at its index, cut to the last row.
+    /// Replacing labels in place keeps the wheel position, even with the selection offscreen.
     pub fn set_items(&mut self, items: Vec<Vec<u8>>) {
+        let resized = items.len() != self.items.len();
         self.items = items;
-        self.select(self.sel);
+        if resized {
+            self.select(self.sel);
+        }
     }
 
     /// Rows visible at once.
@@ -758,6 +761,8 @@ mod tests {
         let items: Vec<Vec<u8>> = (0..10u8).map(|i| vec![b'a' + i]).collect();
         l.set_items(items);
         l.wheel(1);
+        assert_eq!((l.selected(), l.top), (Some(0), 3));
+        l.set_items(vec![b"updated".to_vec(); 10]);
         assert_eq!((l.selected(), l.top), (Some(0), 3));
         assert_eq!(l.click(10, 4), Some(3));
         l.wheel(5);
