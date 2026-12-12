@@ -7,9 +7,19 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 00:49:46 | [2026-12-13-004946-ad20-q4-repaired.png](2026-12-13-004946-ad20-q4-repaired.png) | 6bb973fec8ce | `target/q4-b9464fee/chain-3-fault/repaired.ppm` | #65 b9464fee release chain-3-fault after local build and confirmed launch |
+| 2026-12-13 00:41:06 | [2026-12-13-004106-ad20-q4-repaired.png](2026-12-13-004106-ad20-q4-repaired.png) | 1b736a7a27f0 | `target/q4-b9464fee/chain-2-fault/repaired.ppm` | #65 b9464fee release chain-2-fault after local build and confirmed launch |
 | 2026-12-13 00:37:31 | [2026-12-13-003731-ad29-live-eve-agent.png](2026-12-13-003731-ad29-live-eve-agent.png) | 1586cdf53b04 | `target/live-eve-agent.ppm` | #493 Try Eve opens the local Agent placeholder with the power-off warning still visible |
 | 2026-12-13 00:36:08 | [2026-12-13-003608-ad29-live-adam.png](2026-12-13-003608-ad29-live-adam.png) | f363b609b345 | `target/live-adam.ppm` | #493 Try Adam with the revised live Eve image selection |
+| 2026-12-13 00:32:26 | [2026-12-13-003226-ad20-q4-repaired.png](2026-12-13-003226-ad20-q4-repaired.png) | 23a184f0f447 | `target/q4-b9464fee/chain-1-fault/repaired.ppm` | #65 b9464fee release chain-1-fault after local build and confirmed launch |
+| 2026-12-13 00:18:48 | [2026-12-13-001848-ad20-q4-repaired.png](2026-12-13-001848-ad20-q4-repaired.png) | d5a6a8168bc1 | `target/q4-b9464fee/iso-fault-5/repaired.ppm` | #65 b9464fee release iso-fault-5 after local build and confirmed launch |
+| 2026-12-13 00:16:52 | [2026-12-13-001652-ad20-q4-repaired.png](2026-12-13-001652-ad20-q4-repaired.png) | 6cdc1618e0dc | `target/q4-b9464fee/iso-fault-4/repaired.ppm` | #65 b9464fee release iso-fault-4 after local build and confirmed launch |
+| 2026-12-13 00:14:56 | [2026-12-13-001456-ad20-q4-repaired.png](2026-12-13-001456-ad20-q4-repaired.png) | f5424462a556 | `target/q4-b9464fee/iso-fault-3/repaired.ppm` | #65 b9464fee release iso-fault-3 after local build and confirmed launch |
+| 2026-12-13 00:13:02 | [2026-12-13-001302-ad20-q4-repaired.png](2026-12-13-001302-ad20-q4-repaired.png) | 6091daf495ef | `target/q4-b9464fee/iso-fault-2/repaired.ppm` | #65 b9464fee release iso-fault-2 after local build and confirmed launch |
+| 2026-12-13 00:11:09 | [2026-12-13-001109-ad20-q4-repaired.png](2026-12-13-001109-ad20-q4-repaired.png) | 03d0bfd290bc | `target/q4-b9464fee/iso-fault-1/repaired.ppm` | #65 b9464fee release iso-fault-1 after local build and confirmed launch |
 | 2026-12-12 23:54:10 | [2026-12-12-235410-ad29-live-adam.png](2026-12-12-235410-ad29-live-adam.png) | 7eaf0ccd725b | `target/live-adam.ppm` | #493 Try Adam from the release image with NVMe detached |
+| 2026-12-12 23:53:36 | [2026-12-12-235336-ad20-q4-created.png](2026-12-12-235336-ad20-q4-created.png) | 03cdb48695dd | `target/q4-b9464fee/iso-create-2/created.ppm` | #65 b9464fee release iso-create-2 after local build and confirmed launch |
+| 2026-12-12 23:52:05 | [2026-12-12-235205-ad20-q4-created.png](2026-12-12-235205-ad20-q4-created.png) | 983bcb035c6e | `target/q4-b9464fee/iso-create-1/created.ppm` | #65 b9464fee release iso-create-1 after local build and confirmed launch |
 | 2026-12-12 23:30:17 | [2026-12-12-233017-x4-ad25repair-panel-1920.png](2026-12-12-233017-x4-ad25repair-panel-1920.png) | f11beaf4fa2c | `target/ad25repair/panel-1920.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:28:56 | [2026-12-12-232856-x4-ad25repair-panel-1280.png](2026-12-12-232856-x4-ad25repair-panel-1280.png) | 41cc020b3646 | `target/ad25repair/panel-1280.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:24:37 | [2026-12-12-232437-x4-ad15ui-panel-model-unavailable.png](2026-12-12-232437-x4-ad15ui-panel-model-unavailable.png) | 5a6d0b208a78 | `target/ad15ui/panel-model-unavailable.ppm` | #543 ad15ui release and SDK verification |
