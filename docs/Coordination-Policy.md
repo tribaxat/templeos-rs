@@ -41,6 +41,10 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
     The coordinator and its successors explicitly set `serviceTier` to `priority` for Fast mode. Configure existing owners before their next turn and preserve useful in-flight work and historical model evidence. An unavailable profile blocks its role. A quota stop waits for the evidenced Codex reset. A provider content or safety block stops the affected task pending permitted resolution.
 
+20. **Eve preview (user decision 2026-12-12, D29).** Reconcile the ledger under the dispatch lock with [section 6](RustPort-Plan.md#6-phases) and the [preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). Verify the merged AD17, AD18, AD19 and AD25 evidence before advancing from phase 12. Carry #65 and #543 into 13A with their existing owners and review history. D26 sets execution order. Keep AD21 and AD32 waiting for hardware authorization. Record 13A, 13B and 13C separately and leave full phase 13 open until AD21 passes.
+
+    Prioritize X3, then #543 and #65 qualification. Use available slots for reliability (#214, #521 and #233 when they affect validation), the D27 terminal sequence and the independent image #490. Respect items 9, 10 and 16 and the existing resource caps. Distinguish technical prerequisites, execution order, shared files and external approvals in dispatch decisions. Follow-ups stay separate from acceptance unless they prevent its demonstration.
+
 ## Creating the backlog comes first
 
 An explicit bare skill invocation runs the full discover/publish/dispatch/schedule workflow defined in `SKILL.md`; publish-only and plan-only requests remain narrow. No existing issue ID, worker thread, or runtime ledger entry is required to begin discovery. Create issues first; populate their returned IDs afterwards, then establish durable ownership before dispatch. Read `phase-to-issues.md` before asking for missing scope. Earlier publication-only text in generated issues is superseded by a later user request to run automation; record the new authorization in the ledger and worker prompt instead of asking again.

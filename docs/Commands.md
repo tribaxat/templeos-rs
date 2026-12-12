@@ -564,7 +564,11 @@ py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]
 # and relative links throughout docs/ and the guides resolve. Each checked repository path in a guide
 # exists. The working-tree run also names documents and skills that are not tracked. --rev checks a
 # commit from git; the merge hook (.claude/hooks/guard.py) runs that on the head of a pull request.
+# Also checks duplicate decision and task IDs and the AD range in the documentation index.
 py -I tools/scripts/check_docs.py [--rev <rev>|--test]
+# Read-only Eve preview report. Run from a current checkout with gh authenticated.
+# Without a local ledger the report marks the milestone unavailable. Live approval is checked separately.
+py -I tools/scripts/preview_status.py [--ledger PATH]
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)

@@ -73,7 +73,7 @@ The intermittent bugs (B1 to B3) are independent and fit a free slot at any time
 - **X1 — Large files.** Add a streamed read by offset for a file of any size, and raise the write limit to what one journal transaction holds atomically (4 MiB is a safe first value below the 16,131-block capacity). RedSea stores a file as one run of blocks, so a read at an offset is the first block plus the offset; no format change is needed. Keep whole-file replacement at close as the only write rule. Raise the image bound of `app_install` and of AD14's outputs to match, and load an image from the file instead of staging it in the kernel heap. Tests: extend `test_ad7_services.py` S14 at the new bounds, and install and run a remotely built `files.rs`. Done when a 100 KiB application travels the whole remote-build path. Implemented by #301 (I84): a remotely built `files.rs` of about 200 KiB is verified, installed and run in `test_ad14_build.py`.
 - **X2 — Memory by grant.** Size the frame pool from the firmware's memory map instead of the fixed 64 MiB, and make the per-process bound an attribute that only the supervisor can raise at launch (a manifest line is the natural place; that is manifest version 2, with K1). Keep 16 MiB as the default. Tests: S13 at a raised bound, a cancel of a process that holds 1 GiB with equal counts afterwards, and a refusal when the pool cannot supply the grant. Implemented by #321 (I90): the pool holds about 1,450 MiB under QEMU's `-m 2048`; call 39 `process_spawn_grant` and the manifest line `memory=<MiB>` set the grant, tested in `test_ad7_loader.py` and `test_ad8_install.py`.
 - **X3 — Network for two services.** Either more than one TCP connection in `klib::net`, or a rule in the agent that the model's connection is closed before a build starts. The rule works with today's stack, because a model exchange ends before a tool runs, at the cost of the 4-second wait per switch. Add a DNS call for applications only when a real service by name is tested. The network also has to leave the debug-only `KERNEL_NET_CASE=https` build before AD20.
-- **X4 — A modern boot without the debug supervisor.** The installed desktop must start as the supervisor from drive C in a build that does not read `/Modern/Run.TXT`. AD20 cannot call its VM "fresh" without it. This needs a design entry in section 10 (what the supervisor is, who may replace it), and it meets AD19: the supervisor is part of the system image, not of the project data.
+- **X4 — Release session (#543).** I106 already starts the session from the system image. [The remaining work](#release-session-x4) lets the user complete AD20 from that session.
 
 ## AD17 (#61, #62): a Rust compiler in the guest
 
@@ -155,12 +155,23 @@ The risk named in the ranking, "a mistake bricks the image", is contained by two
 
 ## AD20 (#65): the product scenario
 
-Its difficulty is that every part must hold at once. Reduce that before the scenario is written:
+The [fixture run](AD20-Product.md) demonstrates Q2 and Q3. The release run must also satisfy Q1 and Q4.
 
 - **Q1 —** X3 and X4: the network and the modern boot outside debug-only builds.
 - **Q2 — One scripted model run** for the whole scenario, on A1's fixture server.
 - **Q3 — Stages with saved images.** The scenario is a chain (workspace, build, launch, reboot, failing change, restore, model down, host absent). After each stage the disk image is copied, so a failed stage is rerun from its predecessor's image instead of from the start.
-- **Q4 — A stability bar before integration.** Each stage's own test passes a fixed number of consecutive runs alone before it joins the chain; a stage that fails once in that set is fixed first. Evidence goes through AD1's run records.
+- **Q4 — Stability (#65).** On one candidate revision with fixed SDK and image digests, run each stage (`create`, `reboot`, `update`, `fault`, `offline`) five consecutive times in isolation. Restore a clean copy of its recorded input for each attempt. Count both expected failed boots as one update stage. A resumed chain alone does not prove isolation.
+- Run three consecutive full scripted chains on that revision, each from a fresh release installation. These runs also cover the three fresh boot and workflow checks. No build host, debug network case or fixture supervisor may supply a release pass. Record every attempt through AD1, including failures. Fix failures before restarting the affected streak and repeat qualification on a changed candidate.
+- For each supported bridge, record one separately authorized live create, local build, test, confirmed install and launch smoke run, tied to the bridge revision and model. A stand-in exchange does not satisfy this check. Reuse applicable recorded evidence. Leave unapproved runs pending and keep live inference out of automated tests.
+
+### Release session (X4)
+
+I120 defines the implementation target for #543. Integrate with the release network path (X3). Boot through the selector with `KERNEL_NVME=qemu` and `KERNEL_NET=qemu`, without `Run.TXT`, `KERNEL_NET_CASE` or the fixture supervisor.
+
+1. Package Agent, AgentPanel, wasi and build with the system image. On first use the session installs missing applications from that image. Retry interrupted provisioning safely, preserve existing versions, user work and settings, and surface failures without disabling manual use.
+2. Keep the session responsive to the launcher. Serve install and launch requests only on the session's dedicated channel to its trusted panel for the selected workspace. Retain AD16 and I87 confirmation from the panel's own keys. Reject stale, mismatched or unsolicited requests. Release handles on exit or restart. Verify refusal and cancellation as well as success.
+3. Offer desktop actions to create or reopen a workspace, seed a new project with the SDK source, export its package and return to the previous application and corresponding source revision. Show failures of either restore step. The user controls rollback. Test fault repair with a disposable application installed through the normal path.
+4. Exercise these actions via desktop input on a fresh disk and after reboot. Retain the AD20 package comparison, rollback, resource and offline checks. The host may drive input and inject the test fault but must never handle a product request on the session's behalf.
 
 ## Phase 8 (#31) and AD21 (#66)
 

@@ -5,6 +5,7 @@ Usage: py -I tools/scripts/check_docs.py            the working tree
        py -I tools/scripts/check_docs.py --test     self-check, no git
 
 It exits 1 and lists each problem when
+- a decision or desktop task ID occurs twice, or an indexed AD task is absent;
 - a docs/*.md file or a directory of docs/ is not linked from docs/README.md;
 - a shared skill lacks a Codex entry, either guide omits its skill, or the entry links elsewhere;
 - a relative link in a guide or any Markdown file under docs/ leads nowhere;
@@ -42,6 +43,36 @@ def refs(path, text, tops):
     return links, cited
 
 
+def roadmap(files, read):
+    """Catch duplicated rows after a union merge and gaps in the indexed task range."""
+    bad = []
+    for path, pattern in (
+        ('docs/RustPort-Plan.md', r'^\|\s*([DI]\d+)\s*\|'),
+        ('docs/Agent-Desktop-Plan.md', r'^- \[[ xX]\] \*\*(AD\d+) —'),
+    ):
+        if path not in files:
+            continue
+        seen = {}
+        for line, row in enumerate(read(path).splitlines(), 1):
+            match = re.match(pattern, row)
+            if match:
+                key = match[1]
+                if key in seen:
+                    bad.append(f'{path}:{line}: duplicate {key} (first at line {seen[key]})')
+                seen.setdefault(key, line)
+        if path == 'docs/Agent-Desktop-Plan.md':
+            span = re.search(r'^\| \[Agent-Desktop-Plan\.md\].*?AD1 to AD(\d+)\b', read(INDEX), re.M)
+            if not span or len(span[1]) > 4 or int(span[1]) == 0:
+                bad.append(f'{INDEX}: invalid or missing desktop task range')
+            else:
+                expected = {f'AD{i}' for i in range(1, int(span[1]) + 1)}
+                for key in sorted(expected - seen.keys()):
+                    bad.append(f'{path}: missing {key}')
+                for key in sorted(seen.keys() - expected):
+                    bad.append(f'{INDEX}: range excludes {key}')
+    return bad
+
+
 def check(files, read, tracked=None):
     """The problems of a tree: `files` is its set of paths and `read` returns the text of one of them."""
     dirs = {p[:i] for p in files for i, c in enumerate(p) if c == '/'}
@@ -69,6 +100,7 @@ def check(files, read, tracked=None):
     index = linked.get(INDEX)
     if index is None:
         return bad + [f'{INDEX} is missing']
+    bad.extend(roadmap(files, read))
     for f in sorted(files):
         if re.fullmatch(r'docs/[^/]+\.md', f) and f != INDEX and f not in index:
             bad.append(f'{f}: not linked from {INDEX}')
@@ -98,6 +130,14 @@ def git(*args):
 
 
 def test():
+    plan = {INDEX: '| [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | AD1 to AD2 |',
+            'docs/RustPort-Plan.md': '| D1 | a\n| I1 | b\n| I1 | c',
+            'docs/Agent-Desktop-Plan.md': '- [x] **AD1 — a\n- [ ] **AD1 probe — b\n- [ ] **AD3 — c'}
+    assert roadmap(plan, plan.get) == [
+        'docs/RustPort-Plan.md:3: duplicate I1 (first at line 2)',
+        'docs/Agent-Desktop-Plan.md: missing AD2', 'docs/README.md: range excludes AD3']
+    plan['docs/Agent-Desktop-Plan.md'] += '\n- [ ] **AD1 — duplicate'
+    assert 'duplicate AD1' in roadmap(plan, plan.get)[1]
     tops = {'docs', 'kernel', 'tools'}
     text = ('[a](AD1.md#x) [b](../README.md) [c](https://x/y.md) [d](#top) `kernel/src/cpu.rs:12`, '
             '`Kernel/KMain.HC:216` `tools/scripts/test_*.py` `docs/screenshots/` `cargo` `target/kernel.map`')
@@ -148,7 +188,7 @@ def main(args):
                     set(git('ls-files').splitlines()))
     else:
         sys.exit(__doc__)
-    print('\n'.join(bad) or 'ok: every document is indexed and every reference exists')
+    print('\n'.join(bad) or 'ok: documentation index, references and roadmap IDs')
     return 1 if bad else 0
 
 

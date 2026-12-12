@@ -4,9 +4,9 @@
 
 A rewrite of the TempleOS 5.03 kernel and HolyC compiler in Rust, so that TempleOS runs on UEFI-era x86-64 machines. TempleOS is already a 64-bit long-mode OS. The work is replacing the BIOS-era platform layer and the two ahead-of-time compiled binaries. It is not a 32-bit to 64-bit port.
 
-Status: phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16), and phases 12 and 13 are planned. Each phase's closing evidence is under "Status" at the top of `docs/Implementation-Plan.md`, and its ticks are the detailed status.
+Status: phases 0 to 7 and 9 to 11 are done. Phase 12's native builds, packaging, recovery and application repair are implemented. Phase 13 integration is underway in QEMU. Physical validation remains postponed (D16). See [implementation evidence](docs/Implementation-Plan.md) and the [Eve preview checkpoints](docs/Agent-Desktop-Plan.md#eve-developer-preview-1).
 
-Accepted extension: an agent-first modern desktop and UNIX-style tools, with an expanded host-assisted development workflow followed by an agent and application toolchain inside the OS. `docs/Agent-Desktop-Plan.md` defines AD1 to AD25 and phases 9 to 14. Phases 9 to 11 (AD5 to AD16) are implemented; phases 12 and 13 are planned. Keep the original environment as a separate compatibility profile; new desktop/tool languages are chosen by fit rather than mandated as Rust or HolyC.
+Accepted extension: an agent-first modern desktop and UNIX-style tools, with an expanded host-assisted development workflow followed by an agent and application toolchain inside the OS. `docs/Agent-Desktop-Plan.md` defines AD1 to AD32 and phases 9 to 14. Keep the original environment as a separate compatibility profile; new desktop/tool languages are chosen by fit rather than mandated as Rust or HolyC.
 
 Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFILE%/.cargo/bin`, which a project hook adds to `PATH` for the Bash tool (other shells may lack it). QEMU 11.1.0 is in `C:\Program Files\qemu` (not on `PATH`); its `share/edk2-x86_64-code.fd` is the OVMF firmware. `tools/scripts/tos_ref.py` runs a HolyC file on the original TempleOS (the reference machine) in QEMU and returns its output.
 
