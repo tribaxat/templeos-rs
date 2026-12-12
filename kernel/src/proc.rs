@@ -42,7 +42,7 @@ const STACK: u64 = 0x1_0000;
 /// Lines of `/Modern/Run.TXT`.
 const MAX_IMAGES: usize = 16;
 /// The fixed session supervisor started when no `/Modern/Run.TXT` is read (GUI24, I106).
-const SESSION: &[u8] = b"/Modern/Session.ELF";
+const SESSION: &str = "/Modern/Session.ELF";
 /// Times a boot starts the session supervisor again; a supervisor that always ends at once
 /// would otherwise take the CPU from every process for good.
 const RESTARTS: u32 = 8;
@@ -349,21 +349,21 @@ fn check_cpu() {
 /// spawned, so a malformed one costs only its spawn (S11). Otherwise the one image `SESSION`,
 /// the fixed session supervisor the kernel restarts when it ends (GUI24, I106); the bool says
 /// which.
-fn images() -> (Vec<Img>, bool) {
+fn images(supervisor: &str) -> (Vec<Img>, bool) {
     let list = if cfg!(dev_guest_events) {
         crate::ramdisk::read(b"/Modern/Run.TXT")
     } else {
         None
     };
     let Some(list) = list else {
-        let Some(elf) = crate::ramdisk::read(SESSION) else {
+        let Some(elf) = crate::ramdisk::read(supervisor.as_bytes()) else {
             refuse(
                 "profile.modern",
-                "/Modern/Session.ELF is missing; nothing runs",
+                &format!("{supervisor} is missing; nothing runs"),
             );
         };
         if let Err(e) = elf::check_app(&elf[..]) {
-            refuse("profile.modern", &format!("/Modern/Session.ELF: {e}"));
+            refuse("profile.modern", &format!("{supervisor}: {e}"));
         }
         let img = Img {
             elf: Elf::Mem(elf),
@@ -447,7 +447,7 @@ fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     crate::apic::mask_lvts();
     crate::timer::init(tables.hpet?, top)?;
     // The window service's i8042 set-up times out with the HPET.
-    window::init(i8042);
+    window::init(i8042, boot.live);
     Ok(())
 }
 
@@ -477,7 +477,13 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         Some(Ok(())) => {}
         _ => refuse("profile.modern", "no RAM disk"),
     }
-    if crate::nvme::INSTALL {
+    if boot.live {
+        // SAFETY: B is mounted, no process runs and no disk controller has been attached.
+        if unsafe { dsk::live_drive(&crate::ramdisk::cx()) }.is_err() {
+            refuse("profile.modern", "cannot create live RAM drive C");
+        }
+        log!("modern: live RAM drive C, NVMe detached");
+    } else if crate::nvme::INSTALL {
         // Polled with HPET deadlines, so interrupts may stay off; the journal of drive C is
         // replayed before it is mounted (I59). Without a disk the file service answers `E_IO`.
         crate::nvme::attach(&boot);
@@ -489,7 +495,12 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         crate::usb::attach(&boot); // QEMU's xHCI keyboards and mice reach the desk (GUI41)
         crate::usb::modern_start();
     }
-    let (images, session) = images();
+    let supervisor = if boot.live {
+        "/Modern/Live.ELF"
+    } else {
+        SESSION
+    };
+    let (images, session) = images(supervisor);
     ring3::init();
     // SAFETY: no process exists yet; this is the only write.
     unsafe {
@@ -519,7 +530,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
         Ok(p) => {
             if session {
-                log!("modern: session supervisor /Modern/Session.ELF");
+                log!("modern: session supervisor {supervisor}");
             }
             k.procs[0] = Some(p)
         }

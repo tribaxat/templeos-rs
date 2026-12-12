@@ -121,7 +121,10 @@ def build(*, bundle=None, compatibility=False):
         if bundle is None:
             ram = Path(tmp) / 'TempleOS.IMG'
             tree = env.get('TOS_TREE') or ROOT / 'extracted/TempleOS'
-            subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--session', ram, tree,
+            for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS'):
+                env.pop(key, None)
+            env['CARGO_NET_OFFLINE'] = 'true'
+            subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--live', ram, tree,
                             ROOT / 'patches'], cwd=ROOT, env=env, check=True)
         else:
             ram = bundle / 'TempleOS.IMG'

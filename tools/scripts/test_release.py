@@ -152,7 +152,7 @@ def host():
         with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
             ram = Path(tmp) / 'session.img'
             tree = os.environ.get('TOS_TREE') or media.ROOT / 'extracted/TempleOS'
-            subprocess.run([sys.executable, '-I', media.HERE / 'mkimage.py', '--session', ram, tree,
+            subprocess.run([sys.executable, '-I', media.HERE / 'mkimage.py', '--live', ram, tree,
                             media.ROOT / 'patches'], env=dict(os.environ, SOURCE_DATE_EPOCH='1767225600',
                                                             TMPDIR=tmp, TEMP=tmp, TMP=tmp),
                            cwd=media.ROOT, check=True)
