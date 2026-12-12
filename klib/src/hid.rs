@@ -537,7 +537,7 @@ mod tests {
     /// gives one repeat; a release, a new modifier and a detach stop it.
     #[test]
     fn typist_repeats() {
-        let mut t = Typist::new(0x2B); // 500 ms, then 1000 / (11 * 1000 / 240) = 92 ms
+        let mut t = Typist::new(0x2B); // 500 ms, then 11 * 2 * 1000 / 240 = 91 ms
         let (delay, period) = typematic(0x2B);
         // The bytes one call emits.
         let report = |t: &mut Typist, r: &[u8], now| {
