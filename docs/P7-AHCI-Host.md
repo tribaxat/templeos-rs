@@ -4,6 +4,8 @@ The driver for [#23](https://github.com/AMisljenovic/templeos-rs/issues/23) is `
 
 ## Admission and ownership
 
+Live Adam boots skip AHCI attachment and startup even with `KERNEL_AHCI=qemu`. This includes confirmed Install, whose only possible target is a blank QEMU NVMe disk. Live Eve uses the modern profile, which does not start AHCI.
+
 The explicit `KERNEL_AHCI=qemu` build admits only the QEMU ICH9 AHCI identity `8086:2922` with QEMU's default PCI subsystem `1af4:1100`, read from configuration space before any claim. `8086:2922` alone is also real ICH9 silicon, whose subsystem names the board vendor, so a real board is refused before any claim, reset or write. After IDENTIFY, the disk's model (words 27-46) must start with `QEMU HARDDISK`, or the disk is taken offline before anything is mounted or written. The default build refuses before claims, BAR probes or writes. PCI class/subclass/interface is `01/06/01`. BAR5 must be non-prefetchable 32-bit memory, and every implemented port bank must fit its checked extent. Up to eight matching controllers are inspected, choosing the first with a SATA disk; additional disks/controllers are not mounted. On `-M q35` the built-in controller carries the runner's ESP, so that disk would be chosen (and refused for lacking a GPT, after reads only); the acceptance therefore runs on `-M pc` with an added `ich9-ahci`. ATAPI and port multipliers are refused.
 
 This development route assumes OVMF's synchronous disk requests have finished at ExitBootServices. It does not prove firmware takeover on physical hardware. It follows the accepted QEMU-only NVMe admission pattern. The device ID alone is not hardware safety evidence; physical hardware remains outside the admitted deployment profile.

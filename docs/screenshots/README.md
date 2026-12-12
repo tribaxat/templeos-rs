@@ -7,6 +7,14 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-12 14:33:43 | [2026-12-12-143343-ad28-live-eve.png](2026-12-12-143343-ad28-live-eve.png) | b9dc2f5cc3ea | `target/live-eve.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
+| 2026-12-12 14:31:52 | [2026-12-12-143152-ad28-live-adam-4.png](2026-12-12-143152-ad28-live-adam-4.png) | 83d505f96fea | `target/live-adam.ppm` | #492 Integrated release menu and live profiles after distribution merge |
+| 2026-12-12 14:31:34 | [2026-12-12-143134-ad28-live-menu.png](2026-12-12-143134-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
+| 2026-12-12 14:14:00 (commit) | [2026-12-12-141400-ad28-live-adam-3.png](2026-12-12-141400-ad28-live-adam-3.png) | 3c1a35f1e66e | `target/live-adam.ppm` | #492 AHCI isolation repair live menu and Adam |
+| 2026-12-12 13:55:54 (commit) | [2026-12-12-135554-ad28-live-adam-2.png](2026-12-12-135554-ad28-live-adam-2.png) | 956e6ec59dde | `target/live-adam.ppm` | #492 Final release image live menu and both profiles |
+| 2026-12-12 13:38:21 | [2026-12-12-133821-ad19-menu-none.png](2026-12-12-133821-ad19-menu-none.png) | 67edc593a451 | `target/ad19menu/none.ppm` | #492 Installed recovery menu and invalid slots |
+| 2026-12-12 13:37:10 | [2026-12-12-133710-ad19-menu-menu.png](2026-12-12-133710-ad19-menu-menu.png) | 5287b9c079f6 | `target/ad19menu/menu.ppm` | #492 Installed recovery menu and invalid slots |
+| 2026-12-12 13:30:14 (commit) | [2026-12-12-133014-ad28-live-adam.png](2026-12-12-133014-ad28-live-adam.png) | 9951e935c14f | `target/live-adam.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 13:21:09 | [2026-12-12-132109-gui48-1920x1080-resized.png](2026-12-12-132109-gui48-1920x1080-resized.png) | 9739edf22cf2 | `target/ad12term/1920x1080-resized.ppm` | #484 After sort consumes both input lines, Ctrl+C at the idle prompt leaves the terminal usable |
 | 2026-12-12 13:20:15 | [2026-12-12-132015-gui48-1920x1080-session.png](2026-12-12-132015-gui48-1920x1080-session.png) | f351e3f3d1e9 | `target/ad12term/1920x1080-session.ppm` | #484 Directory prompt after cd t, pipeline and cancellation at scale 2 |
 | 2026-12-12 13:16:50 | [2026-12-12-131650-gui48-1280x800-resized.png](2026-12-12-131650-gui48-1280x800-resized.png) | 4d270df09a7f | `target/ad12term/1280x800-resized.ppm` | #484 After sort consumes both input lines, Ctrl+C at the idle prompt leaves the terminal usable |

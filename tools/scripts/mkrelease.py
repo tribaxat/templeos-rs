@@ -129,16 +129,21 @@ def build(*, bundle=None, compatibility=False):
         if kernel.stat().st_size > check_install.KERNEL_MAX or ram.stat().st_size > check_install.IMAGE_MAX:
             raise SystemExit('kernel or RAM disk exceeds AD19 slot limits')
         image = Path(tmp) / 'release.img'
+        selector = release / 'select.efi'
+        # Distribution bundles boot Adam directly, including compatibility-only
+        # bundles without a modern session. The default release offers both profiles.
+        live = bundle is None
+        boot = selector if live else kernel
+        tos = {b'KERNEL  EFI': kernel.read_bytes()} if live else {b'SELECT  EFI': selector.read_bytes()}
+        tos[b'PROFILE TXT'] = b'compatibility\n' if compatibility else b'modern\n'
+        root = {b'EFI        ': {b'BOOT       ': {b'BOOTX64 EFI': boot.read_bytes()}, b'TOS        ': tos}}
+        if not live:
+            root[b'PROFILE TXT'] = b'compatibility\n'
+        root[b'FONTS      '] = {b'SANS    TTF': (fonts / 'Sans.TTF').read_bytes(),
+                               b'MONO    TTF': (fonts / 'Mono.TTF').read_bytes()}
+        root[b'TEMPLEOSIMG'] = ram.read_bytes()
         with image.open('xb') as f:
-            write_disk(f, {
-                b'EFI        ': {
-                    b'BOOT       ': {b'BOOTX64 EFI': kernel.read_bytes()},
-                    b'TOS        ': {b'SELECT  EFI': (release / 'select.efi').read_bytes(),
-                                      b'PROFILE TXT': b'compatibility\n' if compatibility else b'modern\n'}},
-                b'PROFILE TXT': b'compatibility\n',
-                b'FONTS      ': {b'SANS    TTF': (fonts / 'Sans.TTF').read_bytes(),
-                                 b'MONO    TTF': (fonts / 'Mono.TTF').read_bytes()},
-                b'TEMPLEOSIMG': ram.read_bytes()})
+            write_disk(f, root)
         image.replace(output)
     if bundle is None:
         print(output)

@@ -202,7 +202,11 @@ fn main() -> Status {
     task::init();
     pci::set_bus_count();
     nvme::attach(&boot); // before the APs share the page tables
-    ahci::attach(&boot);
+    if boot.live {
+        log!("ahci: skipped for live session");
+    } else {
+        ahci::attach(&boot);
+    }
     usb::attach(&boot);
     hda::attach(&boot);
     // The compatibility profile has no network; only a debug build runs the NIC's self-tests (I119).
@@ -222,7 +226,11 @@ fn main() -> Status {
         }
     }
     log!("Adam task ready");
-    task::run_on_adam_stack(adam)
+    task::run_on_adam_stack(if boot.live {
+        adam::<true>
+    } else {
+        adam::<false>
+    })
 }
 
 /// The profile `\Profile.TXT` selects (I54). The modern profile first shows its status screen
@@ -468,11 +476,18 @@ fn start_os() {
     log!("Adam serves");
 }
 
-/// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
-extern "sysv64" fn adam() -> ! {
+/// Carry the live choice across the switch to the argument-free Adam stack entry.
+extern "sysv64" fn adam<const LIVE: bool>() -> ! {
     x86_64::instructions::interrupts::enable();
     nvme::start(); // on Adam, after task::init and the RAM disk, with interrupts on
-    ahci::start();
+    if !LIVE {
+        ahci::start();
+    }
+    serve_adam()
+}
+
+/// The Adam task: checks steps 3.9 to 3.12 and then serves the machine.
+fn serve_adam() -> ! {
     usb::start();
     hda::start();
     net::start();

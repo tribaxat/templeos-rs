@@ -1,7 +1,7 @@
 """Reads and writes installed NVMe images (docs/P7-Install.md, docs/AD19-Update.md) independently of the Rust code.
 
 Usage:
-  py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir]
+  py -I tools/scripts/check_install.py check <img> <source-kernel> <TempleOS.IMG> [data-out-dir]
   py -I tools/scripts/check_install.py state <img>
   py -I tools/scripts/check_install.py slots <img>
   py -I tools/scripts/check_install.py record <img>
@@ -11,16 +11,20 @@ Usage:
   py -I tools/scripts/check_install.py write-record <img> <0|1> zero
   py -I tools/scripts/check_install.py write-record <img> <0|1> [torn=N] [field=value ...]
 
+Pass the source kernel in its original ESP directory. For direct boots use EFI/BOOT/BOOTX64.EFI
+with the selector at EFI/TOS/SELECT.EFI. For AD28 live media use EFI/TOS/KERNEL.EFI with the
+selector at EFI/BOOT/BOOTX64.EFI.
+
 check verifies the protective MBR, both GPT headers and entry arrays (zlib's CRC32), the six partitions
 of AD19 in order with their types and blocks (EFI system, boot state, slots A and B, the project's RedSea
 data type, then the AD8 journal type, whose first block must be all zero: no transaction left to replay),
 the FAT32 boot sector, reads \\EFI\\BOOT\\BOOTX64.EFI through the FAT, which must be byte-identical to
-EFI/TOS/SELECT.EFI (the boot selector) of the volume the given BOOTX64.EFI (the kernel) lies on, requires
+the selector on the source volume, requires
 that the ESP holds no \\TEMPLEOS.IMG, and checks that \\PROFILE.TXT, \\FONTS\\SANS.TTF and \\FONTS\\MONO.TTF
 are byte-identical to EFI/TOS/PROFILE.TXT, Fonts/Sans.TTF and Fonts/Mono.TTF of that volume, or absent where
 the volume lacks them. It verifies slot A (header, the three SHA-256 digests through hashlib, the manifest
 of the installer: version installed, the sizes and digests, source of 40 zeros, no signature), its kernel
-byte-identical to the given BOOTX64.EFI and its image the size of the given TempleOS.IMG (the installer
+byte-identical to the given source kernel and its image the size of the given TempleOS.IMG (the installer
 copies drive B as the running system has it); slot B's header block all zero;
 record copy 0 valid with sequence number 1, A active and confirmed with A's stamp and no trial, and copy 1
 all zero; and the RedSea boot block of the data partition. With data-out-dir the data partition's files are
@@ -295,7 +299,7 @@ def check_slots(f, efi, image_len):
     m = slot_part(f, SLOT_A, MANIFEST_AT, h['manifest_len'])
     kernel = slot_part(f, SLOT_A, KERNEL_AT, h['kernel_len'])
     if kernel != efi:
-        fail('slot A: the kernel differs from the source\'s BOOTX64.EFI')
+        fail('slot A: the kernel differs from the source kernel')
     if h['image_len'] != image_len:
         fail(f'slot A: image of {h["image_len"]} bytes, the source\'s TempleOS.IMG has {image_len}')
     image = slot_part(f, SLOT_A, IMAGE_AT, h['image_len'])
@@ -324,15 +328,17 @@ def check(img, efi_path, image_path, out=None):
         print('gpt ok:', parts)
         (_, es, _), _, _, _, (_, ds, de), (_, js, je) = parts
         find = fat_read(f, es)
-        # The source volume BOOTX64.EFI (the kernel) was read from holds the selector to install.
+        # AD28 boots the selector directly. Direct kernel boots keep SELECT.EFI beside it.
         vol = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(efi_path))))
-        with open(os.path.join(vol, 'EFI/TOS/SELECT.EFI'), 'rb') as w:
+        selector = ('EFI/BOOT/BOOTX64.EFI' if os.path.basename(efi_path).upper() == 'KERNEL.EFI'
+                    else 'EFI/TOS/SELECT.EFI')
+        with open(os.path.join(vol, selector), 'rb') as w:
             want = w.read()
         got = find([b'EFI        ', b'BOOT       ', b'BOOTX64 EFI'])
         if got != want:
-            fail(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes, not the source\'s EFI/TOS/SELECT.EFI of {len(want)}')
+            fail(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes, expected {selector} of {len(want)}')
         print(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes sha256={hashlib.sha256(got).hexdigest()}, '
-              'identical to the source\'s EFI/TOS/SELECT.EFI')
+              f'identical to the source\'s {selector}')
         if find([b'TEMPLEOSIMG'], optional=True) is not None:
             fail('the ESP holds TEMPLEOS.IMG')
         print('TEMPLEOS.IMG: absent')

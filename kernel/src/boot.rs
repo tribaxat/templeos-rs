@@ -71,6 +71,8 @@ pub struct BootInfo {
     pub image: Option<&'static mut [u8]>,
     /// The AD19 selector's hand-over (docs/AD19-Update.md), when it started this kernel.
     pub handover: Option<Handover>,
+    /// Live media never mount a persistent drive or participate in slot updates.
+    pub live: bool,
     /// The boot volume's files the installer copies; read only in a `KERNEL_NVME=qemu`
     /// build.
     pub install: crate::install::Source,
@@ -121,6 +123,9 @@ impl BootInfo {
             None => log!("time: not available"),
         }
         log!("low memory page: {:#x}", self.low_page);
+        if self.live {
+            log!("hand-over: live, installer={}", self.install.efi.is_some());
+        }
         if let Some(h) = &self.handover {
             log!(
                 "hand-over: slot {}{}, stamp {:#018x}, record sequence {}, image {} bytes at {:#x}, profile {} bytes",
@@ -406,13 +411,18 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             .ok()
             .flatten();
     }
-    // Under the selector the volume's BOOTX64.EFI is the selector, not this kernel: the
-    // installer runs only from an install medium.
-    let install = if crate::nvme::INSTALL && handover.is_none() {
+    let live = handover.is_some_and(|(h, _)| h.slot == update::NONE);
+    let install = if crate::nvme::INSTALL && handover.is_none_or(|(h, _)| h.install) {
         let file = |name, max| load(name, max).ok().flatten().map(|b| &*b);
+        let boot = uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI");
+        let (kernel, selector) = if live {
+            (uefi::cstr16!("EFI\\TOS\\KERNEL.EFI"), boot)
+        } else {
+            (boot, uefi::cstr16!("EFI\\TOS\\SELECT.EFI"))
+        };
         crate::install::Source {
-            efi: file(uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI"), usize::MAX),
-            select: file(uefi::cstr16!("EFI\\TOS\\SELECT.EFI"), usize::MAX),
+            efi: file(kernel, update::KERNEL_MAX as usize),
+            select: file(selector, update::KERNEL_MAX as usize),
             profile: load(uefi::cstr16!("EFI\\TOS\\PROFILE.TXT"), 64).map(|f| f.map(|b| &*b)),
             fonts: [
                 file(uefi::cstr16!("Fonts\\Sans.TTF"), klib::look::FONT_MAX),
@@ -484,6 +494,11 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             span(back),
             span(font(0)),
             span(font(1)),
+            span(install.efi.unwrap_or_default()),
+            span(install.select.unwrap_or_default()),
+            span(install.profile.ok().flatten().unwrap_or_default()),
+            span(install.fonts[0].unwrap_or_default()),
+            span(install.fonts[1].unwrap_or_default()),
             span(map.buffer()),
         ];
         if !klib::update::clear_of(&own, h.image, h.image_len) {
@@ -508,6 +523,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         profile,
         image,
         install,
-        handover: handover.map(|(h, _)| h),
+        live,
+        handover: handover.filter(|_| !live).map(|(h, _)| h),
     })
 }

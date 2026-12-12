@@ -955,11 +955,14 @@ pub const PROFILE_MAX: usize = 64;
 /// stamp, the sequence number of the record and the disk's GPT GUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handover {
+    /// Confirmed live installer only. Both Try choices leave this clear.
+    pub install: bool,
     pub trial: bool,
     /// The profile was forced from the menu.
     pub forced: bool,
     pub image: u64,
     pub image_len: u64,
+    /// NONE on the live medium, which has no boot-state record.
     pub slot: u8,
     pub stamp: u64,
     pub seq: u64,
@@ -973,7 +976,8 @@ impl Handover {
         let mut b = [0; HANDOVER_LEN];
         put(&mut b, 0, HANDOVER_MAGIC);
         put(&mut b, 8, &1u32.to_le_bytes());
-        let flags = u32::from(self.trial) | u32::from(self.forced) << 1;
+        let flags =
+            u32::from(self.trial) | u32::from(self.forced) << 1 | u32::from(self.install) << 2;
         put(&mut b, 12, &flags.to_le_bytes());
         put(&mut b, 16, &self.image.to_le_bytes());
         put(&mut b, 24, &self.image_len.to_le_bytes());
@@ -991,7 +995,7 @@ impl Handover {
     }
 
     /// The record if every field is in range: magic, version 1, known flags, an image of 1 to
-    /// 112 MiB at a nonzero address that does not wrap, slot 0 or 1 with a nonzero stamp, a
+    /// 112 MiB at a nonzero address that does not wrap, a slot with a stamp or a live choice, a
     /// profile of at most 64 bytes, and zero padding. Where the image lies in memory is the
     /// caller's check.
     pub fn decode(b: &[u8; HANDOVER_LEN]) -> Result<Handover, &'static str> {
@@ -1001,7 +1005,11 @@ impl Handover {
         let flags = u32at(b, 12);
         let (image, image_len) = (u64at(b, 16), u64at(b, 24));
         let profile_len = u32at(b, 56) as usize;
-        if flags & !3 != 0 || b[32] > 1 || b[33..40].iter().any(|&x| x != 0) || u32at(b, 60) != 0 {
+        let live = b[32] == NONE;
+        if (!live && (flags & !3 != 0 || b[32] > 1))
+            || b[33..40].iter().any(|&x| x != 0)
+            || u32at(b, 60) != 0
+        {
             return Err("a flag, the slot or padding is out of range");
         }
         if image == 0
@@ -1014,7 +1022,19 @@ impl Handover {
             return Err("the profile text is over 64 bytes");
         }
         let stamp = u64at(b, 40);
-        if stamp == 0 {
+        if live {
+            if !matches!(flags, 0 | 4)
+                || stamp != 0
+                || u64at(b, 48) != 0
+                || b[128..].iter().any(|&x| x != 0)
+                || !matches!(
+                    (&b[64..64 + profile_len], flags),
+                    (b"compatibility", _) | (b"modern", 0)
+                )
+            {
+                return Err("invalid live choice");
+            }
+        } else if stamp == 0 {
             return Err("the slot's stamp is zero");
         }
         let mut profile = [0; PROFILE_MAX];
@@ -1022,6 +1042,7 @@ impl Handover {
         let mut disk = [0; 16];
         disk.copy_from_slice(&b[128..144]);
         Ok(Handover {
+            install: flags == 4,
             trial: flags & 1 != 0,
             forced: flags & 2 != 0,
             image,
@@ -2087,6 +2108,7 @@ mod tests {
         let mut profile = [0; PROFILE_MAX];
         profile[..7].copy_from_slice(b"modern\n");
         let h = Handover {
+            install: false,
             trial: true,
             forced: false,
             image: 0x1000_0000,
@@ -2100,6 +2122,28 @@ mod tests {
         };
         let b = h.encode();
         assert_eq!(Handover::decode(&b), Ok(h));
+        let mut live = Handover {
+            slot: NONE,
+            trial: false,
+            stamp: 0,
+            seq: 0,
+            disk: [0; 16],
+            profile: [0; PROFILE_MAX],
+            profile_len: 6,
+            ..h
+        };
+        live.profile[..6].copy_from_slice(b"modern");
+        assert_eq!(Handover::decode(&live.encode()), Ok(live));
+        live.install = true;
+        assert!(Handover::decode(&live.encode()).is_err());
+        live.profile[..13].copy_from_slice(b"compatibility");
+        live.profile_len = 13;
+        assert_eq!(Handover::decode(&live.encode()), Ok(live));
+        for at in [12, 32, 40, 48, 64, 128] {
+            let mut invalid = live.encode();
+            invalid[at] ^= 1;
+            assert!(Handover::decode(&invalid).is_err());
+        }
         assert_eq!(&b[..8], b"TOSHAND1");
         assert_eq!((b[12], b[32], b[56], b[64]), (1, 1, 7, b'm'));
         let full = Handover {

@@ -56,7 +56,7 @@ struct Nvme {
 /// A mapped controller between `attach` and `start`.
 // SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
 // on Adam before other tasks, and `io` inside `klib::dsk` calls with interrupts off.
-static mut ATTACHED: Option<(pci::Device, *mut u8, usize)> = None;
+static mut ATTACHED: Option<(pci::Device, *mut u8, usize, bool)> = None;
 static mut NVME: Option<Nvme> = None;
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
@@ -71,6 +71,10 @@ pub const SDK_LET: u8 = b'L';
 /// maps BAR0 with memory decoding on and bus mastering off. Runs before the APs start:
 /// a mapping changes the page tables, which only CPU0 may use then.
 pub fn attach(boot: &crate::boot::BootInfo) {
+    if boot.live && boot.install.efi.is_none() {
+        log!("nvme: skipped for live session");
+        return;
+    }
     let functions = match pci::scan() {
         Ok(f) => f,
         Err(e) => {
@@ -121,7 +125,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     match mapped {
         Ok((dev, regs, len)) => {
             // SAFETY: see the statics.
-            unsafe { (&raw mut ATTACHED).write(Some((dev, regs, len))) };
+            unsafe { (&raw mut ATTACHED).write(Some((dev, regs, len, boot.live))) };
         }
         Err(e) => log!("nvme: attach failed: {e:?}"),
     }
@@ -131,7 +135,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
 /// `task::init`, with interrupts on.
 pub fn start() {
     // SAFETY: see the statics.
-    let Some((dev, regs, len)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
+    let Some((dev, regs, len, live)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
         return;
     };
     let mut d = match init(dev, regs, len) {
@@ -171,6 +175,13 @@ pub fn start() {
     let fail = d.offline;
     // SAFETY: see the statics.
     unsafe { (&raw mut NVME).write(Some(d)) };
+    if live {
+        // The live installer may inspect a blank target, never mount or replay a journal.
+        if !fail && matches!(found, Err(blk::Error::Gpt(klib::gpt::Error::NoMbr))) {
+            BLANK.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
     mount_sdk();
     let mut drives = match found {
         Ok(ds) => {

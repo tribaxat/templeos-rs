@@ -167,7 +167,7 @@ The menu never boots a slot that is not vouched or that was never confirmed. It 
 
 ## Hand-over to the kernel
 
-Today `boot::collect_and_exit` reads `TempleOS.IMG` and `Profile.TXT` from the volume the kernel was started from. Under the selector the kernel is not a file on any volume, so the selector hands everything over in memory.
+Direct kernel boots read the image and profile from the boot volume. Installed and live selectors pass both in memory. The installed path works as follows.
 
 1. The selector reads the slot's kernel and image into `LOADER_DATA` pages, the memory type the kernel's own `load` uses for files, and verifies them in memory, so the bytes it boots are the bytes it hashed.
 2. It reads `\PROFILE.TXT` of its own volume, at most 64 bytes, if present. A file that cannot be read or is longer refuses the boot, which returns to the menu with that reason. `c` in the menu replaces it with `compatibility` and sets the forced flag, without reading the file.
@@ -180,10 +180,10 @@ The hand-over record:
 |---|---|---|
 | 0 | 8 | Magic `TOSHAND1` |
 | 8 | 4 | Version, 1 |
-| 12 | 4 | Flags: bit 0 this boot is a trial, bit 1 the profile was forced from the menu |
+| 12 | 4 | Bit 0 marks a trial, bit 1 a forced profile and bit 2 a confirmed live install |
 | 16 | 8 | Address of the image |
 | 24 | 8 | Length of the image |
-| 32 | 1 | Booted slot, 0 or 1 |
+| 32 | 1 | Booted slot, 0 or 1, or 255 for a live boot |
 | 33 to 39 | | Zero |
 | 40 | 8 | Stamp of the booted slot |
 | 48 | 8 | Sequence number of the record the selector wrote last |
@@ -192,7 +192,9 @@ The hand-over record:
 | 64 | 64 | Profile text |
 | 128 | 16 | Disk GUID of the GPT the selector read |
 
-`collect_and_exit` looks for this table before anything else (`klib::update::Handover`). When it is there, the image and the profile come from it. `Test.HC`, `Display.TXT` and the fonts are still read from the kernel's volume, the ESP. The installed ESP holds no `Test.HC` or `Display.TXT`, and a test run's ESP holds what the test put there. The kernel copies the record into a page of its own, checks the magic, the version, the flags, the zero fields, the lengths (an image of 1 byte to 112 MiB that does not wrap, a profile of at most 64 bytes with zeros after it, a nonzero stamp), and after `ExitBootServices` that the record and the image each lie inside one `LOADER_DATA` descriptor of the final memory map and that the image overlaps none of the kernel's own `LOADER_DATA` (its loaded image, its copy of the record, the low page, `Test.HC`, the fonts, the display's back buffer and the memory map), which can share a descriptor with the selector's pages; a record that fails these checks halts the boot with the reason, since the selector wrote it. When the table is absent, the kernel reads its files from its volume as before, so every runner boot from a FAT directory is unchanged. A kernel the selector started is no install source: its volume's `BOOTX64.EFI` is the selector, so it loads no installer files and `NVMeInstall` refuses. The kernel finds the boot-state partition on the NVMe disk whose GPT disk GUID equals the record's and which has exactly the layout; AHCI disks are not searched, since the confirmation is a write and only QEMU's NVMe model is ever written (D16). Its writes there are confined to the boot-state partition.
+On the AD28 medium the selector tries its own installed layout first, then checks for `EFI/TOS/KERNEL.EFI` and `TEMPLEOS.IMG` before searching for a test disk. Both files must be nonempty and fit their slot bounds. The live hand-over uses slot 255, zero stamp, sequence and GUID, and exactly `compatibility` or `modern`. Only a confirmed Install may set flag bit 2, with `compatibility`. Other flags must be clear. The kernel checks that the image also avoids the installer buffers. It excludes this hand-over from slot updates.
+
+`collect_and_exit` looks for this table before anything else (`klib::update::Handover`). When it is there, the image and the profile come from it. `Test.HC`, `Display.TXT` and the fonts are still read from the kernel's volume, the ESP. The installed ESP holds no `Test.HC` or `Display.TXT`, and a test run's ESP holds what the test put there. The kernel copies the record into a page of its own, checks the magic, the version, the flags, the zero fields, the lengths (an image of 1 byte to 112 MiB that does not wrap, a profile of at most 64 bytes with zeros after it, a nonzero stamp for installed slots), and after `ExitBootServices` that the record and the image each lie inside one `LOADER_DATA` descriptor of the final memory map and that the image overlaps none of the kernel's own `LOADER_DATA` (its loaded image, its copy of the record, the low page, `Test.HC`, the fonts, the display's back buffer and the memory map), which can share a descriptor with the selector's pages; a record that fails these checks halts the boot with the reason, since the selector wrote it. When the table is absent, the kernel reads its files from its volume as before, so every runner boot from a FAT directory is unchanged. An installed slot is never an install source. The kernel finds the boot-state partition on the NVMe disk whose GPT disk GUID equals the record's and which has exactly the layout; AHCI disks are not searched, since the confirmation is a write and only QEMU's NVMe model is ever written (D16). Its writes there are confined to the boot-state partition.
 
 **Confirmation.** The kernel writes the confirmation only on a trial boot. It reads both record copies first, and writes only if the winner still names the booted slot as the trial with the booted stamp. The new record makes the slot active and confirmed and drops the trial; the previous slot stays confirmed, so a manual rollback to it remains possible (R09). When the kernel confirms:
 
@@ -356,7 +358,7 @@ Evidence: on 2026-12-11, on `1d0fe874` with this change, `py -I tools/scripts/te
 3. The backup GPT, the primary GPT. **Flush.**
 4. The protective MBR. **Flush.**
 
-Slot B is left blank, so it does not verify. Slot A's kernel is the boot volume's `BOOTX64.EFI`, which is the kernel on every install source, as today. The ESP's `BOOTX64.EFI` is the source medium's `\EFI\TOS\SELECT.EFI` (U4), and an install source without it is refused before any write (`no EFI/TOS/SELECT.EFI was loaded`); `run_kernel.py` puts the built selector there in every `KERNEL_NVME=qemu` run. The source's `\EFI\TOS\PROFILE.TXT`, when present, must parse as a profile (`klib::profile`) and becomes the ESP's `\PROFILE.TXT`.
+Slot B is left blank. On the live source the installer copies `EFI/TOS/KERNEL.EFI` into slot A and `EFI/BOOT/BOOTX64.EFI` onto the installed ESP. Direct kernel boots use `EFI/BOOT/BOOTX64.EFI` and `EFI/TOS/SELECT.EFI` respectively. Both files are required before a write. The source’s `\EFI\TOS\PROFILE.TXT`, when present, must parse as a profile (`klib::profile`) and becomes the ESP's `\PROFILE.TXT`.
 
 ## Steps
 

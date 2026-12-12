@@ -1,4 +1,4 @@
-"""AD27 host checks and two boots from the same release medium. Pass --host to skip QEMU."""
+"""AD27 host checks and AD28 live boots from the same release medium. Pass --host to skip QEMU."""
 import hashlib
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_install as check
 import mkrelease as media
+import mknvme_fixture as fixture
 import mksdk
 import redsea_mkiso
 import run_kernel
@@ -55,8 +56,8 @@ def isolation(target):
             require(not builds[-1].exists(), 'private build left behind')
             with output.open('rb') as f:
                 find = check.fat_read(f, 2048)
-                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
-                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
+                for name, path in [('select.efi', [b'BOOT       ', b'BOOTX64 EFI']),
+                                   ('kernel.efi', [b'TOS        ', b'KERNEL  EFI'])]:
                     require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
         before = run_kernel.sha256(output)
         try:
@@ -74,6 +75,10 @@ def isolation(target):
             with (bundle / 'Boot.img').open('rb') as f:
                 find = check.fat_read(f, 2048)
                 expected = b'compatibility\n' if compatibility else b'modern\n'
+                require(find([b'PROFILE TXT']) == b'compatibility\n', 'distribution boot profile')
+                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
+                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
+                    require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
                 require(find([b'EFI        ', b'TOS        ', b'PROFILE TXT']) == expected, 'install profile')
                 require(find([b'TEMPLEOSIMG']) == b'distribution', 'distribution RAM disk')
         require(run_kernel.sha256(output) == before, 'distribution replaced the default image')
@@ -132,17 +137,16 @@ def host():
                                   parts=[(check.ESP_TYPE, 2048, 264191)]), 'bad GPT')
         find = check.fat_read(f, 2048)
         files = {}
-        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/SELECT.EFI', 'EFI/TOS/PROFILE.TXT',
-                     'PROFILE.TXT', 'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
+        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
+                     'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
             names = []
             for part in path.upper().split('/'):
                 stem, _, ext = part.partition('.')
                 names.append(f'{stem:8}{ext:3}'.encode())
             files[path] = find(names)
-        require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
-        require(files['EFI/TOS/SELECT.EFI'] == artifacts['select.efi'], 'wrong selector')
-        require(files['PROFILE.TXT'] == b'compatibility\n' and files['EFI/TOS/PROFILE.TXT'] == b'modern\n',
-                'wrong profiles')
+        require(files['EFI/TOS/KERNEL.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
+        require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['select.efi'], 'wrong selector')
+        require(files['EFI/TOS/PROFILE.TXT'] == b'modern\n', 'wrong installed profile')
         for font in ('Sans.TTF', 'Mono.TTF'):
             require(files['Fonts/' + font] == (media.ROOT / 'tools/fonts' / font).read_bytes(), font)
         with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
@@ -177,16 +181,100 @@ def boots(files, tmp):
         path.write_bytes(data)
     ram = tmp / 'TempleOS.IMG'
     disk = tmp / 'nvme.img'
-    base = ('-accel whpx -cpu host -nic none -drive file=target/TempleOS.img,format=raw,if=none,id=src,snapshot=on '
-            '-device ide-hd,drive=src,bootindex=0')
+    machine = '-accel whpx -cpu host -nic none'
+
+    def medium(path):
+        return (machine + f' -drive file={path.relative_to(media.ROOT).as_posix()},format=raw,if=none,id=src,'
+                'snapshot=on -device ide-hd,drive=src,bootindex=0')
+
+    base = medium(media.OUTPUT)
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
-    log = run_kernel.run(timeout=150, esp=False, image=str(ram))
-    require('boot profile: compatibility (Profile.TXT)' in log and 'Adam serves' in log, log[-2000:])
-    print('release medium alone booted Adam')
     with disk.open('xb') as f:
         f.truncate(512 << 20)
-    install_medium(media.OUTPUT, ram, disk)
-    check.check(disk, tmp / 'EFI/BOOT/BOOTX64.EFI', ram)
+    menu = '\x05select: waiting for A, E or I\n'
+    confirm = 'i\x05select: Confirm with Y\n'
+    adam = '\x05Adam serves\n'
+    quit_vm = '\x02quit\n'
+    source_digest = run_kernel.sha256(media.OUTPUT)
+
+    def boot(keys, shot=None, writes=False):
+        before = run_kernel.sha256(disk)
+        if shot:
+            path = media.TARGET / f'live-{shot}.ppm'
+            path.unlink(missing_ok=True)
+            keys += f'\x02screendump target/live-{shot}.ppm\n'
+        log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=menu + keys + quit_vm,
+                             ready=('select', 0))
+        require(all(s in log for s in ('Try Adam', 'Try Eve', 'Install', 'select: waiting for A, E or I'))
+                and 'panic' not in log, log[-2000:])
+        require(run_kernel.sha256(media.OUTPUT) == source_digest, 'source changed')
+        if not writes:
+            require(run_kernel.sha256(disk) == before, 'unexpected target write')
+        if shot:
+            require(path.is_file(), f'missing {shot} screen')
+        return log
+
+    log = boot('\x01\x01\x01', 'menu')
+    require('starting live' not in log and 'boot profile:' not in log, log[-2000:])
+    log = boot('a' + adam, 'adam')
+    require('boot profile: compatibility' in log and 'hand-over: live, installer=false' in log
+            and 'nvme: skipped for live session' in log, log[-2000:])
+    nvme = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+            'if=none,id=nv0 -device nvme,serial=ad28,drive=nv0')
+    os.environ['TOS_QEMU_ARGS'] = base + nvme
+    log = boot(confirm + 'n' + menu)
+    require('starting live' not in log, log[-2000:])
+    command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
+               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=')
+    with disk.open('r+b') as f:
+        f.write(b'occupied')
+    log = boot(command + '0\n')
+    require('LBA 0 is not all zero' in log, log[-2000:])
+    with disk.open('r+b') as f:
+        f.write(bytes(512))
+    log = boot(command + '1\n', writes=True)
+    require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
+    check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
+    # Boot the installed NVMe alone before disturbing its record for the isolation check.
+    os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
+    eve = '\x05proc 1: ready session\n\x01'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=eve + quit_vm, ready=('select', 0))
+    require(all(s in log for s in ("the selector's own disk has the layout", 'hand-over: slot A,',
+                                   'boot profile: modern', 'nvme: 1 of 6 partitions mounted', 'proc 1: ready session'))
+            and 'hand-over: live' not in log and 'panic' not in log, log[-2000:])
+    os.environ['TOS_QEMU_ARGS'] = base + nvme
+    # An installed selector would repair this missing record. A live boot must ignore it.
+    check.write_record(disk, 0, ['zero'])
+    log = boot('e' + eve, 'eve')
+    require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
+            and 'nvme: skipped for live session' in log, log[-2000:])
+
+    # mkrelease strips KERNEL_AHCI. Exercise an explicitly enabled kernel on separate media.
+    sata = tmp / 'sata.img'
+    fixture.make(fixture.image_path(str(sata)))
+    before = run_kernel.sha256(sata)
+    dev = tmp / 'dev.img'
+    os.environ['KERNEL_AHCI'] = 'qemu'
+    arch = 'x86_64-unknown-uefi'
+    subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--release', '--target', arch,
+                    '-p', 'kernel', '--features', 'dev-guest-events'], cwd=media.ROOT, check=True)
+    with dev.open('xb') as f:
+        media.write_disk(f, {
+            b'EFI        ': {
+                b'BOOT       ': {b'BOOTX64 EFI': files['EFI/BOOT/BOOTX64.EFI']},
+                b'TOS        ': {b'KERNEL  EFI': (media.TARGET / arch / 'release/kernel.efi').read_bytes()}},
+            b'TEMPLEOSIMG': files['TempleOS.IMG']})
+    os.environ['TOS_QEMU_ARGS'] = (
+        medium(dev)
+        + ' -device ich9-ahci,id=ahci'
+        + f' -drive file={sata.relative_to(media.ROOT).as_posix()},format=raw,if=none,id=sata'
+        + ' -device ide-hd,drive=sata,bus=ahci.0,serial=ad28sata')
+    for keys, installer in [('a', 'false'), (confirm + 'y', 'true')]:
+        log = boot(keys + adam)
+        require(f'hand-over: live, installer={installer}' in log and 'ahci: skipped for live session' in log
+                and 'ahci: admitted' not in log, log[-2000:])
+        require(run_kernel.sha256(sata) == before, 'live boot changed the AHCI disk')
+        print('live AHCI skipped, installer', installer, 'unchanged SHA-256', before)
 
 
 if __name__ == '__main__':
