@@ -94,6 +94,12 @@ def check():
                 assert members['App.ELF'].startswith(b'\x7fELF')
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
             assert (dest / 'overlay/Modern/Session.ELF').exists() == bool(apps)
+            for name in ('Agent', 'AgentPanel', 'wasi', 'build'):
+                image = dest / 'overlay/Modern' / (name + '.ELF')
+                assert image.exists() == (profile == 'developer')
+                if image.exists():
+                    package = dest / 'packages' / (name + '.XFILE')
+                    assert image.read_bytes() == dict(app_export.unpack(package.read_bytes()))['App.ELF']
             assert not (dest / 'overlay/Modern/Run.TXT').exists()
 
 
