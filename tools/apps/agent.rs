@@ -1308,10 +1308,11 @@ fn runtime(project: &[u8]) -> u32 {
     if let Err(e) = &rt.model {
         say(&format!("model unavailable: {e}; manual use is unaffected"));
     }
-    // `new` replaces the record only when the user's very next line is `new` again (#499).
+    // `new` replaces the record only when the user's next non-empty line is `new` again (#499).
     let mut new_asked = false;
     while let Some(l) = rt.input.next() {
-        let confirmed = core::mem::take(&mut new_asked);
+        let confirmed = new_asked;
+        new_asked &= l.is_empty();
         match l.as_str() {
             "" => {}
             "quit" => break,
