@@ -496,7 +496,18 @@ fn main() -> u32 {
         debug(b"sup bad arguments");
         return 2;
     };
-    if phase == b"first" {
+    if phase == b"codex" {
+        if project_create(b"Pkg") != 0 || install(b"Agent", 1, asize, acrc) != 0 || project_create(b"Probe") != 0 {
+            debug(b"sup setup failed");
+            return 1;
+        }
+        session(
+            "Probe",
+            b"Probe",
+            key,
+            &[("work waiting no task yet", Act::Send("List this workspace.")), ("work ", Act::Send("quit"))],
+        );
+    } else if phase == b"first" {
         let ok = project_create(b"Pkg") == 0
             && install(b"Agent", 1, asize, acrc) == 0
             && install(b"RBuild", 2, rsize, rcrc) == 0

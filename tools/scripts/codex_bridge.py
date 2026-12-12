@@ -65,4 +65,194 @@ def launch(root):
                   'tools.experimental_request_user_input.enabled=false', 'tools.update_plan.enabled=false',
                   'history.persistence="none"', 'analytics.enabled=false', 'feedback.enabled=false']:
         args.extend(['-c', entry])
+    # On Windows the known profile folder is independent of USERPROFILE.
+    # Hiding the skills listing alone still lets $name load the file.
+    skills = (Path.home() / '.agents' / 'skills').rglob('SKILL.md')
+    disabled = ','.join('{path=' + json.dumps(p.as_posix()) + ',enabled=false}' for p in skills)
+    args.extend(['-c', 'skills.config=[' + disabled + ']'])
     return args, env
+
+
+class Failure(Exception):
+    pass
+
+
+ISOLATION = 'Codex inference isolation unavailable'
+UNAVAILABLE = 'Codex gpt-6.3-astra medium unavailable or failed'
+
+
+def require(ok, why=ISOLATION):
+    if not ok:
+        raise Failure(why)
+
+
+def exchange(proc, ws, system, prompt, emit, offline=False):
+    """Do not send any guest text until the host has proved the required configuration."""
+    def read():
+        line = proc.stdout.readline(wire.LINE_MAX)
+        require(line.endswith(b'\n'), UNAVAILABLE)
+        msg = json.loads(line)
+        require(isinstance(msg, dict))
+        return msg
+
+    def rpc(i, method, params, why=ISOLATION):
+        request = dict(method=method, params=params)
+        if i:
+            request['id'] = i
+        proc.stdin.write(json.dumps(request, ensure_ascii=False).encode() + b'\n')
+        proc.stdin.flush()
+        while i:
+            msg = read()
+            if 'id' in msg:
+                require(msg['id'] == i and 'result' in msg, why)
+                return msg['result']
+            require(msg.get('method') not in ('error', 'turn/completed'), why)
+
+    info = rpc(1, 'initialize', dict(clientInfo=dict(name='templeos', version='1'),
+                                     capabilities=dict(experimentalApi=True)))
+    require(info['userAgent'].startswith('templeos/' + VERSION + ' '))
+    rpc(None, 'initialized', {})
+    if not offline:
+        account = rpc(2, 'account/read', dict(refreshToken=False)).get('account')
+        require(account and account['type'] == 'chatgpt', 'Codex requires host ChatGPT sign-in')
+    settings = rpc(3, 'config/read', dict(cwd=ws, includeLayers=True))
+    layers = [layer for layer in settings['layers'] if layer['config']]
+    require(len(layers) == 1 and layers[0]['name']['type'] == 'sessionFlags')
+    config = layers[0]['config']
+    require(all(config['features'][f] is False for f in OFF))
+    require(config['forced_login_method'] == 'chatgpt' and config['web_search'] == 'disabled')
+    limits = rpc(4, 'configRequirements/read', {})['requirements']
+    require({k: v for k, v in limits.items() if v is not None} ==
+            dict(allowedLoginMethods=['chatgpt'], allowLocal=True))
+    mcp = rpc(5, 'mcpServerStatus/list', {})
+    require(mcp['data'] == [] and not mcp.get('nextCursor'))
+    hooks, = rpc(6, 'hooks/list', dict(cwds=[ws]))['data']
+    require(hooks['hooks'] == [] and not hooks['errors'] and not hooks['warnings'])
+    skills, = rpc(7, 'skills/list', dict(cwds=[ws], forceReload=True))['data']
+    require(not skills['errors'] and all(s['enabled'] is False for s in skills['skills']))
+    provider = 'mock' if offline else 'openai'
+    start = rpc(8, 'thread/start', dict(
+        model=MODEL, modelProvider=provider, allowProviderModelFallback=False, cwd=ws,
+        config=dict(model_reasoning_effort=EFFORT), ephemeral=True, environments=[],
+        sandbox='read-only', approvalPolicy='never'), UNAVAILABLE)
+    thread = start['thread']
+    require(thread['environments'] == [] and thread['ephemeral'] is True and start['instructionSources'] == []
+            and start['approvalPolicy'] == 'never' and start['sandbox']['type'] == 'readOnly')
+    require(start['model'] == MODEL and start['reasoningEffort'] == EFFORT and
+            start['modelProvider'] == provider, UNAVAILABLE)
+    tid = thread['id']
+    text = (system + '\n\n' if system else '') + prompt
+    turn = rpc(9, 'turn/start', dict(threadId=tid, model=MODEL, effort=EFFORT, environments=[],
+                                     input=[dict(type='text', text=text)]), UNAVAILABLE)['turn']['id']
+    message = None
+    chunks = []
+    complete = False
+    while True:
+        msg = read()
+        method, params = msg.get('method'), msg.get('params', {})
+        require('id' not in msg and method not in ('error', 'model/rerouted'), UNAVAILABLE)
+        if method == 'turn/completed':
+            require(params['threadId'] == tid and params['turn']['id'] == turn and
+                    params['turn']['status'] == 'completed' and complete, UNAVAILABLE)
+            return
+        if method not in ('item/started', 'item/completed', 'item/agentMessage/delta'):
+            continue
+        require(params['threadId'] == tid and params['turnId'] == turn)
+        if method == 'item/agentMessage/delta':
+            require(message and not complete and params['itemId'] == message)
+            part = params['delta']
+            require(isinstance(part, str))
+            chunks.append(part)
+            emit(wire.delta(part))
+        else:
+            item = params['item']
+            if item['type'] in ('userMessage', 'reasoning'):
+                continue
+            require(item['type'] == 'agentMessage' and item.get('phase') in (None, 'final_answer'))
+            if method == 'item/started':
+                require(message is None)
+                message = item['id']
+            else:
+                require(message == item['id'] and item['text'] and ''.join(chunks) == item['text'], UNAVAILABLE)
+                complete = True
+
+
+class Bridge(wire.Bridge):
+    def run(self, s, model, system, prompt):
+        if model != MODEL:
+            raise wire.Refusal(400, 'invalid_request_error', 'Codex requires ' + MODEL)
+        group = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
+                 else {'start_new_session': True})
+        try:
+            args, env = launch(Path(self.ws).parent)
+            proc = subprocess.Popen([*self.cli, *args], cwd=self.ws, env=env, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **group)
+        except (OSError, ValueError):
+            raise wire.Refusal(500, 'api_error', ISOLATION) from None
+        events = queue.Queue()
+
+        def worker():
+            try:
+                exchange(proc, self.ws, system, prompt, events.put)
+                events.put(None)
+            except Failure as e:
+                events.put(e)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                events.put(Failure(ISOLATION))
+
+        pump = threading.Thread(target=worker, daemon=True)
+        end = time.monotonic() + self.deadline
+        try:
+            s.sendall(wire.STREAM_HEAD + wire.START)
+            pump.start()
+            while True:
+                if select.select([s], [], [], 0)[0]:
+                    return 'cancelled'
+                if time.monotonic() >= end:
+                    s.sendall(wire.error_event('timeout_error', 'the bridge deadline passed'))
+                    return 'deadline'
+                try:
+                    event = events.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if isinstance(event, Failure):
+                    s.sendall(wire.error_event('api_error', str(event)))
+                    return 'cli failed'
+                if event is None:
+                    s.sendall(wire.sse(dict(type='content_block_stop', index=0)) +
+                              wire.sse(dict(type='message_delta', delta=dict(stop_reason='end_turn',
+                                                                             stop_sequence=None),
+                                            usage=dict(output_tokens=0))) +
+                              wire.sse(dict(type='message_stop')))
+                    return 'served'
+                s.sendall(event)
+        except OSError:
+            return 'cancelled'
+        finally:
+            wire.kill(proc)
+            if pump.ident is not None:
+                pump.join(2)
+            proc.stdout.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['init', 'serve'])
+    parser.add_argument('--dir', type=Path, default=DEFAULT)
+    parser.add_argument('--cli', type=Path)
+    parser.add_argument('--port', type=int, default=PORT)
+    parser.add_argument('--deadline', type=int, default=110)
+    opts = parser.parse_args()
+    if opts.action == 'init':
+        print(init(opts.dir))
+    else:
+        if not opts.cli or not opts.cli.is_file() or opts.cli.suffix.lower() in ('.py', '.bat', '.cmd'):
+            parser.error('pass --cli pointing to the native Codex executable')
+        if not 1 <= opts.deadline <= 600:
+            parser.error('deadline must be 1 to 600 seconds')
+        server = Bridge(str(opts.dir.resolve()), opts.port, str(opts.cli.resolve()), opts.deadline)
+        server.serve()
