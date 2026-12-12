@@ -2,6 +2,14 @@
 (docs/AD20-Product.md). WHPX; no build host.
 
 Usage: py -I tools/scripts/test_ad20_product.py [--from STAGE] [SDK image]
+       py -I tools/scripts/test_ad20_product.py --bridge [model name]
+
+--bridge runs only the stage `create`, with the real model (default claude-opus-5-5) through AD14's
+Claude Code bridge on the user's subscription, as test_ad15_ui.py --bridge does: it starts the bridge
+of claude_bridge.py's default directory with `claude` from PATH, and stores a per-run Bridge.KEY and Bridge.CA.
+It judges the outcome (a local build of Find, its install, `work done`, the launcher's Find, the
+package) rather than the scripted steps, keeps target/ad20/real.log and real-*.ppm, and saves no
+after-create.img. It never uses an API key.
 
 The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the test is "not run"
 (exit 2). Every file is under target/ad20/.
@@ -41,8 +49,11 @@ Exit 1 on failure, 2 when not run. Needs TOS_TREE or extracted/TempleOS, QEMU wi
 WSL's SDK image and the x86_64-unknown-none target.
 """
 import hashlib
+import json
 import os
+from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -53,6 +64,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import app_export  # noqa: E402
 import check_install as ci  # noqa: E402
+import claude_bridge  # noqa: E402
 import mkimage  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
@@ -146,7 +158,8 @@ LINE = FIND_RS.split('\n').index(MATCH) + 1
 FIND_RS = FIND_RS.replace('@LINE@', str(LINE))
 DIAG = f'main.rs:{LINE}:16: error: find missed notes.txt:2'
 BAD = '            if line.starts_with(what) {'
-# The line of main.rs that `Find needle` matches, which the model then opens with `read main.rs`.
+# The line of main.rs that calls `find(b"needle", &mut out);`, one of the two lines of main.rs that
+# `Find needle` matches, which the model then opens with `read main.rs`.
 NEEDLE = next(l for l in FIND_RS.split('\n') if 'find(b"needle"' in l)
 COUNT, COUNT_NEW = '"{n} matches\\n"', '"{n} matching lines\\n"'
 
@@ -257,11 +270,12 @@ def build():
                            '--dir', path('key')], check=True, stdout=subprocess.DEVNULL)
 
 
-def setup(base, cfg):
-    """A fresh installed disk with the credential and Agent.CFG, slot A holding K.efi and Slot.IMG."""
+def setup(base, cfg, files=()):
+    """A fresh installed disk with the credential, Agent.CFG and the top-level `files`, slot A
+    holding K.efi and Slot.IMG."""
     for k in (*NET, 'KERNEL_UPDATE_FAULT'):
         os.environ.pop(k, None)
-    ad15.install(base, cfg)
+    ad15.install(base, cfg, files=files)
     with open(path('Slot.IMG'), 'rb') as f, open(path('K.efi'), 'rb') as k:
         man = ci.manifest(k.read(), f.read())
     with open(path('Inst.MAN'), 'wb') as f:
@@ -270,11 +284,35 @@ def setup(base, cfg):
     ad19.write_slot('a', path('K.efi'), path('Slot.IMG'), path('Inst.MAN'), path('Inst.SIG'))
 
 
+def smoke_runs():
+    """run_kernel.new_run_dir includes the caller's PID. Ignore concurrent boots in other processes."""
+    return set((Path(ROOT) / run_kernel.RUNS).glob(f'*-{os.getpid()}-*'))
+
+
+def successful_run(before, log):
+    new = smoke_runs() - before
+    if len(new) != 1:
+        return None
+    run = new.pop()
+    try:
+        manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
+        result = manifest['result']
+        if (manifest['id'] == run.name and 'failed_stage' not in result
+                and result['timed_out'] is False and result['qemu_exit'] == 0 and result['keys_typed'] is True
+                and result['serial_sha256'] == hashlib.sha256(log.encode('latin-1')).hexdigest()):
+            return run
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def boot(name, sdk, keys, timeout=900):
     os.environ.update(NET)
     os.environ['TOS_QEMU_ARGS'] = QEMU + DRIVE.format(sdk=sdk)
+    if name == 'real':
+        before = smoke_runs()
     log = run_kernel.run(timeout=timeout, keys=keys, ready=('ad20', 1), selector=True, boot_profile=b'modern')
-    run = test_install.last_run()
+    run = successful_run(before, log) if name == 'real' else test_install.last_run()
     with open(path(f'{name}.log'), 'w', newline='\n') as f:
         f.write(log)
     for l in ad15.text(log):
@@ -359,8 +397,9 @@ def judge_create(log, srv):
                         'create 5 r5 test success', 'create 8 r8 launch success')
 
 
-def check_package(disk):
-    """The guest's Find.XFILE must equal the host's export of the same disk."""
+def check_package(disk, exact=True):
+    """The guest's Find.XFILE must equal the host's export of the same disk. Unless `exact`, the
+    package may hold more sources than the scripted application's."""
     host = app_export.export(os.path.join(ROOT, disk), 'Find', path('Find.XFILE'))
     with tempfile.TemporaryDirectory() as tmp:
         app_export.extract(os.path.join(ROOT, disk), tmp)
@@ -368,7 +407,7 @@ def check_package(disk):
     bad = [] if guest == host else [f'the guest package ({len(guest)} bytes) differs from the host export ({len(host)})']
     members = list(dict(app_export.unpack(guest)))
     want = ['App.TXT', 'App.ELF', 'Build.REC', 'src/main.rs', 'src/tos.rs']
-    if members != want:
+    if (members != want) if exact else not set(want) <= set(members):
         bad.append(f'package members {members}, expected {want}')
     print(f'  package Find.XFILE: {len(guest)} bytes, sha256 {hashlib.sha256(guest).hexdigest()}, {members}')
     return bad
@@ -451,8 +490,84 @@ def judge_offline(log, srv):
     return bad + served(srv, 'offline 3 r17 build success', 'offline 5 r19 test success', 'offline 6 r20 launch success')
 
 
+def real(model, sdk):
+    """--bridge: the stage `create` with the real model through AD14's Claude Code bridge on the
+    user's subscription (the bridge directory of `claude_bridge.py init`, `claude` from PATH). The
+    model chooses its own steps, so the oracle is the outcome, not the scripted order."""
+    bridge_dir = claude_bridge.DEFAULT_DIR
+    if not claude_bridge.MODEL.fullmatch(model):
+        raise SystemExit('invalid bridge model name')
+    with open(os.path.join(bridge_dir, 'guest', 'Bridge.CA')) as f:
+        ca = f.read().strip()
+    secret = secrets.token_hex(32)
+    build()
+    keys = ''.join([
+        ui.AGENT_BUTTON, 'Find\n', W(P + 'work waiting no task yet'), CREATE + '\n', W(P + 'exchange 1'),
+        W('panel confirm? Find'), '\x01', shot('real-confirm'), 'y', W(P + 'work '), '\x01', shot('real-done'),
+        ui.key('ctrl-q'), W('sup AgentPanel exit'), LAUNCH_FIND(2),
+    ])
+    # Only this listener accepts the guest key, even if an interrupted install leaves a disk behind.
+    bridge = claude_bridge.Bridge(bridge_dir, port=0, deadline=110)
+    bridge.token = secret.encode()
+    try:
+        bridge.start()
+        try:
+            setup(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'),
+                  f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n',
+                  files=[('Bridge.KEY', secret), ('Bridge.CA', ca)])
+        finally:
+            ui.scrub(secret)
+        # Let boot/key failures propagate. The latest serial file may belong to a previous run.
+        log, run = boot('real', sdk, keys, timeout=2100)
+    finally:
+        bridge.token = secrets.token_hex(32).encode()
+        stopped = bridge.stop()
+    if run is None:
+        print('FAIL no matching successful QEMU run for the smoke transcript')
+        return 1
+    at = f'{claude_bridge.NAME}:{bridge.port}'
+    lines = ad15.text(log)
+    for l in lines:
+        if l.startswith(P) and ' | ' not in l or l.startswith(('panel confirm', 'sup Find', 'sup export')):
+            print(' ', l[:200])
+    print(f'  run {os.path.relpath(run, ROOT)}, log target/ad20/real.log, bridge log {bridge.log}')
+    bad = common(log, lines) + (['the bridge credential appears in the serial log'] if secret in log else [])
+    ui.ordered(bad, lines, [
+        'sup stage create', 'sup create setup ready', 'ready ad20', 'panel start Find', P + 'work new Find',
+        f'{P}exchange 1 inference remote model {model} at {at}', 'panel confirm? Find', 'panel confirmed Find',
+        'sup install 0', P + 'work done', 'panel view Status done', 'sup AgentPanel exit 0', 'shell launch Find', 'sup started Find',
+        'sup Find exit ', 'sup export Find ', 'sup stage create done, next reboot',
+    ])
+    if not any(re.match(P + r'tool \d+ build Find \S+ location local', l) for l in lines):
+        bad.append('no local build of Find')
+    exits = [l.removeprefix('sup Find exit ') for l in lines if l.startswith('sup Find exit ')]
+    if exits != ['0'] and exits != ['2']:
+        bad.append('expected one Find exit with status 0 or usage status 2')
+    # The key sequence supplies exactly one answer. Reject extra prompts, including other apps.
+    answers = [l for l in lines if l.startswith(('panel confirm?', 'panel confirmed ', 'sup install '))]
+    if answers != ['panel confirm? Find', 'panel confirmed Find', 'sup install 0']:
+        bad.append('expected one answered install prompt and a successful install')
+    exchanges = [l for l in lines if l.startswith(P + 'exchange ')]
+    if not exchanges or not stopped or bridge.log != ['served'] * len(exchanges):
+        bad.append(f'expected {len(exchanges)} served outcomes, got {bridge.log}, stopped={stopped}')
+    if not bad:
+        bad += check_package(DISK, exact=False)
+    for b in bad:
+        print('FAIL', b)
+    print('test_ad20_product real model:', 'FAIL' if bad else 'ok (judge the lines above by hand)')
+    return 1 if bad else 0
+
+
 def main():
     a = sys.argv[1:]
+    if a[:1] == ['--bridge']:
+        if len(a) > 2:
+            raise SystemExit('usage: test_ad20_product.py --bridge [model name]; the SDK image is target/sdk/sdk.img')
+        sdk = os.path.join('target', 'sdk', 'sdk.img')
+        if not os.path.isfile(os.path.join(ROOT, sdk)):
+            raise SystemExit(f'--bridge needs {sdk}')
+        os.makedirs(OUT, exist_ok=True)
+        return real(a[1] if len(a) > 1 else 'claude-opus-5-5', sdk)
     start = 'create'
     if a[:1] == ['--from']:
         if len(a) < 2 or a[1] not in STAGES:
