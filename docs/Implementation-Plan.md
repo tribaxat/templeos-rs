@@ -209,6 +209,8 @@ See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, ac
 
 The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub issue per row (D23, D27, D30). The [interaction guide](Desktop-Experience.md) defines the approved design and the GUI72 workflow. GUI53 to GUI72 are planned guest work. The HTML demo is a visual reference only.
 
+- [x] GUI10 (#361) — [Preview window titles in focus order](AD11-Windows.md) and restore the selection on Alt release.
+
 ## Order and dependencies
 
 ```

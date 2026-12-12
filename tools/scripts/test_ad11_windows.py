@@ -10,7 +10,8 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host"; the second boot has
    a damaged Sans.TTF and no Mono.TTF on the boot volume. Once the supervisor reports "ready
    windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the monitor
-   (inputs below); then, once the supervisor has started c and entered its six-second "busy" call,
+   (inputs below). It minimises the spinner, saves the Alt+Tab preview with the spinner selected,
+   restores it on Alt release and switches backwards to a (GUI10). Once the supervisor has started c and entered its six-second "busy" call,
    it types 13 keys for c (GUI12); once the supervisor has started d, it hovers over the spinner's
    window and resizes d by its left and top edges and its top left corner, past d's minimum size,
    and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
@@ -55,7 +56,7 @@ RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/M
        '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c', '/Modern/WinApp.ELF d']
 TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
-# calls only the valid one on its first window takes; the refused ones, b's included, log nothing.
+# calls only the valid one on its first window takes. The grids and spinner set distinct titles.
 TITLES = ['1 title WinApp', '1 title Red grid', '2 title WinApp', '2 title Green grid'] + [
     f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
     '3 title culprit', '8 title WinApp', '8 title Spinner', '9 title WinApp', '10 title WinApp']
@@ -79,12 +80,15 @@ def move(dx, dy):
 # Window 1 is a at (ax, ay), centred (test_display.placed), and window 2 is b 24 lower right, both
 # 160x100 with a frame of 166x127; the culprit's windows are gone and the spinner's window 8, 168
 # lower right of a, has the focus. Positions are logical pixels.
-def inputs(size, scale):
+def inputs(size, scale, *, usb=False):
     ax, ay = placed(size, scale, 160, 100)
+    # USB repeats a held Tab. Exercise the same focus changes there with a short press.
+    switch = mon('sendkey alt-tab') if usb else (
+        mon('sendkey alt-tab 3000') + '\x01' + dump(shot_path(size, 'switcher')) + '\x01')
     return ''.join([
         'x',                                    # to the spinner, which never reads it
-        mon('sendkey meta_l-down'),             # hide the spinner: b, spinner, a in MRU order
-        mon('sendkey alt-tab 350'), dump(shot_path(size, 'switcher')), '\x01',
+        mon('sendkey meta_l-down'), '\x01',    # hide the spinner: b, spinner, a in MRU order
+        switch,
         mon('sendkey alt-shift-tab'),           # restored spinner, b, a: backwards to a
         'y',
         mon('sendkey alt-right'), mon('sendkey alt-down'),          # a 8 lower right
@@ -231,7 +235,7 @@ def counts(log, name):
     return (m[1], m[2], w[1]) if m and w else None
 
 
-def judge(log, shot, size, scale, fonts):
+def judge(log, shot, size, scale, fonts, *, usb=False):
     """(failures, not_run)."""
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
@@ -252,9 +256,9 @@ def judge(log, shot, size, scale, fonts):
     if titles != TITLES:
         fails.append(f'titles {titles}, expected {TITLES}')
     preview = shot_path(size, 'switcher')
-    if not os.path.exists(preview):
+    if not usb and not os.path.exists(preview):
         fails.append('missing switcher dump')
-    else:
+    elif not usb:
         w, h, px = ppm(preview)
         # Three rows of 20 below a 22-pixel header. Sample the left inset before the titles.
         x = w // 2 - 172 * scale

@@ -83,9 +83,9 @@ pub enum Act {
     Launcher,
     /// Gives the keyboard focus to the panel's `Apps` button.
     Panel,
-    /// The bottom window comes on top with the focus, so repeated presses visit every window.
+    /// Preview the next window in focus order.
     NextWindow,
-    /// The top window goes to the bottom and the new top takes the focus.
+    /// Preview the preceding window in focus order.
     PrevWindow,
     /// Moves the focused window by this many logical pixels.
     Move(i64, i64),
@@ -896,7 +896,7 @@ impl Desk {
         }
     }
 
-    /// The open launcher, agent area or key list on the screen, as x, y, width and height.
+    /// The visible shell popup on the screen, as x, y, width and height.
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
         let bottom = self.h - PANEL - 4;
         if self.switching.is_some() {
@@ -1668,16 +1668,19 @@ impl Desk {
         }
     }
 
-    /// A key press. A key of `GLOBAL_KEYS` does its action; every other key goes to the shell
-    /// element or the window with the focus.
+    /// The switcher consumes all presses while open. Otherwise route global keys first.
     pub fn key(&mut self, code: u32, mods: u32) {
-        if self.switching.is_some() && !(code == 9 && (mods == ALT || mods == ALT | SHIFT)) {
+        let action = GLOBAL_KEYS
+            .iter()
+            .find(|g| (g.0, g.1) == (mods, code))
+            .map(|g| g.2);
+        if self.switching.is_some() && !matches!(action, Some(Act::NextWindow | Act::PrevWindow)) {
             if code == 0x1B {
                 self.dismiss_switcher();
             }
             return;
         }
-        if let Some(&(_, _, act)) = GLOBAL_KEYS.iter().find(|g| (g.0, g.1) == (mods, code)) {
+        if let Some(act) = action {
             return self.act(act);
         }
         if let Some(c) = self.chrome {
@@ -2373,7 +2376,7 @@ mod tests {
         assert_eq!(events(&mut d, b), [Event::Focus(true)]);
         d.key(u32::from(b'x'), 0);
         assert_eq!(events(&mut d, b), [Event::Key { code: 120, mods: 0 }]);
-        // Alt+Tab gives the focus to the bottom window, which comes on top.
+        // Alt+Tab returns to the previously focused window.
         switch(&mut d, ALT);
         assert_eq!(d.focus(), Some(a));
         assert_eq!(d.stack().map(|w| w.0).collect::<Vec<_>>(), [b, a]);
@@ -2804,11 +2807,14 @@ mod tests {
     #[test]
     fn focus_after_close_and_alt_tab_edges() {
         let mut d = desk();
-        switch(&mut d, ALT); // no window: nothing happens
-        assert_eq!(d.focus(), None);
+        d.key(9, ALT);
+        assert_eq!((d.popup(), d.focus()), (None, None));
         let a = d.create(1, 10, 10).unwrap();
         events(&mut d, a);
-        switch(&mut d, ALT); // one window: it keeps the focus, with no event
+        d.scan(0x38);
+        d.scan(0x0F);
+        assert_eq!(d.switching, Some(a));
+        d.scan(0xB8);
         assert_eq!((d.focus(), d.event(a)), (Some(a), None));
         let b = d.create(2, 10, 10).unwrap();
         let c = d.create(3, 10, 10).unwrap();
@@ -3007,7 +3013,7 @@ mod tests {
         assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
         d.key(0x1B, 0);
         assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
-        // Alt+Tab with the panel focused leaves it for the bottom window.
+        // From the panel, advance from its return window.
         d.key(u32::from(b'p'), ALT);
         switch(&mut d, ALT);
         assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
@@ -3823,6 +3829,40 @@ mod tests {
     }
 
     #[test]
+    fn switcher_redraws_over_the_launcher() {
+        for k in [1, 2] {
+            let (w, h) = (640 * k, 480 * k);
+            let mut d = Desk::new(w, h, k);
+            let a = d.create(1, 80, 40).unwrap();
+            let b = d.create(2, 80, 40).unwrap();
+            d.key(0x20, ALT);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.compose(&mut s).unwrap();
+            let before = s.hash();
+            d.key(9, ALT);
+            d.compose(&mut s).unwrap();
+            let (x, y, _, _) = d.popup().unwrap();
+            let selected = |s: &Surface, row| {
+                s.get(
+                    (x as usize + 8) * k,
+                    (y as usize + HEADER as usize + 8 + row * (LINE as usize + 4)) * k,
+                )
+            };
+            assert_eq!(selected(&s, 1), ui::SEL);
+            d.key(9, ALT);
+            d.compose(&mut s).unwrap();
+            assert_eq!(selected(&s, 0), ui::SEL);
+            assert_ne!(selected(&s, 1), ui::SEL);
+            d.key(0x1B, ALT);
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), before);
+            assert_eq!((d.focus(), d.chrome()), (None, Some(Chrome::Launcher)));
+            assert_eq!(d.z, [a, b]);
+        }
+    }
+
+    #[test]
     fn switcher_cancel_close_and_slot_reuse() {
         let mut d = desk();
         let a = d.create(1, 40, 20).unwrap();
@@ -3935,7 +3975,7 @@ mod tests {
         assert!(d.window(a).unwrap().maximised() && !geo(&d, a).4);
         d.key(K_UP, SUPER);
         assert_eq!(geo(&d, a), shown);
-        // Both hidden: no focus, and keys, Alt+Tab, the launcher and Super+Down change nothing.
+        // Both hidden: cancelling the preview leaves both hidden.
         d.key(K_DOWN, SUPER);
         d.key(K_DOWN, SUPER);
         events(&mut d, a);

@@ -81,14 +81,14 @@ MOUSE = ''.join([
 def inputs(size, scale):
     """AD11's input, with the keyboard replaced, the mouse removed with a button held while c's keys are
     typed after the busy call, and replaced before c ends."""
-    keys = ad11.inputs(size, scale)
+    keys = ad11.inputs(size, scale, usb=True)
     c = 'abcdefghijklq'
     assert keys.count('\x05proc 1: busy\n') == 1 and keys.count(c) == 1
     return keys.replace('\x05proc 1: busy\n', replug(size, scale)).replace(c, c[:-1] + MOUSE + c[-1])
 
 
 def judge(log, shot, size, scale, fonts):
-    fails, not_run = ad11.judge(log, shot, size, scale, fonts)
+    fails, not_run = ad11.judge(log, shot, size, scale, fonts, usb=True)
     fails = [f for f in fails if not f.startswith(PS2_ONLY)]
     fails += [f'missing {line!r}' for line in USB if line not in log]
     if 'usb: removed port=6' not in log or log.count('usb: hid Mouse port=6') < 2:
