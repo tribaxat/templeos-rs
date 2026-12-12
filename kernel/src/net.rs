@@ -18,10 +18,17 @@ use klib::{
 };
 
 type Result<T> = core::result::Result<T, &'static str>;
+/// The run: in a debug build `KERNEL_NET_CASE`, the `ping` self-test by default; a release build
+/// has no self-test or fault case, and its run is the applications' service, `https` (I119).
 const CASE: &str = match option_env!("KERNEL_NET_CASE") {
-    Some(s) => s,
-    None => "ping",
+    Some(s) if cfg!(debug_assertions) => s,
+    _ if cfg!(debug_assertions) => "ping",
+    _ => "https",
 };
+const _: () = assert!(
+    cfg!(debug_assertions) || option_env!("KERNEL_NET_CASE").is_none(),
+    "KERNEL_NET_CASE selects a debug build's run; a release build only serves (I119)"
+);
 const BAR: u8 = 4; // QEMU's modern_mem_bar_idx; admission must place all four regions here.
 const BAR_SIZE: usize = 0x4000;
 const PAGES: usize = layout::RUNTIME_PAGE_LIMIT;
@@ -67,12 +74,12 @@ const DRIVER_OK: u32 = 4;
 const FEATURES_OK: u32 = 8;
 const NEEDS_RESET: u32 = 64;
 const FAILED: u32 = 128;
-/// Whether this build attaches the NIC; the modern profile reserves DMA pages for it.
-pub const ENABLED: bool = cfg!(debug_assertions)
-    && match option_env!("KERNEL_NET") {
-        Some(v) => matches!(v.as_bytes(), b"qemu"),
-        None => false,
-    };
+/// Whether this build attaches the NIC, debug or release (I119); the modern profile reserves DMA
+/// pages for it.
+pub const ENABLED: bool = match option_env!("KERNEL_NET") {
+    Some(v) => matches!(v.as_bytes(), b"qemu"),
+    None => false,
+};
 static mut ATTACHED: Option<Net> = None;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +154,8 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         }
         // SAFETY: explicitly selected fresh QEMU fixture; OVMF's driver reset the
         // device at ExitBootServices and BME is cleared below before any page of
-        // ours is published. CPU0 alone owns the page tables here. Debug builds only.
+        // ours is published. CPU0 alone owns the page tables here. Release builds
+        // reach this point only in the modern profile with KERNEL_NET=qemu.
         let mut dev = unsafe { pci::Device::claim(f.bdf) }.map_err(|_| "PCI claim")?;
         dev.disable_master().map_err(|_| "PCI master off")?;
         // SAFETY: same exclusive, quiescent development admission as claim.

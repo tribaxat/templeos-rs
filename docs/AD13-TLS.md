@@ -4,7 +4,7 @@ This document describes the TLS client of the modern profile (#55): what it trus
 
 ## Status
 
-Implemented and run in QEMU: the `tls` crate over an abstract byte transport and its host tests, the `clock_time` call (34), RDRAND entropy, the application TCP service `tcp_connect` (35) and an HTTPS run from a protected application through the virtio-net driver (`kernel/src/net.rs`, I74) to a host test server. The service and the HTTPS run exist only in the debug `KERNEL_NET=qemu KERNEL_NET_CASE=https` build; no other build attaches the NIC.
+Implemented and run in QEMU: the `tls` crate over an abstract byte transport and its host tests, the `clock_time` call (34), RDRAND entropy, the application TCP service `tcp_connect` (35) and an HTTPS run from a protected application through the virtio-net driver (`kernel/src/net.rs`, I74) to a host test server. The modern profile provides the service in release builds with `KERNEL_NET=qemu` (I119). The HTTPS fixture uses a debug build with `KERNEL_NET=qemu KERNEL_NET_CASE=https`. The release smoke checks TCP only.
 
 ## Components (D17)
 

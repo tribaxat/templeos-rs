@@ -1,6 +1,6 @@
 # AD20: the product scenario
 
-Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20). The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). The real model's smoke test of the stage `create` passed through the subscription bridge ([AD14-Bridge.md](AD14-Bridge.md)), see "Real model". Standalone Q4 and X3 remain open. X4, the fresh boot without the fixture supervisor, is tracked in [#543](https://github.com/AMisljenovic/templeos-rs/issues/543).
+Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. AD20 still needs X3's two-service coverage, fresh release-session provisioning ([#543](https://github.com/AMisljenovic/templeos-rs/issues/543)), and the standalone Q4 stability runs in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md).
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
@@ -85,8 +85,8 @@ While the harness was written, a NVMe serial number holding the readiness word (
 
 ## Limits
 
-* The scripted model gives the same replies each run, so a pass proves the orchestration, the kernel and the tools, not that a model finds these steps. The real model ran only the stage `create` ("Real model"); the stages `reboot`, `fault` and `offline` have run with the scripted model only.
-* The supervisor is a test fixture of `Run.TXT` in a debug kernel, not the release session supervisor (I106), and the network is the debug-only `KERNEL_NET_CASE=https` build: X3 and X4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) are still open.
+* The scripted model gives the same replies each run and exercises orchestration, the kernel and the tools. [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the separate live create-stage result. Only `create` ran with the real model. The [AD15 ladder](AD15-Agent.md) also exercised create, build, install, test and launch on 2026-12-11.
+* The scripted scenario still uses a `Run.TXT` fixture supervisor and `KERNEL_NET_CASE=https` in a debug build. The separate [release TCP smoke](AD13-Net-Device.md) uses `Session.ELF` on a seeded disk. Fresh provisioning and two-service coverage remain open.
 * The supervisor fixture, not the user through the desktop, creates the workspaces and does the user's side of the recovery (`app_previous` and `restore`): no application of the desktop offers these yet.
 * The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s. As AD19 designs it, the candidate's signature is checked only by the supervisor before staging, never at boot: the selector verifies the slot's digests, not its signature.
 * The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.
