@@ -146,6 +146,8 @@ LINE = FIND_RS.split('\n').index(MATCH) + 1
 FIND_RS = FIND_RS.replace('@LINE@', str(LINE))
 DIAG = f'main.rs:{LINE}:16: error: find missed notes.txt:2'
 BAD = '            if line.starts_with(what) {'
+# The line of main.rs that `Find needle` matches, which the model then opens with `read main.rs`.
+NEEDLE = next(l for l in FIND_RS.split('\n') if 'find(b"needle"' in l)
 COUNT, COUNT_NEW = '"{n} matches\\n"', '"{n} matching lines\\n"'
 
 # The user's lines, typed through QEMU's sendkey: only characters run_kernel.KEYS can type.
@@ -345,7 +347,7 @@ def judge_create(log, srv):
         'panel confirm? Find', 'panel confirmed Find', 'sup install 0', P + 'result 4 success',
         P + 'tool 5 test Find', P + 'result 5 success',
         P + 'tool 6 run Find needle', P + '| notes.txt:2: the needle is here', P + 'result 6 success',
-        P + 'tool 7 read main.rs', P + 'result 7 success',
+        P + 'tool 7 read main.rs', P + '| ' + NEEDLE, P + 'result 7 success',
         P + 'tool 8 launch Find needle', P + 'result 8 success',
         'panel view Status done complete; the records prove it', 'panel bye', 'sup AgentPanel exit 0',
         'shell launch Find', 'sup started Find', 'sup Find said usage: Find <text>', 'sup Find exit 0',
