@@ -176,6 +176,11 @@ fn main() -> u32 {
     if !ok || spawn(SHELL, SPAWN_STDERR, &mut h) != 0 {
         return 1;
     }
+    // The startup boundary must survive a short receive and a wrong handle.
+    if recv(h[2], &mut [0; 8]) != E_LIMIT || recv(h[0], &mut [0; 9]) != E_BADHANDLE {
+        debug(b"ad9 boundary refusal failed");
+        return 1;
+    }
     session::run(h, SCRIPT);
     0
 }

@@ -193,9 +193,9 @@ def judge_first(log):
     p = {k: f'proc {v}: ' for k, v in PIDS.items()}
     ordered(fails, lines, [
         'proc 1: sup setup ok', 'proc 1: test ad17.nonet pass', 'proc 1: ready ad17local',
-        p['term'] + 'term shell started', p['term'] + 'term out $ cd app', p['term'] + 'term out $ Edit main.rs:9',
+        p['term'] + 'term shell started', p['term'] + 'term out / $ cd app', p['term'] + 'term out /app $ Edit main.rs:9',
         p['edit1'] + 'open ', p['edit1'] + 'saved ', p['edit1'] + 'bye',
-        p['term'] + 'term out $ build Fixed 1',
+        p['term'] + 'term out /app $ build Fixed 1',
         p['build1'] + 'build Build location: Local - rustc.wasm and wild.wasm of the SDK drive L, project app, app Fixed 1',
         # The terminal's transcript holds its rows, 78 columns wide.
         p['term'] + 'term out build Build location: Local - ',

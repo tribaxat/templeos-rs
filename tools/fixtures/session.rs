@@ -4,6 +4,9 @@
 //! `[NN] line|out|err <text>`, with NN the number of the line last sent; the tests compare
 //! the log with their expectations. Included by `#[path]`.
 use crate::tos::*;
+#[allow(dead_code)]
+#[path = "../../klib/src/shell_session.rs"]
+mod shell_session;
 use alloc::format;
 use alloc::vec::Vec;
 
@@ -77,9 +80,10 @@ impl Shell {
                 continue;
             }
             let m = &buf[..n as usize];
-            if s == 0 && m == b"$ " {
+            if s == 0 && shell_session::completed(m).is_some() {
                 self.flush(step);
-                return true;
+                // The next message is the display prompt, whatever its text.
+                return recv(self.h[2], &mut buf) >= 0;
             }
             let (acc, kind) = if s == 0 {
                 (&mut self.out, "out")

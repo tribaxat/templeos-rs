@@ -45,11 +45,9 @@ impl Pending {
         true
     }
 
-    /// A second cancel while the same line is outstanding forces a restart.
-    pub fn restart(&mut self) -> bool {
-        let again = self.cancelled;
-        self.cancelled = self.lines != 0;
-        again
+    /// None at idle. A second cancel of the same command forces a restart.
+    pub fn cancel(&mut self) -> Option<bool> {
+        (self.lines != 0).then(|| core::mem::replace(&mut self.cancelled, true))
     }
 }
 
@@ -62,7 +60,7 @@ mod tests {
     fn output_cannot_complete_a_line() {
         let mut p = Pending::default();
         p.submit();
-        assert!(!p.restart());
+        assert_eq!(p.cancel(), Some(false));
         assert!(p.consume(&boundary(0))); // late startup
         for m in [b"$ ".as_slice(), b"/t $ ", &boundary(1), &[0; 8], &[0; 10]] {
             let mut bytes = Vec::new();
@@ -72,7 +70,7 @@ mod tests {
             });
             assert_eq!(bytes, m);
         }
-        assert!(p.restart());
+        assert_eq!(p.cancel(), Some(true));
     }
 
     #[test]
@@ -80,14 +78,14 @@ mod tests {
         let mut p = Pending::default();
         p.submit();
         p.submit();
-        assert!(!p.restart());
+        assert_eq!(p.cancel(), Some(false));
         assert!(p.consume(&boundary(1)));
-        assert!(!p.restart());
-        assert!(p.restart()); // second command still outstanding
+        assert_eq!(p.cancel(), Some(false));
+        assert_eq!(p.cancel(), Some(true)); // second command still outstanding
         p.submit();
         p.submit();
         assert!(p.consume(&boundary(3))); // command and two stdin lines
-        assert!(!p.restart());
-        assert!(!p.restart());
+        assert_eq!(p.cancel(), None);
+        assert_eq!(p.cancel(), None);
     }
 }
