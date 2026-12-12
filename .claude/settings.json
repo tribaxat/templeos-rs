@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "py -I .claude/hooks/guard.py bash", "timeout": 60 }
+        ]
+      },
+      {
+        "matcher": "mcp__t3-code__pull_request_merge",
+        "hooks": [
+          { "type": "command", "command": "py -I .claude/hooks/guard.py merge", "timeout": 60 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "py -I .claude/hooks/guard.py env", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}

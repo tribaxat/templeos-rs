@@ -1,0 +1,18 @@
+# The documentation check: every document is linked from docs/README.md, every skill from CLAUDE.md, and
+# every path a guide names exists. A few seconds, on every pull request. Advisory like ci.yml: the merge
+# hook of .claude/hooks/guard.py is what refuses a merge.
+name: docs
+on:
+  pull_request:
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -I tools/scripts/check_docs.py --test
+          python3 -I tools/scripts/check_docs.py

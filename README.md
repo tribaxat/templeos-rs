@@ -21,7 +21,10 @@ The plans and reference notes are versioned here with the code they describe. Se
 - [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md): detailed work plan for phase 4, the original desktop under UEFI.
 - [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md): what is left of phase 4, in the order it should be done.
 - [CLAUDE.md](CLAUDE.md): shared project rules for Claude Code and Codex sessions.
-- Local agent integrations may provide `AGENTS.md` and `.codex/` with tool equivalents, shell guards and setup helpers. They are not included in this documentation publication; use the tracked project guide for shared rules.
+- [AGENTS.md](AGENTS.md) and `.codex/`: the Codex entry point to the same guide, its shell guard and its local set-up helper.
+- `.claude/`: the Claude Code project settings, the hooks of `.claude/hooks/guard.py` (the shell guard, `cargo` on `PATH`, the documentation check before a merge) and the project skills in `.claude/skills/`, which the "Skills to use" table of `CLAUDE.md` lists.
+- [docs/README.md](docs/README.md): the index of every document in `docs/`, by area. `tools/scripts/check_docs.py` fails when a document is missing from it or a guide names a path that does not exist.
+- [docs/Coordination-Policy.md](docs/Coordination-Policy.md): the rules of the T3 backlog coordinator, its owners and reviewers, for Claude and Codex.
 - `extracted/TempleOS/`: the 651 files from the ISO, with `.Z` files expanded. Rebuild with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS`.
 - `tools/scripts/redsea_extract.py`: RedSea file system and `.Z` extractor for the ISO and for MBR disk images. The ISO is a RedSea image, so ordinary ISO tools show it as empty.
 - `tools/scripts/redsea_mkiso.py`: builds a RedSea data ISO from a directory. `tools/scripts/test_redsea.py` tests both tools.
@@ -67,7 +70,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/update_sign.py`, `tools/scripts/test_ad19_stage.py` and `tools/fixtures/ad19/`: the AD19 update key and candidate signing on the host, and the QEMU run that stages, activates and confirms a signed candidate through calls 37 and 38 with its supervisor fixture; see `docs/AD19-Update.md`.
 - `kernel/src/journal.rs`, `klib/src/journal.rs` and `tools/scripts/test_durable.py`: the AD8 redo journal of drive C, its crash recovery at mount and its QEMU crash runs; see `docs/AD8-Durability.md`.
 - `tools/scripts/gate_overlap.py`: lists the open pull requests that share files with a branch before a long gate run, tells after a rebase whether a finished run still stands, and lists the gates a branch's changed files need.
-- `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub for pull requests; the kernel gates stay local.
+- `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub for pull requests; the kernel gates stay local. `.github/workflows/docs.yml` runs `tools/scripts/check_docs.py` on every pull request.
 - `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.
 - `hcbindgen/`: turns HolyC class definitions into Rust structs and constants. Its layouts are checked against the reference machine.
 - `kernel/`: the Rust kernel, a UEFI application. It boots to the original TempleOS desktop: it mounts a RedSea RAM disk, compiles Adam from it at boot with the `holyc` crate, and drives the frame buffer, the PS/2 keyboard and mouse, the PC speaker and PCI configuration space.
@@ -75,7 +78,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `patches/`: our copies of the HolyC files that touch hardware, and `Kernel/KernelUEFI.HH`, the header of the kernel functions the port adds; they are laid over the original tree when the RAM disk image is built.
 - `tools/scripts/mkimage.py`: builds `TempleOS.IMG`, the RedSea image the kernel mounts as its RAM disk; with `--session` it adds `/Modern/Session.ELF` for a release modern boot. `tools/scripts/gap.py` lists the kernel symbols the HolyC code still misses. `tools/scripts/test_kernel_diff.py` runs the differential programs inside the kernel.
 - `tools/scripts/run_kernel.py`: builds the kernel and boots it in QEMU under OVMF, returning the serial output. Each boot is recorded in its own `target/runs/<id>/` directory and can be replayed with `--replay`; `tools/scripts/test_run_kernel.py` tests those records without booting. `tools/scripts/test_kernel.py` boots several machine set-ups to the desktop, types into a terminal and checks the output, `tools/scripts/test_jobs.HC` checks jobs and `<CTRL-ALT>` keys, and `tools/scripts/test_kernel_ref.py` compares the kernel's CPU and paging state with the original's, read by `tools/scripts/probes/CpuState.HC` on the reference machine. `tools/scripts/test_power.py` checks reset and power-off on QEMU's pc and q35 machines. `tools/scripts/test_profile.py` checks the boot-profile choice of `Profile.TXT` (I54), `tools/scripts/test_display.py` the modern profile's display, `tools/scripts/test_ad11_windows.py` its windows, focus and input (AD11), `tools/scripts/test_ad12_shell.py` its desktop shell and `tools/scripts/test_ad12_editor.py` its editor and file browser (AD12).
-- Local `.claude/` integrations may supply shell guards and Rust PATH setup; they are not included in this documentation publication. Preserve LF line endings for text files.
+- Preserve LF line endings for text files.
 - `tools/ree/`: clone of https://github.com/gryszzz/reverse-engineer-everything (third-party; it does not recognise TempleOS formats).
 
 ## Running
