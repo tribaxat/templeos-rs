@@ -11,11 +11,11 @@
 #![no_main]
 extern crate alloc;
 
+#[path = "../../../klib/src/font.rs"]
+mod font;
 #[allow(dead_code)]
 #[path = "../../../klib/src/display.rs"]
 mod display;
-#[path = "../../../klib/src/font.rs"]
-mod font;
 #[allow(dead_code)]
 #[path = "../../../klib/src/look.rs"]
 mod look;
@@ -131,7 +131,7 @@ impl App {
                     h
                 };
                 let label = [name, b" ", title, b" - meeting notes"].concat();
-                if window_title(h, &label) != 0 {
+                if window_title(h, &label) != 0 || window_title(h, &[b'x'; 65]) != E_INVAL {
                     exit(3);
                 }
             }

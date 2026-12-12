@@ -15,6 +15,7 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    monitor (INPUT below), waiting two seconds where an application starts.
 4. The oracle is the serial log and the screen dump (STEPS): the launcher's list, each launch,
    the focus moves of Alt+Tab, Alt+Shift+Tab, the panel's keyboard focus and its task buttons,
+   the clipped labels and overflow rows at 16 windows, minimise, restore and middle-click Close,
    copy in Pad and paste in Notes, the clipboard's refusals (a new window, a background window, kernel-half
    buffers, an oversized copy, a kernel-half shell_take buffer), the agent placeholder that takes no key, the focus order inside
    Notes, the task list after Notes ends, a failed launch from the launcher that Super+Space (the
@@ -140,7 +141,9 @@ def task_inputs(w, h, agent):
         move(first - agent, 0), click(), click(), click(),
         move(more - first, 0), click(), '\x01', mon(f'screendump {task_shot(w)}'),
         move(0, row - (h - PANEL // 2)), click(),
-        move(first - more, h - PANEL // 2 - row), mon('mouse_button 2'), mon('mouse_button 0'), '\x01',
+        move(first - more, h - PANEL // 2 - row), mon('mouse_button 4'), mon('mouse_button 0'), '\x01',
+        # End two more copies so the failed launch's notice has room again.
+        (click() + key('esc') + '\x01') * 2,
     ])
 
 
@@ -240,7 +243,7 @@ STEPS = [
     'shell tasks 1 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17',
     'win focus 1', 'win minimised 1', 'win focus 17', 'win minimised', 'win focus 1',
     'shell focus more', 'win focus 0', 'shell focus none', 'win focus {hidden}',
-    'proc {p}: close requested', 'win 1 closed',
+    'proc {p}: close requested', 'win 1 closed', 'shell tasks 14 15 16 17',
     'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
     'shell notice launch Gone failed: not installed', 'win screen hash',
 ]
@@ -301,11 +304,13 @@ def judge(log, shot, size, boot):
             fails.append(f'{name} was not launched')
             return fails, None
         pids[tag] = opened[1]
+    log = log.replace('\r\n', '\n')
     pos = 0
     for step in STEPS:
         s = step.format(**pids)
-        at = log.find(s, pos) if not s.startswith(('win focus ', 'win minimised')) else (
-            match.start() if (match := re.compile(re.escape(s) + r'\r?$', re.M).search(log, pos)) else -1)
+        if s.startswith(('win focus ', 'win minimised')):
+            s += '\n'  # focus 1 must not match 17, nor an empty minimised list match a nonempty one
+        at = log.find(s, pos)
         if at < 0:
             fails.append(f'{s!r} missing or out of order')
             break
