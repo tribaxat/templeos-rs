@@ -232,6 +232,59 @@ pub fn commit() -> Result<(), Throw> {
     res
 }
 
+/// A local install and its checkpoint must fit one journal transaction.
+pub fn begin_install(bd: *mut CBlkDev, required: usize) -> bool {
+    devs()
+        .iter_mut()
+        .flatten()
+        .find(|(d, _)| *d == bd)
+        .is_some_and(|(_, j)| j.begin_single(required))
+}
+
+pub enum Install {
+    Expired,
+    Published,
+    RecoveryPending,
+}
+
+pub fn commit_install(bd: *mut CBlkDev, valid: impl FnOnce() -> bool) -> Result<Install, Throw> {
+    let slot = devs()
+        .iter_mut()
+        .find(|s| s.as_ref().is_some_and(|(d, _)| *d == bd))
+        .ok_or(Throw::Drv)?;
+    let (_, j) = slot.as_mut().ok_or(Throw::Drv)?;
+    let io = commit_io(bd);
+    #[cfg(x4_publication_test)]
+    let io = {
+        // The first home write fails after the durable header. No further
+        // device writes are allowed until the normal kernel replays it.
+        let mut io = io;
+        let mut flushes = 0;
+        move |r: Io<'_>| {
+            if flushes == 2 && matches!(r, Io::Write(..)) {
+                log!("test: install home write failed after header flush");
+                return Err(Throw::BlkDev);
+            }
+            flushes += usize::from(matches!(r, Io::Flush));
+            io(r)
+        }
+    };
+    match j.commit_if(io, valid) {
+        Ok(false) => Ok(Install::Expired),
+        Ok(true) => Ok(Install::Published),
+        Err(e) => {
+            let pending = j.recovery_pending();
+            *slot = None;
+            let error = fail(bd, e);
+            if pending {
+                Ok(Install::RecoveryPending)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 /// Discards, instead of committing, what a failed disk call of the modern file service wrote
 /// (AD7), and makes each such device's drives read-only for the boot: the disk keeps its state
 /// from before the call, and the in-memory RedSea structures, which may hold the call's

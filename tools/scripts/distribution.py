@@ -42,7 +42,7 @@ def export(kit, apps):
         shutil.copyfile(ROOT / 'tools/fonts' / name, kit / 'fonts' / name)
     for module in MODULES:
         shutil.copyfile(ROOT / f'klib/src/{module}.rs', kit / f'sdk/shared/{module}.rs')
-    sources = [*apps, 'session']
+    sources = [*apps, 'session', 'session_requests']
     if 'build' in apps:
         sources.append('relay')
     for app in sources:
@@ -74,12 +74,17 @@ def export(kit, apps):
 
 
 def overlay(kit, apps, dest):
+    over = dest / 'overlay'
+    (over / 'Modern').mkdir(parents=True)
     packages = dest / 'packages'
     packages.mkdir()
     entries = []
     for source, names in apps.items():
         elf = dest / (source + '.ELF')
-        guest_sdk.build(kit, kit / f'apps/{source}.rs', elf)
+        cfg = {'agent': 'session_agent', 'agentpanel': 'session_panel'}.get(source)
+        guest_sdk.build(kit, kit / f'apps/{source}.rs', elf, cfg=cfg)
+        if source in ('agent', 'agentpanel', 'wasi', 'build'):
+            shutil.copyfile(elf, over / 'Modern' / (names + '.ELF'))
         image = elf.read_bytes()
         bundled = names.split()
         for name in bundled + OPTIONAL.get(source, '').split():
@@ -89,9 +94,8 @@ def overlay(kit, apps, dest):
                 entries.append(f'(b"{name}", include_bytes!("{path.name}"))')
     table = packages / 'packages.rs'
     table.write_text('&[\n' + ',\n'.join(entries) + '\n]', encoding='ascii', newline='\n')
-    over = dest / 'overlay'
-    (over / 'Modern').mkdir(parents=True)
-    guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table)
+    guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table,
+                    cfg='session_product' if 'agentpanel' in apps else None)
     return over
 
 

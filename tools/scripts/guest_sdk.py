@@ -19,7 +19,7 @@ FLAGS = ['--edition', '2024', '--target', TARGET, '-C', 'code-model=small',
          '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=symbols']
 
 
-def build(root, source, output, *, packages=None):
+def build(root, source, output, *, packages=None, cfg=None):
     config = json.loads((root / 'sdk.json').read_text())
     if subprocess.check_output(['rustc', '-vV'], text=True) != config['rustc']:
         raise SystemExit('rustc differs from the SDK compiler. Re-export the SDK.')
@@ -30,6 +30,8 @@ def build(root, source, output, *, packages=None):
     cmd += ['-L', f'dependency={root / "lib"}']
     if runtime:
         cmd += ['--cfg', 'tos_heap']
+    if cfg:
+        cmd += ['--cfg', cfg]
     env = os.environ.copy()
     if packages:
         cmd += ['--cfg', 'distribution']

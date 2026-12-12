@@ -375,6 +375,11 @@ fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
     Ok((image, u64::from(m.memory) * (1 << 20) / 4096))
 }
 
+fn product_session() -> bool {
+    let k = state();
+    k.restarts.is_some() && matches!(&k.images[2].elf, Elf::Mem(v) if !v.is_empty())
+}
+
 /// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
 /// manifest and image check (`installed`), in name order. None without drive C.
 pub(super) fn refresh_apps() {
@@ -399,6 +404,16 @@ pub(super) fn refresh_apps() {
         .filter(|n| app::name(n).is_ok() && installed(n).is_ok())
         .collect();
     ok.sort();
+    // Keep the Agent button reachable even before provisioning or with a full launcher.
+    if product_session()
+        && !ok
+            .iter()
+            .take(klib::win::APPS_MAX)
+            .any(|n| n == klib::win::AGENT_PANEL)
+    {
+        ok.truncate(klib::win::APPS_MAX - 1);
+        ok.push(klib::win::AGENT_PANEL.to_vec());
+    }
     super::window::set_apps(ok);
 }
 
@@ -413,16 +428,33 @@ pub(super) fn refresh_apps() {
 /// must name the manifest's application, version and image, and every source of the record must
 /// be a project file with that size and CRC-32 (`E_INVAL`); the install then makes a checkpoint of the project, the revision the source
 /// record names, and keeps the record beside the image. A project a checkpoint cannot copy is
-/// `E_LIMIT`. The checkpoint is a transaction of its own before the install's: a crash between
-/// them leaves an extra checkpoint and the old version installed.
+/// `E_LIMIT`. Product installs publish the checkpoint and package under a single
+/// deadline-checked journal header. Other callers retain separate transactions.
 ///
 /// With `index` `INSTALL_PACKAGE` the first argument is the path `<project>/<file>` of an
 /// `.XFILE` (D27, `klib::xfile`): its digest and format are checked (`E_INVAL`), and its
 /// manifest, image, record and sources take the place of the project's, the checkpoint holding
 /// the package's members; the source record names `image package`.
-pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
+pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Result<i64, i64> {
     supervisor()?;
-    let (p, bytes) = if index == INSTALL_PACKAGE {
+    // Only the fixed product session sends project, NUL and the exact record
+    // captured when the user was asked. Copy the bounded request once.
+    let mut approved = None;
+    let (p, bytes) = if index == 0 && product_session() {
+        if deadline == 0 || len > (app::NAME_MAX + 1 + pkg::MAX) as u64 {
+            return Err(E_INVAL);
+        }
+        let mut request = alloc::vec![0; len as usize];
+        copy_in(ptr, &mut request)?;
+        let sep = request.iter().position(|&b| b == 0).ok_or(E_INVAL)?;
+        app::name(&request[..sep])?;
+        if !(1..=pkg::MAX).contains(&(request.len() - sep - 1)) {
+            return Err(E_INVAL);
+        }
+        approved = Some(request.split_off(sep + 1));
+        request.truncate(sep);
+        (request, None)
+    } else if index == INSTALL_PACKAGE {
         let path = path_in(ptr, len)?;
         let rel = &path[FILES_DIR.len()..];
         let slash = rel.iter().position(|&c| c == b'/').ok_or(E_INVAL)?;
@@ -444,8 +476,31 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             Elf::File(_) => return Err(E_INVAL), // `/Modern/Run.TXT` images are in memory
         },
     };
+    // The fixed session provisions directly from the selected system image. It needs
+    // no writable staging project and cannot replace even a damaged installation.
+    let provision = state().restarts.is_some() && index != 0 && pack.is_none();
     let text: &[u8] = match &pack {
         Some(k) => k.manifest,
+        None if provision => {
+            if state().images[index as usize].name != p || image.is_empty() {
+                return Err(E_INVAL);
+            }
+            let path = [APPS, &p].concat();
+            // SAFETY: disk supplies the locked filesystem context.
+            if disk(|cx| unsafe { dsk::file_find(cx, &path, null_mut(), 0) })? {
+                installed(&p)?;
+                return Err(E_EXIST);
+            }
+            let memory = if p == b"wasi" { "memory=1024\n" } else { "" };
+            own_text = alloc::format!(
+                "name={}\nabi=1\nversion=1\nsize={}\ncrc={:08x}\n{memory}",
+                core::str::from_utf8(&p).map_err(|_| E_INVAL)?,
+                image.len(),
+                klib::gpt::crc32(&[image])
+            )
+            .into_bytes();
+            &own_text
+        }
         None => {
             own_text = read_file(&[FILES_DIR, &p, b"/", MANIFEST].concat(), app::MANIFEST_MAX)?;
             &own_text
@@ -462,6 +517,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         i => alloc::format!("image {i}"),
     };
     let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
+    if index == 0 && product_session() && state().images[1..].iter().any(|img| img.name == m.name) {
+        return Err(E_RIGHTS);
+    }
     let dir = [APPS, m.name, b"/"].concat();
     let now = match read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX) {
         Ok(old) => app::manifest(&old).map_or(0, |o| o.version),
@@ -484,11 +542,17 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         },
         _ => None,
     };
+    let guarded = approved.is_some();
+    if guarded && approved.as_deref() != record {
+        log!("app install refused: staged record differs from approval");
+        return Err(E_INVAL);
+    }
     // The installed files' blocks: the image, the manifest, the record and the source record.
     let need = blocks(image.len())
         + blocks(text.len())
         + record.as_ref().map_or(0, |t| blocks(t.len()))
         + 1;
+    let mut checkpoint = None;
     let revision = match &record {
         None => None,
         Some(t) => {
@@ -523,8 +587,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                     }
                 })
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
-            // The install's own refusals come before the checkpoint, so a refused install
-            // makes none; only a crash or a device error between the two can.
+            // Preflight both copies before staging any writes.
             let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
             // SAFETY: `disk`'s context.
             disk(|cx| unsafe {
@@ -533,7 +596,23 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                     e => e,
                 })
             })??;
-            Some(keep(&p, &view)?)
+            if guarded {
+                let hist = [HISTORY, &p, b"/"].concat();
+                // SAFETY: disk holds the filesystem lock. No process switch occurs
+                // between selecting this revision and staging it in this call.
+                let n = disk(|cx| unsafe { next(cx, &hist) })?;
+                if n == u32::MAX {
+                    return Err(E_LIMIT);
+                }
+                checkpoint = Some((
+                    [&hist[..], alloc::format!("{n}/").as_bytes()].concat(),
+                    own,
+                    copy,
+                ));
+                Some(n)
+            } else {
+                Some(keep(&p, &view)?)
+            }
         }
     };
     let source = app::source_record(&p, index, revision);
@@ -552,6 +631,18 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             return Ok(Err(e));
         }
         room(cx, need + DIR_SLACK)?;
+        let device = if let Some((to, contents, copy)) = &checkpoint {
+            let bd = dsk::drv_is_writable(cx, b'C')?;
+            if !crate::journal::begin_install(bd, (need + copy + 2 * DIR_SLACK) as usize) {
+                return Ok(Err(E_LIMIT));
+            }
+            if let Err(e) = write_all(cx, to, &view(contents), false)? {
+                return Ok(Err(e));
+            }
+            Some(bd)
+        } else {
+            None
+        };
         // The installed version becomes the previous one, which replaces the one kept before.
         if dsk::file_find(cx, &at(b"App.ELF"), null_mut(), 0)? {
             for (cur, prev) in KEPT {
@@ -568,6 +659,28 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             if dsk::file_write(cx, &at(n), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
+        }
+        if let Some(bd) = device {
+            use crate::journal::Install;
+            match crate::journal::commit_install(bd, || {
+                let (reg, reg_b) = crate::timer::cmos_time();
+                klib::date::unix_time(reg, reg_b).is_some_and(|now| now < deadline)
+            })? {
+                Install::Published => return Ok(Ok(())),
+                Install::RecoveryPending => {
+                    log!("app install: recovery pending; reboot to verify version");
+                    return Ok(Err(E_RECOVERY));
+                }
+                Install::Expired => (),
+            }
+            // No header was published. Reload the old bitmap, root and free list.
+            log!("app install expired before journal header");
+            let dv = dsk::let2drv(cx, b'C')?;
+            if let Err(e) = dsk::red_sea_init(cx, dv) {
+                crate::ramdisk::read_only(bd);
+                return Err(e);
+            }
+            return Ok(Err(E_INVAL));
         }
         Ok(Ok(()))
     })??;
@@ -626,8 +739,12 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
         sources: sources.iter().map(|(n, d)| (&n[..], &d[..])).collect(),
     };
     let bytes = xfile::pack(&package)?;
+    let exclusive = state().restarts.is_some();
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
+        if exclusive && dsk::file_find(cx, &path, null_mut(), 0)? {
+            return Ok(Err(E_EXIST));
+        }
         if let Err(e) = writable_in(cx, &path)? {
             return Ok(Err(e));
         }
@@ -755,7 +872,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         argc: 0,
         name,
     };
-    spawn(Some(&mut img), 0, out, flags, false, None, bound)
+    spawn(Some(&mut img), 0, out, flags, None, None, bound)
 }
 
 /// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
@@ -775,12 +892,29 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     let mut req = alloc::vec![0u8; len as usize];
     copy_in(ptr, &mut req)?;
     let (argc, name, cwd) = launch(&req)?;
+    // Only the image Agent passes an absolute launch deadline in the upper bits.
+    let deadline = if cur(state()).image_agent {
+        flags >> 8
+    } else {
+        0
+    };
+    let flags = if deadline == 0 { flags } else { flags & 255 };
     // Checks the flags too: any bit but these four, or `LAUNCH_CHECK` with another, is `E_INVAL`.
     let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
-    let (image, bound) = installed(name)?;
-    let elf = Elf::File(image);
+    let from_slot = name == b"Agent" && cur(state()).image_agent;
+    let (elf, bound) = if from_slot {
+        // Keep the boot image immutable across spawns. Only the authenticated panel
+        // and its runtime take this path, including Agent's confined file tools.
+        let Elf::Mem(bytes) = &state().images[1].elf else {
+            return Err(E_INVAL);
+        };
+        (Elf::Mem(bytes.clone()), super::vm::PROC_FRAMES)
+    } else {
+        let (image, bound) = installed(name)?;
+        (Elf::File(image), bound)
+    };
     if flags == LAUNCH_CHECK {
         return Ok(0);
     }
@@ -790,12 +924,17 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         args: req.split_off(4),
         argc,
     };
+    if from_slot {
+        // The selected image runtime always receives this mode, independent
+        // of the installed version or environment supplied by its caller.
+        img.args.extend_from_slice(b"TOS_SESSION=1\0");
+    }
     spawn(
         Some(&mut img),
-        0,
+        usize::from(from_slot),
         out,
         flags & SPAWN_STDERR,
-        true,
+        Some(deadline),
         confine,
         bound,
     )

@@ -155,6 +155,8 @@ pub const E_NOENT: i64 = -9;
 pub const E_IO: i64 = -10;
 /// The project, checkpoint or installed version already exists.
 pub const E_EXIST: i64 = -11;
+/// The install header may have reached disk. Remount before deciding whether to retry.
+pub const E_RECOVERY: i64 = -12;
 
 /// `process_wait` of a process that faulted returns this minus the vector.
 pub const FAULT_BASE: i64 = -100;

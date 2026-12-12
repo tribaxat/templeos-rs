@@ -23,6 +23,8 @@ pub const E_INVAL: i64 = -8;
 pub const E_NOENT: i64 = -9;
 pub const E_IO: i64 = -10;
 pub const E_EXIST: i64 = -11;
+/// An install may replay on reboot. Verify the active version before retrying.
+pub const E_RECOVERY: i64 = -12;
 
 pub const SPAWN_STDERR: u64 = 1;
 pub const LAUNCH_CHECK: u64 = 2;

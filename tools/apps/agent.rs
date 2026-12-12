@@ -46,7 +46,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use model::{Credential, Message, Request, Role, anthropic, bridge};
 use tls::rustls;
 
-#[cfg(agent_test_root)]
+#[cfg(any(agent_test_root, session_test_ca))]
 const TEST_ROOT: &[u8] = include_bytes!("../../tls/tests/certs/ca.der");
 const KEY_FILE: &[u8] = b"Model.KEY";
 const CONFIG: &[u8] = b"Agent.CFG";
@@ -645,6 +645,8 @@ struct Ran {
 }
 
 struct Rt {
+    session: bool,
+    recovery_pending: bool,
     project: String,
     work: Work,
     input: Input,
@@ -719,13 +721,13 @@ fn tls_config(via_bridge: bool) -> Result<Arc<rustls::ClientConfig>, String> {
         roots.add(rustls::pki_types::CertificateDer::from(ca)).map_err(|_| String::from("bridge root invalid"))?;
         return tls::config(roots, tos::clock_time).map_err(|e| format!("tls {e:?}"));
     }
-    #[cfg(agent_test_root)]
+    #[cfg(any(agent_test_root, session_test_ca))]
     let roots = {
         let mut r = rustls::RootCertStore::empty();
         r.add(rustls::pki_types::CertificateDer::from(TEST_ROOT)).map_err(|_| String::from("test root"))?;
         r
     };
-    #[cfg(not(agent_test_root))]
+    #[cfg(not(any(agent_test_root, session_test_ca)))]
     let roots = tls::mozilla_roots();
     tls::config(roots, tos::clock_time).map_err(|e| format!("tls {e:?}"))
 }
@@ -812,7 +814,19 @@ impl Rt {
             return ran;
         }
         let req = request(args, cwd.as_bytes());
-        let r = tos::launch(&req, flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
+        let mut launch_flags = flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR;
+        if self.session && tool == Tool::Launch {
+            if self.input.cancel() || !self.input.open {
+                ran.stopped = Some(Status::Cancelled);
+                return ran;
+            }
+            if now() >= self.deadline || self.deadline > u64::MAX >> 8 {
+                ran.stopped = Some(Status::Deadline);
+                return ran;
+            }
+            launch_flags |= self.deadline << 8;
+        }
+        let r = tos::launch(&req, launch_flags, &mut h);
         if r != 0 {
             ran.stopped = Some(if r == tos::E_NOENT { Status::Unavailable } else { Status::Refused });
             // E_INVAL: the installed image is not the one its manifest names, or not an image (F10).
@@ -987,6 +1001,10 @@ impl Rt {
         }
         say(&format!("result {id} {}", status.label()));
         self.save();
+        if call.tool == Tool::Install && status == Status::Unavailable && self.recovery_pending {
+            self.set(WorkStatus::Incomplete, "install recovery pending; reboot and check the version before retrying");
+            return true;
+        }
         if status == Status::Cancelled {
             self.set(WorkStatus::Cancelled, "the user cancelled a tool");
             return true;
@@ -1055,7 +1073,7 @@ impl Rt {
                 });
                 (st, last.to_string(), ran)
             }
-            Tool::Install => self.install(),
+            Tool::Install => self.permission("install", ""),
             Tool::Diagnostics => {
                 let id = call.args[0].parse().unwrap_or(0);
                 let Some(r) = self.work.record(id) else {
@@ -1099,6 +1117,10 @@ impl Rt {
                 self.in_runtime(call, st, d, ran)
             }
             Tool::Launch => {
+                if self.session {
+                    let answer = self.permission("launch", &format!(" {}", call.args[0]));
+                    if answer.0 != Status::Success { return answer; }
+                }
                 let mut ran = self.child(&a, 0, None, Tool::Launch, true);
                 let first = ran.out.lines().next().unwrap_or("").to_string();
                 if let Some(h) = ran.alive.take() {
@@ -1128,20 +1150,39 @@ impl Rt {
         }
     }
 
-    /// Asks the launcher to install the project's verified build: a system operation that
-    /// only the user's side performs (AD16), answered by a line `install <status>`.
-    fn install(&mut self) -> (Status, String, Ran) {
+    /// Only the panel can answer a pending install or authorize a workspace launch.
+    fn permission(&mut self, op: &str, suffix: &str) -> (Status, String, Ran) {
         // An answer queued before this request answers nothing.
         self.input.pump();
-        self.input.lines.retain(|l| !l.starts_with("install "));
-        say(&format!("install? {}", self.project));
+        let mut prefix = format!("{op} ");
+        self.input.lines.retain(|l| !l.starts_with(&prefix));
         let deadline = self.deadline;
+        if self.session {
+            let Some(r) = self.work.records.last() else { return (Status::Failed, String::from("no invocation"), Ran::default()) };
+            let ticket = format!("{}{suffix} {} {deadline}", self.project, r.id);
+            if op == "launch" { prefix = format!("launch {ticket} "); }
+            say(&format!("{op}? {ticket}"));
+        } else {
+            say(&format!("{op}? {}{suffix}", self.project));
+        }
         loop {
-            if let Some(l) = self.input.take(|l| l.starts_with("install ")) {
-                return match &l[8..] {
+            if let Some(l) = self.input.take(|l| l.starts_with(&prefix)) {
+                let mut answer = &l[prefix.len()..];
+                if op == "launch" {
+                    let Some((seq, status)) = answer.split_once(' ') else { continue };
+                    if !seq.parse::<u64>().is_ok_and(|v| v > 0) { continue; }
+                    answer = status;
+                }
+                return match answer {
+                    "recovery" if op == "install" => {
+                        self.recovery_pending = true;
+                        (Status::Unavailable, String::from("install recovery pending; reboot and verify the active version"), Ran::default())
+                    }
+                    "refused" if op == "launch" => (Status::Refused, String::from("the user refused the launch"), Ran::default()),
+                    "0" if op == "launch" => (Status::Success, String::from("launch approved"), Ran::default()),
                     "0" => (Status::Success, String::from("installed by the launcher"), Ran::default()),
                     "refused" => (Status::Refused, String::from("the user refused the install"), Ran::default()),
-                    e => (Status::Failed, format!("install failed: {e}"), Ran::default()),
+                    e => (Status::Failed, format!("{op} failed: {e}"), Ran::default()),
                 };
             }
             if self.input.cancel() {
@@ -1265,6 +1306,8 @@ fn runtime(project: &[u8]) -> u32 {
     });
     let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
     let mut rt = Rt {
+        session: cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"),
+        recovery_pending: false,
         project: project.into(),
         work: Work::new(project),
         input,

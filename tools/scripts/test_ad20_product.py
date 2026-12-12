@@ -271,12 +271,12 @@ def build():
                            '--dir', path('key')], check=True, stdout=subprocess.DEVNULL)
 
 
-def setup(base, cfg, files=()):
+def setup(base, cfg, files=(), *, install_profile=None):
     """A fresh installed disk with the credential, Agent.CFG and the top-level `files`, slot A
     holding K.efi and Slot.IMG."""
     for k in (*NET, 'KERNEL_UPDATE_FAULT'):
         os.environ.pop(k, None)
-    ad15.install(base, cfg, files=files)
+    ad15.install(base, cfg, files=files, install_profile=install_profile)
     with open(path('Slot.IMG'), 'rb') as f, open(path('K.efi'), 'rb') as k:
         man = ci.manifest(k.read(), f.read())
     with open(path('Inst.MAN'), 'wb') as f:

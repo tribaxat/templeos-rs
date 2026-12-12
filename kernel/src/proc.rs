@@ -197,6 +197,8 @@ struct Proc {
     waits: [Wait; WAIT_MAX],
     /// The slot and pid of the process that started it with `app_launch`: it ends with that one.
     launcher: Option<(usize, u32)>,
+    /// Only the fixed image panel and its image Agent resolve Agent from the slot.
+    image_agent: bool,
     /// The workspace it is confined to (AD16, I75); None when unconfined. Set at its start.
     confine: Option<Confine>,
     /// Its application's name (`Img::name`).
@@ -216,9 +218,9 @@ impl Proc {
     fn waits_input(&self) -> bool {
         match self.state {
             State::Blocked(Wait::Launch) => true,
-            State::Blocked(Wait::Any(n)) => {
-                self.waits[..n].iter().any(|w| matches!(w, Wait::Window(_)))
-            }
+            State::Blocked(Wait::Any(n)) => self.waits[..n]
+                .iter()
+                .any(|w| matches!(w, Wait::Window(_) | Wait::Launch)),
             _ => false,
         }
     }
@@ -369,7 +371,24 @@ fn images() -> (Vec<Img>, bool) {
             argc: 0,
             name: b"Session".to_vec(),
         };
-        return (alloc::vec![img], true);
+        let mut images = alloc::vec![img];
+        // Fixed indices for I120. Never shift a later image into a missing one's slot.
+        // Older system images with just Session.ELF still serve ordinary applications.
+        for name in ["Agent", "AgentPanel", "wasi", "build"] {
+            let path = format!("/Modern/{name}.ELF");
+            let panel = name == "AgentPanel";
+            images.push(Img {
+                elf: Elf::Mem(crate::ramdisk::read(path.as_bytes()).unwrap_or_default()),
+                name: name.as_bytes().to_vec(),
+                args: if panel {
+                    b"session\0".to_vec()
+                } else {
+                    Vec::new()
+                },
+                argc: u32::from(panel),
+            });
+        }
+        return (images, true);
     };
     let mut out = Vec::new();
     for line in list.split(|&c| c == b'\n') {
@@ -614,12 +633,6 @@ fn new_proc(
         }
     };
     let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
-    let line = format!(
-        "proc {pid} start: {label}, {} frames of {bound}",
-        space.frames()
-    );
-    note(pid, syslog::START, name, &line);
-    serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
         pid,
         state: State::Runnable,
@@ -633,12 +646,25 @@ fn new_proc(
         diags: 0,
         waits: [Wait::Proc(0); WAIT_MAX],
         launcher: None,
+        image_agent: false,
         confine: None,
         name: name.clone(),
         parent: 0,
         ms: 0,
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
     }))
+}
+
+fn started(p: &Proc, label: &str, bound: u64) {
+    let pid = p.pid;
+    let frames = p.space.as_ref().map_or(0, Space::frames);
+    note(
+        pid,
+        syslog::START,
+        &p.name,
+        &format!("proc {pid} start: {label}, {frames} frames of {bound}"),
+    );
+    serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
 }
 
 /// `new_proc` on a stack of its own: checking an ELF image takes more than the 16 KiB process
@@ -665,7 +691,10 @@ fn load(
             made = new_proc(pid, slot, img, &label, handles, bound)
         })
     };
-    if made.is_ok() {
+    if slot == 0
+        && let Ok(p) = &made
+    {
+        started(p, &label, bound);
         k.next_pid += 1;
     }
     made
@@ -736,6 +765,11 @@ fn schedule() -> ! {
                 crate::net::end_service();
             }
             if crate::net::step() {
+                // A release NIC stays attached for the whole session. When every
+                // process sleeps, PS/2 still needs interrupts and the desk's tick.
+                if k.restarts.is_some() && k.procs.iter().flatten().any(|p| p.waits_input()) {
+                    window::idle();
+                }
                 continue; // the NIC run ends (and stops the device) before the machine does
             }
             // No NIC to step, and input can still wake a process that waits on a window or a
@@ -1083,7 +1117,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         PROJECT_CREATE => workspace::project_create(a[0], a[1]),
         CHECKPOINT => workspace::checkpoint(a[0], a[1]),
         RESTORE => workspace::restore(a[0], a[1], a[2]),
-        APP_INSTALL => workspace::app_install(a[0], a[1], a[2]),
+        APP_INSTALL => workspace::app_install(a[0], a[1], a[2], a[3]),
         APP_SPAWN => workspace::app_spawn(a[0], a[1], a[2], a[3]),
         APP_REMOVE => workspace::app_remove(a[0], a[1]),
         APP_LAUNCH => workspace::app_launch(a[0], a[1], a[2], a[3]),
@@ -1751,6 +1785,12 @@ fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {
         let mut waits = [Wait::Proc(0); WAIT_MAX];
         for (w, h) in waits.iter_mut().zip(raw[..8 * n].chunks(8)) {
             let h = u64::from_le_bytes(h.try_into().map_err(|_| E_INVAL)?);
+            // The fixed session can wait on the launcher together with its panel.
+            // No user handle has this tag. Other processes retain normal validation.
+            if h == u64::MAX && k.current == 0 && k.restarts.is_some() {
+                *w = Wait::Launch;
+                continue;
+            }
             let t = &cur(k).handles;
             *w = match t.get(h, Kind::Channel, handle::SEND | handle::RECV) {
                 Ok(e) if e.rights & handle::SEND != 0 => Wait::Send(e.obj),
@@ -2071,15 +2111,7 @@ fn image(index: u64) -> Result<usize, i64> {
 
 fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    spawn(
-        None,
-        image(index)?,
-        out,
-        flags,
-        false,
-        None,
-        vm::PROC_FRAMES,
-    )
+    spawn(None, image(index)?, out, flags, None, None, vm::PROC_FRAMES)
 }
 
 /// Runs an AD19 call's disk work on the load stack, as `disk` does, under the disk lock.
@@ -2143,7 +2175,7 @@ fn process_spawn_grant(index: u64, out: u64, flags: u64, mib: u64) -> Result<i64
         .map(|b| b / PAGE)
         .filter(|&b| b >= vm::PROC_FRAMES)
         .ok_or(E_INVAL)?;
-    spawn(None, index, out, flags, false, None, bound)
+    spawn(None, index, out, flags, None, None, bound)
 }
 
 /// Starts a child of the caller (the supervisor, or any process for `app_launch`) from `app`
@@ -2156,7 +2188,7 @@ fn spawn(
     index: usize,
     out: u64,
     flags: u64,
-    launched: bool,
+    launch_deadline: Option<u64>,
     confine: Option<Confine>,
     bound: u64,
 ) -> Result<i64, i64> {
@@ -2211,6 +2243,7 @@ fn spawn(
             .insert(chan_end(err, handle::SEND))
             .unwrap_or(0);
     }
+    let installed = app.is_some();
     let mut child = match load(k, slot, app, index, start, bound) {
         Ok(c) => c,
         Err(e) => {
@@ -2219,10 +2252,35 @@ fn spawn(
         }
     };
     child.handles = child_handles;
+    child.image_agent = k.restarts.is_some() && matches!(index, 1 | 2);
     child.refs = 1;
-    child.launcher = launched.then(|| (k.current, cur(k).pid));
+    child.launcher = launch_deadline.map(|_| (k.current, cur(k).pid));
     child.confine = confine;
     child.parent = cur(k).pid;
+    // No switch during staging. Until this check there is no published child,
+    // start record, consumed pid or parent handle. Zero is an ordinary launch.
+    if let Some(deadline) = launch_deadline.filter(|d| *d != 0) {
+        let (reg, reg_b) = crate::timer::cmos_time();
+        let now = klib::date::unix_time(reg, reg_b);
+        // Test kernel only. Advance the final clock sample after successful mapping.
+        #[cfg(x4_publication_test)]
+        let now = now.map(|t| {
+            if t < deadline {
+                log!("test: launch valid through mapping");
+            }
+            t.max(deadline)
+        });
+        if now.is_none_or(|now| now >= deadline) {
+            if let Some(space) = child.space.take() {
+                space.free();
+            }
+            vm::kstack_free(slot);
+            close_chans(k, &chans[..n]);
+            log!("proc launch expired after mapping; child discarded");
+            return Err(E_RIGHTS);
+        }
+    }
+    k.next_pid += 1;
     let p = cur(k);
     let wait = Entry {
         kind: Kind::Process,
@@ -2240,5 +2298,12 @@ fn spawn(
     };
     k.procs[slot] = Some(child);
     copy_out(out, &words(&[hp, hs, hr, he][..n + 1]))?;
+    if let Some(p) = &k.procs[slot] {
+        if installed {
+            started(p, "an installed app", bound);
+        } else {
+            started(p, &format!("image {index}"), bound);
+        }
+    }
     Ok(0)
 }
