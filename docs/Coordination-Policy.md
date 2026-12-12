@@ -37,9 +37,9 @@ The user found that per-step slicing, per-command admissions, read receipts and 
     | --- | --- | --- |
     | Coordinator and discovery | `gpt-6.2-sol` | `medium` |
     | Implementer and repairs | `gpt-6.3-astra` | `medium` |
-    | Independent reviewer and rechecks | `gpt-6.2-sol` | `medium` |
+    | Independent reviewer and rechecks | `gpt-6.2-sol` | `high` |
 
-    The coordinator and its successors explicitly set `serviceTier` to `priority` for Fast mode. Configure existing owners before their next turn and preserve useful in-flight work and historical model evidence. An unavailable profile blocks its role. A quota stop waits for the evidenced Codex reset. A provider content or safety block stops the affected task pending permitted resolution.
+    All three roles and their successors explicitly set `serviceTier` to `priority` for Fast mode. Configure existing owners before their next turn and preserve useful in-flight work and historical model evidence. An unavailable profile blocks its role. A quota stop waits for the evidenced Codex reset. A provider content or safety block stops the affected task pending permitted resolution.
 
 20. **Eve preview (user decision 2026-12-12, D29).** Reconcile the ledger under the dispatch lock with [section 6](RustPort-Plan.md#6-phases) and the [preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). Verify the merged AD17, AD18, AD19 and AD25 evidence before advancing from phase 12. Carry #65 and #543 into 13A with their existing owners and review history. D26 sets execution order. Keep AD21 and AD32 waiting for hardware authorization. Record 13A, 13B and 13C separately and leave full phase 13 open until AD21 passes.
 
