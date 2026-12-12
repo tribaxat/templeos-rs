@@ -499,8 +499,19 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                 None => project_files(&p)?,
             };
             let view: Vec<(&[u8], &[u8])> = files.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+            // A package carries exactly the record's sources; a project may hold more files.
+            let exact = |r: &pkg::Record<'_>| {
+                pack.as_ref()
+                    .is_none_or(|k| k.sources.len() == r.sources.len())
+            };
             pkg::record(t)
-                .and_then(|r| r.check(&m, image, &view))
+                .and_then(|r| {
+                    if exact(&r) {
+                        r.check(&m, image, &view)
+                    } else {
+                        Err(E_INVAL)
+                    }
+                })
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
             // The install's own refusals come before the checkpoint, so a refused install
             // makes none; only a crash or a device error between the two can.
@@ -589,12 +600,14 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
         // SAFETY: `disk`'s context.
         let files = disk(|cx| unsafe { read_all(cx, &from) })??;
         let view: Vec<(&[u8], &[u8])> = files.iter().map(|(n, d)| (&n[..], &d[..])).collect();
-        pkg::record(t).and_then(|r| r.check(&m, &image, &view))?;
-        sources = files
-            .into_iter()
-            .filter(|(n, _)| pkg::is_source(n))
+        let r = pkg::record(t)?;
+        r.check(&m, &image, &view)?;
+        // The record's sources, in its (ascending) order; the checkpoint may hold more files.
+        sources = r
+            .sources
+            .iter()
+            .filter_map(|s| files.iter().find(|(n, _)| &n[..] == s.name).cloned())
             .collect();
-        sources.sort();
     }
     let package = xfile::Package {
         manifest: &text,
