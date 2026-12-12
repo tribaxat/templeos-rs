@@ -71,17 +71,26 @@ def prepare(srv):
     kernel = (ROOT / 'target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
     (OUT / 'K.efi').write_bytes(kernel)
     cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\n'
-    ad.setup('-accel whpx -cpu host', cfg)
+    os.environ['TOS_RELEASE'] = '1'
+    ad.setup('-accel whpx -cpu host', cfg, install_profile=b'modern\n')
+    with open(DISK, 'rb') as disk:
+        esp = ad.ci.parts_ok(disk, os.path.getsize(DISK) // ad.ci.BLK)[0][1]
+        find = ad.ci.fat_read(disk, esp)
+        installed = find([b'EFI        ', b'BOOT       ', b'BOOTX64 EFI'])
+        if (installed != Path('target/x86_64-unknown-uefi/release/select.efi').read_bytes()
+                or find([b'PROFILE TXT']).strip() != b'modern'):
+            raise SystemExit('wrong installed release selector or profile')
+        (OUT / 'Select.efi').write_bytes(installed)
     (OUT / 'port.txt').write_text(str(srv.ports['agent']), newline='\n')
     ad.ad19.copy(ROOT / DISK, OUT / 'fresh.img')
 
 
 def boot(stage, keys, timeout=450, image=None):
     os.environ.update(NET)
-    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK)
+    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK).replace('drive=nv0 ', 'drive=nv0,bootindex=0 ')
     before = ad.smoke_runs()
     log = ad.run_kernel.run(timeout=timeout, keys=keys, ready=('proc 1: ready session', 1),
-                            selector=True, boot_profile=b'modern')
+                            esp=False)
     (OUT / (stage + '.log')).write_bytes(log.encode('latin-1'))
     run, = ad.smoke_runs() - before
     manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
@@ -94,7 +103,8 @@ def boot(stage, keys, timeout=450, image=None):
     if (not slot or slot['kernel_sha'] != ad.sha(OUT / 'K.efi')
             or slot['image_sha'] != ad.sha(image or OUT / ('Slot.IMG' if keys else 'Bad.IMG'))):
         raise SystemExit(f'unexpected slot contents: {reason}')
-    if (manifest['build']['profile'] != 'release' or 'selector' not in manifest
+    if (manifest['build']['profile'] != 'release' or any('fat:rw' in a for a in manifest['qemu']['args'])
+            or "select: the selector's own disk has the layout" not in log
             or any(manifest['build']['env'][k] != v for k, v in NET.items())
             or result['timed_out'] or result['serial_sha256'] != hashlib.sha256(log.encode('latin-1')).hexdigest()
             or manifest['build']['env']['KERNEL_NET_CASE'] or ad.model_server.KEY in log or '@TOS-EVENT' in log):
@@ -277,7 +287,7 @@ def main():
         prepare(srv)
         with (OUT / 'evidence.txt').open('w', newline='\n') as f:
             print(ad.git('rev-parse', 'HEAD'), ad.git('status', '--porcelain'), file=f)
-            for path in (ROOT / SDK, OUT / 'K.efi', OUT / 'Slot.IMG'):
+            for path in (ROOT / SDK, OUT / 'Select.efi', OUT / 'K.efi', OUT / 'Slot.IMG'):
                 print(path.name, ad.sha(path), file=f)
     stages = {
         'retained': None,

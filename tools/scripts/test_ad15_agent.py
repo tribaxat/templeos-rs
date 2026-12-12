@@ -368,7 +368,7 @@ ODD_APPS = [('Stale', 'stale image\n', manifest('Stale', b'stale image\n', b'fre
             ('Junk', 'not an image\n', manifest('Junk', b'not an image\n'))]
 
 
-def install(base, cfg, key=model_server.KEY, files=(), apps=()):
+def install(base, cfg, key=model_server.KEY, files=(), apps=(), *, install_profile=None):
     """The installed disk with the credential `key`, Agent.CFG, the top-level (name, one line
     of text) `files` and the installed (name, image text, manifest) `apps`; exits on a failed
     step."""
@@ -390,7 +390,8 @@ def install(base, cfg, key=model_server.KEY, files=(), apps=()):
     for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (prep, want_prep)):
         with open(test, 'w', newline='\n') as f:
             f.write(text)
-        log = ad14m.boot({'KERNEL_NVME': 'qemu'}, base + DRIVE, timeout=180, test=test)
+        log = ad14m.boot({'KERNEL_NVME': 'qemu'}, base + DRIVE, timeout=180, test=test,
+                         install_profile=install_profile)
         for line in want:
             if line not in log:
                 sys.stdout.write(log[-3000:])
