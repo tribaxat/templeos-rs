@@ -1812,8 +1812,10 @@ impl Desk {
             self.damage_pointer(self.ptr);
         }
         let pressed = buttons & !self.buttons;
-        if pressed != 0 {
+        if pressed != 0 && self.switching.is_some() {
             self.dismiss_switcher();
+            // A dismissal must not click a control hidden behind the preview.
+            self.swallow = self.grab.is_none();
         }
         self.buttons = buttons;
         if self.swallow {
@@ -1923,7 +1925,7 @@ impl Desk {
     /// launcher under the pointer scrolls its list, or the window under it gets a wheel event.
     /// Focus and stacking stay (GUI9).
     pub fn wheel(&mut self, dz: i32) {
-        if dz == 0 {
+        if dz == 0 || self.switching.is_some() {
             return;
         }
         let (px, py) = self.ptr;
@@ -3879,6 +3881,15 @@ mod tests {
             }
             assert_eq!((d.switching, d.focus()), (None, Some(c)));
         }
+        put(&mut d, c, 300, 208); // the pointer is in c's content, under the preview
+        events(&mut d, c);
+        d.scan(0x38);
+        d.scan(0x0F);
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        d.scan(0xB8);
+        assert_eq!((d.switching, d.focus()), (None, Some(c)));
+        assert!(events(&mut d, c).is_empty());
         d.scan(0x38);
         d.scan(0x0F);
         d.close(a);
