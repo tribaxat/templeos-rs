@@ -51,6 +51,8 @@ def session_overlay(over, cfg=()):
            '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
            '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
            '-o', os.path.join(over, 'Modern', 'Session.ELF'), 'tools/apps/session.rs']
+    # Any cfg passes: only the callers keep a test cfg (session_test) out of image builds. --session
+    # below passes none; test_gui24_session.py passes session_test for its own test image only.
     for c in cfg:
         cmd += ['--cfg', c]
     subprocess.run(cmd, check=True, cwd=ROOT)

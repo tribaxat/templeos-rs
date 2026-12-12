@@ -38,12 +38,14 @@ file under target/install/:
      target/install/modern.ppm;
   5a. installed release session (#467): a release kernel (TOS_RELEASE=1) installs, with the profile
      "modern", the RAM disk image that mkimage.py --session builds (the tree, patches/ and
-     /Modern/Session.ELF from tools/apps/session.rs); the installed image alone then boots the
-     release kernel through the selector into the session supervisor (GUI24, I106), and Super+Space
-     opens its launcher; the screen is saved to target/install/release.ppm;
+     /Modern/Session.ELF from tools/apps/session.rs) and both fonts; the installed image alone then
+     boots the release kernel through the selector (slot A verifies) into the session supervisor
+     (GUI24, I106) with both fonts loaded and no "halted" or "panic" line, and Super+Space opens its
+     launcher; the screen is saved to target/install/release.ppm;
   6. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
      the blank disk unchanged.
 Exits 1 on the first failed oracle.
+Needs QEMU, qemu-img and rustc with the x86_64-unknown-none target (step 5a builds Session.ELF).
 """
 import hashlib
 import json
@@ -262,8 +264,10 @@ def release_session():
     subprocess.run([sys.executable, '-I', os.path.join(HERE, 'mkimage.py'), '--session', image, tree,
                     os.path.join(ROOT, 'patches')], check=True)
     blank(RELEASE, '512M')
+    sizes = [os.path.getsize(os.path.join(ROOT, 'tools/fonts', n)) for n in ('Sans.TTF', 'Mono.TTF')]
     log = source_boot(RELEASE, image=image, boot_profile=b'compatibility\n', install_profile=b'modern\n')
-    need(log, 'boot profile: compatibility (Profile.TXT)', 'install: done', 'r=1')
+    need(log, 'boot profile: compatibility (Profile.TXT)',
+         f'install: profile 7 bytes, fonts Sans.TTF {sizes[0]} Mono.TTF {sizes[1]} bytes', 'install: done', 'r=1')
     src = last_run()
     subprocess.run(CHECK + ['check', RELEASE, os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'),
                             os.path.join(src, 'esp/TempleOS.IMG')], check=True)
@@ -280,8 +284,12 @@ def release_session():
     no_esp()
     if 'refused: CPU lacks' in log:
         raise SystemExit('not run: the CPU lacks what the modern profile needs')
-    need(log, 'hand-over: slot A', 'boot profile: modern', 'modern: session supervisor /Modern/Session.ELF',
-         'proc 1: ready session', 'shell focus launcher')
+    need(log, 'select: slot A verifies', 'hand-over: slot A', 'boot profile: modern',
+         f'modern font: Sans.TTF loaded, {sizes[0]} bytes', f'modern font: Mono.TTF loaded, {sizes[1]} bytes',
+         'modern: session supervisor /Modern/Session.ELF', 'proc 1: ready session', 'shell focus launcher')
+    for bad in ('halted', 'panic'):
+        if bad in log:
+            raise SystemExit(f'the installed release session logged {bad!r}')
     if not os.path.exists(RELEASE_SHOT):
         raise SystemExit('no screen dump of the installed release session')
     print(f'ok   installed release image: the session serves the launcher; screen {RELEASE_SHOT}')
