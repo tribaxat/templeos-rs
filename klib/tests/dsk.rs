@@ -272,6 +272,38 @@ fn free_run_bounds_a_write() {
     assert_eq!(m.read("/Sub/Fits.BIN").unwrap(), Some(fits));
 }
 
+/// `red_sea_free` saturates the free total: a corrupt bitmap may give a free-list node any
+/// size, and two nodes of `i64::MAX` would overflow a plain sum.
+#[test]
+fn free_total_saturates() {
+    let m = machine(image("freesat", &small_tree(), "1"), 0).unwrap();
+    // SAFETY: the machine is set up; the extra node lives on the stack until it is unlinked
+    // again, and the first node's size is restored.
+    unsafe {
+        let before = red_sea_free(&m.cx, b'B').unwrap();
+        let head = (&raw mut (*m.dv).next_free).cast::<CFreeLst>();
+        let first = (*m.dv).next_free;
+        assert!(first != head);
+        let old = (*first).size;
+        let mut extra = CFreeLst {
+            next: first,
+            last: head,
+            start: 0,
+            size: i64::MAX,
+        };
+        (*first).last = &raw mut extra;
+        (*m.dv).next_free = &raw mut extra;
+        (*first).size = i64::MAX;
+        let huge = red_sea_free(&m.cx, b'B');
+        // Restored before any assertion, so a failure does not leave the drive on the stack.
+        (*m.dv).next_free = first;
+        (*first).last = head;
+        (*first).size = old;
+        assert_eq!(huge, Ok((i64::MAX, i64::MAX, before.2)));
+        assert_eq!(red_sea_free(&m.cx, b'B'), Ok(before));
+    }
+}
+
 /// `rename`, the modern file service's rename (AD10): in place, a directory with its
 /// entries, refused for a missing entry, a taken, dot or invalid name; names with spaces
 /// pass; the extractor reads the result.
