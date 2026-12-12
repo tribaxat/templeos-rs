@@ -133,7 +133,7 @@ Phase 7 is done when the kernel "installs to and boots from an NVMe image with U
 | Criteria | "Repeat installed NVMe boot with USB-only input under QEMU". The plan's "done when" for phase 7. |
 | Proof | The installed boots of `py -I tools/scripts/test_install.py`: the installed image alone on NVMe (`run_kernel.run(esp=False)`), `-machine q35,usb=off,i8042=off`, the USB keyboard and mouse, two boots in turn writing generation 1 and then 2. Run on two fresh installs. |
 | QEMU devices | `-accel whpx -machine q35,i8042=off -drive if=none,id=nvm0,format=raw,cache=writeback,file=<run>/installed.img -device nvme,serial=p7inst0,drive=nvm0,bootindex=0 -device qemu-xhci,id=xhci,p2=4,p3=0,msi=off,msix=off -device usb-kbd,id=usbkbd,bus=xhci.0,port=1,msos-desc=off -device usb-mouse,id=usbmouse,bus=xhci.0,port=2,msos-desc=off`. That OVMF boots `\EFI\BOOT\BOOTX64.EFI` from the NVMe ESP is an assumption. |
-| Evidence | `keyboard: no PS/2 controller`, `usb: hid Keyboard`, `nvme: 1 of 2 partitions mounted`, `persist=gen1` and `persist=gen2`, the installed `BOOTX64.EFI` equal to the rebuilt kernel, `check_install.py` on the image, `run.json` without the host ESP. |
+| Evidence | `keyboard: no PS/2 controller`, `usb: hid Keyboard`, `nvme: 1 of 2 partitions mounted` (`1 of 6` since the AD19 layout, which `test_install.py` asserts now), `persist=gen1` and `persist=gen2`, the installed `BOOTX64.EFI` equal to the rebuilt kernel, `check_install.py` on the image, `run.json` without the host ESP. |
 | Status | Verified: two fresh installs, at `9d6fb10` and `c36e9b6`, each booted twice from NVMe alone with USB input only ([P7-Acceptance.md](P7-Acceptance.md)). The phase 7 done-when is met. |
 
 ## Compatibility-profile regression gates

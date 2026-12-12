@@ -147,6 +147,8 @@ Drive C's journal serves both profiles: modern applications write through the fi
 
 In the same gate run, `test_install.py` passed with the three-partition layout (the interrupted install and its recovery, the refusals, and two installed boots writing `C:/P7Persist.TXT` through the journal), and `test_nvme.py` and `test_ahci.py` passed on their own fixtures, which carry no journal partition.
 
+These runs predate the AD19 layout ([AD19-Update.md](AD19-Update.md)). `test_durable.py` now installs onto 512 MiB images with six GPT partitions, so its boots of the installed disk and of its AHCI copy log `nvme: 1 of 6 partitions mounted` and `ahci: 1 of 6 partitions mounted` instead of `1 of 3`.
+
 ## Host tests
 
 `cargo test -p klib --lib journal` runs them:

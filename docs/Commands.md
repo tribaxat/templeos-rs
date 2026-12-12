@@ -377,7 +377,7 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # a release kernel (TOS_RELEASE=1) that installs the image of mkimage.py --session and whose installed image boots
 # into the session supervisor and opens its launcher (#467), screen target/install/release.ppm;
 # and a reinstall over a disk with a zero LBA 0 but an old slot B and a newer record copy 1 (AD19). Disks are 512 MiB.
-# Needs rustc with the x86_64-unknown-none target, for the session image.
+# Needs rustc with the x86_64-unknown-none target, for the modern desktop's test_ad11_windows fixtures and the session image.
 # check_install.py reads an installed image independently (GPT, FAT32 ESP files, AD19 slots and boot-state record,
 # RedSea data) or reports blank/installed; slots and record print the AD19 state; write-slot, flip and write-record
 # make slot and record states on an image under target/ (docs/AD19-Update.md). test_check_install.py tests its
