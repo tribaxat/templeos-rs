@@ -7,6 +7,9 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 00:37:31 | [2026-12-13-003731-ad29-live-eve-agent.png](2026-12-13-003731-ad29-live-eve-agent.png) | 1586cdf53b04 | `target/live-eve-agent.ppm` | #493 Try Eve opens the local Agent placeholder with the power-off warning still visible |
+| 2026-12-13 00:36:08 | [2026-12-13-003608-ad29-live-adam.png](2026-12-13-003608-ad29-live-adam.png) | f363b609b345 | `target/live-adam.ppm` | #493 Try Adam with the revised live Eve image selection |
+| 2026-12-12 23:54:10 | [2026-12-12-235410-ad29-live-adam.png](2026-12-12-235410-ad29-live-adam.png) | 7eaf0ccd725b | `target/live-adam.ppm` | #493 Try Adam from the release image with NVMe detached |
 | 2026-12-12 23:30:17 | [2026-12-12-233017-x4-ad25repair-panel-1920.png](2026-12-12-233017-x4-ad25repair-panel-1920.png) | f11beaf4fa2c | `target/ad25repair/panel-1920.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:28:56 | [2026-12-12-232856-x4-ad25repair-panel-1280.png](2026-12-12-232856-x4-ad25repair-panel-1280.png) | 41cc020b3646 | `target/ad25repair/panel-1280.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:24:37 | [2026-12-12-232437-x4-ad15ui-panel-model-unavailable.png](2026-12-12-232437-x4-ad15ui-panel-model-unavailable.png) | 5a6d0b208a78 | `target/ad15ui/panel-model-unavailable.ppm` | #543 ad15ui release and SDK verification |
@@ -107,10 +110,12 @@ For older images without a matching source, “commit” marks the first commit 
 | 2026-12-12 15:10:51 | [2026-12-12-151051-x4-ad15ui-panel-model-unavailable.png](2026-12-12-151051-x4-ad15ui-panel-model-unavailable.png) | 95caebc754aa | `target/ad15ui/panel-model-unavailable.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:10:44 | [2026-12-12-151044-x4-ad15ui-panel-resumed.png](2026-12-12-151044-x4-ad15ui-panel-resumed.png) | 46b91b2324bb | `target/ad15ui/panel-resumed.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:10:12 | [2026-12-12-151012-x4-ad15ui-panel-build-local.png](2026-12-12-151012-x4-ad15ui-panel-build-local.png) | c1836552a0eb | `target/ad15ui/panel-build-local.ppm` | #543 ad15ui session and regression checks |
+| 2026-12-12 15:09:56 | [2026-12-12-150956-ad29-ad29-attached.png](2026-12-12-150956-ad29-ad29-attached.png) | b25f142a5b41 | `target/ad29-attached.ppm` | #493 Try Eve saves live.txt to RAM with no write to the release image or attached installation |
 | 2026-12-12 15:09:02 | [2026-12-12-150902-x4-ad15ui-panel-done.png](2026-12-12-150902-x4-ad15ui-panel-done.png) | 674be9ec2f4c | `target/ad15ui/panel-done.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:08:57 | [2026-12-12-150857-x4-ad15ui-confirm.png](2026-12-12-150857-x4-ad15ui-confirm.png) | bf05bdc6e0fd | `target/ad15ui/confirm.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:08:51 | [2026-12-12-150851-x4-ad15ui-panel-cancelled.png](2026-12-12-150851-x4-ad15ui-panel-cancelled.png) | ba7b93ddcdde | `target/ad15ui/panel-cancelled.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:08:44 | [2026-12-12-150844-x4-ad15ui-panel-build-running.png](2026-12-12-150844-x4-ad15ui-panel-build-running.png) | f8974616638f | `target/ad15ui/panel-build-running.ppm` | #543 ad15ui session and regression checks |
+| 2026-12-12 15:03:20 | [2026-12-12-150320-ad29-probe.png](2026-12-12-150320-ad29-probe.png) | af1642ed6c88 | `target/probe.ppm` | #493 Try Eve reopens live.txt on the RAM drive and warns that power-off loses changes |
 | 2026-12-12 14:33:43 | [2026-12-12-143343-ad28-live-eve.png](2026-12-12-143343-ad28-live-eve.png) | b9dc2f5cc3ea | `target/live-eve.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 14:31:52 | [2026-12-12-143152-ad28-live-adam-4.png](2026-12-12-143152-ad28-live-adam-4.png) | 83d505f96fea | `target/live-adam.ppm` | #492 Integrated release menu and live profiles after distribution merge |
 | 2026-12-12 14:31:34 | [2026-12-12-143134-ad28-live-menu.png](2026-12-12-143134-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |

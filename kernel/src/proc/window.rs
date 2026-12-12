@@ -78,7 +78,7 @@ fn look() -> Look {
 
 /// Sets up the input devices and the desk on the screen the status screen used; without a
 /// screen the calls return `E_IO`.
-pub fn init(i8042: bool) {
+pub fn init(i8042: bool, live: bool) {
     let input = kbd::modern_init(i8042);
     log!(
         "modern input: PS/2 keyboard and mouse {}",
@@ -94,6 +94,9 @@ pub fn init(i8042: bool) {
     };
     let mut desk = Desk::new(w, h, ui_scale(w, h));
     desk.set_look(look());
+    if live {
+        desk.set_notice(b"Live Eve: changes lost at power-off");
+    }
     // SAFETY: no process runs yet; this is the only write.
     unsafe {
         (&raw mut SVC).write(Some(Service {

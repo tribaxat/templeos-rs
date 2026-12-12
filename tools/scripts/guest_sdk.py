@@ -25,6 +25,8 @@ def build(root, source, output, *, packages=None, cfg=None):
         raise SystemExit('rustc differs from the SDK compiler. Re-export the SDK.')
     runtime = source.resolve() == (root / 'apps/wasi.rs').resolve()
     cmd = ['rustc', *FLAGS, '-C', 'opt-level=' + ('3' if runtime else 'z')]
+    # Panic locations in packaged apps must not embed a random SDK staging directory.
+    cmd += ['--remap-path-prefix', f'{root.resolve()}=/sdk']
     for name, path in config['extern'].items():
         cmd += ['--extern', f'{name}={root / "lib" / path}']
     cmd += ['-L', f'dependency={root / "lib"}']

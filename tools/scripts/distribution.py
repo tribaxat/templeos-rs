@@ -55,8 +55,8 @@ def export(kit, apps):
         crates += ['tls', 'wasirt']
     cmd = ['cargo', 'build', '--locked', '--release', '--target', guest_sdk.TARGET,
            '--message-format=json', *[arg for c in crates for arg in ('-p', c)]]
-    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / 'target/dist-cargo'),
-               CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    env = dict(os.environ, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    env.setdefault('CARGO_TARGET_DIR', str(ROOT / 'target/dist-cargo'))
     output = subprocess.check_output(cmd, text=True, cwd=ROOT, env=env)
     extern = {}
     for msg in map(json.loads, output.splitlines()):

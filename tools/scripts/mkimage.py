@@ -1,6 +1,6 @@
 """Build TempleOS.IMG: a plain RedSea file system image, the RAM disk of the Rust kernel.
 
-Usage: py -I tools/scripts/mkimage.py [--free MB] [--session] <out.img> <tree> [overlay ...]
+Usage: py -I tools/scripts/mkimage.py [--free MB] [--session|--live] <out.img> <tree> [overlay ...]
 
 The image holds the files of <tree>; a file of an overlay directory replaces the file
 of the same path or is added. Files are stored as given under the names they have, so
@@ -10,10 +10,12 @@ on a drive that was formatted whole; there is no ISO wrapper and no boot code.
 --session adds /Modern/Session.ELF and its four first-use applications (I106 and I120)
 using Cargo and rustc's x86_64-unknown-none target;
 the installer copies the image, and the file with it, into the installed disk's slot.
+--live also builds the desktop distribution supervisor as /Modern/Live.ELF for Try Eve.
 redsea_extract.py reads the image back.
 """
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -104,15 +106,23 @@ def session_overlay(over, cfg=(), *, test_root=False):
 
 
 if __name__ == '__main__':
-    args, free, session = sys.argv[1:], 16, False
-    while args[:1] in (['--free'], ['--session']):
+    args, free, session = sys.argv[1:], 16, None
+    while args[:1] in (['--free'], ['--session'], ['--live']):
         if args[0] == '--free':
             free, args = int(args[1]), args[2:]
         else:
-            session, args = True, args[1:]
+            session, args = args[0], args[1:]
     if len(args) < 2:
         raise SystemExit(__doc__)
     with tempfile.TemporaryDirectory() as tmp:
         dirs = args[1:] + ([session_overlay(tmp)] if session else [])
+        if session == '--live':
+            import distribution
+            with tempfile.TemporaryDirectory() as staging:
+                dest = Path(staging)
+                kit = dest / 'kit'
+                distribution.export(kit, distribution.DESKTOP)
+                over = distribution.overlay(kit, distribution.DESKTOP, dest)
+                shutil.copyfile(over / 'Modern/Session.ELF', Path(tmp) / 'Modern/Live.ELF')
         with open(args[0], 'wb') as o:
             o.write(build_image(dirs, free))
