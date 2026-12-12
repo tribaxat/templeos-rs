@@ -17,7 +17,7 @@ The scripts, the task template and the handoff and review packets are in `C:/Use
 - Roll a thread over above 400,000 tokens (coordinator), 350,000 (implementer) or 200,000 (reviewer), at a safe boundary and never during a running gate. Every newly dispatched issue starts in a fresh implementer thread.
 - A coordinator that launched its successor is retired at once: it touches nothing, answers each report with one line naming the successor, and forwards the report verbatim. The successor reads the old dispatches' child threads itself and tells each owner its thread id.
 - A finished long gate is never rerun for a rebase ([kernel-gates](../kernel-gates/SKILL.md)).
-- Use the Codex-only role profiles in Fast path item 19. Wait for the evidenced Codex quota reset. A provider content or safety block stops the affected task pending permitted resolution.
+- Use the Codex-only role profiles in Fast path item 19, including the coordinator's explicit Fast service tier. Wait for the evidenced Codex quota reset. A provider content or safety block stops the affected task pending permitted resolution.
 - Before a handoff, delete finished worktrees with the policy's `clean_worktrees.py --apply`.
 - Every brief carries the blocks of the [delegate-brief](../delegate-brief/SKILL.md) skill.
 
