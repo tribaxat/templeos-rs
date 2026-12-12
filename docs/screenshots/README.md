@@ -12,6 +12,8 @@ For older images without a matching source, “commit” marks the first commit 
 | 2026-12-12 14:31:34 | [2026-12-12-143134-ad28-live-menu.png](2026-12-12-143134-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 14:14:00 (commit) | [2026-12-12-141400-ad28-live-adam-3.png](2026-12-12-141400-ad28-live-adam-3.png) | 3c1a35f1e66e | `target/live-adam.ppm` | #492 AHCI isolation repair live menu and Adam |
 | 2026-12-12 13:55:54 (commit) | [2026-12-12-135554-ad28-live-adam-2.png](2026-12-12-135554-ad28-live-adam-2.png) | 956e6ec59dde | `target/live-adam.ppm` | #492 Final release image live menu and both profiles |
+| 2026-12-12 13:48:30 (commit) | [2026-12-12-134830-gui7-1920x1080.png](2026-12-12-134830-gui7-1920x1080.png) | e9843cba18a3 | `target/ad12shell/1920x1080.ppm` | #358 Failed launch notice beside 16 open tasks at scale 2 |
+| 2026-12-12 13:48:30 (commit) | [2026-12-12-134830-gui7-1280x800.png](2026-12-12-134830-gui7-1280x800.png) | 540af4f60c44 | `target/ad12shell/1280x800.ppm` | #358 Failed launch notice beside 16 open tasks at scale 1 |
 | 2026-12-12 13:38:21 | [2026-12-12-133821-ad19-menu-none.png](2026-12-12-133821-ad19-menu-none.png) | 67edc593a451 | `target/ad19menu/none.ppm` | #492 Installed recovery menu and invalid slots |
 | 2026-12-12 13:37:10 | [2026-12-12-133710-ad19-menu-menu.png](2026-12-12-133710-ad19-menu-menu.png) | 5287b9c079f6 | `target/ad19menu/menu.ppm` | #492 Installed recovery menu and invalid slots |
 | 2026-12-12 13:30:14 (commit) | [2026-12-12-133014-ad28-live-adam.png](2026-12-12-133014-ad28-live-adam.png) | 9951e935c14f | `target/live-adam.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
