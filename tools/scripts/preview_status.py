@@ -17,11 +17,25 @@ GROUPS = {
 }
 
 
-def report(milestone, issues, prs, evidence):
+def qualification(record):
+    """Only explicit qualification rows count. Never infer release status from a passing log."""
+    rows = {}
+    for line in record.splitlines():
+        if line.startswith('| '):
+            name, _, result = line.strip('| ').partition(' | ')
+            if result and (name in ('Fixture regression', 'Release qualification')
+                           or name.startswith('Live bridge (')):
+                rows[name] = result
+    for name in ('Fixture regression', 'Release qualification', 'Live bridge (Claude)', 'Live bridge (Codex)'):
+        rows.setdefault(name, 'Pending evidence.')
+    return [f'  {name}: {result}' for name, result in rows.items()]
+
+
+def report(milestone, issues, prs, record):
     yield 'Ledger milestone: ' + milestone.get('name', 'unavailable')
     yield 'Exit condition: ' + milestone.get('doneWhen', 'unknown')
-    yield 'Recorded AD20 evidence (check scope before claiming release acceptance):'
-    yield from (evidence or ['  No run summary found. See docs/AD20-Product.md.'])
+    yield 'AD20 evidence from docs/AD20-Product.md in this checkout:'
+    yield from qualification(record)
     yield 'Open work by checkpoint (issue closure alone does not prove acceptance):'
     for name, numbers in GROUPS.items():
         yield name
@@ -49,8 +63,7 @@ def main():
         issues = {i['number']: i['title'] for i in items if 'pull_request' not in i}
         prs = [i for i in items if 'pull_request' in i]
         record = (ROOT / 'docs/AD20-Product.md').read_text(encoding='utf-8')
-        evidence = [s for s in record.splitlines() if re.match(r'^On \d{4}-\d\d-\d\d', s)]
-        for line in report(milestone, issues, prs, evidence):
+        for line in report(milestone, issues, prs, record):
             print(line)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

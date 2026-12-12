@@ -4,6 +4,17 @@ Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
+## Preview qualification
+
+The readiness report reads these rows. Update the relevant row with the revision and evidence when a qualifying run merges. Keep a row for each supported bridge.
+
+| Evidence | Merged result |
+|---|---|
+| Fixture regression | Passed on `0ffb677e` with the debug HTTPS network case and the `Run.TXT` fixture supervisor. See [Evidence](#evidence). |
+| Release qualification | Pending. X3, X4 and the isolated and fresh-install [Q4 runs](Hard-Work-Decomposition.md#ad20-65-the-product-scenario) are required. |
+| Live bridge (Claude) | Pending merged AD20 evidence. The earlier AD15 run covers a different scenario. |
+| Live bridge (Codex) | Pending bridge integration and separately authorized AD20 evidence. |
+
 ## The machine
 
 One 512 MiB NVMe disk, installed by `NVMeInstall` with compatibility boots, as for every modern test; its credential and `Agent.CFG` are written by a second compatibility boot. `Agent.CFG` holds only a model line: there is no build line, and no build service runs on the host. Slot A then gets the network kernel (`KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https`) and one RAM disk image, written with `check_install.py write-slot` under an unsigned manifest of version `installed`, as the installer makes it. Every boot of the scenario starts in the AD19 boot selector, which verifies and starts a slot; nothing boots the kernel from the host's own volume. The SDK image is NVMe namespace 2 (drive `L`), the display 1280x800 at scale 1, and the host types through the QEMU monitor after the line it needs.
