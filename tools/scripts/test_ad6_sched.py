@@ -9,7 +9,7 @@ Usage: py -I tools/scripts/test_ad6_sched.py
    without -cpu gets -cpu host (test_ad6_memory.qemu_args, #332).
 3. The oracle is the serial log: the supervisor's AD2 test events S7, S8, S9, S10 and peer all
    pass; the kernel's counts at the start and the end match with no handle, channel or queued
-   byte left, and its counts after S10's first and last cycle match; every process ended; at
+   byte left, and its counts after S10's first and last measured cycle match; every process ended; at
    least one call (the supervisor's 30 ms `busy`) used up its slice; no "halted" line. The
    bounds of the contract: the largest challenge round trip of S7, converted
    with the kernel's logged time stamp counter frequency, is under T_peer (50 ms); every
@@ -47,7 +47,7 @@ def judge(log):
     counts = {m.group(1): m.group(2) for m in
               (re.match(r'modern counts (\S+): (.*)', l) for l in lines) if m}
     # The heap may differ between the start and the end (tables grown once), never between S10's
-    # first and last cycle.
+    # first and last measured cycle: the supervisor fills the system log's ring before them (#507).
     for k in ('start', 'end'):
         if k in counts:
             counts[k] = re.sub(r' heap \d+', '', counts[k])

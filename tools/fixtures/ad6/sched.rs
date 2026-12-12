@@ -123,11 +123,19 @@ fn s9(p: &mut Peer) -> bool {
     ok && p.alive()
 }
 
-/// S10: 100 cycles of load, then a page fault or a cancellation of a spinning C, then the end;
-/// the kernel logs its counts after the first and the last cycle.
+/// Cycles S10 runs before it measures: each cycle adds two records (start, and fault or cancel)
+/// to the kernel's system log ring (`klib::syslog::KEEP`, 256), so after 128 the ring holds only
+/// S10's records and its heap bytes stop changing (#507). Before that, every S10 record that
+/// replaces a shorter one of S7 to S9 grows the heap, a bounded growth that is not a leak.
+/// shortcut: records hold the pid in decimal, so a pid gaining a digit (10,000) during the 100
+/// cycles would grow the heap again; S10 runs at pids near 1,700 to 1,850.
+const WARM: usize = 128;
+
+/// S10: 100 cycles of load, then a page fault or a cancellation of a spinning C, then the end,
+/// after `WARM` such cycles; the kernel logs its counts after the first and the last of the 100.
 fn s10(p: &mut Peer) -> bool {
     let mut ok = true;
-    for i in 0..100 {
+    for i in 0..WARM + 100 {
         let spin = i % 2 == 1;
         let Some(h) = culprit(if spin { [9, 0, 0, 0] } else { [5, 5, 0, 0] }) else {
             return false;
@@ -139,8 +147,8 @@ fn s10(p: &mut Peer) -> bool {
         ok &= wait(h[0]) == if spin { CANCELLED } else { -114 };
         close3(h);
         match i {
-            0 => write(b"counts S10.1"),
-            99 => write(b"counts S10.100"),
+            WARM => write(b"counts S10.1"),
+            i if i == WARM + 99 => write(b"counts S10.100"),
             _ => 0,
         };
         if i % 10 == 9 {
