@@ -360,7 +360,8 @@ impl Window {
 
     /// The edges a press at the point resizes (GUI8): `LEFT`, `RIGHT` and `BOTTOM` on the
     /// border, `TOP` on the title bar's first `BORDER` rows, and both sides of a corner within
-    /// `CORNER` of it along the edge; 0 elsewhere or off the frame.
+    /// `CORNER` of it along the edge; 0 elsewhere or off the frame. On a frame under
+    /// `2 * CORNER` the zones overlap and `LEFT` and `TOP` win.
     fn edges(&self, (px, py): (i64, i64)) -> u8 {
         let (x, y, w, h) = self.outer();
         if !self.contains((px, py)) {
@@ -1411,7 +1412,8 @@ impl Desk {
 
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
-    /// the right or bottom border (resize) or the content (its pointer events); any press
+    /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
+    /// `Window::edges`) or the content (its pointer events); any press
     /// focuses. Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
@@ -3339,6 +3341,21 @@ mod tests {
         d.pointer(200, 0, 1);
         d.pointer(0, 0, 0);
         assert_eq!(geometry(&d, a), (184, 0, MIN_W, 55));
+        // The documented shortcut: a shrink from the left near the screen's right edge is held
+        // by `move_to`, so the right edge moves in (from 706 to 692).
+        let (mut d, a) = one_window();
+        put(&mut d, a, 600, 100);
+        to_at(&mut d, (601, 140));
+        d.pointer(0, 0, 1);
+        d.pointer(30, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, a), (640 - 24, 100, 70, 50));
+        // On a frame under two corner zones wide the zones overlap, and the left one wins.
+        let mut d = desk();
+        let s = d.create(1, MIN_W, MIN_H).unwrap();
+        put(&mut d, s, 100, 100);
+        to_at(&mut d, (100 + 15, 100));
+        assert_eq!(d.cursor(), Cursor::Nwse);
         // The buttons are not edges: the close button still asks to close.
         let (mut d, a) = one_window();
         let (bx, by, _, _) = d.window(a).unwrap().close_box().unwrap();

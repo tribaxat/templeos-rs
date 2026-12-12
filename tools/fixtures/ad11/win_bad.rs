@@ -91,15 +91,19 @@ fn main() -> u32 {
     // `window_set` (GUI8): one valid minimum, then sizes, areas and a kind out of range, and
     // foreign, wrong-class and forged handles.
     put(sc(50, hs[0], 1, 40, 20));
+    put(sc(50, hs[0], 2, 1 | 2 << 32, 3 | 4 << 32)); // a valid text area
     put(sc(50, hs[0], 1, 0, 5));
     put(sc(50, hs[0], 1, 5, 2049));
     put(sc(50, hs[0], 1, 1 << 63, 1));
     put(sc(50, hs[0], 9, 1, 1)); // no such kind
     put(sc(50, hs[0], 2, 0, 2049 | 1 << 32));
+    put(sc(50, hs[0], 2, 2049 << 32, 1 | 1 << 32)); // y alone too big
+    put(sc(50, hs[0], 2, 0, 1 | 2049 << 32)); // h alone too big
     put(sc(50, hs[0], 2, u64::MAX, u64::MAX));
     put(sc(50, foreign, 1, 40, 20));
     put(sc(50, block().handles[0], 1, 40, 20));
     put(sc(50, 0x1234, 2, 0, 1 | 1 << 32));
+    put(sc(50, gone, 1, 40, 20)); // closed
     let mut out = [0u8; 8 * 64];
     for (d, v) in out.chunks_exact_mut(8).zip(&r[..i]) {
         d.copy_from_slice(&v.to_le_bytes());
