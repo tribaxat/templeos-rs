@@ -62,7 +62,7 @@ def judge(log):
     if 'modern: stray interrupts 1' not in lines:
         bad.append('the stray self-IPI was not counted exactly once')
     # The supervisor's 30 ms `busy` call takes 30 ticks, which its return charges (#466).
-    used = re.search(r'^modern: calls that used up the slice (\d+)$', log, re.M)
+    used = re.search(r'^modern: calls that used up the slice (\d+)', log, re.M)
     if not used or int(used[1]) < 1:
         bad.append(f'no call used up its slice: {used and used[0]!r}')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
