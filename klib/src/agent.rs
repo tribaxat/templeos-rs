@@ -2688,4 +2688,34 @@ mod tests {
         );
         assert!(!Tool::Inspect.writes());
     }
+
+    /// #464: the real-model ladder's fixes (#455, #457, #458) are sentences of the prompt and the
+    /// build refusal; a change of their wording is deliberate.
+    #[test]
+    fn ladder_wording() {
+        let release = "build <app> <release>: the release is a decimal number from 1, such as 1, not a file version";
+        for bad in [
+            "build App d800446350c87bb0",
+            "build App 0",
+            "build App",
+            "build App 1 2",
+        ] {
+            assert_eq!(
+                parse_reply(&format!("@tool {bad}\n@end")),
+                Err(ReplyError::BadArgs(release)),
+                "{bad}"
+            );
+        }
+        for s in [
+            "build <app> <release> (the application's release number, a decimal from 1 such as 1, not a file version)",
+            "a line test <name> pass for each case and a last line tests <count>",
+            "The runtime accepts @done as done only when some tool succeeded and, if files changed, the last change \
+             was followed by a successful build, install and passing test, in that order; when the user asked you to \
+             stop earlier, @done is recorded as unverified.",
+            "An application's crate root is the workspace's main.rs (no_std, no_main, fn main() -> u32), and the SDK \
+             is the workspace's tos.rs, included by #[path = \"tos.rs\"] mod tos;.",
+        ] {
+            assert!(SYSTEM.contains(s), "{s}");
+        }
+    }
 }

@@ -30,6 +30,11 @@ Usage: py -I tools/scripts/test_ad15_ui.py
    second boot: the panel resumes `Demo` with its records, Ctrl+Q; the supervisor removes
    Model.KEY; the panel again: the model is unavailable, a prompt stops as incomplete; the
    launcher (Alt+Space) still starts the installed App; Ctrl+Q.
+   real boot (#464), with the SDK image too: a fresh drive whose supervisor phase `real` makes the
+   workspaces Hello and Fresh, as for the ladder below, but with the scripted model: the model builds
+   Hello's App in the guest, asks for the install, which the user confirms with y and the
+   supervisor does without `RBuild check` (a local build has no Build.SIG), tests it, launches it and
+   claims completion; Ctrl+Q. Without target/sdk/sdk.img this boot is not run either.
 The oracle is the serial log, a screen dump at the second confirmation and the model server's
 log; see judge(). Exit 1 on failure, 2 when the CPU lacks what the modern profile needs.
 
@@ -127,13 +132,21 @@ LOCAL_SCRIPT = [
 ]
 
 
+PROMPT_REAL = 'Build Hello here'
+REAL_SCRIPT = [
+    '@tool build App 1\n@end', '@tool install\n@end', '@tool test App\n@end', '@tool launch App\n@end',
+    'App is built here, installed, tested and launched.\n@done built locally',
+]
+
+
 def script(req):
     msgs = req['messages']
     step = sum(1 for m in msgs if m['role'] == 'assistant')
     seen = re.findall(r'@result (\d+) (\S+)[^\n]*\nstatus (\S+)', msgs[-1]['content'])
     prompt = msgs[0]['content'].split('\n')[0]
-    steps = {PROMPT: SCRIPT, PROMPT_LOCAL: LOCAL_SCRIPT}.get(prompt, [])
-    note = ('ui' if prompt == PROMPT else 'local') + f' {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
+    name, steps = {PROMPT: ('ui', SCRIPT), PROMPT_LOCAL: ('local', LOCAL_SCRIPT),
+                   PROMPT_REAL: ('real', REAL_SCRIPT)}.get(prompt, ('?', []))
+    note = name + f' {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
     if step >= len(steps):
         return 'Nothing more is scripted.', note
     return steps[step], note
@@ -177,6 +190,13 @@ KEYS_LOCAL = ''.join([
     wait('panel agent agent work cancelled'), 'continue\n',
     wait('panel view Result 3 success'), '\x01', shot('panel-build-local'),
     wait('panel agent agent work '), key('ctrl-q'),
+])
+
+
+KEYS_REAL = ''.join([
+    AGENT_BUTTON, 'Hello\n', wait('panel agent agent work waiting no task yet'),
+    PROMPT_REAL + '\n', wait('panel confirm? Hello'), '\x01', 'y',
+    wait('panel view Status done'), '\x01', key('ctrl-q'),
 ])
 
 
@@ -335,6 +355,28 @@ def judge_local(log, served):
     return bad
 
 
+def judge_real(log, served):
+    """#464: phase `real` with the scripted model; the local build installs without `RBuild check`."""
+    lines = ad15.text(log)
+    bad = ad15.common(log, lines)
+    ordered(bad, lines, [
+        'sup real setup ready', 'sup local setup ready', 'sup started AgentPanel', 'panel start Hello',
+        'panel agent agent work new Hello', 'panel view Running 1 build App 1 location local deadline 130s',
+        'panel agent agent result 1 success', 'panel confirm? Hello', 'panel confirmed Hello',
+        'sup install local build, no check', 'panel agent agent result 2 success', 'panel agent agent result 3 success',
+        'panel agent agent | ready: "hello from the example app"; exited 0',
+        'panel view Status done complete; the records prove it', 'panel bye', 'sup AgentPanel exit 0',
+    ])
+    if any(l.startswith('sup install check exit') or 'location remote' in l for l in lines):
+        bad.append('a remote build or its check ran')
+    notes = [n for m, n in served if m == 'agent']
+    for w in ('served real 1 r1 build success', 'served real 2 r2 install success', 'served real 3 r3 test success',
+              'served real 4 r4 launch success'):
+        if not any(n == w or n.startswith(w + ' ') for n in notes):
+            bad.append(f'model server: missing {w!r} in {notes}')
+    return bad
+
+
 def judge_second(log):
     lines = ad15.text(log)
     bad = ad15.common(log, lines)
@@ -462,9 +504,11 @@ def main():
         step = None
         if '--step' in a:
             i = a.index('--step')
-            step = int(a[i + 1])
+            n = a[i + 1] if i + 1 < len(a) else ''
+            step = int(n) if n.isdecimal() else None
             if step not in LADDER or not os.path.isfile(os.path.join(ROOT, SDK)):
-                raise SystemExit(f'--step takes 1 to {len(LADDER)} and needs {SDK}')
+                raise SystemExit(f'usage: test_ad15_ui.py --bridge [model name] --step <1 to {len(LADDER)}>; '
+                                 f'needs {SDK}')
             del a[i:i + 2]
         return real(a[0] if a else 'claude-opus-5-5', bridge_dir=claude_bridge.DEFAULT_DIR, step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -482,9 +526,10 @@ def main():
     bad = []
     phases = [('first', keys_first(dump)), ('local', KEYS_LOCAL), ('second', KEYS_SECOND)]
     if not os.path.isfile(os.path.join(ROOT, SDK)):
-        print(f'not run: the local build boot, no SDK image {SDK} (docs/AD17-SDK.md)')
+        print(f'not run: the local build and real boots, no SDK image {SDK} (docs/AD17-SDK.md)')
         phases.pop(1)
     else:
+        phases.append(('real', KEYS_REAL))
         ad17w.OUT = OUT
         wasi = ad17w.build()
         tool = open(os.path.join(OUT, 'Build.ELF'), 'rb').read()
@@ -493,6 +538,8 @@ def main():
         if os.path.exists(ppm_local):
             os.remove(ppm_local)
     for phase, keys in phases:
+        if phase == 'real':
+            ad15.install(base, cfg)   # phase `real` sets up a fresh drive
         log = boot(phase, sizes, svc.key_hex, keys)
         if 'refused: CPU lacks' in log:
             print('not run: the CPU lacks a feature the modern profile needs')
@@ -501,7 +548,7 @@ def main():
             if l.startswith(('panel ', 'sup ', 'shell launch')) and not l.startswith('panel agent agent |'):
                 print(' ', l[:160])
         judged = {'first': lambda: judge_first(log, srv.log, dump), 'local': lambda: judge_local(log, srv.log),
-                  'second': lambda: judge_second(log)}[phase]()
+                  'second': lambda: judge_second(log), 'real': lambda: judge_real(log, srv.log)}[phase]()
         bad += [f'{phase}: {b}' for b in judged]
     print('  model server:', srv.log)
     for b in bad:

@@ -8,7 +8,8 @@
 //! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
 //! the top-level `<project>.WRK`. A model line whose host is `claude-bridge.internal` uses the
 //! Claude Code bridge instead (docs/AD14-Bridge.md): token `Bridge.KEY`, TLS root `Bridge.CA`.
-//! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `cancel` (stop the running exchange or
+//! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `new` (drop
+//! the record and start a new task on the same workspace, #482), `cancel` (stop the running exchange or
 //! tool), `stop` (end the applications it launched), `quit`, and `install <status>`, the
 //! launcher's answer to an `agent install? <project>` request. Every line it writes to standard
 //! output starts `agent `.
@@ -1154,7 +1155,8 @@ impl Rt {
                 break;
             }
             if self.work.exchanges >= agent::EXCHANGES_MAX {
-                self.set(WorkStatus::Limited, "the exchange bound is used up");
+                // The count belongs to the record (#482): only `new` starts a record with room.
+                self.set(WorkStatus::Limited, "the exchange bound is used up; type new to start a new task on this workspace");
                 break;
             }
             let (cfg, key, tls_cfg) = match &self.model {
@@ -1312,6 +1314,14 @@ fn runtime(project: &[u8]) -> u32 {
             "quit" => break,
             "cancel" => say("nothing to cancel"),
             "stop" => rt.stop_launched(),
+            "new" => {
+                // A new task on the same workspace: the old record is replaced, the files stay.
+                rt.work = Work::new(project);
+                rt.drift = String::from("since the resumed record: a new task replaced it in this session");
+                rt.save();
+                say(&format!("work new {project}"));
+                say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
+            }
             l if l.starts_with("install ") => say("no install was requested"),
             l => {
                 rt.work.msgs.push(Msg::User(l.into()));

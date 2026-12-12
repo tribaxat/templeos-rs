@@ -67,16 +67,19 @@ fn start(args: &[&[u8]]) -> Option<[u64; 4]> {
 }
 
 /// The user's side of an install: the build's signature check, then the install. A local build
-/// (docs/AD17-Build.md "Installation") leaves no `Build.SIG` and has no check.
-fn answer_install(project: &[u8], key: &[u8]) -> i64 {
+/// (docs/AD17-Build.md "Installation") leaves no `Build.SIG` and has no check. Only phases
+/// `real` and `repair`, which build locally (`local`), skip it; elsewhere a remote build that
+/// lost its signature still fails the check (#464).
+fn answer_install(project: &[u8], key: &[u8], local: bool) -> i64 {
     match open(&[project, b"/Build.SIG"].concat(), OPEN_READ) {
         Ok(h) => {
             close(h);
         }
-        Err(_) => {
+        Err(_) if local => {
             debug(b"sup install local build, no check");
             return app_install(project, 0);
         }
+        Err(_) => {}
     }
     let Some(h) = start(&[b"RBuild", b"check", project, key]) else { return -1 };
     let mut m = [0; CHUNK];
@@ -103,7 +106,7 @@ struct Proc {
 
 impl Proc {
     /// Relays what it wrote, without blocking; its exit status once it has ended.
-    fn pump(&mut self, key: &[u8]) -> Option<i64> {
+    fn pump(&mut self, key: &[u8], local: bool) -> Option<i64> {
         let mut m = [0; CHUNK];
         while self.out && wait_poll(&[self.h[2]]) == 0 {
             let n = recv(self.h[2], &mut m);
@@ -123,7 +126,7 @@ impl Proc {
                 } else if self.name != PANEL {
                     debug(&[b"sup ", &self.name[..], b" said ", &l].concat());
                 } else if let Some(p) = l.strip_prefix(b"install? ") {
-                    let r = answer_install(p, key);
+                    let r = answer_install(p, key, local);
                     send(self.h[1], format!("install {r}\n").as_bytes());
                 } else {
                     debug(&l);
@@ -243,7 +246,7 @@ fn main() -> u32 {
         }
         let mut i = 0;
         while i < procs.len() {
-            let Some(code) = procs[i].pump(key) else {
+            let Some(code) = procs[i].pump(key, real) else {
                 i += 1;
                 continue;
             };
