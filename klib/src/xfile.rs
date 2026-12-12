@@ -1,0 +1,245 @@
+//! The `.XFILE` package of AD18 (#63, D27, docs/AD18-Packages.md, I116): one file that carries an
+//! installed application with what reproduces it, made by `app_export` (call 52) and installed by
+//! `app_install` with `INSTALL_PACKAGE`. Its bytes come from any writer of a project, so
+//! [`unpack`] refuses anything but the exact format. Pure: the callers read and write the files.
+//!
+//! ```text
+//! XFILE 1
+//! member App.TXT <size>        then exactly <size> bytes
+//! member App.ELF <size>        ...
+//! member Build.REC <size>      optional, with the sources that follow it
+//! member src/<name> <size>     the record's sources, in ascending name order
+//! sha256 <64 lowercase hex digits over every byte before this line>
+//! ```
+use crate::sys::{E_INVAL, E_LIMIT, FILE_MAX};
+use crate::{app, pkg};
+use alloc::format;
+use alloc::vec::Vec;
+
+/// Bytes of a package at most: a file of the file service (X1).
+pub const MAX: usize = FILE_MAX;
+const MAGIC: &[u8] = b"XFILE 1\n";
+/// `sha256 `, 64 hex digits and a line feed.
+const DIGEST_LINE: usize = 72;
+
+/// A package's members, checked against its digest and its format; the manifest and the image
+/// are AD8's to check, the record and sources `pkg::Record::check`'s.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Package<'a> {
+    pub manifest: &'a [u8],
+    pub image: &'a [u8],
+    pub record: Option<&'a [u8]>,
+    /// Each source's name, without `src/`, and its content.
+    pub sources: Vec<(&'a [u8], &'a [u8])>,
+}
+
+fn hex(d: &[u8]) -> alloc::string::String {
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The package of `p`, sources in the order given (the caller sorts them). `E_LIMIT` past
+/// [`MAX`] bytes.
+pub fn pack(p: &Package<'_>) -> Result<Vec<u8>, i64> {
+    let mut out = MAGIC.to_vec();
+    let mut add = |name: &[u8], data: &[u8]| {
+        out.extend_from_slice(b"member ");
+        out.extend_from_slice(name);
+        out.extend_from_slice(format!(" {}\n", data.len()).as_bytes());
+        out.extend_from_slice(data);
+    };
+    add(b"App.TXT", p.manifest);
+    add(b"App.ELF", p.image);
+    if let Some(r) = p.record {
+        add(pkg::NAME, r);
+        for (n, d) in &p.sources {
+            add(&[b"src/", *n].concat(), d);
+        }
+    }
+    let line = format!("sha256 {}\n", hex(&crate::update::sha256(&out)));
+    out.extend_from_slice(line.as_bytes());
+    if out.len() > MAX {
+        Err(E_LIMIT)
+    } else {
+        Ok(out)
+    }
+}
+
+/// A member's name, its content and the bytes after it.
+type Member<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+/// The next member of `rest` named by `want` (or, with `None`, any `src/<name>`): its name and
+/// content, and what follows it.
+fn member<'a>(rest: &'a [u8], want: Option<&[u8]>) -> Result<Member<'a>, i64> {
+    // `member `, a name of at most 41 bytes (`src/` and 37), a space and a size of at most 7 digits.
+    let end = rest
+        .iter()
+        .take(64)
+        .position(|&c| c == b'\n')
+        .ok_or(E_INVAL)?;
+    let head = core::str::from_utf8(&rest[..end]).map_err(|_| E_INVAL)?;
+    let mut w = head.strip_prefix("member ").ok_or(E_INVAL)?.split(' ');
+    let (Some(name), Some(size), None) = (w.next(), w.next(), w.next()) else {
+        return Err(E_INVAL);
+    };
+    let ok = match want {
+        Some(n) => name.as_bytes() == n,
+        None => name
+            .strip_prefix("src/")
+            .is_some_and(|s| pkg::is_source(s.as_bytes())),
+    };
+    let digits = !size.is_empty()
+        && size.bytes().all(|c| c.is_ascii_digit())
+        && (size == "0" || !size.starts_with('0'));
+    let size: usize = size.parse().ok().filter(|_| ok && digits).ok_or(E_INVAL)?;
+    let body = rest
+        .get(end + 1..)
+        .and_then(|b| b.get(..size))
+        .ok_or(E_INVAL)?;
+    let name = name.strip_prefix("src/").unwrap_or(name);
+    Ok((name.as_bytes(), body, &rest[end + 1 + size..]))
+}
+
+/// Reads a package: the magic line, `App.TXT`, `App.ELF`, optionally `Build.REC` followed by its
+/// sources in ascending name order (at most `pkg::SOURCES_MAX`), and the digest line over the rest,
+/// at most [`MAX`] bytes. Anything else is `E_INVAL` (`E_LIMIT` past the bound).
+pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
+    if bytes.len() > MAX {
+        return Err(E_LIMIT);
+    }
+    let cut = bytes.len().checked_sub(DIGEST_LINE).ok_or(E_INVAL)?;
+    let (body, line) = bytes.split_at(cut);
+    let digest = line
+        .strip_prefix(b"sha256 ")
+        .and_then(|d| d.strip_suffix(b"\n"));
+    if digest != Some(hex(&crate::update::sha256(body)).as_bytes()) {
+        return Err(E_INVAL);
+    }
+    let rest = body.strip_prefix(MAGIC).ok_or(E_INVAL)?;
+    let (_, manifest, rest) = member(rest, Some(b"App.TXT"))?;
+    let (_, image, mut rest) = member(rest, Some(b"App.ELF"))?;
+    let (mut record, mut sources) = (None, Vec::new());
+    if !rest.is_empty() {
+        let (_, r, more) = member(rest, Some(pkg::NAME))?;
+        (record, rest) = (Some(r), more);
+        while !rest.is_empty() {
+            let (n, d, more) = member(rest, None)?;
+            if sources
+                .last()
+                .is_some_and(|&(m, _): &(&[u8], &[u8])| m >= n)
+                || sources.len() == pkg::SOURCES_MAX
+            {
+                return Err(E_INVAL);
+            }
+            sources.push((n, d));
+            rest = more;
+        }
+    }
+    if manifest.len() > app::MANIFEST_MAX || record.is_some_and(|r| r.len() > pkg::MAX) {
+        return Err(E_INVAL);
+    }
+    Ok(Package {
+        manifest,
+        image,
+        record,
+        sources,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Vec<u8> {
+        let p = Package {
+            manifest: b"name=Tally\n",
+            image: b"\x7fELF\nmember x 1\n",
+            record: Some(b"build 1\n"),
+            sources: alloc::vec![(&b"main.rs"[..], &b"fn main"[..]), (b"tos.rs", b"")],
+        };
+        pack(&p).unwrap()
+    }
+
+    fn reseal(body: &[u8]) -> Vec<u8> {
+        [
+            body,
+            format!("sha256 {}\n", hex(&crate::update::sha256(body))).as_bytes(),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn round_trip() {
+        let b = sample();
+        assert!(b.starts_with(b"XFILE 1\nmember App.TXT 11\nname=Tally\nmember App.ELF 16\n"));
+        let p = unpack(&b).unwrap();
+        assert_eq!(
+            (p.manifest, p.image, p.record),
+            (
+                &b"name=Tally\n"[..],
+                &b"\x7fELF\nmember x 1\n"[..],
+                Some(&b"build 1\n"[..])
+            )
+        );
+        assert_eq!(
+            p.sources,
+            [
+                (&b"main.rs"[..], &b"fn main"[..]),
+                (&b"tos.rs"[..], &b""[..])
+            ]
+        );
+        // Without a record there are no sources.
+        let bare = pack(&Package {
+            manifest: b"m",
+            image: b"i",
+            record: None,
+            sources: alloc::vec![(&b"x.rs"[..], &b""[..])],
+        })
+        .unwrap();
+        let p = unpack(&bare).unwrap();
+        assert_eq!((p.record, p.sources.len()), (None, 0));
+        // Every cut and every changed byte is refused.
+        for n in 0..b.len() {
+            assert_eq!(unpack(&b[..n]), Err(E_INVAL), "cut {n}");
+            let mut c = b.clone();
+            c[n] ^= 1;
+            assert!(unpack(&c).is_err(), "byte {n}");
+        }
+    }
+
+    #[test]
+    fn refusals() {
+        let b = sample();
+        let body = &b[..b.len() - DIGEST_LINE];
+        let s = |a: &str, r: &str| {
+            let t = alloc::string::String::from_utf8_lossy(body).replacen(a, r, 1);
+            reseal(t.as_bytes())
+        };
+        for bad in [
+            s("XFILE 1", "XFILE 2"),
+            s("member App.TXT 11", "member App.ELF 11"),
+            s("member App.TXT 11", "member App.TXT 011"),
+            s("member App.TXT 11", "member App.TXT 12"),
+            s("member App.TXT 11", "member  App.TXT 11"),
+            s("member Build.REC", "member Other.REC"),
+            s("member src/main.rs", "member src/../x.rs"),
+            s("member src/main.rs", "member src/zz.rs"), // order
+            s("member src/main.rs", "member main.rs"),
+            reseal(&[body, b"member src/z.rs 0\nextra"].concat()),
+        ] {
+            assert_eq!(
+                unpack(&bad),
+                Err(E_INVAL),
+                "{}",
+                alloc::string::String::from_utf8_lossy(&bad)
+            );
+        }
+        assert_eq!(unpack(&alloc::vec![0; MAX + 1]), Err(E_LIMIT));
+        let big = Package {
+            manifest: b"m",
+            image: &alloc::vec![0; MAX],
+            record: None,
+            sources: Vec::new(),
+        };
+        assert_eq!(pack(&big), Err(E_LIMIT));
+    }
+}

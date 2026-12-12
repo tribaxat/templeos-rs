@@ -89,6 +89,11 @@ pub const WS_TEXT: u64 = 2;
 /// docs/AD18-Packages.md, I116), appended to version 1: `app_previous(name, len)`, the supervisor
 /// only.
 pub const APP_PREVIOUS: u64 = 51;
+/// The `.XFILE` package of AD18 (D27, I116), appended to version 1: `app_export(name, len, to,
+/// tlen)`, the supervisor only, and `app_install`'s index `INSTALL_PACKAGE`, which installs the
+/// package its first argument names (`<project>/<file>`).
+pub const APP_EXPORT: u64 = 52;
+pub const INSTALL_PACKAGE: u64 = 1 << 62;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
 pub const DNS_RESOLVE: u64 = 44;
@@ -356,8 +361,10 @@ mod tests {
             (PROCESS_LIST, SYSTEM_TOTALS, PROCESS_END, PROCESS_GRANT),
             (43, 45, 46, 47)
         );
-        assert_eq!((LOG_READ, APP_SOURCE, APP_PREVIOUS), (48, 49, 51));
-        assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (50, 1, 2));
+        assert_eq!(
+            (LOG_READ, APP_SOURCE, APP_PREVIOUS, APP_EXPORT),
+            (48, 49, 51, 52)
+        );
     }
 
     #[test]

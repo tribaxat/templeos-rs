@@ -1,36 +1,41 @@
-"""Exports an installed application of a disk image as one archive that reproduces it (AD18, #63,
-docs/AD18-Packages.md).
+"""Exports an installed application of a disk image as one .XFILE package (AD18, #63, D27,
+docs/AD18-Packages.md), and reads such a package, independently of the kernel's klib::xfile.
 
-Usage: py -I tools/scripts/app_export.py <disk.img> <app> <out.tar>
+Usage:
+  py -I tools/scripts/app_export.py export <disk.img> <app> <out.XFILE>
+  py -I tools/scripts/app_export.py check <file.XFILE>
 
-Reads drive C, the data partition of the AD19 layout, with the independent RedSea reader of
-redsea_extract.py, and finds the application under Modern/Apps/<app>/: its source record
-Source.TXT names the project and the revision (the checkpoint app_install made), and its build
-record Build.REC the sources, the toolchain and the image. Every source of the record must be in
-Modern/History/<project>/<revision>/ with the record's size and CRC-32, the checkpoint's Build.REC
-and App.ELF must equal the installed ones, and the image must match the record's line. Then it
-writes a tar file, the same bytes for the same disk (sorted, mode 0644, time 0), holding:
+export reads drive C, the data partition of the AD19 layout, with the independent RedSea reader of
+redsea_extract.py, and finds the application under Modern/Apps/<app>/. With a build record Build.REC
+its source record Source.TXT names the project and the revision (the checkpoint app_install made):
+every source of the record must be in Modern/History/<project>/<revision>/ with the record's size and
+CRC-32, and the image must match the record's line. It writes the package the guest's app_export
+(call 52) writes for the same disk, byte for byte:
 
-  Build.REC, Source.TXT, App.TXT, App.ELF    the installed application
-  src/<name>                                 the sources of the revision
-  history/<n>/<file>                         every checkpoint of the project
+  XFILE 1
+  member App.TXT <size>, then the bytes; member App.ELF; member Build.REC; member src/<name> ...
+  sha256 <hex over everything before this line>
 
-Building src/ as the project <project> with the SDK the record names (`build <app> <release>`)
-gives App.ELF again; test_ad18_packages.py does that in a blank VM. Exit 1 with the reason when a
-check fails.
+check verifies a package's digest and format and prints its members. Building its sources as the
+project its record's flags name, with the SDK its digests name (`build <app> <release>`), gives its
+App.ELF and Build.REC again; test_ad18_packages.py does that in a blank VM. Exit 1 with the reason
+when a check fails.
 """
-import io
+import hashlib
 import os
 import re
 import struct
 import sys
-import tarfile
 import tempfile
 import zlib
 
 # A RedSea name of the file service (klib::app::name): the disk is untrusted, so only such names
 # and decimal revisions are joined into host paths.
 NAME = re.compile(r'[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,36}')
+
+
+# Files a build or an install writes, never sources (klib::pkg::is_source).
+MADE = {'App.ELF', 'App.TXT', 'Build.REC', 'Build.MAN', 'Build.SIG', 'Link.TMP', 'Deps.TMP'}
 
 
 def name_ok(n):
@@ -74,6 +79,40 @@ def record(text):
     return app[0], app[1], srcs, image
 
 
+def pack(manifest, image, record, sources):
+    """The package bytes (klib::xfile::pack): sources [(name, bytes)] in name order."""
+    out = b'XFILE 1\n'
+    members = [('App.TXT', manifest), ('App.ELF', image)]
+    if record is not None:
+        members += [('Build.REC', record)] + [('src/' + n, d) for n, d in sorted(sources)]
+    for n, d in members:
+        out += f'member {n} {len(d)}\n'.encode() + d
+    return out + f'sha256 {hashlib.sha256(out).hexdigest()}\n'.encode()
+
+
+def unpack(data):
+    """[(member name, bytes)] of a package, its digest and format checked; SystemExit otherwise."""
+    body, line = data[:-72], data[-72:]
+    if len(data) > 4 << 20 or line != f'sha256 {hashlib.sha256(body).hexdigest()}\n'.encode():
+        raise SystemExit('not an .XFILE: its digest does not match')
+    if not body.startswith(b'XFILE 1\n'):
+        raise SystemExit('not an .XFILE of version 1')
+    rest, out = body[8:], []
+    while rest:
+        end = rest.find(b'\n', 0, 64)
+        m = re.fullmatch(rb'member (\S+) (0|[1-9][0-9]*)', rest[:end]) if end > 0 else None
+        if not m or len(rest) < end + 1 + int(m[2]):
+            raise SystemExit('a member of the package is malformed')
+        out.append((m[1].decode(), rest[end + 1:end + 1 + int(m[2])]))
+        rest = rest[end + 1 + int(m[2]):]
+    names = [n for n, _ in out]
+    srcs = names[3:]
+    if names[:2] != ['App.TXT', 'App.ELF'] or names[2:3] not in ([], ['Build.REC']) or srcs != sorted(set(srcs)) \
+            or any(not n.startswith('src/') or not name_ok(n[4:]) or n[4:] in MADE or n.endswith('.XFILE') for n in srcs):
+        raise SystemExit(f'the members are not those of the format: {names}')
+    return out
+
+
 def export(disk, app, out):
     if not name_ok(app):
         raise SystemExit(f'{app!r} is not an application name')
@@ -84,49 +123,38 @@ def export(disk, app, out):
         read = lambda *p: open(os.path.join(*p), 'rb').read()  # noqa: E731
         if not os.path.isdir(inst):
             raise SystemExit(f'{app} is not installed')
-        if not os.path.exists(os.path.join(inst, 'Build.REC')):
-            raise SystemExit(f'{app} was installed without a build record (a remote or host build)')
-        lines = read(inst, 'Source.TXT').decode('ascii', 'replace').splitlines()[1:]
-        src = dict(line.split(' ', 1) for line in lines if ' ' in line)
-        project, rev = src.get('project'), src.get('revision')
-        rec = read(inst, 'Build.REC')
-        name, version, srcs, image = record(rec)
-        if not project or not name_ok(project) or not rev or not re.fullmatch('[0-9]+', rev):
-            raise SystemExit(f'{app}: its source record names no valid project or revision')
-        if any(not name_ok(n) for n in srcs):
-            raise SystemExit(f'{app}: its build record names a source outside the name rule')
-        elf = read(inst, 'App.ELF')
-        if name != app or (len(elf), zlib.crc32(elf)) != image:
-            raise SystemExit(f'the installed App.ELF or the record names another application: {name}')
-        hist = os.path.join(modern, 'History', project)
-        cp = os.path.join(hist, rev)
-        members = {n: read(inst, n) for n in ('Build.REC', 'Source.TXT', 'App.TXT', 'App.ELF')}
-        for n, (size, crc) in srcs.items():
-            data = read(cp, n) if os.path.exists(os.path.join(cp, n)) else None
-            if data is None or (len(data), zlib.crc32(data)) != (size, crc):
-                raise SystemExit(f'checkpoint {rev} of {project}: {n} is missing or differs from the record')
-            members['src/' + n] = data
-        for n in ('Build.REC', 'App.ELF'):
-            if read(cp, n) != members[n]:
-                raise SystemExit(f'checkpoint {rev} of {project}: {n} differs from the installed one')
-        for n in sorted((c for c in os.listdir(hist) if re.fullmatch('[0-9]+', c) and os.path.isdir(os.path.join(hist, c))), key=int):
-            for f in sorted(os.listdir(os.path.join(hist, n))):
-                if os.path.isfile(os.path.join(hist, n, f)):
-                    members[f'history/{n}/{f}'] = read(hist, n, f)
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as t:
-        for n in sorted(members):
-            info = tarfile.TarInfo(n)
-            info.size, info.mode, info.mtime = len(members[n]), 0o644, 0
-            t.addfile(info, io.BytesIO(members[n]))
+        manifest, elf = read(inst, 'App.TXT'), read(inst, 'App.ELF')
+        rec, sources, project, rev = None, [], None, None
+        if os.path.exists(os.path.join(inst, 'Build.REC')):
+            lines = read(inst, 'Source.TXT').decode('ascii', 'replace').splitlines()[1:]
+            src = dict(line.split(' ', 1) for line in lines if ' ' in line)
+            project, rev = src.get('project'), src.get('revision')
+            rec = read(inst, 'Build.REC')
+            name, version, srcs, image = record(rec)
+            if not project or not name_ok(project) or not rev or not re.fullmatch('[0-9]+', rev):
+                raise SystemExit(f'{app}: its source record names no valid project or revision')
+            if any(not name_ok(n) for n in srcs):
+                raise SystemExit(f'{app}: its build record names a source outside the name rule')
+            if name != app or (len(elf), zlib.crc32(elf)) != image:
+                raise SystemExit(f'the installed App.ELF or the record names another application: {name}')
+            cp = os.path.join(modern, 'History', project, rev)
+            for n, (size, crc) in srcs.items():
+                data = read(cp, n) if os.path.exists(os.path.join(cp, n)) else None
+                if data is None or (len(data), zlib.crc32(data)) != (size, crc):
+                    raise SystemExit(f'checkpoint {rev} of {project}: {n} is missing or differs from the record')
+                sources.append((n, data))
+    data = pack(manifest, elf, rec, sources)
     with open(out, 'wb') as f:
-        f.write(buf.getvalue())
-    print(f'{app} {version} of project {project}, revision {rev}: {len(srcs)} sources, '
-          f'{sum(1 for m in members if m.startswith("history/"))} history files, {len(buf.getvalue())} bytes in {out}')
-    return project, name, version
+        f.write(data)
+    print(f'{app} of project {project}, revision {rev}: {len(sources)} sources, {len(data)} bytes in {out}')
+    return data
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4:
+    if len(sys.argv) == 5 and sys.argv[1] == 'export':
+        export(*sys.argv[2:])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'check':
+        for n, d in unpack(open(sys.argv[2], 'rb').read()):
+            print(f'{n} {len(d)} bytes, CRC-32 {zlib.crc32(d):08x}')
+    else:
         raise SystemExit(__doc__)
-    export(*sys.argv[1:])

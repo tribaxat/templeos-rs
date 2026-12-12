@@ -1,7 +1,8 @@
 """AD18, issue #63 (docs/AD18-Packages.md): applications built in the guest are installed with
 their build record and a revision of their project's history, updated, removed, returned to the
-previous version across journal cuts, refused with a record that does not match, exported from
-the disk on the host and rebuilt from the export in a blank VM to the same bytes.
+previous version across journal cuts, refused with a record that does not match, exported as one
+.XFILE package (D27) in the guest, which the host's export of the same disk equals byte for byte,
+and installed from the package in a blank VM, where its sources rebuild the same bytes.
 
 Usage: py -I tools/scripts/test_ad18_packages.py [SDK image]
 
@@ -14,8 +15,9 @@ The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the 
 3. Boots the modern profile of a KERNEL_NVME=qemu kernel under TOS_QEMU_ARGS_BASE (default
    "-accel whpx -cpu host") with "-nic none" and the SDK image as NVMe namespace 2, once per
    phase, each on the disk the boot before left:
-     first   ad18.record, ad18.install, ad18.remove, ad18.reject, ad18.update, ad18.previous:
-             Tally 2 installed, Tally 1 kept, Tally 3 built in the project
+     first   ad18.record, ad18.install, ad18.remove, ad18.reject, ad18.update, ad18.previous,
+             ad18.export: Tally 2 installed, Tally 1 kept, Tally 2 exported to tally/Tally.XFILE,
+             Tally 3 built in the project
      cut     a KERNEL_JOURNAL_FAULT=commit kernel: app_previous stops at the commit point; the
              host finds a committed journal header
      check   the replay returned to Tally 1, which runs (ad18.recover)
@@ -26,14 +28,13 @@ The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the 
              commit, its revision checkpoint
      installed  Tally 1 still runs; the install then succeeds as revision 6, checkpoint 5 being
              the cut install's (ad18.cutinstall)
-   Between the first boot and the cuts, tools/scripts/app_export.py exports Tally 2 from the
-   disk into target/ad18pkg/Tally.tar.
-4. The export holds the record, the installed files, the four sources of revision 4 and the four
-   checkpoints of the project.
-5. Boots blank.img once with the supervisor built with --cfg import, holding the export's
-   sources as a files_write request (target/ad18pkg/import.bin): it writes them into the
-   project, builds and installs Tally 2 and runs it (ad18.import). The host reads the installed
-   App.ELF and Build.REC back and requires the bytes of the export.
+4. Between the first boot and the cuts, tools/scripts/app_export.py exports Tally 2 from the disk
+   into target/ad18pkg/Tally.XFILE, which must equal the guest's tally/Tally.XFILE byte for byte
+   and hold the manifest, the image, the record and the four sources.
+5. Boots blank.img once with the supervisor built with --cfg import, holding the package and its
+   sources as a files_write request (target/ad18pkg/import.bin): it installs the package, runs it
+   and builds the sources (ad18.import). The host reads the project's built App.ELF and Build.REC
+   back and requires the package's bytes.
 Each normal boot needs its rows passing, the kernel's counts equal at its start and end, every
 process ended, and no halt, panic or fault dump. Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, the SDK image and rustc with the
@@ -44,7 +45,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import zlib
 
@@ -62,7 +62,7 @@ from tos_ref import ROOT  # noqa: E402
 OUT = os.path.join(ROOT, 'target', 'ad18pkg')
 DISK = 'target/ad18pkg/disk.img'
 BLANK = 'target/ad18pkg/blank.img'
-FIRST = ['ad18.record', 'ad18.install', 'ad18.remove', 'ad18.reject', 'ad18.update', 'ad18.previous']
+FIRST = ['ad18.record', 'ad18.install', 'ad18.remove', 'ad18.reject', 'ad18.update', 'ad18.previous', 'ad18.export']
 # (phase arguments, journal fault, rows, journal header after the boot)
 CUTS = [(['cut', 'previous'], 'commit', [], 'committed'), (['check', '1'], None, ['ad18.recover'], None),
         (['cut', 'previous'], 'data', [], 'clear'), (['check', '1'], None, ['ad18.recover'], None),
@@ -151,27 +151,28 @@ def judge(log, rows, fault):
     return fails, None
 
 
-def check_export(tar):
-    """The export's members; failures."""
-    with tarfile.open(tar) as t:
-        members = {m.name: t.extractfile(m).read() for m in t.getmembers()}
-    want = {'Build.REC', 'Source.TXT', 'App.TXT', 'App.ELF', 'src/greet.txt', 'src/main.rs', 'src/note.rs', 'src/tos.rs'}
-    fails = [f'export lacks {m}' for m in sorted(want - set(members))]
-    hist = sorted({m.split('/')[1] for m in members if m.startswith('history/')}, key=int)
-    if hist != ['1', '2', '3', '4']:
-        fails.append(f'export holds checkpoints {hist}, expected 1 to 4')
-    if not fails and members['Source.TXT'] != b'source 1\nproject tally\nimage project\nrevision 4\n':
-        fails.append(f'export Source.TXT: {members["Source.TXT"]!r}')
-    if not fails and members['history/4/Build.REC'] != members['Build.REC']:
-        fails.append('checkpoint 4 holds another build record')
+def check_export(disk):
+    """The guest's package tally/Tally.XFILE, which the host's export of the same disk must equal
+    byte for byte, as {member: bytes}; failures."""
+    host = app_export.export(os.path.join(ROOT, disk), 'Tally', os.path.join(OUT, 'Tally.XFILE'))
+    with tempfile.TemporaryDirectory() as tmp:
+        app_export.extract(os.path.join(ROOT, disk), tmp)
+        guest = open(os.path.join(tmp, 'Modern', 'Files', 'tally', 'Tally.XFILE'), 'rb').read()
+    fails = [] if guest == host else [f'the guest package ({len(guest)} bytes) differs from the host export ({len(host)})']
+    members = dict(app_export.unpack(guest))
+    want = ['App.TXT', 'App.ELF', 'Build.REC', 'src/greet.txt', 'src/main.rs', 'src/note.rs', 'src/tos.rs']
+    if list(members) != want:
+        fails.append(f'package members {list(members)}, expected {want}')
     return members, fails
 
 
-def files_request(project, members):
-    """klib::app::files_request of the export's sources in `project`."""
+def files_request(project, app, package, members):
+    """klib::app::files_request of the package and its sources in `project`."""
+    files = [(f'{project}/{app}.XFILE', package)] + [(f'{project}/{n[4:]}', d) for n, d in members.items()
+                                                     if n.startswith('src/')]
     r = b''
-    for n in sorted(m for m in members if m.startswith('src/')):
-        p, d = f'{project}/{n[4:]}'.encode(), members[n]
+    for p, d in files:
+        p = p.encode()
         r += len(p).to_bytes(2, 'little') + len(d).to_bytes(4, 'little') + p + d
     return r
 
@@ -192,11 +193,12 @@ def main():
     if not_run:
         print('not run:', not_run)
         return 2
-    tar = os.path.join(OUT, 'Tally.tar')
     if not fails:
-        project, app, version = app_export.export(os.path.join(ROOT, DISK), 'Tally', tar)
-        members, f = check_export(tar)
+        members, f = check_export(DISK)
         fails += f
+        package = open(os.path.join(OUT, 'Tally.XFILE'), 'rb').read()
+        app, version = app_export.record(members['Build.REC'])[:2]
+        project = 'tally'
     for i, (args, fault, rows, header) in enumerate(CUTS if not fails else []):
         name = '-'.join(args) + f'-{fault or i}'
         f, _ = judge(boot(name, DISK, sdk, base, [args[0], *sizes, *args[1:]], fault), rows, fault)
@@ -212,7 +214,7 @@ def main():
     if not fails:
         req = os.path.join(OUT, 'import.bin')
         with open(req, 'wb') as fh:
-            fh.write(files_request(project, members))
+            fh.write(files_request(project, app, package, members))
         os.environ['AD18_IMPORT'] = req
         try:
             compile_sup('Ad18Import.ELF', '--cfg', 'import')
@@ -224,14 +226,14 @@ def main():
         if not f:
             with tempfile.TemporaryDirectory() as tmp:
                 app_export.extract(os.path.join(ROOT, BLANK), tmp)
-                inst = os.path.join(tmp, 'Modern', 'Apps', app)
+                built = os.path.join(tmp, 'Modern', 'Files', project)
                 for n in ('App.ELF', 'Build.REC'):
-                    got = open(os.path.join(inst, n), 'rb').read()
+                    got = open(os.path.join(built, n), 'rb').read()
                     same = got == members[n]
                     print(f'{"ok  " if same else "FAIL"} the blank VM rebuilt {n}: {len(got)} bytes, '
-                          f'CRC-32 {zlib.crc32(got):08x}, export {zlib.crc32(members[n]):08x}')
+                          f'CRC-32 {zlib.crc32(got):08x}, package {zlib.crc32(members[n]):08x}')
                     if not same:
-                        fails.append(f'the rebuilt {n} differs from the export')
+                        fails.append(f'the rebuilt {n} differs from the package')
     for f in fails:
         print('FAIL', f)
     print('test_ad18_packages:', 'FAIL' if fails else 'ok')
