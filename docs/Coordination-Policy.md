@@ -57,6 +57,8 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
 20. **Eve preview (user decision 2026-12-12, D29).** Reconcile the ledger under the dispatch lock with [section 6](RustPort-Plan.md#6-phases) and the [preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). Verify the merged AD17, AD18, AD19 and AD25 evidence before advancing from phase 12. Carry #65 and #543 into 13A with their existing owners and review history. D26 sets execution order. Keep AD21 and AD32 waiting for hardware authorization. Record 13A, 13B and 13C separately and leave full phase 13 open until AD21 passes.
 
+    **Physical validation order (user decision 2026-12-13, D31).** Record Phase 8 and AD32 as waiting for Phase 14 QEMU acceptance, driver isolation for the hardware test configuration, and user authorization. AD21 also waits for Phase 8 and Phase 13 QEMU acceptance. The physical AD24 follow-up waits for AD21. Keep the QEMU driver work eligible under items 10 and 12.
+
     **Temporary parallel allocation (user decision 2026-12-12).** Until all three checkpoints pass, treat all three as milestone work for item 10, even when the ledger names just one. Target two of the six implementers per checkpoint. This replaces single-checkpoint priority during the preview. Keep one ledger milestone and record each checkpoint's owners, blockers and merged evidence separately.
 
     - **13A (2)** Finish integration and release qualification in D26 order, including X3, #543 and #65. Count reliability fixes here only when they block acceptance.

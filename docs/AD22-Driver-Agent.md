@@ -88,7 +88,7 @@ Firmware blobs: the agent can load a vendor's firmware file into a chip but cann
 - Agent-written drivers run only as AD22 driver processes behind an IOMMU, never as kernel code.
 - A driver passes in QEMU first wherever QEMU models the device.
 - A run against a real device needs the user's approval for that device and machine. Writes to storage go only to test media the user names; the development machine's own disks and EFI partition are never touched (D16 and the safety rules in `CLAUDE.md`). Registers that write device flash or firmware are refused.
-- Hardware runs depend on phase 8 and AD21, which are postponed (D16).
+- Phase 14 QEMU acceptance comes before Phase 8. Before Phase 8, demonstrate isolation in QEMU for the drivers enabled by the hardware test candidate, including DMA confinement where applicable (D31). The physical AD24 follow-up waits for Phase 8 and AD21.
 
 ## Cost
 

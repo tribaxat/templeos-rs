@@ -4,7 +4,7 @@
 
 Rust replaces the BIOS platform, kernel and compiler of 64-bit TempleOS 5.03 on x86-64 UEFI. Preserve the original environment separately from the agent-first modern desktop and UNIX-style tools.
 
-Status: phases 0 to 7 and 9 to 11 are done. Phase 12's native builds, packaging, recovery and application repair are implemented. Phase 13 integration is underway in QEMU. Physical validation remains postponed (D16). See [implementation evidence](docs/Implementation-Plan.md) and the [Eve preview checkpoints](docs/Agent-Desktop-Plan.md#eve-developer-preview-1).
+Status: phases 0 to 7 and 9 to 11 are done. Phase 12's native builds, packaging, recovery and application repair are implemented. Phase 13 integration is underway in QEMU. Physical validation follows Phase 14 QEMU acceptance (D31). See [implementation evidence](docs/Implementation-Plan.md) and the [Eve preview checkpoints](docs/Agent-Desktop-Plan.md#eve-developer-preview-1).
 
 ## Read before working
 
@@ -45,7 +45,7 @@ Keep the user's decisions unless asked to revisit them. See section 10 of the [p
 11. Choose modern tools and desktop languages by working prototype. KDE and Omarchy inspire workflows only.
 12. Modern includes networking and protected processes. Isolate unrestricted HolyC in its compatibility boot profile pending explicit isolation design.
 13. Modern apps use Rust no_std + alloc and static PIE ELF on x86_64-unknown-none (D15).
-14. Phase 8 is postponed. Phase 9 follows 7. Claim QEMU support only (D16).
+14. Phase 9 follows 7. Complete Phase 14 in QEMU before Phase 8 physical validation. Claim QEMU support only until hardware passes its own validation (D16, D31).
 15. Resolve original undefined behaviour only through the [minimal patch rules](patches/CLAUDE.md) (I44).
 16. Require QEMU build opt-in and matching models for phase 7 drivers and experimental runners.
 
