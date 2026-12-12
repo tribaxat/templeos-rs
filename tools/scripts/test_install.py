@@ -36,6 +36,11 @@ file under target/install/:
      source's; the installed image alone then boots through the selector, which hands the profile over,
      in the modern profile (-cpu host) and logs both fonts loaded; the screen is saved to
      target/install/modern.ppm;
+  5a. installed release session (#467): a release kernel (TOS_RELEASE=1) installs, with the profile
+     "modern", the RAM disk image that mkimage.py --session builds (the tree, patches/ and
+     /Modern/Session.ELF from tools/apps/session.rs); the installed image alone then boots the
+     release kernel through the selector into the session supervisor (GUI24, I106), and Super+Space
+     opens its launcher; the screen is saved to target/install/release.ppm;
   6. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
      the blank disk unchanged.
 Exits 1 on the first failed oracle.
@@ -59,6 +64,8 @@ DISK = 'target/install/disk.img'
 SMALL = 'target/install/small.img'
 MODERN = 'target/install/modern.img'
 SHOT = os.path.join(DIR, 'modern.ppm')
+RELEASE = 'target/install/release.img'
+RELEASE_SHOT = os.path.join(DIR, 'release.ppm')
 GOOD = 'target/install/last-good.img'
 REUSED = 'target/install/reused.img'
 TRIAL = 'target/install/trial.img'
@@ -246,6 +253,40 @@ def modern_desktop():
     print(f'ok   installed modern desktop with both fonts; screen {SHOT}')
 
 
+def release_session():
+    """A release kernel installs the image mkimage.py --session builds; the installed disk alone boots the
+    modern profile into the session supervisor, whose launcher Super+Space opens (#467)."""
+    os.environ['TOS_RELEASE'] = '1'
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
+    image = os.path.join(DIR, 'SessionBoot.IMG')   # not Release.IMG: Windows names ignore case
+    subprocess.run([sys.executable, '-I', os.path.join(HERE, 'mkimage.py'), '--session', image, tree,
+                    os.path.join(ROOT, 'patches')], check=True)
+    blank(RELEASE, '512M')
+    log = source_boot(RELEASE, image=image, boot_profile=b'compatibility\n', install_profile=b'modern\n')
+    need(log, 'boot profile: compatibility (Profile.TXT)', 'install: done', 'r=1')
+    src = last_run()
+    subprocess.run(CHECK + ['check', RELEASE, os.path.join(src, 'esp/EFI/BOOT/BOOTX64.EFI'),
+                            os.path.join(src, 'esp/TempleOS.IMG')], check=True)
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -cpu host -machine q35 -smp 1 -nic none '
+                                   f'-drive file={RELEASE},format=raw,if=none,id=nv0 '
+                                   '-device nvme,serial=p7inst0,drive=nv0,bootindex=0')
+    if os.path.exists(RELEASE_SHOT):
+        os.remove(RELEASE_SHOT)
+    # A release kernel emits no guest events: readiness is the session's own log line.
+    log = run_kernel.run(timeout=120, shot=RELEASE_SHOT, keys='\x02sendkey meta_l-spc\n\x01\x01',
+                         ready=('proc 1: ready session', 1), esp=False)
+    del os.environ['TOS_RELEASE']
+    no_esp()
+    if 'refused: CPU lacks' in log:
+        raise SystemExit('not run: the CPU lacks what the modern profile needs')
+    need(log, 'hand-over: slot A', 'boot profile: modern', 'modern: session supervisor /Modern/Session.ELF',
+         'proc 1: ready session', 'shell focus launcher')
+    if not os.path.exists(RELEASE_SHOT):
+        raise SystemExit('no screen dump of the installed release session')
+    print(f'ok   installed release image: the session serves the launcher; screen {RELEASE_SHOT}')
+
+
 if __name__ == '__main__':
     os.makedirs(DIR, exist_ok=True)
     blank(DISK, '512M')
@@ -319,6 +360,7 @@ if __name__ == '__main__':
     print('ok   P7Persist.TXT holds gen2 after two installed boots')
 
     modern_desktop()
+    release_session()
 
     env(nvme=None)
     blank(SMALL, '512M')

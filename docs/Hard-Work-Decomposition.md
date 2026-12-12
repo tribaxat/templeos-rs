@@ -22,7 +22,6 @@ These limits decide the order of the work. Each is a constant or a documented ru
 | A project is at most 32 flat files with names of at most 37 bytes; no subdirectories | AD8 call 17, `klib::app::NAME_MAX` | An SDK; sources of a larger application |
 | One thread per process; processes run on core 0 only | AD6 "Preemption" | A native `rustc`, which starts threads |
 | One TCP connection for the whole machine, a 4-second wait after each close, one DNS query at a time (call 44), and only in the debug `KERNEL_NET_CASE=https` build | AD13-TLS "Limits" | An agent that talks to a model and a build service |
-| Without `/Modern/Run.TXT` (always in a release build) the modern profile starts `/Modern/Session.ELF`, but nothing yet puts that file on a release boot volume, which then refuses | `kernel/src/proc.rs` `images`, I106 | AD20's "fresh modern-profile VM" |
 | `klib::model` carries text messages only; it has no tool calls | `klib/src/model.rs` | AD15's tool dispatch |
 | Drive C in the tests is a 256 MiB image; the ESP is 128 MiB, written once, with no update in place | P7-Install "Supported layout" | A toolchain; AD19's second system image |
 | One journal transaction holds at most 16,131 blocks (just under 8 MiB); larger writes are committed in parts | AD8-Durability | Atomic writes of large files |

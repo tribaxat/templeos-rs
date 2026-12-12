@@ -293,10 +293,12 @@ py -I tools/scripts/test_ad11_windows.py
 # through the QEMU monitor; each boot ends at its 150 s timeout with a screen dump whose hash must equal the
 # logged one (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
-# GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then four
+# GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then five
 # modern-profile boots of a KERNEL_NVME=qemu kernel: a Run.TXT boot that seeds Notes and Startup.TXT and is not
 # restarted (the negative control), the session without Run.TXT at 1280x800 and 1920x1080 starting Notes from
-# the list and the launcher, and a Session.ELF that ends, restarted 8 times and then refused (about 6 minutes).
+# the list and the launcher, session.rs built with --cfg session_test, which exits at its first launch request
+# and is restarted with "restart" to serve the launcher without the list (#467), and a Session.ELF that ends,
+# restarted 8 times and then refused (about 7 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
 # AD12 editor and file browser (#52, docs/AD12-Editor.md): installs onto target/ad12edit/disk.img, then two
@@ -372,6 +374,8 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # of the installed image alone (run_kernel.run(esp=False)) with USB input, writing C:/P7Persist.TXT gen1 then gen2,
 # then an install with the desktop's fonts and EFI/TOS/PROFILE.TXT "modern" (run_kernel.run(install_profile=...))
 # whose installed image boots the modern profile with both fonts loaded; its screen goes to target/install/modern.ppm;
+# a release kernel (TOS_RELEASE=1) that installs the image of mkimage.py --session and whose installed image boots
+# into the session supervisor and opens its launcher (#467), screen target/install/release.ppm;
 # and a reinstall over a disk with a zero LBA 0 but an old slot B and a newer record copy 1 (AD19). Disks are 512 MiB.
 # check_install.py reads an installed image independently (GPT, FAT32 ESP files, AD19 slots and boot-state record,
 # RedSea data) or reports blank/installed; slots and record print the AD19 state; write-slot, flip and write-record
@@ -451,7 +455,9 @@ sh tools/scripts/gen.sh
 py -I tools/scripts/gap.py [-v]
 # The RAM disk image: the original tree with overlay directories laid over it. run_kernel.py builds the cache
 # target/esp/TempleOS.IMG when it is missing and copies it into each run; TOS_IMAGE=new rebuilds it.
-py -I tools/scripts/mkimage.py [--free MB] <out.img> <tree> [overlay ...]
+# --session makes a release modern boot volume: it adds /Modern/Session.ELF, built from tools/apps/session.rs
+# with rustc (GUI24, I106), which the installer copies into the installed disk's slot with the image.
+py -I tools/scripts/mkimage.py [--free MB] [--session] <out.img> <tree> [overlay ...]
 # HolyC inside the kernel: TOS_TEST_HC names a file the kernel compiles and runs instead of StartOS.HC.
 # test_kernel_diff.py runs the differential programs that way and compares (one boot, about 40 seconds).
 # Compile errors reach the serial log only in this mode; on the desktop they appear only on screen, so
