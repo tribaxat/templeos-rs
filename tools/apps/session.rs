@@ -33,7 +33,7 @@ fn error_name(e: i64) -> &'static [u8] {
 
 /// Starts the installed application `name`, or shows why not after `what`.
 fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
-    if matches!(name, b"Agent" | b"AgentPanel") {
+    if cfg!(session_product) && matches!(name, b"Agent" | b"AgentPanel") {
         if panel.is_some() {
             shell_notice(b"Agent panel already open");
         } else {
@@ -106,11 +106,16 @@ fn source(app: &[u8]) -> Option<(alloc::vec::Vec<u8>, u64)> {
 fn desktop(op: &[u8], app: &[u8]) -> alloc::string::String {
     let (a, n) = (app.as_ptr() as u64, app.len() as u64);
     if op == b"export" {
-        let path = [app, b".XFILE"].concat();
+        let path = session_requests::export_path(app);
         let r = sc(52, a, n, path.as_ptr() as u64, path.len() as u64);
         return if r > 0 {
             format!(
                 "exported {} ({r} bytes)",
+                core::str::from_utf8(&path).unwrap_or("?")
+            )
+        } else if r == E_EXIST {
+            format!(
+                "export refused: {} already exists",
                 core::str::from_utf8(&path).unwrap_or("?")
             )
         } else {
@@ -216,19 +221,26 @@ impl Panel {
                     debug(b"sup rejected panel request");
                     continue;
                 }
-                Action::Install(p) => {
+                Action::Install(p, id, deadline) => {
                     // The kernel also validates the record against the current files.
-                    let r = if armed.is_some() && armed == build_record(p) {
+                    let r = if armed.is_some()
+                        && armed == build_record(p)
+                        && wait_poll(&[proc]) != 0
+                        && clock_time().is_some_and(|now| now < deadline)
+                    {
                         app_install(p, 0)
                     } else {
                         E_INVAL
                     };
                     debug(format!("sup install {r}").as_bytes());
-                    format!("install {r}\n")
+                    format!("install {id} {r}\n")
                 }
                 Action::Launch(p, app) => {
                     // Agent retains the confined child's streams, cancellation and lifetime.
                     let ok = source(app).is_some_and(|(project, _)| project == p);
+                    if !ok {
+                        debug(b"sup launch refused: workspace mismatch");
+                    }
                     format!("launch {}\n", if ok { 0 } else { E_RIGHTS })
                 }
                 Action::Desktop(op, app) => format!("desktop {}\n", desktop(op, app)),
@@ -272,13 +284,15 @@ fn main() -> u32 {
             panel = None;
             debug(b"counts idle");
         }
-        let n = if panel.is_some() {
+        let n = if let Some(p) = &panel {
+            // The fixed session's launcher sentinel shares the blocking wait with
+            // panel output and exit. Poll the launcher once even under a flood.
+            wait_any(&[u64::MAX, p.h[2], p.h[0]]);
             shell_poll(&mut name)
         } else {
             shell_take(&mut name)
         };
         if n <= 0 {
-            yield_now();
             continue;
         }
         // Test builds only (`--cfg session_test`, never the image builder's): the first session

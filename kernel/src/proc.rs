@@ -197,6 +197,8 @@ struct Proc {
     waits: [Wait; WAIT_MAX],
     /// The slot and pid of the process that started it with `app_launch`: it ends with that one.
     launcher: Option<(usize, u32)>,
+    /// Only the fixed image panel and its image Agent resolve Agent from the slot.
+    image_agent: bool,
     /// The workspace it is confined to (AD16, I75); None when unconfined. Set at its start.
     confine: Option<Confine>,
     /// Its application's name (`Img::name`).
@@ -216,9 +218,9 @@ impl Proc {
     fn waits_input(&self) -> bool {
         match self.state {
             State::Blocked(Wait::Launch) => true,
-            State::Blocked(Wait::Any(n)) => {
-                self.waits[..n].iter().any(|w| matches!(w, Wait::Window(_)))
-            }
+            State::Blocked(Wait::Any(n)) => self.waits[..n]
+                .iter()
+                .any(|w| matches!(w, Wait::Window(_) | Wait::Launch)),
             _ => false,
         }
     }
@@ -645,6 +647,7 @@ fn new_proc(
         diags: 0,
         waits: [Wait::Proc(0); WAIT_MAX],
         launcher: None,
+        image_agent: false,
         confine: None,
         name: name.clone(),
         parent: 0,
@@ -1768,6 +1771,12 @@ fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {
         let mut waits = [Wait::Proc(0); WAIT_MAX];
         for (w, h) in waits.iter_mut().zip(raw[..8 * n].chunks(8)) {
             let h = u64::from_le_bytes(h.try_into().map_err(|_| E_INVAL)?);
+            // The fixed session can wait on the launcher together with its panel.
+            // No user handle has this tag. Other processes retain normal validation.
+            if h == u64::MAX && k.current == 0 && k.restarts.is_some() {
+                *w = Wait::Launch;
+                continue;
+            }
             let t = &cur(k).handles;
             *w = match t.get(h, Kind::Channel, handle::SEND | handle::RECV) {
                 Ok(e) if e.rights & handle::SEND != 0 => Wait::Send(e.obj),
@@ -2236,6 +2245,7 @@ fn spawn(
         }
     };
     child.handles = child_handles;
+    child.image_agent = k.restarts.is_some() && matches!(index, 1 | 2);
     child.refs = 1;
     child.launcher = launched.then(|| (k.current, cur(k).pid));
     child.confine = confine;

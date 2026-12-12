@@ -375,6 +375,11 @@ fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
     Ok((image, u64::from(m.memory) * (1 << 20) / 4096))
 }
 
+fn product_session() -> bool {
+    let k = state();
+    k.restarts.is_some() && matches!(&k.images[2].elf, Elf::Mem(v) if !v.is_empty())
+}
+
 /// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
 /// manifest and image check (`installed`), in name order. None without drive C.
 pub(super) fn refresh_apps() {
@@ -400,8 +405,7 @@ pub(super) fn refresh_apps() {
         .collect();
     ok.sort();
     // Keep the Agent button reachable even before provisioning or with a full launcher.
-    if state().restarts.is_some()
-        && matches!(&state().images[2].elf, Elf::Mem(v) if !v.is_empty())
+    if product_session()
         && !ok
             .iter()
             .take(klib::win::APPS_MAX)
@@ -496,10 +500,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         i => alloc::format!("image {i}"),
     };
     let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
-    if index == 0
-        && state().restarts.is_some()
-        && state().images[1..].iter().any(|img| img.name == m.name)
-    {
+    if index == 0 && product_session() && state().images[1..].iter().any(|img| img.name == m.name) {
         return Err(E_RIGHTS);
     }
     let dir = [APPS, m.name, b"/"].concat();
@@ -524,7 +525,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         },
         _ => None,
     };
-    if index == 0 && state().restarts.is_some() && record.is_none() {
+    if index == 0 && product_session() && record.is_none() {
         return Err(E_INVAL);
     }
     // The installed files' blocks: the image, the manifest, the record and the source record.
@@ -669,8 +670,12 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
         sources: sources.iter().map(|(n, d)| (&n[..], &d[..])).collect(),
     };
     let bytes = xfile::pack(&package)?;
+    let exclusive = state().restarts.is_some();
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
+        if exclusive && dsk::file_find(cx, &path, null_mut(), 0)? {
+            return Ok(Err(E_EXIST));
+        }
         if let Err(e) = writable_in(cx, &path)? {
             return Ok(Err(e));
         }
@@ -822,8 +827,18 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
-    let (image, bound) = installed(name)?;
-    let elf = Elf::File(image);
+    let from_slot = name == b"Agent" && cur(state()).image_agent;
+    let (elf, bound) = if from_slot {
+        // Keep the boot image immutable across spawns. Only the authenticated panel
+        // and its runtime take this path, including Agent's confined file tools.
+        let Elf::Mem(bytes) = &state().images[1].elf else {
+            return Err(E_INVAL);
+        };
+        (Elf::Mem(bytes.clone()), super::vm::PROC_FRAMES)
+    } else {
+        let (image, bound) = installed(name)?;
+        (Elf::File(image), bound)
+    };
     if flags == LAUNCH_CHECK {
         return Ok(0);
     }
@@ -835,7 +850,7 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     };
     spawn(
         Some(&mut img),
-        0,
+        usize::from(from_slot),
         out,
         flags & SPAWN_STDERR,
         true,

@@ -1138,8 +1138,13 @@ impl Rt {
         self.input.pump();
         let prefix = format!("{op} ");
         self.input.lines.retain(|l| !l.starts_with(&prefix));
-        say(&format!("{op}? {}{suffix}", self.project));
         let deadline = self.deadline;
+        if cfg!(session_agent) && op == "install" {
+            let Some(r) = self.work.records.last() else { return (Status::Failed, String::from("no invocation"), Ran::default()) };
+            say(&format!("install? {} {} {deadline}", self.project, r.id));
+        } else {
+            say(&format!("{op}? {}{suffix}", self.project));
+        }
         loop {
             if let Some(l) = self.input.take(|l| l.starts_with(&prefix)) {
                 return match &l[prefix.len()..] {

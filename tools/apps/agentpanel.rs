@@ -137,7 +137,9 @@ struct App {
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
     launching: bool,
-    install_tool: bool,
+    install_tool: Option<u64>,
+    /// Monotonic for this channel, even across workspace changes and record resets.
+    sequence: u64,
     /// The supervisor's lines on standard input.
     input: Lines,
     stdin_open: bool,
@@ -157,12 +159,20 @@ fn cancel_rect(h: usize) -> Rect {
     Rect::new(W as i64 - 68, h as i64 - 28, 64, 24)
 }
 
-fn project_ok(p: &[u8]) -> bool {
+fn app_ok(p: &[u8]) -> bool {
     !p.is_empty()
-        && p.len() <= PROJECT_MAX
+        && p.len() <= 37
         && p[0] != b'.'
-        && !p.ends_with(b".Z")
+        && !p.last_chunk::<2>().is_some_and(|s| s.eq_ignore_ascii_case(b".Z"))
         && p.iter().all(|&c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+}
+
+fn project_ok(p: &[u8]) -> bool {
+    p.len() <= PROJECT_MAX && app_ok(p)
+}
+
+fn number(s: &[u8]) -> Option<u64> {
+    core::str::from_utf8(s).ok()?.parse().ok()
 }
 
 impl App {
@@ -186,9 +196,15 @@ impl App {
                 Some(i) => (&project[..i], &project[i+1..]),
                 None => (b"open".as_slice(), project),
             };
-            if !project_ok(p) { return self.note(b"Enter a valid project or application name"); }
+            if !app_ok(p) || (matches!(op, b"new" | b"open") && !project_ok(p)) {
+                return self.note(b"Enter a valid project or application name");
+            }
             match op {
-                b"export" | b"previous" | b"restore" => return control(op, p),
+                b"export" => {
+                    self.sequence = self.sequence.saturating_add(1);
+                    return control(op, &[p, format!(" {}", self.sequence).as_bytes()].concat());
+                }
+                b"previous" | b"restore" => return control(op, p),
                 b"new" => {
                     let r = project_create(p);
                     if r != 0 {
@@ -253,7 +269,7 @@ impl App {
     fn cancel(&mut self) {
         if self.agent.is_some() {
             control(b"cancel", &self.project);
-            self.install_tool = false;
+            self.install_tool = None;
             self.launching = false;
             self.confirm = false;
             self.asked = false;
@@ -270,7 +286,7 @@ impl App {
             self.asked = true;
             self.note(&[b"confirmed ", &p[..]].concat());
             if cfg!(session_panel) {
-                control(b"install", &p);
+                control(b"install", &[&p[..], format!(" {}", self.sequence).as_bytes()].concat());
             } else {
                 report(&[b"install? ", &p]);
             }
@@ -356,10 +372,11 @@ impl App {
             // Only the build tool's own lines name the build location: a model's arguments or
             // another tool's output could hold the same words.
             let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
-            self.install_tool = call.starts_with(b"install location supervisor ");
+            self.install_tool = r.split(|&c| c == b' ').next().and_then(number)
+                .filter(|_| call.starts_with(b"install location supervisor "));
             if cfg!(session_panel) && let Some(args) = call.strip_prefix(b"launch ")
                 && let Some(app) = args.split(|&c| c == b' ').next()
-                && project_ok(app) {
+                && app_ok(app) {
                 control(b"expect", &[self.project.as_slice(), b" ", app].concat());
             }
             self.building = call.starts_with(b"build ");
@@ -379,17 +396,24 @@ impl App {
             }
         } else if let Some(r) = field(b"result ") {
             control(b"cancel", &self.project);
-            self.install_tool = false;
+            self.install_tool = None;
             self.launching = false;
             self.building = false;
             self.confirm = false;
             self.asked = false;
             self.set(3, r);
             self.set(2, b"-");
-        } else if let Some(p) = field(b"install? ") {
+        } else if let Some(request) = field(b"install? ") {
+            let mut parts = request.split(|&c| c == b' ');
+            let Some(p) = parts.next() else { return };
             if p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
-                && (!cfg!(session_panel) || core::mem::take(&mut self.install_tool)) {
-                control(b"arm", p);
+                && (cfg!(session_panel) || request == p) {
+                if cfg!(session_panel) {
+                    let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
+                    if parts.next().is_some() || self.install_tool.take() != Some(id) { return; }
+                    self.sequence = self.sequence.saturating_add(1);
+                    control(b"arm", &[p, format!(" {} {until}", self.sequence).as_bytes()].concat());
+                }
                 self.confirm = true;
                 self.armed = false;
                 self.set(0, &[b"install ", p, b"? y installs, n refuses"].concat());
@@ -398,7 +422,7 @@ impl App {
         } else if cfg!(session_panel) && let Some(q) = field(b"launch? ") {
             if !self.launching && !self.quitting && !self.confirm && !self.asked
                 && let Some(app) = q.strip_prefix(self.project.as_slice()).and_then(|s| s.strip_prefix(b" "))
-                && project_ok(app) {
+                && app_ok(app) {
                 self.launching = true;
                 control(b"launch", q);
             } else {
@@ -441,7 +465,12 @@ impl App {
             let mut got = Vec::new();
             self.input.push(&buf[..n as usize], |l| got.push(l.to_vec()));
             for l in got {
-                if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
+                if cfg!(session_panel) && let Some(reply) = l.strip_prefix(b"install ") {
+                    let prefix = format!("{} ", self.sequence);
+                    if let Some(status) = reply.strip_prefix(prefix.as_bytes()) && core::mem::take(&mut self.asked) {
+                        self.send(&[b"install ", status].concat());
+                    }
+                } else if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
                     self.send(&l);
                 } else if l.starts_with(b"launch ") && core::mem::take(&mut self.launching) {
                     self.send(&l);
@@ -478,7 +507,7 @@ impl App {
             close(a.proc);
             close(a.to);
             self.agent = None;
-            self.install_tool = false;
+            self.install_tool = None;
             control(b"end", &self.project);
             self.launching = false;
             self.confirm = false;
@@ -540,7 +569,8 @@ fn main() -> u32 {
         armed: false,
         asked: false,
         launching: false,
-        install_tool: false,
+        install_tool: None,
+        sequence: 0,
         input: Lines::default(),
         stdin_open: true,
         quitting: false,

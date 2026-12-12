@@ -94,7 +94,8 @@ def overlay(kit, apps, dest):
                 entries.append(f'(b"{name}", include_bytes!("{path.name}"))')
     table = packages / 'packages.rs'
     table.write_text('&[\n' + ',\n'.join(entries) + '\n]', encoding='ascii', newline='\n')
-    guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table)
+    guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table,
+                    cfg='session_product' if 'agentpanel' in apps else None)
     return over
 
 
