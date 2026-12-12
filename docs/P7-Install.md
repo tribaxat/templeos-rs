@@ -82,6 +82,7 @@ Evidence of the accepted run is under "Evidence" below.
 * QEMU only. Hardware NVMe is refused (no firmware-takeover route, phase 8), and so is every disk that is not blank.
 * No update in place: reinstalling needs a blank disk. No repair of a damaged GPT or ESP.
 * Slot A's image is drive B at the moment of the install, including what the running system changed on B.
+* A release kernel installed with the profile `modern` boots only if that image holds `/Modern/Session.ELF`, which only `mkimage.py --session` puts there; the cached `target/esp/TempleOS.IMG` of `run_kernel.py` lacks it, and the modern profile then refuses ([AD12-Shell.md](AD12-Shell.md)).
 * Crash consistency is per disk operation, through the journal; its limits are in [AD8-Durability.md](AD8-Durability.md).
 * A kernel over 15 MiB or a RAM disk image over 112 MiB does not fit slot A and is refused.
 * A system the selector started is no install source: the installer runs from an install medium whose `BOOTX64.EFI` is the kernel.

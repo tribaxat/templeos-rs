@@ -203,7 +203,7 @@ A boot without the hand-over table, and a non-trial boot, never write the boot-s
 
 ## The candidate and its manifest
 
-A candidate is built on the host or by a build service, never in the guest. It is a kernel, a RAM disk image, a manifest and a signature.
+A candidate is built on the host or by a build service, never in the guest. It is a kernel, a RAM disk image, a manifest and a signature. A candidate whose release kernel is to boot the modern profile needs an image built with `mkimage.py --session`, which adds `/Modern/Session.ELF`; without it the modern profile refuses ([AD12-Shell.md](AD12-Shell.md)) and the trial is never confirmed.
 
 The manifest is LF-terminated lines in this fixed order, ASCII, at most 4,096 bytes, like `Build.MAN` of AD14 (I80):
 

@@ -8,7 +8,7 @@ Usage: py -I tools/scripts/test_gui24_session.py
    test_ad7_services.py does): drive C on QEMU's NVMe disk.
 2. Builds the session tools/apps/session.rs, the fixtures tools/fixtures/gui24/seed.rs and ends.rs
    and the application tools/fixtures/ad12/notes.rs as static PIE ELF images (D15).
-3. Boots the modern profile four times on that disk, TOS_QEMU_ARGS_BASE default
+3. Boots the modern profile five times on that disk, TOS_QEMU_ARGS_BASE default
    "-accel whpx -cpu host", with no network device:
    control  Run.TXT lists seed.rs and Notes; Session.ELF is there too. The seed installs Notes,
             writes Startup.TXT (Notes, a comment, a blank line, Missing) and exits. The negative
@@ -20,7 +20,8 @@ Usage: py -I tools/scripts/test_gui24_session.py
    ended    No Run.TXT, Session.ELF is session.rs built with --cfg session_test: it starts Notes
             from the list and exits 4 at its first launch request instead of starting Notes; the
             kernel restarts it as proc 3 with "restart", which skips the list and serves the
-            launcher: a second Super+Space and Enter start Notes from proc 3 (#467).
+            launcher: a second Super+Space and Enter start Notes from proc 3 (#467). Both Notes
+            windows, procs 2 and 4, stay open; the screen dump is 1280x800.
    restart  No Run.TXT, Session.ELF is ends.rs: it starts Notes and exits 3; the kernel restarts it
             with "restart", it reports the test event gui24.restarted (only a supervisor's
             verdicts become events) and faults, 8 times in all; the ninth end is not restarted
@@ -131,10 +132,14 @@ def ended(log, shot):
     for bad in ('proc 3: start-up', 'proc 1: launch', 'proc.session'):
         if bad in log:
             fails.append(f'the log has {bad!r}')
-    if len(re.findall(r'^win \d+ open: proc \d+ ', log, re.M)) != 2 or re.search(r'^win \d+ closed', log, re.M):
-        fails.append('not two Notes windows open')
+    # Notes from the list is proc 2; the restart is proc 3; Notes from its launcher is proc 4.
+    owners = re.findall(r'^win \d+ open: proc (\d+) ', log, re.M)
+    if owners != ['2', '4'] or re.search(r'^win \d+ closed', log, re.M):
+        fails.append(f'not the Notes windows of procs 2 and 4 open: {owners}')
     if not os.path.exists(shot):
         fails.append('no screen dump')
+    elif ppm(shot)[:2] != (1280, 800):
+        fails.append(f'screen dump is {ppm(shot)[:2]}, not (1280, 800)')
     return fails
 
 
