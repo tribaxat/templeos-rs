@@ -47,7 +47,7 @@ With the argument `log`, the terminal writes its transcript to the kernel's log:
 
 | Step | Input | Oracle in the log, in order |
 |---|---|---|
-| Start | Alt+Space, Down, Enter | window 1 opens, `launched Term`, `term shell started` |
+| Start | Alt+Space, Down, Enter | `shell launch Term`, window 1 opens, `term shell started`; the supervisor logs `launched Term`, in either order with the window |
 | Pipeline | `cd t`, `cat notes.txt \| grep error \| sort \| uniq` | `term out $ cd t`, the pipeline's line, `term out error a`, `term out error b` |
 | Runaway | `spin` | `term out $ spin`, `term err spinning`; `spin` loops without system calls |
 | Peer stays usable | Alt+Space, Enter; `hi`, Enter | Notes opens as window 2 and logs `text hi` while `spin` runs |

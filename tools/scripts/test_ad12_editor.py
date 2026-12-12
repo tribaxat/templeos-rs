@@ -167,8 +167,11 @@ def judge(log, shot, size):
     # (the scheduler's slice, not the contract, decides), so only "after the first editor" holds.
     if log.find(LAUNCHED, log.find('test\tedit.discarded\tpass')) < 0:
         fails.append(f'{LAUNCHED!r} missing after edit.discarded')
-    if not re.search(r'^proc 1: launched Edit\r?$', log, re.M):
-        fails.append("'proc 1: launched Edit' missing")
+    # edit_sup logs the first one between its "shell launch Edit" and the first editor's "edit exit".
+    shell_at = log.find('shell launch Edit')
+    first = shell_at >= 0 and re.compile(r'^proc 1: launched Edit\r?$', re.M).search(log, shell_at)
+    if not first or log.find('proc 1: edit exit', first.end()) < 0:
+        fails.append("'proc 1: launched Edit' missing between 'shell launch Edit' and 'edit exit'")
     for bad in ('halted', 'panic', 'draw failed'):
         if bad in log:
             fails.append(f'the log has {bad!r}')
