@@ -43,19 +43,19 @@ With the argument `log`, the terminal writes its transcript to the kernel's log:
 
 ## Scenario
 
-`test_ad12_terminal.py` boots the modern profile of a `KERNEL_NVME=qemu` kernel twice, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, each time on a freshly installed QEMU NVMe image. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It writes `t/notes.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor:
+`test_ad12_terminal.py` boots the modern profile of a `KERNEL_NVME=qemu` kernel twice, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, each time on a freshly installed QEMU NVMe image. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It writes `t/src/notes.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor:
 
 | Step | Input | Oracle in the log, in order |
 |---|---|---|
 | Start | Alt+Space, Down, Enter | `shell launch Term`, window 1 opens, `term shell started`; the supervisor logs `launched Term`, in either order with the window |
-| Pipeline | `cd t`, `cat notes.txt \| grep error \| sort \| uniq` | `term out / $ cd t`, the pipeline's line starting with `/t $ `, `term out error a`, `term out error b` |
-| Runaway | `spin` | `term out /t $ spin`, `term err spinning`; `spin` loops without system calls |
+| Pipeline | `cd t/src`, `cat notes.txt \| grep error \| sort \| uniq` | `term out / $ cd t/src`, the pipeline's line starting with `/t/src $ `, `term out error a`, `term out error b` |
+| Runaway | `spin` | `term out /t/src $ spin`, `term err spinning`; `spin` loops without system calls |
 | Peer stays usable | Alt+Space, Enter; `hi`, Enter | Notes opens as window 2 and logs `text hi` while `spin` runs |
 | Cancel | Alt+Tab, Ctrl+C; `args $?` | `win focus 1`, `term cancel`, `term out ^C`, `term out [130]` |
 | Copy | a drag over `error a`, Ctrl+C | `term copy 7: 0` |
-| Paste in the terminal | `args `, Ctrl+V, Enter | `term paste 7`, `term out /t $ args error a`, `term out [error][a]` |
+| Paste in the terminal | `args `, Ctrl+V, Enter | `term paste 7`, `term out /t/src $ args error a`, `term out [error][a]` |
 | Paste in another application | Alt+Tab, Ctrl+V, Enter | Notes: `paste 7`, `text hierror a` |
-| Queued command (GUI48) | Alt+Tab back to Term, `spin <notes.txt`, `spin mark`, Ctrl+C twice with a pause between | The second command runs after the first cancel. It writes `$ ` and the exact nine bytes for completion of one line. The log shows `term out /t $ $ ?????????` and another `term cancel` while it runs |
+| Queued command (GUI48) | Alt+Tab back to Term, `spin <notes.txt`, `spin mark`, Ctrl+C twice with a pause between | The second command runs after the first cancel. It writes `$ ` and the exact nine bytes for completion of one line. The log shows `term out /t/src $ $ ?????????` and another `term cancel` while it runs |
 | Forced restart | `spin <notes.txt`, `x` and Enter 16 times, Ctrl+C twice, `args ok` | 16 `term out x`, `term cancel`, `term restart`, `term shell started`, `term err [shell restarted]`, `term out [ok]` |
 | Recall | Up, Enter | `term out / $ args ok` and `term out [ok]` again |
 | Typed input | `sort`, `b`, Enter, `a`, Enter, Ctrl+D, then Ctrl+C after the output | `term out / $ sort`, the echoes `b` and `a`, then `term out a`, `term out b` and `term cancel idle`. The command and both input lines have finished. |

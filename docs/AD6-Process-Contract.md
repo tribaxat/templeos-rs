@@ -75,14 +75,14 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 13 | `file_read(h, ptr, cap)` | #41, #301 | Copies from the read position, at most 64 KiB a call, from a file of any size; returns the count, 0 at the end |
 | 14 | `file_write(h, ptr, len)` | #41, #301 | Appends to a file opened to write, at most 4 MiB in all (64 KiB before X1); `handle_close` then replaces the file on the disk as one transaction |
 | 15 | `diagnose(record, len)` | #41 | Reports a source-linked diagnostic record as an AD2 `diagnostic` event |
-| 16 | `project_create(name, len)` | #43 | Makes a project, a directory of the file service ([AD8-Install.md](AD8-Install.md)) |
+| 16 | `project_create(name, len)` | #43 | Makes a project or a nested directory ([AD8-Install.md](AD8-Install.md)) |
 | 17 | `checkpoint(project, len)` | #43 | Copies the project's files into its next checkpoint; returns its number |
 | 18 | `restore(project, len, n)` | #43 | The project's files become those of checkpoint `n` |
 | 19 | `app_install(project, len, index)` | #43 | Supervisor only: installs image `index` as the application the project's manifest describes, in one transaction. For the product session's local builds, argument four is the approval deadline in Unix seconds. The journal checks it before committing the package and checkpoint together. |
 | 20 | `app_spawn(name, len, out, flags)` | #43 | Supervisor only: `process_spawn` of an installed application |
 | 21 | `app_remove(name, len)` | #43 | Supervisor only: removes an installed application in one transaction |
 | 22 | `app_launch(req, len, out, flags)` | #44 | Any process: `process_spawn` of the installed application the request's first argument names, with the request's arguments, current directory and environment in the start block; it ends with the caller; `LAUNCH_CHECK` (2) only checks that it is installed ([AD9-Shell-Contract.md](AD9-Shell-Contract.md), "Version 1"); `LAUNCH_CONFINE` (4) and `LAUNCH_READ_ONLY` (8) confine the child to a workspace ([AD16-Policy.md](AD16-Policy.md), I75). The image Agent passes the launch deadline in Unix seconds in bits 8 through 63 for an approved launch. The kernel checks it after loading the manifest and before spawning. |
-| 23 | `dir_list(name, len, buf, cap)` | #44 | Lists the file service's directory or a project: a kind byte, the name and a NUL per entry |
+| 23 | `dir_list(name, len, buf, cap)` | #44 | Lists the file service's directory or any descendant directory with a kind byte, the name and a NUL per entry |
 | 24 | `handle_wait(ptr, n, flags)` | #44, #51, #362 | Blocks until one of 1 to 8 channel ends, processes or, since #362, windows (an event queued; GUI11, I104) is ready and returns the first ready one's index. With `flags` (`rdx`) exactly `WAIT_POLL` (1, #51) it never blocks and returns `n` when none is ready; any other value waits as before, because callers written before #51 may leave `rdx` unset (I73). The fixed supervisor alone may include `u64::MAX` to wait for the launcher alongside the panel's channel and process (I120). |
 | 25 | `window_create(w, h, out)` | #49 | A window of `w` by `h` logical pixels, on top and focused; writes its handle to `out` ([AD11-Windows.md](AD11-Windows.md)) |
 | 26 | `window_draw(h, rect, ptr, len)` | #49 | Copies a rectangle of pixels into the window's content; all or nothing |
@@ -91,8 +91,8 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 29 | `clip_get(ptr, cap)` | #50 | Copies the clipboard up to `cap` bytes and returns its length; only with a focused window the user has used |
 | 30 | `shell_take(ptr, cap, flags)` | #50, #508 | Supervisor only: blocks until the launcher has queued an application and returns its name; with `flags` exactly `WAIT_POLL` (1) it returns 0 at once when none is queued |
 | 31 | `shell_notice(ptr, len)` | #50 | Supervisor only: a notice in the panel |
-| 32 | `file_remove(name, len)` | #46 | Removes a file of the file service, or a project that holds nothing, in one transaction ([AD10-Files-Contract.md](AD10-Files-Contract.md), "Version 1") |
-| 33 | `file_rename(from, flen, to, tlen)` | #46 | Gives a file or a project another path in the file service in one transaction, replacing a file |
+| 32 | `file_remove(name, len)` | #46 | Removes a file of the file service, or an empty directory, in one transaction ([AD10-Files-Contract.md](AD10-Files-Contract.md), "Version 1") |
+| 33 | `file_rename(from, flen, to, tlen)` | #46 | Renames within one parent or moves a file across directories in one transaction |
 | 35 | `tcp_connect(ip, port, out)` | #55 | A TCP connection as a channel pair the kernel relays; confined callers need `LAUNCH_NET` ([AD13-TLS.md](AD13-TLS.md)) |
 | 34 | `clock_time()` | #55 | The CMOS real-time clock as Unix seconds, taken as UTC; `E_IO` for a reading that is no valid date ([AD13-TLS.md](AD13-TLS.md)) |
 | 36 | `file_read_at(h, off, ptr, cap)` | #301 | As `file_read` at offset `off`, the read position unchanged; 0 at or past the end ([AD7-Services.md](AD7-Services.md), X1) |

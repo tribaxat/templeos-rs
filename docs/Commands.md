@@ -382,7 +382,7 @@ py -I tools/scripts/test_ad8_install.py
 py -I tools/scripts/test_ad9_shell.py
 # AD10 file commands (#46, docs/AD10-Files-Contract.md): installs onto target/ad10files/disk.img, then one
 # modern-profile boot where a session installs pwd, ls, find, cp, mv, rm and mkdir (tools/apps/files.rs), makes
-# a tree with 400 files in eight projects, checks calls 32 and 33 and types 78 lines into the AD9 shell: empty
+# a tree with 400 files in eight projects, checks calls 32 and 33 and types 88 lines into the AD9 shell: empty
 # directories, names with spaces, large traversals, denied paths and three cancellations, compared line by line,
 # with equal counts. Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 # The in-place rename alone: cargo test -p klib --test dsk renames
@@ -432,7 +432,7 @@ py -I tools/scripts/test_ad12_editor.py
 # AD12 desktop terminal (#51, docs/AD12-Terminal.md): two modern-profile boots of a KERNEL_NVME=qemu kernel,
 # at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk.img installed afresh: the
 # host starts the terminal from the launcher, runs the reference pipeline, cancels a runaway command while Notes
-# answers, copies and pastes, cancels a queued command that writes prompt and control bytes (GUI48),
+# answers, runs the pipeline from /t/src (GUI30), copies and pastes, cancels a queued command that writes prompt and control bytes (GUI48),
 # forces a shell restart, recalls a line, types input to sort, resizes, maximises
 # and restores (GUI5), minimises and restores (GUI6) the window, turns the mouse wheel one step up and back (GUI9) and ends both applications; the counts before
 # and after must match, nine dumps are checked by their pixels and
@@ -449,7 +449,7 @@ py -I tools/scripts/test_ad12_terminal.py
 py -I tools/scripts/make_fonts.py <dir>
 # AD16 workspace confinement (#58, docs/AD16-Policy.md): one modern-profile boot of a KERNEL_NVME=qemu kernel on
 # target/ad16policy/disk.img installed afresh. The supervisor launches the probe confined to the project ws and
-# checks refused launch flags, every route out of ws, inheritance by its children, read-only confinement,
+# checks refused launch flags, nested operations and every route out of ws, inheritance by its children, read-only confinement,
 # cancellation of a tool holding a file open to write, and a flooding tool's bounded queue; the counts at the
 # start and the end must match (about 2 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
 # "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib policy
