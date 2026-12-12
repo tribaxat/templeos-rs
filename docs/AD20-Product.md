@@ -28,17 +28,17 @@ Every boot but the two halting ones also needs the kernel's counts equal at its 
 
 ## Evidence
 
-On 2026-12-12, on `df3171dd` (this change's code; only the documents were edited in the worktree), `py -I tools/scripts/test_ad20_product.py` passed under `-accel whpx -cpu host` with cached builds, after the install's two compatibility boots:
+On 2026-12-12, on `0ffb677e` (this change, based on main `f11781f1`, with a clean worktree), `py -I tools/scripts/test_ad20_product.py` passed under `-accel whpx -cpu host` with cached builds, after the install's two compatibility boots. An earlier run on `df3171dd`, before the rebase and the review's fixes, passed with the same application bytes and the same package:
 
 | Stage | Run directory | Seconds | Recorded |
 |---|---|---|---|
-| `create` | `20261212-054306-3608-0` | 77 | `Find 1` built locally, 114,576 bytes; `Find.XFILE` 142,070 bytes, SHA-256 `6f6a6886…44bf1`, equal to the host's export |
-| `reboot` | `20261212-054424-3608-0` | 71 | `Find 2` built (113,112 bytes) and installed; test 13 failed with `main.rs:25:16: error: find missed notes.txt:2`; `Find 1` and revision 1 back, the needle found again |
-| `update` | `20261212-054536-3608-0`, `20261212-054543-3608-0` | 7 each | Slot B started as a trial and halted at `update: fault point halt, halting`, twice |
-| `fault` | `20261212-054551-3608-0` | 66 | Rolled back to A: record sequence 6, active 0, failed 1 (B), reason 2, both slots verifying; `App` faulted (-114); `App 2` built (80,640 bytes), installed, tested and launched |
-| `offline` | `20261212-054658-3608-0` | 76 | `work incomplete model error Disconnected`; the launcher's `Find` ran; after `continue`, `Find 3` built (114,600 bytes), installed, tested and launched, `work done` |
+| `create` | `20261212-055311-33744-0` | 72 | `Find 1` built locally, 114,576 bytes; `Find.XFILE` 142,070 bytes, SHA-256 `6f6a6886…44bf1`, equal to the host's export |
+| `reboot` | `20261212-055423-33744-0` | 71 | `Find 2` built (113,112 bytes) and installed; test 13 failed with `main.rs:25:16: error: find missed notes.txt:2`; `Find 1` and revision 1 back, the needle found again |
+| `update` | `20261212-055536-33744-0`, `20261212-055544-33744-0` | 8 each | Slot B started as a trial and halted at `update: fault point halt, halting`, twice |
+| `fault` | `20261212-055552-33744-0` | 66 | Rolled back to A: record sequence 6, active 0, failed 1 (B), reason 2, both slots verifying; `App` faulted (-114); `App 2` built (80,640 bytes), installed, tested and launched |
+| `offline` | `20261212-055658-33744-0` | 75 | `work incomplete model error Disconnected`; the launcher's `Find` ran; after `continue`, `Find 3` built (114,600 bytes), installed, tested and launched, `work done` |
 
-The image identities of that run: SDK image `c23f7387…1fff75`, slot kernel `K.efi` `75a61443…5447c4`, slot image `Slot.IMG` `8fc697e0…f2f7fa`, the halting candidate's kernel `3dba3cb6…61dc9c9`.
+The image identities of that run: SDK image `c23f7387…1fff75`, slot kernel `K.efi` `6ea43465…d46b07`, slot image `Slot.IMG` `0e40526d…58c3ab6c`, the halting candidate's kernel `8b50d97c…eb0cd2b`.
 
 An earlier run of the same chain found that `Find` searched its own `App.ELF` and printed binary bytes as a match; the application the model writes now skips a file that holds a NUL, as the agent's `search` does. The run writes `target/ad20/evidence.txt` with the source revision, the SHA-256 of the SDK image, both kernels, the slot image, the halting candidate's manifest and every guest image, each stage's run directory under `target/runs/` and serial log `target/ad20/<stage>.log`, and the screen dumps. The key screens are in [screenshots/](screenshots/README.md) as `2026-12-12-ad20-*.png`: the diff of `create`, its end, the failed update with its diagnostic, the repaired fault, the model down and the continued task, for example [the failed update](screenshots/2026-12-12-ad20-reboot-failed.png).
 
