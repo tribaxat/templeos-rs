@@ -154,6 +154,30 @@ fn calls() {
     };
 }
 
+/// Lose the output reader while a command runs with another line queued.
+/// The failed completion must leave the cancelled command's status intact.
+fn lost_reader() -> bool {
+    let mut h = [0; 4];
+    if spawn(SHELL, SPAWN_STDERR, &mut h) != 0 {
+        return false;
+    }
+    let [proc, input, output, err] = h;
+    let mut buf = [0; CHUNK];
+    let ready = send(input, b"spin <w/a.txt") == 0
+        && recv(err, &mut buf) == 9
+        && &buf[..9] == b"spinning\n";
+    close(output);
+    let sent = ready && send(input, b"status 7") == 0 && send(input, &[3]) == 0;
+    close(input);
+    if !sent {
+        cancel(proc);
+    }
+    let code = wait(proc);
+    close(proc);
+    close(err);
+    sent && code == 130
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
     if a.len() < 4 {
@@ -172,6 +196,11 @@ fn main() -> u32 {
         b"ad9 setup failed"
     });
     calls();
+    if !lost_reader() {
+        debug(b"ad9 lost reader failed");
+        return 1;
+    }
+    debug(b"ad9 lost reader ok");
     let mut h = [0u64; 4];
     if !ok || spawn(SHELL, SPAWN_STDERR, &mut h) != 0 {
         return 1;

@@ -55,10 +55,10 @@ With the argument `log`, the terminal writes its transcript to the kernel's log:
 | Copy | a drag over `error a`, Ctrl+C | `term copy 7: 0` |
 | Paste in the terminal | `args `, Ctrl+V, Enter | `term paste 7`, `term out /t $ args error a`, `term out [error][a]` |
 | Paste in another application | Alt+Tab, Ctrl+V, Enter | Notes: `paste 7`, `text hierror a` |
-| Queued command (GUI48) | `spin <notes.txt`, `spin mark`, Ctrl+C twice with a pause between | The second command runs after the first cancel. It writes `$ ` and the exact nine bytes for completion of one line. The log shows `term out /t $ $ ?????????` and another `term cancel` while it runs |
-| Forced restart | Alt+Tab; `spin <notes.txt`; `x` and Enter 16 times; Ctrl+C twice; `args ok` | 16 `term out x`, `term cancel`, `term restart`, `term shell started`, `term err [shell restarted]`, `term out [ok]` |
+| Queued command (GUI48) | Alt+Tab back to Term, `spin <notes.txt`, `spin mark`, Ctrl+C twice with a pause between | The second command runs after the first cancel. It writes `$ ` and the exact nine bytes for completion of one line. The log shows `term out /t $ $ ?????????` and another `term cancel` while it runs |
+| Forced restart | `spin <notes.txt`, `x` and Enter 16 times, Ctrl+C twice, `args ok` | 16 `term out x`, `term cancel`, `term restart`, `term shell started`, `term err [shell restarted]`, `term out [ok]` |
 | Recall | Up, Enter | `term out / $ args ok` and `term out [ok]` again |
-| Typed input | `sort`; `b`, Enter, `a`, Enter, Ctrl+D | `term out / $ sort`, the echoes `b` and `a`, then `term out a`, `term out b` |
+| Typed input | `sort`, `b`, Enter, `a`, Enter, Ctrl+D, then Ctrl+C after the output | `term out / $ sort`, the echoes `b` and `a`, then `term out a`, `term out b` and `term cancel idle`. The command and both input lines have finished. |
 | Resize | Alt+Shift+Left three times, Alt+Shift+Up five times; `args small` | the window's size becomes 616x360, then `term out [small]`; no `draw failed` |
 | Maximise and restore (GUI5) | `args` and 90 `w`, two lines that wrap; Super+Up; a double click on the title bar; a click on the maximise button; Super+Up | `win 1 at 0,0` with the size of the screen above the panel and `term size <cols>x<rows> lines <n>` with the columns and rows of that size, then the 616x360 geometry and its 75 columns and 19 rows again, twice; the line count is smaller while maximised and equal at each restore, so the lines reflowed |
 | Minimise and restore (GUI6) | the pointer onto the terminal's task button; Super+Down; `yo`, Enter; a click; a click on the minimise button; Alt+P, Right, Enter | `win minimised 1` and `win focus 2`, Notes `text hierror ayo`, then `win minimised` and `win focus 1`; the same two pairs again |

@@ -167,10 +167,11 @@ fn request(cmd: &Cmd, cwd: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Sh {
-    /// The next command line; None when standard input has ended.
+    /// A failed announcement ends the session before even a queued line can run.
     fn line(&mut self) -> Option<Vec<u8>> {
-        stdout(&shell_session::boundary(self.consumed));
-        stdout(&[self.cwd.as_slice(), b" $ "].concat());
+        if !shell_session::announce(self.consumed, &self.cwd, stdout) {
+            return None;
+        }
         loop {
             if let Some(l) = self.lines.pop_front() {
                 return Some(l);

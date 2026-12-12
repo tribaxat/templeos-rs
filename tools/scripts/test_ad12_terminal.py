@@ -167,6 +167,7 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         typed('args ok\n'), '\x01',
         key('up'), '\n', '\x01',                                          # recall: args ok again
         typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
+        key('ctrl-c'), '\x01',                                            # no pending input remains
         key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
         typed('args small\n'), '\x01', dump(resized),
         mon('mouse_move 0 0 1'), '\x01', dump(wheeled),                  # a wheel step up (GUI9)
@@ -213,8 +214,8 @@ STEPS = [
     'proc {t}: term out [ok]', 'proc {t}: term out / $ args ok', 'proc {t}: term out [ok]',
     # sort reads the typed lines, as lines, until Ctrl+D: the echo, then the sorted output.
     'proc {t}: term out / $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
-    'proc {t}: term out b',
-    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out / $ args small',
+    'proc {t}: term out b', 'proc {t}: term cancel idle', 'proc {t}: term out / $ ^C',
+    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out args small',
     'proc {t}: term out [small]', 'proc {t}: term wheel -1', 'proc {t}: term wheel 1',
     'proc {t}: term out / $ args www*',
     # Maximised, restored by the double click, maximised by the button, restored by Super+Up.

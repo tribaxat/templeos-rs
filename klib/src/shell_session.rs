@@ -1,10 +1,15 @@
 //! AD9 shell stdout protocol (GUI48). A boundary precedes each prompt. The count
 //! includes the command and its terminal input, but excludes queued commands.
 
-pub fn boundary(lines: u64) -> [u8; 9] {
+fn boundary(lines: u64) -> [u8; 9] {
     let mut msg = [0; 9];
     msg[1..].copy_from_slice(&lines.to_le_bytes());
     msg
+}
+
+/// Both writes must succeed before the shell can take another command.
+pub fn announce(lines: u64, cwd: &[u8], mut write: impl FnMut(&[u8]) -> i64) -> bool {
+    write(&boundary(lines)) == 0 && write(&[cwd, b" $ "].concat()) == 0
 }
 
 pub fn completed(msg: &[u8]) -> Option<u64> {
@@ -55,6 +60,23 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn failed_announcement_stops_at_the_failed_write() {
+        for fail in [1, 2, 3] {
+            let mut sent = Vec::new();
+            let ok = announce(3, b"/t", |msg| {
+                sent.push(msg.to_vec());
+                if sent.len() == fail { -5 } else { 0 }
+            });
+            assert_eq!(ok, fail == 3);
+            assert_eq!(sent.len(), fail.min(2));
+            assert_eq!(completed(&sent[0]), Some(3));
+            if fail != 1 {
+                assert_eq!(sent[1], b"/t $ ");
+            }
+        }
+    }
 
     #[test]
     fn output_cannot_complete_a_line() {
