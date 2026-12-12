@@ -6,7 +6,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 
 ## Contents
 
-- [Distribution guide](docs/Distribution.md) and [commands](docs/Commands.md#distributions-and-the-host-sdk). `tools/scripts/distribution.py` builds the four images and exports the host kit. `tools/scripts/guest_sdk.py` builds standalone apps. `tools/scripts/xfile.py` shares the package format with the disk exporter. `tools/scripts/test_distribution.py` checks the kit and installed images.
+- [Distribution guide](docs/Distribution.md) and [commands](docs/Commands.md#distributions-and-the-host-sdk). `tools/scripts/distribution.py` builds four RAM disks, optionally wraps them in AD27 boot media and exports the host kit. `tools/scripts/guest_sdk.py` builds standalone apps. `tools/scripts/xfile.py` shares the package format with the disk exporter. `tools/scripts/test_distribution.py` checks the kit and installed images.
 
 - `TempleOS_v5-03.ISO`: TempleOS 5.03 install image, 17,346,560 bytes, downloaded 2026-12-06 from https://templeos.net/downloads/TempleOS_v5-03.ISO
   - SHA256: `3C68CA395D0B64F779F1FFA330E2685798B17862E3C36AE4E349537FD676B40B`

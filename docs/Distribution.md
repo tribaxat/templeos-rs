@@ -17,7 +17,7 @@ Keep these source locations while Phase 13 work continues. When moving a compone
 
 ## Image contents
 
-The builder combines the supplied original tree and patches with a selected set of applications. The result is a RedSea RAM disk for the existing UEFI workflow. Firmware, the selector, kernel, fonts on the ESP and the writable NVMe disk are separate. Choose the matching [boot profile](AD6-Process-Contract.md) when installing. There are still two boot profiles.
+The builder combines the original tree, patches and selected applications into a RedSea RAM disk named `TempleOS.IMG`. Add `--boot` to wrap it in a QEMU boot medium named `Boot.img` with the [AD27 builder](../tools/scripts/mkrelease.py). That medium includes the kernel, selector and fonts. It starts in compatibility mode so Adam can run the installer. The installed system uses the [boot profile](AD6-Process-Contract.md) below. Keep the firmware and writable NVMe image separate. The default AD27 build remains available independently.
 
 | Image | Boot profile | Default applications on a fresh drive C |
 |---|---|---|
@@ -42,4 +42,4 @@ A host-built package carries a manifest and executable. The guest validates both
 
 ## Verification
 
-The host test builds an exported example and the editor, packages Hello, builds all variants from a small fixture tree, checks package membership and validates the memory grant. It needs the guest target and no original ISO. For changes to startup or app selection, build a real modern image and run the installed-image test. It installs to a new QEMU image, boots through the selector twice, checks the terminal window, and checks each expected installation appears only on the first boot. The ordinary session test still covers startup lists, launcher requests and restart. See [Commands](Commands.md#distributions-and-the-host-sdk).
+The host test builds an exported example and the editor, packages Hello, builds all variants from a small fixture tree, checks package membership and validates the memory grant. It needs the guest target and no original ISO. For changes to startup or app selection, build the affected image and run the installed-image test. It installs to a new QEMU image and boots through the selector twice. Compatibility must reach Adam both times. Modern images must open the terminal and install each expected application only on the first boot. The ordinary session test still covers startup lists, launcher requests and restart. See [Commands](Commands.md#distributions-and-the-host-sdk).

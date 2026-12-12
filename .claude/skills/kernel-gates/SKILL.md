@@ -13,6 +13,8 @@ For distribution changes, see [the profile test matrix](../../../docs/Distributi
 The host test builds packages without a VM. When first boot or default app selection changes,
 also run the installed-image check in [Commands](../../../docs/Commands.md#distributions-and-the-host-sdk).
 Report which profile booted and whether its second boot preserved the installations.
+For changes to AD27 boot media, run `py -I tools/scripts/test_release.py` and use a distribution
+built with `--boot` for the installed-image check.
 
 1. Fetch and rebase on `origin/main`. A finished long run is never repeated because of a later rebase, so the rebase comes first.
 2. Run `py -I tools/scripts/gate_overlap.py`. It lists the open pull requests that share files with the branch. One that shares gated files merges first, or is held until this branch merges. Fix that order before the run starts.

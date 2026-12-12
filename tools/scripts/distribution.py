@@ -115,11 +115,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', choices=[*PROFILES, 'sdk'])
     parser.add_argument('output', help='new directory name under target/distributions')
+    parser.add_argument('--boot', action='store_true', help='also build AD27 QEMU boot and install media')
     args = parser.parse_args()
+    if args.boot and args.profile == 'sdk':
+        parser.error('choose an OS image for --boot')
     if (not xfile.name_ok(args.output) or args.output.endswith('.')
             or (hasattr(os.path, 'isreserved') and os.path.isreserved(args.output))):
         parser.error('use a single short directory name')
     root = ROOT / 'target/distributions'
+    if root.resolve() != root:
+        parser.error('refused redirected output directory')
     root.mkdir(parents=True, exist_ok=True)
     dest = root / args.output
     if dest.exists():
@@ -127,7 +132,11 @@ def main():
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp) / 'out'
         stage.mkdir()
+        os.environ.setdefault('SOURCE_DATE_EPOCH', '1767225600')
         produce(args.profile, stage, Path(os.environ.get('TOS_TREE') or ROOT / 'extracted/TempleOS'))
+        if args.boot:
+            import mkrelease
+            mkrelease.build(bundle=stage, compatibility=args.profile == 'compatibility')
         stage.rename(dest)
     print(dest)
 

@@ -7,13 +7,13 @@ Every build, test and run command of the project. `CLAUDE.md` keeps only the eve
 See [Distribution.md](Distribution.md) for profile contents and boot settings. Run from the repository root with Python, Cargo and rustc on PATH. Modern builds need the installed `x86_64-unknown-none` target. Set `TOS_TREE` to the extracted original source when outside the main checkout. Each build takes a new output directory name under `target/distributions/`. Existing output is preserved.
 
 ```sh
-py -I tools/scripts/distribution.py compatibility compat
-py -I tools/scripts/distribution.py minimal minimal
-py -I tools/scripts/distribution.py desktop desktop
-py -I tools/scripts/distribution.py developer developer
+py -I tools/scripts/distribution.py compatibility compat --boot
+py -I tools/scripts/distribution.py minimal minimal --boot
+py -I tools/scripts/distribution.py desktop desktop --boot
+py -I tools/scripts/distribution.py developer developer --boot
 py -I tools/scripts/distribution.py sdk sdk
 
-# Run these even after moving the exported kit away from the checkout.
+# The first two commands also work with a relocated kit. Adjust the paths accordingly.
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.ELF
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.XFILE --version 1
 py -I tools/scripts/app_export.py check Hello.XFILE
@@ -25,7 +25,7 @@ py -I tools/scripts/test_distribution.py
 py -I tools/scripts/test_distribution.py --boot target/distributions/developer
 ```
 
-Use each output's `TempleOS.IMG` with the existing boot workflow. Modern outputs include a packages directory. The optional `--memory MiB` argument applies to binary package builds. The guest compiler still requires the [AD17 SDK volume](AD17-SDK.md).
+With `--boot`, the AD27 builder also writes a QEMU boot medium named `Boot.img` inside the output directory. It requires Python 3.11 or newer, the UEFI target and cached release dependencies. Omit the flag for the RedSea RAM disk alone. The installed-image test uses the boot medium when available. Modern outputs include a packages directory. The optional `--memory MiB` argument applies to binary package builds. The guest compiler still requires the [AD17 SDK volume](AD17-SDK.md).
 
 ## Extraction, screenshots, host tools and recovery
 

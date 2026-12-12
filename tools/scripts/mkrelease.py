@@ -95,9 +95,12 @@ def write_disk(f, tree):
         put(START + offset, boot + info)
 
 
-def build():
+def build(*, bundle=None, compatibility=False):
+    """Use the default session, or the RAM disk of a staged distribution."""
     TARGET.mkdir(exist_ok=True)
-    if TARGET.resolve() != TARGET or OUTPUT.is_symlink() or (OUTPUT.exists() and not OUTPUT.is_file()):
+    output = OUTPUT if bundle is None else bundle / 'Boot.img'
+    if (TARGET.resolve() != TARGET or not output.resolve().is_relative_to(TARGET)
+            or output.is_symlink() or (output.exists() and not output.is_file())):
         raise SystemExit('refused redirected target or non-file output')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KERNEL_')}
     env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu', KERNEL_PRIVATE_MAP='1')
@@ -115,10 +118,13 @@ def build():
         subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--release',
                         '--target', arch, '-p', 'kernel', '-p', 'select'], cwd=ROOT, env=cargo_env, check=True)
         release = Path(tmp) / arch / 'release'
-        ram = Path(tmp) / 'TempleOS.IMG'
-        tree = env.get('TOS_TREE') or ROOT / 'extracted/TempleOS'
-        subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--session', ram, tree,
-                        ROOT / 'patches'], cwd=ROOT, env=env, check=True)
+        if bundle is None:
+            ram = Path(tmp) / 'TempleOS.IMG'
+            tree = env.get('TOS_TREE') or ROOT / 'extracted/TempleOS'
+            subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--session', ram, tree,
+                            ROOT / 'patches'], cwd=ROOT, env=env, check=True)
+        else:
+            ram = bundle / 'TempleOS.IMG'
         kernel = release / 'kernel.efi'
         if kernel.stat().st_size > check_install.KERNEL_MAX or ram.stat().st_size > check_install.IMAGE_MAX:
             raise SystemExit('kernel or RAM disk exceeds AD19 slot limits')
@@ -128,13 +134,14 @@ def build():
                 b'EFI        ': {
                     b'BOOT       ': {b'BOOTX64 EFI': kernel.read_bytes()},
                     b'TOS        ': {b'SELECT  EFI': (release / 'select.efi').read_bytes(),
-                                      b'PROFILE TXT': b'modern\n'}},
+                                      b'PROFILE TXT': b'compatibility\n' if compatibility else b'modern\n'}},
                 b'PROFILE TXT': b'compatibility\n',
                 b'FONTS      ': {b'SANS    TTF': (fonts / 'Sans.TTF').read_bytes(),
                                  b'MONO    TTF': (fonts / 'Mono.TTF').read_bytes()},
                 b'TEMPLEOSIMG': ram.read_bytes()})
-        image.replace(OUTPUT)
-    print(OUTPUT)
+        image.replace(output)
+    if bundle is None:
+        print(output)
 
 
 if __name__ == '__main__':

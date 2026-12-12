@@ -1,5 +1,5 @@
 """Build every distribution, check AD18 packages and compile outside the checkout.
-With --boot <directory> install that modern distribution on a fresh QEMU disk and boot twice.
+With --boot <directory> install the distribution on a fresh QEMU disk and boot twice.
 """
 import os
 from pathlib import Path
@@ -18,21 +18,34 @@ def boot(directory):
     import test_install as install
     import run_kernel
     packages = list((directory / 'packages').glob('*.XFILE'))
-    if not (directory / 'TempleOS.IMG').is_file() or not packages:
-        raise SystemExit('expected a modern distribution directory with image and packages')
+    if not (directory / 'TempleOS.IMG').is_file():
+        raise SystemExit('expected a distribution directory with TempleOS.IMG')
+    modern = (directory / 'overlay/Modern/Session.ELF').is_file()
+    if modern != bool(packages):
+        raise SystemExit('incomplete distribution: session and package set must be present together')
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
     install.env()
     os.environ['TOS_RELEASE'] = '1'
     Path(install.DIR).mkdir(parents=True, exist_ok=True)
     disk = 'target/install/distribution.img'
     install.blank(disk, '512M')
-    log = install.source_boot(disk, image=str(directory / 'TempleOS.IMG'),
-                              boot_profile=b'compatibility\n', install_profile=b'modern\n')
-    install.need(log, 'install: done', 'r=1')
+    ram = directory / 'TempleOS.IMG'
+    medium = directory / 'Boot.img'
+    if medium.exists():
+        import test_release
+        test_release.install_medium(medium, ram, dist.ROOT / disk, base)
+    else:
+        profile = b'modern\n' if modern else b'compatibility\n'
+        log = install.source_boot(disk, image=str(ram), boot_profile=b'compatibility\n', install_profile=profile)
+        install.need(log, 'install: done', 'r=1')
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -cpu host -machine q35 -smp 1 -nic none '
                                    f'-drive file={disk},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=dist0,drive=nv0,bootindex=0')
     for first in [True, False]:
+        if not modern:
+            log = run_kernel.run(timeout=180, esp=False, keys='\x02quit\n', ready=('Adam serves', 1))
+            install.need(log, 'boot profile: compatibility', 'Adam serves')
+            continue
         log = run_kernel.run(timeout=180, keys='\x01\x02quit\n', ready=('proc 1: ready session', 1), esp=False)
         install.need(log, 'modern: session supervisor', 'proc 1: start-up Term', 'win 1 open', 'ready session')
         if any(s in log for s in ('panic', 'Cannot install', 'more apps than the launcher lists')):

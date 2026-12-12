@@ -55,6 +55,7 @@ AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.
 # import it (`importers`) and the tests that name an app or fixture (`users`): test_ad15_ui.py's
 # local phase runs `build`, whose relay no test names.
 RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py'],
+        ('tools/scripts/mkrelease.py',): ['tools/scripts/test_release.py'],
         ('tools/scripts/guest_sdk.py', 'tools/scripts/app_export.py', 'tools/scripts/xfile.py',
          'tools/apps/', 'tools/fonts/', 'tools/sdk/'):
             ['tools/scripts/test_distribution.py']}
@@ -206,6 +207,7 @@ def test():
     ad17 = [f'py -I {t}' for t in AD17_TESTS]
     # An app or fixture lists the tests that name it and their importers.
     assert 'py -I tools/scripts/test_distribution.py' in gates(['tools/scripts/guest_sdk.py'])
+    assert 'py -I tools/scripts/test_release.py' in gates(['tools/scripts/mkrelease.py'])
     built = gates(['tools/apps/build.rs'])
     assert built[:4] == ['cargo fmt'] + ad17 and 'py -I tools/scripts/test_ad15_ui.py' in built
     assert gates(['tools/fixtures/ad18/sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad18_packages.py']
