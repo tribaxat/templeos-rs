@@ -107,15 +107,16 @@ pub fn files(mut req: &[u8]) -> Result<alloc::vec::Vec<File<'_>>, i64> {
 
 /// Bytes of an application manifest at most.
 pub const MANIFEST_MAX: usize = 256;
-/// Bytes of an installed application's source record at most; version 1 takes at most 87.
+/// Bytes of an installed application's source record at most; version 1 takes at most 107.
 pub const SOURCE_MAX: usize = 256;
 
 /// The source record `app_install` keeps beside the installed manifest (AD25, I113): the line
 /// `source 1`, then `project <name>`, the project the install read its manifest from, then
 /// where the image came from: `image project` (the project's own `App.ELF`, `index` 0) or
 /// `image boot <index>` (an image of `/Modern/Run.TXT`, not built from the project in the
-/// guest). AD18's build record extends it with further lines.
-pub fn source_record(project: &[u8], index: u64) -> alloc::vec::Vec<u8> {
+/// guest). With a build record (AD18, `klib::pkg`) a fourth line follows, `revision <n>`: the
+/// project's checkpoint the install made, which holds the sources, the record and the image.
+pub fn source_record(project: &[u8], index: u64, revision: Option<u32>) -> alloc::vec::Vec<u8> {
     let image = match index {
         0 => String::from("project"),
         i => format!("boot {i}"),
@@ -126,6 +127,10 @@ pub fn source_record(project: &[u8], index: u64) -> alloc::vec::Vec<u8> {
         b"\nimage ",
         image.as_bytes(),
         b"\n",
+        revision
+            .map(|n| format!("revision {n}\n"))
+            .unwrap_or_default()
+            .as_bytes(),
     ]
     .concat()
 }
@@ -309,14 +314,18 @@ mod tests {
     #[test]
     fn source_records() {
         assert_eq!(
-            source_record(b"Fix", 0),
+            source_record(b"Fix", 0, None),
             b"source 1\nproject Fix\nimage project\n"
         );
         assert_eq!(
-            source_record(b"Fix", 6),
+            source_record(b"Fix", 6, None),
             b"source 1\nproject Fix\nimage boot 6\n"
         );
-        assert!(source_record(&[b'p'; NAME_MAX], u64::MAX).len() <= SOURCE_MAX);
+        assert_eq!(
+            source_record(b"Fix", 0, Some(3)),
+            b"source 1\nproject Fix\nimage project\nrevision 3\n"
+        );
+        assert!(source_record(&[b'p'; NAME_MAX], u64::MAX, Some(u32::MAX)).len() <= SOURCE_MAX);
     }
 
     #[test]

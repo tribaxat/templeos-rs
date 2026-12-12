@@ -322,9 +322,10 @@ fn remote_cancel(http: &mut Http, job: &str) -> bool {
     r.is_ok_and(|b| matches!(rbuild::state(&b), Ok(State::Cancelled | State::Succeeded | State::Failed(_))))
 }
 
-/// Removes what an earlier build stored, so that only a verified build leaves anything.
+/// Removes what an earlier build stored, so that only a verified build leaves anything; with it
+/// a local build's record (AD18), which would describe another image and refuse the install.
 fn unstore(project: &str) {
-    for n in STORED {
+    for n in STORED.iter().chain(&["Build.REC"]) {
         tos::remove(format!("{project}/{n}").as_bytes());
     }
 }

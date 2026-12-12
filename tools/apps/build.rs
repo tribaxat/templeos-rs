@@ -1,9 +1,12 @@
 //! `build`, the AD17 local build (T7, #324, docs/AD17-Build.md, decision I108): compiles and
 //! links the project of the current directory in the guest, with the SDK volume's `rustc.wasm`
 //! and `wild.wasm` run by the installed runtime `wasi` (T6), and leaves `App.ELF` and `App.TXT`
-//! in the project for AD8's install, as `rbuild` does for a remote build.
+//! in the project for AD8's install, as `rbuild` does for a remote build, with AD18's build
+//! record `Build.REC` (`klib::pkg`): the command, the SDK's toolchain and sysroot digests, the
+//! project's files the compiler read (its dep-info) as they were when the build started, and the
+//! image.
 //!
-//! `build <app> <version>`, launched from `/<project>`: the crate root is the project's `main.rs`.
+//! `build <app> <release>`, launched from `/<project>`: the crate root is the project's `main.rs`.
 //! Every line of its own starts `build ` on standard output and in the debug log: the build
 //! location first, then `built`, `failed <reason>` or `cancelled`. The compiler's lines are
 //! relayed as they come, in rustc's short form `main.rs:3:5: error[E0425]: ...` with the path
@@ -25,6 +28,9 @@ mod elf;
 #[path = "../../klib/src/gpt.rs"]
 mod gpt;
 #[allow(dead_code)]
+#[path = "../../klib/src/pkg.rs"]
+mod pkg;
+#[allow(dead_code)]
 #[path = "../../klib/src/sys.rs"]
 mod sys;
 #[path = "../sdk/tos.rs"]
@@ -43,9 +49,11 @@ const RELAY_MAX: usize = 12 << 10;
 /// The linker's output, renamed to `App.ELF` only after the checks: a build ended during the
 /// link, even by a hard cancel that runs none of this command's code, leaves no partial `App.ELF`.
 const LINKED: &str = "Link.TMP";
+/// rustc's dep-info: the files the compiler read, which the build record binds.
+const DEPS: &str = "Deps.TMP";
 /// What a build leaves in the project, and a remote build's manifest and signature, which a
 /// local build makes stale; all are removed first, so a failed build leaves none of them.
-const STORED: [&str; 5] = ["App.ELF", "App.TXT", "Build.MAN", "Build.SIG", LINKED];
+const STORED: [&str; 7] = ["App.ELF", "App.TXT", "Build.MAN", "Build.SIG", "Build.REC", LINKED, DEPS];
 const RUSTC: &str = "/sdk/rustc.wasm --edition 2024 --target x86_64-unknown-none -C code-model=small \
     -C relocation-model=pie -C panic=abort -C opt-level=1 -C strip=debuginfo --error-format=short \
     --sysroot /sdk/sysroot --crate-type staticlib -o /tmp/App.a";
@@ -139,10 +147,87 @@ enum End {
     Clock,
 }
 
+/// The runtime's command line for `project`, which the build record keeps as its `flags`.
+fn command(project: &str) -> String {
+    format!("wasi --map /{project}=. --map /sdk=L: {RUSTC} --emit dep-info=/{project}/{DEPS},link /{project}/main.rs {WILD} /{project}/{LINKED}")
+}
+
+/// The record's toolchain lines from the SDK drive's `Manifest.TXT` (`pkg::toolchain`).
+fn toolchain() -> Option<String> {
+    let h = tos::open(b"Manifest.TXT", tos::OPEN_SDK).ok()?;
+    let (mut data, mut m) = (Vec::new(), [0u8; tos::CHUNK]);
+    let end = loop {
+        match tos::read(h, &mut m) {
+            0 => break true,
+            n if n < 0 || data.len() > 64 << 10 => break false, // the SDK manifest's bound
+            n => data.extend_from_slice(&m[..n as usize]),
+        }
+    };
+    tos::close(h);
+    pkg::toolchain(&data).ok().filter(|_| end)
+}
+
+/// Every file of the project that may be a source (`pkg::is_source`), each with its size and
+/// CRC-32, read before the compiler starts: an edit during the build leaves a record that names
+/// the old content, so the install refuses the image.
+fn sources(project: &str) -> Option<Vec<(Vec<u8>, u32, u32)>> {
+    let mut list = alloc::vec![0u8; 16 << 10];
+    let n = usize::try_from(tos::dir_list(project.as_bytes(), &mut list)).ok()?;
+    let mut out = Vec::new();
+    for e in list[..n].split(|&c| c == 0).filter(|e| e.first() == Some(&b'f')) {
+        let name = &e[1..];
+        if pkg::is_source(name) {
+            let data = tos::read_file(&[project.as_bytes(), b"/", name].concat(), tos::FILE_MAX).ok()?;
+            out.push((name.to_vec(), data.len() as u32, gpt::crc32(&[&data])));
+        }
+    }
+    out.sort();
+    Some(out)
+}
+
+/// The project's files in rustc's dep-info `text` (`/<project>/<name>:` lines), in name order.
+fn deps<'a>(text: &'a [u8], project: &str) -> Vec<&'a [u8]> {
+    let dir = format!("/{project}/");
+    let mut d: Vec<&[u8]> = text
+        .split(|&c| c == b'\n')
+        .filter_map(|l| l.strip_suffix(b":")?.strip_prefix(dir.as_bytes()))
+        .collect();
+    d.sort();
+    d.dedup();
+    d
+}
+
+/// The build record of the image: the files the compiler read, each as it was before the build
+/// (`snap`), checked as the install checks it (`pkg::record`); or why there is none.
+fn record_of(project: &str, inputs: &Inputs, image: (u32, u32)) -> Result<Vec<u8>, String> {
+    let text = tos::read_file(format!("{project}/{DEPS}").as_bytes(), 64 << 10).map_err(|e| format!("rustc's dep-info could not be read ({e})"))?;
+    let mut list = Vec::new();
+    for d in deps(&text, project) {
+        let s = inputs.snap.iter().find(|(n, ..)| &n[..] == d);
+        let Some((n, size, crc)) = s else {
+            return Err(format!("{} was not a readable project file when the build started", String::from_utf8_lossy(d)));
+        };
+        list.push(pkg::Source { name: n, size: *size, crc: *crc });
+    }
+    let rec = pkg::text(inputs.name, inputs.version, &command(project), &inputs.tools, &list, image);
+    match pkg::record(&rec) {
+        Ok(_) => Ok(rec),
+        Err(_) => Err(format!("the build record breaks its rules ({} sources, at most {})", list.len(), pkg::SOURCES_MAX)),
+    }
+}
+
+/// What the record needs besides the build: the application, the toolchain and the snapshot.
+struct Inputs<'a> {
+    name: &'a str,
+    version: &'a str,
+    tools: String,
+    snap: Vec<(Vec<u8>, u32, u32)>,
+}
+
 /// Runs the runtime confined to `project` without the network, relaying its output, to its
 /// end, a cancel or the deadline.
 fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
-    let line = format!("wasi --map /{project}=. --map /sdk=L: {RUSTC} /{project}/main.rs {WILD} /{project}/{LINKED}");
+    let line = command(project);
     let words: Vec<&str> = line.split_whitespace().collect();
     let mut req = (words.len() as u32).to_le_bytes().to_vec();
     for w in &words {
@@ -211,8 +296,10 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
     Ok(stop.unwrap_or(End::Status(status)))
 }
 
-/// Builds and checks the image; the line that ends the build and the exit status.
-fn build(project: &str, head: &str) -> (String, u32) {
+/// Builds and checks the image; the line that ends the build and the exit status. `inputs` holds
+/// what the build record needs besides the image and the dep-info: the application, the toolchain
+/// lines and the snapshot of the project's files.
+fn build(project: &str, head: &str, inputs: &Inputs) -> (String, u32) {
     let mut relay = Relay {
         prefix: format!("/{project}/").into_bytes(),
         held: [Vec::new(), Vec::new()],
@@ -245,9 +332,14 @@ fn build(project: &str, head: &str) -> (String, u32) {
             if tos::rename(format!("{project}/{LINKED}").as_bytes(), format!("{project}/App.ELF").as_bytes()) != 0 {
                 return (String::from("failed: App.ELF could not be written"), 1);
             }
-            match tos::files_write(&[(format!("{project}/App.TXT").as_bytes(), text.as_bytes())]) {
-                1 => (format!("built: {project}/App.ELF {} bytes; ready to review installation", image.len()), 0),
-                _ => (String::from("failed: App.TXT could not be written"), 1),
+            let rec = match record_of(project, inputs, (image.len() as u32, gpt::crc32(&[&image]))) {
+                Ok(r) => r,
+                Err(why) => return (format!("failed record: {why}"), 1),
+            };
+            let (t, r) = (format!("{project}/App.TXT"), format!("{project}/Build.REC"));
+            match tos::files_write(&[(t.as_bytes(), text.as_bytes()), (r.as_bytes(), &rec)]) {
+                2 => (format!("built: {project}/App.ELF {} bytes; ready to review installation", image.len()), 0),
+                _ => (String::from("failed: App.TXT and Build.REC could not be written"), 1),
             }
         }
     }
@@ -259,7 +351,7 @@ fn main() -> u32 {
     let args: Vec<&str> = tos::args().skip(named).map(|a| core::str::from_utf8(a).unwrap_or("")).collect();
     let project = tos::cwd().and_then(|c| c.strip_prefix(b"/")).filter(|p| app::name(p).is_ok());
     let (Some(project), &[name, version]) = (project, &args[..]) else {
-        say("usage: build <app> <version>, from the project's directory");
+        say("usage: build <app> <release>, from the project's directory");
         return 2;
     };
     let project = core::str::from_utf8(project).unwrap_or_default();
@@ -274,11 +366,20 @@ fn main() -> u32 {
     say(&format!(
         "Build location: Local - rustc.wasm and wild.wasm of the SDK drive L, project {project}, app {name} {version}"
     ));
-    let (line, code) = build(project, &head);
+    // The sources as the compiler will read them: an edit during the build makes the record
+    // name the old ones, so the install refuses the image (`pkg::Record::check`).
+    let (Some(tools), Some(snap)) = (toolchain(), sources(project)) else {
+        say("failed: the SDK's Manifest.TXT or the project's files could not be read");
+        return 1;
+    };
+    let inputs = Inputs { name, version, tools, snap };
+    let (line, code) = build(project, &head, &inputs);
     if code != 0 {
         tos::remove(format!("{project}/App.ELF").as_bytes());
     }
-    tos::remove(format!("{project}/{LINKED}").as_bytes());
+    for f in [LINKED, DEPS] {
+        tos::remove(format!("{project}/{f}").as_bytes());
+    }
     say(&line);
     code
 }

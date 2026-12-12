@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::ptr::null_mut;
 use klib::policy::Confine;
 use klib::sys::*;
-use klib::{app, dsk};
+use klib::{app, dsk, pkg};
 
 /// Each project's checkpoints, numbered from 1: `<project>/<n>/`.
 const HISTORY: &[u8] = b"C:/Modern/History/";
@@ -24,6 +24,16 @@ const MANIFEST: &[u8] = b"App.TXT";
 /// `app_install` from the project and image it installed, read by `app_source`. AD18's build record
 /// extends it with further lines.
 const SOURCE: &[u8] = b"Source.TXT";
+/// Each file of an installed application and the name it keeps when a newer version replaces
+/// it (AD18, I116): one previous version, which `app_previous` swaps back in.
+const KEPT: [(&[u8], &[u8]); 4] = [
+    (b"App.ELF", b"Prev.ELF"),
+    (MANIFEST, b"Prev.TXT"),
+    (SOURCE, b"Prev.SRC"),
+    (pkg::NAME, b"Prev.REC"),
+];
+/// The name `app_previous` gives a file while it swaps two.
+const SWAP: &[u8] = b"Swap.TMP";
 /// Files of a project a checkpoint or a restore copies, and their bytes together: 6 MiB
 /// (12,288 blocks) keeps the call one transaction with room for its directories (the journal
 /// holds 16,131 blocks, AD8-Durability.md).
@@ -284,24 +294,33 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
     let p = name_in(ptr, len)?;
-    let dir = [FILES_DIR, &p, b"/"].concat();
-    let hist = [HISTORY, &p, b"/"].concat();
+    Ok(keep(&p, &project_files(&p)?)? as i64)
+}
+
+/// Every file of the project `p`, as a checkpoint copies them (`read_all`).
+fn project_files(p: &[u8]) -> Result<Files, i64> {
+    let dir = [FILES_DIR, p, b"/"].concat();
     // SAFETY: `disk`'s context.
-    let (files, n) = disk(|cx| unsafe {
+    disk(|cx| unsafe { read_all(cx, &dir) })?
+}
+
+/// Writes `files` as the project `p`'s next checkpoint, in one transaction; its number.
+fn keep(p: &[u8], files: &Files) -> Result<u32, i64> {
+    let hist = [HISTORY, p, b"/"].concat();
+    // SAFETY: `disk`'s context.
+    let n = disk(|cx| unsafe {
         let n = next(cx, &hist)?;
-        Ok(read_all(cx, &dir)?.map(|f| (f, n)))
+        if n == u32::MAX {
+            return Ok(Err(E_LIMIT));
+        }
+        let to = [&hist[..], alloc::format!("{n}/").as_bytes()].concat();
+        Ok(write_all(cx, &to, files, false)?.map(|()| n))
     })??;
-    if n == u32::MAX {
-        return Err(E_LIMIT);
-    }
-    let to = [&hist[..], alloc::format!("{n}/").as_bytes()].concat();
-    // SAFETY: `disk`'s context.
-    disk(|cx| unsafe { write_all(cx, &to, &files, false) })??;
     log!(
         "checkpoint {n} of project {}",
-        core::str::from_utf8(&p).unwrap_or("?")
+        core::str::from_utf8(p).unwrap_or("?")
     );
-    Ok(n as i64)
+    Ok(n)
 }
 
 /// `restore(project, len, n)`: the project's files become those of its checkpoint `n`; files
@@ -381,7 +400,14 @@ pub(super) fn refresh_apps() {
 /// build), as the application the project's `App.TXT` describes, which must name that image
 /// exactly and a version above the one installed (`E_EXIST` otherwise, so a
 /// repeated install changes nothing). The image and the manifest replace the installed ones
-/// in one transaction.
+/// in one transaction, which keeps the replaced version as the previous one (`KEPT`).
+///
+/// With `index` 0 and a build record `Build.REC` in the project (AD18, `klib::pkg`), the record
+/// must name the manifest's application, version and image, and every source of the record must
+/// be a project file with that size and CRC-32 (`E_INVAL`); the install then makes a checkpoint of the project, the revision the source
+/// record names, and keeps the record beside the image. A project a checkpoint cannot copy is
+/// `E_LIMIT`. The checkpoint is a transaction of its own before the install's: a crash between
+/// them leaves an extra checkpoint and the old version installed.
 pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     supervisor()?;
     let p = name_in(ptr, len)?;
@@ -412,25 +438,70 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     if m.version <= now {
         return Err(E_EXIST);
     }
-    let source = app::source_record(&p, index);
+    let record = match index {
+        0 => match read_file(&[FILES_DIR, &p, b"/", pkg::NAME].concat(), pkg::MAX) {
+            Ok(t) => Some(t),
+            Err(E_NOENT) => None,
+            Err(e) => return Err(e),
+        },
+        _ => None,
+    };
+    // The installed files' blocks: the image, the manifest, the record and the source record.
+    let need = blocks(image.len())
+        + blocks(text.len())
+        + record.as_ref().map_or(0, |t| blocks(t.len()))
+        + 1;
+    let revision = match &record {
+        None => None,
+        Some(t) => {
+            let files = project_files(&p)?;
+            let view: Vec<(&[u8], &[u8])> = files.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+            pkg::record(t)
+                .and_then(|r| r.check(&m, image, &view))
+                .inspect_err(|e| log!("app install refused: build record error {e}"))?;
+            // The install's own refusals come before the checkpoint, so a refused install
+            // makes none; only a crash or a device error between the two can.
+            let copy: i64 = files.iter().map(|(_, d)| blocks(d.len())).sum();
+            // SAFETY: `disk`'s context.
+            disk(|cx| unsafe {
+                Ok(match kept_files(cx, &dir)? {
+                    Ok(()) => room(cx, need + copy + 2 * DIR_SLACK).map(Ok)?,
+                    e => e,
+                })
+            })??;
+            Some(keep(&p, &files)?)
+        }
+    };
+    let source = app::source_record(&p, index, revision);
+    let mut files = alloc::vec![
+        (&b"App.ELF"[..], image),
+        (MANIFEST, &text[..]),
+        (SOURCE, &source[..]),
+    ];
+    if let Some(t) = &record {
+        files.push((pkg::NAME, t));
+    }
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        let files = [
-            (&b"App.ELF"[..], image),
-            (MANIFEST, &text[..]),
-            (SOURCE, &source[..]),
-        ];
-        for (n, _) in files {
-            if dsk::is_dir(cx, &[&dir[..], n].concat())? {
-                return Ok(Err(E_EXIST)); // `file_write` would replace the directory
+        let at = |n: &[u8]| [&dir[..], n].concat();
+        if let Err(e) = kept_files(cx, &dir)? {
+            return Ok(Err(e));
+        }
+        room(cx, need + DIR_SLACK)?;
+        // The installed version becomes the previous one, which replaces the one kept before.
+        if dsk::file_find(cx, &at(b"App.ELF"), null_mut(), 0)? {
+            for (cur, prev) in KEPT {
+                if dsk::file_find(cx, &at(prev), null_mut(), 0)? {
+                    dsk::del(cx, &at(prev), false, false)?;
+                }
+                if dsk::file_find(cx, &at(cur), null_mut(), 0)? && !dsk::rename(cx, &at(cur), prev)?
+                {
+                    return Err(dsk::Throw::File); // checked above; abandon what is staged
+                }
             }
         }
-        room(
-            cx,
-            blocks(image.len()) + blocks(text.len()) + blocks(source.len()) + DIR_SLACK,
-        )?;
         for (n, data) in files {
-            if dsk::file_write(cx, &[&dir[..], n].concat(), data, 0, 0)? == 0 {
+            if dsk::file_write(cx, &at(n), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
         }
@@ -440,6 +511,86 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     log!("app install: {name} version {}", m.version);
     refresh_apps();
     Ok(0)
+}
+
+/// `E_EXIST` when a name of `KEPT` in the application directory `dir` is a directory (which
+/// compatibility code can make): `file_write` and `rename` would fail on it after staging.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+unsafe fn kept_files(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<(), i64>, dsk::Throw> {
+    for n in KEPT.iter().flat_map(|&(c, p)| [c, p]) {
+        // SAFETY: the caller's.
+        if unsafe { dsk::is_dir(cx, &[dir, n].concat()) }? {
+            return Ok(Err(E_EXIST));
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// `app_previous(name, len)` (AD18, call 51), the supervisor only: the installed version of
+/// `name` and the previous one `app_install` kept swap places in one transaction, so a second
+/// call returns to the newer one. Returns the version now installed. `E_NOENT` when no previous
+/// version is kept, `E_INVAL` when its manifest or its build record no longer matches its image or
+/// names another application (it could not be launched), `E_EXIST` when a name the swap writes is a directory
+/// or `Swap.TMP` exists (which compatibility code can make).
+pub(super) fn app_previous(ptr: u64, len: u64) -> Result<i64, i64> {
+    supervisor()?;
+    let name = name_in(ptr, len)?;
+    let dir = [APPS, &name, b"/"].concat();
+    let at = |n: &[u8]| [&dir[..], n].concat();
+    let text = read_file(&at(b"Prev.TXT"), app::MANIFEST_MAX)?;
+    let mut image = ImageFile::open(&at(b"Prev.ELF"), APP_MAX)?;
+    let m = app::manifest(&text)?;
+    check(&m, &mut image)?;
+    if m.name != name {
+        return Err(E_INVAL);
+    }
+    // A kept build record must still be the image's; `Prev.SRC` is the kernel's own record and
+    // is returned as it is by `app_source`.
+    match read_file(&at(b"Prev.REC"), pkg::MAX) {
+        Ok(t) => {
+            let elf = read_file(&at(b"Prev.ELF"), APP_MAX)?;
+            if !pkg::record(&t).is_ok_and(|r| r.binds(&m, &elf)) {
+                return Err(E_INVAL);
+            }
+        }
+        Err(E_NOENT) => {}
+        Err(e) => return Err(e),
+    }
+    // SAFETY: `disk`'s context.
+    disk(|cx| unsafe {
+        if let Err(e) = kept_files(cx, &dir)? {
+            return Ok(Err(e));
+        }
+        if dsk::file_find(cx, &at(SWAP), null_mut(), 0)? {
+            return Ok(Err(E_EXIST));
+        }
+        let mv = |from: &[u8], to: &[u8]| dsk::rename(cx, &at(from), to);
+        for (cur, prev) in KEPT {
+            let has = (
+                dsk::file_find(cx, &at(cur), null_mut(), 0)?,
+                dsk::file_find(cx, &at(prev), null_mut(), 0)?,
+            );
+            let ok = match has {
+                (true, true) => mv(cur, SWAP)? && mv(prev, cur)? && mv(SWAP, prev)?,
+                (true, false) => mv(cur, prev)?,
+                (false, true) => mv(prev, cur)?,
+                (false, false) => true,
+            };
+            if !ok {
+                return Err(dsk::Throw::File); // checked above; abandon what is staged
+            }
+        }
+        Ok(Ok(()))
+    })??;
+    log!(
+        "app previous: {} version {}",
+        core::str::from_utf8(&name).unwrap_or("?"),
+        m.version
+    );
+    refresh_apps();
+    Ok(m.version as i64)
 }
 
 /// `app_source(name, len, buf, cap)` (AD25, call 49), unconfined processes only: copies the

@@ -38,6 +38,7 @@ pub mod model;
 pub mod net;
 pub mod nvme;
 pub mod pci;
+pub mod pkg;
 pub mod policy;
 pub mod procs;
 pub mod profile;
