@@ -5,7 +5,8 @@
 //! reports each row as `test gui26.<row> pass|fail`:
 //! - `list`: its own record and the spinner's, and the bounds of the buffer;
 //! - `totals`: the totals agree with the list and drive C;
-//! - `confine`: the probe launched confined to `ws` sees only itself (AD16);
+//! - `confine`: the probe launched confined to `ws` and granted the end right sees only itself
+//!   (AD16), cannot end a process, and its record shows no `MAY_END`;
 //! - `malformed`: the culprit's bad arguments are refused, and it ends with a page fault;
 //! - `end`: the culprit cannot end the spinner until granted the right, then does;
 //! - `view`: the view drew the list and the totals in its window.
@@ -184,13 +185,21 @@ fn main() -> u32 {
     // Confined: the probe sees only itself.
     let req = [&2u32.to_le_bytes()[..], b"probe\0confined\0/ws\0"].concat();
     let mut h = [0u64; 4];
+    // It holds the end right, which a confined process never uses and its record does not show.
+    // The probe waits for the message, so it is sent even when the grant fails.
     let mut ok = launch(&req, LAUNCH_CONFINE, &mut h) == 0;
+    ok &= process_grant(h[0], procs::GRANT_END) == 0;
+    ok &= send(h[1], b"granted") == 0;
     let mut m = [0u8; CHUNK];
     let n = recv(h[2], &mut m);
     ok &= n > 0 && &m[..n as usize] == b"confined ok";
     if n > 0 && !ok {
         debug(&m[..n as usize]);
     }
+    ok &= list().is_some_and(|l| {
+        l.0.iter()
+            .any(|e| e.name() == b"probe" && e.flags == procs::CONFINED)
+    });
     ok &= wait(h[0]) == 0;
     for x in &h[..3] {
         close(*x);

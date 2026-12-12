@@ -564,7 +564,7 @@ pub unsafe fn red_sea_free(cx: &Ctx, drv_let: u8) -> Result<(i64, i64, i64), Thr
         let (mut tmpf, mut best, mut all) = ((*dv).next_free, 0, 0);
         while tmpf != head {
             best = best.max((*tmpf).size);
-            all += (*tmpf).size;
+            all = i64::saturating_add(all, (*tmpf).size); // a corrupt bitmap may hold any size
             tmpf = (*tmpf).next;
         }
         Ok((best, all, (*dv).size))
