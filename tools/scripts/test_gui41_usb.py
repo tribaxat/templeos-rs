@@ -95,10 +95,10 @@ def judge(log, shot, size, scale, fonts):
         fails.append('the mouse was not removed and replaced')
     # The drag before the removal, after the new keyboard: c moved and came back (#527). Without it the
     # check below would pass if the press never reached the desk.
-    held = log[log.rfind('usb: hid Keyboard port=5'):log.find('usb: removed port=6')]
-    moves = re.findall(rf'^win {C_WIN} at [^\r\n]*', held, re.M)
+    start, end = log.rfind('usb: hid Keyboard port=5'), log.find('usb: removed port=6')
+    moves = re.findall(rf'^win {C_WIN} at [^\r\n]*', log[start:end], re.M) if 0 <= start < end else []
     home = 'win {} at {},{} size 160x100'.format(C_WIN, *ad11.placed(size, scale, 160, 100, C_WIN))
-    if len(moves) < 2 or moves[-1] != home:
+    if home not in moves[-1:] or all(m == home for m in moves):
         fails.append(f'the press did not register: window {C_WIN} logged {moves} before the removal, '
                      f'not a move and {home!r}')
     if f'win {C_WIN} at ' in log[log.rfind('usb: hid Mouse port=6'):]:
