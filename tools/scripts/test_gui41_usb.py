@@ -11,8 +11,8 @@ and moves the mouse through the QEMU monitor as test_ad11_windows.py does; with 
 routes `sendkey` and `mouse_move` to the USB devices. The oracle is test_ad11_windows.py's, except its
 two PS/2 checks: the kernel collects USB reports between slices, not during a call, so c's keys are
 typed after the supervisor's six-second `busy` call ends instead of during it, and first the keyboard is
-removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed
-held. Then the mouse is removed while its left button holds c's title bar (#506, #517), after it dragged c
+removed while Alt+Shift+Tab previews the spinner. The preview must disappear with c still focused,
+and c's report must show no stuck Shift after replacement. The mouse is then removed while holding c's title bar after it dragged c
 8 right and back, which shows the press registered (#527): c's keys are typed
 after the removal, and a new mouse on the same port is added before c ends and moved; c's window must not
 follow it, which shows that the removal released the button. GUI8's resizes and pointer shapes (W5), which
@@ -43,13 +43,6 @@ USB = ['modern input: PS/2 keyboard and mouse absent', 'usb: admitted qemu-xhci'
 
 # Remove the keyboard with Alt+Shift+Tab previewing the spinner. A synthetic commit would
 # focus 8, and a stuck Shift would make c's report upper case.
-KBD = ''.join([
-    '\x05busy: \n', ad11.mon('sendkey alt-shift-tab 2000'), '\x05win preview 8\n',
-    ad11.mon('device_del usbkbd'),
-    '\x05usb: removed port=5\n', '\x01\x01',
-    ad11.mon('device_add usb-kbd,id=usbkbd2,bus=xhci.0,port=1,usb_version=2,msos-desc=off'),
-    '\x05usb: hid Keyboard port=5\n',
-])
 # c's window: 160x100, its frame's top left where a's was (test_display.placed).
 C_WIN = 9
 
@@ -63,7 +56,12 @@ def replug(size, scale):
     held, the pointer moves 8 right and back, so c's window logs two geometries before the removal: the
     press registered (#527)."""
     cx, cy = ad11.placed(size, scale, 160, 100, C_WIN)
-    return KBD + ''.join([
+    return ''.join([
+        '\x05busy: \n', ad11.mon('sendkey alt-shift-tab 2000'), '\x05win preview 8\n',
+        ad11.dump(ad11.shot_path(size, 'detach')), ad11.mon('device_del usbkbd'),
+        '\x05usb: removed port=5\n', '\x05win preview 0\n', '\x01\x01',
+        ad11.mon('device_add usb-kbd,id=usbkbd2,bus=xhci.0,port=1,usb_version=2,msos-desc=off'),
+        '\x05usb: hid Keyboard port=5\n',
         ad11.move(-4000, -4000), ad11.move(cx + 40, cy + 12), ad11.mon('mouse_button 1'), '\x01',
         ad11.move(8, 0), '\x01', ad11.move(-8, 0), '\x01',
         ad11.mon('device_del usbmouse'), '\x05usb: removed port=6\n', ad11.mon('mouse_button 0'),
@@ -94,8 +92,8 @@ def judge(log, shot, size, scale, fonts):
     fails += [f'missing {line!r}' for line in USB if line not in log]
     detach = log.partition('busy: ')[2].partition('usb: hid Keyboard port=5')[0]
     before, removed, after = detach.partition('usb: removed port=5')
-    if (not removed or 'win preview 8' not in before or 'win preview 0' not in after
-            or 'win focus ' in detach):
+    if (not removed or re.findall(r'win preview (\d+)', before)[-1:] != ['8']
+            or 'win preview 0' not in after or 'win focus ' in detach.partition('win preview 8')[2]):
         fails.append('keyboard removal did not cancel the preview with c still focused')
     if 'usb: removed port=6' not in log or log.count('usb: hid Mouse port=6') < 2:
         fails.append('the mouse was not removed and replaced')
@@ -126,7 +124,7 @@ def main():
     for name, display, size, scale, fonts in ad11.CASES:
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         # The GUI8 dumps the AD11 oracle reads; a stale one must not pass.
-        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text')]:
+        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text', 'detach')]:
             if os.path.exists(path):
                 os.remove(path)
         log = run_kernel.run(timeout=140, shot=shot, keys=inputs(size, scale),
