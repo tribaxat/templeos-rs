@@ -10,7 +10,8 @@ Usage: py -I tools/scripts/test_ad6_sched.py
 3. The oracle is the serial log: the supervisor's AD2 test events S7, S8, S9, S10 and peer all
    pass; the kernel's counts at the start and the end match with no handle, channel or queued
    byte left, and its counts after S10's first and last cycle match; every process ended; at
-   least one call (the supervisor's 30 ms `busy`) used up its slice; no "halted" line. The bounds of the contract: the largest challenge round trip of S7, converted
+   least one call (the supervisor's 30 ms `busy`) used up its slice; no "halted" line. The
+   bounds of the contract: the largest challenge round trip of S7, converted
    with the kernel's logged time stamp counter frequency, is under T_peer (50 ms); every
    cancellation released its process within T_clean (50 ms); the target is off the CPU at the
    request on one core, so T_stop is 0.
