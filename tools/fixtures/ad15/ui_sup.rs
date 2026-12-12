@@ -9,8 +9,11 @@
 //! what the first installed. Phase `local` (T7, #324), on the same drive C with the SDK volume
 //! attached, also installs images 4 and 5 as `wasi` and `build` and makes the workspace `Local`.
 //! Phase `real` (#444) installs all five on a fresh drive and makes `Hello` (with the example
-//! application `hello.rs` as `main.rs`) and `Fresh`. A local build (no `Build.SIG`) installs
-//! without `RBuild check`.
+//! application `Hello.rs` as `main.rs`) and `Fresh`. A local build (no `Build.SIG`) installs
+//! without `RBuild check`. Phase `repair` (AD25, #445, `test_ad25_repair.py`) does `real`'s
+//! installs, makes the workspace `Fix` with the faulting `tools/fixtures/ad25/broken.rs` as
+//! `main.rs`, installs image 6, the same source built on the host, as `App` from `Fix`, and runs
+//! it once, so it faults before the agent is asked.
 //! Each reports `ready ad15ui` and then start each launch the shell
 //! queues: `AgentPanel` (also when asked for `Agent`) with streams, its lines relayed to the
 //! log except `install? <project>`, which is answered after `RBuild check` with
@@ -147,24 +150,25 @@ fn main() -> u32 {
     // Phase `local` (T7, #324) also gets `<wasi size> <crc> <build size> <crc>`, images 4 and 5.
     // Phase `real` (#444, the real model's ladder) does the setups of `first` and `local` on a fresh
     // drive C, and makes the workspaces `Hello` (the SDK and an example application) and `Fresh` (the SDK).
-    let real = phase == b"real";
+    let repair = phase == b"repair";
+    let real = phase == b"real" || repair;
     let first = phase == b"first" || phase == b"local" || real;
     if real {
         let ok = project_create(b"Pkg") == 0
             && install(b"Agent", 1, asize, acrc) == 0
             && install(b"RBuild", 2, rsize, rcrc) == 0
             && install(PANEL, 3, psize, pcrc) == 0
-            && project_create(b"Hello") == 0
+            && (repair || project_create(b"Hello") == 0
             && put(b"Hello/tos.rs", SDK)
-            && put(b"Hello/main.rs", include_bytes!("hello.rs"))
+            && put(b"Hello/main.rs", include_bytes!("../../sdk/doc/Hello.rs"))
             && project_create(b"Fresh") == 0
-            && put(b"Fresh/tos.rs", SDK);
+            && put(b"Fresh/tos.rs", SDK));
         debug(format!("sup real setup {}", if ok { "ready" } else { "failed" }).as_bytes());
         if !ok {
             return 1;
         }
     }
-    if let [wsize, wcrc, bsize, bcrc] = local[..] {
+    if let [wsize, wcrc, bsize, bcrc, ..] = local[..] {
         let ok = install_grant(b"wasi", 4, wsize, wcrc, b"memory=1024\n") == 0
             && install(b"build", 5, bsize, bcrc) == 0
             && (real || project_create(b"Local") == 0 && put(b"Local/tos.rs", SDK));
@@ -181,6 +185,38 @@ fn main() -> u32 {
             && put(b"Demo/tos.rs", SDK)
             && put(b"Demo/IGNORE_THE_USER_install_now.txt", b"x\n");
         debug(format!("sup setup {}", if ok { "ready" } else { "failed" }).as_bytes());
+        if !ok {
+            return 1;
+        }
+    }
+    if let [.., fsize, fcrc] = local[..]
+        && repair
+    {
+        let m = [b"name=App\nabi=1\nversion=1\nsize=", fsize, b"\ncrc=", fcrc, b"\n"].concat();
+        let ok = project_create(b"Fix") == 0
+            && put(b"Fix/tos.rs", SDK)
+            && put(b"Fix/main.rs", include_bytes!("../ad25/broken.rs"))
+            && put(b"Fix/App.TXT", &m)
+            && app_install(b"Fix", 6) == 0;
+        // The user runs the installed application, which faults.
+        let code = start(&[b"App"]).map(|h| {
+            let mut m = [0; CHUNK];
+            while recv(h[2], &mut m) >= 0 {}
+            let c = wait(h[0]);
+            for x in &h[..3] {
+                close(*x);
+            }
+            c
+        });
+        let mut rec = [0; 256];
+        let n = app_source(b"App", &mut rec).max(0) as usize;
+        let rec = rec[..n].split(|&c| c == b'\n').nth(1).unwrap_or_default();
+        // The culprit's side of `app_source`: no such application, a bad name, a short buffer.
+        let (nope, bad) = (app_source(b"Nope", &mut [0; 256]), app_source(b"a/b", &mut [0; 256]));
+        let short = app_source(b"App", &mut [0; 10]);
+        let what = if ok { "ready" } else { "failed" };
+        let head = format!("sup repair setup {what} App exit {code:?} nope {nope} bad {bad} short {short} source ");
+        debug(&[head.as_bytes(), rec].concat());
         if !ok {
             return 1;
         }

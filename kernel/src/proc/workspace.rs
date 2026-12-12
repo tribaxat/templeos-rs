@@ -20,6 +20,10 @@ const HISTORY: &[u8] = b"C:/Modern/History/";
 const APPS: &[u8] = b"C:/Modern/Apps/";
 /// The manifest a project gives `app_install`.
 const MANIFEST: &[u8] = b"App.TXT";
+/// An installed application's source record (AD25, I113), beside its manifest: written by
+/// `app_install` from the project and image it installed, read by `app_source`. AD18's build record
+/// extends it with further lines.
+const SOURCE: &[u8] = b"Source.TXT";
 /// Files of a project a checkpoint or a restore copies, and their bytes together: 6 MiB
 /// (12,288 blocks) keeps the call one transaction with room for its directories (the journal
 /// holds 16,131 blocks, AD8-Durability.md).
@@ -408,16 +412,24 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     if m.version <= now {
         return Err(E_EXIST);
     }
+    let source = app::source_record(&p, index);
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        let pair = [(&b"App.ELF"[..], image), (MANIFEST, &text[..])];
-        for (n, _) in pair {
+        let files = [
+            (&b"App.ELF"[..], image),
+            (MANIFEST, &text[..]),
+            (SOURCE, &source[..]),
+        ];
+        for (n, _) in files {
             if dsk::is_dir(cx, &[&dir[..], n].concat())? {
                 return Ok(Err(E_EXIST)); // `file_write` would replace the directory
             }
         }
-        room(cx, blocks(image.len()) + blocks(text.len()) + DIR_SLACK)?;
-        for (n, data) in pair {
+        room(
+            cx,
+            blocks(image.len()) + blocks(text.len()) + blocks(source.len()) + DIR_SLACK,
+        )?;
+        for (n, data) in files {
             if dsk::file_write(cx, &[&dir[..], n].concat(), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
@@ -428,6 +440,22 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     log!("app install: {name} version {}", m.version);
     refresh_apps();
     Ok(0)
+}
+
+/// `app_source(name, len, buf, cap)` (AD25, call 49), unconfined processes only: copies the
+/// installed application's source record (`app::source_record`) to `buf` and returns its
+/// length. `E_RIGHTS` when confined (I113), `E_NOENT` when it is not installed or was installed
+/// before the record existed, `E_LIMIT` when `cap` is smaller than the record.
+pub(super) fn app_source(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
+    unconfined()?;
+    let name = name_in(ptr, len)?;
+    let rec = read_file(&[APPS, &name, b"/", SOURCE].concat(), app::SOURCE_MAX)?;
+    if (rec.len() as u64) > cap {
+        return Err(E_LIMIT);
+    }
+    writable(state(), buf, rec.len() as u64)?;
+    copy_out(buf, &rec)?;
+    Ok(rec.len() as i64)
 }
 
 /// `app_spawn(name, len, out, flags)`, the supervisor only: `process_spawn` of the installed

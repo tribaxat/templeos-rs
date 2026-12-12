@@ -1,0 +1,82 @@
+TempleOS modern-profile application SDK, reference for the agent (AD25)
+
+This file is part of the context pack on the read-only SDK drive L, beside Calls.TXT (the
+system calls with their limits) and Hello.rs (an example application). The agent reads them
+with the tool doc, for example doc doc/SDK.TXT 0 4096.
+
+Project layout
+- A workspace is one flat directory: file names only, 1 to 37 bytes of A-Z a-z 0-9 _ . -,
+  no leading dot, no name ending in .Z.
+- The crate root is main.rs. The SDK is the workspace's tos.rs, a copy of the SDK drive's
+  tos.rs, included by the crate root.
+- build <app> <release> compiles main.rs in the guest and writes App.ELF and its manifest
+  App.TXT into the workspace. The release is the application's version, a decimal from 1. An
+  install needs a release higher than the installed one, so raise it for every rebuild that is
+  to be installed again.
+
+The crate root
+    #![no_std]
+    #![no_main]
+    extern crate alloc;          // only when the application uses Vec, String or format!
+
+    #[path = "tos.rs"]
+    mod tos;
+
+    fn main() -> u32 {           // the exit status; tos's _start calls it
+        tos::stdout(b"hello\n");
+        0
+    }
+
+No std: use core and alloc (alloc::vec::Vec, alloc::string::String, alloc::format!). The SDK
+provides the global allocator, the panic handler and the entry point _start.
+
+Arguments and environment
+- tos::args() iterates the arguments as byte slices; the first is the application's name, so
+  the first argument the user gave is tos::args().nth(1).
+- tos::cwd() is the current directory, /<project> for an application the agent runs.
+- tos::env() iterates NAME=value entries.
+
+Output and input
+- tos::stdout(bytes) and tos::stderr(bytes) write the standard streams; tos::stdin(&mut buf)
+  reads up to 4096 bytes (tos::CHUNK) and returns the count, tos::E_CLOSED at the end.
+- tos::debug(bytes) writes up to 256 bytes to the serial log only.
+- Text is bytes. The agent panel shows only printable ASCII; other bytes appear as ?.
+
+Files (the file service, drive C, C:/Modern/Files/)
+- tos::read_file(name, max) reads a whole file; name is <project>/<file> for a project's file.
+- tos::open(name, tos::OPEN_WRITE), tos::write(h, bytes), tos::close(h): the new content
+  replaces the file when the handle closes, in one transaction; at most 4 MiB (tos::FILE_MAX).
+- tos::remove(name), tos::rename(from, to), tos::dir_list(name, &mut buf).
+- An application the agent runs is confined to its workspace: any other path is refused with
+  tos::E_RIGHTS (-4). Errors are negative numbers, tos::E_* (see Calls.TXT).
+
+Diagnostics
+- tos::report(level, text) reports text at the caller's source location (tos::INFO, WARNING,
+  ERROR); tos::diagnose(level, file, line, column, text) at a given one. At most 64 a process.
+- A panic reports its message at its source location as an error and exits with status 101.
+  The agent's tool log shows such a record as diagnostic, with file:line:column.
+- A processor fault (a bad pointer, a division by zero in unchecked code, ud2) ends the process
+  with exit status -100 minus the vector (a page fault, vector 14, is -114). The log shows it as
+  a fault record: proc <pid> fault <vector> err <code> rip <address> cr2 <address>, where cr2
+  is the address a page fault touched. The image is loaded at 0x8000100000 (rip minus that is
+  the address in App.ELF); the record has no source line.
+
+Tests
+- test <app> runs <app> test. It passes when the application exits 0 after printing one line
+  test <name> pass for each case (test <name> fail for a failed one) and a last line
+  tests <count> equal to the number of cases.
+
+Completion (the agent's rule)
+- After the last change to the workspace: a successful build, then install, then a passing
+  test, in this order. A task stopped earlier at the user's request is recorded as unverified.
+
+Floating point
+- f32 and f64 work, also % on floats and conversions to and from 128-bit integers: the guest's
+  compiler passes floats in integer registers, as the sysroot expects. Do not use the portable
+  SIMD intrinsics simd_floor, simd_ceil, simd_trunc and simd_fma.
+
+Observation tools of the agent
+- procs lists the processes: pid, parent, state, application name.
+- log [app] shows the system log: process starts, exits, faults, ends by cancellation and
+  diagnostics, of one application or all, newest last. The log keeps the last 256 records.
+- source <app> names the project an installed application was installed from.

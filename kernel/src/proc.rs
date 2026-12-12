@@ -20,7 +20,7 @@ use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
 use klib::policy::Confine;
 use klib::sys::*;
-use klib::{app, dsk, elf, procs, uaccess};
+use klib::{app, dsk, elf, procs, syslog, uaccess};
 
 mod window;
 mod workspace;
@@ -258,6 +258,21 @@ struct Kernel {
 }
 
 static mut K: Option<Kernel> = None;
+
+/// The system log's ring (AD25, I113): the process records `log_read` copies. Apart from `K`,
+/// since the first supervisor starts before `K` is set.
+static mut SYSLOG: syslog::Log = syslog::Log::new();
+
+/// Logs `text` and keeps it in the system log as a record of process `pid`, named `name`.
+fn note(pid: u32, kind: u8, name: &[u8], text: &str) {
+    log!("{text}");
+    // SAFETY: as in `state`: one core, no interrupt handler, no reference kept.
+    unsafe {
+        (&raw mut SYSLOG)
+            .as_mut_unchecked()
+            .push(pid, kind, name, text.as_bytes())
+    };
+}
 
 /// The kernel state.
 fn state() -> &'static mut Kernel {
@@ -584,10 +599,11 @@ fn new_proc(
         }
     };
     let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
-    log!(
+    let line = format!(
         "proc {pid} start: {label}, {} frames of {bound}",
         space.frames()
     );
+    note(pid, syslog::START, name, &line);
     serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
         pid,
@@ -888,10 +904,15 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
     let Some(p) = k.procs[slot].as_deref_mut() else {
         return;
     };
-    let pid = p.pid;
+    let (pid, name) = (p.pid, p.name.clone());
     p.code = match cause {
         Cause::Exit(status) => {
-            log!("proc {pid} exit {status}");
+            note(
+                pid,
+                syslog::EXIT,
+                &name,
+                &format!("proc {pid} exit {status}"),
+            );
             status as i64
         }
         Cause::Fault {
@@ -900,11 +921,12 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
             rip,
             cr2,
         } => {
-            log!("proc {pid} fault {vector} err {err:#x} rip {rip:#x} cr2 {cr2:#x}");
+            let line = format!("proc {pid} fault {vector} err {err:#x} rip {rip:#x} cr2 {cr2:#x}");
+            note(pid, syslog::FAULT, &name, &line);
             FAULT_BASE - vector as i64
         }
         Cause::Cancel => {
-            log!("proc {pid} cancelled");
+            note(pid, syslog::CANCEL, &name, &format!("proc {pid} cancelled"));
             CANCELLED
         }
     };
@@ -1006,6 +1028,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         SYSTEM_TOTALS => system_totals(a[0], a[1]),
         PROCESS_END => process_end(a[0]),
         PROCESS_GRANT => process_grant(a[0], a[1]),
+        LOG_READ => log_read(a[0], a[1], a[2]),
+        APP_SOURCE => workspace::app_source(a[0], a[1], a[2], a[3]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => {
@@ -1386,7 +1410,7 @@ fn diagnose(ptr: u64, len: u64) -> Result<i64, i64> {
     }
     p.diags += 1;
     let msg = d.message(p.pid);
-    log!("{msg}");
+    note(p.pid, syslog::DIAG, &p.name, &msg);
     serial::event("diagnostic", &[d.level, "app.source", &msg]);
     Ok(0)
 }
@@ -1687,6 +1711,25 @@ fn process_list(buf: u64, cap: u64) -> Result<i64, i64> {
     writable(k, buf, out.len() as u64)?;
     copy_out(buf, &out)?;
     Ok(((out.len() - procs::HEAD) / procs::RECORD) as i64)
+}
+
+/// `log_read(buf, cap, from)` (AD25, call 48): the header and, from sequence `from` on, the
+/// records of `klib::syslog` the caller sees, as many as `cap` bytes hold; a confined process
+/// sees only its own (I113). Returns the records written; `E_LIMIT` below the header.
+fn log_read(buf: u64, cap: u64, from: u64) -> Result<i64, i64> {
+    let k = state();
+    let (me, confined) = (cur(k).pid, cur(k).confine.is_some());
+    // SAFETY: as in `note`.
+    let out = unsafe {
+        (&raw const SYSLOG)
+            .as_ref_unchecked()
+            .read(me, confined, from, cap)?
+    };
+    writable(k, buf, out.len() as u64)?;
+    copy_out(buf, &out)?;
+    Ok(i64::from(u32::from_le_bytes([
+        out[4], out[5], out[6], out[7],
+    ])))
 }
 
 /// `system_totals(out, cap)` (GUI26, call 45): `klib::procs::Totals` to `out`; `E_LIMIT` when

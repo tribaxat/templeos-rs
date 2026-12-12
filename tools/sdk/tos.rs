@@ -436,6 +436,20 @@ pub fn process_grant(h: u64, right: u64) -> i64 {
     sc(47, h, right, 0, 0)
 }
 
+/// The system log (AD25, #445); `klib/src/syslog.rs`, included by `#[path]`, reads its
+/// records. `log_read` (48) writes the header and the records from sequence `from` on that
+/// `buf` holds, and returns how many; a confined process sees only its own.
+pub fn log_read(buf: &mut [u8], from: u64) -> i64 {
+    sc(48, buf.as_mut_ptr() as u64, buf.len() as u64, from, 0)
+}
+
+/// `app_source` (49): the installed application's source record, `source 1`, `project <name>`
+/// and `image project|boot <index>`, into `buf`; its length. `E_RIGHTS` when confined,
+/// `E_NOENT` without a record.
+pub fn app_source(name: &[u8], buf: &mut [u8]) -> i64 {
+    sc(49, name.as_ptr() as u64, name.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64)
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;

@@ -13,10 +13,12 @@ PINS=$REPO/target/sdk/pins.txt
 LIB=lib/rustlib/x86_64-unknown-none/lib
 test -f "$WORK/rust/.probe-patched" || { echo "run setup.sh and build.sh first" >&2; exit 1; }
 rm -rf "$OUT"
-mkdir -p "$OUT/sysroot/$LIB" "$OUT/licenses/rust" "$OUT/licenses/wild"
+mkdir -p "$OUT/sysroot/$LIB" "$OUT/licenses/rust" "$OUT/licenses/wild" "$OUT/doc"
 cp "$WORK/rust/build/wasm32-wasip1/stage2/bin/rustc.wasm" "$OUT/rustc.wasm"
 cp "$WORK/wild/target-min/wasm32-wasip1/release/wild.wasm" "$OUT/wild.wasm"
 cp "$REPO/tools/sdk/tos.rs" "$OUT/tos.rs"
+# The agent's context pack (AD25, #445): the SDK reference, the system calls, an example.
+cp "$REPO/tools/sdk/doc/SDK.TXT" "$REPO/tools/sdk/doc/Calls.TXT" "$REPO/tools/sdk/doc/Hello.rs" "$OUT/doc/"
 # The .rmeta files stay: these .rlib files hold only a metadata stub. Each name loses its
 # "-<hash>" part, which rustc does not need: libcompiler_builtins-<hash>.rlib is 42 bytes,
 # above RedSea's 37.

@@ -8,14 +8,15 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 
 | Path | Bytes | What |
 |---|---|---|
-| `rustc.wasm` | 147,100,296 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
+| `rustc.wasm` | 147,095,863 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 21,449 | `tools/sdk/tos.rs`, the application SDK |
+| `tos.rs` | 23,580 | `tools/sdk/tos.rs`, the application SDK |
+| `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 9,602 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
-| `Manifest.TXT` | 5,951 | Every other file's SHA-256 and size, and the pins |
+| `Manifest.TXT` | 6,341 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,341,180 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-11 with the soft-float patch has SHA-256 `61f645ad4fdba1b2950d1f3a1d9de2dfb3809c47f5f368b37bee31ef8a0c038a`.
+The image is 244,318,208 bytes (233 MiB): 242,358,034 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-12 with the soft-float patch and AD25's context pack has SHA-256 `c23f73878cdd6e9e3213c7d804b6c880f68d1030a4593b0973b2ff17d41fff75`.
 
 ### What drives the size
 
@@ -76,13 +77,13 @@ Step T9 (issue #326, AD17 #62) shows that the guest's build is the pinned SDK's 
 2. **Host.** It extracts every file of the SDK image, checked against `tools/sdk/Manifest.TXT`, precompiles both modules with Wasmtime 50.0.2 in the WSL distribution of T1, and runs them with the arguments the guest passes, read from the `RUSTC` and `WILD` constants of `tools/fixtures/ad17/sup.rs` and `tools/apps/build.rs`, so the two cannot drift apart. Each module gets the guest's `argv[0]` (`rustc`, `wild`), and the host builds in one tree preopened as `/` with the sources and the SDK at the guest's paths (`/src/tools/apps/files.rs`, `/src/tools/sdk/sysroot`, `/app/main.rs`, `/sdk/sysroot`).
 3. **Comparison.** Each pair is compared byte for byte. A differing range is printed with the ELF section that holds it and fails the test unless the script's `EXPLAINED` table gives the reason it cannot change code.
 
-Result on 2026-12-11, with the SDK image of `tools/sdk/Manifest.TXT` (SHA-256 `61f645ad4fdba1b2950d1f3a1d9de2dfb3809c47f5f368b37bee31ef8a0c038a`, staged with this checkout's `tos.rs` and the soft-float patch), the guest under WHPX: every pair is identical, and `EXPLAINED` is empty.
+Result on 2026-12-12, with the SDK image of `tools/sdk/Manifest.TXT` (SHA-256 `c23f73878cdd6e9e3213c7d804b6c880f68d1030a4593b0973b2ff17d41fff75`, staged with this checkout's `tos.rs` and the soft-float patch), the guest under WHPX: every pair is identical, and `EXPLAINED` is empty.
 
 | Sample | Guest build | Bytes | SHA-256 of both images |
 |---|---|---|---|
-| `hello.rs` | runtime, 1 crate | 46,472 | `f9ebd6f18ce34dd67db2d9170de9f361bb72821ac0be79e9e0e9a98d5ec08dde` |
-| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `1708499d266c6786050f2c0a27718d614d8d81b1c9f409d71d4fad22ffdd1c73` |
-| `app/main.rs` | `build Fixed 1` | 46,080 | `f52eb4e2ef4cc944f4175f875fe3a6dd32093177d11de9653ca2880b7dd7e279` |
+| `hello.rs` | runtime, 1 crate | 46,472 | `1d4201905ef1bb4ddc5f23af5c899e41a8d31dfc6b865f5f53e528d19c5e5401` |
+| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `6fbccf2643b0d1ef710a6ca99c355239dbcb5d19377cc5f8573dd27574be1199` |
+| `app/main.rs` | `build Fixed 1` | 46,080 | `9087187907a1e5ebfe9d5cb8ce6c2151aeacf98cf1a2390f7086327aab7aca06` |
 
 Two host runs gave the same three digests. What could have differed, and why it does not:
 

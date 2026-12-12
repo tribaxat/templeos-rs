@@ -180,6 +180,11 @@ py -I tools/scripts/test_ad15_ui.py --bridge [model name, default claude-opus-5-
 # 3 to 5. Keeps target/ad15ui/ladder-<n>.log and the panel's screen dumps panel-ladder-<n>*.ppm. Each run spends
 # the user's subscription; run it by hand only.
 py -I tools/scripts/test_ad15_ui.py --bridge [model name] --step <n>
+# AD25 (#445): an installed application faults, and the agent, with a scripted model, finds the fault in the
+# system log, its source project, repairs, builds in the guest, reinstalls and tests it; at scale 1 and 2, WHPX.
+# Needs the SDK image with the context pack (target/sdk/sdk.img by default, docs/AD17-SDK.md); about 10 minutes.
+# Logs and the panel's screen dumps in target/ad25repair/.
+py -I tools/scripts/test_ad25_repair.py [sdk image]
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
