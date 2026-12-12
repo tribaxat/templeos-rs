@@ -8,6 +8,7 @@
 //! in logical pixels; the screen shows each one as `scale` by `scale` pixels
 //! (`display::ui_scale`). The kernel owns the devices, the handles, the processes and the
 //! installed applications; a window here is a slot index and an owner id.
+use crate::date::Calendar;
 use crate::display::{self, Area, Surface};
 use crate::hc::SCF_SHIFT;
 use crate::kbd::scan_code2char;
@@ -199,6 +200,7 @@ const TASK_X: i64 = 76;
 const TASK_W: i64 = 104;
 const TASK_MIN: i64 = 80; // 76 pixels and the four-pixel gap
 const AGENT_W: i64 = 64;
+const CLOCK_W: i64 = 160;
 
 /// The panel reserves its last task position for More only when a task would be lost.
 struct Tasks {
@@ -247,8 +249,9 @@ pub const AGENT_TEXT: [&[u8]; 3] = [
 /// The shell element with the keyboard focus, which then no window has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
-    /// An element of the panel: 0 the launcher's button, then the task buttons, then the agent's.
+    /// Apps, tasks, the clock when available, then Agent.
     Panel(usize),
+    Calendar,
     More,
     Launcher,
     Agent,
@@ -709,6 +712,7 @@ pub struct Desk {
     more: List,
     launches: VecDeque<Vec<u8>>,
     notice: Vec<u8>,
+    clock: Option<Calendar>,
     /// The faces and shapes the frames and the shell are drawn with.
     look: Look,
     /// The window and button last drawn under the pointer (`hot`).
@@ -759,6 +763,7 @@ impl Desk {
             more: List::new(launcher_list(0), Vec::new()),
             launches: VecDeque::new(),
             notice: Vec::new(),
+            clock: None,
             look: Look::default(),
             drawn_hot: None,
             now: 0,
@@ -909,11 +914,26 @@ impl Desk {
     }
 
     /// Allow up to 36 cells and the gap before Agent. Leave at least one position for More.
+    /// Redraw only on a minute change. The first valid sample reserves a button.
+    pub fn set_clock(&mut self, date: Calendar) {
+        if self.clock == Some(date) {
+            return;
+        }
+        if self.clock.replace(date).is_none() {
+            self.reconcile_panel();
+        }
+        self.damage_shell();
+    }
+
+    fn clock_room(&self) -> i64 {
+        if self.clock.is_some() { CLOCK_W } else { 0 }
+    }
+
     fn notice_room(&self) -> i64 {
         if self.notice.is_empty() {
             return 0;
         }
-        let room = self.w - AGENT_W - 4 - TASK_X - TASK_MIN;
+        let room = self.w - self.clock_room() - AGENT_W - 4 - TASK_X - TASK_MIN;
         (8 + self.notice.len().min(36) as i64 * look::CELL).min(room.max(0))
     }
 
@@ -943,7 +963,10 @@ impl Desk {
     }
 
     fn layout(&self) -> Tasks {
-        Tasks::fit(self.w - self.notice_room(), self.mru().count())
+        Tasks::fit(
+            self.w - self.clock_room() - self.notice_room(),
+            self.mru().count(),
+        )
     }
 
     fn refresh_more(&mut self) {
@@ -960,6 +983,10 @@ impl Desk {
         }
     }
 
+    fn agent_index(&self) -> usize {
+        self.layout().buttons + 1 + usize::from(self.clock.is_some())
+    }
+
     /// The panel's element in the panel's own coordinates.
     fn element(&self, i: usize) -> Rect {
         let Tasks { buttons, step, .. } = self.layout();
@@ -967,6 +994,8 @@ impl Desk {
             Rect::new(4, 4, TASK_X - 12, PANEL - 8)
         } else if i <= buttons {
             Rect::new(TASK_X + (i as i64 - 1) * step, 4, step - 4, PANEL - 8)
+        } else if i < self.agent_index() {
+            Rect::new(self.w - 4 - AGENT_W - CLOCK_W, 4, CLOCK_W - 4, PANEL - 8)
         } else {
             Rect::new(self.w - 4 - AGENT_W, 4, AGENT_W, PANEL - 8)
         }
@@ -988,13 +1017,14 @@ impl Desk {
         match self.chrome? {
             Chrome::More => {
                 let h = HEADER + self.more.r.parts().3;
-                let x = self.w - AGENT_W - 8 - LAUNCHER_W - self.notice_room();
+                let x = self.w - self.clock_room() - AGENT_W - 8 - LAUNCHER_W - self.notice_room();
                 Some((x.max(0), bottom - h, LAUNCHER_W, h))
             }
             Chrome::Launcher => {
                 let h = launcher_h(self.apps.len());
                 Some((4, bottom - h, LAUNCHER_W, h))
             }
+            Chrome::Calendar => Some((self.w - 244, bottom - 196, 240, 196)),
             Chrome::Agent => {
                 let (w, h) = AGENT_BOX;
                 Some((self.w - w - 4, bottom - h, w, h))
@@ -1051,6 +1081,8 @@ impl Desk {
             self.set_focus(Some(self.tasks()[i - 1].0));
         } else if i <= layout.buttons {
             self.set_chrome(Some(Chrome::More));
+        } else if i < self.agent_index() {
+            self.set_chrome(Some(Chrome::Calendar));
         } else if let Some(p) = self.apps.iter().position(|a| a == AGENT_PANEL) {
             self.launch(p);
         } else {
@@ -1075,7 +1107,7 @@ impl Desk {
         let esc = code == 0x1B;
         match c {
             Chrome::Panel(i) => {
-                let n = self.layout().buttons + 2;
+                let n = self.agent_index() + 1;
                 let back = code == K_LEFT || (code == u32::from(b'\t') && mods & SHIFT != 0);
                 if esc {
                     self.set_chrome(None);
@@ -1101,8 +1133,10 @@ impl Desk {
                 self.damage_shell();
             }
             // The placeholder takes no input: its one button closes it.
-            Chrome::Agent | Chrome::Keys if esc || ui::activates(code) => self.set_chrome(None),
-            Chrome::Agent | Chrome::Keys => {}
+            Chrome::Agent | Chrome::Keys | Chrome::Calendar if esc || ui::activates(code) => {
+                self.set_chrome(None)
+            }
+            Chrome::Agent | Chrome::Keys | Chrome::Calendar => {}
         }
     }
 
@@ -1141,14 +1175,15 @@ impl Desk {
         let layout = self.layout();
         let n = layout.buttons;
         let ly = py - (self.h - PANEL);
-        if let Some(i) = (0..n + 2).find(|&i| self.element(i).contains(px, ly)) {
+        if let Some(i) = (0..=self.agent_index()).find(|&i| self.element(i).contains(px, ly)) {
             if (1..=layout.visible).contains(&i) {
                 self.task_press(self.tasks()[i - 1].0, pressed);
                 return true;
             }
             let toggle = (i == 0 && was == Some(Chrome::Launcher))
                 || (i == n && was == Some(Chrome::More))
-                || (i == n + 1 && was == Some(Chrome::Agent));
+                || (i == n + 1 && was == Some(Chrome::Calendar))
+                || (i == self.agent_index() && was == Some(Chrome::Agent));
             if !toggle && pressed == 1 {
                 self.activate(i);
             }
@@ -1203,9 +1238,27 @@ impl Desk {
             if n > layout.visible {
                 ui::button(c, self.element(n), b"More", at == Some(n), true);
             }
-            ui::button(c, self.element(n + 1), b"Agent", at == Some(n + 1), true);
+            if let Some(d) = self.clock {
+                let label = alloc::format!(
+                    "{:02}:{:02}  {}-{:02}-{:02}",
+                    d.hour,
+                    d.minute,
+                    d.year,
+                    d.month,
+                    d.day
+                );
+                ui::button(
+                    c,
+                    self.element(n + 1),
+                    label.as_bytes(),
+                    at == Some(n + 1) || self.chrome == Some(Chrome::Calendar),
+                    true,
+                );
+            }
+            let agent = self.agent_index();
+            ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
             // Right-aligned in whole cells, so that the label's width limit ends at `end`.
-            let end = self.w - AGENT_W - 12;
+            let end = self.w - self.clock_room() - AGENT_W - 12;
             let cells = (c.width(&self.notice) + look::CELL - 1) / look::CELL;
             let x = (end - cells * look::CELL).max(TASK_X + n as i64 * layout.step);
             let cols = ((end - x) / look::CELL).max(0) as usize;
@@ -1251,6 +1304,50 @@ impl Desk {
                 } else {
                     c.text(8, 3, b"Applications", 24, ui::DIM);
                     self.launcher.draw(c, true);
+                }
+            });
+        } else if self.chrome == Some(Chrome::Calendar)
+            && let Some(d) = self.clock
+        {
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                let months = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                let title = alloc::format!("{} {}", months[usize::from(d.month - 1)], d.year);
+                c.text(14, 8, title.as_bytes(), 24, ui::FG);
+                for (col, name) in [b"Su", b"Mo", b"Tu", b"We", b"Th", b"Fr", b"Sa"]
+                    .iter()
+                    .enumerate()
+                {
+                    c.mono(16 + col as i64 * 32, 32, *name, 2, ui::DIM);
+                }
+                for day in 1..=d.days {
+                    let cell = i64::from(d.first + day - 1);
+                    let (x, y) = (16 + cell % 7 * 32, 54 + cell / 7 * 23);
+                    let fg = if day == d.day {
+                        c.fill(Rect::new(x - 5, y - 2, 26, 20), ui::FOCUS);
+                        ui::BG
+                    } else {
+                        ui::FG
+                    };
+                    let digits = [b'0' + day / 10, b'0' + day % 10];
+                    if day < 10 {
+                        c.mono(x + 4, y, &digits[1..], 1, fg);
+                    } else {
+                        c.mono(x, y, &digits, 2, fg);
+                    }
                 }
             });
         } else if self.chrome == Some(Chrome::Keys) {
@@ -1495,7 +1592,7 @@ impl Desk {
     /// A close or a change in notice width can shift the tasks under More.
     fn reconcile_panel(&mut self) {
         if let Some(Chrome::Panel(i)) = self.chrome {
-            self.chrome = Some(Chrome::Panel(i.min(self.layout().buttons + 1)));
+            self.chrome = Some(Chrome::Panel(i.min(self.agent_index())));
         } else if self.chrome == Some(Chrome::More) {
             // Never dispatch a click to a different window after the list shifts.
             self.set_chrome(None);
@@ -3172,6 +3269,25 @@ mod tests {
         events(&mut d, a);
         events(&mut d, b);
         (d, a, b)
+    }
+
+    #[test]
+    fn panel_clock() {
+        let (mut d, _, b) = shell_desk();
+        let leap = Calendar::local(1_709_164_800, 0).unwrap();
+        d.set_clock(leap);
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_LEFT, 0);
+        d.key(K_LEFT, 0);
+        d.key(u32::from(b' '), 0);
+        assert_eq!(d.chrome(), Some(Chrome::Calendar));
+        d.damage = None;
+        d.set_clock(leap);
+        assert!(d.damage.is_none());
+        d.set_clock(Calendar::local(1_709_251_200, 0).unwrap());
+        assert!(d.damage.is_some());
+        d.key(0x1b, 0);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
     }
 
     #[test]
