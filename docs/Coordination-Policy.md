@@ -55,7 +55,15 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
 20. **Eve preview (user decision 2026-12-12, D29).** Reconcile the ledger under the dispatch lock with [section 6](RustPort-Plan.md#6-phases) and the [preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). Verify the merged AD17, AD18, AD19 and AD25 evidence before advancing from phase 12. Carry #65 and #543 into 13A with their existing owners and review history. D26 sets execution order. Keep AD21 and AD32 waiting for hardware authorization. Record 13A, 13B and 13C separately and leave full phase 13 open until AD21 passes.
 
-    Prioritize X3, then #543 and #65 qualification. Use available slots for reliability (#214, #521 and #233 when they affect validation), the D27 terminal sequence and the independent image #490. Respect items 9, 10 and 16 and the existing resource caps. Distinguish technical prerequisites, execution order, shared files and external approvals in dispatch decisions. Follow-ups stay separate from acceptance unless they prevent its demonstration.
+    **Temporary parallel allocation (user decision 2026-12-12).** Until all three checkpoints pass, treat all three as milestone work for item 10, even when the ledger names just one. Target two of the six implementers per checkpoint. This replaces single-checkpoint priority during the preview. Keep one ledger milestone and record each checkpoint's owners, blockers and merged evidence separately.
+
+    - **13A (2)** Finish integration and release qualification in D26 order, including X3, #543 and #65. Count reliability fixes here only when they block acceptance.
+    - **13B (2)** Complete the live environment, installer and installed boot choices (AD27 to AD31).
+    - **13C (2)** Prioritize nested directories, the file manager, settings and diagnostic applications. Respect D27 terminal order and prerequisites.
+
+    Under the dispatch lock, count existing owners first, including parked and waiting owners (item 16). Fill below-target checkpoints with ready independent issues first. When a checkpoint is blocked, finished or has too little ready work, lend its free slots to the other unfinished checkpoints in roadmap order. Record the reason and what will unblock it. Restore the split at the next vacancy as work becomes ready. Never interrupt an owner, duplicate an issue or split a task to fill a slot. Keep resource, dependency, review and gate rules in force. Use item 10 for unrelated work only after exhausting ready preview work.
+
+    In the same tick that merged evidence satisfies all three checkpoints and the combined demonstration, retire this allocation and restore normal scheduling under items 10 and 12. Advance to the next actionable milestone automatically. Leave pending approvals explicit and hardware work separate. Preview acceptance does not close AD21 or full phase 13.
 
 ## Creating the backlog comes first
 
