@@ -346,8 +346,8 @@ fn check_cpu() {
 /// The images to start: in a development build (`dev-guest-events`) with `/Modern/Run.TXT`,
 /// its images, one per line, a path and then its arguments separated by spaces; the first is
 /// the supervisor, which must pass the loader's check here. The others are checked when
-/// spawned, so a malformed one costs only its spawn (S11). Otherwise the one image `SESSION`,
-/// the fixed session supervisor the kernel restarts when it ends (GUI24, I106); the bool says
+/// spawned, so a malformed one costs only its spawn (S11). Otherwise use the selected
+/// session supervisor the kernel restarts when it ends (GUI24, I106); the bool says
 /// which.
 fn images(supervisor: &str) -> (Vec<Img>, bool) {
     let list = if cfg!(dev_guest_events) {

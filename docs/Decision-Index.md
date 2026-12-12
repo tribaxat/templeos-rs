@@ -39,5 +39,5 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Agent desktop panel and install confirmation (AD15) | I87 | `docs/AD15-Agent.md` |
 | Codex and Claude subscription bridges (AD14) | I82, I82a | `docs/AD14-Bridge.md` |
 | Recoverable system updates: selector, slots, boot-state record (AD19) | D20, D21, I85 | `docs/AD19-Update.md` |
-| Live boot, install source and installed profile choices (AD28, AD31) | D16, D28, I123 | `docs/AD19-Update.md`, `docs/P7-Install.md` |
+| Live boot, install source and installed profile choices (AD28, AD29, AD31) | D16, D28, I123 | `docs/AD19-Update.md`, `docs/P7-Install.md`, `docs/Distribution.md` |
 | The suite: BattleLines skipped, `ATARep`, typing after `<CTRL-ALT-T>` | I53, I42, I47 | section 10 |

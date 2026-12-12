@@ -13,6 +13,7 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 - [x] AD27 (#490) builds [one raw GPT image](Commands.md#nvme-and-install) that boots alone in QEMU and installs onto a blank QEMU NVMe disk.
 - [x] AD28 (#492) adds the [live menu](Commands.md#nvme-and-install). Adam and Eve run with NVMe detached. Confirming Install enables the blank-disk installer in Adam.
 - [x] AD31 (#495) adds [one-boot choices](AD19-Update.md#the-selector) for Adam (`c`) and Eve (`e`) on the installed disk. Both preserve the saved default and any pending trial.
+- [x] AD29 (#493) gives Try Eve a temporary RedSea drive C and the [desktop applications](Distribution.md#image-contents). The launcher, file round trip and clean reboot run from the release image alone.
 
 - [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort. Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
 

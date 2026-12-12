@@ -174,6 +174,26 @@ def install_medium(medium, ram, disk, base='-accel whpx'):
     require('boot profile: compatibility' in log and 'install: done' in log and 'installed=1' in log, log[-2000:])
 
 
+def try_eve(boot):
+    """One release medium, no target. Exercise both launcher entries and the file service."""
+    eve = 'e\x05proc 1: ready session\n\x01'
+    launcher = '\x02sendkey meta_l-spc\n\x01'
+    close = '\x02sendkey alt-f4\n\x01'
+    save = '\x02sendkey ctrl-s\n\x01'
+    edit = 'Edit live.txt\n\x01'
+    # The desktop package names sort bytewise, Edit then Term before the lower-case tools.
+    apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close
+            + launcher + '\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
+    log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
+    for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
+                 'shell launcher: Edit Term cat cp grep ls mkdir pwd shell',
+                 'shell launch Edit', 'shell launch Term', 'new /live.txt', 'open /live.txt line 1 col 1'):
+        require(line in log, log[-3000:])
+    require(log.count('saved /live.txt 5 bytes') == 2, log[-3000:])
+    log = boot(eve + edit)
+    require('new /live.txt' in log and 'open /live.txt' not in log, log[-3000:])
+
+
 def boots(files, tmp):
     for name, data in files.items():
         path = tmp / name
@@ -219,6 +239,7 @@ def boots(files, tmp):
     log = boot('a' + adam, 'adam')
     require('boot profile: compatibility' in log and 'hand-over: live, installer=false' in log
             and 'nvme: skipped for live session' in log, log[-2000:])
+    try_eve(boot)
     nvme = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
             'if=none,id=nv0 -device nvme,serial=ad28,drive=nv0')
     os.environ['TOS_QEMU_ARGS'] = base + nvme
@@ -238,16 +259,21 @@ def boots(files, tmp):
     # Boot the installed NVMe alone before disturbing its record for the isolation check.
     os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
     eve = '\x05proc 1: ready session\n\x01'
-    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=eve + quit_vm, ready=('select', 0))
+    installed = media.TARGET / 'installed-eve.ppm'
+    installed.unlink(missing_ok=True)
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram),
+                         keys=eve + '\x02screendump target/installed-eve.ppm\n' + quit_vm, ready=('select', 0))
     require(all(s in log for s in ("the selector's own disk has the layout", 'hand-over: slot A,',
                                    'boot profile: modern', 'nvme: 1 of 6 partitions mounted', 'proc 1: ready session'))
-            and 'hand-over: live' not in log and 'panic' not in log, log[-2000:])
+            and 'modern: session supervisor /Modern/Session.ELF' in log and installed.is_file()
+            and 'hand-over: live' not in log and 'live RAM drive' not in log and 'panic' not in log, log[-2000:])
     os.environ['TOS_QEMU_ARGS'] = base + nvme
     # An installed selector would repair this missing record. A live boot must ignore it.
     check.write_record(disk, 0, ['zero'])
-    log = boot('e' + eve, 'eve')
+    log = boot('e' + eve + 'Edit live.txt\n\x01hello\x02sendkey ctrl-s\n\x01', 'eve')
     require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
-            and 'nvme: skipped for live session' in log, log[-2000:])
+            and 'modern: live RAM drive C' in log and 'saved /live.txt 5 bytes' in log
+            and 'nvme: 1 of 6 partitions mounted' not in log, log[-2000:])
 
     # mkrelease strips KERNEL_AHCI. Exercise an explicitly enabled kernel on separate media.
     sata = tmp / 'sata.img'

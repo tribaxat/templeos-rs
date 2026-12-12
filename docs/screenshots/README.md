@@ -111,6 +111,7 @@ For older images without a matching source, “commit” marks the first commit 
 | 2026-12-12 15:08:57 | [2026-12-12-150857-x4-ad15ui-confirm.png](2026-12-12-150857-x4-ad15ui-confirm.png) | bf05bdc6e0fd | `target/ad15ui/confirm.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:08:51 | [2026-12-12-150851-x4-ad15ui-panel-cancelled.png](2026-12-12-150851-x4-ad15ui-panel-cancelled.png) | ba7b93ddcdde | `target/ad15ui/panel-cancelled.ppm` | #543 ad15ui session and regression checks |
 | 2026-12-12 15:08:44 | [2026-12-12-150844-x4-ad15ui-panel-build-running.png](2026-12-12-150844-x4-ad15ui-panel-build-running.png) | f8974616638f | `target/ad15ui/panel-build-running.ppm` | #543 ad15ui session and regression checks |
+| 2026-12-12 15:03:20 | [2026-12-12-150320-ad29-probe.png](2026-12-12-150320-ad29-probe.png) | af1642ed6c88 | `target/probe.ppm` | #493 Try Eve reopens live.txt on the RAM drive and warns that power-off loses changes |
 | 2026-12-12 14:33:43 | [2026-12-12-143343-ad28-live-eve.png](2026-12-12-143343-ad28-live-eve.png) | b9dc2f5cc3ea | `target/live-eve.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 14:31:52 | [2026-12-12-143152-ad28-live-adam-4.png](2026-12-12-143152-ad28-live-adam-4.png) | 83d505f96fea | `target/live-adam.ppm` | #492 Integrated release menu and live profiles after distribution merge |
 | 2026-12-12 14:31:34 | [2026-12-12-143134-ad28-live-menu.png](2026-12-12-143134-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |

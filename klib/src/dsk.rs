@@ -511,7 +511,7 @@ pub unsafe fn blk_dev_next_free_slot(
 /// The caller must stop boot on failure, before any process can see a partial mount.
 ///
 /// # Safety
-/// The module's startup context with B mounted, C unused and no hardware attached.
+/// The module's startup context with B mounted and no hardware attached.
 pub unsafe fn live_drive(cx: &Ctx) -> Result<(), Throw> {
     const BYTES: i64 = 32 << 20;
     // SAFETY: startup owns the tables and the permanent allocation. Clear it before
