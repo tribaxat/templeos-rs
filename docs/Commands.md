@@ -567,9 +567,12 @@ py -I tools/scripts/test_ad19_stage.py
 py -I tools/scripts/test_ad19_update.py
 # AD19 recovery menu (U7): test_ad19_menu.py (WHPX with -cpu host, about 5 minutes, disks under target/ad19menu/)
 # types keys after `select: any key opens the menu` with QEMU's sendkey: the menu's list, `b` boots the confirmed
-# previous slot and makes it active, `c` boots the active slot in the compatibility profile once and keeps a pending
-# trial, both slot headers zeroed give "no slot can be booted" and no boot, both record copies zeroed boot A with a
-# fresh record, and a slot B that is not an EFI image fails to load, gives back its pages and lets `a` boot. It saves the menu and the no-slot screen as menu.ppm and none.ppm there.
+# previous slot and makes it active. AD31 boots installed NVMe alone with the AD11 windows fixture (needs the
+# x86_64-unknown-none target). Press `c` for Adam or `e` for Eve once. Both leave the opposite PROFILE.TXT and
+# pending trial intact, then the next boot tries B with the saved profile.
+# Both slot headers zeroed give "no slot can be booted" and no boot, both record copies zeroed boot A with a
+# fresh record, and a slot B that is not an EFI image fails to load, gives back its pages and lets `a` boot.
+# Screens under target/ad19menu/ include menu.ppm, none.ppm and the confirmations Adam.ppm and Eve.ppm.
 py -I tools/scripts/test_ad19_menu.py
 py -I tools/scripts/update_server.py
 ```
