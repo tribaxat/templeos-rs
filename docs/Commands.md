@@ -462,6 +462,15 @@ py -I tools/scripts/test_power.py
 
 ## NVMe and install
 
+Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. Its `EFI/BOOT/BOOTX64.EFI` is the release kernel. The root `PROFILE.TXT` selects compatibility so Adam can run `NVMeInstall()`. The installer takes the selector and modern profile from `EFI/TOS/`, the fonts from `FONTS/` and the RAM disk from `TEMPLEOS.IMG` built with `mkimage.py --session`. See [the installed layout](P7-Install.md).
+
+For repeatable builds, the release script defaults `SOURCE_DATE_EPOCH` to 1767225600 (2026-01-01 UTC). RedSea tools use this variable as UTC seconds when set and retain local time otherwise. The test builds twice at the fixed epoch, checks the GPT and ESP against the source files, boots the image alone in snapshot mode and then boots it again with a disposable blank 512 MiB QEMU NVMe image. It types the install command in Adam and verifies the result with `check_install.py`. Both boots use WHPX with networking disabled.
+
+```sh
+py -I tools/scripts/mkrelease.py
+py -I tools/scripts/test_release.py [--host]  # --host skips both boots
+```
+
 ```sh
 # NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
 # admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
