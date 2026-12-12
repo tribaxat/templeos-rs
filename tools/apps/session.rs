@@ -9,9 +9,9 @@
 #![no_main]
 extern crate alloc;
 
+mod session_requests;
 #[path = "../sdk/tos.rs"]
 mod tos;
-mod session_requests;
 use alloc::format;
 use session_requests::{Action, Binding};
 use tos::*;
@@ -91,9 +91,13 @@ fn source(app: &[u8]) -> Option<(alloc::vec::Vec<u8>, u64)> {
     let mut buf = [0; 256];
     let n = usize::try_from(app_source(app, &mut buf)).ok()?;
     let mut lines = buf[..n].split(|&c| c == b'\n');
-    if lines.next()? != b"source 1" { return None; }
+    if lines.next()? != b"source 1" {
+        return None;
+    }
     let project = lines.next()?.strip_prefix(b"project ")?;
-    if !session_requests::name(project) { return None; }
+    if !session_requests::name(project) {
+        return None;
+    }
     let rev = lines.find_map(|l| l.strip_prefix(b"revision "))?;
     let rev = core::str::from_utf8(rev).ok()?.parse::<u32>().ok()?;
     (rev > 0).then(|| (project.to_vec(), u64::from(rev)))
@@ -105,13 +109,20 @@ fn desktop(op: &[u8], app: &[u8]) -> alloc::string::String {
         let path = [app, b".XFILE"].concat();
         let r = sc(52, a, n, path.as_ptr() as u64, path.len() as u64);
         return if r > 0 {
-            format!("exported {} ({r} bytes)", core::str::from_utf8(&path).unwrap_or("?"))
-        } else { format!("export failed ({r}); check app and free space") };
+            format!(
+                "exported {} ({r} bytes)",
+                core::str::from_utf8(&path).unwrap_or("?")
+            )
+        } else {
+            format!("export failed ({r}); check app and free space")
+        };
     }
     let mut version = alloc::string::String::new();
     if op == b"previous" {
         let v = sc(51, a, n, 0, 0);
-        if v < 0 { return format!("previous failed ({v}); check for an older version"); }
+        if v < 0 {
+            return format!("previous failed ({v}); check for an older version");
+        }
         version = format!("version {v} active; ");
     }
     let Some((project, rev)) = source(app) else {
@@ -121,18 +132,29 @@ fn desktop(op: &[u8], app: &[u8]) -> alloc::string::String {
     if r < 0 {
         format!("{version}source restore failed ({r}); retry restore APP")
     } else {
-        format!("{version}restored {} revision {rev}", core::str::from_utf8(&project).unwrap_or("?"))
+        format!(
+            "{version}restored {} revision {rev}",
+            core::str::from_utf8(&project).unwrap_or("?")
+        )
     }
 }
 
 struct Panel {
     h: [u64; 4],
     binding: Binding,
+    build: Option<alloc::vec::Vec<u8>>,
+}
+
+fn build_record(p: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    read_file(&[p, b"/Build.REC"].concat(), 8192).ok()
 }
 
 impl Panel {
     fn open() -> Result<Self, (&'static [u8], i64)> {
-        for (index, app) in [b"Agent".as_slice(), b"AgentPanel", b"wasi", b"build"].into_iter().enumerate() {
+        for (index, app) in [b"Agent".as_slice(), b"AgentPanel", b"wasi", b"build"]
+            .into_iter()
+            .enumerate()
+        {
             match app_install(app, index as u64 + 1) {
                 0 | E_EXIST => (),
                 e => return Err((app, e)),
@@ -141,21 +163,33 @@ impl Panel {
         let mut h = [0; 4];
         // A user-installed app with the same name never gets this channel.
         let r = spawn(2, 0, &mut h);
-        if r < 0 { return Err((b"AgentPanel", r)); }
+        if r < 0 {
+            return Err((b"AgentPanel", r));
+        }
         debug(b"sup started AgentPanel");
-        Ok(Self { h, binding: Binding::default() })
+        Ok(Self {
+            h,
+            binding: Binding::default(),
+            build: None,
+        })
     }
 
     fn pump(&mut self) -> bool {
         let [proc, to, from, _] = self.h;
         let mut buf = [0; CHUNK];
         for _ in 0..16 {
-            if wait_poll(&[from]) != 0 { return true; }
+            if wait_poll(&[from]) != 0 {
+                return true;
+            }
             let n = recv(from, &mut buf);
             if n < 0 {
-                if wait_poll(&[proc]) != 0 { return true; }
+                if wait_poll(&[proc]) != 0 {
+                    return true;
+                }
                 let code = wait(proc);
-                for h in &self.h[..3] { close(*h); }
+                for h in &self.h[..3] {
+                    close(*h);
+                }
                 debug(format!("sup AgentPanel exit {code}").as_bytes());
                 return false;
             }
@@ -164,12 +198,31 @@ impl Panel {
                 debug(data);
                 continue;
             }
-            if wait_poll(&[proc]) == 0 { continue; }
+            if wait_poll(&[proc]) == 0 {
+                continue;
+            }
+            let armed = self.build.take();
             let reply = match self.binding.request(data) {
                 Action::None => continue,
-                Action::Reject => { debug(b"sup rejected panel request"); continue; }
+                Action::Arm(p) => {
+                    // The disconnect test cuts the channel with a question outstanding.
+                    if cfg!(session_disconnect) {
+                        exit(4);
+                    }
+                    self.build = build_record(p);
+                    continue;
+                }
+                Action::Reject => {
+                    debug(b"sup rejected panel request");
+                    continue;
+                }
                 Action::Install(p) => {
-                    let r = app_install(p, 0);
+                    // The kernel also validates the record against the current files.
+                    let r = if armed.is_some() && armed == build_record(p) {
+                        app_install(p, 0)
+                    } else {
+                        E_INVAL
+                    };
                     debug(format!("sup install {r}").as_bytes());
                     format!("install {r}\n")
                 }
@@ -219,7 +272,11 @@ fn main() -> u32 {
             panel = None;
             debug(b"counts idle");
         }
-        let n = if panel.is_some() { shell_poll(&mut name) } else { shell_take(&mut name) };
+        let n = if panel.is_some() {
+            shell_poll(&mut name)
+        } else {
+            shell_take(&mut name)
+        };
         if n <= 0 {
             yield_now();
             continue;

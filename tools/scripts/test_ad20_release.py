@@ -68,7 +68,7 @@ def prepare(srv):
     ad.ad19.copy(ROOT / DISK, OUT / 'fresh.img')
 
 
-def boot(stage, keys, timeout=450):
+def boot(stage, keys, timeout=450, image=None):
     os.environ.update(NET)
     os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK)
     before = ad.smoke_runs()
@@ -83,17 +83,41 @@ def boot(stage, keys, timeout=450):
     with open(DISK, 'rb') as disk:
         slot, reason = ad.ci.verify_slot(disk, ad.ci.SLOT_A if keys else ad.ci.SLOT_B)
     if (not slot or slot['kernel_sha'] != ad.sha(OUT / 'K.efi')
-            or slot['image_sha'] != ad.sha(OUT / ('Slot.IMG' if keys else 'Bad.IMG'))):
+            or slot['image_sha'] != ad.sha(image or OUT / ('Slot.IMG' if keys else 'Bad.IMG'))):
         raise SystemExit(f'unexpected slot contents: {reason}')
     if (manifest['build']['profile'] != 'release' or 'selector' not in manifest
+            or any(manifest['build']['env'][k] != v for k, v in NET.items())
             or result['timed_out'] or result['serial_sha256'] != hashlib.sha256(log.encode('latin-1')).hexdigest()
             or manifest['build']['env']['KERNEL_NET_CASE'] or ad.model_server.KEY in log or '@TOS-EVENT' in log):
         raise SystemExit('invalid release evidence')
+    if not keys and (result['qemu_exit'] != 1 or not log.rstrip().endswith('halted')):
+        raise SystemExit('missing candidate halt')
     if keys and (not result['keys_typed'] or result['qemu_exit'] != 0 or 'proc 1: ready session' not in log):
         raise SystemExit('desktop input failed')
     with (OUT / 'evidence.txt').open('a', newline='\n') as f:
         print(stage, run.name, result['serial_sha256'], file=f)
     return log
+
+
+def restart():
+    # A separate disposable boot. Cut the real session during an install question.
+    ad.ad19.copy(OUT / 'fresh.img', ROOT / DISK)
+    tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
+    with tempfile.TemporaryDirectory() as tmp:
+        over = ad.mkimage.session_overlay(tmp, ['session_disconnect'], test_root=True)
+        image = ad.mkimage.build_image([tree, str(ROOT / 'patches'), over])
+    path = OUT / 'Disconnect.IMG'
+    path.write_bytes(image)
+    (OUT / 'Disconnect.MAN').write_bytes(ad.ci.manifest((OUT / 'K.efi').read_bytes(), image))
+    ad.ad19.write_slot('a', ad.path('K.efi'), str(path), ad.path('Disconnect.MAN'), ad.path('Inst.SIG'))
+    keys = (new('Restart') + REFUSE + '\n' + '\x05proc 4: ready session\n\x01'
+            + panel.replace('proc 1:', 'proc 4:') + close.replace('proc 1:', 'proc 4:') + quit_vm)
+    log = boot('restart', keys, image=path)
+    if ('sup install ' in log or 'modern: session supervisor restarted as proc 4' not in log
+            or 'proc 3 cancelled' not in log or 'proc 2 exit 1' not in log
+            or 'win counts idle: windows 0 pixels 0' not in log
+            or not re.search(r'modern counts idle: .* files 0 handles 0 channels 0 queued 0', log)):
+        raise SystemExit('panel disconnect did not release the old workspace')
 
 
 def trial():
@@ -146,6 +170,9 @@ def judge(stage, log):
         bad.append(f'resource counts {counts}')
     if any(s in log for s in ('location remote', 'RBuild', 'halted', 'fault 0x', 'sup rejected')):
         bad.append('unexpected build host, halt or request')
+    for app in ('Agent', 'AgentPanel', 'wasi', 'build'):
+        if log.count(f'app install: {app} version ') != int(stage == 'refusal'):
+            bad.append(f'unexpected provisioning count for {app}')
     if stage == 'refusal' and 'sup install ' in log:
         bad.append('unexpected install')
     if stage == 'fault':
@@ -160,12 +187,15 @@ def judge(stage, log):
 
 def main():
     os.chdir(ROOT)
+    if not Path(SDK).is_file():
+        raise SystemExit('missing target/sdk/sdk.img (docs/AD17-SDK.md)')
     OUT.mkdir(parents=True, exist_ok=True)
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = DISK
     ad.DRIVE = ad.DRIVE.replace('target/ad20/', 'target/ad20release/')
     ad.ad15.DRIVE = ad.ad15.DRIVE.replace('target/ad20/', 'target/ad20release/')
-    for k in (*NET, 'KERNEL_NET_CASE', 'KERNEL_UPDATE_FAULT'):
+    for k in (*NET, 'KERNEL_NET_CASE', 'KERNEL_UPDATE_FAULT', 'KERNEL_NVME_FAULT',
+              'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB', 'KERNEL_AD5', 'KERNEL_AHCI'):
         os.environ.pop(k, None)
     resume = sys.argv[1] if len(sys.argv) > 1 else None
     srv = ad.model_server.Server(script=script, agent_port=int((OUT / 'port.txt').read_text()) if resume else 0)
@@ -176,6 +206,7 @@ def main():
             for path in (ROOT / SDK, OUT / 'K.efi', OUT / 'Slot.IMG'):
                 print(path.name, ad.sha(path), file=f)
     stages = {
+        'restart': None,
         'refusal': new('Check') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
                    + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
@@ -197,6 +228,9 @@ def main():
         if resume == stage:
             resume = None
         if not resume:
+            if stage == 'restart':
+                restart()
+                continue
             ad.ad19.copy(OUT / (previous + '.img'), ROOT / DISK)
             if keys is None:
                 trial()
@@ -208,7 +242,8 @@ def main():
                 if bad:
                     raise SystemExit(bad)
             ad.ad19.copy(ROOT / DISK, OUT / (stage + '.img'))
-        previous = stage
+        if stage != 'restart':
+            previous = stage
     if resume:
         raise SystemExit('unknown stage')
     print('test_ad20_release: ok')

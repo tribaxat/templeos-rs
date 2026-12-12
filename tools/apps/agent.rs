@@ -46,7 +46,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use model::{Credential, Message, Request, Role, anthropic, bridge};
 use tls::rustls;
 
-#[cfg(agent_test_root)]
+#[cfg(any(agent_test_root, session_test_ca))]
 const TEST_ROOT: &[u8] = include_bytes!("../../tls/tests/certs/ca.der");
 const KEY_FILE: &[u8] = b"Model.KEY";
 const CONFIG: &[u8] = b"Agent.CFG";
@@ -719,13 +719,13 @@ fn tls_config(via_bridge: bool) -> Result<Arc<rustls::ClientConfig>, String> {
         roots.add(rustls::pki_types::CertificateDer::from(ca)).map_err(|_| String::from("bridge root invalid"))?;
         return tls::config(roots, tos::clock_time).map_err(|e| format!("tls {e:?}"));
     }
-    #[cfg(agent_test_root)]
+    #[cfg(any(agent_test_root, session_test_ca))]
     let roots = {
         let mut r = rustls::RootCertStore::empty();
         r.add(rustls::pki_types::CertificateDer::from(TEST_ROOT)).map_err(|_| String::from("test root"))?;
         r
     };
-    #[cfg(not(agent_test_root))]
+    #[cfg(not(any(agent_test_root, session_test_ca)))]
     let roots = tls::mozilla_roots();
     tls::config(roots, tos::clock_time).map_err(|e| format!("tls {e:?}"))
 }
@@ -1132,8 +1132,7 @@ impl Rt {
         }
     }
 
-    /// Asks the launcher to install the project's verified build: a system operation that
-    /// only the user's side performs (AD16), answered by a line `install <status>`.
+    /// Only the panel can answer a pending install or authorize a workspace launch.
     fn permission(&mut self, op: &str, suffix: &str) -> (Status, String, Ran) {
         // An answer queued before this request answers nothing.
         self.input.pump();

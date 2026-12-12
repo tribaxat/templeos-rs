@@ -65,8 +65,8 @@ def product_apps(directory, flags, test_root):
         for crate in crates:
             search[crate] = sorted(dirs)
     for name, opt, deps, cfg in [
-        ('Agent', 'z', ['tls'], ['session_agent'] + (['agent_test_root'] if test_root else [])),
-        ('AgentPanel', '1', ['fontdue', 'tiny_skia'], ['session_panel']),
+        ('Agent', 'z', ['tls'], ['session_agent'] + (['session_test_ca'] if test_root else [])),
+        ('AgentPanel', '1', ['fontdue', 'tiny_skia'], ['session_panel'] + (['session_trace'] if test_root else [])),
         ('wasi', '3', ['wasirt'], ['tos_heap']),
         ('build', '1', [], []),
     ]:

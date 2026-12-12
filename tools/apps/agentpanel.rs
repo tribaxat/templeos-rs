@@ -67,6 +67,8 @@ fn clean(b: &[u8]) -> Vec<u8> {
 fn report(parts: &[&[u8]]) {
     let mut l = parts.concat();
     if cfg!(session_panel) {
+        // A production conversation stays in its window and workspace.
+        if !cfg!(session_trace) { return; }
         // A transcript never spills into a second message that could be read as control.
         l.truncate(256);
         stdout(&l);
@@ -158,6 +160,7 @@ fn project_ok(p: &[u8]) -> bool {
     !p.is_empty()
         && p.len() <= PROJECT_MAX
         && p[0] != b'.'
+        && !p.ends_with(b".Z")
         && p.iter().all(|&c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
 
@@ -236,7 +239,10 @@ impl App {
         if self.agent.is_none() {
             return self.start(&line);
         }
-        if line.trim_ascii().starts_with(b"install ") || (cfg!(session_panel) && line.trim_ascii().starts_with(b"launch ")) {
+        if cfg!(session_panel) && line.trim_ascii().starts_with(b"launch ") {
+            return self.note(b"Launch replies come only from the session");
+        }
+        if line.trim_ascii().starts_with(b"install ") {
             return self.note(b"refused: an install is answered only by its confirmation");
         }
         self.term.push(&[b"> ", &line[..], b"\n"].concat(), false);

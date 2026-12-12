@@ -272,6 +272,12 @@ py -I tools/scripts/test_ad18_packages.py [sdk image]
 # and --from <stage> reruns from its predecessor's disk. WHPX; needs target/sdk/sdk.img by default; about 10 minutes
 # with cached builds. Logs, screen dumps and evidence.txt (revision, image digests, run directories) in target/ad20/.
 py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offline] [sdk image]
+
+# I120 release session on a disposable installed disk. Requires target/sdk/sdk.img, WHPX and openssl.
+# Optional stage resumes from the previous disk and the saved model port in target/ad20release.
+py -I tools/scripts/test_ad20_release.py [restart|refusal|create|reboot|update|fault|offline]
+rustc --edition 2024 --test tools/apps/session_requests.rs -o target/session_requests.exe
+target/session_requests.exe
 # AD20's real-model smoke test: the stage create only, with the real model through AD14's bridge on the user's
 # subscription (claude_bridge.py init made once, claude on PATH; never an API key). Judges the outcome, not the
 # scripted steps; target/ad20/real.log and real-*.ppm. Needs target/sdk/sdk.img; about 3 minutes with cached builds.
@@ -707,7 +713,7 @@ py -I tools/scripts/gap.py [-v]
 # The RAM disk image: the original tree with overlay directories laid over it. run_kernel.py builds the cache
 # target/esp/TempleOS.IMG when it is missing and copies it into each run; TOS_IMAGE=new rebuilds it.
 # --session makes a release modern boot volume: it adds /Modern/Session.ELF, built from tools/apps/session.rs
-# with rustc (GUI24, I106), which the installer copies into the installed disk's slot with the image.
+# and Agent, AgentPanel, wasi and build using Cargo and rustc for x86_64-unknown-none (I120).
 py -I tools/scripts/mkimage.py [--free MB] [--session] <out.img> <tree> [overlay ...]
 ```
 
