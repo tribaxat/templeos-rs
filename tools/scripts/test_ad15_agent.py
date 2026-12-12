@@ -46,6 +46,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import build_server  # noqa: E402
+import claude_bridge  # noqa: E402
 import mkimage  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
@@ -321,6 +322,10 @@ FIX_RESULTS = ['success'] * 5 + ['failed'] + ['success'] * 4 + ['failed'] + ['su
 # exchange of its own. Past it every call keeps a 16 KiB output, so the record passes STATE_MAX
 # and its oldest data is dropped visibly.
 EXCHANGES_MAX, STATE_MAX = klib_const('EXCHANGES_MAX'), klib_const('STATE_MAX')
+# AD14's bridge must take the agent's largest request: every message and the whole record and
+# system prompt JSON-escaped at 6 bytes a byte, with 64 KiB for the JSON around them.
+assert claude_bridge.MESSAGES_MAX >= 2 * EXCHANGES_MAX + 1, 'claude_bridge.MESSAGES_MAX below the agent'
+assert 6 * (STATE_MAX + claude_bridge.SYSTEM_MAX) + (64 << 10) <= claude_bridge.BODY_MAX, 'claude_bridge.BODY_MAX'
 EXCH = {f'Exchanges {n}': n for n in (EXCHANGES_MAX - 1, EXCHANGES_MAX, EXCHANGES_MAX + 1)}
 for task, n in EXCH.items():
     call = f'@tool run App out {OUTPUT_MAX}\n@end' if n > EXCHANGES_MAX else '@tool list\n@end'
