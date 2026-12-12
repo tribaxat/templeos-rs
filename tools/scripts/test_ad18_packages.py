@@ -97,7 +97,7 @@ def image(sup, args):
     return path
 
 
-def boot(disk, sdk, base, args, fault=None, sup='Ad18Sup.ELF'):
+def boot(name, disk, sdk, base, args, fault=None, sup='Ad18Sup.ELF'):
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5', 'KERNEL_NET', 'KERNEL_NET_CASE'):
         os.environ.pop(k, None)
@@ -113,7 +113,6 @@ def boot(disk, sdk, base, args, fault=None, sup='Ad18Sup.ELF'):
                              ready=('modern', 1))
     finally:
         os.environ.pop('KERNEL_JOURNAL_FAULT', None)
-    name = '-'.join(args[:1] + ([fault] if fault else args[1:2]))
     with open(os.path.join(OUT, f'{name}.log'), 'w', newline='\n') as f:
         f.write(log)
     for x in log.splitlines():
@@ -184,7 +183,7 @@ def main():
     shutil.copyfile(os.path.join(ROOT, DISK), os.path.join(ROOT, BLANK))
     sizes = ' '.join(build()).split()
 
-    fails, not_run = judge(boot(DISK, sdk, base, ['first', *sizes]), FIRST, None)
+    fails, not_run = judge(boot('first', DISK, sdk, base, ['first', *sizes]), FIRST, None)
     if not_run:
         print('not run:', not_run)
         return 2
@@ -193,8 +192,9 @@ def main():
         project, app, version = app_export.export(os.path.join(ROOT, DISK), 'Tally', tar)
         members, f = check_export(tar)
         fails += f
-    for args, fault, rows, header in CUTS if not fails else []:
-        f, _ = judge(boot(DISK, sdk, base, [args[0], *sizes, *args[1:]], fault), rows, fault)
+    for i, (args, fault, rows, header) in enumerate(CUTS if not fails else []):
+        name = f'{args[0]}-{fault or i}'
+        f, _ = judge(boot(name, DISK, sdk, base, [args[0], *sizes, *args[1:]], fault), rows, fault)
         if header:
             h = test_durable.journal_header(DISK)
             got = 'committed' if h[:8] == b'TOSJRNL1' else 'clear' if h == bytes(512) else h[:16].hex()
@@ -213,7 +213,7 @@ def main():
             compile_sup('Ad18Import.ELF', '--cfg', 'import')
         finally:
             os.environ.pop('AD18_IMPORT')
-        log = boot(BLANK, sdk, base, ['import', *sizes, project, app, version], sup='Ad18Import.ELF')
+        log = boot('import', BLANK, sdk, base, ['import', *sizes, project, app, version], sup='Ad18Import.ELF')
         f, _ = judge(log, ['ad18.import'], None)
         fails += [f'import: {x}' for x in f]
         if not f:

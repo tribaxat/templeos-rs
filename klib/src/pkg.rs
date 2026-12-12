@@ -149,8 +149,8 @@ fn dep_path(p: &str) -> bool {
 /// image <size> <crc32>
 /// ```
 ///
-/// The name and version follow AD8's manifest rules; a source's name is a file name of the
-/// service (`app::file`) ending in `.rs`, and `main.rs`, the crate root, is one of them. Sizes
+/// The name and version follow AD8's manifest rules; a source's name follows [`is_source`],
+/// and `main.rs`, the crate root, is one of them. Sizes
 /// are decimal `u32` without a leading zero, digests lowercase hex (64 digits for SHA-256, 8 for
 /// CRC-32). Anything else is `E_INVAL`.
 pub fn record(text: &[u8]) -> Result<Record<'_>, i64> {
