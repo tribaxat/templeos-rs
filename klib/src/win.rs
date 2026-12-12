@@ -1920,7 +1920,7 @@ impl Desk {
 
     /// The topmost window whose frame holds the pointer, unless the panel or an open launcher
     /// or agent area covers it.
-    fn hit(&self) -> Option<usize> {
+    fn frame_at_pointer(&self) -> Option<usize> {
         let (px, py) = self.ptr;
         let popup = self
             .popup()
@@ -1932,6 +1932,11 @@ impl Desk {
             self.window(s)
                 .is_some_and(|w| !w.minimised && w.contains(self.ptr))
         })
+    }
+
+    /// A modal blocks the parent's hover feedback, motion and wheel as well as its presses.
+    fn hit(&self) -> Option<usize> {
+        self.frame_at_pointer().filter(|&s| self.target(s) == s)
     }
 
     /// The window and its title-bar button under the pointer: the close button is drawn red,
@@ -2026,7 +2031,7 @@ impl Desk {
         }
         if pressed != 0
             && self.grab.is_none()
-            && let Some(s) = self.hit()
+            && let Some(s) = self.frame_at_pointer()
         {
             self.set_focus(Some(s));
             if self.focus != Some(s) {
@@ -2106,7 +2111,7 @@ impl Desk {
                 }
             }
             None => {
-                let over = self.hit().filter(|&s| self.target(s) == s).filter(|&s| {
+                let over = self.hit().filter(|&s| {
                     self.window(s).is_some_and(|w| {
                         let (x, y) = w.local(self.ptr);
                         (0..w.w as i64).contains(&x) && (0..w.h as i64).contains(&y)
@@ -2149,7 +2154,6 @@ impl Desk {
             return self.damage_shell();
         }
         if let Some(s) = target.or_else(|| self.hit())
-            && self.target(s) == s
             && let Some((x, y)) = self.local_ptr(s)
         {
             self.send(s, Event::Wheel { x, y, dz });
@@ -4668,6 +4672,22 @@ mod tests {
     }
 
     #[test]
+    fn child_bounds_and_id_exhaustion() {
+        let (mut d, p) = one_window();
+        let rect = [i32::MAX, i32::MIN, 16, 8];
+        d.minimise(p);
+        assert_eq!(d.create_child(1, p, WS_CHILD, rect), Err(E_INVAL));
+        d.set_focus(Some(p));
+        let c = d.create_child(1, p, WS_CHILD, rect).unwrap();
+        assert_eq!(geometry(&d, c), (616, 0, 16, 8));
+        d.close(c);
+        d.next_id = u32::MAX;
+        assert_eq!(d.create_child(1, p, WS_MENU, rect), Err(E_LIMIT));
+        assert_eq!(d.pixels, 5000);
+        assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
     fn modal_and_menu_input() {
         let (mut d, p) = one_window();
         to_at(&mut d, (110, 130));
@@ -4680,6 +4700,10 @@ mod tests {
             [.., Event::Pointer { buttons: 0, .. }, Event::Focus(false)]
         ));
         d.set_focus(Some(p));
+        to_at(&mut d, (101, 135));
+        assert!(d.hit().is_none());
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        to_at(&mut d, (110, 130));
         d.pointer(0, 0, 1);
         d.pointer(0, 0, 0);
         d.wheel(1);
