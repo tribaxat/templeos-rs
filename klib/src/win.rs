@@ -1349,9 +1349,12 @@ impl Desk {
             // Minimised windows are skipped until GUI10's switcher lists them.
             Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
             Act::PrevWindow => {
+                // The topmost shown window goes below the other shown ones, still above the
+                // minimised ones (#432).
                 if let Some(top) = self.top() {
                     self.z.retain(|&s| s != top);
-                    self.z.insert(0, top);
+                    let at = self.z.iter().position(|&s| self.shown(s));
+                    self.z.insert(at.unwrap_or(self.z.len()), top);
                     self.damage_window(top);
                 }
                 self.set_focus(self.top());
@@ -3131,10 +3134,12 @@ mod tests {
             (geo(&d, a), d.focus()),
             ((30, 40, 200, 100, true, 0x12_3456), Some(b))
         );
-        // Alt+Tab skips a; the task list keeps it.
+        // Alt+Tab skips a; the task list keeps it. Alt+Shift+Tab keeps b above a (#432).
         d.key(9, ALT);
         assert_eq!(d.focus(), Some(b));
         assert_eq!(d.tasks(), [(a, 1), (b, 2)]);
+        d.key(9, ALT | SHIFT);
+        assert_eq!((d.focus(), &d.z[..]), (Some(b), &[a, b][..]));
         // A click on a's task button restores it on top with the focus.
         d.pointer(-1000, -1000, 0);
         d.pointer(TASK_X + 10, d.h - PANEL / 2, 1);
