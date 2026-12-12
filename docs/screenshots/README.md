@@ -164,3 +164,4 @@ For older images without a matching source, “commit” marks the first commit 
 | 2026-12-12 | [2026-12-12-ad19-menu-none.png](2026-12-12-ad19-menu-none.png) | 67edc593a451 | `target/ad19menu/none.ppm` | #492 Installed recovery menu and invalid slots |
 | 2026-12-12 | [2026-12-12-ad28-live-adam-2.png](2026-12-12-ad28-live-adam-2.png) | 956e6ec59dde | `target/live-adam.ppm` | #492 Final release image live menu and both profiles |
 | 2026-12-12 | [2026-12-12-ad28-live-adam-3.png](2026-12-12-ad28-live-adam-3.png) | 3c1a35f1e66e | `target/live-adam.ppm` | #492 AHCI isolation repair live menu and Adam |
+| 2026-12-12 | [2026-12-12-ad28-live-adam-4.png](2026-12-12-ad28-live-adam-4.png) | 83d505f96fea | `target/live-adam.ppm` | #492 Integrated release menu and live profiles after distribution merge |
