@@ -1,0 +1,177 @@
+"""AD27 host checks and two boots from the same release medium. Pass --host to skip QEMU."""
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_install as check
+import mkrelease as media
+import mksdk
+import redsea_mkiso
+import run_kernel
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def isolation(target):
+    """Simulate an ordinary build replacing shared binaries during session staging."""
+    output = target / 'TempleOS.img'
+    shared = target / 'x86_64-unknown-uefi/release'
+    shared.mkdir(parents=True)
+    (target / 'kernel.map').write_bytes(b'ordinary')
+    builds = []
+
+    def fake(cmd, *, cwd, env, check):
+        private = Path(env['CARGO_TARGET_DIR'])
+        require(private.resolve().parent == target and private.is_dir(), 'escaped target')
+        for key in ('CARGO_BUILD_BUILD_DIR', 'TEMP', 'TMP', 'TMPDIR'):
+            require(Path(env[key]) == private, key)
+        if cmd[1] == 'build':
+            require(env['KERNEL_PRIVATE_MAP'] == '1' and private not in builds, 'shared build')
+            builds.append(private)
+            release = private / 'x86_64-unknown-uefi/release'
+            release.mkdir(parents=True)
+            for name in ('kernel.efi', 'select.efi'):
+                (release / name).write_bytes((private.name + name).encode())
+        else:
+            require(private == builds[-1] and Path(cmd[4]).parent == private, 'shared session')
+            for name in ('kernel.efi', 'select.efi'):
+                (shared / name).write_bytes(b'ordinary')
+            if len(builds) == 3:
+                raise subprocess.CalledProcessError(1, cmd)
+            Path(cmd[4]).write_bytes(b'session')
+
+    with patch.multiple(media, TARGET=target, OUTPUT=output), patch.object(subprocess, 'run', fake):
+        for _ in range(2):
+            media.build()
+            require(not builds[-1].exists(), 'private build left behind')
+            with output.open('rb') as f:
+                find = check.fat_read(f, 2048)
+                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
+                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
+                    require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
+        before = run_kernel.sha256(output)
+        try:
+            media.build()
+        except subprocess.CalledProcessError:
+            require(not builds[-1].exists() and run_kernel.sha256(output) == before, 'failed publication')
+        else:
+            raise SystemExit('session failure ignored')
+        require((target / 'kernel.map').read_bytes() == b'ordinary', 'shared map changed')
+
+
+def host():
+    tables = mksdk.gpt(8192, [(2048, 4095), (4096, 6143)])
+    require(hashlib.sha256(b''.join(tables.values())).hexdigest() ==
+            'c912183c14c07948078d41023189d7d6e273d9daeed4793e4352d66df0b257fc', 'SDK GPT changed')
+    with patch.dict(os.environ):
+        os.environ.pop('SOURCE_DATE_EPOCH', None)
+        local = time.localtime()
+        with patch.object(time, 'localtime', return_value=local):
+            require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(local), 'wrong local date')
+        os.environ['SOURCE_DATE_EPOCH'] = '1767225600'
+        require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(time.gmtime(1767225600)), 'wrong UTC date')
+        real_run = subprocess.run
+        artifacts = {}
+
+        def capture(cmd, **kwargs):
+            if cmd[1] == 'build':
+                flags = kwargs['env']['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+                require(flags[-1] == '-Clink-arg=/DEBUG:NONE' and 'sha2_backend="soft"' in flags,
+                        'missing release or repository UEFI flags')
+                print('release flags', flags)
+            result = real_run(cmd, **kwargs)
+            if cmd[1] == 'build':
+                private = Path(kwargs['env']['CARGO_TARGET_DIR'])
+                require(any(private.rglob('kernel.map')), 'missing private linker map')
+                release = private / 'x86_64-unknown-uefi/release'
+                for name in ('kernel.efi', 'select.efi'):
+                    artifacts[name] = (release / name).read_bytes()
+            return result
+
+        with patch.object(subprocess, 'run', capture):
+            # Each higher-priority source used to suppress the release linker option.
+            # Also exercise Cargo's target-specific and build-wide environment settings.
+            os.environ.pop('CARGO_ENCODED_RUSTFLAGS', None)
+            os.environ.update(CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS='--invalid-target-flag',
+                              CARGO_BUILD_RUSTFLAGS='--invalid-build-flag')
+            digests = []
+            for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
+                with patch.dict(os.environ, {key: '--invalid-ambient-flag'}):
+                    media.build()
+                    require(os.environ[key] == '--invalid-ambient-flag', 'changed caller flags')
+                digests.append(run_kernel.sha256(media.OUTPUT))
+                print(key, 'release image', digests[-1])
+        require(digests[0] == digests[1], 'release builds differ')
+    with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
+        isolation(Path(tmp))
+    with media.OUTPUT.open('rb') as f:
+        mbr, primary, backup = check.gpt(f, media.BLOCKS)
+        require(mbr[510:] == b'\x55\xaa' and mbr[450] == 0xee, 'bad protective MBR')
+        for table, alt in [(primary, media.BLOCKS - 1), (backup, 1)]:
+            require(table == dict(alt=alt, first=34, last=media.BLOCKS - 34,
+                                  parts=[(check.ESP_TYPE, 2048, 264191)]), 'bad GPT')
+        find = check.fat_read(f, 2048)
+        files = {}
+        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/SELECT.EFI', 'EFI/TOS/PROFILE.TXT',
+                     'PROFILE.TXT', 'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
+            names = []
+            for part in path.upper().split('/'):
+                stem, _, ext = part.partition('.')
+                names.append(f'{stem:8}{ext:3}'.encode())
+            files[path] = find(names)
+        require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
+        require(files['EFI/TOS/SELECT.EFI'] == artifacts['select.efi'], 'wrong selector')
+        require(files['PROFILE.TXT'] == b'compatibility\n' and files['EFI/TOS/PROFILE.TXT'] == b'modern\n',
+                'wrong profiles')
+        for font in ('Sans.TTF', 'Mono.TTF'):
+            require(files['Fonts/' + font] == (media.ROOT / 'tools/fonts' / font).read_bytes(), font)
+        with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
+            ram = Path(tmp) / 'session.img'
+            tree = os.environ.get('TOS_TREE') or media.ROOT / 'extracted/TempleOS'
+            subprocess.run([sys.executable, '-I', media.HERE / 'mkimage.py', '--session', ram, tree,
+                            media.ROOT / 'patches'], env=dict(os.environ, SOURCE_DATE_EPOCH='1767225600',
+                                                            TMPDIR=tmp, TEMP=tmp, TMP=tmp),
+                           cwd=media.ROOT, check=True)
+            require(files['TempleOS.IMG'] == ram.read_bytes(), 'wrong session RAM disk')
+        return files
+
+
+def boots(files, tmp):
+    for name, data in files.items():
+        path = tmp / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+    ram = tmp / 'TempleOS.IMG'
+    disk = tmp / 'nvme.img'
+    base = ('-accel whpx -cpu host -nic none -drive file=target/TempleOS.img,format=raw,if=none,id=src,snapshot=on '
+            '-device ide-hd,drive=src,bootindex=0')
+    os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
+    log = run_kernel.run(timeout=150, esp=False, image=str(ram))
+    require('boot profile: compatibility (Profile.TXT)' in log and 'Adam serves' in log, log[-2000:])
+    print('release medium alone booted Adam')
+    with disk.open('xb') as f:
+        f.truncate(512 << 20)
+    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+                                   'if=none,id=nv0 -device nvme,serial=ad27,drive=nv0')
+    keys = '\x14RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=1\n\x01Reboot;\n'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=keys)
+    require('install: done' in log and 'installed=1' in log, log[-2000:])
+    check.check(disk, tmp / 'EFI/BOOT/BOOTX64.EFI', ram)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] not in ([], ['--host']):
+        raise SystemExit(__doc__)
+    source = host()
+    if len(sys.argv) == 1:
+        with tempfile.TemporaryDirectory(dir=media.TARGET) as directory:
+            boots(source, Path(directory))

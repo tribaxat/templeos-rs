@@ -8,6 +8,8 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 
 ## Status
 
+- [x] AD27 (#490) builds [one raw GPT image](Commands.md#nvme-and-install) that boots alone in QEMU and installs onto a blank QEMU NVMe disk. The live menu and installer choices follow in AD28 to AD31.
+
 - [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort. Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
 
 Phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.

@@ -16,6 +16,13 @@ fn main() {
         println!("cargo:rustc-cfg=dev_guest_events");
     }
     println!("cargo:rustc-link-arg-bins=/BASE:0x10000000");
-    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    println!("cargo:rustc-link-arg-bins=/MAP:{dir}/../target/kernel.map");
+    println!("cargo:rerun-if-env-changed=KERNEL_PRIVATE_MAP");
+    if std::env::var("KERNEL_PRIVATE_MAP").as_deref() == Ok("1") {
+        // mkrelease builds in a disposable Cargo tree, including this build script's output.
+        let dir = std::env::var("OUT_DIR").expect("Cargo build script output directory");
+        println!("cargo:rustc-link-arg-bins=/MAP:{dir}/kernel.map");
+    } else {
+        let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+        println!("cargo:rustc-link-arg-bins=/MAP:{dir}/../target/kernel.map");
+    }
 }
