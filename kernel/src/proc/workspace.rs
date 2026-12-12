@@ -399,11 +399,15 @@ pub(super) fn refresh_apps() {
         .filter(|n| app::name(n).is_ok() && installed(n).is_ok())
         .collect();
     ok.sort();
-    // The Agent button must work before the first install. Keep installed rows in order.
+    // Keep the Agent button reachable even before provisioning or with a full launcher.
     if state().restarts.is_some()
         && matches!(&state().images[2].elf, Elf::Mem(v) if !v.is_empty())
-        && !ok.iter().any(|n| n == klib::win::AGENT_PANEL)
+        && !ok
+            .iter()
+            .take(klib::win::APPS_MAX)
+            .any(|n| n == klib::win::AGENT_PANEL)
     {
+        ok.truncate(klib::win::APPS_MAX - 1);
         ok.push(klib::win::AGENT_PANEL.to_vec());
     }
     super::window::set_apps(ok);
@@ -472,7 +476,8 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                 core::str::from_utf8(&p).map_err(|_| E_INVAL)?,
                 image.len(),
                 klib::gpt::crc32(&[image])
-            ).into_bytes();
+            )
+            .into_bytes();
             &own_text
         }
         None => {
@@ -491,7 +496,8 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         i => alloc::format!("image {i}"),
     };
     let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
-    if index == 0 && state().restarts.is_some()
+    if index == 0
+        && state().restarts.is_some()
         && state().images[1..].iter().any(|img| img.name == m.name)
     {
         return Err(E_RIGHTS);

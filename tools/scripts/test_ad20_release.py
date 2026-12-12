@@ -57,8 +57,7 @@ def prepare(srv):
         overlay = ad.mkimage.session_overlay(tmp, test_root=True)
         image = ad.mkimage.build_image([tree, str(ROOT / 'patches'), overlay])
         (OUT / 'Slot.IMG').write_bytes(image)
-    subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi',
-                    '--features', 'dev-guest-events'],
+    subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi'],
                    env=dict(os.environ, **NET), cwd=ROOT, check=True)
     kernel = (ROOT / 'target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
     (OUT / 'K.efi').write_bytes(kernel)
