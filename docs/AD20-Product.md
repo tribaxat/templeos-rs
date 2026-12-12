@@ -1,6 +1,6 @@
 # AD20: the product scenario
 
-Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20). The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). The real model's smoke test of the scenario has not run: it needs the user's authorization to use the subscription bridge ([AD14-Bridge.md](AD14-Bridge.md)). Until it runs, AD20 stays open.
+Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20). The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). AD20 stays open for three things: the real model's smoke test of the scenario, which needs the user's authorization to use the subscription bridge ([AD14-Bridge.md](AD14-Bridge.md)); X3 and X4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) (Q1), since a fresh VM needs a boot without the `Run.TXT` supervisor and a network outside the debug-only `KERNEL_NET_CASE=https` build; and Q4's stability bar, a fixed number of consecutive passes of each stage.
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
@@ -48,5 +48,6 @@ While the harness was written, a NVMe serial number holding the readiness word (
 
 * The real model's smoke test has not run (above). The scripted model gives the same replies each run, so a pass proves the orchestration, the kernel and the tools, not that a model finds these steps. The real model's ladder of [AD15-Agent.md](AD15-Agent.md) ran the create, build, install, test and launch part on 2026-12-11.
 * The supervisor is a test fixture of `Run.TXT` in a debug kernel, not the release session supervisor (I106), and the network is the debug-only `KERNEL_NET_CASE=https` build: X3 and X4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) are still open.
-* The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s.
+* The supervisor fixture, not the user through the desktop, creates the workspaces and does the user's side of the recovery (`app_previous` and `restore`): no application of the desktop offers these yet.
+* The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s. As AD19 designs it, the candidate's signature is checked only by the supervisor before staging, never at boot: the selector verifies the slot's digests, not its signature.
 * The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.
