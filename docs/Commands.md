@@ -34,7 +34,9 @@ With `--boot`, the AD27 builder also writes a QEMU boot medium named `Boot.img` 
 py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
 # Build a RedSea data ISO from a directory
 py -I tools/scripts/redsea_mkiso.py <srcdir> <out.iso>
-# Keep UI screenshots (PPM or PNG) as progress records in docs/screenshots/; --date mtime dates them by file
+# Save PPM or PNG screenshots in docs/screenshots/ as YYYY-MM-DD-HHMMSS-area-name.png.
+# The gallery sorts newest first by local file modification time (the default and --date mtime).
+# An explicit date replaces only the calendar day.
 py -I tools/scripts/shots.py add <area> <image>... [--date YYYY-MM-DD|mtime] [--note <text>]
 # Host tool tests
 py -I tools/scripts/shots.py --test
