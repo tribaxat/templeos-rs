@@ -223,15 +223,15 @@ impl Panel {
                 }
                 Action::Install(p, id, deadline) => {
                     // The kernel also validates the record against the current files.
-                    let r = if armed.is_some()
-                        && armed == build_record(p)
-                        && wait_poll(&[proc]) != 0
-                        && clock_time().is_some_and(|now| now < deadline)
-                    {
-                        app_install(p, 0)
-                    } else {
-                        E_INVAL
-                    };
+                    let r =
+                        if armed.is_none() || armed != build_record(p) || wait_poll(&[proc]) == 0 {
+                            E_INVAL
+                        } else if clock_time().is_none_or(|now| now >= deadline) {
+                            debug(b"sup install expired");
+                            E_INVAL
+                        } else {
+                            app_install(p, 0)
+                        };
                     debug(format!("sup install {r}").as_bytes());
                     format!("install {id} {r}\n")
                 }

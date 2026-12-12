@@ -90,6 +90,10 @@ impl Binding {
                         return Action::Reject;
                     }
                     self.last = id;
+                    // Exercise an expired approval with a real staged build and an
+                    // Agent still waiting for the response on the test image.
+                    #[cfg(session_short_approval)]
+                    let until = until.min(crate::tos::clock_time().unwrap_or(0).saturating_add(2));
                     self.armed = Some((id, until));
                     return Action::Arm(p);
                 }

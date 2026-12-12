@@ -1,6 +1,6 @@
 //! `AgentPanel`, the desktop's agent panel (AD15, #60, docs/AD15-Agent.md): the panel's
 //! `Agent` button queues its launch, and the session supervisor starts it with streams. It
-//! runs the agent runtime (`tools/apps/agent.rs`, installed as `Agent`) on a project as its
+//! runs the agent runtime from the selected image (installed Agent in fixtures) as its
 //! child, shows the transcript in a `klib::term` scrollback and, above it, the task's status,
 //! the model's plan, the running command, the last result and the build location. The diff of
 //! a patch is in the transcript.
@@ -300,6 +300,17 @@ impl App {
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         match (code | 0x20, ctrl) {
+            #[cfg(session_trace)]
+            (0x69, true) => {
+                // Process list v1, first slot: state and CPU milliseconds (I111).
+                let mut record = [0; 96];
+                if process_list(&mut record) == 1 && record[0] == 1 && record[4] == 80 {
+                    let mut ms = [0; 8];
+                    ms.copy_from_slice(&record[32..40]);
+                    self.note(format!("session state {} ms {}", record[24], u64::from_le_bytes(ms)).as_bytes());
+                }
+                return;
+            }
             (0x63, true) => return self.cancel(),
             (0x71, true) => {
                 if self.agent.is_none() {

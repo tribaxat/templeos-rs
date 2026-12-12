@@ -25,13 +25,16 @@ quit_vm = '\x01' + ad.ui.mon('quit')
 BROKEN = 'Build the sample App.'
 REFUSE = 'Ask before installing.'
 CHECK = 'Run Find needle.'
+STAGE = 'Stage the next Find build.'
+INSTALL = 'Install the staged build.'
+DENY = 'Try to launch Find here.'
 
 
 def script(req):
     msgs = req['messages']
     i, prompt = max(((i, l) for i, m in enumerate(msgs) if m['role'] == 'user'
                      for l in m['content'].splitlines()
-                     if l in (BROKEN, REFUSE, CHECK, ad.ad25.PROMPT, *ad.NAMES)), default=(-1, ''))
+                     if l in (BROKEN, REFUSE, CHECK, STAGE, INSTALL, DENY, ad.ad25.PROMPT, *ad.NAMES)), default=(-1, ''))
     step = sum(m['role'] == 'assistant' for m in msgs[i:])
     if prompt == ad.ad25.PROMPT:
         return ad.ad25.script(dict(req, messages=msgs[i:]))
@@ -39,6 +42,12 @@ def script(req):
         src = (ROOT / 'tools/fixtures/ad25/broken.rs').read_text()
         steps = ['@tool patch main.rs new\n@with\n' + src.rstrip() + '\n@end',
                  '@tool build App 1\n@end', '@tool install\n@end', 'Run the sample now.']
+    elif prompt == STAGE:
+        steps = ['@tool build Find 2\n@end', 'Staged.']
+    elif prompt == INSTALL:
+        steps = ['@tool install\n@end', 'Finished.']
+    elif prompt == DENY:
+        steps = ['@tool launch Find needle\n@end', 'Finished.']
     elif prompt == REFUSE:
         steps = ['@tool install\n@end', '@tool install\n@end', 'Stopped.']
     elif prompt == CHECK:
@@ -76,6 +85,7 @@ def boot(stage, keys, timeout=450, image=None):
     (OUT / (stage + '.log')).write_bytes(log.encode('latin-1'))
     run, = ad.smoke_runs() - before
     manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
+    (OUT / (stage + '.json')).write_bytes((run / 'run.json').read_bytes())
     result = manifest['result']
     print(stage, run.name, result)
     # The selector runs the slot's kernel. run.json's other EFI build is not booted.
@@ -94,29 +104,88 @@ def boot(stage, keys, timeout=450, image=None):
     if keys and (not result['keys_typed'] or result['qemu_exit'] != 0 or 'proc 1: ready session' not in log):
         raise SystemExit('desktop input failed')
     with (OUT / 'evidence.txt').open('a', newline='\n') as f:
-        print(stage, run.name, result['serial_sha256'], file=f)
+        print(stage, run.name, result['serial_sha256'], slot['image_sha'], file=f)
     return log
 
 
-def restart():
-    # A separate disposable boot. Cut the real session during an install question.
-    ad.ad19.copy(OUT / 'fresh.img', ROOT / DISK)
+def variant(cfg):
+    """Swap the selected system image on a private copy, leaving drive C intact."""
     tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
     with tempfile.TemporaryDirectory() as tmp:
-        over = ad.mkimage.session_overlay(tmp, ['session_disconnect'], test_root=True)
+        over = ad.mkimage.session_overlay(tmp, [cfg], test_root=True)
         image = ad.mkimage.build_image([tree, str(ROOT / 'patches'), over])
-    path = OUT / 'Disconnect.IMG'
+    path = OUT / (cfg + '.IMG')
     path.write_bytes(image)
-    (OUT / 'Disconnect.MAN').write_bytes(ad.ci.manifest((OUT / 'K.efi').read_bytes(), image))
-    ad.ad19.write_slot('a', ad.path('K.efi'), str(path), ad.path('Disconnect.MAN'), ad.path('Inst.SIG'))
-    keys = (new('Restart') + REFUSE + '\n' + '\x05proc 4: ready session\n\x01'
+    man = path.with_suffix('.MAN')
+    man.write_bytes(ad.ci.manifest((OUT / 'K.efi').read_bytes(), image))
+    ad.ad19.write_slot('a', ad.path('K.efi'), str(path), str(man), ad.path('Inst.SIG'))
+    return path
+
+
+def snapshot():
+    with tempfile.TemporaryDirectory() as tmp:
+        ad.app_export.extract(DISK, tmp)
+        base = Path(tmp) / 'Modern'
+        return {p.relative_to(base).as_posix(): ad.sha(p) for p in base.rglob('*') if p.is_file()
+                and (p.is_relative_to(base / 'Apps') or p.is_relative_to(base / 'History')
+                     or p.name in ('Find.XFILE', 'Build.REC', 'App.TXT', 'App.ELF'))}
+
+
+def retained():
+    ad.ad19.copy(OUT / 'fresh.img', DISK)
+    old = variant('session_legacy')
+    boot('legacy', panel + close + quit_vm, image=old)
+    before = snapshot()
+    if 'Apps/Agent/App.ELF' not in before:
+        raise SystemExit('missing older installed Agent')
+    ad.ad19.write_slot('a', ad.path('K.efi'), ad.path('Slot.IMG'), ad.path('Inst.MAN'), ad.path('Inst.SIG'))
+    log = boot('retained', new('Other') + DENY + '\n' + W(P + 'result 1 failed') + close + quit_vm)
+    if 'sup launch refused: workspace mismatch' not in log or before != snapshot():
+        raise SystemExit('retained Agent was overwritten or bypassed the image protocol')
+    plain = variant('session_plain')
+    log = boot('plain', launcher(0, 'Agent') + launcher(1, 'AgentPanel') + quit_vm, image=plain)
+    if 'sup started AgentPanel' in log or 'app install:' in log or before != snapshot():
+        raise SystemExit('non-product launch used the privileged route')
+
+
+def approvals():
+    # All cases start from the same actual version 2 build. The positive control
+    # installs those bytes and checks that export cannot replace version 1.
+    ad.ad19.copy(OUT / 'create.img', DISK)
+    log = boot('stage', ad.RESUME + STAGE + '\n' + W(P + 'result 10 success') + W(P + 'work waiting') + close + quit_vm)
+    if 'build built: Find/App.ELF' not in log:
+        raise SystemExit('missing valid staged build')
+    before = snapshot()
+    staged = OUT / 'staged.img'
+    ad.ad19.copy(DISK, staged)
+    ask = ad.RESUME + INSTALL + '\n'
+    question = ask + W('panel confirm? Find') + '\x01'
+    for case, answer, result in [('decline', 'n', 'refused'), ('cancel', key('ctrl-c'), 'cancelled'),
+                                  ('expire', '\x01y', 'failed')]:
+        ad.ad19.copy(staged, DISK)
+        image = variant('session_short_approval') if case == 'expire' else None
+        log = boot(case, question + answer + W(P + 'result 11 ' + result) + close + quit_vm, image=image)
+        if (snapshot() != before or 'app install: Find' in log
+                or case == 'expire' and ('panel confirmed Find' not in log or 'sup install expired' not in log)):
+            raise SystemExit(f'{case}: staged files, installed version, revision or history changed')
+
+    ad.ad19.copy(staged, DISK)
+    path = variant('session_disconnect')
+    keys = (ask + '\x05proc 4: ready session\n\x01'
             + panel.replace('proc 1:', 'proc 4:') + close.replace('proc 1:', 'proc 4:') + quit_vm)
     log = boot('restart', keys, image=path)
-    if ('sup install ' in log or 'modern: session supervisor restarted as proc 4' not in log
+    if (snapshot() != before or 'sup install ' in log or 'modern: session supervisor restarted as proc 4' not in log
             or 'proc 3 cancelled' not in log or 'proc 2 exit 1' not in log
             or 'win counts idle: windows 0 pixels 0' not in log
             or not re.search(r'modern counts idle: .* files 0 handles 0 channels 0 queued 0', log)):
         raise SystemExit('panel disconnect did not release the old workspace')
+    ad.ad19.copy(staged, DISK)
+    log = boot('approve', question + 'y' + W(P + 'result 11 success') + close + panel
+               + 'export Find\n' + W('panel export refused: Find.XFILE already exists') + close + quit_vm)
+    after = snapshot()
+    if ('app install: Find version 2' not in log or before['Files/Find.XFILE'] != after['Files/Find.XFILE']
+            or before['Apps/Find/Source.TXT'] == after['Apps/Find/Source.TXT']):
+        raise SystemExit('approval did not advance the revision or changed the previous export')
 
 
 def trial():
@@ -176,6 +245,10 @@ def judge(stage, log):
             bad.append(f'unexpected provisioning count for {app}')
     if stage == 'refusal' and 'sup install ' in log:
         bad.append('unexpected install')
+    if stage == 'refusal':
+        samples = [int(m[1]) for line in lines if (m := re.fullmatch(r'panel session state 1 ms (\d+)', line))]
+        if len(samples) != 2 or not 0 <= samples[1] - samples[0] < 50:
+            bad.append(f'expected a blocked session across two idle seconds, got {samples}')
     if stage == 'fault':
         r, _, valid = ad.ad19.state()
         if not all(valid) or (r['active'], r['failed'], r['reason']) != (0, 1, 2):
@@ -207,8 +280,9 @@ def main():
             for path in (ROOT / SDK, OUT / 'K.efi', OUT / 'Slot.IMG'):
                 print(path.name, ad.sha(path), file=f)
     stages = {
-        'restart': None,
-        'refusal': panel + 'previous Missing\n' + W('panel previous failed')
+        'retained': None,
+        'refusal': panel + '\x01' + key('ctrl-i') + W('panel session state') + '\x01'
+                   + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
                    + 'restore Missing\n' + W('panel source restore failed')
                    + 'new Check\n' + W(P + 'work waiting no task yet') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
                    + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
@@ -216,6 +290,7 @@ def main():
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + done + '\x01' + ad.shot('created')
                   + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
                   + 'export Find\n' + W('panel exported Find.XFILE') + close,
+        'restart': None,
         'reboot': launcher(2, 'Find') + ad.RESUME + ad.FAIL + '\n' + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
                   + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
@@ -232,8 +307,8 @@ def main():
         if resume == stage:
             resume = None
         if not resume:
-            if stage == 'restart':
-                restart()
+            if stage in ('restart', 'retained'):
+                (approvals if stage == 'restart' else retained)()
                 continue
             ad.ad19.copy(OUT / (previous + '.img'), ROOT / DISK)
             if keys is None:
@@ -249,7 +324,7 @@ def main():
                 if bad:
                     raise SystemExit(bad)
             ad.ad19.copy(ROOT / DISK, OUT / (stage + '.img'))
-        if stage != 'restart':
+        if stage not in ('restart', 'retained'):
             previous = stage
     if resume:
         raise SystemExit('unknown stage')

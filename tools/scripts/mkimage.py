@@ -44,7 +44,7 @@ def build_image(dirs, free_mb=16):
     return redsea_mkiso.build_volume(tree, 0, free_mb * 1024 * 1024 // redsea_mkiso.BLK)[0]
 
 
-def product_apps(directory, flags, test_root):
+def product_apps(directory, flags, test_root, legacy=False):
     """Build only the four first-use apps. Keep the small TLS build separate from Wasmi."""
     import run_kernel
     libs, search = {}, {}
@@ -65,7 +65,7 @@ def product_apps(directory, flags, test_root):
         for crate in crates:
             search[crate] = sorted(dirs)
     for name, opt, deps, cfg in [
-        ('Agent', 'z', ['tls'], ['session_agent'] + (['session_test_ca'] if test_root else [])),
+        ('Agent', 'z', ['tls'], ([] if legacy else ['session_agent']) + (['session_test_ca'] if test_root else [])),
         ('AgentPanel', '1', ['fontdue', 'tiny_skia'], ['session_panel'] + (['session_trace'] if test_root else [])),
         ('wasi', '3', ['wasirt'], ['tos_heap']),
         ('build', '1', [], []),
@@ -90,8 +90,10 @@ def session_overlay(over, cfg=(), *, test_root=False):
     cmd = [RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
            '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
            '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie']
-    product_apps(os.path.join(over, 'Modern'), cmd, test_root)
-    cmd += ['--cfg', 'session_product', '-C', 'strip=debuginfo',
+    if 'session_plain' not in cfg:
+        product_apps(os.path.join(over, 'Modern'), cmd, test_root, 'session_legacy' in cfg)
+        cmd += ['--cfg', 'session_product']
+    cmd += ['-C', 'strip=debuginfo',
             '-o', os.path.join(over, 'Modern', 'Session.ELF'), 'tools/apps/session.rs']
     # Any cfg passes: only the callers keep a test cfg (session_test) out of image builds. --session
     # below passes none; test_gui24_session.py passes session_test for its own test image only.
