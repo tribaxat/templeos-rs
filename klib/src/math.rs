@@ -532,6 +532,19 @@ mod tests {
             mul_div(i64::MAX, 1_000_000, hz),
             i64::MAX / hz * 1_000_000 + 547_758
         );
+        // The edge where `n * 1_000_000` leaves 64 bits: one past it, i64 math would wrap.
+        let edge = i64::MAX / 1_000_000;
+        assert!(edge.checked_mul(1_000_000).is_some());
+        assert!((edge + 1).checked_mul(1_000_000).is_none());
+        for n in [edge - 1, edge, edge + 1] {
+            assert_eq!(mul_div(n, 1_000_000, 1_000_000), n);
+            assert_eq!(mul_div(-n, 1_000_000, 1_000_000), -n);
+        }
+        assert_eq!(mul_div(edge + 1, 1_000_000, hz), 92_233_720_368);
+        // A counter read before `start` gives negative microseconds, truncated toward 0.
+        assert_eq!(mul_div(-hz, 1_000_000, hz), -1_000_000);
+        assert_eq!(mul_div(-150, 1_000_000, hz), -1);
+        assert_eq!(mul_div(-(edge + 1), 1_000_000, hz), -92_233_720_368);
     }
 
     /// Recomputes one line of the reference file. `a` holds its arguments and `want`

@@ -24,8 +24,8 @@ pub const LIST_BYTES: usize = HEAD + LIST_MAX * RECORD;
 pub const RUNNABLE: u32 = 0;
 pub const BLOCKED: u32 = 1;
 pub const ENDED: u32 = 2;
-/// A record's `flags`: confined to a workspace (AD16), and allowed to end others (the
-/// supervisor, or a process it granted `GRANT_END`).
+/// A record's `flags`: confined to a workspace (AD16), and allowed to end others and not
+/// confined (the supervisor, or a process it granted `GRANT_END`).
 pub const CONFINED: u32 = 1;
 pub const MAY_END: u32 = 2;
 /// The totals' `flags`: drive C serves the file service, and a network device runs.

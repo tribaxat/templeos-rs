@@ -44,7 +44,12 @@ pub fn jiffies() -> i64 {
 /// The value the HPET's counter has `us` microseconds from now.
 pub fn hpet_after(us: i64) -> i64 {
     // SAFETY: `HPET_freq` is written once by `init`.
-    hpet() + unsafe { (&raw const CNTS.0.HPET_freq).read() } * us / 1_000_000
+    hpet()
+        + klib::math::mul_div(
+            us,
+            unsafe { (&raw const CNTS.0.HPET_freq).read() },
+            1_000_000,
+        )
 }
 
 /// Microseconds since the HPET's counter read `start`.
