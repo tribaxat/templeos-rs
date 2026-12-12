@@ -131,7 +131,7 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 | Added or changed a build, test or run command | `docs/Commands.md` |
 | Changed project status (toolchain installed, first code, phase reached) | "Status" at the top of this file |
 | Introduced a convention others must follow, or found a rule here to be wrong | "Rules" here |
-| Took a screenshot that shows the UI (a new screen, window, app or visible change) | Add it to `docs/screenshots/` with `py -I tools/scripts/shots.py add AREA IMAGE...`, which converts, names, deduplicates and lists it |
+| Took a screenshot that shows the UI (a new screen, window, app or visible change) | Add it to `docs/screenshots/` with `py -I tools/scripts/shots.py add AREA IMAGE...`. Keep the `YYYY-MM-DD-HHMMSS` filename prefix and the gallery in newest-first order. |
 | Patched a HolyC file | Section 5.6 of `docs/RustPort-Plan.md` |
 | Changed a file format or the HolyC boundary | `docs/reverse-engineering/01-ISO-and-file-formats.md` or `04-Compiler.md` |
 | Added, renamed or removed a document or a project skill | Its line in `docs/README.md`, or its row in "Skills to use" here |
