@@ -111,6 +111,7 @@ The GUI7 host tests check the last pixel before overflow, title clipping at both
 
 ## Limitations
 
+- **GUI7-04 (low), owned by the GUI7 panel maintainer (#358).** On a full panel, a notice can move keyboard focus to `Agent`. At 640 logical pixels with 16 windows, focus `More` with Alt+P and two Left presses, then show `launch Gone failed: not installed`. The panel shrinks from six task positions to two. `Desk::reconcile_panel` clamps the old index to the last control, so Enter activates `Agent`. The host test `notice_reflows_full_panel` covers the same index clamp. Preserving the intended keyboard target across layout changes is deferred to a panel navigation follow-up. The reviewed pointer and overflow paths passed at both QEMU scales.
 - The terminal, editor, file browser, undo, save feedback and source navigation of AD12 are not part of this issue.
 - The shell is claimed for QEMU only (D16), with the polled PS/2 input of AD11.
 - The launcher shows names without icons and has no search. The panel has no clock or tray.
