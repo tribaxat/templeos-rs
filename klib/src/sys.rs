@@ -365,6 +365,7 @@ mod tests {
             (LOG_READ, APP_SOURCE, APP_PREVIOUS, APP_EXPORT),
             (48, 49, 51, 52)
         );
+        assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (50, 1, 2));
     }
 
     #[test]
