@@ -156,7 +156,8 @@ LINE = FIND_RS.split('\n').index(MATCH) + 1
 FIND_RS = FIND_RS.replace('@LINE@', str(LINE))
 DIAG = f'main.rs:{LINE}:16: error: find missed notes.txt:2'
 BAD = '            if line.starts_with(what) {'
-# The line of main.rs that `Find needle` matches, which the model then opens with `read main.rs`.
+# The line of main.rs that calls `find(b"needle", &mut out);`, one of the two lines of main.rs that
+# `Find needle` matches, which the model then opens with `read main.rs`.
 NEEDLE = next(l for l in FIND_RS.split('\n') if 'find(b"needle"' in l)
 COUNT, COUNT_NEW = '"{n} matches\\n"', '"{n} matching lines\\n"'
 
