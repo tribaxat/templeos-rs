@@ -19,6 +19,7 @@ The scripts, the task template and the handoff and review packets are in `C:/Use
 - A free slot takes an independent issue that one owner can implement now to a mergeable pull request, never an investigation-only one. At most three non-milestone owners run at once.
 - Roll a thread over above 400,000 tokens (coordinator), 350,000 (implementer) or 200,000 (reviewer), at a safe boundary and never during a running gate. Every newly dispatched issue starts in a fresh implementer delegate.
 - Keep the coordinator and owner T3 thread IDs across rollovers. Save the handoff, then queue a fresh provider session in the same thread under Fast path item 5. Launch new owners and reviewers as direct delegates of the coordinator and verify their parent. Preserve and link legacy workers until they finish.
+- Include [guide maintenance](../guide-maintenance/SKILL.md) in coordinator handoffs. On resuming, run it once under Fast path item 5.
 - A finished long gate is never rerun for a rebase ([kernel-gates](../kernel-gates/SKILL.md)).
 - Use the Codex-only role profiles in Fast path item 19, with the Fast service tier explicitly set for every role. Wait for the evidenced Codex quota reset. A provider content or safety block stops the affected task pending permitted resolution.
 - Before a handoff, delete finished worktrees with the policy's `clean_worktrees.py --apply`.
