@@ -230,20 +230,36 @@ impl Panel {
                     continue;
                 }
                 Action::Install(p, id, deadline) => {
-                    // The kernel also validates the record against the current files.
-                    let r =
-                        if armed.is_none() || armed != build_record(p) || wait_poll(&[proc]) == 0 {
-                            E_INVAL
-                        } else if clock_time().is_none_or(|now| now >= deadline) {
-                            debug(b"sup install expired");
-                            E_INVAL
-                        } else {
-                            // Test only: expire after Session checks and before the
-                            // kernel publishes the prepared journal transaction.
-                            #[cfg(session_commit_expiry)]
-                            let deadline = clock_time().unwrap_or(0);
-                            sc(19, p.as_ptr() as u64, p.len() as u64, 0, deadline)
-                        };
+                    // Pass the original bytes. The kernel compares them with the
+                    // record it validates and publishes, without a userspace reread.
+                    let r = match armed {
+                        Some(record) if !record.is_empty() && wait_poll(&[proc]) != 0 => {
+                            let request = [p, b"\0", &record].concat();
+                            #[cfg(session_record_mismatch)]
+                            let request = {
+                                let mut changed = request;
+                                changed[p.len() + 1] ^= 1;
+                                changed
+                            };
+                            if clock_time().is_none_or(|now| now >= deadline) {
+                                debug(b"sup install expired");
+                                E_INVAL
+                            } else {
+                                // Test only: expire after Session checks and before the
+                                // kernel publishes the prepared journal transaction.
+                                #[cfg(session_commit_expiry)]
+                                let deadline = clock_time().unwrap_or(0);
+                                sc(
+                                    19,
+                                    request.as_ptr() as u64,
+                                    request.len() as u64,
+                                    0,
+                                    deadline,
+                                )
+                            }
+                        }
+                        _ => E_INVAL,
+                    };
                     debug(format!("sup install {r}").as_bytes());
                     if r == E_RECOVERY {
                         shell_notice(b"Install recovery pending. Reboot and check the version.");

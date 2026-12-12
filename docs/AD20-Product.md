@@ -105,6 +105,6 @@ While the harness was written, a NVMe serial number holding the readiness word (
 
 * The scripted model gives the same replies each run and exercises orchestration, the kernel and the tools. [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the separate live create-stage result. Only `create` ran with the real model. The [AD15 ladder](AD15-Agent.md) also exercised create, build, install, test and launch on 2026-12-11.
 * The original debug regression retains `Run.TXT` and `KERNEL_NET_CASE=https`. The release run uses the scripted TLS model only. Two-service coverage and Q4 remain separate.
-* The supervisor fixture, not the user through the desktop, creates the workspaces and does the user's side of the recovery (`app_previous` and `restore`): no application of the desktop offers these yet.
+* In the debug regression only, the supervisor fixture creates workspaces and performs recovery. The release scenario drives the desktop commands for both actions.
 * The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s. As AD19 designs it, the candidate's signature is checked only by the supervisor before staging, never at boot: the selector verifies the slot's digests, not its signature.
 * The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.

@@ -437,7 +437,24 @@ pub(super) fn refresh_apps() {
 /// the package's members; the source record names `image package`.
 pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Result<i64, i64> {
     supervisor()?;
-    let (p, bytes) = if index == INSTALL_PACKAGE {
+    // Only the fixed product session sends project, NUL and the exact record
+    // captured when the user was asked. Copy the bounded request once.
+    let mut approved = None;
+    let (p, bytes) = if index == 0 && product_session() {
+        if deadline == 0 || len > (app::NAME_MAX + 1 + pkg::MAX) as u64 {
+            return Err(E_INVAL);
+        }
+        let mut request = alloc::vec![0; len as usize];
+        copy_in(ptr, &mut request)?;
+        let sep = request.iter().position(|&b| b == 0).ok_or(E_INVAL)?;
+        app::name(&request[..sep])?;
+        if !(1..=pkg::MAX).contains(&(request.len() - sep - 1)) {
+            return Err(E_INVAL);
+        }
+        approved = Some(request.split_off(sep + 1));
+        request.truncate(sep);
+        (request, None)
+    } else if index == INSTALL_PACKAGE {
         let path = path_in(ptr, len)?;
         let rel = &path[FILES_DIR.len()..];
         let slash = rel.iter().position(|&c| c == b'/').ok_or(E_INVAL)?;
@@ -525,8 +542,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         },
         _ => None,
     };
-    let guarded = index == 0 && product_session();
-    if guarded && (record.is_none() || deadline == 0) {
+    let guarded = approved.is_some();
+    if guarded && approved.as_deref() != record {
+        log!("app install refused: staged record differs from approval");
         return Err(E_INVAL);
     }
     // The installed files' blocks: the image, the manifest, the record and the source record.

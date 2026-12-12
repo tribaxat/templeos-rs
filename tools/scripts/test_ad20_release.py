@@ -236,13 +236,18 @@ def approvals():
     ask = ad.RESUME + INSTALL + '\n'
     question = ask + W('panel confirm? Find') + '\x01'
     for case, answer, result in [('decline', 'n', 'refused'), ('cancel', key('ctrl-c'), 'cancelled'),
-                                  ('expire', '\x01y', 'failed'), ('commit-expiry', 'y', 'failed')]:
+                                  ('expire', '\x01y', 'failed'), ('commit-expiry', 'y', 'failed'),
+                                  ('mismatch', 'y', 'failed')]:
         ad.ad19.copy(staged, DISK)
         image = variant('session_short_approval') if case == 'expire' else None
         if case == 'commit-expiry':
             image = variant('session_commit_expiry')
+        if case == 'mismatch':
+            image = variant('session_record_mismatch')
         log = boot(case, question + answer + W(P + 'result 11 ' + result) + close + quit_vm, image=image)
         if (snapshot() != before or 'app install: Find' in log
+                or case == 'mismatch' and ('panel confirmed Find' not in log
+                                          or 'app install refused: staged record differs from approval' not in log)
                 or case == 'expire' and ('panel confirmed Find' not in log or 'sup install expired' not in log)
                 or case == 'commit-expiry' and 'app install expired before journal header' not in log):
             raise SystemExit(f'{case}: staged files, installed version, revision or history changed')
