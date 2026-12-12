@@ -83,6 +83,11 @@ def host():
         artifacts = {}
 
         def capture(cmd, **kwargs):
+            if cmd[1] == 'build':
+                flags = kwargs['env']['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+                require(flags[-1] == '-Clink-arg=/DEBUG:NONE' and 'sha2_backend="soft"' in flags,
+                        'missing release or repository UEFI flags')
+                print('release flags', flags)
             result = real_run(cmd, **kwargs)
             if cmd[1] == 'build':
                 private = Path(kwargs['env']['CARGO_TARGET_DIR'])
@@ -93,11 +98,19 @@ def host():
             return result
 
         with patch.object(subprocess, 'run', capture):
-            media.build()
-            digest = run_kernel.sha256(media.OUTPUT)
-            media.build()
-        require(run_kernel.sha256(media.OUTPUT) == digest, 'release builds differ')
-    print('identical release images', digest)
+            # Each higher-priority source used to suppress the release linker option.
+            # Also exercise Cargo's target-specific and build-wide environment settings.
+            os.environ.pop('CARGO_ENCODED_RUSTFLAGS', None)
+            os.environ.update(CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS='--invalid-target-flag',
+                              CARGO_BUILD_RUSTFLAGS='--invalid-build-flag')
+            digests = []
+            for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
+                with patch.dict(os.environ, {key: '--invalid-ambient-flag'}):
+                    media.build()
+                    require(os.environ[key] == '--invalid-ambient-flag', 'changed caller flags')
+                digests.append(run_kernel.sha256(media.OUTPUT))
+                print(key, 'release image', digests[-1])
+        require(digests[0] == digests[1], 'release builds differ')
     with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
         isolation(Path(tmp))
     with media.OUTPUT.open('rb') as f:

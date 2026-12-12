@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import uuid
 
 HERE = Path(__file__).resolve().parent
@@ -106,10 +107,13 @@ def build():
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         # Keep Cargo's final and intermediate files, rustc temps and mkimage's session overlay together.
         env.update(CARGO_TARGET_DIR=tmp, CARGO_BUILD_BUILD_DIR=tmp, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
-        # Disable LLD's path-dependent PDB identifiers in both EFI programs.
+        # Cargo takes encoded flags before RUSTFLAGS and all target/build configuration.
+        # Keep the checked-in UEFI flags and disable path-dependent PDB IDs for both binaries.
+        with (ROOT / '.cargo/config.toml').open('rb') as f:
+            flags = tomllib.load(f)['target'][arch]['rustflags']
+        cargo_env = dict(env, CARGO_ENCODED_RUSTFLAGS='\x1f'.join([*flags, '-Clink-arg=/DEBUG:NONE']))
         subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--release',
-                        '--config', f'target.{arch}.rustflags=["-Clink-arg=/DEBUG:NONE"]',
-                        '--target', arch, '-p', 'kernel', '-p', 'select'], cwd=ROOT, env=env, check=True)
+                        '--target', arch, '-p', 'kernel', '-p', 'select'], cwd=ROOT, env=cargo_env, check=True)
         release = Path(tmp) / arch / 'release'
         ram = Path(tmp) / 'TempleOS.IMG'
         tree = env.get('TOS_TREE') or ROOT / 'extracted/TempleOS'

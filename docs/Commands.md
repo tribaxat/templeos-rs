@@ -466,7 +466,9 @@ Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets
 
 Each invocation builds both EFI programs and stages the session in a fresh directory under `target/`. It sets `KERNEL_PRIVATE_MAP=1` so the linker map stays in Cargo's private output directory. Ordinary builds keep `target/kernel.map`. The release script disables PDB generation to omit path-dependent debug identifiers and defaults `SOURCE_DATE_EPOCH` to 1767225600 (2026-01-01 UTC). RedSea tools use this variable as UTC seconds when set and retain local time otherwise. The script replaces the image only after writing it completely and removes its build directory on success or failure.
 
-The test builds twice in independent directories at the fixed epoch, checks the GPT and ESP against the source files, boots the image alone in snapshot mode and then boots it again with a disposable blank 512 MiB QEMU NVMe image. It types the install command in Adam and verifies the result with `check_install.py`. Both boots use WHPX with networking disabled.
+The release builder uses Python 3.11 or newer to read the UEFI flags from `.cargo/config.toml`. For the kernel and selector it passes those flags and `-Clink-arg=/DEBUG:NONE` through `CARGO_ENCODED_RUSTFLAGS`. This overrides ambient Rust flags for that Cargo invocation only.
+
+The test builds twice in independent directories at the fixed epoch with different ambient flag overrides, checks the GPT and ESP against the source files, boots the image alone in snapshot mode and then boots it again with a disposable blank 512 MiB QEMU NVMe image. It types the install command in Adam and verifies the result with `check_install.py`. Both boots use WHPX with networking disabled.
 
 ```sh
 py -I tools/scripts/mkrelease.py
