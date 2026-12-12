@@ -243,6 +243,20 @@ struct Notice {
     body: Vec<u8>,
     until: u64,
 }
+
+// The card holds two lines. Prefer a space only when the suffix still fits.
+const ALERT_COLS: usize = 35;
+fn alert_lines(body: &[u8]) -> (&[u8], &[u8]) {
+    if body.len() <= ALERT_COLS {
+        return (body, &[]);
+    }
+    if let Some(i) = body[..=ALERT_COLS].iter().rposition(|&b| b == b' ')
+        && body.len() - i - 1 <= ALERT_COLS
+    {
+        return (&body[..i], &body[i + 1..]);
+    }
+    body.split_at(ALERT_COLS)
+}
 const LAUNCHER_W: i64 = 200;
 /// Rows the launcher shows at once; more scroll.
 const LAUNCHER_ROWS: i64 = 8;
@@ -1396,9 +1410,9 @@ impl Desk {
             self.draw_box(s, look, (x, top, w, ALERT_ROW - 2), |c| {
                 c.chrome(Rect::new(0, 0, w, ALERT_ROW - 2), ui::BG, false);
                 c.mono(10, 3, &n.title, 32, ui::FOCUS);
-                for (j, line) in n.body.chunks(32).enumerate() {
-                    c.mono(10, 3 + (j + 1) as i64 * LINE, line, 32, ui::FG);
-                }
+                let (first, second) = alert_lines(&n.body);
+                c.mono(10, 3 + LINE, first, ALERT_COLS, ui::FG);
+                c.mono(10, 3 + 2 * LINE, second, ALERT_COLS, ui::FG);
             });
         }
         if alerts {
@@ -3788,6 +3802,18 @@ mod tests {
         d.set_notice(notice);
         d.key(32, 0);
         assert_eq!(d.chrome(), Some(Chrome::Agent));
+    }
+
+    #[test]
+    fn alert_wrap_keeps_the_last_byte() {
+        let message = b"launch Gone failed: not installed";
+        assert_eq!(alert_lines(message), (message.as_slice(), &[][..]));
+        let (a, b) = alert_lines(b"Another notification has just arrived");
+        assert_eq!(a, b"Another notification has just");
+        assert_eq!(b, b"arrived");
+        let mut full = [b'x'; NOTICE_MAX];
+        full[5] = b' ';
+        assert_eq!(alert_lines(&full), full.split_at(ALERT_COLS));
     }
 
     #[test]
