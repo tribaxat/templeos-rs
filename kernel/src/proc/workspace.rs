@@ -446,6 +446,11 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         },
         _ => None,
     };
+    // The installed files' blocks: the image, the manifest, the record and the source record.
+    let need = blocks(image.len())
+        + blocks(text.len())
+        + record.as_ref().map_or(0, |t| blocks(t.len()))
+        + 1;
     let revision = match &record {
         None => None,
         Some(t) => {
@@ -454,6 +459,16 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             pkg::record(t)
                 .and_then(|r| r.check(&m, image, &view))
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
+            // The install's own refusals come before the checkpoint, so a refused install
+            // makes none; only a crash or a device error between the two can.
+            let copy: i64 = files.iter().map(|(_, d)| blocks(d.len())).sum();
+            // SAFETY: `disk`'s context.
+            disk(|cx| unsafe {
+                Ok(match kept_files(cx, &dir)? {
+                    Ok(()) => room(cx, need + copy + 2 * DIR_SLACK).map(Ok)?,
+                    e => e,
+                })
+            })??;
             Some(keep(&p, &files)?)
         }
     };
@@ -469,12 +484,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
         let at = |n: &[u8]| [&dir[..], n].concat();
-        for n in files.iter().map(|f| f.0).chain(KEPT.iter().map(|k| k.1)) {
-            if dsk::is_dir(cx, &at(n))? {
-                return Ok(Err(E_EXIST)); // `file_write` or `rename` would fail on the directory
-            }
+        if let Err(e) = kept_files(cx, &dir)? {
+            return Ok(Err(e));
         }
-        let need: i64 = files.iter().map(|(_, d)| blocks(d.len())).sum();
         room(cx, need + DIR_SLACK)?;
         // The installed version becomes the previous one, which replaces the one kept before.
         if dsk::file_find(cx, &at(b"App.ELF"), null_mut(), 0)? {
@@ -501,6 +513,21 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
+/// `E_EXIST` when a name of `KEPT` in the application directory `dir` is a directory (which
+/// compatibility code can make): `file_write` and `rename` would fail on it after staging.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+unsafe fn kept_files(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<(), i64>, dsk::Throw> {
+    for n in KEPT.iter().flat_map(|&(c, p)| [c, p]) {
+        // SAFETY: the caller's.
+        if unsafe { dsk::is_dir(cx, &[dir, n].concat()) }? {
+            return Ok(Err(E_EXIST));
+        }
+    }
+    Ok(Ok(()))
+}
+
 /// `app_previous(name, len)` (AD18, call 51), the supervisor only: the installed version of
 /// `name` and the previous one `app_install` kept swap places in one transaction, so a second
 /// call returns to the newer one. Returns the version now installed. `E_NOENT` when no previous
@@ -521,11 +548,8 @@ pub(super) fn app_previous(ptr: u64, len: u64) -> Result<i64, i64> {
     }
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        let names = KEPT.iter().flat_map(|&(c, p)| [c, p]);
-        for n in names {
-            if dsk::is_dir(cx, &at(n))? {
-                return Ok(Err(E_EXIST));
-            }
+        if let Err(e) = kept_files(cx, &dir)? {
+            return Ok(Err(e));
         }
         if dsk::file_find(cx, &at(SWAP), null_mut(), 0)? {
             return Ok(Err(E_EXIST));

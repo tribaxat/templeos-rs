@@ -324,6 +324,11 @@ fn main() -> u32 {
         say("failed: the SDK's Manifest.TXT or the project's sources could not be read");
         return 1;
     };
+    // The record's bound, which a checkpoint shares: the install would refuse more.
+    if srcs.len() > pkg::SOURCES_MAX {
+        say(&format!("failed: {} sources, more than an install admits ({})", srcs.len(), pkg::SOURCES_MAX));
+        return 1;
+    }
     let list: Vec<pkg::Source<'_>> = srcs.iter().map(|(n, size, crc)| pkg::Source { name: n, size: *size, crc: *crc }).collect();
     let record = |image| pkg::text(name, version, &command(project), &tools, &list, image);
     let (line, code) = build(project, &head, record);

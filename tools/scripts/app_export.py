@@ -21,12 +21,16 @@ check fails.
 """
 import io
 import os
+import re
 import struct
 import sys
 import tarfile
 import tempfile
 import zlib
 
+# A RedSea name of the file service (klib::app::name): the disk is untrusted, so only such names
+# and decimal revisions are joined into host paths.
+NAME = re.compile(r'[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,36}$')
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import check_install  # noqa: E402
@@ -52,7 +56,7 @@ def record(text):
     the kernel checked it at the install, and the checkpoint comparison below catches a change."""
     app = image = None
     srcs = {}
-    for line in text.decode('ascii').splitlines():
+    for line in text.decode('ascii', 'replace').splitlines():
         w = line.split(' ')
         if w[0] == 'app' and len(w) == 3:
             app = (w[1], w[2])
@@ -66,6 +70,8 @@ def record(text):
 
 
 def export(disk, app, out):
+    if not NAME.match(app):
+        raise SystemExit(f'{app!r} is not an application name')
     with tempfile.TemporaryDirectory() as tmp:
         extract(disk, tmp)
         modern = os.path.join(tmp, 'Modern')
@@ -75,12 +81,15 @@ def export(disk, app, out):
             raise SystemExit(f'{app} is not installed')
         if not os.path.exists(os.path.join(inst, 'Build.REC')):
             raise SystemExit(f'{app} was installed without a build record (a remote or host build)')
-        src = dict(line.split(' ', 1) for line in read(inst, 'Source.TXT').decode('ascii').splitlines()[1:])
+        lines = read(inst, 'Source.TXT').decode('ascii', 'replace').splitlines()[1:]
+        src = dict(line.split(' ', 1) for line in lines if ' ' in line)
         project, rev = src.get('project'), src.get('revision')
-        if not project or not rev:
-            raise SystemExit(f'{app}: its source record names no project or revision')
         rec = read(inst, 'Build.REC')
         name, version, srcs, image = record(rec)
+        if not project or not NAME.match(project) or not rev or not rev.isdigit():
+            raise SystemExit(f'{app}: its source record names no valid project or revision')
+        if any(not NAME.match(n) for n in srcs):
+            raise SystemExit(f'{app}: its build record names a source outside the name rule')
         elf = read(inst, 'App.ELF')
         if name != app or (len(elf), zlib.crc32(elf)) != image:
             raise SystemExit(f'the installed App.ELF or the record names another application: {name}')
@@ -95,9 +104,10 @@ def export(disk, app, out):
         for n in ('Build.REC', 'App.ELF'):
             if read(cp, n) != members[n]:
                 raise SystemExit(f'checkpoint {rev} of {project}: {n} differs from the installed one')
-        for n in sorted(os.listdir(hist), key=int):
+        for n in sorted((c for c in os.listdir(hist) if c.isdigit() and os.path.isdir(os.path.join(hist, c))), key=int):
             for f in sorted(os.listdir(os.path.join(hist, n))):
-                members[f'history/{n}/{f}'] = read(hist, n, f)
+                if os.path.isfile(os.path.join(hist, n, f)):
+                    members[f'history/{n}/{f}'] = read(hist, n, f)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as t:
         for n in sorted(members):
