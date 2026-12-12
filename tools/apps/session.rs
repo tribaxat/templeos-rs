@@ -4,14 +4,16 @@
 //! the file `Startup.TXT` of the file service names, one name per line (blank lines and lines
 //! starting with `#` skipped), and shows a failure in the panel. Then it serves the panel's
 //! launcher for good: it starts each name the launcher queues (`shell_take`) with `app_spawn`
-//! and shows a failure. A started application's handles are closed at once: it runs on by
-//! itself, also when this process ends. `mkimage.py --session` builds it onto a boot volume.
+//! and shows a failure. Only the selected image's panel keeps a control connection.
 #![no_std]
 #![no_main]
 extern crate alloc;
 
 #[path = "../sdk/tos.rs"]
 mod tos;
+mod session_requests;
+use alloc::format;
+use session_requests::{Action, Binding};
 use tos::*;
 
 /// The start-up list of the file service, `C:/Modern/Files/Startup.TXT`.
@@ -30,7 +32,22 @@ fn error_name(e: i64) -> &'static [u8] {
 }
 
 /// Starts the installed application `name`, or shows why not after `what`.
-fn start(what: &[u8], name: &[u8]) {
+fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
+    if matches!(name, b"Agent" | b"AgentPanel") {
+        if panel.is_some() {
+            shell_notice(b"Agent panel already open");
+        } else {
+            match Panel::open() {
+                Ok(p) => *panel = Some(p),
+                Err((app, e)) => {
+                    let msg = [app, b" unavailable: ", error_name(e), b". Retry Agent"].concat();
+                    shell_notice(&msg);
+                    debug(&msg);
+                }
+            }
+        }
+        return;
+    }
     let mut out = [0u64; 4];
     let r = app_spawn(name, 0, &mut out);
     if r == 0 {
@@ -70,7 +87,110 @@ fn provision() {
     }
 }
 
+fn source(app: &[u8]) -> Option<(alloc::vec::Vec<u8>, u64)> {
+    let mut buf = [0; 256];
+    let n = usize::try_from(app_source(app, &mut buf)).ok()?;
+    let mut lines = buf[..n].split(|&c| c == b'\n');
+    if lines.next()? != b"source 1" { return None; }
+    let project = lines.next()?.strip_prefix(b"project ")?;
+    if !session_requests::name(project) { return None; }
+    let rev = lines.find_map(|l| l.strip_prefix(b"revision "))?;
+    let rev = core::str::from_utf8(rev).ok()?.parse::<u32>().ok()?;
+    (rev > 0).then(|| (project.to_vec(), u64::from(rev)))
+}
+
+fn desktop(op: &[u8], app: &[u8]) -> alloc::string::String {
+    let (a, n) = (app.as_ptr() as u64, app.len() as u64);
+    if op == b"export" {
+        let path = [app, b".XFILE"].concat();
+        let r = sc(52, a, n, path.as_ptr() as u64, path.len() as u64);
+        return if r > 0 {
+            format!("exported {} ({r} bytes)", core::str::from_utf8(&path).unwrap_or("?"))
+        } else { format!("export failed ({r}); check app and free space") };
+    }
+    let mut version = alloc::string::String::new();
+    if op == b"previous" {
+        let v = sc(51, a, n, 0, 0);
+        if v < 0 { return format!("previous failed ({v}); check for an older version"); }
+        version = format!("version {v} active; ");
+    }
+    let Some((project, rev)) = source(app) else {
+        return format!("{version}source restore failed: no valid revision");
+    };
+    let r = restore(&project, rev);
+    if r < 0 {
+        format!("{version}source restore failed ({r}); retry restore APP")
+    } else {
+        format!("{version}restored {} revision {rev}", core::str::from_utf8(&project).unwrap_or("?"))
+    }
+}
+
+struct Panel {
+    h: [u64; 4],
+    binding: Binding,
+}
+
+impl Panel {
+    fn open() -> Result<Self, (&'static [u8], i64)> {
+        for (index, app) in [b"Agent".as_slice(), b"AgentPanel", b"wasi", b"build"].into_iter().enumerate() {
+            match app_install(app, index as u64 + 1) {
+                0 | E_EXIST => (),
+                e => return Err((app, e)),
+            }
+        }
+        let mut h = [0; 4];
+        // A user-installed app with the same name never gets this channel.
+        let r = spawn(2, 0, &mut h);
+        if r < 0 { return Err((b"AgentPanel", r)); }
+        debug(b"sup started AgentPanel");
+        Ok(Self { h, binding: Binding::default() })
+    }
+
+    fn pump(&mut self) -> bool {
+        let [proc, to, from, _] = self.h;
+        let mut buf = [0; CHUNK];
+        for _ in 0..16 {
+            if wait_poll(&[from]) != 0 { return true; }
+            let n = recv(from, &mut buf);
+            if n < 0 {
+                if wait_poll(&[proc]) != 0 { return true; }
+                let code = wait(proc);
+                for h in &self.h[..3] { close(*h); }
+                debug(format!("sup AgentPanel exit {code}").as_bytes());
+                debug(b"counts idle");
+                return false;
+            }
+            let data = &buf[..n as usize];
+            if data.starts_with(b"panel ") {
+                debug(data);
+                continue;
+            }
+            if wait_poll(&[proc]) == 0 { continue; }
+            let reply = match self.binding.request(data) {
+                Action::None => continue,
+                Action::Reject => { debug(b"sup rejected panel request"); continue; }
+                Action::Install(p) => {
+                    let r = app_install(p, 0);
+                    debug(format!("sup install {r}").as_bytes());
+                    format!("install {r}\n")
+                }
+                Action::Launch(p, app) => {
+                    // Agent retains the confined child's streams, cancellation and lifetime.
+                    let ok = source(app).is_some_and(|(project, _)| project == p);
+                    format!("launch {}\n", if ok { 0 } else { E_RIGHTS })
+                }
+                Action::Desktop(op, app) => format!("desktop {}\n", desktop(op, app)),
+            };
+            if wait_poll(&[to]) != 0 || send(to, reply.as_bytes()) < 0 {
+                cancel(proc);
+            }
+        }
+        true
+    }
+}
+
 fn main() -> u32 {
+    let mut panel = None;
     let restarted = args().next().is_some_and(|a| a == b"restart");
     if !restarted {
         #[cfg(distribution)]
@@ -79,21 +199,23 @@ fn main() -> u32 {
         let startup = read_file(STARTUP, STARTUP_MAX);
         #[cfg(distribution)]
         if startup == Err(E_NOENT) {
-            start(b"start-up", b"Term");
+            start(b"start-up", b"Term", &mut panel);
         }
         if let Ok(list) = startup {
             for line in list.split(|&c| c == b'\n') {
                 let name = line.trim_ascii();
                 if !name.is_empty() && name[0] != b'#' {
-                    start(b"start-up", name);
+                    start(b"start-up", name, &mut panel);
                 }
             }
         }
     }
     debug(b"ready session");
+    debug(b"counts session");
     let mut name = [0u8; 64];
     loop {
-        let n = shell_take(&mut name);
+        if panel.as_mut().is_some_and(|p| !p.pump()) { panel = None; }
+        let n = if panel.is_some() { shell_poll(&mut name) } else { shell_take(&mut name) };
         if n <= 0 {
             yield_now();
             continue;
@@ -103,6 +225,6 @@ fn main() -> u32 {
         if cfg!(session_test) && !restarted {
             return 4;
         }
-        start(b"launch", &name[..n as usize]);
+        start(b"launch", &name[..n as usize], &mut panel);
     }
 }

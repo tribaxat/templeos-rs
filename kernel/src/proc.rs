@@ -369,7 +369,19 @@ fn images() -> (Vec<Img>, bool) {
             argc: 0,
             name: b"Session".to_vec(),
         };
-        return (alloc::vec![img], true);
+        let mut images = alloc::vec![img];
+        // Fixed indices for I120. Never shift a later image into a missing one's slot.
+        // Older system images with just Session.ELF still serve ordinary applications.
+        for name in ["Agent", "AgentPanel", "wasi", "build"] {
+            let path = format!("/Modern/{name}.ELF");
+            images.push(Img {
+                elf: Elf::Mem(crate::ramdisk::read(path.as_bytes()).unwrap_or_default()),
+                name: name.as_bytes().to_vec(),
+                args: Vec::new(),
+                argc: 0,
+            });
+        }
+        return (images, true);
     };
     let mut out = Vec::new();
     for line in list.split(|&c| c == b'\n') {

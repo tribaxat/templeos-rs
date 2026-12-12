@@ -1055,7 +1055,7 @@ impl Rt {
                 });
                 (st, last.to_string(), ran)
             }
-            Tool::Install => self.install(),
+            Tool::Install => self.permission("install", ""),
             Tool::Diagnostics => {
                 let id = call.args[0].parse().unwrap_or(0);
                 let Some(r) = self.work.record(id) else {
@@ -1099,6 +1099,10 @@ impl Rt {
                 self.in_runtime(call, st, d, ran)
             }
             Tool::Launch => {
+                if cfg!(session_agent) {
+                    let answer = self.permission("launch", &format!(" {}", call.args[0]));
+                    if answer.0 != Status::Success { return answer; }
+                }
                 let mut ran = self.child(&a, 0, None, Tool::Launch, true);
                 let first = ran.out.lines().next().unwrap_or("").to_string();
                 if let Some(h) = ran.alive.take() {
@@ -1130,18 +1134,19 @@ impl Rt {
 
     /// Asks the launcher to install the project's verified build: a system operation that
     /// only the user's side performs (AD16), answered by a line `install <status>`.
-    fn install(&mut self) -> (Status, String, Ran) {
+    fn permission(&mut self, op: &str, suffix: &str) -> (Status, String, Ran) {
         // An answer queued before this request answers nothing.
         self.input.pump();
-        self.input.lines.retain(|l| !l.starts_with("install "));
-        say(&format!("install? {}", self.project));
+        let prefix = format!("{op} ");
+        self.input.lines.retain(|l| !l.starts_with(&prefix));
+        say(&format!("{op}? {}{suffix}", self.project));
         let deadline = self.deadline;
         loop {
-            if let Some(l) = self.input.take(|l| l.starts_with("install ")) {
-                return match &l[8..] {
+            if let Some(l) = self.input.take(|l| l.starts_with(&prefix)) {
+                return match &l[prefix.len()..] {
                     "0" => (Status::Success, String::from("installed by the launcher"), Ran::default()),
                     "refused" => (Status::Refused, String::from("the user refused the install"), Ran::default()),
-                    e => (Status::Failed, format!("install failed: {e}"), Ran::default()),
+                    e => (Status::Failed, format!("{op} failed: {e}"), Ran::default()),
                 };
             }
             if self.input.cancel() {

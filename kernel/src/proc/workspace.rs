@@ -399,6 +399,13 @@ pub(super) fn refresh_apps() {
         .filter(|n| app::name(n).is_ok() && installed(n).is_ok())
         .collect();
     ok.sort();
+    // The Agent button must work before the first install. Keep installed rows in order.
+    if state().restarts.is_some()
+        && matches!(&state().images[2].elf, Elf::Mem(v) if !v.is_empty())
+        && !ok.iter().any(|n| n == klib::win::AGENT_PANEL)
+    {
+        ok.push(klib::win::AGENT_PANEL.to_vec());
+    }
     super::window::set_apps(ok);
 }
 
@@ -444,8 +451,30 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             Elf::File(_) => return Err(E_INVAL), // `/Modern/Run.TXT` images are in memory
         },
     };
+    // The fixed session provisions directly from the selected system image. It needs
+    // no writable staging project and cannot replace even a damaged installation.
+    let provision = state().restarts.is_some() && index != 0 && pack.is_none();
     let text: &[u8] = match &pack {
         Some(k) => k.manifest,
+        None if provision => {
+            if state().images[index as usize].name != p || image.is_empty() {
+                return Err(E_INVAL);
+            }
+            let path = [APPS, &p].concat();
+            // SAFETY: disk supplies the locked filesystem context.
+            if disk(|cx| unsafe { dsk::file_find(cx, &path, null_mut(), 0) })? {
+                installed(&p)?;
+                return Err(E_EXIST);
+            }
+            let memory = if p == b"wasi" { "memory=1024\n" } else { "" };
+            own_text = alloc::format!(
+                "name={}\nabi=1\nversion=1\nsize={}\ncrc={:08x}\n{memory}",
+                core::str::from_utf8(&p).map_err(|_| E_INVAL)?,
+                image.len(),
+                klib::gpt::crc32(&[image])
+            ).into_bytes();
+            &own_text
+        }
         None => {
             own_text = read_file(&[FILES_DIR, &p, b"/", MANIFEST].concat(), app::MANIFEST_MAX)?;
             &own_text
@@ -462,6 +491,11 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         i => alloc::format!("image {i}"),
     };
     let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
+    if index == 0 && state().restarts.is_some()
+        && state().images[1..].iter().any(|img| img.name == m.name)
+    {
+        return Err(E_RIGHTS);
+    }
     let dir = [APPS, m.name, b"/"].concat();
     let now = match read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX) {
         Ok(old) => app::manifest(&old).map_or(0, |o| o.version),
@@ -484,6 +518,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         },
         _ => None,
     };
+    if index == 0 && state().restarts.is_some() && record.is_none() {
+        return Err(E_INVAL);
+    }
     // The installed files' blocks: the image, the manifest, the record and the source record.
     let need = blocks(image.len())
         + blocks(text.len())
