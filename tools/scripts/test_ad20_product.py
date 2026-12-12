@@ -49,7 +49,9 @@ Exit 1 on failure, 2 when not run. Needs TOS_TREE or extracted/TempleOS, QEMU wi
 WSL's SDK image and the x86_64-unknown-none target.
 """
 import hashlib
+import json
 import os
+from pathlib import Path
 import re
 import secrets
 import shutil
@@ -282,11 +284,35 @@ def setup(base, cfg, files=()):
     ad19.write_slot('a', path('K.efi'), path('Slot.IMG'), path('Inst.MAN'), path('Inst.SIG'))
 
 
+def smoke_runs():
+    """run_kernel.new_run_dir includes the caller's PID. Ignore concurrent boots in other processes."""
+    return set((Path(ROOT) / run_kernel.RUNS).glob(f'*-{os.getpid()}-*'))
+
+
+def successful_run(before, log):
+    new = smoke_runs() - before
+    if len(new) != 1:
+        return None
+    run = new.pop()
+    try:
+        manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
+        result = manifest['result']
+        if (manifest['id'] == run.name and 'failed_stage' not in result
+                and result['timed_out'] is False and result['qemu_exit'] == 0 and result['keys_typed'] is True
+                and result['serial_sha256'] == hashlib.sha256(log.encode('latin-1')).hexdigest()):
+            return run
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def boot(name, sdk, keys, timeout=900):
     os.environ.update(NET)
     os.environ['TOS_QEMU_ARGS'] = QEMU + DRIVE.format(sdk=sdk)
+    if name == 'real':
+        before = smoke_runs()
     log = run_kernel.run(timeout=timeout, keys=keys, ready=('ad20', 1), selector=True, boot_profile=b'modern')
-    run = test_install.last_run()
+    run = successful_run(before, log) if name == 'real' else test_install.last_run()
     with open(path(f'{name}.log'), 'w', newline='\n') as f:
         f.write(log)
     for l in ad15.text(log):
@@ -483,8 +509,8 @@ def real(model, sdk):
     # Only this listener accepts the guest key, even if an interrupted install leaves a disk behind.
     bridge = claude_bridge.Bridge(bridge_dir, port=0, deadline=110)
     bridge.token = secret.encode()
-    bridge.start()
     try:
+        bridge.start()
         try:
             setup(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'),
                   f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n',
@@ -496,6 +522,9 @@ def real(model, sdk):
     finally:
         bridge.token = secrets.token_hex(32).encode()
         stopped = bridge.stop()
+    if run is None:
+        print('FAIL no matching successful QEMU run for the smoke transcript')
+        return 1
     at = f'{claude_bridge.NAME}:{bridge.port}'
     lines = ad15.text(log)
     for l in lines:
@@ -511,6 +540,9 @@ def real(model, sdk):
     ])
     if not any(re.match(P + r'tool \d+ build Find \S+ location local', l) for l in lines):
         bad.append('no local build of Find')
+    exits = [l.removeprefix('sup Find exit ') for l in lines if l.startswith('sup Find exit ')]
+    if exits != ['0'] and exits != ['2']:
+        bad.append('expected one Find exit with status 0 or usage status 2')
     # The key sequence supplies exactly one answer. Reject extra prompts, including other apps.
     answers = [l for l in lines if l.startswith(('panel confirm?', 'panel confirmed ', 'sup install '))]
     if answers != ['panel confirm? Find', 'panel confirmed Find', 'sup install 0']:
