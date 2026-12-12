@@ -214,14 +214,16 @@ py -I tools/scripts/test_ad15_ui.py --bridge [model name] --step <n>
 # Needs the SDK image with the context pack (target/sdk/sdk.img by default, docs/AD17-SDK.md); about 10 minutes.
 # Logs and the panel's screen dumps in target/ad25repair/.
 py -I tools/scripts/test_ad25_repair.py [sdk image]
-# AD18 part 1 (#63, docs/AD18-Packages.md): Tally built in the guest is installed with its build record and a revision,
+# AD18 (#63, docs/AD18-Packages.md): Tally built in the guest is installed with its build record and a revision,
 # refused with records that do not match, updated, removed, returned to its previous version across a commit and a
-# data cut, exported from the disk on the host and rebuilt from the export in a blank VM to the same bytes. WHPX,
-# -nic none; needs target/sdk/sdk.img by default; logs and the export Tally.tar in target/ad18pkg/.
+# data cut, exported as one .XFILE in the guest (equal to the host's export of the disk), and installed from the
+# package in a blank VM, where its sources rebuild the same bytes. WHPX, -nic none; needs target/sdk/sdk.img by
+# default; about 15 minutes; logs and Tally.XFILE in target/ad18pkg/.
 py -I tools/scripts/test_ad18_packages.py [sdk image]
-# Exports an installed application of a disk image as one tar file: the installed files, the sources of its
-# revision and the project's checkpoints, each checked against its build record (AD18 part 1).
-py -I tools/scripts/app_export.py <disk.img> <app> <out.tar>
+# Exports an installed application of a disk image as one .XFILE package (D27), the bytes the guest's app_export
+# writes for the same disk; check verifies a package's digest and format and lists its members (AD18).
+py -I tools/scripts/app_export.py export <disk.img> <app> <out.XFILE>
+py -I tools/scripts/app_export.py check <file.XFILE>
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and

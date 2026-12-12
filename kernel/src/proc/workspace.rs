@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::ptr::null_mut;
 use klib::policy::Confine;
 use klib::sys::*;
-use klib::{app, dsk, pkg};
+use klib::{app, dsk, pkg, xfile};
 
 /// Each project's checkpoints, numbered from 1: `<project>/<n>/`.
 const HISTORY: &[u8] = b"C:/Modern/History/";
@@ -51,6 +51,13 @@ const APP_MAX: usize = FILE_MAX;
 const DIR_SLACK: i64 = 24;
 
 type Files = Vec<(Vec<u8>, Vec<u8>)>;
+/// Files by name and content, borrowed.
+type View<'a> = [(&'a [u8], &'a [u8])];
+
+/// `files` borrowed.
+fn view(files: &Files) -> Vec<(&[u8], &[u8])> {
+    files.iter().map(|(n, d)| (&n[..], &d[..])).collect()
+}
 
 /// The name of `len` bytes at `ptr`, copied once and checked (`app::name`).
 fn name_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
@@ -188,12 +195,12 @@ unsafe fn read_all(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<Files, i64>, dsk:
 unsafe fn write_all(
     cx: &dsk::Ctx,
     dir: &[u8],
-    files: &Files,
+    files: &View<'_>,
     clear: bool,
 ) -> Result<Result<(), i64>, dsk::Throw> {
     // SAFETY: the caller's.
     unsafe {
-        for (n, _) in files {
+        for &(n, _) in files {
             if dsk::is_dir(cx, &[dir, n].concat())? {
                 return Ok(Err(E_EXIST));
             }
@@ -204,7 +211,7 @@ unsafe fn write_all(
             dsk::del(cx, &[dir, b"*"].concat(), false, false)?;
         }
         mkdirs(cx, dir)?;
-        for (n, data) in files {
+        for &(n, data) in files {
             if dsk::file_write(cx, &[dir, n].concat(), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
@@ -294,7 +301,7 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
     let p = name_in(ptr, len)?;
-    Ok(keep(&p, &project_files(&p)?)? as i64)
+    Ok(keep(&p, &view(&project_files(&p)?))? as i64)
 }
 
 /// Every file of the project `p`, as a checkpoint copies them (`read_all`).
@@ -305,7 +312,7 @@ fn project_files(p: &[u8]) -> Result<Files, i64> {
 }
 
 /// Writes `files` as the project `p`'s next checkpoint, in one transaction; its number.
-fn keep(p: &[u8], files: &Files) -> Result<u32, i64> {
+fn keep(p: &[u8], files: &View<'_>) -> Result<u32, i64> {
     let hist = [HISTORY, p, b"/"].concat();
     // SAFETY: `disk`'s context.
     let n = disk(|cx| unsafe {
@@ -338,7 +345,7 @@ pub(super) fn restore(ptr: u64, len: u64, n: u64) -> Result<i64, i64> {
         read_all(cx, &from)
     })??;
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe { write_all(cx, &dir, &files, true) })??;
+    disk(|cx| unsafe { write_all(cx, &dir, &view(&files), true) })??;
     Ok(0)
 }
 
@@ -408,27 +415,53 @@ pub(super) fn refresh_apps() {
 /// record names, and keeps the record beside the image. A project a checkpoint cannot copy is
 /// `E_LIMIT`. The checkpoint is a transaction of its own before the install's: a crash between
 /// them leaves an extra checkpoint and the old version installed.
+///
+/// With `index` `INSTALL_PACKAGE` the first argument is the path `<project>/<file>` of an
+/// `.XFILE` (D27, `klib::xfile`): its digest and format are checked (`E_INVAL`), and its
+/// manifest, image, record and sources take the place of the project's, the checkpoint holding
+/// the package's members; the source record names `image package`.
 pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     supervisor()?;
-    let p = name_in(ptr, len)?;
-    let own;
-    let image: &[u8] = if index == 0 {
-        own = read_file(&[FILES_DIR, &p, b"/App.ELF"].concat(), APP_MAX)?;
-        &own
+    let (p, bytes) = if index == INSTALL_PACKAGE {
+        let path = path_in(ptr, len)?;
+        let rel = &path[FILES_DIR.len()..];
+        let slash = rel.iter().position(|&c| c == b'/').ok_or(E_INVAL)?;
+        (rel[..slash].to_vec(), Some(read_file(&path, xfile::MAX)?))
     } else {
-        match &state().images[super::image(index)?].elf {
+        (name_in(ptr, len)?, None)
+    };
+    let pack = bytes.as_deref().map(xfile::unpack).transpose();
+    let pack = pack.inspect_err(|e| log!("app install refused: package error {e}"))?;
+    let (own, own_text);
+    let image: &[u8] = match (&pack, index) {
+        (Some(k), _) => k.image,
+        (None, 0) => {
+            own = read_file(&[FILES_DIR, &p, b"/App.ELF"].concat(), APP_MAX)?;
+            &own
+        }
+        _ => match &state().images[super::image(index)?].elf {
             Elf::Mem(v) => v,
             Elf::File(_) => return Err(E_INVAL), // `/Modern/Run.TXT` images are in memory
+        },
+    };
+    let text: &[u8] = match &pack {
+        Some(k) => k.manifest,
+        None => {
+            own_text = read_file(&[FILES_DIR, &p, b"/", MANIFEST].concat(), app::MANIFEST_MAX)?;
+            &own_text
         }
     };
-    let text = read_file(&[FILES_DIR, &p, b"/", MANIFEST].concat(), app::MANIFEST_MAX)?;
-    let m = app::manifest(&text).and_then(|m| {
+    let m = app::manifest(text).and_then(|m| {
         if image.len() > APP_MAX {
             return Err(E_LIMIT);
         }
         check(&m, image).map(|()| m)
     });
-    let m = m.inspect_err(|e| log!("app install refused: image {index}: manifest error {e}"))?;
+    let from = match index {
+        INSTALL_PACKAGE => alloc::format!("package of {}", core::str::from_utf8(&p).unwrap_or("?")),
+        i => alloc::format!("image {i}"),
+    };
+    let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
     let dir = [APPS, m.name, b"/"].concat();
     let now = match read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX) {
         Ok(old) => app::manifest(&old).map_or(0, |o| o.version),
@@ -438,9 +471,14 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     if m.version <= now {
         return Err(E_EXIST);
     }
-    let record = match index {
-        0 => match read_file(&[FILES_DIR, &p, b"/", pkg::NAME].concat(), pkg::MAX) {
-            Ok(t) => Some(t),
+    let own_rec;
+    let record: Option<&[u8]> = match (&pack, index) {
+        (Some(k), _) => k.record,
+        (None, 0) => match read_file(&[FILES_DIR, &p, b"/", pkg::NAME].concat(), pkg::MAX) {
+            Ok(t) => {
+                own_rec = t;
+                Some(&own_rec)
+            }
             Err(E_NOENT) => None,
             Err(e) => return Err(e),
         },
@@ -454,14 +492,40 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     let revision = match &record {
         None => None,
         Some(t) => {
-            let files = project_files(&p)?;
-            let view: Vec<(&[u8], &[u8])> = files.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+            // The checkpoint of a package holds its members, borrowed from it.
+            let own = match &pack {
+                Some(_) => Files::new(),
+                None => project_files(&p)?,
+            };
+            let view = match &pack {
+                Some(k) => {
+                    let mut f = alloc::vec![
+                        (MANIFEST, text),
+                        (&b"App.ELF"[..], image),
+                        (pkg::NAME, &t[..])
+                    ];
+                    f.extend(k.sources.iter().copied());
+                    f
+                }
+                None => view(&own),
+            };
+            // A package carries exactly the record's sources; a project may hold more files.
+            let exact = |r: &pkg::Record<'_>| {
+                pack.as_ref()
+                    .is_none_or(|k| k.sources.len() == r.sources.len())
+            };
             pkg::record(t)
-                .and_then(|r| r.check(&m, image, &view))
+                .and_then(|r| {
+                    if exact(&r) {
+                        r.check(&m, image, &view)
+                    } else {
+                        Err(E_INVAL)
+                    }
+                })
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
             // The install's own refusals come before the checkpoint, so a refused install
             // makes none; only a crash or a device error between the two can.
-            let copy: i64 = files.iter().map(|(_, d)| blocks(d.len())).sum();
+            let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
             // SAFETY: `disk`'s context.
             disk(|cx| unsafe {
                 Ok(match kept_files(cx, &dir)? {
@@ -469,16 +533,16 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                     e => e,
                 })
             })??;
-            Some(keep(&p, &files)?)
+            Some(keep(&p, &view)?)
         }
     };
     let source = app::source_record(&p, index, revision);
     let mut files = alloc::vec![
         (&b"App.ELF"[..], image),
-        (MANIFEST, &text[..]),
+        (MANIFEST, text),
         (SOURCE, &source[..]),
     ];
-    if let Some(t) = &record {
+    if let Some(t) = record {
         files.push((pkg::NAME, t));
     }
     // SAFETY: `disk`'s context.
@@ -511,6 +575,75 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
     log!("app install: {name} version {}", m.version);
     refresh_apps();
     Ok(0)
+}
+
+/// `app_export(name, len, to, tlen)` (AD18, D27, call 52), the supervisor only: writes the
+/// installed application `name` as one `.XFILE` package (`klib::xfile`) to the file service path
+/// `to`, in one transaction, and returns its length. The package holds the manifest and the image,
+/// both checked as a launch checks them, and, for an application installed with a build record,
+/// the record and its sources from the revision its source record names, checked against the
+/// record. `E_NOENT` when it is not installed or the revision is gone, `E_INVAL` when its files no
+/// longer match, `E_LIMIT` for a package over 4 MiB, and as `file_open` for `to`.
+pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, i64> {
+    supervisor()?;
+    let name = name_in(ptr, len)?;
+    let path = path_in(to, tlen)?;
+    let dir = [APPS, &name, b"/"].concat();
+    let at = |n: &[u8]| [&dir[..], n].concat();
+    let text = read_file(&at(MANIFEST), app::MANIFEST_MAX)?;
+    let image = read_file(&at(b"App.ELF"), APP_MAX)?;
+    let m = app::manifest(&text)?;
+    check(&m, &image[..])?;
+    if m.name != name {
+        return Err(E_INVAL);
+    }
+    let record = match read_file(&at(pkg::NAME), pkg::MAX) {
+        Ok(t) => Some(t),
+        Err(E_NOENT) => None,
+        Err(e) => return Err(e),
+    };
+    let mut sources = Files::new();
+    if let Some(t) = &record {
+        let src = read_file(&at(SOURCE), app::SOURCE_MAX)?;
+        let (project, rev) = app::source_revision(&src).ok_or(E_INVAL)?;
+        let from = [HISTORY, project, alloc::format!("/{rev}/").as_bytes()].concat();
+        // SAFETY: `disk`'s context.
+        let files = disk(|cx| unsafe { read_all(cx, &from) })??;
+        let view = view(&files);
+        let r = pkg::record(t)?;
+        r.check(&m, &image, &view)?;
+        // The record's sources, in its (ascending) order; the checkpoint may hold more files.
+        sources = r
+            .sources
+            .iter()
+            .filter_map(|s| files.iter().find(|(n, _)| &n[..] == s.name).cloned())
+            .collect();
+    }
+    let package = xfile::Package {
+        manifest: &text,
+        image: &image,
+        record: record.as_deref(),
+        sources: sources.iter().map(|(n, d)| (&n[..], &d[..])).collect(),
+    };
+    let bytes = xfile::pack(&package)?;
+    // SAFETY: `disk`'s context.
+    disk(|cx| unsafe {
+        if let Err(e) = writable_in(cx, &path)? {
+            return Ok(Err(e));
+        }
+        room(cx, blocks(bytes.len()) + DIR_SLACK)?;
+        if dsk::file_write(cx, &path, &bytes, 0, 0)? == 0 {
+            return Err(dsk::Throw::File);
+        }
+        Ok(Ok(()))
+    })??;
+    log!(
+        "app export: {} version {} {} bytes",
+        core::str::from_utf8(&name).unwrap_or("?"),
+        m.version,
+        bytes.len()
+    );
+    Ok(bytes.len() as i64)
 }
 
 /// `E_EXIST` when a name of `KEPT` in the application directory `dir` is a directory (which
@@ -759,7 +892,7 @@ fn path_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
     let p = &mut buf[..len as usize];
     copy_in(ptr, p)?;
     app::path(p)?;
-    // Both of its callers change the file service (AD16, I75).
+    // Its callers write the file service or install from it, each a change (AD16, I75).
     allowed(p, true)?;
     Ok([FILES_DIR, p].concat())
 }

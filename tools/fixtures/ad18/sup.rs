@@ -12,10 +12,12 @@
 //! Phase `check <exit>`: `Tally` runs and exits `<exit>` (`ad18.recover`).
 //! Phase `installed`: after the install's cut, version 1 runs and version 3 installs as revision
 //! 6 (`ad18.cutinstall`).
+//! Phase `first` then exports version 2 as `tally/Tally.XFILE` and refuses package installs
+//! (`ad18.export`).
 //! Phase `import <project> <app> <release>`, built with `--cfg import` and the environment
-//! variable `AD18_IMPORT` naming a `files_write` request of an exported application's sources:
-//! writes them into the new project, builds and installs the application and runs it
-//! (`ad18.import`); the host compares the installed image and record with the export.
+//! variable `AD18_IMPORT` naming a `files_write` request of an exported package
+//! `<project>/<app>.XFILE` and its sources: installs the package, runs it and builds the sources
+//! (`ad18.import`); the host compares the built image and record with the package's.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -237,21 +239,64 @@ fn first(a: &[&[u8]]) -> u32 {
         back == 1 && c1 == 1 && src1.ends_with(b"\nrevision 2\n") && fwd == 2 && c2 == 2
             && others == (E_NOENT, E_NOENT, E_INVAL, E_EXIST),
     );
+
+    // The package (D27): version 2 exported into the project; installing it again is
+    // `E_EXIST`, a copy with one byte changed `E_INVAL`, a path outside a project `E_INVAL`.
+    let n = export(b"Tally", b"tally/Tally.XFILE");
+    let pk = read_file(b"tally/Tally.XFILE", FILE_MAX).unwrap_or_default();
+    let mut bad = pk.clone();
+    if let Some(b) = bad.get_mut(pk.len() / 2) {
+        *b ^= 1;
+    }
+    let refused = (
+        install_package(b"tally/Tally.XFILE"),
+        if put(b"tally/Bad.XFILE", &bad) { install_package(b"tally/Bad.XFILE") } else { 1 },
+        install_package(b"Tally.XFILE"),
+        export(b"Nope", b"tally/Nope.XFILE"),
+    );
+    debug(format!("sup export {n}, refused {refused:?}").as_bytes());
+    verdict(
+        "ad18.export",
+        n == pk.len() as i64
+            && pk.starts_with(b"XFILE 1\nmember App.TXT ")
+            && has(&pk, b"member Build.REC ")
+            && has(&pk, b"member src/note.rs ")
+            && refused == (E_EXIST, E_INVAL, E_INVAL, E_NOENT),
+    );
     // Version 3 waits in the project for the install cut.
     debug(format!("sup staged 3: {}", build(b"tally", b"Tally", b"3")).as_bytes());
     debug(b"sup done");
     0
 }
 
+/// `app_export` (52) of the installed `name` to the file service path `to`.
+fn export(name: &[u8], to: &[u8]) -> i64 {
+    sc(52, name.as_ptr() as u64, name.len() as u64, to.as_ptr() as u64, to.len() as u64)
+}
+
+/// `app_install` with `INSTALL_PACKAGE`: the `.XFILE` at `path`.
+fn install_package(path: &[u8]) -> i64 {
+    sc(19, path.as_ptr() as u64, path.len() as u64, 1 << 62, 0)
+}
+
 #[cfg(import)]
 fn import(a: &[&[u8]]) -> u32 {
     let (project, app, version) = (a[5], a[6], a[7]);
+    // The package and its sources arrive in the project; the package installs as one file.
     let ok = setup(a) && project_create(project) == 0 && files_write_request(IMPORT) > 0;
-    let built = ok && build(project, app, version) == 0;
-    let r = if built { app_install(project, 0) } else { -1 };
+    let path = [project, b"/", app, b".XFILE"].concat();
+    let r = if ok { install_package(&path) } else { -1 };
     let (code, _) = run();
-    debug(format!("sup import: setup {ok}, built {built}, install {r}, exit {code}").as_bytes());
-    verdict("ad18.import", r == 0 && core::str::from_utf8(version).ok().and_then(|v| v.parse().ok()) == Some(code));
+    let src = source();
+    // The sources it carries build the same image and record in the project, which the host
+    // compares with the package's.
+    let built = ok && build(project, app, version) == 0;
+    debug(format!("sup import: setup {ok}, install {r}, exit {code}, built {built}").as_bytes());
+    let want = core::str::from_utf8(version).ok().and_then(|v| v.parse().ok());
+    verdict(
+        "ad18.import",
+        r == 0 && want == Some(code) && src.ends_with(b"\nimage package\nrevision 1\n") && built,
+    );
     debug(b"sup done");
     0
 }

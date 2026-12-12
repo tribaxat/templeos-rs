@@ -1,6 +1,6 @@
 # AD18: application packages, revisions and the previous version
 
-Status: part 1 of issue [#63](https://github.com/AMisljenovic/templeos-rs/issues/63) (AD18), decision I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`. Part 1 delivers the build record, the install check, revisions, the previous version with call 51 `app_previous`, and an export read from the disk on the host. Part 2 is still to come. It adds D27's export: one `.XFILE` package file made in the guest (manifest, image, digest, and the icon once GUI34 exists) that also installs as one file. AD18 is not done until part 2 is merged.
+Status: issue [#63](https://github.com/AMisljenovic/templeos-rs/issues/63) (AD18), decisions D27 and I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`: the build record, the install check, revisions, the previous version (call 51 `app_previous`), and the export as one `.XFILE` package (D27), made in the guest by call 52 `app_export`, installed from one file, and rebuilt from its sources in a blank VM to the same bytes. The package's icon waits for GUI34, and installing a package by opening it in the file manager is GUI32's.
 
 The services extend AD8's ([AD8-Install.md](AD8-Install.md)): the same directories, the same manifest and the same one-call transactions (I59).
 
@@ -72,17 +72,29 @@ Before the swap, the previous version's manifest is checked against its image an
 
 After a return, the installed version is the lower one, so an install of the newer version is admitted again. It keeps the version it replaces as the previous one. The SDK's `tos.rs` has no wrapper for call 51 yet; the next restage of the SDK adds it (the supervisor fixture calls `tos::sc(51, ...)`).
 
-## Export
+## The package
 
-`py -I tools/scripts/app_export.py <disk.img> <app> <out.tar>` reads drive C of a disk image on the host with the independent RedSea reader of `redsea_extract.py`. It follows the installed application's source record to its revision and checks every source of the record against the checkpoint by size and CRC-32. It also checks that the checkpoint's `Build.REC` and `App.ELF` equal the installed ones, and that the image matches the record. It then writes one tar file with the same bytes for the same disk:
+D27 makes the export one file with the extension `.XFILE` (`klib::xfile`, at most 4 MiB, a file of the file service):
 
-| Member | Content |
-|---|---|
-| `Build.REC`, `Source.TXT`, `App.TXT`, `App.ELF` | The installed application |
-| `src/<name>` | The sources of the revision |
-| `history/<n>/<file>` | Every checkpoint of the project |
+```text
+XFILE 1
+member App.TXT <size>          then exactly <size> bytes: the manifest
+member App.ELF <size>          the image, the static PIE ELF of D15
+member Build.REC <size>        the build record, for an application installed with one
+member src/<name> <size>       the record's sources, in ascending name order
+sha256 <64 hex digits>         over every byte before this line
+```
 
-Building `src/` as the project the record's `flags` name, with the SDK its digests name, gives the same `App.ELF` and the same `Build.REC`. The scenario below proves this in a blank VM. Part 2 replaces the tar with D27's `.XFILE` made in the guest.
+A package without `Build.REC` holds no sources, and one with it holds exactly the record's sources, at most 29: the install's checkpoint holds them with the three other members, within the 32 files a checkpoint copies and restores. Any other order, name, count, size or digest is `E_INVAL`; `app_export` refuses an application whose record lists more than 29 sources with `E_LIMIT`.
+
+| No. | Call | Meaning |
+|---|---|---|
+| 52 | `app_export(name, len, to, tlen)` | Supervisor only (`E_RIGHTS`). Writes the installed application `name` as a package to the file service path `to` in one transaction, and returns its length. It checks the manifest and the image as a launch does. For an application with a build record, it takes the sources from the revision the source record names and checks them against the record. `E_NOENT` when the application is not installed or the revision is gone, `E_INVAL` when its files no longer match, `E_LIMIT` for a package over 4 MiB, and `file_open`'s errors for `to` |
+| 19 | `app_install(path, len, INSTALL_PACKAGE)` | `INSTALL_PACKAGE` is `1 << 62`. The first argument is the path `<project>/<file>` of a package. Its digest and format are checked, and its manifest, image, record and sources take the place of the project's in every check above. The revision checkpoint holds the package's members, and the source record names `image package` |
+
+So an application travels as one file and installs from it, with the same checks, revision and previous version as a build in the guest. The package carries the sources and the record, so building its sources in the project the record's `flags` name, with the SDK its digests name, gives the same `App.ELF` and `Build.REC`.
+
+`py -I tools/scripts/app_export.py export <disk.img> <app> <out.XFILE>` writes the package from a disk image on the host. It reads drive C with the independent RedSea reader of `redsea_extract.py`, applies the same checks, and gives the bytes `app_export` gives for the same disk. `app_export.py check <file.XFILE>` checks a package's digest and format and lists its members.
 
 ## Scenario and evidence
 
@@ -90,22 +102,26 @@ Building `src/` as the project the record's `flags` name, with the SDK its diges
 
 | Boot | Checks |
 |---|---|
-| `first` | `ad18.record`: `build Tally 1` writes a record with the expected head, toolchain, dependency, source and image lines. `ad18.install`: the install returns 0, the source record ends `revision 1`, and `Tally` runs; its own call 51 is `E_RIGHTS`. `ad18.remove`: removal, then `app_previous` and a launch are `E_NOENT`, and version 1 installs again as revision 2. `ad18.reject`: version 2 (a second module `note.rs`, which includes the text file `greet.txt`) is built; the install is `E_INVAL` with `main.rs` edited after the build, with `greet.txt` edited, and with the record's version, an extra line and its image CRC changed; the next checkpoint is then 3, so no refused install made one. `ad18.update`: with a file `notes.txt` the compiler never read added, version 2 installs as revision 4 and runs. `ad18.previous`: `app_previous` returns 1, version 1 runs with revision 2, a second call returns 2 and version 2 runs; `E_NOENT` for `build` (never updated) and an unknown application, `E_INVAL` for `a/b`, `E_EXIST` for installing version 2 again. Version 3 is then built and left in the project |
-| host | `app_export.py` exports `Tally` 2: the record, the installed files, `src/greet.txt`, `src/main.rs`, `src/note.rs`, `src/tos.rs` and checkpoints 1 to 4, with `Source.TXT` naming revision 4 |
+| `first` | `ad18.record`: `build Tally 1` writes a record with the expected head, toolchain, dependency, source and image lines. `ad18.install`: the install returns 0, the source record ends `revision 1`, and `Tally` runs; its own call 51 is `E_RIGHTS`. `ad18.remove`: removal, then `app_previous` and a launch are `E_NOENT`, and version 1 installs again as revision 2. `ad18.reject`: version 2 (a second module `note.rs`, which includes the text file `greet.txt`) is built; the install is `E_INVAL` with `main.rs` edited after the build, with `greet.txt` edited, and with the record's version, an extra line and its image CRC changed; the next checkpoint is then 3, so no refused install made one. `ad18.update`: with a file `notes.txt` the compiler never read added, version 2 installs as revision 4 and runs. `ad18.previous`: `app_previous` returns 1, version 1 runs with revision 2, a second call returns 2 and version 2 runs; `E_NOENT` for `build` (never updated) and an unknown application, `E_INVAL` for `a/b`, `E_EXIST` for installing version 2 again. `ad18.export`: `app_export` writes `tally/Tally.XFILE` with the record and `src/greet.txt`; installing it is `E_EXIST` (version 2 is installed), a copy with one byte changed is `E_INVAL`, a package path outside a project is `E_INVAL`, and exporting an unknown application is `E_NOENT`. Version 3 is then built and left in the project |
+| host | `app_export.py export` of the same disk gives `tally/Tally.XFILE` byte for byte: the manifest, the image, the record and `src/greet.txt`, `src/main.rs`, `src/note.rs`, `src/tos.rs` |
 | `cut` | A `KERNEL_JOURNAL_FAULT=commit` kernel: `app_previous` stops after the commit header's flush; the host reads a committed journal header |
 | `check 1` | The replay returned to version 1, which runs (`ad18.recover`) |
 | `cut` | A `KERNEL_JOURNAL_FAULT=data` kernel: `app_previous` stops before the commit point; the host reads a clear header |
 | `check 1` | Version 1 still runs (`ad18.recover`) |
 | `cut` | A `KERNEL_JOURNAL_FAULT=commit` kernel: the install of version 3 stops after its first commit, the revision checkpoint |
 | `installed` | Version 1 still runs; the install of version 3 then succeeds as revision 6, the cut install's checkpoint 5 being kept (`ad18.cutinstall`) |
-| `import` | On `blank.img`, a supervisor built with the export's sources writes them into the project `tally` in one `files_write`, builds `Tally 2`, installs and runs it (`ad18.import`); the host reads the installed `App.ELF` and `Build.REC` and requires the export's bytes |
+| `import` | On `blank.img`, a supervisor built with the package and its sources writes them into the project `tally` in one `files_write`, installs `tally/Tally.XFILE` with `INSTALL_PACKAGE` (version 2 runs, and the source record ends `image package`, `revision 1`) and builds `Tally 2` from the sources (`ad18.import`); the host reads the project's `App.ELF` and `Build.REC` and requires the package's bytes |
 
-Every normal boot also needs the kernel's counts equal at its start and end, every process ended, and no halt, panic or fault dump. `cargo test -p klib --lib pkg` tests the record's format, every cut of a record, the bounds and the install check.
+Every normal boot also needs the kernel's counts equal at its start and end, every process ended, and no halt, panic or fault dump. `cargo test -p klib --lib -- pkg xfile` tests the record's and the package's formats, every cut of both, every changed byte of a package, the bounds and the install check.
 
 ## Limitations
 
 * Sources are bound by size and CRC-32, as AD8 binds the image. A stronger digest would add no protection inside the guest: the record lies in the same project as the sources, so any process that can change a source can rewrite the record to match. The check detects a change after the build, not a forger. Transport is covered by the package's SHA-256 (D27). `build` is a plain guest application with no digest crate, which is why its record uses the CRC-32 that AD8's manifest already uses. The toolchain and dependencies are bound by the SDK manifest's SHA-256 values, copied.
 * One previous version is kept. Older versions live on as checkpoints of the project, from which they can be rebuilt; there is no call that installs from a checkpoint.
-* The export is a host tool on a disk image, and the rebuild from it needs the scenario's supervisor to write the sources. D27's `.XFILE`, made and installed in the guest, is part 2.
+* A package reaches another VM as a file; this system has no transfer of its own besides the file service, so the scenario's supervisor writes it there. The package's icon waits for GUI34.
+* A package carries the sources and the record of one revision, not the project's history; the checkpoints stay on drive C.
+* A package adds member headers and a digest line to the image, so an application whose image lies within a few hundred bytes of the 4 MiB install bound installs but does not export (`E_LIMIT`).
+* The project of a package's path receives the revision checkpoint of the package's members, whatever it held before; the supervisor chooses that path.
+* A package exported into a project is one of its files: every later checkpoint copies it, and it counts against the 32 files and 6 MiB a checkpoint holds. Export to a project of its own, or remove the package once it has left the VM. Checkpoints do not skip it, because a restore replaces all of the project's files and would delete it.
 * The checkpoint of an install and the install are two transactions (above).
 * Projects and checkpoints keep AD8's bounds and its lack of pruning.

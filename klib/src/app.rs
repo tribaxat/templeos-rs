@@ -116,9 +116,11 @@ pub const SOURCE_MAX: usize = 256;
 /// `image boot <index>` (an image of `/Modern/Run.TXT`, not built from the project in the
 /// guest). With a build record (AD18, `klib::pkg`) a fourth line follows, `revision <n>`: the
 /// project's checkpoint the install made, which holds the sources, the record and the image.
+/// An install from an `.XFILE` (`sys::INSTALL_PACKAGE`) names `image package`.
 pub fn source_record(project: &[u8], index: u64, revision: Option<u32>) -> alloc::vec::Vec<u8> {
     let image = match index {
         0 => String::from("project"),
+        crate::sys::INSTALL_PACKAGE => String::from("package"),
         i => format!("boot {i}"),
     };
     [
@@ -133,6 +135,17 @@ pub fn source_record(project: &[u8], index: u64, revision: Option<u32>) -> alloc
             .as_bytes(),
     ]
     .concat()
+}
+
+/// The project and the revision a source record names, when it names both and the project
+/// follows `name`; `None` otherwise (the record is read from the disk).
+pub fn source_revision(rec: &[u8]) -> Option<(&[u8], u32)> {
+    let mut lines = rec.split(|&c| c == b'\n');
+    let project = lines
+        .find_map(|l| l.strip_prefix(b"project "))
+        .filter(|p| name(p).is_ok())?;
+    let rev = lines.find_map(|l| l.strip_prefix(b"revision "))?;
+    Some((project, number(rev).ok().filter(|&n| n > 0)?))
 }
 
 /// An application manifest (AD8): what it declares of the application and its image.
@@ -326,6 +339,17 @@ mod tests {
             b"source 1\nproject Fix\nimage project\nrevision 3\n"
         );
         assert!(source_record(&[b'p'; NAME_MAX], u64::MAX, Some(u32::MAX)).len() <= SOURCE_MAX);
+        let pkg = source_record(b"Fix", crate::sys::INSTALL_PACKAGE, Some(4));
+        assert_eq!(pkg, b"source 1\nproject Fix\nimage package\nrevision 4\n");
+        assert_eq!(source_revision(&pkg), Some((&b"Fix"[..], 4)));
+        for bad in [
+            &b"source 1\nproject Fix\nimage project\n"[..],
+            b"project ../x\nrevision 1\n",
+            b"project F\nrevision 0\n",
+            b"project F\nrevision 01\n",
+        ] {
+            assert_eq!(source_revision(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

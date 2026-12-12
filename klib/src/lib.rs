@@ -59,6 +59,7 @@ pub mod update;
 pub mod usb;
 pub mod virtio_net;
 pub mod win;
+pub mod xfile;
 
 const PAD_ZERO: u32 = 0x001;
 const LEFT_JUSTIFY: u32 = 0x002;
