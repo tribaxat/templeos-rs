@@ -118,7 +118,8 @@ def check(head, body):
 class Server:
     """One listening socket per mode, each served by a thread; `log` records (mode, outcome)."""
 
-    def __init__(self, script=None):
+    def __init__(self, script=None, agent_port=0):
+        """`agent_port` fixes the `agent` mode's port, for a guest whose Agent.CFG outlives this server."""
         self.script = script
         self.tmp = https_server.tempfile.TemporaryDirectory()
         self.ctx = https_server.context(self.tmp.name, 'good')
@@ -126,7 +127,7 @@ class Server:
         self.ports = {}
         for mode in MODES + (['agent'] if script else []):
             s = socket.socket()
-            s.bind(('127.0.0.1', 0))
+            s.bind(('127.0.0.1', agent_port if mode == 'agent' else 0))
             s.listen(4)
             self.ports[mode] = s.getsockname()[1]
             threading.Thread(target=self.serve, args=(s, mode), daemon=True).start()
