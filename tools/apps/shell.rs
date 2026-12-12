@@ -5,14 +5,17 @@
 //!
 //! Standard input carries the session's messages, one command line each. While a command
 //! runs, a message is the command's terminal input, except the single bytes 3 (cancel the
-//! command line) and 4 (end of the command's input). `$ ` is written to standard output
-//! whenever a line is read. The shell exits with `$?` when its standard input ends.
+//! command line) and 4 (end of the command's input). A boundary and the directory
+//! prompt precede each read. The shell exits with `$?` when its standard input ends.
 #![no_std]
 #![no_main]
 extern crate alloc;
 
 #[path = "../../klib/src/shell/mod.rs"]
 mod shell;
+#[allow(dead_code)]
+#[path = "../../klib/src/shell_session.rs"]
+mod shell_session;
 #[path = "../sdk/tos.rs"]
 mod tos;
 
@@ -40,6 +43,7 @@ struct Sh {
     status: u8,
     /// Lines that arrived while a command with other input ran.
     lines: VecDeque<Vec<u8>>,
+    consumed: u64,
     open: bool,
 }
 
@@ -77,6 +81,7 @@ fn main() -> u32 {
         },
         status: 0,
         lines: VecDeque::new(),
+        consumed: 0,
         open: true,
     };
     for e in env() {
@@ -85,6 +90,7 @@ fn main() -> u32 {
         }
     }
     while let Some(line) = sh.line() {
+        sh.consumed = 1;
         sh.run(&line);
     }
     sh.status as u32
@@ -161,9 +167,11 @@ fn request(cmd: &Cmd, cwd: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Sh {
-    /// The next command line; None when standard input has ended.
+    /// A failed announcement ends the session before even a queued line can run.
     fn line(&mut self) -> Option<Vec<u8>> {
-        stdout(b"$ ");
+        if !shell_session::announce(self.consumed, &self.cwd, stdout) {
+            return None;
+        }
         loop {
             if let Some(l) = self.lines.pop_front() {
                 return Some(l);
@@ -499,6 +507,7 @@ impl Sh {
                     } else if term && m == EOF {
                         eof = true;
                     } else if term && !eof {
+                        self.consumed += 1;
                         feed.extend_from_slice(m);
                     } else if m != EOF {
                         self.lines
@@ -560,7 +569,9 @@ fn label(cmds: &[Cmd], k: usize, m: &[u8]) -> Vec<u8> {
 fn deliver(d: Dest, data: &[u8], files: &mut [Wfile], piped: &mut Vec<u8>) -> bool {
     match d {
         Dest::Out => {
-            stdout(data);
+            shell_session::relay(data, |part| {
+                stdout(part);
+            });
         }
         Dest::Err => {
             stderr(data);

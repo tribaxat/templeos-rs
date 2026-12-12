@@ -14,6 +14,9 @@
 #![no_main]
 extern crate alloc;
 
+#[allow(dead_code)]
+#[path = "../../../klib/src/shell_session.rs"]
+mod shell_session;
 #[path = "../../sdk/tos.rs"]
 mod tos;
 use alloc::format;
@@ -197,9 +200,10 @@ impl Shell {
                 continue;
             }
             let m = &buf[..n as usize];
-            if s == 0 && m == b"$ " {
+            if s == 0 && shell_session::completed(m).is_some() {
                 self.flush(step);
-                return true;
+                // The next message is the display prompt, whatever its text.
+                return recv(self.h[2], &mut buf) >= 0;
             }
             let (acc, kind) = if s == 0 {
                 (&mut self.out, "out")

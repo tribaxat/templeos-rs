@@ -87,7 +87,13 @@ fn main() -> u32 {
             stdout(alloc::format!("{total}\n").as_bytes());
         }
         b"spin" => {
-            stderr(b"spinning\n");
+            if args().nth(1) == Some(b"mark") {
+                stdout(b"$ ");
+                stdout(&[0, 1, 0, 0, 0, 0, 0, 0, 0]);
+                stdout(b"\n");
+            } else {
+                stderr(b"spinning\n");
+            }
             #[allow(clippy::empty_loop)]
             loop {}
         }

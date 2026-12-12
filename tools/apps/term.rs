@@ -7,7 +7,7 @@
 //! Keys: Enter sends the line (also as a running command's input); Up and Down recall earlier
 //! lines; Shift+Up and Shift+Down scroll; Ctrl+C copies the output's selection, else the
 //! field's, else cancels the command line (byte 3 to the shell); a second cancel before the
-//! shell has shown its prompt again ends the shell, which ends everything it started, and
+//! shell reports completion ends the shell, which ends everything it started, and
 //! starts a new one; Ctrl+D ends a command's input (byte 4); Ctrl+V pastes into the field;
 //! Ctrl+Q or a close request ends the terminal and with it the shell. A left drag over the
 //! output selects.
@@ -21,14 +21,17 @@
 #![no_main]
 extern crate alloc;
 
-#[path = "../../klib/src/font.rs"]
-mod font;
 #[allow(dead_code)]
 #[path = "../../klib/src/display.rs"]
 mod display;
+#[path = "../../klib/src/font.rs"]
+mod font;
 #[allow(dead_code)]
 #[path = "../../klib/src/look.rs"]
 mod look;
+#[allow(dead_code)]
+#[path = "../../klib/src/shell_session.rs"]
+mod shell_session;
 #[allow(dead_code)]
 #[path = "../../klib/src/term.rs"]
 mod term;
@@ -65,10 +68,7 @@ struct Shell {
     errs: Option<u64>,
     /// Command lines and input not yet sent.
     out: VecDeque<Vec<u8>>,
-    /// A line was submitted at the prompt and the prompt has not come back.
-    running: bool,
-    /// A cancel went to the running command line and the prompt has not come back.
-    cancelled: bool,
+    pending: shell_session::Pending,
 }
 
 impl Shell {
@@ -85,8 +85,7 @@ impl Shell {
             from: Some(h[2]),
             errs: Some(h[3]),
             out: VecDeque::new(),
-            running: false,
-            cancelled: false,
+            pending: shell_session::Pending::default(),
         })
     }
 
@@ -165,7 +164,7 @@ impl App {
         // With its newline, so a running command reads it as a line; the shell strips it.
         let line_nl = [&line[..], b"\n"].concat();
         sh.out.push_back(line_nl.clone());
-        sh.running = true;
+        sh.pending.submit();
         self.history.push(&line);
         self.term.push(&line_nl, false);
         // A selection left over from before would turn the next Ctrl+C into a copy.
@@ -176,7 +175,8 @@ impl App {
     /// Ctrl+C without a selection.
     fn cancel(&mut self) {
         let Some(sh) = &mut self.shell else { return };
-        if sh.running && sh.cancelled {
+        let cancel = sh.pending.cancel();
+        if cancel == Some(true) {
             // The shell did not act on the first: end it and everything it runs.
             if let Some(sh) = self.shell.take() {
                 sh.end();
@@ -190,10 +190,13 @@ impl App {
         if sh.out.front().is_none_or(|m| m[..] != [CANCEL]) {
             sh.out.push_front(vec![CANCEL]);
         }
-        sh.cancelled = sh.running;
         self.field = TextField::new(field_rect(self.size), 240);
         self.term.push(b"^C\n", false);
-        self.note(b"cancel");
+        self.note(if cancel.is_some() {
+            b"cancel"
+        } else {
+            b"cancel idle"
+        });
     }
 
     fn copy(&mut self, bytes: &[u8]) {
@@ -307,10 +310,8 @@ impl App {
                 continue;
             }
             let m = &buf[..n as usize];
-            if !err && m == b"$ " {
-                // The shell reads its next line: what ran has ended.
-                sh.running = false;
-                sh.cancelled = false;
+            if !err && sh.pending.consume(m) {
+                continue;
             }
             self.term.push(m, err);
         }

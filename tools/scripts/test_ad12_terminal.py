@@ -159,12 +159,15 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         dump(session),
         key('alt-tab'), key('ctrl-v'), '\n',                              # Notes: "text hierror a"
         key('alt-tab'),
+        typed('spin <notes.txt\n'), WAIT, typed('spin mark\n'),           # queued command
+        key('ctrl-c'), WAIT, key('ctrl-c'), '\x01',                      # cancel each in turn
         typed('spin <notes.txt\n'), WAIT,                                 # its input is a file
         'x\n' * 16, '\x01',                                               # the shell holds 16 lines
         key('ctrl-c'), '\x01', key('ctrl-c'), WAIT,                       # unread, so a restart
         typed('args ok\n'), '\x01',
         key('up'), '\n', '\x01',                                          # recall: args ok again
         typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
+        key('ctrl-c'), '\x01',                                            # no pending input remains
         key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
         typed('args small\n'), '\x01', dump(resized),
         mon('mouse_move 0 0 1'), '\x01', dump(wheeled),                  # a wheel step up (GUI9)
@@ -193,25 +196,28 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
 STEPS = [
     'proc 1: session setup ok', 'shell launch Term', 'win 1 open: proc {t}*', 'win 1 title Term',
     'proc {t}: term shell started',
-    'proc {t}: term out $ cd t', f'proc {{t}}: term out $ {PIPELINE}', 'proc {t}: term out error a',
-    'proc {t}: term out error b', 'proc {t}: term out $ spin', 'proc {t}: term err spinning',
+    'proc {t}: term out / $ cd t', f'proc {{t}}: term out /t $ {PIPELINE}', 'proc {t}: term out error a',
+    'proc {t}: term out error b', 'proc {t}: term out /t $ spin', 'proc {t}: term err spinning',
     'shell launch Notes', 'win 2 open: proc {n}*', 'win 2 title Notes', 'proc {n}: text hi',
-    'win focus 1', 'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term out $ args $?',
+    'win focus 1', 'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term out /t $ args $?',
     'proc {t}: term out [130]',
-    'proc {t}: term copy 7: 0', 'proc {t}: term paste 7', 'proc {t}: term out $ args error a',
+    'proc {t}: term copy 7: 0', 'proc {t}: term paste 7', 'proc {t}: term out /t $ args error a',
     'proc {t}: term out [error][a]',
     'win focus 2', 'proc {n}: paste 7', 'proc {n}: text hierror a', 'win focus 1',
-    'proc {t}: term out $ spin <notes.txt', 'proc {t}: term err spinning',
+    'proc {t}: term out /t $ spin <notes.txt', 'proc {t}: term err spinning',
+    'proc {t}: term out spin mark', 'proc {t}: term cancel',
+    'proc {t}: term out /t $ $ ?????????', 'proc {t}: term cancel',
+    'proc {t}: term out /t $ spin <notes.txt', 'proc {t}: term err spinning',
     # The events are logged at once, the scrollback's lines after the keys of that turn.
     'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term restart', 'proc {t}: term shell started',
-    'proc {t}: term out ^C', 'proc {t}: term err [shell restarted]', 'proc {t}: term out $ args ok',
-    'proc {t}: term out [ok]', 'proc {t}: term out $ args ok', 'proc {t}: term out [ok]',
+    'proc {t}: term out ^C', 'proc {t}: term err [shell restarted]', 'proc {t}: term out / $ args ok',
+    'proc {t}: term out [ok]', 'proc {t}: term out / $ args ok', 'proc {t}: term out [ok]',
     # sort reads the typed lines, as lines, until Ctrl+D: the echo, then the sorted output.
-    'proc {t}: term out $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
-    'proc {t}: term out b',
-    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out $ args small',
+    'proc {t}: term out / $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
+    'proc {t}: term out b', 'proc {t}: term cancel idle', 'proc {t}: term out / $ ^C',
+    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out args small',
     'proc {t}: term out [small]', 'proc {t}: term wheel -1', 'proc {t}: term wheel 1',
-    'proc {t}: term out $ args www*',
+    'proc {t}: term out / $ args www*',
     # Maximised, restored by the double click, maximised by the button, restored by Super+Up.
     'win 1 at 0,0 size {mw}x{mh}', 'proc {t}: term size {mc}x{mr} lines *',
     'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term size {rc}x{rr} lines *',
@@ -385,8 +391,8 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     # spin still ran while Notes took its line: the cancel comes after.
     if not re.search(rf'term err spinning.*proc {pids["n"]}: text hi.*term cancel', log, re.S):
         fails.append('Notes did not answer while spin ran')
-    # 16 typed lines echoed while the second spin held the shell.
-    restart = log.split(f'proc {pids["t"]}: term out $ spin <notes.txt', 1)[-1].split('term restart', 1)[0]
+    # 16 typed lines echoed while the last spin held the shell.
+    restart = log.rsplit(f'proc {pids["t"]}: term out /t $ spin <notes.txt', 1)[-1].split('term restart', 1)[0]
     if len(re.findall(rf'^proc {pids["t"]}: term out x\r?$', restart, re.M)) != 16:
         fails.append('the 16 lines typed during the second spin were not all echoed')
     # The lines reflow: fewer while maximised, since the long ones fit; the same at each restore.
