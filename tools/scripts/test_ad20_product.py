@@ -495,8 +495,11 @@ def real(model, sdk):
             with open(path('real.log'), 'w', newline='\n') as f:
                 f.write(log)
     finally:
-        bridge.stop()
+        stopped = bridge.stop()
     lines = ad15.text(log)
+    # shortcut: one `y` is typed, so a second install question stalls the keys; a loop needs conditional keys.
+    if lines.count('panel confirm? Find') > lines.count('panel confirmed Find'):
+        print('  an install question was not answered: the model asked for more than one install')
     for l in lines:
         if l.startswith(P) and ' | ' not in l or l.startswith(('panel confirm', 'sup Find', 'sup export')):
             print(' ', l[:200])
@@ -510,8 +513,8 @@ def real(model, sdk):
     ])
     if not any(re.match(P + r'tool \d+ build Find \S+ location local', l) for l in lines):
         bad.append('no local build of Find')
-    if any(o != 'served' for o in bridge.log):
-        bad.append(f'bridge log {bridge.log}')
+    if not stopped or any(o != 'served' for o in bridge.log):
+        bad.append(f'bridge log {bridge.log}{"" if stopped else ", a request still running"}')
     if not bad:
         bad += check_package(DISK, exact=False)
     for b in bad:
@@ -523,6 +526,8 @@ def real(model, sdk):
 def main():
     a = sys.argv[1:]
     if a[:1] == ['--bridge']:
+        if len(a) > 2:
+            raise SystemExit('usage: test_ad20_product.py --bridge [model name]; the SDK image is target/sdk/sdk.img')
         sdk = os.path.join('target', 'sdk', 'sdk.img')
         if not os.path.isfile(os.path.join(ROOT, sdk)):
             raise SystemExit(f'--bridge needs {sdk}')
