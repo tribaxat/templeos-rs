@@ -2049,6 +2049,37 @@ impl Desk {
             s.fill(0, row as i64, sw, 1, look::mix(DESK_TOP, DESK_BOTTOM, t));
         }
         let mut look = core::mem::take(&mut self.look);
+        self.draw_windows(s, &mut look, a);
+        self.draw_shell(s, &mut look);
+        self.look = look;
+        // The pointer: white, black edged, its hot spot on the pointer.
+        let (px, py) = self.ptr;
+        let (art, hot, transpose, mirror) = cursor.art();
+        for (row, line) in art.iter().enumerate() {
+            for (col, &b) in line.iter().enumerate() {
+                let c = match b {
+                    b'X' => 0,
+                    b'o' => 0xFF_FFFF,
+                    _ => continue,
+                };
+                let (mut dx, mut dy) = (col as i64 - hot.0, row as i64 - hot.1);
+                if transpose {
+                    (dx, dy) = (dy, dx);
+                }
+                if mirror {
+                    dx = -dx;
+                }
+                s.fill((px + dx) * k, (py + dy) * k, k, k, c);
+            }
+        }
+        s.set_clip(None);
+        Some(a)
+    }
+
+    // Return the frame painting locals before drawing the shell on a 16 KiB syscall stack.
+    fn draw_windows(&self, s: &mut Surface, look: &mut Look, a: Area) {
+        let k = self.scale as i64;
+        let hot = self.drawn_hot;
         for (slot, win) in self.stack() {
             let (x, y, w, h) = win.outer();
             let shadowed = (x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2);
@@ -2147,30 +2178,6 @@ impl Desk {
                 self.scale,
             );
         }
-        self.draw_shell(s, &mut look);
-        self.look = look;
-        // The pointer: white, black edged, its hot spot on the pointer.
-        let (px, py) = self.ptr;
-        let (art, hot, transpose, mirror) = cursor.art();
-        for (row, line) in art.iter().enumerate() {
-            for (col, &b) in line.iter().enumerate() {
-                let c = match b {
-                    b'X' => 0,
-                    b'o' => 0xFF_FFFF,
-                    _ => continue,
-                };
-                let (mut dx, mut dy) = (col as i64 - hot.0, row as i64 - hot.1);
-                if transpose {
-                    (dx, dy) = (dy, dx);
-                }
-                if mirror {
-                    dx = -dx;
-                }
-                s.fill((px + dx) * k, (py + dy) * k, k, k, c);
-            }
-        }
-        s.set_clip(None);
-        Some(a)
     }
 }
 
