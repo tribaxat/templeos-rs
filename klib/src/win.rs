@@ -901,12 +901,17 @@ impl Desk {
         }
     }
 
+    fn switch_rows(&self) -> usize {
+        let room = self.h - PANEL - 4 - HEADER - 6;
+        self.z.len().min((room / (LINE + 4)).max(1) as usize)
+    }
+
     /// The visible shell popup on the screen, as x, y, width and height.
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
         let bottom = self.h - PANEL - 4;
         if self.switching.is_some() {
             let w = self.w.min(360);
-            let h = HEADER + 6 + (LINE + 4) * self.z.len() as i64;
+            let h = HEADER + 6 + (LINE + 4) * self.switch_rows() as i64;
             return Some(((self.w - w) / 2, ((bottom - h) / 2).max(0), w, h));
         }
         match self.chrome? {
@@ -1140,7 +1145,15 @@ impl Desk {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 c.text(12, 3, b"Windows", 12, ui::DIM);
-                for (i, &slot) in self.z.iter().rev().enumerate() {
+                let rows = self.switch_rows();
+                let at = self
+                    .z
+                    .iter()
+                    .rev()
+                    .position(|&s| s == selected)
+                    .unwrap_or(0);
+                let first = (at + 1).saturating_sub(rows);
+                for (i, &slot) in self.z.iter().rev().skip(first).take(rows).enumerate() {
                     let Some(win) = self.window(slot) else {
                         continue;
                     };
@@ -1665,7 +1678,8 @@ impl Desk {
         }
     }
 
-    fn dismiss_switcher(&mut self) {
+    /// Cancel before sending synthetic releases from a disconnected keyboard.
+    pub fn dismiss_switcher(&mut self) {
         if self.switching.is_some() {
             self.damage_shell();
             self.switching = None;
@@ -1925,7 +1939,7 @@ impl Desk {
     /// launcher under the pointer scrolls its list, or the window under it gets a wheel event.
     /// Focus and stacking stay (GUI9).
     pub fn wheel(&mut self, dz: i32) {
-        if dz == 0 || self.switching.is_some() {
+        if dz == 0 || self.switching.is_some() || self.swallow {
             return;
         }
         let (px, py) = self.ptr;
@@ -3870,6 +3884,64 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_loss_after_queued_alt_tab() {
+        use crate::kbd::{INPUT_RING, InputRing, Src};
+        for mouse in [true, false] {
+            let mut d = desk();
+            let a = d.create(1, 40, 20).unwrap();
+            let b = d.create(2, 40, 20).unwrap();
+            events(&mut d, b);
+            let mut ring = InputRing::new();
+            for _ in 0..INPUT_RING - 3 {
+                ring.push(false, 0x9E); // harmless key releases
+            }
+            for byte in [0x38, 0x0F, 0xE0] {
+                ring.push(false, byte);
+            }
+            ring.push(mouse, 0xB8); // mouse loss or a lost Alt release
+            for _ in 0..INPUT_RING {
+                let (src, byte) = ring.pop().unwrap();
+                assert_eq!(src, Src::Kbd);
+                d.scan(byte);
+            }
+            assert_eq!(d.switching, Some(a));
+            if mouse {
+                assert_eq!(ring.pop(), None);
+                d.scan(0xB8); // extended release leaves left Alt held
+                assert_eq!(d.switching, Some(a));
+                d.scan(0xB8);
+                assert_eq!(d.focus(), Some(a));
+            } else {
+                ring.push(false, 0x1E);
+                while let Some((Src::Kbd, byte)) = ring.pop() {
+                    d.scan(byte);
+                }
+                assert_eq!((d.switching, d.focus()), (None, Some(b)));
+                assert_eq!(events(&mut d, b), [Event::Key { code: 97, mods: 0 }]);
+            }
+        }
+    }
+
+    #[test]
+    fn switcher_keeps_selection_on_short_screen() {
+        let mut d = Desk::new(320, 200, 1);
+        for owner in 1..=MAX_WINDOWS {
+            d.create(owner as u32, 40, 20).unwrap();
+        }
+        let mut px = vec![0; 320 * 200];
+        let mut s = Surface::new(320, 200, 320, true, &mut px).unwrap();
+        for _ in 0..MAX_WINDOWS {
+            d.key(9, ALT);
+            d.compose(&mut s).unwrap();
+            let (x, y, _, h) = d.popup().unwrap();
+            assert!(y + h <= d.h - PANEL);
+            assert!(
+                (y + HEADER..y + h).any(|row| s.get((x + 8) as usize, row as usize) == ui::SEL)
+            );
+        }
+    }
+
+    #[test]
     fn switcher_cancel_close_and_slot_reuse() {
         let mut d = desk();
         let a = d.create(1, 40, 20).unwrap();
@@ -3886,6 +3958,7 @@ mod tests {
         d.scan(0x38);
         d.scan(0x0F);
         d.pointer(0, 0, 1);
+        d.wheel(1); // same report as the dismissal press
         d.pointer(0, 0, 0);
         d.scan(0xB8);
         assert_eq!((d.switching, d.focus()), (None, Some(c)));

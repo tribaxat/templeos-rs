@@ -239,6 +239,14 @@ pub fn usb_key(b: u8) {
     }
 }
 
+/// A synthetic Alt release must not commit a choice. Release only this device's keys.
+pub fn usb_keyboard_detach(typist: &mut klib::hid::Typist) {
+    if let Some(s) = svc() {
+        s.desk.dismiss_switcher();
+    }
+    typist.release_all(&mut usb_key);
+}
+
 /// A USB mouse's packet (GUI41), as a PS/2 one: motion with y downwards, buttons, wheel steps.
 pub fn usb_pointer(dx: i64, dy: i64, buttons: u32, dz: i32) {
     if let Some(s) = svc() {

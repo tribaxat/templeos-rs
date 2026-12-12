@@ -41,10 +41,11 @@ USB = ['modern input: PS/2 keyboard and mouse absent', 'usb: admitted qemu-xhci'
        'usb: hid Mouse port=']
 
 
-# After the busy call: shift held for five seconds while the keyboard is removed, then a new keyboard on the
-# same port. A shift left held would make c's keys upper case, and c's report would fail.
+# Remove the keyboard with Alt+Shift+Tab previewing the spinner. A synthetic commit would
+# focus 8, and a stuck Shift would make c's report upper case.
 KBD = ''.join([
-    '\x05busy: \n', ad11.mon('sendkey shift 5000'), '\x01', ad11.mon('device_del usbkbd'),
+    '\x05busy: \n', ad11.mon('sendkey alt-shift-tab 2000'), '\x05win preview 8\n',
+    ad11.mon('device_del usbkbd'),
     '\x05usb: removed port=5\n', '\x01\x01',
     ad11.mon('device_add usb-kbd,id=usbkbd2,bus=xhci.0,port=1,usb_version=2,msos-desc=off'),
     '\x05usb: hid Keyboard port=5\n',
@@ -91,6 +92,11 @@ def judge(log, shot, size, scale, fonts):
     fails, not_run = ad11.judge(log, shot, size, scale, fonts, usb=True)
     fails = [f for f in fails if not f.startswith(PS2_ONLY)]
     fails += [f'missing {line!r}' for line in USB if line not in log]
+    detach = log.partition('busy: ')[2].partition('usb: hid Keyboard port=5')[0]
+    before, removed, after = detach.partition('usb: removed port=5')
+    if (not removed or 'win preview 8' not in before or 'win preview 0' not in after
+            or 'win focus ' in detach):
+        fails.append('keyboard removal did not cancel the preview with c still focused')
     if 'usb: removed port=6' not in log or log.count('usb: hid Mouse port=6') < 2:
         fails.append('the mouse was not removed and replaced')
     # The drag before the removal, after the new keyboard: c moved and came back (#527). Without it the

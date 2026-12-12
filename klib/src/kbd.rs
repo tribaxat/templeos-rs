@@ -228,7 +228,9 @@ pub struct InputRing {
     len: usize,
     pub dropped: u64,
     /// Whether a mouse byte was dropped since the last mouse byte kept.
-    gap: bool,
+    mouse_gap: bool,
+    /// Queue a keyboard overrun behind all bytes kept before the loss.
+    key_gap: bool,
 }
 
 /// About four seconds of a fast-moving mouse with keys typed.
@@ -241,22 +243,24 @@ impl InputRing {
             head: 0,
             len: 0,
             dropped: 0,
-            gap: false,
+            mouse_gap: false,
+            key_gap: false,
         }
     }
 
     pub fn push(&mut self, mouse: bool, b: u8) {
         if self.len == INPUT_RING {
             self.dropped += 1;
-            self.gap |= mouse;
+            self.mouse_gap |= mouse;
+            self.key_gap |= !mouse;
             return;
         }
-        let src = match (mouse, self.gap) {
+        let src = match (mouse, self.mouse_gap) {
             (false, _) => Src::Kbd,
             (true, false) => Src::Mouse,
             (true, true) => Src::MouseAfterGap,
         };
-        self.gap &= !mouse;
+        self.mouse_gap &= !mouse;
         self.buf[(self.head + self.len) % INPUT_RING] = (src, b);
         self.len += 1;
     }
@@ -265,6 +269,10 @@ impl InputRing {
         let v = (self.len > 0).then(|| self.buf[self.head])?;
         self.head = (self.head + 1) % INPUT_RING;
         self.len -= 1;
+        if core::mem::take(&mut self.key_gap) {
+            // Use the first freed slot even if the lost release was the last input.
+            self.push(false, 0xFF);
+        }
         Some(v)
     }
 
@@ -432,6 +440,7 @@ mod tests {
                 let src = if i % 3 == 0 { Src::Mouse } else { Src::Kbd };
                 assert_eq!(r.pop(), Some((src, (i as u32 + round) as u8)));
             }
+            assert_eq!(r.pop(), Some((Src::Kbd, 0xFF)));
             assert!(r.is_empty() && r.pop().is_none());
             // Mouse bytes were dropped: the next mouse byte kept carries the gap, a key not.
             r.push(false, 6);
@@ -446,6 +455,7 @@ mod tests {
         for _ in 0..=INPUT_RING {
             r.push(false, 1);
         }
+        r.pop(); // the overrun takes the first free slot
         r.pop();
         r.push(true, 9);
         assert_eq!(r.dropped, 1);
