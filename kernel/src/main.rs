@@ -279,9 +279,8 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<&'static [u8], &'static s
         tables.mcfg.map(|m| m.base)
     );
     log!("ACPI: FADT {:x?}", tables.fadt);
-    // The keyboard and the mouse keep the original's vectors (`KInts.HC:216`, IRQ 1 at
-    // 0x21, IRQ 12 at 0x2C).
-    apic::init(madt, top, &[(1, 0x21), (12, 0x2C)])?;
+    // The keyboard and the mouse keep the original's vectors (`KInts.HC:216`).
+    apic::init(madt, top, &kbd::PS2_ROUTES)?;
     timer::init(tables.hpet?, top)?;
     log!("tick started");
     // Without an i8042 the keyboard and mouse records still exist and input comes from

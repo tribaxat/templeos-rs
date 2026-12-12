@@ -242,6 +242,11 @@ struct Kernel {
     load_top: u64,
     /// Ticks left in the running process's slice.
     slice: u32,
+    /// `ring3::TICKS` when the running process's call began, until it leaves the CPU: the
+    /// ticks a call takes are only acknowledged, and its return charges them (#466).
+    call: Option<u64>,
+    /// Calls whose ticks used up the slice, so the process went to the end of the round.
+    call_preempts: u64,
     /// The one `tcp_connect` connection's relay (AD13, docs/AD13-TLS.md); klib::net holds
     /// one TCP connection.
     relay: Option<klib::net::Relay>,
@@ -407,14 +412,14 @@ fn images() -> (Vec<Img>, bool) {
 }
 
 /// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked, the PS/2
-/// keyboard and mouse routed at 0x21 and 0x2C when the FADT reports an i8042 (GUI12, I107), and
-/// the other local interrupt sources masked. Interrupts are taken in ring 3 and during calls;
+/// keyboard and mouse routed at `kbd::PS2_ROUTES` when the FADT reports an i8042 (GUI12, I107),
+/// and the other local interrupt sources masked. Interrupts are taken in ring 3 and during calls;
 /// this runs before `ring3::init` loads the IDT that handles them, which is safe only because IF
 /// stays clear until the first entry to ring 3.
 fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
     let tables = crate::acpi::read(boot.acpi_rsdp, top)?;
     let i8042 = !tables.fadt.is_some_and(|f| !f.i8042);
-    let ps2: &[(u8, u8)] = if i8042 { &[(1, 0x21), (12, 0x2C)] } else { &[] };
+    let ps2: &[(u8, u8)] = if i8042 { &crate::kbd::PS2_ROUTES } else { &[] };
     crate::apic::init(&tables.madt, top, ps2)?;
     crate::apic::mask_lvts();
     crate::timer::init(tables.hpet?, top)?;
@@ -475,6 +480,8 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             sched_sp: 0,
             load_top: alloc::vec![0u8; LOAD_STACK].leak().as_ptr_range().end as u64,
             slice: SLICE,
+            call: None,
+            call_preempts: 0,
             relay: None,
             dns: None,
             sup_pid: 1,
@@ -733,6 +740,7 @@ fn schedule() -> ! {
         };
         k.current = s;
         k.slice = SLICE;
+        k.call = None; // a call that left the CPU starts a new slice when it resumes
         let p = cur(k);
         p.state = State::Runnable;
         let (Some(space), ktop, ksp) = (&p.space, p.ktop, p.ksp) else {
@@ -814,6 +822,10 @@ fn finish() -> ! {
     log!(
         "modern: stray interrupts {}",
         ring3::STRAYS.load(core::sync::atomic::Ordering::Relaxed)
+    );
+    log!(
+        "modern: calls that used up the slice {}",
+        state().call_preempts
     );
     if blocked {
         log!("modern: every process left is blocked");
@@ -983,6 +995,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     // The call takes interrupts, so PS/2 bytes arrive during a long one (GUI12, I107): a tick
     // here is only acknowledged and the PS/2 interrupt touches only the input ring, never the
     // kernel's state. `ring3::switch` turns them off; the return path needs them off.
+    state().call = Some(ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed));
     x86_64::instructions::interrupts::enable();
     let a = [f.rdi, f.rsi, f.rdx, f.r10];
     let r = match f.rax {
@@ -1050,6 +1063,16 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     };
     x86_64::instructions::interrupts::disable();
     f.rax = r.unwrap_or_else(|e| e) as u64;
+    // The ticks the call took count against the slice, as a tick in ring 3 does (#466).
+    let k = state();
+    if let Some(t0) = k.call.take() {
+        let n = ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed) - t0;
+        k.slice = k.slice.saturating_sub(u32::try_from(n).unwrap_or(u32::MAX));
+        if k.slice == 0 {
+            k.call_preempts += 1;
+            leave(State::Runnable);
+        }
+    }
 }
 
 /// Copies the user bytes at `user` into `buf`, once.
@@ -1115,8 +1138,11 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             ["ready", stage] => serial::event("ready", &[stage]),
             ["screen"] => window::screen(),
             // A self-IPI at vector 0x40, which arrives during this call (I107): the
-            // test that a stray vector ends no process.
-            ["stray"] => crate::apic::ipi(0, 0x4_4040),
+            // test that a stray vector ends no process. `ipi` runs with interrupts off; the
+            // vector arrives when they are back on.
+            ["stray"] => x86_64::instructions::interrupts::without_interrupts(|| {
+                crate::apic::ipi(0, 0x4_4040)
+            }),
             // GUI12: a call that takes `ms` milliseconds, during which the host types; the
             // PS/2 interrupt keeps what arrives, and the tick hands it on after the call.
             ["busy", ms] => {

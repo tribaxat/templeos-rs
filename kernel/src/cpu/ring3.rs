@@ -21,8 +21,8 @@ const USER_RFLAGS: u64 = 0x202;
 const TIMER: u64 = klib::hc::I_TIMER as u64;
 const SPURIOUS: usize = crate::apic::SPURIOUS_VECTOR as usize;
 /// The keyboard's and the mouse's interrupts, IRQ 1 and 12 at the original's vectors (GUI12).
-const PS2_KBD: u64 = 0x21;
-const PS2_MOUSE: u64 = 0x2C;
+const PS2_KBD: u64 = crate::kbd::KBD_VECTOR as u64;
+const PS2_MOUSE: u64 = crate::kbd::MOUSE_VECTOR as u64;
 /// RFLAGS bits `syscall` clears: IF, TF, DF, NT and AC. A user-set NT left in the kernel
 /// would make the next `iretq` fault.
 const SFMASK: u64 = 0x4_4700;
@@ -308,7 +308,8 @@ extern "sysv64" fn fault(r: &mut Regs) {
         crate::apic::eoi();
         TICKS.fetch_add(1, Ordering::Relaxed);
         // A tick in ring 3 may switch to another process and return here when this one runs
-        // again; one taken during a call is only acknowledged.
+        // again; one taken during a call is only acknowledged, and the call's return charges it
+        // (`proc::syscall`, #466).
         if r.cs & 3 == 3 {
             crate::proc::tick();
         }
