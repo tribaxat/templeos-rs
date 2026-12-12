@@ -104,7 +104,7 @@ fn confine(c: &mut Checks) {
     c.eq(rename(b"ws/b.txt", b"ws/c.txt"), 0);
     c.eq(remove(b"ws/c.txt"), 0);
     // Out of it: the spelling first, then the workspace, whether the target exists or not.
-    for name in [&b"../Key.TXT"[..], b"ws/../other/Key.TXT", b"ws/a/b", b"ws//x", b"ws/..", b"ws/"] {
+    for name in [&b"../Key.TXT"[..], b"ws/../other/Key.TXT", b"ws/a/../b", b"ws//x", b"ws/..", b"ws/"] {
         c.eq(open_code(name, OPEN_READ), E_INVAL);
         c.eq(remove(name), E_INVAL);
     }
@@ -118,6 +118,22 @@ fn confine(c: &mut Checks) {
     c.eq(open_code(b"other/new.txt", OPEN_WRITE), E_RIGHTS);
     c.eq(dir_list(b"", &mut list), E_RIGHTS);
     c.eq(dir_list(b"other", &mut list), E_RIGHTS);
+    c.eq(dir_list(b"ws2/src/lib", &mut list), E_RIGHTS);
+    c.eq(dir_list(b"ws/src/..", &mut list), E_INVAL);
+    c.eq(dir_list(b"ws/src/lib", &mut list), 6);
+    c.eq(project_create(b"ws/src/private"), E_RIGHTS);
+    c.eq(remove(b"ws/src/lib"), E_EXIST);
+    c.eq(open_code(b"ws/src/missing/f", OPEN_WRITE), E_NOENT);
+    c.eq(open_code(b"ws/src/lib", OPEN_WRITE), E_EXIST);
+    c.eq(files_write(&[(b"ws/src/lib/x", b"x"), (b"other/src/x", b"x")]), E_RIGHTS);
+    c.eq(open_code(b"ws/src/lib/x", OPEN_READ), E_NOENT);
+    c.eq(files_write(&[(b"ws/src/lib/x", b"x"), (b"ws/src/y", b"y")]), 2);
+    c.eq(rename(b"ws/src/lib/x", b"ws2/src/x"), E_RIGHTS);
+    c.eq(rename(b"ws/src/lib/x", b"ws/src/y"), 0);
+    c.0.push(get(b"ws/src/y").as_deref() == Ok(b"x"));
+    c.eq(remove(b"ws/src/y"), 0);
+    c.eq(rename(b"ws/src/lib", b"ws/src/code"), 0);
+    c.eq(rename(b"ws/src/code", b"ws/src/lib"), 0);
     c.eq(rename(b"ws/a.txt", b"other/a.txt"), E_RIGHTS);
     c.eq(rename(b"other/Key.TXT", b"ws/k.txt"), E_RIGHTS);
     c.eq(rename(b"Key.TXT", b"ws/k.txt"), E_RIGHTS);
@@ -182,6 +198,11 @@ fn child(c: &mut Checks) {
 }
 
 fn readonly(c: &mut Checks) {
+    c.0.push(get(b"ws/src/lib/data").is_ok());
+    c.eq(open_code(b"ws/src/lib/data", OPEN_WRITE), E_RIGHTS);
+    c.eq(remove(b"ws/src/lib/data"), E_RIGHTS);
+    c.eq(rename(b"ws/src/lib", b"ws/src/new"), E_RIGHTS);
+    c.eq(files_write(&[(b"ws/src/lib/data", b"x")]), E_RIGHTS);
     c.0.push(get(b"ws/a.txt").as_deref() == Ok(b"alpha\n"));
     c.eq(open_code(b"ws/a.txt", OPEN_WRITE), E_RIGHTS);
     c.eq(open_code(b"ws/new.txt", OPEN_WRITE), E_RIGHTS);
