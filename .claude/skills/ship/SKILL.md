@@ -1,11 +1,20 @@
 ---
 name: ship
-description: Finish and ship a change of the TempleOS Rust port. Use when the user asks to create a pull request, merge, ship or close a branch, and before reporting any piece of work as done. Covers the definition of done, the documentation check, the pull request, the merge and the final report.
+description: Check TempleOS completion or deliver a requested commit, PR, merge or full change.
 ---
 
 # Ship
 
-Built-in commands such as `/ship` do nothing in T3 Code sessions. Do these steps directly. Shipping happens when the user asks for it; the definition of done applies to every change.
+Usage — `/ship [--commit | --pr | --merge | --full]`.
+
+Run sections 1 and 2 for completion checks. Report under section 5 at every stopping point. In T3 perform the procedure directly. Use only the delivery scope explicitly requested by the user. Reading this skill or a bare invocation alone grants no publication or deletion authority.
+
+- --commit runs section 3 steps 1 and 2 and creates a local task-only commit. Stop before pushing.
+- --pr prepares the branch, commits, rebases, pushes and opens or updates the linked PR. Stop before merge.
+- --merge requires an existing identified PR. Verify its current head, reviews, checks and gate evidence, including section 3 step 5. Merge that head only. Leave branch cleanup for --full or explicit authorization.
+- --full delivers through sections 3 and 4, including task branch cleanup after a verified merge.
+
+Recheck gates after any head change per kernel-gates. Never override a coordinator's merge ownership. If the mode or target is ambiguous, stop before side effects.
 
 ## 1. Definition of done
 
@@ -17,7 +26,7 @@ Built-in commands such as `/ship` do nothing in T3 Code sessions. Do these steps
 
 ## 2. Documentation
 
-1. Go through the table under "Documentation" in `CLAUDE.md` and update every file whose trigger applies, in the same change as the code.
+1. Apply the [documentation checklist](../../../docs/CLAUDE.md) in the same change as the code.
 2. A new document gets a line in `docs/README.md`. A new skill gets a row in "Skills to use" of `CLAUDE.md`. A new command goes to `docs/Commands.md`.
 3. Run `py -I tools/scripts/check_docs.py`. It fails on a document that no index links, on a reference to a path that does not exist, and on a file under `docs/` that is not tracked. The merge hook runs the same check on the head of the pull request and refuses the merge when it fails.
 4. Stage a changed document with `git add -u <path>` and a new one with `git add -f <path>`: `docs/` is in a local exclude list, so `git status` does not show a new document.

@@ -1,39 +1,29 @@
 # TempleOS development with Codex
 
-Read [CLAUDE.md](CLAUDE.md) in full before working. It is the shared project guide for both
-Claude and Codex: architecture, source-of-truth rules, HolyC boundaries, commands,
-testing, documentation, delegation and shipping requirements all apply.
-If it is absent in a worktree, read `C:/Projects/TempleOS/CLAUDE.md`. Reference
-sources and VM images live in that main checkout; follow its worktree guidance.
-Do not treat a missing local guide as permission to skip it.
+Read the shared [CLAUDE.md](CLAUDE.md) in full before work. All its rules apply.
+If missing, use `C:/Projects/TempleOS/CLAUDE.md` in the main checkout,
+which holds reference sources and VM images.
 
 ## Find the rules for a task
 
-Before editing or reviewing, run `py -I tools/scripts/check_docs.py --rules PATH...`
-from the root with intended repository paths. Read each returned rule.
-Repeat when scope expands. Keep the shared distribution requirements.
+Run `py -I tools/scripts/check_docs.py --rules PATH...` from the root before edits or review and on scope changes. Read matching rules.
+Use the [index](docs/README.md), [decisions](docs/Decision-Index.md) and [commands](docs/Commands.md).
+Read applicable guides and parents even from root, including cross-directory rules.
 
-Start with the [documentation index](docs/README.md), then use the
-[decision index](docs/Decision-Index.md) and [commands](docs/Commands.md)
-for the area. Even when starting at the root, read the local rules
-before editing or reviewing [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md),
+[holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md),
 [probes](tools/scripts/probes/CLAUDE.md),
 [kernel](kernel/CLAUDE.md), [kernel/src/api](kernel/src/api/CLAUDE.md), [hcbindgen](hcbindgen/CLAUDE.md), [patches](patches/CLAUDE.md), [tools/apps](tools/apps/CLAUDE.md), [tools/scripts](tools/scripts/CLAUDE.md), and [docs](docs/CLAUDE.md).
-Read applicable parent guides and follow cross-directory rules. Use [focused CodeGraph queries](CLAUDE.md#code-search). Incidental matches alone do not require loading local guides.
 
-| When | Codex skill |
+Follow [focused search](CLAUDE.md#code-search). Incidental matches alone do not trigger guides.
+
+| Area | Codex skills (prefix each with `$templeos-`) |
 |---|---|
-| Choose gates, investigate failures or rebase | [$templeos-kernel-gates](.agents/skills/templeos-kernel-gates/SKILL.md) |
-| Diagnose a hang, reset or memory corruption | [$templeos-debug-hung-kernel](.agents/skills/templeos-debug-hung-kernel/SKILL.md) |
-| Check original HolyC behaviour | [$templeos-ref-check](.agents/skills/templeos-ref-check/SKILL.md) |
-| Prepare an authorized delegation or review | [$templeos-delegate-brief](.agents/skills/templeos-delegate-brief/SKILL.md) |
-| Coordinate backlog work or participate as owner or reviewer | [$templeos-coordinator](.agents/skills/templeos-coordinator/SKILL.md) |
-| Split or trim guides, including coordinator rollover | [$templeos-guide-maintenance](.agents/skills/templeos-guide-maintenance/SKILL.md) |
-| Check completion and report, or ship when asked | [$templeos-ship](.agents/skills/templeos-ship/SKILL.md) |
+| Status | [progress](.agents/skills/templeos-progress/SKILL.md), [fleet](.agents/skills/templeos-fleet/SKILL.md), [blockers](.agents/skills/templeos-blockers/SKILL.md), [next](.agents/skills/templeos-next/SKILL.md) |
+| Delivery | [investigate](.agents/skills/templeos-investigate/SKILL.md), [implement](.agents/skills/templeos-implement/SKILL.md), [ship](.agents/skills/templeos-ship/SKILL.md), [review-change](.agents/skills/templeos-review-change/SKILL.md) |
+| Project | [roadmap-audit](.agents/skills/templeos-roadmap-audit/SKILL.md), [agent-doctor](.agents/skills/templeos-agent-doctor/SKILL.md), [cleanup](.agents/skills/templeos-cleanup/SKILL.md), [screenshots](.agents/skills/templeos-screenshots/SKILL.md) |
+| Support | [kernel-gates](.agents/skills/templeos-kernel-gates/SKILL.md), [debug-hung-kernel](.agents/skills/templeos-debug-hung-kernel/SKILL.md), [ref-check](.agents/skills/templeos-ref-check/SKILL.md), [delegate-brief](.agents/skills/templeos-delegate-brief/SKILL.md), [coordinator](.agents/skills/templeos-coordinator/SKILL.md), [guide-maintenance](.agents/skills/templeos-guide-maintenance/SKILL.md) |
 
-Each entry links to the shared procedure. If a host omits repository skills,
-open the matching file from [Skills to use](CLAUDE.md#skills-to-use) directly.
-When adding a shared procedure, add its Codex entry and table row together.
+See [examples](docs/Commands.md#agent-commands). If unavailable use [shared skills](CLAUDE.md#skills-to-use) directly. Add both entries and links together.
 
 ## Codex equivalents
 
