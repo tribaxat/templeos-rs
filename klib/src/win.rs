@@ -574,6 +574,14 @@ pub struct Keys {
 impl Keys {
     /// A key press, or `None` for a release, a modifier or a key without a code.
     pub fn scan(&mut self, b: u8) -> Option<(u32, u32)> {
+        self.scan_with(b, 0)
+    }
+
+    fn mods(&self) -> u32 {
+        self.held[0] | self.held[1]
+    }
+
+    fn scan_with(&mut self, b: u8, other: u32) -> Option<(u32, u32)> {
         if b == 0xFF {
             // The keyboard's overrun code: a release may be lost, so no modifier stays held.
             *self = Keys::default();
@@ -599,7 +607,7 @@ impl Keys {
             *h = if up { *h & !m } else { *h | m };
             return None;
         }
-        let mods = self.held[0] | self.held[1];
+        let mods = self.mods() | other;
         if up {
             return None;
         }
@@ -661,7 +669,8 @@ pub struct Desk {
     next_id: u32,
     /// The logical area to compose again, as x0, y0, x1, y1.
     damage: Option<(i64, i64, i64, i64)>,
-    keys: Keys,
+    ps2: Keys,
+    usb: Keys,
     /// See `engaged`.
     engaged: bool,
     chrome: Option<Chrome>,
@@ -682,6 +691,8 @@ pub struct Desk {
     click: Option<(usize, u64, (i64, i64))>,
     /// A shell press or cancelled grab reaches no other target before the last release.
     swallow: bool,
+    /// Buttons that dismissed the preview stay invisible to a grab until released.
+    dismissed: u32,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
     /// Owners to end, each of a window marked not responding that was asked again to close
@@ -709,7 +720,8 @@ impl Desk {
             pixels: 0,
             next_id: 1,
             damage: Some((0, 0, w, h)),
-            keys: Keys::default(),
+            ps2: Keys::default(),
+            usb: Keys::default(),
             engaged: false,
             chrome: None,
             back: None,
@@ -723,6 +735,7 @@ impl Desk {
             now: 0,
             click: None,
             swallow: false,
+            dismissed: 0,
             drawn_cursor: Cursor::Arrow,
             ends: Vec::new(),
         }
@@ -1666,20 +1679,30 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        if let Some((code, mods)) = self.keys.scan(b) {
+        let press = self.ps2.scan_with(b, self.usb.mods());
+        self.scanned(b, press);
+    }
+
+    /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
+    pub fn usb_scan(&mut self, b: u8) {
+        let press = self.usb.scan_with(b, self.ps2.mods());
+        self.scanned(b, press);
+    }
+
+    fn scanned(&mut self, b: u8, press: Option<(u32, u32)>) {
+        if let Some((code, mods)) = press {
             self.key(code, mods);
         } else if b == 0xFF {
             self.dismiss_switcher();
         } else if b == 0xB8
-            && (self.keys.held[0] | self.keys.held[1]) & ALT == 0
+            && (self.ps2.mods() | self.usb.mods()) & ALT == 0
             && let Some(slot) = self.switching
         {
             self.set_focus(Some(slot));
         }
     }
 
-    /// Cancel before sending synthetic releases from a disconnected keyboard.
-    pub fn dismiss_switcher(&mut self) {
+    fn dismiss_switcher(&mut self) {
         if self.switching.is_some() {
             self.damage_shell();
             self.switching = None;
@@ -1810,6 +1833,15 @@ impl Desk {
         self.send(slot, Event::Pointer { x, y, buttons });
     }
 
+    /// Only the report that dismisses the preview loses its accompanying wheel steps.
+    pub fn mouse_report(&mut self, dx: i64, dy: i64, buttons: u32, dz: i32) {
+        let preview = self.switching.is_some();
+        self.pointer(dx, dy, buttons);
+        if !preview {
+            self.wheel(dz);
+        }
+    }
+
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
     /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
@@ -1825,12 +1857,18 @@ impl Desk {
             self.damage_pointer(old);
             self.damage_pointer(self.ptr);
         }
-        let pressed = buttons & !self.buttons;
+        let masked = self.dismissed;
+        self.dismissed &= buttons;
+        let pressed = buttons & !self.buttons & !self.dismissed;
         if pressed != 0 && self.switching.is_some() {
             self.dismiss_switcher();
-            // A dismissal must not click a control hidden behind the preview.
-            self.swallow = self.grab.is_none();
+            self.dismissed |= pressed;
         }
+        let buttons = buttons & !self.dismissed;
+        if (masked != 0 || self.dismissed != 0) && buttons == self.buttons && old == self.ptr {
+            return;
+        }
+        let pressed = buttons & !self.buttons;
         self.buttons = buttons;
         if self.swallow {
             self.swallow = buttons != 0;
@@ -1939,7 +1977,7 @@ impl Desk {
     /// launcher under the pointer scrolls its list, or the window under it gets a wheel event.
     /// Focus and stacking stay (GUI9).
     pub fn wheel(&mut self, dz: i32) {
-        if dz == 0 || self.switching.is_some() || self.swallow {
+        if dz == 0 || self.switching.is_some() {
             return;
         }
         let (px, py) = self.ptr;
@@ -3883,6 +3921,108 @@ mod tests {
         }
     }
 
+    type Scan = fn(&mut Desk, u8);
+    const SOURCES: [(Scan, Scan); 2] = [(Desk::scan, Desk::usb_scan), (Desk::usb_scan, Desk::scan)];
+
+    #[test]
+    fn mixed_keyboards_commit_only_on_last_alt() {
+        for (first, last) in SOURCES {
+            let (mut d, a, b) = shell_desk();
+            d.minimise(b);
+            first(&mut d, 0x38);
+            last(&mut d, 0x38);
+            first(&mut d, 0x0F);
+            first(&mut d, 0xB8);
+            assert_eq!((d.switching, d.focus()), (Some(b), Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            last(&mut d, 0xB8);
+            assert_eq!((d.switching, d.focus()), (None, Some(b)));
+            assert!(!d.window(b).unwrap().minimised());
+        }
+    }
+
+    #[test]
+    fn mixed_keyboard_loss_cancels_without_clearing_the_other_source() {
+        for (lost, kept) in SOURCES {
+            let (mut d, a, b) = shell_desk();
+            d.minimise(b);
+            events(&mut d, a);
+            kept(&mut d, 0x38);
+            lost(&mut d, 0x38);
+            lost(&mut d, 0x0F);
+            assert_eq!(d.switching, Some(b));
+            kept(&mut d, 0x2A);
+            lost(&mut d, 0x1D);
+            kept(&mut d, 0xE0);
+            lost(&mut d, 0xFF);
+            assert_eq!((d.switching, d.focus()), (None, Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            lost(&mut d, 0x1E);
+            kept(&mut d, 0x5B); // left Super completes the other source's prefix
+            lost(&mut d, 0x1E);
+            kept(&mut d, 0xE0);
+            kept(&mut d, 0xDB);
+            kept(&mut d, 0xB8);
+            kept(&mut d, 0xAA);
+            lost(&mut d, 0x1E);
+            assert_eq!(
+                events(&mut d, a),
+                [
+                    Event::Key {
+                        code: u32::from(b'A'),
+                        mods: ALT | SHIFT
+                    },
+                    Event::Key {
+                        code: u32::from(b'A'),
+                        mods: ALT | SHIFT | SUPER
+                    },
+                    Event::Key {
+                        code: u32::from(b'a'),
+                        mods: 0
+                    },
+                ]
+            );
+            assert!(d.window(b).unwrap().minimised());
+        }
+    }
+
+    #[test]
+    fn dismissal_report_preserves_content_grab_and_later_wheel() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        put(&mut d, a, 300, 208);
+        d.mouse_report(0, 0, 1, 0);
+        events(&mut d, a);
+        d.key(9, ALT);
+        d.mouse_report(0, 0, 3, 1);
+        assert_eq!(d.switching, None);
+        assert!(events(&mut d, a).is_empty());
+        d.mouse_report(1, 0, 3, 2);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [
+                Event::Pointer { buttons: 1, .. },
+                Event::Wheel { dz: 2, .. }
+            ]
+        ));
+        d.mouse_report(0, 0, 2, 0);
+        d.mouse_report(0, 0, 0, 0);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [Event::Pointer { buttons: 0, .. }]
+        ));
+        assert!(d.grab.is_none());
+
+        // A held panel press suppresses clicks, not wheel reports over a window.
+        d.mouse_report(-1000, 1000, 1, 0);
+        events(&mut d, a);
+        d.mouse_report(320, 240 - d.h + 1, 1, -1);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [Event::Wheel { dz: -1, .. }]
+        ));
+    }
+
     #[test]
     fn keyboard_loss_after_queued_alt_tab() {
         use crate::kbd::{INPUT_RING, InputRing, Src};
@@ -3957,8 +4097,7 @@ mod tests {
         events(&mut d, c);
         d.scan(0x38);
         d.scan(0x0F);
-        d.pointer(0, 0, 1);
-        d.wheel(1); // same report as the dismissal press
+        d.mouse_report(0, 0, 1, 1);
         d.pointer(0, 0, 0);
         d.scan(0xB8);
         assert_eq!((d.switching, d.focus()), (None, Some(c)));

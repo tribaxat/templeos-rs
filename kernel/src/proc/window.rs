@@ -119,8 +119,7 @@ impl Service {
     /// A mouse byte; `gap` when mouse bytes before it were dropped (`klib::kbd::Mouse`).
     fn mouse(&mut self, b: u8, gap: bool) {
         if let Some((dx, dy, buttons, dz)) = self.mouse.byte(b, gap) {
-            self.desk.pointer(dx, dy, buttons);
-            self.desk.wheel(dz);
+            self.desk.mouse_report(dx, dy, buttons, dz);
         }
     }
 
@@ -235,23 +234,14 @@ pub fn tick() {
 /// interrupts with this service.
 pub fn usb_key(b: u8) {
     if let Some(s) = svc() {
-        s.desk.scan(b);
+        s.desk.usb_scan(b);
     }
-}
-
-/// A synthetic Alt release must not commit a choice. Release only this device's keys.
-pub fn usb_keyboard_detach(typist: &mut klib::hid::Typist) {
-    if let Some(s) = svc() {
-        s.desk.dismiss_switcher();
-    }
-    typist.release_all(&mut usb_key);
 }
 
 /// A USB mouse's packet (GUI41), as a PS/2 one: motion with y downwards, buttons, wheel steps.
 pub fn usb_pointer(dx: i64, dy: i64, buttons: u32, dz: i32) {
     if let Some(s) = svc() {
-        s.desk.pointer(dx, dy, buttons);
-        s.desk.wheel(dz);
+        s.desk.mouse_report(dx, dy, buttons, dz);
     }
 }
 

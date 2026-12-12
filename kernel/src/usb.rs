@@ -180,7 +180,8 @@ impl Pipe {
         if modern() {
             let held = self.buttons;
             return match self.kind {
-                hid::Kind::Keyboard => window::usb_keyboard_detach(&mut self.typist),
+                // The pipe no longer repeats. Reset only USB, without synthesising Alt-up.
+                hid::Kind::Keyboard => window::usb_key(0xFF),
                 hid::Kind::Mouse if held => window::usb_pointer(0, 0, 0, 0),
                 hid::Kind::Mouse => {}
             };
