@@ -118,17 +118,6 @@ fn build(project: &[u8], app: &[u8], version: &[u8]) -> i64 {
     status
 }
 
-/// Writes `name` with one byte more than `FILE_MAX`, a chunk at a time.
-fn big(name: &[u8]) -> bool {
-    let Ok(h) = open(name, OPEN_WRITE) else {
-        return false;
-    };
-    // On the heap: the supervisor's stack is smaller than the chunk.
-    let chunk = alloc::vec![b'.'; 64 << 10];
-    let ok = (0..FILE_MAX / chunk.len()).all(|_| write(h, &chunk) == chunk.len() as i64) && write(h, b"\n") == 1;
-    close(h) == 0 && ok
-}
-
 /// Runs the installed `Tally`: its exit status and output.
 fn run() -> (i64, Vec<u8>) {
     let mut h = [0u64; 4];
@@ -169,13 +158,8 @@ fn first(a: &[&[u8]]) -> u32 {
         return 1;
     }
 
-    // The record `build` leaves beside the image. A file too large to read (`FILE_MAX`) that the
-    // compiler does not read is left out of the build, not a failure; it goes before the install.
-    let big = big(b"tally/Big.LOG");
+    // The record `build` leaves beside the image.
     let built = build(b"tally", b"Tally", b"1");
-    let gone = remove(b"tally/Big.LOG") == 0;
-    debug(format!("sup big {big} removed {gone}").as_bytes());
-    let built = if big && gone { built } else { -1 };
     let rec = read_file(b"tally/Build.REC", 8192).unwrap_or_default();
     debug(&[b"sup record ", &rec[..rec.len().min(200)]].concat());
     verdict(

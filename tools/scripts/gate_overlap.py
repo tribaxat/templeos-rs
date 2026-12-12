@@ -49,10 +49,11 @@ AD17 = ('wasirt/', 'tools/apps/build.rs', 'tools/apps/relay.rs', 'tools/apps/was
 AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.py']
 # Paths and the QEMU tests that build or boot them, beyond a script's own test and the tests that
 # import it (`importers`): test_ad17_local.py boots the terminal, its shell and the editor;
-# test_ad15_ui.py's local phase runs `build`.
+# test_ad15_ui.py's local phase runs `build`, and test_ad18_packages.py checks its build record.
 RUNS = {AD17: AD17_TESTS,
         ('tools/apps/term.rs', 'tools/apps/shell.rs', 'tools/apps/edit.rs'): ['tools/scripts/test_ad17_local.py'],
-        ('tools/apps/build.rs', 'tools/apps/relay.rs'): ['tools/scripts/test_ad15_ui.py']}
+        ('tools/apps/build.rs', 'tools/apps/relay.rs'): ['tools/scripts/test_ad15_ui.py'],
+        ('tools/apps/build.rs', 'tools/fixtures/ad18/'): ['tools/scripts/test_ad18_packages.py']}
 IMPORT = re.compile(r'^(?:import|from) (test_\w+)', re.M)
 
 
@@ -178,7 +179,9 @@ def test():
     assert gates(['tools/scripts/test_terminal_stall.HC']) == ['py -I tools/scripts/test_terminal_stall.py']
     assert gates(['tools/scripts/run_kernel.py'])[-5:] == run
     ad17 = [f'py -I {t}' for t in AD17_TESTS]
-    assert gates(['tools/apps/build.rs']) == ['cargo fmt'] + ad17 + ['py -I tools/scripts/test_ad15_ui.py']
+    assert gates(['tools/apps/build.rs']) == ['cargo fmt'] + ad17 + [
+        'py -I tools/scripts/test_ad15_ui.py', 'py -I tools/scripts/test_ad18_packages.py']
+    assert gates(['tools/fixtures/ad18/sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad18_packages.py']
     assert gates(['tools/apps/term.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad17_local.py']
     # A test that other tests import lists them too, also through another test: test_ad15_ui.py
     # imports test_ad17_wasi.py as ad17w, and test_ad17_local.py imports test_ad7_services.py.
