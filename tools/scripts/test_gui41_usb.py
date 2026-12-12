@@ -87,7 +87,8 @@ def inputs(size, scale):
     """AD11's input, with the keyboard replaced, the mouse removed with a button held while c's keys are
     typed after the busy call, and replaced before c ends."""
     keys = ad11.inputs(size, scale, usb=True)
-    switch = ad11.mon('sendkey alt-tab')
+    # Unplug during the spinner switch only. The modal also gets Alt+Tab later.
+    switch = ad11.mon('sendkey alt-tab') + '\x05win focus 8\n'
     assert keys.count(switch) == 1
     keys = keys.replace(switch, unplug(size, 'alt-tab', 'hidden', 'usbkbd', 'usbkbd2') + switch)
     c = 'abcdefghijklq'
