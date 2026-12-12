@@ -1,7 +1,8 @@
 //! The GUI26 probe (#377), images 1 to 4 of `test_gui26_procs.py`'s `/Modern/Run.TXT`; its last
 //! argument picks what it does:
-//! - `confined` (installed as `probe` and launched confined to `ws`): sees only itself in the
-//!   list, and the totals and `process_end` are refused; writes `confined ok` or
+//! - `confined` (installed as `probe` and launched confined to `ws`): waits for `granted`, then
+//!   sees only itself in the list, without `MAY_END`, and the totals and `process_end` are
+//!   refused although it holds the end right; writes `confined ok` or
 //!   `confined bad <n>` with the number of the first failed check;
 //! - `bad`, the culprit: reads the spinner's pid from standard input, makes the refused calls of
 //!   `sup.rs`'s `BEFORE`, waits for `granted`, makes those of `AFTER`, the last two ending the
@@ -35,6 +36,12 @@ fn put(r: &[i64]) {
 }
 
 fn confined() -> u32 {
+    // The supervisor grants the end right first; the checks hold with it.
+    let mut m = [0u8; CHUNK];
+    if stdin(&mut m) != 7 || &m[..7] != b"granted" {
+        stdout(b"confined bad grant");
+        return 1;
+    }
     let me = block().pid;
     let mut buf = [0u8; LIST_BYTES];
     let n = process_list(&mut buf);

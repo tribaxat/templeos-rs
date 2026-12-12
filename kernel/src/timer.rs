@@ -50,7 +50,9 @@ pub fn hpet_after(us: i64) -> i64 {
 /// Microseconds since the HPET's counter read `start`.
 pub fn us_since(start: i64) -> i64 {
     // SAFETY: `HPET_freq` is written once by `init`, which checked it is not 0.
-    (hpet() - start) * 1_000_000 / unsafe { (&raw const CNTS.0.HPET_freq).read() }
+    klib::math::mul_div(hpet() - start, 1_000_000, unsafe {
+        (&raw const CNTS.0.HPET_freq).read()
+    })
 }
 
 /// `Busy` (`KMisc.HC:130`): waits `us` microseconds without yielding.

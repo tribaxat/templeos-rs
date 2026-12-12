@@ -1730,8 +1730,9 @@ fn process_list(buf: u64, cap: u64) -> Result<i64, i64> {
                     State::Blocked(_) => procs::BLOCKED,
                     State::Ended => procs::ENDED,
                 },
+                // A confined process never uses a granted right, so its record does not show it.
                 flags: ((p.confine.is_some() as u32) * procs::CONFINED)
-                    | ((p.may_end as u32) * procs::MAY_END),
+                    | (((p.may_end && p.confine.is_none()) as u32) * procs::MAY_END),
                 cpu_ms: p.ms,
                 frames: p.space.as_ref().map_or(0, Space::frames),
                 handles: p.handles.held() as u32,
@@ -1776,16 +1777,20 @@ fn system_totals(out: u64, cap: u64) -> Result<i64, i64> {
     }
     writable(state(), out, procs::TOTALS as u64)?;
     // Drive C's free and total blocks; a boot without it reports none.
-    // SAFETY: `disk`'s context; the call only reads the drive's free list.
+    // SAFETY: `disk`'s context, under the disk lock; the call reads the drive's free list, and
+    // builds it from the bitmap first when no call has yet.
     let drive = disk(|cx| unsafe { dsk::red_sea_free(cx, b'C') }).ok();
     let net = crate::net::frames();
     let k = state();
+    // A corrupt drive header may count any number of blocks: the bytes saturate.
+    let bytes =
+        |blks: i64| u64::try_from(blks).map_or(0, |b| b.saturating_mul(klib::hc::BLK_SIZE as u64));
     let t = procs::Totals {
         uptime_ms: (crate::timer::us_since(k.t0) / 1000) as u64,
         busy_ms: k.busy,
         free_frames: vm::free_frames(),
-        drive_free: drive.map_or(0, |d| d.1 as u64 * klib::hc::BLK_SIZE as u64),
-        drive_size: drive.map_or(0, |d| d.2 as u64 * klib::hc::BLK_SIZE as u64),
+        drive_free: drive.map_or(0, |d| bytes(d.1)),
+        drive_size: drive.map_or(0, |d| bytes(d.2)),
         net_rx: net.map_or(0, |n| n[0] as u64),
         net_tx: net.map_or(0, |n| n[1] as u64),
         procs: k.procs.iter().flatten().count() as u32,
@@ -1797,8 +1802,12 @@ fn system_totals(out: u64, cap: u64) -> Result<i64, i64> {
 
 /// `process_end(pid)` (GUI26, call 46): ends another process as `process_cancel` does, by pid,
 /// for the supervisor or a process it granted `GRANT_END` (`procs::may_end`). `E_NOENT` for a
-/// pid with no process, `E_INVAL` for one that launched the caller; 0 for one that has ended
-/// already.
+/// pid with no process; 0 for one that has ended already.
+///
+/// Ending a process that launched the caller would end the caller too (I66), but no caller
+/// that passes `may_end` has such a launcher other than the supervisor, which `may_end`
+/// refuses: the supervisor has none, and a granted process was started by the supervisor,
+/// which alone held the handle `process_grant` takes, as handles never move between processes.
 fn process_end(pid: u64) -> Result<i64, i64> {
     let k = state();
     let me = cur(k);
@@ -1815,21 +1824,6 @@ fn process_end(pid: u64) -> Result<i64, i64> {
         .is_some_and(|p| p.state == State::Ended)
     {
         return Ok(0);
-    }
-    // A process that launched the caller, directly or through others, would end the caller
-    // too (I66), which `terminate` cannot do to the running process: the caller exits instead.
-    let mut at = k.current;
-    for _ in 0..MAX_PROCS {
-        let Some((s, p)) = k.procs[at].as_deref().and_then(|p| p.launcher) else {
-            break;
-        };
-        if k.procs[s].as_deref().is_none_or(|l| l.pid != p) {
-            break;
-        }
-        if s == t {
-            return Err(E_INVAL);
-        }
-        at = s;
     }
     log!("proc {pid} ended by proc {}", cur(k).pid);
     terminate(k, t, Cause::Cancel);

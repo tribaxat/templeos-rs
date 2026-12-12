@@ -510,11 +510,29 @@ pub fn seed(rand_seed: &mut i64, task_flags: &mut u32, seed: i64, tsc: i64) -> i
     *rand_seed
 }
 
+/// Not in the original: `n * mul / div` in 128 bits, so a counter of a fast clock converts
+/// without overflowing (the HPET's at 100 MHz times 1,000,000 overflowed after 25 hours).
+pub fn mul_div(n: i64, mul: i64, div: i64) -> i64 {
+    (i128::from(n) * i128::from(mul) / i128::from(div)) as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    #[test]
+    fn mul_div_past_25_hours() {
+        let hz = 100_000_000;
+        assert_eq!(mul_div(hz, 1_000_000, hz), 1_000_000);
+        let hours30 = 30 * 3600 * hz; // 30 hours of a 100 MHz counter
+        assert_eq!(mul_div(hours30, 1_000_000, hz), 30 * 3600 * 1_000_000);
+        assert_eq!(
+            mul_div(i64::MAX, 1_000_000, hz),
+            i64::MAX / hz * 1_000_000 + 547_758
+        );
+    }
 
     /// Recomputes one line of the reference file. `a` holds its arguments and `want`
     /// its results, all as 64-bit patterns.

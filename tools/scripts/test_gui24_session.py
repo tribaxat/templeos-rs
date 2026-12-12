@@ -24,8 +24,9 @@ Usage: py -I tools/scripts/test_gui24_session.py
             windows, procs 2 and 4, stay open; the screen dump is 1280x800.
    restart  No Run.TXT, Session.ELF is ends.rs: it starts Notes and exits 3; the kernel restarts it
             with "restart", it reports the test event gui24.restarted (only a supervisor's
-            verdicts become events) and faults, 8 times in all; the ninth end is not restarted
-            (proc.session), and Notes' window stays open.
+            verdicts become events; each needs the GUI26 end right to have followed the restart)
+            and faults, 8 times in all; the ninth end is not restarted (proc.session). The first
+            restart, proc 3, ends Notes (proc 2, parent 1) with process_end, closing its window.
 4. The oracle is the serial log. No "halted" or "panic" line.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
@@ -156,8 +157,12 @@ def restart(log):
         fails.append('not 8 gui24.restarted test events from a supervisor')
     if len(re.findall(r'^proc \d+ fault 14 ', log, re.M)) != 8:
         fails.append('not 8 faults')
-    if not re.search(r'^win 1 open: proc 2 ', log, re.M) or 'win 1 closed' in log:
-        fails.append("Notes' window did not stay open")
+    # The first restart holds GUI26's end right and ends Notes, the first instance's child (#469).
+    fails += in_order(log, ['proc 1 exit 3', 'win 1 open: proc 2 ', 'proc 2 ended by proc 3',
+                            'proc 3: ended notes 2 parent 1 0'])
+    fails += in_order(log, ['proc 2 ended by proc 3', 'win 1 closed'])
+    if len(re.findall(r'^proc \d+: ended notes ', log, re.M)) != 1:
+        fails.append('Notes was not ended exactly once')
     return fails
 
 
