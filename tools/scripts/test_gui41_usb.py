@@ -12,7 +12,8 @@ routes `sendkey` and `mouse_move` to the USB devices. The oracle is test_ad11_wi
 two PS/2 checks: the kernel collects USB reports between slices, not during a call, so c's keys are
 typed after the supervisor's six-second `busy` call ends instead of during it, and first the keyboard is
 removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed
-held. Then the mouse is removed while its left button holds c's title bar (#506, #517): c's keys are typed
+held. Then the mouse is removed while its left button holds c's title bar (#506, #517), after it dragged c
+8 right and back, which shows the press registered (#527): c's keys are typed
 after the removal, and a new mouse on the same port is added before c ends and moved; c's window must not
 follow it, which shows that the removal released the button. GUI8's resizes and pointer shapes (W5), which
 run as in test_ad11_windows.py, show that pointer input resumed. Instead it requires that the
