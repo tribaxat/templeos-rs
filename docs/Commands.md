@@ -157,6 +157,25 @@ cargo test -p tls --test model_live -- --ignored
 # and a child process without a key file, from protected applications (docs/AD14-Model.md). About 2 minutes.
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
+# AD14 Codex bridge (#540). These checks use no subscription. The last boots the normal agent in WHPX.
+# Set $cli to the absolute path of the native Codex 0.177.3 executable, not a shell wrapper.
+py -I tools/scripts/test_ad14_codex.py --host
+py -I tools/scripts/test_ad14_codex.py --host --probe $cli
+py -I tools/scripts/test_ad14_codex.py
+# PowerShell, on the host. Run init once outside any repository using the default data directory.
+py -I tools/scripts/codex_bridge.py init
+# In a separate PowerShell window, set the dedicated home for this sign-in, choose ChatGPT and close
+# the window afterwards. Keep the entire codex directory on the host.
+$env:CODEX_HOME = "$env:LOCALAPPDATA/TempleOS/codex-bridge/codex"
+& $cli login
+# In the original window, serve on 127.0.0.1:47822. For guest setup see AD14-Bridge.md.
+py -I tools/scripts/codex_bridge.py serve --cli $cli
+# Only with separate approval for one live subscription request, use a disposable installation,
+# no other clients and the default 110-second bridge deadline. From another window ask for pong
+# once, then stop the listener. Do not retry or run the #444 ladder. No live call runs in tests.
+py -I tools/scripts/codex_bridge.py smoke
+# All three actions accept --dir DIR. Use DIR/codex for that installation's sign-in.
+
 # AD14 Claude Code bridge (docs/AD14-Bridge.md). Its own check (needs openssl; about 10 seconds): init and serve in a
 # temporary directory against the CLI stand-in claude_standin.py with Python's TLS client. Then the QEMU test
 # (WHPX, -cpu host, three boots, about 3 minutes): the fixture in the guest against the bridge and an impostor bridge,

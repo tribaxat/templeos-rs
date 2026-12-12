@@ -1,4 +1,30 @@
-# AD14: the Claude Code bridge
+# AD14 subscription bridges
+
+## Switch the modern agent from Opus to Codex
+
+Use the Codex bridge for new subscription runs (#540). It pins `gpt-6.3-astra` at medium reasoning effort. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
+
+1. Stop the old listener. Keep its directory if you want to switch back. Follow [Commands.md](Commands.md) to initialize a separate Codex directory, sign in there with ChatGPT on the host and start the listener. Use the native Codex 0.177.3 executable. The bridge never needs an API key.
+2. Replace both `C:/Modern/Files/Bridge.KEY` and `C:/Modern/Files/Bridge.CA` with the new directory's two `guest/` files. Never copy the host's `codex/` directory. The credential and disk limits below apply to both bridges.
+3. Replace just the model line of `C:/Modern/Files/Agent.CFG` with `model 10.0.2.2 47822 claude-bridge.internal gpt-6.3-astra`. Preserve the build and limits lines. Restart the agent. To select Claude explicitly, restore the Claude pair, run its listener and use `model 10.0.2.2 47821 claude-bridge.internal claude-opus-5-5`. Neither listener starts the other.
+
+## Codex isolation and stream
+
+`tools/scripts/codex_bridge.py` reuses the loopback listener, private directory, PKI, constant-time token check, bounded request parser, turn fences and event encoding described below. Its deadline defaults to 110 seconds. Each accepted request starts a fresh [Codex app-server](https://learn.chatgpt.com/docs/app-server) over private stdio. Both the system text and the conversation travel as text on stdin after preflight. No session is resumed. The bridge discards stderr and never prints RPCs, prompts, sign-in details or provider errors. Only the current turn's final assistant text deltas reach the guest. A matching completed message and successful turn are required for `end_turn`. A refusal, reroute, unexpected item, malformed stream or premature exit cannot complete the exchange. Disconnect and timeout stop the process tree as below.
+
+The bridge counts every incoming Codex message, including RPC replies and notifications that arrive while waiting for a reply. It accepts at most 65,536 per exchange. A reroute fails the exchange even before the turn ID arrives. Empty deltas count toward the limit but send no text. At most 64 events wait for the guest at a time. A second completion of the same assistant message fails the turn.
+
+The [headless CLI](https://learn.chatgpt.com/docs/non-interactive-mode) and [read-only sandbox](https://learn.chatgpt.com/docs/agent-approvals-security) alone still allow tools. The bridge uses the [configuration reference](https://developers.openai.com/codex/config-reference) and the versioned [thread environment contract](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server-protocol/src/protocol/v2/thread.rs). The experimental environment fields require the exact tested release. Recheck isolation before changing that pin.
+
+- A dedicated `CODEX_HOME`, empty working directory and allowlisted environment isolate [ChatGPT sign-in](https://learn.chatgpt.com/docs/auth). The CLI owns credentials. The bridge requires a ChatGPT account and rejects additional configuration layers and managed overrides. It disables history, analytics and feedback and uses an ephemeral thread. Host files remain under the host user's control.
+- An installation-local, checked `model_catalog_json` has one model, one effort and no tool capabilities. This matters because [the model's tool mode takes precedence over feature flags](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/mod.rs). The bridge disables shell, code mode, apps, plugins, agents, hooks, image and web tools, supplies no dynamic tools and selects zero environments on both thread and turn. It disables profile skills by path because hiding their listing still permits explicit mentions.
+- Before sending guest text it checks the version, configuration, requirements, MCP, hooks, skills, empty environment selection, instruction sources, sandbox, provider, model and effort. Any unmet condition stops the request. An isolation error means the required configuration could not be established. A model error means the requested model or effort was unavailable or the turn failed. The local catalog cannot prove subscription entitlement. No provider fallback is allowed.
+
+`test_ad14_codex.py` runs host negatives with `codex_standin.py`, then boots the normal agent with its production trust path. The first streamed reply requests `list`, which runs in TempleOS. The next reply depends on seeing its result. The optional offline native probe uses a fresh, unsigned-in home and a loopback Responses fixture. It checks the outgoing model, effort, empty tool set, rejection of an unsolicited clock call, omission of a planted project instruction and absence of the prompt marker in host state. This does not test live entitlement.
+
+**Live use requires separate approval.** The prior Claude ladder (#444) does not authorize Codex. With explicit approval for one subscription exchange, start the listener on a disposable installation and use the bounded smoke in [Commands.md](Commands.md). Do not run the ladder, migrate a live workspace, retry automatically or use API credit.
+
+## Explicit Claude route and shared transport
 
 This document describes the bridge of [issue #292](https://github.com/AMisljenovic/templeos-rs/issues/292): a host program that lets the guest use the user's Claude subscription. On the host, the Claude Code CLI runs headless, signed in with the subscription; the bridge puts it behind the streamed Messages wire format that `klib::model`'s Anthropic adapter already parses ([AD14-Model.md](AD14-Model.md)). The design decision is I82 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The user checks separately that the subscription's terms allow this personal bridge.
 

@@ -128,7 +128,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [AD13-IP-Stack.md](AD13-IP-Stack.md) | Design | `klib::net`: address configuration, IPv4, DNS and TCP |
 | [AD13-TLS.md](AD13-TLS.md) | Design | The TLS client, wall clock and entropy (D17) |
 | [AD14-Model.md](AD14-Model.md) | Contract | The model contract, the Anthropic adapter and credentials |
-| [AD14-Bridge.md](AD14-Bridge.md) | Design | The host bridge to the user's Claude subscription |
+| [AD14-Bridge.md](AD14-Bridge.md) | Design | Codex and Claude subscription bridges, isolation and switching |
 | [AD14-Remote-Build-Contract.md](AD14-Remote-Build-Contract.md) | Record | The preparation proposal for the remote-build adapter |
 | [AD14-Remote-Build.md](AD14-Remote-Build.md) | Design | The remote-build adapter as implemented |
 | [AD15-Tools-Contract.md](AD15-Tools-Contract.md) | Record | The wider proposal for the guest tools |
