@@ -1167,6 +1167,38 @@ fn words(w: &[u64]) -> Vec<u8> {
     w.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// With only the AD6 supervisor left, the scheduler takes no ticks and no peer adds busy
+/// time. Keep the test's locals off the stack of screen composition in `debug_write`.
+#[cfg(dev_guest_events)]
+fn cpu_yield_test() -> Result<(), i64> {
+    for _ in 0..2 {
+        let k = state();
+        let start = k.call.ok_or(E_FAULT)?;
+        let (busy, ms) = (k.busy, cur(k).ms);
+        let until = crate::timer::hpet_after(20_000);
+        while crate::timer::hpet() < until {}
+        leave(State::Runnable);
+        let k = state();
+        let ticks = k.call.ok_or(E_FAULT)?.wrapping_sub(start);
+        let (global, process) = (k.busy - busy, cur(k).ms - ms);
+        log!(
+            "cpu yield: ticks {ticks} busy {global} process {process} slice {}",
+            k.slice
+        );
+    }
+    Ok(())
+}
+
+/// GUI12 types during this call. AD6 compares the count before and after it (#513).
+fn busy_test(ms: &str, preempts: u64) {
+    let ms = ms.parse::<i64>().unwrap_or(0).clamp(0, 10_000);
+    log!("busy: calls that used up the slice {preempts}");
+    let end = crate::timer::hpet_after(ms * 1000);
+    while crate::timer::hpet() < end {}
+    let (n, dropped) = interrupts::without_interrupts(crate::kbd::modern_input);
+    log!("busy: {n} input bytes waiting, {dropped} dropped");
+}
+
 fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     uaccess::check(ptr, len)?;
     let n = (len as usize).min(DEBUG_MAX);
@@ -1181,26 +1213,10 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let k = state();
     let supervisor = k.current == 0 && cur(k).pid == k.sup_pid;
     log!("proc {}: {text}", cur(k).pid);
-    // AD6 runs this alone after the peer exits. No other process can add busy ticks, and
-    // the scheduler runs with interrupts off. Check both sides of a suspension without
-    // holding the command parser's Vec or a kernel reference across the switch.
+    // Yield before allocating the command parser's Vec. A switch can abandon this stack.
     #[cfg(dev_guest_events)]
     if supervisor && text == "cpu yield" {
-        for _ in 0..2 {
-            let k = state();
-            let start = k.call.ok_or(E_FAULT)?;
-            let (busy, ms) = (k.busy, cur(k).ms);
-            let until = crate::timer::hpet_after(20_000);
-            while crate::timer::hpet() < until {}
-            leave(State::Runnable);
-            let k = state();
-            let ticks = k.call.ok_or(E_FAULT)?.wrapping_sub(start);
-            let (global, process) = (k.busy - busy, cur(k).ms - ms);
-            log!(
-                "cpu yield: ticks {ticks} busy {global} process {process} slice {}",
-                k.slice
-            );
-        }
+        cpu_yield_test()?;
         return Ok(n as i64);
     }
     // The supervisor's verdicts become AD2 test events, and its `counts <name>` logs the
@@ -1221,18 +1237,7 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             ["stray"] => x86_64::instructions::interrupts::without_interrupts(|| {
                 crate::apic::ipi(0, 0x4_4040)
             }),
-            // GUI12: a call that takes `ms` milliseconds, during which the host types; the
-            // PS/2 interrupt keeps what arrives, and the tick hands it on after the call.
-            ["busy", ms] => {
-                let ms = ms.parse::<i64>().unwrap_or(0).clamp(0, 10_000);
-                // The count before this call, which `test_ad6_sched.py` compares (#513).
-                log!("busy: calls that used up the slice {}", k.call_preempts);
-                let end = crate::timer::hpet_after(ms * 1000);
-                while crate::timer::hpet() < end {}
-                let (n, dropped) =
-                    x86_64::instructions::interrupts::without_interrupts(crate::kbd::modern_input);
-                log!("busy: {n} input bytes waiting, {dropped} dropped");
-            }
+            ["busy", ms] => busy_test(ms, k.call_preempts),
             _ => {}
         }
     }
