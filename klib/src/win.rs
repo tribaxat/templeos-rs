@@ -678,7 +678,7 @@ pub struct Desk {
     now: u64,
     /// The last left press on a title bar: the window, when and where, for a double click.
     click: Option<(usize, u64, (i64, i64))>,
-    /// A press taken by the shell or a minimise button stays there through release.
+    /// A shell press or cancelled grab reaches no other target before the last release.
     swallow: bool,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
@@ -828,8 +828,22 @@ impl Desk {
 
     /// The panel's notice, cut to `NOTICE_MAX` bytes.
     pub fn set_notice(&mut self, text: &[u8]) {
-        self.notice = text[..text.len().min(NOTICE_MAX)].to_vec();
         self.damage_shell();
+        let old = self.notice_room();
+        self.notice = text[..text.len().min(NOTICE_MAX)].to_vec();
+        if self.notice_room() != old {
+            self.reconcile_panel();
+        }
+        self.damage_shell();
+    }
+
+    /// Allow up to 36 cells and the gap before Agent. Leave at least one position for More.
+    fn notice_room(&self) -> i64 {
+        if self.notice.is_empty() {
+            return 0;
+        }
+        let room = self.w - AGENT_W - 4 - TASK_X - TASK_MIN;
+        (8 + self.notice.len().min(36) as i64 * look::CELL).min(room.max(0))
     }
 
     /// Removes and returns the oldest launch the launcher queued.
@@ -850,7 +864,7 @@ impl Desk {
     }
 
     fn layout(&self) -> Tasks {
-        Tasks::fit(self.w, self.z.len())
+        Tasks::fit(self.w - self.notice_room(), self.z.len())
     }
 
     fn refresh_more(&mut self) {
@@ -885,7 +899,7 @@ impl Desk {
         match self.chrome? {
             Chrome::More => {
                 let h = HEADER + self.more.r.parts().3;
-                let x = self.w - AGENT_W - 8 - LAUNCHER_W;
+                let x = self.w - AGENT_W - 8 - LAUNCHER_W - self.notice_room();
                 Some((x.max(0), bottom - h, LAUNCHER_W, h))
             }
             Chrome::Launcher => {
@@ -1281,9 +1295,7 @@ impl Desk {
         };
         self.pixels -= win.w * win.h;
         self.z.retain(|&s| s != slot);
-        if self.grab.is_some_and(|g| grab_slot(g) == slot) {
-            self.grab = None;
-        }
+        self.cancel_grab(slot);
         if self.back == Some(slot) {
             self.back = None;
         }
@@ -1295,7 +1307,11 @@ impl Desk {
             self.focus = None;
             self.set_focus(self.top());
         }
-        // A panel element past the shorter task list becomes the last element, `Agent`.
+        self.reconcile_panel();
+    }
+
+    /// A close or a change in notice width can shift the tasks under More.
+    fn reconcile_panel(&mut self) {
         if let Some(Chrome::Panel(i)) = self.chrome {
             self.chrome = Some(Chrome::Panel(i.min(self.layout().buttons + 1)));
         } else if self.chrome == Some(Chrome::More) {
@@ -1563,18 +1579,27 @@ impl Desk {
         }
     }
 
+    fn cancel_grab(&mut self, slot: usize) {
+        if self.grab.is_some_and(|g| grab_slot(g) == slot) {
+            // Release before hiding. A closed slot has already lost its event queue.
+            if self.grab == Some(Grab::Content(slot)) {
+                self.pointer_event(slot, 0);
+            }
+            self.grab = None;
+            self.swallow = true;
+        }
+    }
+
     /// Hides `slot` with its content and place kept (GUI6): it is not composed and takes no
     /// input, a grab of it ends, and its focus passes to the topmost window still shown.
     fn minimise(&mut self, slot: usize) {
+        self.cancel_grab(slot);
         let Some(win) = self.wins[slot].as_mut() else {
             return;
         };
         win.minimised = true;
         self.damage_window(slot);
         self.damage_shell();
-        if self.grab.is_some_and(|g| grab_slot(g) == slot) {
-            self.grab = None;
-        }
         if self.focus == Some(slot) {
             self.set_focus(self.top());
         }
@@ -1691,19 +1716,18 @@ impl Desk {
         Some((clamp(x), clamp(y)))
     }
 
-    fn pointer_event(&mut self, slot: usize) {
+    fn pointer_event(&mut self, slot: usize, buttons: u32) {
         let Some((x, y)) = self.local_ptr(slot) else {
             return;
         };
-        let buttons = self.buttons;
         self.send(slot, Event::Pointer { x, y, buttons });
     }
 
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
     /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
-    /// `Window::edges`) or the content (its pointer events); any press
-    /// focuses. Without a grab the window whose content is under the pointer gets the events.
+    /// `Window::edges`). A content press owns every button through the last release.
+    /// Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
         self.ptr = (
@@ -1750,7 +1774,9 @@ impl Desk {
                     let button = close || max || min;
                     self.click = (bar && !button && !double).then_some((s, now, ptr));
                 }
-                self.grab = if pressed & 1 == 0 {
+                self.grab = if (0..w as i64).contains(&lx) && (0..h as i64).contains(&ly) {
+                    Some(Grab::Content(s))
+                } else if pressed & 1 == 0 {
                     None
                 } else if close {
                     self.request_close(s);
@@ -1775,8 +1801,6 @@ impl Desk {
                         dx: self.ptr.0 - wx,
                         dy: self.ptr.1 - wy,
                     })
-                } else if (0..w as i64).contains(&lx) && ly < h as i64 {
-                    Some(Grab::Content(s))
                 } else {
                     None
                 };
@@ -1795,7 +1819,12 @@ impl Desk {
                 at,
                 frame,
             }) => self.drag_edges(slot, edges, at, frame),
-            Some(Grab::Content(slot)) => self.pointer_event(slot),
+            Some(Grab::Content(slot)) => {
+                self.pointer_event(slot, buttons);
+                if buttons != 0 {
+                    return;
+                }
+            }
             None => {
                 let over = self.hit().filter(|&s| {
                     self.window(s).is_some_and(|w| {
@@ -1804,7 +1833,7 @@ impl Desk {
                     })
                 });
                 if let Some(s) = over {
-                    self.pointer_event(s);
+                    self.pointer_event(s, buttons);
                 }
             }
         }
@@ -3036,6 +3065,12 @@ mod tests {
         d.set_title(5, b"Document").unwrap();
         d.pointer(x + 10 - d.ptr.0, y + HEADER + 8 - d.ptr.1, 0);
         d.wheel(1);
+        // Selection is offscreen. Neither a title change nor the hung mark may
+        // move the row under the stationary pointer back to the selection.
+        d.set_title(8, b"Renamed").unwrap();
+        d.request_close(9);
+        d.set_time(HANG_MS);
+        assert!(d.hung(9));
         click(&mut d, x + 10, y + HEADER + 8, 1);
         assert_eq!(d.focus(), Some(8));
         d.key(u32::from(b'p'), ALT);
@@ -3055,6 +3090,80 @@ mod tests {
         d.close(5);
         assert_eq!(d.chrome(), None);
         assert_eq!(d.tasks()[5].1, 7);
+    }
+
+    #[test]
+    fn notice_reflows_full_panel() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.activate(6);
+        let notice = b"launch Gone failed: not installed";
+        d.set_notice(notice);
+        assert_eq!(d.chrome(), None);
+        let Tasks {
+            buttons,
+            step,
+            visible,
+        } = d.layout();
+        assert!(visible > 0 && visible + 1 == buttons && step >= TASK_MIN);
+        let end = d.w - AGENT_W - 12;
+        assert!(end - TASK_X - buttons as i64 * step >= notice.len() as i64 * look::CELL);
+        d.activate(buttons);
+        d.key(32, 0);
+        assert_eq!(d.focus(), Some(visible));
+        d.set_notice(b"");
+        assert_eq!(d.layout().buttons, 6);
+        d.set_chrome(Some(Chrome::Panel(7)));
+        d.set_notice(notice);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(buttons + 1)));
+    }
+
+    #[test]
+    fn content_owns_chord_until_release_or_cancellation() {
+        for (first, second) in [(2, 1), (4, 1), (1, 4)] {
+            let (mut d, a, b) = shell_desk();
+            put(&mut d, b, 16, 16);
+            d.pointer(25 - d.ptr.0, 45 - d.ptr.1, first);
+            d.pointer(TASK_X + 10 - d.ptr.0, 466 - d.ptr.1, first | second);
+            d.pointer(0, 0, first);
+            d.pointer(0, 0, 0);
+            let buttons: Vec<_> = events(&mut d, b)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Pointer { buttons, .. } => Some(buttons),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(buttons, [first, first | second, first, 0]);
+            assert_eq!(d.focus(), Some(b));
+            assert!(events(&mut d, a).is_empty());
+
+            d.pointer(25 - d.ptr.0, 45 - d.ptr.1, first);
+            d.key(K_DOWN, SUPER);
+            assert!(events(&mut d, b).contains(&Event::Pointer {
+                x: 6,
+                y: 5,
+                buttons: 0
+            }));
+            events(&mut d, a);
+            d.pointer(TASK_X + 10 - d.ptr.0, 466 - d.ptr.1, first | second);
+            d.pointer(0, 0, 0);
+            assert!(events(&mut d, a).is_empty());
+            assert_eq!(d.focus(), Some(a));
+
+            put(&mut d, a, 16, 16);
+            d.pointer(25 - d.ptr.0, 45 - d.ptr.1, first);
+            d.close(a);
+            let replacement = d.create(3, 40, 20).unwrap();
+            assert_eq!(replacement, a);
+            put(&mut d, replacement, 16, 16);
+            events(&mut d, replacement);
+            d.pointer(0, 0, first | second);
+            d.pointer(0, 0, 0);
+            assert!(events(&mut d, replacement).is_empty());
+        }
     }
 
     #[test]

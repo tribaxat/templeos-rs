@@ -142,8 +142,8 @@ def task_inputs(w, h, agent):
         move(more - first, 0), click(), '\x01', mon(f'screendump {task_shot(w)}'),
         move(0, row - (h - PANEL // 2)), click(),
         move(first - more, h - PANEL // 2 - row), mon('mouse_button 4'), mon('mouse_button 0'), '\x01',
-        # End two more copies so the failed launch's notice has room again.
-        (click() + key('esc') + '\x01') * 2,
+        # Replace Pad's four windows before testing the notice on a full panel.
+        launch, 'delta', key('ctrl-t'), '\x01',
     ])
 
 
@@ -243,7 +243,8 @@ STEPS = [
     'shell tasks 1 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17',
     'win focus 1', 'win minimised 1', 'win focus 17', 'win minimised', 'win focus 1',
     'shell focus more', 'win focus 0', 'shell focus none', 'win focus {hidden}',
-    'proc {p}: close requested', 'win 1 closed', 'shell tasks 14 15 16 17',
+    'proc {p}: close requested', 'win 1 closed',
+    'shell tasks 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21',
     'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
     'shell notice launch Gone failed: not installed', 'win screen hash',
 ]
@@ -294,8 +295,8 @@ def judge(log, shot, size, boot):
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
     pids = {'hidden': 15 if boot == 0 else 11}
-    if log.count(': fifth window -5') != 4:
-        fails.append('the four fifth windows were not refused')
+    if log.count(': fifth window -5') != 5:
+        fails.append('the five fifth windows were not refused')
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
         # Neither lazy gap may pass the next launch: its process and line are not this one's.
         opened = re.search(rf'^shell launch {name}\r?$(?:(?!^shell launch ).)*?^proc (\d+) start: '
@@ -346,6 +347,14 @@ def judge(log, shot, size, boot):
         panel = {at(x, y) for y in range(h - PANEL * CASES[boot][3], h) for x in range(w)}
         if len(panel) < 8:
             fails.append(f'the panel has {len(panel)} colours: no anti-aliased text')
+        # The notice ends 12 pixels before Agent's reserved width. Check for dim
+        # lettering across the line, clear of More, the pointer and the Agent button.
+        scale = CASES[boot][3]
+        end = w - (AGENT_W + 12) * scale
+        ink = [x for x in range(end - 33 * 8 * scale, end)
+               if any(at(x, y) == b'\x7c\x84\x94' for y in range(h - 22 * scale, h - 6 * scale))]
+        if not ink or ink[-1] - ink[0] < 170 * scale or end - ink[-1] > 16 * scale:
+            fails.append('missing or clipped launch failure notice with 16 windows')
     return fails, None
 
 
