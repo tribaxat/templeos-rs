@@ -132,24 +132,13 @@ pub fn modern_init(ps2: bool) -> Option<bool> {
         let mut ok = acked();
         cmd_send(KBD_PORT, 0x02)?;
         ok &= acked();
-        if !mouse(0xF6)? {
-            return Ok((false, false)); // no mouse answers: skip the knock's time-outs
-        }
+        ok &= mouse(0xF6)?; // the mouse's defaults
         // The IntelliMouse knock: set sample rates 200, 100, 80, then ask the id.
         let mut knock = true;
         for rate in [200, 100, 80] {
             knock &= mouse(0xF3)? & mouse(rate)?; // both sent, so the mouse stays in step
         }
-        let id = if knock && mouse(0xF2)? {
-            cmd_read()
-        } else {
-            Err(())
-        };
-        let wheel = id == Ok(3);
-        if !wheel && id != Ok(0) {
-            // Its mode is unknown: a reset (0xAA, then id 0) brings back 3-byte packets.
-            ok &= mouse(0xFF)? && cmd_read() == Ok(0xAA) && cmd_read() == Ok(0);
-        }
+        let wheel = knock && mouse(0xF2)? && cmd_read() == Ok(3);
         ok &= mouse(0xF3)? & mouse(100)?; // back to the default rate the knock changed
         ok &= mouse(0xF4)?; // its reports
         Ok((ok, wheel))
