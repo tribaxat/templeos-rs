@@ -3,7 +3,7 @@
 //! and `wild.wasm` run by the installed runtime `wasi` (T6), and leaves `App.ELF` and `App.TXT`
 //! in the project for AD8's install, as `rbuild` does for a remote build.
 //!
-//! `build <app> <release>`, launched from `/<project>`: the crate root is the project's `main.rs`.
+//! `build <app> <version>`, launched from `/<project>`: the crate root is the project's `main.rs`.
 //! Every line of its own starts `build ` on standard output and in the debug log: the build
 //! location first, then `built`, `failed <reason>` or `cancelled`. The compiler's lines are
 //! relayed as they come, in rustc's short form `main.rs:3:5: error[E0425]: ...` with the path
