@@ -226,6 +226,10 @@ py -I tools/scripts/test_ad18_packages.py [sdk image]
 # and --from <stage> reruns from its predecessor's disk. WHPX; needs target/sdk/sdk.img by default; about 10 minutes
 # with cached builds. Logs, screen dumps and evidence.txt (revision, image digests, run directories) in target/ad20/.
 py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offline] [sdk image]
+# AD20's real-model smoke test: the stage create only, with the real model through AD14's bridge on the user's
+# subscription (claude_bridge.py init made once, claude on PATH; never an API key). Judges the outcome, not the
+# scripted steps; target/ad20/real.log and real-*.ppm. Needs target/sdk/sdk.img; about 3 minutes with cached builds.
+py -I tools/scripts/test_ad20_product.py --bridge [model name, default claude-opus-5-5]
 # Exports an installed application of a disk image as one .XFILE package (D27), the bytes the guest's app_export
 # writes for the same disk; check verifies a package's digest and format and lists its members (AD18).
 py -I tools/scripts/app_export.py export <disk.img> <app> <out.XFILE>
