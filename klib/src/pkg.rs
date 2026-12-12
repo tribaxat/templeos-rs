@@ -31,11 +31,21 @@ pub struct Source<'a> {
     pub crc: u32,
 }
 
-/// Whether the project's file `name` is a source a build reads: every `.rs` file of the
-/// project under AD8's name rule (no space: `mod` names none), since `mod x;` reads `x.rs`
-/// beside the crate root.
+/// Whether the project's file `name` may be a source: not a file a build or an install writes
+/// (`App.ELF`, `App.TXT`, the records, the linker's output, an exported package), and under AD8's
+/// name rule, since a record line holds no space. `build` records the files the compiler read
+/// (its dep-info), which must all be such names.
 pub fn is_source(name: &[u8]) -> bool {
-    name.ends_with(b".rs") && app::name(name).is_ok()
+    const MADE: [&[u8]; 7] = [
+        b"App.ELF",
+        b"App.TXT",
+        NAME,
+        b"Build.MAN",
+        b"Build.SIG",
+        b"Link.TMP",
+        b"Deps.TMP",
+    ];
+    !MADE.contains(&name) && !name.ends_with(b".XFILE") && app::name(name).is_ok()
 }
 
 /// A build record, checked.
@@ -145,7 +155,8 @@ fn dep_path(p: &str) -> bool {
 /// rustc <sha256> <size>
 /// wild <sha256> <size>
 /// dep <sysroot path> <sha256> <size>     1 to 16 lines, paths in ascending byte order
-/// src <name> <size> <crc32>              1 to 32 lines, names in ascending byte order
+/// src <name> <size> <crc32>              1 to 32 lines, names in ascending byte order: the
+///                                         project's files the compiler read
 /// image <size> <crc32>
 /// ```
 ///
@@ -242,32 +253,31 @@ fn field<'a>(lines: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<Vec
 }
 
 impl Record<'_> {
-    /// Checks the record against what `app_install` installs: the manifest's name and version
-    /// and the image's size and CRC-32, and the project's files, whose `.rs` files must be
-    /// exactly the record's sources, byte counts and CRC-32 equal. `E_INVAL` otherwise, so an
-    /// image built from other sources than the project now holds is not installed under this
-    /// record.
+    /// Whether the record names the manifest's application and version and the image's size
+    /// and CRC-32.
+    pub fn binds(&self, m: &app::Manifest<'_>, image: &[u8]) -> bool {
+        self.app == m.name
+            && self.version == m.version
+            && self.image_size as usize == image.len()
+            && self.image_crc == crate::gpt::crc32(&[image])
+    }
+
+    /// Checks the record against what `app_install` installs: [`Record::binds`], and every source
+    /// of the record is one of `files`, byte count and CRC-32 equal. Other files of the project
+    /// (notes, a saved build log) are not part of the build. `E_INVAL` otherwise, so an image
+    /// built from other sources than the project now holds is not installed under this record.
     pub fn check(
         &self,
         m: &app::Manifest<'_>,
         image: &[u8],
         files: &[(&[u8], &[u8])],
     ) -> Result<(), i64> {
-        let ok = self.app == m.name
-            && self.version == m.version
-            && self.image_size as usize == image.len()
-            && self.image_crc == crate::gpt::crc32(&[image]);
-        let mut have: Vec<Source<'_>> = files
-            .iter()
-            .filter(|(n, _)| is_source(n))
-            .map(|(n, d)| Source {
-                name: n,
-                size: d.len() as u32,
-                crc: crate::gpt::crc32(&[d]),
+        let found = |s: &Source<'_>| {
+            files.iter().any(|&(n, d)| {
+                n == s.name && d.len() == s.size as usize && crate::gpt::crc32(&[d]) == s.crc
             })
-            .collect();
-        have.sort_by(|a, b| a.name.cmp(b.name));
-        if ok && have == self.sources {
+        };
+        if self.binds(m, image) && self.sources.iter().all(found) {
             Ok(())
         } else {
             Err(E_INVAL)
@@ -304,6 +314,27 @@ mod tests {
             &[src(b"main.rs", main), src(b"tos.rs", tos)],
             image,
         )
+    }
+
+    #[test]
+    fn sources() {
+        for good in [&b"main.rs"[..], b"greet.txt", b"Data.BIN", b"App.ELF.rs"] {
+            assert!(is_source(good), "{good:?}");
+        }
+        for bad in [
+            &b"App.ELF"[..],
+            b"App.TXT",
+            b"Deps.TMP",
+            b"Build.REC",
+            b"Build.MAN",
+            b"Build.SIG",
+            b"Link.TMP",
+            b"Tally.XFILE",
+            b"a b.rs",
+            b".x",
+        ] {
+            assert!(!is_source(bad), "{bad:?}");
+        }
     }
 
     #[test]
@@ -376,8 +407,9 @@ mod tests {
             ),
             swap("dep sysroot/lib/liballoc.rlib", "dep lib/liballoc.rlib"),
             swap("dep sysroot/lib/liballoc.rlib", "dep sysroot/lib/libz.rlib"), // order
-            swap("src main.rs", "src main.RS"),
             swap("src main.rs", "src a b.rs"),
+            swap("src tos.rs", "src App.ELF"),
+            swap("src tos.rs", "src x.XFILE"),
             swap("src main.rs", "src zz.rs"), // order, and no main.rs
             swap("src tos.rs", "src a.rs"),   // order
             swap("src main.rs 7", "src main.rs 07"),
@@ -432,13 +464,14 @@ mod tests {
             (b"a b.rs", b"not a source"),
         ];
         assert_eq!(rec.check(&m, image, &files), Ok(()));
-        // Another image, a changed, missing or extra source, another version.
+        // Another image, a changed or missing source, another version; a file the build did not
+        // read is no part of it.
         assert_eq!(rec.check(&m, b"\x7fELF imagf", &files), Err(E_INVAL));
         let changed: [(&[u8], &[u8]); 2] = [(b"tos.rs", tos), (b"main.rs", b"fn mainx")];
         assert_eq!(rec.check(&m, image, &changed), Err(E_INVAL));
         assert_eq!(rec.check(&m, image, &files[..2]), Err(E_INVAL));
         let extra: [(&[u8], &[u8]); 3] = [(b"tos.rs", tos), (b"main.rs", main), (b"util.rs", b"")];
-        assert_eq!(rec.check(&m, image, &extra), Err(E_INVAL));
+        assert_eq!(rec.check(&m, image, &extra), Ok(()));
         let t3 = text.replace("version=2", "version=3");
         let v3 = app::manifest(t3.as_bytes()).unwrap();
         assert_eq!(rec.check(&v3, image, &files), Err(E_INVAL));

@@ -30,7 +30,12 @@ import zlib
 
 # A RedSea name of the file service (klib::app::name): the disk is untrusted, so only such names
 # and decimal revisions are joined into host paths.
-NAME = re.compile(r'[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,36}$')
+NAME = re.compile(r'[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,36}')
+
+
+def name_ok(n):
+    """klib::app::name: 1 to 37 bytes of A-Z a-z 0-9 _ . -, no leading dot, no .Z suffix."""
+    return bool(NAME.fullmatch(n)) and not n.lower().endswith('.z')
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import check_install  # noqa: E402
@@ -70,7 +75,7 @@ def record(text):
 
 
 def export(disk, app, out):
-    if not NAME.match(app):
+    if not name_ok(app):
         raise SystemExit(f'{app!r} is not an application name')
     with tempfile.TemporaryDirectory() as tmp:
         extract(disk, tmp)
@@ -86,9 +91,9 @@ def export(disk, app, out):
         project, rev = src.get('project'), src.get('revision')
         rec = read(inst, 'Build.REC')
         name, version, srcs, image = record(rec)
-        if not project or not NAME.match(project) or not rev or not rev.isdigit():
+        if not project or not name_ok(project) or not rev or not re.fullmatch('[0-9]+', rev):
             raise SystemExit(f'{app}: its source record names no valid project or revision')
-        if any(not NAME.match(n) for n in srcs):
+        if any(not name_ok(n) for n in srcs):
             raise SystemExit(f'{app}: its build record names a source outside the name rule')
         elf = read(inst, 'App.ELF')
         if name != app or (len(elf), zlib.crc32(elf)) != image:
@@ -104,7 +109,7 @@ def export(disk, app, out):
         for n in ('Build.REC', 'App.ELF'):
             if read(cp, n) != members[n]:
                 raise SystemExit(f'checkpoint {rev} of {project}: {n} differs from the installed one')
-        for n in sorted((c for c in os.listdir(hist) if c.isdigit() and os.path.isdir(os.path.join(hist, c))), key=int):
+        for n in sorted((c for c in os.listdir(hist) if re.fullmatch('[0-9]+', c) and os.path.isdir(os.path.join(hist, c))), key=int):
             for f in sorted(os.listdir(os.path.join(hist, n))):
                 if os.path.isfile(os.path.join(hist, n, f)):
                     members[f'history/{n}/{f}'] = read(hist, n, f)

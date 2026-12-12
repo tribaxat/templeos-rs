@@ -149,8 +149,7 @@ The risk named in the ranking, "a mistake bricks the image", is contained by two
 `Build.MAN` of AD14 already records the service, the toolchain with its digest, the target and every source file with its SHA-256. Packaging is mostly keeping that record and one earlier version.
 
 - **K1 — Manifest version 2.** Adds a reference to the build record. X2 (#321) already added the memory grant, the optional line `memory=<MiB>`. Version 1 stays admitted. Done differently in AD18 part 1 (I116): the manifest is unchanged, and the build record is `Build.REC` beside it, checked by the install.
-- **K2 status.** Done in part 1: `Prev.*` and call 51 `app_previous`, with a commit and a data cut. K3's export is a host tool in part 1; D27's `.XFILE` made in the guest is part 2.
-- **K2 — Return to the previous version.** `app_install` keeps the replaced pair, and a supervisor call swaps back in one journal transaction. A cut test on both sides of the commit, as for install.
+- **K2 — Return to the previous version.** `app_install` keeps the replaced pair, and a supervisor call swaps back in one journal transaction. A cut test on both sides of the commit, as for install. Done in AD18 part 1 (I116): `Prev.*` and call 51 `app_previous`, with a commit and a data cut, and a cut of an install after its revision checkpoint. K3's export is a host tool in part 1; D27's `.XFILE` made in the guest is part 2.
 - **K3 — Export.** One archive file of a project, its checkpoints and its build record, read back by a host tool built on `redsea_extract.py`, and re-imported into a blank VM where the same build gives the same image. Needs X1.
 - **K4 — Housekeeping AD8 left open.** Removing a project and pruning checkpoints, which today only stop when the drive is full.
 

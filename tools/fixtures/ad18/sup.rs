@@ -6,9 +6,12 @@
 //! the guest: the build record (`ad18.record`), the install with its revision (`ad18.install`),
 //! removal and a new install (`ad18.remove`), records refused (`ad18.reject`), version 2
 //! (`ad18.update`), and the return to the previous version and back (`ad18.previous`). It ends
-//! with version 2 installed and version 1 kept as the previous one.
-//! Phase `cut`: `app_previous` of `Tally` as the boot's first write, under a journal fault.
+//! with version 2 installed, version 1 kept as the previous one and version 3 built.
+//! Phase `cut previous|install`: `app_previous` of `Tally`, or the install of version 3, as the
+//! boot's first write, under a journal fault.
 //! Phase `check <exit>`: `Tally` runs and exits `<exit>` (`ad18.recover`).
+//! Phase `installed`: after the install's cut, version 1 runs and version 3 installs as revision
+//! 6 (`ad18.cutinstall`).
 //! Phase `import <project> <app> <version>`, built with `--cfg import` and the environment
 //! variable `AD18_IMPORT` naming a `files_write` request of an exported application's sources:
 //! writes them into the new project, builds and installs the application and runs it
@@ -54,7 +57,9 @@ fn main() -> u32 {
     2
 }
 ";
-const NOTE: &[u8] = b"pub const TEXT: &[u8] = b\"tally 2\\n\";\n";
+/// The module reads a file that is not Rust, which the record binds as a source too.
+const NOTE: &[u8] = b"pub const TEXT: &[u8] = include_bytes!(\"greet.txt\");\n";
+const GREET: &[u8] = b"tally 2\n";
 
 fn verdict(name: &str, ok: bool) {
     debug(format!("test {name} {}", if ok { "pass" } else { "fail" }).as_bytes());
@@ -184,15 +189,18 @@ fn first(a: &[&[u8]]) -> u32 {
 
     // Version 2, then records that no longer match the project or the image are refused, and
     // none of them makes a checkpoint.
-    let built = put(b"tally/main.rs", V2) && put(b"tally/note.rs", NOTE) && build(b"tally", b"Tally", b"2") == 0;
+    let built = put(b"tally/main.rs", V2)
+        && put(b"tally/note.rs", NOTE)
+        && put(b"tally/greet.txt", GREET)
+        && build(b"tally", b"Tally", b"2") == 0;
     let rec = read_file(b"tally/Build.REC", 8192).unwrap_or_default();
     let text = core::str::from_utf8(&rec).unwrap_or_default();
     let mut refused = Vec::new();
     let mut attempt = |file: &[u8], data: &[u8]| refused.push(if put(file, data) { app_install(b"tally", 0) } else { 1 });
     attempt(b"tally/main.rs", &[V2, b"\n"].concat()); // edited after the build
     let main_back = put(b"tally/main.rs", V2);
-    attempt(b"tally/stray.rs", b""); // a source the build did not read
-    let stray = remove(b"tally/stray.rs") == 0;
+    attempt(b"tally/greet.txt", b"tally 9\n"); // a file the compiler read, not Rust
+    let greet_back = put(b"tally/greet.txt", GREET);
     attempt(b"tally/Build.REC", text.replace("app Tally 2", "app Tally 3").as_bytes());
     attempt(b"tally/Build.REC", text.replace("\nimage ", "\nextra 1\nimage ").as_bytes());
     // The image's CRC-32, the last word of the record.
@@ -204,11 +212,12 @@ fn first(a: &[&[u8]]) -> u32 {
     debug(format!("sup refused {refused:?}, next checkpoint {next}").as_bytes());
     verdict(
         "ad18.reject",
-        built && main_back && stray && rec_back && next == 3 && refused == [E_INVAL; 5],
+        built && main_back && greet_back && rec_back && next == 3 && refused == [E_INVAL; 5],
     );
 
-    // Version 2 installs, as checkpoint 4, and version 1 is kept.
-    let r = app_install(b"tally", 0);
+    // Version 2 installs, as checkpoint 4, and version 1 is kept. A file the compiler did not
+    // read is no part of the build.
+    let r = if put(b"tally/notes.txt", b"not read by the build\n") { app_install(b"tally", 0) } else { 1 };
     let (code, out) = run();
     verdict(
         "ad18.update",
@@ -228,6 +237,8 @@ fn first(a: &[&[u8]]) -> u32 {
         back == 1 && c1 == 1 && src1.ends_with(b"\nrevision 2\n") && fwd == 2 && c2 == 2
             && others == (E_NOENT, E_NOENT, E_INVAL, E_EXIST),
     );
+    // Version 3 waits in the project for the install cut.
+    debug(format!("sup staged 3: {}", build(b"tally", b"Tally", b"3")).as_bytes());
     debug(b"sup done");
     0
 }
@@ -260,8 +271,24 @@ fn main() -> u32 {
     debug(b"ready ad18");
     match a[0] {
         b"first" => first(&a),
-        b"cut" => {
+        // The boot's first write, cut by a journal fault: `app_previous`, or the install of
+        // version 3, whose first commit is its revision checkpoint.
+        b"cut" if a.get(5) == Some(&&b"previous"[..]) => {
             debug(format!("sup previous {}", previous(b"Tally")).as_bytes());
+            0
+        }
+        b"cut" => {
+            debug(format!("sup install {}", app_install(b"tally", 0)).as_bytes());
+            0
+        }
+        // After the install's cut: version 1 still runs, the checkpoint the cut committed (5)
+        // is kept, and the install now succeeds as revision 6.
+        b"installed" => {
+            let (old, _) = run();
+            let r = app_install(b"tally", 0);
+            let (new, _) = run();
+            verdict("ad18.cutinstall", old == 1 && r == 0 && new == 2 && source().ends_with(b"\nrevision 6\n"));
+            debug(b"sup done");
             0
         }
         b"check" if a.len() > 5 => {

@@ -531,8 +531,8 @@ unsafe fn kept_files(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<(), i64>, dsk::
 /// `app_previous(name, len)` (AD18, call 51), the supervisor only: the installed version of
 /// `name` and the previous one `app_install` kept swap places in one transaction, so a second
 /// call returns to the newer one. Returns the version now installed. `E_NOENT` when no previous
-/// version is kept, `E_INVAL` when its manifest no longer matches its image or names another
-/// application (it could not be launched), `E_EXIST` when a name the swap writes is a directory
+/// version is kept, `E_INVAL` when its manifest or its build record no longer matches its image or
+/// names another application (it could not be launched), `E_EXIST` when a name the swap writes is a directory
 /// or `Swap.TMP` exists (which compatibility code can make).
 pub(super) fn app_previous(ptr: u64, len: u64) -> Result<i64, i64> {
     supervisor()?;
@@ -545,6 +545,18 @@ pub(super) fn app_previous(ptr: u64, len: u64) -> Result<i64, i64> {
     check(&m, &mut image)?;
     if m.name != name {
         return Err(E_INVAL);
+    }
+    // A kept build record must still be the image's; `Prev.SRC` is the kernel's own record and
+    // is returned as it is by `app_source`.
+    match read_file(&at(b"Prev.REC"), pkg::MAX) {
+        Ok(t) => {
+            let elf = read_file(&at(b"Prev.ELF"), APP_MAX)?;
+            if !pkg::record(&t).is_ok_and(|r| r.binds(&m, &elf)) {
+                return Err(E_INVAL);
+            }
+        }
+        Err(E_NOENT) => {}
+        Err(e) => return Err(e),
     }
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {

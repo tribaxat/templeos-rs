@@ -15,16 +15,20 @@ The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the 
    "-accel whpx -cpu host") with "-nic none" and the SDK image as NVMe namespace 2, once per
    phase, each on the disk the boot before left:
      first   ad18.record, ad18.install, ad18.remove, ad18.reject, ad18.update, ad18.previous:
-             Tally 2 installed, Tally 1 kept
+             Tally 2 installed, Tally 1 kept, Tally 3 built in the project
      cut     a KERNEL_JOURNAL_FAULT=commit kernel: app_previous stops at the commit point; the
              host finds a committed journal header
      check   the replay returned to Tally 1, which runs (ad18.recover)
      cut     a KERNEL_JOURNAL_FAULT=data kernel: app_previous stops before the commit point; the
              host finds a clear header
      check   Tally 1 still runs (ad18.recover)
+     cut     a KERNEL_JOURNAL_FAULT=commit kernel: the install of Tally 3 stops after its first
+             commit, its revision checkpoint
+     installed  Tally 1 still runs; the install then succeeds as revision 6, checkpoint 5 being
+             the cut install's (ad18.cutinstall)
    Between the first boot and the cuts, tools/scripts/app_export.py exports Tally 2 from the
    disk into target/ad18pkg/Tally.tar.
-4. The export holds the record, the installed files, the two sources of revision 4 and the four
+4. The export holds the record, the installed files, the four sources of revision 4 and the four
    checkpoints of the project.
 5. Boots blank.img once with the supervisor built with --cfg import, holding the export's
    sources as a files_write request (target/ad18pkg/import.bin): it writes them into the
@@ -60,8 +64,9 @@ DISK = 'target/ad18pkg/disk.img'
 BLANK = 'target/ad18pkg/blank.img'
 FIRST = ['ad18.record', 'ad18.install', 'ad18.remove', 'ad18.reject', 'ad18.update', 'ad18.previous']
 # (phase arguments, journal fault, rows, journal header after the boot)
-CUTS = [(['cut'], 'commit', [], 'committed'), (['check', '1'], None, ['ad18.recover'], None),
-        (['cut'], 'data', [], 'clear'), (['check', '1'], None, ['ad18.recover'], None)]
+CUTS = [(['cut', 'previous'], 'commit', [], 'committed'), (['check', '1'], None, ['ad18.recover'], None),
+        (['cut', 'previous'], 'data', [], 'clear'), (['check', '1'], None, ['ad18.recover'], None),
+        (['cut', 'install'], 'commit', [], 'committed'), (['installed'], None, ['ad18.cutinstall'], None)]
 
 
 def compile_sup(elf, *extra):
@@ -130,8 +135,8 @@ def judge(log, rows, fault):
     if fault:
         if f'journal: fault {fault} stops the machine' not in log:
             fails.append(f'no {fault} cut')
-        if 'app previous: ' in log:
-            fails.append('app_previous went on after its cut')
+        if re.search(r'^app (previous|install): ', log, re.M):
+            fails.append('the call went on after its cut')
         return fails, None
     verdicts = dict(m.groups() for m in (re.search(r'proc 1: test (ad18\.\w+) (pass|fail)$', x) for x in lines) if m)
     fails += [f'{r}: {verdicts.get(r, "missing")}' for r in rows if verdicts.get(r) != 'pass']
@@ -150,7 +155,7 @@ def check_export(tar):
     """The export's members; failures."""
     with tarfile.open(tar) as t:
         members = {m.name: t.extractfile(m).read() for m in t.getmembers()}
-    want = {'Build.REC', 'Source.TXT', 'App.TXT', 'App.ELF', 'src/main.rs', 'src/note.rs', 'src/tos.rs'}
+    want = {'Build.REC', 'Source.TXT', 'App.TXT', 'App.ELF', 'src/greet.txt', 'src/main.rs', 'src/note.rs', 'src/tos.rs'}
     fails = [f'export lacks {m}' for m in sorted(want - set(members))]
     hist = sorted({m.split('/')[1] for m in members if m.startswith('history/')}, key=int)
     if hist != ['1', '2', '3', '4']:
@@ -193,7 +198,7 @@ def main():
         members, f = check_export(tar)
         fails += f
     for i, (args, fault, rows, header) in enumerate(CUTS if not fails else []):
-        name = f'{args[0]}-{fault or i}'
+        name = '-'.join(args) + f'-{fault or i}'
         f, _ = judge(boot(name, DISK, sdk, base, [args[0], *sizes, *args[1:]], fault), rows, fault)
         if header:
             h = test_durable.journal_header(DISK)
