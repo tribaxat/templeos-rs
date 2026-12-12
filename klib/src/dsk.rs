@@ -503,6 +503,40 @@ pub unsafe fn blk_dev_next_free_slot(
         if let2blk_dev_type(cx, first_drv_let)? != r#type {
             return Err(Throw::BlkDev);
         }
+        device_slot(cx, first_drv_let, r#type)
+    }
+}
+
+/// Live Eve only. Keep the original letter check on the HolyC entry point above.
+/// The caller must stop boot on failure, before any process can see a partial mount.
+///
+/// # Safety
+/// The module's startup context with B mounted, C unused and no hardware attached.
+pub unsafe fn live_drive(cx: &Ctx) -> Result<(), Throw> {
+    const BYTES: i64 = 32 << 20;
+    // SAFETY: startup owns the tables and the permanent allocation. Clear it before
+    // BlkDevInit tests for an existing volume. Only whole backed blocks are exposed.
+    unsafe {
+        if drv_next_free_let(cx, b'C')? != b'C' {
+            return Err(Throw::Drv);
+        }
+        let bd = device_slot(cx, b'C', BDT_RAM)?;
+        let ram = cx.amalloc(BYTES)?;
+        ram.write_bytes(0, BYTES as usize);
+        (*bd).RAM_dsk = ram;
+        (*bd).max_blk = BYTES / BLK_SIZE - 1;
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        let dv = drv_make_free_slot(cx, b'C')?;
+        (*dv).bd = bd;
+        (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+        blk_dev_init(cx, bd)?;
+        Ok(())
+    }
+}
+
+unsafe fn device_slot(cx: &Ctx, first_drv_let: u8, r#type: i64) -> Result<*mut CBlkDev, Throw> {
+    // SAFETY: the caller supplies a valid letter and the module's device table.
+    unsafe {
         for i in 0..BLKDEVS_NUM as usize {
             let res = (*cx.blkdev).blkdevs.add(i);
             if (*res).bd_signature as i64 != BD_SIGNATURE_VAL {

@@ -86,6 +86,26 @@ fn machine_with(mut disk: Vec<u8>, drv_offset: i64, pags: usize) -> Result<Machi
     }
 }
 
+#[test]
+fn live_drive_is_bounded_and_separate_from_boot() {
+    let small = machine(vec![0; 512 * 256], 0).unwrap();
+    let m = machine_with(vec![0; 512 * 256], 0, 80_000).unwrap();
+    let boot = m.disk.clone();
+    // SAFETY: both machines own their heaps and tables. No hardware callback exists.
+    unsafe {
+        assert_eq!(live_drive(&small.cx), Err(Throw::OutMem));
+        assert!(let2drv(&small.cx, b'C').is_err());
+        live_drive(&m.cx).unwrap();
+        let c = let2drv(&m.cx, b'C').unwrap();
+        assert_eq!(red_sea_free(&m.cx, b'C').unwrap().2, 65536);
+        assert!(blk_write(&m.cx, c, [0; 512].as_ptr(), 65536, 1).is_err());
+        file_write(&m.cx, b"C:/Try.TXT", b"temporary", 0, 0).unwrap();
+        assert_eq!(live_drive(&m.cx), Err(Throw::Drv));
+    }
+    assert_eq!(m.read("C:/Try.TXT").unwrap().unwrap(), b"temporary");
+    assert_eq!(m.disk, boot);
+}
+
 impl Machine {
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Throw> {
         let mut size = 0;
