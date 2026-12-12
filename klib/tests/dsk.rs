@@ -294,13 +294,12 @@ fn free_total_saturates() {
         (*first).last = &raw mut extra;
         (*m.dv).next_free = &raw mut extra;
         (*first).size = i64::MAX;
-        assert_eq!(
-            red_sea_free(&m.cx, b'B'),
-            Ok((i64::MAX, i64::MAX, before.2))
-        );
+        let huge = red_sea_free(&m.cx, b'B');
+        // Restored before any assertion, so a failure does not leave the drive on the stack.
         (*m.dv).next_free = first;
         (*first).last = head;
         (*first).size = old;
+        assert_eq!(huge, Ok((i64::MAX, i64::MAX, before.2)));
         assert_eq!(red_sea_free(&m.cx, b'B'), Ok(before));
     }
 }
