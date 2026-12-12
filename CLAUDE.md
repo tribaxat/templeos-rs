@@ -111,7 +111,7 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 - `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
 - Kernel state that the original also has (control registers, descriptor tables, page table entries) is compared with the reference machine: print it there from a HolyC probe in `tools/scripts/probes/` as `ref key=value` lines, log the same lines in the kernel, and let `test_kernel_ref.py` compare. An intended difference goes into that script's `EXPECTED` table with its reason.
 - A kernel change is not done until `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` pass.
-- `py -I tools/scripts/gate_overlap.py --gates` lists the gates the changed files of a branch need; a gate it does not list is not run for that branch. Every boot of `test_kernel.py` compiles Adam with the `holyc` crate, so a change to any crate or to `patches/` still needs all three kernel gates.
+- During implementation start with `py -I tools/scripts/gate_overlap.py --focus path` and the affected feature scenario. Run the final commands from `py -I tools/scripts/gate_overlap.py --gates` once on stable inputs. A smoke boot never replaces the full gate. See [the development loop](docs/Commands.md#focused-checks).
 - A kernel gate that fails is rerun on clean `main` (a worktree or `git stash push -u`) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed; TCG runs have failed on `main` itself. Never loosen a timing bound only to make TCG pass. The `kernel-gates` skill has the order.
 - A test that exercises recursion or a cycle (macro expansion, include chains) carries a depth counter. A `cargo test` that hangs is stopped, not waited on.
 - Report what was actually run. If something was not booted or not tested, say so.
@@ -192,7 +192,7 @@ The report names which of these ran and which were skipped.
 - At most two delegated tasks run at once: every delegate that failed so far died on the account's usage limit, not on its task.
 - Each delegate owns disjoint files; the parent alone edits shared files such as `klib/src/lib.rs` and `kernel/exports.txt`, and makes reference outputs the delegates need.
 - A delegate does not read this file reliably. Write its brief with the `delegate-brief` skill, which holds the blocks to repeat; after a delegate fails, check which of its files landed before redoing it.
-- Long runs (the suite, up to two hours; `test_kernel.py`, about 6 minutes) run in the background, and the session keeps working on docs or review meanwhile.
+- Run long checks in the background while working on docs or review. Allow about ten minutes for `test_kernel.py` and up to two hours for the suite.
 
 ### Safety of the working machine
 
@@ -223,7 +223,7 @@ Every command, with what it does and how long it takes, is in [docs/Commands.md]
 ```sh
 cargo fmt && cargo clippy --all-targets && cargo test
 cargo clippy -p kernel --target x86_64-unknown-uefi
-py -I tools/scripts/test_kernel.py        # fifteen boots, about 6 minutes
+py -I tools/scripts/test_kernel.py        # fifteen boots, allow 10 minutes
 py -I tools/scripts/test_kernel_ref.py    # about 40 seconds, needs vm/ref-base.img
 py -I tools/scripts/test_kernel_diff.py   # one boot, about 40 seconds
 py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]

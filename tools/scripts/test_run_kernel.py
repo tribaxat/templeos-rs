@@ -70,6 +70,37 @@ class Fixture(unittest.TestCase):
 
 
 class BuildFeatures(Fixture):
+    def test_batch_pins_bytes_only_for_the_same_build(self):
+        batch = {}
+        src = os.path.join(self.root, 'target/x86_64-unknown-uefi/debug/kernel.efi')
+        put(src, b'plain')
+        put(os.path.join(self.root, 'target/kernel.map'), b'map')
+
+        def boot(name, status=(), diff='first'):
+            dest = os.path.join(self.root, name, 'boot.efi')
+            os.makedirs(os.path.dirname(dest))
+            m = {'dir': name, 'id': name, 'toolchain': {}, 'build': {'profile': 'debug'},
+                 'source': {'head': 'a' * 40, 'status': status, 'diff_sha256': diff}}
+            run_kernel.build_kernel(['cargo'], m, dest, batch)
+            return m['build']
+
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(run_kernel.subprocess, 'run', return_value=mock.Mock(returncode=0)) as cargo:
+            first = boot('first')
+            os.environ['TOS_QEMU_ARGS'] = '-m 256'
+            put(src, b'other')
+            put(os.path.join(self.root, 'target/kernel.map'), b'other map')
+            self.assertEqual(boot('second'), dict(first, reused_from='first'))
+            with open(os.path.join(self.root, 'second/kernel.map'), 'rb') as f:
+                self.assertEqual(f.read(), b'map')
+            self.assertEqual(cargo.call_count, 1)
+            os.environ['KERNEL_FAULT'] = 'pf'
+            self.assertNotIn('reused_from', boot('fault'))
+            self.assertNotIn('reused_from', boot('edited', diff='new'))
+            self.assertNotIn('reused_from', boot('untracked', ['?? new.rs']))
+            self.assertNotIn('reused_from', boot('still-untracked', ['?? new.rs']))
+            self.assertEqual(cargo.call_count, 5)
+
     def test_debugkey_trace_requires_exact_opt_in_and_is_recorded(self):
         for value, features in ((None, 'dev-guest-events'), ('', 'dev-guest-events'),
                                 ('0', 'dev-guest-events'), ('true', 'dev-guest-events'),
@@ -282,10 +313,11 @@ class SerialEvidence(Fixture):
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
     SERVES = b'serial log ready\nAdam serves\n'   # StartOS.HC has finished, so typing may start (#184)
 
-    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None):
+    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None, finish_after=None):
         rec = self.recorded()
         old = self.manifest('rec')
         old['timeout'] = 0  # The timeout fixture never sleeps or enters the live loop.
+        old['finish_after'] = finish_after
         if mode == 'keys':
             old.update(timeout=1, keys=keys)
         with open(os.path.join(rec, 'run.json'), 'w') as f:
@@ -355,7 +387,21 @@ class SerialEvidence(Fixture):
                 self.assertEqual(self.record['result']['keys_typed'], expected)
                 shutil.rmtree(self.runs)
 
-    def keys_run(self, data, keys, on_key=None, later=(), serves=True):
+    def test_frame_requires_order_complete_line_and_input(self):
+        frame = b'win screen hash 0123456789abcdef\r\n'
+        data = b'prompt\nprompt\n' + frame + b'done\r\n'
+        self.assertFalse(run_kernel.final_frame(data.decode(), 'done'))
+        self.assertFalse(run_kernel.final_frame((data + frame[:-1]).decode(), 'done'))
+        self.assertFalse(run_kernel.final_frame('done later\n' + frame.decode(), 'done'))
+        self.assertEqual(self.keys_run(data, 'x', later=[(0.5, frame)], finish_after='done'), ['sendkey x'])
+        self.assertFalse(self.record['result']['timed_out'])
+        self.assertIn('quit', self.process.stdin.getvalue())
+        shutil.rmtree(self.runs)
+        with self.assertRaisesRegex(SystemExit, 'no final frame'):
+            self.keys_run(data, 'x', finish_after='done')
+        self.assertEqual(self.record['result']['failed_stage'], 'result')
+
+    def keys_run(self, data, keys, on_key=None, later=(), serves=True, finish_after=None):
         """A live fake QEMU on a fake clock that only sleeping advances; the run's deadline is at 1.0. `later`
         holds (time, bytes) appended to the serial log once the clock reaches the time. Returns the sent keys."""
         clock, later = [0.0], list(later)
@@ -367,7 +413,7 @@ class SerialEvidence(Fixture):
                     f.write(later.pop(0)[1])
         with mock.patch.object(run_kernel.time, 'sleep', sleep), \
                 mock.patch.object(run_kernel.time, 'monotonic', lambda: clock[0]):
-            self.run_record(self.SERVES * serves + data, mode='keys', keys=keys, on_key=on_key)
+            self.run_record(self.SERVES * serves + data, mode='keys', keys=keys, on_key=on_key, finish_after=finish_after)
         return [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
 
     @staticmethod

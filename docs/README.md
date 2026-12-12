@@ -90,6 +90,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 |---|---|---|
 | [AD2-Guest-Events.md](AD2-Guest-Events.md) | Contract | Bounded serial events and the host run record |
 | [AD3-Development-Recipe.md](AD3-Development-Recipe.md) | Recipe | Branch, diff, build, host tests, disposable boot, acceptance, evidence, keep or revert |
+| [Workflow-Validation.md](Workflow-Validation.md) | Record | Focused checks, test selection, GUI completion and kernel build reuse |
 | [AD4-Recovery.md](AD4-Recovery.md) | Record | The recipe exercised through build errors, stalls and recovery |
 | [AD5-Application-Feasibility.md](AD5-Application-Feasibility.md) | Record | The candidates for the application stack, before the choice (D15) |
 | [AD5-Prototype.md](AD5-Prototype.md) | Record | The prototype that selected the static PIE ELF |

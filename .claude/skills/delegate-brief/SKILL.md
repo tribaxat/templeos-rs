@@ -22,7 +22,7 @@ the AD17 guest volume or both. Keep generated output out of the patch.
 1. The goal, the acceptance criteria and the stop condition.
 2. The files it owns, and the files it must not touch.
 3. What is already known and ruled out, and the documents to read: the row for its area in `docs/Decision-Index.md` and the index `docs/README.md`.
-4. The exact gates to run (`py -I tools/scripts/gate_overlap.py --gates` lists them), and that it reports what actually ran.
+4. The focused test for the edit (`py -I tools/scripts/gate_overlap.py --focus path`), the feature scenario, and the final gates (`py -I tools/scripts/gate_overlap.py --gates`). Run each final command once on stable inputs, review the combined diff during long runs and report what actually ran.
 5. "Commit work in progress early in your worktree."
 6. The blocks below, verbatim.
 

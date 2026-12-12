@@ -293,7 +293,7 @@ cargo build --target x86_64-unknown-uefi
 # for a line. The whole edit, build, boot, accept, evidence, keep-or-revert loop is docs/AD3-Development-Recipe.md.
 # test_kernel.py boots it fifteen times (six deliberate faults, seven machine set-ups, one of them with
 # -accel whpx, tools/scripts/test_jobs.HC, and the debugger driven on the desktop under -accel whpx); on the
-# desktop it types RawPrint lines into a terminal and finds their output in the log (about 6 minutes).
+# desktop it types RawPrint lines into a terminal and finds their output in the log (allow 10 minutes).
 # test_kernel_ref.py runs probes/CpuState.HC on the reference machine and compares its "ref key=value" lines
 # with the kernel's (about 40 seconds). Needs vm/ref-base.img.
 # Built with KERNEL_TRACE set, the kernel logs each HolyC function's address and every throw; the linker
@@ -390,20 +390,20 @@ py -I tools/scripts/test_ad10_files.py
 py -I tools/scripts/test_ad10_text.py
 # AD11 windows, focus and input (#49, docs/AD11-Windows.md): two modern-profile boots, at 1280x800 and
 # 1920x1080, in which a culprit makes malformed window calls and faults, and the host types keys and moves and
-# clicks the PS/2 mouse and turns its wheel (GUI9) through the QEMU monitor; each boot ends at its 90 s timeout with a screen dump whose
-# hash must equal the logged one (about 4 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
+# clicks the PS/2 mouse and turns its wheel (GUI9) through the QEMU monitor. After force close, check the
+# final frame against the logged hash (130 s deadline per boot). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
 # "-accel whpx -cpu host".
 py -I tools/scripts/test_ad11_windows.py
 # GUI41 USB input in the modern profile (#392, docs/AD11-Windows.md W6): the same two boots in a KERNEL_USB=qemu
 # build on a machine without an i8042, with usb-kbd and usb-mouse on qemu-xhci, so the monitor's keys and mouse
-# reach the desk over USB (about 4 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+# reach the desk over USB (same final frame check, 140 s deadline). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui41_usb.py
 # AD12 desktop shell (#50, docs/AD12-Shell.md): installs onto target/ad12shell/disk.img, then two
 # modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network
 # device: the supervisor installs one application under three names, and the host drives the launcher, the
 # panel, 16 tasks with overflow and middle-click close (GUI7), the clipboard, the agent placeholder and a failed launch
-# through the QEMU monitor; each boot ends at its 150 s timeout with a screen dump whose hash must equal the
-# logged one (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+# through the QEMU monitor. Check the screen hash after the failure notice (150 s deadline per desktop boot).
+# Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
 # GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then five
 # modern-profile boots of a KERNEL_NVME=qemu kernel: a Run.TXT boot that seeds Notes and Startup.TXT and is not
@@ -623,6 +623,22 @@ instructions. Keep the prompt private. The Windows hooks use the main
 checkout's scripts. They check the proposed commit with the checker from
 `origin/main`. If the revision or checker cannot be read, the hook can pass
 without checking. Verify the revision directly before merging in that case.
+
+## Focused checks
+
+1. During edits, pass a repository-relative path to `--focus` or omit paths for the branch. The command prints suggestions. Pick the smallest check that exercises the change. For host code, narrow the suggested crate test by test name and check that it ran at least one test.
+2. Exercise the feature when it works. Use the relevant scenario from this guide. A WHPX smoke boot checks desktop startup, terminal input and the timer bounds. It omits the other machines, fault injections, jobs and debugger.
+3. Before a PR, check merge order and use `--gates`. Run each selected command on stable inputs once. Keep feature evidence for an identical command on the same inputs. Review the diff while long runs execute. After a rebase use `--gated` as described below.
+
+```sh
+py -I tools/scripts/gate_overlap.py --focus [path ...]
+py -I tools/scripts/gate_overlap.py --focus tools/fixtures/ad6/sched.rs
+py -I tools/scripts/test_kernel.py --smoke
+```
+
+The final selector reads the literal AD6 and AD12 image lists for individual fixture entry points. Unknown or shared inputs keep directory coverage. A change confined to the AD11 window or AD12 shell driver's main body or module description runs the driver alone when its known importers use only helpers. Shared code edits and unfamiliar importers keep transitive coverage. Changes to the selector run its self-test.
+
+The full kernel gate builds each fault independently. For the nine ordinary boots it keeps one EFI binary and symbol map in memory. The command, recorded source, toolchain and environment except QEMU arguments must match. Untracked files disable reuse. Each boot still has its own ESP, firmware variables, hashes, log and input. A reused build names its source run in `build.reused_from`. Keep Cargo's incremental outputs local to the worktree so other tasks cannot overwrite a different kernel configuration.
 
 ## Gate selection, the documentation check, generated files and the RAM disk image
 

@@ -107,10 +107,12 @@ git -C "$ROOT" diff --check BASE                         # whitespace errors
 
 ### 4. Build and lint
 
+Start with [focused checks](Commands.md#focused-checks) for the files under edit. Use the selected final commands once the inputs are stable. The commands below are examples for Rust changes. A disposable boot already builds its kernel.
+
 ```sh
 cargo fmt
 cargo clippy --all-targets
-cargo build --target x86_64-unknown-uefi
+cargo build -p kernel --target x86_64-unknown-uefi
 cargo clippy -p kernel --target x86_64-unknown-uefi
 ```
 
@@ -147,7 +149,7 @@ The RAM disk image comes from the cache `target/esp/TempleOS.IMG` whenever the c
 Compatibility behaviour (the original desktop, HolyC, kernel structures) is accepted against the original, never against a hand-written expectation:
 
 ```sh
-py -I tools/scripts/test_kernel.py                 # about 6 minutes; 15 boots
+py -I tools/scripts/test_kernel.py                 # allow 10 minutes for 15 boots
 py -I tools/scripts/test_kernel_diff.py [Name ...] # about 40 seconds; one boot
 py -I tools/scripts/test_kernel_ref.py             # about 40 seconds; needs vm/ref-base.img
 py -I tools/scripts/tos_ref.py run Prog.HC [timeout-seconds] [shots-dir]

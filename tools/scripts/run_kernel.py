@@ -41,10 +41,12 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
@@ -336,8 +338,44 @@ def key_tokens(keys):
         i = j + 1
 
 
+def final_frame(text, marker):
+    """Require the scenario's last event and a complete subsequent composition, in that order."""
+    _, found, tail = ('\n' + text.replace('\r\n', '\n')).partition('\n' + marker + '\n')
+    return bool(found and re.search(r'^win screen hash [0-9a-f]{16}\n', tail, re.M))
+
+
+def build_kernel(cmd, manifest, boot_efi, batch):
+    """Keep one immutable EFI/map pair in the calling test process, never across invocations."""
+    build = manifest['build']
+    source_info = manifest['source']
+    if batch is not None:
+        if not re.fullmatch('[0-9a-f]{40,64}', source_info.get('head', '')) or any(
+                s.startswith('??') for s in source_info['status']):
+            batch = None  # source.diff does not cover untracked inputs
+        key = (cmd, source_info, manifest['toolchain'], {k: v for k, v in os.environ.items() if k != 'TOS_QEMU_ARGS'})
+    dest = Path(boot_efi)
+    symbols = Path(ROOT, manifest['dir'], 'kernel.map')
+    if batch is not None and batch.get('key') == key:
+        dest.write_bytes(batch['efi'])
+        if batch['map'] is not None:
+            symbols.write_bytes(batch['map'])
+        build['reused_from'] = batch['id']
+    else:
+        built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
+        if built.returncode:
+            raise SystemExit(f'cargo build failed with {built.returncode}')
+        shutil.copyfile(Path(ROOT, 'target/x86_64-unknown-uefi', build['profile'], 'kernel.efi'), dest)
+        if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
+            shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), symbols)
+        if batch is not None:
+            batch.update(key=key, id=manifest['id'], efi=dest.read_bytes(),
+                         map=symbols.read_bytes() if symbols.exists() else None)
+    build['kernel_sha256'] = sha256(boot_efi)
+
+
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
-        esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False):
+        esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False,
+        finish_after=None, batch=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
@@ -364,6 +402,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     Every KERNEL_NVME=qemu build also gets that selector as EFI/TOS/SELECT.EFI, which NVMeInstall writes as
     the installed disk's EFI/BOOT/BOOTX64.EFI; run.json records it as install_selector, also for runs with
     esp False, so a test can compare it with an installed disk.
+    With finish_after, take the last shot after all input and the screen hash following that exact log
+    line. A missing frame fails at the deadline. A batch holds one built kernel for a fixed test matrix.
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
@@ -383,6 +423,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 raise SystemExit('replay: a run with the boot selector cannot be replayed')
             code, template = old['firmware']['code'], old['firmware']['vars_template']
             timeout, keys, ready, shot = old['timeout'], old['keys'], tuple(old['ready']), None
+            finish_after = old.get('finish_after')
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
@@ -398,14 +439,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 cmd.append('--release')
             manifest['build'] = {'command': cmd[1:], 'profile': profile, 'env': env}
             write_manifest(run_dir, manifest)
-            built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
-            if built.returncode:
-                raise SystemExit(f'cargo build failed with {built.returncode}')
+            build_kernel(cmd, manifest, boot_efi, batch)
             stage = 'inputs'
-            shutil.copyfile(os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/kernel.efi'), boot_efi)
-            if os.path.exists(os.path.join(ROOT, 'target/kernel.map')):
-                shutil.copyfile(os.path.join(ROOT, 'target/kernel.map'), os.path.join(abs_dir, 'kernel.map'))
-            manifest['build']['kernel_sha256'] = sha256(boot_efi)
             if selector or env['KERNEL_NVME'] == 'qemu':
                 stage = 'build'
                 cmd = [cargo(), 'build', '-p', 'select', '--target', 'x86_64-unknown-uefi']
@@ -483,14 +518,18 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         if debug_exit:
             args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
         manifest['qemu'] = {'args': args, 'extra': extra, 'debug_exit': debug_exit}
-        manifest.update(timeout=timeout, keys=keys, ready=list(ready), shot=shot, shots=shots)
+        manifest.update(timeout=timeout, keys=keys, ready=list(ready), shot=shot, shots=shots, finish_after=finish_after)
         write_manifest(run_dir, manifest)
         stage = 'launch'
         p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         stage = 'run'
         end, seen, typed, found = time.monotonic() + timeout, 0, keys, 0
+        complete = False
         while p.poll() is None and time.monotonic() < end:
             time.sleep(0.2)
+            if finish_after and typed is None and os.path.exists(log) and final_frame(read_log(log), finish_after):
+                complete = True
+                break
             if shots and os.path.exists(log):
                 seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
             if typed and os.path.exists(log) and ready_for_keys(read_log(log), ready):
@@ -521,13 +560,13 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                         raise SystemExit(f'keys: no prompt from the terminal <CTRL-ALT-T> opened; '
                                          f'the rest of the keys was not typed')
                 typed = None
-        timed_out = p.poll() is None
-        if timed_out:
+        timed_out = not complete and p.poll() is None
+        if timed_out or complete:
             if shot:
                 p.stdin.write('screendump ' + os.path.abspath(shot).replace(os.sep, '/') + '\n')
                 p.stdin.flush()
                 time.sleep(2)
-            else:
+            elif timed_out:
                 print(f'no exit after {timeout} s; QEMU stopped', file=sys.stderr)
             p.stdin.write('quit\n')
             p.stdin.flush()
@@ -536,6 +575,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         if not os.path.exists(log):
             raise SystemExit('QEMU wrote no serial log: it did not start')
         text = read_log(log)
+        if finish_after and not complete and 'refused: CPU lacks' not in text:
+            raise SystemExit(f'no final frame after {finish_after!r}')
     except BaseException as e:   # also Ctrl-C: no run is left without a result, no QEMU left running
         if p and p.poll() is None:
             p.kill()
