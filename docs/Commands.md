@@ -418,7 +418,7 @@ py -I tools/scripts/test_gui41_usb.py
 # panel, leap day in UTC and March 1 with UTC+13 seeded between boots (GUI16), call 34 in UTC,
 # 16 tasks with overflow and middle-click close (GUI7),
 # the clipboard, the agent placeholder and a failed launch
-# through the QEMU monitor. Check the screen hash after the failure notice (150 s deadline per desktop boot).
+# through the QEMU monitor. Check the screen hash after Alerts opens on the failed launch, app notification and fault (150 s deadline per desktop boot).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
 # GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then five

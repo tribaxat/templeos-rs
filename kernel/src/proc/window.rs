@@ -583,7 +583,8 @@ pub fn fault_notice(name: &[u8], vector: u64) {
             14 => "page fault",
             _ => "processor exception",
         };
-        s.desk.post(name, alloc::format!("Fault {vector}: {reason}").as_bytes());
+        s.desk
+            .post(name, alloc::format!("Fault {vector}: {reason}").as_bytes());
     }
 }
 
