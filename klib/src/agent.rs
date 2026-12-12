@@ -2716,6 +2716,18 @@ mod tests {
                 "{bad}"
             );
         }
+        // #505: the release bound's accepted side, u32::MAX.
+        for (good, n) in [("build App 1", "1"), ("build App 4294967295", "4294967295")] {
+            let call = parse_reply(&format!("@tool {good}\n@end"))
+                .unwrap()
+                .call
+                .unwrap();
+            assert_eq!(
+                (call.tool, call.args),
+                (Tool::Build, vec![String::from("App"), String::from(n)]),
+                "{good}"
+            );
+        }
         for s in [
             "build <app> <release> (the application's release number, a decimal from 1 such as 1, not a file version)",
             "a line test <name> pass for each case and a last line tests <count>",

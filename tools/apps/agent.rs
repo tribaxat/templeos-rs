@@ -299,6 +299,19 @@ fn stall_flag(_: &[u8], _: &str, _: &str) -> bool {
     false
 }
 
+/// The tests' save hook, compiled into test builds only: a record named on a line of the
+/// top-level `Save.FAIL` is not stored, as when its write fails (#505). It lies outside the
+/// workspace, so it changes no workspace digest.
+#[cfg(agent_test_root)]
+fn save_fails(name: &[u8]) -> bool {
+    get(b"Save.FAIL").ok().flatten().is_some_and(|f| f.split(|&c| c == b'\n').any(|l| l == name))
+}
+
+#[cfg(not(agent_test_root))]
+fn save_fails(_: &[u8]) -> bool {
+    false
+}
+
 fn spin() -> ! {
     loop {
         tos::yield_now();
@@ -749,7 +762,7 @@ impl Rt {
         self.work.snap = Some((self.workspace(), self.profiles));
         match self.work.save() {
             Some(bytes) => {
-                let r = put(&name, &bytes);
+                let r = if save_fails(&name) { tos::E_IO } else { put(&name, &bytes) };
                 if r != 0 {
                     say(&format!("state not saved: error {r}"));
                 }
@@ -1156,7 +1169,7 @@ impl Rt {
             }
             if self.work.exchanges >= agent::EXCHANGES_MAX {
                 // The count belongs to the record (#482): only `new` starts a record with room.
-                self.set(WorkStatus::Limited, "the exchange bound is used up; type new to start a new task on this workspace");
+                self.set(WorkStatus::Limited, "the exchange bound is used up; type new twice to start a new task on this workspace");
                 break;
             }
             let (cfg, key, tls_cfg) = match &self.model {
