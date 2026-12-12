@@ -701,6 +701,9 @@ fn schedule() -> ! {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         crate::usb::step(); // USB reports to the desk (GUI41)
         let k = state();
+        while let Some(pid) = window::take_end() {
+            force_end(k, pid);
+        }
         if let Some(r) = &mut k.relay {
             let done = crate::net::with_stack(|s, now| {
                 let Some(t) = s.tcp() else {
@@ -773,6 +776,30 @@ fn schedule() -> ! {
                 restart(k);
             }
         }
+    }
+}
+
+/// Ends `pid` as `process_cancel` does: the user asked again to close its window while it was
+/// marked not responding (GUI4). The scheduler calls it, so no process is on the CPU. The
+/// session supervisor is not ended, as `process_end` refuses it.
+fn force_end(k: &mut Kernel, pid: u32) {
+    let live = |p: &Proc| p.pid == pid && p.state != State::Ended;
+    let Some(t) = k.procs.iter().position(|p| p.as_deref().is_some_and(live)) else {
+        return; // it ended meanwhile
+    };
+    if pid == k.sup_pid {
+        return log!("proc {pid} force close refused: the session supervisor");
+    }
+    log!("proc {pid} force close: its window does not respond");
+    // `terminate` spares `k.current` as its caller; here that is only the slot that ran last,
+    // which may be anything `t` launched, at any depth. `terminate`, `release`, `note` and
+    // `window::close` never read the current process.
+    let ran = core::mem::replace(&mut k.current, usize::MAX);
+    terminate(k, t, Cause::Cancel);
+    k.current = ran;
+    free_space(k, t);
+    if k.procs[t].as_deref().is_some_and(|p| p.refs == 0) {
+        k.procs[t] = None;
     }
 }
 

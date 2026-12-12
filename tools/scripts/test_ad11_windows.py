@@ -14,9 +14,11 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    it types 13 keys for c (GUI12); once the supervisor has started d, it hovers over the spinner's
    window and resizes d by its left and top edges and its top left corner, past d's minimum size,
    and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
-   the screen is saved when the run's time is up.
+   once the supervisor logs "close", it widens the spinner, clicks its close button, waits for
+   "win not responding 8", saves the screen and clicks the button again (GUI4); the screen is
+   saved when the run's time is up.
 3. The oracle is the serial log and the screen dumps: the test events windows.malformed,
-   windows.input, windows.busy and windows.resize pass, and the kernel took more than 16 input bytes (QEMU's
+   windows.input, windows.busy, windows.resize and windows.force pass, and the kernel took more than 16 input bytes (QEMU's
    keyboard queue) on interrupts during the busy call and dropped none; the culprit ends with
    fault 14 and its four windows close; the titles
    logged are exactly TITLES (GUI1); the kernel's
@@ -51,7 +53,7 @@ BUILDS = [('WinSup.ELF', 'win_sup.rs'), ('WinApp.ELF', 'win_app.rs'), ('WinBad.E
 # Run.TXT: image 0 the supervisor, 1 and 2 the applications a and b, 3 the culprit, 4 the spinner.
 RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/Modern/WinBad.ELF',
        '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c', '/Modern/WinApp.ELF d']
-TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize']
+TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
 # calls only the valid one on its first window takes; the refused ones, b's included, log nothing.
 TITLES = ['1 title WinApp', '2 title WinApp'] + [f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
@@ -129,6 +131,22 @@ def resize_inputs(size, scale):
         move(33, -62), wait, dump(shot_path(size, 'text')),         # d's text area
         move(-4000, -4000),                                         # the desk: the arrow
         'q',                                                        # d reports and ends
+    ]) + force_inputs(size, scale)
+
+
+def force_inputs(size, scale):
+    """GUI4: the spinner (window 8; the pointer is at 0,0) widened by 200 so that its title shows,
+    then its close button clicked, which queues a Close it never reads; once it is marked not
+    responding the screen is saved and the button clicked again, which ends it."""
+    (sx, sy), _, _, _ = resize_points(size, scale)
+    return ''.join([
+        '\x05proc 1: close\n',
+        move(sx + 68, sy + 30),                                     # the spinner's right border
+        mon('mouse_button 1'), move(200, 0), mon('mouse_button 0'),  # the spinner to 264x32
+        move(-13, -18),                                             # its close button, sx+255,sy+12
+        mon('mouse_button 1'), mon('mouse_button 0'),               # Close, never read
+        '\x05win not responding 8\n', '\x01', dump(shot_path(size, 'hung')),
+        mon('mouse_button 1'), mon('mouse_button 0'),               # the second request ends it
     ])
 
 
@@ -138,13 +156,15 @@ def dump(path):
 
 def geometry(size, scale):
     ax, ay = placed(size, scale, 160, 100)
-    _, (dx, dy), _, _ = resize_points(size, scale)
+    (sx, sy), (dx, dy), _, _ = resize_points(size, scale)
     a, b = f'{ax + 8},{ay + 8}', f'{ax + 124},{ay + 74}'
     # d's first geometry is logged at a tick, before or after its `window_set` calls.
     return [f'win 1 at {a} size 160x100', f'win 1 at {a} size 168x100', f'win 2 at {b} size 160x100',
             f'win 2 at {b} size 200x120', 'win 2 closed', 'win 1 closed', 'win 10 min 120x80',
             'win 10 text 16,16 64x16', f'win 10 at {dx - 20},{dy} size 180x100', f'win 10 at {dx - 20},{dy - 10} size 180x110',
-            f'win 10 at {dx + 40},{dy + 20} size 120x80', 'win 10 closed']
+            f'win 10 at {dx + 40},{dy + 20} size 120x80', 'win 10 closed',
+            f'win 8 at {sx},{sy} size 264x32', 'win not responding 8',
+            'force close: its window does not respond', 'win 8 closed', 'win not responding none']
 
 
 # The pointer's shapes the GUI8 input passes through, in order; others may come between.
@@ -242,6 +262,8 @@ def judge(log, shot, size, scale, fonts):
     if not all(c in it for c in CURSORS):
         fails.append(f'pointer shapes {cursors}, expected {CURSORS} in order')
     fails += shapes(size, scale)
+    if not os.path.exists(shot_path(size, 'hung')):
+        fails.append('no dump of the spinner marked not responding')
     for g in geometry(size, scale):
         at = log.find(g, pos)
         if at < 0:
@@ -275,10 +297,10 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        for what in ('corner', 'text'):
+        for what in ('corner', 'text', 'hung'):
             if os.path.exists(shot_path(size, what)):
                 os.remove(shot_path(size, what))
-        log = run_kernel.run(timeout=110, shot=shot, keys=inputs(size, scale),
+        log = run_kernel.run(timeout=130, shot=shot, keys=inputs(size, scale),
                              ready=('windows', 1), image=img, boot_profile=b'modern\n', boot_display=display,
                              boot_fonts=fonts)
         fails, not_run = judge(log, shot, size, scale, fonts)

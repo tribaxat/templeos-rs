@@ -9,6 +9,9 @@
 //!   (AD16), cannot end a process, and its record shows no `MAY_END`;
 //! - `malformed`: the culprit's bad arguments are refused, and it ends with a page fault;
 //! - `end`: the culprit cannot end the spinner until granted the right, then does;
+//! - `force`: the probe launched as `tree`, which launches `mid`, which launches the spinning
+//!   `leaf`, is cancelled by the host's two close requests to its window (GUI4), and no probe
+//!   is left running: the grandchild that ran last ends too;
 //! - `view`: the view drew the list and the totals in its window.
 //!
 //! The kernel's counts before the rows and after them must be equal, its free frames counted
@@ -229,6 +232,19 @@ fn main() -> u32 {
     counts(me, b"after");
     verdict(b"malformed", bad);
     verdict(b"end", end);
+
+    // GUI4: the host closes tree's window twice with Alt+F4; the force close ends tree, mid and
+    // the spinning grandchild leaf, which ran last.
+    let req = [&2u32.to_le_bytes()[..], b"probe\0tree\0/\0"].concat();
+    let mut t = [0u64; 4];
+    let mut force = launch(&req, 0, &mut t) == 0 && recv(t[2], &mut m) == 5 && &m[..5] == b"ready";
+    debug(b"force");
+    force &= wait(t[0]) == -200;
+    force &= list().is_some_and(|l| !l.0.iter().any(|e| e.name() == b"probe" && e.state != 2));
+    for x in &t[..3] {
+        close(*x);
+    }
+    verdict(b"force", force);
 
     // The view, for the screen dump.
     let mut v = [0u64; 4];

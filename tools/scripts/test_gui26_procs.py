@@ -12,8 +12,9 @@ Usage: py -I tools/scripts/test_gui26_procs.py
    (the culprit), `spin` and `view`.
 3. Boots the modern profile at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
    1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host". The supervisor runs
-   the rows list, totals, confine, malformed, end and view, then the view keeps its window open
-   until the run's time is up and the screen is saved.
+   the rows list, totals, confine, malformed, end, force and view, then the view keeps its window
+   open until the run's time is up and the screen is saved. For force (GUI4) the host presses
+   Alt+F4 on tree's window, waits until it is marked not responding and presses it again.
 The test needs every row's `test gui26.<row> pass`, the culprit's page fault, the end of the
 spinner by the culprit logged, the kernel's counts equal before and after the rows, a screen dump
 of the frame buffer's size with the hash the kernel logged, and no halt, panic or fault dump.
@@ -33,14 +34,17 @@ import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
-from test_ad11_windows import counts  # noqa: E402
+from test_ad11_windows import counts, mon  # noqa: E402
 from test_display import fnv, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'gui26procs')
 DISK = 'target/gui26procs/disk.img'
 IMAGES = [('G26Sup.ELF', 'tools/fixtures/gui26/sup.rs'), ('G26Probe.ELF', 'tools/fixtures/gui26/probe.rs')]
-ROWS = ['list', 'totals', 'confine', 'malformed', 'end', 'view']
+ROWS = ['list', 'totals', 'confine', 'malformed', 'end', 'force', 'view']
+# GUI4: once the supervisor logs `force`, tree's window has the focus; Alt+F4 asks it to close, and
+# once it is marked not responding a second Alt+F4 ends it with what it launched.
+KEYS = '\x05proc 1: force\n' + mon('sendkey alt-f4') + '\x05win not responding \n' + mon('sendkey alt-f4')
 CASES = [('1280x800 scale 1', None, (1280, 800)), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080))]
 
 
@@ -78,7 +82,8 @@ def judge(log, shot, size):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((x for x in lines if x.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing: {need}' for need in ('nvme: 1 of 6 partitions mounted', 'proc 1: gui26 setup ok')
+    fails = [f'missing: {need}' for need in ('nvme: 1 of 6 partitions mounted', 'proc 1: gui26 setup ok',
+                                             'force close: its window does not respond', 'win not responding none')
              if not any(need in x for x in lines)]
     verdicts = dict(m.groups() for m in (re.search(r'proc 1: test gui26\.(\w+) (pass|fail)$', x) for x in lines) if m)
     fails += [f'{row}: {verdicts.get(row, "missing")}' for row in ROWS if verdicts.get(row) != 'pass']
@@ -129,7 +134,7 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        log = run_kernel.run(timeout=120, shot=shot, keys=None, ready=('modern', 1), image=img,
+        log = run_kernel.run(timeout=150, shot=shot, keys=KEYS, ready=('modern', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         with open(os.path.join(OUT, f'serial-{size[0]}.log'), 'w', newline='\n') as f:
             f.write(log)

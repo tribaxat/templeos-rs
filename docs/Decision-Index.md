@@ -23,7 +23,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Command shell, launches and stream relay (AD9) | I66, I69 | `docs/AD9-Shell-Contract.md` |
 | File commands, `file_remove` and `file_rename` (AD10) | I70 | `docs/AD10-Files-Contract.md` |
 | Text commands (AD10) | I71 | `docs/AD10-Text-Contract.md` |
-| Modern display, windows and input (AD11), and the desktop's text and look | I57, I58, I67, I83, I112 | `docs/AD11-Display.md`, `docs/AD11-Windows.md`, `docs/AD12-Look.md` |
+| Modern display, windows and input (AD11), and the desktop's text and look | I57, I58, I67, I83, I112, I118 | `docs/AD11-Display.md`, `docs/AD11-Windows.md`, `docs/AD12-Look.md` |
 | Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12), key list (GUI23) | I68, I72, I73, I104, I117 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
 | Networking (AD13) | I60, I74 | `docs/AD13-IP-Stack.md`, `docs/AD13-Net-Device.md` |
 | Tool authority and workspaces (AD16) | I75, I77 | `docs/AD16-Policy.md` |

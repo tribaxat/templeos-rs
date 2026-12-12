@@ -188,8 +188,38 @@ fn view() -> u32 {
     }
 }
 
+/// The `launch` request of the installed probe with the argument `arg`, from `/` (AD9).
+fn probe_req(arg: &[u8]) -> Vec<u8> {
+    [&2u32.to_le_bytes(), b"probe\0" as &[u8], arg, b"\0/\0"].concat()
+}
+
+/// GUI4: launches the probe with `next` and waits for it; with a window first for `tree`, which
+/// it never reads, and `ready` once `next` runs. `tree` launches `mid`, which launches `leaf`,
+/// which spins, so the grandchild is the process that ran last when the user's force close of
+/// tree's window is taken.
+fn chain(next: &[u8], window: bool) -> u32 {
+    let win = window.then(|| window_create(64, 32));
+    if win.as_ref().is_some_and(Result::is_err) {
+        return 1;
+    }
+    let mut h = [0u64; 4];
+    if launch(&probe_req(next), 0, &mut h) != 0 {
+        return 2;
+    }
+    if window {
+        stdout(b"ready");
+    }
+    wait(h[0]);
+    0
+}
+
 fn main() -> u32 {
     match args().last().unwrap_or_default() {
+        b"tree" => chain(b"mid", true),
+        b"mid" => chain(b"leaf", false),
+        b"leaf" => loop {
+            core::hint::spin_loop();
+        },
         b"confined" => confined(),
         b"bad" => bad(),
         b"spin" => loop {
