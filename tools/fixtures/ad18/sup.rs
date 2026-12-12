@@ -123,7 +123,8 @@ fn big(name: &[u8]) -> bool {
     let Ok(h) = open(name, OPEN_WRITE) else {
         return false;
     };
-    let chunk = [b'.'; 64 << 10];
+    // On the heap: the supervisor's stack is smaller than the chunk.
+    let chunk = alloc::vec![b'.'; 64 << 10];
     let ok = (0..FILE_MAX / chunk.len()).all(|_| write(h, &chunk) == chunk.len() as i64) && write(h, b"\n") == 1;
     close(h) == 0 && ok
 }
