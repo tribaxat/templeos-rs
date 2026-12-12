@@ -324,6 +324,9 @@ def served(srv, *wants):
 def common(log, lines):
     """test_ad15_agent's checks; no build host: no remote location, no adapter."""
     bad = ad15.common(log, lines)
+    # The supervisor exits 1 when it could not store the next stage.
+    if 'proc 1 exit 0' not in lines:
+        bad.append('the supervisor did not exit 0')
     if any('location remote' in l or 'RBuild' in l or l.startswith('panel view Build Remote') for l in lines):
         bad.append('a remote build or the build adapter appears')
     return bad
@@ -465,7 +468,12 @@ def main():
         saved = path(f'after-{STAGES[i - 1]}.img')
         if not os.path.isfile(saved) or not os.path.isfile(path('port.txt')):
             raise SystemExit(f'no {saved} or port.txt: run the stages before {start} first')
-        srv = model_server.Server(script=script, agent_port=int(open(path('port.txt')).read()))
+        port = int(open(path('port.txt')).read())
+        try:
+            srv = model_server.Server(script=script, agent_port=port)
+        except OSError as e:
+            print(f'FAIL port {port} of the saved Agent.CFG is busy ({e}); rerun from create')
+            return 1
     else:
         srv = model_server.Server(script=script)
         with open(path('port.txt'), 'w', newline='\n') as f:
@@ -483,12 +491,16 @@ def main():
     evidence = [f'revision {git("rev-parse", "HEAD")}{" (with local changes)" if git("status", "--porcelain") else ""}',
                 f'sdk {sdk} sha256 {sha(os.path.join(ROOT, sdk))}']
     evidence += [f'{n} sha256 {sha(path(n))}' for n in ('K.efi', 'K-halt.efi', 'Slot.IMG', 'Halt.MAN', *ELFS)]
+    if i:
+        evidence.append(f'rerun from {start}: the digests above are this build; slot A of the saved disk holds '
+                        'the build of the run that made it')
     bad = []
     for stage in STAGES[i:]:
         print(f'== {stage}')
         for p in (f for f in os.listdir(OUT) if f.startswith(stage + '-') and f.endswith('.ppm')):
             os.remove(path(p))
         srv.log.clear()
+        cut.clear()   # the offline stage's model failure, once per run of the stage
         if stage == 'update':
             ad19.tool('write-slot', DISK, 'b', path('K-halt.efi'), path('Slot.IMG'), path('Halt.MAN'), path('Halt.SIG'))
             _, nxt, _ = ad19.state()

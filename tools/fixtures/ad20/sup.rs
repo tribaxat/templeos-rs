@@ -316,5 +316,5 @@ fn main() -> u32 {
     let ok = put(b"Stage.TXT", &[next, b"\n"].concat());
     let tail: &[u8] = if ok { b"" } else { b" not stored" };
     debug(&[b"sup stage ", stage, b" done, next ", next, tail].concat());
-    0
+    if ok { 0 } else { 1 }
 }
