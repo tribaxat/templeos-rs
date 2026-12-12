@@ -10,7 +10,8 @@ Boots the modern profile twice, at 1280x800 (scale 1) and 1920x1080 (scale 2, fo
 and moves the mouse through the QEMU monitor as test_ad11_windows.py does; with no PS/2 device QEMU
 routes `sendkey` and `mouse_move` to the USB devices. The oracle is test_ad11_windows.py's, except its
 two PS/2 checks: the kernel collects USB reports between slices, not during a call, so c's keys are
-typed after the supervisor's six-second `busy` call ends instead of during it. Instead it requires that
+typed after the supervisor's six-second `busy` call ends instead of during it, and first the keyboard is
+removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed held. Instead it requires that
 the PS/2 input is absent, both HID pipes, and no `usb: offline` or `usb: hid failed` line. The screen is
 saved as target/gui41usb/<size>.ppm.
 Exit 2 when the CPU check refuses, 1 on failure.
@@ -35,11 +36,21 @@ USB = ['modern input: PS/2 keyboard and mouse absent', 'usb: admitted qemu-xhci'
        'usb: hid Mouse port=']
 
 
+# After the busy call: shift held for five seconds while the keyboard is removed, then a new keyboard on the
+# same port. A shift left held would make c's keys upper case, and c's report would fail.
+REPLUG = ''.join([
+    '\x05busy: \n', ad11.mon('sendkey shift 5000'), '\x01', ad11.mon('device_del usbkbd'),
+    '\x05usb: removed port=5\n', '\x01\x01',
+    ad11.mon('device_add usb-kbd,id=usbkbd2,bus=xhci.0,port=1,usb_version=2,msos-desc=off'),
+    '\x05usb: hid Keyboard port=5\n',
+])
+
+
 def inputs(ax, ay):
-    """AD11's input, with c's keys typed once the busy call has ended."""
+    """AD11's input, with the keyboard replaced and c's keys typed after the busy call."""
     keys = ad11.inputs(ax, ay)
     assert keys.count('\x05proc 1: busy\n') == 1
-    return keys.replace('\x05proc 1: busy\n', '\x05busy: \n')
+    return keys.replace('\x05proc 1: busy\n', REPLUG)
 
 
 def judge(log, shot, size, scale, fonts):

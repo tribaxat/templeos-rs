@@ -40,6 +40,8 @@ static MODERN: AtomicBool = AtomicBool::new(false);
 static mut STEPPED: Option<(Box<Usb>, i64)> = None;
 /// A PS/2 keyboard's default typematic byte: the modern profile never sets another.
 const TYPEMATIC: u8 = 0x2B;
+/// HID resets in a row after which a port is left alone until its status changes.
+const HID_RESETS: u8 = 3;
 
 fn modern() -> bool {
     MODERN.load(Ordering::Relaxed)
@@ -219,6 +221,8 @@ struct Usb {
     event: EventConsumer,
     devices: [Option<Device>; SLOTS],
     attempted: [bool; 16],
+    // HID resets of each port since its last delivered report or port change.
+    resets: [u8; 16],
     // Refused at the slot budget: the next removal clears `attempted` once (PR187-F12).
     waiting: [bool; 16],
     // The event-duplicate fixture's copy, returned again by the next `event` call.
@@ -250,20 +254,20 @@ fn take() -> Option<Box<Usb>> {
 /// The modern profile's start (GUI41): the controller is kept for `step`, not given a task.
 pub fn modern_start() {
     MODERN.store(true, Ordering::Relaxed);
-    HPET_MS.store(
-        (timer::hpet_after(1000) - timer::hpet()).max(1),
-        Ordering::Relaxed,
-    );
+    // SAFETY: `HPET_freq` is written once by `timer::init`, which ran before this.
+    let freq = unsafe { (&raw const timer::CNTS.0.HPET_freq).read() };
+    HPET_MS.store((freq / 1000).max(1), Ordering::Relaxed);
     if let Some(d) = take() {
         // SAFETY: no process runs yet; the scheduler's `step` is the only later user.
         unsafe { (&raw mut STEPPED).write(Some((d, 0))) };
     }
 }
 
-/// One service point of the modern profile, from the scheduler between slices: at most every
-/// millisecond, the port scan that collects HID reports and enumerates new devices (pausing
-/// the scheduler while it does), then the keyboards' repeats. Nothing once the controller
-/// went offline.
+/// One service point of the modern profile, from the scheduler between slices: the port scan
+/// that collects HID reports and enumerates new devices (pausing the scheduler while it does),
+/// at most every millisecond while a HID pipe is live and every 10 ms otherwise, as the
+/// compatibility task polls; then the keyboards' repeats. Nothing once the controller went
+/// offline.
 pub fn step() {
     // SAFETY: only the scheduler loop calls this, on the boot stack; no interrupt handler
     // touches the controller.
@@ -274,10 +278,15 @@ pub fn step() {
     if d.offline || now < *next {
         return;
     }
-    *next = timer::hpet_after(1000);
     if let Err(e) = d.ports() {
         return d.fail(e);
     }
+    let hid = d
+        .devices
+        .iter()
+        .flatten()
+        .any(|d| d.pipes.iter().any(|p| p.live));
+    *next = timer::hpet_after(if hid { 1000 } else { 10_000 });
     let now = now_ms();
     let pipes = d.devices.iter_mut().flatten().flat_map(|d| &mut d.pipes);
     for p in pipes.filter(|p| p.live && p.kind == hid::Kind::Keyboard) {
@@ -463,6 +472,7 @@ fn initialize(
         event,
         devices: core::array::from_fn(|_| None),
         attempted: [false; 16],
+        resets: [0; 16],
         waiting: [false; 16],
         replay: None,
         generation: 1, // Ring identity 1 belongs to the command ring; devices start at 2.
@@ -939,9 +949,9 @@ impl Usb {
                 _ => return Err("unexpected idle event"),
             }
         }
-        // A device whose HID pipe failed is removed and its port enumerated afresh.
-        // shortcut: no retry limit; a device that keeps failing is re-enumerated each
-        // scan, at least 100 ms apart. Add a per-port budget if real hardware needs one.
+        // A device whose HID pipe failed is removed and its port enumerated afresh, up to
+        // `HID_RESETS` times in a row; then the port waits for a status change, so a device
+        // that keeps failing does not stall the modern scheduler at each scan.
         while let Some(index) = self
             .devices
             .iter()
@@ -953,7 +963,13 @@ impl Usb {
                 device.port,
                 device.generation
             );
-            self.attempted[usize::from(device.port) - 1] = false;
+            let i = usize::from(device.port) - 1;
+            self.resets[i] = self.resets[i].saturating_add(1);
+            if self.resets[i] < HID_RESETS {
+                self.attempted[i] = false;
+            } else {
+                log!("usb: hid given up port={} until it changes", device.port);
+            }
         }
         for port in 1..=self.caps.max_ports() {
             let status = read(self.regs, self.bar, self.port_offset(port))?;
@@ -974,6 +990,7 @@ impl Usb {
                     // drained before another connection is admitted.
                 }
                 self.attempted[usize::from(port) - 1] = false;
+                self.resets[usize::from(port) - 1] = 0;
                 // A new connection is a fresh attempt; an old slot-limit wait must not
                 // re-enumerate it after a later removal.
                 self.waiting[usize::from(port) - 1] = false;
@@ -1402,6 +1419,7 @@ impl Usb {
             usize::from(pipe.packet) - residual as usize,
         )?;
         if !device.removing && pipe.live {
+            self.resets[usize::from(device.port) - 1] = 0;
             pipe.deliver(&report);
             self.submit(device.slot, pipe)?;
         }
