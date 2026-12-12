@@ -214,7 +214,7 @@ The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub is
 
 - [x] GUI10 (#361) — [Preview window titles in focus order](AD11-Windows.md) and restore the selection on Alt release.
 
-GUI30 (#381, I122) extends the [application file service](AD7-Services.md) and shell to nested directories. The AD10 and AD16 scenarios cover tree operations and confinement. The terminal scenario runs its pipeline in a nested project at both scales. GUI31 owns the file manager.
+GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and shell to nested directories. The AD10 and AD16 scenarios cover tree operations and confinement. The terminal scenario runs its pipeline in a nested project at both scales. GUI31 owns the file manager.
 
 ## Order and dependencies
 

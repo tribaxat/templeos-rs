@@ -23,7 +23,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Driver isolation before physical validation | D16, D22, D31 | [Phase order](RustPort-Plan.md#6-phases), [driver isolation](AD22-Driver-Agent.md) |
 | Third-party WASI applications and optional browser | D25, D27, D32 | [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications), [AD17 runtime](AD17-WASI.md) |
 | Application packages: build record, revisions, previous version, export (AD18) | I116, D27, I64 | `docs/AD18-Packages.md`, `docs/AD8-Install.md` |
-| Application services: streams, files, diagnostics (AD7), large files (X1), nested directories (GUI30) | I63, I84, I122 | `docs/AD7-Services.md` |
+| Application services: streams, files, diagnostics (AD7), large files (X1), nested directories (GUI30) | I63, I84, I124 | `docs/AD7-Services.md` |
 | Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |
 | Command shell, launches and stream relay (AD9) | I66, I69, I121 | `docs/AD9-Shell-Contract.md` |
 | File commands, `file_remove` and `file_rename` (AD10) | I70 | `docs/AD10-Files-Contract.md` |
