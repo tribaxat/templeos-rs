@@ -13,15 +13,27 @@ A delegate follows its brief. It does not read `CLAUDE.md` reliably and cannot s
 - Each delegate owns disjoint files. The parent alone edits shared files such as `klib/src/lib.rs` and `kernel/exports.txt`, and makes the reference outputs the delegates need. Two delegates once ported the same functions.
 - A delegate that builds with other `KERNEL_FAULT` or `KERNEL_TRACE` settings gets its own worktree.
 
-## What the brief holds
+## Implementation brief
 
 1. The goal, the acceptance criteria and the stop condition.
 2. The files it owns, and the files it must not touch.
 3. What is already known and ruled out, and the documents to read: the row for its area in `docs/Decision-Index.md` and the index `docs/README.md`.
 4. The exact gates to run (`py -I tools/scripts/gate_overlap.py --gates` lists them), and that it reports what actually ran.
 5. "Commit work in progress early in your worktree."
-6. For a review: the pull request and the exact head commit to read.
-7. The blocks below, verbatim.
+6. The blocks below, verbatim.
+
+## Review brief
+
+Use this template for TempleOS reviews and rechecks. Keep the brief short by linking logs and source material. Include every acceptance criterion, safety constraint and known blocker. Omit implementation chats, the owner's conclusions and suggested verdicts.
+
+- **Scope.** Give the issue and PR links, acceptance criteria, explicit exclusions and relevant contracts. State whether this is the first review, a recheck or a continuation.
+- **Source.** Supply the base and head commit IDs. Verify the checkout matches the head. Use `git diff --name-status BASE...HEAD` and `git diff BASE...HEAD` locally to see the complete change, even if the PR viewer truncates it. Inspect the affected source, tests and callers. If revisions are missing or required coverage is incomplete, report the gap and withhold approval.
+- **Evidence.** List commands, tested commits, results, limitations and paths to full logs. Check the evidence independently.
+- **Recheck only.** Include the previous head, `git diff OLD_HEAD HEAD`, stable finding IDs, violated criteria, impact, reproductions and factual objections. Verify each finding and inspect the repair and affected paths.
+- **Continuation only.** Pass the checkpoint and remaining scope.
+- **Report.** Review without editing or committing. Return the reviewed head, checks run, coverage gaps and all findings together. Give the location, evidence, impact, severity and smallest correction for each finding. Above 200,000 context tokens, return an incomplete checkpoint at a safe boundary with inspected files, findings, evidence and remaining work.
+
+Append the following three blocks verbatim.
 
 ### Shell block
 
