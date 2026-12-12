@@ -47,7 +47,8 @@ pub struct Entry {
     pub parent: u32,
     pub state: u32,
     pub flags: u32,
-    /// Milliseconds it ran in ring 3 (timer ticks taken there).
+    /// One millisecond per tick delivered in ring 3 or while running a system call on the CPU.
+    /// Time off the CPU is excluded, even during a blocked or yielding call.
     pub cpu_ms: u64,
     /// Frames its address space holds, page tables included; 0 once freed.
     pub frames: u64,
@@ -60,9 +61,11 @@ pub struct Entry {
 /// The system's totals as `system_totals` reports them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
-    /// Milliseconds since the modern profile started, and those processes ran in ring 3: the
-    /// processor use over an interval is the second's growth over the first's.
+    /// Milliseconds since the modern profile started.
     pub uptime_ms: u64,
+    /// Total 1 ms ticks delivered across processes in ring 3 or during on-CPU system calls.
+    /// Processes contribute nothing while off the CPU. Divide the change in this counter
+    /// by the change in uptime to get processor use over an interval.
     pub busy_ms: u64,
     pub free_frames: u64,
     /// Bytes free and in all on drive C; 0 without `DRIVE_C`.

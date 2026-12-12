@@ -173,7 +173,10 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     write(b"stray");
     verdict(b"stray", p.alive());
     // A 30 ms call uses up this process's 10 ms slice; the kernel counts it at the return.
+    // `busy` logs the count before it, so `busy 0` shows the count after `busy 30` (#513).
     write(b"busy 30");
+    write(b"busy 0");
     end_peer(ph, &p);
+    write(b"cpu yield");
     exit(0)
 }

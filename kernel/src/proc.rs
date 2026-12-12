@@ -4,8 +4,8 @@
 //! runs another process when one blocks, yields, ends or uses up its 10 ms slice of local APIC
 //! timer ticks.
 //!
-//! Interrupts are on only in ring 3 (`ring3::USER_RFLAGS`); the kernel always runs with them
-//! off, and one core runs, so kernel state is touched by one flow at a time. The state lives in
+//! Interrupts are on in ring 3 and during calls. Handlers during calls never touch process
+//! state, and one core runs, so only one flow touches it at a time. The state lives in
 //! `K`; a reference to it (`state`) is never used across `ring3::switch`. A process switches out
 //! holding no owned value and no channel reservation, so an ended one's kernel stack is dropped
 //! without unwinding.
@@ -21,6 +21,7 @@ use klib::handle::{self, Entry, Kind, Table};
 use klib::policy::Confine;
 use klib::sys::*;
 use klib::{app, dsk, elf, procs, syslog, uaccess};
+use x86_64::instructions::interrupts;
 
 pub(crate) mod window;
 mod workspace;
@@ -202,7 +203,7 @@ struct Proc {
     name: Vec<u8>,
     /// The pid of the process that started it; 0 for the supervisor (GUI26).
     parent: u32,
-    /// Timer ticks of 1 ms it took in ring 3.
+    /// Timer ticks of 1 ms in ring 3 and system calls.
     ms: u64,
     /// It may end others with `process_end`: the supervisor, or a process it granted
     /// `procs::GRANT_END`.
@@ -246,8 +247,7 @@ struct Kernel {
     load_top: u64,
     /// Ticks left in the running process's slice.
     slice: u32,
-    /// `ring3::TICKS` when the running process's call began, until it leaves the CPU: the
-    /// ticks a call takes are only acknowledged, and its return charges them (#466).
+    /// Start of the current on-CPU part of a call, consumed before any switch or return.
     call: Option<u64>,
     /// Calls whose ticks used up the slice, so the process went to the end of the round.
     call_preempts: u64,
@@ -261,7 +261,7 @@ struct Kernel {
     /// Restarts left when the supervisor is the fixed session (I106); `None` for `Run.TXT`'s,
     /// which ends a test run and is never restarted.
     restarts: Option<u32>,
-    /// The HPET when the profile started, and the ticks every process took in ring 3 (GUI26).
+    /// The HPET when the profile started, and all processes' CPU ticks (GUI26).
     t0: i64,
     busy: u64,
 }
@@ -748,7 +748,6 @@ fn schedule() -> ! {
         };
         k.current = s;
         k.slice = SLICE;
-        k.call = None; // a call that left the CPU starts a new slice when it resumes
         let p = cur(k);
         p.state = State::Runnable;
         let (Some(space), ktop, ksp) = (&p.space, p.ktop, p.ksp) else {
@@ -874,16 +873,45 @@ fn finish() -> ! {
     }
 }
 
+fn start_call() {
+    state().call = Some(ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed));
+    interrupts::enable();
+}
+
+fn charge_cpu(k: &mut Kernel, n: u64) {
+    k.busy = k.busy.saturating_add(n);
+    let p = cur(k);
+    p.ms = p.ms.saturating_add(n);
+    k.slice = k.slice.saturating_sub(u32::try_from(n).unwrap_or(u32::MAX));
+}
+
+/// With interrupts off, consume this interval once. A ring-3 tick, fault or switch after
+/// charging a call's return has no open interval.
+fn finish_call(k: &mut Kernel) -> bool {
+    let Some(start) = k.call.take() else {
+        return false;
+    };
+    let now = ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    charge_cpu(k, now.wrapping_sub(start));
+    true
+}
+
 /// Gives the CPU to the scheduler in state `s`: blocked until its wait may have changed, or
 /// runnable at the end of the round.
 fn leave(s: State) {
+    interrupts::disable();
     let k = state();
+    let resume_call = finish_call(k);
     let load = k.sched_sp;
     let p = cur(k);
     p.state = s;
     let save = &raw mut p.ksp;
     // SAFETY: the scheduler's stack waits in its own `switch`.
     unsafe { ring3::switch(save, load) }
+    if resume_call {
+        // The scheduler supplied a fresh slice. Exclude all ticks while off the CPU.
+        start_call();
+    }
 }
 
 fn block(w: Wait) {
@@ -895,9 +923,7 @@ fn block(w: Wait) {
 pub fn tick() {
     window::tick();
     let k = state();
-    k.busy += 1;
-    cur(k).ms += 1;
-    k.slice = k.slice.saturating_sub(1);
+    charge_cpu(k, 1);
     if k.slice == 0 {
         leave(State::Runnable);
     }
@@ -1003,6 +1029,9 @@ fn free_space(k: &mut Kernel, slot: usize) {
 fn end(cause: Cause) -> ! {
     let k = state();
     terminate(k, k.current, cause);
+    // Include cleanup in the exiting call. A ring-3 fault has no call to charge.
+    interrupts::disable();
+    finish_call(k);
     let load = k.sched_sp;
     let save = &raw mut cur(k).ksp;
     // SAFETY: the scheduler's stack waits in its own `switch`; an ended process is never
@@ -1027,8 +1056,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     // The call takes interrupts, so PS/2 bytes arrive during a long one (GUI12, I107): a tick
     // here is only acknowledged and the PS/2 interrupt touches only the input ring, never the
     // kernel's state. `ring3::switch` turns them off; the return path needs them off.
-    state().call = Some(ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed));
-    x86_64::instructions::interrupts::enable();
+    start_call();
     let a = [f.rdi, f.rsi, f.rdx, f.r10];
     let r = match f.rax {
         EXIT => end(Cause::Exit(a[0] as u32)),
@@ -1093,17 +1121,13 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         }
         _ => Err(E_NOSYS),
     };
-    x86_64::instructions::interrupts::disable();
+    interrupts::disable();
     f.rax = r.unwrap_or_else(|e| e) as u64;
-    // The ticks the call took count against the slice, as a tick in ring 3 does (#466).
     let k = state();
-    if let Some(t0) = k.call.take() {
-        let n = ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed) - t0;
-        k.slice = k.slice.saturating_sub(u32::try_from(n).unwrap_or(u32::MAX));
-        if k.slice == 0 {
-            k.call_preempts += 1;
-            leave(State::Runnable);
-        }
+    finish_call(k);
+    if k.slice == 0 {
+        k.call_preempts = k.call_preempts.saturating_add(1);
+        leave(State::Runnable);
     }
 }
 
@@ -1143,6 +1167,38 @@ fn words(w: &[u64]) -> Vec<u8> {
     w.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// With only the AD6 supervisor left, the scheduler takes no ticks and no peer adds busy
+/// time. Keep the test's locals off the stack of screen composition in `debug_write`.
+#[cfg(dev_guest_events)]
+fn cpu_yield_test() -> Result<(), i64> {
+    for _ in 0..2 {
+        let k = state();
+        let start = k.call.ok_or(E_FAULT)?;
+        let (busy, ms) = (k.busy, cur(k).ms);
+        let until = crate::timer::hpet_after(20_000);
+        while crate::timer::hpet() < until {}
+        leave(State::Runnable);
+        let k = state();
+        let ticks = k.call.ok_or(E_FAULT)?.wrapping_sub(start);
+        let (global, process) = (k.busy - busy, cur(k).ms - ms);
+        log!(
+            "cpu yield: ticks {ticks} busy {global} process {process} slice {}",
+            k.slice
+        );
+    }
+    Ok(())
+}
+
+/// GUI12 types during this call. AD6 compares the count before and after it (#513).
+fn busy_test(ms: &str, preempts: u64) {
+    let ms = ms.parse::<i64>().unwrap_or(0).clamp(0, 10_000);
+    log!("busy: calls that used up the slice {preempts}");
+    let end = crate::timer::hpet_after(ms * 1000);
+    while crate::timer::hpet() < end {}
+    let (n, dropped) = interrupts::without_interrupts(crate::kbd::modern_input);
+    log!("busy: {n} input bytes waiting, {dropped} dropped");
+}
+
 fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     uaccess::check(ptr, len)?;
     let n = (len as usize).min(DEBUG_MAX);
@@ -1157,6 +1213,12 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let k = state();
     let supervisor = k.current == 0 && cur(k).pid == k.sup_pid;
     log!("proc {}: {text}", cur(k).pid);
+    // Yield before allocating the command parser's Vec. A switch can abandon this stack.
+    #[cfg(dev_guest_events)]
+    if supervisor && text == "cpu yield" {
+        cpu_yield_test()?;
+        return Ok(n as i64);
+    }
     // The supervisor's verdicts become AD2 test events, and its `counts <name>` logs the
     // kernel's counts for the oracle (S10); nobody else's do.
     if supervisor {
@@ -1175,16 +1237,7 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             ["stray"] => x86_64::instructions::interrupts::without_interrupts(|| {
                 crate::apic::ipi(0, 0x4_4040)
             }),
-            // GUI12: a call that takes `ms` milliseconds, during which the host types; the
-            // PS/2 interrupt keeps what arrives, and the tick hands it on after the call.
-            ["busy", ms] => {
-                let ms = ms.parse::<i64>().unwrap_or(0).clamp(0, 10_000);
-                let end = crate::timer::hpet_after(ms * 1000);
-                while crate::timer::hpet() < end {}
-                let (n, dropped) =
-                    x86_64::instructions::interrupts::without_interrupts(crate::kbd::modern_input);
-                log!("busy: {n} input bytes waiting, {dropped} dropped");
-            }
+            ["busy", ms] => busy_test(ms, k.call_preempts),
             _ => {}
         }
     }
