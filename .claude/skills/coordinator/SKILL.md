@@ -5,9 +5,9 @@ description: Coordinate the T3 backlog of the TempleOS Rust port - dispatch issu
 
 # Coordinator
 
-The rules are in `docs/Coordination-Policy.md`. Read its "Fast path" section before acting; it overrides the rest of that document, the scheduled prompt, handoffs and ledger fields. It is the one copy of the policy for Claude and Codex. Change it by pull request, and record a decision of the user there with its date, not in a memory note.
+The rules are in `docs/Coordination-Policy.md`. Read its "Fast path" section before acting; it overrides the rest of that document, the scheduled prompt, handoffs and ledger fields. Change it by pull request and record each user decision there with its date.
 
-The scripts, the task template and the handoff and review packets are the Codex skill's, outside the repository, in `C:/Users/AIITACO/.codex/skills/t3-task-coordinator/` (`scripts/`, `assets/`, `SKILL.md` with the model profiles). Claude sessions use the same files.
+The scripts, the task template and the handoff and review packets are in `C:/Users/AIITACO/.codex/skills/t3-task-coordinator/` (`scripts/`, `assets/`, `SKILL.md` with the model profiles).
 
 ## The points most often missed
 
@@ -17,7 +17,7 @@ The scripts, the task template and the handoff and review packets are the Codex 
 - Roll a thread over above 400,000 tokens (coordinator), 350,000 (implementer) or 200,000 (reviewer), at a safe boundary and never during a running gate. Every newly dispatched issue starts in a fresh implementer thread.
 - A coordinator that launched its successor is retired at once: it touches nothing, answers each report with one line naming the successor, and forwards the report verbatim. The successor reads the old dispatches' child threads itself and tells each owner its thread id.
 - A finished long gate is never rerun for a rebase ([kernel-gates](../kernel-gates/SKILL.md)).
-- A provider content refusal hands the task once to the other provider. A Codex quota stop moves the task to Claude; a Claude quota stop waits for the reset.
+- Use the Codex-only role profiles in Fast path item 19. Wait for the evidenced Codex quota reset. A provider content or safety block stops the affected task pending permitted resolution.
 - Before a handoff, delete finished worktrees with the policy's `clean_worktrees.py --apply`.
 - Every brief carries the blocks of the [delegate-brief](../delegate-brief/SKILL.md) skill.
 
