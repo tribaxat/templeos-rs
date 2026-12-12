@@ -127,6 +127,7 @@ impl Service {
     fn note(&mut self) {
         let shell = match self.desk.chrome() {
             Some(Chrome::Panel(_)) => "panel",
+            Some(Chrome::More) => "more",
             Some(Chrome::Launcher) => "launcher",
             Some(Chrome::Agent) => "agent",
             Some(Chrome::Keys) => "keys",

@@ -249,6 +249,7 @@ pub const AGENT_TEXT: [&[u8]; 3] = [
 pub enum Chrome {
     /// An element of the panel: 0 the launcher's button, then the task buttons, then the agent's.
     Panel(usize),
+    More,
     Launcher,
     Agent,
     /// The key list of Super+K (GUI23).
@@ -386,6 +387,15 @@ pub struct Window {
 }
 
 impl Window {
+    fn task_label<'a>(&'a self, buf: &'a mut [u8; 32], label: &'a mut [u8; LABEL]) -> &'a [u8] {
+        let mut t = self.shown(buf);
+        if self.title.is_empty() {
+            // The panel's fallback omits the process number.
+            t = t.rsplitn(3, |&b| b == b' ').nth(2).unwrap_or(t);
+        }
+        with_hung(t, self.hung, label)
+    }
+
     /// The title the frame and the task button show: the one set, else `win <id> proc <owner>`.
     fn shown<'a>(&'a self, buf: &'a mut [u8; 32]) -> &'a [u8] {
         if self.title.is_empty() {
@@ -657,6 +667,7 @@ pub struct Desk {
     back: Option<usize>,
     apps: Vec<Vec<u8>>,
     launcher: List,
+    more: List,
     launches: VecDeque<Vec<u8>>,
     notice: Vec<u8>,
     /// The faces and shapes the frames and the shell are drawn with.
@@ -667,8 +678,7 @@ pub struct Desk {
     now: u64,
     /// The last left press on a title bar: the window, when and where, for a double click.
     click: Option<(usize, u64, (i64, i64))>,
-    /// After a press on a minimise button, the pointer reaches no window until the left
-    /// button is released, so the window that was beneath gets no press it did not see (GUI6).
+    /// A press taken by the shell or a minimise button stays there through release.
     swallow: bool,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
@@ -702,6 +712,7 @@ impl Desk {
             back: None,
             apps: Vec::new(),
             launcher: List::new(launcher_list(0), Vec::new()),
+            more: List::new(launcher_list(0), Vec::new()),
             launches: VecDeque::new(),
             notice: Vec::new(),
             look: Look::default(),
@@ -731,6 +742,7 @@ impl Desk {
             let hung = w.close_at.is_some_and(|t| now.saturating_sub(t) >= HANG_MS);
             if hung != w.hung {
                 w.hung = hung;
+                self.refresh_more();
                 self.damage_window(slot);
                 self.damage_shell();
             }
@@ -830,23 +842,38 @@ impl Desk {
         self.launches.front().map(Vec::as_slice)
     }
 
-    /// The task list: the windows by id, so in creation order, with their slots; as many as the
-    /// panel has room for.
+    /// All tasks in creation order, including those under More.
     pub fn tasks(&self) -> Vec<(usize, u32)> {
         let mut t: Vec<(usize, u32)> = self.stack().map(|(s, w)| (s, w.id)).collect();
         t.sort_by_key(|&(_, id)| id);
-        let room = (self.w - AGENT_W - 4 - TASK_X) / TASK_W;
-        t.truncate(room.max(0) as usize);
         t
     }
 
-    /// The panel's element `i` (`Chrome::Panel`) of a panel with `n` task buttons, in the
-    /// panel's own coordinates.
-    fn element(&self, i: usize, n: usize) -> Rect {
+    fn layout(&self) -> Tasks {
+        Tasks::fit(self.w, self.z.len())
+    }
+
+    fn refresh_more(&mut self) {
+        if self.chrome == Some(Chrome::More) {
+            let labels = self
+                .tasks()
+                .into_iter()
+                .skip(self.layout().visible)
+                .filter_map(|(s, _)| self.window(s))
+                .map(|w| w.task_label(&mut [0; 32], &mut [0; LABEL]).to_vec())
+                .collect::<Vec<_>>();
+            self.more.r = launcher_list(labels.len());
+            self.more.set_items(labels);
+        }
+    }
+
+    /// The panel's element in the panel's own coordinates.
+    fn element(&self, i: usize) -> Rect {
+        let Tasks { buttons, step, .. } = self.layout();
         if i == 0 {
             Rect::new(4, 4, TASK_X - 12, PANEL - 8)
-        } else if i <= n {
-            Rect::new(TASK_X + (i as i64 - 1) * TASK_W, 4, TASK_W - 4, PANEL - 8)
+        } else if i <= buttons {
+            Rect::new(TASK_X + (i as i64 - 1) * step, 4, step - 4, PANEL - 8)
         } else {
             Rect::new(self.w - 4 - AGENT_W, 4, AGENT_W, PANEL - 8)
         }
@@ -856,6 +883,11 @@ impl Desk {
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
         let bottom = self.h - PANEL - 4;
         match self.chrome? {
+            Chrome::More => {
+                let h = HEADER + self.more.r.parts().3;
+                let x = self.w - AGENT_W - 8 - LAUNCHER_W;
+                Some((x.max(0), bottom - h, LAUNCHER_W, h))
+            }
             Chrome::Launcher => {
                 let h = launcher_h(self.apps.len());
                 Some((4, bottom - h, LAUNCHER_W, h))
@@ -899,6 +931,9 @@ impl Desk {
         }
         if c == Some(Chrome::Launcher) {
             self.launcher.select(0);
+        } else if c == Some(Chrome::More) {
+            self.refresh_more();
+            self.more.select(0);
         }
         self.damage_shell();
     }
@@ -906,11 +941,13 @@ impl Desk {
     /// Activates the panel's element `i`: the launcher, a window, or the agent: the installed
     /// agent panel's launch, else the placeholder area.
     fn activate(&mut self, i: usize) {
-        let tasks = self.tasks();
+        let layout = self.layout();
         if i == 0 {
             self.set_chrome(Some(Chrome::Launcher));
-        } else if let Some(&(slot, _)) = tasks.get(i - 1) {
-            self.set_focus(Some(slot));
+        } else if i <= layout.visible {
+            self.set_focus(Some(self.tasks()[i - 1].0));
+        } else if i <= layout.buttons {
+            self.set_chrome(Some(Chrome::More));
         } else if let Some(p) = self.apps.iter().position(|a| a == AGENT_PANEL) {
             self.launch(p);
         } else {
@@ -935,7 +972,7 @@ impl Desk {
         let esc = code == 0x1B;
         match c {
             Chrome::Panel(i) => {
-                let n = self.tasks().len() + 2;
+                let n = self.layout().buttons + 2;
                 let back = code == K_LEFT || (code == u32::from(b'\t') && mods & SHIFT != 0);
                 if esc {
                     self.set_chrome(None);
@@ -947,7 +984,13 @@ impl Desk {
                     self.set_chrome(Some(Chrome::Panel((i + 1) % n)));
                 }
             }
-            Chrome::Launcher if esc => self.set_chrome(None),
+            Chrome::Launcher | Chrome::More if esc => self.set_chrome(None),
+            Chrome::More => {
+                if let Some(i) = self.more.key(code) {
+                    self.set_focus(Some(self.tasks()[self.layout().visible + i].0));
+                }
+                self.damage_shell();
+            }
             Chrome::Launcher => {
                 if let Some(i) = self.launcher.key(code) {
                     self.launch(i);
@@ -962,13 +1005,22 @@ impl Desk {
 
     /// A press of `ptr`'s buttons on the shell: whether the shell took it. A press outside an
     /// open launcher, agent area or key list closes it and goes on to the panel and the windows.
-    fn shell_press(&mut self) -> bool {
+    fn shell_press(&mut self, pressed: u32) -> bool {
         let (px, py) = self.ptr;
         let was = self.chrome;
         if let Some((x, y, w, h)) = self.popup() {
             if Rect::new(x, y, w, h).contains(px, py) {
                 let (lx, ly) = (px - x, py - y);
-                if was == Some(Chrome::Launcher) {
+                if was == Some(Chrome::More) {
+                    if matches!(pressed, 1 | 4)
+                        && let Some(i) = self.more.click(lx, ly)
+                    {
+                        let slot = self.tasks()[self.layout().visible + i].0;
+                        self.task_press(slot, pressed);
+                    }
+                } else if pressed != 1 {
+                    return true;
+                } else if was == Some(Chrome::Launcher) {
                     if let Some(i) = self.launcher.click(lx, ly) {
                         self.launch(i);
                     }
@@ -983,22 +1035,44 @@ impl Desk {
         if py < self.h - PANEL {
             return false;
         }
-        let n = self.tasks().len();
+        let layout = self.layout();
+        let n = layout.buttons;
         let ly = py - (self.h - PANEL);
-        if let Some(i) = (0..n + 2).find(|&i| self.element(i, n).contains(px, ly)) {
+        if let Some(i) = (0..n + 2).find(|&i| self.element(i).contains(px, ly)) {
+            if (1..=layout.visible).contains(&i) {
+                self.task_press(self.tasks()[i - 1].0, pressed);
+                return true;
+            }
             let toggle = (i == 0 && was == Some(Chrome::Launcher))
+                || (i == n && was == Some(Chrome::More))
                 || (i == n + 1 && was == Some(Chrome::Agent));
-            if !toggle {
+            if !toggle && pressed == 1 {
                 self.activate(i);
             }
         }
         true
     }
 
+    fn task_press(&mut self, slot: usize, pressed: u32) {
+        match pressed {
+            1 if self.focus.or(self.back) == Some(slot) => {
+                self.minimise(slot);
+                self.set_chrome(None);
+            }
+            1 => self.set_focus(Some(slot)),
+            4 => {
+                self.set_chrome(None);
+                self.request_close(slot);
+            }
+            _ => {}
+        }
+    }
+
     /// Draws the panel, and the launcher, agent area or key list when open, over the windows.
     fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
         let tasks = self.tasks();
-        let n = tasks.len();
+        let layout = self.layout();
+        let n = layout.buttons;
         let at = match self.chrome {
             Some(Chrome::Panel(i)) => Some(i),
             _ => None,
@@ -1006,42 +1080,45 @@ impl Desk {
         self.draw_box(s, look, (0, self.h - PANEL, self.w, PANEL), |c| {
             c.fill(Rect::new(0, 0, self.w, PANEL), PANEL_BG);
             c.fill(Rect::new(0, 0, self.w, 1), ui::EDGE);
-            ui::button(c, self.element(0, n), b"Apps", at == Some(0), true);
-            for (i, &(slot, _)) in tasks.iter().enumerate() {
-                let r = self.element(i + 1, n);
+            ui::button(c, self.element(0), b"Apps", at == Some(0), true);
+            for (i, &(slot, _)) in tasks.iter().take(layout.visible).enumerate() {
+                let r = self.element(i + 1);
                 let mut buf = [0u8; 32];
                 let Some(win) = self.window(slot) else {
                     continue;
                 };
-                let mut t = win.shown(&mut buf);
-                if win.title.is_empty() {
-                    // Without a title set, `win <id>` only.
-                    t = t.rsplitn(3, |&b| b == b' ').nth(2).unwrap_or(t);
-                }
                 let mut label = [0u8; LABEL];
-                let t = with_hung(t, win.hung, &mut label);
+                let t = win.task_label(&mut buf, &mut label);
                 // A minimised window's task button is dim (GUI6).
                 ui::button(c, r, t, at == Some(i + 1), !win.minimised);
                 if self.focus == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
-                    let x = TASK_X + i as i64 * TASK_W;
-                    c.fill(Rect::new(x + 10, PANEL - 3, TASK_W - 24, 2), ui::FOCUS);
+                    let (x, _, w, _) = r.parts();
+                    c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::FOCUS);
                 }
             }
-            ui::button(c, self.element(n + 1, n), b"Agent", at == Some(n + 1), true);
+            if n > layout.visible {
+                ui::button(c, self.element(n), b"More", at == Some(n), true);
+            }
+            ui::button(c, self.element(n + 1), b"Agent", at == Some(n + 1), true);
             // Right-aligned in whole cells, so that the label's width limit ends at `end`.
             let end = self.w - AGENT_W - 12;
             let cells = (c.width(&self.notice) + look::CELL - 1) / look::CELL;
-            let x = (end - cells * look::CELL).max(TASK_X + n as i64 * TASK_W);
+            let x = (end - cells * look::CELL).max(TASK_X + n as i64 * layout.step);
             let cols = ((end - x) / look::CELL).max(0) as usize;
             c.text(x, (PANEL - LINE) / 2, &self.notice, cols, ui::DIM);
         });
         let Some(p) = self.popup() else { return };
-        if self.chrome == Some(Chrome::Launcher) {
+        if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
-                c.text(8, 3, b"Applications", 24, ui::DIM);
-                self.launcher.draw(c, true);
+                if self.chrome == Some(Chrome::More) {
+                    c.text(8, 3, b"More windows", 24, ui::DIM);
+                    self.more.draw(c, true);
+                } else {
+                    c.text(8, 3, b"Applications", 24, ui::DIM);
+                    self.launcher.draw(c, true);
+                }
             });
         } else if self.chrome == Some(Chrome::Keys) {
             // Drawn from the table itself, so the list cannot go stale (GUI23).
@@ -1157,6 +1234,7 @@ impl Desk {
         let win = self.wins.get_mut(slot).and_then(Option::as_mut);
         let win = win.filter(|_| ok).ok_or(E_INVAL)?;
         win.title = t.to_vec();
+        self.refresh_more();
         self.damage_window(slot);
         self.damage_shell();
         Ok(())
@@ -1219,7 +1297,10 @@ impl Desk {
         }
         // A panel element past the shorter task list becomes the last element, `Agent`.
         if let Some(Chrome::Panel(i)) = self.chrome {
-            self.chrome = Some(Chrome::Panel(i.min(self.tasks().len() + 1)));
+            self.chrome = Some(Chrome::Panel(i.min(self.layout().buttons + 1)));
+        } else if self.chrome == Some(Chrome::More) {
+            // Never dispatch a click to a different window after the list shifts.
+            self.set_chrome(None);
         }
     }
 
@@ -1636,10 +1717,11 @@ impl Desk {
         let pressed = buttons & !self.buttons;
         self.buttons = buttons;
         if self.swallow {
-            self.swallow = buttons & 1 != 0;
+            self.swallow = buttons != 0;
             return;
         }
-        if pressed != 0 && self.grab.is_none() && self.shell_press() {
+        if pressed != 0 && self.grab.is_none() && self.shell_press(pressed) {
+            self.swallow = true;
             return;
         }
         if pressed != 0
@@ -1746,11 +1828,15 @@ impl Desk {
             None => None,
         };
         if target.is_none()
-            && self.chrome == Some(Chrome::Launcher)
+            && matches!(self.chrome, Some(Chrome::Launcher | Chrome::More))
             && let Some((x, y, w, h)) = self.popup()
             && Rect::new(x, y, w, h).contains(px, py)
         {
-            self.launcher.wheel(dz);
+            if self.chrome == Some(Chrome::More) {
+                self.more.wheel(dz);
+            } else {
+                self.launcher.wheel(dz);
+            }
             return self.damage_shell();
         }
         if let Some(s) = target.or_else(|| self.hit())

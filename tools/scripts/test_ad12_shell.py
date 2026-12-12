@@ -116,9 +116,57 @@ def inputs(w, h):
         key('esc'), '\x01',                                                # Notes ends
         key('meta_l-k'), '\x01', mon(f'screendump {keys_shot(w)}'),        # Super+K, a dump of the key list
         'x', key('esc'), '\n',                                             # Esc closes it; Pad: "text hello"
+        task_inputs(w, h, agent),
         key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
         key('ret'), WAIT,                                                  # Gone fails
     ])
+
+
+def task_shot(w):
+    return os.path.join(OUT, f'tasks-{w}.ppm').replace('\\', '/')
+
+
+def task_inputs(w, h, agent):
+    """Fill the desk, toggle Pad, raise the first overflow row and middle-click Pad."""
+    buttons = (w - TASK_X - AGENT_W - 4) // 80
+    step = (w - TASK_X - AGENT_W - 4) // buttons
+    first = TASK_X + 12
+    more = first + (buttons - 1) * step
+    row = h - PANEL - 4 - (28 + 16 * (17 - buttons)) + 32
+    launch = key('alt-spc') + key('down') + key('ret') + WAIT
+    return ''.join([
+        key('ctrl-t'), '\x01',
+        *(launch + name + key('ctrl-t') + '\x01' for name in ('alpha', 'beta', 'gamma')),
+        move(first - agent, 0), click(), click(), click(),
+        move(more - first, 0), click(), '\x01', mon(f'screendump {task_shot(w)}'),
+        move(0, row - (h - PANEL // 2)), click(),
+        move(first - more, h - PANEL // 2 - row), mon('mouse_button 2'), mon('mouse_button 0'), '\x01',
+    ])
+
+
+def task_pixels(path, size, scale):
+    if not os.path.exists(path):
+        return ['missing task dump']
+    w, h, px = ppm(path)
+    if (w, h) != size:
+        return ['wrong task dump size']
+    width = w // scale
+    count = (width - TASK_X - AGENT_W - 4) // 80
+    step = (width - TASK_X - AGENT_W - 4) // count
+
+    def colours(x, y, dx, dy):
+        return {px[i:i+3] for row in range(y * scale, (y + dy) * scale)
+                for i in range((row * w + x * scale) * 3, (row * w + (x + dx) * scale) * 3, 3)}
+
+    y = h // scale - PANEL
+    for i in range(count):
+        x = TASK_X + i * step
+        if len(colours(x + 5, y + 6, step - 14, 16)) < 8 or colours(x + step - 4, y + 6, 4, 16) != {PANEL_BG}:
+            return [f'blank task or label outside button {i}']
+    for i in range(17 - count):
+        if len(colours(width - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
+            return [f'blank overflow row {i}']
+    return []
 
 
 def launcher_shot(w):
@@ -189,6 +237,10 @@ STEPS = [
     'shell focus agent', 'win focus 0', 'shell focus none', 'win focus 2', 'proc {n}: text lo!',
     'proc {n}: cleared', 'proc {n}: text z', 'proc {n}: bye', 'win 2 closed', 'shell tasks 1',
     'shell focus keys', 'shell focus none', 'proc {p}: text hello',
+    'shell tasks 1 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17',
+    'win focus 1', 'win minimised 1', 'win focus 17', 'win minimised', 'win focus 1',
+    'shell focus more', 'win focus 0', 'shell focus none', 'win focus {hidden}',
+    'proc {p}: close requested', 'win 1 closed',
     'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
     'shell notice launch Gone failed: not installed', 'win screen hash',
 ]
@@ -238,7 +290,9 @@ def judge(log, shot, size, boot):
         fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
-    pids = {}
+    pids = {'hidden': 15 if boot == 0 else 11}
+    if log.count(': fifth window -5') != 4:
+        fails.append('the four fifth windows were not refused')
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
         # Neither lazy gap may pass the next launch: its process and line are not this one's.
         opened = re.search(rf'^shell launch {name}\r?$(?:(?!^shell launch ).)*?^proc (\d+) start: '
@@ -250,7 +304,8 @@ def judge(log, shot, size, boot):
     pos = 0
     for step in STEPS:
         s = step.format(**pids)
-        at = log.find(s, pos)
+        at = log.find(s, pos) if not s.startswith(('win focus ', 'win minimised')) else (
+            match.start() if (match := re.compile(re.escape(s) + r'\r?$', re.M).search(log, pos)) else -1)
         if at < 0:
             fails.append(f'{s!r} missing or out of order')
             break
@@ -306,7 +361,8 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         launcher = launcher_shot(size[0] // scale)
         keylist = keys_shot(size[0] // scale)
-        for old in (shot, launcher, keylist):
+        tasks = task_shot(size[0] // scale)
+        for old in (shot, launcher, keylist, tasks):
             if os.path.exists(old):
                 os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)
@@ -315,6 +371,7 @@ def main():
         fails, not_run = judge(log, shot, size, boot)
         fails += launcher_open(launcher, size, scale)
         fails += keys_open(keylist, size, scale)
+        fails += task_pixels(tasks, size, scale)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

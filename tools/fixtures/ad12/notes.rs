@@ -11,11 +11,11 @@
 #![no_main]
 extern crate alloc;
 
-#[path = "../../../klib/src/font.rs"]
-mod font;
 #[allow(dead_code)]
 #[path = "../../../klib/src/display.rs"]
 mod display;
+#[path = "../../../klib/src/font.rs"]
+mod font;
 #[allow(dead_code)]
 #[path = "../../../klib/src/look.rs"]
 mod look;
@@ -114,6 +114,34 @@ impl App {
     }
 
     fn key(&mut self, code: u32, mods: u32) {
+        // GUI7: four copies fill the desk. The field identifies each set of documents.
+        if mods == MOD_CTRL && code == u32::from(b't') {
+            let name = self.field.text();
+            for (i, title) in [b"Draft" as &[u8], b"Plan", b"Review", b"Summary"]
+                .iter()
+                .enumerate()
+            {
+                let h = if i == 0 {
+                    self.h
+                } else {
+                    let Ok(h) = window_create(228, 48) else {
+                        exit(2)
+                    };
+                    window_draw(h, 0, 0, 228, &vec![ui::BG; 228 * 48]);
+                    h
+                };
+                let label = [name, b" ", title, b" - meeting notes"].concat();
+                if window_title(h, &label) != 0 {
+                    exit(3);
+                }
+            }
+            log(
+                b"fifth window ",
+                &num(window_create(1, 1).err().unwrap_or(0)),
+                b"",
+            );
+            return;
+        }
         if code == u32::from(b'\t') {
             self.focus = ui::next_focus(self.focus, &ENABLED, mods & MOD_SHIFT != 0);
             return;
@@ -200,6 +228,10 @@ fn main() -> u32 {
             Err(_) => return 1,
         };
         match ev[0] {
+            EV_CLOSE => {
+                debug(b"close requested");
+                return 0;
+            }
             EV_KEY => app.key(ev[1], ev[2]),
             EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
             EV_FOCUS => {
