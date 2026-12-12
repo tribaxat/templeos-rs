@@ -1,6 +1,8 @@
 """Boots the kernel in QEMU in several machine set-ups and checks the serial log of each.
 
-Usage: py -I tools/scripts/test_kernel.py
+Usage: py -I tools/scripts/test_kernel.py [--smoke]
+
+--smoke runs only the WHPX desktop and typing check. The default still runs the full gate.
 
 With TOS_SMP set to a core count, every boot gets "-smp <count>" as well, and the "-smp 4" set-up is left out.
 
@@ -94,7 +96,7 @@ if SMP:
 
 def boot(name, qemu_args, fault, steps=None):
     os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = (qemu_args + SMP).strip(), fault
-    log = run_kernel.run(150, keys=KEYS)
+    log = run_kernel.run(150, keys=KEYS, batch=None if fault else plain)
     if steps is not None:
         check(name, log, steps)
     elif fault == 'throw':
@@ -116,6 +118,13 @@ def boot(name, qemu_args, fault, steps=None):
     return log
 
 
+plain = {}
+if sys.argv[1:] == ['--smoke']:
+    boot('WHPX smoke', '-accel whpx', '')
+    sys.exit(0)
+if sys.argv[1:]:
+    sys.exit(__doc__)
+
 for fault in sorted(FAULTS) + ['throw']:
     boot(f'fault {fault}', '', fault)
 for args, steps in MACHINES:   # the plain build comes last, so target/ ends up holding it
@@ -125,10 +134,10 @@ for args, steps in MACHINES:   # the plain build comes last, so target/ ends up 
     if args == '-machine q35' and 'PCI Express Some(' not in log:
         fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
 os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = SMP.strip(), ''
-check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC')), JOBS)
+check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC'), batch=plain), JOBS)
 print('ok   jobs')
 os.environ['TOS_QEMU_ARGS'] = '-accel whpx' + SMP
-log = run_kernel.run(150, keys=DBG_KEYS)
+log = run_kernel.run(150, keys=DBG_KEYS, batch=plain)
 pos = 0
 for step in DBG:
     at = log.find(step, pos)

@@ -16,7 +16,7 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
    once the supervisor logs "close", it widens the spinner, clicks its close button, waits for
    "win not responding 8", saves the screen and clicks the button again (GUI4); the screen is
-   saved when the run's time is up.
+   saved after the final force-close result and its screen hash.
 3. The oracle is the serial log and the screen dumps: the test events windows.malformed,
    windows.input, windows.busy, windows.resize and windows.force pass, and the kernel took more than 16 input bytes (QEMU's
    keyboard queue) on interrupts during the busy call and dropped none; the culprit ends with
@@ -302,7 +302,7 @@ def main():
                 os.remove(shot_path(size, what))
         log = run_kernel.run(timeout=130, shot=shot, keys=inputs(size, scale),
                              ready=('windows', 1), image=img, boot_profile=b'modern\n', boot_display=display,
-                             boot_fonts=fonts)
+                             boot_fonts=fonts, finish_after=f'proc 1: test {TESTS[-1]} pass')
         fails, not_run = judge(log, shot, size, scale, fonts)
         if not_run:
             print(f'not run: {not_run}')

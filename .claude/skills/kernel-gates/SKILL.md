@@ -7,7 +7,13 @@ description: Choose, run and judge the test gates of the TempleOS Rust port. Use
 
 The rules are in "Testing" and "Git and shipping" of `CLAUDE.md`. This is the order to apply them in. Every command, with its time and what it needs, is in `docs/Commands.md`.
 
-## Before a run
+## During implementation
+
+Use `py -I tools/scripts/gate_overlap.py --focus path` for the file being edited. Start with the smallest relevant host test or one named scenario. For a desktop boot check use `py -I tools/scripts/test_kernel.py --smoke`. Run the affected feature scenario once the behavior works. Keep the result if the tested inputs stay unchanged. A focused run never stands in for a broader final command.
+
+Read the area rules once. Reopen them when relevant instructions change. Inspect the first failure and fix it before repeating diagnostics. Review the combined diff while the final commands run and collect findings together. The coordinator's independent review and rebase rules still apply.
+
+## Before a final run
 
 For distribution changes, see [the profile test matrix](../../../docs/Distribution.md#verification).
 The host test builds packages without a VM. When first boot or default app selection changes,
@@ -28,7 +34,7 @@ In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree
 |---|---|---|
 | `cargo fmt && cargo clippy --all-targets && cargo test` | minutes | The host crates |
 | `cargo clippy -p kernel --target x86_64-unknown-uefi` | a minute | The kernel lint |
-| `py -I tools/scripts/test_kernel.py` | about 6 minutes, fifteen boots | Faults, machine set-ups, the desktop, the debugger |
+| `py -I tools/scripts/test_kernel.py` | allow 10 minutes, fifteen boots | Faults, machine set-ups, the desktop, the debugger |
 | `py -I tools/scripts/test_kernel_ref.py` | about 40 seconds | Kernel state against the reference machine |
 | `py -I tools/scripts/test_kernel_diff.py` | about 40 seconds, one boot | The differential HolyC programs in the kernel |
 | `py -I tools/scripts/test_kernel_suite.py` | up to two hours | The OS test suite, only when the change needs it |

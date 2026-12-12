@@ -125,7 +125,7 @@ def main():
                 os.remove(path)
         log = run_kernel.run(timeout=140, shot=shot, keys=inputs(size, scale),
                              ready=('windows', 1), image=img, boot_profile=b'modern\n', boot_display=display,
-                             boot_fonts=fonts)
+                             boot_fonts=fonts, finish_after=f'proc 1: test {ad11.TESTS[-1]} pass')
         fails, not_run = judge(log, shot, size, scale, fonts)
         if not_run:
             print(f'not run: {not_run}')

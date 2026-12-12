@@ -381,7 +381,7 @@ def main():
                 os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)
         log = run_kernel.run(timeout=150, shot=shot, keys=keys, ready=('ad12', 1), image=img,
-                             boot_profile=b'modern\n', boot_display=display)
+                             boot_profile=b'modern\n', boot_display=display, finish_after=STEPS[-2])
         fails, not_run = judge(log, shot, size, boot)
         fails += launcher_open(launcher, size, scale)
         fails += keys_open(keylist, size, scale)
