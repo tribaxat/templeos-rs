@@ -160,3 +160,5 @@ For older images without a matching source, “commit” marks the first commit 
 | 2026-12-12 | [2026-12-12-ad28-live-menu.png](2026-12-12-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 | [2026-12-12-ad28-live-adam.png](2026-12-12-ad28-live-adam.png) | 9951e935c14f | `target/live-adam.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
 | 2026-12-12 | [2026-12-12-ad28-live-eve.png](2026-12-12-ad28-live-eve.png) | b9dc2f5cc3ea | `target/live-eve.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
+| 2026-12-12 | [2026-12-12-ad19-menu-menu.png](2026-12-12-ad19-menu-menu.png) | 5287b9c079f6 | `target/ad19menu/menu.ppm` | #492 Installed recovery menu and invalid slots |
+| 2026-12-12 | [2026-12-12-ad19-menu-none.png](2026-12-12-ad19-menu-none.png) | 67edc593a451 | `target/ad19menu/none.ppm` | #492 Installed recovery menu and invalid slots |
