@@ -1,0 +1,45 @@
+# Distribution images and application development
+
+The [I122 decision](RustPort-Plan.md#10-decisions) keeps the base OS in one repository. A change to a shared type, kernel service, SDK wrapper and its callers can be tested and reviewed together. A guest application can ship independently as an [AD18 package](AD18-Packages.md).
+
+## Source boundaries
+
+| Responsibility | Source | Contract |
+|---|---|---|
+| Kernel, selector and shared formats | `kernel/`, `select/`, `klib/` | [Process ABI](AD6-Process-Contract.md) and [system updates](AD19-Update.md) |
+| Compatibility compiler and bindings | `holyc/`, `hcbindgen/`, `patches/` | [Compatibility rules](../CLAUDE.md#the-holyc-boundary) |
+| Session and shell | `tools/apps/session.rs`, `tools/apps/shell.rs` | [Desktop launcher](AD12-Shell.md) and [shell](AD9-Shell-Contract.md) |
+| Desktop, commands and developer apps | `tools/apps/` | [Guest SDK entry points](../tools/sdk/tos.rs) |
+| Guest-only dependencies | `tls/`, `wasirt/` | Linked into clients. Keep both outside the kernel dependency graph |
+| Host builds and packaging | [Distribution builder](../tools/scripts/distribution.py), [SDK driver](../tools/scripts/guest_sdk.py), [package codec](../tools/scripts/xfile.py) | [Commands and tests](Commands.md#distributions-and-the-host-sdk) |
+
+Keep these source locations while Phase 13 work continues. When moving a component, update its build inputs, tests, gate selection, documentation and agent instructions together. Consider extracting the community package catalogue first when independent publishers need their own release cycle. Revisit a separate SDK or desktop repository when maintainers can support multiple OS versions and test compatibility across releases.
+
+## Image contents
+
+The builder combines the original tree, patches and selected applications into a RedSea RAM disk named `TempleOS.IMG`. Add `--boot` to wrap it in a QEMU boot medium named `Boot.img` with the [AD27 builder](../tools/scripts/mkrelease.py). That medium includes the kernel, selector and fonts. It starts in compatibility mode so Adam can run the installer. The installed system uses the [boot profile](AD6-Process-Contract.md) below. Keep the firmware and writable NVMe image separate. The default AD27 build remains available independently.
+
+| Image | Boot profile | Default applications on a fresh drive C |
+|---|---|---|
+| compatibility | compatibility | Original environment with the port patches |
+| minimal | modern | Session, Term and shell. Term gives the shell an input stream and a window |
+| desktop | modern | Minimal plus Edit, pwd, ls, cp, mkdir, cat and grep |
+| developer | modern | Desktop plus build, wasi, Agent, AgentPanel and RBuild |
+
+Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The launcher lists 16 applications. The developer set uses 14 entries. The session itself runs from the image.
+
+Each modern image contains a session built with the selected binary packages. It uses the existing supervisor install call on first boot, without a development launch list. It skips installed names and only writes into newly created `Base-<name>` projects. A conflicting project or a failed installation produces a notice. Preserve the project and inspect it before retrying a failed install. No automatic overwrite or upgrade is attempted. Removing an application leaves its project in place. A missing startup file starts Term. An existing list, including an empty one, takes precedence. A session restart skips provisioning and startup.
+
+Changing images leaves the existing applications and projects on drive C. Use a fresh disposable image to measure default contents. The modern variants retain the shared base tree, so their size difference measures the additional software. The builder prints the image size in bytes. The [AD17 volume](AD17-SDK.md) must be attached separately for guest compilation. The developer image grants wasi 1024 MiB when launched. It contains no provider configuration or credentials. The [AD20 release workflow](Hard-Work-Decomposition.md#release-session-x4) has separate acceptance criteria.
+
+## Host SDK
+
+Export the kit with the [documented commands](Commands.md#distributions-and-the-host-sdk). Move the complete directory to a host with the same Rust compiler and guest target. Start with the Hello example, which imports just the system call wrappers. For a graphical app see the exported editor and its shared UI modules. The standalone build uses rustc and Python and needs neither Cargo nor the OS checkout.
+
+ABI 1 is the binary contract. The exported Rust modules and compiled dependencies are specific to a compiler and kit revision. In-tree clients still use relative source imports. The exporter maps those imports to a curated copy of shared modules inside the kit. The module list lives in the builder. Extend it only for a real client and exercise that client outside the source tree. Avoid importing kernel implementations or exporting the complete kernel library.
+
+A host-built package carries a manifest and executable. The guest validates both at install. Use a positive version higher than the installed one for an update. Guest builds with a source record support the additional reproducibility and revision features of [AD18](AD18-Packages.md). The host kit does not replace the pinned guest compiler image.
+
+## Verification
+
+The host test builds an exported example and the editor, packages Hello, builds all variants from a small fixture tree, checks package membership and validates the memory grant. It needs the guest target and no original ISO. For changes to startup or app selection, build the affected image and run the installed-image test. It installs to a new QEMU image and boots through the selector twice. Compatibility must reach Adam both times. Modern images must open the terminal and install each expected application only on the first boot. The ordinary session test still covers startup lists, launcher requests and restart. See [Commands](Commands.md#distributions-and-the-host-sdk).

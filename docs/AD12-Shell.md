@@ -1,5 +1,7 @@
 # AD12: desktop shell and shared widgets
 
+See [distribution images](Distribution.md) for the opt-in session that installs bundled apps and starts Term when there is no startup list.
+
 Status: issue #50 (`AD12-shell`). Implemented and tested: the shared widget set `klib::ui` on the host, and in the window service of the modern profile (`klib::win`, `kernel/src/proc/window.rs`) the panel, the launcher of installed applications, task switching, focus indicators, the agent-panel placeholder and the clipboard, checked in QEMU boots by `tools/scripts/test_ad12_shell.py`. Decision I68 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The shell builds on the windows of [AD11-Windows.md](AD11-Windows.md) and the installed applications of [AD8-Install.md](AD8-Install.md); every rule there still holds. The terminal, editor and file browser of AD12 are not part of this issue.
 
 ## The shell in the compositor

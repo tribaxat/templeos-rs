@@ -2,6 +2,31 @@
 
 Every build, test and run command of the project. `CLAUDE.md` keeps only the everyday ones. Add or change a command here, in the same change as the script.
 
+## Distributions and the host SDK
+
+See [Distribution.md](Distribution.md) for profile contents and boot settings. Run from the repository root with Python, Cargo and rustc on PATH. Modern builds need the installed `x86_64-unknown-none` target. Set `TOS_TREE` to the extracted original source when outside the main checkout. Each build takes a new output directory name under `target/distributions/`. Existing output is preserved.
+
+```sh
+py -I tools/scripts/distribution.py compatibility compat --boot
+py -I tools/scripts/distribution.py minimal minimal --boot
+py -I tools/scripts/distribution.py desktop desktop --boot
+py -I tools/scripts/distribution.py developer developer --boot
+py -I tools/scripts/distribution.py sdk sdk
+
+# The first two commands also work with a relocated kit. Adjust the paths accordingly.
+py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.ELF
+py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.XFILE --version 1
+py -I tools/scripts/app_export.py check Hello.XFILE
+
+# Host build and package checks, including all profiles with a fixture base.
+py -I tools/scripts/test_distribution.py
+# QEMU only. Recreates target/install/distribution.img, installs and boots twice.
+# Requires the UEFI target, QEMU with WHPX and the original tree.
+py -I tools/scripts/test_distribution.py --boot target/distributions/developer
+```
+
+With `--boot`, the AD27 builder also writes a QEMU boot medium named `Boot.img` inside the output directory. It requires Python 3.11 or newer, the UEFI target and cached release dependencies. Omit the flag for the RedSea RAM disk alone. The installed-image test uses the boot medium when available. Modern outputs include a packages directory. The optional `--memory MiB` argument applies to binary package builds. The guest compiler still requires the [AD17 SDK volume](AD17-SDK.md).
+
 ## Extraction, screenshots, host tools and recovery
 
 ```sh

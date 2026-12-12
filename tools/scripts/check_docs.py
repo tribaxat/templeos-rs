@@ -23,8 +23,8 @@ import subprocess
 import sys
 
 LOCAL = ('extracted/', 'vm/', 'target/', 'tools/ree/', '.codegraph/', '.git/', '.codex/config.toml/')
-GUIDES = re.compile(r'(^|/)(CLAUDE|AGENTS|SKILL)\.md$|^README\.md$'
-                    r'|^docs/(README|Layout|Decision-Index|Coordination-Policy)\.md$')
+GUIDES = re.compile(r'(^|/)(CLAUDE|AGENTS|SKILL)\.md$|^(?:\.github/)?README\.md$'
+                    r'|^docs/(README|Layout|Decision-Index|Coordination-Policy|Distribution)\.md$')
 INDEX = 'docs/README.md'
 LINK = re.compile(r'\]\(([^)\s]+)\)')
 TICK = re.compile(r'`([^`\s]+)`')

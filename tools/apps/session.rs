@@ -45,11 +45,43 @@ fn start(what: &[u8], name: &[u8]) {
     }
 }
 
+/// Distribution images carry binary packages in the supervisor. Only create fresh
+/// projects. An existing project or an installed app belongs to the user.
+#[cfg(distribution)]
+fn provision() {
+    const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
+    const PACKAGES: &[(&[u8], &[u8])] = include!(env!("TOS_PACKAGES"));
+    for &(name, bytes) in PACKAGES {
+        let req = [&1u32.to_le_bytes()[..], name, b"\0/\0"].concat();
+        if launch(&req, LAUNCH_CHECK, &mut [0; 4]) != E_NOENT {
+            continue;
+        }
+        let project = [b"Base-", name].concat();
+        let path = [&project[..], b"/App.XFILE"].concat();
+        let installed = project_create(&project) == 0
+            && open(&path, OPEN_WRITE).is_ok_and(|h| {
+                let written = write(h, bytes);
+                close(h) == 0 && written == bytes.len() as i64
+            })
+            && app_install(&path, INSTALL_PACKAGE) == 0;
+        if !installed {
+            shell_notice(&[b"Cannot install ", name].concat());
+        }
+    }
+}
+
 fn main() -> u32 {
     let restarted = args().next().is_some_and(|a| a == b"restart");
     if !restarted {
-        // No list, or no drive C: nothing to start.
-        if let Ok(list) = read_file(STARTUP, STARTUP_MAX) {
+        #[cfg(distribution)]
+        provision();
+        // A user list takes precedence over distribution defaults, even if empty.
+        let startup = read_file(STARTUP, STARTUP_MAX);
+        #[cfg(distribution)]
+        if startup == Err(E_NOENT) {
+            start(b"start-up", b"Term");
+        }
+        if let Ok(list) = startup {
             for line in list.split(|&c| c == b'\n') {
                 let name = line.trim_ascii();
                 if !name.is_empty() && name[0] != b'#' {

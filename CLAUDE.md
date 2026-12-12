@@ -18,6 +18,7 @@ Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFI
 | Phases, architecture, decisions, risks | [docs/RustPort-Plan.md](docs/RustPort-Plan.md) |
 | Agent-first desktop, modern tools, host workflow and native development | [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md) |
 | What to do next, task by task | [docs/Implementation-Plan.md](docs/Implementation-Plan.md) |
+| Repository boundaries, guest apps, SDK exports and distribution images | [docs/Distribution.md](docs/Distribution.md) |
 | Detailed order for the HolyC front end, steps 1.4 to 1.13 | [docs/Track-B-Front-End.md](docs/Track-B-Front-End.md) |
 | Detailed order for the HolyC back end, phase 2 | [docs/Track-D-Back-End.md](docs/Track-D-Back-End.md) |
 | Detailed order for the first kernel steps, 3.1 to 3.5 | [docs/Track-C-Kernel-Bring-Up.md](docs/Track-C-Kernel-Bring-Up.md) |
@@ -44,6 +45,7 @@ The full table of paths, contents and rules is in [docs/Layout.md](docs/Layout.m
 - Never modify `TempleOS_v5-03.ISO`. `extracted/TempleOS/` (the original HolyC source) is a read-only reference; regenerate it with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS`.
 - `tools/ree/` is a third-party clone: do not edit it. It cannot read TempleOS formats; do not spend time on it.
 - `tls/` and `wasirt/` are never dependencies of `kernel`.
+- Keep the base OS in one workspace. Use [the distribution guide](docs/Distribution.md) for the public app interface, shared modules, profile contents and checks. Build new external apps from the exported SDK. Keep the pinned AD17 compiler volume separate.
 - `kernel` and `select` build only with `-p <crate> --target x86_64-unknown-uefi`; they are not default workspace members.
 - Never edit the generated `klib/src/hc.rs` or `kernel/src/exports.rs`; see "Shell".
 
@@ -54,7 +56,7 @@ Accepted on 2026-12-06, with the modern-profile extension accepted on 2026-12-07
 1. For the compatibility profile, Rust replaces `Kernel/` and `Compiler/` only. `Adam/`, `Apps/` and `Demo/` stay HolyC; Adam compiles at boot and apps/demos when loaded. The modern profile adds new desktop and tools without requiring a wholesale translation of the originals.
 2. Third-party crates are limited to firmware and CPU plumbing (`uefi`, `x86_64`), and, for guest HTTPS and the signatures and digests of data from the same services, the TLS crates of D17, and, for the modern desktop's text and shapes, the font and drawing crates of D18, and, for AD19's slot digests in `klib`, the kernel and the boot selector, RustCrypto's `sha2` (D21), and, for AD17's guest toolchain, the Wild linker built for `wasm32-wasip1` (D24) and the Wasmi interpreter's 8 crates (D25). Drivers and the compiler are written in-house. Ask before adding any other dependency.
 3. Floating point uses SSE2. Bit-exact results against the original x87 code are not required.
-4. The compatibility display stays 640x480 in 16 colours, scaled onto GOP. The modern profile plans a separate high-resolution, full-colour display and text system.
+4. The compatibility display stays 640x480 in 16 colours, scaled onto GOP. The modern profile uses a separate high-resolution, full-colour display and text system.
 5. The first release target is phase 4: the original desktop running in QEMU under UEFI.
 6. `Print` is ported to Rust in `klib`, not compiled from the original.
 7. The symbol table visible to HolyC code (`HashFind`, member metadata) is part of phase 2.

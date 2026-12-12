@@ -15,6 +15,10 @@ A delegate follows its brief. It does not read `CLAUDE.md` reliably and cannot s
 
 ## Implementation brief
 
+For application, SDK or packaging work, include [the distribution guide](../../../docs/Distribution.md)
+and name the affected image and interface. State whether the brief covers the host SDK,
+the AD17 guest volume or both. Keep generated output out of the patch.
+
 1. The goal, the acceptance criteria and the stop condition.
 2. The files it owns, and the files it must not touch.
 3. What is already known and ruled out, and the documents to read: the row for its area in `docs/Decision-Index.md` and the index `docs/README.md`.

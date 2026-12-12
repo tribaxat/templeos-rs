@@ -1,0 +1,145 @@
+"""Build a RedSea system image or export a standalone guest development kit."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import guest_sdk
+import mkimage
+import xfile
+
+# Source name -> installed commands. Each alias gets its own AD18 manifest.
+MINIMAL = {'shell': 'shell', 'term': 'Term'}
+DESKTOP = {**MINIMAL, 'edit': 'Edit', 'files': 'pwd ls cp mkdir', 'text': 'cat grep'}
+# Leave room in the 16-entry launcher for user applications.
+OPTIONAL = {'files': 'find mv rm', 'text': 'head tail wc sort uniq diff'}
+DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
+             'agentpanel': 'AgentPanel', 'rbuild': 'RBuild'}
+PROFILES = {'compatibility': {}, 'minimal': MINIMAL, 'desktop': DESKTOP, 'developer': DEVELOPER}
+MODULES = ('agent app display edit elf font gpt look model pkg procs rbuild shell/mod shell/expand '
+           'shell_session sys syslog term text ui').split()
+
+
+def export(kit, apps):
+    """Stage only the SDK surface and selected clients. Never ship kernel or klib archives."""
+    for folder in ('sdk/shared/shell', 'lib', 'apps'):
+        (kit / folder).mkdir(parents=True)
+    shutil.copyfile(HERE / 'guest_sdk.py', kit / 'build.py')
+    shutil.copyfile(HERE / 'xfile.py', kit / 'xfile.py')
+    (kit / 'README.txt').write_text(guest_sdk.__doc__, encoding='utf-8', newline='\n')
+    shutil.copyfile(ROOT / 'tools/sdk/tos.rs', kit / 'sdk/tos.rs')
+    for name in ('Hello.rs', 'SDK.TXT', 'Calls.TXT'):
+        shutil.copyfile(ROOT / 'tools/sdk/doc' / name, kit / 'sdk' / name)
+    (kit / 'fonts').mkdir()
+    for name in ('Sans.TTF', 'Mono.TTF', 'LICENSE-DejaVu.txt'):
+        shutil.copyfile(ROOT / 'tools/fonts' / name, kit / 'fonts' / name)
+    for module in MODULES:
+        shutil.copyfile(ROOT / f'klib/src/{module}.rs', kit / f'sdk/shared/{module}.rs')
+    sources = [*apps, 'session']
+    if 'build' in apps:
+        sources.append('relay')
+    for app in sources:
+        source = (ROOT / f'tools/apps/{app}.rs').read_text(encoding='utf-8')
+        source = source.replace('#[path = "../../klib/src/', '#[path = "../sdk/shared/')
+        (kit / f'apps/{app}.rs').write_text(source, encoding='utf-8', newline='\n')
+
+    crates = ['klib']
+    if 'agent' in apps:
+        crates += ['tls', 'wasirt']
+    cmd = ['cargo', 'build', '--locked', '--release', '--target', guest_sdk.TARGET,
+           '--message-format=json', *[arg for c in crates for arg in ('-p', c)]]
+    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / 'target/dist-cargo'),
+               CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    output = subprocess.check_output(cmd, text=True, cwd=ROOT, env=env)
+    extern = {}
+    for msg in map(json.loads, output.splitlines()):
+        if msg['reason'] != 'compiler-artifact':
+            continue
+        name = msg['target']['name']
+        for file in map(Path, msg['filenames']):
+            if name == 'klib' or file.suffix not in ('.rlib', '.dll', '.so', '.dylib'):
+                continue
+            shutil.copyfile(file, kit / 'lib' / file.name)
+            if name in ('tiny_skia', 'fontdue', 'tls', 'wasirt'):
+                extern[name] = file.name
+    config = {'abi': 1, 'rustc': subprocess.check_output(['rustc', '-vV'], text=True), 'extern': extern}
+    (kit / 'sdk.json').write_text(json.dumps(config, indent=2), encoding='utf-8')
+
+
+def overlay(kit, apps, dest):
+    packages = dest / 'packages'
+    packages.mkdir()
+    entries = []
+    for source, names in apps.items():
+        elf = dest / (source + '.ELF')
+        guest_sdk.build(kit, kit / f'apps/{source}.rs', elf)
+        image = elf.read_bytes()
+        bundled = names.split()
+        for name in bundled + OPTIONAL.get(source, '').split():
+            path = packages / (name + '.XFILE')
+            path.write_bytes(xfile.binary(name, 1, image, 1024 if name == 'wasi' else 16))
+            if name in bundled:
+                entries.append(f'(b"{name}", include_bytes!("{path.name}"))')
+    table = packages / 'packages.rs'
+    table.write_text('&[\n' + ',\n'.join(entries) + '\n]', encoding='ascii', newline='\n')
+    over = dest / 'overlay'
+    (over / 'Modern').mkdir(parents=True)
+    guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table)
+    return over
+
+
+def produce(profile, dest, tree):
+    if profile == 'sdk':
+        export(dest, DEVELOPER)
+        return
+    dirs = [tree, ROOT / 'patches']
+    apps = PROFILES[profile]
+    if apps:
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp)
+            export(kit, apps)
+            dirs.append(overlay(kit, apps, dest))
+    image = mkimage.build_image([str(d) for d in dirs])
+    (dest / 'TempleOS.IMG').write_bytes(image)
+    print(f'{profile}: {len(image)} bytes')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('profile', choices=[*PROFILES, 'sdk'])
+    parser.add_argument('output', help='new directory name under target/distributions')
+    parser.add_argument('--boot', action='store_true', help='also build AD27 QEMU boot and install media')
+    args = parser.parse_args()
+    if args.boot and args.profile == 'sdk':
+        parser.error('choose an OS image for --boot')
+    if (not xfile.name_ok(args.output) or args.output.endswith('.')
+            or (hasattr(os.path, 'isreserved') and os.path.isreserved(args.output))):
+        parser.error('use a single short directory name')
+    root = ROOT / 'target/distributions'
+    if root.resolve() != root:
+        parser.error('refused redirected output directory')
+    root.mkdir(parents=True, exist_ok=True)
+    dest = root / args.output
+    if dest.exists():
+        parser.error(f'{dest} exists, choose a fresh name')
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp) / 'out'
+        stage.mkdir()
+        os.environ.setdefault('SOURCE_DATE_EPOCH', '1767225600')
+        produce(args.profile, stage, Path(os.environ.get('TOS_TREE') or ROOT / 'extracted/TempleOS'))
+        if args.boot:
+            import mkrelease
+            mkrelease.build(bundle=stage, compatibility=args.profile == 'compatibility')
+        stage.rename(dest)
+    print(dest)
+
+
+if __name__ == '__main__':
+    main()

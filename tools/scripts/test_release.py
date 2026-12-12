@@ -66,6 +66,17 @@ def isolation(target):
         else:
             raise SystemExit('session failure ignored')
         require((target / 'kernel.map').read_bytes() == b'ordinary', 'shared map changed')
+        bundle = target / 'distribution'
+        bundle.mkdir()
+        (bundle / 'TempleOS.IMG').write_bytes(b'distribution')
+        for compatibility in (True, False):
+            media.build(bundle=bundle, compatibility=compatibility)
+            with (bundle / 'Boot.img').open('rb') as f:
+                find = check.fat_read(f, 2048)
+                expected = b'compatibility\n' if compatibility else b'modern\n'
+                require(find([b'EFI        ', b'TOS        ', b'PROFILE TXT']) == expected, 'install profile')
+                require(find([b'TEMPLEOSIMG']) == b'distribution', 'distribution RAM disk')
+        require(run_kernel.sha256(output) == before, 'distribution replaced the default image')
 
 
 def host():
@@ -145,6 +156,20 @@ def host():
         return files
 
 
+def install_medium(medium, ram, disk, base='-accel whpx'):
+    """Install from a snapshot of a GPT medium to a blank disposable NVMe image."""
+    source, target = [p.resolve().relative_to(media.TARGET).as_posix() for p in (medium, disk)]
+    if not medium.is_file() or not disk.is_file() or any(c.isspace() or c == ',' for c in source + target):
+        raise SystemExit('expected local QEMU image paths without commas or spaces')
+    os.environ['TOS_QEMU_ARGS'] = (
+        f'{base} -cpu host -nic none -drive file=target/{source},format=raw,if=none,id=src,snapshot=on '
+        f'-device ide-hd,drive=src,bootindex=0 -drive file=target/{target},format=raw,if=none,id=nv0 '
+        '-device nvme,serial=ad27,drive=nv0')
+    keys = '\x14RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=1\n\x01Reboot;\n'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=keys)
+    require('boot profile: compatibility' in log and 'install: done' in log and 'installed=1' in log, log[-2000:])
+
+
 def boots(files, tmp):
     for name, data in files.items():
         path = tmp / name
@@ -160,11 +185,7 @@ def boots(files, tmp):
     print('release medium alone booted Adam')
     with disk.open('xb') as f:
         f.truncate(512 << 20)
-    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
-                                   'if=none,id=nv0 -device nvme,serial=ad27,drive=nv0')
-    keys = '\x14RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=1\n\x01Reboot;\n'
-    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=keys)
-    require('install: done' in log and 'installed=1' in log, log[-2000:])
+    install_medium(media.OUTPUT, ram, disk)
     check.check(disk, tmp / 'EFI/BOOT/BOOTX64.EFI', ram)
 
 
