@@ -7,6 +7,7 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-12 23:54:10 | [2026-12-12-235410-ad29-live-adam.png](2026-12-12-235410-ad29-live-adam.png) | 7eaf0ccd725b | `target/live-adam.ppm` | #493 Try Adam from the release image with NVMe detached |
 | 2026-12-12 23:30:17 | [2026-12-12-233017-x4-ad25repair-panel-1920.png](2026-12-12-233017-x4-ad25repair-panel-1920.png) | f11beaf4fa2c | `target/ad25repair/panel-1920.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:28:56 | [2026-12-12-232856-x4-ad25repair-panel-1280.png](2026-12-12-232856-x4-ad25repair-panel-1280.png) | 41cc020b3646 | `target/ad25repair/panel-1280.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:24:37 | [2026-12-12-232437-x4-ad15ui-panel-model-unavailable.png](2026-12-12-232437-x4-ad15ui-panel-model-unavailable.png) | 5a6d0b208a78 | `target/ad15ui/panel-model-unavailable.ppm` | #543 ad15ui release and SDK verification |
