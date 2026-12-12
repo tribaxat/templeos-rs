@@ -143,7 +143,7 @@ def check_profile(expected):
         raise SystemExit(f'installed PROFILE.TXT: want {expected!r}, got {actual!r}')
 
 
-def override(image, key, default, selected):
+def override(image, key, name, default, selected):
     print(f'== {key}: {selected} over {default}')
     saved = (default + '\n').encode()
     test_install.blank(DISK, '512M')
@@ -155,9 +155,11 @@ def override(image, key, default, selected):
     check_profile(saved)
     before = state_sha()
     ready = {'compatibility': 'Adam serves', 'modern': 'proc 1: ready windows'}
-    log = boot(OPENS + 'm' + KEYLINE + key + f'\x05{ready[selected]}\n\x02quit\n', installed=True)
+    confirmation = f'select: menu: slot A with {name}, this boot only'
+    keys = OPENS + 'm' + KEYLINE + key + f'\x05{confirmation}\n' + shot(name)
+    log = boot(keys + f'\x05{ready[selected]}\n\x02quit\n', installed=True)
     test_install.need(log, 'select: menu: slot B trial, 2 tries left', '[c] Adam  [e] Eve',
-                      f'select: menu: slot A in the {selected} profile, this boot only', 'hand-over: slot A,',
+                      confirmation, 'hand-over: slot A,',
                       f'boot profile: {selected}', ready[selected])
     started(log, 'A')
     check_profile(saved)
@@ -206,8 +208,8 @@ def main():
 
     ad11.build()
     image = ad11.image()
-    override(image, 'c', 'modern', 'compatibility')
-    override(image, 'e', 'compatibility', 'modern')
+    override(image, 'c', 'Adam', 'modern', 'compatibility')
+    override(image, 'e', 'Eve', 'compatibility', 'modern')
 
     fresh('none')
     tool('write-slot', DISK, 'a', 'zero')

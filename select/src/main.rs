@@ -716,8 +716,8 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             ('r', _) => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
             ('a', _) => (0, None),
             ('b', _) => (1, None),
-            ('c', Some(w)) => (w.active as usize, Some("compatibility")),
-            ('e', Some(w)) => (w.active as usize, Some("modern")),
+            ('c', Some(w)) => (w.active as usize, Some(("Adam", "compatibility"))),
+            ('e', Some(w)) => (w.active as usize, Some(("Eve", "modern"))),
             ('c' | 'e', None) => {
                 log!("menu: there is no active slot");
                 continue;
@@ -752,13 +752,13 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             slot: s as u8,
             trial: false,
         };
-        if let Some(text) = forced {
-            log!(
-                "menu: slot {} in the {text} profile, this boot only",
-                LETTER[s]
-            );
+        if let Some((name, _)) = forced {
+            log!("menu: slot {} with {name}, this boot only", LETTER[s]);
         }
-        log!("menu: {}", start(d, own, b, &h, forced));
+        log!(
+            "menu: {}",
+            start(d, own, b, &h, forced.map(|(_, text)| text))
+        );
         // The choice holds only for a slot that started: otherwise the record as it was is
         // written again, so an unattended boot does not pick the failed slot (#416). A write
         // that failed at its flush may have landed, so `restore` reads before it writes (#421).
