@@ -36,12 +36,7 @@ The check proves that a document is referenced and that its references exist. It
 
 1. Merge at the head the gates ran on. The local gates are the checks; `.github/workflows/ci.yml` and `.github/workflows/docs.yml` repeat the host-only ones and are advisory.
 2. Delete the branch locally and on the remote, and remove scratch worktrees. Before deleting a worktree, check `extracted` and `extracted/TempleOS` in it for a junction and remove only the link (`cmd /c rmdir <link>`): a recursive delete through the junction destroys the original source.
-3. When the merge changed `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/`, `.claude/`, `.codex/`, `.agents/` or a local agent guide, refresh the main checkout's copies, which threads started in the project root read. Never pull, reset or switch that checkout. Use Git Bash for the binary archive pipeline and preserve any independent edits.
-
-```sh
-git -C C:/Projects/TempleOS fetch -q origin main
-cd C:/Projects/TempleOS && git archive origin/main CLAUDE.md AGENTS.md README.md docs .claude .codex .agents holyc/AGENTS.md holyc/CLAUDE.md klib/AGENTS.md klib/CLAUDE.md tools/scripts/probes/AGENTS.md tools/scripts/probes/CLAUDE.md | tar -x -C .
-```
+3. When a merge changes project guides, docs, skills or hooks, refresh the main checkout using [Fast path item 13](../../../docs/Coordination-Policy.md#fast-path-user-decision-2026-12-08-overrides-everything-below). Preserve independent edits and report any blocker.
 
 ## 5. Final report
 
