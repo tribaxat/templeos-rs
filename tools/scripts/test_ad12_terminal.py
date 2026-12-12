@@ -186,12 +186,13 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
 
 
 # In order; {t} is the terminal's pid, {n} Notes'. A step ending in "*" is the start of a line.
+# An application's window opens before the supervisor logs its launch.
 STEPS = [
-    'proc 1: session setup ok', 'proc 1: launched Term', 'win 1 open: proc {t}*', 'win 1 title Term',
+    'proc 1: session setup ok', 'win 1 open: proc {t}*', 'win 1 title Term', 'proc 1: launched Term',
     'proc {t}: term shell started',
     'proc {t}: term out $ cd t', f'proc {{t}}: term out $ {PIPELINE}', 'proc {t}: term out error a',
     'proc {t}: term out error b', 'proc {t}: term out $ spin', 'proc {t}: term err spinning',
-    'proc 1: launched Notes', 'win 2 open: proc {n}*', 'win 2 title Notes', 'proc {n}: text hi',
+    'win 2 open: proc {n}*', 'win 2 title Notes', 'proc 1: launched Notes', 'proc {n}: text hi',
     'win focus 1', 'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term out $ args $?',
     'proc {t}: term out [130]',
     'proc {t}: term copy 7: 0', 'proc {t}: term paste 7', 'proc {t}: term out $ args error a',
@@ -358,11 +359,18 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse on interrupts',
                                               'nvme: 1 of 6 partitions mounted') if need not in log]
     pids = {}
+    # The window opens before the supervisor logs the launch: the process is the last one
+    # before that line whose window gets the application's title.
     for name, tag in (('Term', 't'), ('Notes', 'n')):
-        opened = re.search(rf'proc 1: launched {name}.*?^win \d+ open: proc (\d+)', log, re.M | re.S)
+        opened = None
+        launched = log.find(f'proc 1: launched {name}')
+        if launched >= 0:
+            for o in re.finditer(r'^win (\d+) open: proc (\d+)', log[:launched], re.M):
+                if re.search(rf'^win {o[1]} title {name}\r?$', log[o.end():launched], re.M):
+                    opened = o
         if not opened:
             return fails + [f'{name} was not launched'], None
-        pids[tag] = opened[1]
+        pids[tag] = opened[2]
     pos = 0
     for step in STEPS:
         s = step.format(**pids, wx=wx, wy=wy, mw=mw, mh=mh, mc=mc, mr=mr, rc=rc, rr=rr)
