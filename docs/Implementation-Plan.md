@@ -206,7 +206,7 @@ These extend the project without changing the compatibility gates of phases 0 to
 
 See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, acceptance tests, decisions and non-goals. Do not mark these phases complete from compatibility-profile test results.
 
-The GUI features that follow AD11 and AD12 (window buttons, task bar behaviour, notifications, a task manager, settings and more) are the rows GUI1 to GUI52 of [Modern-GUI-Roadmap.md](Modern-GUI-Roadmap.md) (D23, D27), one GitHub issue each; a row is implemented when its issue is closed.
+The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub issue per row (D23, D27, D30). The [interaction guide](Desktop-Experience.md) defines the approved design and the GUI72 workflow. GUI53 to GUI72 are planned guest work. The HTML demo is a visual reference only.
 
 ## Order and dependencies
 
