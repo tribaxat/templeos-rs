@@ -1095,10 +1095,13 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     };
     x86_64::instructions::interrupts::disable();
     f.rax = r.unwrap_or_else(|e| e) as u64;
-    // The ticks the call took count against the slice, as a tick in ring 3 does (#466).
+    // The ticks the call took count against the slice and as busy CPU time, as a tick in ring 3
+    // does (#466, #513).
     let k = state();
     if let Some(t0) = k.call.take() {
         let n = ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed) - t0;
+        k.busy += n;
+        cur(k).ms += n;
         k.slice = k.slice.saturating_sub(u32::try_from(n).unwrap_or(u32::MAX));
         if k.slice == 0 {
             k.call_preempts += 1;
@@ -1179,6 +1182,8 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             // PS/2 interrupt keeps what arrives, and the tick hands it on after the call.
             ["busy", ms] => {
                 let ms = ms.parse::<i64>().unwrap_or(0).clamp(0, 10_000);
+                // The count before this call, which `test_ad6_sched.py` compares (#513).
+                log!("busy: calls that used up the slice {}", k.call_preempts);
                 let end = crate::timer::hpet_after(ms * 1000);
                 while crate::timer::hpet() < end {}
                 let (n, dropped) =
