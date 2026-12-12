@@ -38,6 +38,8 @@ struct Service {
     tasks: Vec<u32>,
     /// The ids of the minimised windows, as last logged (GUI6).
     hidden: Vec<u32>,
+    /// The ids of the windows marked not responding, as last logged (GUI4).
+    hung: Vec<u32>,
     clip: Vec<u8>,
     /// Whether the processor has halted for an idle desk yet (logged once).
     idled: bool,
@@ -103,6 +105,7 @@ pub fn init(i8042: bool) {
             shell: "none",
             tasks: Vec::new(),
             hidden: Vec::new(),
+            hung: Vec::new(),
             clip: Vec::new(),
             idled: false,
             cursor: Cursor::Arrow,
@@ -153,6 +156,20 @@ impl Service {
             let list: String = hidden.iter().map(|i| alloc::format!(" {i}")).collect();
             log!("win minimised{list}");
             self.hidden = hidden;
+        }
+        let desk = &self.desk;
+        let hung: Vec<u32> = desk
+            .stack()
+            .filter(|w| desk.hung(w.0))
+            .map(|w| w.1.id)
+            .collect();
+        if hung != self.hung {
+            let mut list: String = hung.iter().map(|i| alloc::format!(" {i}")).collect();
+            if list.is_empty() {
+                list = String::from(" none");
+            }
+            log!("win not responding{list}");
+            self.hung = hung;
         }
         let cursor = self.desk.cursor();
         if cursor != self.cursor {
@@ -219,6 +236,12 @@ pub fn usb_pointer(dx: i64, dy: i64, buttons: u32, dz: i32) {
         s.desk.pointer(dx, dy, buttons);
         s.desk.wheel(dz);
     }
+}
+
+/// The owner of a window the user asked again to close while it was marked not responding
+/// (GUI4), for the scheduler to end (`Desk::take_end`).
+pub fn take_end() -> Option<u32> {
+    svc()?.desk.take_end()
 }
 
 /// Whether a `handle_wait` on the window in `slot` ends (`Desk::pending`).

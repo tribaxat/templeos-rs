@@ -6,12 +6,15 @@
 //! types and moves the mouse. When a and b have reported their input and ended it starts c and
 //! makes a call that takes six seconds (`BUSY`), during which the host types (GUI12); then it logs
 //! `resize` and starts d, whose window the host resizes by its edges and corners (GUI8); then it
-//! logs the screen's hash and waits for the spinner, which never ends; the host ends the run.
+//! logs `close`, at which the host closes the spinner, which never reads its events, by its close
+//! button: a first click marks it not responding, a second ends it (GUI4). Then it logs the
+//! screen's hash and yields until the host ends the run.
 //! Verdicts:
 //! - `windows.malformed`: the culprit's results are `MALFORMED` and its record is -114;
 //! - `windows.input`: a's and b's reports are `REPORT_A` and `REPORT_B`, and both exit 0;
 //! - `windows.busy`: c's report is `REPORT_C`, every key typed during the call, and it exits 0;
-//! - `windows.resize`: d's report is `REPORT_D`, its minimum size kept, and it exits 0.
+//! - `windows.resize`: d's report is `REPORT_D`, its minimum size kept, and it exits 0;
+//! - `windows.force`: the spinner's record is -200, a cancellation's.
 #![no_std]
 #![no_main]
 
@@ -120,7 +123,12 @@ fn main() -> u32 {
         report(&d, REPORT_D)
     });
     verdict(b"windows.resize", ok);
+    // GUI4: the host clicks the spinner's close button, waits for `(not responding)` and clicks
+    // it again, which ends the spinner as a cancellation does.
+    debug(b"close");
+    verdict(b"windows.force", wait(spin[0]) == -200);
     debug(b"screen");
-    wait(spin[0]); // never returns: the spinner spins until the host ends the run
-    0
+    loop {
+        yield_now(); // the host ends the run, which saves the screen
+    }
 }

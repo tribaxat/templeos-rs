@@ -42,6 +42,11 @@ const POINTER: i64 = 8;
 const CORNER: i64 = 16;
 /// Milliseconds an event waits unread before the pointer over its window shows `Cursor::Busy`.
 pub const BUSY_MS: u64 = 1000;
+/// Milliseconds a `Close` waits unread before its window is marked not responding, after which
+/// a second close request ends its process (GUI4).
+pub const HANG_MS: u64 = 5000;
+/// What the title bar and the task button add to the title of a window marked so.
+const HUNG: &[u8] = b" (not responding)";
 /// The edges of a frame a press resizes (GUI8).
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
@@ -349,6 +354,10 @@ pub struct Window {
     text: (i64, i64, i64, i64),
     /// When the oldest event in the queue was queued, about: for the busy mark.
     since: u64,
+    /// When the `Close` in the queue was first queued, unread since (GUI4).
+    close_at: Option<u64>,
+    /// Marked not responding: the `Close` waited `HANG_MS`, and the frame shows it.
+    hung: bool,
 }
 
 impl Window {
@@ -638,6 +647,9 @@ pub struct Desk {
     swallow: bool,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
+    /// Owners to end, each of a window marked not responding that was asked again to close
+    /// (GUI4); the kernel takes them with `take_end`.
+    ends: Vec<u32>,
 }
 
 impl Desk {
@@ -673,12 +685,62 @@ impl Desk {
             click: None,
             swallow: false,
             drawn_cursor: Cursor::Arrow,
+            ends: Vec::new(),
         }
     }
 
-    /// The time in milliseconds, for double clicks; it only needs to grow.
+    /// The time in milliseconds, for double clicks and waiting events; it only needs to grow.
     pub fn set_time(&mut self, ms: u64) {
         self.now = ms;
+        self.age();
+    }
+
+    /// Marks each window whose `Close` has waited `HANG_MS` unread as not responding, and one
+    /// that read it as answering again (GUI4); its frame and task button are drawn again.
+    fn age(&mut self) {
+        for slot in 0..MAX_WINDOWS {
+            let now = self.now;
+            let Some(w) = self.wins[slot].as_mut() else {
+                continue;
+            };
+            let hung = w.close_at.is_some_and(|t| now.saturating_sub(t) >= HANG_MS);
+            if hung != w.hung {
+                w.hung = hung;
+                self.damage_window(slot);
+                self.damage_shell();
+            }
+        }
+    }
+
+    /// Whether the window in `slot` is marked not responding (GUI4).
+    pub fn hung(&self, slot: usize) -> bool {
+        self.window(slot).is_some_and(|w| w.hung)
+    }
+
+    /// Asks `slot` to close (GUI3): queues `Event::Close`, or, when the window is marked not
+    /// responding, queues its owner to be ended (GUI4).
+    fn request_close(&mut self, slot: usize) {
+        match self.window(slot) {
+            Some(w) if w.hung => {
+                if !self.ends.contains(&w.owner) {
+                    self.ends.push(w.owner);
+                }
+            }
+            Some(_) => self.send(slot, Event::Close),
+            None => {}
+        }
+    }
+
+    /// The owner of a window marked not responding that the user asked again to close, which
+    /// the kernel ends as `process_cancel` does (GUI4). An owner whose windows all answered
+    /// since, by reading their `Close`, is dropped.
+    pub fn take_end(&mut self) -> Option<u32> {
+        while let Some(o) = self.ends.pop() {
+            if self.wins.iter().flatten().any(|w| w.owner == o && w.hung) {
+                return Some(o);
+            }
+        }
+        None
     }
 
     /// Draws with `look` from now on; a new desk draws with the 8x8 font. Everything the desk
@@ -931,6 +993,8 @@ impl Desk {
                     // Without a title set, `win <id>` only.
                     t = t.rsplitn(3, |&b| b == b' ').nth(2).unwrap_or(t);
                 }
+                let mut label = [0u8; LABEL];
+                let t = with_hung(t, win.hung, &mut label);
                 // A minimised window's task button is dim (GUI6).
                 ui::button(c, r, t, at == Some(i + 1), !win.minimised);
                 if self.focus == Some(slot) {
@@ -1049,6 +1113,8 @@ impl Desk {
             min: (MIN_W, MIN_H),
             text: (0, 0, 0, 0),
             since: 0,
+            close_at: None,
+            hung: false,
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
@@ -1164,7 +1230,12 @@ impl Desk {
     pub fn event(&mut self, slot: usize) -> Option<Event> {
         let win = self.wins.get_mut(slot)?.as_mut()?;
         win.since = self.now; // the application reads: the next event has waited no longer
-        win.queue.pop_front()
+        let e = win.queue.pop_front();
+        if e == Some(Event::Close) {
+            win.close_at = None;
+            self.age();
+        }
+        e
     }
 
     /// Whether a wait on `slot` ends (`handle_wait`, GUI11): an event is queued, or the slot
@@ -1180,6 +1251,9 @@ impl Desk {
         if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut) {
             if w.queue.is_empty() {
                 w.since = self.now;
+            }
+            if e == Event::Close {
+                w.close_at.get_or_insert(self.now); // a repeated request replaces, not restarts
             }
             w.push(e);
         }
@@ -1444,7 +1518,7 @@ impl Desk {
             }
             Act::Close => {
                 if let Some(f) = self.focus {
-                    self.send(f, Event::Close);
+                    self.request_close(f);
                 }
             }
             Act::Maximise => {
@@ -1572,7 +1646,7 @@ impl Desk {
                 self.grab = if pressed & 1 == 0 {
                     None
                 } else if close {
-                    self.send(s, Event::Close);
+                    self.request_close(s);
                     None
                 } else if min {
                     self.minimise(s);
@@ -1733,7 +1807,24 @@ impl Desk {
             let min = win.min_box();
             let buttons = [max, min].iter().flatten().count() as i64 * CLOSE;
             let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - buttons;
-            look.text(s, Face::Sans, at, k, win.shown(&mut buf), room, fg);
+            // A not-responding mark keeps its room; the title is cut before it (GUI4).
+            let mark = if win.hung {
+                look.width(Face::Sans, HUNG).min(room)
+            } else {
+                0
+            };
+            let drawn = look.text(s, Face::Sans, at, k, win.shown(&mut buf), room - mark, fg);
+            if win.hung {
+                look.text(
+                    s,
+                    Face::Sans,
+                    (at.0 + drawn, at.1),
+                    k,
+                    HUNG,
+                    room - drawn,
+                    fg,
+                );
+            }
             // The button under the pointer: the close button white on red, the others on a
             // lighter square.
             let lit = |b: Option<(i64, i64, i64, i64)>| b.is_some_and(|b| hot == Some((slot, b)));
@@ -1916,6 +2007,20 @@ fn grab_slot(g: Grab) -> usize {
     match g {
         Grab::Move { slot, .. } | Grab::Resize { slot, .. } | Grab::Content(slot) => slot,
     }
+}
+
+/// Bytes of a title with `HUNG` after it.
+const LABEL: usize = TITLE_MAX + HUNG.len();
+
+/// `t`, with ` (not responding)` after it for a window marked so (GUI4); `t` is a title, at
+/// most `TITLE_MAX` bytes.
+fn with_hung<'a>(t: &'a [u8], hung: bool, buf: &'a mut [u8; LABEL]) -> &'a [u8] {
+    if !hung {
+        return t;
+    }
+    buf[..t.len()].copy_from_slice(t);
+    buf[t.len()..][..HUNG.len()].copy_from_slice(HUNG);
+    &buf[..t.len() + HUNG.len()]
 }
 
 /// `win <id> proc <owner>` into `buf`; its length, at most 30.
@@ -2964,6 +3069,76 @@ mod tests {
         let got = events(&mut d, a);
         assert_eq!((got.len(), got.last()), (QUEUE, Some(&Event::Close)));
         assert_eq!(got.iter().filter(|e| **e == Event::Close).count(), 1);
+    }
+
+    /// GUI4: a `Close` left unread for `HANG_MS` marks the window not responding, from the first
+    /// request on, not the last; reading it ends the mark; a request to a marked window, by key
+    /// or button, queues its owner to be ended once and no new `Close`. The title bar and the
+    /// task button show the mark, and composition by damage equals a full one at scales 1 and 2.
+    #[test]
+    fn force_close() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
+            let b = d.create(2, 100, 50).unwrap();
+            let a = d.create(1, 200, 50).unwrap();
+            put(&mut d, b, 16, 200);
+            put(&mut d, a, 16, 16);
+            d.set_time(1000);
+            events(&mut d, a);
+            d.key(u32::from(b'w'), SUPER);
+            d.set_time(3000);
+            d.key(K_F4, ALT); // replaces the request, keeps its time
+            d.set_time(1000 + HANG_MS - 1);
+            assert!(!d.hung(a));
+            d.compose(&mut s).unwrap();
+            let before = s.hash();
+            d.set_time(1000 + HANG_MS);
+            assert!(d.hung(a) && !d.hung(b));
+            d.compose(&mut s).unwrap();
+            assert_ne!(s.hash(), before);
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {scale}");
+            // The application answers: the mark goes, and the frame is as before.
+            assert_eq!(events(&mut d, a), [Event::Close]);
+            assert!(!d.hung(a));
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), before);
+            assert_eq!(d.take_end(), None);
+            // A late answer: the second request queues the owner, but the application reads its
+            // `Close` before the kernel takes it, so nobody is ended.
+            d.key(u32::from(b'w'), SUPER);
+            d.set_time(1000 + 2 * HANG_MS);
+            assert!(d.hung(a));
+            d.key(u32::from(b'w'), SUPER);
+            assert_eq!(events(&mut d, a), [Event::Close]);
+            assert_eq!(d.take_end(), None);
+            // It does not answer again: a second request by key, then by the button, ends it.
+            d.key(u32::from(b'w'), SUPER);
+            d.set_time(1000 + 3 * HANG_MS);
+            assert!(d.hung(a));
+            d.key(u32::from(b'w'), SUPER);
+            let (x, y, _, _) = d.window(a).unwrap().close_box().unwrap();
+            d.pointer(-1000, -1000, 0);
+            d.pointer(x + 2, y + 2, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!((d.take_end(), d.take_end()), (Some(1), None));
+            assert_eq!(events(&mut d, a), [Event::Close]); // the first request only
+            assert!(d.window(a).is_some()); // the desk closes nothing itself
+            // The kernel ends the owner, which closes its window.
+            d.close(a);
+            assert_eq!(d.take_end(), None);
+        }
+        let mut buf = [0u8; LABEL];
+        assert_eq!(with_hung(b"Term", true, &mut buf), b"Term (not responding)");
+        let long = [b'x'; TITLE_MAX];
+        assert_eq!(with_hung(&long, true, &mut buf).len(), LABEL);
+        assert_eq!(with_hung(b"Term", false, &mut buf), b"Term");
     }
 
     /// The close button turns red under the pointer, and composition by damage still equals a
