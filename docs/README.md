@@ -6,6 +6,8 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 
 ## Start here
 
+[Codex instructions and skills](../AGENTS.md) and the [shared project guide](../CLAUDE.md) link to the procedures for each task. Use the [decision index](Decision-Index.md) to find the governing design and the [command reference](Commands.md) to verify the change.
+
 | Document | Kind | Covers |
 |---|---|---|
 | [RustPort-Plan.md](RustPort-Plan.md) | Plan | Phases, architecture, risks, and every decision (section 10) |

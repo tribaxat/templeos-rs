@@ -533,6 +533,24 @@ py -I tools/scripts/test_hda.py [case ...]
 py -I tools/scripts/test_ad13_net.py [case ...]
 ```
 
+## Codex setup and verification
+
+Run these in the working checkout. The Windows setup preserves an existing
+local config. The hook tests use a temporary repository and perform no merge.
+
+```sh
+py -I .codex/setup_local.py
+py -I .codex/hooks/test_guard.py
+codex debug prompt-input
+```
+
+In the local prompt, look for the [project skills](../AGENTS.md) and the root
+instructions. Repeat from a crate or the probe directory to check its local
+instructions. Keep the prompt private. The Windows hooks use the main
+checkout's scripts. They check the proposed commit with the checker from
+`origin/main`. If the revision or checker cannot be read, the hook can pass
+without checking. Verify the revision directly before merging in that case.
+
 ## Gate selection, the documentation check, generated files and the RAM disk image
 
 ```sh
@@ -541,7 +559,8 @@ py -I tools/scripts/test_ad13_net.py [case ...]
 # branch's changed files need. --test is its self-check.
 py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]
 # The documentation check (a second, no VM): every docs/*.md and directory of docs/ is linked from docs/README.md,
-# every skill of .claude/skills/ from CLAUDE.md, and every link or backticked repository path in the guides
+# shared skills and Codex entries are paired and linked from their guides, local rules are linked,
+# and relative links throughout docs/ and the guides resolve. Each checked repository path in a guide
 # exists. The working-tree run also names documents and skills that are not tracked. --rev checks a
 # commit from git; the merge hook (.claude/hooks/guard.py) runs that on the head of a pull request.
 py -I tools/scripts/check_docs.py [--rev <rev>|--test]

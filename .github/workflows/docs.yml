@@ -1,5 +1,5 @@
-# The documentation check: every document is linked from docs/README.md, every skill from CLAUDE.md, and
-# every path a guide names exists. A few seconds, on every pull request. Advisory like ci.yml: the merge
+# Check the documentation index, Claude and Codex skill links, local instructions and merge hooks.
+# Advisory like ci.yml. The merge
 # hook of .claude/hooks/guard.py is what refuses a merge.
 name: docs
 on:
@@ -16,3 +16,4 @@ jobs:
       - run: |
           python3 -I tools/scripts/check_docs.py --test
           python3 -I tools/scripts/check_docs.py
+          python3 -I .codex/hooks/test_guard.py

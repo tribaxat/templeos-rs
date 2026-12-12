@@ -10,6 +10,16 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "matcher": "^mcp__t3[-_]code__pull_request_merge$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py -I C:/Projects/TempleOS/.claude/hooks/guard.py merge",
+            "timeout": 60
+          }
+        ]
       }
     ]
   }

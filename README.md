@@ -21,7 +21,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - [docs/Track-F-TempleOS-On-UEFI.md](docs/Track-F-TempleOS-On-UEFI.md): detailed work plan for phase 4, the original desktop under UEFI.
 - [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md): what is left of phase 4, in the order it should be done.
 - [CLAUDE.md](CLAUDE.md): shared project rules for Claude Code and Codex sessions.
-- [AGENTS.md](AGENTS.md) and `.codex/`: the Codex entry point to the same guide, its shell guard and its local set-up helper.
+- [AGENTS.md](AGENTS.md) links the [Codex skills](.agents/skills/), the shared testing guides and the setup and hook checks in `.codex/`.
 - `.claude/`: the Claude Code project settings, the hooks of `.claude/hooks/guard.py` (the shell guard, `cargo` on `PATH`, the documentation check before a merge) and the project skills in `.claude/skills/`, which the "Skills to use" table of `CLAUDE.md` lists.
 - [docs/README.md](docs/README.md): the index of every document in `docs/`, by area. `tools/scripts/check_docs.py` fails when a document is missing from it or a guide names a path that does not exist.
 - [docs/Coordination-Policy.md](docs/Coordination-Policy.md): the rules of the T3 backlog coordinator, its owners and reviewers, for Claude and Codex.
