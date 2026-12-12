@@ -2,6 +2,8 @@
 
 Everything here is implemented in `tools/scripts/redsea_extract.py` (reader) and `tools/scripts/redsea_mkiso.py` (writer) and was checked by extracting the whole image and rebuilding it, except where a section says otherwise. The original TempleOS in QEMU mounts the writer's output, and the reader extracts files that TempleOS wrote to a RedSea hard-disk partition.
 
+The Rust port's [raw GPT release image](../Commands.md#nvme-and-install) has its own format. Its EFI system partition holds the live selector at `EFI/BOOT/BOOTX64.EFI`, a separate `EFI/TOS/KERNEL.EFI` and the RedSea RAM disk `TEMPLEOS.IMG`. The [installed format](../AD19-Update.md#disk-layout) puts the kernel and RAM disk in slots.
+
 ## The ISO image
 
 `TempleOS_v5-03.ISO` is 17,346,560 bytes (8,470 sectors of 2,048 bytes). It is **not a usable ISO9660 file system**. It is a RedSea file system with just enough ISO9660 and El Torito structure to boot from a CD.

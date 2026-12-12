@@ -491,17 +491,17 @@ py -I tools/scripts/test_power.py
 
 ## NVMe and install
 
-Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. Its `EFI/BOOT/BOOTX64.EFI` is the release kernel. The root `PROFILE.TXT` selects compatibility so Adam can run `NVMeInstall()`. The installer takes the selector and modern profile from `EFI/TOS/`, the fonts from `FONTS/` and the RAM disk from `TEMPLEOS.IMG` built with `mkimage.py --session`. See [the installed layout](P7-Install.md).
+Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. `EFI/BOOT/BOOTX64.EFI` starts the selector. `A` tries Adam and `E` tries Eve from `EFI/TOS/KERNEL.EFI` and the `TEMPLEOS.IMG` built with `mkimage.py --session`. Both leave NVMe detached. `I` then `Y` enables installation in Adam. Run `NVMeInstall()` there with a single disposable blank QEMU NVMe target. It installs the selector, kernel, `EFI/TOS/PROFILE.TXT` (`modern`), fonts and RAM disk in the [installed layout](P7-Install.md). Any other confirmation key returns to the menu.
 
 Each invocation builds both EFI programs and stages the session in a fresh directory under `target/`. It sets `KERNEL_PRIVATE_MAP=1` so the linker map stays in Cargo's private output directory. Ordinary builds keep `target/kernel.map`. The release script disables PDB generation to omit path-dependent debug identifiers and defaults `SOURCE_DATE_EPOCH` to 1767225600 (2026-01-01 UTC). RedSea tools use this variable as UTC seconds when set and retain local time otherwise. The script replaces the image only after writing it completely and removes its build directory on success or failure.
 
 The release builder uses Python 3.11 or newer to read the UEFI flags from `.cargo/config.toml`. For the kernel and selector it passes those flags and `-Clink-arg=/DEBUG:NONE` through `CARGO_ENCODED_RUSTFLAGS`. This overrides ambient Rust flags for that Cargo invocation only.
 
-The test builds twice in independent directories at the fixed epoch with different ambient flag overrides, checks the GPT and ESP against the source files, boots the image alone in snapshot mode and then boots it again with a disposable blank 512 MiB QEMU NVMe image. It types the install command in Adam and verifies the result with `check_install.py`. Both boots use WHPX with networking disabled.
+The test builds twice in independent directories at the fixed epoch with different ambient flag overrides, checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu, cancellation, both live profiles, refusal of an occupied LBA 0 and a confirmed install onto a disposable blank 512 MiB NVMe image. `check_install.py` compares the installed selector and slot A kernel with the separate source files. Screens are saved as `target/live-{menu,adam,eve}.ppm`.
 
 ```sh
 py -I tools/scripts/mkrelease.py
-py -I tools/scripts/test_release.py [--host]  # --host skips both boots
+py -I tools/scripts/test_release.py [--host]  # --host skips QEMU
 ```
 
 ```sh

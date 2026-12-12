@@ -157,3 +157,6 @@ For older images without a matching source, “commit” marks the first commit 
 | 2026-12-08 00:00:00 (Date only) | [2026-12-08-000000-ad11-display-present-2560x1600-s2560-Bgr-x3.png](2026-12-08-000000-ad11-display-present-2560x1600-s2560-Bgr-x3.png) | f468fa760dac | `target/ad11/present-2560x1600-s2560-Bgr-x3.ppm` | backfill |
 | 2026-12-08 00:00:00 (Date only) | [2026-12-08-000000-ad11-display-present-1920x1080-s1984-Rgb-x2.png](2026-12-08-000000-ad11-display-present-1920x1080-s1984-Rgb-x2.png) | d7cb93cdca3d | `target/ad11/present-1920x1080-s1984-Rgb-x2.ppm` | backfill |
 | 2026-12-08 00:00:00 (Date only) | [2026-12-08-000000-ad11-display-present-1280x800-s1280-Bgr-x1.png](2026-12-08-000000-ad11-display-present-1280x800-s1280-Bgr-x1.png) | 3ef8748202b8 | `target/ad11/present-1280x800-s1280-Bgr-x1.ppm` | backfill |
+| 2026-12-12 | [2026-12-12-ad28-live-menu.png](2026-12-12-ad28-live-menu.png) | 7507a5aafdcd | `target/live-menu.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
+| 2026-12-12 | [2026-12-12-ad28-live-adam.png](2026-12-12-ad28-live-adam.png) | 9951e935c14f | `target/live-adam.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
+| 2026-12-12 | [2026-12-12-ad28-live-eve.png](2026-12-12-ad28-live-eve.png) | b9dc2f5cc3ea | `target/live-eve.ppm` | #492 Live boot menu, Adam and Eve from one GPT medium |
