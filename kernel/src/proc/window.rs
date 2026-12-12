@@ -204,6 +204,22 @@ pub fn tick() {
     }
 }
 
+/// A USB keyboard's PS/2 set 1 byte (GUI41), from `usb::step` in the scheduler, which no tick
+/// interrupts with this service.
+pub fn usb_key(b: u8) {
+    if let Some(s) = svc() {
+        s.desk.scan(b);
+    }
+}
+
+/// A USB mouse's packet (GUI41), as a PS/2 one: motion with y downwards, buttons, wheel steps.
+pub fn usb_pointer(dx: i64, dy: i64, buttons: u32, dz: i32) {
+    if let Some(s) = svc() {
+        s.desk.pointer(dx, dy, buttons);
+        s.desk.wheel(dz);
+    }
+}
+
 /// Whether a `handle_wait` on the window in `slot` ends (`Desk::pending`).
 pub fn pending(slot: u32) -> bool {
     svc().is_none_or(|s| s.desk.pending(slot as usize))

@@ -1,11 +1,12 @@
 //! QEMU-only xHCI enumeration. CPU0 owns this controller; one service task polls
 //! ports and performs one command/control transfer at a time. Boot-protocol keyboards
 //! and mice keep one interrupt-IN transfer pending per interface; their reports go to
-//! `kbd` and `ms` (docs/P7-HID-Integration.md).
+//! `kbd` and `ms` (docs/P7-HID-Integration.md). In the modern profile no task runs it: the
+//! scheduler calls `step` between slices and the reports go to the desk (GUI41).
 //! DMA is never freed/reused after a controller fault. See docs/P7-USB-Runtime.md.
-use crate::{dma, kbd, log, ms, pci, task, timer};
+use crate::{dma, kbd, log, ms, pci, proc::window, task, timer};
 use alloc::{boxed::Box, vec::Vec};
-use core::sync::atomic::{Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use klib::{
     dma::Owner,
     hid,
@@ -31,6 +32,33 @@ const REPORT: u64 = (RING_TRBS * 16) as u64;
 type Result<T> = core::result::Result<T, &'static str>;
 // CPU0 before AP startup, consumed once on Adam. No interrupt accesses this state.
 static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
+
+/// Whether the modern profile drives the controller (GUI41): no task sleeps, and reports go
+/// to the desk instead of `kbd` and `ms`.
+static MODERN: AtomicBool = AtomicBool::new(false);
+/// The modern profile's controller, which only the scheduler's `step` uses.
+static mut STEPPED: Option<(Box<Usb>, i64)> = None;
+/// A PS/2 keyboard's default typematic byte: the modern profile never sets another.
+const TYPEMATIC: u8 = 0x2B;
+
+fn modern() -> bool {
+    MODERN.load(Ordering::Relaxed)
+}
+
+/// `ms` milliseconds: a task sleeps; the modern profile's scheduler, which has no task to
+/// switch to, waits on the HPET.
+fn pause(ms: i64) {
+    if modern() {
+        timer::busy(ms * 1000);
+    } else {
+        task::sleep(ms);
+    }
+}
+
+/// The modern profile's ticks of 1 ms, its clock for key repeat.
+fn now_ms() -> i64 {
+    crate::cpu::ring3::TICKS.load(Ordering::Relaxed) as i64
+}
 
 /// Whether this development build injects the named `KERNEL_USB_FAULT` fixture.
 fn fault(name: &str) -> bool {
@@ -111,12 +139,17 @@ struct Pipe {
     pending: Option<(Ticket, u64)>,
     // The keyboard queue in `kbd`, or whether the mouse's last report held a button.
     user: usize,
+    // The modern profile's keyboard state and key repeat (GUI41).
+    typist: hid::Typist,
     live: bool,
     buttons: bool,
 }
 
 impl Pipe {
     fn deliver(&mut self, report: &[u8]) {
+        if modern() {
+            return self.desk(report);
+        }
         match self.kind {
             hid::Kind::Keyboard => {
                 // A short report is dropped; Keyboard::report would reject it too.
@@ -138,10 +171,35 @@ impl Pipe {
             return;
         }
         self.live = false;
+        if modern() {
+            let held = self.buttons;
+            return match self.kind {
+                hid::Kind::Keyboard => self.typist.release_all(&mut window::usb_key),
+                hid::Kind::Mouse if held => window::usb_pointer(0, 0, 0, 0),
+                hid::Kind::Mouse => {}
+            };
+        }
         match self.kind {
             hid::Kind::Keyboard => kbd::usb_detach(self.user),
             hid::Kind::Mouse if self.buttons => ms::usb_packet(hid::MsPkt::default()),
             hid::Kind::Mouse => {}
+        }
+    }
+    /// A report in the modern profile: the keyboard's PS/2 set 1 bytes or the mouse's motion,
+    /// buttons and wheel go to the desk as a PS/2 device's would (GUI41).
+    fn desk(&mut self, report: &[u8]) {
+        match self.kind {
+            // A short report is refused and emits nothing.
+            hid::Kind::Keyboard => {
+                let _ = self.typist.report(report, now_ms(), &mut window::usb_key);
+            }
+            hid::Kind::Mouse => {
+                if let Ok(p) = hid::mouse(report) {
+                    self.buttons = p.bttns != [0; 5];
+                    let bits = (0..3).fold(0, |a, i| a | u32::from(p.bttns[i] != 0) << i);
+                    window::usb_pointer(p.dx, p.dy, bits, p.dz as i32);
+                }
+            }
         }
     }
 }
@@ -169,27 +227,66 @@ struct Usb {
     enumerating_slot: Option<u8>,
 }
 
-pub fn start() {
-    // SAFETY: Adam consumes the boot-core value once before USB task creation.
-    let Some((dev, regs, bar)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
-        return;
-    };
+/// The attached controller, initialised; `None` when none is attached or its set-up failed.
+fn take() -> Option<Box<Usb>> {
+    // SAFETY: consumed once on the boot core: by Adam before USB task creation, or by the
+    // modern profile before any process runs.
+    let (dev, regs, bar) = unsafe { (&raw mut ATTACHED).replace(None) }?;
     match initialize(dev, regs, bar) {
-        Ok(d) => {
-            let ptr = Box::into_raw(Box::new(d));
-            task::spawn(
-                service as *const () as u64,
-                ptr.cast(),
-                b"USB",
-                task::adam(),
-                0x40000,
-                true,
-            );
-        }
+        Ok(d) => Some(Box::new(d)),
         Err((mut dev, error)) => {
             let _ = dev.disable_master();
             log!("usb: init failed {error}; DMA quarantined");
+            None
         }
+    }
+}
+
+/// The modern profile's start (GUI41): the controller is kept for `step`, not given a task.
+pub fn modern_start() {
+    MODERN.store(true, Ordering::Relaxed);
+    if let Some(d) = take() {
+        // SAFETY: no process runs yet; the scheduler's `step` is the only later user.
+        unsafe { (&raw mut STEPPED).write(Some((d, 0))) };
+    }
+}
+
+/// One service point of the modern profile, from the scheduler between slices: at most every
+/// millisecond, the port scan that collects HID reports and enumerates new devices (pausing
+/// the scheduler while it does), then the keyboards' repeats. Nothing once the controller
+/// went offline.
+pub fn step() {
+    // SAFETY: only the scheduler loop calls this, on the boot stack; no interrupt handler
+    // touches the controller.
+    let Some((d, next)) = (unsafe { (&raw mut STEPPED).as_mut() }).and_then(Option::as_mut) else {
+        return;
+    };
+    let now = timer::hpet();
+    if d.offline || now < *next {
+        return;
+    }
+    *next = timer::hpet_after(1000);
+    if let Err(e) = d.ports() {
+        return d.fail(e);
+    }
+    let now = now_ms();
+    let pipes = d.devices.iter_mut().flatten().flat_map(|d| &mut d.pipes);
+    for p in pipes.filter(|p| p.live && p.kind == hid::Kind::Keyboard) {
+        p.typist.poll(now, &mut window::usb_key);
+    }
+}
+
+pub fn start() {
+    if let Some(d) = take() {
+        let ptr = Box::into_raw(d);
+        task::spawn(
+            service as *const () as u64,
+            ptr.cast(),
+            b"USB",
+            task::adam(),
+            0x40000,
+            true,
+        );
     }
 }
 
@@ -751,7 +848,7 @@ impl Usb {
                 if read(self.regs, self.bar, self.port_offset(device.port))? & 1 == 0 {
                     break;
                 }
-                task::sleep(10);
+                pause(10);
             }
         }
         let mut deadline = Deadline::new();
@@ -885,7 +982,7 @@ impl Usb {
                             break;
                         }
                         gone |= !now;
-                        task::sleep(10);
+                        pause(10);
                     }
                 }
                 self.attempted[usize::from(port) - 1] = true;
@@ -959,7 +1056,7 @@ impl Usb {
         }
         // No firmware left after admission; preserve PP only, reset the USB2 port.
         let status = read(self.regs, self.bar, off)?;
-        task::sleep(100);
+        pause(100);
         write(self.regs, self.bar, off, (status & (1 << 9)) | (1 << 4))?;
         wait_bit(self.regs, self.bar, off, 1 << 4, 0)?;
         let status = read(self.regs, self.bar, off)?;
@@ -1160,6 +1257,7 @@ impl Usb {
                 ring,
                 pending: None,
                 user: 0,
+                typist: hid::Typist::new(TYPEMATIC),
                 live: false,
                 buttons: false,
             });
@@ -1172,7 +1270,7 @@ impl Usb {
         );
         for i in 0..device.pipes.len() {
             let pipe = &mut device.pipes[i];
-            if pipe.kind == hid::Kind::Keyboard {
+            if pipe.kind == hid::Kind::Keyboard && !modern() {
                 let Some(user) = kbd::usb_attach() else {
                     log!("usb: hid keyboard port={port} refused, no keyboard queue");
                     continue;

@@ -22,7 +22,7 @@ use klib::policy::Confine;
 use klib::sys::*;
 use klib::{app, dsk, elf, procs, syslog, uaccess};
 
-mod window;
+pub(crate) mod window;
 mod workspace;
 
 /// Processes, ended ones included until their record is freed.
@@ -430,7 +430,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     check_cpu();
     // A `KERNEL_NVME=qemu` build mounts QEMU's NVMe disk as drive C, the file service's store
     // (AD7); its DMA pages leave the memory map before the frame pool and the heap take theirs.
-    if (crate::nvme::INSTALL || crate::net::ENABLED)
+    if (crate::nvme::INSTALL || crate::net::ENABLED || crate::usb::admitted_build())
         && let Err(e) = crate::dma::init(&mut boot)
     {
         refuse("profile.modern", e);
@@ -457,6 +457,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     }
     // A `KERNEL_NET=qemu` build: the scheduler runs the NIC's steps between slices (AD13).
     crate::net::attach(&boot);
+    if crate::usb::admitted_build() {
+        crate::usb::attach(&boot); // QEMU's xHCI keyboards and mice reach the desk (GUI41)
+        crate::usb::modern_start();
+    }
     let (images, session) = images();
     ring3::init();
     // SAFETY: no process exists yet; this is the only write.
@@ -683,6 +687,7 @@ fn ready(k: &Kernel, w: Wait) -> bool {
 fn schedule() -> ! {
     loop {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
+        crate::usb::step(); // USB reports to the desk (GUI41)
         let k = state();
         if let Some(r) = &mut k.relay {
             let done = crate::net::with_stack(|s, now| {
