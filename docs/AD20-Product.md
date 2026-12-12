@@ -1,6 +1,6 @@
 # AD20: the product scenario
 
-Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20). The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). The real model's smoke test of the stage `create` passed through the subscription bridge ([AD14-Bridge.md](AD14-Bridge.md)), see "Real model". AD20 stays open for two things: X3 and X4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) (Q1), since a fresh VM needs a boot without the `Run.TXT` supervisor and a network outside the debug-only `KERNEL_NET_CASE=https` build; and Q4's stability bar, a fixed number of consecutive passes of each stage.
+Status: issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) (AD20). The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). The real model's smoke test of the stage `create` passed through the subscription bridge ([AD14-Bridge.md](AD14-Bridge.md)), see "Real model". Q4's stability bar, three consecutive passes of the whole chain on one tree, is met (see "Stability"). AD20 stays open for X3 and X4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) (Q1), since a fresh VM needs a boot without the `Run.TXT` supervisor and a network outside the debug-only `KERNEL_NET_CASE=https` build.
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
@@ -52,6 +52,18 @@ On 2026-12-12, on `0ffb677e` (this change, based on main `f11781f1`, with a clea
 The image identities of that run: SDK image `c23f7387…1fff75`, slot kernel `K.efi` `6ea43465…d46b07`, slot image `Slot.IMG` `0e40526d…58c3ab6c`, the halting candidate's kernel `8b50d97c…eb0cd2b`.
 
 An earlier run of the same chain found that `Find` searched its own `App.ELF` and printed binary bytes as a match; the application the model writes now skips a file that holds a NUL, as the agent's `search` does. The run writes `target/ad20/evidence.txt` with the source revision, the SHA-256 of the SDK image, both kernels, the slot image, the halting candidate's manifest and every guest image, each stage's run directory under `target/runs/` and serial log `target/ad20/<stage>.log`, and the screen dumps. The key screens are in [screenshots/](screenshots/README.md) as `2026-12-12-ad20-*.png`: the diff of `create`, its end, the failed update with its diagnostic, the repaired fault, the model down and the continued task, for example [the failed update](screenshots/2026-12-12-ad20-reboot-failed.png).
+
+## Stability
+
+Q4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) asks for a fixed number of consecutive passes of each stage. The bar is three consecutive passes of the whole chain on one source tree: each stage then passes three times in a row, each time on the disk its predecessor left in the same run. A failure in the set restarts the count after the fix. On 2026-12-12 the chain passed three times in a row under `-accel whpx -cpu host`. The first run was on `5ac318eb`, and the second and third were on `563adcaa`, which changed only the `--bridge` path of the script and documents, not the kernel, the guest images or the scripted path. The run directories under `target/runs/`:
+
+| Pass | Revision | `create` | `reboot` | `update` (two boots) | `fault` | `offline` |
+|---|---|---|---|---|---|---|
+| 1 | `5ac318eb` | `20261212-095212-35396-0` | `20261212-095327-35396-0` | `20261212-095455-35396-0`, `20261212-095503-35396-0` | `20261212-095511-35396-0` | `20261212-095617-35396-0` |
+| 2 | `563adcaa` | `20261212-101107-29188-0` | `20261212-101221-29188-0` | `20261212-101332-29188-0`, `20261212-101339-29188-0` | `20261212-101347-29188-0` | `20261212-101452-29188-0` |
+| 3 | `563adcaa` | `20261212-101711-11520-0` | `20261212-101824-11520-0` | `20261212-101936-11520-0`, `20261212-101943-11520-0` | `20261212-101951-11520-0` | `20261212-102058-11520-0` |
+
+All three passes exported the same `Find.XFILE`: 142,266 bytes, SHA-256 `6c038435…dc966053`.
 
 ## Real model
 
