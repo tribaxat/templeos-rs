@@ -2984,6 +2984,126 @@ mod tests {
     }
 
     #[test]
+    fn task_presses_stay_in_the_shell() {
+        let (mut d, a, b) = shell_desk();
+        let press = |d: &mut Desk, button| {
+            d.pointer(TASK_X + 10 - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, button);
+            d.pointer(0, 0, 0);
+        };
+        press(&mut d, 2);
+        assert_eq!(d.focus(), Some(b));
+        assert!(events(&mut d, a).is_empty());
+        press(&mut d, 1);
+        assert_eq!(d.focus(), Some(a));
+        assert!(!d.engaged());
+        events(&mut d, b);
+        d.pointer(0, 0, 1);
+        let w = d.window(b).unwrap();
+        d.pointer(w.x + BORDER - d.ptr.0, w.y + TITLE - d.ptr.1, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, b), [Event::Focus(true)]);
+        assert!(d.window(a).unwrap().minimised());
+        events(&mut d, a);
+        press(&mut d, 4);
+        assert_eq!(d.focus(), Some(b));
+        assert_eq!(events(&mut d, a), [Event::Close]);
+        assert!(d.window(a).unwrap().minimised());
+        press(&mut d, 1);
+        assert_eq!(d.focus(), Some(a));
+        assert!(!d.window(a).unwrap().minimised());
+        press(&mut d, 4);
+        d.set_time(HANG_MS);
+        press(&mut d, 4);
+        assert_eq!(d.take_end(), Some(1));
+    }
+
+    #[test]
+    fn overflow_rows_follow_live_tasks() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        let layout = d.layout();
+        assert_eq!((layout.buttons, layout.visible), (6, 5));
+        let more = d.element(6).parts().0 + 10;
+        let click = |d: &mut Desk, x, y, button| {
+            d.pointer(x - d.ptr.0, y - d.ptr.1, button);
+            d.pointer(0, 0, 0);
+        };
+        click(&mut d, more, 466, 1);
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::More), None));
+        let (x, y, _, _) = d.popup().unwrap();
+        d.set_title(5, b"Document").unwrap();
+        d.pointer(x + 10 - d.ptr.0, y + HEADER + 8 - d.ptr.1, 0);
+        d.wheel(1);
+        click(&mut d, x + 10, y + HEADER + 8, 1);
+        assert_eq!(d.focus(), Some(8));
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_LEFT, 0);
+        d.key(K_LEFT, 0);
+        d.key(32, 0);
+        assert_eq!(d.chrome(), Some(Chrome::More));
+        d.key(K_DOWN, 0);
+        d.key(32, 0);
+        assert_eq!(d.focus(), Some(6));
+        events(&mut d, 5);
+        click(&mut d, more, 466, 1);
+        click(&mut d, x + 10, y + HEADER + 8, 4);
+        assert_eq!(events(&mut d, 5), [Event::Close]);
+        assert_eq!(d.focus(), Some(6));
+        click(&mut d, more, 466, 1);
+        d.close(5);
+        assert_eq!(d.chrome(), None);
+        assert_eq!(d.tasks()[5].1, 7);
+    }
+
+    #[test]
+    fn task_titles_clip_at_both_scales() {
+        for k in [1, 2] {
+            let (w, h) = (640 * k, 480 * k);
+            let mut d = Desk::new(w, h, k);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
+            for i in 0..7 {
+                d.create(i, 40, 20).unwrap();
+            }
+            let mut pixels = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut pixels).unwrap();
+            let panel = |s: &Surface| {
+                (h - PANEL as usize * k..h)
+                    .flat_map(|y| (0..w).map(move |x| s.get(x, y)))
+                    .collect::<Vec<_>>()
+            };
+            d.compose(&mut s);
+            let before = panel(&s);
+            d.set_title(0, &[b'W'; TITLE_MAX]).unwrap();
+            d.compose(&mut s);
+            let after = panel(&s);
+            assert_ne!(before, after);
+            let (x, _, width, _) = d.element(1).parts();
+            for (i, pixel) in after.iter().enumerate() {
+                if !(x..x + width).contains(&((i % w / k) as i64)) {
+                    assert_eq!(*pixel, before[i]);
+                }
+            }
+            d.set_title(0, b"WWWWWWWWWWWWWWWWWWWWdifferent").unwrap();
+            d.compose(&mut s);
+            assert_eq!(after, panel(&s));
+            d.activate(6);
+            d.compose(&mut s);
+            let open = s.hash();
+            d.set_title(5, b"Changed").unwrap();
+            d.compose(&mut s);
+            assert_ne!(s.hash(), open);
+            d.close(5);
+            d.compose(&mut s);
+            let closed = s.hash();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut s);
+            assert_eq!(s.hash(), closed);
+        }
+    }
+
+    #[test]
     fn panel_and_popup_pointer() {
         let (mut d, a, b) = shell_desk();
         let y = 480 - PANEL / 2;
