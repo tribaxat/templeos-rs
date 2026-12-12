@@ -2264,6 +2264,12 @@ mod tests {
     use super::*;
     use alloc::vec;
 
+    fn switch(d: &mut Desk, mods: u32) {
+        d.scan(0x38);
+        d.key(9, mods);
+        d.scan(0xB8);
+    }
+
     fn desk() -> Desk {
         Desk::new(640, 480, 1)
     }
@@ -2368,12 +2374,12 @@ mod tests {
         d.key(u32::from(b'x'), 0);
         assert_eq!(events(&mut d, b), [Event::Key { code: 120, mods: 0 }]);
         // Alt+Tab gives the focus to the bottom window, which comes on top.
-        d.key(9, ALT);
+        switch(&mut d, ALT);
         assert_eq!(d.focus(), Some(a));
         assert_eq!(d.stack().map(|w| w.0).collect::<Vec<_>>(), [b, a]);
         assert_eq!(events(&mut d, a), [Event::Focus(true)]);
         assert_eq!(events(&mut d, b), [Event::Focus(false)]);
-        d.key(9, ALT);
+        switch(&mut d, ALT);
         assert_eq!(d.focus(), Some(b));
         // Alt+arrows move the focused window, Alt+Shift+arrows resize it.
         let (x, y) = (d.window(b).unwrap().x, d.window(b).unwrap().y);
@@ -2634,7 +2640,7 @@ mod tests {
         let mut d = desk();
         let a = d.create(1, MAX_SIDE, MAX_SIDE - 8).unwrap();
         let b = d.create(2, 128, 128).unwrap(); // the pixel budget is now full
-        d.key(9, ALT);
+        switch(&mut d, ALT);
         events(&mut d, a);
         d.key(K_DOWN, ALT | SHIFT); // 16,384 more: refused
         assert_eq!((d.window(a).unwrap().h, d.event(a)), (MAX_SIDE - 8, None));
@@ -2798,11 +2804,11 @@ mod tests {
     #[test]
     fn focus_after_close_and_alt_tab_edges() {
         let mut d = desk();
-        d.key(9, ALT); // no window: nothing happens
+        switch(&mut d, ALT); // no window: nothing happens
         assert_eq!(d.focus(), None);
         let a = d.create(1, 10, 10).unwrap();
         events(&mut d, a);
-        d.key(9, ALT); // one window: it keeps the focus, with no event
+        switch(&mut d, ALT); // one window: it keeps the focus, with no event
         assert_eq!((d.focus(), d.event(a)), (Some(a), None));
         let b = d.create(2, 10, 10).unwrap();
         let c = d.create(3, 10, 10).unwrap();
@@ -2843,7 +2849,7 @@ mod tests {
             d.pointer(92, -5, 1);
             d.pointer(0, 0, 0);
             step(&mut d, &mut s);
-            d.key(9, ALT);
+            switch(&mut d, ALT);
             d.key(K_DOWN, ALT | SHIFT);
             d.pointer(-1000, -1000, 0);
             step(&mut d, &mut s);
@@ -2912,7 +2918,7 @@ mod tests {
         assert!(d.engaged());
         let c = d.create(3, 40, 20).unwrap();
         assert!(!d.engaged() && d.focus() == Some(c));
-        d.key(u32::from(b'\t'), ALT); // focus to a: no input yet
+        switch(&mut d, ALT | SHIFT); // focus to a: no input yet
         assert!(!d.engaged() && d.focus() == Some(a));
         let wb = d.window(b).map(|w| (w.x, w.y)).unwrap();
         d.pointer(-2000, -2000, 0);
@@ -3003,12 +3009,12 @@ mod tests {
         assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
         // Alt+Tab with the panel focused leaves it for the bottom window.
         d.key(u32::from(b'p'), ALT);
-        d.key(u32::from(b'\t'), ALT);
+        switch(&mut d, ALT);
         assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
         // Alt+Shift+Tab goes the other way.
-        d.key(u32::from(b'\t'), ALT | SHIFT);
+        switch(&mut d, ALT | SHIFT);
         assert_eq!(d.focus(), Some(a));
-        d.key(u32::from(b'\t'), ALT | SHIFT);
+        switch(&mut d, ALT | SHIFT);
         assert_eq!(d.focus(), Some(b));
         // The window to go back to closed meanwhile: the top window takes the focus.
         d.key(u32::from(b'p'), ALT);
@@ -3034,7 +3040,7 @@ mod tests {
         d.key(u32::from(b'p'), ALT);
         d.key(0x1B, 0);
         assert_eq!((d.chrome(), d.focus()), (None, None));
-        d.key(u32::from(b'\t'), ALT | SHIFT);
+        switch(&mut d, ALT | SHIFT);
         assert_eq!(d.focus(), None);
     }
 
@@ -3466,7 +3472,7 @@ mod tests {
         d.resize(a, 100, 20);
         events(&mut d, a);
         let (x, y, _, _) = d.window(a).unwrap().close_box().unwrap();
-        d.key(9, ALT); // b takes the focus again
+        switch(&mut d, ALT); // b takes the focus again
         events(&mut d, b);
         events(&mut d, a);
         d.pointer(-1000, -1000, 0);
@@ -3778,22 +3784,70 @@ mod tests {
         }
     }
 
-    /// Alt+Shift+Tab sends the top window below the other shown ones, never below a
-    /// minimised window (#510).
     #[test]
-    fn prev_window_skips_minimised() {
+    fn switcher_tracks_focus_and_commits_on_last_alt_release() {
         let mut d = desk();
-        let m = d.create(1, 40, 20).unwrap();
-        let a = d.create(2, 40, 20).unwrap();
-        let b = d.create(3, 40, 20).unwrap();
-        d.key(9, ALT); // m takes the focus and comes on top
-        d.key(K_DOWN, SUPER); // m hides; b takes the focus
-        d.key(9, ALT); // a comes on top
-        d.key(9, ALT); // b comes on top again
-        assert_eq!((d.focus(), &d.z[..]), (Some(b), &[m, a, b][..]));
-        assert!(d.window(m).unwrap().minimised());
-        d.key(9, ALT | SHIFT);
-        assert_eq!((d.focus(), &d.z[..]), (Some(a), &[m, b, a][..]));
+        let a = d.create(1, 40, 20).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        let c = d.create(3, 40, 20).unwrap();
+        d.set_focus(Some(a));
+        d.key(K_DOWN, SUPER);
+        assert_eq!(d.focus(), Some(c));
+        for slot in [a, b, c] {
+            events(&mut d, slot);
+        }
+        for scan in [0x38, 0xE0, 0x38, 0x0F, 0x8F] {
+            d.scan(scan);
+        }
+        assert_eq!(d.switching, Some(a));
+        d.scan(0x0F);
+        assert_eq!(d.switching, Some(b));
+        d.scan(0x0F);
+        assert_eq!(d.switching, Some(c));
+        for scan in [0x2A, 0x0F, 0xAA, 0x0F, 0x0F, 0xB8, 0x1E, 0x3E] {
+            d.scan(scan);
+        }
+        assert_eq!((d.switching, d.focus()), (Some(a), Some(c)));
+        assert!(d.window(a).unwrap().minimised());
+        for slot in [a, b, c] {
+            assert!(events(&mut d, slot).is_empty());
+        }
+        d.scan(0xE0);
+        d.scan(0xB8);
+        assert_eq!((d.switching, d.focus()), (None, Some(a)));
+        assert!(!d.window(a).unwrap().minimised());
+        assert_eq!(events(&mut d, c), [Event::Focus(false)]);
+        assert_eq!(events(&mut d, a), [Event::Focus(true)]);
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(c));
+    }
+
+    #[test]
+    fn switcher_cancel_close_and_slot_reuse() {
+        let mut d = desk();
+        let a = d.create(1, 40, 20).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        let c = d.create(3, 40, 20).unwrap();
+        for cancel in [0x01, 0xFF] {
+            for scan in [0x38, 0x0F, cancel, 0xB8] {
+                d.scan(scan);
+            }
+            assert_eq!((d.switching, d.focus()), (None, Some(c)));
+        }
+        d.scan(0x38);
+        d.scan(0x0F);
+        d.close(a);
+        assert_eq!(d.switching, Some(b));
+        d.close(b);
+        assert_eq!(d.switching, None);
+        let new = d.create(4, 40, 20).unwrap();
+        d.set_focus(Some(c));
+        d.scan(0xB8);
+        assert_eq!(d.focus(), Some(c));
+        d.minimise(c);
+        d.minimise(new);
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(new));
     }
 
     /// Super+Down and the minimise button hide a window, which then takes no input and passes
@@ -3812,7 +3866,7 @@ mod tests {
         put(&mut d, b, 300, 200);
         d.draw(a, (7, 5, 1, 1), &[0x12_3456]).unwrap();
         let shown = (30, 40, 200, 100, false, 0x12_3456);
-        d.key(9, ALT); // a takes the focus
+        switch(&mut d, ALT); // a takes the focus
         events(&mut d, a);
         events(&mut d, b);
         // Super+Down: a hides and b takes the focus.
@@ -3842,11 +3896,11 @@ mod tests {
             (geo(&d, a), d.focus()),
             ((30, 40, 200, 100, true, 0x12_3456), Some(b))
         );
-        // Alt+Tab skips a; the task list keeps it. Alt+Shift+Tab keeps b above a (#432).
+        // The task list keeps a. Cancelling the preview leaves it hidden.
         d.key(9, ALT);
-        assert_eq!(d.focus(), Some(b));
+        assert_eq!(d.switching, Some(a));
+        d.key(0x1B, ALT);
         assert_eq!(d.tasks(), [(a, 1), (b, 2)]);
-        d.key(9, ALT | SHIFT);
         assert_eq!((d.focus(), &d.z[..]), (Some(b), &[a, b][..]));
         // A click on a's task button restores it on top with the focus.
         d.pointer(-1000, -1000, 0);
@@ -3889,7 +3943,7 @@ mod tests {
         assert_eq!(d.focus(), None);
         d.key(u32::from(b'k'), 0);
         d.key(9, ALT);
-        d.key(9, ALT | SHIFT);
+        d.key(0x1B, ALT);
         d.key(u32::from(b' '), SUPER);
         d.key(K_DOWN, SUPER);
         d.key(0x1B, 0);
@@ -3991,7 +4045,7 @@ mod tests {
                 c
             };
             assert!(task(&s).contains(&ui::FG));
-            d.key(9, ALT);
+            switch(&mut d, ALT);
             d.key(K_DOWN, SUPER);
             d.compose(&mut s).unwrap();
             let seen = task(&s);
@@ -4178,7 +4232,7 @@ mod tests {
         let b = d.create(2, 40, 20).unwrap();
         put(&mut d, b, 300, 300);
         events(&mut d, b);
-        d.key(9, ALT); // a has the focus again
+        switch(&mut d, ALT); // a has the focus again
         events(&mut d, a);
         events(&mut d, b);
         let (cx, cy) = (100 + BORDER, 100 + TITLE); // a's content

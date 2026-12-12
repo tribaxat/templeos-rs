@@ -56,8 +56,9 @@ RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/M
 TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
 # calls only the valid one on its first window takes; the refused ones, b's included, log nothing.
-TITLES = ['1 title WinApp', '2 title WinApp'] + [f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
-    '3 title culprit', '8 title WinApp', '9 title WinApp', '10 title WinApp']
+TITLES = ['1 title WinApp', '1 title Red grid', '2 title WinApp', '2 title Green grid'] + [
+    f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
+    '3 title culprit', '8 title WinApp', '8 title Spinner', '9 title WinApp', '10 title WinApp']
 
 
 def mon(cmd):
@@ -82,7 +83,9 @@ def inputs(size, scale):
     ax, ay = placed(size, scale, 160, 100)
     return ''.join([
         'x',                                    # to the spinner, which never reads it
-        mon('sendkey alt-tab'),                 # a comes on top with the focus
+        mon('sendkey meta_l-down'),             # hide the spinner: b, spinner, a in MRU order
+        mon('sendkey alt-tab 350'), dump(shot_path(size, 'switcher')), '\x01',
+        mon('sendkey alt-shift-tab'),           # restored spinner, b, a: backwards to a
         'y',
         mon('sendkey alt-right'), mon('sendkey alt-down'),          # a 8 lower right
         mon('sendkey alt-shift-right'),                             # a to 168x100
@@ -248,6 +251,21 @@ def judge(log, shot, size, scale, fonts):
     titles = re.findall(r'^win (\d+ title .*?)\r?$', log, re.M)
     if titles != TITLES:
         fails.append(f'titles {titles}, expected {TITLES}')
+    preview = shot_path(size, 'switcher')
+    if not os.path.exists(preview):
+        fails.append('missing switcher dump')
+    else:
+        w, h, px = ppm(preview)
+        # Three rows of 20 below a 22-pixel header. Sample the left inset before the titles.
+        x = w // 2 - 172 * scale
+        y = (h // scale - 32 - 88) // 2 + 22 + 10
+        rows = [3 * ((y + i * 20) * scale * w + x) for i in range(3)]
+        if (w, h) != size or [px[p:p+3].hex() == '2c5a9e' for p in rows] != [False, True, False]:
+            fails.append('the middle MRU row is not the sole selection')
+    changes = [line for line in log.split('ready windows')[-1].splitlines()
+               if line.startswith(('win focus ', 'win minimised'))]
+    if changes[:5] != ['win minimised 8', 'win focus 2', 'win minimised', 'win focus 8', 'win focus 1']:
+        fails.append(f'unexpected switcher focus and restore: {changes[:5]}')
     before, after = counts(log, 'before'), counts(log, 'after')
     if before is None or before != after:
         fails.append(f'counts before {before} and after {after} the culprit differ')
@@ -297,7 +315,7 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        for what in ('corner', 'text', 'hung'):
+        for what in ('corner', 'text', 'hung', 'switcher'):
             if os.path.exists(shot_path(size, what)):
                 os.remove(shot_path(size, what))
         log = run_kernel.run(timeout=130, shot=shot, keys=inputs(size, scale),

@@ -41,7 +41,13 @@ fn main() -> u32 {
     let Ok(h) = window_create(w.into(), rows.into()) else {
         return 1;
     };
-    if !paint(h, w, rows, colour) {
+    let title: &[u8] = match name {
+        b"a" => b"Red grid",
+        b"b" => b"Green grid",
+        b"spin" => b"Spinner",
+        _ => b"",
+    };
+    if (!title.is_empty() && window_title(h, title) != 0) || !paint(h, w, rows, colour) {
         return 2;
     }
     // `window_set` (50): a minimum of 120 by 80 (1), a text area of 64 by 16 at 16,16 (2).
