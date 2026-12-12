@@ -13,8 +13,6 @@ Project layout
   App.TXT into the workspace. The release is the application's version, a decimal from 1. An
   install needs a release higher than the installed one, so raise it for every rebuild that is
   to be installed again.
-- Every build warns that the target feature soft-float must be enabled. The warning is known
-  and expected (see the floating-point rule below); it does not fail the build.
 
 The crate root
     #![no_std]
@@ -73,8 +71,9 @@ Completion (the agent's rule)
   test, in this order. A task stopped earlier at the user's request is recorded as unverified.
 
 Floating point
-- Inline f32 and f64 arithmetic is correct. Do not pass floats to the sysroot's functions: no %
-  on floats, no conversion between floats and 128-bit integers.
+- f32 and f64 work, also % on floats and conversions to and from 128-bit integers: the guest's
+  compiler passes floats in integer registers, as the sysroot expects. Do not use the portable
+  SIMD intrinsics simd_floor, simd_ceil, simd_trunc and simd_fma.
 
 Observation tools of the agent
 - procs lists the processes: pid, parent, state, application name.
