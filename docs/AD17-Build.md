@@ -28,7 +28,7 @@ The runtime's output is relayed between that line and the last one as it arrives
 main.rs:9:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope
 ```
 
-which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Editor.md](AD12-Editor.md), resolved against the project when the output is saved there, as `build Fixed 1 > build.txt` does) and which the agent's `diagnostics` tool reads as a record ([AD15-Agent.md](AD15-Agent.md)). The runtime's notes (`wasirt: rustc: exit 1 after 21 s`) are relayed too. At most 12 KiB of this output is relayed; what is past it, and any line the reader did not take, is counted in `build <n> more bytes of the compiler's output not shown`. The last line is one of:
+which is the `path:line:column: text` form the editor's Ctrl+G opens ([AD12-Editor.md](AD12-Editor.md), resolved against the project when the output is saved there, as `build Fixed 1 > build.txt` does) and which the agent's `diagnostics` tool reads as a record ([AD15-Agent.md](AD15-Agent.md)). The runtime's notes (`wasirt: rustc: exit 1 after 21 s`) are relayed too. At most 12 KiB of this output is relayed; what is past it, and any line the reader did not take, is counted in `build <n> more bytes of the compiler's output not shown`. A relayed line that starts with `build ` is shown indented by one space, so a multi-line `compile_error!` message cannot pass for one of the command's own lines. `wasirt/tests/relay.rs` tests this relay (`tools/apps/relay.rs`) on the host. The last line is one of:
 
 | Line | Exit |
 |---|---|
