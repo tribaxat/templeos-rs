@@ -231,6 +231,18 @@ pub const APPS_MAX: usize = 16;
 pub const LAUNCH_MAX: usize = 4;
 /// Bytes of the panel's notice.
 pub const NOTICE_MAX: usize = 64;
+pub const NOTICE_TITLE: usize = 32;
+const ALERT_ROW: i64 = LINE * 3 + 8;
+const ALERT_HEADER: i64 = 36;
+
+#[derive(Default)]
+pub struct NoticeRate(Option<u64>);
+
+struct Notice {
+    title: Vec<u8>,
+    body: Vec<u8>,
+    until: u64,
+}
 const LAUNCHER_W: i64 = 200;
 /// Rows the launcher shows at once; more scroll.
 const LAUNCHER_ROWS: i64 = 8;
@@ -249,7 +261,8 @@ pub const AGENT_TEXT: [&[u8]; 3] = [
 /// The shell element with the keyboard focus, which then no window has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
-    /// Apps, tasks, the clock when available, then Agent.
+    Alerts,
+    /// Apps, tasks, optional Alerts and clock, then Agent.
     Panel(usize),
     Calendar,
     More,
@@ -711,8 +724,10 @@ pub struct Desk {
     launcher: List,
     more: List,
     launches: VecDeque<Vec<u8>>,
-    notice: Vec<u8>,
     clock: Option<Calendar>,
+    history: VecDeque<Notice>,
+    quiet: bool,
+    first_alert: usize,
     /// The faces and shapes the frames and the shell are drawn with.
     look: Look,
     /// The window and button last drawn under the pointer (`hot`).
@@ -762,8 +777,10 @@ impl Desk {
             launcher: List::new(launcher_list(0), Vec::new()),
             more: List::new(launcher_list(0), Vec::new()),
             launches: VecDeque::new(),
-            notice: Vec::new(),
             clock: None,
+            history: VecDeque::new(),
+            quiet: false,
+            first_alert: 0,
             look: Look::default(),
             drawn_hot: None,
             now: 0,

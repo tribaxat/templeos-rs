@@ -569,7 +569,12 @@ pub fn shell_poll(buf: &mut [u8]) -> i64 {
     sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0)
 }
 
-/// Supervisor only: shows `text` in the panel, at most 64 printable bytes.
+/// Post 1..=32 printable ASCII title bytes and 1..=64 text bytes, once per second.
+pub fn notify(title: &[u8], text: &[u8]) -> i64 {
+    sc(53, title.as_ptr() as u64, title.len() as u64, text.as_ptr() as u64, text.len() as u64)
+}
+
+/// Supervisor only: post a shell notification of at most 64 bytes.
 pub fn shell_notice(text: &[u8]) -> i64 {
     sc(31, text.as_ptr() as u64, text.len() as u64, 0, 0)
 }

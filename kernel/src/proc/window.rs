@@ -153,6 +153,7 @@ impl Service {
             Some(Chrome::Agent) => "agent",
             Some(Chrome::Calendar) => "calendar",
             Some(Chrome::Keys) => "keys",
+            Some(Chrome::Alerts) => "alerts",
             None => "none",
         };
         if shell != self.shell {
@@ -558,8 +559,35 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     Ok(name.len() as i64)
 }
 
-/// `shell_notice(ptr, len)`, the supervisor only: shows the `len` bytes at `ptr`, at most
-/// `NOTICE_MAX`, in the panel; bytes that are not printable ASCII show as `?`.
+pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
+    let mut head = [0; klib::win::NOTICE_TITLE];
+    let mut buf = [0; NOTICE_MAX];
+    if !(1..=head.len() as u64).contains(&n) || !(1..=buf.len() as u64).contains(&m) {
+        return Err(E_INVAL);
+    }
+    let head = &mut head[..n as usize];
+    let buf = &mut buf[..m as usize];
+    copy_in(title, head)?;
+    copy_in(body, buf)?;
+    let s = svc().ok_or(E_IO)?;
+    s.desk.notify(&mut cur(state()).notifications, head, buf)?;
+    Ok(0)
+}
+
+pub fn fault_notice(name: &[u8], vector: u64) {
+    if let Some(s) = svc() {
+        let reason = match vector {
+            0 => "divide error",
+            6 => "invalid opcode",
+            13 => "general protection",
+            14 => "page fault",
+            _ => "processor exception",
+        };
+        s.desk.post(name, alloc::format!("Fault {vector}: {reason}").as_bytes());
+    }
+}
+
+/// Supervisor only. Replace nonprinting bytes with question marks.
 pub fn shell_notice(ptr: u64, len: u64) -> Result<i64, i64> {
     supervisor()?;
     if len > NOTICE_MAX as u64 {

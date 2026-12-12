@@ -97,6 +97,8 @@ pub const APP_PREVIOUS: u64 = 51;
 /// tlen)`, the supervisor only, and `app_install`'s index `INSTALL_PACKAGE`, which installs the
 /// package its first argument names (`<project>/<file>`).
 pub const APP_EXPORT: u64 = 52;
+/// Post a desktop notification (title pointer and length, text pointer and length).
+pub const NOTIFY: u64 = 53;
 /// Live supervisor only. Query a zero-based disk (0), install Adam (1) or Eve (2).
 pub const SYSTEM_INSTALL: u64 = 54;
 pub const INSTALL_PACKAGE: u64 = 1 << 62;
