@@ -275,7 +275,7 @@ py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offl
 
 # I120 release session on a disposable installed disk. Requires target/sdk/sdk.img, WHPX and openssl.
 # Optional stage resumes from the previous disk and the saved model port in target/ad20release.
-py -I tools/scripts/test_ad20_release.py [restart|refusal|create|reboot|update|fault|offline]
+py -I tools/scripts/test_ad20_release.py [retained|refusal|create|restart|reboot|update|fault|offline]
 rustc --edition 2024 --test tools/apps/session_requests.rs -o target/session_requests.exe
 target/session_requests.exe
 # AD20's real-model smoke test: the stage create only, with the real model through AD14's bridge on the user's

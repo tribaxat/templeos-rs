@@ -23,7 +23,11 @@ A separate disconnect test ends the session while a question is pending. On the 
 
 Session remains alive after a panel closes. The checks compare free frames, file and channel counts, handles, queued messages and window resources at idle. The monitor quits QEMU after the last action. Each stage records its run ID and serial digest under `target/ad20release/`. The test checks the kernel and image digests in the actual slot. A resumed stage reuses the preceding disk, binaries and model port.
 
-The WHPX run at `86fb43de` passed all eight release boots on 2026-12-12. The [creation screen](screenshots/2026-12-12-152344-x4-ad20release-created.png) shows Find after its local build, install, test and launch. Its 142,266-byte export matched the host package byte for byte (SHA-256 `6c038435a5b607a5881a4c36f45dac90aaddadf5b621f1abdf117475dc966053`). The [repair screen](screenshots/2026-12-12-152745-x4-ad20release-repaired.png) shows the recovered App. The debug fixture passed separately. These runs cover X4. The standalone Q4 streaks remain open under #65.
+The WHPX run at `3c862c62` passed all 16 release boots on 2026-12-12. The [creation screen](screenshots/2026-12-12-164021-x4-approval-created.png) shows Find after its local build, install, test and launch. Its 142,266-byte export matched the host package byte for byte (SHA-256 `6c038435a5b607a5881a4c36f45dac90aaddadf5b621f1abdf117475dc966053`). The [repair screen](screenshots/2026-12-12-164807-x4-approval-repaired.png) shows the recovered App. The debug fixture passed separately. These runs cover X4. The standalone Q4 streaks remain open under #65.
+
+The release selector boots from the installed disk's own EFI partition. The test verifies the selector and profile on that partition and saves each run manifest with the serial log. A retained disk keeps its older Agent while the image runtime refuses a launch outside the selected workspace. A separate image without the product panel launches the installed Agent and AgentPanel as ordinary applications. Two process samples two seconds apart found Session blocked, with one additional millisecond of charged CPU time.
+
+Separate copies start with the same staged Find 2 build. Refusal, cancellation, a late confirmation with a shortened approval window and a supervisor restart leave Find 1, its source revision, history and staged files unchanged. An on-time approval installs Find 2. Export to the existing Find 1 package fails and preserves the original bytes.
 
 ## Debug fixture machine
 
