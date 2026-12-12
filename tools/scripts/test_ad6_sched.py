@@ -11,7 +11,8 @@ Usage: py -I tools/scripts/test_ad6_sched.py
    pass; the kernel's counts at the start and the end match with no handle, channel or queued
    byte left, and its counts after S10's first and last measured cycle match; every process ended; the
    count of calls that used up the slice rose by exactly one across the supervisor's 30 ms
-   `busy` (logged before it and before the `busy 0` after it); no "halted" line. The
+   `busy` (logged before it and before the `busy 0` after it); both CPU counters match the
+   ticks spent in each part of a yielding call, with fresh slices on resume; no "halted" line. The
    bounds of the contract: the largest challenge round trip of S7, converted
    with the kernel's logged time stamp counter frequency, is under T_peer (50 ms); every
    cancellation released its process within T_clean (50 ms); the target is off the CPU at the
@@ -68,6 +69,13 @@ def judge(log):
     used = [int(n) for n in re.findall(r'^busy: calls that used up the slice (\d+)', log, re.M)]
     if len(used) != 2 or used[1] - used[0] != 1:
         bad.append(f'busy 30 did not use up its slice once: counts before and after {used}')
+    # With the peer gone, both counters must match delivered ticks exactly, including
+    # the second interval after resuming the same call. Each dispatch gets a fresh slice.
+    pattern = re.compile(r'cpu yield: ticks ([0-9]+) busy ([0-9]+) process ([0-9]+) slice ([0-9]+)')
+    intervals = [m.groups() for line in lines if (m := pattern.fullmatch(line))]
+    if len(intervals) != 2 or any(int(t) == 0 or t != b or t != p or s != '10'
+                                  for t, b, p, s in intervals):
+        bad.append(f'wrong CPU accounting across yields: {intervals}')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         bad.append('the kernel halted or dumped a fault')
     got = []
@@ -102,7 +110,7 @@ def main():
         print('not run:', not_run)
         return 2
     for l in log.splitlines():
-        if (l.startswith(('modern counts', 'modern CPU:')) or 'S8 ' in l or 'S7 ' in l
+        if (l.startswith(('modern counts', 'modern CPU:', 'cpu yield:', 'busy: calls')) or 'S8 ' in l or 'S7 ' in l
                 or l.startswith('@TOS-EVENT\t1\ttest\t')):
             print(' ', l.replace('\t', ' '))
     for g in got:

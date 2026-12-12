@@ -334,7 +334,7 @@ py -I tools/scripts/test_display.py
 # QEMU's default model under WHPX lacks SMEP and SMAP, which the modern profile refuses (#332).
 py -I tools/scripts/test_ad6_memory.py
 # AD6 preemption and cancellation (#39): the same build with tools/fixtures/ad6/sched.rs as the supervisor, one modern
-# boot under "-accel whpx -cpu host"; checks the S7 to S10 and stray-interrupt test events, a call that used up its slice, T_peer and T_clean under 50 ms, equal counts at
+# boot under "-accel whpx -cpu host"; checks the S7 to S10 and stray-interrupt test events, a call that used up its slice, both CPU counters across yields, T_peer and T_clean under 50 ms, equal counts at
 # the start and the end and after S10's first and last measured cycle (after 128 that fill the system log), and no
 # halt (about 30 seconds). Exit 2 means not run.
 py -I tools/scripts/test_ad6_sched.py

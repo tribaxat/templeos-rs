@@ -177,5 +177,6 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     write(b"busy 30");
     write(b"busy 0");
     end_peer(ph, &p);
+    write(b"cpu yield");
     exit(0)
 }
