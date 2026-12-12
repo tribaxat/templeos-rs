@@ -21,6 +21,53 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+def isolation(target):
+    """Simulate an ordinary build replacing shared binaries during session staging."""
+    output = target / 'TempleOS.img'
+    shared = target / 'x86_64-unknown-uefi/release'
+    shared.mkdir(parents=True)
+    (target / 'kernel.map').write_bytes(b'ordinary')
+    builds = []
+
+    def fake(cmd, *, cwd, env, check):
+        private = Path(env['CARGO_TARGET_DIR'])
+        require(private.resolve().parent == target and private.is_dir(), 'escaped target')
+        for key in ('CARGO_BUILD_BUILD_DIR', 'TEMP', 'TMP', 'TMPDIR'):
+            require(Path(env[key]) == private, key)
+        if cmd[1] == 'build':
+            require(env['KERNEL_PRIVATE_MAP'] == '1' and private not in builds, 'shared build')
+            builds.append(private)
+            release = private / 'x86_64-unknown-uefi/release'
+            release.mkdir(parents=True)
+            for name in ('kernel.efi', 'select.efi'):
+                (release / name).write_bytes((private.name + name).encode())
+        else:
+            require(private == builds[-1] and Path(cmd[4]).parent == private, 'shared session')
+            for name in ('kernel.efi', 'select.efi'):
+                (shared / name).write_bytes(b'ordinary')
+            if len(builds) == 3:
+                raise subprocess.CalledProcessError(1, cmd)
+            Path(cmd[4]).write_bytes(b'session')
+
+    with patch.multiple(media, TARGET=target, OUTPUT=output), patch.object(subprocess, 'run', fake):
+        for _ in range(2):
+            media.build()
+            require(not builds[-1].exists(), 'private build left behind')
+            with output.open('rb') as f:
+                find = check.fat_read(f, 2048)
+                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
+                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
+                    require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
+        before = run_kernel.sha256(output)
+        try:
+            media.build()
+        except subprocess.CalledProcessError:
+            require(not builds[-1].exists() and run_kernel.sha256(output) == before, 'failed publication')
+        else:
+            raise SystemExit('session failure ignored')
+        require((target / 'kernel.map').read_bytes() == b'ordinary', 'shared map changed')
+
+
 def host():
     tables = mksdk.gpt(8192, [(2048, 4095), (4096, 6143)])
     require(hashlib.sha256(b''.join(tables.values())).hexdigest() ==
@@ -32,11 +79,27 @@ def host():
             require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(local), 'wrong local date')
         os.environ['SOURCE_DATE_EPOCH'] = '1767225600'
         require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(time.gmtime(1767225600)), 'wrong UTC date')
-        media.build()
-        digest = run_kernel.sha256(media.OUTPUT)
-        media.build()
+        real_run = subprocess.run
+        artifacts = {}
+
+        def capture(cmd, **kwargs):
+            result = real_run(cmd, **kwargs)
+            if cmd[1] == 'build':
+                private = Path(kwargs['env']['CARGO_TARGET_DIR'])
+                require(any(private.rglob('kernel.map')), 'missing private linker map')
+                release = private / 'x86_64-unknown-uefi/release'
+                for name in ('kernel.efi', 'select.efi'):
+                    artifacts[name] = (release / name).read_bytes()
+            return result
+
+        with patch.object(subprocess, 'run', capture):
+            media.build()
+            digest = run_kernel.sha256(media.OUTPUT)
+            media.build()
         require(run_kernel.sha256(media.OUTPUT) == digest, 'release builds differ')
     print('identical release images', digest)
+    with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
+        isolation(Path(tmp))
     with media.OUTPUT.open('rb') as f:
         mbr, primary, backup = check.gpt(f, media.BLOCKS)
         require(mbr[510:] == b'\x55\xaa' and mbr[450] == 0xee, 'bad protective MBR')
@@ -52,9 +115,8 @@ def host():
                 stem, _, ext = part.partition('.')
                 names.append(f'{stem:8}{ext:3}'.encode())
             files[path] = find(names)
-        release = media.TARGET / 'x86_64-unknown-uefi/release'
-        require(files['EFI/BOOT/BOOTX64.EFI'] == (release / 'kernel.efi').read_bytes(), 'wrong kernel')
-        require(files['EFI/TOS/SELECT.EFI'] == (release / 'select.efi').read_bytes(), 'wrong selector')
+        require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
+        require(files['EFI/TOS/SELECT.EFI'] == artifacts['select.efi'], 'wrong selector')
         require(files['PROFILE.TXT'] == b'compatibility\n' and files['EFI/TOS/PROFILE.TXT'] == b'modern\n',
                 'wrong profiles')
         for font in ('Sans.TTF', 'Mono.TTF'):
@@ -63,7 +125,8 @@ def host():
             ram = Path(tmp) / 'session.img'
             tree = os.environ.get('TOS_TREE') or media.ROOT / 'extracted/TempleOS'
             subprocess.run([sys.executable, '-I', media.HERE / 'mkimage.py', '--session', ram, tree,
-                            media.ROOT / 'patches'], env=dict(os.environ, SOURCE_DATE_EPOCH='1767225600'),
+                            media.ROOT / 'patches'], env=dict(os.environ, SOURCE_DATE_EPOCH='1767225600',
+                                                            TMPDIR=tmp, TEMP=tmp, TMP=tmp),
                            cwd=media.ROOT, check=True)
             require(files['TempleOS.IMG'] == ram.read_bytes(), 'wrong session RAM disk')
         return files

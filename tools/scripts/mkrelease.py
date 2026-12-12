@@ -99,14 +99,18 @@ def build():
     if TARGET.resolve() != TARGET or OUTPUT.is_symlink() or (OUTPUT.exists() and not OUTPUT.is_file()):
         raise SystemExit('refused redirected target or non-file output')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KERNEL_')}
-    env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu', CARGO_TARGET_DIR=str(TARGET))
+    env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu', KERNEL_PRIVATE_MAP='1')
     env.setdefault('SOURCE_DATE_EPOCH', '1767225600')
     arch = 'x86_64-unknown-uefi'
-    subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--release',
-                    '--target', arch, '-p', 'kernel', '-p', 'select'], cwd=ROOT, env=env, check=True)
-    release = TARGET / arch / 'release'
     fonts = ROOT / 'tools/fonts'
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+        # Keep Cargo's final and intermediate files, rustc temps and mkimage's session overlay together.
+        env.update(CARGO_TARGET_DIR=tmp, CARGO_BUILD_BUILD_DIR=tmp, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+        # Disable LLD's path-dependent PDB identifiers in both EFI programs.
+        subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--release',
+                        '--config', f'target.{arch}.rustflags=["-Clink-arg=/DEBUG:NONE"]',
+                        '--target', arch, '-p', 'kernel', '-p', 'select'], cwd=ROOT, env=env, check=True)
+        release = Path(tmp) / arch / 'release'
         ram = Path(tmp) / 'TempleOS.IMG'
         tree = env.get('TOS_TREE') or ROOT / 'extracted/TempleOS'
         subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--session', ram, tree,
