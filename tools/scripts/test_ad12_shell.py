@@ -234,8 +234,9 @@ def judge(log, shot, size, boot):
         fails.append('the second boot did not list the installed applications before the installs')
     pids = {}
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
-        opened = re.search(rf'^shell launch {name}\r?$.*?^proc (\d+) start: .*?^proc 1: launched {name}\r?$',
-                           log, re.M | re.S)
+        # Neither lazy gap may pass the next launch: its process and line are not this one's.
+        opened = re.search(rf'^shell launch {name}\r?$(?:(?!^shell launch ).)*?^proc (\d+) start: '
+                           rf'(?:(?!^shell launch ).)*?^proc 1: launched {name}\r?$', log, re.M | re.S)
         if not opened:
             fails.append(f'{name} was not launched')
             return fails, None

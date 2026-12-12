@@ -187,14 +187,15 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
     ])
 
 
-# In order; {t} is the terminal's pid, {n} Notes'. A step ending in "*" is the start of a line.
-# An application's window opens before the supervisor logs its launch.
+# In order; {t} is the terminal's pid, {n} Notes'. The supervisor's `launched` line is not ordered against
+# the application's: starting it uses up the supervisor's slice (#466), so the application runs first.
+# A step ending in "*" is the start of a line.
 STEPS = [
-    'proc 1: session setup ok', 'win 1 open: proc {t}*', 'win 1 title Term', 'proc 1: launched Term',
+    'proc 1: session setup ok', 'shell launch Term', 'win 1 open: proc {t}*', 'win 1 title Term',
     'proc {t}: term shell started',
     'proc {t}: term out $ cd t', f'proc {{t}}: term out $ {PIPELINE}', 'proc {t}: term out error a',
     'proc {t}: term out error b', 'proc {t}: term out $ spin', 'proc {t}: term err spinning',
-    'win 2 open: proc {n}*', 'win 2 title Notes', 'proc 1: launched Notes', 'proc {n}: text hi',
+    'shell launch Notes', 'win 2 open: proc {n}*', 'win 2 title Notes', 'proc {n}: text hi',
     'win focus 1', 'proc {t}: term cancel', 'proc {t}: term out ^C', 'proc {t}: term out $ args $?',
     'proc {t}: term out [130]',
     'proc {t}: term copy 7: 0', 'proc {t}: term paste 7', 'proc {t}: term out $ args error a',
@@ -365,18 +366,13 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     if not ready or IDLE not in log[ready.end():].split('proc 1: launched', 1)[0]:
         fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     pids = {}
-    # The window opens before the supervisor logs the launch: the process is the last one
-    # before that line whose window gets the application's title.
+    # The first process started after the launch, then the supervisor's line, before the next launch.
     for name, tag in (('Term', 't'), ('Notes', 'n')):
-        opened = None
-        launched = log.find(f'proc 1: launched {name}')
-        if launched >= 0:
-            for o in re.finditer(r'^win (\d+) open: proc (\d+)', log[:launched], re.M):
-                if re.search(rf'^win {o[1]} title {name}\r?$', log[o.end():launched], re.M):
-                    opened = o
+        opened = re.search(rf'^shell launch {name}\r?$(?:(?!^shell launch ).)*?^proc (\d+) start: '
+                           rf'(?:(?!^shell launch ).)*?^proc 1: launched {name}\r?$', log, re.M | re.S)
         if not opened:
             return fails + [f'{name} was not launched'], None
-        pids[tag] = opened[2]
+        pids[tag] = opened[1]
     pos = 0
     for step in STEPS:
         s = step.format(**pids, wx=wx, wy=wy, mw=mw, mh=mh, mc=mc, mr=mr, rc=rc, rr=rr)
