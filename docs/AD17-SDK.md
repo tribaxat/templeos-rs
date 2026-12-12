@@ -13,12 +13,12 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `rustc.wasm` | 147,095,863 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 23,889 | `tools/sdk/tos.rs`, the application SDK |
+| `tos.rs` | 24,490 | `tools/sdk/tos.rs`, the application SDK |
 | `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 9,624 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 6,341 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,358,365 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-12 with the soft-float patch, AD25's context pack and the `E_RECOVERY` status of #543 has SHA-256 `6523bbf9d9431313c17907f7898d4b346c76f9c62aab3901570f98a3e947bd9e`.
+The image is 244,318,208 bytes (233 MiB) with 242,358,966 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. With the soft-float patch, AD25's context pack, `E_RECOVERY` (#543) and `window_child` (#364), its SHA-256 is `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`.
 
 ### What drives the size
 
