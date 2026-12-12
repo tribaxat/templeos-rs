@@ -185,13 +185,21 @@ def try_eve(boot):
     apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close
             + launcher + '\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
+    listings = [line for line in log.splitlines() if line.startswith('shell launcher:')]
+    require(listings == ['shell launcher: Edit Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
     for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
-                 'shell launcher: Edit Term cat cp grep ls mkdir pwd shell',
                  'shell launch Edit', 'shell launch Term', 'new /live.txt', 'open /live.txt line 1 col 1'):
         require(line in log, log[-3000:])
     require(log.count('saved /live.txt 5 bytes') == 2, log[-3000:])
-    log = boot(eve + edit)
+    # Alt+P, Left wraps to Agent. Then click the same button from the bottom right.
+    # Both open the local placeholder without sending a launch or replacing the notice.
+    agent = ('\x02sendkey alt-p\n\x02sendkey left\n\n\x01\x02sendkey esc\n'
+             + '\x02mouse_move 127 127\n' * 7 + '\x02mouse_move -32 -14\n'
+             + '\x02mouse_button 1\n\x02mouse_button 0\n\x01')
+    log = boot(eve + edit + agent, 'eve-agent')
     require('new /live.txt' in log and 'open /live.txt' not in log, log[-3000:])
+    require(log.splitlines().count('shell focus agent') == 2 and 'shell launch Agent' not in log
+            and 'shell notice' not in log, log[-3000:])
 
 
 def boots(files, tmp):
@@ -266,6 +274,7 @@ def boots(files, tmp):
     require(all(s in log for s in ("the selector's own disk has the layout", 'hand-over: slot A,',
                                    'boot profile: modern', 'nvme: 1 of 6 partitions mounted', 'proc 1: ready session'))
             and 'modern: session supervisor /Modern/Session.ELF' in log and installed.is_file()
+            and 'shell apps: AgentPanel' in log.splitlines()
             and 'hand-over: live' not in log and 'live RAM drive' not in log and 'panic' not in log, log[-2000:])
     os.environ['TOS_QEMU_ARGS'] = base + nvme
     # An installed selector would repair this missing record. A live boot must ignore it.

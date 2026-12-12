@@ -373,12 +373,17 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
         };
         let mut images = alloc::vec![img];
         // Fixed indices for I120. Never shift a later image into a missing one's slot.
-        // Older system images with just Session.ELF still serve ordinary applications.
+        // Live.ELF shares the volume but only serves its desktop packages. Leave
+        // the first-use slots empty, just as on a volume without those images.
         for name in ["Agent", "AgentPanel", "wasi", "build"] {
-            let path = format!("/Modern/{name}.ELF");
+            let bytes = if supervisor == SESSION {
+                crate::ramdisk::read(format!("/Modern/{name}.ELF").as_bytes()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let panel = name == "AgentPanel";
             images.push(Img {
-                elf: Elf::Mem(crate::ramdisk::read(path.as_bytes()).unwrap_or_default()),
+                elf: Elf::Mem(bytes),
                 name: name.as_bytes().to_vec(),
                 args: if panel {
                     b"session\0".to_vec()
