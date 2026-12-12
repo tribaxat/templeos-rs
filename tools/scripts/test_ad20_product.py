@@ -65,6 +65,7 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import app_export  # noqa: E402
 import check_install as ci  # noqa: E402
 import claude_bridge  # noqa: E402
+import guest_events  # noqa: E402
 import mkimage  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
@@ -289,6 +290,21 @@ def smoke_runs():
     return set((Path(ROOT) / run_kernel.RUNS).glob(f'*-{os.getpid()}-*'))
 
 
+def matching_events(record, serial):
+    """Decode the same bytes we hash. JSON booleans and floats can compare equal to Python ints."""
+    decoder = guest_events.Decoder()
+    events = decoder.feed(serial)
+    decoder.finish()
+    counters = {key: getattr(decoder, key) for key in (
+        'bytes_seen', 'lines_seen', 'events_seen', 'ignored_lines',
+        'malformed_lines', 'oversized_lines', 'truncated_lines')}
+    return (type(record['schema']) is int and record['schema'] == 1
+            and record['serial_present'] is True and record['error'] is None
+            and record['limit'] is None and decoder.limit is None
+            and record['counters'] == counters and all(type(n) is int for n in record['counters'].values())
+            and record['events'] == events and all(type(e['version']) is int for e in record['events']))
+
+
 def successful_run(before, log):
     new = smoke_runs() - before
     if len(new) != 1:
@@ -297,9 +313,20 @@ def successful_run(before, log):
     try:
         manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
         result = manifest['result']
+        # This boot passes no shot to run_kernel. The kernel writes zero to isa-debug-exit,
+        # so QEMU returns 1. A host error can also return 1. Require the final guest event.
+        evidence = manifest['guest_events']
+        serial = log.encode('latin-1')
+        halt = dict(version=1, kind='diagnostic', level='info', code='termination.halt', message='halt requested')
+        ending = ('\nmodern: every process has ended\n\n'
+                  '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested\n')
         if (manifest['id'] == run.name and 'failed_stage' not in result
-                and result['timed_out'] is False and result['qemu_exit'] == 0 and result['keys_typed'] is True
-                and result['serial_sha256'] == hashlib.sha256(log.encode('latin-1')).hexdigest()):
+                and manifest['qemu']['debug_exit'] is True
+                and type(result['qemu_exit']) is int and result['qemu_exit'] == 1
+                and result['timed_out'] is False and result['keys_typed'] is True
+                and result['serial_sha256'] == hashlib.sha256(serial).hexdigest()
+                and matching_events(evidence, serial) and evidence['events'][-1:] == [halt]
+                and log.replace('\r\n', '\n').endswith(ending)):
             return run
     except (OSError, ValueError, KeyError, TypeError):
         pass
