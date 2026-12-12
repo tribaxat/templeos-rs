@@ -79,7 +79,11 @@ Use Write/Edit for docs, config and text containing backslashes. The hook reject
 
 ### Code search
 
-Only when `.codegraph/` exists, use codegraph_explore or `codegraph explore` before grep for Rust and Python and run `codegraph sync .` after pulls or rebases. Leave indexing to the user. Search HolyC directly.
+Skip CodeGraph without `.codegraph/`. Leave indexing to the user. In indexed checkouts run `codegraph sync .` after pulls or rebases. Search HolyC directly. Skip exploration for documentation, scheduling and rollover unless you need to understand code.
+
+For Rust and Python lookup or analysis, use CodeGraph before grep or file reads. Start with the exact path or symbol and `maxFiles: 1` (CLI `codegraph explore --max-files 1 <path>`). Start subsystem questions with 2–3 files. Widen for unresolved callers, dependencies or architecture questions. The limit caps source files, and other paths can still appear.
+
+A search hit alone does not expand the task. Read applicable local and parent guides when you need to understand, review or edit that subsystem. Always follow cross-directory rules and required impact checks.
 
 ### Git and shipping
 

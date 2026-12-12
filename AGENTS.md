@@ -20,7 +20,7 @@ for the area. Even when starting at the root, read the local rules
 before editing or reviewing [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md),
 [probes](tools/scripts/probes/CLAUDE.md),
 [kernel](kernel/CLAUDE.md), [kernel/src/api](kernel/src/api/CLAUDE.md), [hcbindgen](hcbindgen/CLAUDE.md), [patches](patches/CLAUDE.md), [tools/apps](tools/apps/CLAUDE.md), [tools/scripts](tools/scripts/CLAUDE.md), and [docs](docs/CLAUDE.md).
-Read all applicable parent guides and follow the shared guide's cross-directory rules.
+Read applicable parent guides and follow cross-directory rules. Use [focused CodeGraph queries](CLAUDE.md#code-search). Incidental matches alone do not require loading local guides.
 
 | When | Codex skill |
 |---|---|
