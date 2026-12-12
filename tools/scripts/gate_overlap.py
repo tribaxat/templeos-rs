@@ -54,7 +54,10 @@ AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.
 # Paths and the QEMU tests that build or boot them, beyond a script's own test, the tests that
 # import it (`importers`) and the tests that name an app or fixture (`users`): test_ad15_ui.py's
 # local phase runs `build`, whose relay no test names.
-RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py']}
+RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py'],
+        ('tools/scripts/guest_sdk.py', 'tools/scripts/app_export.py', 'tools/scripts/xfile.py',
+         'tools/apps/', 'tools/fonts/', 'tools/sdk/'):
+            ['tools/scripts/test_distribution.py']}
 IMPORT = re.compile(r'^\s*(?:import|from) (test_\w+)', re.M)
 USES = re.compile(r'tools/(apps/\w+\.rs|fixtures/\w+)\b')
 
@@ -202,6 +205,7 @@ def test():
     assert gates(['tools/scripts/run_kernel.py'])[-5:] == run
     ad17 = [f'py -I {t}' for t in AD17_TESTS]
     # An app or fixture lists the tests that name it and their importers.
+    assert 'py -I tools/scripts/test_distribution.py' in gates(['tools/scripts/guest_sdk.py'])
     built = gates(['tools/apps/build.rs'])
     assert built[:4] == ['cargo fmt'] + ad17 and 'py -I tools/scripts/test_ad15_ui.py' in built
     assert gates(['tools/fixtures/ad18/sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad18_packages.py']
@@ -215,7 +219,8 @@ def test():
     assert gates(['wasirt/src/lib.rs'])[-6:] == kernel + ad17
     host = ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['wasirt/tests/relay.rs']) == host + ad17
-    assert gates(['tools/apps/relay.rs']) == host + ad17 + ['py -I tools/scripts/test_ad15_ui.py']
+    assert gates(['tools/apps/relay.rs']) == host + ad17 + [
+        'py -I tools/scripts/test_ad15_ui.py', 'py -I tools/scripts/test_distribution.py']
     ad7 = gates(['tools/scripts/test_ad7_services.py'])
     assert ad7[0] == 'py -I tools/scripts/test_ad7_services.py' and len(ad7) > 15
     assert {'py -I tools/scripts/test_ad17_local.py', 'py -I tools/scripts/test_ad9_shell.py'} <= set(ad7)

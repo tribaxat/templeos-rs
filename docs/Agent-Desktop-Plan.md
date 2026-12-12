@@ -2,6 +2,9 @@
 
 ## Goal and status
 
+[Distribution.md](Distribution.md) maps the desktop and development tools to system images.
+An SDK export supports host builds. AD17 still owns the compiler volume for guest builds.
+
 Accepted direction on 2026-12-07: expand the existing host-assisted development workflow and build toward an agent operating inside the OS. The desktop should let its user describe an application, inspect the agent's changes, build and test it, launch it, and retain it after reboot. KDE is an inspiration for desktop interaction and presentation. The user's Omarchy reference describes the desired integrated development workflow; this plan does not claim compatibility with either project's implementation.
 
 The kernel and HolyC compiler remain Rust. The language, GUI toolkit and runtime for new tools and applications are selected by demonstrated fit, not a Rust-only or HolyC-only requirement. No new dependency, toolkit, model provider or application ABI is selected by this document.

@@ -5,7 +5,7 @@
 name: ci
 on:
   pull_request:
-    paths: ['**.rs', 'Cargo.*', '.github/workflows/**']
+    paths: ['**.rs', 'Cargo.*', '.github/workflows/**', 'tools/scripts/*.py', 'tools/fonts/**', 'tools/sdk/**']
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -24,7 +24,7 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       # klib/tests/dsk.rs runs the Python tools through the Windows launcher's name.
       - run: sudo ln -s "$(command -v python3)" /usr/local/bin/py
-      - run: rustup target add x86_64-unknown-uefi
+      - run: rustup target add x86_64-unknown-uefi x86_64-unknown-none
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets
@@ -36,3 +36,4 @@ jobs:
           python3 -I tools/scripts/test_kernel_ref_host.py
           python3 -I tools/scripts/test_suite_host.py
           python3 -I tools/scripts/test_check_install.py
+          python3 -I tools/scripts/test_distribution.py

@@ -4,6 +4,8 @@ Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](Rust
 
 The first release target, the original desktop in QEMU under UEFI, was reached in phase 4.
 
+- [x] **I121 distribution tooling** — Build the four [distribution images](Distribution.md), export a standalone host SDK and package guest applications independently. AD20 release-session acceptance stays with X4.
+
 [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) owns the AD1 to AD32 checkboxes and [Eve preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). The coordinator ledger records the active work separately.
 
 ## Status

@@ -4,9 +4,11 @@ A rewrite of the TempleOS 5.03 kernel and HolyC compiler in Rust, so that Temple
 
 ## Homage
 
-This project is a homage to **Terry A. Davis** (1969–2018), who wrote all of TempleOS alone: the kernel, the HolyC compiler, the editor, the graphics library and every program that ships with it. The original source defines the compatibility environment, which keeps his system running on modern hardware. A separate planned modern environment builds on that foundation.
+This project is a homage to **Terry A. Davis** (1969–2018), who wrote the original TempleOS, including the kernel, HolyC compiler, editor, graphics library and bundled programs. His source defines the compatibility environment. The modern environment builds on that foundation.
 
 ## Status
+
+The base OS, compiler, desktop and tools share one repository. The [distribution guide](../docs/Distribution.md) explains how to choose an image or build a guest application outside the checkout.
 
 Work in progress. Phases 0 to 7 are done: the original desktop boots under UEFI in QEMU on several cores, and in QEMU it installs to and boots from an NVMe disk with a USB keyboard as the only input, and the USB mouse works on the same USB-only desktop. Real hardware (phase 8) is not yet tested.
 
@@ -21,9 +23,9 @@ In the compatibility environment, only the kernel and compiler are rewritten. Ad
 
 ## Roadmap
 
-The [implementation plan](../docs/Implementation-Plan.md) retains the original desktop, multicore, modern drivers and hardware-validation milestones. The [agent-first desktop plan](../docs/Agent-Desktop-Plan.md) adds a separate modern environment with UNIX-style tools, a higher-resolution desktop, protected applications, networking and an integrated coding agent. These additions are planned, not implemented.
+The [implementation plan](../docs/Implementation-Plan.md) covers the original desktop, multicore support, drivers and hardware validation. The [modern desktop](../docs/Agent-Desktop-Plan.md) runs protected applications in QEMU and includes a terminal, editor, UNIX-style tools and an agent panel.
 
-The new work expands host-assisted development first, then moves agent orchestration and workspace tools into the OS. Later gates add local application compilation and recovery from failed updates. Desktop and application languages will be selected by fit; they are not restricted to Rust or HolyC. See the [architecture and decisions](../docs/RustPort-Plan.md) and [project guide](../CLAUDE.md).
+The guest can [compile applications](../docs/AD17-Build.md), [export packages](../docs/AD18-Packages.md) and [recover from failed updates](../docs/AD19-Update.md). Phase 13 integrates these features in QEMU. See the [architecture and decisions](../docs/RustPort-Plan.md) and [project guide](../CLAUDE.md).
 
 ## Licence
 

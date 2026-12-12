@@ -9,6 +9,11 @@ The rules are in "Testing" and "Git and shipping" of `CLAUDE.md`. This is the or
 
 ## Before a run
 
+For distribution changes, see [the profile test matrix](../../../docs/Distribution.md#verification).
+The host test builds packages without a VM. When first boot or default app selection changes,
+also run the installed-image check in [Commands](../../../docs/Commands.md#distributions-and-the-host-sdk).
+Report which profile booted and whether its second boot preserved the installations.
+
 1. Fetch and rebase on `origin/main`. A finished long run is never repeated because of a later rebase, so the rebase comes first.
 2. Run `py -I tools/scripts/gate_overlap.py`. It lists the open pull requests that share files with the branch. One that shares gated files merges first, or is held until this branch merges. Fix that order before the run starts.
 3. Run `py -I tools/scripts/gate_overlap.py --gates`. Run the commands it prints and no others. The last one is always `py -I tools/scripts/check_docs.py`.

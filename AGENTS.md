@@ -9,6 +9,11 @@ Do not treat a missing local guide as permission to skip it.
 
 ## Find the rules for a task
 
+For changes to applications, SDK exports, packages or system images, read
+[the distribution guide](docs/Distribution.md) and its
+[build and test commands](docs/Commands.md#distributions-and-the-host-sdk).
+Check edits in the source checkout. Generated kits and images are disposable outputs.
+
 Start with the [documentation index](docs/README.md), then use the
 [decision index](docs/Decision-Index.md) and [commands](docs/Commands.md)
 for the area. Even when starting at the root, read the local testing rules

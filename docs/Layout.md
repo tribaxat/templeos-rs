@@ -4,6 +4,9 @@ What each top-level path holds and the rule that applies to it. `CLAUDE.md` keep
 
 | Path | Content | Rule |
 |---|---|---|
+| `tools/apps/` | Guest session, desktop, commands and development tools | [Distribution.md](Distribution.md) maps each group to its image. The relay is a helper module |
+| `tools/sdk/` | Guest system calls, examples and pinned compiler volume inputs | Keep the AD17 volume and the exported host kit distinct |
+| `tools/scripts/distribution.py` | Image builder and host SDK exporter | [Commands.md](Commands.md#distributions-and-the-host-sdk) lists the outputs and tests |
 | `TempleOS_v5-03.ISO` | Original image | Never modify |
 | `extracted/TempleOS/` | Original HolyC source, 651 files | Read-only reference. Regenerate with `py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS` |
 | `Cargo.toml` | Cargo workspace | Members: `holyc`, `hcbindgen`, `klib`, `kernel`, `select`, `tls`, `wasirt`. All but `kernel` and `select` are default members, so plain `cargo test` and `cargo clippy` skip them |

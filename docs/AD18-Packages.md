@@ -1,5 +1,7 @@
 # AD18: application packages, revisions and the previous version
 
+The [host SDK and image builder](Distribution.md) also produce binary-only packages with this format. They omit the optional build record and source members.
+
 Status: issue [#63](https://github.com/AMisljenovic/templeos-rs/issues/63) (AD18), decisions D27 and I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`: the build record, the install check, revisions, the previous version (call 51 `app_previous`), and the export as one `.XFILE` package (D27), made in the guest by call 52 `app_export`, installed from one file, and rebuilt from its sources in a blank VM to the same bytes. The package's icon waits for GUI34, and installing a package by opening it in the file manager is GUI32's.
 
 The services extend AD8's ([AD8-Install.md](AD8-Install.md)): the same directories, the same manifest and the same one-call transactions (I59).
