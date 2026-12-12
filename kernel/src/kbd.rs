@@ -18,6 +18,13 @@ use klib::que::{bt, fifo_i64, fifo_u8, lbtr, lbts, que_ins, que_rem};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::instructions::port::Port;
 
+/// The keyboard's and the mouse's interrupt vectors: the original's (`KInts.HC:216`), in both
+/// profiles.
+pub const KBD_VECTOR: u8 = 0x21;
+pub const MOUSE_VECTOR: u8 = 0x2C;
+/// The IOAPIC routes `apic::init` takes for them: IRQ 1 and IRQ 12.
+pub const PS2_ROUTES: [(u8, u8); 2] = [(1, KBD_VECTOR), (12, MOUSE_VECTOR)];
+
 /// The generated class is packed; the wrapper aligns it for the bit operations.
 #[repr(C, align(8))]
 pub struct Kbd(pub CKbdStateGlbls);
@@ -229,8 +236,8 @@ pub fn init(ps2: bool) {
         cmd_flush();
     }
     leds_set(0);
-    cpu::set_handler(0x21, irq_kbd);
-    cpu::set_handler(0x2C, irq_ms);
+    cpu::set_handler(KBD_VECTOR, irq_kbd);
+    cpu::set_handler(MOUSE_VECTOR, irq_ms);
 }
 
 /// `IRQKbd` (`Keyboard.HC:359`).

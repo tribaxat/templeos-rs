@@ -164,6 +164,8 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     // must be counted and leave this process running.
     write(b"stray");
     verdict(b"stray", p.alive());
+    // A 30 ms call uses up this process's 10 ms slice; the kernel counts it at the return.
+    write(b"busy 30");
     end_peer(ph, &p);
     exit(0)
 }

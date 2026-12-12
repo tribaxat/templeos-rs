@@ -9,8 +9,8 @@ Usage: py -I tools/scripts/test_ad6_sched.py
    without -cpu gets -cpu host (test_ad6_memory.qemu_args, #332).
 3. The oracle is the serial log: the supervisor's AD2 test events S7, S8, S9, S10 and peer all
    pass; the kernel's counts at the start and the end match with no handle, channel or queued
-   byte left, and its counts after S10's first and last cycle match; every process ended; no
-   "halted" line. The bounds of the contract: the largest challenge round trip of S7, converted
+   byte left, and its counts after S10's first and last cycle match; every process ended; at
+   least one call (the supervisor's 30 ms `busy`) used up its slice; no "halted" line. The bounds of the contract: the largest challenge round trip of S7, converted
    with the kernel's logged time stamp counter frequency, is under T_peer (50 ms); every
    cancellation released its process within T_clean (50 ms); the target is off the CPU at the
    request on one core, so T_stop is 0.
@@ -60,6 +60,10 @@ def judge(log):
         bad.append('missing: modern: every process has ended')
     if 'modern: stray interrupts 1' not in lines:
         bad.append('the stray self-IPI was not counted exactly once')
+    # The supervisor's 30 ms `busy` call takes 30 ticks, which its return charges (#466).
+    used = re.search(r'^modern: calls that used up the slice (\d+)$', log, re.M)
+    if not used or int(used[1]) < 1:
+        bad.append(f'no call used up its slice: {used and used[0]!r}')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         bad.append('the kernel halted or dumped a fault')
     got = []
