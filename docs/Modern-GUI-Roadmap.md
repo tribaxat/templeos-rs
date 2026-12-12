@@ -1,6 +1,6 @@
 # Plan: the next GUI features of the modern desktop
 
-Status: accepted by the user on 2026-12-11 with the six decisions below (D23 in section 10 of [RustPort-Plan.md](RustPort-Plan.md)). A row is implemented when its issue is closed. Each row of the tables below is one GitHub issue, named after its ID. The IDs `GUI1` to `GUI47` are stable.
+Status: accepted by the user on 2026-12-11 with the six decisions below (D23 in section 10 of [RustPort-Plan.md](RustPort-Plan.md)). A row is implemented when its issue is closed. Each row of the tables below is one GitHub issue, named after its ID. The IDs `GUI1` to `GUI52` are stable. The user accepted GUI48 to GUI52 on 2026-12-12 (D27).
 
 This document continues AD11 and AD12 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It does not change phases 11 to 14, and it can run beside them, because most rows touch only `klib::win`, `klib::ui`, `kernel/src/proc/window.rs` and the applications in `tools/apps/`.
 
@@ -81,6 +81,10 @@ The user chose these on 2026-12-11 (D23).
 | GUI23 (#374) | Key list overlay | Super+K shows the global key table of GUI2, drawn from the table itself so it cannot go stale | GUI2 | S |
 | GUI24 (#375) | Session supervisor of a release build | The modern profile starts a fixed supervisor without `Run.TXT`: it serves the launcher, starts the applications listed for start-up, and is restarted by the kernel if it ends. I54 and AD8-Install record its absence | none | M |
 | GUI25 (#376) | Screenshots | Print Screen writes the composed screen, and Alt+Print Screen the focused window, to a file on drive C in an uncompressed format the host tools read, and posts a notification | GUI17 | S |
+| GUI48 (#484) | Prompt with the current directory, and a command-end message | The shell's prompt shows its current directory, as in `/t $ `. The shell tells the terminal that a command line has ended with a message of its own, not with the text `$ `, so the prompt's text is free and the two false ends that AD12-Terminal lists as a limitation go. Done when `cd t` changes the prompt, a command that writes `$ ` does not end the line, and the terminal's forced restart still passes. This changes the shell contract of AD9 and needs its own decision entry | none | S |
+| GUI49 (#485) | Tab completion and a history kept on disk | Tab completes the first word over the built-ins and the installed applications, and a later word over the file names of the shell's current directory. One match is completed; several are listed. The recalled lines are kept, bounded, in a file on drive C outside every workspace and read at the terminal's start | GUI48 | M |
+| GUI50 (#486) | Shell commands `echo`, `clear`, `ps` and `kill` | The shell has only the built-ins `cd` and `unset`, and AD10's command set lacks these four. `echo` writes its arguments. `clear` empties the terminal's scrollback through the message of GUI48. `ps` lists the processes with the process call of GUI26, and `kill <id>` ends one with the right that row defines; a confined shell sees only itself (AD16) | GUI26 for `ps` and `kill`, GUI48 for `clear` | S |
+| GUI51 (#487) | Panel items of applications | A call lets an application register one item in the status area: a bounded printable text (and an icon once GUI34 exists), updated at a limited rate, at most one item per process and a fixed number in all. The window service draws the item, so no application draws into the panel and decision 3 holds. A click reaches the application as an event, and the item goes when its process ends. Done when a pomodoro timer fixture shows its countdown in the panel and a click pauses it | GUI18 | M |
 
 ## Milestone C: system applications
 
@@ -97,6 +101,7 @@ The user chose these on 2026-12-11 (D23).
 | GUI34 (#385) | Icons | A manifest may carry an icon at two fixed sizes in the format of decision 5; the task buttons, the launcher, the title bar and the switcher show it. A small symbolic set covers the title-bar buttons, the status area and the dialogs | decision 5 | M |
 | GUI35 (#386) | Editor and terminal follow-ups | Editor: find and replace, redo, a typed tab, Save As (through GUI15). Terminal: reflow at a new width, colour escape sequences, the draft kept while recalling. All are limitations in AD12-Editor and AD12-Terminal | GUI15 for Save As | M, two issues |
 | GUI36 (#387) | System log viewer | A read-only call returns the kernel's recent log lines and diagnostic records (AD7), and an application shows and filters them. The call exists since AD25 (#445): `log_read`, call 48, with `klib::syslog`'s records (I113); the viewer reuses it. It gives the user what the serial log gives the host | GUI26 | S |
+| GUI52 (#488) | The agent changes settings and the theme | A tool of the agent runtime (AD15) proposes a change of the settings store: the theme, the accent colour, the wallpaper and the applications started with the session. The agent panel shows the proposal and applies it only after the user's confirmation from its own keys, as for an install, so text from a file or the model cannot change the desk by itself (AD16) | GUI28, GUI33 | S |
 
 ## Milestone D: reach and polish
 
@@ -126,5 +131,7 @@ The user chose these on 2026-12-11 (D23).
 ## Order and gates
 
 Milestone A needs no decision but 4 and has no dependency outside `klib::win`. GUI1, GUI2, GUI8, GUI9, GUI11 and GUI12 can start at once; at most two run together, since all of them edit `klib/src/win.rs`. Milestone B starts with GUI13, which GUI14, GUI15 and GUI20 wait for. Milestone C starts with the two contract rows, GUI26 and GUI28. Milestone D rows are independent of each other.
+
+The user set this order for the terminal and its surroundings on 2026-12-12 (D27): GUI48 first, then GUI30, so that the current directory has depth before the file manager is built, then GUI49, GUI50 and the terminal half of GUI35 (colour escape sequences), ahead of the other open rows of their milestones. GUI51 and GUI52 follow the themes (GUI28, GUI33).
 
 Every row follows the present pattern: the rule in `klib` with host tests, the call in the kernel with a culprit that passes bad arguments, a QEMU scenario at scales 1 and 2 driven through the monitor, and a screenshot added with `shots.py`. A row that adds a call extends the version-1 call table and [AD6-Process-Contract.md](AD6-Process-Contract.md); a row that changes a design choice records an I entry in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Everything is claimed for QEMU only (D16).
