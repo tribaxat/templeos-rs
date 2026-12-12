@@ -13,9 +13,10 @@ behind origin/main or such a request exists.
 With --gated it lists what changed between the gated commit and HEAD. When only ungated files changed
 the finished run stands; otherwise the short check applies and it exits 1.
 
-Ungated files are the ones no kernel gate reads: docs/, *.md, .github/ and tools/prototypes/.
+Ungated files are the ones no kernel gate reads: docs/, *.md, .github/, .claude/, .codex/ and
+tools/prototypes/.
 
-With --gates it prints the commands to run before the pull request. Every boot of test_kernel.py compiles
+With --gates it prints the commands to run before the pull request; check_docs.py is always the last. Every boot of test_kernel.py compiles
 Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
 host tests are left out when holyc, klib and hcbindgen are untouched. Nothing boots for a change to ungated
 files, to a crate's tests/ directory, to a script the kernel gates do not import, or to a test script alone; a
@@ -28,7 +29,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-UNGATED = ('docs/', '.github/', 'tools/prototypes/')
+UNGATED = ('docs/', '.github/', '.claude/', '.codex/', 'tools/prototypes/')
 SHORT = 'kernel build, both clippy lines, one test_kernel_diff.py boot'
 
 
@@ -137,7 +138,7 @@ def before():
 def test():
     assert gated('kernel/src/cpu.rs') and gated('Cargo.lock') and gated('tools/scripts/run_kernel.py')
     assert not gated('docs/RustPort-Plan.md') and not gated('CLAUDE.md')
-    assert not gated('tools/prototypes/ad5/run.py')
+    assert not gated('tools/prototypes/ad5/run.py') and not gated('.claude/hooks/guard.py')
     prs = [{'number': 1, 'title': 'a', 'files': [{'path': 'kernel/src/cpu.rs'}, {'path': 'docs/x.md'}]},
            {'number': 2, 'title': 'b', 'files': [{'path': 'docs/x.md'}]},
            {'number': 3, 'title': 'c', 'files': [{'path': 'klib/src/mem.rs'}]}]
@@ -170,7 +171,8 @@ if __name__ == '__main__':
     if args == ['--test']:
         sys.exit(test())
     if args == ['--gates']:
-        print('\n'.join(gates(sorted(changed()))) or 'No gate: only ungated files changed.')
+        # The documentation check takes a second and applies to every branch, ungated files included.
+        print('\n'.join(gates(sorted(changed())) + ['py -I tools/scripts/check_docs.py']))
         sys.exit(0)
     if len(args) == 2 and args[0] == '--gated':
         sys.exit(after(args[1]))

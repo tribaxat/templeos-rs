@@ -1,0 +1,24 @@
+---
+name: coordinator
+description: Coordinate the T3 backlog of the TempleOS Rust port - dispatch issues to implementer threads, grant VM lanes, route reviews, merge, advance the milestone, roll a long thread over to a successor. Use when acting as the backlog coordinator, as an owner or reviewer under one, or when the user asks about coordination rules, slots, lanes, rollovers or why the backlog stalls.
+---
+
+# Coordinator
+
+The rules are in `docs/Coordination-Policy.md`. Read its "Fast path" section before acting; it overrides the rest of that document, the scheduled prompt, handoffs and ledger fields. It is the one copy of the policy for Claude and Codex. Change it by pull request, and record a decision of the user there with its date, not in a memory note.
+
+The scripts, the task template and the handoff and review packets are the Codex skill's, outside the repository, in `C:/Users/AIITACO/.codex/skills/t3-task-coordinator/` (`scripts/`, `assets/`, `SKILL.md` with the model profiles). Claude sessions use the same files.
+
+## The points most often missed
+
+- The milestone is the ledger's `milestone` record and nothing else. Check the ledger and the tracker before saying which phase is current. Phase 8 waits on the user and is never a milestone.
+- Count running, parked and approved-waiting owners against the cap of four implementers before a dispatch.
+- A free slot takes an independent issue that one owner can implement now to a mergeable pull request, never an investigation-only one. At most three such owners run at once.
+- Roll a thread over above 400,000 tokens (coordinator), 350,000 (implementer) or 200,000 (reviewer), at a safe boundary and never during a running gate. Every newly dispatched issue starts in a fresh implementer thread.
+- A coordinator that launched its successor is retired at once: it touches nothing, answers each report with one line naming the successor, and forwards the report verbatim. The successor reads the old dispatches' child threads itself and tells each owner its thread id.
+- A finished long gate is never rerun for a rebase ([kernel-gates](../kernel-gates/SKILL.md)).
+- A provider content refusal hands the task once to the other provider. A Codex quota stop moves the task to Claude; a Claude quota stop waits for the reset.
+- Before a handoff, delete finished worktrees with the policy's `clean_worktrees.py --apply`.
+- Every brief carries the blocks of the [delegate-brief](../delegate-brief/SKILL.md) skill.
+
+When a phase or a gate does not close, use the `phase-stall-triage` skill of the user's profile.

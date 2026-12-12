@@ -14,6 +14,7 @@ Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFI
 
 | Need | Document |
 |---|---|
+| Any other document: the index of `docs/`, by area | [docs/README.md](docs/README.md) |
 | Phases, architecture, decisions, risks | [docs/RustPort-Plan.md](docs/RustPort-Plan.md) |
 | Agent-first desktop, modern tools, host workflow and native development | [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md) |
 | What to do next, task by task | [docs/Implementation-Plan.md](docs/Implementation-Plan.md) |
@@ -79,7 +80,7 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 - Before reimplementing a function, read its original. The findings docs summarise; they do not replace reading the code. Many files were only grepped; the list is in the findings index.
 - Cite originals as `Kernel/KMain.HC:216` (path inside `extracted/TempleOS/`) in commit messages and in doc updates.
 - Do not guess behaviour. If the source does not settle a question, check it on the reference machine with `tos_ref.py run`, or say that it is unchecked.
-- A screen that looks wrong, a demo that fails, or a review finding about HolyC behaviour is first run on the reference machine. Several were the original's own behaviour: `(U8)` casts, `throw(1)` hanging, `g1[]={...}` failing on 5.03, an empty `Budget` page, and two of seven `code-review` findings.
+- A screen that looks wrong, a demo that fails, or a review finding about HolyC behaviour is first run on the reference machine (the `ref-check` skill). Several were the original's own behaviour.
 
 ### The HolyC boundary
 
@@ -108,8 +109,8 @@ The compatibility profile retains the TempleOS charter's ring 0 execution, one i
 - `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
 - Kernel state that the original also has (control registers, descriptor tables, page table entries) is compared with the reference machine: print it there from a HolyC probe in `tools/scripts/probes/` as `ref key=value` lines, log the same lines in the kernel, and let `test_kernel_ref.py` compare. An intended difference goes into that script's `EXPECTED` table with its reason.
 - A kernel change is not done until `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` pass.
-- `py -I tools/scripts/gate_overlap.py --gates` lists the gates the changed files of a branch need. A gate it does not list is not run for that branch: a change to `docs/`, to a crate's `tests/` directory, to a script the kernel gates do not import or to a test script alone boots nothing, and a change to `kernel/` alone skips `cargo test`. Every boot of `test_kernel.py` compiles Adam with the `holyc` crate, so a change to any crate or to `patches/` still needs all three kernel gates.
-- A kernel gate that fails is rerun on clean `main` (a worktree or `git stash push -u`) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed. On 2026-12-07 the TCG runs (`test_kernel_diff.py` without WHPX, the `-cpu max` and `-m 256` set-ups of `test_kernel.py`) failed on `main` too; two sessions lost close to an hour each bisecting them. Never loosen a timing bound only to make TCG pass.
+- `py -I tools/scripts/gate_overlap.py --gates` lists the gates the changed files of a branch need; a gate it does not list is not run for that branch. Every boot of `test_kernel.py` compiles Adam with the `holyc` crate, so a change to any crate or to `patches/` still needs all three kernel gates.
+- A kernel gate that fails is rerun on clean `main` (a worktree or `git stash push -u`) and under `TOS_QEMU_ARGS="-accel whpx"` before the change is blamed; TCG runs have failed on `main` itself. Never loosen a timing bound only to make TCG pass. The `kernel-gates` skill has the order.
 - A test that exercises recursion or a cycle (macro expansion, include chains) carries a depth counter. A `cargo test` that hangs is stopped, not waited on.
 - Report what was actually run. If something was not booted or not tested, say so.
 
@@ -131,7 +132,9 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 | Took a screenshot that shows the UI (a new screen, window, app or visible change) | Add it to `docs/screenshots/` with `py -I tools/scripts/shots.py add AREA IMAGE...`, which converts, names, deduplicates and lists it |
 | Patched a HolyC file | Section 5.6 of `docs/RustPort-Plan.md` |
 | Changed a file format or the HolyC boundary | `docs/reverse-engineering/01-ISO-and-file-formats.md` or `04-Compiler.md` |
+| Added, renamed or removed a document or a project skill | Its line in `docs/README.md`, or its row in "Skills to use" here |
 
+- `py -I tools/scripts/check_docs.py` must pass before a pull request merges: every document is linked from `docs/README.md`, every project skill from this file, and every path a guide names exists. The merge hook runs it on the head of the pull request and refuses the merge when it fails.
 - If no trigger applies, change nothing. Do not edit docs just to show activity.
 - Keep this file small and rarely changed: every session loads it, and loads it again each time it changes. Detail belongs in `docs/` and `README.md`; a pull request edits this file only for a trigger above that names it.
 - In the final report of each iteration, state which docs were updated, or that none needed it.
@@ -145,7 +148,7 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 
 - The Bash tool mangles backslashes in heredocs, `sed -i` scripts and `-c` one-liners (NUL, BEL and form-feed bytes, split string literals). The project hook `.claude/hooks/guard.py` refuses such commands. Write the text, or a script that holds it, with the Write or Edit tool, and run scripts as `py -I file.py`.
 - Paths and values in docs or config are written with Write or Edit too; a shell-written Windows path lost its backslashes once.
-- Files are LF (`.gitattributes`). A Python script that writes a file opens it with `newline="\n"`.
+- Files are LF. A Python script that writes a file opens it with `newline="\n"`.
 - In PowerShell, a multi-line commit message goes into a file and `git commit -F <file>`.
 - HolyC sources hold control bytes (0x1F shifted spaces, DolDoc markers) that `cat` hides; inspect them with `xxd` or `od -c` when text looks garbled.
 - Regenerate `klib/src/hc.rs` and `kernel/src/exports.rs` only with `sh tools/scripts/gen.sh`: redirecting the generator straight onto a file the build needs empties it.
@@ -160,14 +163,13 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 ### Git and shipping
 
 - Never work on `main`. Fetch, then branch from `origin/main`. Rebase on `origin/main` before the PR; the member lists of `Cargo.toml` and `Cargo.lock` conflict when branches add crates.
-- Before a long gate run (`test_kernel.py`, the suite, the multicore sets), rebase, then run `py -I tools/scripts/gate_overlap.py`. An open pull request that shares gated files with the branch merges first, or is held until the branch merges; fix that order before the run starts. Pull requests that share only ungated files (`docs/`, `*.md`, `.github/`, `tools/prototypes/`) keep merging.
-- A finished long gate run is not rerun because of a rebase. After a late rebase, run `py -I tools/scripts/gate_overlap.py --gated <gated commit>`: when only ungated files changed the run stands; otherwise build the kernel, run both clippy lines and one `test_kernel_diff.py` boot. Rerun one long gate only when a conflict was in code it covers, and say why in the PR.
-- `docs/Implementation-Plan.md` and `docs/RustPort-Plan.md` are edited by almost every pull request. On this machine they merge by union (`merge=union` for both paths in the shared `.git/info/attributes`), so a rebase keeps both sides instead of stopping. After a rebase that touched them, read their diff for a line that now appears twice or in two versions.
-- A red CI run is read before the pull request merges. A failure the pull request caused is fixed in it. A failure it did not cause (the runner's environment, a test that depends on the host, something already broken on `main`) is filed as a GitHub issue with the run's number, the failing line and what is known about the cause, and the pull request names that issue; it is never left as a red run alone.
+- Before a long gate run (`test_kernel.py`, the suite, the multicore sets), rebase, then run `py -I tools/scripts/gate_overlap.py`. An open pull request that shares gated files with the branch merges first, or is held until the branch merges. Pull requests that share only ungated files (`docs/`, `*.md`, `.github/`, `.claude/`, `.codex/`, `tools/prototypes/`) keep merging.
+- A finished long gate run is not rerun because of a rebase. After a late rebase, `py -I tools/scripts/gate_overlap.py --gated <gated commit>` tells whether the run stands; the `kernel-gates` skill has the short check that applies when it does not.
+- `docs/Implementation-Plan.md` and `docs/RustPort-Plan.md` merge by union on this machine (`merge=union` in the shared `.git/info/attributes`). After a rebase that touched them, read their diff for a line that now appears twice or in two versions.
+- A red CI run is read before the pull request merges. A failure the pull request caused is fixed in it; one it did not cause is filed as a GitHub issue that the pull request names. It is never left as a red run alone.
 - `docs/` is in a local exclude list that the main checkout needs. Stage a changed doc with `git add -u <path>` and a new one with `git add -f <path>`.
 - Stage only the files of this task; other sessions may have changes in the same checkout.
-- Shipping, when the user asks for it ("create PR, merge, delete branch"): run the gates, open the PR, merge it at the head the gates ran on (the local gates are the checks; `.github/workflows/ci.yml` repeats the host-only ones on GitHub and is advisory), delete the branch locally and on the remote, and remove scratch worktrees.
-- Built-in commands such as `/ship` do nothing in T3 Code sessions; do the steps above directly.
+- Shipping, when the user asks for it ("create PR, merge, delete branch"), follows the `ship` skill: the gates, the pull request, the merge at the head the gates ran on, branch and worktree cleanup. The local gates are the checks; the GitHub workflows repeat the host-only ones and are advisory. Built-in commands such as `/ship` do nothing in T3 Code sessions.
 - Every final report ends with the branch, the commits, the PR and merge state, and a short list of what is left for the user to do.
 
 ### Definition of done
@@ -178,17 +180,16 @@ Before reporting work as done, in this order:
 2. `code-review` on the diff; fix what it finds (after checking HolyC claims on the reference machine).
 3. `security-review` when `unsafe` code, a parser of disk or firmware data, or the JIT changed.
 4. `simplify`, then `ponytail:ponytail-audit` at the end of a phase or a large change.
-5. The "Documentation" check.
+5. The "Documentation" check, with `py -I tools/scripts/check_docs.py`.
 
 The report names which of these ran and which were skipped.
 
 ### Parallel work and delegation
 
-- Each `run_kernel.py` boot has its own directory under `target/runs/` with its own kernel, RAM disk image and `Test.HC`, so concurrent runs in one checkout no longer replace each other's boot files. Concurrent builds still share `target/x86_64-unknown-uefi`, and different `KERNEL_FAULT` or `KERNEL_TRACE` settings rebuild it; a session that builds other settings works in its own worktree.
-- At most two delegated tasks run at once. Every delegate that failed so far died on the account's usage limit, not on its task, and several at once reach the limit sooner.
+- Concurrent `run_kernel.py` boots in one checkout are safe: each has its own directory under `target/runs/`. Concurrent builds share `target/x86_64-unknown-uefi`, so a session that builds other `KERNEL_FAULT` or `KERNEL_TRACE` settings works in its own worktree.
+- At most two delegated tasks run at once: every delegate that failed so far died on the account's usage limit, not on its task.
 - Each delegate owns disjoint files; the parent alone edits shared files such as `klib/src/lib.rs` and `kernel/exports.txt`, and makes reference outputs the delegates need.
-- A delegate commits work in progress early in its worktree. After a delegate fails, check which of its files landed before redoing it.
-- A delegate brief repeats the rules of "Shell" above; delegates do not read this file reliably.
+- A delegate does not read this file reliably. Write its brief with the `delegate-brief` skill, which holds the blocks to repeat; after a delegate fails, check which of its files landed before redoing it.
 - Long runs (the suite, up to two hours; `test_kernel.py`, about 6 minutes) run in the background, and the session keeps working on docs or review meanwhile.
 
 ### Safety of the working machine
@@ -198,13 +199,18 @@ The report names which of these ran and which were skipped.
 
 ## Skills to use
 
-The review skills and their order are in "Definition of done". Besides those:
+The review skills and their order are in "Definition of done". The project's own skills are in `.claude/skills/`; each holds a procedure, and the rules it applies stay in this file. Besides the review skills:
 
 | Situation | Skill or note |
 |---|---|
 | Starting a new piece of a phase | `caveman:lean-build` |
 | Small fix or behaviour change | `caveman:surgical-patch` |
-| Kernel hang, triple fault, memory corruption | The memory note `debugging-hung-kernel` (QEMU monitor sampling, `target/kernel.map`, `KERNEL_TRACE`, DR0 watchpoints under TCG); rebuild the image before sampling it |
+| Choosing and running gates, a gate that fails, a late rebase | [kernel-gates](.claude/skills/kernel-gates/SKILL.md) |
+| Kernel hang, reset, triple fault, memory corruption | [debug-hung-kernel](.claude/skills/debug-hung-kernel/SKILL.md); rebuild the image before sampling it |
+| What the original does: a screen that looks wrong, a review finding about HolyC, a ported function | [ref-check](.claude/skills/ref-check/SKILL.md) |
+| Reporting work as done, creating a pull request, merging | [ship](.claude/skills/ship/SKILL.md) |
+| Briefing a delegate, a subagent or a reviewer | [delegate-brief](.claude/skills/delegate-brief/SKILL.md) |
+| Coordinating the T3 backlog, or working under its coordinator | [coordinator](.claude/skills/coordinator/SKILL.md) and [docs/Coordination-Policy.md](docs/Coordination-Policy.md) |
 | Finding where something lives in the original source | The `Explore` agent |
 | Commit messages | `caveman:caveman-commit` |
 

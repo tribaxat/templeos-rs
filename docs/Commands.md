@@ -2,6 +2,8 @@
 
 Every build, test and run command of the project. `CLAUDE.md` keeps only the everyday ones. Add or change a command here, in the same change as the script.
 
+## Extraction, screenshots, host tools and recovery
+
 ```sh
 # Extract a RedSea ISO or MBR disk image; an optional third argument picks the MBR slot (0-3)
 py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
@@ -19,6 +21,11 @@ py -I tools/scripts/test_dev_recovery.py
 py -I tools/scripts/test_dev_recovery_vm.py target/evidence/ad4-recovery
 # Check a recorded recovery sample against its event/output/no-timeout specification.
 py -I tools/scripts/test_dev_recovery_vm.py --check <recorded-run-directory>
+```
+
+## AD5 application prototype
+
+```sh
 # AD5 prototype on the host only: builds tools/prototypes/ad5 for Windows, x86_64-unknown-uefi and x86_64-unknown-none
 # with rustc, runs the Windows control's cases, checks the map, inspects the PE32+ image with dumpbin and checks
 # the ELF header against the loader rules of D15 (output in target/ad5/)
@@ -27,6 +34,11 @@ py -I tools/prototypes/ad5/run.py
 # (normal with key a and a screenshot, missing Proto.TXT, broken ELF magic) under -accel whpx; the serial lines
 # "ad5 text", "ad5 exit" and "ad5 load" are the oracle (about 2 minutes). Needs TOS_TREE or extracted/TempleOS.
 py -I tools/scripts/test_ad5.py
+```
+
+## AD17 guest toolchain and SDK
+
+```sh
 # AD17 T1 probe (docs/AD17-Route-Probe.md): rustc built for wasm32-wasip1 with Cranelift, and the Wild linker,
 # build guest applications under Wasmtime. Every third-party step runs inside the WSL distribution templeos-build.
 # setup.sh fetches the pinned sources and tools and applies the patches; build.sh builds rustc.wasm, the
@@ -88,6 +100,11 @@ py -I tools/scripts/test_ad17_local.py
 # needs a disk built from this checkout's sources). Needs Wasmtime already installed in templeos-build by
 # tools/prototypes/ad17/setup.sh; without it, or without target/sdk/sdk.img, it exits 2 (not run).
 py -I tools/scripts/test_ad17_bytes.py [--reuse]
+```
+
+## Rust host tests and lint
+
+```sh
 # Pure guest event formatter tests (after cargo creates target/; no VM).
 rustc --edition=2024 --test kernel/src/serial_events.rs -o target/test-serial-events.exe
 ./target/test-serial-events.exe
@@ -102,6 +119,11 @@ py -I tools/scripts/test_kernel_ref_host.py
 # Suite and multicore result parsers (skips, core-count warning, MPAdd sums, required demos); no VM.
 py -I tools/scripts/test_suite_host.py
 cargo fmt && cargo clippy --all-targets
+```
+
+## AD13 and AD14: TLS, network, model, bridge and remote build
+
+```sh
 # AD13 TLS client (docs/AD13-TLS.md): host tests against a rustls server over an in-memory pipe, with pinned
 # clocks; the test PKI in tls/tests/certs/ is regenerated with openssl 3.4 or later by gen.py.
 cargo test -p tls
@@ -153,6 +175,11 @@ py -I tools/scripts/claude_bridge.py serve
 # then drive C installed by two compatibility boots and one modern boot with eight adapter cases and the install check (docs/AD14-Remote-Build.md).
 py -I tools/scripts/build_server.py --selftest
 py -I tools/scripts/test_ad14_build.py
+```
+
+## AD15 agent and AD25 repair
+
+```sh
 # AD15 agent runtime (docs/AD15-Agent.md): host tests of klib::agent, then in QEMU (WHPX, -cpu host, needs openssl):
 # drive C installed by two compatibility boots, the agent and adapter built with tls at opt-level z in
 # target/ad15guest, and two modern boots: the agent sessions of docs/AD15-Agent.md's acceptance table against the
@@ -187,6 +214,11 @@ py -I tools/scripts/test_ad15_ui.py --bridge [model name] --step <n>
 # Needs the SDK image with the context pack (target/sdk/sdk.img by default, docs/AD17-SDK.md); about 10 minutes.
 # Logs and the panel's screen dumps in target/ad25repair/.
 py -I tools/scripts/test_ad25_repair.py [sdk image]
+```
+
+## Kernel: build, boot, run records, profile and display
+
+```sh
 cargo build --target x86_64-unknown-uefi
 # Kernel: lint, then build and boot in QEMU under OVMF to the desktop. run_kernel.py prints the serial log.
 # Once both terminals log "prompt" and Adam logs "Adam serves", it opens a third with <CTRL-ALT-T> and
@@ -229,6 +261,11 @@ py -I tools/scripts/test_profile.py
 TOS_PROFILE=modern TOS_DISPLAY=1920x1080 py -I tools/scripts/run_kernel.py 25 target/modern.ppm
 # Six boots: five modern ones whose screen dumps must match the logged size and hash, one compatibility (about 3 minutes).
 py -I tools/scripts/test_display.py
+```
+
+## Modern profile tests: AD6 to AD16 and the GUI
+
+```sh
 # AD6 protected processes (#38): builds the debug kernel and the tools/fixtures/ad6 programs (rustc, x86_64-unknown-none),
 # boots the modern profile once under "-accel whpx -cpu host" and checks the supervisor's S2 to S6 and S13 test events,
 # equal start and end counts, and no halt (about 30 seconds). Exit 2 means not run: the CPU lacks SMEP, SMAP, NX or syscall.
@@ -347,6 +384,11 @@ py -I tools/scripts/test_ad16_policy.py
 # boot ends at its 120 s timeout with a screen dump whose hash must equal the logged one (about 8 minutes). Exit 2 means
 # not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib procs
 py -I tools/scripts/test_gui26_procs.py
+```
+
+## Release kernel, replay and the kernel gates
+
+```sh
 # The release kernel (dev features compiled out, so no guest events; readiness uses the "prompt" text).
 # TOS_RELEASE=1 makes run_kernel.py build and boot it and records profile "release" in run.json.
 cargo build -p kernel --target x86_64-unknown-uefi --release
@@ -355,6 +397,11 @@ py -I tools/scripts/run_kernel.py --replay target/runs/<id>
 py -I tools/scripts/test_run_kernel.py
 py -I tools/scripts/test_kernel.py
 py -I tools/scripts/test_kernel_ref.py
+```
+
+## Multicore and power
+
+```sh
 # Multicore. TOS_SMP=<n> gives every boot of test_kernel.py "-smp <n>"; test_kernel_ref.py takes -smp from
 # TOS_QEMU_ARGS for both machines. test_mp.HC (jobs, Spawn, Kill, ticks and lock{} on every core) runs as
 # TOS_TEST_HC and with tos_ref.py run under the same -smp, with identical output. test_multicore.py runs every
@@ -369,6 +416,11 @@ py -I tools/scripts/test_mp_faults.py [cmp_pause|ap_slow|ap_stuck|ap_noack ...]
 # Reset and power-off under -accel whpx: Reboot on -M pc and -M q35, PowerOff on both, and PowerOff refused
 # with SCI_EN clear; checks the logged path and QEMU's exit code (five boots, about 2 minutes).
 py -I tools/scripts/test_power.py
+```
+
+## NVMe and install
+
+```sh
 # NVMe on QEMU's emulated device, image files under target/ only: builds with KERNEL_NVME=qemu (the development
 # admission route) and boots: read, write with flush and an out-of-range throw on the GPT fixture, a host check of the
 # image, persistence in a second QEMU process, a blank disk, a default build refused at admission, a corrupt table, and
@@ -395,6 +447,11 @@ py -I tools/scripts/check_install.py slots <img> | record <img>
 py -I tools/scripts/check_install.py write-slot <img> <a|b> <kernel> <image> [manifest signature] | write-slot <img> <a|b> zero
 py -I tools/scripts/check_install.py flip <img> <a|b> <offset> | write-record <img> <0|1> zero | write-record <img> <0|1> [torn=N] [field=value ...]
 py -I tools/scripts/test_check_install.py [--write]
+```
+
+## AD19 updates
+
+```sh
 # AD19 boot selector (docs/AD19-Update.md): a second UEFI program, built only for x86_64-unknown-uefi. It writes the
 # boot-state record only when built with KERNEL_NVME=qemu (D16). run_kernel.run(selector=True) builds it with the run's
 # KERNEL_NVME, makes it EFI/BOOT/BOOTX64.EFI of the run's ESP with bootindex=0 and keeps the run's kernel as kernel.efi
@@ -428,6 +485,11 @@ py -I tools/scripts/test_ad19_update.py
 # fresh record, and a slot B that is not an EFI image fails to load, gives back its pages and lets `a` boot. It saves the menu and the no-slot screen as menu.ppm and none.ppm there.
 py -I tools/scripts/test_ad19_menu.py
 py -I tools/scripts/update_server.py
+```
+
+## Durability, AHCI, USB, audio and the network device
+
+```sh
 # AD8 durability on a QEMU NVMe image under target/durable only (KERNEL_NVME=qemu, WHPX):
 # install, write C:/Dur.TXT, cut three commits with KERNEL_JOURNAL_FAULT=data|commit|home (debug builds stop QEMU there),
 # check the journal header on the host and what the next boot replays and reads, then check_install.py reads the image;
@@ -453,10 +515,20 @@ py -I tools/scripts/test_hda.py [case ...]
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern
 # profile with tools/fixtures/ad13/spin.rs, whose progress must continue across the reset. About 3.5 minutes.
 py -I tools/scripts/test_ad13_net.py [case ...]
+```
+
+## Gate selection, the documentation check, generated files and the RAM disk image
+
+```sh
 # Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).
 # After a late rebase: whether the gate run finished at <sha> still stands. --gates lists the gates the
 # branch's changed files need. --test is its self-check.
 py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]
+# The documentation check (a second, no VM): every docs/*.md and directory of docs/ is linked from docs/README.md,
+# every skill of .claude/skills/ from CLAUDE.md, and every link or backticked repository path in the guides
+# exists. The working-tree run also names documents and skills that are not tracked. --rev checks a
+# commit from git; the merge hook (.claude/hooks/guard.py) runs that on the head of a pull request.
+py -I tools/scripts/check_docs.py [--rev <rev>|--test]
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
@@ -466,6 +538,11 @@ py -I tools/scripts/gap.py [-v]
 # --session makes a release modern boot volume: it adds /Modern/Session.ELF, built from tools/apps/session.rs
 # with rustc (GUI24, I106), which the installer copies into the installed disk's slot with the image.
 py -I tools/scripts/mkimage.py [--free MB] [--session] <out.img> <tree> [overlay ...]
+```
+
+## HolyC in the kernel and the differential tests
+
+```sh
 # HolyC inside the kernel: TOS_TEST_HC names a file the kernel compiles and runs instead of StartOS.HC.
 # test_kernel_diff.py runs the differential programs that way and compares (one boot, about 40 seconds).
 # Compile errors reach the serial log only in this mode; on the desktop they appear only on screen, so
@@ -476,6 +553,11 @@ py -I tools/scripts/test_kernel_diff.py [Name ...]
 # and reference outputs for programs whose .txt is missing or stale (about 15 seconds each; --all redoes all)
 cargo test -p holyc --test diff
 py -I tools/scripts/diff_ref.py [Name ...|--all]
+```
+
+## Reference machine and the OS test suite
+
+```sh
 # Reference machine. make-base installs the original into vm/ref-base.img once (about 4 minutes).
 # run executes a HolyC file there and prints its output as DolDoc text (about 12 seconds).
 py -I tools/scripts/tos_ref.py make-base
