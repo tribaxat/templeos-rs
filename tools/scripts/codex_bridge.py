@@ -18,6 +18,8 @@ MODEL = 'gpt-6.3-astra'
 EFFORT = 'medium'
 VERSION = '0.177.3'
 PORT = 47822
+# Allow a delta per byte of AD15's 32 KiB reply plus RPCs and other notifications.
+EVENT_MAX = 65536
 DEFAULT = Path(wire.DEFAULT_DIR).with_name('codex-bridge')
 # A model's catalog tool_mode takes precedence over features.code_mode=false.
 # Use a single static catalog without native, code-mode or experimental tools.
@@ -88,11 +90,18 @@ def require(ok, why=ISOLATION):
 
 def exchange(proc, ws, system, prompt, emit, offline=False):
     """Do not send any guest text until the host has proved the required configuration."""
+    remaining = EVENT_MAX
+
     def read():
+        nonlocal remaining
+        require(remaining > 0, UNAVAILABLE)
+        remaining -= 1
         line = proc.stdout.readline(wire.LINE_MAX)
         require(line.endswith(b'\n'), UNAVAILABLE)
         msg = json.loads(line)
         require(isinstance(msg, dict))
+        # Notifications can precede the response to turn/start.
+        require(msg.get('method') not in ('error', 'model/rerouted'), UNAVAILABLE)
         return msg
 
     def rpc(i, method, params, why=ISOLATION):
@@ -106,7 +115,8 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
             if 'id' in msg:
                 require(msg['id'] == i and 'result' in msg, why)
                 return msg['result']
-            require(msg.get('method') not in ('error', 'turn/completed'), why)
+            require(msg.get('method') not in ('turn/completed', 'item/started', 'item/completed',
+                                              'item/agentMessage/delta'), why)
 
     info = rpc(1, 'initialize', dict(clientInfo=dict(name='templeos', version='1'),
                                      capabilities=dict(experimentalApi=True)))
@@ -158,7 +168,7 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
     while True:
         msg = read()
         method, params = msg.get('method'), msg.get('params', {})
-        require('id' not in msg and method not in ('error', 'model/rerouted'), UNAVAILABLE)
+        require('id' not in msg, UNAVAILABLE)
         if method == 'turn/completed':
             require(params['threadId'] == tid and params['turn']['id'] == turn and
                     params['turn']['status'] == 'completed' and complete, UNAVAILABLE)
@@ -170,6 +180,8 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
             require(message and not complete and params['itemId'] == message)
             part = params['delta']
             require(isinstance(part, str))
+            if not part:
+                continue
             size += len(part.encode())
             require(size <= wire.LINE_MAX, UNAVAILABLE)
             chunks.append(part)
@@ -183,7 +195,8 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
                 require(message is None)
                 message = item['id']
             else:
-                require(message == item['id'] and item['text'] and ''.join(chunks) == item['text'], UNAVAILABLE)
+                require(not complete and message == item['id'] and item['text']
+                        and ''.join(chunks) == item['text'], UNAVAILABLE)
                 complete = True
 
 
@@ -199,16 +212,26 @@ class Bridge(wire.Bridge):
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **group)
         except (OSError, ValueError, RuntimeError):
             raise wire.Refusal(500, 'api_error', ISOLATION) from None
-        events = queue.Queue()
+        events = queue.Queue(maxsize=64)
+        stopped = threading.Event()
+
+        def enqueue(event):
+            # A disconnected guest must also release a producer waiting on a full queue.
+            while not stopped.is_set():
+                try:
+                    events.put(event, timeout=0.05)
+                    return
+                except queue.Full:
+                    pass
 
         def worker():
             try:
-                exchange(proc, self.ws, system, prompt, events.put)
-                events.put(None)
+                exchange(proc, self.ws, system, prompt, enqueue)
+                enqueue(None)
             except Failure as e:
-                events.put(e)
+                enqueue(e)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-                events.put(Failure(ISOLATION))
+                enqueue(Failure(ISOLATION))
 
         pump = threading.Thread(target=worker, daemon=True)
         end = time.monotonic() + self.deadline
@@ -239,6 +262,7 @@ class Bridge(wire.Bridge):
         except OSError:
             return 'cancelled'
         finally:
+            stopped.set()
             wire.kill(proc)
             if pump.ident is not None:
                 pump.join(2)

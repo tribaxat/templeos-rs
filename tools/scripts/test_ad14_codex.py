@@ -63,9 +63,16 @@ def host(root, other, token, ca):
         catalog.write_bytes(b'{}')
         check(ask('bad').startswith(b'HTTP/1.1 500'), 'changed catalog')
         catalog.write_bytes(saved)
+        for case in ('early-reroute', 'late-reroute', 'duplicate', 'rpc-flood', 'empty-flood'):
+            r = ask(case)
+            check(b'api_error' in r and b'message_stop' not in r and b.log[-1] == 'cli failed', case)
+            if case != 'duplicate':
+                check(b'text_delta' not in r, case + ' leaked text')
         r = ask('private-prompt')
         check(wire.said(r) == 'pong é' and r.count(b'event: content_block_delta') == 2 and
               b'end_turn' in r and r.count(b'event: message_stop') == 1, 'stream')
+        r = ask('burst')
+        check(wire.said(r) == 'x' * 256 and r.count(b'event: message_stop') == 1, 'queue backpressure')
         for case in ('fail', 'crash', 'timeout', 'cancel'):
             r = ask(case, cancel=1 if case == 'cancel' else None)
             check(b'message_stop' not in r and wire.said(r).startswith('pong '), case)

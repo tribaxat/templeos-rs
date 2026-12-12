@@ -59,6 +59,12 @@ def main():
             assert p['ephemeral'] and p['approvalPolicy'] == 'never' and p['sandbox'] == 'read-only'
         if method in ('thread/start', 'turn/start'):
             assert p['environments'] == [] and p['model'] == model
+        if method == 'turn/start':
+            text = p['input'][0]['text']
+            if text == 'early-reroute':
+                emit(method='model/rerouted', params={})
+            if text == 'rpc-flood':
+                sys.stdout.buffer.write(b'{"method":"notice"}\n' * 65536)
         emit(id=req['id'], result=replies[method])
         if method == 'turn/start':
             assert p['effort'] == 'medium' and p['threadId'] == 'private-thread'
@@ -66,15 +72,21 @@ def main():
             break
     else:
         return
-    text = p['input'][0]['text']
+    if text == 'late-reroute':
+        emit(method='model/rerouted', params={})
     print('secret-stderr', file=sys.stderr)
     ids = dict(threadId='private-thread', turnId='turn')
     item = dict(type='agentMessage', id='a', phase='final_answer')
     emit(method='item/started', params=dict(**ids, item=item))
+    if text == 'empty-flood':
+        empty = dict(method='item/agentMessage/delta', params=dict(**ids, itemId='a', delta=''))
+        sys.stdout.buffer.write((json.dumps(empty).encode() + b'\n') * 65536)
     if 'List this workspace.' in text:
         parts = ['Listed in ', 'TempleOS.\n@done'] if '@result 1 list' in text else ['@tool li', 'st\n@end']
+    elif text == 'burst':
+        parts = ['x'] * 256
     else:
-        parts = ['pong ', 'é']
+        parts = ['pong ', '', 'é']
     if text in ('cancel', 'timeout'):
         subprocess.Popen([sys.executable, '-I', __file__, 'child'])
         while not (root / 'child').exists():
@@ -87,6 +99,8 @@ def main():
         if text in ('cancel', 'timeout'):
             return ticks('parent')
     emit(method='item/completed', params=dict(**ids, item=dict(**item, text=''.join(parts))))
+    if text == 'duplicate':
+        emit(method='item/completed', params=dict(**ids, item=dict(**item, text=''.join(parts))))
     emit(method='turn/completed', params=dict(threadId='private-thread', turn=dict(
         id='turn', status='failed' if text == 'fail' else 'completed')))
     sys.stdin.buffer.read()
