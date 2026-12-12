@@ -196,6 +196,53 @@ pub fn unix_time(reg: [u8; 7], reg_b: u8) -> Option<u64> {
     Some((days * 86_400 + hour * 3600 + min * 60 + sec) as u64)
 }
 
+/// GUI16. Minutes east of UTC. Ignore unrelated settings and default to UTC.
+pub fn utc_offset(settings: &[u8]) -> i16 {
+    settings
+        .split(|&b| b == b'\n')
+        .find_map(|line| line.trim_ascii().strip_prefix(b"utc_offset_minutes="))
+        .and_then(|v| core::str::from_utf8(v).ok()?.parse::<i16>().ok())
+        .filter(|v| (-720..=840).contains(v))
+        .unwrap_or(0)
+}
+
+/// Local minute and Sunday-first month grid for the modern panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calendar {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub first: u8,
+    pub days: u8,
+}
+
+impl Calendar {
+    /// Call 34 returns seconds in the RTC's 2000..=2255 range.
+    pub fn local(seconds: u64, offset: i16) -> Option<Self> {
+        let epoch = year_start_date(1970);
+        if seconds >= ((year_start_date(2256) - epoch) * 86400) as u64 {
+            return None;
+        }
+        let minutes = (seconds / 60) as i64 + i64::from(offset);
+        let date = epoch + minutes.div_euclid(1440);
+        let ds = date2struct(date << 32);
+        let first = date + 1 - i64::from(ds.day_of_mon);
+        // Avoid last_day_of_mon's compatibility quirk for December before leap years.
+        let next = first_day_of_mon(first + 31);
+        Some(Self {
+            year: ds.year,
+            month: ds.mon,
+            day: ds.day_of_mon,
+            hour: (minutes.rem_euclid(1440) / 60) as u8,
+            minute: minutes.rem_euclid(60) as u8,
+            first: day_of_week(first) as u8,
+            days: (next - first) as u8,
+        })
+    }
+}
+
 /// `Now` (Kernel/KDate.HC:191) for a clock reading, see `now_date_time_struct`.
 pub fn now(reg: [u8; 7], is_bcd: bool, local_time_offset: i64) -> i64 {
     struct2date(&now_date_time_struct(reg, is_bcd)).wrapping_sub(local_time_offset)
@@ -207,6 +254,45 @@ mod tests {
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
+
+    #[test]
+    fn panel_calendar() {
+        assert_eq!(utc_offset(b"other=x\nutc_offset_minutes=+345\r\n"), 345);
+        assert_eq!(utc_offset(b"utc_offset_minutes=-720"), -720);
+        assert_eq!(utc_offset(b"utc_offset_minutes=840"), 840);
+        for v in ["", "841", "-721", "999999", "+1:30", "12x"] {
+            assert_eq!(utc_offset(format!("utc_offset_minutes={v}").as_bytes()), 0);
+        }
+        assert_eq!(Calendar::local(u64::MAX, 0), None);
+        assert_eq!(
+            Calendar::local(1_704_067_200, -30),
+            Some(Calendar {
+                year: 2023,
+                month: 12,
+                day: 31,
+                hour: 23,
+                minute: 30,
+                first: 5,
+                days: 31,
+            })
+        );
+        assert_eq!(
+            Calendar::local(1_709_164_800 - 60, 345),
+            Some(Calendar {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 5,
+                minute: 44,
+                first: 4,
+                days: 29,
+            })
+        );
+        assert_eq!(
+            Calendar::local(1_709_251_200 - 1, 1).map(|d| (d.month, d.day, d.hour, d.minute)),
+            Some((3, 1, 0, 0))
+        );
+    }
 
     /// Recomputes every line the original printed for tools/scripts/probes/DateRef.HC.
     #[test]
