@@ -47,7 +47,7 @@ Append the following three blocks verbatim.
 
 ### Code search block
 
-> Code search: skip CodeGraph if `.codegraph/` is absent. If indexed, run `codegraph sync .` after a rebase. For Rust and Python questions in that index (where X is defined, who calls X, what a change affects), use `codegraph explore "<symbols or question>"` or the codegraph_explore MCP tool before grep or reading whole files. For a review in an indexed worktree, also run `codegraph impact <changed symbol>` on each changed function. HolyC in extracted/TempleOS is not indexed; use grep there.
+> Code search: skip CodeGraph without `.codegraph/`. Search HolyC directly. In indexed checkouts sync with `codegraph sync .` after pulls or rebases. For Rust or Python questions use codegraph_explore before grep or file reads. Start with an exact path or symbol and maxFiles 1 (CLI `codegraph explore --max-files 1 <path>`), or 2–3 for a subsystem. Expand as needed for dependencies or architecture. Ignore incidental hits when selecting guides. Follow [cross-directory rules](../../../CLAUDE.md#code-search). In indexed reviews run `codegraph impact <changed symbol>` on each changed function.
 
 ### Worktree block
 
