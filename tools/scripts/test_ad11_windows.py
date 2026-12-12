@@ -54,15 +54,13 @@ BUILDS = [('WinSup.ELF', 'win_sup.rs'), ('WinApp.ELF', 'win_app.rs'), ('WinBad.E
 # Run.TXT: image 0 the supervisor, 1 and 2 the applications a and b, 3 the culprit, 4 the spinner.
 RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/Modern/WinBad.ELF',
        '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c', '/Modern/WinApp.ELF d']
-TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force']
-TESTS.append('windows.children')
+TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force',
+         'windows.children']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
 # calls only the valid one on its first window takes. The grids and spinner set distinct titles.
 TITLES = ['1 title WinApp', '1 title Red grid', '2 title WinApp', '2 title Green grid'] + [
     f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
     '3 title culprit', '8 title WinApp', '8 title Spinner', '9 title WinApp', '10 title WinApp']
-
-
 TITLES += ['11 title WinSup', '11 title Parent', '12 title WinSup', '12 title Modal dialog',
            '13 title WinSup', '13 title Menu', '14 title WinSup']
 
@@ -287,7 +285,7 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     if start is None or start != end:
         fails.append(f'child cleanup: {start} vs {end}')
     x, y = placed(size, scale, 320, 180, 11)
-    for name, dx, dy, colour in [('modal', 67, 56, 'ffdc92'), ('menu', 35, 32, '70c0ac')]:
+    for name, wid, dx, dy, colour in [('modal', 12, 67, 56, 'ffdc92'), ('menu', 13, 35, 32, '70c0ac')]:
         path = shot_path(size, name)
         if not os.path.exists(path):
             fails.append(f'missing {name} dump')
@@ -297,8 +295,8 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
             offset = 3 * scale * ((y + v) * w + x + u)
             return px[offset:offset + 3].hex()
         if ((w, h) != size or sample(dx + 10, dy + 32) != colour
-                or sample(dx - 15, dy + 32) != '355578'
-                or f'at {x + dx},{y + dy} size' not in log):
+                or sample(280, 140) != '355578'
+                or f'win {wid} at {x + dx},{y + dy} size' not in log):
             fails.append(f'{name} placement or stacking')
     if before is None or before != after:
         fails.append(f'counts before {before} and after {after} the culprit differ')
