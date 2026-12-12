@@ -6,7 +6,7 @@
 //! DMA is never freed/reused after a controller fault. See docs/P7-USB-Runtime.md.
 use crate::{dma, kbd, log, ms, pci, proc::window, task, timer};
 use alloc::{boxed::Box, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, AtomicI64, Ordering, compiler_fence};
 use klib::{
     dma::Owner,
     hid,
@@ -55,9 +55,13 @@ fn pause(ms: i64) {
     }
 }
 
-/// The modern profile's ticks of 1 ms, its clock for key repeat.
+/// HPET counts in a millisecond, set by `modern_start`.
+static HPET_MS: AtomicI64 = AtomicI64::new(1);
+
+/// Milliseconds of the HPET, the modern profile's clock for key repeat: it runs while
+/// interrupts are off too, unlike the tick count.
 fn now_ms() -> i64 {
-    crate::cpu::ring3::TICKS.load(Ordering::Relaxed) as i64
+    timer::hpet() / HPET_MS.load(Ordering::Relaxed)
 }
 
 /// Whether this development build injects the named `KERNEL_USB_FAULT` fixture.
@@ -195,8 +199,9 @@ impl Pipe {
             }
             hid::Kind::Mouse => {
                 if let Ok(p) = hid::mouse(report) {
-                    self.buttons = p.bttns != [0; 5];
+                    // Left, right and middle, the buttons a PS/2 packet carries.
                     let bits = (0..3).fold(0, |a, i| a | u32::from(p.bttns[i] != 0) << i);
+                    self.buttons = bits != 0;
                     window::usb_pointer(p.dx, p.dy, bits, p.dz as i32);
                 }
             }
@@ -245,6 +250,10 @@ fn take() -> Option<Box<Usb>> {
 /// The modern profile's start (GUI41): the controller is kept for `step`, not given a task.
 pub fn modern_start() {
     MODERN.store(true, Ordering::Relaxed);
+    HPET_MS.store(
+        (timer::hpet_after(1000) - timer::hpet()).max(1),
+        Ordering::Relaxed,
+    );
     if let Some(d) = take() {
         // SAFETY: no process runs yet; the scheduler's `step` is the only later user.
         unsafe { (&raw mut STEPPED).write(Some((d, 0))) };
