@@ -13,6 +13,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Launching | The launcher queues the chosen name (at most 4 wait; a fifth shows `launches are waiting`) and closes. The session supervisor takes it with `shell_take`, starts it with `app_spawn` and reports a failure with `shell_notice`; the new window takes the focus when it opens |
 | Installed applications | Each directory of `C:/Modern/Apps/` whose manifest and image check as `app_spawn` checks them. The kernel reads the list at start-up and again after each `app_install` and `app_remove`, so an install shows without a restart and a removed application leaves the list. Past 16 applications the panel shows `more apps than the launcher lists`. A launch of an entry removed after it was chosen fails in `app_spawn` with `E_NOENT`, which the supervisor shows |
 | Agent | When an application named `AgentPanel` is installed, `Agent` queues its launch like a launcher row, and the supervisor starts the agent panel of AD15 ([AD15-Agent.md](AD15-Agent.md), #60). Otherwise it opens the placeholder: an area above the panel's right end with the fixed text `Agent: not available`, `Reason: not installed` and `Manual use is unaffected.`, and a `Close` button that has the focus. The placeholder accepts no other key, sends nothing anywhere and never opens by itself. Nothing else in the shell depends on the agent, the network or a model |
+| Key list | Super+K opens a box titled `Keys` in the middle of the screen with one row per global key, drawn from `klib::win::GLOBAL_KEYS`: the key's name and what it does (GUI23, I117). It takes no key but those that close it, so a typed key reaches nobody |
 
 | Keys | Effect |
 |---|---|
@@ -20,7 +21,8 @@ The window service draws the shell over the windows, so no application can draw 
 | Alt+P | Gives the keyboard focus to the panel's `Apps` button; Left, Right, Tab and Shift+Tab move along the panel, Enter or space activates (a task button focuses and raises its window, restoring it when minimised), Esc gives the focus back |
 | Alt+Tab | As in AD11: the bottom window comes on top with the focus; minimised windows are skipped (GUI6). It also leaves the shell |
 | Alt+Shift+Tab | The top window goes just below the lowest shown window, above the minimised ones under it, and the new top window takes the focus, so it undoes Alt+Tab; minimised windows are skipped |
-| Esc | Closes the launcher or agent area, or leaves the panel |
+| Super+K | Opens the key list, or closes it when open; Enter and space close it too |
+| Esc | Closes the launcher, agent area or key list, or leaves the panel |
 
 A press of the left button on a task button focuses and raises its window, restoring it when minimised; on `Apps` or `Agent` it opens that area or, when it is open, closes it. A press outside an open area closes it and then acts as usual, so a press on a window focuses that window.
 
@@ -87,13 +89,14 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 | Agent placeholder | a click on `Agent`, `x`, Esc, Enter | `shell focus agent`, `win focus 0`, `shell focus none`, `win focus 2`, and Notes logs `text lo!` again: the `x` reached nobody |
 | Focus order | Tab, Enter, Tab, `z`, Enter | Notes: `cleared`, then `text z` (`Save` was skipped) |
 | End of an application | Esc | Notes: `bye`; `win 2 closed`; `shell tasks 1` |
+| Key list | Super+K, `x`, Esc, Enter | `shell focus keys` (a screen dump `target/ad12shell/keys-<w>.ppm` is taken, and has the box's background at its computed place and anti-aliased text in it), `shell focus none`, and Pad logs `text hello`: the `x` reached nobody |
 | Failed launch | Super+Space (the left Windows key), Enter | the launcher opens (a screen dump `target/ad12shell/launcher-<w>.ppm` is taken, and has the launcher's background at its computed place and anti-aliased text in its box), `shell launch Gone`; the supervisor removes `Gone` first, so `shell apps: Notes Pad` and `shell notice launch Gone failed: not installed` |
 
 The supervisor's `shell.install`, `shell.clipboard_guard` and `shell.take_fault` events pass; the second boot lists `Notes Pad` from the disk before the supervisor installs anything, the installs of the first boot. Each boot ends at the host's timeout with a screen dump whose size and hash equal the last hash the supervisor logged.
 
 ## Tests
 
-`cargo test -p klib --lib win` adds to AD11's tests: the launcher's keys, its reset to the first row, the launch queue's bound and the notice; the panel's keys, wrapping, task activation, the agent area that takes no key, Alt+Shift+Tab, the focus given back after the shell, also when that window closed, and a stale panel element after a close; pointer presses on task buttons, `Apps`, launcher rows, `Agent` and `Close`, a press outside an open area, the panel's edge for moves and pointer events; engagement only from the user's keys and presses; the panel's pixels, the focus bar and frame, and composition by damage with the launcher open and closed against a full composition.
+`cargo test -p klib --lib win` adds to AD11's tests: the launcher's keys, its reset to the first row, the launch queue's bound and the notice; the panel's keys, wrapping, task activation, the agent area that takes no key, Alt+Shift+Tab, the focus given back after the shell, also when that window closed, and a stale panel element after a close; pointer presses on task buttons, `Apps`, launcher rows, `Agent` and `Close`, a press outside an open area, the panel's edge for moves and pointer events; engagement only from the user's keys and presses; the panel's pixels, the focus bar and frame, and composition by damage with the launcher open and closed against a full composition; the key list's names and texts for every entry of `GLOBAL_KEYS`, which must be known and fit their columns, its opening and closing by Super+K, Esc and presses, keys that reach no window meanwhile, and its box on the screen with text at scales 1 and 2, by damage equal to a full composition (GUI23).
 
 `cargo test -p klib --lib ui`: clipping of fills, text and widgets hanging off every side, extreme rectangles, and short widgets that would put text over their neighbours; Ctrl+C decoded by `klib::win::Keys`; text against the font's bits; the focus indicator's shape and the disabled colour; the focus order with disabled widgets; list keys, scrolling, clicks, cut selections, the empty state and the drawn selection and scroll bar; text field typing, selection, copy, cut, paste with filtering and the length bound, Backspace, Enter, scrolling, pointer selection and a drag that began outside the field.
 
