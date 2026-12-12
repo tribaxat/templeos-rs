@@ -12,6 +12,7 @@ on a drive that was formatted whole; there is no ISO wrapper and no boot code.
 the installer copies the image, and the file with it, into the installed disk's slot.
 redsea_extract.py reads the image back.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -43,7 +44,40 @@ def build_image(dirs, free_mb=16):
     return redsea_mkiso.build_volume(tree, 0, free_mb * 1024 * 1024 // redsea_mkiso.BLK)[0]
 
 
-def session_overlay(over, cfg=()):
+def product_apps(directory, flags, test_root):
+    """Build only the four first-use apps. Keep the small TLS build separate from Wasmi."""
+    import run_kernel
+    libs = {}
+    for crates, settings in [(['tls'], {'CARGO_PROFILE_RELEASE_OPT_LEVEL': 'z',
+                                        'CARGO_TARGET_DIR': os.path.join(ROOT, 'target', 'session-tls')}),
+                             (['klib', 'wasirt'], {})]:
+        cmd = [run_kernel.cargo(), 'build', '--release', '--target', 'x86_64-unknown-none',
+               '--message-format=json', *[a for c in crates for a in ('-p', c)]]
+        output = subprocess.check_output(cmd, cwd=ROOT, env=dict(os.environ, **settings), text=True)
+        for line in output.splitlines():
+            m = json.loads(line)
+            if m['reason'] == 'compiler-artifact':
+                for f in m['filenames']:
+                    if f.endswith('.rlib'):
+                        libs[m['target']['name']] = f
+    for name, opt, deps, cfg in [
+        ('Agent', 'z', ['tls'], ['agent_test_root'] if test_root else []),
+        ('AgentPanel', '1', ['fontdue', 'tiny_skia'], ['session_panel']),
+        ('wasi', '3', ['wasirt'], ['tos_heap']),
+        ('build', '1', [], []),
+    ]:
+        dest = os.path.join(directory, name + '.ELF')
+        cmd = [*flags, '-C', 'opt-level=' + opt, '-C', 'strip=symbols']
+        for dep in deps:
+            cmd += ['--extern', dep + '=' + libs[dep], '-L', 'dependency=' + os.path.dirname(libs[dep])]
+        for c in cfg:
+            cmd += ['--cfg', c]
+        subprocess.run([*cmd, '-o', dest, 'tools/apps/' + name.lower() + '.rs'], cwd=ROOT, check=True)
+        if os.path.getsize(dest) > 4 << 20:
+            raise SystemExit(f'{name} exceeds the 4 MiB install bound')
+
+
+def session_overlay(over, cfg=(), *, test_root=False):
     """Builds tools/apps/session.rs as `over`/Modern/Session.ELF, a static PIE ELF (D15); each name of
     `cfg` becomes a --cfg (test builds only)."""
     os.makedirs(os.path.join(over, 'Modern'), exist_ok=True)
@@ -51,6 +85,7 @@ def session_overlay(over, cfg=()):
            '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
            '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
            '-o', os.path.join(over, 'Modern', 'Session.ELF'), 'tools/apps/session.rs']
+    product_apps(os.path.join(over, 'Modern'), cmd[:-5], test_root)
     # Any cfg passes: only the callers keep a test cfg (session_test) out of image builds. --session
     # below passes none; test_gui24_session.py passes session_test for its own test image only.
     for c in cfg:
