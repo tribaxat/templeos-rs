@@ -359,15 +359,15 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse on interrupts',
                                               'nvme: 1 of 6 partitions mounted') if need not in log]
     pids = {}
-    # The window opens before the supervisor logs the launch: the process is the one whose
-    # window gets the application's title.
+    # The window opens before the supervisor logs the launch: the process is the last one
+    # before that line whose window gets the application's title.
     for name, tag in (('Term', 't'), ('Notes', 'n')):
         opened = None
-        if f'proc 1: launched {name}' in log:
-            for o in re.finditer(r'^win (\d+) open: proc (\d+)', log, re.M):
-                if re.search(rf'^win {o[1]} title {name}\r?$', log[o.end():], re.M):
+        launched = log.find(f'proc 1: launched {name}')
+        if launched >= 0:
+            for o in re.finditer(r'^win (\d+) open: proc (\d+)', log[:launched], re.M):
+                if re.search(rf'^win {o[1]} title {name}\r?$', log[o.end():launched], re.M):
                     opened = o
-                    break
         if not opened:
             return fails + [f'{name} was not launched'], None
         pids[tag] = opened[2]

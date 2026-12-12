@@ -171,6 +171,8 @@ impl Term {
         self.set_height(h);
         if mark.0 > self.done() {
             (self.done(), 0)
+        } else if mark.0 < self.first {
+            (self.first, 0) // the reflow evicted it
         } else {
             mark
         }
@@ -753,7 +755,8 @@ mod tests {
         for _ in 0..LINES {
             t.push(b"abcdefghijklmnopqrst\n", false);
         }
-        t.set_size(8 * 10 + 6, 54, (0, 0));
+        // A mark the reflow evicts moves to the oldest line kept.
+        assert_eq!(t.set_size(8 * 10 + 6, 54, (0, 0)), (LINES as u64, 0));
         assert_eq!((t.lines.len(), t.first()), (LINES, LINES as u64));
         assert!(!t.lines[0].cont && t.lines[1].cont);
         // Wider again: each two lines make one.
