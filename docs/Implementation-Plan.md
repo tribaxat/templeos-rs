@@ -2,9 +2,9 @@
 
 Task-level plan for the approach accepted on 2026-12-06. [RustPort-Plan.md](RustPort-Plan.md) explains why; this file says what to do, in order. Tick a box when its task is done and verified.
 
-Phases 0 to 4 lead to the first release (the original desktop in QEMU under UEFI) and are done. Phases 5, 6, 7 and 9 to 11 are done; phase 8 is postponed (D16) and phases 12 and 13 follow.
+The first release target, the original desktop in QEMU under UEFI, was reached in phase 4.
 
-The accepted modern-desktop extension is specified in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). Its AD1 to AD25 checkboxes are authoritative for that work. Host-assisted development already exists; its extension can begin now. The modern desktop, networking and the guest agent with its remote build are implemented (phases 9 to 11); the guest toolchain, packaging and recoverable updates are planned.
+[Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) owns the AD1 to AD32 checkboxes and [Eve preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). The coordinator ledger records the active work separately.
 
 ## Status
 
@@ -16,6 +16,8 @@ Phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16). 
 - Phase 9 closed on 2026-12-10: in the modern profile on QEMU, a host-built application is loaded, contained when it faults, installed from a validated manifest onto the journaled drive C and runs again after a reboot or a cut install ([AD8-Install.md](AD8-Install.md)).
 - Phase 10 closed on 2026-12-10: in the modern profile on QEMU, the desktop shell, command shell with pipelines, file and text commands, windows, editor, file browser and terminal run as protected processes ([AD12-Shell.md](AD12-Shell.md), [AD12-Editor.md](AD12-Editor.md), [AD12-Terminal.md](AD12-Terminal.md)).
 - Phase 11 closed on 2026-12-11 by user decision: in the modern profile on QEMU, the guest agent creates an application from a prompt, shows its diff, builds it remotely with the build location disclosed, installs it after the user's confirmation, tests and launches it, within workspaces the kernel enforces ([AD15-Agent.md](AD15-Agent.md), [AD16-Policy.md](AD16-Policy.md)). DNS is tested by `test_ad13_dns.py` (#54).
+- Phase 12 has implementation evidence for [local builds](AD17-Build.md) without a build host, [package export and restoration](AD18-Packages.md), [system rollback with project preservation](AD19-Update.md) and [repair of a faulting application](AD15-Agent.md) (#445). D26 orders AD20 next.
+- Phase 13 is in progress. The [scripted AD20 chain](AD20-Product.md) passes with a fixture supervisor. Release-session acceptance (#543) and repeatability (#65) remain open. AD21 waits for phase 8 and explicit hardware authorization.
 
 ## Change from the first plan
 
@@ -192,7 +194,7 @@ These extend the project without changing the compatibility gates of phases 0 to
 | 9 Application foundation (complete) | AD5 to AD8: stack selection, protected processes, executable loading, durable storage and installs ([AD8-Install.md](AD8-Install.md)) | A separately built application runs, faults safely, installs and survives reboot |
 | 10 Desktop and tools (complete) | AD9 to AD12: shell/streams, UNIX-style utilities, display services and desktop applications | The user can edit files, compose commands and launch an application |
 | 11 Native agent (complete) | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |
-| 12 Native builds and recovery | AD17 to AD19 and AD25 (D26): guest toolchain, packaging, recoverable updates, and the agent's system context and runtime observation | Local application compilation works without the build host; a bad update is recoverable; the agent finds and repairs a faulting application |
+| 12 Native builds and recovery (implemented) | AD17 to AD19 and AD25 (D26): guest toolchain, packaging, recoverable updates, and the agent's system context and runtime observation | Local application compilation works without the build host; a bad update is recoverable; the agent finds and repairs a faulting application |
 | 13 Integrated release | AD20 to AD21: full product scenario and modern-profile hardware validation | Recorded end-to-end acceptance in QEMU and on the explicitly supported hardware |
 | 14 Isolated and agent-written drivers (D22) | AD22 to AD24: the IOMMU probe #315 first, then drivers as isolated processes behind an IOMMU (polling, no interrupts, HD Audio as the proof), an agent driver workbench, and one new driver, first by a host agent and later by the guest agent ([AD22-Driver-Agent.md](AD22-Driver-Agent.md)). AD22 may run beside phases 11 and 12 | HD Audio runs as an isolated process, and a driver for a device the kernel lacks passes in QEMU as one |
 

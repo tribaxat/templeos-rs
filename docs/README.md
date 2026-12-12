@@ -12,7 +12,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 |---|---|---|
 | [RustPort-Plan.md](RustPort-Plan.md) | Plan | Phases, architecture, risks, and every decision (section 10) |
 | [Implementation-Plan.md](Implementation-Plan.md) | Plan | The same plan as tasks with ticks; the status of each phase |
-| [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile: AD1 to AD25 and phases 9 to 14 |
+| [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile: AD1 to AD32, phases 9 to 14 and Eve Developer Preview 1 |
 | [Decision-Index.md](Decision-Index.md) | Index | Each area's decisions and the document that describes it |
 | [Layout.md](Layout.md) | Reference | What each top-level path holds and the rule that applies to it |
 | [Commands.md](Commands.md) | Reference | Every build, test and run command, by section |
