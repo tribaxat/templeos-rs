@@ -148,7 +148,13 @@ def keys_open(path, size, scale):
     if at(left + box_w - 12, top + 4) != LAUNCHER_BG:
         return [f'no key list in its dump: {at(left + box_w - 12, top + 4).hex()} at its title']
     text = {at(x, y) for y in range(top + 22, top + box_h - 6) for x in range(left + 12, left + box_w - 12)}
-    return [] if len(text) >= 8 else [f'the key list has {len(text)} colours: no text']
+    if len(text) < 8:
+        return [f'the key list has {len(text)} colours: no text']
+    # Each row of GLOBAL_KEYS is a band of LINE (16) pixels below HEADER (22): a blank row is one colour.
+    blank = [i for i in range(GLOBAL_KEYS)
+             if len({at(x, y) for y in range(top + 22 + 16 * i, top + 38 + 16 * i)
+                     for x in range(left + 12, left + box_w - 12)}) < 2]
+    return [f'key list rows {blank} hold no text'] if blank else []
 
 
 def launcher_open(path, size, scale):
