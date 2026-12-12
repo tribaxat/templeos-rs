@@ -32,10 +32,10 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    bottom, then, after a wheel step up, other scrollback pixels than before it, then, maximised, the field's outline at the bottom left and right of the screen above
    the panel, then, around the first minimise, the terminal's frame and content the same before and
    after, the desk where its title bar was and its task button's text dim while it is hidden, then
-   the close button red under the pointer. The final dump has the size and the hash the supervisor
+   the minimise button lighter and the close button red under the pointer. The final dump has the size and the hash the supervisor
    logged last. No "halted", "panic" or fault dump. The dumps are kept as
    target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-wheel.ppm, <size>-max.ppm, <size>-shown.ppm,
-   <size>-hidden.ppm, <size>-back.ppm and <size>-close.ppm.
+   <size>-hidden.ppm, <size>-back.ppm, <size>-minhover.ppm and <size>-close.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -68,6 +68,7 @@ RESIZED = (640 - 3 * 8, 400 - 5 * 8)
 ROW = 16
 FG, ERR, FOCUS = b'\xe8\xea\xee', b'\xf0\x70\x70', b'\x5b\x9b\xff'   # klib::ui FG, klib::term ERR, ui FOCUS
 CLOSE_HOT = b'\xc4\x2b\x1c'   # klib::win CLOSE_HOT
+BUTTON_HOT = b'\x55\x63\x80'   # klib::win BUTTON_HOT
 BAR_ON, DIM = b'\x3b\x45\x60', b'\x7c\x84\x94'   # klib::win BAR_ON, klib::ui DIM
 TASK_X = 76   # klib::win TASK_X: the first task button's left edge
 
@@ -140,7 +141,7 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
     text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
     bx, by, side = close_box(origin)
-    shown, hidden, back = mins
+    shown, hidden, back, hover = mins
     return ''.join([
         key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
         typed('cd t\n'), typed(PIPELINE + '\n'), '\x01',
@@ -175,7 +176,8 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         key('meta_l-down'), '\x01', dump(hidden),                         # Super+Down: Notes focused
         'yo\n', '\x01',                                                    # Notes takes the text
         click(), '\x01', dump(back),                                       # the task button restores
-        move(-4000, -4000), move(bx - 2 * side + side // 2, by + side // 2), click(), '\x01',  # the button
+        move(-4000, -4000), move(bx - 2 * side + side // 2, by + side // 2), '\x01', dump(hover),  # lighter
+        click(), '\x01',                                                    # the button
         key('alt-p'), key('right'), key('ret'), '\x01',                    # the panel restores
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
         move(-4000, -4000), move(bx + side // 2, by + side // 2), '\x01',  # over the close button
@@ -272,7 +274,7 @@ def colours(shot, rect, scale):
 
 def minimised(mins, size, scale, origin):
     """Failures of the dumps around the first minimise (GUI6)."""
-    shown, hidden, back = (ppm(p) for p in mins)
+    shown, hidden, back, hover = (ppm(p) for p in mins)
     fails = []
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
     frame = (wx, wy, RESIZED[0] + 2 * BORDER, RESIZED[1] + TITLE + BORDER)
@@ -290,6 +292,11 @@ def minimised(mins, size, scale, origin):
     lit = {name: max(sum(c) for c in colours(d, task, scale)) for name, d in (('shown', shown), ('hidden', hidden))}
     if not lit['hidden'] <= sum(DIM) < lit['shown']:
         fails.append(f'the task button is not dim while minimised: brightest {lit}')
+    # The minimise button under the pointer is lighter (klib::win BUTTON_HOT, #432).
+    bx, by, side = close_box(origin)
+    c = pixel(hover, bx - 2 * side + 1, by + 1, scale)
+    if c != BUTTON_HOT:
+        fails.append(f'the minimise button under the pointer is {c.hex()}, not lighter')
     return fails
 
 
@@ -417,7 +424,8 @@ def main():
         tag = f'{size[0]}x{size[1]}'
         shot, session, resized, wheeled, maxshot, closing, *mins = (
             os.path.join(OUT, f'{tag}{s}.ppm')
-            for s in ('', '-session', '-resized', '-wheel', '-max', '-close', '-shown', '-hidden', '-back'))
+            for s in ('', '-session', '-resized', '-wheel', '-max', '-close', '-shown', '-hidden', '-back',
+                      '-minhover'))
         for p in (shot, session, resized, wheeled, maxshot, closing, *mins):
             if os.path.exists(p):
                 os.remove(p)

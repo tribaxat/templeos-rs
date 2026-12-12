@@ -1349,8 +1349,8 @@ impl Desk {
             // Minimised windows are skipped until GUI10's switcher lists them.
             Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
             Act::PrevWindow => {
-                // The topmost shown window goes below the other shown ones, still above the
-                // minimised ones (#432).
+                // The topmost shown window goes just below the lowest shown one, so it stays
+                // above the minimised windows under that one (#432).
                 if let Some(top) = self.top() {
                     self.z.retain(|&s| s != top);
                     let at = self.z.iter().position(|&s| self.shown(s));
