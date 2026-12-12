@@ -807,6 +807,11 @@ impl Desk {
         self.focus
     }
 
+    /// The window id highlighted in the Alt+Tab preview, independent of keyboard focus.
+    pub fn preview(&self) -> Option<u32> {
+        self.window(self.switching?).map(|w| w.id)
+    }
+
     pub fn chrome(&self) -> Option<Chrome> {
         self.chrome
     }

@@ -84,12 +84,12 @@ def inputs(size, scale, *, usb=False):
     ax, ay = placed(size, scale, 160, 100)
     # USB repeats a held Tab. Exercise the same focus changes there with a short press.
     switch = mon('sendkey alt-tab') if usb else (
-        mon('sendkey alt-tab 3000') + '\x01' + dump(shot_path(size, 'switcher')) + '\x01')
+        mon('sendkey alt-tab 2000') + '\x05win preview 8\n' + dump(shot_path(size, 'switcher')))
     return ''.join([
-        'x',                                    # to the spinner, which never reads it
-        mon('sendkey meta_l-down'), '\x01',    # hide the spinner: b, spinner, a in MRU order
-        switch,
-        mon('sendkey alt-shift-tab'),           # restored spinner, b, a: backwards to a
+        '\x05proc 1: ready windows\n', 'x',      # to the spinner, which never reads it
+        mon('sendkey meta_l-down'), '\x05win focus 2\n',  # b, spinner, a in MRU order
+        switch, '\x05win focus 8\n',
+        mon('sendkey alt-shift-tab'), '\x05win focus 1\n',  # restored spinner, b, a: backwards to a
         'y',
         mon('sendkey alt-right'), mon('sendkey alt-down'),          # a 8 lower right
         mon('sendkey alt-shift-right'),                             # a to 168x100

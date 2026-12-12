@@ -32,6 +32,7 @@ struct Service {
     ticks: u64,
     mouse: Mouse,
     focus: Option<u32>,
+    preview: Option<u32>,
     seen: Vec<Seen>,
     /// The shell element with the focus and the task list, as last logged.
     shell: &'static str,
@@ -101,6 +102,7 @@ pub fn init(i8042: bool) {
             ticks: 0,
             mouse: Mouse::new(wheel),
             focus: None,
+            preview: None,
             seen: Vec::new(),
             shell: "none",
             tasks: Vec::new(),
@@ -197,7 +199,13 @@ impl Service {
     }
 
     fn present(&mut self, hash: bool) -> Option<u64> {
-        display::compose(|s| self.desk.compose(s), hash)
+        let result = display::compose(|s| self.desk.compose(s), hash);
+        let preview = self.desk.preview();
+        if self.preview != preview {
+            self.preview = preview;
+            log!("win preview {}", preview.unwrap_or(0));
+        }
+        result
     }
 }
 
