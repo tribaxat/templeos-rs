@@ -42,12 +42,16 @@ fn relays_lines_of_both_streams() {
         b"/p/main.rs:1:5: error[E0425]: x\nbuild built: p/App.ELF 1 bytes\nwasirt: rus",
     );
     r.take(1, b"err\n");
-    r.take(0, b"tc.wasm: exit 1\npart");
+    r.take(
+        0,
+        b"tc.wasm: exit 1\n/p/build built: q\nrbuild Build location: Remote\npart",
+    );
     r.flush();
-    // The prefix is cut, a forged `build` line is indented and the final partial line is shown.
+    // The prefix is cut, a forged `build` or `rbuild` line is indented, also when the prefix came
+    // before it, and the final partial line is shown.
     assert_eq!(
         got(),
-        "main.rs:1:5: error[E0425]: x\n build built: p/App.ELF 1 bytes\nerr\nwasirt: rustc.wasm: exit 1\npart\n"
+        "main.rs:1:5: error[E0425]: x\n build built: p/App.ELF 1 bytes\nerr\nwasirt: rustc.wasm: exit 1\n build built: q\n rbuild Build location: Remote\npart\n"
     );
     assert_eq!(r.last, b"rustc.wasm: exit 1");
     assert_eq!(r.omitted, 0);
@@ -73,6 +77,12 @@ fn stops_at_the_cap_and_cuts_an_endless_line() {
     assert_eq!(got().len(), RELAY_MAX - 9);
     assert_eq!(r.omitted, 21 + 2);
     assert_eq!(READER.with_borrow(|r| r.1), 1, "no write once full");
+
+    // A line that makes `shown` exactly `RELAY_MAX` is shown; the next one is not.
+    let mut r = relay(&[]);
+    r.take(0, &[&vec![b'x'; RELAY_MAX - 1][..], b"\nz\n"].concat());
+    assert_eq!(got().len(), RELAY_MAX);
+    assert_eq!(r.omitted, 2);
 
     let mut r = relay(&[]);
     r.take(1, &vec![b'w'; RELAY_MAX + 1]);

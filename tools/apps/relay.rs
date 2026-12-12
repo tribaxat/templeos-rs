@@ -41,8 +41,10 @@ impl Relay {
         if let Some(n) = l.strip_prefix(b"wasirt: ") {
             self.last = n.to_vec();
         }
-        // A relayed line never passes for one of `build`'s own, such as a forged `build built:`.
-        let indent: &[u8] = if l.starts_with(b"build ") { b" " } else { b"" };
+        // A relayed line never passes for one of `build`'s own, such as a forged `build built:`,
+        // or for `rbuild`'s, whose `rbuild Build location:` the agent panel shows.
+        let forged = l.starts_with(b"build ") || l.starts_with(b"rbuild ");
+        let indent: &[u8] = if forged { b" " } else { b"" };
         let shown = [indent, l, b"\n"].concat();
         self.full |= self.shown + shown.len() > RELAY_MAX;
         if !self.full && (self.out)(&shown) {
