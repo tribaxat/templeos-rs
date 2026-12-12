@@ -7,7 +7,7 @@ Status: implemented on 2026-12-11 (issue #324, step T7 of [Hard-Work-Decompositi
 `tools/apps/build.rs` is an ordinary guest application, installed as `build`. It needs the runtime of [AD17-WASI.md](AD17-WASI.md) installed as `wasi`.
 
 ```text
-build <app> <version>          from the project's directory, /<project>
+build <app> <release>          from the project's directory, /<project>
 ```
 
 The crate root is the project's `main.rs`; its modules are files of the same project (`mod tos;` is the project's `tos.rs`, a copy of the SDK's). The application name and version follow AD8's manifest rule (`klib::app::manifest`); a name or version it refuses, or a current directory that is not a project, ends the command with exit 2 before anything is removed.
@@ -47,7 +47,7 @@ Installation stays the supervisor's (AD16): `app_install(project, 0)` reads the 
 
 ## The agent
 
-When the SDK volume is present (the agent can open `Manifest.TXT` with `OPEN_SDK` at its start), the agent's `build <app> <version>` launches `build` confined read-write to the workspace without `LAUNCH_NET`, and the record's location is `local`. Without the volume it uses `RBuild` and the build profile of `Agent.CFG` as before. A user `cancel` reaches `build` as a `cancel` line, as it reaches the adapter. Remote builds stay available: `rbuild` is unchanged and still labelled `Remote`.
+When the SDK volume is present (the agent can open `Manifest.TXT` with `OPEN_SDK` at its start), the agent's `build <app> <release>` launches `build` confined read-write to the workspace without `LAUNCH_NET`, and the record's location is `local`. Without the volume it uses `RBuild` and the build profile of `Agent.CFG` as before. A user `cancel` reaches `build` as a `cancel` line, as it reaches the adapter. Remote builds stay available: `rbuild` is unchanged and still labelled `Remote`.
 
 ## Tests
 

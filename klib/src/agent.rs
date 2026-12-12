@@ -268,11 +268,12 @@ fn check(tool: Tool, args: &[String], body: &str) -> Result<(), ReplyError> {
         Tool::Run | Tool::Launch if n == 0 || n > ARGS_MAX || !names(1) => {
             return Err(bad("<app> [arguments]"));
         }
-        // One spelling per release: `00`, `01` and `+1` are refused like `0`.
+        // One spelling per release: `00`, `01` and `+1` are refused like `0`. `rbuild` keeps
+        // the release as a u32, so a larger one is refused here, not at the remote build (#499).
         Tool::Build
             if n != 2
                 || !names(1)
-                || !matches!(number(&args[1]), Ok(v) if v > 0 && v.to_string() == args[1]) =>
+                || !matches!(number(&args[1]), Ok(v) if (1..=u32::MAX.into()).contains(&v) && v.to_string() == args[1]) =>
         {
             return Err(bad(
                 "build <app> <release>: the release is a decimal number from 1, such as 1, not a file version",
@@ -2707,6 +2708,7 @@ mod tests {
             "build App 0",
             "build App",
             "build App 1 2",
+            "build App 4294967296",
         ] {
             assert_eq!(
                 parse_reply(&format!("@tool {bad}\n@end")),

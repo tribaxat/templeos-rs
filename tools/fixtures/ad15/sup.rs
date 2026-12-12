@@ -363,15 +363,21 @@ fn fix_and_exchanges(key: &[u8]) {
         }
     }
     // #482: the resumed record has used its bound, so `continue` stops again at once; `new`
-    // replaces the record with a new task on the same workspace, which has room.
+    // replaces the record with a new task on the same workspace, which has room. It asks first,
+    // and any other line in between withdraws the question (#499).
     let steps = [
         ("work limited", Act::Send("continue")),
         ("work limited", Act::Send("new")),
+        ("new replaces", Act::Send("continue")),
+        ("work limited", Act::Send("new")),
+        ("new replaces", Act::Send("new")),
         ("work waiting no task yet", Act::Send("Exchanges anew")),
         ("work ", Act::Send("quit")),
     ];
     session("Anew", b"Exch65", key, &steps);
     record_size("Exch65.WRK");
+    // The new record is the stored one: a later session resumes it, not the old one.
+    session("Anew2", b"Exch65", key, &[("work ", Act::Send("quit"))]);
 }
 
 /// Contract fixture F04 (#299): patches of several files, all or none; afterwards each file's
