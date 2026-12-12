@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 00:37:31 | [2026-12-13-003731-ad29-live-eve-agent.png](2026-12-13-003731-ad29-live-eve-agent.png) | 1586cdf53b04 | `target/live-eve-agent.ppm` | #493 Try Eve opens the local Agent placeholder with the power-off warning still visible |
+| 2026-12-13 00:36:08 | [2026-12-13-003608-ad29-live-adam.png](2026-12-13-003608-ad29-live-adam.png) | f363b609b345 | `target/live-adam.ppm` | #493 Try Adam with the revised live Eve image selection |
 | 2026-12-12 23:54:10 | [2026-12-12-235410-ad29-live-adam.png](2026-12-12-235410-ad29-live-adam.png) | 7eaf0ccd725b | `target/live-adam.ppm` | #493 Try Adam from the release image with NVMe detached |
 | 2026-12-12 23:30:17 | [2026-12-12-233017-x4-ad25repair-panel-1920.png](2026-12-12-233017-x4-ad25repair-panel-1920.png) | f11beaf4fa2c | `target/ad25repair/panel-1920.ppm` | #543 ad25repair release and SDK verification |
 | 2026-12-12 23:28:56 | [2026-12-12-232856-x4-ad25repair-panel-1280.png](2026-12-12-232856-x4-ad25repair-panel-1280.png) | 41cc020b3646 | `target/ad25repair/panel-1280.ppm` | #543 ad25repair release and SDK verification |
