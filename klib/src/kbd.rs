@@ -209,14 +209,26 @@ pub fn kbd_build_sc(
     set_leds
 }
 
-/// The bytes the modern profile's PS/2 interrupt takes, in arrival order, each with whether it
-/// came from the mouse, until the timer tick hands them on (GUI12, I107). Fixed size, so the
-/// interrupt never allocates; when it is full the newest byte is dropped and counted.
+/// Where a byte of the input ring came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Src {
+    Kbd,
+    Mouse,
+    /// A mouse byte after mouse bytes that a full ring dropped: the packet it belongs to may
+    /// have lost its start, so the mouse's packets start afresh (`Mouse::byte`).
+    MouseAfterGap,
+}
+
+/// The bytes the modern profile's PS/2 interrupt takes, in arrival order, each with where it
+/// came from, until the timer tick hands them on (GUI12, I107). Fixed size, so the interrupt
+/// never allocates; when it is full the newest byte is dropped and counted.
 pub struct InputRing {
-    buf: [(bool, u8); INPUT_RING],
+    buf: [(Src, u8); INPUT_RING],
     head: usize,
     len: usize,
     pub dropped: u64,
+    /// Whether a mouse byte was dropped since the last mouse byte kept.
+    gap: bool,
 }
 
 /// About four seconds of a fast-moving mouse with keys typed.
@@ -225,23 +237,31 @@ pub const INPUT_RING: usize = 4096;
 impl InputRing {
     pub const fn new() -> Self {
         Self {
-            buf: [(false, 0); INPUT_RING],
+            buf: [(Src::Kbd, 0); INPUT_RING],
             head: 0,
             len: 0,
             dropped: 0,
+            gap: false,
         }
     }
 
     pub fn push(&mut self, mouse: bool, b: u8) {
         if self.len == INPUT_RING {
             self.dropped += 1;
+            self.gap |= mouse;
             return;
         }
-        self.buf[(self.head + self.len) % INPUT_RING] = (mouse, b);
+        let src = match (mouse, self.gap) {
+            (false, _) => Src::Kbd,
+            (true, false) => Src::Mouse,
+            (true, true) => Src::MouseAfterGap,
+        };
+        self.gap &= !mouse;
+        self.buf[(self.head + self.len) % INPUT_RING] = (src, b);
         self.len += 1;
     }
 
-    pub fn pop(&mut self) -> Option<(bool, u8)> {
+    pub fn pop(&mut self) -> Option<(Src, u8)> {
         let v = (self.len > 0).then(|| self.buf[self.head])?;
         self.head = (self.head + 1) % INPUT_RING;
         self.len -= 1;
@@ -260,6 +280,53 @@ impl InputRing {
 impl Default for InputRing {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The PS/2 mouse's packets (AD11, GUI9): 3 bytes of buttons and 9-bit signed motion, or 4
+/// with the IntelliMouse wheel's signed steps in the last byte once the mouse has given id 3.
+pub struct Mouse {
+    size: usize,
+    packet: [u8; 4],
+    got: usize,
+}
+
+impl Mouse {
+    /// Packets of 4 bytes with `wheel`, else 3.
+    pub const fn new(wheel: bool) -> Self {
+        Self {
+            size: if wheel { 4 } else { 3 },
+            packet: [0; 4],
+            got: 0,
+        }
+    }
+
+    /// The next byte, `gap` when bytes before it were lost. A whole packet gives the motion
+    /// (y downwards), the buttons (bit 0 left, 1 right, 2 middle) and the wheel's steps
+    /// (positive toward the user). A first byte without bit 3 is out of step and skipped, so a
+    /// stream that lost bytes comes back in step; a packet with an overflowed motion gives no
+    /// motion but keeps its buttons and wheel steps.
+    pub fn byte(&mut self, b: u8, gap: bool) -> Option<(i64, i64, u32, i32)> {
+        if gap {
+            self.got = 0;
+        }
+        if self.got == 0 && b & 8 == 0 {
+            return None;
+        }
+        self.packet[self.got] = b;
+        self.got += 1;
+        if self.got < self.size {
+            return None;
+        }
+        self.got = 0;
+        let [f, x, y, z] = self.packet; // a 3-byte packet leaves `z` at 0
+        let (dx, dy) = if f & 0xC0 != 0 {
+            (0, 0) // an overflowed motion is meaningless
+        } else {
+            let dx = i64::from(x) - (i64::from(f & 0x10) << 4);
+            (dx, (i64::from(f & 0x20) << 3) - i64::from(y))
+        };
+        Some((dx, dy, u32::from(f & 7), i32::from(z as i8)))
     }
 }
 
@@ -362,11 +429,63 @@ mod tests {
             }
             assert_eq!((r.len(), r.dropped), (INPUT_RING, 5 * u64::from(round + 1)));
             for i in 0..INPUT_RING {
-                assert_eq!(r.pop(), Some((i % 3 == 0, (i as u32 + round) as u8)));
+                let src = if i % 3 == 0 { Src::Mouse } else { Src::Kbd };
+                assert_eq!(r.pop(), Some((src, (i as u32 + round) as u8)));
             }
             assert!(r.is_empty() && r.pop().is_none());
+            // Mouse bytes were dropped: the next mouse byte kept carries the gap, a key not.
+            r.push(false, 6);
             r.push(true, 7); // the head is now mid-buffer: the next round wraps
-            assert_eq!(r.pop(), Some((true, 7)));
+            r.push(true, 8);
+            assert_eq!(r.pop(), Some((Src::Kbd, 6)));
+            assert_eq!(r.pop(), Some((Src::MouseAfterGap, 7)));
+            assert_eq!(r.pop(), Some((Src::Mouse, 8)));
         }
+        // Keys alone dropped leave the mouse in step.
+        let mut r = InputRing::new();
+        for _ in 0..=INPUT_RING {
+            r.push(false, 1);
+        }
+        r.pop();
+        r.push(true, 9);
+        assert_eq!(r.dropped, 1);
+        while let Some(e) = r.pop() {
+            assert_ne!(e.0, Src::MouseAfterGap);
+        }
+    }
+
+    /// Feeds `bytes` to `m`, with a gap before the byte at `gap`; the packets it gives.
+    fn packets(m: &mut Mouse, bytes: &[u8], gap: usize) -> alloc::vec::Vec<(i64, i64, u32, i32)> {
+        let feed = bytes.iter().enumerate();
+        feed.filter_map(|(i, &b)| m.byte(b, i == gap)).collect()
+    }
+
+    /// 3- and 4-byte packets: signed motion with y turned downwards, buttons, the wheel's
+    /// signed steps, overflow, and coming back in step after lost bytes (GUI9).
+    #[test]
+    fn mouse_packets() {
+        let mut m = Mouse::new(false);
+        // Left held, x +5, y -3 (0x20 sign), then right held, x -2 (0x10 sign), y +1.
+        let p = packets(&mut m, &[0x29, 5, 0xFD, 0x1A, 0xFE, 1], 99);
+        assert_eq!(p, [(5, 3, 1, 0), (-2, -1, 2, 0)]);
+        // A 4-byte stream: wheel one step away from the user, then one toward.
+        let mut w = Mouse::new(true);
+        let p = packets(&mut w, &[0x08, 0, 0, 0xFF, 0x0C, 1, 0, 1], 99);
+        assert_eq!(p, [(0, 0, 0, -1), (1, 0, 4, 1)]);
+        // An overflowed packet gives no motion, keeps its buttons and steps and stays in step.
+        let p = packets(&mut w, &[0x49, 9, 9, 0xFE, 0x08, 2, 0, 0], 99);
+        assert_eq!(p, [(0, 0, 1, -2), (2, 0, 0, 0)]);
+        // A stream that starts mid-packet skips bytes without bit 3 until a first byte.
+        let p = packets(&mut w, &[0, 0, 0x08, 3, 0, 0], 99);
+        assert_eq!(p, [(3, 0, 0, 0)]);
+        // A gap after two bytes of a packet: the stray half never joins the next packet.
+        let p = packets(&mut w, &[0x08, 7, 0x08, 4, 0, 0xFF], 2);
+        assert_eq!(p, [(4, 0, 0, -1)]);
+        // Without the gap mark the same bytes are misread, which the mark prevents.
+        let p = packets(&mut w, &[0x08, 7, 0x08, 4, 0, 0xFF], 99);
+        assert_ne!(p, [(4, 0, 0, -1)]);
+        // A gap mid-packet whose next byte is not a first byte waits for one.
+        let p = packets(&mut w, &[0x08, 1, 0, 0x08, 0, 5, 0, 0], 2);
+        assert_eq!(p, [(0, -5, 0, 0)]);
     }
 }

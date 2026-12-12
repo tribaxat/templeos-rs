@@ -3,8 +3,9 @@
 //! 32 with `spin`), paints it and writes `ready <handle>` to standard output. With `spin` it
 //! then spins without a system call for good. Otherwise (`a`, `b`, `c`) it handles its events: it
 //! paints again at each resize, records the keys, the focus changes, the first left press in
-//! its content and its size, and on `q` writes
-//! `<name> keys <keys> focus <+ and -> press <x>,<y>|none size <w>x<h>` and exits 0.
+//! its content, the sum of the wheel's steps with the place of the last (GUI9) and its size,
+//! and on `q` writes `<name> keys <keys> focus <+ and -> press <x>,<y>|none
+//! wheel <steps> at <x>,<y>|none size <w>x<h>` and exits 0.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -45,6 +46,7 @@ fn main() -> u32 {
     // Reserved before `ready`, and `ready` written from the stack, so that nothing is mapped or
     // unmapped while the supervisor compares the kernel's counts.
     let (mut keys, mut focus, mut press) = (String::with_capacity(64), String::with_capacity(64), None);
+    let mut wheel: Option<(i32, i32, i32)> = None;
     let mut msg = *b"ready 00000000000000000000";
     let mut v = h;
     for d in msg[6..].iter_mut().rev() {
@@ -71,6 +73,10 @@ fn main() -> u32 {
             Ok(Some([EV_POINTER, x, y, b])) if b & 1 != 0 && press.is_none() => {
                 press = Some((x as i32, y as i32))
             }
+            Ok(Some([EV_WHEEL, x, y, dz])) => {
+                let sum = wheel.map_or(0, |w| w.0) + dz as i32;
+                wheel = Some((sum, x as i32, y as i32));
+            }
             Ok(Some([EV_RESIZE, nw, nh, _])) => {
                 (w, rows) = (nw, nh);
                 if !paint(h, w, rows, colour) {
@@ -88,7 +94,12 @@ fn main() -> u32 {
         Some((x, y)) => format!("{x},{y}"),
         None => String::from("none"),
     };
+    let wheel = match wheel {
+        Some((dz, x, y)) => format!("{dz} at {x},{y}"),
+        None => String::from("none"),
+    };
     let name = core::str::from_utf8(name).unwrap_or("?");
-    stdout(format!("{name} keys {keys} focus {focus} press {press} size {w}x{rows}").as_bytes());
+    let out = format!("{name} keys {keys} focus {focus} press {press} wheel {wheel} size {w}x{rows}");
+    stdout(out.as_bytes());
     0
 }

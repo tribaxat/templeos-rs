@@ -80,6 +80,8 @@ def inputs(ax, ay):
         mon('sendkey alt-shift-right'),                             # a to 168x100
         move(-4000, -4000),                                         # the pointer to 0,0
         move(ax + 84, ay + 141),                                    # b's content, below a
+        # The wheel over b, which has no focus (GUI9): three steps toward the user, one away.
+        mon('mouse_move 0 0 -1'), mon('mouse_move 0 0 -1'), mon('mouse_move 0 0 -1'), mon('mouse_move 0 0 1'),
         mon('mouse_button 1'), mon('mouse_button 0'),               # b on top with the focus; press at 57,93
         move(0, -100),                                              # b's title bar
         mon('mouse_button 1'), move(100, 50), mon('mouse_button 0'),     # b 100,50 further
@@ -144,8 +146,8 @@ def judge(log, shot, size, scale, fonts):
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'test {t} did not pass' for t in TESTS if f'test\t{t}\tpass' not in log]
-    if 'modern input: PS/2 keyboard and mouse on interrupts' not in log:
-        fails.append('no PS/2 input')
+    if 'modern input: PS/2 keyboard and mouse on interrupts, wheel on' not in log:
+        fails.append('no PS/2 input with the wheel')
     busy = re.search(r'^busy: (\d+) input bytes waiting, (\d+) dropped', log, re.M)
     if not busy or int(busy[1]) <= 16 or busy[2] != '0':
         fails.append(f'the busy call took {busy and busy[0]!r}, not more than 16 bytes with none dropped')

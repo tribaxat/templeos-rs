@@ -15,6 +15,7 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 | Enter | Sends the field's line |
 | Up, Down | Recall the earlier and later lines of the last 32 sent (empty lines and repeats are not kept) |
 | Shift+Up, Shift+Down | Scroll the scrollback by a line |
+| The mouse wheel over the window (GUI9) | Scrolls the scrollback by 3 lines a step; the terminal logs `term wheel <steps>` |
 | Ctrl+C | Copies the scrollback's selection when there is one, else the field's, else cancels (below) |
 | Ctrl+X, Ctrl+V, Ctrl+A, Left, Right, Backspace | The field's editing, as `klib::ui::TextField` defines it. Paste inserts printable ASCII only and never submits |
 | Ctrl+D | Ends a running command's input (the byte 4 of AD9) |

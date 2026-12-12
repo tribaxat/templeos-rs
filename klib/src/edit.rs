@@ -6,7 +6,7 @@
 //! it with `#[path]` beside `ui.rs` and `font.rs`, and performs what a key returns.
 use crate::ui::{
     ALT, CTRL, Canvas, DIM, Edit, FG, FIELD, FOCUS, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect,
-    SEL, SHIFT, SUPER,
+    SEL, SHIFT, SUPER, wheel_top,
 };
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -390,6 +390,13 @@ impl TextArea {
         Edit::None
     }
 
+    /// Wheel steps scroll the lines, at most until the last line is the bottom row; the cursor
+    /// stays, and the next move of it scrolls it back into view (GUI9).
+    pub fn wheel(&mut self, dz: i32) {
+        let most = (self.line_of(self.text.len()) + 1).saturating_sub(self.rows());
+        self.top = wheel_top(self.top, dz, most);
+    }
+
     /// Every pointer event of the window, at `(x, y)` with `buttons`: a left press inside the
     /// area puts the cursor under it, and moving with that press held selects up to the
     /// pointer. A press that began elsewhere changes nothing until it is released.
@@ -717,6 +724,16 @@ mod tests {
         t.pointer(i64::MAX, i64::MAX, 1);
         t.pointer(i64::MIN, i64::MIN, 1);
         t.pointer(0, 0, 0);
+        // The wheel scrolls the lines and leaves the cursor; 21 lines, four rows (GUI9).
+        t.goto(1, 1);
+        t.wheel(1);
+        assert_eq!((t.top, t.position()), (3, (1, 1)));
+        t.wheel(9);
+        assert_eq!(t.top, 17);
+        t.wheel(-2);
+        assert_eq!(t.top, 11);
+        t.wheel(i32::MIN);
+        assert_eq!(t.top, 0);
         // Columns scroll too.
         let mut w = area(b"");
         typed(&mut w, &[b'w'; 40]);
