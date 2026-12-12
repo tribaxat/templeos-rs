@@ -126,6 +126,7 @@ impl Service {
             Some(Chrome::Panel(_)) => "panel",
             Some(Chrome::Launcher) => "launcher",
             Some(Chrome::Agent) => "agent",
+            Some(Chrome::Keys) => "keys",
             None => "none",
         };
         if shell != self.shell {

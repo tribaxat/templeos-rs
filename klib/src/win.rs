@@ -92,6 +92,65 @@ pub enum Act {
     Maximise,
     /// Minimises the focused window; the focus passes to the next window (GUI6).
     Minimise,
+    /// Shows the list of these keys, or hides it when shown (GUI23).
+    Keys,
+}
+
+impl Act {
+    /// What the key list shows for the action.
+    pub fn label(self) -> &'static [u8] {
+        match self {
+            Act::Launcher => b"Open or close the launcher",
+            Act::Panel => b"Focus the panel",
+            Act::NextWindow => b"Next window",
+            Act::PrevWindow => b"Previous window",
+            Act::Move(dx, _) if dx < 0 => b"Move window left",
+            Act::Move(dx, _) if dx > 0 => b"Move window right",
+            Act::Move(_, dy) if dy < 0 => b"Move window up",
+            Act::Move(..) => b"Move window down",
+            Act::Grow(dx, _) if dx < 0 => b"Make window narrower",
+            Act::Grow(dx, _) if dx > 0 => b"Make window wider",
+            Act::Grow(_, dy) if dy < 0 => b"Make window shorter",
+            Act::Grow(..) => b"Make window taller",
+            Act::Close => b"Ask window to close",
+            Act::Maximise => b"Maximise or restore window",
+            Act::Minimise => b"Minimise window",
+            Act::Keys => b"Show or hide this list",
+        }
+    }
+}
+
+/// The name of a key of `GLOBAL_KEYS` as the key list shows it, such as `Alt+Shift+Tab`;
+/// `?` for a key it cannot name.
+pub fn key_name(mods: u32, code: u32) -> Vec<u8> {
+    let mut s = Vec::new();
+    for (bit, name) in [
+        (SUPER, &b"Super+"[..]),
+        (CTRL, b"Ctrl+"),
+        (ALT, b"Alt+"),
+        (SHIFT, b"Shift+"),
+    ] {
+        if mods & bit != 0 {
+            s.extend_from_slice(name);
+        }
+    }
+    let key: &[u8] = match code {
+        0x20 => b"Space",
+        9 => b"Tab",
+        0x1B => b"Esc",
+        K_UP => b"Up",
+        K_DOWN => b"Down",
+        K_LEFT => b"Left",
+        K_RIGHT => b"Right",
+        K_F4 => b"F4",
+        0x21..0x7F => {
+            s.push((code as u8).to_ascii_uppercase());
+            return s;
+        }
+        _ => b"?",
+    };
+    s.extend_from_slice(key);
+    s
 }
 
 /// The desk's global keys as (modifiers, code, action). A key whose modifiers of `SHIFT`,
@@ -115,6 +174,7 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (ALT, K_F4, Act::Close),
     (SUPER, K_UP, Act::Maximise),
     (SUPER, K_DOWN, Act::Minimise),
+    (SUPER, 0x6B, Act::Keys), // Super+K
 ];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
@@ -161,6 +221,8 @@ pub enum Chrome {
     Panel(usize),
     Launcher,
     Agent,
+    /// The key list of Super+K (GUI23).
+    Keys,
 }
 
 /// What a window's owner reads from its queue.
@@ -703,7 +765,7 @@ impl Desk {
         }
     }
 
-    /// The open launcher or agent area on the screen, as x, y, width and height.
+    /// The open launcher, agent area or key list on the screen, as x, y, width and height.
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
         let bottom = self.h - PANEL - 4;
         match self.chrome? {
@@ -714,6 +776,11 @@ impl Desk {
             Chrome::Agent => {
                 let (w, h) = AGENT_BOX;
                 Some((self.w - w - 4, bottom - h, w, h))
+            }
+            Chrome::Keys => {
+                let (w, h) = keys_box();
+                // On a desk too small for it, cut at the right and bottom, never the left or top.
+                Some((((self.w - w) / 2).max(0), ((bottom - h) / 2).max(0), w, h))
             }
             Chrome::Panel(_) => None,
         }
@@ -801,13 +868,13 @@ impl Desk {
                 self.damage_shell();
             }
             // The placeholder takes no input: its one button closes it.
-            Chrome::Agent if esc || ui::activates(code) => self.set_chrome(None),
-            Chrome::Agent => {}
+            Chrome::Agent | Chrome::Keys if esc || ui::activates(code) => self.set_chrome(None),
+            Chrome::Agent | Chrome::Keys => {}
         }
     }
 
     /// A press of `ptr`'s buttons on the shell: whether the shell took it. A press outside an
-    /// open launcher or agent area closes it and goes on to the panel and the windows.
+    /// open launcher, agent area or key list closes it and goes on to the panel and the windows.
     fn shell_press(&mut self) -> bool {
         let (px, py) = self.ptr;
         let was = self.chrome;
@@ -819,7 +886,7 @@ impl Desk {
                         self.launch(i);
                     }
                     self.damage_shell();
-                } else if agent_close().contains(lx, ly) {
+                } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
                     self.set_chrome(None);
                 }
                 return true;
@@ -841,7 +908,7 @@ impl Desk {
         true
     }
 
-    /// Draws the panel, and the launcher or agent area when open, over the windows.
+    /// Draws the panel, and the launcher, agent area or key list when open, over the windows.
     fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
         let tasks = self.tasks();
         let n = tasks.len();
@@ -886,6 +953,18 @@ impl Desk {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 c.text(8, 3, b"Applications", 24, ui::DIM);
                 self.launcher.draw(c, true);
+            });
+        } else if self.chrome == Some(Chrome::Keys) {
+            // Drawn from the table itself, so the list cannot go stale (GUI23).
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.text(12, 3, b"Keys", 24, ui::DIM);
+                for (i, &(mods, code, act)) in GLOBAL_KEYS.iter().enumerate() {
+                    let y = HEADER + LINE * i as i64;
+                    c.text(12, y, &key_name(mods, code), KEY_COLS, ui::FOCUS);
+                    let x = 12 + (KEY_COLS as i64 + 1) * look::CELL;
+                    c.text(x, y, act.label(), LABEL_COLS, ui::FG);
+                }
             });
         } else {
             self.draw_box(s, look, p, |c| {
@@ -1347,6 +1426,8 @@ impl Desk {
         match act {
             Act::Launcher if self.chrome == Some(Chrome::Launcher) => self.set_chrome(None),
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
+            Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
+            Act::Keys => self.set_chrome(Some(Chrome::Keys)),
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
             // Minimised windows are skipped until GUI10's switcher lists them.
             Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
@@ -1814,6 +1895,16 @@ fn launcher_h(n: usize) -> i64 {
 /// The launcher's list inside the launcher.
 fn launcher_list(n: usize) -> Rect {
     Rect::new(0, HEADER, LAUNCHER_W, launcher_h(n) - HEADER)
+}
+
+/// Cells of the key list's two columns: the key's name and what it does.
+const KEY_COLS: usize = 16;
+const LABEL_COLS: usize = 27;
+
+/// The key list's width and height: a title, then one row per global key.
+fn keys_box() -> (i64, i64) {
+    let w = 24 + (KEY_COLS + 1 + LABEL_COLS) as i64 * look::CELL;
+    (w, HEADER + 6 + LINE * GLOBAL_KEYS.len() as i64)
 }
 
 /// The agent area's `Close` button inside it.
@@ -3591,6 +3682,115 @@ mod tests {
             d.damage((0, 0, d.w, d.h));
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash(), "scale {scale}");
+        }
+    }
+
+    /// GUI23: every global key has a name and a label that fit the key list's columns.
+    #[test]
+    fn key_names() {
+        assert_eq!(key_name(ALT | SHIFT, 9), b"Alt+Shift+Tab");
+        assert_eq!(key_name(SUPER, 0x6B), b"Super+K");
+        assert_eq!(key_name(CTRL, K_RIGHT), b"Ctrl+Right");
+        assert_eq!(key_name(0, 0x7F), b"?");
+        for &(mods, code, act) in GLOBAL_KEYS {
+            let name = key_name(mods, code);
+            assert!(!name.ends_with(b"?") && name.len() <= KEY_COLS, "{name:?}");
+            assert!(act.label().len() <= LABEL_COLS, "{act:?}");
+        }
+        // Each row says something different, so no two keys read alike unless they act alike.
+        for (i, g) in GLOBAL_KEYS.iter().enumerate() {
+            for h in &GLOBAL_KEYS[..i] {
+                assert!(
+                    g.2.label() != h.2.label() || g.2 == h.2,
+                    "{:?} {:?}",
+                    g.2,
+                    h.2
+                );
+            }
+        }
+    }
+
+    /// GUI23: Super+K shows the key list, which takes the keys and closes like the agent area.
+    #[test]
+    fn key_list_opens_and_closes() {
+        let (mut d, _a, b) = shell_desk();
+        d.key(0x6B, SUPER);
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::Keys), None));
+        d.key(u32::from(b'x'), 0);
+        d.key(K_DOWN, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Keys));
+        d.key(0x1B, 0);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        assert_eq!(
+            events(&mut d, b),
+            [Event::Focus(false), Event::Focus(true)],
+            "a key reached the window"
+        );
+        d.key(0x6B, SUPER);
+        d.key(0x6B, SUPER);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        events(&mut d, b);
+        // Super+Shift+K is no global key.
+        d.key(0x4B, SUPER | SHIFT);
+        assert_eq!(d.chrome(), None);
+        assert_eq!(
+            events(&mut d, b),
+            [Event::Key {
+                code: 0x4B,
+                mods: SUPER | SHIFT
+            }]
+        );
+        // Another global key goes from the list to its own shell element.
+        d.key(0x6B, SUPER);
+        d.key(u32::from(b' '), SUPER);
+        assert_eq!(d.chrome(), Some(Chrome::Launcher));
+        d.key(0x6B, SUPER);
+        assert_eq!(d.chrome(), Some(Chrome::Keys));
+        // A press inside keeps it, a press outside closes it.
+        let (x, y, w, h) = d.popup().unwrap();
+        to_at(&mut d, (x + w / 2, y + h / 2));
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Keys));
+        to_at(&mut d, (x - 2, y));
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.chrome(), None);
+    }
+
+    /// GUI23: the list holds every row on the smallest screens of the tests, at scales 1 and
+    /// 2, and is drawn with text, by damage as a full composition draws it.
+    #[test]
+    fn key_list_drawn() {
+        for (w, h, scale) in [(640, 480, 1), (1280, 960, 2), (1920, 1080, 2)] {
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
+            d.compose(&mut s);
+            d.key(0x6B, SUPER);
+            d.compose(&mut s).unwrap();
+            let (x, y, bw, bh) = d.popup().unwrap();
+            assert!(x >= 0 && y >= 0 && x + bw <= d.w && y + bh <= d.h - PANEL);
+            let k = scale;
+            let at = |s: &Surface, lx: i64, ly: i64| s.get(lx as usize * k, ly as usize * k);
+            assert_eq!(at(&s, x + bw - 12, y + 4), ui::BG, "scale {scale}");
+            let mut colours = alloc::collections::BTreeSet::new();
+            for ly in y + HEADER..y + bh - 6 {
+                for lx in x + 12..x + bw - 12 {
+                    colours.insert(at(&s, lx, ly));
+                }
+            }
+            assert!(colours.len() >= 8, "{} colours", colours.len());
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {scale}");
+            // Closing it repaints the desk beneath.
+            d.key(0x1B, 0);
+            d.compose(&mut s).unwrap();
+            assert_ne!(at(&s, x + bw - 12, y + 4), ui::BG);
         }
     }
 }
