@@ -118,7 +118,8 @@ fn toolchain() -> Option<String> {
 
 /// Every file of the project that may be a source (`pkg::is_source`), each with its size and
 /// CRC-32, read before the compiler starts: an edit during the build leaves a record that names
-/// the old content, so the install refuses the image.
+/// the old content, so the install refuses the image. A file that cannot be read (too large, or
+/// a read error) is left out: the build fails only if the compiler's dep-info names it.
 fn sources(project: &str) -> Option<Vec<(Vec<u8>, u32, u32)>> {
     let mut list = alloc::vec![0u8; 16 << 10];
     let n = usize::try_from(tos::dir_list(project.as_bytes(), &mut list)).ok()?;
@@ -126,7 +127,9 @@ fn sources(project: &str) -> Option<Vec<(Vec<u8>, u32, u32)>> {
     for e in list[..n].split(|&c| c == 0).filter(|e| e.first() == Some(&b'f')) {
         let name = &e[1..];
         if pkg::is_source(name) {
-            let data = tos::read_file(&[project.as_bytes(), b"/", name].concat(), tos::FILE_MAX).ok()?;
+            let Ok(data) = tos::read_file(&[project.as_bytes(), b"/", name].concat(), tos::FILE_MAX) else {
+                continue;
+            };
             out.push((name.to_vec(), data.len() as u32, gpt::crc32(&[&data])));
         }
     }
@@ -157,6 +160,9 @@ fn record_of(project: &str, inputs: &Inputs, image: (u32, u32)) -> Result<Vec<u8
             return Err(format!("{} was not a readable project file when the build started", String::from_utf8_lossy(d)));
         };
         list.push(pkg::Source { name: n, size: *size, crc: *crc });
+    }
+    if list.is_empty() {
+        return Err(format!("rustc's dep-info lists no file of the project (no `/{project}/<name>:` line)"));
     }
     let rec = pkg::text(inputs.name, inputs.version, &command(project), &inputs.tools, &list, image);
     match pkg::record(&rec) {

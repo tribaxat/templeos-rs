@@ -20,11 +20,12 @@ With --gates it prints the commands to run before the pull request; check_docs.p
 Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
 host tests are left out when holyc, klib and hcbindgen are untouched. Nothing boots for a change to ungated
 files, to a crate's tests/ directory, to a script the kernel gates do not import, or to a test script alone; a
-changed test script is listed to be run itself, and a change to what a QEMU test builds or boots (RUNS
+changed test script is listed to be run itself, with every test that imports it, directly or through another, and a change to what a QEMU test builds or boots (RUNS
 below) lists that test: AD17's guest build lists test_ad17_wasi.py and test_ad17_local.py.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -46,13 +47,28 @@ BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
 AD17 = ('wasirt/', 'tools/apps/build.rs', 'tools/apps/relay.rs', 'tools/apps/wasi.rs', 'tools/sdk/',
         'tools/fixtures/ad17/')
 AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.py']
-# Paths and the QEMU tests that build or boot them, beyond a script's own test: test_ad17_local.py
-# imports test_ad17_wasi.py and test_ad7_services.py and boots the terminal, its shell and the
-# editor; test_ad15_ui.py's local phase runs `build`.
+# Paths and the QEMU tests that build or boot them, beyond a script's own test and the tests that
+# import it (`importers`): test_ad17_local.py boots the terminal, its shell and the editor;
+# test_ad15_ui.py's local phase runs `build`.
 RUNS = {AD17: AD17_TESTS,
-        ('tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad7_services.py', 'tools/apps/term.rs',
-         'tools/apps/shell.rs', 'tools/apps/edit.rs'): ['tools/scripts/test_ad17_local.py'],
+        ('tools/apps/term.rs', 'tools/apps/shell.rs', 'tools/apps/edit.rs'): ['tools/scripts/test_ad17_local.py'],
         ('tools/apps/build.rs', 'tools/apps/relay.rs'): ['tools/scripts/test_ad15_ui.py']}
+IMPORT = re.compile(r'^(?:import|from) (test_\w+)', re.M)
+
+
+def importers(test, seen=None):
+    """Every test script in tools/scripts that imports `test` (a path), directly or through another."""
+    seen = set() if seen is None else seen
+    stem = os.path.basename(test)[:-3]
+    scripts = os.path.join(ROOT, 'tools', 'scripts')
+    for name in sorted(os.listdir(scripts)):
+        path = f'tools/scripts/{name}'
+        if name.startswith('test_') and name.endswith('.py') and path not in seen:
+            with open(os.path.join(scripts, name), encoding='utf-8') as f:
+                if stem in IMPORT.findall(f.read()):
+                    seen.add(path)
+                    importers(path, seen)
+    return sorted(seen - {test})
 
 
 def gates(paths):
@@ -64,7 +80,7 @@ def gates(paths):
         stem = os.path.basename(p).rsplit('.', 1)[0]
         test = p if stem.startswith('test_') and p.endswith('.py') else f'tools/scripts/test_{stem.removeprefix("test_")}.py'
         if p.startswith('tools/scripts/') and (test == p or os.path.exists(os.path.join(ROOT, test))):
-            tests.append(test)
+            tests += [test] + importers(test)
         tests += [t for prefixes, ts in RUNS.items() if p.startswith(prefixes) for t in ts]
     # A crate's tests/ directory is host-only, except the programs test_kernel_diff.py boots; a path this
     # table does not know is taken to boot.
@@ -153,22 +169,30 @@ def test():
     assert gates(['holyc/src/lex.rs'])[:3] == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['holyc/src/lex.rs'])[-3:] == kernel and gates(['patches/Adam/WinMgr.HC'])[-3:] == kernel
     both = gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_run_kernel.py', 'tools/scripts/test_kernel.py'])
-    assert both[-4:] == kernel + ['py -I tools/scripts/test_run_kernel.py']   # each command once
+    # Each command once; test_dev_recovery.py imports test_run_kernel.py.
+    run = kernel + ['py -I tools/scripts/test_run_kernel.py', 'py -I tools/scripts/test_dev_recovery.py']
+    assert both[-5:] == run
     assert gates(['tools/scripts/gate_overlap.py']) == [] and gates(['.gitignore'])[-3:] == kernel
     assert gates(['holyc/tests/diff.rs']) == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['holyc/tests/diff/New.HC'])[-3:] == kernel
     assert gates(['tools/scripts/test_terminal_stall.HC']) == ['py -I tools/scripts/test_terminal_stall.py']
-    assert gates(['tools/scripts/run_kernel.py'])[-4:] == kernel + ['py -I tools/scripts/test_run_kernel.py']
+    assert gates(['tools/scripts/run_kernel.py'])[-5:] == run
     ad17 = [f'py -I {t}' for t in AD17_TESTS]
     assert gates(['tools/apps/build.rs']) == ['cargo fmt'] + ad17 + ['py -I tools/scripts/test_ad15_ui.py']
     assert gates(['tools/apps/term.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad17_local.py']
-    assert gates(['tools/scripts/test_ad17_wasi.py']) == ad17
+    # A test that other tests import lists them too, also through another test: test_ad15_ui.py
+    # imports test_ad17_wasi.py as ad17w, and test_ad17_local.py imports test_ad7_services.py.
+    wasi = gates(['tools/scripts/test_ad17_wasi.py'])
+    assert wasi[0] == ad17[0] and {ad17[1], 'py -I tools/scripts/test_ad15_ui.py'} <= set(wasi)
     assert gates(['wasirt/src/lib.rs'])[-5:] == kernel + ad17
     host = ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['wasirt/tests/relay.rs']) == host + ad17
     assert gates(['tools/apps/relay.rs']) == host + ad17 + ['py -I tools/scripts/test_ad15_ui.py']
-    assert gates(['tools/scripts/test_ad7_services.py']) == [
-        'py -I tools/scripts/test_ad7_services.py', 'py -I tools/scripts/test_ad17_local.py']
+    ad7 = gates(['tools/scripts/test_ad7_services.py'])
+    assert ad7[0] == 'py -I tools/scripts/test_ad7_services.py' and len(ad7) > 15
+    assert {'py -I tools/scripts/test_ad17_local.py', 'py -I tools/scripts/test_ad9_shell.py'} <= set(ad7)
+    # test_ad14_build.py imports test_ad13_https.py, which imports test_ad13_net.py.
+    assert 'tools/scripts/test_ad14_build.py' in importers('tools/scripts/test_ad13_net.py')
     print('ok')
     return 0
 
