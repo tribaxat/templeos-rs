@@ -12,7 +12,9 @@ routes `sendkey` and `mouse_move` to the USB devices. The oracle is test_ad11_wi
 two PS/2 checks: the kernel collects USB reports between slices, not during a call, so c's keys are
 typed after the supervisor's six-second `busy` call ends instead of during it, and first the keyboard is
 removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed
-held. GUI8's resizes and pointer shapes (W5) run as in test_ad11_windows.py. Instead it requires that the
+held. Then the mouse is removed (#506): c's keys are typed and reported without one, and a new mouse on the
+same port is added before c ends, so GUI8's resizes and pointer shapes (W5), which run as in
+test_ad11_windows.py, show that pointer input resumed. Instead it requires that the
 PS/2 input is absent, both HID pipes, and no `usb: offline` or `usb: hid failed` line. The screen is
 saved as target/gui41usb/<size>.ppm.
 Exit 2 when the CPU check refuses, 1 on failure.
@@ -43,20 +45,31 @@ REPLUG = ''.join([
     '\x05usb: removed port=5\n', '\x01\x01',
     ad11.mon('device_add usb-kbd,id=usbkbd2,bus=xhci.0,port=1,usb_version=2,msos-desc=off'),
     '\x05usb: hid Keyboard port=5\n',
+    # #506: the mouse is removed before c's keys, so the desk runs and takes keys without one.
+    ad11.mon('device_del usbmouse'), '\x05usb: removed port=6\n',
+])
+# After c's keys, before c ends: a new mouse on the same port, which GUI8's moves and resizes then use.
+MOUSE = ''.join([
+    ad11.mon('device_add usb-mouse,id=usbmouse2,bus=xhci.0,port=2,usb_version=2,msos-desc=off'),
+    '\x05usb: hid Mouse port=6\n',
 ])
 
 
 def inputs(size, scale):
-    """AD11's input, with the keyboard replaced and c's keys typed after the busy call."""
+    """AD11's input, with the keyboard replaced, the mouse removed while c's keys are typed after the busy
+    call, and replaced before c ends."""
     keys = ad11.inputs(size, scale)
-    assert keys.count('\x05proc 1: busy\n') == 1
-    return keys.replace('\x05proc 1: busy\n', REPLUG)
+    c = 'abcdefghijklq'
+    assert keys.count('\x05proc 1: busy\n') == 1 and keys.count(c) == 1
+    return keys.replace('\x05proc 1: busy\n', REPLUG).replace(c, c[:-1] + MOUSE + c[-1])
 
 
 def judge(log, shot, size, scale, fonts):
     fails, not_run = ad11.judge(log, shot, size, scale, fonts)
     fails = [f for f in fails if not f.startswith(PS2_ONLY)]
     fails += [f'missing {line!r}' for line in USB if line not in log]
+    if 'usb: removed port=6' not in log or log.count('usb: hid Mouse port=6') < 2:
+        fails.append('the mouse was not removed and replaced')
     fails += [f'the log has {bad!r}' for bad in ('usb: offline', 'usb: hid failed') if bad in log]
     return fails, not_run
 
