@@ -3,6 +3,8 @@
 Usage: py -I tools/scripts/check_docs.py            the working tree
        py -I tools/scripts/check_docs.py --rev REV  a commit, read from git (the merge hook's mode)
        py -I tools/scripts/check_docs.py --test     self-check, no git
+       py -I tools/scripts/check_docs.py --rules PATH...  list matching instructions from the root
+       py -I tools/scripts/check_docs.py --audit-rules    report HEAD coverage and overlap
 
 It exits 1 and lists each problem when
 - a decision or desktop task ID occurs twice, or an indexed AD task is absent;
@@ -17,6 +19,7 @@ The guides are the files agents are sent to first: every CLAUDE.md, AGENTS.md an
 the files of docs/ that GUIDES names. Paths that exist only on the working machine (LOCAL) are not checked.
 """
 import os
+from pathlib import Path
 import posixpath
 import re
 import subprocess
@@ -25,9 +28,67 @@ import sys
 LOCAL = ('extracted/', 'vm/', 'target/', 'tools/ree/', '.codegraph/', '.git/', '.codex/config.toml/')
 GUIDES = re.compile(r'(^|/)(CLAUDE|AGENTS|SKILL)\.md$|^(?:\.github/)?README\.md$'
                     r'|^docs/(README|Layout|Decision-Index|Coordination-Policy|Distribution)\.md$')
+RULES = '.claude/rules/'
 INDEX = 'docs/README.md'
 LINK = re.compile(r'\]\(([^)\s]+)\)')
 TICK = re.compile(r'`([^`\s]+)`')
+
+
+def rule_patterns(text):
+    """The project's YAML subset: quoted paths with optional **/ and a final *.ext."""
+    header, end, body = text.partition('\n---\n')
+    if not end or not header.startswith('---\npaths:\n') or not body.strip():
+        raise ValueError('expected paths frontmatter and instructions')
+    patterns = {}
+    for line in header.splitlines()[2:]:
+        match = re.fullmatch(r'  - "((?:[\w-]+/)*)(\*\*/)?((?:\w[\w-]*|\*(?=\.))(?:\.[\w-]+)*)"', line)
+        if not match:
+            raise ValueError(f'invalid path: {line}')
+        prefix, recursive, leaf = match.groups()
+        glob = prefix + (recursive or '') + leaf
+        if glob in patterns:
+            raise ValueError(f'repeated path: {glob}')
+        start = re.escape(prefix) + (r'(?:[^/]+/)*' if recursive else '')
+        patterns[glob] = re.compile(start + re.escape(leaf).replace(r'\*', '[^/]*'))
+    if not patterns:
+        raise ValueError('empty paths')
+    return patterns
+
+
+def audit_rules():
+    """Keep the rollover check small by reading only committed rule blobs."""
+    files = git('ls-tree', '-r', '--name-only', 'HEAD').splitlines()
+    owners = {}
+    for path in files:
+        if not path.startswith(RULES) or not path.endswith('.md'):
+            continue
+        patterns = rule_patterns(git('show', 'HEAD:' + path))
+        matches = set()
+        for glob, rx in patterns.items():
+            hits = set(filter(rx.fullmatch, files))
+            if not hits:
+                print(f'review {path}: no match for {glob}')
+            matches.update(hits)
+        print(f'{path}: {len(matches)} matches')
+        if len(matches) * 20 > len(files):
+            print(f'review {path}: covers over 5% of tracked files')
+        for name in sorted(matches):
+            previous = owners.setdefault(name, path)
+            if previous != path:
+                print(f'review overlap: {previous} and {path} on {name}')
+
+
+def rules_for(paths):
+    """Resolve intended repository paths, including files not yet created."""
+    if not Path(RULES).is_dir() or not Path('AGENTS.md').is_file():
+        raise ValueError('run from the repository root with .claude/rules present')
+    names = [posixpath.normpath(p.replace('\\', '/')) for p in paths]
+    if any(p in ('.', '..') or p.startswith(('/', '../')) or ':' in p for p in names):
+        raise ValueError('use repository-relative file paths')
+    for path in sorted(Path(RULES).rglob('*.md')):
+        patterns = rule_patterns(path.read_text(encoding='utf-8'))
+        if any(rx.fullmatch(name) for rx in patterns.values() for name in names):
+            print(path.as_posix())
 
 
 def refs(path, text, tops):
@@ -78,11 +139,20 @@ def check(files, read, tracked=None):
     dirs = {p[:i] for p in files for i, c in enumerate(p) if c == '/'}
     tops = {p.split('/')[0] for p in dirs}
     bad, linked = [], {}
+    targets = files if tracked is None else files & tracked
     for f in sorted(files):
-        guide = bool(GUIDES.search(f))
+        rule = f.startswith(RULES) and f.endswith('.md')
+        guide = rule or bool(GUIDES.search(f))
         if not (guide or (f.startswith('docs/') and f.endswith('.md'))) or (f + '/').startswith(LOCAL):
             continue
         text = read(f)
+        if rule:
+            try:
+                for glob, rx in rule_patterns(text).items():
+                    if not any(map(rx.fullmatch, targets)):
+                        bad.append(f'{f}: no tracked match for {glob}')
+            except ValueError as error:
+                bad.append(f'{f}: {error}')
         links, cited = refs(f, text, tops)
         if f.startswith('.agents/skills/') and f.endswith('/SKILL.md'):
             name = posixpath.basename(posixpath.dirname(f))
@@ -98,6 +168,10 @@ def check(files, read, tracked=None):
             if p not in files and p not in dirs and not (p + '/').startswith(LOCAL):
                 bad.append(f'{f}: {p} does not exist')
     index = linked.get(INDEX)
+    if any(f.startswith(RULES) and f.endswith('.md') for f in files):
+        for root in ('CLAUDE.md', 'AGENTS.md'):
+            if root not in files or 'check_docs.py --rules' not in read(root):
+                bad.append(f'{root}: missing path rule lookup')
     if index is None:
         return bad + [f'{INDEX} is missing']
     bad.extend(roadmap(files, read))
@@ -117,7 +191,7 @@ def check(files, read, tracked=None):
             local = posixpath.join(posixpath.dirname(f), 'AGENTS.md')
             if f not in linked.get(local, ()) or f not in linked.get('AGENTS.md', ()):
                 bad.append(f'{f}: link from both AGENTS.md and {local}')
-        if tracked is not None and f.endswith('.md') and (f.startswith('docs/') or GUIDES.search(f)) and f not in tracked:
+        if tracked is not None and f.endswith('.md') and (f.startswith(('docs/', RULES)) or GUIDES.search(f)) and f not in tracked:
             bad.append(f'{f}: not tracked, stage it with git add -f')
     for d in sorted(dirs):
         if re.fullmatch(r'docs/[^/]+', d) and not any((p + '/').startswith(d + '/') for p in index):
@@ -130,6 +204,18 @@ def git(*args):
 
 
 def test():
+    rule = '---\npaths:\n  - "src/**/*.rs"\n  - "**/Cargo.toml"\n---\nCheck this.'
+    rust, cargo = rule_patterns(rule).values()
+    assert rust.fullmatch('src/a.rs') and rust.fullmatch('src/nested/a.rs')
+    assert not rust.fullmatch('other/src/a.rs') and not rust.fullmatch('src/a.rs.txt')
+    assert cargo.fullmatch('Cargo.toml') and cargo.fullmatch('lib/Cargo.toml')
+    for invalid in ('no header', rule.replace('paths:', 'files:'), rule.replace('src/', '../'),
+                    rule.replace('src/**/*.rs', '**/*'), rule.replace('Check this.', '')):
+        try:
+            rule_patterns(invalid)
+        except ValueError:
+            continue
+        raise AssertionError(invalid)
     plan = {INDEX: '| [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | AD1 to AD2 |',
             'docs/RustPort-Plan.md': '| D1 | a\n| I1 | b\n| I1 | c',
             'docs/Agent-Desktop-Plan.md': '- [x] **AD1 — a\n- [ ] **AD1 probe — b\n- [ ] **AD3 — c'}
@@ -152,6 +238,10 @@ def test():
     tree['lib/CLAUDE.md'] = ''
     tree['lib/AGENTS.md'] = '[rules](CLAUDE.md)'
     assert check(set(tree), tree.get, set(tree)) == []
+    sample = {**tree, RULES + 'test.md': rule, 'src/lib.rs': ''}
+    assert check(set(sample), sample.get, set(sample)) == [
+        '.claude/rules/test.md: no tracked match for **/Cargo.toml',
+        'CLAUDE.md: missing path rule lookup', 'AGENTS.md: missing path rule lookup']
     broken = {**tree, entry: '', 'lib/AGENTS.md': '', 'AGENTS.md': '',
               'docs/screenshots/README.md': '[missing](missing.png)'}
     assert check(set(broken), broken.get, set(tree) - {entry}) == [
@@ -172,6 +262,15 @@ def test():
 
 
 def main(args):
+    if args == ['--audit-rules']:
+        audit_rules()
+        return 0
+    if args[:1] == ['--rules'] and len(args) > 1:
+        try:
+            rules_for(args[1:])
+        except ValueError as error:
+            sys.exit(str(error))
+        return 0
     if args == ['--test']:
         return test()
     if len(args) == 2 and args[0] == '--rev':

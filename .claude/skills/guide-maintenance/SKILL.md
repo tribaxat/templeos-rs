@@ -5,6 +5,8 @@ description: Audit, split and trim TempleOS CLAUDE.md and AGENTS.md files when i
 
 # Guide maintenance
 
+On rollover and direct audits also run `py -I tools/scripts/check_docs.py --audit-rules` once. Check flagged overlaps and broad patterns for duplicate guidance or unnecessary context. Check changed rules against local guides and [path discovery](../../../docs/Commands.md#path-specific-rules). Prefer a directory guide for one subtree. Keep shared cross-directory rules under 1,024 bytes when practical. Treat these findings like size flags below.
+
 Run `py -I .claude/skills/guide-maintenance/sizes.py` from the repository root. It measures committed UTF-8 file sizes in bytes. Targets are review signals. Never truncate rules to meet them.
 
 On a [coordinator rollover](../../../docs/Coordination-Policy.md), run once after consuming the handoff, outside the dispatch lock. Also check the search instructions below, even when all sizes pass. If neither check finds a problem, stop. For flagged paths check for an active maintenance task and reuse it. Otherwise inspect just those files. If a safe reduction exists, route one scoped guide change through the normal owner and review workflow. Keep dispatch moving. If the excess is necessary, record the reason and blob ID in the existing ledger and skip unchanged exceptions on later rollovers. Report a failed scan separately from a clean result. Never edit the shared main checkout.

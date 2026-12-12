@@ -608,7 +608,17 @@ py -I tools/scripts/test_net_release.py
 
 ## Codex setup and verification
 
+### Path-specific rules
+
+From the root run `py -I tools/scripts/check_docs.py --rules Cargo.toml kernel/src/api/jobs.rs` with the intended files, including new files. Read the listed rules once. An empty result means no additional instructions. Use repository-relative paths with the spelling in Git. Claude loads matching rules on file access. A graph result alone may bypass that trigger.
+
+In [.claude/rules](../.claude/rules/) use a YAML header between two `---` lines, with `paths:` followed by one double-quoted path per line indented as in the [ABI example](../.claude/rules/holyc-abi.md). Use literal paths or a single recursive `**/` before the filename. A final `*.ext` matches one file extension. Keep directory names to letters, digits, underscores and hyphens. Each pattern must match a tracked file. Keep shared requirements in the guides.
+
+Run `py -I tools/scripts/check_docs.py --audit-rules` for committed coverage and overlap. Coverage above 5% prompts review. The guide size scan flags rules above 1,024 bytes. Neither threshold blocks a merge.
+
 At coordinator rollover, run `py -I .claude/skills/guide-maintenance/sizes.py` from the root to review committed guide sizes. Add `--worktree` to measure tracked edits and staged additions. Follow [guide maintenance](../.claude/skills/guide-maintenance/SKILL.md) for findings.
+
+### Local setup
 
 Run these in the working checkout. The Windows setup preserves an existing
 local config. The hook tests use a temporary repository and perform no merge.

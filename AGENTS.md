@@ -9,10 +9,9 @@ Do not treat a missing local guide as permission to skip it.
 
 ## Find the rules for a task
 
-For changes to applications, SDK exports, packages or system images, read
-[the distribution guide](docs/Distribution.md) and its
-[build and test commands](docs/Commands.md#distributions-and-the-host-sdk).
-Check edits in the source checkout. Generated kits and images are disposable outputs.
+Before editing or reviewing, run `py -I tools/scripts/check_docs.py --rules PATH...`
+from the root with intended repository paths. Read each returned rule.
+Repeat when scope expands. Keep the shared distribution requirements.
 
 Start with the [documentation index](docs/README.md), then use the
 [decision index](docs/Decision-Index.md) and [commands](docs/Commands.md)

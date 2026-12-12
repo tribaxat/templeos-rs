@@ -12,6 +12,8 @@ Start at the [documentation index](docs/README.md). Read the [decisions](docs/De
 
 Before editing or reviewing, read every applicable local guide, including parents, even from a root session. Follow these routes across directories too.
 
+Apply matching [.claude/rules](.claude/rules/) for intended paths, including reviews through CodeGraph. If automatic loading is uncertain, run `py -I tools/scripts/check_docs.py --rules PATH...` from the root and read the listed files. Incidental search hits do not count. Keep global constraints even without a match.
+
 - [Compiler](holyc/CLAUDE.md), [kernel library](klib/CLAUDE.md), [reference probes](tools/scripts/probes/CLAUDE.md).
 - [Kernel](kernel/CLAUDE.md), [HolyC API](kernel/src/api/CLAUDE.md), [bindings](hcbindgen/CLAUDE.md), [HolyC patches](patches/CLAUDE.md).
 - [Guest apps](tools/apps/CLAUDE.md), [host scripts](tools/scripts/CLAUDE.md), [documentation](docs/CLAUDE.md).
