@@ -220,11 +220,24 @@ SCRIPTS = {
         None,
     ],
 }
+
+
+def klib_const(name):
+    """The value of `pub const <name>: usize|u32 = N` or `N << S` in klib/src/agent.rs, so the
+    bounds tested here follow the runtime's instead of a copy."""
+    with open(os.path.join(ROOT, 'klib', 'src', 'agent.rs'), encoding='utf-8') as f:
+        m = re.search(rf'^pub const {name}: \w+ = (\d+)(?: << (\d+))?;$', f.read(), re.M)
+    if not m:
+        sys.exit(f'test_ad15_agent: {name} not found in klib/src/agent.rs')
+    return int(m[1]) << int(m[2] or 0)
+
+
 # Contract fixture F13 (#299): the runtime's bounds at the limit minus one, the limit and one
-# past it. READ_MAX is the read window (OUTPUT_MAX - 1024), OUTPUT_MAX the output bound,
-# REPLY_MAX a reply's text, as in klib::agent; each reply size runs in its own workspace, so the
-# refused one meets a task of its own.
-READ_MAX, OUTPUT_MAX, REPLY_MAX = 15 << 10, 16 << 10, 32 << 10
+# past it. READ_MAX is the read window (OUTPUT_MAX - 1024, tools/apps/agent.rs), OUTPUT_MAX the
+# output bound, REPLY_MAX a reply's text, as in klib::agent; each reply size runs in its own
+# workspace, so the refused one meets a task of its own.
+OUTPUT_MAX, REPLY_MAX = klib_const('OUTPUT_MAX'), klib_const('REPLY_MAX')
+READ_MAX = OUTPUT_MAX - 1024
 SCRIPTS[BOUNDS] = ([f'@tool read big.txt 0 {n}\n@end' for n in (READ_MAX - 1, READ_MAX, READ_MAX + 1)] +
                    [f'@tool run App out {n}\n@end' for n in (OUTPUT_MAX - 1, OUTPUT_MAX, OUTPUT_MAX + 1)] +
                    ['Bounds measured.'])
@@ -307,7 +320,7 @@ FIX_RESULTS = ['success'] * 5 + ['failed'] + ['success'] * 4 + ['failed'] + ['su
 # The exchange bound (#443) at its limit minus one, at it and one past it: each tool call needs an
 # exchange of its own. Past it every call keeps a 16 KiB output, so the record passes STATE_MAX
 # and its oldest data is dropped visibly.
-EXCHANGES_MAX, STATE_MAX = 64, 512 << 10
+EXCHANGES_MAX, STATE_MAX = klib_const('EXCHANGES_MAX'), klib_const('STATE_MAX')
 EXCH = {f'Exchanges {n}': n for n in (EXCHANGES_MAX - 1, EXCHANGES_MAX, EXCHANGES_MAX + 1)}
 for task, n in EXCH.items():
     call = f'@tool run App out {OUTPUT_MAX}\n@end' if n > EXCHANGES_MAX else '@tool list\n@end'

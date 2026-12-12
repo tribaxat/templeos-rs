@@ -57,7 +57,7 @@ PORT = 47821
 DEFAULT_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~/.local/state'),
                            'TempleOS', 'claude-bridge')
 HEAD_MAX = 16 << 10
-BODY_MAX = 1 << 20
+BODY_MAX = 4 << 20      # a 512 KiB work record (klib STATE_MAX) JSON-escaped at 6 bytes a control byte
 SYSTEM_MAX = 8 << 10    # an argument: quoted, it must fit Windows' 32,767-character command line
 LINE_MAX = 1 << 20      # bytes of one CLI output line read at a time (the guest's own line bound)
 RUN_TIMEOUT = 30        # seconds a send to the guest may block while the CLI runs
@@ -402,7 +402,7 @@ class Bridge:
             raise Refusal(400, 'invalid_request_error', 'content-type or transfer-encoding')
         length = headers.get('content-length', '')
         if not re.fullmatch(r'[0-9]{1,8}', length) or int(length) > BODY_MAX:
-            raise Refusal(413, 'request_too_large', 'content-length missing or over 1 MiB')
+            raise Refusal(413, 'request_too_large', f'content-length missing or over {BODY_MAX >> 20} MiB')
         while len(body) < int(length):
             if time.monotonic() > end:
                 raise Refusal(400, 'invalid_request_error', 'request body too slow')
@@ -585,6 +585,16 @@ def selftest():
         ]
         rchecks = [(n, client(b.port, token, ca, req=req), lambda r, w=w: w in r[0]) for n, req, w in refused]
         slow.join()
+        # A conversation exactly BODY_MAX long, padded with control bytes that JSON escapes to 6 bytes
+        # each, as the guest's request for a record dense with them.
+        near = lambda pad: json.dumps({'model': 'claude-opus-5-5', 'max_tokens': 64, 'stream': True,  # noqa: E731
+                                       'messages': [{'role': 'user', 'content': pad + 'a'},
+                                                    {'role': 'assistant', 'content': 'b'},
+                                                    {'role': 'user', 'content': '(case good)'}]}).encode()
+        room = BODY_MAX - len(near(''))
+        near_body = near('\x01' * (room // 6) + 'a' * (room % 6))
+        if len(near_body) != BODY_MAX:
+            bad.append(f'the near-limit body is {len(near_body)} bytes')
         checks = rchecks + [
             ('slow', busy[0], lambda r: b'timeout_error' in r[0]),
             ('good', client(b.port, token, ca), lambda r: r[1] == 'eof' and b'message_stop' in r[0]
@@ -597,6 +607,8 @@ def selftest():
             ('conversation', client(b.port, token, ca, messages=[{'role': 'user', 'content': 'a'},
                                                                  {'role': 'assistant', 'content': 'b'},
                                                                  {'role': 'user', 'content': '(case good)'}]),
+             lambda r: r[1] == 'eof' and said(r[0]) == standin.GOOD),
+            ('near', client(b.port, token, ca, req=http(token, near_body)),
              lambda r: r[1] == 'eof' and said(r[0]) == standin.GOOD),
             ('fail', client(b.port, token, ca, '(case fail)'), lambda r: b'error_during_execution' in r[0]),
             ('crash', client(b.port, token, ca, '(case crash)'), lambda r: b'without a result' in r[0]),
@@ -616,7 +628,7 @@ def selftest():
         runs = standin.runs(b.ws)
         print('bridge:', b.log)
         print('stand-in:', runs)
-        if [c for c, _ in runs] != ['timeout', 'good', 'good', 'fail', 'crash', 'timeout', 'cancel']:
+        if [c for c, _ in runs] != ['timeout', 'good', 'good', 'good', 'fail', 'crash', 'timeout', 'cancel']:
             bad.append(f'stand-in runs {runs}')
         if any(c != 'ok' for _, c in runs):
             bad.append('the stand-in found a wrong flag or working directory')
@@ -627,7 +639,7 @@ def selftest():
         want = (['refused 429 rate_limit_error', 'refused 413 request_too_large'] + ['refused 404 not_found_error'] * 2
                 + ['refused 400 invalid_request_error'] * 5 + ['deadline']
                 + ['served', 'refused 401 authentication_error', 'handshake failed', 'refused 400 invalid_request_error',
-                   'served', 'cli failed error_during_execution', 'cli ended 3', 'deadline', 'cancelled'])
+                   'served', 'served', 'cli failed error_during_execution', 'cli ended 3', 'deadline', 'cancelled'])
         if sorted(b.log) != sorted(want):
             bad.append(f'bridge log {b.log}')
         if not b.stop():
@@ -639,8 +651,13 @@ def selftest():
     if (p.count(f'<{tag} ') != 3 or p.count(f'</{tag}>') != 3 or tag == 'turn-0000000000000000'
             or not 0 < p.index('\na\n') < p.index('\nb <') < p.index('\nd\n') or prompt(['x']) != 'x'):
         bad.append(f'conversation prompt {p!r}')
+    turns = lambda n: [{'role': ('user', 'assistant')[i % 2], 'content': 'a'} for i in range(n)]  # noqa: E731
+    try:
+        parse(json.dumps({'model': 'm', 'max_tokens': 1, 'stream': True, 'messages': turns(MESSAGES_MAX)}).encode())
+    except Refusal as r:
+        bad.append(f'{MESSAGES_MAX} alternating messages refused: {r.args}')
     for msgs in ([{'role': 'user', 'content': 'a'}, {'role': 'assistant', 'content': 'b'}],
-                 [{'role': 'assistant', 'content': 'a'}], [{'role': 'user', 'content': 'a'}] * (MESSAGES_MAX + 1),
+                 [{'role': 'assistant', 'content': 'a'}], turns(MESSAGES_MAX + 2),
                  [{'role': 'user', 'content': 'a'}, {'role': 'assistant', 'content': ''}, {'role': 'user', 'content': 'c'}]):
         try:
             parse(json.dumps({'model': 'm', 'max_tokens': 1, 'stream': True, 'messages': msgs}).encode())
