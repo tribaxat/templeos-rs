@@ -11,8 +11,9 @@ and moves the mouse through the QEMU monitor as test_ad11_windows.py does; with 
 routes `sendkey` and `mouse_move` to the USB devices. The oracle is test_ad11_windows.py's, except its
 two PS/2 checks: the kernel collects USB reports between slices, not during a call, so c's keys are
 typed after the supervisor's six-second `busy` call ends instead of during it, and first the keyboard is
-removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed held. Instead it requires that
-the PS/2 input is absent, both HID pipes, and no `usb: offline` or `usb: hid failed` line. The screen is
+removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed
+held. GUI8's resizes and pointer shapes (W5) run as in test_ad11_windows.py. Instead it requires that the
+PS/2 input is absent, both HID pipes, and no `usb: offline` or `usb: hid failed` line. The screen is
 saved as target/gui41usb/<size>.ppm.
 Exit 2 when the CPU check refuses, 1 on failure.
 """
@@ -23,7 +24,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import run_kernel  # noqa: E402
 import test_ad11_windows as ad11  # noqa: E402
-from test_display import placed  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'gui41usb')
@@ -46,9 +46,9 @@ REPLUG = ''.join([
 ])
 
 
-def inputs(ax, ay):
+def inputs(size, scale):
     """AD11's input, with the keyboard replaced and c's keys typed after the busy call."""
-    keys = ad11.inputs(ax, ay)
+    keys = ad11.inputs(size, scale)
     assert keys.count('\x05proc 1: busy\n') == 1
     return keys.replace('\x05proc 1: busy\n', REPLUG)
 
@@ -73,9 +73,11 @@ def main():
     failed = False
     for name, display, size, scale, fonts in ad11.CASES:
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
-        if os.path.exists(shot):
-            os.remove(shot)
-        log = run_kernel.run(timeout=120, shot=shot, keys=inputs(*placed(size, scale, 160, 100)),
+        # The GUI8 dumps the AD11 oracle reads; a stale one must not pass.
+        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text')]:
+            if os.path.exists(path):
+                os.remove(path)
+        log = run_kernel.run(timeout=140, shot=shot, keys=inputs(size, scale),
                              ready=('windows', 1), image=img, boot_profile=b'modern\n', boot_display=display,
                              boot_fonts=fonts)
         fails, not_run = judge(log, shot, size, scale, fonts)
