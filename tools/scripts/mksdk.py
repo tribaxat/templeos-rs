@@ -83,6 +83,13 @@ def gpt(blocks, parts):
         guid = PART_GUID[:15] + bytes([PART_GUID[15] + i])
         arr[i * 128:i * 128 + 48] = TYPE + guid + struct.pack('<QQ', first, last)
         arr[i * 128 + 56:i * 128 + 62] = 'SDK'.encode('utf-16-le')
+    return gpt_tables(blocks, DISK_GUID, arr)
+
+
+def gpt_tables(blocks, disk_guid, arr):
+    """Protective MBR and mirrored headers and arrays for 128 GPT entries."""
+    if len(disk_guid) != 16 or len(arr) != 128 * 128 or blocks < 68:
+        raise ValueError('invalid GPT geometry')
     crc = zlib.crc32(arr)
     mbr = bytearray(BLK)
     mbr[446 + 4] = 0xEE
@@ -94,7 +101,7 @@ def gpt(blocks, parts):
         h[:8] = b'EFI PART'
         h[8:16] = struct.pack('<II', 0x00010000, 92)
         h[24:56] = struct.pack('<QQQQ', lba, alt, 34, blocks - 34)
-        h[56:72] = DISK_GUID
+        h[56:72] = disk_guid
         h[72:92] = struct.pack('<QIII', alba, 128, 128, crc)
         h[16:20] = struct.pack('<I', zlib.crc32(bytes(h[:92])))
         out[lba] = bytes(h)

@@ -27,9 +27,14 @@ def blks(n):
 def now_cdate(t=None):
     """CDate: days since year 0 in the high half, fraction of a day in the low (Kernel/KDate.HC:8-28).
 
-    t is a time.struct_time, by default the local time now.
+    t defaults to SOURCE_DATE_EPOCH in UTC when set, otherwise the local time now.
     """
-    t = t or time.localtime()
+    if t is None:
+        epoch = os.environ.get('SOURCE_DATE_EPOCH')
+        try:
+            t = time.localtime() if epoch is None else time.gmtime(int(epoch))
+        except (ValueError, OverflowError, OSError):
+            raise SystemExit('invalid SOURCE_DATE_EPOCH')
     y1 = t.tm_year - 1
     days = t.tm_year * 365 + y1 // 4 - y1 // 100 + y1 // 400 - y1 // 4000 + t.tm_yday - 1
     return days << 32 | ((t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec) << 32) // 86400
