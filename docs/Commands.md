@@ -571,7 +571,8 @@ py -I tools/scripts/test_ad19_update.py
 # x86_64-unknown-none target). Press `c` for Adam or `e` for Eve once. Both leave the opposite PROFILE.TXT and
 # pending trial intact, then the next boot tries B with the saved profile.
 # Both slot headers zeroed give "no slot can be booted" and no boot, both record copies zeroed boot A with a
-# fresh record, and a slot B that is not an EFI image fails to load, gives back its pages and lets `a` boot. It saves the menu and the no-slot screen as menu.ppm and none.ppm there.
+# fresh record, and a slot B that is not an EFI image fails to load, gives back its pages and lets `a` boot.
+# Screens under target/ad19menu/ include menu.ppm, none.ppm and the confirmations Adam.ppm and Eve.ppm.
 py -I tools/scripts/test_ad19_menu.py
 py -I tools/scripts/update_server.py
 ```
