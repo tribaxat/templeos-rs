@@ -14,6 +14,7 @@ import test_ad20_product as product  # noqa: E402
 
 P = product.P
 EXCHANGE = ' inference remote model fixture at claude-bridge.internal:1234'
+HALT = '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested'
 PASS = '\n'.join([
     'modern counts start: files 0 handles 0 channels 0 queued 0',
     'sup stage create', 'sup create setup ready', 'ready ad20', 'panel start Find', P + 'work new Find',
@@ -22,7 +23,8 @@ PASS = '\n'.join([
     P + 'work done complete', 'panel view Status done', 'sup AgentPanel exit 0', 'shell launch Find',
     'sup started Find', 'sup Find said usage: Find <text>', 'sup Find exit 2',
     'sup export Find 123', 'sup stage create done, next reboot',
-    'proc 1 exit 0', 'modern: every process has ended', 'modern counts end: files 0 handles 0 channels 0 queued 0',
+    'proc 1 exit 0', 'modern counts end: files 0 handles 0 channels 0 queued 0',
+    'modern: every process has ended', '', HALT, '',
 ])
 
 
@@ -40,7 +42,8 @@ class Smoke(unittest.TestCase):
         self.setup = self.enterContext(patch.object(product, 'setup'))
         self.scrub = self.enterContext(patch.object(product.ui, 'scrub'))
         self.log = PASS
-        self.result = dict(qemu_exit=0, timed_out=False, keys_typed=True)
+        self.debug_exit = True
+        self.result = dict(qemu_exit=1, timed_out=False, keys_typed=True)
         self.boot = self.enterContext(patch.object(product.run_kernel, 'run', side_effect=self.record))
         self.package = self.enterContext(patch.object(product, 'check_package', return_value=[]))
         self.listener = self.enterContext(patch.object(product.claude_bridge, 'Bridge')).return_value
@@ -54,8 +57,10 @@ class Smoke(unittest.TestCase):
         run.mkdir()
         result = dict(serial_sha256=hashlib.sha256(self.log.encode('latin-1')).hexdigest())
         result.update(self.result)
-        (run / 'run.json').write_bytes(json.dumps(dict(id=run.name, result=result)).encode())
         (run / 'serial.log').write_bytes(self.log.encode('latin-1'))
+        manifest = dict(id=run.name, result=result, qemu=dict(debug_exit=self.debug_exit))
+        product.run_kernel.record_guest_events(str(run), manifest)
+        (run / 'run.json').write_bytes(json.dumps(manifest).encode())
         return self.log
 
     def smoke(self):
@@ -72,7 +77,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(self.smoke(), 0)
         self.package.assert_called_once_with(product.DISK, exact=False)
 
-    def test_zero_exit(self):
+    def test_launcher_zero_exit(self):
         self.log = PASS.replace('sup Find exit 2', 'sup Find exit 0')
         self.assertEqual(self.smoke(), 0)
 
@@ -85,12 +90,29 @@ class Smoke(unittest.TestCase):
 
     def test_failed_run_with_complete_text(self):
         self.record()  # old successful run with identical text
-        for change in (dict(timed_out=True), dict(qemu_exit=1), dict(keys_typed=False),
+        for change in (dict(timed_out=True), dict(qemu_exit=0), dict(qemu_exit=3), dict(keys_typed=False),
                        dict(failed_stage='keys'), dict(serial_sha256='wrong')):
             with self.subTest(change=change):
-                self.result = dict(qemu_exit=0, timed_out=False, keys_typed=True)
+                self.result = dict(qemu_exit=1, timed_out=False, keys_typed=True)
                 self.result.update(change)
                 self.assertEqual(product.real('fixture', 'sdk'), 1)
+        self.package.assert_not_called()
+
+    def test_wrong_runner_mode(self):
+        self.debug_exit = False
+        self.assertEqual(self.smoke(), 1)
+        self.package.assert_not_called()
+
+    def test_missing_or_untrusted_halt(self):
+        for marker in ('', 'proc 1: ' + HALT, HALT.replace('halt requested', 'other'), HALT + '\nmore output'):
+            with self.subTest(marker=marker):
+                self.log = PASS.replace(HALT, marker)
+                self.assertEqual(product.real('fixture', 'sdk'), 1)
+        self.package.assert_not_called()
+
+    def test_missing_recorded_event(self):
+        with patch.object(product.run_kernel, 'record_guest_events'):
+            self.assertEqual(self.smoke(), 1)
         self.package.assert_not_called()
 
     def test_partial_start(self):
@@ -126,7 +148,7 @@ class Smoke(unittest.TestCase):
         self.package.assert_not_called()
 
     def test_unanswered(self):
-        self.log = PASS + '\npanel confirm? Find'
+        self.log = PASS.replace('sup install 0', 'sup install 0\npanel confirm? Find')
         self.assertEqual(self.smoke(), 1)
 
     def test_stale_success(self):

@@ -297,8 +297,18 @@ def successful_run(before, log):
     try:
         manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
         result = manifest['result']
+        # This boot passes no shot to run_kernel. The kernel writes zero to isa-debug-exit,
+        # so QEMU returns 1. A host error can also return 1. Require the final guest event.
+        evidence = manifest['guest_events']
+        halt = dict(version=1, kind='diagnostic', level='info', code='termination.halt', message='halt requested')
+        ending = ('\nmodern: every process has ended\n\n'
+                  '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested\n')
         if (manifest['id'] == run.name and 'failed_stage' not in result
-                and result['timed_out'] is False and result['qemu_exit'] == 0 and result['keys_typed'] is True
+                and manifest['qemu']['debug_exit'] is True
+                and type(result['qemu_exit']) is int and result['qemu_exit'] == 1
+                and result['timed_out'] is False and result['keys_typed'] is True
+                and evidence['serial_present'] is True and evidence['error'] is None and evidence['limit'] is None
+                and evidence['events'][-1:] == [halt] and log.replace('\r\n', '\n').endswith(ending)
                 and result['serial_sha256'] == hashlib.sha256(log.encode('latin-1')).hexdigest()):
             return run
     except (OSError, ValueError, KeyError, TypeError):
