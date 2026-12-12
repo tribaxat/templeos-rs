@@ -191,6 +191,9 @@ fn main() -> u32 {
         if !ok {
             return 1;
         }
+        // #499: outside `real` and `repair` a workspace without `Build.SIG` still fails the check.
+        let r = answer_install(b"Demo", key, false);
+        debug(format!("sup unsigned install {r}").as_bytes());
     }
     if let [.., fsize, fcrc] = local[..]
         && repair

@@ -8,8 +8,8 @@
 //! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
 //! the top-level `<project>.WRK`. A model line whose host is `claude-bridge.internal` uses the
 //! Claude Code bridge instead (docs/AD14-Bridge.md): token `Bridge.KEY`, TLS root `Bridge.CA`.
-//! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `new` (drop
-//! the record and start a new task on the same workspace, #482), `cancel` (stop the running exchange or
+//! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `new` twice
+//! in a row (drop the record and start a new task on the same workspace, #482, #499), `cancel` (stop the running exchange or
 //! tool), `stop` (end the applications it launched), `quit`, and `install <status>`, the
 //! launcher's answer to an `agent install? <project>` request. Every line it writes to standard
 //! output starts `agent `.
@@ -1308,18 +1308,36 @@ fn runtime(project: &[u8]) -> u32 {
     if let Err(e) = &rt.model {
         say(&format!("model unavailable: {e}; manual use is unaffected"));
     }
+    // `new` replaces the record only when the user's next non-empty line is `new` again (#499).
+    let mut new_asked = false;
     while let Some(l) = rt.input.next() {
+        let confirmed = new_asked;
+        new_asked &= l.is_empty();
         match l.as_str() {
             "" => {}
             "quit" => break,
             "cancel" => say("nothing to cancel"),
             "stop" => rt.stop_launched(),
+            "new" if !confirmed => {
+                new_asked = true;
+                say(&format!(
+                    "new replaces the record of {project} ({} invocations, {} exchanges); type new again to confirm",
+                    rt.work.records.len(),
+                    rt.work.exchanges
+                ));
+            }
             "new" => {
                 // A new task on the same workspace: the old record is replaced, the files stay.
-                rt.work = Work::new(project);
-                rt.drift = String::from("since the resumed record: a new task replaced it in this session");
-                rt.save();
-                say(&format!("work new {project}"));
+                // Applications launched before stay in `launched`, so `stop` still ends them.
+                let old = core::mem::replace(&mut rt.work, Work::new(project));
+                if rt.save() {
+                    rt.drift = String::from("since the resumed record: a new task replaced it in this session");
+                    say(&format!("work new {project}"));
+                } else {
+                    // The disk keeps the old record, so memory does too; a restart would bring it back.
+                    rt.work = old;
+                    say("new refused: the new record was not stored; the old record stays");
+                }
                 say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
             }
             l if l.starts_with("install ") => say("no install was requested"),

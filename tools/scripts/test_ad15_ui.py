@@ -15,7 +15,8 @@ Usage: py -I tools/scripts/test_ad15_ui.py
 3. Boots the modern profile of a KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https kernel
    twice and types into the desktop through the QEMU monitor, each step after the log line it
    waits for (run_kernel's byte 0x05):
-   first boot: Alt+P, Left, Enter (the panel's `Agent` button), the project `Demo`, the prompt;
+   first boot: the supervisor answers an install of Demo before anything is built there, and
+   `RBuild check` refuses it (no Build.SIG); Alt+P, Left, Enter (the panel's `Agent` button), the project `Demo`, the prompt;
    the model lists the workspace (a file name that is an instruction), writes main.rs (the diff),
    builds it remotely and asks for the install; the user cancels at the confirmation (Ctrl+C),
    types `continue`, and confirms the second request with `y`; the supervisor checks the build
@@ -275,7 +276,7 @@ def judge_first(log, served, dump):
     lines = ad15.text(log)
     bad = ad15.common(log, lines)
     ordered(bad, lines, [
-        'sup setup ready', 'shell launch AgentPanel', 'sup started AgentPanel', 'panel open', 'panel start Demo',
+        'sup setup ready', 'sup unsigned install -1', 'shell launch AgentPanel', 'sup started AgentPanel', 'panel open', 'panel start Demo',
         'panel agent agent work new Demo',
         'panel view Running exchange 1 inference remote model fixture-model at tls.test:',
         'panel view Plan Plan: list the workspace',
@@ -304,9 +305,12 @@ def judge_first(log, served, dump):
         'panel agent agent end done', 'panel bye', 'sup AgentPanel exit 0',
     ])
     # The build location comes only from the build's own lines, never from App inject's output.
-    for line, n in (('panel confirm? Demo', 2), ('sup install check exit', 1), ('panel view Build ', 2)):
+    for line, n in (('panel confirm? Demo', 2), ('sup install check exit', 2), ('panel view Build ', 2)):
         if sum(l.startswith(line) for l in lines) != n:
             bad.append(f'want {n} of {line!r}')
+    # #499: the unsigned workspace's check, before the panel starts, failed.
+    if next((l for l in lines if l.startswith('sup install check exit')), '') == 'sup install check exit 0':
+        bad.append('an unsigned build passed RBuild check')
     if 'panel ignored' in log or 'panel draw failed' in log:
         bad.append('the panel ignored a line or a draw failed')
     if 'win 1 title AgentPanel' not in lines:
@@ -506,9 +510,10 @@ def main():
             i = a.index('--step')
             n = a[i + 1] if i + 1 < len(a) else ''
             step = int(n) if n.isdecimal() else None
-            if step not in LADDER or not os.path.isfile(os.path.join(ROOT, SDK)):
-                raise SystemExit(f'usage: test_ad15_ui.py --bridge [model name] --step <1 to {len(LADDER)}>; '
-                                 f'needs {SDK}')
+            if step not in LADDER:
+                raise SystemExit(f'usage: test_ad15_ui.py --bridge [model name] --step <1 to {len(LADDER)}>')
+            if not os.path.isfile(os.path.join(ROOT, SDK)):
+                raise SystemExit(f'--step needs {SDK}')
             del a[i:i + 2]
         return real(a[0] if a else 'claude-opus-5-5', bridge_dir=claude_bridge.DEFAULT_DIR, step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
