@@ -20,8 +20,9 @@ With --gates it prints the commands to run before the pull request; check_docs.p
 Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
 host tests are left out when holyc, klib and hcbindgen are untouched. Nothing boots for a change to ungated
 files, to a crate's tests/ directory, to a script the kernel gates do not import, or to a test script alone; a
-changed test script is listed to be run itself, with every test that imports it, directly or through another, and a change to what a QEMU test builds or boots (RUNS
-below) lists that test: AD17's guest build lists test_ad17_wasi.py and test_ad17_local.py.
+changed test script is listed to be run itself, with every test that imports it, directly or through
+another, and a change to what a QEMU test builds or boots (RUNS below) lists that test: AD17's guest build
+lists test_ad17_wasi.py and test_ad17_local.py.
 """
 import json
 import os
