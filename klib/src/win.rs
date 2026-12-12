@@ -925,22 +925,23 @@ impl Desk {
         self.launches.front().map(Vec::as_slice)
     }
 
+    /// One entry per group, most recently focused first, including minimised groups.
+    fn mru(&self) -> impl Iterator<Item = usize> + '_ {
+        self.z.iter().rev().copied().filter(|&s| self.root(s) == s)
+    }
+
     /// All tasks in creation order, including those under More.
     pub fn tasks(&self) -> Vec<(usize, u32)> {
         let mut t: Vec<(usize, u32)> = self
-            .stack()
-            .filter(|(_, w)| w.parent.is_none())
-            .map(|(s, w)| (s, w.id))
+            .mru()
+            .filter_map(|s| Some((s, self.window(s)?.id)))
             .collect();
         t.sort_by_key(|&(_, id)| id);
         t
     }
 
     fn layout(&self) -> Tasks {
-        Tasks::fit(
-            self.w - self.notice_room(),
-            self.stack().filter(|(_, w)| w.parent.is_none()).count(),
-        )
+        Tasks::fit(self.w - self.notice_room(), self.mru().count())
     }
 
     fn refresh_more(&mut self) {
@@ -971,7 +972,7 @@ impl Desk {
 
     fn switch_rows(&self) -> usize {
         let room = self.h - PANEL - 4 - HEADER - 6;
-        self.z.len().min((room / (LINE + 4)).max(1) as usize)
+        self.mru().count().min((room / (LINE + 4)).max(1) as usize)
     }
 
     /// The visible shell popup on the screen, as x, y, width and height.
@@ -1214,14 +1215,9 @@ impl Desk {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 c.text(12, 3, b"Windows", 12, ui::DIM);
                 let rows = self.switch_rows();
-                let at = self
-                    .z
-                    .iter()
-                    .rev()
-                    .position(|&s| s == selected)
-                    .unwrap_or(0);
+                let at = self.mru().position(|s| s == selected).unwrap_or(0);
                 let first = (at + 1).saturating_sub(rows);
-                for (i, &slot) in self.z.iter().rev().skip(first).take(rows).enumerate() {
+                for (i, slot) in self.mru().skip(first).take(rows).enumerate() {
                     let Some(win) = self.window(slot) else {
                         continue;
                     };
@@ -1389,8 +1385,9 @@ impl Desk {
         });
         self.next_id = next;
         self.pixels += w * h;
-        self.z.push(slot);
         if let Some((parent, kind, (x, y))) = child {
+            self.dismiss_switcher();
+            self.z.push(slot);
             self.move_to(slot, x, y);
             if kind != WS_CHILD {
                 self.cancel_grab(parent);
@@ -1875,19 +1872,24 @@ impl Desk {
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
             Act::NextWindow | Act::PrevWindow => {
-                let n = self.z.len();
+                let n = self.mru().count();
                 if n == 0 {
                     return;
                 }
-                let current = self.switching.or(self.focus).or(self.back);
-                let at = self.z.iter().rev().position(|&s| Some(s) == current);
+                let current = self
+                    .switching
+                    .or(self.focus)
+                    .or(self.back)
+                    .map(|s| self.root(s));
+                let at = self.mru().position(|s| Some(s) == current);
                 let next = if act == Act::NextWindow {
                     at.map_or(0, |i| (i + 1) % n)
                 } else {
                     (at.unwrap_or(0) + n - 1) % n
                 };
                 self.damage_shell();
-                self.switching = Some(self.z[n - 1 - next]);
+                let selected = self.mru().nth(next);
+                self.switching = selected;
                 self.damage_shell();
             }
             Act::Close => {
@@ -4630,6 +4632,37 @@ mod tests {
     fn geometry(d: &Desk, s: usize) -> (i64, i64, usize, usize) {
         let w = d.window(s).unwrap();
         (w.x, w.y, w.w, w.h)
+    }
+
+    #[test]
+    fn switcher_restores_modal_group() {
+        let (mut d, p) = one_window();
+        let c = d.create_child(1, p, WS_MODAL, [0, 0, 80, 40]).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        let a = d.create(3, 40, 20).unwrap();
+        assert_eq!(d.mru().collect::<Vec<_>>(), [a, b, p]);
+        switch(&mut d, ALT | SHIFT);
+        assert_eq!(d.focus(), Some(c));
+        assert_eq!(d.z, [b, a, p, c]);
+        assert_eq!(d.switch_rows(), 3);
+        d.minimise(c);
+        assert_eq!(d.focus(), Some(a));
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(c));
+        assert!(d.shown(p) && d.shown(c));
+        events(&mut d, p);
+        events(&mut d, c);
+        d.key(65, 0);
+        assert_eq!(events(&mut d, c), [Event::Key { code: 65, mods: 0 }]);
+        assert!(!d.pending(p));
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(a));
+        d.scan(0x38);
+        d.scan(0x0f);
+        assert_eq!(d.switching, Some(p));
+        d.close(c);
+        d.scan(0xb8);
+        assert_eq!(d.focus(), Some(p));
     }
 
     #[test]

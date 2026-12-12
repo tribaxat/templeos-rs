@@ -135,7 +135,7 @@ def main():
     for name, display, size, scale, fonts in ad11.CASES:
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         # The GUI8 dumps the AD11 oracle reads; a stale one must not pass.
-        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text', 'detach', 'hidden')]:
+        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text', 'detach', 'hidden', 'modal', 'menu')]:
             if os.path.exists(path):
                 os.remove(path)
         log = run_kernel.run(timeout=140, shot=shot, keys=inputs(size, scale),

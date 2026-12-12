@@ -17,7 +17,7 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
    once the supervisor logs "close", it widens the spinner, clicks its close button, waits for
    "win not responding 8", saves the screen and clicks the button again (GUI4); the screen is
-   saved after the final force-close result and its screen hash.
+   saved after the final child-window result and its screen hash.
 3. The oracle is the serial log and the screen dumps: the test events windows.malformed,
    windows.input, windows.busy, windows.resize and windows.force pass, and the kernel took more than 16 input bytes (QEMU's
    keyboard queue) on interrupts during the busy call and dropped none; the culprit ends with
@@ -159,9 +159,11 @@ def force_inputs(size, scale):
         mon('mouse_button 1'), mon('mouse_button 0'),               # Close, never read
         '\x05win not responding 8\n', '\x01', dump(shot_path(size, 'hung')),
         mon('mouse_button 1'), mon('mouse_button 0'),               # the second request ends it
-        '\x05proc 1: modal\n', move(-4000, -4000), move(x + 20, y + 50),
+        '\x05proc 1: modal\n', move(-4000, -4000), move(x + 1, y + 50),
+        '\x01', dump(shot_path(size, 'modal')),                     # no resize cursor on the parent
+        move(19, 0),
         mon('mouse_button 1'), mon('mouse_button 0'),               # blocked parent
-        '\x01', dump(shot_path(size, 'modal')), 'm',
+        mon('sendkey alt-tab'), '\x01', 'm',                       # restores the modal
         '\x05proc 1: menu\n', '\x01', dump(shot_path(size, 'menu')),
         mon('mouse_button 1'), mon('mouse_button 0'),               # dismiss, no click through
     ])
@@ -294,6 +296,8 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
         def sample(u, v):
             offset = 3 * scale * ((y + v) * w + x + u)
             return px[offset:offset + 3].hex()
+        if name == 'modal' and sample(1, 50) != '000000':
+            fails.append('expected the arrow over the blocked parent edge')
         if ((w, h) != size or sample(dx + 10, dy + 32) != colour
                 or sample(280, 140) != '355578'
                 or f'win {wid} at {x + dx},{y + dy} size' not in log):
