@@ -4,6 +4,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 
 | Area | Decisions | Document |
 |---|---|---|
+| Eve desktop appearance, launcher, shortcuts and tools | D23, D27, D30 | [Interaction guide](Desktop-Experience.md), [GUI roadmap](Modern-GUI-Roadmap.md) |
 | Repository boundaries, host SDK and distribution images | I122 | [Distribution.md](Distribution.md) |
 | Multicore: AP start-up, Seth tasks, shared-state locks, `lock{}` | I40, I46 | `docs/P6-AP-Startup.md`, `docs/P6-Jobs-Design.md` |
 | Guest serial events | I41 | `docs/AD2-Guest-Events.md` |

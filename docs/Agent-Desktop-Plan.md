@@ -104,6 +104,8 @@ Phase 12 requires a local build without the build host, rollback of a bad system
 
 ### Eve Developer Preview 1
 
+The [desktop interaction guide](Desktop-Experience.md) sets the longer-term target for Eve. GUI53 builds on the [distribution variants](Distribution.md) and X4. GUI72 extends the usability checks beyond this preview without changing its release criteria.
+
 D29 defines three QEMU checkpoints. They can progress in parallel. All three need merged evidence before publishing the preview. AD21 remains a separate condition for the full phase 13 release.
 
 | Checkpoint | Acceptance |

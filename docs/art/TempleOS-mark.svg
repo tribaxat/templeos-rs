@@ -1,10 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="5 5 54 54">
-  <!-- The logo cut down for the panel's launcher button at 32 logical pixels, GUI47: sword, beam and two pans, no lines. -->
-  <g transform="translate(32 32) rotate(37)">
-    <path d="M0 -30 L3.5 -24 L3.5 14 L-3.5 14 L-3.5 -24 Z" fill="#E8EAEE"/>
-    <rect x="-10" y="14" width="20" height="5" rx="2" fill="#FFC93C"/>
-    <rect x="-2.5" y="19" width="5" height="10" rx="2" fill="#8E99A8"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40" role="img" aria-label="TempleOS">
+  <defs>
+    <linearGradient id="gold" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#FFE066"/>
+      <stop offset="1" stop-color="#E8A91C"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(21 20) rotate(37)">
+    <path d="M0-23 2.4-18 2 11H-2L-2.4-18Z" fill="#fafdff" stroke="#89a5bd" stroke-width=".65"/>
+    <path d="M0-23 2.4-18 2 11H0Z" fill="#7695b1"/>
+    <rect x="-1.35" y="12" width="2.7" height="8" rx=".7" fill="#607e98"/>
+    <rect x="-6.5" y="10" width="13" height="2.9" rx=".9" fill="url(#gold)"/>
+    <circle cy="20" r="1.85" fill="url(#gold)"/>
   </g>
-  <path d="M12 23 L30 13 L48 23 Z" fill="#FFC93C" stroke="#FFC93C" stroke-width="2" stroke-linejoin="round"/>
-  <path d="M6 33 H20 A7 5 0 0 1 6 33 Z M40 33 H54 A7 5 0 0 1 40 33 Z" fill="#FFC93C"/>
+  <path d="M4 21 8 12 12 21M26 21 30 12 34 21" stroke="#345570" stroke-width="1.15" stroke-linejoin="round" fill="none"/>
+  <path d="M6 12 19 6 32 12Z" fill="url(#gold)" stroke="url(#gold)" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M2.5 20H13.5C13 25.8 3 25.8 2.5 20ZM24.5 20H35.5C35 25.8 25 25.8 24.5 20Z" fill="url(#gold)"/>
 </svg>

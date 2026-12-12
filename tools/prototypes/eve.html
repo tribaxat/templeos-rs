@@ -1,0 +1,1446 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Eve • Desktop concept</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+    }
+    #screen {
+      position: relative;
+      overflow: hidden;
+      border-radius: var(--radius, 0px);
+    }
+    #desk {
+      width: 1100px;
+      height: 720px;
+      position: absolute;
+      transform-origin: 0 0;
+      font:
+        15px/1.45 "Segoe UI",
+        system-ui,
+        sans-serif;
+      --accent: #90baff;
+      background: #11182b;
+      isolation: isolate;
+    }
+    #sky {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+    }
+    button,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: none;
+      min-width: 0;
+    }
+    button {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--blue);
+    }
+    svg {
+      flex: none;
+      vertical-align: middle;
+    }
+    .i {
+      width: 18px;
+      height: 18px;
+    }
+    .row,
+    header,
+    footer,
+    .bar,
+    .tools {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .dim,
+    small {
+      color: var(--mut);
+    }
+    small {
+      font-size: 13px;
+    }
+    .blue {
+      color: var(--blue);
+    }
+    b,
+    strong {
+      font-weight: 600;
+    }
+    .win,
+    #pop,
+    #toast {
+      position: absolute;
+        0 14px 40px #06091c66,
+        0 2px 6px #02041144;
+      overflow: hidden;
+    }
+    .win {
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      border-bottom: 1px solid var(--line);
+      cursor: move;
+      touch-action: none;
+      user-select: none;
+      flex: none;
+    }
+    header button:last-child:hover {
+      background: #be4659;
+    }
+    .body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: auto;
+    }
+    .body,
+    pre,
+    #output,
+    #list {
+      scrollbar-width: thin;
+      scrollbar-color: #444d64 transparent;
+    }
+    footer {
+      position: absolute;
+      border-top: 1px solid #ffffff32;
+      z-index: 10000;
+    }
+    footer button {
+      position: relative;
+    }
+    footer button.on:after {
+      content: "";
+      position: absolute;
+      bottom: 0;
+      height: 3px;
+      border-radius: 4px;
+    }
+    hr {
+      width: 1px;
+      height: 26px;
+      border: 0;
+    }
+    .app {
+      place-items: center;
+      color: #fff;
+    }
+    .app .i {
+      width: 20px;
+      height: 20px;
+    }
+    header .i {
+      width: 16px;
+      height: 16px;
+    }
+    .tools {
+      padding: 0 12px;
+      height: 44px;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+    }
+    .editor {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+    }
+    .side {
+      width: 151px;
+      padding: 16px 8px;
+      border-right: 1px solid var(--line);
+    }
+    .side button {
+      width: 100%;
+      justify-content: start;
+    }
+    .label {
+      font-size: 11px;
+      color: #a6b1cb;
+      letter-spacing: 1.55px;
+      font-weight: 700;
+      margin: 0 10px 12px;
+    }
+    .file {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 11px;
+    }
+    .tab {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 15px;
+      border-bottom: 2px solid var(--accent);
+    }
+    pre,
+    #output,
+    .mono,
+    #command,
+    textarea {
+      font:
+        14px/1.65 Consolas,
+        "Courier New",
+        monospace;
+    }
+    pre {
+      margin: 0;
+      overflow: auto;
+      flex: 1;
+      padding: 13px 0;
+    }
+    pre div {
+      min-width: max-content;
+      padding-right: 10px;
+    }
+    pre em {
+      display: inline-block;
+      width: 42px;
+      text-align: right;
+      margin-right: 20px;
+      color: #747f98;
+      font-style: normal;
+      user-select: none;
+    }
+    textarea {
+      padding: 13px;
+      flex: 1;
+      resize: none;
+      white-space: pre;
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      padding: 10px 16px;
+      min-height: 0;
+    }
+    .embedded {
+      flex: none;
+      border-top: 1px solid var(--line);
+    }
+    #output {
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      margin: 6px 0 0;
+      color: #c5cfdf;
+    }
+    .shell .row {
+      font-size: 13px;
+    }
+    .shell button {
+      padding: 1px 6px;
+    }
+    #command {
+      outline: 0;
+      flex: 1;
+    }
+    .status {
+      display: flex;
+      gap: 20px;
+      padding: 5px 14px;
+      font-size: 12px;
+      background: #232b40;
+      color: #c2d1ed;
+    }
+    .agent {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+    }
+    .bubble {
+      align-self: flex-end;
+      padding: 10px 15px;
+      border-radius: 14px 14px 3px 14px;
+      max-width: 92%;
+    }
+    .diff,
+    .ask,
+    .block {
+      border: 1px solid #41485b;
+      border-radius: 9px;
+      overflow: hidden;
+    }
+    .diff .row {
+      padding: 10px 13px;
+      font-size: 14px;
+    }
+    .diff .mono {
+      padding: 6px 12px;
+    }
+    .minus {
+      color: #b83b4b;
+      background: #39232f;
+    }
+    .plus {
+      color: #91e5bd;
+      background: #18322f;
+    }
+    .primary {
+      color: #101a30;
+      font-weight: 600;
+    }
+    .primary:hover {
+      filter: brightness(1.12);
+      background: var(--accent);
+    }
+    .ghost {
+      border: 1px solid #424b60;
+    }
+    .ask {
+      display: flex;
+      align-items: center;
+      padding: 8px;
+    }
+    .ask input {
+      flex: 1;
+      padding: 5px;
+      outline: 0;
+    }
+    .ask:focus-within {
+      border-color: var(--accent);
+    }
+    .ask button {
+      padding: 7px;
+    }
+    #pop {
+      z-index: 10001;
+      bottom: 68px;
+      left: 12px;
+      width: 460px;
+      padding: 14px;
+    }
+    #pop button,
+    .wide {
+      justify-content: start;
+      width: 100%;
+      padding: 10px 12px;
+    }
+    #pop input {
+      width: 100%;
+      border: 1px solid #566482;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    #list {
+      max-height: 424px;
+      overflow: auto;
+    }
+    #toast {
+      z-index: 10002;
+      bottom: 72px;
+      right: 18px;
+      padding: 12px 18px;
+      max-width: 420px;
+    }
+    .pad {
+      padding: 20px;
+    }
+    .block {
+      padding: 14px;
+      margin: 12px 0;
+    }
+    .block .row {
+      padding: 7px;
+    }
+    kbd {
+      font: 13px system-ui;
+      padding: 3px 8px;
+      border-radius: 5px;
+    }
+    .spacer {
+      flex: 1;
+    }
+    #desk [hidden] {
+      display: none;
+    }
+    #sky {
+      width: 1100px;
+      height: 720px;
+    }
+    .embedded {
+      height: 131px;
+    }
+    pre {
+      font-size: 15px;
+      line-height: 1.38;
+    }
+    #output,
+    #command,
+    .diff .mono {
+      font-size: 14px;
+    }
+    header,
+    .tools,
+    .side {
+      font-size: 15px;
+    }
+    .win.narrow .side {
+      display: none;
+    }
+    pre div:empty {
+      height: 1.48em;
+    }
+    pre em {
+      vertical-align: baseline;
+    }
+    #temple {
+      position: absolute;
+      inset: 0;
+      width: 1100px;
+      height: 720px;
+      z-index: -1;
+    }
+    #desk {
+      --line: #cdd3da;
+      --mut: #596978;
+      --blue: #1678ac;
+      color: #232833;
+    }
+    .win,
+    #toast,
+    #pop,
+    footer {
+      background: #f3f5f7;
+      border: 1px solid #2334435c;
+      box-shadow:
+        0 8px 26px #13264040,
+        0 1px 5px #142c4240;
+      border-radius: 9px;
+    }
+    .win.active {
+      border-color: #364d62aa;
+    }
+    header,
+    .active header {
+      background: #eef1f4;
+      font-weight: 400;
+      position: relative;
+      gap: 0;
+      padding: 0 5px;
+      height: 40px;
+    }
+    header .grow {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    header button {
+      padding: 6px;
+      width: 29px;
+      height: 29px;
+      border-radius: 50%;
+    }
+    header button:first-child {
+      margin-right: auto;
+    }
+    header button:last-child:hover {
+      color: white;
+    }
+    button:hover,
+    .sel {
+      background: #268fce20;
+    }
+    .app,
+    header .app {
+      display: block;
+      width: 34px;
+      height: 34px;
+      border-radius: 0;
+      box-shadow: none;
+      background: none;
+      flex: none;
+    }
+    header .app,
+    .agent .app {
+      width: 23px;
+      height: 23px;
+    }
+    footer {
+      bottom: 7px;
+      left: 8px;
+      width: 1084px;
+      height: 48px;
+      padding: 0 5px;
+      gap: 0;
+      background: #ebf1f5f7;
+    }
+    footer button {
+      height: 46px;
+      min-width: 36px;
+      padding: 4px 8px;
+      border-radius: 2px;
+    }
+    footer button.on:after {
+      top: 0;
+      width: 100%;
+      background: #299bd8;
+    }
+    footer .active {
+      background: #389dd82b;
+    }
+    footer .i {
+      width: 20px;
+      height: 20px;
+    }
+    #time {
+      font-size: 14px;
+      line-height: 1.2;
+    }
+    hr {
+      background: #213d552f;
+      margin: 0 5px;
+    }
+    .block,
+    .diff,
+    .ask,
+    .ghost {
+      border-color: #c3cbd3;
+    }
+    .block {
+      background: #fff;
+    }
+    .bubble,
+    .tab {
+      background: #d8edfb;
+    }
+    .diff .row,
+    .side,
+    .ask,
+    #pop input {
+      background: #fff;
+    }
+    .diff .minus {
+      background: #fbe4e7;
+      color: #a2223c;
+    }
+    .diff .plus {
+      background: #def3e7;
+      color: #15634c;
+    }
+    .agent {
+      background: #f7f8fa;
+      padding: 15px;
+      gap: 13px;
+      font-size: 15px;
+    }
+    .primary {
+      background: color-mix(in srgb, var(--accent) 45%, white);
+      border: 1px solid color-mix(in srgb, var(--accent) 72%, #165481);
+    }
+    #Files .wide span:first-child,
+    .diff .row span:first-child,
+    .tab span:first-child {
+      filter: brightness(0.67);
+    }
+    #Files .pad {
+      background: #f4f6fa;
+    }
+    .good {
+      color: #107955;
+    }
+    #Files .pad {
+      padding: 14px;
+    }
+    #Files .block {
+      padding: 5px;
+    }
+    #Files .wide {
+      padding: 11px 7px;
+    }
+    #Files .wide:hover {
+      background: #d5ebfc;
+    }
+    #Editor pre,
+    #Editor textarea,
+    .shell {
+      background: #161e2e;
+      color: #e2ecff;
+    }
+    .shell .good {
+      color: #7eddb9;
+    }
+    .shell .dim {
+      color: #abbad2;
+    }
+    .shell .blue {
+      color: #90baff;
+    }
+    #pop {
+      background: #eef3f8;
+    }
+    #pop input {
+      border-color: #66b7e2;
+    }
+    kbd {
+      background: #e8edf2;
+    }
+  </style>
+  <div id="screen">
+    <main id="desk">
+      <canvas width="2200" height="1440" id="sky"></canvas>
+      <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+        <defs>
+          <linearGradient id="templeSky" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="#1596C8" />
+            <stop offset="1" stop-color="#7FE6F3" />
+          </linearGradient>
+          <radialGradient id="glow" cx="0.5" cy="0.45" r="0.5">
+            <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.35" />
+            <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="steel" x1="0" x2="1" y1="0" y2="0">
+            <stop offset="0.5" stop-color="#FFFFFF" />
+            <stop offset="0.5" stop-color="#C3CDD8" />
+          </linearGradient>
+          <linearGradient id="gold" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="#FFE066" />
+            <stop offset="1" stop-color="#E8A91C" />
+          </linearGradient>
+          <path
+            id="bird"
+            d="M-30 -6 Q-12 -16 0 4 Q12 -18 34 -12"
+            fill="none"
+            stroke="#FFFFFF"
+            stroke-width="6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <g id="templeEmblem">
+            <g transform="translate(256 256) rotate(37)">
+              <path d="M0 -235 L14 -205 L16 120 L-16 120 L-14 -205 Z" fill="url(#steel)" />
+              <rect x="-9" y="134" width="18" height="64" rx="4" fill="#9AA6B5" />
+              <path
+                d="M-56 114 Q-56 122 -46 122 L46 122 Q56 122 56 114 L60 134 Q60 138 54 138 L-54 138 Q-60 138 -60 134 Z"
+                fill="url(#gold)"
+              />
+              <circle cx="0" cy="208" r="13" fill="url(#gold)" />
+            </g>
+            <path
+              d="M138 170 L106 250 M138 170 L170 250 M342 170 L310 250 M342 170 L374 250"
+              stroke="#12324A"
+              style="stroke-width: 2.5"
+              stroke-linecap="round"
+              fill="none"
+            />
+            <path
+              d="M126 172 L240 122 L354 172 Z"
+              fill="url(#gold)"
+              stroke="url(#gold)"
+              stroke-width="8"
+              stroke-linejoin="round"
+            />
+            <path d="M98 250 H178 A40 18 0 0 1 98 250 Z" fill="url(#gold)" />
+            <path d="M302 250 H382 A40 18 0 0 1 302 250 Z" fill="url(#gold)" />
+          </g>
+        </defs>
+      </svg>
+      <svg
+        id="temple"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="-116 -100 1832 1199"
+        preserveAspectRatio="xMidYMid slice"
+      >
+        <!-- Vector redraw of the header of templeos.org (Templeos-header.png): templeSky, birds, sword and scales, wordmark. GUI47. -->
+        <rect x="-120" y="-106" width="1840" height="1210" fill="url(#templeSky)" />
+        <rect x="-120" y="-106" width="1840" height="1210" fill="url(#glow)" />
+        <use href="#bird" transform="translate(470 190) rotate(-12)" />
+        <use href="#bird" transform="translate(540 250) scale(0.8) rotate(8)" />
+        <use href="#bird" transform="translate(620 205) scale(0.9) rotate(-4)" />
+        <use href="#bird" transform="translate(585 360) scale(0.55) rotate(10)" />
+        <use href="#bird" transform="translate(690 345) scale(0.5) rotate(-8)" />
+        <use href="#templeEmblem" transform="translate(416 66) scale(1.5)" />
+        <!-- The wordmark is outlined to paths before it ships, so the result does not depend on the host's fonts. -->
+        <text
+          x="776"
+          y="500"
+          text-anchor="middle"
+          textLength="640"
+          lengthAdjust="spacingAndGlyphs"
+          font-family="DejaVu Sans, Verdana, Arial, sans-serif"
+          font-weight="bold"
+          font-size="112"
+          fill="url(#gold)"
+          stroke="#12324A"
+          stroke-width="10"
+          stroke-linejoin="round"
+          paint-order="stroke"
+        >
+          TempleOS
+        </text>
+      </svg>
+      <footer></footer>
+      <div id="pop" hidden></div>
+      <div id="toast" role="status" hidden></div>
+    </main>
+  </div>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      desk = $("#desk"),
+      pop = $("#pop"),
+      bar = $("footer");
+    function scale() {
+      let f = $("#screen").clientWidth / 1100;
+      desk.style.transform = "scale(" + f + ")";
+      $("#screen").style.height = 720 * f + "px";
+    }
+    scale();
+    new ResizeObserver(scale).observe($("#screen"));
+    const paths = {
+      screen: "M3 5H21V19H3ZM3 8H21",
+      Files: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z M2 10H22",
+      Editor: "M8 6L2 12L8 18M16 6L22 12L16 18M14 3L10 21",
+      Terminal: "M4 6L10 12L4 18M12 18H21",
+      Agent: "M11 2Q12 11 21 12Q12 13 11 22Q10 13 1 12Q10 11 11 2ZM19 2V7M16.5 4.5H21.5",
+      Settings:
+        "M3 6H9M13 6H21M3 12H14M18 12H21M3 18H6M10 18H21M9 4H13V8H9ZM14 10H18V14H14ZM6 16H10V20H6Z",
+      Keys: "M2 5H22V19H2ZM6 9H7M11 9H12M16 9H17M6 12H7M11 12H12M16 12H17M8 15H16",
+      search: "M17 10A7 7 0 1 0 3 10A7 7 0 1 0 17 10M15 15L21 21",
+      close: "M5 5L19 19M19 5L5 19",
+      min: "M4 8L12 16L20 8",
+      max: "M4 16L12 8L20 16",
+      restore: "M4 12L12 4L20 12L12 20Z",
+      run: "M6 4L20 12L6 20Z",
+      check: "M4 12L9 17L20 6",
+      send: "M12 19V5M5 12L12 5L19 12",
+      file: "M5 3H14L19 8V21H5ZM14 3V8H19M8 12H16M8 16H14",
+      network: "M2 8Q12 0 22 8M5 12Q12 6 19 12M9 16Q12 13 15 16M12 19V20",
+      sound: "M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 5Q25 12 19 19",
+      bell: "M4 17H20L18 14V10Q18 4 12 4Q6 4 6 10V14ZM10 20Q12 22 14 20",
+      down: "M6 9L12 15L18 9",
+      branch:
+        "M6 3V16M18 8Q18 13 6 13M8 18A2 2 0 1 1 4 18A2 2 0 1 1 8 18M20 6A2 2 0 1 1 16 6A2 2 0 1 1 20 6",
+      save: "M4 3H16L20 7V21H4ZM8 3V9H15V3M8 21V14H16V21",
+    };
+    const icon = (n) =>
+      '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+      paths[n] +
+      '"/></svg>';
+    const glyphs = {
+      Files:
+        '<path fill="#266997" d="M2 11Q2 7 6 7H16L21 12H42Q46 12 46 16V39H2Z"/><path fill="#f6fcff" d="M6 15H42V30H6Z"/><path fill="#46b8ef" d="M1 20Q1 17 5 17H43Q47 17 47 20L45 40H3Z"/><path fill="#238dcf" d="M3 40L46 23L45 40Z"/><path stroke="white" stroke-width="2.5" fill="none" d="M13 26Q20 23 23 30Q27 22 35 25"/>',
+      Editor:
+        '<path fill="#356b98" d="M7 3H32L40 11V45H7Z"/><path fill="#e0f5ff" d="M9 5H30V13H38V43H9Z"/><path stroke="#5988a6" stroke-width="2.8" d="M13 16H29M13 22H26M13 28H19"/><path fill="#e49a12" stroke="#925012" d="M14 39L17 31L39 9L45 15L23 37Z"/><path fill="#ffdb66" d="M17 31L39 9L42 12L20 34Z"/><path fill="#28486b" d="M14 39L16 33L20 38Z"/>',
+      Terminal:
+        '<rect x="2" y="5" width="44" height="38" rx="5" fill="#172b42"/><path fill="#426280" d="M4 8H44V14H4Z"/><path stroke="#ffd051" stroke-width="3.5" fill="none" d="M10 20L18 27L10 34"/><path stroke="#b2eaff" stroke-width="3" d="M22 34H36"/>',
+      Agent:
+        '<path fill="#165688" d="M24 1L45 10L42 32L24 47L6 32L3 10Z"/><path fill="#248ec6" d="M24 4L42 12L39 30L24 43Z"/><path fill="#fff" d="M24 5L27 14L25 37L24 41L23 37L21 14Z"/><path fill="#ffce43" d="M24 16L44 11L39 18L29 21L40 20L35 26L28 26L31 28L28 32L24 28L20 32L17 28L20 26L13 26L8 20L19 21L9 18L4 11Z"/><path fill="#fff" d="M24 14L27 21L24 29L21 21Z"/>',
+      Settings:
+        '<path fill="#4b6881" d="M20 2H28L30 8L35 10L41 8L46 16L41 21V27L46 32L41 40L35 38L30 40L28 46H20L18 40L13 38L7 40L2 32L7 27V21L2 16L7 8L13 10L18 8Z"/><circle cx="24" cy="24" r="13" fill="#a4c8df"/><circle cx="24" cy="24" r="9" fill="#163f63"/><path fill="#ffcb3e" d="M24 15L27 22L33 24L27 26L24 33L21 26L15 24L21 22Z"/>',
+      Keys: '<rect x="1" y="9" width="46" height="30" rx="5" fill="#316488"/><path stroke="#edfaff" stroke-width="4" stroke-dasharray="4 3" d="M6 17H43M6 24H43"/><path stroke="#ffcb3e" stroke-width="4" d="M13 31H35"/>',
+    };
+    const badge = (n) =>
+      '<svg class="app" viewBox="0 0 48 48" aria-hidden="true">' + glyphs[n] + "</svg>";
+    const btn = (a, label, title, cl = "") =>
+      '<button class="' +
+      cl +
+      '" data-a="' +
+      a +
+      '" title="' +
+      title +
+      '" aria-label="' +
+      title +
+      '">' +
+      label +
+      "</button>";
+    const esc = (t) => t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    function paint(dusk = false) {
+      $("#temple").style.display = dusk ? "none" : "block";
+      if (!dusk) return;
+      const c = $("#sky").getContext("2d");
+      c.setTransform(2, 0, 0, 2, 0, 0);
+      let seed = 34,
+        r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      let g = c.createLinearGradient(0, 0, 0, 670);
+      ["#282459", "#7760a8", "#da8faf", "#ffb98c", "#85568c", "#433976", "#212748", "#111c33"].forEach(
+        (s, i, a) => g.addColorStop(i / (a.length - 1), s),
+      );
+      c.fillStyle = g;
+      c.fillRect(0, 0, 1100, 720);
+      g = c.createRadialGradient(452, 112, 8, 452, 112, 390);
+      g.addColorStop(0, "#ffd39c");
+      g.addColorStop(0.34, "#ffa07d86");
+      g.addColorStop(1, "#d0718c00");
+      c.fillStyle = g;
+      c.fillRect(0, 0, 1100, 600);
+      function dot(x, y, d, col) {
+        c.beginPath();
+        c.arc(x, y, d, 0, 7);
+        c.fillStyle = col;
+        c.fill();
+      }
+      for (let i = 0; i < 240; i++) dot(r() * 1100, r() * 150, r() * 0.95, "#ffe9d391");
+      dot(452, 116, 41, "#fff0c4");
+      for (let i = 0; i < 65; i++) {
+        let x = r() * 1100,
+          y = 60 + r() * 155;
+        c.fillStyle = "#ffdbbf38";
+        c.beginPath();
+        c.ellipse(x, y, 8 + r() * 102, r() * 2, -0.045, 0, 7);
+        c.fill();
+      }
+      function poly(points, col) {
+        c.beginPath();
+        points.forEach(([x, y]) => c.lineTo(x, y));
+        c.closePath();
+        c.fillStyle = col;
+        c.fill();
+      }
+      for (let j = 0; j < 5; j++) {
+        let pts = [],
+          y = 0;
+        for (let x = 0; x <= 1100; x += 2) {
+          let base =
+            170 +
+            j * 85 +
+            55 * Math.sin(x * 0.008 + j * 3) +
+            32 * Math.cos(x * 0.019 + j) +
+            8 * Math.sin(x * 0.07) +
+            3 * Math.sin(x * 0.2);
+          if (!j)
+            base =
+              162 -
+              100 * Math.max(0, 1 - Math.abs(x - 245) / 160) +
+              14 * Math.sin(x * 0.035) +
+              4 * Math.cos(x * 0.21);
+          y += (r() - 0.5) * 5 - y * 0.15;
+          pts.push([x, base + y]);
+        }
+        let col = ["#826099", "#604e8c", "#403d77", "#262e58", "#131e38"][j];
+        poly([...pts, [1100, 720], [0, 720]], col);
+        if (j < 3)
+          for (let k = 0; k < pts.length - 18; k += 9) {
+            let [x, y] = pts[k];
+            if (pts[k + 9][1] > y)
+              poly([...pts.slice(k, k + 12), [x - 48, y + 95], [x - 12, y + 37]], "#ffc0b326");
+          }
+        if (j > 1)
+          for (let [x, y] of pts) {
+            let h = (4 + r() ** 3 * 17) * (j - 1);
+            for (let a = 0; a < 4; a++)
+              poly(
+                [
+                  [x, y - h + a * h * 0.18],
+                  [x - h * (a + 2) * 0.026, y - h * 0.62 + a * h * 0.22],
+                  [x + h * (a + 2) * 0.026, y - h * 0.62 + a * h * 0.22],
+                ],
+                col,
+              );
+          }
+      }
+      for (let i = 0; i < 6; i++) {
+        let x = 522 + r() * 118,
+          y = 37 + r() * 50;
+        c.beginPath();
+        c.moveTo(x - 7, y - 3);
+        c.quadraticCurveTo(x - 2, y - 3, x, y);
+        c.quadraticCurveTo(x + 2, y - 5, x + 6, y - 5);
+        c.strokeStyle = "#382b54";
+        c.stroke();
+      }
+    }
+    paint();
+    // Optical sizing for the panel keeps the blade facets and gold pans distinct.
+    const mark = `<svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+  <g transform="translate(21 20) rotate(37)">
+    <path d="M0-23 2.4-18 2 11H-2L-2.4-18Z" fill="#fafdff" stroke="#89a5bd" stroke-width=".65"/>
+    <path d="M0-23 2.4-18 2 11H0Z" fill="#7695b1"/>
+    <rect x="-1.35" y="12" width="2.7" height="8" rx=".7" fill="#607e98"/>
+    <rect x="-6.5" y="10" width="13" height="2.9" rx=".9" fill="url(#gold)"/>
+    <circle cy="20" r="1.85" fill="url(#gold)"/>
+  </g>
+  <path d="M4 21 8 12 12 21M26 21 30 12 34 21" stroke="#345570" stroke-width="1.15" stroke-linejoin="round" fill="none"/>
+  <path d="M6 12 19 6 32 12Z" fill="url(#gold)" stroke="url(#gold)" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M2.5 20H13.5C13 25.8 3 25.8 2.5 20ZM24.5 20H35.5C35 25.8 25 25.8 24.5 20Z" fill="url(#gold)"/>
+</svg>`;
+    let z = 10,
+      front = "",
+      current = "main.rs",
+      dusk = false,
+      applied = false,
+      editing = false,
+      muted = false,
+      notice = "One change ready for review",
+      timer,
+      dirty = false;
+    const files = {
+      "main.rs": `use std::env;
+
+fn matches(line: &str, term: &str) -> bool {
+    line.contains(term)
+}
+
+fn main() {
+    let term = env::args().nth(1).unwrap();
+    println!("{}", matches("TempleOS", &term));
+}`,
+      "Cargo.toml": '[package]\nname = "find"\nversion = "0.1.0"\nedition = "2021"',
+      "README.md":
+        "# Find\n\nSearch text in a project.\n\nTry the example in Terminal\n  find temple\n\nSample text\n  TempleOS\n\nUse the Agent to ignore letter case.",
+    };
+    const before = files["main.rs"],
+      after = before.replace(
+        "line.contains(term)",
+        "line.to_lowercase()\n        .contains(&term.to_lowercase())",
+      );
+    let history = ["$ cargo test", "2 passed   ·   0 failed   ·   0.14s"];
+    function toast(t) {
+      clearTimeout(timer);
+      $("#toast").textContent = t;
+      $("#toast").hidden = false;
+      timer = setTimeout(() => ($("#toast").hidden = true), 2800);
+    }
+    const win = (n) => document.getElementById(n);
+    const pos = {
+      Editor: [36, 144, 644, 480],
+      Agent: [751, 81, 332, 555],
+      Files: [18, 62, 291, 323],
+      Terminal: [150, 251, 604, 309],
+      Settings: [324, 90, 447, 430],
+      Keys: [309, 71, 483, 520],
+    };
+    function drawBar() {
+      bar.innerHTML =
+        btn("launcher", mark, "Search apps, files and actions") +
+        "<hr>" +
+        Object.keys(glyphs)
+          .slice(0, 5)
+          .map((n) =>
+            btn(
+              "toggle:" + n,
+              badge(n),
+              n,
+              (win(n) && !win(n).hidden ? "on " : "") + (front === n ? "active" : ""),
+            ),
+          )
+          .join("") +
+        '<div class="grow"></div>' +
+        btn("open:Keys", icon("Keys"), "Keyboard shortcuts") +
+        "<hr>" +
+        btn("notice", icon("bell"), "Notifications") +
+        btn("open:Settings", icon("network") + (muted ? "×" : icon("sound")), "Quick settings") +
+        btn("clock", '<span id="time"></span>', "Date and time") +
+        btn("desktop", icon("screen"), "Show desktop");
+      clock();
+    }
+    function clock() {
+      let d = new Date();
+      $("#time").innerHTML =
+        d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) +
+        "<br>" +
+        d.toLocaleDateString("en-GB");
+    }
+    setInterval(clock, 30000);
+    function focusWin(n) {
+      front = n;
+      document.querySelectorAll(".win").forEach((w) => w.classList.toggle("active", w.id === n));
+      if (n) win(n).style.zIndex = ++z;
+      drawBar();
+    }
+    function topWin() {
+      focusWin(
+        [...document.querySelectorAll(".win:not([hidden])")].sort(
+          (a, b) => b.style.zIndex - a.style.zIndex,
+        )[0]?.id || "",
+      );
+    }
+    function openWin(n) {
+      let w = win(n);
+      if (!w) {
+        w = document.createElement("section");
+        w.id = n;
+        w.className = "win";
+        const [x, y, width, height] = pos[n];
+        Object.assign(w.style, {
+          left: x + "px",
+          top: y + "px",
+          width: width + "px",
+          height: height + "px",
+        });
+        w.innerHTML =
+          "<header>" +
+          badge(n) +
+          '<span class="grow">' +
+          ({
+            Agent: "Eve Agent",
+            Editor: "Find  ·  Editor",
+            Keys: "Keyboard shortcuts",
+            Terminal: "Terminal  ·  ~/Find",
+            Files: "Files  ·  ~/Find",
+          }[n] || n) +
+          "</span>" +
+          ["min", "max", "close"]
+            .map((k, i) => btn(k, icon(k), ["Minimize", "Maximize or restore", "Close"][i]))
+            .join("") +
+          '</header><div class="body"></div>';
+        const controls = w.firstChild;
+        controls.firstChild.replaceWith(
+          Object.assign(document.createElement("button"), {
+            innerHTML: badge(n),
+            title: "Snap left, right or restore",
+          }),
+        );
+        controls.firstChild.dataset.a = "snap";
+        desk.insertBefore(w, bar);
+        w.addEventListener("pointerdown", () => focusWin(n));
+        const h = w.firstChild;
+        h.ondblclick = (e) => {
+          if (!e.target.closest("button")) action("max");
+        };
+        h.onpointerdown = (e) => {
+          if (e.target.closest("button") || w.dataset.max) return;
+          let x = w.offsetLeft,
+            y = w.offsetTop,
+            s = desk.getBoundingClientRect().width / 1100;
+          h.setPointerCapture(e.pointerId);
+          h.onpointermove = (p) => {
+            w.style.left =
+              Math.min(1100 - w.offsetWidth, Math.max(0, x + (p.clientX - e.clientX) / s)) + "px";
+            w.style.top =
+              Math.min(662 - w.offsetHeight, Math.max(0, y + (p.clientY - e.clientY) / s)) + "px";
+          };
+          h.onlostpointercapture = () => (h.onpointermove = null);
+        };
+        render(n);
+      }
+      w.hidden = false;
+      focusWin(n);
+      if (n === "Terminal") $("#command").focus();
+    }
+    function fileIcon(f) {
+      return (
+        '<span style="color:' +
+        { "main.rs": "#ffb383", "Cargo.toml": "#aba8ff", "README.md": "#85c3ff" }[f] +
+        '">' +
+        icon(f === "main.rs" ? "Editor" : "file") +
+        "</span>"
+      );
+    }
+    function shell() {
+      return (
+        '<div class="shell grow"><div class="row"><b>Terminal</b><span class="dim">~/Find</span><div class="grow"></div>' +
+        btn("help", "help", "List commands") +
+        '</div><div id="output"></div><div class="row mono"><b class="good">~/Find</b><span class="blue">❯</span><input id="command" aria-label="Terminal command" autocomplete="off" spellcheck="false"></div></div>'
+      );
+    }
+    function output() {
+      let o = $("#output");
+      if (o) {
+        o.innerHTML = history
+          .map((t) => '<span class="' + (t.includes("passed") ? "good" : "") + '">' + esc(t) + "</span>")
+          .join("\n");
+        o.scrollTop = o.scrollHeight;
+      }
+    }
+    function render(n) {
+      let w = win(n);
+      if (!w) return;
+      let b = w.lastChild;
+      if (n === "Editor") {
+        let lines = files[current]
+          .split("\n")
+          .map(
+            (line, i) =>
+              "<div><em>" +
+              (i + 1) +
+              "</em>" +
+              esc(line).replace(
+                /(&amp;str|\b(?:use|fn|let|bool)\b|matches|main|"[^"]*")/g,
+                (m) =>
+                  '<span style="color:' +
+                  (m.startsWith('"')
+                    ? "#9bdcb0"
+                    : ["main", "matches"].includes(m)
+                      ? "#8ecbff"
+                      : "#c9a4ff") +
+                  '">' +
+                  m +
+                  "</span>",
+              ) +
+              "</div>",
+          )
+          .join("");
+        b.innerHTML =
+          '<div class="editor"><div class="side"><div class="label">EXPLORER</div><div class="file">' +
+          icon("down") +
+          "<b>Find</b></div>" +
+          Object.keys(files)
+            .map((f) => btn("file:" + f, fileIcon(f) + f, f, current === f ? "sel" : ""))
+            .join("") +
+          '</div><div class="grow" style="display:flex;flex-direction:column"><div class="tools" style="padding-left:0"><div class="tab">' +
+          fileIcon(current) +
+          current +
+          '</div><div class="grow"></div>' +
+          btn("edit", editing ? "Done" : "Edit", "Toggle text editing") +
+          btn("test", icon("run") + " Test", "Run sample tests", "good") +
+          "</div>" +
+          (editing
+            ? '<textarea spellcheck="false" aria-label="Edit file">' +
+              esc(files[current]) +
+              "</textarea>"
+            : '<pre title="Double-click to edit">' + lines + "</pre>") +
+          '</div></div><div class="embedded" style="display:flex"></div><div class="status">' +
+          icon("branch") +
+          ' main <span class="grow"></span>UTF-8 <span>Spaces 4</span>' +
+          (current === "main.rs" ? "Rust" : "Text") +
+          "</div>";
+        if (editing) {
+          let t = b.querySelector("textarea");
+          t.oninput = () => {
+            files[current] = t.value;
+            dirty = true;
+          };
+          t.focus();
+        } else b.querySelector("pre").ondblclick = () => action("edit");
+        if (!win("Terminal")) {
+          b.querySelector(".embedded").innerHTML = shell();
+          output();
+        } else b.querySelector(".embedded").hidden = true;
+      }
+      if (n === "Terminal") {
+        if (win("Editor")) render("Editor");
+        b.innerHTML = shell();
+        output();
+      }
+      if (n === "Agent")
+        b.innerHTML =
+          '<div class="tools">' +
+          icon("Files") +
+          ' Find <span class="grow"></span><small class="good">● &nbsp;Demo session</small></div><div class="agent"><div class="bubble">Make search case-insensitive.</div><div class="row">' +
+          badge("Agent") +
+          "<b>Eve</b><small>" +
+          (applied ? "Applied" : "Ready for review") +
+          "</small></div><div>" +
+          (applied
+            ? "Search now ignores case. Try <b>find temple</b> in the terminal."
+            : "I’ll compare both strings in lowercase and keep the original text intact.") +
+          '</div><div class="diff"><div class="row">' +
+          fileIcon("main.rs") +
+          'main.rs<span class="grow"></span><span class="good">+2</span><span style="color:#ffadb4">−1</span></div><div class="mono minus">− line.contains(term)</div><div class="mono plus">+ line.to_lowercase()<br>+ &nbsp; .contains(&amp;term.to_lowercase())</div></div><div class="row">' +
+          btn(
+            "apply",
+            icon("check") + (applied ? "Undo change" : "Apply & test"),
+            "Toggle proposed change",
+            "primary",
+          ) +
+          btn("file:main.rs", "View file", "Open source", "ghost") +
+          '</div><div class="spacer"></div><div class="ask"><input aria-label="Ask Eve" id="ask" placeholder="Ask Eve about Find…">' +
+          btn("ask", icon("send"), "Send demo prompt", "primary") +
+          "</div></div>";
+      if (n === "Files")
+        b.innerHTML =
+          '<div class="pad"><div class="row">' +
+          icon("Files") +
+          ' <b>Find</b><div class="grow"></div>' +
+          btn("open:Terminal", icon("Terminal") + " Terminal", "Open terminal", "ghost") +
+          '</div><div class="block">' +
+          Object.keys(files)
+            .map((f) =>
+              btn(
+                "file:" + f,
+                fileIcon(f) + f + '<span class="grow"></span><small>' + files[f].length + " B</small>",
+                f,
+                "wide",
+              ),
+            )
+            .join("") +
+          "</div><small>3 files · Sample workspace in memory</small></div>";
+      if (n === "Settings")
+        b.innerHTML =
+          '<div class="pad"><b>Appearance</b><div class="block"><div class="row">Wallpaper<span class="grow"></span>' +
+          btn("wall", dusk ? "TempleOS" : "Dusk mountains", "Switch wallpaper", "ghost") +
+          '</div><div class="row">Accent<span class="grow"></span>' +
+          ["#90baff", "#c2a2ff", "#7cdeb4", "#ffbb87"]
+            .map((c) =>
+              btn(
+                "accent:" + c,
+                '<span style="background:' + c + ';width:22px;height:22px;border-radius:50%"></span>',
+                c,
+              ),
+            )
+            .join("") +
+          '</div></div><b>Session</b><div class="block">' +
+          btn(
+            "mute",
+            icon("sound") + (muted ? "Sound off" : "Sound on"),
+            "Toggle demo sound indicator",
+            "wide",
+          ) +
+          btn("open:Keys", icon("Keys") + " Keyboard shortcuts", "Keyboard shortcuts", "wide") +
+          "</div><small>Demo preferences last until reload.</small></div>";
+      if (n === "Keys")
+        b.innerHTML =
+          '<div class="pad"><small>Super is the Windows or Command key. Click any row to try it.</small><div class="block">' +
+          [
+            ["launcher", "Launcher", "Super Space"],
+            ["open:Terminal", "Terminal", "Super Enter"],
+            ["open:Files", "Files", "Super E"],
+            ["open:Agent", "Agent", "Super A"],
+            ["open:Settings", "Settings", "Super I"],
+            ["desktop", "Show desktop", "Super D"],
+            ["test", "Test project", "F5"],
+            ["open:Keys", "Shortcuts", "Super K"],
+            ["launcher", "Browser fallback", "Ctrl K"],
+          ]
+            .map(([a, t, k]) => btn(a, t + '<span class="grow"></span><kbd>' + k + "</kbd>", t, "wide"))
+            .join("") +
+          "</div></div>";
+    }
+    const items = [
+      ...Object.keys(glyphs).map((n) => ["open:" + n, n, n]),
+      ...Object.keys(files).map((f) => ["file:" + f, f, "file"]),
+      ["test", "Test project", "run"],
+      ["wall", "Change wallpaper", "Settings"],
+      ["desktop", "Show desktop", "min"],
+      ["reset", "Reset demo", "close"],
+    ];
+    function filter(q) {
+      $("#list").innerHTML =
+        items
+          .filter((x) => x[1].toLowerCase().includes(q.toLowerCase()))
+          .map(([a, t, i], k) => btn(a, (glyphs[i] ? badge(i) : icon(i)) + t, t, k ? "" : "sel"))
+          .join("") || '<div class="pad dim">No matches</div>';
+    }
+    function command(t) {
+      let [op, ...args] = t.trim().split(/ +/);
+      if (!op) return;
+      if (op === "clear") history = [];
+      else {
+        history.push("$ " + t);
+        const q = args.join(" "),
+          match = applied ? "templeos".includes(q.toLowerCase()) : "TempleOS".includes(q);
+        let result = {
+          help: "ls · pwd · cat <file> · find <text> · cargo test · clear",
+          pwd: "~/Find",
+          ls: Object.keys(files).join("   "),
+          cat: Object.hasOwn(files, q) ? files[q] : "File not found",
+          find: match ? "TempleOS" : "No matches",
+          test:
+            files["main.rs"] !== (applied ? after : before)
+              ? "Custom code · no compiler in demo"
+              : (applied ? "3" : "2") + " passed   ·   0 failed   ·   0.14s",
+        }[t === "cargo test" ? "test" : op];
+        history.push(typeof result === "string" ? result : "Unknown demo command. Type help.");
+      }
+      output();
+    }
+    function action(a) {
+      const [k, v] = a.split(":"),
+        w = win(front),
+        was = pop.hidden;
+      pop.hidden = true;
+      if (k === "launcher") {
+        if (!was) return;
+        pop.hidden = false;
+        pop.innerHTML =
+          '<input id="query" placeholder="Search apps, files and actions…" aria-label="Search"><div id="list"></div>';
+        filter("");
+        $("#query").focus();
+        $("#query").oninput = (e) => filter(e.target.value);
+      }
+      if (k === "toggle" && front === v) action("min");
+      else if (k === "open" || k === "toggle") openWin(v);
+      if ((k === "max" || k === "snap") && w) {
+        let mode =
+          k === "max"
+            ? w.dataset.max
+              ? "restore"
+              : "full"
+            : v || { left: "right", right: "restore" }[w.dataset.mode] || "left";
+        w.querySelector("[data-a=max]").innerHTML = icon(mode === "restore" ? "max" : "restore");
+        w.classList.toggle("narrow", mode === "left" || mode === "right");
+        if (mode === "restore") {
+          w.style.cssText = w.dataset.max;
+          delete w.dataset.max;
+          delete w.dataset.mode;
+          focusWin(front);
+        } else {
+          w.dataset.max ||= w.style.cssText;
+          w.dataset.mode = mode;
+          Object.assign(w.style, {
+            left: mode === "right" ? "550px" : "0px",
+            top: "0px",
+            width: mode === "full" ? "1100px" : "550px",
+            height: "662px",
+          });
+        }
+      }
+      if (k === "min" || k === "close") {
+        if (!w) return;
+        if (k === "close") {
+          w.remove();
+          if (w.id === "Terminal") render("Editor");
+        } else w.hidden = true;
+        topWin();
+      }
+      if (k === "desktop") {
+        let shown = [...document.querySelectorAll(".win:not([hidden])")];
+        if (shown.length)
+          shown.forEach((x) => {
+            x.hidden = true;
+            x.dataset.restore = 1;
+          });
+        else
+          document.querySelectorAll("[data-restore]").forEach((x) => {
+            x.hidden = false;
+            delete x.dataset.restore;
+          });
+        topWin();
+      }
+      if (k === "file") {
+        current = v;
+        editing = false;
+        openWin("Editor");
+        render("Editor");
+      }
+      if (k === "edit") {
+        editing = !editing;
+        render("Editor");
+        render("Files");
+        if (!editing) toast("Saved in demo memory");
+      }
+      if (k === "test" || k === "help") {
+        if (win("Terminal") || !win("Editor") || win("Editor").hidden) openWin("Terminal");
+        command(k === "test" ? "cargo test" : "help");
+        if (k === "test") toast(history.at(-1));
+      }
+      if (k === "apply") {
+        if (files["main.rs"] !== (applied ? after : before))
+          return toast("Source changed. Reset the demo to use the sample patch.");
+        applied = !applied;
+        files["main.rs"] = applied ? after : before;
+        current = "main.rs";
+        editing = false;
+        if (!win("Editor") || win("Editor").hidden) openWin("Editor");
+        for (let n of ["Editor", "Agent", "Files"]) render(n);
+        command("cargo test");
+        notice = (applied ? "Change applied" : "Change reverted") + " · " + history.at(-1);
+        toast(notice);
+      }
+      if (k === "ask") {
+        const t = $("#ask").value.toLowerCase();
+        $("#ask").value = "";
+        if (t.includes("test")) action("test");
+        else if (t.includes("file")) action("open:Files");
+        else if (t.includes("explain"))
+          toast("Lowercasing both strings lets “temple” match “TempleOS”.");
+        else toast("Try “explain”, “files” or “test” in this scripted demo.");
+      }
+      if (k === "wall") {
+        dusk = !dusk;
+        paint(dusk);
+        render("Settings");
+      }
+      if (k === "accent") {
+        desk.style.setProperty("--accent", v);
+        desk.style.setProperty("--blue", v);
+      }
+      if (k === "mute") {
+        muted = !muted;
+        render("Settings");
+        drawBar();
+      }
+      if (k === "clock") toast(new Date().toLocaleDateString([], { dateStyle: "full" }));
+      if (k === "notice") toast(notice);
+      if (k === "reset") {
+        if (dirty && !window.confirm("Discard demo edits?")) return;
+        document.querySelectorAll(".win").forEach((w) => w.remove());
+        Object.assign(files, initial);
+        history = initialHistory.slice();
+        applied = editing = dusk = dirty = muted = false;
+        current = "main.rs";
+        notice = "One change ready for review";
+        desk.removeAttribute("style");
+        scale();
+        paint();
+        openWin("Files");
+        openWin("Agent");
+      }
+    }
+    const initial = { ...files },
+      initialHistory = history.slice();
+    desk.addEventListener("click", (e) => {
+      let b = e.target.closest("[data-a]");
+      if (b) action(b.dataset.a);
+      else if (!pop.contains(e.target)) pop.hidden = true;
+    });
+    document.addEventListener("keydown", (e) => {
+      let k = e.key.toLowerCase(),
+        a;
+      if (e.key === "Escape") {
+        pop.hidden = true;
+        return;
+      }
+      if (e.key === "F5") a = "test";
+      if (e.metaKey)
+        a = {
+          " ": "launcher",
+          enter: "open:Terminal",
+          e: "open:Files",
+          i: "open:Settings",
+          a: "open:Agent",
+          d: "desktop",
+          k: "open:Keys",
+          arrowleft: "snap:left",
+          arrowright: "snap:right",
+          arrowup: "max",
+          arrowdown: "min",
+        }[k];
+      if (e.ctrlKey && k === "k") a = "launcher";
+      if (a) {
+        e.preventDefault();
+        action(a);
+        return;
+      }
+      if (e.target.id === "query") {
+        let opts = [...document.querySelectorAll("#list button")],
+          i = opts.findIndex((x) => x.classList.contains("sel"));
+        if (!opts.length) return;
+        if (k === "enter") opts[i].click();
+        if (["arrowdown", "arrowup"].includes(k)) {
+          e.preventDefault();
+          opts[i].classList.remove("sel");
+          let b = opts[(i + (k === "arrowdown" ? 1 : -1) + opts.length) % opts.length];
+          b.classList.add("sel");
+          b.scrollIntoView({ block: "nearest" });
+        }
+      }
+      if (k === "enter" && e.target.id === "command") {
+        command(e.target.value);
+        e.target.value = "";
+      }
+      if (k === "enter" && e.target.id === "ask") action("ask");
+    });
+    openWin("Files");
+    openWin("Agent");
+  </script>
+</html>
