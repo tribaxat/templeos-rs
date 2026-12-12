@@ -504,7 +504,7 @@ Each invocation builds both EFI programs and stages the session in a fresh direc
 
 The release builder uses Python 3.11 or newer to read the UEFI flags from `.cargo/config.toml`. For the kernel and selector it passes those flags and `-Clink-arg=/DEBUG:NONE` through `CARGO_ENCODED_RUSTFLAGS`. This overrides ambient Rust flags for that Cargo invocation only.
 
-The test builds twice in independent directories at the fixed epoch with different ambient flag overrides and checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu, cancellation, both live profiles, refusal of an occupied LBA 0 and a confirmed install onto a disposable blank 512 MiB NVMe image. `check_install.py` compares the installed selector and slot A kernel with the separate source files. The installed disk boots Eve alone before the live isolation check. Two more boots use a separate `KERNEL_AHCI=qemu` kernel and verify that Try Adam and confirmed Install both skip AHCI and leave a disposable RedSea disk unchanged. On the release medium alone, Try Eve launches Edit and Term, saves and reopens a file, then boots again to check that the file is gone. The same save with an installed disk attached must leave its SHA-256 unchanged. Screens are saved as `target/live-{menu,adam,eve,eve-file}.ppm`.
+The test builds twice in independent directories at the fixed epoch with different ambient flag overrides and checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu, cancellation, both live profiles, refusal of an occupied LBA 0 and a confirmed install onto a disposable blank 512 MiB NVMe image. `check_install.py` compares the installed selector and slot A kernel with the separate source files. The installed disk boots Eve alone before the live isolation check. Two more boots use a separate `KERNEL_AHCI=qemu` kernel and verify that Try Adam and confirmed Install both skip AHCI and leave a disposable RedSea disk unchanged. On the release medium alone, Try Eve launches Edit and Term, saves and reopens a file, then boots again to check that the file is gone. The same save with an installed disk attached must leave its SHA-256 unchanged. Screens are saved as `target/live-{menu,adam,eve,eve-file}.ppm` and `target/installed-eve.ppm`.
 
 ```sh
 py -I tools/scripts/mkrelease.py
@@ -714,7 +714,8 @@ py -I tools/scripts/gap.py [-v]
 # target/esp/TempleOS.IMG when it is missing and copies it into each run; TOS_IMAGE=new rebuilds it.
 # --session makes a release modern boot volume: it adds /Modern/Session.ELF, built from tools/apps/session.rs
 # and Agent, AgentPanel, wasi and build using Cargo and rustc for x86_64-unknown-none (I120).
-py -I tools/scripts/mkimage.py [--free MB] [--session] <out.img> <tree> [overlay ...]
+# --live includes the installed session and adds /Modern/Live.ELF with the desktop packages.
+py -I tools/scripts/mkimage.py [--free MB] [--session|--live] <out.img> <tree> [overlay ...]
 ```
 
 ## HolyC in the kernel and the differential tests
