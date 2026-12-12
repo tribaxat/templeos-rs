@@ -748,6 +748,11 @@ fn schedule() -> ! {
                 crate::net::end_service();
             }
             if crate::net::step() {
+                // A release NIC stays attached for the whole session. When every
+                // process sleeps, PS/2 still needs interrupts and the desk's tick.
+                if k.restarts.is_some() && k.procs.iter().flatten().any(|p| p.waits_input()) {
+                    window::idle();
+                }
                 continue; // the NIC run ends (and stops the device) before the machine does
             }
             // No NIC to step, and input can still wake a process that waits on a window or a

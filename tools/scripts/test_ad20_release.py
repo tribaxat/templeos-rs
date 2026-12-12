@@ -1,0 +1,218 @@
+"""I120 (#543): drive the installed release desktop against the scripted model only."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_ad20_product as ad  # noqa: E402
+
+ROOT = Path(ad.ROOT)
+OUT = ROOT / 'target/ad20release'
+DISK = 'target/ad20release/disk.img'
+SDK = 'target/sdk/sdk.img'
+NET = dict(KERNEL_NVME='qemu', KERNEL_NET='qemu', TOS_RELEASE='1')
+W, key, panel, P = ad.W, ad.ui.key, ad.ui.AGENT_BUTTON, ad.P
+close = key('ctrl-q') + W('sup AgentPanel exit 0')
+done = W('panel view Status done')
+confirm = lambda p: W('panel confirm? ' + p) + '\x01y'
+new = lambda p: panel + 'new ' + p + '\n' + W(P + 'work waiting no task yet')
+quit_vm = '\x01' + ad.ui.mon('quit')
+BROKEN = 'Build the sample App.'
+REFUSE = 'Ask before installing.'
+CHECK = 'Run Find needle.'
+
+
+def script(req):
+    msgs = req['messages']
+    i, prompt = max(((i, l) for i, m in enumerate(msgs) if m['role'] == 'user'
+                     for l in m['content'].splitlines()
+                     if l in (BROKEN, REFUSE, CHECK, ad.ad25.PROMPT, *ad.NAMES)), default=(-1, ''))
+    step = sum(m['role'] == 'assistant' for m in msgs[i:])
+    if prompt == ad.ad25.PROMPT:
+        return ad.ad25.script(dict(req, messages=msgs[i:]))
+    if prompt == BROKEN:
+        src = (ROOT / 'tools/fixtures/ad25/broken.rs').read_text()
+        steps = ['@tool patch main.rs new\n@with\n' + src.rstrip() + '\n@end',
+                 '@tool build App 1\n@end', '@tool install\n@end', 'Run the sample now.']
+    elif prompt == REFUSE:
+        steps = ['@tool install\n@end', '@tool install\n@end', 'Stopped.']
+    elif prompt == CHECK:
+        steps = ['@tool run Find needle\n@end', 'Checked.']
+    elif prompt == ad.CREATE:
+        steps = ad.scripts(req)[prompt]
+        steps.insert(1, '@tool patch notes.txt new\n@with\nNotes of the Find workspace.\nthe needle is here\n@end')
+    else:
+        return ad.script(req)
+    return (steps[step] if step < len(steps) else 'Stopped.'), f'{prompt} {step}'
+
+
+def prepare(srv):
+    tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
+    with tempfile.TemporaryDirectory() as tmp:
+        overlay = ad.mkimage.session_overlay(tmp, test_root=True)
+        image = ad.mkimage.build_image([tree, str(ROOT / 'patches'), overlay])
+        (OUT / 'Slot.IMG').write_bytes(image)
+    subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi',
+                    '--features', 'dev-guest-events'],
+                   env=dict(os.environ, **NET), cwd=ROOT, check=True)
+    kernel = (ROOT / 'target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
+    (OUT / 'K.efi').write_bytes(kernel)
+    cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\n'
+    ad.setup('-accel whpx -cpu host', cfg)
+    (OUT / 'port.txt').write_text(str(srv.ports['agent']), newline='\n')
+    ad.ad19.copy(ROOT / DISK, OUT / 'fresh.img')
+
+
+def boot(stage, keys, timeout=450):
+    os.environ.update(NET)
+    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK)
+    before = ad.smoke_runs()
+    log = ad.run_kernel.run(timeout=timeout, keys=keys, ready=('proc 1: ready session', 1),
+                            selector=True, boot_profile=b'modern')
+    (OUT / (stage + '.log')).write_bytes(log.encode('latin-1'))
+    run, = ad.smoke_runs() - before
+    manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
+    result = manifest['result']
+    print(stage, run.name, result)
+    # The selector runs the slot's kernel. run.json's other EFI build is not booted.
+    with open(DISK, 'rb') as disk:
+        slot, reason = ad.ci.verify_slot(disk, ad.ci.SLOT_A if keys else ad.ci.SLOT_B)
+    if (not slot or slot['kernel_sha'] != ad.sha(OUT / 'K.efi')
+            or slot['image_sha'] != ad.sha(OUT / ('Slot.IMG' if keys else 'Bad.IMG'))):
+        raise SystemExit(f'unexpected slot contents: {reason}')
+    if (manifest['build']['profile'] != 'release' or 'selector' not in manifest
+            or result['timed_out'] or result['serial_sha256'] != hashlib.sha256(log.encode('latin-1')).hexdigest()
+            or manifest['build']['env']['KERNEL_NET_CASE'] or ad.model_server.KEY in log or '@TOS-EVENT' in log):
+        raise SystemExit('invalid release evidence')
+    if keys and (not result['keys_typed'] or result['qemu_exit'] != 0 or 'proc 1: ready session' not in log):
+        raise SystemExit('desktop input failed')
+    with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+        print(stage, run.name, result['serial_sha256'], file=f)
+    return log
+
+
+def trial():
+    # A signed, digest-valid release trial without a desktop fails before confirmation.
+    # Both tries use the release kernel, no debug fault switch.
+    tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
+    (OUT / 'Bad.IMG').write_bytes(ad.mkimage.build_image([tree, str(ROOT / 'patches')]))
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(ad.SIGN + ['init', '--dir', tmp], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(ad.SIGN + ['sign', ad.path('K.efi'), ad.path('Bad.IMG'), 'missing-session',
+                                   ad.path('Bad'), '--dir', tmp], check=True, stdout=subprocess.DEVNULL)
+    ad.ad19.tool('write-slot', DISK, 'b', ad.path('K.efi'), ad.path('Bad.IMG'), ad.path('Bad.MAN'), ad.path('Bad.SIG'))
+    _, nxt, _ = ad.ad19.state()
+    ad.ad19.tool('write-record', DISK, str(nxt), 'trial=1', 'tries=2', 'stamp_b=slot')
+    for n in (1, 2):
+        log = boot(f'update-{n}', None, 120)
+        if 'select: starting slot B as a trial' not in log or 'Session.ELF is missing' not in log:
+            raise SystemExit('trial did not fail at the missing session')
+
+
+def launcher(row, name):
+    return key('alt-spc') + key('down') * row + key('ret') + W('launch ' + name) + '\x01'
+
+
+def judge(stage, log):
+    lines = [l.removeprefix('proc 1: ') for l in log.splitlines()]
+    bad = []
+    wants = {
+        'refusal': ['panel refused Check', P + 'result 1 refused', 'panel cancel', P + 'work cancelled'],
+        'create': [P + 'tool 4 build Find 1 location local', 'panel confirmed Find', 'sup install 0',
+                   P + 'result 6 success', P + '| notes.txt:2: the needle is here', P + 'tool 9 launch Find needle',
+                   P + 'result 9 success', 'panel view Status done', 'shell launch Find', 'launch Find',
+                   'panel exported Find.XFILE'],
+        'reboot': ['launch Find', P + 'resume Find: 9 invocations', 'app install: Find version 2',
+                   P + 'result 14 failed', P + '| ' + ad.DIAG, 'panel version 1 active; restored Find revision 1',
+                   P + '| notes.txt:2: the needle is here'],
+        'fault': ['app install: App version 1', 'shell launch App', P + 'tool 4 log App',
+                  P + '| App was installed from project Fix, this workspace', P + 'tool 10 build App 2 location local',
+                  'app install: App version 2', P + 'result 12 success', P + '| ready: "the square of 7 is 49"',
+                  'panel view Status done'],
+        'offline': [P + 'work incomplete model error', 'shell launch Find', 'launch Find', P + 'resume Find',
+                    'app install: Find version 3', P + 'tool 22 launch Find needle', P + 'result 22 success',
+                    'panel view Status done'],
+    }
+    ad.ui.ordered(bad, lines, ['select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+                               *wants[stage], 'sup AgentPanel exit 0'])
+    counts = [re.sub(r' heap \d+', '', l.split(': ', 1)[1]) for l in lines
+              if l.startswith(('modern counts session:', 'modern counts idle:'))]
+    if len(counts) < 2 or len(set(counts)) != 1 or not counts[-1].endswith('files 0 handles 0 channels 0 queued 0'):
+        bad.append(f'resource counts {counts}')
+    if any(s in log for s in ('location remote', 'RBuild', 'halted', 'fault 0x', 'sup rejected')):
+        bad.append('unexpected build host, halt or request')
+    if stage == 'refusal' and 'sup install ' in log:
+        bad.append('unexpected install')
+    if stage == 'fault':
+        r, _, valid = ad.ad19.state()
+        if not all(valid) or (r['active'], r['failed'], r['reason']) != (0, 1, 2):
+            bad.append(f'wrong rollback {r}')
+        if not any(l.startswith(P + '| #') and ' fault App: proc ' in l and ' fault 14 ' in l for l in lines):
+            bad.append('missing fault record')
+    if bad:
+        raise SystemExit(bad)
+
+
+def main():
+    os.chdir(ROOT)
+    OUT.mkdir(parents=True, exist_ok=True)
+    ad.OUT = ad.ad15.OUT = str(OUT)
+    ad.ad19.DISK = ad.ad15.DISK = ad.DISK = DISK
+    ad.DRIVE = ad.DRIVE.replace('target/ad20/', 'target/ad20release/')
+    ad.ad15.DRIVE = ad.ad15.DRIVE.replace('target/ad20/', 'target/ad20release/')
+    for k in (*NET, 'KERNEL_NET_CASE', 'KERNEL_UPDATE_FAULT'):
+        os.environ.pop(k, None)
+    resume = sys.argv[1] if len(sys.argv) > 1 else None
+    srv = ad.model_server.Server(script=script, agent_port=int((OUT / 'port.txt').read_text()) if resume else 0)
+    if not resume:
+        prepare(srv)
+        with (OUT / 'evidence.txt').open('w', newline='\n') as f:
+            print(ad.git('rev-parse', 'HEAD'), ad.git('status', '--porcelain'), file=f)
+            for path in (ROOT / SDK, OUT / 'K.efi', OUT / 'Slot.IMG'):
+                print(path.name, ad.sha(path), file=f)
+    stages = {
+        'refusal': new('Check') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
+                   + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
+                   + W(P + 'work cancelled') + close,
+        'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + done + '\x01' + ad.shot('created')
+                  + close + launcher(2, 'Find') + panel + 'export Find\n' + W('panel exported Find.XFILE') + close,
+        'reboot': launcher(2, 'Find') + ad.RESUME + ad.FAIL + '\n' + confirm('Find') + W(P + 'work waiting')
+                  + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
+                  + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
+                  + W(P + 'work waiting') + close,
+        'update': None,
+        'fault': new('Fix') + BROKEN + '\n' + confirm('Fix') + W(P + 'work waiting') + close
+                 + launcher(2, 'App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
+                 + confirm('Fix') + done + '\x01' + ad.shot('repaired') + close,
+        'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
+                   + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + done + close,
+    }
+    previous = 'fresh'
+    for stage, keys in stages.items():
+        if resume == stage:
+            resume = None
+        if not resume:
+            ad.ad19.copy(OUT / (previous + '.img'), ROOT / DISK)
+            if keys is None:
+                trial()
+            else:
+                log = boot(stage, keys + quit_vm)
+                judge(stage, log)
+            if stage == 'create':
+                bad = ad.check_package(DISK)
+                if bad:
+                    raise SystemExit(bad)
+            ad.ad19.copy(ROOT / DISK, OUT / (stage + '.img'))
+        previous = stage
+    if resume:
+        raise SystemExit('unknown stage')
+    print('test_ad20_release: ok')
+
+
+if __name__ == '__main__':
+    main()

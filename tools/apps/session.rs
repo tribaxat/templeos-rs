@@ -157,7 +157,6 @@ impl Panel {
                 let code = wait(proc);
                 for h in &self.h[..3] { close(*h); }
                 debug(format!("sup AgentPanel exit {code}").as_bytes());
-                debug(b"counts idle");
                 return false;
             }
             let data = &buf[..n as usize];
@@ -210,11 +209,16 @@ fn main() -> u32 {
             }
         }
     }
+    // Take the baseline after the first heap allocation has mapped its page tables.
+    debug(format!("sup session pid {}", block().pid).as_bytes());
     debug(b"ready session");
     debug(b"counts session");
     let mut name = [0u8; 64];
     loop {
-        if panel.as_mut().is_some_and(|p| !p.pump()) { panel = None; }
+        if panel.as_mut().is_some_and(|p| !p.pump()) {
+            panel = None;
+            debug(b"counts idle");
+        }
         let n = if panel.is_some() { shell_poll(&mut name) } else { shell_take(&mut name) };
         if n <= 0 {
             yield_now();
