@@ -434,6 +434,12 @@ mod tests {
         assert_eq!(path(&[&long[..], b"/c"].concat()), Err(E_INVAL));
         assert_eq!(directory(b"a b"), Err(E_INVAL));
         assert_eq!(directory(b"a/b c/d"), Ok(()));
+        assert_eq!(directory(b"a/b//c"), Err(E_INVAL));
+        assert_eq!(directory(b"a/.hidden/c"), Err(E_INVAL));
+        assert_eq!(directory(b"a/b/c/"), Err(E_INVAL));
+        assert_eq!(path(b"a/b\0/c"), Err(E_INVAL));
+        assert_eq!(path(b"a/b\\c/d"), Err(E_INVAL));
+        assert_eq!(path(b"a/b*/c"), Err(E_INVAL));
         assert_eq!(path(b"a/b/c/d/e/f/g/h"), Ok(()));
         assert_eq!(path(b"a b/c"), Err(E_INVAL));
         for good in [&b"a"[..], b"Proj/Main.rs", &long, b"a b", b"P/a b.txt"] {
@@ -607,6 +613,11 @@ mod tests {
         // The number of files a request admits, or its error.
         let count = |set: &[(&[u8], &[u8])]| files(&files_request(set)).map(|v| v.len());
         let one = |p: &[u8], d: &[u8]| count(&[(p, d)]);
+        assert_eq!(one(b"P/src/lib/x", b""), Ok(1));
+        assert_eq!(
+            count(&[(b"P/src/x", b"1"), (b"P/src/../x", b"2")]),
+            Err(E_INVAL)
+        );
         assert_eq!(one(b"P/../x", b""), Err(E_INVAL));
         assert_eq!(one(b"P/x.Z", b""), Err(E_INVAL));
         assert_eq!(count(&[(b"P/a", b"1"), (b"P/A", b"2")]), Err(E_INVAL));

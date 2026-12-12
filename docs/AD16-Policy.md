@@ -48,7 +48,7 @@ about files outside its workspace and changes nothing.
 | `file_open` (12) | Only a descendant of its own project, with an exact first component. `OPEN_WRITE` needs write. Otherwise `E_RIGHTS`. `OPEN_SDK` reads the read-only SDK volume (drive `L`, T6), which holds no project, so it is allowed |
 | `file_remove` (32), `file_rename` (33), `files_write` (40) | Every path must name a descendant of its project, and the process needs write. The project itself is outside its workspace. Otherwise `E_RIGHTS`, and `files_write` writes none of its files |
 | `dir_list` (23) | Only its own project and directories below it (`Confine::dir`). The service's top level and other projects are `E_RIGHTS` |
-| `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. Call 16 stays unconfined even for nested names. The other two write `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |
+| `project_create` (16), `checkpoint` (17), `restore` (18) | `E_RIGHTS`. Call 16 requires an unconfined caller even for nested names. The other two access `C:/Modern/History/`, outside the workspace. The launcher takes and restores checkpoints for it |
 | `app_install` (19), `app_spawn` (20), `app_remove` (21), `process_spawn` (9), `shell_take` (30), `shell_notice` (31), `update_stage` (37), `boot_slot` (38), `process_spawn_grant` (39) | `E_RIGHTS`, as for every process but the supervisor |
 | `app_launch` (22) | Allowed: the child is confined as above |
 | Streams, channels, waits, memory, windows, clipboard, diagnostics, `debug_write`, `exit` | Unchanged. They name no file. See "Known limits" for what they still allow |

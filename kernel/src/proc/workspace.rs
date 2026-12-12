@@ -235,7 +235,7 @@ unsafe fn mkdirs(cx: &dsk::Ctx, dir: &[u8]) -> Result<(), dsk::Throw> {
     }
 }
 
-/// `file_open`'s check of a path to write: a file in a project needs the project, and no
+/// `file_open`'s check of a path to write: a nested file needs its parent, and no
 /// directory may be replaced by a file. `E_NOENT` or `E_EXIST`.
 pub(super) fn writable_path(path: &[u8]) -> Result<(), i64> {
     // SAFETY: `disk`'s context.
@@ -955,9 +955,9 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
 }
 
 /// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`
-/// 0) or of the project `name`, each a kind byte (`d` a project, `f` a file), the name and a
+/// 0) or of the directory `name`, each a kind byte (`d` a directory, `f` a file), the name and a
 /// NUL, written to `buf`; returns their length. Only names the service admits are listed.
-/// `E_NOENT` without the project, `E_LIMIT` when they pass `cap` (nothing is written).
+/// `E_NOENT` without the directory, `E_LIMIT` when they pass `cap` (nothing is written).
 pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
     let dir = match len {
         0 => {
@@ -1061,15 +1061,14 @@ fn path_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
 /// # Safety
 /// `cx` is `disk`'s context.
 unsafe fn has_history(cx: &dsk::Ctx, path: &[u8]) -> Result<bool, dsk::Throw> {
-    // SAFETY: the caller's.
     let p = &path[FILES_DIR.len()..];
     // SAFETY: the caller's. Only projects own history.
     unsafe { Ok(!p.contains(&b'/') && dsk::is_dir(cx, &[HISTORY, p].concat())?) }
 }
 
 /// `file_remove(name, len)` (AD10, docs/AD10-Files-Contract.md): removes the file `name`, or
-/// the project `name` when it holds no entry at all, in one transaction. `E_NOENT` when there
-/// is neither, `E_EXIST` for a project that holds an entry (a hidden one included, which
+/// the directory `name` when it holds no entry at all, in one transaction. `E_NOENT` when there
+/// is neither, `E_EXIST` for a directory that holds an entry (a hidden one included, which
 /// compatibility code can make), so nothing is ever left allocated without its directory, and
 /// `E_RIGHTS` for a project with checkpoints (`has_history`).
 pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
@@ -1126,12 +1125,12 @@ unsafe fn fits(cx: &dsk::Ctx, root: &[u8], extra: usize) -> Result<bool, dsk::Th
     Ok(true)
 }
 
-/// `file_rename(from, flen, to, tlen)` (AD10): gives the file or project `from` the path `to`
+/// `file_rename(from, flen, to, tlen)` (AD10): gives the file or directory `from` the path `to`
 /// in one transaction, so after a crash it lies under one of the two. Within one directory
 /// the entry is renamed in place (`dsk::rename`), a project with its files; a file moved to
 /// another directory is written there and deleted here, at most `FILE_MAX` bytes (`E_LIMIT`).
-/// A file `to` is replaced. `E_NOENT` without `from` or `to`'s project, `E_EXIST` when `to`
-/// is a directory or a project would replace a file, `E_INVAL` for a project moved into one,
+/// A file `to` is replaced. `E_NOENT` without `from` or `to`'s parent, `E_EXIST` when `to`
+/// is a directory or a directory would replace a file, `E_INVAL` for changing its parent,
 /// `E_RIGHTS` for a project with checkpoints (`has_history`).
 pub(super) fn file_rename(from: u64, flen: u64, to: u64, tlen: u64) -> Result<i64, i64> {
     let (a, b) = (path_in(from, flen)?, path_in(to, tlen)?);

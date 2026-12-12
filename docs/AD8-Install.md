@@ -83,8 +83,8 @@ The runs of the gate are listed in the pull request.
 
 * Install candidates come from the boot volume's `Run.TXT` or the project in a development build. A release build starts the fixed session supervisor of GUI24 (I106), which installs nothing: its only images are its own, so installs there wait for a supervisor that takes them from a project.
 * One manifest format, no per-application data directory, no signature (AD18's build record records the dependencies): the CRC detects change, not tampering by a writer that can also rewrite the manifest. HolyC code of the compatibility profile can write every directory here.
-* Projects hold files only, at most 32 and 6 MiB together for checkpoints, each at most 4 MiB. Subdirectories made by compatibility code are neither copied nor removed, and `app_remove` refuses an application's directory that holds one.
+* A checkpoint captures up to 32 direct files and 6 MiB total, each file at most 4 MiB. Restore leaves nested directories untouched. `app_remove` refuses an installed application directory with subdirectories.
 * `disk` and the manifest check run on the 64 KiB load stack, a heap allocation with no guard page or canary: an overflow would corrupt the heap unseen. The deepest call measured on it reached 14,800 bytes, on the failed-commit path in a debug build (AD7-Services.md, #235); the depth does not grow with file sizes.
-* Checkpoints are kept until the drive is full; there is no pruning and no deletion of a project.
-* All applications share one file directory and its projects; there is no per-application authority yet.
+* Checkpoints are permanent. A project with checkpoints cannot be removed or renamed.
+* Applications share the root unless a launcher limits them to a project under [AD16](AD16-Policy.md).
 * Atomicity is per call (above). Drive C exists only in a `KERNEL_NVME=qemu` build on QEMU's NVMe model (decision 16).
