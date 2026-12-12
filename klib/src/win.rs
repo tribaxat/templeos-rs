@@ -3963,14 +3963,51 @@ mod tests {
     type Scan = fn(&mut Desk, u8);
     const SOURCES: [(Scan, Scan); 2] = [(Desk::scan, Desk::usb_scan), (Desk::usb_scan, Desk::scan)];
 
+    use crate::hid::Typist;
+
+    fn report(d: &mut Desk, k: &mut Typist, mods: u8, key: u8) {
+        k.report(&[mods, 0, key, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
+            .unwrap();
+    }
+
+    #[test]
+    fn usb_alt_handoff_keeps_preview_until_all_up() {
+        for (from, to) in [(4, 64), (64, 4)] {
+            let (mut d, a, b) = shell_desk();
+            d.minimise(b);
+            let mut k = Typist::new(0x2B);
+            report(&mut d, &mut k, from, 43);
+            assert_eq!(d.switching, Some(b));
+            assert!(k.report(&[to, 0, 43], 0, &mut |_| panic!()).is_err());
+            report(&mut d, &mut k, to, 43); // Tab stays down across the handoff
+            assert_eq!((d.switching, d.focus()), (Some(b), Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            report(&mut d, &mut k, 0, 0);
+            assert_eq!((d.switching, d.focus()), (None, Some(b)));
+            assert!(!d.window(b).unwrap().minimised());
+        }
+    }
+
+    #[test]
+    fn idle_usb_detach_cancels_preview_but_preserves_held_alt() {
+        let (mut d, a, b) = shell_desk();
+        d.minimise(b);
+        let mut first = Typist::new(0x2B);
+        let mut idle = Typist::new(0x2B);
+        report(&mut d, &mut first, 4, 43);
+        assert_eq!(d.switching, Some(b));
+        d.usb_detach(&mut idle);
+        assert_eq!((d.switching, d.focus()), (None, Some(a)));
+        assert!(d.window(b).unwrap().minimised());
+        report(&mut d, &mut first, 4, 0);
+        report(&mut d, &mut first, 4, 43); // no new Alt make
+        assert_eq!(d.switching, Some(b));
+        report(&mut d, &mut first, 0, 0);
+        assert_eq!(d.focus(), Some(b));
+    }
+
     #[test]
     fn usb_detach_releases_only_the_departing_keyboards_holds() {
-        use crate::hid::Typist;
-        fn report(d: &mut Desk, k: &mut Typist, mods: u8, key: u8) {
-            k.report(&[mods, 0, key, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
-                .unwrap();
-        }
-
         let (mut d, a, b) = shell_desk();
         let mut first = Typist::new(0x2B);
         let mut second = Typist::new(0x2B);
