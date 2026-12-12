@@ -296,8 +296,9 @@ fn run(project: &str, relay: &mut Relay) -> Result<End, i64> {
     Ok(stop.unwrap_or(End::Status(status)))
 }
 
-/// Builds and checks the image; the line that ends the build and the exit status. `record`
-/// is the build record's start, the image's line to come.
+/// Builds and checks the image; the line that ends the build and the exit status. `inputs` holds
+/// what the build record needs besides the image and the dep-info: the application, the toolchain
+/// lines and the snapshot of the project's files.
 fn build(project: &str, head: &str, inputs: &Inputs) -> (String, u32) {
     let mut relay = Relay {
         prefix: format!("/{project}/").into_bytes(),

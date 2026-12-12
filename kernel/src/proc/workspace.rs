@@ -403,8 +403,8 @@ pub(super) fn refresh_apps() {
 /// in one transaction, which keeps the replaced version as the previous one (`KEPT`).
 ///
 /// With `index` 0 and a build record `Build.REC` in the project (AD18, `klib::pkg`), the record
-/// must name the manifest's application, version and image and the project's `.rs` files exactly
-/// (`E_INVAL`); the install then makes a checkpoint of the project, the revision the source
+/// must name the manifest's application, version and image, and every source of the record must
+/// be a project file with that size and CRC-32 (`E_INVAL`); the install then makes a checkpoint of the project, the revision the source
 /// record names, and keeps the record beside the image. A project a checkpoint cannot copy is
 /// `E_LIMIT`. The checkpoint is a transaction of its own before the install's: a crash between
 /// them leaves an extra checkpoint and the old version installed.
