@@ -362,6 +362,16 @@ fn fix_and_exchanges(key: &[u8]) {
             record_size(&format!("{p}.WRK"));
         }
     }
+    // #482: the resumed record has used its bound, so `continue` stops again at once; `new`
+    // replaces the record with a new task on the same workspace, which has room.
+    let steps = [
+        ("work limited", Act::Send("continue")),
+        ("work limited", Act::Send("new")),
+        ("work waiting no task yet", Act::Send("Exchanges anew")),
+        ("work ", Act::Send("quit")),
+    ];
+    session("Anew", b"Exch65", key, &steps);
+    record_size("Exch65.WRK");
 }
 
 /// Contract fixture F04 (#299): patches of several files, all or none; afterwards each file's

@@ -28,7 +28,8 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    cancelled after 5 s and an install whose answer comes after its cancel (F14, F15);
    after #401's fixtures, Fix, the measured build-and-fix loop (#443), and three workspaces
    whose tasks need EXCHANGES_MAX minus one, EXCHANGES_MAX and one more exchanges, the last
-   also passing the record's byte bound. The second boot resumes both records, checks that neither
+   also passing the record's byte bound; Anew resumes the last, whose `continue` stops at once,
+   and `new` starts a new task on its workspace (#482). The second boot resumes both records, checks that neither
    stored record holds the credential, has the agent refuse a torn, a foreign and an
    unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
@@ -330,8 +331,11 @@ EXCH = {f'Exchanges {n}': n for n in (EXCHANGES_MAX - 1, EXCHANGES_MAX, EXCHANGE
 for task, n in EXCH.items():
     call = f'@tool run App out {OUTPUT_MAX}\n@end' if n > EXCHANGES_MAX else '@tool list\n@end'
     SCRIPTS[task] = [call] * (n - 1) + ['Exchanges done.']
+# #482: the task that `new` starts on the workspace whose record used its exchange bound.
+ANEW = 'Exchanges anew'
+SCRIPTS[ANEW] = ['A new task has room.']
 NAMES = {**{t: t.split()[0].lower() for t in SCRIPTS}, DEMO: 'demo', LAB: 'lab', BOUNDS: 'bounds', FIX: 'fix',
-         **{t: t.replace('Exchanges ', 'exch') for t in EXCH},
+         **{t: t.replace('Exchanges ', 'exch') for t in EXCH}, ANEW: 'anew',
          NOBUILD: 'nobuild', STALL: 'stall', MULTI: 'multi', **{t: t.replace(' ', '') for t in REPLIES}}
 
 
@@ -581,7 +585,19 @@ def judge_fix(lines, served):
         size = next((int(l.split()[-1]) for l in lines if l.startswith(f'sup record {name}.WRK bytes ')), -1)
         if not 0 < size <= STATE_MAX:
             bad.append(f'{name}: record of {size} bytes')
+    # #482: the resumed record admits no exchange, also after `continue`; `new` starts a task with room.
+    anew = results(lines, 'Anew')
+    limited = 'agent work limited the exchange bound is used up; type new to start a new task on this workspace'
+    want = [f'agent resume Exch65: {EXCHANGES_MAX} invocations, {EXCHANGES_MAX} exchanges, 0 interrupted',
+            limited, limited, 'agent work new Exch65', 'agent work waiting no task yet', 'agent exchange 1 inference',
+            'agent work waiting the model waits for the user', 'agent end waiting the model waits for the user']
+    got = [l for l in anew[1] if l.startswith(('agent work ', 'agent exchange ', 'agent end ',
+                                               'agent resume Exch65:'))] if anew else []
+    if len(got) != len(want) or not all(g.startswith(w) for g, w in zip(got, want)):
+        bad.append(f'anew: {got}')
     notes = [n for m, n in served if m == 'agent']
+    if 'served anew 0' not in notes:
+        bad.append('anew: the new task reached no exchange')
     if not any(n.startswith('served exch65 ') and n.endswith(' omitted') for n in notes):
         bad.append('exch65: no request showed the oldest data omitted')
     if any(n.startswith(('served exch63 ', 'served exch64 ', 'served fix ')) and n.endswith(' omitted') for n in notes):

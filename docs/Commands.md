@@ -160,7 +160,8 @@ py -I tools/scripts/test_ad14_build.py
 cargo test -p klib --lib -- agent::
 py -I tools/scripts/test_ad15_agent.py
 # AD15 desktop panel and the phase 11 scenario (#60, WHPX, about 15 minutes; with target/sdk/sdk.img also a boot
-# that builds in the guest with the agent through `build`, T7): drive C as above, the panel and its
+# that builds in the guest with the agent through `build`, T7, and a boot of supervisor phase `real` on a fresh drive
+# where the scripted model builds, installs without `RBuild check`, tests and launches Hello's App, #464): drive C as above, the panel and its
 # session supervisor, and two modern boots driven by keys through the QEMU monitor, each key after the log line
 # it waits for (run_kernel.py's byte 0x05). Logs and the confirmation's screen dump in target/ad15ui/.
 py -I tools/scripts/test_ad15_ui.py
@@ -177,7 +178,8 @@ py -I tools/scripts/test_ad15_ui.py --bridge [model name, default claude-opus-5-
 # One step (1 to 4) of the real model's ladder (#444, docs/AD15-Agent.md "Real-model ladder"), on the same bridge:
 # a fresh drive whose supervisor installs the local build and makes the workspaces Hello and Fresh, the step's
 # task typed into the panel, its install question answered y. Needs target/sdk/sdk.img; up to 35 minutes, usually
-# 3 to 5. Keeps target/ad15ui/ladder-<n>.log and the panel's screen dumps panel-ladder-<n>*.ppm. Each run spends
+# 3 to 5. Keeps target/ad15ui/ladder-<n>.log and the panel's screen dumps panel-ladder-<n>.ppm and, when the step installs,
+# panel-ladder-<n>-confirm.ppm (<n> is the step; a later run of the same step replaces them). Each run spends
 # the user's subscription; run it by hand only.
 py -I tools/scripts/test_ad15_ui.py --bridge [model name] --step <n>
 # AD25 (#445): an installed application faults, and the agent, with a scripted model, finds the fault in the
