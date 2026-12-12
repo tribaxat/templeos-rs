@@ -75,6 +75,10 @@ def isolation(target):
             with (bundle / 'Boot.img').open('rb') as f:
                 find = check.fat_read(f, 2048)
                 expected = b'compatibility\n' if compatibility else b'modern\n'
+                require(find([b'PROFILE TXT']) == b'compatibility\n', 'distribution boot profile')
+                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
+                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
+                    require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
                 require(find([b'EFI        ', b'TOS        ', b'PROFILE TXT']) == expected, 'install profile')
                 require(find([b'TEMPLEOSIMG']) == b'distribution', 'distribution RAM disk')
         require(run_kernel.sha256(output) == before, 'distribution replaced the default image')
