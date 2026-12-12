@@ -497,7 +497,7 @@ Each invocation builds both EFI programs and stages the session in a fresh direc
 
 The release builder uses Python 3.11 or newer to read the UEFI flags from `.cargo/config.toml`. For the kernel and selector it passes those flags and `-Clink-arg=/DEBUG:NONE` through `CARGO_ENCODED_RUSTFLAGS`. This overrides ambient Rust flags for that Cargo invocation only.
 
-The test builds twice in independent directories at the fixed epoch with different ambient flag overrides, checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu, cancellation, both live profiles, refusal of an occupied LBA 0 and a confirmed install onto a disposable blank 512 MiB NVMe image. `check_install.py` compares the installed selector and slot A kernel with the separate source files. Screens are saved as `target/live-{menu,adam,eve}.ppm`.
+The test builds twice in independent directories at the fixed epoch with different ambient flag overrides and checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu, cancellation, both live profiles, refusal of an occupied LBA 0 and a confirmed install onto a disposable blank 512 MiB NVMe image. `check_install.py` compares the installed selector and slot A kernel with the separate source files. The installed disk boots Eve alone before the live isolation check. Two more boots use a separate `KERNEL_AHCI=qemu` kernel and verify that Try Adam and confirmed Install both skip AHCI and leave a disposable RedSea disk unchanged. Screens are saved as `target/live-{menu,adam,eve}.ppm`.
 
 ```sh
 py -I tools/scripts/mkrelease.py
@@ -526,7 +526,9 @@ py -I tools/scripts/mknvme_fixture.py make|make-corrupt|check <img> [text]
 # make slot and record states on an image under target/ (docs/AD19-Update.md). test_check_install.py tests its
 # readers and writers against fixed bytes, the same as klib/tests/ref/Update.txt (--write regenerates that file), no VM.
 py -I tools/scripts/test_install.py
-py -I tools/scripts/check_install.py check <img> <BOOTX64.EFI> <TempleOS.IMG> [data-out-dir] | state <img>
+# Give the source kernel in its ESP directory. Direct boots use EFI/BOOT/BOOTX64.EFI with EFI/TOS/SELECT.EFI.
+# AD28 live boots use EFI/TOS/KERNEL.EFI with the selector at EFI/BOOT/BOOTX64.EFI.
+py -I tools/scripts/check_install.py check <img> <source-kernel> <TempleOS.IMG> [data-out-dir] | state <img>
 py -I tools/scripts/check_install.py slots <img> | record <img>
 py -I tools/scripts/check_install.py write-slot <img> <a|b> <kernel> <image> [manifest signature] | write-slot <img> <a|b> zero
 py -I tools/scripts/check_install.py flip <img> <a|b> <offset> | write-record <img> <0|1> zero | write-record <img> <0|1> [torn=N] [field=value ...]

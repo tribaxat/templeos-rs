@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_install as check
 import mkrelease as media
+import mknvme_fixture as fixture
 import mksdk
 import redsea_mkiso
 import run_kernel
@@ -176,8 +177,13 @@ def boots(files, tmp):
         path.write_bytes(data)
     ram = tmp / 'TempleOS.IMG'
     disk = tmp / 'nvme.img'
-    base = ('-accel whpx -cpu host -nic none -drive file=target/TempleOS.img,format=raw,if=none,id=src,snapshot=on '
-            '-device ide-hd,drive=src,bootindex=0')
+    machine = '-accel whpx -cpu host -nic none'
+
+    def medium(path):
+        return (machine + f' -drive file={path.relative_to(media.ROOT).as_posix()},format=raw,if=none,id=src,'
+                'snapshot=on -device ide-hd,drive=src,bootindex=0')
+
+    base = medium(media.OUTPUT)
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
     with disk.open('xb') as f:
         f.truncate(512 << 20)
@@ -209,8 +215,9 @@ def boots(files, tmp):
     log = boot('a' + adam, 'adam')
     require('boot profile: compatibility' in log and 'hand-over: live, installer=false' in log
             and 'nvme: skipped for live session' in log, log[-2000:])
-    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
-                                   'if=none,id=nv0 -device nvme,serial=ad28,drive=nv0')
+    nvme = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+            'if=none,id=nv0 -device nvme,serial=ad28,drive=nv0')
+    os.environ['TOS_QEMU_ARGS'] = base + nvme
     log = boot(confirm + 'n' + menu)
     require('starting live' not in log, log[-2000:])
     command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
@@ -224,11 +231,46 @@ def boots(files, tmp):
     log = boot(command + '1\n', writes=True)
     require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
+    # Boot the installed NVMe alone before disturbing its record for the isolation check.
+    os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
+    eve = '\x05proc 1: ready session\n\x01'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=eve + quit_vm, ready=('select', 0))
+    require(all(s in log for s in ("the selector's own disk has the layout", 'hand-over: slot A,',
+                                   'boot profile: modern', 'nvme: 1 of 6 partitions mounted', 'proc 1: ready session'))
+            and 'hand-over: live' not in log and 'panic' not in log, log[-2000:])
+    os.environ['TOS_QEMU_ARGS'] = base + nvme
     # An installed selector would repair this missing record. A live boot must ignore it.
     check.write_record(disk, 0, ['zero'])
-    log = boot('e\x05proc 1: ready session\n\x01', 'eve')
+    log = boot('e' + eve, 'eve')
     require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
             and 'nvme: skipped for live session' in log, log[-2000:])
+
+    # mkrelease strips KERNEL_AHCI. Exercise an explicitly enabled kernel on separate media.
+    sata = tmp / 'sata.img'
+    fixture.make(fixture.image_path(str(sata)))
+    before = run_kernel.sha256(sata)
+    dev = tmp / 'dev.img'
+    os.environ['KERNEL_AHCI'] = 'qemu'
+    arch = 'x86_64-unknown-uefi'
+    subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--release', '--target', arch,
+                    '-p', 'kernel', '--features', 'dev-guest-events'], cwd=media.ROOT, check=True)
+    with dev.open('xb') as f:
+        media.write_disk(f, {
+            b'EFI        ': {
+                b'BOOT       ': {b'BOOTX64 EFI': files['EFI/BOOT/BOOTX64.EFI']},
+                b'TOS        ': {b'KERNEL  EFI': (media.TARGET / arch / 'release/kernel.efi').read_bytes()}},
+            b'TEMPLEOSIMG': files['TempleOS.IMG']})
+    os.environ['TOS_QEMU_ARGS'] = (
+        medium(dev)
+        + ' -device ich9-ahci,id=ahci'
+        + f' -drive file={sata.relative_to(media.ROOT).as_posix()},format=raw,if=none,id=sata'
+        + ' -device ide-hd,drive=sata,bus=ahci.0,serial=ad28sata')
+    for keys, installer in [('a', 'false'), (confirm + 'y', 'true')]:
+        log = boot(keys + adam)
+        require(f'hand-over: live, installer={installer}' in log and 'ahci: skipped for live session' in log
+                and 'ahci: admitted' not in log, log[-2000:])
+        require(run_kernel.sha256(sata) == before, 'live boot changed the AHCI disk')
+        print('live AHCI skipped, installer', installer, 'unchanged SHA-256', before)
 
 
 if __name__ == '__main__':
