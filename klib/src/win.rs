@@ -359,6 +359,8 @@ pub struct Window {
     pub owner: u32,
     /// A transient belongs to one top-level window. The pair stays adjacent in z order.
     parent: Option<usize>,
+    /// Requested frame displacement from the parent, before the screen clamp.
+    offset: (i64, i64),
     kind: u64,
     /// The frame's top left corner.
     pub x: i64,
@@ -1357,6 +1359,11 @@ impl Desk {
             return Err(E_LIMIT);
         }
         let slot = self.wins.iter().position(Option::is_none).ok_or(E_LIMIT)?;
+        let insert_at = if let Some((parent, ..)) = child {
+            self.z.iter().position(|&s| s == parent).ok_or(E_INVAL)? + 1
+        } else {
+            self.z.len()
+        };
         let next = self.next_id.checked_add(1).ok_or(E_LIMIT)?;
         let px = content(w, h)?;
         // Centred above the panel, each next window 24 pixels lower right, eight in a cycle.
@@ -1366,6 +1373,7 @@ impl Desk {
             id: self.next_id,
             owner,
             parent: child.map(|c| c.0),
+            offset: (0, 0),
             kind: child.map_or(0, |c| c.1),
             x: ((self.w - ow) / 2 + at).max(8),
             y: ((self.h - PANEL - oh) / 2 + at).max(8),
@@ -1386,13 +1394,14 @@ impl Desk {
         self.next_id = next;
         self.pixels += w * h;
         if let Some((parent, kind, (x, y))) = child {
-            self.dismiss_switcher();
-            self.z.push(slot);
+            // The validated parent is in the stack. Inserting beside it preserves the
+            // foreground task, including any switcher preview, for a plain transient.
+            self.z.insert(insert_at, slot);
             self.move_to(slot, x, y);
             if kind != WS_CHILD {
                 self.cancel_grab(parent);
+                self.set_focus(Some(parent));
             }
-            self.set_focus(Some(parent));
         } else {
             self.set_focus(Some(slot));
         }
@@ -1604,28 +1613,29 @@ impl Desk {
     /// Moves the frame of `slot` to `(x, y)`, kept where its title bar can still be grabbed,
     /// above the panel.
     fn move_to(&mut self, slot: usize, x: i64, y: i64) {
-        let child = self.child(slot);
-        let delta = self.place(slot, x, y);
-        if let Some(c) = child
-            && let Some(w) = self.window(c)
+        if let Some(p) = self.window(slot).and_then(|w| self.window(w.parent?)) {
+            let offset = (x - p.x, y - p.y);
+            if let Some(w) = &mut self.wins[slot] {
+                w.offset = offset;
+            }
+        }
+        self.place(slot, x, y);
+        if let Some(c) = self.child(slot)
+            && let (Some(p), Some(w)) = (self.window(slot), self.window(c))
         {
-            self.place(c, w.x + delta.0, w.y + delta.1);
+            self.place(c, p.x + w.offset.0, p.y + w.offset.1);
         }
     }
 
-    fn place(&mut self, slot: usize, x: i64, y: i64) -> (i64, i64) {
+    fn place(&mut self, slot: usize, x: i64, y: i64) {
         let (sw, sh) = (self.w, self.h);
         self.damage_window(slot);
-        let mut delta = (0, 0);
         if let Some(win) = self.wins[slot].as_mut() {
-            let old = (win.x, win.y);
             let lo = 24 - win.outer().2;
             win.x = x.clamp(lo, (sw - 24).max(lo));
             win.y = y.clamp(0, (sh - PANEL - TITLE).max(0));
-            delta = (win.x - old.0, win.y - old.1);
         }
         self.damage_window(slot);
-        delta
     }
 
     /// Resizes the content of `slot`, clamped to `MAX_SIDE` and to the window's minimum, `MIN_W`
@@ -2014,12 +2024,13 @@ impl Desk {
             self.swallow = buttons != 0;
             return;
         }
-        if pressed != 0 && self.grab.is_none() {
+        if pressed != 0 {
             let menu = self.z.iter().rev().copied().find(|&s| {
                 self.window(s)
                     .is_some_and(|w| w.kind == WS_MENU && !w.minimised)
             });
             if let Some(m) = menu
+                && self.grab.is_none_or(|g| grab_slot(g) == m)
                 && self.hit() != Some(m)
             {
                 self.close(m);
@@ -4663,6 +4674,59 @@ mod tests {
         d.close(c);
         d.scan(0xb8);
         assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
+    fn child_offset_survives_clamping() {
+        let (mut d, p) = one_window();
+        let c = d.create_child(1, p, WS_CHILD, [50, 60, 80, 40]).unwrap();
+        let start = geometry(&d, c);
+        d.move_to(p, 616, 400);
+        assert_eq!(geometry(&d, c), (616, 480 - PANEL - TITLE, 80, 40));
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, c), start);
+        d.move_to(c, 60, 70);
+        d.move_to(p, 0, 0);
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, c), (60, 70, 80, 40));
+    }
+
+    #[test]
+    fn background_child_keeps_focus_and_order() {
+        let (mut d, p) = one_window();
+        let a = d.create(2, 60, 40).unwrap();
+        let b = d.create(3, 80, 60).unwrap();
+        events(&mut d, p);
+        events(&mut d, b);
+        let c = d.create_child(1, p, WS_CHILD, [10, 10, 60, 30]).unwrap();
+        assert_eq!(d.z, [p, c, a, b]);
+        assert_eq!(d.mru().collect::<Vec<_>>(), [b, a, p]);
+        assert_eq!(d.focus(), Some(b));
+        d.key(65, 0);
+        assert_eq!(events(&mut d, b), [Event::Key { code: 65, mods: 0 }]);
+        assert!(!d.pending(p) && !d.pending(c));
+        d.close(c);
+        let dialog = d.create_child(1, p, WS_MODAL, [10, 10, 60, 30]).unwrap();
+        assert_eq!(d.z, [a, b, p, dialog]);
+        assert_eq!(d.focus(), Some(dialog));
+    }
+
+    #[test]
+    fn outside_chord_dismisses_grabbed_menu() {
+        let (mut d, p) = one_window();
+        let menu = d.create_child(1, p, WS_MENU, [60, 10, 120, 60]).unwrap();
+        to_at(&mut d, (175, 165));
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(menu)));
+        to_at(&mut d, (110, 130));
+        d.pointer(0, 0, 3);
+        assert!(d.window(menu).is_none() && d.grab.is_none());
+        assert_eq!(d.focus(), Some(p));
+        d.pointer(0, 0, 2);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, p), [Event::Focus(false), Event::Focus(true)]);
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(p)));
     }
 
     #[test]
