@@ -23,7 +23,7 @@ mod tos;
 use tos::*;
 
 /// The culprit's results, in its order.
-const MALFORMED: [i64; 57] = [
+const MALFORMED: [i64; 64] = [
     E_LIMIT, E_INVAL, E_INVAL, E_INVAL, 1, E_LIMIT, 0, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL,
     E_FAULT, E_FAULT, E_FAULT, E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, E_FAULT, E_FAULT,
     E_BADHANDLE, 0, E_BADHANDLE, E_BADHANDLE, 1, 3, // titles from here (GUI1)
@@ -31,6 +31,7 @@ const MALFORMED: [i64; 57] = [
     E_BADHANDLE, 0, 1, 1, E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, // handle_wait (GUI11)
     0, 0, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_INVAL, E_BADHANDLE,
     E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, // window_set (GUI8)
+    E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, E_BADHANDLE, E_FAULT, E_FAULT, E_INVAL,
 ];
 /// What the host's input leaves with a and b (docs/AD11-Windows.md, "Scenario").
 const REPORT_A: &[u8] = b"a keys yq focus +-+-+ press none wheel none size 168x100";
@@ -82,6 +83,56 @@ fn report(h: &[u64; 4], want: &[u8]) -> bool {
     ok && wait(h[0]) == 0
 }
 
+fn fill(h: u64, width: u32, height: u32, colour: u32) -> bool {
+    let row = [colour; 320];
+    (0..height).all(|y| window_draw(h, 0, y, width, &row[..width as usize]) == 0)
+}
+
+/// GUI13: exercise the same window calls as an application, with host-driven presses and keys.
+fn children() -> Result<bool, i64> {
+    let p = window_create(320, 180)?;
+    let mut ok = window_title(p, b"Parent") == 0 && fill(p, 320, 180, 0x355578);
+    let modal = window_child(p, WS_MODAL, [64, 32, 180, 76])?;
+    ok &= window_title(modal, b"Modal dialog") == 0 && fill(modal, 180, 76, 0xffdc92);
+    ok &= window_child(modal, WS_CHILD, [0, 0, 8, 8]) == Err(E_INVAL);
+    ok &= window_child(p, WS_MENU, [0, 0, 8, 8]) == Err(E_INVAL);
+    debug(b"modal");
+    loop {
+        match window_event(modal)? {
+            Some([EV_KEY, code, _, _]) => {
+                ok &= code == b'm' as u32;
+                break;
+            }
+            None => { wait_any(&[modal]); }
+            _ => {}
+        }
+    }
+    ok &= close(modal) == 0;
+    let mut focus = 0;
+    while let Some([kind, on, _, _]) = window_event(p)? {
+        ok &= kind == EV_FOCUS;
+        focus = focus * 2 + on;
+    }
+    ok &= focus == 5; // gained, lost to the modal, regained
+    let menu = window_child(p, WS_MENU, [32, 8, 144, 80])?;
+    ok &= window_title(menu, b"Menu") == 0 && fill(menu, 144, 80, 0x70c0ac);
+    debug(b"menu");
+    loop {
+        match window_event(menu) {
+            Err(E_BADHANDLE) => break,
+            Err(e) => return Err(e),
+            Ok(None) => { wait_any(&[menu]); }
+            _ => {}
+        }
+    }
+    let child = window_child(p, WS_CHILD, [0, 0, 8, 8])?;
+    ok &= window_title(menu, b"stale") == E_BADHANDLE && close(menu) == 0;
+    ok &= window_event(child)?.is_none();
+    ok &= close(p) == 0 && wait_poll(&[child]) == 0;
+    ok &= window_event(child) == Err(E_BADHANDLE) && close(child) == 0;
+    Ok(ok)
+}
+
 fn main() -> u32 {
     let (Some((a, _, _)), Some((b, bh, bn))) = (start(1), start(2)) else {
         verdict(b"windows.start", false);
@@ -127,6 +178,9 @@ fn main() -> u32 {
     // it again, which ends the spinner as a cancellation does.
     debug(b"close");
     verdict(b"windows.force", wait(spin[0]) == -200);
+    debug(b"counts startchild");
+    verdict(b"windows.children", children() == Ok(true));
+    debug(b"counts endchild");
     debug(b"screen");
     loop {
         yield_now(); // the host ends the run, which saves the screen

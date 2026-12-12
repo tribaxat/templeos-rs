@@ -481,6 +481,21 @@ pub fn window_create(w: u64, h: u64) -> Result<u64, i64> {
     if r < 0 { Err(r) } else { Ok(hd) }
 }
 
+pub const WS_CHILD: u64 = 3;
+pub const WS_MENU: u64 = 4;
+pub const WS_MODAL: u64 = 5;
+
+/// [x, y, width, height] relative to the parent's content. Close the handle even after
+/// dismissal (outside press for a menu, parent closed for any child), when events return E_BADHANDLE.
+pub fn window_child(parent: u64, kind: u64, rect: [i32; 4]) -> Result<u64, i64> {
+    if !matches!(kind, WS_CHILD | WS_MENU | WS_MODAL) {
+        return Err(E_INVAL);
+    }
+    let mut hd = 0u64;
+    let r = sc(50, parent, kind, rect.as_ptr() as u64, &mut hd as *mut u64 as u64);
+    if r < 0 { Err(r) } else { Ok(hd) }
+}
+
 /// Copies `px`, `0xRRGGBB` pixels `w` a line, into the window's content at `(x, y)`.
 pub fn window_draw(h: u64, x: u32, y: u32, w: u32, px: &[u32]) -> i64 {
     let rows = if w == 0 { 0 } else { px.len() / w as usize };

@@ -261,9 +261,14 @@ pub fn take_end() -> Option<u32> {
     svc()?.desk.take_end()
 }
 
-/// Whether a `handle_wait` on the window in `slot` ends (`Desk::pending`).
-pub fn pending(slot: u32) -> bool {
-    svc().is_none_or(|s| s.desk.pending(slot as usize))
+/// Dismissal wakes a waiter even if another window has already reused the slot.
+pub fn pending(id: u32) -> bool {
+    svc().is_none_or(|s| s.desk.slot(id).is_none_or(|slot| s.desk.pending(slot)))
+}
+
+fn resolve(h: u64, rights: u8) -> Result<usize, i64> {
+    let id = cur(state()).handles.get(h, Kind::Window, rights)?.obj;
+    svc().and_then(|s| s.desk.slot(id)).ok_or(E_BADHANDLE)
 }
 
 /// No process can run, but one waits on a window (GUI11) or a launch (#508): halts until the
@@ -314,6 +319,10 @@ pub fn owned(pid: u32) -> u32 {
 /// `window_create(w, h, out)`: a window of `w` by `h` logical pixels for the caller, on top
 /// and focused; its handle (read and write) goes to `out`.
 pub fn create(w: u64, h: u64, out: u64) -> Result<i64, i64> {
+    open(out, |desk, pid| desk.create(pid, w as usize, h as usize))
+}
+
+fn open(out: u64, create: impl FnOnce(&mut Desk, u32) -> Result<usize, i64>) -> Result<i64, i64> {
     let k = state();
     writable(k, out, 8)?;
     let p = cur(k);
@@ -321,19 +330,19 @@ pub fn create(w: u64, h: u64, out: u64) -> Result<i64, i64> {
         return Err(E_LIMIT);
     }
     let s = svc().ok_or(E_IO)?;
-    let side = |v: u64| usize::try_from(v).map_err(|_| E_INVAL);
-    let slot = s.desk.create(p.pid, side(w)?, side(h)?)?;
+    let slot = create(&mut s.desk, p.pid)?;
+    let id = s.desk.window(slot).ok_or(E_IO)?.id;
     let e = Entry {
         kind: Kind::Window,
         rights: handle::READ | handle::WRITE,
-        obj: slot as u32,
+        obj: id,
     };
     let hd = p.handles.insert(e)?; // a slot is free
     s.live = true;
     // The application's name, if it is a title `set_title` takes; else the frame shows the id.
     let named = s.desk.set_title(slot, &p.name).is_ok();
     if let Some(win) = s.desk.window(slot) {
-        log!("win {} open: proc {} {w}x{h}", win.id, p.pid);
+        log!("win {} open: proc {} {}x{}", win.id, p.pid, win.w, win.h);
         if named {
             log!("win {} title {}", win.id, text(&p.name));
         }
@@ -347,8 +356,7 @@ pub fn create(w: u64, h: u64, out: u64) -> Result<i64, i64> {
 /// must lie inside the content and `len` be four bytes a pixel of it, checked before
 /// anything is allocated; the pixels are copied once, and nothing changes on any error.
 pub fn draw(h: u64, rect: u64, ptr: u64, len: u64) -> Result<i64, i64> {
-    let k = state();
-    let slot = cur(k).handles.get(h, Kind::Window, handle::WRITE)?.obj as usize;
+    let slot = resolve(h, handle::WRITE)?;
     let mut r = [0u8; 16];
     copy_in(rect, &mut r)?;
     let c = r.as_chunks::<4>().0;
@@ -373,9 +381,8 @@ pub fn draw(h: u64, rect: u64, ptr: u64, len: u64) -> Result<i64, i64> {
 /// `window_event(h, out)`: the next event of the window `h` as a 16-byte record at `out`;
 /// returns 1, or 0 when none is queued. It never blocks: `handle_wait` on `h` waits for one.
 pub fn event(h: u64, out: u64) -> Result<i64, i64> {
-    let k = state();
-    let slot = cur(k).handles.get(h, Kind::Window, handle::READ)?.obj as usize;
-    writable(k, out, EVENT_SIZE as u64)?;
+    let slot = resolve(h, handle::READ)?;
+    writable(state(), out, EVENT_SIZE as u64)?;
     let s = svc().ok_or(E_BADHANDLE)?;
     let Some(e) = s.desk.event(slot) else {
         return Ok(0);
@@ -388,10 +395,7 @@ pub fn event(h: u64, out: u64) -> Result<i64, i64> {
 /// `h`. `E_INVAL` unless they are 1 to `TITLE_MAX` bytes of printable ASCII, checked before
 /// anything is read; the title is unchanged on any error.
 pub fn title(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
-    let slot = cur(state())
-        .handles
-        .get(h, Kind::Window, handle::WRITE)?
-        .obj as usize;
+    let slot = resolve(h, handle::WRITE)?;
     if !(1..=TITLE_MAX as u64).contains(&len) {
         return Err(E_INVAL);
     }
@@ -410,12 +414,16 @@ pub fn title(h: u64, ptr: u64, len: u64) -> Result<i64, i64> {
 /// resize of the window `h` leaves; with `WS_TEXT`, the pointer is a text bar over the content's
 /// `x | y << 32` (`a`) by `w | h << 32` (`b`), none when empty. `E_INVAL` for another `what` or
 /// a value out of `Desk::set_min`'s or `Desk::set_text_area`'s range; nothing changes then.
-/// Needs the write right.
+/// Child kinds take a geometry record at `a` and return a handle at `b`. Needs the write right.
 pub fn set(h: u64, what: u64, a: u64, b: u64) -> Result<i64, i64> {
-    let slot = cur(state())
-        .handles
-        .get(h, Kind::Window, handle::WRITE)?
-        .obj as usize;
+    let slot = resolve(h, handle::WRITE)?;
+    if matches!(what, WS_CHILD | WS_MENU | WS_MODAL) {
+        let mut bytes = [0u8; 16];
+        copy_in(a, &mut bytes)?;
+        let words = bytes.as_chunks::<4>().0;
+        let rect = [0, 1, 2, 3].map(|i| i32::from_le_bytes(words[i]));
+        return open(b, |desk, pid| desk.create_child(pid, slot, what, rect));
+    }
     let s = svc().ok_or(E_BADHANDLE)?;
     let id = s.desk.window(slot).map_or(0, |w| w.id);
     match what {
@@ -550,12 +558,12 @@ pub fn shell_notice(ptr: u64, len: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// The last handle of the window in `slot` was closed, also by the end of its process.
-pub fn close(slot: u32) {
-    if let Some(s) = svc() {
-        if let Some(win) = s.desk.window(slot as usize) {
-            log!("win {} closed", win.id);
-        }
-        s.desk.close(slot as usize);
+/// A child may already have gone with its parent or an outside press.
+pub fn close(id: u32) {
+    if let Some(s) = svc()
+        && let Some(slot) = s.desk.slot(id)
+    {
+        log!("win {id} closed");
+        s.desk.close(slot);
     }
 }

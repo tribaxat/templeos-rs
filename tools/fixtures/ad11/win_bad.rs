@@ -104,6 +104,13 @@ fn main() -> u32 {
     put(sc(50, block().handles[0], 1, 40, 20));
     put(sc(50, 0x1234, 2, 0, 1 | 1 << 32));
     put(sc(50, gone, 1, 40, 20)); // closed
+    let rect = [0, 0, 40, 20];
+    for h in [foreign, gone, block().handles[0], 0x1234] {
+        put(err(window_child(h, WS_MODAL, rect)));
+    }
+    put(sc(50, hs[0], WS_MENU, UNMAPPED, p));
+    put(sc(50, hs[0], WS_CHILD, rect.as_ptr() as u64, UNMAPPED));
+    put(err(window_child(hs[0], WS_MODAL, [0, 0, -1, 5])));
     let mut out = [0u8; 8 * 64];
     for (d, v) in out.chunks_exact_mut(8).zip(&r[..i]) {
         d.copy_from_slice(&v.to_le_bytes());

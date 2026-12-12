@@ -4628,6 +4628,86 @@ mod tests {
         (w.x, w.y, w.w, w.h)
     }
 
+    #[test]
+    fn transient_group() {
+        let (mut d, p) = one_window();
+        let r = [-10, 8, 72, 40];
+        for (owner, parent, kind, rect) in [
+            (2, p, WS_MODAL, r),
+            (1, 99, WS_CHILD, r),
+            (1, p, 0, r),
+            (1, p, WS_CHILD, [0, 0, -1, 1]),
+            (1, p, WS_CHILD, [0, 0, 1, 2049]),
+        ] {
+            assert_eq!(d.create_child(owner, parent, kind, rect), Err(E_INVAL));
+        }
+        assert_eq!(d.pixels, 5000);
+        assert!(!d.pending(p));
+        let c = d.create_child(1, p, WS_CHILD, r).unwrap();
+        assert_eq!(geometry(&d, c), (93, 132, 72, 40));
+        assert_eq!(d.focus(), Some(p));
+        assert_eq!(d.tasks(), [(p, 1)]);
+        for slot in [p, c] {
+            assert_eq!(d.create_child(1, slot, WS_MODAL, r), Err(E_INVAL));
+        }
+        d.move_to(p, 120, 90);
+        assert_eq!(geometry(&d, c), (113, 122, 72, 40));
+        let other = d.create(2, 50, 50).unwrap();
+        d.set_focus(Some(p));
+        assert_eq!(d.z, [other, p, c]);
+        d.minimise(c);
+        assert_eq!(d.focus(), Some(other));
+        assert!(!d.shown(p) && !d.shown(c));
+        d.set_focus(Some(p));
+        assert!(d.shown(p) && d.shown(c));
+        d.close(p);
+        assert_eq!(d.focus(), Some(other));
+        assert_eq!(d.pixels, 2500);
+        assert_eq!(d.z, [other]);
+        assert!(d.slot(2).is_none());
+    }
+
+    #[test]
+    fn modal_and_menu_input() {
+        let (mut d, p) = one_window();
+        to_at(&mut d, (110, 130));
+        d.pointer(0, 0, 1);
+        let r = [60, 10, 120, 60];
+        let c = d.create_child(1, p, WS_MODAL, r).unwrap();
+        d.pointer(0, 0, 0);
+        assert!(matches!(
+            events(&mut d, p).as_slice(),
+            [.., Event::Pointer { buttons: 0, .. }, Event::Focus(false)]
+        ));
+        d.set_focus(Some(p));
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        d.wheel(1);
+        d.key(65, 0);
+        assert_eq!(
+            events(&mut d, c),
+            [Event::Focus(true), Event::Key { code: 65, mods: 0 }]
+        );
+        assert!(!d.pending(p));
+        d.close(c);
+        assert_eq!(events(&mut d, p), [Event::Focus(true)]);
+        let menu = d.create_child(1, p, WS_MENU, r).unwrap();
+        d.pointer(0, 0, 2);
+        assert!(d.window(menu).is_none());
+        assert_eq!(d.focus(), Some(p));
+        d.pointer(0, 0, 3);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, p), [Event::Focus(false), Event::Focus(true)]);
+        let c = d.create_child(1, p, WS_MODAL, r).unwrap();
+        to_at(&mut d, (175, 165));
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(c)));
+        d.close(p);
+        assert!(d.grab.is_none());
+        assert_eq!(d.focus(), None);
+        assert_eq!(d.pixels, 0);
+    }
+
     /// GUI8: each border and corner resizes, with the opposite edges kept, and shows its shape.
     #[test]
     fn resize_from_every_edge_and_corner() {
