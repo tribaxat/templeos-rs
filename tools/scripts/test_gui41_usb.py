@@ -12,7 +12,8 @@ routes `sendkey` and `mouse_move` to the USB devices. The oracle is test_ad11_wi
 two PS/2 checks: the kernel collects USB reports between slices, not during a call, so c's keys are
 typed after the supervisor's six-second `busy` call ends instead of during it, and first the keyboard is
 removed while shift is held and replaced on the same port, so c's report also shows that no shift stayed
-held. Then the mouse is removed while its left button holds c's title bar (#506, #517): c's keys are typed
+held. Then the mouse is removed while its left button holds c's title bar (#506, #517), after it dragged c
+8 right and back, which shows the press registered (#527): c's keys are typed
 after the removal, and a new mouse on the same port is added before c ends and moved; c's window must not
 follow it, which shows that the removal released the button. GUI8's resizes and pointer shapes (W5), which
 run as in test_ad11_windows.py, show that pointer input resumed. Instead it requires that the
@@ -21,6 +22,7 @@ saved as target/gui41usb/<size>.ppm.
 Exit 2 when the CPU check refuses, 1 on failure.
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -56,10 +58,13 @@ def replug(size, scale):
     #517), so the desk runs and c's keys are typed without a mouse. c has the focus, so the press keeps
     it. QEMU's monitor (11.1) keeps one button state for whichever mouse is attached, and a new usb-mouse
     starts with none held: `mouse_button 0` with no mouse reaches no device and only clears that state, so the
-    desk sees no release but the one `Pipe::detach` gives, and GUI8's later presses are not ignored."""
+    desk sees no release but the one `Pipe::detach` gives, and GUI8's later presses are not ignored. While
+    held, the pointer moves 8 right and back, so c's window logs two geometries before the removal: the
+    press registered (#527)."""
     cx, cy = ad11.placed(size, scale, 160, 100, C_WIN)
     return KBD + ''.join([
         ad11.move(-4000, -4000), ad11.move(cx + 40, cy + 12), ad11.mon('mouse_button 1'), '\x01',
+        ad11.move(8, 0), '\x01', ad11.move(-8, 0), '\x01',
         ad11.mon('device_del usbmouse'), '\x05usb: removed port=6\n', ad11.mon('mouse_button 0'),
     ])
 
@@ -88,6 +93,14 @@ def judge(log, shot, size, scale, fonts):
     fails += [f'missing {line!r}' for line in USB if line not in log]
     if 'usb: removed port=6' not in log or log.count('usb: hid Mouse port=6') < 2:
         fails.append('the mouse was not removed and replaced')
+    # The drag before the removal, after the new keyboard: c moved and came back (#527). Without it the
+    # check below would pass if the press never reached the desk.
+    start, end = log.rfind('usb: hid Keyboard port=5'), log.find('usb: removed port=6')
+    moves = re.findall(rf'^win {C_WIN} at [^\r\n]*', log[start:end], re.M) if 0 <= start < end else []
+    home = 'win {} at {},{} size 160x100'.format(C_WIN, *ad11.placed(size, scale, 160, 100, C_WIN))
+    if home not in moves[-1:] or all(m == home for m in moves):
+        fails.append(f'the press did not register: window {C_WIN} logged {moves} before the removal, '
+                     f'not a move and {home!r}')
     if f'win {C_WIN} at ' in log[log.rfind('usb: hid Mouse port=6'):]:
         fails.append(f"window {C_WIN} moved: the removed mouse's held button was not released")
     fails += [f'the log has {bad!r}' for bad in ('usb: offline', 'usb: hid failed') if bad in log]
