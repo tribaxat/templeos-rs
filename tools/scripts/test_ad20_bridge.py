@@ -16,6 +16,7 @@ P = product.P
 EXCHANGE = ' inference remote model fixture at claude-bridge.internal:1234'
 HALT = '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested'
 PASS = '\n'.join([
+    '@TOS-EVENT\t1\tready\tad20',
     'modern counts start: files 0 handles 0 channels 0 queued 0',
     'sup stage create', 'sup create setup ready', 'ready ad20', 'panel start Find', P + 'work new Find',
     P + 'exchange 1' + EXCHANGE, P + 'tool 1 build Find 1 location local',
@@ -24,6 +25,7 @@ PASS = '\n'.join([
     'sup started Find', 'sup Find said usage: Find <text>', 'sup Find exit 2',
     'sup export Find 123', 'sup stage create done, next reboot',
     'proc 1 exit 0', 'modern counts end: files 0 handles 0 channels 0 queued 0',
+    '@TOS-EVENT\t1\tdiagnostic\tinfo\tproc.end\t1',
     'modern: every process has ended', '', HALT, '',
 ])
 
@@ -114,6 +116,31 @@ class Smoke(unittest.TestCase):
         with patch.object(product.run_kernel, 'record_guest_events'):
             self.assertEqual(self.smoke(), 1)
         self.package.assert_not_called()
+
+    def test_event_record_must_match_serial(self):
+        self.record()
+        path = next(self.root.glob('*/run.json'))
+        original = path.read_bytes()
+        self.assertEqual(product.successful_run(set(), PASS), path.parent)
+        for name, alter in (
+                ('missing schema', lambda r: r.pop('schema')),
+                ('missing counters', lambda r: r.pop('counters')),
+                ('missing counter', lambda r: r['counters'].pop('bytes_seen')),
+                ('wrong count', lambda r: r['counters'].update(events_seen=2)),
+                ('halt only', lambda r: r.update(events=r['events'][-1:])),
+                ('missing middle', lambda r: r['events'].pop(1)),
+                ('reordered', lambda r: r.update(events=r['events'][1::-1] + r['events'][2:])),
+                ('bool schema', lambda r: r.update(schema=True)),
+                ('float schema', lambda r: r.update(schema=1.0)),
+                ('bool count', lambda r: r['counters'].update(truncated_lines=False)),
+                ('float count', lambda r: r['counters'].update(events_seen=3.0)),
+                ('bool version', lambda r: r['events'][0].update(version=True)),
+                ('float version', lambda r: r['events'][-1].update(version=1.0))):
+            with self.subTest(name=name):
+                manifest = json.loads(original)
+                alter(manifest['guest_events'])
+                path.write_bytes(json.dumps(manifest).encode())
+                self.assertIsNone(product.successful_run(set(), PASS))
 
     def test_partial_start(self):
         def fail():
