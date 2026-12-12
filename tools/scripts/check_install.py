@@ -295,7 +295,7 @@ def check_slots(f, efi, image_len):
     m = slot_part(f, SLOT_A, MANIFEST_AT, h['manifest_len'])
     kernel = slot_part(f, SLOT_A, KERNEL_AT, h['kernel_len'])
     if kernel != efi:
-        fail('slot A: the kernel differs from the source\'s BOOTX64.EFI')
+        fail('slot A: the kernel differs from the source kernel')
     if h['image_len'] != image_len:
         fail(f'slot A: image of {h["image_len"]} bytes, the source\'s TempleOS.IMG has {image_len}')
     image = slot_part(f, SLOT_A, IMAGE_AT, h['image_len'])
@@ -324,15 +324,17 @@ def check(img, efi_path, image_path, out=None):
         print('gpt ok:', parts)
         (_, es, _), _, _, _, (_, ds, de), (_, js, je) = parts
         find = fat_read(f, es)
-        # The source volume BOOTX64.EFI (the kernel) was read from holds the selector to install.
+        # AD28 boots the selector directly. Direct kernel boots keep SELECT.EFI beside it.
         vol = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(efi_path))))
-        with open(os.path.join(vol, 'EFI/TOS/SELECT.EFI'), 'rb') as w:
+        selector = ('EFI/BOOT/BOOTX64.EFI' if os.path.basename(efi_path).upper() == 'KERNEL.EFI'
+                    else 'EFI/TOS/SELECT.EFI')
+        with open(os.path.join(vol, selector), 'rb') as w:
             want = w.read()
         got = find([b'EFI        ', b'BOOT       ', b'BOOTX64 EFI'])
         if got != want:
-            fail(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes, not the source\'s EFI/TOS/SELECT.EFI of {len(want)}')
+            fail(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes, expected {selector} of {len(want)}')
         print(f'EFI/BOOT/BOOTX64.EFI: {len(got)} bytes sha256={hashlib.sha256(got).hexdigest()}, '
-              'identical to the source\'s EFI/TOS/SELECT.EFI')
+              f'identical to the source\'s {selector}')
         if find([b'TEMPLEOSIMG'], optional=True) is not None:
             fail('the ESP holds TEMPLEOS.IMG')
         print('TEMPLEOS.IMG: absent')

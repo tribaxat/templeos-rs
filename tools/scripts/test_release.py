@@ -55,8 +55,8 @@ def isolation(target):
             require(not builds[-1].exists(), 'private build left behind')
             with output.open('rb') as f:
                 find = check.fat_read(f, 2048)
-                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
-                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
+                for name, path in [('select.efi', [b'BOOT       ', b'BOOTX64 EFI']),
+                                   ('kernel.efi', [b'TOS        ', b'KERNEL  EFI'])]:
                     require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
         before = run_kernel.sha256(output)
         try:
@@ -132,17 +132,16 @@ def host():
                                   parts=[(check.ESP_TYPE, 2048, 264191)]), 'bad GPT')
         find = check.fat_read(f, 2048)
         files = {}
-        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/SELECT.EFI', 'EFI/TOS/PROFILE.TXT',
-                     'PROFILE.TXT', 'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
+        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
+                     'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
             names = []
             for part in path.upper().split('/'):
                 stem, _, ext = part.partition('.')
                 names.append(f'{stem:8}{ext:3}'.encode())
             files[path] = find(names)
-        require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
-        require(files['EFI/TOS/SELECT.EFI'] == artifacts['select.efi'], 'wrong selector')
-        require(files['PROFILE.TXT'] == b'compatibility\n' and files['EFI/TOS/PROFILE.TXT'] == b'modern\n',
-                'wrong profiles')
+        require(files['EFI/TOS/KERNEL.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
+        require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['select.efi'], 'wrong selector')
+        require(files['EFI/TOS/PROFILE.TXT'] == b'modern\n', 'wrong installed profile')
         for font in ('Sans.TTF', 'Mono.TTF'):
             require(files['Fonts/' + font] == (media.ROOT / 'tools/fonts' / font).read_bytes(), font)
         with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
@@ -185,8 +184,12 @@ def boots(files, tmp):
     print('release medium alone booted Adam')
     with disk.open('xb') as f:
         f.truncate(512 << 20)
-    install_medium(media.OUTPUT, ram, disk)
-    check.check(disk, tmp / 'EFI/BOOT/BOOTX64.EFI', ram)
+    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+                                   'if=none,id=nv0 -device nvme,serial=ad27,drive=nv0')
+    keys = '\x14RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=1\n\x01Reboot;\n'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=keys)
+    require('install: done' in log and 'installed=1' in log, log[-2000:])
+    check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
 
 
 if __name__ == '__main__':
