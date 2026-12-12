@@ -1,6 +1,6 @@
 # AD13 IP stack: the hardware-free network stack
 
-`klib::net` is the network stack of [issue #54](https://github.com/AMisljenovic/templeos-rs/issues/54): address configuration, IPv4, DNS and TCP, written in-house (decision I60) as a `no_std` + `alloc` module with no dependencies. It builds for the host and for `x86_64-unknown-uefi`. The kernel's virtio-net driver of [issue #53](https://github.com/AMisljenovic/templeos-rs/issues/53) (`kernel/src/net.rs`, I74) runs it in debug `KERNEL_NET=qemu` builds; see "In the kernel" below.
+`klib::net` is the network stack of [issue #54](https://github.com/AMisljenovic/templeos-rs/issues/54): address configuration, IPv4, DNS and TCP, written in-house (decision I60) as a `no_std` + `alloc` module with no dependencies. It builds for the host and for `x86_64-unknown-uefi`. The kernel's virtio-net driver of [issue #53](https://github.com/AMisljenovic/templeos-rs/issues/53) (`kernel/src/net.rs`, I74) runs it in opt-in `KERNEL_NET=qemu` builds (I119); see "In the kernel" below.
 
 The module does not use `klib::virtio_net` or any device code. Its boundary is one object, `Stack`: a driver hands it each received Ethernet frame (without FCS) and sends the frames it returns. Time is a millisecond counter the caller passes in; the stack never reads a clock and never waits.
 
@@ -67,7 +67,7 @@ Everything runs on the host with the clock passed in; no test sleeps or reads re
 
 ## In the kernel
 
-- The device: `kernel/src/net.rs` (I74, [AD13-Net-Device.md](AD13-Net-Device.md)) passes whole frames between QEMU's modern virtio-net and `Stack`, gives it the device's MAC address and the HPET as `now`, and seeds it from RDRAND in the `https` build. Only debug `KERNEL_NET=qemu` builds attach the NIC; the compatibility profile has no network calls.
+- The device: `kernel/src/net.rs` (I74, [AD13-Net-Device.md](AD13-Net-Device.md)) passes whole frames between QEMU's modern virtio-net and `Stack`, gives it the device's MAC address and the HPET as `now`, and seeds it from RDRAND in the `https` build. With `KERNEL_NET=qemu`, the modern profile serves applications in release builds and in debug builds with `KERNEL_NET_CASE=https`. The compatibility profile has no network calls.
 - Address configuration and ICMP: `py -I tools/scripts/test_ad13_net.py` takes a lease from QEMU's user network and pings 10.0.2.2 across a transport reset.
 - TCP: call 35 `tcp_connect` ([AD13-TLS.md](AD13-TLS.md), I76) relays the one connection to a protected application's channel pair. `py -I tools/scripts/test_ad13_https.py` makes six HTTPS requests over it: two clean exchanges, a reconnect after each refused handshake the client tore down (wrong host, expired, untrusted) and a server that cuts the stream.
 - DNS: call 44 `dns_resolve(name, len, out)` (#54) starts the stack's one query at the lease's DNS server for a protected application and yields until `resolved` answers, so the scheduler keeps pumping the NIC; it writes up to 8 addresses and returns their count. It has the rights of `tcp_connect`: a confined process needs `LAUNCH_NET`. A second process gets `E_LIMIT` while the first one's query runs; the query of a process cancelled while it waits is dropped by the next call (`Stack::cancel_resolve`). The errors are in the call table of [AD7-Services.md](AD7-Services.md).

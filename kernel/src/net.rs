@@ -154,7 +154,8 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         }
         // SAFETY: explicitly selected fresh QEMU fixture; OVMF's driver reset the
         // device at ExitBootServices and BME is cleared below before any page of
-        // ours is published. CPU0 alone owns the page tables here. Debug builds only.
+        // ours is published. CPU0 alone owns the page tables here. Release builds
+        // reach this point only in the modern profile with KERNEL_NET=qemu.
         let mut dev = unsafe { pci::Device::claim(f.bdf) }.map_err(|_| "PCI claim")?;
         dev.disable_master().map_err(|_| "PCI master off")?;
         // SAFETY: same exclusive, quiescent development admission as claim.

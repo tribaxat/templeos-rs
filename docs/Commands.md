@@ -538,6 +538,9 @@ py -I tools/scripts/test_hda.py [case ...]
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern
 # profile with tools/fixtures/ad13/spin.rs, whose progress must continue across the reset. About 3.5 minutes.
 py -I tools/scripts/test_ad13_net.py [case ...]
+# AD20 X3 (I119). Seed an installed Net app in debug, then boot the release session without Run.TXT.
+# Check DHCP and a TCP round trip to the host on WHPX. Allow about 3 minutes including the 90 s desktop run.
+py -I tools/scripts/test_net_release.py
 ```
 
 ## Codex setup and verification

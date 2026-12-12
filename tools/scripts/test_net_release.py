@@ -140,8 +140,11 @@ def main():
     for line in log.splitlines():
         if line.startswith(('modern: session', 'net: ', 'proc 1: start-up')) or 'netrel' in line:
             print(' ', line)
+    # The scheduler pumps DHCP between process slices. The lease may precede the launch.
+    reply = f'netrel reply netrel pong {nonce}'
     fails = in_order(log, ['modern: session supervisor /Modern/Session.ELF', 'proc 1: start-up Net',
-                           'net: lease addr=', f'netrel reply netrel pong {nonce}', 'netrel done 0'])
+                           reply, 'netrel done 0'])
+    fails += in_order(log, ['net: lease addr=', reply])
     if got != ['netrel hello']:
         fails.append(f'the server got {got}')
     fails += [f'the log has {bad!r}' for bad in ('halted', 'panic') if bad in log]
