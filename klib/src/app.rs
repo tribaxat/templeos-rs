@@ -44,16 +44,30 @@ pub fn file(n: &[u8]) -> Result<(), i64> {
     if ok { Ok(()) } else { Err(E_INVAL) }
 }
 
-/// Bytes of a file service path: a project, a `/` and a name (AD8).
+/// Keep the AD8 byte budget, including for batch requests.
 pub const PATH_MAX: usize = 2 * NAME_MAX + 1;
 
-/// Checks a path the file service is given: a `file` name, or a project's `name` and a file's
-/// name joined by one `/` (AD8, docs/AD8-Install.md). `E_INVAL` otherwise.
+/// A project and up to seven more components. No normalization at the syscall boundary.
 pub fn path(p: &[u8]) -> Result<(), i64> {
-    match p.iter().position(|&c| c == b'/') {
-        None => file(p),
-        Some(i) => name(&p[..i]).and(file(&p[i + 1..])),
+    if p.len() > PATH_MAX {
+        return Err(E_INVAL);
     }
+    for (i, part) in p.split(|&c| c == b'/').enumerate() {
+        if i >= 8 {
+            return Err(E_INVAL);
+        }
+        if i == 0 && part.len() != p.len() {
+            name(part)?;
+        } else {
+            file(part)?;
+        }
+    }
+    Ok(())
+}
+
+/// Only top-level directories are projects.
+pub fn directory(p: &[u8]) -> Result<(), i64> {
+    if p.contains(&b'/') { path(p) } else { name(p) }
 }
 
 /// Files one `files_write` call (40, I93) writes at most.
@@ -417,6 +431,10 @@ mod tests {
     fn paths() {
         let long = [&[b'a'; NAME_MAX][..], b"/", &[b'b'; NAME_MAX]].concat();
         assert_eq!(long.len(), PATH_MAX);
+        assert_eq!(path(&[&long[..], b"/c"].concat()), Err(E_INVAL));
+        assert_eq!(directory(b"a b"), Err(E_INVAL));
+        assert_eq!(directory(b"a/b c/d"), Ok(()));
+        assert_eq!(path(b"a/b/c/d/e/f/g/h"), Ok(()));
         assert_eq!(path(b"a b/c"), Err(E_INVAL));
         for good in [&b"a"[..], b"Proj/Main.rs", &long, b"a b", b"P/a b.txt"] {
             assert_eq!(path(good), Ok(()), "{good:?}");
@@ -424,7 +442,10 @@ mod tests {
         for bad in [
             &b"/a"[..],
             b"a/",
-            b"a/b/c",
+            b"a/b/c/d/e/f/g/h/i",
+            b"a/b.Z/c",
+            b"a/b /c",
+            b"a/../c",
             b"a//b",
             b"../a",
             b"a/..",

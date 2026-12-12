@@ -316,11 +316,11 @@ impl Confine {
         }
     }
 
-    /// `E_RIGHTS` unless `dir_list` names the project: `None` is the service's top level,
-    /// which lists every project.
+    /// List only the project and its descendants.
     pub fn dir(&self, name: Option<&[u8]>) -> Result<(), i64> {
         match name {
             Some(n) if n == self.project.as_slice() => Ok(()),
+            Some(n) if n.contains(&b'/') => self.path(n, false),
             _ => Err(E_RIGHTS),
         }
     }
@@ -448,7 +448,7 @@ mod tests {
                 b"ws/",
                 b"ws/..",
                 b"ws/../other/Key.TXT",
-                b"ws/a/b",
+                b"ws/a/../b",
                 b"ws//x",
                 b"ws/*",
                 b"ws/\0",
@@ -460,6 +460,10 @@ mod tests {
                 assert_eq!(c.path(p, true), Err(E_INVAL), "{p:?}");
             }
             assert_eq!(c.dir(Some(b"ws")), Ok(()));
+            assert_eq!(c.dir(Some(b"ws/a/b")), Ok(()));
+            assert_eq!(c.dir(Some(b"ws2/a/b")), Err(E_RIGHTS));
+            assert_eq!(c.path(b"ws/a/b", false), Ok(()));
+            assert_eq!(c.path(b"ws/a/b", true).is_ok(), c.write);
             for d in [None, Some(&b"other"[..]), Some(b"WS"), Some(b"")] {
                 assert_eq!(c.dir(d), Err(E_RIGHTS), "{d:?}");
             }
