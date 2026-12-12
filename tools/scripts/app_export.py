@@ -107,7 +107,10 @@ def unpack(data):
         rest = rest[end + 1 + int(m[2]):]
     names = [n for n, _ in out]
     srcs = names[3:]
+    sizes = dict(out)
+    # The bounds of klib::xfile::unpack: 32 sources, a 256-byte manifest and an 8 KiB record.
     if names[:2] != ['App.TXT', 'App.ELF'] or names[2:3] not in ([], ['Build.REC']) or srcs != sorted(set(srcs)) \
+            or len(srcs) > 32 or len(sizes['App.TXT']) > 256 or len(sizes.get('Build.REC', b'')) > 8192 \
             or any(not n.startswith('src/') or not name_ok(n[4:]) or n[4:] in MADE or n.endswith('.XFILE') for n in srcs):
         raise SystemExit(f'the members are not those of the format: {names}')
     return out

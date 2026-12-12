@@ -450,7 +450,11 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         }
         check(&m, image).map(|()| m)
     });
-    let m = m.inspect_err(|e| log!("app install refused: image {index}: manifest error {e}"))?;
+    let from = match index {
+        INSTALL_PACKAGE => alloc::format!("package of {}", core::str::from_utf8(&p).unwrap_or("?")),
+        i => alloc::format!("image {i}"),
+    };
+    let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
     let dir = [APPS, m.name, b"/"].concat();
     let now = match read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX) {
         Ok(old) => app::manifest(&old).map_or(0, |o| o.version),

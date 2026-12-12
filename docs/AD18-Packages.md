@@ -120,5 +120,7 @@ Every normal boot also needs the kernel's counts equal at its start and end, eve
 * One previous version is kept. Older versions live on as checkpoints of the project, from which they can be rebuilt; there is no call that installs from a checkpoint.
 * A package reaches another VM as a file; this system has no transfer of its own besides the file service, so the scenario's supervisor writes it there. The package's icon waits for GUI34.
 * A package carries the sources and the record of one revision, not the project's history; the checkpoints stay on drive C.
+* A package adds member headers and a digest line to the image, so an application whose image lies within a few hundred bytes of the 4 MiB install bound installs but does not export (`E_LIMIT`).
+* The project of a package's path receives the revision checkpoint of the package's members, whatever it held before; the supervisor chooses that path.
 * The checkpoint of an install and the install are two transactions (above).
 * Projects and checkpoints keep AD8's bounds and its lack of pruning.
