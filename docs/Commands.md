@@ -293,7 +293,7 @@ py -I tools/scripts/test_ad10_text.py
 # hash must equal the logged one (about 4 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
 # "-accel whpx -cpu host".
 py -I tools/scripts/test_ad11_windows.py
-# GUI41 USB input in the modern profile (#392, docs/AD11-Windows.md W5): the same two boots in a KERNEL_USB=qemu
+# GUI41 USB input in the modern profile (#392, docs/AD11-Windows.md W6): the same two boots in a KERNEL_USB=qemu
 # build on a machine without an i8042, with usb-kbd and usb-mouse on qemu-xhci, so the monitor's keys and mouse
 # reach the desk over USB (about 4 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui41_usb.py
