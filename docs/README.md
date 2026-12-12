@@ -10,6 +10,8 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 
 | Document | Kind | Covers |
 |---|---|---|
+| [Documentation rules](CLAUDE.md) | Reference | Update checklist and guide maintenance |
+| [Codex documentation entry](AGENTS.md) | Reference | Local guide discovery |
 | [RustPort-Plan.md](RustPort-Plan.md) | Plan | Phases, architecture, risks, and every decision (section 10) |
 | [Implementation-Plan.md](Implementation-Plan.md) | Plan | The same plan as tasks with ticks; the status of each phase |
 | [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile: AD1 to AD32, phases 9 to 14 and Eve Developer Preview 1 |

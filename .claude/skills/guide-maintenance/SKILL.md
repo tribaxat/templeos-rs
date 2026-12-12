@@ -1,0 +1,16 @@
+---
+name: guide-maintenance
+description: Audit, split and trim TempleOS CLAUDE.md and AGENTS.md files when instructions grow, duplicate rules, miss a scope or a coordinator resumes after rollover.
+---
+
+# Guide maintenance
+
+Run `py -I .claude/skills/guide-maintenance/sizes.py` from the repository root. It measures committed UTF-8 file sizes in bytes. Targets are review signals. Never truncate rules to meet them.
+
+On a [coordinator rollover](../../../docs/Coordination-Policy.md), run once after consuming the handoff, outside the dispatch lock. If nothing is flagged, stop. For flagged paths check for an active maintenance task and reuse it. Otherwise inspect just those files. If a safe reduction exists, route one scoped guide change through the normal owner and review workflow. Keep dispatch moving. If the excess is necessary, record the reason and blob ID in the existing ledger and skip unchanged exceptions on later rollovers. Report a failed scan separately from a clean result. Never edit the shared main checkout.
+
+For a direct request or assigned change, inspect the requested scope even below target. Remove duplicate lists already in the [index](../../../docs/README.md), link commands and procedures, and put specialized rules in the narrowest common directory. Keep shared safety, approvals, source precedence, cross-directory triggers and required checks visible at root. Preserve decision numbers and inbound anchors. Check section links manually because the path checker ignores fragments.
+
+Create a local CLAUDE.md only for distinct rules. Pair it with a short AGENTS.md linking to it and the root. Link the local CLAUDE.md from both root guides. Include parent and cross-directory routes for root sessions. Update the docs index for files under docs. Check delegate briefs for moved requirements.
+
+Compare the old rules with their destinations. Run `py -I tools/scripts/check_docs.py` and verify [instruction discovery](../../../docs/Commands.md#codex-setup-and-verification) from root and affected directories. Run the size scan with `--worktree` after staging. Report size changes and any remaining exceptions. Ship only under existing authority.

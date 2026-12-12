@@ -1,6 +1,6 @@
 # Commands
 
-Every build, test and run command of the project. `CLAUDE.md` keeps only the everyday ones. Add or change a command here, in the same change as the script.
+Every build, test and run command of the project. Add or change a command here, in the same change as the script.
 
 ## Distributions and the host SDK
 
@@ -607,6 +607,8 @@ py -I tools/scripts/test_net_release.py
 ```
 
 ## Codex setup and verification
+
+At coordinator rollover, run `py -I .claude/skills/guide-maintenance/sizes.py` from the root to review committed guide sizes. Add `--worktree` to measure tracked edits and staged additions. Follow [guide maintenance](../.claude/skills/guide-maintenance/SKILL.md) for findings.
 
 Run these in the working checkout. The Windows setup preserves an existing
 local config. The hook tests use a temporary repository and perform no merge.

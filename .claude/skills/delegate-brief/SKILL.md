@@ -19,6 +19,8 @@ For application, SDK or packaging work, include [the distribution guide](../../.
 and name the affected image and interface. State whether the brief covers the host SDK,
 the AD17 guest volume or both. Keep generated output out of the patch.
 
+Name all applicable local guides from the [root routes](../../../CLAUDE.md#read-before-working) and repeat the relevant constraints for implementers and reviewers.
+
 1. The goal, the acceptance criteria and the stop condition.
 2. The files it owns, and the files it must not touch.
 3. What is already known and ruled out, and the documents to read: the row for its area in `docs/Decision-Index.md` and the index `docs/README.md`.

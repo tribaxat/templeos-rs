@@ -16,9 +16,11 @@ Check edits in the source checkout. Generated kits and images are disposable out
 
 Start with the [documentation index](docs/README.md), then use the
 [decision index](docs/Decision-Index.md) and [commands](docs/Commands.md)
-for the area. Even when starting at the root, read the local testing rules
-before editing or reviewing [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md)
-or [probes](tools/scripts/probes/CLAUDE.md).
+for the area. Even when starting at the root, read the local rules
+before editing or reviewing [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md),
+[probes](tools/scripts/probes/CLAUDE.md),
+[kernel](kernel/CLAUDE.md), [kernel/src/api](kernel/src/api/CLAUDE.md), [hcbindgen](hcbindgen/CLAUDE.md), [patches](patches/CLAUDE.md), [tools/apps](tools/apps/CLAUDE.md), [tools/scripts](tools/scripts/CLAUDE.md), and [docs](docs/CLAUDE.md).
+Read all applicable parent guides and follow the shared guide's cross-directory rules.
 
 | When | Codex skill |
 |---|---|
@@ -27,6 +29,7 @@ or [probes](tools/scripts/probes/CLAUDE.md).
 | Check original HolyC behaviour | [$templeos-ref-check](.agents/skills/templeos-ref-check/SKILL.md) |
 | Prepare an authorized delegation or review | [$templeos-delegate-brief](.agents/skills/templeos-delegate-brief/SKILL.md) |
 | Coordinate backlog work or participate as owner or reviewer | [$templeos-coordinator](.agents/skills/templeos-coordinator/SKILL.md) |
+| Split or trim guides, including coordinator rollover | [$templeos-guide-maintenance](.agents/skills/templeos-guide-maintenance/SKILL.md) |
 | Check completion and report, or ship when asked | [$templeos-ship](.agents/skills/templeos-ship/SKILL.md) |
 
 Each entry links to the shared procedure. If a host omits repository skills,
@@ -62,6 +65,6 @@ When adding a shared procedure, add its Codex entry and table row together.
   handoffs. The `t3-task-coordinator` skill of the user's profile holds the
   scripts and templates it names.
 
-Keep project facts in `CLAUDE.md`; keep only Codex-specific differences here.
+Keep project facts in the applicable `CLAUDE.md`; keep only Codex-specific differences here.
 For AI configuration changes, validate configuration and hook behavior; Rust and
 QEMU gates apply when Rust/kernel behavior changes. Report checks actually run.
