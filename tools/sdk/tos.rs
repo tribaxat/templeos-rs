@@ -163,7 +163,8 @@ pub fn cancel(h: u64) -> i64 {
 }
 
 /// Blocks until one of `handles` is ready (a message or a closed sender to receive, room or
-/// a closed receiver to send, an ended process) and returns the index of the first such.
+/// a closed receiver to send, an ended process, a window with an event queued) and returns
+/// the index of the first such.
 pub fn wait_any(handles: &[u64]) -> i64 {
     sc(24, handles.as_ptr() as u64, handles.len() as u64, 0, 0)
 }
@@ -526,10 +527,15 @@ pub fn clip_get(buf: &mut [u8]) -> i64 {
     sc(29, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
 
-/// Supervisor only: the name of the next application the launcher asked for, its length; 0
-/// when none is queued. A buffer of 37 bytes holds every name.
+/// Supervisor only: blocks until the launcher asks for an application, and returns the
+/// length of its name. A buffer of 37 bytes holds every name.
 pub fn shell_take(buf: &mut [u8]) -> i64 {
     sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// [`shell_take`] without blocking: 0 when none is queued.
+pub fn shell_poll(buf: &mut [u8]) -> i64 {
+    sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0)
 }
 
 /// Supervisor only: shows `text` in the panel, at most 64 printable bytes.

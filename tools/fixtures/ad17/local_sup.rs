@@ -126,7 +126,7 @@ fn serve(watch: bool, done: impl Fn(&[u8]) -> bool) {
     let mut name = [0u8; 64];
     let (mut term, mut installed, mut last) = (None, !watch, 0);
     loop {
-        let n = shell_take(&mut name);
+        let n = shell_poll(&mut name);
         let mut ended = None;
         if n > 0 {
             let name = &name[..n as usize];

@@ -89,7 +89,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 27 | `window_event(h, out)` | #49 | Copies the window's next event record to `out`; 1, or 0 when none is queued |
 | 28 | `clip_set(ptr, len)` | #50 | The clipboard becomes a copy of the bytes; only with a focused window the user has used ([AD12-Shell.md](AD12-Shell.md)) |
 | 29 | `clip_get(ptr, cap)` | #50 | Copies the clipboard up to `cap` bytes and returns its length; only with a focused window the user has used |
-| 30 | `shell_take(ptr, cap)` | #50 | Supervisor only: the name of the next application the launcher queued |
+| 30 | `shell_take(ptr, cap, flags)` | #50, #508 | Supervisor only: blocks until the launcher has queued an application and returns its name; with `flags` exactly `WAIT_POLL` (1) it returns 0 at once when none is queued |
 | 31 | `shell_notice(ptr, len)` | #50 | Supervisor only: a notice in the panel |
 | 32 | `file_remove(name, len)` | #46 | Removes a file of the file service, or a project that holds nothing, in one transaction ([AD10-Files-Contract.md](AD10-Files-Contract.md), "Version 1") |
 | 33 | `file_rename(from, flen, to, tlen)` | #46 | Gives a file or a project another path in the file service in one transaction, replacing a file |

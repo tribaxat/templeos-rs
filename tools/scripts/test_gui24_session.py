@@ -158,7 +158,8 @@ def restart(log):
     if len(re.findall(r'^proc \d+ fault 14 ', log, re.M)) != 8:
         fails.append('not 8 faults')
     # The first restart holds GUI26's end right and ends Notes, the first instance's child (#469).
-    fails += in_order(log, ['proc 1 exit 3', 'win 1 open: proc 2 ', 'proc 2 ended by proc 3',
+    # Notes' window may open before the first instance exits: app_spawn uses up its slice (#466).
+    fails += in_order(log, ['proc 2 start: ', 'win 1 open: proc 2 ', 'proc 2 ended by proc 3',
                             'proc 3: ended notes 2 parent 1 0'])
     fails += in_order(log, ['proc 2 ended by proc 3', 'win 1 closed'])
     if len(re.findall(r'^proc \d+: ended notes ', log, re.M)) != 1:

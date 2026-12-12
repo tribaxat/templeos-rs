@@ -6,7 +6,7 @@
 //! (`kbd::modern_irq`, I107), so the desk is touched by one flow at a time. It also
 //! holds the desktop shell's state of AD12 (#50, docs/AD12-Shell.md): the clipboard, the
 //! launcher's applications and the launches the session supervisor takes.
-use super::{copy_in, copy_out, cur, state, supervisor, writable};
+use super::{Wait, block, copy_in, copy_out, cur, state, supervisor, writable};
 use crate::{display, kbd, log};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -225,9 +225,9 @@ pub fn pending(slot: u32) -> bool {
     svc().is_none_or(|s| s.desk.pending(slot as usize))
 }
 
-/// No process can run, but one waits on a window (GUI11): halts until the timer's next tick,
-/// then takes the input and composes as a tick in ring 3 does. A PS/2 interrupt also ends a
-/// halt; it only fills the ring and is not counted as a tick (GUI12).
+/// No process can run, but one waits on a window (GUI11) or a launch (#508): halts until the
+/// timer's next tick, then takes the input and composes as a tick in ring 3 does. A PS/2
+/// interrupt also ends a halt; it only fills the ring and is not counted as a tick (GUI12).
 pub fn idle() {
     if let Some(s) = svc()
         && !s.idled
@@ -454,17 +454,30 @@ pub fn clip_get(ptr: u64, cap: u64) -> Result<i64, i64> {
     Ok(s.clip.len() as i64)
 }
 
-/// `shell_take(ptr, cap)`, the supervisor only: the name of the next application the
-/// launcher queued, copied to `ptr`; its length, 0 when none waits, `E_LIMIT` when `cap` is
+/// Whether a `shell_take` that blocks ends: a launch is queued (#508).
+pub fn launch_pending() -> bool {
+    svc().is_none_or(|s| s.desk.next_launch().is_some())
+}
+
+/// `shell_take(ptr, cap, flags)`, the supervisor only: blocks until the launcher has queued an
+/// application, then copies its name to `ptr` and returns its length; `E_LIMIT` when `cap` is
 /// too small (the launch stays queued: a buffer of `app::NAME_MAX` bytes holds every name).
+/// With `flags` exactly `WAIT_POLL` it never blocks and returns 0 when none waits (#508).
 /// The first call shows the desktop: a session serves it.
-pub fn shell_take(ptr: u64, cap: u64) -> Result<i64, i64> {
+pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    let s = svc().ok_or(E_IO)?;
-    s.live = true;
-    let Some(name) = s.desk.next_launch() else {
-        return Ok(0);
+    let s = loop {
+        let s = svc().ok_or(E_IO)?;
+        s.live = true;
+        if s.desk.next_launch().is_some() {
+            break s;
+        }
+        if flags == WAIT_POLL {
+            return Ok(0);
+        }
+        block(Wait::Launch);
     };
+    let name = s.desk.next_launch().unwrap_or_default();
     if cap < name.len() as u64 {
         return Err(E_LIMIT);
     }
