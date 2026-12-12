@@ -28,9 +28,11 @@ Usage: py -I tools/scripts/test_ad15_agent.py
    cancelled after 5 s and an install whose answer comes after its cancel (F14, F15);
    after #401's fixtures, Fix, the measured build-and-fix loop (#443), and three workspaces
    whose tasks need EXCHANGES_MAX minus one, EXCHANGES_MAX and one more exchanges, the last
-   also passing the record's byte bound; Anew resumes the last, whose `continue` stops at once,
-   and `new` asks, a `continue` withdraws the question, and `new` twice starts a new task on its
-   workspace (#482, #499); Anew2 resumes that new record. The second boot resumes both records, checks that neither
+   also passing the record's byte bound; Anew0 resumes the last while the agent's test hook
+   (Save.FAIL) fails its store, so `new` twice is refused and the old record stays (#505); Anew
+   resumes it, whose `continue` stops at once, and `new` asks, a `new.` withdraws the question
+   as a message, and `new`, an empty line and `new` start a new task on its workspace (#482,
+   #499); Anew2 resumes that new record. The second boot resumes both records, checks that neither
    stored record holds the credential, has the agent refuse a torn, a foreign and an
    unsupported record without changing them (contract fixture F20, #299), and runs the
    installed application.
@@ -589,20 +591,31 @@ def judge_fix(lines, served):
     # #482: the resumed record admits no exchange, also after `continue`; `new` starts a task with room.
     # #499: `new` asks first and another line withdraws the question; only `new` twice in a row
     # replaces the record, and the replacement is stored: it is smaller, and a later session resumes it.
-    anew = results(lines, 'Anew')
-    limited = 'agent work limited the exchange bound is used up; type new to start a new task on this workspace'
+    limited = 'agent work limited the exchange bound is used up; type new twice to start a new task on this workspace'
     ask = (f'agent new replaces the record of Exch65 ({EXCHANGES_MAX} invocations, {EXCHANGES_MAX} exchanges); '
            'type new again to confirm')
-    want = [f'agent resume Exch65: {EXCHANGES_MAX} invocations, {EXCHANGES_MAX} exchanges, 0 interrupted',
-            limited, limited, ask, limited, ask, 'agent work new Exch65', 'agent work waiting no task yet',
+    resumed = f'agent resume Exch65: {EXCHANGES_MAX} invocations, {EXCHANGES_MAX} exchanges, 0 interrupted'
+    prefixes = ('agent work ', 'agent exchange ', 'agent end ', 'agent new ', 'agent resume Exch65:')
+    # #505: a failed store refuses the replacement; the old record stays in memory and on disk.
+    anew0 = results(lines, 'Anew0')
+    want = [resumed, limited, ask, 'agent new refused: the new record was not stored; the old record stays',
+            limited, limited, 'agent end limited ']
+    got = [l for l in anew0[1] if l.startswith(prefixes)] if anew0 else []
+    if len(got) != len(want) or not all(g.startswith(w) for g, w in zip(got, want)):
+        bad.append(f'anew0: {got}')
+    if anew0 and not any(l.startswith('agent state not saved: error ') for l in anew0[1]):
+        bad.append('anew0: the failed store is not shown')
+    # `new.` withdraws the question as a message; an empty line between the two `new`s does not.
+    anew = results(lines, 'Anew')
+    want = [resumed, limited, limited, ask, limited, ask, 'agent work new Exch65', 'agent work waiting no task yet',
             'agent exchange 1 inference', 'agent work waiting the model waits for the user',
             'agent end waiting the model waits for the user']
-    got = [l for l in anew[1] if l.startswith(('agent work ', 'agent exchange ', 'agent end ', 'agent new ',
-                                               'agent resume Exch65:'))] if anew else []
+    got = [l for l in anew[1] if l.startswith(prefixes)] if anew else []
     if len(got) != len(want) or not all(g.startswith(w) for g, w in zip(got, want)):
         bad.append(f'anew: {got}')
+    # After Exch65, Anew0 (unchanged) and Anew (smaller).
     sizes = [int(l.split()[-1]) for l in lines if l.startswith('sup record Exch65.WRK bytes ')]
-    if len(sizes) != 2 or not 0 < sizes[1] < sizes[0]:
+    if len(sizes) != 3 or not 0 < sizes[2] < sizes[1] == sizes[0]:
         bad.append(f'anew: record sizes {sizes}')
     anew2 = results(lines, 'Anew2')
     want = ['agent resume Exch65: 0 invocations, 1 exchanges, 0 interrupted',

@@ -362,15 +362,29 @@ fn fix_and_exchanges(key: &[u8]) {
             record_size(&format!("{p}.WRK"));
         }
     }
+    // #505: while the record cannot be stored (the agent's test hook `Save.FAIL`), `new` twice
+    // is refused and the old record stays, in memory (`continue` is still limited) and on disk.
+    if put(b"Save.FAIL", b"Exch65.WRK\n") {
+        let steps = [
+            ("work limited", Act::Send("new")),
+            ("new replaces", Act::Send("new")),
+            ("new refused", Act::Send("continue")),
+            ("work limited", Act::Send("quit")),
+        ];
+        session("Anew0", b"Exch65", key, &steps);
+    }
+    debug(format!("sup save hook removed {}", remove(b"Save.FAIL")).as_bytes());
+    record_size("Exch65.WRK");
     // #482: the resumed record has used its bound, so `continue` stops again at once; `new`
     // replaces the record with a new task on the same workspace, which has room. It asks first,
-    // and any other line in between withdraws the question (#499).
+    // and any other line in between withdraws the question, here `new.`, which is a message and
+    // not the command; an empty line between the two `new`s is ignored (#499, #505).
     let steps = [
         ("work limited", Act::Send("continue")),
         ("work limited", Act::Send("new")),
-        ("new replaces", Act::Send("continue")),
+        ("new replaces", Act::Send("new.")),
         ("work limited", Act::Send("new")),
-        ("new replaces", Act::Send("new")),
+        ("new replaces", Act::Send("\nnew")),
         ("work waiting no task yet", Act::Send("Exchanges anew")),
         ("work ", Act::Send("quit")),
     ];
