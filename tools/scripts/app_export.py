@@ -15,7 +15,7 @@ writes a tar file, the same bytes for the same disk (sorted, mode 0644, time 0),
   src/<name>                                 the sources of the revision
   history/<n>/<file>                         every checkpoint of the project
 
-Building src/ as the project <project> with the SDK the record names (`build <app> <version>`)
+Building src/ as the project <project> with the SDK the record names (`build <app> <release>`)
 gives App.ELF again; test_ad18_packages.py does that in a blank VM. Exit 1 with the reason when a
 check fails.
 """

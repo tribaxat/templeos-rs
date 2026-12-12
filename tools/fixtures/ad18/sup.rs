@@ -12,7 +12,7 @@
 //! Phase `check <exit>`: `Tally` runs and exits `<exit>` (`ad18.recover`).
 //! Phase `installed`: after the install's cut, version 1 runs and version 3 installs as revision
 //! 6 (`ad18.cutinstall`).
-//! Phase `import <project> <app> <version>`, built with `--cfg import` and the environment
+//! Phase `import <project> <app> <release>`, built with `--cfg import` and the environment
 //! variable `AD18_IMPORT` naming a `files_write` request of an exported application's sources:
 //! writes them into the new project, builds and installs the application and runs it
 //! (`ad18.import`); the host compares the installed image and record with the export.
@@ -101,7 +101,7 @@ fn collect(h: &[u64; 4]) -> (Vec<u8>, i64) {
     (out, status)
 }
 
-/// `build <app> <version>` confined to `project`, as the agent runs it, to its end: its
+/// `build <app> <release>` confined to `project`, as the agent runs it, to its end: its
 /// status, with its last line logged.
 fn build(project: &[u8], app: &[u8], version: &[u8]) -> i64 {
     let req = [&3u32.to_le_bytes()[..], b"build\0", app, b"\0", version, b"\0/", project, b"\0"].concat();

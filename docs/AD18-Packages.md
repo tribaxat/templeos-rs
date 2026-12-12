@@ -6,7 +6,7 @@ The services extend AD8's ([AD8-Install.md](AD8-Install.md)): the same directori
 
 ## The build record
 
-A local build (`build <app> <version>`, [AD17-Build.md](AD17-Build.md)) leaves `Build.REC` in the project beside `App.ELF` and `App.TXT`. It writes `App.TXT` and `Build.REC` in one `files_write`, so a project never holds one without the other. The format is `klib::pkg`, at most 8 KiB, exactly these lines in this order:
+A local build (`build <app> <release>`, [AD17-Build.md](AD17-Build.md)) leaves `Build.REC` in the project beside `App.ELF` and `App.TXT`. It writes `App.TXT` and `Build.REC` in one `files_write`, so a project never holds one without the other. The format is `klib::pkg`, at most 8 KiB, exactly these lines in this order:
 
 ```text
 build 1

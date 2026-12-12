@@ -6,7 +6,7 @@
 //! project's files the compiler read (its dep-info) as they were when the build started, and the
 //! image.
 //!
-//! `build <app> <version>`, launched from `/<project>`: the crate root is the project's `main.rs`.
+//! `build <app> <release>`, launched from `/<project>`: the crate root is the project's `main.rs`.
 //! Every line of its own starts `build ` on standard output and in the debug log: the build
 //! location first, then `built`, `failed <reason>` or `cancelled`. The compiler's lines are
 //! relayed as they come, in rustc's short form `main.rs:3:5: error[E0425]: ...` with the path
@@ -350,7 +350,7 @@ fn main() -> u32 {
     let args: Vec<&str> = tos::args().skip(named).map(|a| core::str::from_utf8(a).unwrap_or("")).collect();
     let project = tos::cwd().and_then(|c| c.strip_prefix(b"/")).filter(|p| app::name(p).is_ok());
     let (Some(project), &[name, version]) = (project, &args[..]) else {
-        say("usage: build <app> <version>, from the project's directory");
+        say("usage: build <app> <release>, from the project's directory");
         return 2;
     };
     let project = core::str::from_utf8(project).unwrap_or_default();
