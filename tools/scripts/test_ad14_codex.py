@@ -50,7 +50,7 @@ def host(root, other, token, ca):
         check(not ask('bad', cert=bytes.fromhex((other / 'guest/Bridge.CA').read_text())) and
               b.log[-1] == 'handshake failed', 'pin')
         check(ask('bad', model='claude-opus-5-5').startswith(b'HTTP/1.1 400'), 'model')
-        for mode in ('api', 'mcp', 'hooks', 'skills', 'instructions', 'env', 'model'):
+        for mode in ('version', 'api', 'mcp', 'hooks', 'skills', 'instructions', 'env', 'model', 'effort'):
             (root / 'mode').write_text(mode, newline='\n')
             check(b'api_error' in ask('private-prompt') and not (root / 'sent').exists(), mode)
         (root / 'mode').unlink()
@@ -58,6 +58,11 @@ def host(root, other, token, ca):
         planted.touch()
         check(ask('bad').startswith(b'HTTP/1.1 500'), 'planted file')
         planted.unlink()
+        catalog = root / 'models.json'
+        saved = catalog.read_bytes()
+        catalog.write_bytes(b'{}')
+        check(ask('bad').startswith(b'HTTP/1.1 500'), 'changed catalog')
+        catalog.write_bytes(saved)
         r = ask('private-prompt')
         check(wire.said(r) == 'pong é' and r.count(b'event: content_block_delta') == 2 and
               b'end_turn' in r and r.count(b'event: message_stop') == 1, 'stream')
@@ -142,6 +147,8 @@ def probe(root, cli):
                 event('output_item.done', item=item)
             event('completed', response=dict(id=rid, status='completed'))
 
+    if os.name == 'nt':
+        check(cli.suffix.lower() == '.exe', 'probe requires a native executable')
     args, env = cb.launch(root)
     ws = root / 'workspace'
     (ws / 'AGENTS.md').write_text('PLANTED', newline='\n')

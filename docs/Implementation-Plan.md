@@ -8,6 +8,8 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 
 ## Status
 
+- [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort. Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
+
 Phases 0 to 7 and 9 to 11 are done; phase 8 (real hardware) is postponed (D16). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
 
 - Phase 5 closed on 2026-12-09. It added the suite runner, the missing names, the unassembler, line tables, the debugger with breakpoints and single step, `Cmp` as a compile check and the profiler call. On clean main `01ac06b`, `Misc/OSTestSuite.HC` ran 171 of 171 entries or skipped them on one core, BattleLines included after the I44 fix (#177).

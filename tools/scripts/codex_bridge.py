@@ -48,7 +48,7 @@ def launch(root):
             or not (root / 'workspace').is_dir() or any((root / 'workspace').iterdir())
             or any((home / name).exists() for name in
                    ('config.toml', 'hooks.json', 'AGENTS.md', 'AGENTS.override.md', 'skills', 'plugins'))
-            or json.loads(catalog.read_bytes()) != CATALOG):
+            or catalog.read_bytes() != json.dumps(CATALOG).encode()):
         raise ValueError('isolation unavailable')
     # No inherited provider, auth, logging, proxy, or discovery settings.
     env = {k: v for k, v in os.environ.items()
@@ -121,6 +121,9 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
     config = layers[0]['config']
     require(all(config['features'][f] is False for f in OFF))
     require(config['forced_login_method'] == 'chatgpt' and config['web_search'] == 'disabled')
+    provider = 'mock' if offline else 'openai'
+    require(config['model_provider'] == provider and
+            Path(config['model_catalog_json']) == Path(ws).parent / 'models.json')
     limits = rpc(4, 'configRequirements/read', {})['requirements']
     require({k: v for k, v in limits.items() if v is not None} ==
             dict(allowedLoginMethods=['chatgpt'], allowLocal=True))
@@ -130,7 +133,11 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
     require(hooks['hooks'] == [] and not hooks['errors'] and not hooks['warnings'])
     skills, = rpc(7, 'skills/list', dict(cwds=[ws], forceReload=True))['data']
     require(not skills['errors'] and all(s['enabled'] is False for s in skills['skills']))
-    provider = 'mock' if offline else 'openai'
+    models = rpc(10, 'model/list', dict(includeHidden=True), UNAVAILABLE)
+    require(len(models['data']) == 1 and not models.get('nextCursor'), UNAVAILABLE)
+    only = models['data'][0]
+    require(only['model'] == MODEL and only['inputModalities'] == ['text'] and
+            [r['reasoningEffort'] for r in only['supportedReasoningEfforts']] == [EFFORT], UNAVAILABLE)
     start = rpc(8, 'thread/start', dict(
         model=MODEL, modelProvider=provider, allowProviderModelFallback=False, cwd=ws,
         config=dict(model_reasoning_effort=EFFORT), ephemeral=True, environments=[],
@@ -146,6 +153,7 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
                                      input=[dict(type='text', text=text)]), UNAVAILABLE)['turn']['id']
     message = None
     chunks = []
+    size = 0
     complete = False
     while True:
         msg = read()
@@ -162,6 +170,8 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
             require(message and not complete and params['itemId'] == message)
             part = params['delta']
             require(isinstance(part, str))
+            size += len(part.encode())
+            require(size <= wire.LINE_MAX, UNAVAILABLE)
             chunks.append(part)
             emit(wire.delta(part))
         else:
@@ -187,7 +197,7 @@ class Bridge(wire.Bridge):
             args, env = launch(Path(self.ws).parent)
             proc = subprocess.Popen([*self.cli, *args], cwd=self.ws, env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **group)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             raise wire.Refusal(500, 'api_error', ISOLATION) from None
         events = queue.Queue()
 
@@ -239,9 +249,21 @@ class Bridge(wire.Bridge):
                 pass
 
 
+def smoke(root, port):
+    """One explicit, fixed request to an already running listener."""
+    key = (root / 'guest/Bridge.KEY').read_text().strip()
+    ca = bytes.fromhex((root / 'guest/Bridge.CA').read_text())
+    body = json.dumps(dict(model=MODEL, stream=True, max_tokens=32,
+                           messages=[dict(role='user', content='Reply with the single word pong.')])).encode()
+    reply, _ = wire.client(port, key, ca, req=wire.http(key, body), timeout=120)
+    if b'event: message_stop' not in reply or wire.said(reply).strip().lower() != 'pong':
+        raise SystemExit('Codex smoke failed')
+    print('Codex smoke passed')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['init', 'serve'])
+    parser.add_argument('action', choices=['init', 'serve', 'smoke'])
     parser.add_argument('--dir', type=Path, default=DEFAULT)
     parser.add_argument('--cli', type=Path)
     parser.add_argument('--port', type=int, default=PORT)
@@ -249,6 +271,8 @@ if __name__ == '__main__':
     opts = parser.parse_args()
     if opts.action == 'init':
         print(init(opts.dir))
+    elif opts.action == 'smoke':
+        smoke(opts.dir, opts.port)
     else:
         if not opts.cli or not opts.cli.is_file() or opts.cli.suffix.lower() in ('.py', '.bat', '.cmd'):
             parser.error('pass --cli pointing to the native Codex executable')
