@@ -162,6 +162,8 @@ enum Wait {
     Proc(usize),
     /// A window's event queue (GUI11), by its desk slot.
     Window(u32),
+    /// The launcher's queue, for the supervisor's `shell_take` (#508).
+    Launch,
     /// `handle_wait`: the first `n` of the process's `waits`.
     Any(usize),
 }
@@ -208,9 +210,11 @@ struct Proc {
 }
 
 impl Proc {
-    /// Whether it is blocked in a `handle_wait` that names a window.
-    fn waits_window(&self) -> bool {
+    /// Whether input can wake it: it is blocked in a `handle_wait` that names a window, or in
+    /// `shell_take` (#508).
+    fn waits_input(&self) -> bool {
         match self.state {
+            State::Blocked(Wait::Launch) => true,
             State::Blocked(Wait::Any(n)) => {
                 self.waits[..n].iter().any(|w| matches!(w, Wait::Window(_)))
             }
@@ -684,6 +688,7 @@ fn ready(k: &Kernel, w: Wait) -> bool {
         Wait::Recv(c) => k.chans.ready(c, false),
         Wait::Proc(t) => k.procs[t].as_ref().is_none_or(|t| t.state == State::Ended),
         Wait::Window(s) => window::pending(s),
+        Wait::Launch => window::launch_pending(),
         Wait::Any(_) => false, // never nested
     }
 }
@@ -730,9 +735,9 @@ fn schedule() -> ! {
             if crate::net::step() {
                 continue; // the NIC run ends (and stops the device) before the machine does
             }
-            // No NIC to step, and input can still wake a process that waits on a window:
-            // halt until the next tick (GUI11).
-            if k.procs.iter().flatten().any(|p| p.waits_window()) {
+            // No NIC to step, and input can still wake a process that waits on a window or a
+            // launch: halt until the next tick (GUI11).
+            if k.procs.iter().flatten().any(|p| p.waits_input()) {
                 window::idle();
                 continue;
             }
@@ -1034,7 +1039,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         WINDOW_EVENT => window::event(a[0], a[1]),
         CLIP_SET => window::clip_set(a[0], a[1]),
         CLIP_GET => window::clip_get(a[0], a[1]),
-        SHELL_TAKE => window::shell_take(a[0], a[1]),
+        SHELL_TAKE => window::shell_take(a[0], a[1], a[2]),
         SHELL_NOTICE => window::shell_notice(a[0], a[1]),
         WINDOW_TITLE => window::title(a[0], a[1], a[2]),
         WINDOW_SET => window::set(a[0], a[1], a[2], a[3]),
@@ -1650,7 +1655,8 @@ fn process_wait(h: u64) -> Result<i64, i64> {
 /// `handle_wait(ptr, n, flags)`: blocks until one of the `n` handles at `ptr` (1 to `WAIT_MAX`
 /// `u64`) is ready and returns the index of the first ready one. A channel's receive end is
 /// ready when a message is queued or its sender is gone, a send end when the queue has room
-/// or its receiver is gone, a process (wait right) when it has ended. Every handle is checked
+/// or its receiver is gone, a process (wait right) when it has ended, a window (read right)
+/// when an event is queued or the window is gone (GUI11). Every handle is checked
 /// before anything blocks, and again after each wake. With `flags` exactly `WAIT_POLL` it
 /// never blocks and returns `n` when no handle is ready (I73).
 fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {

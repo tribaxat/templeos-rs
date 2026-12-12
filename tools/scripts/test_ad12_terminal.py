@@ -33,7 +33,8 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    the panel, then, around the first minimise, the terminal's frame and content the same before and
    after, the desk where its title bar was and its task button's text dim while it is hidden, then
    the minimise button lighter and the close button red under the pointer. The final dump has the size and the hash the supervisor
-   logged last. No "halted", "panic" or fault dump. The dumps are kept as
+   logged last. The kernel's line that the idle desk halts the processor comes before the first
+   launch, while the supervisor blocks in shell_take (#508). No "halted", "panic" or fault dump. The dumps are kept as
    target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-wheel.ppm, <size>-max.ppm, <size>-shown.ppm,
    <size>-hidden.ppm, <size>-back.ppm, <size>-minhover.ppm and <size>-close.ppm.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
@@ -61,6 +62,7 @@ IMAGES = [('TermSup.ELF', 'tools/fixtures/ad12/term_sup.rs'), ('Shell.ELF', 'too
           ('Term.ELF', 'tools/apps/term.rs'), ('Text.ELF', 'tools/apps/text.rs'),
           ('Tool.ELF', 'tools/fixtures/ad9/tool.rs'), ('Notes.ELF', 'tools/fixtures/ad12/notes.rs')]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
+IDLE = 'modern idle: the processor halts until input'
 # The terminal is window 1, centred above the panel (test_display.placed). Its scrollback starts 4
 # logical pixels into the content, and its text 3 more, in rows of 16 pixels.
 SIZE = (640, 400)
@@ -358,6 +360,10 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse on interrupts',
                                               'nvme: 1 of 6 partitions mounted') if need not in log]
+    # Until the first launch only the supervisor runs, blocked in shell_take: the idle desk halts (#508).
+    ready = re.search(r'\tready\tad12term\r?$', log, re.M)
+    if not ready or IDLE not in log[ready.end():].split('proc 1: launched', 1)[0]:
+        fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     pids = {}
     # The window opens before the supervisor logs the launch: the process is the last one
     # before that line whose window gets the application's title.

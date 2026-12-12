@@ -22,7 +22,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    launcher listing what the first installed; the screen dump has the frame buffer's size and the
    hash of the kernel's last composition and shows the look of docs/AD12-Look.md: the desk's
    gradient at the top left, the panel's colour at the bottom right and anti-aliased text in the
-   panel; no "halted" or "panic" line.
+   panel; the kernel's line that the idle desk halts the processor, before the first launch while
+   the supervisor blocks in shell_take (#508); no "halted" or "panic" line.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -47,6 +48,7 @@ DISK = 'target/ad12shell/disk.img'
 SRC = 'tools/fixtures/ad12/'
 BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs')]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
+IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
 AGENT_W = 64
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
@@ -127,9 +129,10 @@ def launcher_open(path, size, scale):
     return [] if len(text) >= 8 else [f'the launcher has {len(text)} colours: no text']
 
 
-# In order, per boot; {a} is the supervisor's pid, {p} Pad's and {n} Notes'.
+# In order, per boot; {p} is Pad's pid and {n} Notes'. The supervisor's `launched` line is not ordered
+# against the application's: app_spawn uses up the supervisor's slice (#466), so the application runs first.
 STEPS = [
-    'shell launcher: Gone Notes Pad', 'shell launch Pad', 'proc {a}: launched Pad', 'win 1 open: proc {p}',
+    'shell launcher: Gone Notes Pad', 'shell launch Pad', 'win 1 open: proc {p}',
     'proc {p}: clip at start -4', 'proc {p}: copy lo: 0',
     'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: clip at start -4', 'proc {n}: paste 2', 'proc {n}: text lo!',
     'proc {n}: probe -2 -2 -5 2',   # E_FAULT, E_FAULT, E_LIMIT, and the clipboard kept its 2 bytes
@@ -180,13 +183,17 @@ def judge(log, shot, size, boot):
     for need in ('modern input: PS/2 keyboard and mouse on interrupts', 'nvme: 1 of 6 partitions mounted'):
         if need not in log:
             fails.append(f'missing {need!r}')
+    # Until the first launch only the supervisor runs, blocked in shell_take: the idle desk halts (#508).
+    ready = re.search(r'\tready\tad12\r?$', log, re.M)
+    if not ready or IDLE not in log[ready.end():].split('proc 1: launched', 1)[0]:
+        fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
-    pids = {'a': '1'}
+    pids = {}
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
-        m = re.search(rf'^proc 1: launched {name}\r?$', log, re.M)
-        opened = re.search(rf'proc 1: launched {name}.*?^win \d+ open: proc (\d+)', log, re.M | re.S)
-        if not m or not opened:
+        opened = re.search(rf'^shell launch {name}\r?$.*?^proc (\d+) start: .*?^proc 1: launched {name}\r?$',
+                           log, re.M | re.S)
+        if not opened:
             fails.append(f'{name} was not launched')
             return fails, None
         pids[tag] = opened[1]

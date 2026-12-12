@@ -58,47 +58,39 @@ fn main() -> u32 {
     });
     debug(b"counts before");
     debug(b"ready ad12term");
+    // Blocking in `shell_take` and `wait` lets the idle desk halt the processor (#508).
     let mut name = [0u8; 64];
     let mut running: Vec<u64> = Vec::new();
-    let mut started = 0;
-    loop {
+    while running.len() < 2 {
         let n = shell_take(&mut name);
-        if n > 0 {
-            let name = &name[..n as usize];
-            let mut out = [0u64; 4];
-            let r = if name == b"Term" {
-                launch(
-                    &[&2u32.to_le_bytes()[..], b"Term\0log\0/\0"].concat(),
-                    0,
-                    &mut out,
-                )
-            } else {
-                app_spawn(name, 0, &mut out)
-            };
-            if r == 0 {
-                close(out[1]);
-                close(out[2]);
-                running.push(out[0]);
-                started += 1;
-                debug(&[b"launched ", name].concat());
-            } else {
-                debug(&[b"launch failed: ", name].concat());
-            }
+        if n <= 0 {
+            continue;
         }
-        // An ended application's record goes with its handle.
-        running.retain(|&p| {
-            let ended = wait_poll(&[p]) == 0;
-            if ended {
-                let m = alloc::format!("ended with {}", wait(p));
-                debug(m.as_bytes());
-                close(p);
-            }
-            !ended
-        });
-        if started >= 2 && running.is_empty() {
-            break;
+        let name = &name[..n as usize];
+        let mut out = [0u64; 4];
+        let r = if name == b"Term" {
+            launch(
+                &[&2u32.to_le_bytes()[..], b"Term\0log\0/\0"].concat(),
+                0,
+                &mut out,
+            )
+        } else {
+            app_spawn(name, 0, &mut out)
+        };
+        if r == 0 {
+            close(out[1]);
+            close(out[2]);
+            running.push(out[0]);
+            debug(&[b"launched ", name].concat());
+        } else {
+            debug(&[b"launch failed: ", name].concat());
         }
-        yield_now();
+    }
+    // An ended application's record goes with its handle.
+    for p in running {
+        let m = alloc::format!("ended with {}", wait(p));
+        debug(m.as_bytes());
+        close(p);
     }
     debug(b"counts after");
     debug(b"screen");

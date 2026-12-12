@@ -73,15 +73,15 @@ fn main() -> u32 {
     let mut name = [0u8; 64];
     let mut probed = false;
     loop {
-        // With a launch queued, a kernel-half buffer is refused and the launch stays queued.
-        let k = sc(30, KERNEL_HALF, 64, 0, 0);
+        // Both block until a launch is queued, which lets the idle desk halt (#508). Then a
+        // kernel-half buffer is refused and the launch stays queued.
+        let k = if probed { 0 } else { sc(30, KERNEL_HALF, 64, 0, 0) };
         let n = shell_take(&mut name);
-        if k != 0 && !probed {
+        if !probed {
             probed = true;
             verdict(b"shell.take_fault", k == E_FAULT && n > 0);
         }
         if n <= 0 {
-            yield_now();
             continue;
         }
         let name: Vec<u8> = name[..n as usize].to_vec();

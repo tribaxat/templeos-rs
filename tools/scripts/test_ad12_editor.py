@@ -93,7 +93,8 @@ def inputs(asked, size, k):
 # The supervisor's line after it launches the second editor; checked apart from STEPS' order.
 LAUNCHED = 'proc 1: launched Edit hits.txt:2'
 STEPS = [
-    'shell launch Edit', 'proc 1: launched Edit', 'win 1 open: proc {e}', 'win 1 title Edit',
+    # The first "launched" is checked apart too: app_spawn uses up the supervisor's slice (#466).
+    'shell launch Edit', 'win 1 open: proc {e}', 'win 1 title Edit',
     'proc {e}: cannot open /Big.TXT: io-error: over 64 KiB or out of resources',
     'win 1 title /w/a.txt - Edit', 'proc {e}: open /w/a.txt line 1 col 1', 'proc {e}: copy 5: 0', 'proc {e}: paste 5', 'proc {e}: undo',
     'proc {e}: saved /w/a.txt 22 bytes',
@@ -166,6 +167,8 @@ def judge(log, shot, size):
     # (the scheduler's slice, not the contract, decides), so only "after the first editor" holds.
     if log.find(LAUNCHED, log.find('test\tedit.discarded\tpass')) < 0:
         fails.append(f'{LAUNCHED!r} missing after edit.discarded')
+    if not re.search(r'^proc 1: launched Edit\r?$', log, re.M):
+        fails.append("'proc 1: launched Edit' missing")
     for bad in ('halted', 'panic', 'draw failed'):
         if bad in log:
             fails.append(f'the log has {bad!r}')

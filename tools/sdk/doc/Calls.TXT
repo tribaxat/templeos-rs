@@ -56,8 +56,8 @@ No.  tos.rs                 What, and its limits
                             next and the oldest kept (the last 256 records)
 49   app_source(name, buf)  the project an installed application came from; not when confined
 Calls 4 and 11 are open to every process; 17 and 18 refuse a confined process (E_RIGHTS).
-Supervisor only: 9 spawn, 19 app_install, 20 app_spawn, 21 app_remove, 30 shell_take,
-31 shell_notice, 37 update_stage, 38 boot_slot, 39 spawn_grant, 46 process_end (or a process
+Supervisor only: 9 spawn, 19 app_install, 20 app_spawn, 21 app_remove, 30 shell_take
+(blocks) / shell_poll, 31 shell_notice, 37 update_stage, 38 boot_slot, 39 spawn_grant, 46 process_end (or a process
 granted the right), 47 process_grant. 41 is not assigned.
 
 Bounds of the agent's tools

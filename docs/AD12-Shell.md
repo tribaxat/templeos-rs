@@ -50,10 +50,10 @@ Version 1 of the call table gains four numbers; an application that does not use
 |---|---|---|
 | 28 | `clip_set(ptr, len)` | The clipboard becomes a copy of the `len` bytes at `ptr`. `E_RIGHTS` unless a window of the caller has the focus and the user's input since (checked first), `E_LIMIT` past 64 KiB or when the kernel heap has no room, `E_FAULT` for unreadable bytes; on any error the clipboard is unchanged |
 | 29 | `clip_get(ptr, cap)` | Copies as much of the clipboard as `cap` bytes hold to `ptr` and returns the clipboard's length, so a caller learns when its buffer was short. `E_RIGHTS` as above, `E_FAULT` when the bytes it would write are not user memory the caller may write (checked before anything is copied) |
-| 30 | `shell_take(ptr, cap)` | The supervisor only (`E_RIGHTS` otherwise): copies the name of the oldest queued launch to `ptr` and returns its length, or 0 when none waits; `E_LIMIT` when `cap` is too small, and the launch stays queued. The first call shows the desktop: until a session serves the launcher, the status screen of AD11-Display stays until a window opens, as before |
+| 30 | `shell_take(ptr, cap, flags)` | The supervisor only (`E_RIGHTS` otherwise): blocks until a launch is queued, then copies the name of the oldest queued launch to `ptr` and returns its length; `E_LIMIT` when `cap` is too small, and the launch stays queued. While it blocks, an idle desk halts the processor as for a window wait (GUI11, #508). With `flags` (`rdx`) exactly `WAIT_POLL` (1) it never blocks and returns 0 when none waits, for a supervisor that serves other work in the same loop. The first call shows the desktop: until a session serves the launcher, the status screen of AD11-Display stays until a window opens, as before |
 | 31 | `shell_notice(ptr, len)` | The supervisor only: shows at most 64 bytes in the panel, bytes that are not printable ASCII as `?`; `E_INVAL` for more |
 
-The SDK (`tools/sdk/tos.rs`) wraps them as `clip_set`, `clip_get`, `shell_take` and `shell_notice`. The kernel logs `shell focus panel|launcher|agent|none` when the shell's focus changes, `shell launcher: <names>` when the launcher opens, `shell tasks <ids>` when the task list changes, `shell apps: <names>` when the list of installed applications is read, `shell launch <name>` when the supervisor takes a launch, `shell notice <text>`, and `clip set: <n> bytes by proc <pid>` (never the content).
+The SDK (`tools/sdk/tos.rs`) wraps them as `clip_set`, `clip_get`, `shell_take` (blocking), `shell_poll` and `shell_notice`. The kernel logs `shell focus panel|launcher|agent|none` when the shell's focus changes, `shell launcher: <names>` when the launcher opens, `shell tasks <ids>` when the task list changes, `shell apps: <names>` when the list of installed applications is read, `shell launch <name>` when the supervisor takes a launch, `shell notice <text>`, and `clip set: <n> bytes by proc <pid>` (never the content).
 
 ## Shared widgets
 
@@ -78,7 +78,7 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 
 | Step | Input | Oracle in the log, in order |
 |---|---|---|
-| Launch | Alt+Space, Down, Down, Enter | `shell launcher: Gone Notes Pad`, `shell launch Pad`, `launched Pad`, window 1 opens with the focus; Pad's `clip at start -4` (`E_RIGHTS`: the user has not used it yet) |
+| Launch | Alt+Space, Down, Down, Enter | `shell launcher: Gone Notes Pad`, `shell launch Pad`, window 1 opens with the focus and the supervisor logs `launched Pad` (in either order: `app_spawn` uses up the supervisor's slice, #466); Pad's `clip at start -4` (`E_RIGHTS`: the user has not used it yet) |
 | Copy | `hello`, Shift+Left twice, Ctrl+C | Pad: `copy lo: 0` |
 | Paste in another application | Alt+Space, Down, Enter; Ctrl+V, `!`, Enter | window 2 (Notes) opens with the focus; Notes: `clip at start -4`, `paste 2`, `text lo!`, then `probe -2 -2 -5 2`: `clip_get` and `clip_set` with a kernel-half buffer give `E_FAULT`, a copy of 64 KiB + 1 bytes gives `E_LIMIT`, and the clipboard still holds 2 bytes. The supervisor's first `shell_take` into a kernel-half buffer gives `E_FAULT` and the launch stays queued (`shell.take_fault`) |
 | Task switching | Alt+Tab, Alt+Shift+Tab | `win focus 1`, `win focus 2`; Pad, in the background again, logs `clip in background -4` (`E_RIGHTS`), as every window does at each loss of the focus |
@@ -104,5 +104,4 @@ The supervisor's `shell.install`, `shell.clipboard_guard` and `shell.take_fault`
 - The launcher shows names, not icons, and has no search; the panel has no clock or tray. A click on a task button does not yet minimise its window (GUI7), and task buttons that do not fit are not shown (Alt+Tab reaches them).
 - The clipboard holds bytes of one kind, text; other content types wait for a later decision. It is lost at a reboot.
 - A launch needs a session supervisor that serves `shell_take`. The fixed session of GUI24 serves it; a `Run.TXT` supervisor that does not leaves the launcher queuing up to 4 names and starting nothing.
-- The session yields in a loop while no launch waits, as the other supervisors do; a blocking wait is GUI11's.
 - The agent placeholder states one reason, `not installed`; the installed panel shows the agent's own state, a missing model included.

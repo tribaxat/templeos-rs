@@ -232,7 +232,7 @@ fn main() -> u32 {
     let mut panels = 0;
     let mut name = [0u8; 64];
     loop {
-        let n = shell_take(&mut name);
+        let n = shell_poll(&mut name);
         if n > 0 {
             let mut name = &name[..n as usize];
             if name == b"Agent" {

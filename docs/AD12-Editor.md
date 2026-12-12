@@ -48,7 +48,7 @@ The path ends at the first colon, as no name of the file service holds one; the 
 
 | Step | Keys | Oracle in the log, in order |
 |---|---|---|
-| Launch | Alt+Space, Enter | `shell launch Edit`, `launched Edit`, window 1 opens |
+| Launch | Alt+Space, Enter | `shell launch Edit`, window 1 opens, and `launched Edit` in either order with the window (#466) |
 | A file over 64 KiB | Down, Down, Enter | `cannot open /Big.TXT: io-error: over 64 KiB or out of resources` |
 | Browse and open | Up, Enter (`w/`), Down, Enter | `open /w/a.txt line 1 col 1` |
 | Selection, clipboard, undo | Shift+Right five times, Ctrl+C; Down three times, Ctrl+V; `!`, Ctrl+Z | `copy 5: 0`, `paste 5`, `undo` |
