@@ -648,8 +648,10 @@ pub struct Desk {
     h: i64,
     scale: usize,
     wins: [Option<Window>; MAX_WINDOWS],
-    /// Slots from the bottom of the stack to the top.
+    /// Only focus raises a window, so reading backwards gives MRU order, hidden ones included.
     z: Vec<usize>,
+    /// Highlighted slot. Browsing leaves focus and stacking alone until the last Alt goes up.
+    switching: Option<usize>,
     focus: Option<usize>,
     ptr: (i64, i64),
     buttons: u32,
@@ -699,6 +701,7 @@ impl Desk {
             scale,
             wins: Default::default(),
             z: Vec::with_capacity(MAX_WINDOWS),
+            switching: None,
             focus: None,
             ptr: (w / 2, h / 2),
             buttons: 0,
@@ -896,6 +899,11 @@ impl Desk {
     /// The open launcher, agent area or key list on the screen, as x, y, width and height.
     fn popup(&self) -> Option<(i64, i64, i64, i64)> {
         let bottom = self.h - PANEL - 4;
+        if self.switching.is_some() {
+            let w = self.w.min(360);
+            let h = HEADER + 6 + (LINE + 4) * self.z.len() as i64;
+            return Some(((self.w - w) / 2, ((bottom - h) / 2).max(0), w, h));
+        }
         match self.chrome? {
             Chrome::More => {
                 let h = HEADER + self.more.r.parts().3;
@@ -1123,7 +1131,34 @@ impl Desk {
             c.text(x, (PANEL - LINE) / 2, &self.notice, cols, ui::DIM);
         });
         let Some(p) = self.popup() else { return };
-        if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
+        if let Some(selected) = self.switching {
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.text(12, 3, b"Windows", 12, ui::DIM);
+                for (i, &slot) in self.z.iter().rev().enumerate() {
+                    let Some(win) = self.window(slot) else {
+                        continue;
+                    };
+                    let y = HEADER + (LINE + 4) * i as i64;
+                    if slot == selected {
+                        c.fill(Rect::new(6, y, p.2 - 12, LINE + 4), ui::SEL);
+                    }
+                    let mut buf = [0; 32];
+                    let cols = ((p.2 - 24) / look::CELL).max(0) as usize;
+                    let label = win.shown(&mut buf);
+                    if win.minimised {
+                        c.text(p.2 - 100, y + 2, b"Minimised", 10, ui::DIM);
+                    }
+                    c.text(
+                        12,
+                        y + 2,
+                        label,
+                        cols.saturating_sub(if win.minimised { 12 } else { 0 }),
+                        ui::FG,
+                    );
+                }
+            });
+        } else if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 if self.chrome == Some(Chrome::More) {
@@ -1234,7 +1269,6 @@ impl Desk {
         });
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.pixels += w * h;
-        self.z.push(slot);
         self.set_focus(Some(slot));
         self.damage_shell();
         Ok(slot)
@@ -1289,6 +1323,12 @@ impl Desk {
 
     /// Removes the window in `slot`; the focus passes to the top window left.
     pub fn close(&mut self, slot: usize) {
+        if self.switching.is_some() {
+            self.damage_shell();
+            if self.switching == Some(slot) {
+                self.switching = None;
+            }
+        }
         self.damage_window(slot);
         let Some(win) = self.wins.get_mut(slot).and_then(Option::take) else {
             return;
@@ -1390,6 +1430,7 @@ impl Desk {
     /// Raises `slot`, restoring it when minimised, and gives it the focus, which a shell element
     /// then loses; each side of a change gets a focus event.
     fn set_focus(&mut self, slot: Option<usize>) {
+        self.dismiss_switcher();
         if let Some(s) = slot {
             if let Some(win) = self.wins[s].as_mut().filter(|w| w.minimised) {
                 win.minimised = false;
@@ -1609,12 +1650,33 @@ impl Desk {
     pub fn scan(&mut self, b: u8) {
         if let Some((code, mods)) = self.keys.scan(b) {
             self.key(code, mods);
+        } else if b == 0xFF {
+            self.dismiss_switcher();
+        } else if b == 0xB8
+            && (self.keys.held[0] | self.keys.held[1]) & ALT == 0
+            && let Some(slot) = self.switching
+        {
+            self.set_focus(Some(slot));
+        }
+    }
+
+    fn dismiss_switcher(&mut self) {
+        if self.switching.is_some() {
+            self.damage_shell();
+            self.switching = None;
+            self.damage_shell();
         }
     }
 
     /// A key press. A key of `GLOBAL_KEYS` does its action; every other key goes to the shell
     /// element or the window with the focus.
     pub fn key(&mut self, code: u32, mods: u32) {
+        if self.switching.is_some() && !(code == 9 && (mods == ALT || mods == ALT | SHIFT)) {
+            if code == 0x1B {
+                self.dismiss_switcher();
+            }
+            return;
+        }
         if let Some(&(_, _, act)) = GLOBAL_KEYS.iter().find(|g| (g.0, g.1) == (mods, code)) {
             return self.act(act);
         }
@@ -1634,18 +1696,21 @@ impl Desk {
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
-            // Minimised windows are skipped until GUI10's switcher lists them.
-            Act::NextWindow => self.set_focus(self.z.iter().copied().find(|&s| self.shown(s))),
-            Act::PrevWindow => {
-                // The topmost shown window goes just below the lowest shown one, so it stays
-                // above the minimised windows under that one (#432).
-                if let Some(top) = self.top() {
-                    self.z.retain(|&s| s != top);
-                    let at = self.z.iter().position(|&s| self.shown(s));
-                    self.z.insert(at.unwrap_or(self.z.len()), top);
-                    self.damage_window(top);
+            Act::NextWindow | Act::PrevWindow => {
+                let n = self.z.len();
+                if n == 0 {
+                    return;
                 }
-                self.set_focus(self.top());
+                let current = self.switching.or(self.focus).or(self.back);
+                let at = self.z.iter().rev().position(|&s| Some(s) == current);
+                let next = if act == Act::NextWindow {
+                    at.map_or(0, |i| (i + 1) % n)
+                } else {
+                    (at.unwrap_or(0) + n - 1) % n
+                };
+                self.damage_shell();
+                self.switching = Some(self.z[n - 1 - next]);
+                self.damage_shell();
             }
             Act::Close => {
                 if let Some(f) = self.focus {
@@ -1739,6 +1804,9 @@ impl Desk {
             self.damage_pointer(self.ptr);
         }
         let pressed = buttons & !self.buttons;
+        if pressed != 0 {
+            self.dismiss_switcher();
+        }
         self.buttons = buttons;
         if self.swallow {
             self.swallow = buttons != 0;
