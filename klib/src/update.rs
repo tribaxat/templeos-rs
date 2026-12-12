@@ -709,14 +709,20 @@ pub fn write_record<E>(st: &State, r: &Record, io: &mut impl FnMut(Io) -> Result
 /// are read rather than trusted: `Some(false)` when `w` still wins and nothing was written,
 /// `Some(true)` when it was written back, `None` when that failed twice. A failed attempt is
 /// retried once from a fresh read, because a write that landed without its flush moves the
-/// copy the next record goes to.
+/// copy the next record goes to; a write-back that landed so is flushed, not written again.
 pub fn restore<E>(w: &Record, io: &mut impl FnMut(Io) -> Result<(), E>) -> Option<bool> {
     for _ in 0..2 {
         let Some(st) = read_state(io) else {
             continue;
         };
-        if st.winner.is_some_and(|(_, r)| r == *w) {
-            return Some(false);
+        if let Some((_, r)) = st.winner.filter(|(_, r)| Record { seq: w.seq, ..*r } == *w) {
+            if r.seq == w.seq {
+                return Some(false);
+            }
+            if io(Io::Flush).is_ok() {
+                return Some(true);
+            }
+            continue;
         }
         if write_record(&st, w, io) {
             return Some(true);
@@ -2245,6 +2251,11 @@ mod tests {
                 0 => Some(false),
                 _ => Some(true),
             };
+            // Request 5 is the write-back's flush: the write landed, so the retry finds `w`
+            // winning under the next sequence number and only flushes it (#432).
+            if f == 5 {
+                assert_eq!(d.reqs, 9, "two reads and a flush after the failed flush");
+            }
             assert_eq!(back, want, "error at request {f}");
             assert_eq!(wrote, f > 1, "error at request {f}");
             assert!(d.volatile.is_empty(), "error at request {f}: unflushed");
