@@ -4,7 +4,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 
 | Area | Decisions | Document |
 |---|---|---|
-| Repository boundaries, host SDK and distribution images | I121 | [Distribution.md](Distribution.md) |
+| Repository boundaries, host SDK and distribution images | I122 | [Distribution.md](Distribution.md) |
 | Multicore: AP start-up, Seth tasks, shared-state locks, `lock{}` | I40, I46 | `docs/P6-AP-Startup.md`, `docs/P6-Jobs-Design.md` |
 | Guest serial events | I41 | `docs/AD2-Guest-Events.md` |
 | NVMe | I43 | `docs/P7-DMA-Integration.md` |

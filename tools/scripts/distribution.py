@@ -24,7 +24,7 @@ DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
              'agentpanel': 'AgentPanel', 'rbuild': 'RBuild'}
 PROFILES = {'compatibility': {}, 'minimal': MINIMAL, 'desktop': DESKTOP, 'developer': DEVELOPER}
 MODULES = ('agent app display edit elf font gpt look model pkg procs rbuild shell/mod shell/expand '
-           'sys syslog term text ui').split()
+           'shell_session sys syslog term text ui').split()
 
 
 def export(kit, apps):

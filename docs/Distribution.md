@@ -1,6 +1,6 @@
 # Distribution images and application development
 
-The [I121 decision](RustPort-Plan.md#10-decisions) keeps the base OS in one repository. A change to a shared type, kernel service, SDK wrapper and its callers can be tested and reviewed together. A guest application can ship independently as an [AD18 package](AD18-Packages.md).
+The [I122 decision](RustPort-Plan.md#10-decisions) keeps the base OS in one repository. A change to a shared type, kernel service, SDK wrapper and its callers can be tested and reviewed together. A guest application can ship independently as an [AD18 package](AD18-Packages.md).
 
 ## Source boundaries
 
