@@ -238,6 +238,13 @@ pub fn usb_key(b: u8) {
     }
 }
 
+/// Release just the departing pipe's keys (GUI10).
+pub fn usb_detach(keyboard: &mut klib::hid::Typist) {
+    if let Some(s) = svc() {
+        s.desk.usb_detach(keyboard);
+    }
+}
+
 /// A USB mouse's packet (GUI41), as a PS/2 one: motion with y downwards, buttons, wheel steps.
 pub fn usb_pointer(dx: i64, dy: i64, buttons: u32, dz: i32) {
     if let Some(s) = svc() {

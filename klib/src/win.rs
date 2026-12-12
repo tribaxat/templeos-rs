@@ -574,17 +574,25 @@ pub struct Keys {
 impl Keys {
     /// A key press, or `None` for a release, a modifier or a key without a code.
     pub fn scan(&mut self, b: u8) -> Option<(u32, u32)> {
-        self.scan_with(b, 0)
+        self.scan_with(b, 0, None)
     }
 
     fn mods(&self) -> u32 {
         self.held[0] | self.held[1]
     }
 
-    fn scan_with(&mut self, b: u8, other: u32) -> Option<(u32, u32)> {
+    fn scan_with(
+        &mut self,
+        b: u8,
+        other: u32,
+        owners: Option<&mut [[u8; 4]; 2]>,
+    ) -> Option<(u32, u32)> {
         if b == 0xFF {
             // The keyboard's overrun code: a release may be lost, so no modifier stays held.
             *self = Keys::default();
+            if let Some(counts) = owners {
+                *counts = Default::default();
+            }
             return None;
         }
         if b == 0xE0 {
@@ -603,7 +611,21 @@ impl Keys {
         };
         if m != 0 {
             let right = matches!((e0, code), (_, 0x36 | 0x5C) | (true, 0x1D | 0x38));
-            let h = &mut self.held[usize::from(right)];
+            let side = usize::from(right);
+            if let Some(counts) = owners {
+                // Each USB pipe emits one make and one break per modifier hold, even
+                // across repeated reports. PS/2 makes can repeat, so never count them.
+                let n = &mut counts[side][m.trailing_zeros() as usize];
+                *n = if up {
+                    n.saturating_sub(1)
+                } else {
+                    n.saturating_add(1)
+                };
+                if up && *n != 0 {
+                    return None;
+                }
+            }
+            let h = &mut self.held[side];
             *h = if up { *h & !m } else { *h | m };
             return None;
         }
@@ -671,6 +693,7 @@ pub struct Desk {
     damage: Option<(i64, i64, i64, i64)>,
     ps2: Keys,
     usb: Keys,
+    usb_owners: [[u8; 4]; 2],
     /// See `engaged`.
     engaged: bool,
     chrome: Option<Chrome>,
@@ -722,6 +745,7 @@ impl Desk {
             damage: Some((0, 0, w, h)),
             ps2: Keys::default(),
             usb: Keys::default(),
+            usb_owners: Default::default(),
             engaged: false,
             chrome: None,
             back: None,
@@ -1679,14 +1703,22 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        let press = self.ps2.scan_with(b, self.usb.mods());
+        let press = self.ps2.scan_with(b, self.usb.mods(), None);
         self.scanned(b, press);
     }
 
     /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
     pub fn usb_scan(&mut self, b: u8) {
-        let press = self.usb.scan_with(b, self.ps2.mods());
+        let press = self
+            .usb
+            .scan_with(b, self.ps2.mods(), Some(&mut self.usb_owners));
         self.scanned(b, press);
+    }
+
+    /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
+    pub fn usb_detach(&mut self, keyboard: &mut crate::hid::Typist) {
+        self.dismiss_switcher();
+        keyboard.release_all(&mut |b| self.usb_scan(b));
     }
 
     fn scanned(&mut self, b: u8, press: Option<(u32, u32)>) {
@@ -3930,6 +3962,55 @@ mod tests {
 
     type Scan = fn(&mut Desk, u8);
     const SOURCES: [(Scan, Scan); 2] = [(Desk::scan, Desk::usb_scan), (Desk::usb_scan, Desk::scan)];
+
+    #[test]
+    fn usb_detach_releases_only_the_departing_keyboards_holds() {
+        use crate::hid::Typist;
+        fn report(d: &mut Desk, k: &mut Typist, mods: u8, key: u8) {
+            k.report(&[mods, 0, key, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
+                .unwrap();
+        }
+
+        let (mut d, a, b) = shell_desk();
+        let mut first = Typist::new(0x2B);
+        let mut second = Typist::new(0x2B);
+        report(&mut d, &mut first, 2, 0); // left Shift
+        d.usb_detach(&mut second); // idle
+        report(&mut d, &mut first, 2, 4);
+        report(&mut d, &mut first, 0, 0);
+        report(&mut d, &mut first, 0, 4);
+        assert_eq!(
+            events(&mut d, b),
+            [
+                Event::Key {
+                    code: 65,
+                    mods: SHIFT
+                },
+                Event::Key { code: 97, mods: 0 },
+            ]
+        );
+        d.minimise(b);
+        for alt in [4, 64] {
+            // both keyboards use the same left or right Alt
+            report(&mut d, &mut first, alt, 0);
+            d.usb_detach(&mut second);
+            report(&mut d, &mut second, alt, 43); // Tab
+            report(&mut d, &mut second, alt, 43); // duplicate report
+            assert_eq!(d.switching, Some(b));
+            d.usb_detach(&mut second);
+            assert_eq!((d.switching, d.focus()), (None, Some(a)));
+            assert!(d.window(b).unwrap().minimised());
+            report(&mut d, &mut second, 0, 43); // first Alt survived the detach
+            assert_eq!(d.switching, Some(b));
+            report(&mut d, &mut second, alt, 0);
+            report(&mut d, &mut first, 0, 0);
+            assert_eq!((d.switching, d.focus()), (Some(b), Some(a)));
+            report(&mut d, &mut second, 0, 0); // ordinary last release restores
+            assert_eq!(d.focus(), Some(b));
+            assert!(!d.window(b).unwrap().minimised());
+            d.minimise(b);
+        }
+    }
 
     #[test]
     fn mixed_keyboards_commit_only_on_last_alt() {
