@@ -112,8 +112,8 @@ struct App {
     /// Whether the window has the focus.
     active: bool,
     log: bool,
-    /// Lines before this one are in the log.
-    logged: u64,
+    /// The bytes before this place are in the log.
+    logged: term::Pos,
     dirty: bool,
     /// The window's content size, which the scrollback and the field follow.
     size: (usize, usize),
@@ -355,19 +355,25 @@ impl App {
             return;
         }
         let done = self.term.done();
-        for n in self.logged.max(self.term.first())..done {
+        let (mark, skip) = self.logged;
+        for n in mark.max(self.term.first())..done {
             if let Some((t, err)) = self.term.line(n) {
                 let kind: &[u8] = if err { b"term err " } else { b"term out " };
-                debug(&[kind, t].concat());
+                // Only the tail of a part a reflow left straddling the mark (#523).
+                let from = if n == mark { skip.min(t.len()) } else { 0 };
+                debug(&[kind, &t[from..]].concat());
             }
         }
-        self.logged = done;
+        if done > mark {
+            self.logged = (done, 0);
+        }
     }
 
     /// A resize (a border, Alt+Shift+arrow, maximise or restore): the scrollback and the field
     /// follow the size, and the scrollback's lines wrap again at the new width. The finished
     /// lines are logged first, so the renumbered ones are not logged again; the parts of an
-    /// open line that the new width finishes are logged with it.
+    /// open line that the new width finishes are logged with it, from the first byte not
+    /// logged.
     fn resize(&mut self, w: usize, h: usize) {
         self.log_lines();
         self.size = (w, h);
@@ -406,7 +412,7 @@ fn main() -> u32 {
         shell: None,
         active: true,
         log: args().nth(1) == Some(b"log"),
-        logged: 0,
+        logged: (0, 0),
         dirty: true,
         size: (W, H),
         errs_first: false,
