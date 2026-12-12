@@ -18,7 +18,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    copy in Pad and paste in Notes, the clipboard's refusals (a new window, a background window, kernel-half
    buffers, an oversized copy, a kernel-half shell_take buffer), the agent placeholder that takes no key, the focus order inside
    Notes, the task list after Notes ends, a failed launch from the launcher that Super+Space (the
-   left Windows key, issue #353) opened, shown in the panel, and the second boot's
+   left Windows key, issue #353) opened, shown in the panel, the key list of Super+K (issue #374)
+   that takes no key and closes on Esc, and the second boot's
    launcher listing what the first installed; the screen dump has the frame buffer's size and the
    hash of the kernel's last composition and shows the look of docs/AD12-Look.md: the desk's
    gradient at the top left, the panel's colour at the bottom right and anti-aliased text in the
@@ -53,6 +54,20 @@ TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step betw
 AGENT_W = 64
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
 LAUNCHER_BG = b'\x23\x28\x34'   # klib::ui::BG
+
+
+def win_rs():
+    """The key list's rows and columns, read from klib/src/win.rs so the box cannot drift."""
+    with open(os.path.join(ROOT, 'klib/src/win.rs'), encoding='utf-8') as f:
+        src = f.read()
+    table = re.search(r'pub const GLOBAL_KEYS[^=]*= &\[(.*?)\n\];', src, re.S)
+    cols = [re.search(rf'^const {c}: usize = (\d+);', src, re.M) for c in ('KEY_COLS', 'LABEL_COLS')]
+    if not table or not all(cols):
+        sys.exit('test_ad12_shell.py: GLOBAL_KEYS, KEY_COLS or LABEL_COLS not found in klib/src/win.rs')
+    return table[1].count('\n    ('), int(cols[0][1]) + 1 + int(cols[1][1])
+
+
+GLOBAL_KEYS, KEY_CELLS = win_rs()
 
 
 def mon(cmd):
@@ -99,6 +114,8 @@ def inputs(w, h):
         '\n',                                                              # Notes: "text lo!" again
         key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
         key('esc'), '\x01',                                                # Notes ends
+        key('meta_l-k'), '\x01', mon(f'screendump {keys_shot(w)}'),        # Super+K, a dump of the key list
+        'x', key('esc'), '\n',                                             # Esc closes it; Pad: "text hello"
         key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
         key('ret'), WAIT,                                                  # Gone fails
     ])
@@ -107,6 +124,31 @@ def inputs(w, h):
 def launcher_shot(w):
     """The screen dump taken while Super+Space holds the launcher open, for docs/screenshots."""
     return os.path.join(OUT, f'launcher-{w}.ppm').replace('\\', '/')
+
+
+def keys_shot(w):
+    """The screen dump taken while Super+K shows the key list (GUI23, issue #374)."""
+    return os.path.join(OUT, f'keys-{w}.ppm').replace('\\', '/')
+
+
+def keys_open(path, size, scale):
+    """Failures of the key list dump: klib::win's centred box with a row per global key, its
+    background at the right of its title and anti-aliased text in it."""
+    if not os.path.exists(path):
+        return ['no screen dump of the key list opened by Super+K']
+    w, h, px = ppm(path)
+    if (w, h) != size:
+        return [f'key list dump is {w}x{h}']
+    box_w, box_h = 24 + KEY_CELLS * 8, 22 + 6 + 16 * GLOBAL_KEYS   # klib::win::keys_box
+    left, top = (w // scale - box_w) // 2, (h // scale - PANEL - 4 - box_h) // 2
+
+    def at(x, y):   # logical pixels
+        i = (y * scale * w + x * scale) * 3
+        return px[i:i + 3]
+    if at(left + box_w - 12, top + 4) != LAUNCHER_BG:
+        return [f'no key list in its dump: {at(left + box_w - 12, top + 4).hex()} at its title']
+    text = {at(x, y) for y in range(top + 22, top + box_h - 6) for x in range(left + 12, left + box_w - 12)}
+    return [] if len(text) >= 8 else [f'the key list has {len(text)} colours: no text']
 
 
 def launcher_open(path, size, scale):
@@ -140,6 +182,7 @@ STEPS = [
     'shell focus panel', 'win focus 0', 'win focus 1', 'win focus 2',
     'shell focus agent', 'win focus 0', 'shell focus none', 'win focus 2', 'proc {n}: text lo!',
     'proc {n}: cleared', 'proc {n}: text z', 'proc {n}: bye', 'win 2 closed', 'shell tasks 1',
+    'shell focus keys', 'shell focus none', 'proc {p}: text hello',
     'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
     'shell notice launch Gone failed: not installed', 'win screen hash',
 ]
@@ -215,6 +258,9 @@ def judge(log, shot, size, boot):
     leaked = re.search(rf'^proc {pids["n"]}: text [^\r\n]*x', log, re.M)
     if leaked:
         fails.append(f'a key typed into the agent placeholder reached Notes: {leaked[0]!r}')
+    leaked = re.search(rf'^proc {pids["p"]}: text [^\r\n]*x', log, re.M)
+    if leaked:
+        fails.append(f'a key typed into the key list reached Pad: {leaked[0]!r}')
     for bad in ('halted', 'panic'):
         if bad in log:
             fails.append(f'the log has {bad!r}')
@@ -252,7 +298,8 @@ def main():
     for boot, (name, display, size, scale) in enumerate(CASES):
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         launcher = launcher_shot(size[0] // scale)
-        for old in (shot, launcher):
+        keylist = keys_shot(size[0] // scale)
+        for old in (shot, launcher, keylist):
             if os.path.exists(old):
                 os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)
@@ -260,6 +307,7 @@ def main():
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size, boot)
         fails += launcher_open(launcher, size, scale)
+        fails += keys_open(keylist, size, scale)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
