@@ -20,6 +20,7 @@ W, key, panel, P = ad.W, ad.ui.key, ad.ui.AGENT_BUTTON, ad.P
 close = key('ctrl-q') + W('sup AgentPanel exit 0')
 done = W('panel view Status done')
 confirm = lambda p: W('panel confirm? ' + p) + '\x01y'
+launch_yes = lambda app: W('panel launch? ' + app) + '\x01y' + W('panel launch confirmed')
 new = lambda p: panel + 'new ' + p + '\n' + W(P + 'work waiting no task yet')
 quit_vm = '\x01' + ad.ui.mon('quit')
 BROKEN = 'Build the sample App.'
@@ -138,7 +139,8 @@ def snapshot():
         base = Path(tmp) / 'Modern'
         return {p.relative_to(base).as_posix(): ad.sha(p) for p in base.rglob('*') if p.is_file()
                 and (p.is_relative_to(base / 'Apps') or p.is_relative_to(base / 'History')
-                     or p.name in ('Find.XFILE', 'Build.REC', 'App.TXT', 'App.ELF'))}
+                     or p.is_relative_to(base / 'Files' / 'Large')
+                     or p.name in ('Agent.CFG', 'Find.XFILE', 'Build.REC', 'App.TXT', 'App.ELF'))}
 
 
 def retained():
@@ -149,13 +151,43 @@ def retained():
     if 'Apps/Agent/App.ELF' not in before:
         raise SystemExit('missing older installed Agent')
     ad.ad19.write_slot('a', ad.path('K.efi'), ad.path('Slot.IMG'), ad.path('Inst.MAN'), ad.path('Inst.SIG'))
-    log = boot('retained', new('Other') + DENY + '\n' + W(P + 'result 1 failed') + close + quit_vm)
+    log = boot('retained', new('Other') + DENY + '\n' + launch_yes('Find') + W(P + 'result 1 failed') + close + quit_vm)
     if 'sup launch refused: workspace mismatch' not in log or before != snapshot():
         raise SystemExit('retained Agent was overwritten or bypassed the image protocol')
     plain = variant('session_plain')
-    log = boot('plain', launcher(0, 'Agent') + launcher(1, 'AgentPanel') + quit_vm, image=plain)
+    log = boot('plain', launcher(0, 'Agent') + launcher(1, 'AgentPanel') + 'Other\n'
+               + '\x05proc 3: panel start Other\n' + key('ctrl-q') + '\x05proc 3 exit 0\n' + quit_vm, image=plain)
     if 'sup started AgentPanel' in log or 'app install:' in log or before != snapshot():
         raise SystemExit('non-product launch used the privileged route')
+
+
+def partial():
+    ad.ad19.copy(OUT / 'fresh.img', DISK)
+    image = variant('session_partial')
+    first = boot('partial', key('alt-p') + key('left') + key('ret') + W('sup partial provisioning')
+                 + ad.ui.mon('quit'), image=image)
+    before = snapshot()
+    if ('sup large workspace ready' not in first or 'Apps/AgentPanel/App.ELF' not in before
+            or 'Files/Agent.CFG' not in before or sum(k.startswith('Files/Large/') for k in before) != 120
+            or 'Apps/Agent/App.ELF' not in before or any(k.startswith(('Apps/build/', 'Apps/wasi/')) for k in before)):
+        raise SystemExit('interrupted disk is not partially provisioned')
+    ad.ad19.write_slot('a', ad.path('K.efi'), ad.path('Slot.IMG'), ad.path('Inst.MAN'), ad.path('Inst.SIG'))
+    log = boot('partial-reboot', panel + 'Large\n' + W('panel start Large') + W(P + 'work waiting no task yet')
+               + close + quit_vm)
+    after = snapshot()
+    if (not before.items() <= after.items() or any(f'app install: {n} version' in log for n in ('Agent', 'AgentPanel'))
+            or any(log.count(f'app install: {n} version 1') != 1 for n in ('wasi', 'build'))):
+        raise SystemExit('provisioning retry changed existing state or missed a package')
+
+
+def launches():
+    for case, answer, status in [('no', 'n', 'refused'), ('cancel', key('ctrl-c'), 'cancelled'),
+                                 ('expiry', '\x01' * 5 + 'y', 'deadline')]:
+        ad.ad19.copy(OUT / 'create.img', DISK)
+        keys = ad.RESUME + DENY + '\n' + W('panel launch? Find') + '\x01' + answer
+        log = boot('launch-' + case, keys + W(P + 'result 10 ' + status) + close + quit_vm)
+        if 'proc 4 start:' in log or 'panel launch confirmed' in log:
+            raise SystemExit(f'unapproved launch: {case}')
 
 
 def approvals():
@@ -171,12 +203,15 @@ def approvals():
     ask = ad.RESUME + INSTALL + '\n'
     question = ask + W('panel confirm? Find') + '\x01'
     for case, answer, result in [('decline', 'n', 'refused'), ('cancel', key('ctrl-c'), 'cancelled'),
-                                  ('expire', '\x01y', 'failed')]:
+                                  ('expire', '\x01y', 'failed'), ('commit-expiry', 'y', 'failed')]:
         ad.ad19.copy(staged, DISK)
         image = variant('session_short_approval') if case == 'expire' else None
+        if case == 'commit-expiry':
+            image = variant('session_commit_expiry')
         log = boot(case, question + answer + W(P + 'result 11 ' + result) + close + quit_vm, image=image)
         if (snapshot() != before or 'app install: Find' in log
-                or case == 'expire' and ('panel confirmed Find' not in log or 'sup install expired' not in log)):
+                or case == 'expire' and ('panel confirmed Find' not in log or 'sup install expired' not in log)
+                or case == 'commit-expiry' and 'app install expired before journal header' not in log):
             raise SystemExit(f'{case}: staged files, installed version, revision or history changed')
 
     ad.ad19.copy(staged, DISK)
@@ -290,6 +325,7 @@ def main():
             for path in (ROOT / SDK, OUT / 'Select.efi', OUT / 'K.efi', OUT / 'Slot.IMG'):
                 print(path.name, ad.sha(path), file=f)
     stages = {
+        'partial': None,
         'retained': None,
         'refusal': panel + '\x01' + key('ctrl-i') + W('panel session state') + '\x01'
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
@@ -297,9 +333,10 @@ def main():
                    + 'new Check\n' + W(P + 'work waiting no task yet') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
                    + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
-        'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + done + '\x01' + ad.shot('created')
+        'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
                   + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
                   + 'export Find\n' + W('panel exported Find.XFILE') + close,
+        'launch': None,
         'restart': None,
         'reboot': launcher(2, 'Find') + ad.RESUME + ad.FAIL + '\n' + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
@@ -308,17 +345,17 @@ def main():
         'update': None,
         'fault': new('Fix') + BROKEN + '\n' + confirm('Fix') + W(P + 'work waiting') + close
                  + launcher(2, 'App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
-                 + confirm('Fix') + done + '\x01' + ad.shot('repaired') + close,
+                 + confirm('Fix') + launch_yes('App') + done + '\x01' + ad.shot('repaired') + close,
         'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
-                   + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + done + close,
+                   + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
     }
     previous = 'fresh'
     for stage, keys in stages.items():
         if resume == stage:
             resume = None
         if not resume:
-            if stage in ('restart', 'retained'):
-                (approvals if stage == 'restart' else retained)()
+            if stage in ('restart', 'retained', 'partial', 'launch'):
+                {'restart': approvals, 'retained': retained, 'partial': partial, 'launch': launches}[stage]()
                 continue
             ad.ad19.copy(OUT / (previous + '.img'), ROOT / DISK)
             if keys is None:
@@ -334,7 +371,7 @@ def main():
                 if bad:
                     raise SystemExit(bad)
             ad.ad19.copy(ROOT / DISK, OUT / (stage + '.img'))
-        if stage not in ('restart', 'retained'):
+        if stage not in ('restart', 'retained', 'partial', 'launch'):
             previous = stage
     if resume:
         raise SystemExit('unknown stage')

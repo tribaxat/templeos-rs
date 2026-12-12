@@ -232,6 +232,29 @@ pub fn commit() -> Result<(), Throw> {
     res
 }
 
+/// A local install and its checkpoint must fit one journal transaction.
+pub fn begin_install(bd: *mut CBlkDev) -> Result<(), Throw> {
+    devs()
+        .iter_mut()
+        .flatten()
+        .find(|(d, _)| *d == bd)
+        .is_some_and(|(_, j)| j.begin_single())
+        .then_some(())
+        .ok_or(Throw::Drv)
+}
+
+pub fn commit_install(bd: *mut CBlkDev, valid: impl FnOnce() -> bool) -> Result<bool, Throw> {
+    let slot = devs()
+        .iter_mut()
+        .find(|s| s.as_ref().is_some_and(|(d, _)| *d == bd))
+        .ok_or(Throw::Drv)?;
+    let (_, j) = slot.as_mut().ok_or(Throw::Drv)?;
+    j.commit_if(commit_io(bd), valid).map_err(|e| {
+        *slot = None;
+        fail(bd, e)
+    })
+}
+
 /// Discards, instead of committing, what a failed disk call of the modern file service wrote
 /// (AD7), and makes each such device's drives read-only for the boot: the disk keeps its state
 /// from before the call, and the in-memory RedSea structures, which may hold the call's

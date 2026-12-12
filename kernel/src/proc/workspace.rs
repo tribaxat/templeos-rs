@@ -435,7 +435,7 @@ pub(super) fn refresh_apps() {
 /// `.XFILE` (D27, `klib::xfile`): its digest and format are checked (`E_INVAL`), and its
 /// manifest, image, record and sources take the place of the project's, the checkpoint holding
 /// the package's members; the source record names `image package`.
-pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
+pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Result<i64, i64> {
     supervisor()?;
     let (p, bytes) = if index == INSTALL_PACKAGE {
         let path = path_in(ptr, len)?;
@@ -525,7 +525,8 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         },
         _ => None,
     };
-    if index == 0 && product_session() && record.is_none() {
+    let guarded = index == 0 && product_session();
+    if guarded && (record.is_none() || deadline == 0) {
         return Err(E_INVAL);
     }
     // The installed files' blocks: the image, the manifest, the record and the source record.
@@ -533,6 +534,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
         + blocks(text.len())
         + record.as_ref().map_or(0, |t| blocks(t.len()))
         + 1;
+    let mut checkpoint = None;
     let revision = match &record {
         None => None,
         Some(t) => {
@@ -577,7 +579,19 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
                     e => e,
                 })
             })??;
-            Some(keep(&p, &view)?)
+            if guarded {
+                let hist = [HISTORY, &p, b"/"].concat();
+                // SAFETY: disk holds the filesystem lock. No process switch occurs
+                // between selecting this revision and staging it in this call.
+                let n = disk(|cx| unsafe { next(cx, &hist) })?;
+                if n == u32::MAX {
+                    return Err(E_LIMIT);
+                }
+                checkpoint = Some(([&hist[..], alloc::format!("{n}/").as_bytes()].concat(), own));
+                Some(n)
+            } else {
+                Some(keep(&p, &view)?)
+            }
         }
     };
     let source = app::source_record(&p, index, revision);
@@ -596,6 +610,16 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             return Ok(Err(e));
         }
         room(cx, need + DIR_SLACK)?;
+        let device = if let Some((to, contents)) = &checkpoint {
+            let bd = dsk::drv_is_writable(cx, b'C')?;
+            crate::journal::begin_install(bd)?;
+            if let Err(e) = write_all(cx, to, &view(contents), false)? {
+                return Ok(Err(e));
+            }
+            Some(bd)
+        } else {
+            None
+        };
         // The installed version becomes the previous one, which replaces the one kept before.
         if dsk::file_find(cx, &at(b"App.ELF"), null_mut(), 0)? {
             for (cur, prev) in KEPT {
@@ -612,6 +636,21 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64) -> Result<i64, i64> {
             if dsk::file_write(cx, &at(n), data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
+        }
+        if let Some(bd) = device
+            && !crate::journal::commit_install(bd, || {
+                let (reg, reg_b) = crate::timer::cmos_time();
+                klib::date::unix_time(reg, reg_b).is_some_and(|now| now < deadline)
+            })?
+        {
+            // No header was published. Reload the old bitmap, root and free list.
+            log!("app install expired before journal header");
+            let dv = dsk::let2drv(cx, b'C')?;
+            if let Err(e) = dsk::red_sea_init(cx, dv) {
+                crate::ramdisk::read_only(bd);
+                return Err(e);
+            }
+            return Ok(Err(E_INVAL));
         }
         Ok(Ok(()))
     })??;
@@ -823,6 +862,13 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     let mut req = alloc::vec![0u8; len as usize];
     copy_in(ptr, &mut req)?;
     let (argc, name, cwd) = launch(&req)?;
+    // Only the image Agent passes an absolute launch deadline in the upper bits.
+    let deadline = if cur(state()).image_agent {
+        flags >> 8
+    } else {
+        0
+    };
+    let flags = if deadline == 0 { flags } else { flags & 255 };
     // Checks the flags too: any bit but these four, or `LAUNCH_CHECK` with another, is `E_INVAL`.
     let confine = Confine::child(cur(state()).confine.as_ref(), flags, cwd)?;
     // No application has a name the service refuses: the shell reports it as not found.
@@ -848,6 +894,12 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         args: req.split_off(4),
         argc,
     };
+    if deadline != 0 {
+        let (reg, reg_b) = crate::timer::cmos_time();
+        if klib::date::unix_time(reg, reg_b).is_none_or(|now| now >= deadline) {
+            return Err(E_RIGHTS);
+        }
+    }
     spawn(
         Some(&mut img),
         usize::from(from_slot),

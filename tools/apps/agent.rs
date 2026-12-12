@@ -812,7 +812,19 @@ impl Rt {
             return ran;
         }
         let req = request(args, cwd.as_bytes());
-        let r = tos::launch(&req, flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR, &mut h);
+        let mut launch_flags = flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR;
+        if cfg!(session_agent) && tool == Tool::Launch {
+            if self.input.cancel() || !self.input.open {
+                ran.stopped = Some(Status::Cancelled);
+                return ran;
+            }
+            if now() >= self.deadline || self.deadline > u64::MAX >> 8 {
+                ran.stopped = Some(Status::Deadline);
+                return ran;
+            }
+            launch_flags |= self.deadline << 8;
+        }
+        let r = tos::launch(&req, launch_flags, &mut h);
         if r != 0 {
             ran.stopped = Some(if r == tos::E_NOENT { Status::Unavailable } else { Status::Refused });
             // E_INVAL: the installed image is not the one its manifest names, or not an image (F10).
@@ -1136,18 +1148,27 @@ impl Rt {
     fn permission(&mut self, op: &str, suffix: &str) -> (Status, String, Ran) {
         // An answer queued before this request answers nothing.
         self.input.pump();
-        let prefix = format!("{op} ");
+        let mut prefix = format!("{op} ");
         self.input.lines.retain(|l| !l.starts_with(&prefix));
         let deadline = self.deadline;
-        if cfg!(session_agent) && op == "install" {
+        if cfg!(session_agent) {
             let Some(r) = self.work.records.last() else { return (Status::Failed, String::from("no invocation"), Ran::default()) };
-            say(&format!("install? {} {} {deadline}", self.project, r.id));
+            let ticket = format!("{}{suffix} {} {deadline}", self.project, r.id);
+            if op == "launch" { prefix = format!("launch {ticket} "); }
+            say(&format!("{op}? {ticket}"));
         } else {
             say(&format!("{op}? {}{suffix}", self.project));
         }
         loop {
             if let Some(l) = self.input.take(|l| l.starts_with(&prefix)) {
-                return match &l[prefix.len()..] {
+                let mut answer = &l[prefix.len()..];
+                if op == "launch" {
+                    let Some((seq, status)) = answer.split_once(' ') else { continue };
+                    if !seq.parse::<u64>().is_ok_and(|v| v > 0) { continue; }
+                    answer = status;
+                }
+                return match answer {
+                    "refused" if op == "launch" => (Status::Refused, String::from("the user refused the launch"), Ran::default()),
                     "0" => (Status::Success, String::from("installed by the launcher"), Ran::default()),
                     "refused" => (Status::Refused, String::from("the user refused the install"), Ran::default()),
                     e => (Status::Failed, format!("{op} failed: {e}"), Ran::default()),

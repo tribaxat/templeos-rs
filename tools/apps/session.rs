@@ -164,6 +164,14 @@ impl Panel {
                 0 | E_EXIST => (),
                 e => return Err((app, e)),
             }
+            #[cfg(session_partial)]
+            if index == 1 {
+                debug(b"sup partial provisioning");
+                // The runner cuts power before the next package starts.
+                loop {
+                    shell_take(&mut [0; 64]);
+                }
+            }
         }
         let mut h = [0; 4];
         // A user-installed app with the same name never gets this channel.
@@ -230,18 +238,27 @@ impl Panel {
                             debug(b"sup install expired");
                             E_INVAL
                         } else {
-                            app_install(p, 0)
+                            // Test only: expire after Session checks and before the
+                            // kernel publishes the prepared journal transaction.
+                            #[cfg(session_commit_expiry)]
+                            let deadline = clock_time().unwrap_or(0);
+                            sc(19, p.as_ptr() as u64, p.len() as u64, 0, deadline)
                         };
                     debug(format!("sup install {r}").as_bytes());
                     format!("install {id} {r}\n")
                 }
-                Action::Launch(p, app) => {
+                Action::Launch(p, app, deadline, ticket) => {
                     // Agent retains the confined child's streams, cancellation and lifetime.
                     let ok = source(app).is_some_and(|(project, _)| project == p);
                     if !ok {
                         debug(b"sup launch refused: workspace mismatch");
                     }
-                    format!("launch {}\n", if ok { 0 } else { E_RIGHTS })
+                    let live = clock_time().is_some_and(|now| now < deadline);
+                    let r = if ok && live { 0 } else { E_RIGHTS };
+                    format!(
+                        "launch {} {r}\n",
+                        core::str::from_utf8(ticket).unwrap_or("")
+                    )
                 }
                 Action::Desktop(op, app) => format!("desktop {}\n", desktop(op, app)),
             };
@@ -256,6 +273,23 @@ impl Panel {
 fn main() -> u32 {
     let mut panel = None;
     let restarted = args().next().is_some_and(|a| a == b"restart");
+    #[cfg(session_partial)]
+    if !restarted {
+        // Seed a real listing beyond the old 4 KiB panel limit on the test disk.
+        if project_create(b"Large") != 0 {
+            return 3;
+        }
+        for i in 0..120 {
+            let path = format!("Large/WorkspaceDocument{i:014}.txt");
+            if files_write(&[(path.as_bytes(), b"preserve")]) != 1 {
+                return 3;
+            }
+        }
+        if dir_list(b"Large", &mut [0; 4096]) != E_LIMIT {
+            return 3;
+        }
+        debug(b"sup large workspace ready");
+    }
     if !restarted {
         #[cfg(distribution)]
         provision();

@@ -49,7 +49,7 @@ pub enum Action<'a> {
     None,
     Arm(&'a [u8]),
     Install(&'a [u8], u64, u64),
-    Launch(&'a [u8], &'a [u8]),
+    Launch(&'a [u8], &'a [u8], u64, &'a [u8]),
     Desktop(&'a [u8], &'a [u8]),
     Reject,
 }
@@ -63,6 +63,35 @@ impl Binding {
             return Action::Reject;
         };
         let app = fields.next();
+        if matches!(op, b"expect" | b"launch") {
+            let (Some(a), Some(_invocation), Some(until), Some(seq)) = (
+                app,
+                fields.next().and_then(number),
+                fields.next().and_then(number),
+                fields.next().and_then(number),
+            ) else {
+                return Action::Reject;
+            };
+            if p != self.project
+                || p.is_empty()
+                || !app_name(a)
+                || fields.next().is_some()
+                || armed.is_some()
+            {
+                return Action::Reject;
+            }
+            let ticket = &data[op.len() + 1..];
+            if op == b"expect" && seq > self.last {
+                self.last = seq;
+                self.launch.extend_from_slice(ticket);
+                return Action::None;
+            }
+            return if op == b"launch" && ticket == launch {
+                Action::Launch(p, a, until, ticket)
+            } else {
+                Action::Reject
+            };
+        }
         let deadline = fields.next();
         if !app_name(p) || fields.next().is_some() || (op != b"arm" && deadline.is_some()) {
             return Action::Reject;
@@ -104,12 +133,6 @@ impl Binding {
                         return Action::Install(p, id, until);
                     }
                     return Action::Reject;
-                }
-                (b"expect", Some(a)) if armed.is_none() && app_name(a) => {
-                    self.launch.extend_from_slice(a)
-                }
-                (b"launch", Some(a)) if !a.is_empty() && a == launch => {
-                    return Action::Launch(p, a);
                 }
                 (b"cancel", None) => (),
                 (b"end", None) => self.project.clear(),
@@ -169,21 +192,28 @@ mod tests {
         assert_eq!(b.request(b"install X 6"), Reject);
         assert_eq!(b.request(b"arm X 6 30"), Reject);
         assert_eq!(b.request(b"launch X App"), Reject);
-        assert_eq!(b.request(b"expect X App"), None);
-        assert_eq!(b.request(b"launch X Other"), Reject);
-        assert_eq!(b.request(b"launch X App"), Reject);
-        assert_eq!(b.request(b"expect X App"), None);
+        assert_eq!(b.request(b"expect X App 1 60 7"), None);
+        assert_eq!(b.request(b"launch X Other 1 60 7"), Reject);
+        assert_eq!(b.request(b"launch X App 1 60 7"), Reject);
+        assert_eq!(b.request(b"expect X App 2 60 8"), None);
         assert_eq!(b.request(b"cancel X"), None);
-        assert_eq!(b.request(b"launch X App"), Reject);
-        assert_eq!(b.request(b"expect X App"), None);
-        assert_eq!(b.request(b"launch X App"), Launch(b"X", b"App"));
-        assert_eq!(b.request(b"launch X App"), Reject);
+        assert_eq!(b.request(b"launch X App 2 60 8"), Reject);
+        assert_eq!(b.request(b"expect X App 3 60 9"), None);
+        assert_eq!(
+            b.request(b"launch X App 3 60 9"),
+            Launch(b"X", b"App", 60, b"X App 3 60 9")
+        );
+        assert_eq!(b.request(b"launch X App 3 60 9"), Reject);
+        assert_eq!(b.request(b"expect X App 4 60 10"), None);
+        assert_eq!(b.request(b"launch X App 3 60 10"), Reject);
+        assert_eq!(b.request(b"expect X App 5 60 11"), None);
+        assert_eq!(b.request(b"launch X App 5 61 11"), Reject);
         assert_eq!(b.request(b"end X"), None);
         assert_eq!(b.request(b"launch X App"), Reject);
         assert_eq!(b.request(b"previous App"), Desktop(b"previous", b"App"));
         assert_eq!(b.request(b"export App"), Reject);
-        assert_eq!(b.request(b"export App 7"), Desktop(b"export", b"App"));
-        assert_eq!(b.request(b"export Other 7"), Reject);
+        assert_eq!(b.request(b"export App 12"), Desktop(b"export", b"App"));
+        assert_eq!(b.request(b"export Other 12"), Reject);
     }
 
     #[test]

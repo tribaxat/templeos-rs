@@ -376,11 +376,16 @@ fn images() -> (Vec<Img>, bool) {
         // Older system images with just Session.ELF still serve ordinary applications.
         for name in ["Agent", "AgentPanel", "wasi", "build"] {
             let path = format!("/Modern/{name}.ELF");
+            let panel = name == "AgentPanel";
             images.push(Img {
                 elf: Elf::Mem(crate::ramdisk::read(path.as_bytes()).unwrap_or_default()),
                 name: name.as_bytes().to_vec(),
-                args: Vec::new(),
-                argc: 0,
+                args: if panel {
+                    b"session\0".to_vec()
+                } else {
+                    Vec::new()
+                },
+                argc: u32::from(panel),
             });
         }
         return (images, true);
@@ -1103,7 +1108,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         PROJECT_CREATE => workspace::project_create(a[0], a[1]),
         CHECKPOINT => workspace::checkpoint(a[0], a[1]),
         RESTORE => workspace::restore(a[0], a[1], a[2]),
-        APP_INSTALL => workspace::app_install(a[0], a[1], a[2]),
+        APP_INSTALL => workspace::app_install(a[0], a[1], a[2], a[3]),
         APP_SPAWN => workspace::app_spawn(a[0], a[1], a[2], a[3]),
         APP_REMOVE => workspace::app_remove(a[0], a[1]),
         APP_LAUNCH => workspace::app_launch(a[0], a[1], a[2], a[3]),

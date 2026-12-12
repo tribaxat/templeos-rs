@@ -63,10 +63,15 @@ fn clean(b: &[u8]) -> Vec<u8> {
     b.iter().map(|&c| if (0x20..0x7F).contains(&c) { c } else { b'?' }).collect()
 }
 
-/// A line to the supervisor: its log, or (only from `confirm`) the install request.
+fn product() -> bool {
+    // Only process_spawn of the fixed image gets this argument without a cwd.
+    cfg!(session_panel) && cwd().is_none() && args().next() == Some(b"session".as_slice())
+}
+
 fn report(parts: &[&[u8]]) {
     let mut l = parts.concat();
-    if cfg!(session_panel) {
+    if cfg!(session_trace) && !product() { debug(&l); }
+    if product() {
         // A production conversation stays in its window and workspace.
         if !cfg!(session_trace) { return; }
         // A transcript never spills into a second message that could be read as control.
@@ -79,7 +84,7 @@ fn report(parts: &[&[u8]]) {
 }
 
 fn control(op: &[u8], p: &[u8]) {
-    if cfg!(session_panel) {
+    if product() {
         stdout(&[op, b" ", p].concat());
     }
 }
@@ -136,7 +141,8 @@ struct App {
     armed: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
-    launching: bool,
+    launch_tool: Option<(u64, Vec<u8>)>,
+    launch: Option<Vec<u8>>,
     install_tool: Option<u64>,
     /// Monotonic for this channel, even across workspace changes and record resets.
     sequence: u64,
@@ -191,7 +197,7 @@ impl App {
     }
 
     fn start(&mut self, project: &[u8]) {
-        if cfg!(session_panel) {
+        if product() {
             let (op, p) = match project.iter().position(|&c| c == b' ') {
                 Some(i) => (&project[..i], &project[i+1..]),
                 None => (b"open".as_slice(), project),
@@ -217,7 +223,9 @@ impl App {
                     }
                 }
                 b"open" => {
-                    if dir_list(p, &mut [0; 4096]) < 0 {
+                    // E_LIMIT means the directory exists but has entries. Query
+                    // with no output room so even a large listing stays cheap.
+                    if !matches!(dir_list(p, &mut []), 0 | E_LIMIT) {
                         return self.note(b"Cannot open workspace; use new NAME to create it");
                     }
                 }
@@ -256,7 +264,7 @@ impl App {
         if self.agent.is_none() {
             return self.start(&line);
         }
-        if cfg!(session_panel) && line.trim_ascii().starts_with(b"launch ") {
+        if product() && line.trim_ascii().starts_with(b"launch ") {
             return self.note(b"Launch replies come only from the session");
         }
         if line.trim_ascii().starts_with(b"install ") {
@@ -270,7 +278,8 @@ impl App {
         if self.agent.is_some() {
             control(b"cancel", &self.project);
             self.install_tool = None;
-            self.launching = false;
+            self.launch_tool = None;
+            self.launch = None;
             self.confirm = false;
             self.asked = false;
             self.send(b"cancel");
@@ -282,10 +291,23 @@ impl App {
     fn answer(&mut self, yes: bool) {
         self.confirm = false;
         let p = self.project.clone();
+        if let Some(ticket) = &self.launch {
+            if yes {
+                self.asked = true;
+                control(b"launch", ticket);
+                self.note(b"launch confirmed");
+            } else {
+                let ticket = self.launch.take().unwrap_or_default();
+                control(b"cancel", &p);
+                self.send(&[b"launch ", &ticket[..], b" refused"].concat());
+                self.note(b"launch refused");
+            }
+            return;
+        }
         if yes {
             self.asked = true;
             self.note(&[b"confirmed ", &p[..]].concat());
-            if cfg!(session_panel) {
+            if product() {
                 control(b"install", &[&p[..], format!(" {}", self.sequence).as_bytes()].concat());
             } else {
                 report(&[b"install? ", &p]);
@@ -385,11 +407,11 @@ impl App {
             let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
             self.install_tool = r.split(|&c| c == b' ').next().and_then(number)
                 .filter(|_| call.starts_with(b"install location supervisor "));
-            if cfg!(session_panel) && let Some(args) = call.strip_prefix(b"launch ")
-                && let Some(app) = args.split(|&c| c == b' ').next()
-                && app_ok(app) {
-                control(b"expect", &[self.project.as_slice(), b" ", app].concat());
-            }
+            self.launch_tool = call.strip_prefix(b"launch ").and_then(|args| {
+                let app = args.split(|&c| c == b' ').next()?;
+                let id = number(r.split(|&c| c == b' ').next()?)?;
+                app_ok(app).then(|| (id, app.to_vec()))
+            });
             self.building = call.starts_with(b"build ");
             if self.building
                 && let Some(i) = r.windows(10).rposition(|w| w == b" location ")
@@ -408,7 +430,8 @@ impl App {
         } else if let Some(r) = field(b"result ") {
             control(b"cancel", &self.project);
             self.install_tool = None;
-            self.launching = false;
+            self.launch_tool = None;
+            self.launch = None;
             self.building = false;
             self.confirm = false;
             self.asked = false;
@@ -418,8 +441,8 @@ impl App {
             let mut parts = request.split(|&c| c == b' ');
             let Some(p) = parts.next() else { return };
             if p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
-                && (cfg!(session_panel) || request == p) {
-                if cfg!(session_panel) {
+                && (product() || request == p) {
+                if product() {
                     let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
                     if parts.next().is_some() || self.install_tool.take() != Some(id) { return; }
                     self.sequence = self.sequence.saturating_add(1);
@@ -430,14 +453,24 @@ impl App {
                 self.set(0, &[b"install ", p, b"? y installs, n refuses"].concat());
                 self.note(&[b"confirm? ", p].concat());
             }
-        } else if cfg!(session_panel) && let Some(q) = field(b"launch? ") {
-            if !self.launching && !self.quitting && !self.confirm && !self.asked
-                && let Some(app) = q.strip_prefix(self.project.as_slice()).and_then(|s| s.strip_prefix(b" "))
-                && app_ok(app) {
-                self.launching = true;
-                control(b"launch", q);
-            } else {
-                self.send(b"launch refused");
+        } else if product() && let Some(q) = field(b"launch? ") {
+            let mut fields = q.split(|&c| c == b' ');
+            if !self.quitting && !self.confirm && !self.asked
+                && let Some((id, app)) = self.launch_tool.take()
+                && fields.next() == Some(self.project.as_slice())
+                && fields.next() == Some(app.as_slice())
+                && fields.next().and_then(number) == Some(id)
+                && let Some(deadline) = fields.next().and_then(number)
+                && fields.next().is_none()
+                && clock_time().is_some_and(|now| now < deadline) {
+                self.sequence = self.sequence.saturating_add(1);
+                let ticket = [q, format!(" {}", self.sequence).as_bytes()].concat();
+                control(b"expect", &ticket);
+                self.launch = Some(ticket);
+                self.confirm = true;
+                self.armed = false;
+                self.set(0, &[b"launch ", &app[..], b"? y launches, n refuses"].concat());
+                self.note(&[b"launch? ", &app[..]].concat());
             }
         } else if let Some(r) = field(b"work ").or_else(|| field(b"end ")) {
             self.confirm = false;
@@ -470,21 +503,26 @@ impl App {
             let n = recv(stdin, &mut buf);
             if n < 0 {
                 self.stdin_open = false;
-                if cfg!(session_panel) { exit(1); }
+                if product() { exit(1); }
                 break;
             }
             let mut got = Vec::new();
             self.input.push(&buf[..n as usize], |l| got.push(l.to_vec()));
             for l in got {
-                if cfg!(session_panel) && let Some(reply) = l.strip_prefix(b"install ") {
+                if product() && let Some(reply) = l.strip_prefix(b"install ") {
                     let prefix = format!("{} ", self.sequence);
                     if let Some(status) = reply.strip_prefix(prefix.as_bytes()) && core::mem::take(&mut self.asked) {
                         self.send(&[b"install ", status].concat());
                     }
                 } else if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
                     self.send(&l);
-                } else if l.starts_with(b"launch ") && core::mem::take(&mut self.launching) {
-                    self.send(&l);
+                } else if let Some(reply) = l.strip_prefix(b"launch ") {
+                    if self.asked && let Some(ticket) = &self.launch
+                        && reply.strip_prefix(ticket.as_slice()).is_some_and(|s| s.starts_with(b" ")) {
+                        self.asked = false;
+                        self.launch = None;
+                        self.send(&l);
+                    }
                 } else if let Some(text) = l.strip_prefix(b"desktop ") {
                     self.note(text);
                     changed = true;
@@ -520,7 +558,8 @@ impl App {
             self.agent = None;
             self.install_tool = None;
             control(b"end", &self.project);
-            self.launching = false;
+            self.launch_tool = None;
+            self.launch = None;
             self.confirm = false;
             self.asked = false;
             self.note(format!("agent ended with {code}; Enter a project to start again").as_bytes());
@@ -579,7 +618,8 @@ fn main() -> u32 {
         confirm: false,
         armed: false,
         asked: false,
-        launching: false,
+        launch_tool: None,
+        launch: None,
         install_tool: None,
         sequence: 0,
         input: Lines::default(),
@@ -594,7 +634,7 @@ fn main() -> u32 {
         ),
     };
     app.set(0, b"no project: type its name and Enter");
-    if cfg!(session_panel) {
+    if product() {
         app.note(b"new NAME creates a workspace. Type NAME to reopen it.");
         app.note(b"export APP writes APP.XFILE. previous APP rolls back app and source.");
         app.note(b"restore APP retries source recovery. Ctrl+Q closes the panel.");

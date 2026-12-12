@@ -93,6 +93,8 @@ pub struct Journal {
     pending: Vec<(u64, [u8; BLK])>,
     /// A commit failed on the device; nothing more is written (review M1 of #223).
     failed: bool,
+    /// A guarded install must never roll over into a second transaction.
+    single: bool,
 }
 
 impl Journal {
@@ -120,6 +122,7 @@ impl Journal {
             id,
             pending: Vec::new(),
             failed: false,
+            single: false,
         };
         let mut h = [0; BLK];
         io(Io::Read(start, &mut h)).map_err(Error::Io)?;
@@ -189,6 +192,9 @@ impl Journal {
             return Ok(());
         }
         if self.pending.len() >= capacity(self.len) {
+            if self.single {
+                return Err(Error::Outside);
+            }
             self.commit(io)?;
             at = Err(0);
         }
@@ -218,23 +224,47 @@ impl Journal {
         self.pending.is_empty()
     }
 
+    /// Reserve one unsplittable transaction. Only an idle journal can start one.
+    pub fn begin_single(&mut self) -> bool {
+        if self.failed || self.single || !self.is_empty() {
+            return false;
+        }
+        self.single = true;
+        true
+    }
+
     /// Makes the staged blocks durable as one transaction. After a device error the
     /// journal refuses every further write and commit with `Failed`: the header may be
     /// valid, and a new payload under it could be torn. The next `open` replays or discards.
     pub fn commit<E>(&mut self, io: impl FnMut(Io) -> Result<(), E>) -> Result<(), Error<E>> {
+        self.commit_if(io, || true).map(|_| ())
+    }
+
+    /// Check authorization after the payload flush, immediately before publishing
+    /// the header. False leaves an unreferenced payload and the old home blocks.
+    pub fn commit_if<E>(
+        &mut self,
+        io: impl FnMut(Io) -> Result<(), E>,
+        valid: impl FnOnce() -> bool,
+    ) -> Result<bool, Error<E>> {
         if self.failed {
             return Err(Error::Failed);
         }
-        let r = self.commit_now(io);
+        let r = self.commit_now(io, valid);
+        self.single = false;
         // Any failure: once the header may be durable, no other payload may go under it.
         self.failed = r.is_err();
         r
     }
 
-    fn commit_now<E>(&mut self, mut io: impl FnMut(Io) -> Result<(), E>) -> Result<(), Error<E>> {
+    fn commit_now<E>(
+        &mut self,
+        mut io: impl FnMut(Io) -> Result<(), E>,
+        valid: impl FnOnce() -> bool,
+    ) -> Result<bool, Error<E>> {
         let n = self.pending.len();
         if n == 0 {
-            return Ok(());
+            return Ok(true);
         }
         let d = n.div_ceil(PER_DESC);
         let mut descs = zeroed(d * BLK).ok_or(Error::NoMemory)?;
@@ -278,9 +308,14 @@ impl Journal {
         }
         drop(chunk);
         io(Io::Flush).map_err(Error::Io)?;
+        if !valid() {
+            self.pending.clear();
+            self.pending.shrink_to(CHUNK);
+            return Ok(false);
+        }
         io(Io::Write(self.start, &h)).map_err(Error::Io)?;
         io(Io::Flush).map_err(Error::Io)?;
-        self.apply(&mut io)
+        self.apply(&mut io).map(|_| true)
     }
 
     /// Writes the staged blocks home, a run of consecutive blocks per request of at most
@@ -334,6 +369,7 @@ mod tests {
             id: ID,
             pending: j_pending(),
             failed: false,
+            single: false,
         }
     }
 
@@ -473,6 +509,38 @@ mod tests {
         assert_eq!(capacity(MAX_BLKS * 4), capacity(MAX_BLKS));
         assert_eq!(capacity(2), 0);
         assert_eq!(capacity(3), 1);
+    }
+
+    #[test]
+    fn expiry_after_payload_never_publishes_a_checkpoint_or_package() {
+        let mut d = old();
+        let before = d.home().to_vec();
+        let (mut j, _) = open(&mut d).unwrap();
+        assert!(j.begin_single());
+        for (l, b) in txn() {
+            j.write(l, &b, |r| d.io(r)).unwrap();
+        }
+        let flushed = core::cell::Cell::new(false);
+        let committed = j
+            .commit_if(
+                |r| {
+                    if matches!(r, Io::Flush) {
+                        flushed.set(true);
+                    }
+                    d.io(r)
+                },
+                || !flushed.get(),
+            )
+            .unwrap();
+        assert!(!committed && flushed.get() && j.is_empty());
+        assert_eq!(d.home(), before);
+        assert_eq!(open(&mut d).unwrap().1, 0);
+        assert!(j.begin_single());
+        for (l, b) in txn() {
+            j.write(l, &b, |r| d.io(r)).unwrap();
+        }
+        assert!(j.commit_if(|r| d.io(r), || true).unwrap());
+        assert_eq!(d.home(), new_home());
     }
 
     #[test]
