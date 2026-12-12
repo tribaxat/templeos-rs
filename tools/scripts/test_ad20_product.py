@@ -2,6 +2,14 @@
 (docs/AD20-Product.md). WHPX; no build host.
 
 Usage: py -I tools/scripts/test_ad20_product.py [--from STAGE] [SDK image]
+       py -I tools/scripts/test_ad20_product.py --bridge [model name]
+
+--bridge runs only the stage `create`, with the real model (default claude-opus-5-5) through AD14's
+Claude Code bridge on the user's subscription, as test_ad15_ui.py --bridge does: it starts the bridge
+of claude_bridge.py's default directory with `claude` from PATH, and stores Bridge.KEY and Bridge.CA.
+It judges the outcome (a local build of Find, its install, `work done`, the launcher's Find, the
+package) rather than the scripted steps, keeps target/ad20/real.log and real-*.ppm, and saves no
+after-create.img. It never uses an API key.
 
 The SDK image defaults to target/sdk/sdk.img (docs/AD17-SDK.md); without it the test is "not run"
 (exit 2). Every file is under target/ad20/.
@@ -53,10 +61,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import app_export  # noqa: E402
 import check_install as ci  # noqa: E402
+import claude_bridge  # noqa: E402
 import mkimage  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad13_https as https  # noqa: E402
+import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad15_ui as ui  # noqa: E402
 import test_ad19_update as ad19  # noqa: E402
@@ -257,11 +267,12 @@ def build():
                            '--dir', path('key')], check=True, stdout=subprocess.DEVNULL)
 
 
-def setup(base, cfg):
-    """A fresh installed disk with the credential and Agent.CFG, slot A holding K.efi and Slot.IMG."""
+def setup(base, cfg, files=()):
+    """A fresh installed disk with the credential, Agent.CFG and the top-level `files`, slot A
+    holding K.efi and Slot.IMG."""
     for k in (*NET, 'KERNEL_UPDATE_FAULT'):
         os.environ.pop(k, None)
-    ad15.install(base, cfg)
+    ad15.install(base, cfg, files=files)
     with open(path('Slot.IMG'), 'rb') as f, open(path('K.efi'), 'rb') as k:
         man = ci.manifest(k.read(), f.read())
     with open(path('Inst.MAN'), 'wb') as f:
@@ -359,8 +370,9 @@ def judge_create(log, srv):
                         'create 5 r5 test success', 'create 8 r8 launch success')
 
 
-def check_package(disk):
-    """The guest's Find.XFILE must equal the host's export of the same disk."""
+def check_package(disk, exact=True):
+    """The guest's Find.XFILE must equal the host's export of the same disk. Unless `exact`, the
+    package may hold more sources than the scripted application's."""
     host = app_export.export(os.path.join(ROOT, disk), 'Find', path('Find.XFILE'))
     with tempfile.TemporaryDirectory() as tmp:
         app_export.extract(os.path.join(ROOT, disk), tmp)
@@ -368,7 +380,7 @@ def check_package(disk):
     bad = [] if guest == host else [f'the guest package ({len(guest)} bytes) differs from the host export ({len(host)})']
     members = list(dict(app_export.unpack(guest)))
     want = ['App.TXT', 'App.ELF', 'Build.REC', 'src/main.rs', 'src/tos.rs']
-    if members != want:
+    if (members != want) if exact else not set(want) <= set(members):
         bad.append(f'package members {members}, expected {want}')
     print(f'  package Find.XFILE: {len(guest)} bytes, sha256 {hashlib.sha256(guest).hexdigest()}, {members}')
     return bad
@@ -451,8 +463,70 @@ def judge_offline(log, srv):
     return bad + served(srv, 'offline 3 r17 build success', 'offline 5 r19 test success', 'offline 6 r20 launch success')
 
 
+def real(model, sdk):
+    """--bridge: the stage `create` with the real model through AD14's Claude Code bridge on the
+    user's subscription (the bridge directory of `claude_bridge.py init`, `claude` from PATH). The
+    model chooses its own steps, so the oracle is the outcome, not the scripted order."""
+    bridge_dir = claude_bridge.DEFAULT_DIR
+    secret, ca = test_ad14_bridge.guest_files(bridge_dir)
+    build()
+    # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
+    bridge = claude_bridge.Bridge(bridge_dir, port=0, deadline=110).start()
+    at = f'{claude_bridge.NAME}:{bridge.port}'
+    keys = ''.join([
+        ui.AGENT_BUTTON, 'Find\n', W(P + 'work waiting no task yet'), CREATE + '\n', W(P + 'exchange 1'),
+        W('panel confirm? Find'), '\x01', shot('real-confirm'), 'y', W(P + 'work '), '\x01', shot('real-done'),
+        ui.key('ctrl-q'), W('sup AgentPanel exit'), LAUNCH_FIND(2),
+    ])
+    try:
+        try:
+            setup(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'),
+                  f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n',
+                  files=[('Bridge.KEY', secret), ('Bridge.CA', ca)])
+        finally:
+            ui.scrub(secret)
+        try:
+            # The agent's session bound is 1,800 s (docs/AD15-Agent.md); the boot and the setup come first.
+            log, run = boot('real', sdk, keys, timeout=2100)
+        except SystemExit as e:   # the keys stalled: the model ended without the awaited line
+            print('keys stalled:', e)
+            log, run = ui.last_serial(), test_install.last_run()
+            with open(path('real.log'), 'w', newline='\n') as f:
+                f.write(log)
+    finally:
+        bridge.stop()
+    lines = ad15.text(log)
+    for l in lines:
+        if l.startswith(P) and ' | ' not in l or l.startswith(('panel confirm', 'sup Find', 'sup export')):
+            print(' ', l[:200])
+    print(f'  run {os.path.relpath(run, ROOT)}, log target/ad20/real.log, bridge log {bridge.log}')
+    bad = common(log, lines) + (['the bridge credential appears in the serial log'] if secret in log else [])
+    ui.ordered(bad, lines, [
+        'sup stage create', 'sup create setup ready', 'ready ad20', 'panel start Find', P + 'work new Find',
+        f'{P}exchange 1 inference remote model {model} at {at}', 'panel confirm? Find', 'panel confirmed Find',
+        'sup install 0', 'panel view Status done', 'sup AgentPanel exit 0', 'shell launch Find', 'sup started Find',
+        'sup Find exit ', 'sup export Find ', 'sup stage create done, next reboot',
+    ])
+    if not any(re.match(P + r'tool \d+ build Find \S+ location local', l) for l in lines):
+        bad.append('no local build of Find')
+    if any(o != 'served' for o in bridge.log):
+        bad.append(f'bridge log {bridge.log}')
+    if not bad:
+        bad += check_package(DISK, exact=False)
+    for b in bad:
+        print('FAIL', b)
+    print('test_ad20_product real model:', 'FAIL' if bad else 'ok (judge the lines above by hand)')
+    return 1 if bad else 0
+
+
 def main():
     a = sys.argv[1:]
+    if a[:1] == ['--bridge']:
+        sdk = os.path.join('target', 'sdk', 'sdk.img')
+        if not os.path.isfile(os.path.join(ROOT, sdk)):
+            raise SystemExit(f'--bridge needs {sdk}')
+        os.makedirs(OUT, exist_ok=True)
+        return real(a[1] if len(a) > 1 else 'claude-opus-5-5', sdk)
     start = 'create'
     if a[:1] == ['--from']:
         if len(a) < 2 or a[1] not in STAGES:
