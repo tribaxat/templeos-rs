@@ -1,6 +1,6 @@
 # AD20: the product scenario
 
-Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. AD20 still needs X3's two-service coverage, fresh release-session provisioning ([#543](https://github.com/AMisljenovic/templeos-rs/issues/543)), and the standalone Q4 stability runs in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md).
+Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. AD20 still needs X3's two-service coverage, and the standalone Q4 stability runs in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md).
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
@@ -15,7 +15,15 @@ The readiness report reads these rows. Update the relevant row with the revision
 | Live bridge (Claude) | [Create smoke](#real-model) passed at `5ac318eb` with `claude-opus-5-5` in the debug fixture. Release qualification remains pending. |
 | Live bridge (Codex) | Pending bridge integration and separately authorized AD20 evidence. |
 
-## The machine
+## Installed release session
+
+[Issue #543](https://github.com/AMisljenovic/templeos-rs/issues/543) uses `test_ad20_release.py` with the [installed desktop](AD15-Agent.md#installed-desktop-i120). The preparation boots create the disk and store the scripted service profile and test credential. The selector then loads the release kernel with `KERNEL_NVME=qemu KERNEL_NET=qemu` and the normal session overlay. The scripted run supplies a test CA to Agent and enables panel transcript logging. The normal image uses the production roots and keeps the conversation out of the supervisor log. Neither image contains a test supervisor or needs `Run.TXT`.
+
+A separate disconnect test ends the session while a question is pending. On the fresh disk the Agent button provisions the four applications. The run refuses one request and cancels another. The model writes the search data and source in a newly seeded project. The user exports the guest package for independent byte comparison, reboots, installs a failing change and uses `previous Find` to restore the application and source. A signed trial image missing Session fails twice. After rollback, the panel builds the disposable App from the AD25 sample, the desktop launches it, and the model repairs it from the fault log. Finally the model connection drops, Find still launches and a new panel continues the task.
+
+Session remains alive after a panel closes. The checks compare free frames, file and channel counts, handles, queued messages and window resources at idle. The monitor quits QEMU after the last action. Each stage records its run ID and serial digest under `target/ad20release/`. The test checks the kernel and image digests in the actual slot. A resumed stage reuses the preceding disk, binaries and model port.
+
+## Debug fixture machine
 
 One 512 MiB NVMe disk, installed by `NVMeInstall` with compatibility boots, as for every modern test; its credential and `Agent.CFG` are written by a second compatibility boot. `Agent.CFG` holds only a model line: there is no build line, and no build service runs on the host. Slot A then gets the network kernel (`KERNEL_NVME=qemu KERNEL_NET=qemu KERNEL_NET_CASE=https`) and one RAM disk image, written with `check_install.py write-slot` under an unsigned manifest of version `installed`, as the installer makes it. Every boot of the scenario starts in the AD19 boot selector, which verifies and starts a slot; nothing boots the kernel from the host's own volume. The SDK image is NVMe namespace 2 (drive `L`), the display 1280x800 at scale 1, and the host types through the QEMU monitor after the line it needs.
 
@@ -88,7 +96,7 @@ While the harness was written, a NVMe serial number holding the readiness word (
 ## Limits
 
 * The scripted model gives the same replies each run and exercises orchestration, the kernel and the tools. [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the separate live create-stage result. Only `create` ran with the real model. The [AD15 ladder](AD15-Agent.md) also exercised create, build, install, test and launch on 2026-12-11.
-* The scripted scenario still uses a `Run.TXT` fixture supervisor and `KERNEL_NET_CASE=https` in a debug build. The separate [release TCP smoke](AD13-Net-Device.md) uses `Session.ELF` on a seeded disk. Fresh provisioning and two-service coverage remain open.
+* The original debug regression retains `Run.TXT` and `KERNEL_NET_CASE=https`. The release run uses the scripted TLS model only. Two-service coverage and Q4 remain separate.
 * The supervisor fixture, not the user through the desktop, creates the workspaces and does the user's side of the recovery (`app_previous` and `restore`): no application of the desktop offers these yet.
 * The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s. As AD19 designs it, the candidate's signature is checked only by the supervisor before staging, never at boot: the selector verifies the slot's digests, not its signature.
 * The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.

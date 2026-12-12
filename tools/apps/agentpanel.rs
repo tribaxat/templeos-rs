@@ -137,6 +137,7 @@ struct App {
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
     launching: bool,
+    install_tool: bool,
     /// The supervisor's lines on standard input.
     input: Lines,
     stdin_open: bool,
@@ -252,6 +253,7 @@ impl App {
     fn cancel(&mut self) {
         if self.agent.is_some() {
             control(b"cancel", &self.project);
+            self.install_tool = false;
             self.launching = false;
             self.confirm = false;
             self.asked = false;
@@ -354,6 +356,12 @@ impl App {
             // Only the build tool's own lines name the build location: a model's arguments or
             // another tool's output could hold the same words.
             let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
+            self.install_tool = call.starts_with(b"install location supervisor ");
+            if cfg!(session_panel) && let Some(args) = call.strip_prefix(b"launch ")
+                && let Some(app) = args.split(|&c| c == b' ').next()
+                && project_ok(app) {
+                control(b"expect", &[self.project.as_slice(), b" ", app].concat());
+            }
             self.building = call.starts_with(b"build ");
             if self.building
                 && let Some(i) = r.windows(10).rposition(|w| w == b" location ")
@@ -370,7 +378,8 @@ impl App {
                 self.set(4, loc);
             }
         } else if let Some(r) = field(b"result ") {
-            if self.confirm { control(b"cancel", &self.project); }
+            control(b"cancel", &self.project);
+            self.install_tool = false;
             self.launching = false;
             self.building = false;
             self.confirm = false;
@@ -378,7 +387,8 @@ impl App {
             self.set(3, r);
             self.set(2, b"-");
         } else if let Some(p) = field(b"install? ") {
-            if p == &self.project[..] && !self.asked && !self.confirm && !self.quitting {
+            if p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
+                && (!cfg!(session_panel) || core::mem::take(&mut self.install_tool)) {
                 control(b"arm", p);
                 self.confirm = true;
                 self.armed = false;
@@ -468,6 +478,7 @@ impl App {
             close(a.proc);
             close(a.to);
             self.agent = None;
+            self.install_tool = false;
             control(b"end", &self.project);
             self.launching = false;
             self.confirm = false;
@@ -529,6 +540,7 @@ fn main() -> u32 {
         armed: false,
         asked: false,
         launching: false,
+        install_tool: false,
         input: Lines::default(),
         stdin_open: true,
         quitting: false,

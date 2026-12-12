@@ -146,7 +146,8 @@ def judge(stage, log):
     lines = [l.removeprefix('proc 1: ') for l in log.splitlines()]
     bad = []
     wants = {
-        'refusal': ['panel refused Check', P + 'result 1 refused', 'panel cancel', P + 'work cancelled'],
+        'refusal': ['panel previous failed', 'panel source restore failed', 'panel refused Check',
+                    P + 'result 1 refused', 'panel cancel', P + 'work cancelled'],
         'create': [P + 'tool 4 build Find 1 location local', 'panel confirmed Find', 'sup install 0',
                    P + 'result 6 success', P + '| notes.txt:2: the needle is here', P + 'tool 9 launch Find needle',
                    P + 'result 9 success', 'panel view Status done', 'shell launch Find', 'launch Find',
@@ -166,7 +167,8 @@ def judge(stage, log):
                                *wants[stage], 'sup AgentPanel exit 0'])
     counts = [re.sub(r' heap \d+', '', l.split(': ', 1)[1]) for l in lines
               if l.startswith(('modern counts session:', 'modern counts idle:'))]
-    if len(counts) < 2 or len(set(counts)) != 1 or not counts[-1].endswith('files 0 handles 0 channels 0 queued 0'):
+    if (len(counts) < 2 or len(set(counts)) != 1 or not counts[-1].endswith('files 0 handles 0 channels 0 queued 0')
+            or lines.count('win counts idle: windows 0 pixels 0') != len(counts) - 1):
         bad.append(f'resource counts {counts}')
     if any(s in log for s in ('location remote', 'RBuild', 'halted', 'fault 0x', 'sup rejected')):
         bad.append('unexpected build host, halt or request')
@@ -207,11 +209,14 @@ def main():
                 print(path.name, ad.sha(path), file=f)
     stages = {
         'restart': None,
-        'refusal': new('Check') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
+        'refusal': panel + 'previous Missing\n' + W('panel previous failed')
+                   + 'restore Missing\n' + W('panel source restore failed')
+                   + 'new Check\n' + W(P + 'work waiting no task yet') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
                    + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + done + '\x01' + ad.shot('created')
-                  + close + launcher(2, 'Find') + panel + 'export Find\n' + W('panel exported Find.XFILE') + close,
+                  + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
+                  + 'export Find\n' + W('panel exported Find.XFILE') + close,
         'reboot': launcher(2, 'Find') + ad.RESUME + ad.FAIL + '\n' + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
                   + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
@@ -237,6 +242,9 @@ def main():
             else:
                 log = boot(stage, keys + quit_vm)
                 judge(stage, log)
+                if stage == 'offline' and not any(m == 'agent' and n.startswith('dropped offline 0')
+                                                  for m, n in srv.log):
+                    raise SystemExit('missing model disconnect')
             if stage == 'create':
                 bad = ad.check_package(DISK)
                 if bad:
