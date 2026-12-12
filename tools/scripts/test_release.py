@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -29,8 +30,8 @@ def host():
         local = time.localtime()
         with patch.object(time, 'localtime', return_value=local):
             require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(local), 'wrong local date')
-        os.environ['SOURCE_DATE_EPOCH'] = '1234567890'
-        require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(time.gmtime(1234567890)), 'wrong UTC date')
+        os.environ['SOURCE_DATE_EPOCH'] = '1767225600'
+        require(redsea_mkiso.now_cdate() == redsea_mkiso.now_cdate(time.gmtime(1767225600)), 'wrong UTC date')
         media.build()
         digest = run_kernel.sha256(media.OUTPUT)
         media.build()
@@ -58,7 +59,13 @@ def host():
                 'wrong profiles')
         for font in ('Sans.TTF', 'Mono.TTF'):
             require(files['Fonts/' + font] == (media.ROOT / 'tools/fonts' / font).read_bytes(), font)
-        require(b'Session.ELF' in files['TempleOS.IMG'], 'missing session')
+        with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
+            ram = Path(tmp) / 'session.img'
+            tree = os.environ.get('TOS_TREE') or media.ROOT / 'extracted/TempleOS'
+            subprocess.run([sys.executable, '-I', media.HERE / 'mkimage.py', '--session', ram, tree,
+                            media.ROOT / 'patches'], env=dict(os.environ, SOURCE_DATE_EPOCH='1767225600'),
+                           cwd=media.ROOT, check=True)
+            require(files['TempleOS.IMG'] == ram.read_bytes(), 'wrong session RAM disk')
         return files
 
 
@@ -69,7 +76,7 @@ def boots(files, tmp):
         path.write_bytes(data)
     ram = tmp / 'TempleOS.IMG'
     disk = tmp / 'nvme.img'
-    base = ('-accel whpx -cpu host -nic none -drive file=target/TempleOS.img,format=raw,if=none,id=src,readonly=on '
+    base = ('-accel whpx -cpu host -nic none -drive file=target/TempleOS.img,format=raw,if=none,id=src,snapshot=on '
             '-device ide-hd,drive=src,bootindex=0')
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
     log = run_kernel.run(timeout=150, esp=False, image=str(ram))
