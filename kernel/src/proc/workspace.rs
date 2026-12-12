@@ -642,12 +642,19 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 return Err(dsk::Throw::File);
             }
         }
-        if let Some(bd) = device
-            && !crate::journal::commit_install(bd, || {
+        if let Some(bd) = device {
+            use crate::journal::Install;
+            match crate::journal::commit_install(bd, || {
                 let (reg, reg_b) = crate::timer::cmos_time();
                 klib::date::unix_time(reg, reg_b).is_some_and(|now| now < deadline)
-            })?
-        {
+            })? {
+                Install::Published => return Ok(Ok(())),
+                Install::RecoveryPending => {
+                    log!("app install: recovery pending; reboot to verify version");
+                    return Ok(Err(E_RECOVERY));
+                }
+                Install::Expired => (),
+            }
             // No header was published. Reload the old bitmap, root and free list.
             log!("app install expired before journal header");
             let dv = dsk::let2drv(cx, b'C')?;
@@ -847,7 +854,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         argc: 0,
         name,
     };
-    spawn(Some(&mut img), 0, out, flags, false, None, bound)
+    spawn(Some(&mut img), 0, out, flags, None, None, bound)
 }
 
 /// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed
@@ -899,18 +906,17 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         args: req.split_off(4),
         argc,
     };
-    if deadline != 0 {
-        let (reg, reg_b) = crate::timer::cmos_time();
-        if klib::date::unix_time(reg, reg_b).is_none_or(|now| now >= deadline) {
-            return Err(E_RIGHTS);
-        }
+    if from_slot {
+        // The selected image runtime always receives this mode, independent
+        // of the installed version or environment supplied by its caller.
+        img.args.extend_from_slice(b"TOS_SESSION=1\0");
     }
     spawn(
         Some(&mut img),
         usize::from(from_slot),
         out,
         flags & SPAWN_STDERR,
-        true,
+        Some(deadline),
         confine,
         bound,
     )

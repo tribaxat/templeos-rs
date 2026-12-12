@@ -245,7 +245,12 @@ impl Panel {
                             sc(19, p.as_ptr() as u64, p.len() as u64, 0, deadline)
                         };
                     debug(format!("sup install {r}").as_bytes());
-                    format!("install {id} {r}\n")
+                    if r == E_RECOVERY {
+                        shell_notice(b"Install recovery pending. Reboot and check the version.");
+                        format!("install {id} recovery\n")
+                    } else {
+                        format!("install {id} {r}\n")
+                    }
                 }
                 Action::Launch(p, app, deadline, ticket) => {
                     // Agent retains the confined child's streams, cancellation and lifetime.

@@ -86,7 +86,7 @@ def prepare(srv):
     ad.ad19.copy(ROOT / DISK, OUT / 'fresh.img')
 
 
-def boot(stage, keys, timeout=450, image=None):
+def boot(stage, keys, timeout=450, image=None, kernel='K.efi'):
     os.environ.update(NET)
     os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK).replace('drive=nv0 ', 'drive=nv0,bootindex=0 ')
     before = ad.smoke_runs()
@@ -101,7 +101,7 @@ def boot(stage, keys, timeout=450, image=None):
     # The selector runs the slot's kernel. run.json's other EFI build is not booted.
     with open(DISK, 'rb') as disk:
         slot, reason = ad.ci.verify_slot(disk, ad.ci.SLOT_A if keys else ad.ci.SLOT_B)
-    if (not slot or slot['kernel_sha'] != ad.sha(OUT / 'K.efi')
+    if (not slot or slot['kernel_sha'] != ad.sha(OUT / kernel)
             or slot['image_sha'] != ad.sha(image or OUT / ('Slot.IMG' if keys else 'Bad.IMG'))):
         raise SystemExit(f'unexpected slot contents: {reason}')
     if (manifest['build']['profile'] != 'release' or any('fat:rw' in a for a in manifest['qemu']['args'])
@@ -115,7 +115,7 @@ def boot(stage, keys, timeout=450, image=None):
     if keys and (not result['keys_typed'] or result['qemu_exit'] != 0 or 'proc 1: ready session' not in log):
         raise SystemExit('desktop input failed')
     with (OUT / 'evidence.txt').open('a', newline='\n') as f:
-        print(stage, run.name, result['serial_sha256'], slot['image_sha'], file=f)
+        print(stage, run.name, result['serial_sha256'], slot['image_sha'], slot['kernel_sha'], file=f)
     return log
 
 
@@ -181,6 +181,17 @@ def partial():
 
 
 def launches():
+    # A fresh copy with the current packaged pair, not the legacy Agent of retained().
+    ad.ad19.copy(OUT / 'create.img', DISK)
+    before = snapshot()
+    plain = variant('session_plain')
+    keys = (launcher(1, 'AgentPanel') + 'Find\n\x05proc 2: panel agent agent resume Find\n'
+            + DENY + '\n\x05proc 2: panel agent agent result 10 success\n'
+            + key('ctrl-q') + '\x05proc 2 exit 0\n' + quit_vm)
+    log = boot('plain-current', keys, image=plain)
+    if ('proc 2: panel agent agent | ready: ' not in log or 'agent launch?' in log
+            or 'sup started AgentPanel' in log or snapshot() != before):
+        raise SystemExit('current installed panel and Agent did not complete an ordinary launch')
     for case, answer, status in [('no', 'n', 'refused'), ('cancel', key('ctrl-c'), 'cancelled'),
                                  ('expiry', '\x01' * 5 + 'y', 'deadline')]:
         ad.ad19.copy(OUT / 'create.img', DISK)
@@ -188,6 +199,28 @@ def launches():
         log = boot('launch-' + case, keys + W(P + 'result 10 ' + status) + close + quit_vm)
         if 'proc 4 start:' in log or 'panel launch confirmed' in log:
             raise SystemExit(f'unapproved launch: {case}')
+
+    # Only this explicitly built kernel simulates time advancing after mapping
+    # and an I/O failure after header flush. The normal slot image is unchanged.
+    subprocess.run([ad.run_kernel.cargo(), 'rustc', '-p', 'kernel', '--release', '--target',
+                    'x86_64-unknown-uefi', '--', '--cfg', 'x4_publication_test'],
+                   env=dict(os.environ, **NET), cwd=ROOT, check=True)
+    fault = Path('target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
+    (OUT / 'Publish.efi').write_bytes(fault)
+    (OUT / 'Publish.MAN').write_bytes(ad.ci.manifest(fault, (OUT / 'Slot.IMG').read_bytes()))
+    ad.ad19.copy(OUT / 'create.img', DISK)
+    publication_slot()
+    keys = ad.RESUME + DENY + '\n' + launch_yes('Find') + W(P + 'result 10 refused') + close + quit_vm
+    log = boot('mapped-expiry', keys, kernel='Publish.efi')
+    counts = re.findall(r'^modern counts (?:session|idle): free frames (\d+) heap \d+ files 0 handles 0 channels 0 queued 0',
+                        log, re.M)
+    if ('test: launch valid through mapping' not in log or 'proc launch expired after mapping' not in log
+            or 'proc 4 start:' in log or len(counts) != 2 or counts[0] != counts[1]):
+        raise SystemExit('expired staged launch published a child or leaked resources')
+
+
+def publication_slot():
+    ad.ad19.write_slot('a', ad.path('Publish.efi'), ad.path('Slot.IMG'), ad.path('Publish.MAN'), ad.path('Inst.SIG'))
 
 
 def approvals():
@@ -231,6 +264,18 @@ def approvals():
     if ('app install: Find version 2' not in log or before['Files/Find.XFILE'] != after['Files/Find.XFILE']
             or before['Apps/Find/Source.TXT'] == after['Apps/Find/Source.TXT']):
         raise SystemExit('approval did not advance the revision or changed the previous export')
+
+    ad.ad19.copy(staged, DISK)
+    publication_slot()
+    log = boot('pending', question + 'y' + W(P + 'work incomplete install recovery pending') + close + quit_vm,
+               kernel='Publish.efi')
+    if ('test: install home write failed after header flush' not in log or 'sup install -12' not in log
+            or 'result 11 failed' in log or 'result 11 success' in log):
+        raise SystemExit('uncertain publication was not reported to the user')
+    ad.ad19.write_slot('a', ad.path('K.efi'), ad.path('Slot.IMG'), ad.path('Inst.MAN'), ad.path('Inst.SIG'))
+    log = boot('replayed', launcher(2, 'Find') + quit_vm)
+    if not re.search(r'journal: .*replayed [1-9]\d* blocks', log) or snapshot() != after:
+        raise SystemExit('recovered package and checkpoint differ from the successful install')
 
 
 def trial():

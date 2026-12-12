@@ -95,6 +95,8 @@ pub struct Journal {
     failed: bool,
     /// A guarded install must never roll over into a second transaction.
     single: bool,
+    /// A failed header write may have landed even when the device reports an error.
+    header_attempted: bool,
 }
 
 impl Journal {
@@ -123,6 +125,7 @@ impl Journal {
             pending: Vec::new(),
             failed: false,
             single: false,
+            header_attempted: false,
         };
         let mut h = [0; BLK];
         io(Io::Read(start, &mut h)).map_err(Error::Io)?;
@@ -224,6 +227,11 @@ impl Journal {
         self.pending.is_empty()
     }
 
+    /// After an I/O failure the next mount must decide whether to replay.
+    pub fn recovery_pending(&self) -> bool {
+        self.failed && self.header_attempted
+    }
+
     /// Reserve one unsplittable transaction. Only an idle journal can start one.
     pub fn begin_single(&mut self, required: usize) -> bool {
         if self.failed || self.single || !self.is_empty() || required > capacity(self.len) {
@@ -313,9 +321,12 @@ impl Journal {
             self.pending.shrink_to(CHUNK);
             return Ok(false);
         }
+        self.header_attempted = true;
         io(Io::Write(self.start, &h)).map_err(Error::Io)?;
         io(Io::Flush).map_err(Error::Io)?;
-        self.apply(&mut io).map(|_| true)
+        self.apply(&mut io)?;
+        self.header_attempted = false;
+        Ok(true)
     }
 
     /// Writes the staged blocks home, a run of consecutive blocks per request of at most
@@ -370,6 +381,7 @@ mod tests {
             pending: j_pending(),
             failed: false,
             single: false,
+            header_attempted: false,
         }
     }
 
@@ -533,6 +545,7 @@ mod tests {
             )
             .unwrap();
         assert!(!committed && flushed.get() && j.is_empty());
+        assert!(!j.recovery_pending());
         assert_eq!(d.home(), before);
         assert_eq!(open(&mut d).unwrap().1, 0);
         assert!(j.begin_single(0));
@@ -541,6 +554,33 @@ mod tests {
         }
         assert!(j.commit_if(|r| d.io(r), || true).unwrap());
         assert_eq!(d.home(), new_home());
+    }
+
+    #[test]
+    fn install_recovery_is_distinct_from_pre_header_failure() {
+        // Payload flush, header write, header flush, home writes and clearing.
+        for fail_at in 2..=10 {
+            let mut d = old();
+            let (mut j, _) = open(&mut d).unwrap();
+            assert!(j.begin_single(txn().len()));
+            for (l, b) in txn() {
+                j.write(l, &b, |r| d.io(r)).unwrap();
+            }
+            d.crash_after = d.reqs + fail_at;
+            assert_eq!(j.commit_if(|r| d.io(r), || true), Err(Error::Io(())));
+            assert_eq!(j.recovery_pending(), fail_at >= 3, "request {fail_at}");
+            for mut disk in d.after_crash() {
+                disk.crash_after = usize::MAX;
+                open_as_mounted(&mut disk).unwrap();
+                if fail_at <= 3 {
+                    assert_eq!(disk.home(), old().home());
+                } else if fail_at == 4 {
+                    assert!(disk.home() == old().home() || disk.home() == new_home());
+                } else {
+                    assert_eq!(disk.home(), new_home());
+                }
+            }
+        }
     }
 
     #[test]

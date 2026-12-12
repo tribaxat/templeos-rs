@@ -645,6 +645,8 @@ struct Ran {
 }
 
 struct Rt {
+    session: bool,
+    recovery_pending: bool,
     project: String,
     work: Work,
     input: Input,
@@ -813,7 +815,7 @@ impl Rt {
         }
         let req = request(args, cwd.as_bytes());
         let mut launch_flags = flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR;
-        if cfg!(session_agent) && tool == Tool::Launch {
+        if self.session && tool == Tool::Launch {
             if self.input.cancel() || !self.input.open {
                 ran.stopped = Some(Status::Cancelled);
                 return ran;
@@ -999,6 +1001,10 @@ impl Rt {
         }
         say(&format!("result {id} {}", status.label()));
         self.save();
+        if call.tool == Tool::Install && status == Status::Unavailable && self.recovery_pending {
+            self.set(WorkStatus::Incomplete, "install recovery pending; reboot and check the version before retrying");
+            return true;
+        }
         if status == Status::Cancelled {
             self.set(WorkStatus::Cancelled, "the user cancelled a tool");
             return true;
@@ -1111,7 +1117,7 @@ impl Rt {
                 self.in_runtime(call, st, d, ran)
             }
             Tool::Launch => {
-                if cfg!(session_agent) {
+                if self.session {
                     let answer = self.permission("launch", &format!(" {}", call.args[0]));
                     if answer.0 != Status::Success { return answer; }
                 }
@@ -1151,7 +1157,7 @@ impl Rt {
         let mut prefix = format!("{op} ");
         self.input.lines.retain(|l| !l.starts_with(&prefix));
         let deadline = self.deadline;
-        if cfg!(session_agent) {
+        if self.session {
             let Some(r) = self.work.records.last() else { return (Status::Failed, String::from("no invocation"), Ran::default()) };
             let ticket = format!("{}{suffix} {} {deadline}", self.project, r.id);
             if op == "launch" { prefix = format!("launch {ticket} "); }
@@ -1168,6 +1174,10 @@ impl Rt {
                     answer = status;
                 }
                 return match answer {
+                    "recovery" if op == "install" => {
+                        self.recovery_pending = true;
+                        (Status::Unavailable, String::from("install recovery pending; reboot and verify the active version"), Ran::default())
+                    }
                     "refused" if op == "launch" => (Status::Refused, String::from("the user refused the launch"), Ran::default()),
                     "0" if op == "launch" => (Status::Success, String::from("launch approved"), Ran::default()),
                     "0" => (Status::Success, String::from("installed by the launcher"), Ran::default()),
@@ -1296,6 +1306,8 @@ fn runtime(project: &[u8]) -> u32 {
     });
     let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
     let mut rt = Rt {
+        session: cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"),
+        recovery_pending: false,
         project: project.into(),
         work: Work::new(project),
         input,

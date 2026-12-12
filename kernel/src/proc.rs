@@ -633,12 +633,6 @@ fn new_proc(
         }
     };
     let ksp = ring3::first_stack(ktop, BASE + info.entry as u64, BLOCK - 8, BLOCK);
-    let line = format!(
-        "proc {pid} start: {label}, {} frames of {bound}",
-        space.frames()
-    );
-    note(pid, syslog::START, name, &line);
-    serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
     Ok(Box::new(Proc {
         pid,
         state: State::Runnable,
@@ -659,6 +653,18 @@ fn new_proc(
         ms: 0,
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
     }))
+}
+
+fn started(p: &Proc, label: &str, bound: u64) {
+    let pid = p.pid;
+    let frames = p.space.as_ref().map_or(0, Space::frames);
+    note(
+        pid,
+        syslog::START,
+        &p.name,
+        &format!("proc {pid} start: {label}, {frames} frames of {bound}"),
+    );
+    serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
 }
 
 /// `new_proc` on a stack of its own: checking an ELF image takes more than the 16 KiB process
@@ -685,7 +691,10 @@ fn load(
             made = new_proc(pid, slot, img, &label, handles, bound)
         })
     };
-    if made.is_ok() {
+    if slot == 0
+        && let Ok(p) = &made
+    {
+        started(p, &label, bound);
         k.next_pid += 1;
     }
     made
@@ -2102,15 +2111,7 @@ fn image(index: u64) -> Result<usize, i64> {
 
 fn process_spawn(index: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    spawn(
-        None,
-        image(index)?,
-        out,
-        flags,
-        false,
-        None,
-        vm::PROC_FRAMES,
-    )
+    spawn(None, image(index)?, out, flags, None, None, vm::PROC_FRAMES)
 }
 
 /// Runs an AD19 call's disk work on the load stack, as `disk` does, under the disk lock.
@@ -2174,7 +2175,7 @@ fn process_spawn_grant(index: u64, out: u64, flags: u64, mib: u64) -> Result<i64
         .map(|b| b / PAGE)
         .filter(|&b| b >= vm::PROC_FRAMES)
         .ok_or(E_INVAL)?;
-    spawn(None, index, out, flags, false, None, bound)
+    spawn(None, index, out, flags, None, None, bound)
 }
 
 /// Starts a child of the caller (the supervisor, or any process for `app_launch`) from `app`
@@ -2187,7 +2188,7 @@ fn spawn(
     index: usize,
     out: u64,
     flags: u64,
-    launched: bool,
+    launch_deadline: Option<u64>,
     confine: Option<Confine>,
     bound: u64,
 ) -> Result<i64, i64> {
@@ -2242,6 +2243,7 @@ fn spawn(
             .insert(chan_end(err, handle::SEND))
             .unwrap_or(0);
     }
+    let installed = app.is_some();
     let mut child = match load(k, slot, app, index, start, bound) {
         Ok(c) => c,
         Err(e) => {
@@ -2252,9 +2254,33 @@ fn spawn(
     child.handles = child_handles;
     child.image_agent = k.restarts.is_some() && matches!(index, 1 | 2);
     child.refs = 1;
-    child.launcher = launched.then(|| (k.current, cur(k).pid));
+    child.launcher = launch_deadline.map(|_| (k.current, cur(k).pid));
     child.confine = confine;
     child.parent = cur(k).pid;
+    // No switch during staging. Until this check there is no published child,
+    // start record, consumed pid or parent handle. Zero is an ordinary launch.
+    if let Some(deadline) = launch_deadline.filter(|d| *d != 0) {
+        let (reg, reg_b) = crate::timer::cmos_time();
+        let now = klib::date::unix_time(reg, reg_b);
+        // Test kernel only. Advance the final clock sample after successful mapping.
+        #[cfg(x4_publication_test)]
+        let now = now.map(|t| {
+            if t < deadline {
+                log!("test: launch valid through mapping");
+            }
+            t.max(deadline)
+        });
+        if now.is_none_or(|now| now >= deadline) {
+            if let Some(space) = child.space.take() {
+                space.free();
+            }
+            vm::kstack_free(slot);
+            close_chans(k, &chans[..n]);
+            log!("proc launch expired after mapping; child discarded");
+            return Err(E_RIGHTS);
+        }
+    }
+    k.next_pid += 1;
     let p = cur(k);
     let wait = Entry {
         kind: Kind::Process,
@@ -2272,5 +2298,12 @@ fn spawn(
     };
     k.procs[slot] = Some(child);
     copy_out(out, &words(&[hp, hs, hr, he][..n + 1]))?;
+    if let Some(p) = &k.procs[slot] {
+        if installed {
+            started(p, "an installed app", bound);
+        } else {
+            started(p, &format!("image {index}"), bound);
+        }
+    }
     Ok(0)
 }
