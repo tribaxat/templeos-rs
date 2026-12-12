@@ -45,7 +45,8 @@ file under target/install/:
   6. default build: without KERNEL_NVME the controller is refused and the install returns FALSE with
      the blank disk unchanged.
 Exits 1 on the first failed oracle.
-Needs QEMU, qemu-img and rustc with the x86_64-unknown-none target (step 5a builds Session.ELF).
+Needs QEMU, qemu-img and rustc with the x86_64-unknown-none target (step 5 builds test_ad11_windows'
+fixtures, step 5a builds Session.ELF).
 """
 import hashlib
 import json
