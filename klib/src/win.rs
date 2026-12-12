@@ -197,7 +197,32 @@ pub const PANEL: i64 = 28;
 /// The first task button's left edge and the step from one task button to the next.
 const TASK_X: i64 = 76;
 const TASK_W: i64 = 104;
+const TASK_MIN: i64 = 80; // 76 pixels and the four-pixel gap
 const AGENT_W: i64 = 64;
+
+/// The panel reserves its last task position for More only when a task would be lost.
+struct Tasks {
+    step: i64,
+    buttons: usize,
+    visible: usize,
+}
+
+impl Tasks {
+    fn fit(width: i64, count: usize) -> Self {
+        let room = (width - AGENT_W - 4 - TASK_X).max(0);
+        let buttons = count.min((room / TASK_MIN) as usize);
+        Self {
+            step: (room / buttons.max(1) as i64).min(TASK_W),
+            buttons,
+            visible: if buttons < count {
+                buttons.saturating_sub(1)
+            } else {
+                count
+            },
+        }
+    }
+}
+
 /// Installed applications the launcher lists.
 pub const APPS_MAX: usize = 16;
 /// Launches waiting for the session to take them.
@@ -2856,6 +2881,20 @@ mod tests {
         d.key(K_LEFT, 0);
         d.key(u32::from(b'\n'), 0);
         assert_eq!((d.chrome(), d.take_launch()), (Some(Chrome::Agent), None));
+    }
+
+    #[test]
+    fn task_button_limits() {
+        let fit = |room| Tasks::fit(TASK_X + room + AGENT_W + 4, 4);
+        let wide = fit(500);
+        assert_eq!((wide.step, wide.visible), (104, 4));
+        let exact = fit(320);
+        assert_eq!((exact.step, exact.buttons, exact.visible), (80, 4, 4));
+        let short = fit(319);
+        assert_eq!((short.step, short.buttons, short.visible), (104, 3, 2));
+        assert_eq!((fit(80).buttons, fit(80).visible), (1, 0));
+        assert_eq!(fit(79).buttons, 0);
+        assert_eq!(Tasks::fit(640, 0).buttons, 0);
     }
 
     #[test]
