@@ -719,7 +719,7 @@ pub struct Desk {
     click: Option<(usize, u64, (i64, i64))>,
     /// A shell press or cancelled grab reaches no other target before the last release.
     swallow: bool,
-    /// Buttons that dismissed the preview stay invisible to a grab until released.
+    /// Buttons that dismissed a preview or menu stay invisible to a grab until released.
     dismissed: u32,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
@@ -1340,8 +1340,8 @@ impl Desk {
         {
             return Err(E_INVAL);
         }
-        let at = (p.x + BORDER + i64::from(x), p.y + TITLE + i64::from(y));
-        self.open(owner, w as usize, h as usize, Some((parent, kind, at)))
+        let offset = (BORDER + i64::from(x), TITLE + i64::from(y));
+        self.open(owner, w as usize, h as usize, Some((parent, kind, offset)))
     }
 
     fn open(
@@ -1373,7 +1373,7 @@ impl Desk {
             id: self.next_id,
             owner,
             parent: child.map(|c| c.0),
-            offset: (0, 0),
+            offset: child.map_or((0, 0), |c| c.2),
             kind: child.map_or(0, |c| c.1),
             x: ((self.w - ow) / 2 + at).max(8),
             y: ((self.h - PANEL - oh) / 2 + at).max(8),
@@ -1393,11 +1393,11 @@ impl Desk {
         });
         self.next_id = next;
         self.pixels += w * h;
-        if let Some((parent, kind, (x, y))) = child {
+        if let Some((parent, kind, _)) = child {
             // The validated parent is in the stack. Inserting beside it preserves the
             // foreground task, including any switcher preview, for a plain transient.
             self.z.insert(insert_at, slot);
-            self.move_to(slot, x, y);
+            self.place_child(parent, slot);
             if kind != WS_CHILD {
                 self.cancel_grab(parent);
                 self.set_focus(Some(parent));
@@ -1614,16 +1614,26 @@ impl Desk {
     /// above the panel.
     fn move_to(&mut self, slot: usize, x: i64, y: i64) {
         if let Some(p) = self.window(slot).and_then(|w| self.window(w.parent?)) {
-            let offset = (x - p.x, y - p.y);
+            let (px, py) = (p.x, p.y);
             if let Some(w) = &mut self.wins[slot] {
-                w.offset = offset;
+                // A grab reports the visible, possibly clamped position on untouched axes.
+                if x != w.x {
+                    w.offset.0 = x - px;
+                }
+                if y != w.y {
+                    w.offset.1 = y - py;
+                }
             }
         }
         self.place(slot, x, y);
-        if let Some(c) = self.child(slot)
-            && let (Some(p), Some(w)) = (self.window(slot), self.window(c))
-        {
-            self.place(c, p.x + w.offset.0, p.y + w.offset.1);
+        if let Some(c) = self.child(slot) {
+            self.place_child(slot, c);
+        }
+    }
+
+    fn place_child(&mut self, parent: usize, child: usize) {
+        if let (Some(p), Some(w)) = (self.window(parent), self.window(child)) {
+            self.place(child, p.x + w.offset.0, p.y + w.offset.1);
         }
     }
 
@@ -1995,7 +2005,8 @@ impl Desk {
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
     /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
-    /// `Window::edges`). A content press owns every button through the last release.
+    /// `Window::edges`). A content press owns the grab through the last release. Buttons
+    /// that dismiss a menu or the switcher never reach the grab owner.
     /// Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
@@ -2013,6 +2024,22 @@ impl Desk {
         if pressed != 0 && self.switching.is_some() {
             self.dismiss_switcher();
             self.dismissed |= pressed;
+        } else if pressed != 0 && !self.swallow {
+            let menu = self.z.iter().rev().copied().find(|&s| {
+                self.window(s)
+                    .is_some_and(|w| w.kind == WS_MENU && !w.minimised)
+            });
+            if let Some(m) = menu
+                && self.hit() != Some(m)
+            {
+                self.close(m);
+                if self.grab.is_some() {
+                    // Another task still owns the original buttons and their releases.
+                    self.dismissed |= pressed;
+                } else {
+                    self.swallow = true;
+                }
+            }
         }
         let buttons = buttons & !self.dismissed;
         if (masked != 0 || self.dismissed != 0) && buttons == self.buttons && old == self.ptr {
@@ -2023,20 +2050,6 @@ impl Desk {
         if self.swallow {
             self.swallow = buttons != 0;
             return;
-        }
-        if pressed != 0 {
-            let menu = self.z.iter().rev().copied().find(|&s| {
-                self.window(s)
-                    .is_some_and(|w| w.kind == WS_MENU && !w.minimised)
-            });
-            if let Some(m) = menu
-                && self.grab.is_none_or(|g| grab_slot(g) == m)
-                && self.hit() != Some(m)
-            {
-                self.close(m);
-                self.swallow = true;
-                return;
-            }
         }
         if pressed != 0 && self.grab.is_none() && self.shell_press(pressed) {
             self.swallow = true;
@@ -4683,9 +4696,23 @@ mod tests {
         let start = geometry(&d, c);
         d.move_to(p, 616, 400);
         assert_eq!(geometry(&d, c), (616, 480 - PANEL - TITLE, 80, 40));
+        to_at(&mut d, (630, 440));
+        d.pointer(0, 0, 1);
+        assert!(matches!(d.grab, Some(Grab::Move { slot, .. }) if slot == c));
+        d.pointer(0, 0, 0);
         d.move_to(p, 100, 100);
         assert_eq!(geometry(&d, c), start);
-        d.move_to(c, 60, 70);
+        d.move_to(p, 616, 400);
+        to_at(&mut d, (623, 440));
+        d.pointer(0, 0, 1);
+        d.pointer(0, -40, 1);
+        d.pointer(0, 0, 0);
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, c), (start.0, 88, 80, 40));
+        to_at(&mut d, (start.0 + 14, 100));
+        d.pointer(0, 0, 1);
+        d.pointer(60 - start.0, -18, 1);
+        d.pointer(0, 0, 0);
         d.move_to(p, 0, 0);
         d.move_to(p, 100, 100);
         assert_eq!(geometry(&d, c), (60, 70, 80, 40));
@@ -4727,6 +4754,33 @@ mod tests {
         assert_eq!(events(&mut d, p), [Event::Focus(false), Event::Focus(true)]);
         d.pointer(0, 0, 1);
         assert!(d.grab == Some(Grab::Content(p)));
+    }
+
+    #[test]
+    fn outside_chord_keeps_other_tasks_grab() {
+        let (mut d, a) = one_window();
+        let b = d.create(2, 100, 50).unwrap();
+        to_at(&mut d, (120, 140));
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(a)));
+        let menu = d.create_child(2, b, WS_MENU, [0, 0, 80, 40]).unwrap();
+        events(&mut d, a);
+        d.pointer(0, 0, 3);
+        assert!(d.window(menu).is_none());
+        assert!(d.grab == Some(Grab::Content(a)));
+        d.pointer(0, 0, 2);
+        d.pointer(0, 0, 0);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [Event::Pointer { buttons: 0, .. }]
+        ));
+        assert!(d.grab.is_none());
+        d.pointer(0, 0, 2);
+        assert!(d.grab == Some(Grab::Content(a)));
+        assert!(matches!(
+            events(&mut d, a).last(),
+            Some(Event::Pointer { buttons: 2, .. })
+        ));
     }
 
     #[test]
