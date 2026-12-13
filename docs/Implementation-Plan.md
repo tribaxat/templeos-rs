@@ -211,7 +211,8 @@ These extend the project without changing the compatibility gates of phases 0 to
 | 11 Native agent (complete) | AD13 to AD16: networking/TLS, service adapters, native agent runtime and authority boundaries | The guest agent creates, builds, tests and launches an application, with build location disclosed |
 | 12 Native builds and recovery (implemented) | AD17 to AD19 and AD25 (D26): guest toolchain, packaging, recoverable updates, and the agent's system context and runtime observation | Local application compilation works without the build host; a bad update is recoverable; the agent finds and repairs a faulting application |
 | 13 Integrated release | AD20 to AD21: full product scenario and modern-profile hardware validation | Recorded end-to-end acceptance in QEMU and on the explicitly supported hardware |
-| 14 Isolated and agent-written drivers (D22) | AD22 to AD24: the IOMMU probe #315 first, then drivers as isolated processes behind an IOMMU (polling, no interrupts, HD Audio as the proof), an agent driver workbench, and one new driver, first by a host agent and later by the guest agent ([AD22-Driver-Agent.md](AD22-Driver-Agent.md)). AD22 may run beside phases 11 and 12 | HD Audio runs as an isolated process, and a driver for a device the kernel lacks passes in QEMU as one |
+| 13.5 AI independence (D34) | AD34.1 to AD34.6 after the three preview checkpoints | Direct replies from both providers and a live installed build and repair loop without host services |
+| 14 Isolated and agent-written drivers (D22) | AD22 to AD24 (#642 to #644): the IOMMU probe #315 first, then drivers as isolated processes behind an IOMMU (polling, no interrupts, HD Audio as the proof), an agent driver workbench, and one new driver, first by a host agent and later by the guest agent ([AD22-Driver-Agent.md](AD22-Driver-Agent.md)). AD22 may run beside phases 11 and 12 | HD Audio runs as an isolated process, and both host and guest agents independently demonstrate a new isolated driver in QEMU after the #315 go decision. Full acceptance follows Phase 13.5 |
 
 See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, acceptance tests, decisions and non-goals. Do not mark these phases complete from compatibility-profile test results.
 
@@ -229,8 +230,12 @@ GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and s
 
 ```
 0 ──► 1 ──► 2 ──┐
-      │         ├──► 4 ──► 5 ──► 6 ──► 7 ──► 8
+      │         ├──► 4 ──► 5 ──► 6 ──► 7
       └──► 3 ───┘
+
+7 → 9 → 10 and 11 → 12 → 13A + 13B + 13C → combined preview (#641)
+  → 13.5 → 14 (QEMU acceptance) → 8 (authorized hardware) → AD21
+13A (AD20) → 15 (parallel WASI work)
 ```
 
 Phase 3 needs only `hcbindgen` from phase 1, so phases 2 and 3 can run side by side.

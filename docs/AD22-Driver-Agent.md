@@ -10,7 +10,7 @@ Driver isolation is a goal in itself: a driver that runs as a protected process 
 
 - AD22 does not wait for phase 13. It needs only the protected-process runtime, which exists, and QEMU proves it. It may run beside phases 11 and 12.
 - Its prerequisites are done: X1, large files (#301, I84), and X2, memory by grant (#321, I90, merged in #336). Both changed kernel process and paging code, as AD22 will.
-- A feasibility probe comes first ([issue #315](https://github.com/AMisljenovic/templeos-rs/issues/315)): whether QEMU's IOMMU models work under WHPX on the development host, and whether a DMA access outside a domain is really refused there. If the IOMMU works only under TCG, the plan is reconsidered before any kernel work.
+- A feasibility probe comes first ([issue #315](https://github.com/AMisljenovic/templeos-rs/issues/315)): whether QEMU's IOMMU models work under WHPX on the development host, and whether a DMA access outside a domain is really refused there. If the IOMMU works only under TCG, the plan is reconsidered before any kernel work. A model that starts has passed only the first step. [AD22 implementation](https://github.com/AMisljenovic/templeos-rs/issues/642) waits for evidence of enforcement.
 
 ## What the kernel offers today
 
@@ -61,9 +61,13 @@ The workbench the agent uses:
 - A register trace mode for driver processes: every grant access is logged with its value. This needs the grant's pages unmapped so each access faults into the kernel, which is slow and used only while developing.
 - QEMU models where they exist (QEMU emulates e1000, e1000e, rtl8139, several USB, SATA, NVMe, audio and display devices), so a new driver passes in QEMU before any real device sees it.
 
+### Testing a device hypothesis
+
+For [AD23](https://github.com/AMisljenovic/templeos-rs/issues/643), keep a protocol description with the device revision, sources, expected responses and observed differences. Test an incomplete description against a simulator first. Compare a bounded series of attempts with a known-good trace. Stop on a mismatched revision, an unknown operation, a timeout or cancellation. Even reads can have side effects. Use the mediated trace path to restrict exploratory operations. A device grant alone cannot enforce a register policy.
+
 ## AD24: the first new driver
 
-The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model.
+The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model. For [AD24](https://github.com/AMisljenovic/templeos-rs/issues/644), record the unsupported baseline and a device-specific test. Restore that baseline before the guest attempt and withhold the finished implementation. Record both agents' sources, builds and QEMU results. Physical validation follows AD21.
 
 ## Can it cover every device?
 
