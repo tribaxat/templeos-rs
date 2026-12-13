@@ -203,6 +203,7 @@ struct Proc {
     confine: Option<Confine>,
     /// Its application's name (`Img::name`).
     name: Vec<u8>,
+    notifications: klib::win::NoticeRate,
     /// The pid of the process that started it; 0 for the supervisor (GUI26).
     parent: u32,
     /// Timer ticks of 1 ms in ring 3 and system calls.
@@ -675,6 +676,7 @@ fn new_proc(
         image_agent: false,
         confine: None,
         name: name.clone(),
+        notifications: Default::default(),
         parent: 0,
         ms: 0,
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
@@ -1058,6 +1060,7 @@ fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
         } => {
             let line = format!("proc {pid} fault {vector} err {err:#x} rip {rip:#x} cr2 {cr2:#x}");
             note(pid, syslog::FAULT, &name, &line);
+            window::fault_notice(&name, vector);
             FAULT_BASE - vector as i64
         }
         Cause::Cancel => {
@@ -1156,6 +1159,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         CLIP_GET => window::clip_get(a[0], a[1]),
         SHELL_TAKE => window::shell_take(a[0], a[1], a[2]),
         SHELL_NOTICE => window::shell_notice(a[0], a[1]),
+        NOTIFY => window::notify(a[0], a[1], a[2], a[3]),
         WINDOW_TITLE => window::title(a[0], a[1], a[2]),
         WINDOW_SET => window::set(a[0], a[1], a[2], a[3]),
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),

@@ -231,6 +231,34 @@ pub const APPS_MAX: usize = 16;
 pub const LAUNCH_MAX: usize = 4;
 /// Bytes of the panel's notice.
 pub const NOTICE_MAX: usize = 64;
+pub const NOTICE_TITLE: usize = 32;
+const LIVE_WARNING: &[u8] = b"Live Eve: changes lost at power-off";
+const TOAST_MS: u64 = 5000;
+const ALERT_ROW: i64 = LINE * 3 + 8;
+const ALERT_HEADER: i64 = 36;
+
+#[derive(Default)]
+pub struct NoticeRate(Option<u64>);
+
+struct Notice {
+    title: Vec<u8>,
+    body: Vec<u8>,
+    until: u64,
+}
+
+// The card holds two lines. Prefer a space only when the suffix still fits.
+const ALERT_COLS: usize = 35;
+fn alert_lines(body: &[u8]) -> (&[u8], &[u8]) {
+    if body.len() <= ALERT_COLS {
+        return (body, &[]);
+    }
+    if let Some(i) = body[..=ALERT_COLS].iter().rposition(|&b| b == b' ')
+        && body.len() - i - 1 <= ALERT_COLS
+    {
+        return (&body[..i], &body[i + 1..]);
+    }
+    body.split_at(ALERT_COLS)
+}
 const LAUNCHER_W: i64 = 200;
 /// Rows the launcher shows at once; more scroll.
 const LAUNCHER_ROWS: i64 = 8;
@@ -249,7 +277,8 @@ pub const AGENT_TEXT: [&[u8]; 3] = [
 /// The shell element with the keyboard focus, which then no window has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
-    /// Apps, tasks, the clock when available, then Agent.
+    Alerts,
+    /// Apps, tasks, optional Alerts and clock, then Agent.
     Panel(usize),
     Calendar,
     More,
@@ -711,8 +740,12 @@ pub struct Desk {
     launcher: List,
     more: List,
     launches: VecDeque<Vec<u8>>,
-    notice: Vec<u8>,
     clock: Option<Calendar>,
+    history: VecDeque<Notice>,
+    live_session: bool,
+    more_had_alerts: bool,
+    quiet: bool,
+    first_alert: usize,
     /// The faces and shapes the frames and the shell are drawn with.
     look: Look,
     /// The window and button last drawn under the pointer (`hot`).
@@ -762,8 +795,12 @@ impl Desk {
             launcher: List::new(launcher_list(0), Vec::new()),
             more: List::new(launcher_list(0), Vec::new()),
             launches: VecDeque::new(),
-            notice: Vec::new(),
             clock: None,
+            history: VecDeque::new(),
+            live_session: false,
+            more_had_alerts: false,
+            quiet: false,
+            first_alert: 0,
             look: Look::default(),
             drawn_hot: None,
             now: 0,
@@ -777,6 +814,14 @@ impl Desk {
 
     /// The time in milliseconds, for double clicks and waiting events; it only needs to grow.
     pub fn set_time(&mut self, ms: u64) {
+        if self
+            .history
+            .iter()
+            .take(3)
+            .any(|n| self.now < n.until && n.until <= ms)
+        {
+            self.damage(self.toast_area());
+        }
         self.now = ms;
         self.age();
     }
@@ -889,7 +934,7 @@ impl Desk {
     }
 
     pub fn notice(&self) -> &[u8] {
-        &self.notice
+        self.history.front().map_or(&[], |n| n.body.as_slice())
     }
 
     /// The installed applications the launcher lists, at most `APPS_MAX`.
@@ -902,14 +947,63 @@ impl Desk {
         self.damage_shell();
     }
 
-    /// The panel's notice, cut to `NOTICE_MAX` bytes.
     pub fn set_notice(&mut self, text: &[u8]) {
-        self.damage_shell();
-        let old = self.notice_room();
-        self.notice = text[..text.len().min(NOTICE_MAX)].to_vec();
-        if self.notice_room() != old {
-            self.reconcile_panel();
+        if !text.is_empty() {
+            self.post(b"Shell", text);
         }
+    }
+
+    pub fn notify(&mut self, rate: &mut NoticeRate, title: &[u8], body: &[u8]) -> Result<(), i64> {
+        if !(1..=NOTICE_TITLE).contains(&title.len())
+            || !(1..=NOTICE_MAX).contains(&body.len())
+            || !title.iter().chain(body).all(|b| (32..=126).contains(b))
+        {
+            return Err(E_INVAL);
+        }
+        if rate
+            .0
+            .is_some_and(|last| self.now.saturating_sub(last) < 1000)
+        {
+            return Err(E_LIMIT);
+        }
+        rate.0 = Some(self.now);
+        self.post(title, body);
+        Ok(())
+    }
+
+    /// Set at boot, before any windows or notifications.
+    pub fn set_live_session(&mut self, live: bool) {
+        self.live_session = live;
+    }
+
+    /// Called once when regular desktop composition replaces the startup screen.
+    pub fn start_toasts(&mut self) {
+        for n in self.history.iter_mut().take(3) {
+            if n.until != 0 {
+                n.until = self.now.saturating_add(TOAST_MS);
+            }
+        }
+        self.damage(self.toast_area());
+    }
+
+    pub fn post(&mut self, title: &[u8], body: &[u8]) {
+        self.damage_shell();
+        let old_buttons = self.layout().buttons;
+        self.history.truncate(31);
+        self.history.push_front(Notice {
+            // Faults use the full application name. notify checks its own smaller limit.
+            title: title[..title.len().min(crate::app::NAME_MAX)].to_vec(),
+            body: body[..body.len().min(NOTICE_MAX)].to_vec(),
+            until: if self.quiet {
+                0
+            } else {
+                self.now.saturating_add(TOAST_MS)
+            },
+        });
+        if self.history.len() == 1 && self.chrome != Some(Chrome::More) {
+            self.reconcile_panel(old_buttons, true);
+        }
+        self.damage(self.toast_area());
         self.damage_shell();
     }
 
@@ -918,12 +1012,13 @@ impl Desk {
         if self.clock == Some(date) {
             return;
         }
+        let old_buttons = self.layout().buttons;
         let agent = self.clock.is_none() && self.chrome == Some(Chrome::Panel(self.agent_index()));
         if self.clock.replace(date).is_none() {
             if agent {
                 self.chrome = Some(Chrome::Panel(self.agent_index()));
             } else {
-                self.reconcile_panel();
+                self.reconcile_panel(old_buttons, false);
             }
         }
         self.damage_shell();
@@ -933,13 +1028,72 @@ impl Desk {
         if self.clock.is_some() { CLOCK_W } else { 0 }
     }
 
-    /// Allow up to 36 cells before the clock and Agent. Leave one position for More.
-    fn notice_room(&self) -> i64 {
-        if self.notice.is_empty() {
-            return 0;
+    // Keep the visible task count and the selected overflow row stable until More closes.
+    fn alerts_button(&self) -> bool {
+        if self.chrome == Some(Chrome::More) {
+            self.more_had_alerts
+        } else {
+            !self.history.is_empty()
         }
-        let room = self.w - self.clock_room() - AGENT_W - 4 - TASK_X - TASK_MIN;
-        (8 + self.notice.len().min(36) as i64 * look::CELL).min(room.max(0))
+    }
+    fn live_warning(&self) -> &'static [u8] {
+        // Reserve room for More even on a 640-wide desktop with a clock and Alerts.
+        let room =
+            self.w - self.clock_room() - AGENT_W - 4 - TASK_X - TASK_MIN - self.alerts_room();
+        if room >= LIVE_WARNING.len() as i64 * look::CELL + 8 {
+            LIVE_WARNING
+        } else {
+            b"Live: changes lost"
+        }
+    }
+
+    fn alerts_room(&self) -> i64 {
+        if self.alerts_button() { 76 } else { 0 }
+    }
+
+    fn notice_room(&self) -> i64 {
+        let warning = if self.live_session {
+            self.live_warning().len() as i64 * look::CELL + 8
+        } else {
+            0
+        };
+        warning + self.alerts_room()
+    }
+
+    fn toast_area(&self) -> (i64, i64, i64, i64) {
+        let h = 3 * ALERT_ROW;
+        let bottom = self.h - PANEL - 6;
+        if self.chrome == Some(Chrome::Calendar)
+            && self.switching.is_none()
+            && let Some((x, y, _, _)) = self.popup()
+        {
+            if y >= h + 6 {
+                return (self.w - 308, y - 6 - h, 302, h);
+            }
+            // Short displays can fit the stack beside the calendar instead.
+            return ((x - 308).max(0), bottom - h, 302, h);
+        }
+        (self.w - 308, bottom - h, 302, h)
+    }
+
+    fn alert_rows(&self) -> usize {
+        ((self.h - PANEL - ALERT_HEADER - 10) / ALERT_ROW).clamp(1, 8) as usize
+    }
+
+    fn scroll_alerts(&mut self, delta: i32) {
+        self.first_alert = self
+            .first_alert
+            .saturating_add_signed(delta as isize)
+            .min(self.history.len().saturating_sub(self.alert_rows()));
+        self.damage_shell();
+    }
+
+    fn silence(&mut self) {
+        self.quiet = !self.quiet;
+        for n in &mut self.history {
+            n.until = 0;
+        }
+        self.damage_shell();
     }
 
     /// Removes and returns the oldest launch the launcher queued.
@@ -989,7 +1143,10 @@ impl Desk {
     }
 
     fn agent_index(&self) -> usize {
-        self.layout().buttons + 1 + usize::from(self.clock.is_some())
+        self.layout().buttons
+            + 1
+            + usize::from(self.clock.is_some())
+            + usize::from(self.alerts_button())
     }
 
     /// The panel's element in the panel's own coordinates.
@@ -999,6 +1156,8 @@ impl Desk {
             Rect::new(4, 4, TASK_X - 12, PANEL - 8)
         } else if i <= buttons {
             Rect::new(TASK_X + (i as i64 - 1) * step, 4, step - 4, PANEL - 8)
+        } else if i == buttons + 1 && self.alerts_button() {
+            Rect::new(self.w - self.clock_room() - AGENT_W - 80, 4, 72, PANEL - 8)
         } else if i < self.agent_index() {
             Rect::new(self.w - 4 - AGENT_W - CLOCK_W, 4, CLOCK_W - 4, PANEL - 8)
         } else {
@@ -1020,6 +1179,10 @@ impl Desk {
             return Some(((self.w - w) / 2, ((bottom - h) / 2).max(0), w, h));
         }
         match self.chrome? {
+            Chrome::Alerts => {
+                let h = ALERT_HEADER + ALERT_ROW * self.alert_rows().min(self.history.len()) as i64;
+                Some((self.w - 308, bottom - h, 302, h))
+            }
             Chrome::More => {
                 let h = HEADER + self.more.r.parts().3;
                 let x = self.w - self.clock_room() - AGENT_W - 8 - LAUNCHER_W - self.notice_room();
@@ -1045,6 +1208,10 @@ impl Desk {
 
     fn damage_shell(&mut self) {
         self.damage((0, self.h - PANEL, self.w, PANEL));
+        // Both sides of a popup transition must repaint the active stack.
+        if self.history.front().is_some_and(|n| self.now < n.until) {
+            self.damage(self.toast_area());
+        }
         if let Some(p) = self.popup() {
             self.damage(p);
         }
@@ -1069,14 +1236,17 @@ impl Desk {
         }
         if c == Some(Chrome::Launcher) {
             self.launcher.select(0);
+        } else if c == Some(Chrome::Alerts) {
+            self.first_alert = 0;
         } else if c == Some(Chrome::More) {
+            self.more_had_alerts = !self.history.is_empty();
             self.refresh_more();
             self.more.select(0);
         }
         self.damage_shell();
     }
 
-    /// Activates Apps, a task, More, the calendar or Agent.
+    /// Activates Apps, a task, More, Alerts, the calendar or Agent.
     fn activate(&mut self, i: usize) {
         let layout = self.layout();
         if i == 0 {
@@ -1085,6 +1255,8 @@ impl Desk {
             self.set_focus(Some(self.tasks()[i - 1].0));
         } else if i <= layout.buttons {
             self.set_chrome(Some(Chrome::More));
+        } else if i == layout.buttons + 1 && self.alerts_button() {
+            self.set_chrome(Some(Chrome::Alerts));
         } else if i < self.agent_index() {
             self.set_chrome(Some(Chrome::Calendar));
         } else if let Some(p) = self.apps.iter().position(|a| a == AGENT_PANEL) {
@@ -1123,7 +1295,13 @@ impl Desk {
                     self.set_chrome(Some(Chrome::Panel((i + 1) % n)));
                 }
             }
-            Chrome::Launcher | Chrome::More if esc => self.set_chrome(None),
+            Chrome::Launcher | Chrome::More | Chrome::Alerts if esc => self.set_chrome(None),
+            Chrome::Alerts => match code {
+                K_UP => self.scroll_alerts(-1),
+                K_DOWN => self.scroll_alerts(1),
+                _ if ui::activates(code) => self.silence(),
+                _ => {}
+            },
             Chrome::More => {
                 if let Some(i) = self.more.key(code) {
                     self.set_focus(Some(self.tasks()[self.layout().visible + i].0));
@@ -1149,47 +1327,68 @@ impl Desk {
     fn shell_press(&mut self, pressed: u32) -> bool {
         let (px, py) = self.ptr;
         let was = self.chrome;
-        if let Some((x, y, w, h)) = self.popup() {
-            if Rect::new(x, y, w, h).contains(px, py) {
-                let (lx, ly) = (px - x, py - y);
-                if was == Some(Chrome::More) {
-                    if matches!(pressed, 1 | 4)
-                        && let Some(i) = self.more.click(lx, ly)
-                    {
-                        let slot = self.tasks()[self.layout().visible + i].0;
-                        self.task_press(slot, pressed);
-                    }
-                } else if pressed != 1 {
-                    return true;
-                } else if was == Some(Chrome::Launcher) {
-                    if let Some(i) = self.launcher.click(lx, ly) {
-                        self.launch(i);
-                    }
-                    self.damage_shell();
-                } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
-                    self.set_chrome(None);
+        let popup = self.popup();
+        let panel_y = py - (self.h - PANEL);
+        if let Some((x, y, w, h)) = popup
+            && Rect::new(x, y, w, h).contains(px, py)
+        {
+            let (lx, ly) = (px - x, py - y);
+            if was == Some(Chrome::More) {
+                if matches!(pressed, 1 | 4)
+                    && let Some(i) = self.more.click(lx, ly)
+                {
+                    let slot = self.tasks()[self.layout().visible + i].0;
+                    self.task_press(slot, pressed);
                 }
+            } else if pressed != 1 {
                 return true;
+            } else if was == Some(Chrome::Alerts) && silence_button().contains(lx, ly) {
+                self.silence();
+            } else if was == Some(Chrome::Launcher) {
+                if let Some(i) = self.launcher.click(lx, ly) {
+                    self.launch(i);
+                }
+                self.damage_shell();
+            } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
+                self.set_chrome(None);
             }
-            self.set_chrome(None);
+            return true;
         }
-        if py < self.h - PANEL {
+        if panel_y < 0 {
+            if popup.is_some() {
+                self.set_chrome(None);
+            }
             return false;
         }
+        // Closing More can reveal the first Alerts button. Hit-test the panel as drawn.
         let layout = self.layout();
         let n = layout.buttons;
-        let ly = py - (self.h - PANEL);
-        if let Some(i) = (0..=self.agent_index()).find(|&i| self.element(i).contains(px, ly)) {
-            if (1..=layout.visible).contains(&i) {
-                self.task_press(self.tasks()[i - 1].0, pressed);
+        let agent = self.agent_index();
+        let hit = (0..=agent).find(|&i| self.element(i).contains(px, panel_y));
+        let task = hit
+            .filter(|i| (1..=layout.visible).contains(i))
+            .map(|i| self.tasks()[i - 1].0);
+        if popup.is_some() {
+            self.set_chrome(None);
+        }
+        if let Some(i) = hit {
+            if let Some(slot) = task {
+                self.task_press(slot, pressed);
                 return true;
             }
             let toggle = (i == 0 && was == Some(Chrome::Launcher))
                 || (i == n && was == Some(Chrome::More))
-                || (i == n + 1 && was == Some(Chrome::Calendar))
-                || (i == self.agent_index() && was == Some(Chrome::Agent));
+                || (i == n + 1 && was == Some(Chrome::Alerts))
+                || (i + 1 == agent && was == Some(Chrome::Calendar))
+                || (i == agent && was == Some(Chrome::Agent));
             if !toggle && pressed == 1 {
-                self.activate(i);
+                if i == agent {
+                    self.activate(self.agent_index());
+                } else if self.clock.is_some() && i + 1 == agent {
+                    self.set_chrome(Some(Chrome::Calendar));
+                } else {
+                    self.activate(i);
+                }
             }
         }
         true
@@ -1242,6 +1441,16 @@ impl Desk {
             if n > layout.visible {
                 ui::button(c, self.element(n), b"More", at == Some(n), true);
             }
+            if self.live_session {
+                let warning = self.live_warning();
+                c.mono(
+                    self.w - self.clock_room() - AGENT_W - self.notice_room(),
+                    (PANEL - LINE) / 2,
+                    warning,
+                    warning.len(),
+                    ui::FG,
+                );
+            }
             if let Some(d) = self.clock {
                 let label = alloc::format!(
                     "{:02}:{:02}  {}-{:02}-{:02}",
@@ -1253,21 +1462,61 @@ impl Desk {
                 );
                 ui::button(
                     c,
-                    self.element(n + 1),
+                    self.element(self.agent_index() - 1),
                     label.as_bytes(),
-                    at == Some(n + 1) || self.chrome == Some(Chrome::Calendar),
+                    at == Some(self.agent_index() - 1) || self.chrome == Some(Chrome::Calendar),
                     true,
                 );
             }
             let agent = self.agent_index();
             ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
-            // Right-aligned in whole cells, so that the label's width limit ends at `end`.
-            let end = self.w - self.clock_room() - AGENT_W - 12;
-            let cells = (c.width(&self.notice) + look::CELL - 1) / look::CELL;
-            let x = (end - cells * look::CELL).max(TASK_X + n as i64 * layout.step);
-            let cols = ((end - x) / look::CELL).max(0) as usize;
-            c.text(x, (PANEL - LINE) / 2, &self.notice, cols, ui::DIM);
+            if self.alerts_button() {
+                ui::button(
+                    c,
+                    self.element(n + 1),
+                    if self.quiet { b"Muted" } else { b"Alerts" },
+                    at == Some(n + 1),
+                    true,
+                );
+            }
         });
+        let alerts = self.chrome == Some(Chrome::Alerts) && self.switching.is_none();
+        let (x, y, w, h) = self.toast_area();
+        let start = if alerts { self.first_alert } else { 0 };
+        let rows = if alerts { self.alert_rows() } else { 3 };
+        if alerts && let Some(p) = self.popup() {
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.text(12, 10, b"Notifications", 16, ui::FG);
+                ui::button(
+                    c,
+                    silence_button(),
+                    if self.quiet { b"Unmute" } else { b"Silence" },
+                    true,
+                    true,
+                );
+            });
+        }
+        for (i, n) in self.history.iter().skip(start).take(rows).enumerate() {
+            let top = if alerts {
+                self.h - PANEL - 4 - (rows.min(self.history.len()) - i) as i64 * ALERT_ROW
+            } else if self.now < n.until {
+                y + h - (i + 1) as i64 * ALERT_ROW
+            } else {
+                break;
+            };
+            self.draw_box(s, look, (x, top, w, ALERT_ROW - 2), |c| {
+                c.chrome(Rect::new(0, 0, w, ALERT_ROW - 2), ui::BG, false);
+                let inset = 10.min((w - n.title.len() as i64 * look::CELL) / 2);
+                c.mono(inset, 3, &n.title, crate::app::NAME_MAX, ui::FOCUS);
+                let (first, second) = alert_lines(&n.body);
+                c.mono(10, 3 + LINE, first, ALERT_COLS, ui::FG);
+                c.mono(10, 3 + 2 * LINE, second, ALERT_COLS, ui::FG);
+            });
+        }
+        if alerts {
+            return;
+        }
         let Some(p) = self.popup() else { return };
         if let Some(selected) = self.switching {
             self.draw_box(s, look, p, |c| {
@@ -1559,6 +1808,7 @@ impl Desk {
 
     /// Removes the window in `slot`; the focus passes to the top window left.
     pub fn close(&mut self, slot: usize) {
+        let old_buttons = self.layout().buttons;
         if self.switching.is_some() {
             self.damage_shell();
             if self.switching == Some(slot) {
@@ -1573,7 +1823,7 @@ impl Desk {
             self.focus = None;
             self.set_focus(self.top());
         }
-        self.reconcile_panel();
+        self.reconcile_panel(old_buttons, false);
     }
 
     fn remove(&mut self, slot: usize) {
@@ -1594,9 +1844,17 @@ impl Desk {
     }
 
     /// A close or a change in notice width can shift the tasks under More.
-    fn reconcile_panel(&mut self) {
+    fn reconcile_panel(&mut self, old_buttons: usize, first_notice: bool) {
         if let Some(Chrome::Panel(i)) = self.chrome {
-            self.chrome = Some(Chrome::Panel(i.min(self.agent_index())));
+            let buttons = self.layout().buttons;
+            let i = if self.history.is_empty() {
+                i.min(self.agent_index())
+            } else if i > old_buttons {
+                buttons + (i - old_buttons) + usize::from(first_notice)
+            } else {
+                i.min(buttons)
+            };
+            self.chrome = Some(Chrome::Panel(i));
         } else if self.chrome == Some(Chrome::More) {
             // Never dispatch a click to a different window after the list shifts.
             self.set_chrome(None);
@@ -2280,11 +2538,20 @@ impl Desk {
             None => None,
         };
         if target.is_none()
-            && matches!(self.chrome, Some(Chrome::Launcher | Chrome::More))
+            && matches!(
+                self.chrome,
+                Some(Chrome::Launcher | Chrome::More | Chrome::Alerts)
+            )
             && let Some((x, y, w, h)) = self.popup()
             && Rect::new(x, y, w, h).contains(px, py)
         {
-            if self.chrome == Some(Chrome::More) {
+            if self.chrome == Some(Chrome::Alerts) {
+                self.first_alert = ui::wheel_top(
+                    self.first_alert,
+                    dz,
+                    self.history.len().saturating_sub(self.alert_rows()),
+                );
+            } else if self.chrome == Some(Chrome::More) {
                 self.more.wheel(dz);
             } else {
                 self.launcher.wheel(dz);
@@ -2561,6 +2828,10 @@ fn launcher_list(n: usize) -> Rect {
 /// Cells of the key list's two columns: the key's name and what it does.
 const KEY_COLS: usize = 16;
 const LABEL_COLS: usize = 27;
+
+fn silence_button() -> Rect {
+    Rect::new(202, 5, 92, 26)
+}
 
 /// The key list's width and height: a title, then one row per global key.
 fn keys_box() -> (i64, i64) {
@@ -3603,26 +3874,450 @@ mod tests {
         for i in 0..MAX_WINDOWS {
             d.create(i as u32, 40, 20).unwrap();
         }
-        d.activate(6);
+        d.set_chrome(Some(Chrome::Panel(6)));
         let notice = b"launch Gone failed: not installed";
         d.set_notice(notice);
-        assert_eq!(d.chrome(), None);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(d.layout().buttons)));
+        d.key(27, 0);
         let Tasks {
             buttons,
             step,
             visible,
         } = d.layout();
         assert!(visible > 0 && visible + 1 == buttons && step >= TASK_MIN);
-        let end = d.w - AGENT_W - 12;
-        assert!(end - TASK_X - buttons as i64 * step >= notice.len() as i64 * look::CELL);
+        let end = d.element(buttons + 1).parts().0;
+        assert!(end >= TASK_X + buttons as i64 * step);
         d.activate(buttons);
         d.key(32, 0);
         assert_eq!(d.focus(), Some(visible));
-        d.set_notice(b"");
-        assert_eq!(d.layout().buttons, 6);
-        d.set_chrome(Some(Chrome::Panel(7)));
+        d.set_chrome(Some(Chrome::Panel(0)));
+        d.key(K_LEFT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(buttons + 2)));
+        d.key(K_LEFT, 0);
+        d.key(32, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Alerts));
+        d.key(27, 0);
+        assert_eq!(d.focus(), Some(visible));
+        let mut d = desk();
+        d.set_chrome(Some(Chrome::Panel(1)));
         d.set_notice(notice);
-        assert_eq!(d.chrome(), Some(Chrome::Panel(buttons + 1)));
+        d.key(32, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
+    }
+
+    #[test]
+    fn alert_preserves_panel_pointer_targets() {
+        for (pending, agent) in [(false, false), (true, false), (true, true)] {
+            let mut d = desk();
+            for i in 0..MAX_WINDOWS {
+                d.create(i as u32, 40, 20).unwrap();
+            }
+            let click = |d: &mut Desk, x, button| {
+                d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, button);
+                d.pointer(0, 0, 0);
+            };
+            let more = d.element(d.layout().buttons).parts().0 + 30;
+            click(&mut d, more, 1);
+            assert_eq!(d.chrome(), Some(Chrome::More));
+            if pending {
+                d.set_notice(b"Background");
+            }
+            let x = if agent { d.w - 20 } else { more };
+            click(&mut d, x, 1);
+            assert_eq!(d.chrome(), agent.then_some(Chrome::Agent));
+            assert_eq!(d.alerts_button(), pending);
+        }
+    }
+
+    #[test]
+    fn alert_reflow_keeps_clock_and_agent_clicks() {
+        // At 860 both layouts fit six buttons. Alerts shifts the clock and Agent indices.
+        for (x, expected) in [(840, Chrome::Agent), (720, Chrome::Calendar)] {
+            let mut d = Desk::new(860, 600, 1);
+            d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+            for i in 0..MAX_WINDOWS {
+                d.create(i as u32, 40, 20).unwrap();
+            }
+            d.activate(d.layout().buttons);
+            assert_eq!(d.chrome(), Some(Chrome::More));
+            let agent = d.agent_index();
+            d.set_notice(b"Background");
+            d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!(d.agent_index(), agent + 1);
+            assert_eq!(d.chrome(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn alert_middle_click_closes_the_displayed_task() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.activate(d.layout().buttons);
+        d.set_notice(b"Background");
+        // After the panel reflows this edge belongs to the previous task.
+        let x = d.element(4).parts().0 + 1;
+        let tasks = d.tasks();
+        let (previous, target) = (tasks[2].0, tasks[3].0);
+        events(&mut d, previous);
+        events(&mut d, target);
+        d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, 4);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.chrome(), None);
+        assert_eq!(events(&mut d, target), [Event::Close]);
+        assert!(events(&mut d, previous).is_empty());
+    }
+
+    #[test]
+    fn alert_does_not_retarget_more() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.activate(d.layout().buttons);
+        d.key(K_DOWN, 0);
+        let selected = d.tasks()[d.layout().visible + 1].0;
+        let popup = d.popup();
+        d.notify(&mut NoticeRate::default(), b"Background", b"Done")
+            .unwrap();
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::More), None));
+        assert_eq!(d.popup(), popup);
+        assert!(!d.alerts_button());
+        d.key(32, 0);
+        assert_eq!(d.focus(), Some(selected));
+        assert!(d.alerts_button());
+        d.activate(d.layout().buttons);
+        assert!(d.alerts_button());
+        d.key(32, 0);
+        assert_eq!(d.focus(), Some(d.tasks()[d.layout().visible].0));
+    }
+
+    #[test]
+    fn alert_live_clock_leaves_room_for_more() {
+        let mut d = desk();
+        d.set_live_session(true);
+        d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.set_notice(b"Background");
+        assert_eq!(d.live_warning(), b"Live: changes lost");
+        let layout = d.layout();
+        assert_eq!(layout.buttons, layout.visible + 1);
+        let (x, _, w, _) = d.element(layout.buttons).parts();
+        let alerts = d.element(layout.buttons + 1).parts().0;
+        assert!(x + w + d.live_warning().len() as i64 * look::CELL <= alerts);
+        d.activate(layout.buttons);
+        assert_eq!(d.chrome(), Some(Chrome::More));
+    }
+
+    #[test]
+    fn alert_live_warning_survives_expiry_and_silence() {
+        for live in [false, true] {
+            let mut d = desk();
+            d.set_live_session(live);
+            let mut px = vec![0; 640 * 480];
+            let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+            d.set_notice(b"Ordinary");
+            d.set_time(TOAST_MS);
+            for muted in [false, true] {
+                if muted {
+                    d.silence();
+                    d.set_notice(b"Silent");
+                }
+                d.compose(&mut s).unwrap();
+                let x = 640 - AGENT_W as usize - 76 - 8 - LIVE_WARNING.len() * 8;
+                for (i, &byte) in LIVE_WARNING.iter().enumerate() {
+                    let ink = (458..474).any(|y| (0..8).any(|j| s.get(x + 8 * i + j, y) == ui::FG));
+                    assert_eq!(ink, live && byte != b' ', "warning cell {i}");
+                }
+                assert_eq!(d.history.len(), 1 + usize::from(muted));
+            }
+        }
+    }
+
+    #[test]
+    fn alert_startup_lifetime_and_rate_are_independent() {
+        let mut d = desk();
+        let mut rate = NoticeRate::default();
+        d.notify(&mut rate, b"Early", b"Ready").unwrap();
+        d.set_time(9000);
+        d.start_toasts();
+        assert_eq!(d.history[0].until, 14000);
+        d.set_time(9100);
+        d.notify(&mut rate, b"Later", b"Done").unwrap();
+        assert_eq!(d.history[0].until, 14100);
+        assert_eq!(d.history[1].until, 14000);
+        let mut px = vec![0; 640 * 480];
+        let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        d.compose(&mut s);
+        let both = s.hash();
+        d.set_time(13999);
+        assert!(d.compose(&mut s).is_none());
+        d.set_time(14000);
+        d.compose(&mut s).unwrap();
+        assert_ne!(s.hash(), both);
+        let one = s.hash();
+        d.set_time(14100);
+        d.compose(&mut s).unwrap();
+        assert_ne!(s.hash(), one);
+
+        let mut d = desk();
+        d.set_notice(b"Dismissed");
+        d.silence();
+        d.set_notice(b"Muted");
+        d.set_time(9000);
+        d.start_toasts();
+        assert!(d.history.iter().all(|n| n.until == 0));
+    }
+
+    #[test]
+    fn alert_fault_history_draws_the_last_name_byte() {
+        let mut name = [b'A'; crate::app::NAME_MAX];
+        let mut d = desk();
+        assert_eq!(
+            d.notify(&mut NoticeRate::default(), &name, b"x"),
+            Err(E_INVAL)
+        );
+        let mut px = vec![0; 640 * 480];
+        let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        let mut render = |last| {
+            *name.last_mut().unwrap() = last;
+            crate::app::name(&name).unwrap();
+            let mut d = desk();
+            d.post(&name, b"Fault 14: page fault");
+            assert_eq!(d.history[0].title, name);
+            d.set_chrome(Some(Chrome::Alerts));
+            d.compose(&mut s);
+            s.hash()
+        };
+        assert_ne!(render(b'X'), render(b'Y'));
+    }
+
+    #[test]
+    fn alert_wrap_keeps_the_last_byte() {
+        let message = b"launch Gone failed: not installed";
+        assert_eq!(alert_lines(message), (message.as_slice(), &[][..]));
+        let (a, b) = alert_lines(b"Another notification has just arrived");
+        assert_eq!(a, b"Another notification has just");
+        assert_eq!(b, b"arrived");
+        let mut full = [b'x'; NOTICE_MAX];
+        full[5] = b' ';
+        assert_eq!(alert_lines(&full), full.split_at(ALERT_COLS));
+    }
+
+    #[test]
+    fn calendar_keeps_background_toasts_readable() {
+        for scale in [1, 2] {
+            let (w, h) = (640 * scale, 480 * scale);
+            let mut d = Desk::new(w, h, scale);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+            d.set_notice(b"Earlier");
+            d.set_time(TOAST_MS);
+            d.set_chrome(Some(Chrome::Calendar));
+            d.compose(&mut s).unwrap();
+            let idle = s.hash();
+            for title in [b"One", b"Two", b"End"] {
+                d.post(title, &[b'X'; NOTICE_MAX]);
+            }
+            d.compose(&mut s).unwrap();
+            assert_eq!(d.chrome(), Some(Chrome::Calendar));
+            let open = s.hash();
+            let stack = |s: &Surface, bottom: i64| {
+                let mut pixels = Vec::new();
+                for y in (bottom - 3 * ALERT_ROW) as usize * scale..bottom as usize * scale {
+                    for x in w - 308 * scale..w - 6 * scale {
+                        // The gaps between cards expose a position-dependent gradient.
+                        pixels.push(matches!(s.get(x, y), ui::FOCUS | ui::FG));
+                    }
+                }
+                pixels
+            };
+            let (_, y, _, height) = d.toast_area();
+            let raised = stack(&s, y + height);
+            d.key(27, 0);
+            d.compose(&mut s).unwrap();
+            let normal = stack(&s, 480 - PANEL - 6);
+            assert!(normal.iter().any(|&ink| ink));
+            assert!(
+                raised == normal,
+                "calendar obscured toast pixels at scale {scale}"
+            );
+            let restored = s.hash();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), restored);
+            d.set_chrome(Some(Chrome::Calendar));
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), open);
+            d.set_time(2 * TOAST_MS - 1);
+            d.compose(&mut s);
+            assert_eq!(s.hash(), open);
+            d.set_time(2 * TOAST_MS);
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), idle);
+            assert_eq!(d.chrome(), Some(Chrome::Calendar));
+            assert_eq!(d.history.len(), 4);
+        }
+        let mut short = Desk::new(640, 360, 1);
+        short.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+        short.set_chrome(Some(Chrome::Calendar));
+        let (x, y, width, _) = short.toast_area();
+        assert!(x >= 0 && y >= 0 && x + width <= short.popup().unwrap().0);
+    }
+
+    #[test]
+    fn alerts_pointer_and_expiry_redraw() {
+        for scale in [1, 2] {
+            let (w, h) = (640 * scale, 480 * scale);
+            let mut d = Desk::new(w, h, scale);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.compose(&mut s);
+            for _ in 0..12 {
+                d.set_notice(b"Older");
+            }
+            d.compose(&mut s).unwrap();
+            d.pointer(530 - d.ptr.0, 466 - d.ptr.1, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!(d.chrome(), Some(Chrome::Alerts));
+            let (x, y, _, _) = d.popup().unwrap();
+            d.pointer(x + 220 - d.ptr.0, y + 14 - d.ptr.1, 0);
+            d.wheel(1);
+            assert!(d.first_alert > 0);
+            d.pointer(0, 0, 1);
+            d.pointer(0, 0, 0);
+            assert!(d.quiet);
+            d.key(32, 0);
+            d.key(27, 0);
+            d.compose(&mut s).unwrap();
+            let idle = s.hash();
+            d.set_notice(b"Here");
+            d.compose(&mut s).unwrap();
+            assert_ne!(idle, s.hash());
+            d.set_time(5000);
+            d.compose(&mut s).unwrap();
+            assert_eq!(idle, s.hash());
+        }
+    }
+
+    #[test]
+    fn alerts_rate_history_and_silence() {
+        let mut d = desk();
+        let mut a = NoticeRate::default();
+        let mut b = NoticeRate::default();
+        assert_eq!(d.notify(&mut a, b"x", b""), Err(E_INVAL));
+        assert_eq!(d.notify(&mut a, &[b'y'; 32], &[b'x'; 64]), Ok(()));
+        d.set_time(999);
+        assert_eq!(d.notify(&mut a, b"a", b"x"), Err(E_LIMIT));
+        assert_eq!(d.notify(&mut b, b"b", b"x"), Ok(()));
+        d.set_time(1000);
+        assert_eq!(d.notify(&mut a, b"a", b"x"), Ok(()));
+        for i in 0..40 {
+            d.set_notice(&[b'A' + i]);
+        }
+        assert_eq!(d.history.len(), 32);
+        assert_eq!(d.history[31].body, b"I");
+        d.set_chrome(Some(Chrome::Alerts));
+        for _ in 0..40 {
+            d.key(K_DOWN, 0);
+        }
+        assert_eq!(d.first_alert + d.alert_rows(), 32);
+        d.key(32, 0);
+        d.set_notice(b"quiet");
+        assert_eq!(d.notice(), b"quiet");
+        assert!(d.history.iter().all(|n| n.until == 0));
+        d.key(32, 0);
+        d.set_notice(b"visible");
+        assert_eq!(d.history[0].until, 6000);
+        d.damage = None;
+        d.set_time(5999);
+        assert!(d.damage.is_none());
+        d.set_time(6000);
+        assert!(d.damage.is_some());
+    }
+
+    #[test]
+    fn alert_33_drops_only_the_oldest() {
+        let mut d = desk();
+        for i in 0..32 {
+            d.set_notice(&[b'A' + i]);
+        }
+        assert_eq!(
+            (d.history.len(), d.history[31].body.as_slice()),
+            (32, &b"A"[..])
+        );
+        let kept: Vec<Vec<u8>> = d.history.iter().take(31).map(|n| n.body.clone()).collect();
+        let mut rate = NoticeRate::default();
+        assert_eq!(d.notify(&mut rate, b"App", b"newest"), Ok(()));
+        assert_eq!(d.history.len(), 32);
+        assert_eq!(
+            (d.history[0].title.as_slice(), d.notice()),
+            (&b"App"[..], &b"newest"[..])
+        );
+        assert!(d.history.iter().skip(1).map(|n| &n.body).eq(kept.iter()));
+    }
+
+    #[test]
+    fn alert_refusals_leave_history_and_rate_alone() {
+        let mut d = desk();
+        let mut rate = NoticeRate::default();
+        for (title, body) in [
+            (&[b'a'; NOTICE_TITLE + 1][..], &b"x"[..]),
+            (b"x", &[b'a'; NOTICE_MAX + 1]),
+            (b"", b"x"),
+            (b"x", b""),
+            (b"x\n", b"x"),
+            (b"x", b"\x7f"),
+        ] {
+            assert_eq!(d.notify(&mut rate, title, body), Err(E_INVAL));
+        }
+        assert!(d.history.is_empty());
+        d.set_time(10);
+        assert_eq!(d.notify(&mut rate, b"x", b"first"), Ok(()));
+        // A refusal does not restart the second.
+        for (ms, want) in [
+            (1009, Err(E_LIMIT)),
+            (1010, Ok(())),
+            (1011, Err(E_LIMIT)),
+            (2500, Ok(())),
+        ] {
+            d.set_time(ms);
+            assert_eq!(d.notify(&mut rate, b"x", b"next"), want, "{ms}");
+        }
+        assert_eq!(d.history.len(), 3);
+    }
+
+    #[test]
+    fn alerts_keep_focus_and_stay_hidden_when_silenced() {
+        let (w, h) = (640, 480);
+        let mut d = desk();
+        let mut px = vec![0; w * h];
+        let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+        let slot = d.create(1, 40, 20).unwrap();
+        d.set_focus(Some(slot));
+        d.set_notice(b"launch Gone failed");
+        assert_eq!(d.history[0].title, b"Shell");
+        assert_eq!((d.focus(), d.chrome()), (Some(slot), None));
+        d.set_chrome(Some(Chrome::Launcher));
+        d.post(b"Crasher", b"Fault 14: page fault");
+        assert_eq!(d.chrome(), Some(Chrome::Launcher));
+        d.set_chrome(None);
+        assert_eq!(d.focus(), Some(slot));
+        d.silence();
+        d.compose(&mut s);
+        let muted = s.hash();
+        d.set_notice(b"unseen");
+        d.compose(&mut s);
+        assert_eq!((muted, d.history.len()), (s.hash(), 3));
+        d.silence();
+        d.set_notice(b"seen");
+        d.compose(&mut s);
+        assert_ne!(muted, s.hash());
     }
 
     #[test]

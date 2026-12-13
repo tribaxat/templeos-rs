@@ -6,7 +6,7 @@ Status: done on 2026-12-11 (issue #322, step T5 of [Hard-Work-Decomposition.md](
 
 ## What the volume is
 
-The inventory and image digest below record the **2026-12-12 T9 baseline**, before AD30 added the live installer call. For the current SDK file sizes and hashes, see [the pinned manifest](../tools/sdk/Manifest.TXT).
+The inventory and image digest below describe the **combined AD30 and GUI17 image** with the live installer and notification calls. See [the pinned manifest](../tools/sdk/Manifest.TXT) for individual file hashes and [the T9 comparison](#host-and-guest-builds-t9) for the historical SDK digest used to verify reproducibility.
 
 A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe controller, beside drive C on namespace 1. Its one partition, at block 2048, holds a RedSea file system formatted in place:
 
@@ -15,12 +15,12 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `rustc.wasm` | 147,095,863 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 24,490 | `tools/sdk/tos.rs`, the application SDK |
-| `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 9,624 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
+| `tos.rs` | 25,083 | `tools/sdk/tos.rs`, the application SDK |
+| `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 10,171 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 6,341 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB) with 242,358,966 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. With the soft-float patch, AD25's context pack, `E_RECOVERY` (#543) and `window_child` (#364), its SHA-256 is `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`.
+The image is 244,318,208 bytes (233 MiB): 242,360,106 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The SDK with `window_child` (#364), `notify` (#368) and `system_install` (#494) has SHA-256 `0a0decd76468299c38b2ca47c8192de4824b8156d521ee2a23cff56dd2bb884c`.
 
 ### What drives the size
 
@@ -81,7 +81,7 @@ Step T9 (issue #326, AD17 #62) shows that the guest's build is the pinned SDK's 
 2. **Host.** It extracts every file of the SDK image, checked against `tools/sdk/Manifest.TXT`, precompiles both modules with Wasmtime 50.0.2 in the WSL distribution of T1, and runs them with the arguments the guest passes, read from the `RUSTC` and `WILD` constants of `tools/fixtures/ad17/sup.rs` and `tools/apps/build.rs`, so the two cannot drift apart. Each module gets the guest's `argv[0]` (`rustc`, `wild`), and the host builds in one tree preopened as `/` with the sources and the SDK at the guest's paths (`/src/tools/apps/files.rs`, `/src/tools/sdk/sysroot`, `/app/main.rs`, `/sdk/sysroot`).
 3. **Comparison.** Each pair is compared byte for byte. A differing range is printed with the ELF section that holds it and fails the test unless the script's `EXPLAINED` table gives the reason it cannot change code.
 
-On 2026-12-12 the WHPX guest and host built identical images for all three samples with the pinned SDK above (SHA-256 `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`). `EXPLAINED` is empty.
+On 2026-12-12 the WHPX guest and host built identical images for all three samples with the SDK pinned that day (SHA-256 `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`). `EXPLAINED` is empty.
 
 | Sample | Guest build | Bytes | SHA-256 of both images |
 |---|---|---|---|

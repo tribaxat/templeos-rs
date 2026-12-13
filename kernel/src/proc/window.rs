@@ -95,9 +95,7 @@ pub fn init(i8042: bool, live: bool) {
     };
     let mut desk = Desk::new(w, h, ui_scale(w, h));
     desk.set_look(look());
-    if live {
-        desk.set_notice(b"Live Eve: changes lost at power-off");
-    }
+    desk.set_live_session(live);
     // SAFETY: no process runs yet; this is the only write.
     unsafe {
         (&raw mut SVC).write(Some(Service {
@@ -136,6 +134,13 @@ impl Service {
         }
     }
 
+    fn show_desktop(&mut self) {
+        if !self.live {
+            self.live = true;
+            self.desk.start_toasts();
+        }
+    }
+
     /// A mouse byte; `gap` when mouse bytes before it were dropped (`klib::kbd::Mouse`).
     fn mouse(&mut self, b: u8, gap: bool) {
         if let Some((dx, dy, buttons, dz)) = self.mouse.byte(b, gap) {
@@ -153,6 +158,7 @@ impl Service {
             Some(Chrome::Agent) => "agent",
             Some(Chrome::Calendar) => "calendar",
             Some(Chrome::Keys) => "keys",
+            Some(Chrome::Alerts) => "alerts",
             None => "none",
         };
         if shell != self.shell {
@@ -359,7 +365,7 @@ fn open(out: u64, create: impl FnOnce(&mut Desk, u32) -> Result<usize, i64>) -> 
         obj: id,
     };
     let hd = p.handles.insert(e)?; // a slot is free
-    s.live = true;
+    s.show_desktop();
     // The application's name, if it is a title `set_title` takes; else the frame shows the id.
     let named = s.desk.set_title(slot, &p.name).is_ok();
     if let Some(win) = s.desk.window(slot) {
@@ -538,7 +544,7 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
     let s = loop {
         let s = svc().ok_or(E_IO)?;
-        s.live = true;
+        s.show_desktop();
         if s.desk.next_launch().is_some() {
             break s;
         }
@@ -558,8 +564,36 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     Ok(name.len() as i64)
 }
 
-/// `shell_notice(ptr, len)`, the supervisor only: shows the `len` bytes at `ptr`, at most
-/// `NOTICE_MAX`, in the panel; bytes that are not printable ASCII show as `?`.
+pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
+    let mut head = [0; klib::win::NOTICE_TITLE];
+    let mut buf = [0; NOTICE_MAX];
+    if !(1..=head.len() as u64).contains(&n) || !(1..=buf.len() as u64).contains(&m) {
+        return Err(E_INVAL);
+    }
+    let head = &mut head[..n as usize];
+    let buf = &mut buf[..m as usize];
+    copy_in(title, head)?;
+    copy_in(body, buf)?;
+    let s = svc().ok_or(E_IO)?;
+    s.desk.notify(&mut cur(state()).notifications, head, buf)?;
+    Ok(0)
+}
+
+pub fn fault_notice(name: &[u8], vector: u64) {
+    if let Some(s) = svc() {
+        let reason = match vector {
+            0 => "divide error",
+            6 => "invalid opcode",
+            13 => "general protection",
+            14 => "page fault",
+            _ => "processor exception",
+        };
+        s.desk
+            .post(name, alloc::format!("Fault {vector}: {reason}").as_bytes());
+    }
+}
+
+/// Supervisor only. Replace nonprinting bytes with question marks.
 pub fn shell_notice(ptr: u64, len: u64) -> Result<i64, i64> {
     supervisor()?;
     if len > NOTICE_MAX as u64 {

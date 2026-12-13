@@ -20,7 +20,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    copy in Pad and paste in Notes, the clipboard's refusals (a new window, a background window, kernel-half
    buffers, an oversized copy, a kernel-half shell_take buffer), the agent placeholder that takes no key, the focus order inside
    Notes, the task list after Notes ends, a failed launch from the launcher that Super+Space (the
-   left Windows key, issue #353) opened, shown in the panel, the key list of Super+K (issue #374)
+   left Windows key, issue #353) opened, its toast and history alongside an app message and a
+   Crasher fault (GUI17), the key list of Super+K (issue #374)
    that takes no key and closes on Esc, and the second boot's
    launcher listing what the first installed; the screen dump has the frame buffer's size and the
    hash of the kernel's last composition and shows the look of docs/AD12-Look.md: the desk's
@@ -48,8 +49,11 @@ from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12shell')
 DISK = 'target/ad12shell/disk.img'
-SRC = 'tools/fixtures/ad12/'
-BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs')]
+# Keep this table literal so the gate selector can discover each fixture.
+BUILDS = [('ShellSup.ELF', 'tools/fixtures/ad12/shell_sup.rs'),
+          ('Notes.ELF', 'tools/fixtures/ad12/notes.rs'),
+          ('CrasherWithAnApplicationNameOf37Bytes', 'tools/fixtures/ad7/svc_crash.rs')]
+CRASHER = BUILDS[-1][0]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
 IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
@@ -123,7 +127,12 @@ def inputs(w, h):
         'x', key('esc'), '\n',                                             # Esc closes it; Pad: "text hello"
         task_inputs(w, h, agent),
         key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
-        key('ret'), WAIT,                                                  # Gone fails
+        key('ret'), '\x05shell notice launch Gone failed\n\x05win screen hash\n',
+        mon(f'screendump {toast_shot(w)}'),
+        key('alt-p'), key('left'), key('left'), key('ret'),
+        '\x05shell focus calendar\n\x05win screen hash\n',
+        mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'),
+        key('alt-p'), key('left'), key('left'), key('left'), key('ret'),   # Agent, clock, Alerts
     ])
 
 
@@ -160,6 +169,11 @@ def calendar_pixels(path, size, scale):
         if got != want:
             return [f'expected {label!r} in calendar dump, got mask {got:016x}']
     return []
+
+
+def toast_shot(w, calendar=False):
+    label = 'calendar-toasts' if calendar else 'toasts'
+    return os.path.join(OUT, f'{label}-{w}.ppm').replace(os.sep, '/')
 
 
 def task_shot(w):
@@ -287,7 +301,8 @@ STEPS = [
     'proc {p}: close requested', 'win 1 closed',
     'shell tasks 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21',
     'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
-    'shell notice launch Gone failed: not installed', 'win screen hash',
+    'shell notice launch Gone failed: not installed', 'shell focus calendar', 'shell focus none',
+    'shell focus alerts', 'win screen hash',
 ]
 
 
@@ -298,7 +313,7 @@ def build():
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
-               '-o', os.path.join(OUT, elf), SRC + src] + look
+               '-o', os.path.join(OUT, elf), src] + look
         subprocess.run(cmd, check=True, cwd=ROOT)
     with open(os.path.join(OUT, 'Notes.ELF'), 'rb') as f:
         return f.read()
@@ -313,6 +328,7 @@ def image(notes):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/ShellSup.ELF {len(notes)} {zlib.crc32(notes):08x}\n/Modern/Notes.ELF\n')
+        f.write(f'/Modern/{CRASHER} fault\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -324,7 +340,8 @@ def judge(log, shot, size, boot):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clock', 'shell.clipboard_guard', 'shell.take_fault')
+    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clock', 'shell.clipboard_guard', 'shell.take_fault',
+                                               'shell.notify', 'shell.fault')
              if f'test\t{t}\tpass' not in log]
     for need in ('modern input: PS/2 keyboard and mouse on interrupts', 'nvme: 1 of 6 partitions mounted'):
         if need not in log:
@@ -388,14 +405,44 @@ def judge(log, shot, size, boot):
         panel = {at(x, y) for y in range(h - PANEL * CASES[boot][3], h) for x in range(w)}
         if len(panel) < 8:
             fails.append(f'the panel has {len(panel)} colours: no anti-aliased text')
-        # The notice ends 12 pixels before the clock and Agent. Check for dim
-        # lettering across the line, clear of More, the pointer and the Agent button.
         scale = CASES[boot][3]
-        end = w - (CLOCK_W + AGENT_W + 12) * scale
-        ink = [x for x in range(end - 33 * 8 * scale, end)
-               if any(at(x, y) == b'\x7c\x84\x94' for y in range(h - 22 * scale, h - 6 * scale))]
-        if not ink or ink[-1] - ink[0] < 170 * scale or end - ink[-1] > 16 * scale:
-            fails.append('missing or clipped launch failure notice with 16 windows')
+        if 'shell focus alerts' not in log:
+            fails.append('Alerts did not take focus')
+        path = toast_shot(w // scale)
+        if not os.path.exists(path):
+            fails.append('missing toast capture')
+        else:
+            # Compare every card pixel, excluding the two-pixel gaps showing the desktop.
+            raised = toast_shot(w // scale, calendar=True)
+            if not os.path.exists(raised):
+                fails.append('missing calendar toast capture')
+            else:
+                normal, above = ppm(path)[2], ppm(raised)[2]
+                for i in range(3):
+                    top = h - (PANEL + 6 + (i + 1) * 56) * scale
+                    offset = (196 + 4) * scale * w * 3
+                    for row in range(top, top + 54 * scale):
+                        start = (row * w + w - 308 * scale) * 3
+                        end = start + 302 * scale * 3
+                        if normal[start:end] != above[start-offset:end-offset]:
+                            fails.append(f'calendar obscured toast {i}')
+                            break
+            for label, pixels, gap in [('toast', ppm(path)[2], 6), ('history', px, 4)]:
+                for i in range(3):
+                    top = h - (PANEL + gap + (i + 1) * 56) * scale
+                    for line, ink in [(0, b'\x5b\x9b\xff'), (1, b'\xe8\xea\xee')]:
+                        y = top + (3 + line * 16) * scale
+                        if not any(ink in pixels[(r*w+w-298*scale)*3:(r*w+w-20*scale)*3]
+                                   for r in range(y, y + 16*scale)):
+                            fails.append(f'{label} row {i} missing line {line}')
+                # The fault is the middle card in either order. Its 37th cell must contain ink.
+                x = w - 17 * scale
+                y = h - (PANEL + gap + 2 * 56 - 3) * scale
+                if not any(b > r + 60 and b > g + 30
+                           for row in range(y, y + 16 * scale)
+                           for col in range(x, x + 8 * scale)
+                           for r, g, b in [pixels[(row*w+col)*3:(row*w+col)*3+3]]):
+                    fails.append(f'{label} truncated fault name')
     return fails, None
 
 
@@ -427,7 +474,8 @@ def main():
         keylist = keys_shot(size[0] // scale)
         tasks = task_shot(size[0] // scale)
         calendar = calendar_shot(size[0] // scale)
-        for old in (shot, launcher, keylist, tasks, calendar):
+        for old in (shot, launcher, keylist, tasks, calendar, toast_shot(size[0] // scale),
+                    toast_shot(size[0] // scale, calendar=True)):
             if os.path.exists(old):
                 os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)
