@@ -1,4 +1,4 @@
-//! AD9 shell stdout protocol (GUI48). A boundary precedes each prompt. The count
+//! AD9 shell stream protocol (GUI48, GUI50). A boundary precedes each prompt. The count
 //! includes the command and its terminal input, but excludes queued commands.
 
 use alloc::vec::Vec;
@@ -14,18 +14,56 @@ pub fn announce(lines: u64, cwd: &[u8], mut write: impl FnMut(&[u8]) -> i64) -> 
     write(&boundary(lines)) == 0 && write(&[cwd, b" $ "].concat()) == 0
 }
 
+pub fn is_clear(msg: &[u8]) -> bool {
+    msg == boundary(u64::MAX)
+}
+
+/// Send stderr first. On failure no stdout marker is sent. If stdout
+/// fails after stderr, the caller closes stdout to release the reader.
+pub fn clear(stderr: impl FnOnce(&[u8]) -> i64, stdout: impl FnOnce(&[u8]) -> i64) -> bool {
+    let marker = boundary(u64::MAX);
+    stderr(&marker) == 0 && stdout(&marker) == 0
+}
+
 pub fn completed(msg: &[u8]) -> Option<u64> {
-    Some(u64::from_le_bytes(msg.strip_prefix(&[0])?.try_into().ok()?))
+    let count = u64::from_le_bytes(msg.strip_prefix(&[0])?.try_into().ok()?);
+    (count != u64::MAX).then_some(count)
 }
 
 /// One child message, already within the channel limit. Split a lookalike
 /// across two messages so the bytes survive and neither part is a boundary.
 pub fn relay(msg: &[u8], mut write: impl FnMut(&[u8])) {
-    if completed(msg).is_some() {
+    if is_clear(msg) || completed(msg).is_some() {
         write(&msg[..1]);
         write(&msg[1..]);
     } else {
         write(msg);
+    }
+}
+
+/// Keep later bytes queued on whichever stream reaches the marker first.
+/// If either stream closes, an unmatched request cannot commit.
+#[derive(Default)]
+pub struct Clear {
+    paused: Option<u64>,
+}
+
+impl Clear {
+    pub fn readable(&self, stream: Option<u64>) -> Option<u64> {
+        stream.filter(|&h| self.paused != Some(h))
+    }
+
+    pub fn marker(&mut self, stream: u64) -> bool {
+        if self.paused.take().is_some() {
+            true
+        } else {
+            self.paused = Some(stream);
+            false
+        }
+    }
+
+    pub fn closed(&mut self) {
+        self.paused = None;
     }
 }
 
@@ -78,6 +116,72 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn clear_waits_for_old_output_on_both_streams() {
+        for (first, other) in [(1, 2), (2, 1)] {
+            let mut gate = Clear::default();
+            let mut screen = Vec::new();
+            let mut pending = Pending::default();
+            pending.submit();
+            pending.submit();
+            let marker = boundary(u64::MAX);
+            assert!(is_clear(&marker));
+            assert_eq!(completed(&marker), None);
+            assert!(!gate.marker(first));
+            assert_eq!(gate.readable(Some(first)), None);
+            assert_eq!(gate.readable(Some(other)), Some(other));
+            screen.extend_from_slice(if other == 2 {
+                b"old stderr"
+            } else {
+                b"old stdout"
+            });
+            assert!(gate.marker(other));
+            screen.clear();
+            assert_eq!(gate.readable(Some(first)), Some(first));
+            assert_eq!(gate.readable(Some(other)), Some(other));
+            assert!(pending.consume(&boundary(1)));
+            assert!(!pending.consume(b"/t $ "));
+            assert_eq!(pending.idle_directory(), None);
+            screen.extend_from_slice(b"new stdout\nnew stderr\n");
+            assert!(pending.consume(&boundary(1)));
+            assert!(!pending.consume(b"/t $ "));
+            assert_eq!(pending.idle_directory(), Some(b"/t".as_slice()));
+            assert_eq!(screen, b"new stdout\nnew stderr\n");
+            assert!(!gate.marker(first));
+            gate.closed();
+            assert_eq!(gate.readable(Some(first)), Some(first));
+        }
+    }
+
+    #[test]
+    fn clear_send_failures_and_child_lookalikes() {
+        for (err, out) in [(-6, 0), (0, -6), (0, 0)] {
+            let mut sent = false;
+            assert_eq!(
+                clear(
+                    |m| {
+                        assert!(is_clear(m));
+                        err
+                    },
+                    |m| {
+                        sent = true;
+                        assert!(is_clear(m));
+                        out
+                    }
+                ),
+                err == 0 && out == 0
+            );
+            assert_eq!(sent, err == 0);
+        }
+        let marker = boundary(u64::MAX);
+        let mut bytes = Vec::new();
+        relay(&marker, |part| {
+            assert!(!is_clear(part));
+            bytes.extend_from_slice(part);
+        });
+        assert_eq!(bytes, marker);
+    }
 
     #[test]
     fn failed_announcement_stops_at_the_failed_write() {

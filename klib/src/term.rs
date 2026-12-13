@@ -80,6 +80,11 @@ impl Term {
         }
     }
 
+    /// Discard even an unfinished line and any drag anchored in the old view.
+    pub fn clear(&mut self) {
+        *self = Self::new(self.x, self.y, self.w, self.h);
+    }
+
     fn rect(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
     }
@@ -511,6 +516,19 @@ mod tests {
     /// A terminal of 10 columns (86 pixels wide) and 3 rows (54 pixels high).
     fn small() -> Term {
         Term::new(0, 0, 86, 54)
+    }
+
+    #[test]
+    fn clear_keeps_geometry_and_starts_a_fresh_line() {
+        let mut t = small();
+        t.push(b"a\nb\nc\nd\nold", true);
+        t.scroll(2, true);
+        t.select((0, 0), (1, 1));
+        t.clear();
+        assert!(t.lines.is_empty() && t.sel.is_none());
+        assert_eq!((t.scroll, t.cols(), t.rows()), (0, 10, 3));
+        t.push(b"/t $ ", false);
+        assert_eq!(t.line(0), Some((b"/t $ ".as_slice(), false)));
     }
 
     #[test]

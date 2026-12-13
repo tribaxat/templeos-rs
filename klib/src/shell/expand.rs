@@ -31,8 +31,8 @@ pub const NAME_MAX: usize = 64;
 pub const VALUE_MAX: usize = 4096;
 pub const ENV_BYTES: usize = 32 << 10;
 
-/// The commands that change the shell itself (contract "Built-ins").
-pub const BUILTINS: [&[u8]; 2] = [b"cd", b"unset"];
+/// Resolved inside the shell, also used by Term for command completion.
+pub const BUILTINS: [&[u8]; 6] = [b"cd", b"clear", b"echo", b"kill", b"ps", b"unset"];
 
 /// One expanded stage. `env` is the shell's variables with the stage's assignments applied:
 /// the command's environment, or the shell's new variables for a line of assignments only.
@@ -436,6 +436,10 @@ mod tests {
         assert_eq!(run("X=1 unset Y").unwrap_err(), AssignBuiltin);
         assert_eq!(run("cd /w | p").unwrap_err(), BuiltinInPipeline);
         assert_eq!(run("p | unset X").unwrap_err(), BuiltinInPipeline);
+        for name in ["echo", "clear", "ps", "kill"] {
+            assert_eq!(run(&format!("X=1 {name}")).unwrap_err(), AssignBuiltin);
+            assert_eq!(run(&format!("{name} | p")).unwrap_err(), BuiltinInPipeline);
+        }
         assert_eq!(args("cd /w"), ["cd", "/w"]);
     }
 

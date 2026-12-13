@@ -11,6 +11,9 @@
 #![no_main]
 extern crate alloc;
 
+#[allow(dead_code)]
+#[path = "../../klib/src/procs.rs"]
+mod procs;
 #[path = "../../klib/src/shell/mod.rs"]
 mod shell;
 #[allow(dead_code)]
@@ -250,12 +253,14 @@ impl Sh {
             }
         }
         self.status = if builtin {
-            let (_, _, err) = plan.remove(0);
-            self.builtin(&cmds[0], err, &mut files)
+            let (_, out, err) = plan.remove(0);
+            self.builtin(&cmds[0], out, err, &mut files)
         } else {
             self.pipeline(&cmds, &reqs, plan, &mut files)
         };
-        close_all(&mut files);
+        if !close_all(&mut files) && builtin && self.status == 0 {
+            self.status = 1;
+        }
     }
 
     /// Reports a shell error of a line of `n` stages: its message, its stage in a pipeline, and
@@ -334,8 +339,8 @@ impl Sh {
         Ok((input, out, err))
     }
 
-    /// `cd` and `unset`; diagnostics go to the stage's standard error.
-    fn builtin(&mut self, c: &Cmd, err: Dest, files: &mut [Wfile]) -> u8 {
+    /// Only the clear request goes directly to the terminal, like the prompt.
+    fn builtin(&mut self, c: &Cmd, out: Dest, err: Dest, files: &mut [Wfile]) -> u8 {
         let mut no = |m: &[u8], status| {
             deliver(
                 err,
@@ -345,11 +350,61 @@ impl Sh {
             );
             status
         };
-        if c.args[0] == b"unset" {
-            for a in &c.args[1..] {
-                self.vars.remove(a);
+        let args = &c.args[1..];
+        match c.args[0].as_slice() {
+            b"echo" => return u8::from(!deliver(out, &shell::echo(args), files, &mut Vec::new())),
+            b"clear" => {
+                if !args.is_empty() {
+                    return no(b"usage: clear", 2);
+                }
+                return u8::from(!shell_session::clear(stderr, |marker| {
+                    let result = stdout(marker);
+                    if result != 0 {
+                        // Never continue a session with just the stderr marker.
+                        close(block().handles[0]);
+                    }
+                    result
+                }));
             }
-            return 0;
+            b"ps" => {
+                if !args.is_empty() {
+                    return no(b"usage: ps", 2);
+                }
+                let mut buf = [0; procs::LIST_BYTES];
+                let count = process_list(&mut buf);
+                let Some((rows, _)) = procs::parse_list(&buf)
+                    .filter(|(r, total)| count == r.len() as i64 && *total == r.len() as u32)
+                else {
+                    return no(b"ps: cannot list processes", 1);
+                };
+                let mut text = b"PID NAME\n".to_vec();
+                for row in rows {
+                    text.extend_from_slice(format!("{} ", row.pid).as_bytes());
+                    text.extend_from_slice(row.name());
+                    text.push(b'\n');
+                }
+                return u8::from(!deliver(out, &text, files, &mut Vec::new()));
+            }
+            b"kill" => {
+                let Some(pid) = shell::kill_pid(args) else {
+                    return no(b"usage: kill <id>", 2);
+                };
+                return match process_end(pid.into()) {
+                    0 => 0,
+                    E_RIGHTS => no(b"kill: permission denied", 1),
+                    E_NOENT => no(b"kill: no such process", 1),
+                    E_INVAL => no(b"kill: invalid process", 1),
+                    _ => no(b"kill: process end failed", 1),
+                };
+            }
+            b"unset" => {
+                for a in args {
+                    self.vars.remove(a);
+                }
+                return 0;
+            }
+            b"cd" => {}
+            _ => return no(b"unknown built-in", 2),
         }
         let target = match (c.args.len(), self.vars.get(&b"HOME"[..])) {
             (1, None) => return no(b"cd: HOME not set", 1),
@@ -482,7 +537,10 @@ impl Sh {
                         } else {
                             err_open = false;
                         }
-                    } else if !overflow && !deliver(d, &buf[..r as usize], files, piped) {
+                    } else if !overflow
+                        && !deliver(d, &buf[..r as usize], files, piped)
+                        && d == Dest::Pipe
+                    {
                         overflow = true;
                         cancel(proc);
                     }
@@ -561,16 +619,18 @@ fn label(cmds: &[Cmd], k: usize, m: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Sends output to its destination; false when the pipe buffer would pass its bound.
+/// False on a failed write or when the pipe buffer would pass its bound.
 fn deliver(d: Dest, data: &[u8], files: &mut [Wfile], piped: &mut Vec<u8>) -> bool {
     match d {
-        Dest::Out => {
-            shell_session::relay(data, |part| {
-                stdout(part);
-            });
-        }
-        Dest::Err => {
-            stderr(data);
+        Dest::Out | Dest::Err => {
+            let send = if d == Dest::Out { stdout } else { stderr };
+            let mut ok = true;
+            for chunk in data.chunks(CHUNK) {
+                shell_session::relay(chunk, |part| ok &= send(part) == 0);
+                if !ok {
+                    return false;
+                }
+            }
         }
         Dest::Pipe => {
             if piped.len() + data.len() > PIPE_MAX {
@@ -582,18 +642,22 @@ fn deliver(d: Dest, data: &[u8], files: &mut [Wfile], piped: &mut Vec<u8>) -> bo
             let f = &mut files[i];
             if !f.failed && write(f.h, data) < 0 {
                 f.failed = true;
-                say(&[&f.name[..], b": larger than 4 MiB; the rest is dropped"].concat());
+                say(&[&f.name[..], b": write failed; the rest is dropped"].concat());
             }
+            return !f.failed;
         }
     }
     true
 }
 
 /// Closes every file a redirection opened, which writes it.
-fn close_all(files: &mut Vec<Wfile>) {
+fn close_all(files: &mut Vec<Wfile>) -> bool {
+    let mut ok = true;
     for f in files.drain(..) {
         if close(f.h) < 0 {
             say(&[&f.name[..], b": ", why(E_IO)].concat());
+            ok = false;
         }
     }
+    ok
 }
