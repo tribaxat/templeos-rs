@@ -338,6 +338,25 @@ def key_tokens(keys):
         i = j + 1
 
 
+def ps2_drained(path, start, count):
+    """Each matrix key press and release translates to one byte. Ignore earlier traffic,
+    mouse reads and incomplete trace lines."""
+    with open(path, 'rb') as f:
+        f.seek(start)
+        keyboard = None
+        events = reads = 0
+        for line in f:
+            if not line.endswith(b'\n'):
+                break
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == b'ps2_keyboard_event':
+                keyboard = fields[1]
+                events += 1
+            elif fields == [b'ps2_read_data', keyboard]:
+                reads += 1
+        return events == reads == count
+
+
 def final_frame(text, marker):
     """Require the scenario's last event and a complete subsequent composition, in that order."""
     _, found, tail = ('\n' + text.replace('\r\n', '\n')).partition('\n' + marker + '\n')
@@ -375,14 +394,15 @@ def build_kernel(cmd, manifest, boot_efi, batch):
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False,
-        finish_after=None, batch=None):
+        finish_after=None, batch=None, ps2_flow=False):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
     terminal's prompt, byte 0x01 waits two seconds, byte 0x02 starts a QEMU monitor command that
     runs to the next line feed, such as "sendkey alt-tab" or "mouse_move 10 -5", and byte 0x05 waits
     until a line of the log starts with the text up to the next line feed, after the line the previous
-    0x05 found.
+    0x05 found. ps2_flow waits for the previous sendkey's PS/2 reads before sending another
+    key. Only for the compatibility matrix's single-byte scan codes.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
     With a `shots` directory, each log line "shot <name>" saves the screen there as <seq>-<name>.ppm.
@@ -424,6 +444,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             code, template = old['firmware']['code'], old['firmware']['vars_template']
             timeout, keys, ready, shot = old['timeout'], old['keys'], tuple(old['ready']), None
             finish_after = old.get('finish_after')
+            ps2_flow = old.get('ps2_flow', False)
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
@@ -517,6 +538,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 '-serial', f'file:{run_dir}/serial.log', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
         if debug_exit:
             args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+        if ps2_flow:
+            manifest['ps2_flow'] = True
+            args += ['-trace', f'enable=ps2_*,file={run_dir}/ps2.trace']
+            trace = os.path.join(abs_dir, 'ps2.trace')
         manifest['qemu'] = {'args': args, 'extra': extra, 'debug_exit': debug_exit}
         manifest.update(timeout=timeout, keys=keys, ready=list(ready), shot=shot, shots=shots, finish_after=finish_after)
         write_manifest(run_dir, manifest)
@@ -533,6 +558,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             if shots and os.path.exists(log):
                 seen = screendumps(lambda c: (p.stdin.write(c + '\n'), p.stdin.flush()), read_log(log), shots, seen)
             if typed and os.path.exists(log) and ready_for_keys(read_log(log), ready):
+                pending = None
                 for key in key_tokens(typed):
                     if key == '\x01':
                         time.sleep(2)
@@ -545,11 +571,21 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                             time.sleep(0.2)
                         found = at + len(key)
                         continue
+                    # #214: a busy guest can fall behind QEMU's finite PS/2 queue.
+                    # Gate the next chord, not the final Return that reboots.
+                    if pending:
+                        while not ps2_drained(trace, *pending):
+                            if p.poll() is not None or time.monotonic() >= end:
+                                stage = 'keys'
+                                raise SystemExit(f'keys: PS/2 input did not drain before {key!r}')
+                            time.sleep(0.01)
                     if p.poll() is not None or time.monotonic() >= end:
                         stage = 'keys'
                         raise SystemExit(f'keys: QEMU ended or the deadline passed before {key!r} was typed')
                     before = readiness(read_log(log), ready[0]) if key == '\x14' else None
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
+                    if ps2_flow and key[0] != '\x02':
+                        pending = os.path.getsize(trace), 2 * len(name.split('-'))
                     p.stdin.write(key[1:] + '\n' if key[0] == '\x02' else f'sendkey {name}\n')
                     p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms

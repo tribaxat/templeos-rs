@@ -313,11 +313,14 @@ class SerialEvidence(Fixture):
     READY = b'@TOS-EVENT\t1\tready\tdesktop\r\n'
     SERVES = b'serial log ready\nAdam serves\n'   # StartOS.HC has finished, so typing may start (#184)
 
-    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None, finish_after=None):
+    def run_record(self, data=b'prompt\n', mode='exit', exit_code=0, keys='x', on_key=None, finish_after=None,
+                   ps2_flow=False):
         rec = self.recorded()
         old = self.manifest('rec')
         old['timeout'] = 0  # The timeout fixture never sleeps or enters the live loop.
         old['finish_after'] = finish_after
+        if ps2_flow:
+            old['ps2_flow'] = True
         if mode == 'keys':
             old.update(timeout=1, keys=keys)
         with open(os.path.join(rec, 'run.json'), 'w') as f:
@@ -333,6 +336,9 @@ class SerialEvidence(Fixture):
                     put(os.path.join(cwd, log), data)
                 self.returncode = None if mode in ('timeout', 'control-error', 'keys') else exit_code
                 self.log_path = os.path.join(cwd, log)
+                if '-trace' in args:
+                    path = args[args.index('-trace') + 1].split('file=')[1]
+                    put(os.path.join(cwd, path), b'ps2_keyboard_event k\nps2_read_data k\n' * 4)
                 self.stdin = io.StringIO()
                 if on_key:   # the guest's answer to a typed key, appended to the serial log
                     write = self.stdin.write
@@ -401,7 +407,32 @@ class SerialEvidence(Fixture):
             self.keys_run(data, 'x', finish_after='done')
         self.assertEqual(self.record['result']['failed_stage'], 'result')
 
-    def keys_run(self, data, keys, on_key=None, later=(), serves=True, finish_after=None):
+    def test_ps2_flow(self):
+        start = self.prompt(1) + self.prompt(2)
+        sent = ['sendkey shift-f', 'sendkey x']
+
+        def answer(log, line):
+            if line == 'sendkey shift-f\n':
+                with open(os.path.join(os.path.dirname(log), 'ps2.trace'), 'ab') as f:
+                    f.write(b'ps2_keyboard_event k\n' * 4 + b'ps2_read_data k\n' * 3)
+                    f.write(b'ps2_read_data mouse\nps2_read_data k')
+                    if drained:
+                        f.write(b'\n')
+
+        self.assertEqual(self.keys_run(start, 'Fx'), sent)
+        self.assertNotIn('-trace', self.record['qemu']['args'])
+        shutil.rmtree(self.runs)
+        drained = True
+        self.assertEqual(self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True), sent)
+        self.assertTrue(self.record['ps2_flow'])
+        shutil.rmtree(self.runs)
+        drained = False
+        with self.assertRaisesRegex(SystemExit, 'PS/2 input did not drain'):
+            self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True)
+        self.assertEqual(self.record['result']['failed_stage'], 'keys')
+        self.assertEqual(self.process.stdin.getvalue(), 'sendkey shift-f\n')
+
+    def keys_run(self, data, keys, on_key=None, later=(), serves=True, finish_after=None, ps2_flow=False):
         """A live fake QEMU on a fake clock that only sleeping advances; the run's deadline is at 1.0. `later`
         holds (time, bytes) appended to the serial log once the clock reaches the time. Returns the sent keys."""
         clock, later = [0.0], list(later)
@@ -413,7 +444,8 @@ class SerialEvidence(Fixture):
                     f.write(later.pop(0)[1])
         with mock.patch.object(run_kernel.time, 'sleep', sleep), \
                 mock.patch.object(run_kernel.time, 'monotonic', lambda: clock[0]):
-            self.run_record(self.SERVES * serves + data, mode='keys', keys=keys, on_key=on_key, finish_after=finish_after)
+            self.run_record(self.SERVES * serves + data, mode='keys', keys=keys, on_key=on_key,
+                            finish_after=finish_after, ps2_flow=ps2_flow)
         return [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
 
     @staticmethod

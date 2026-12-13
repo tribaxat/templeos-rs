@@ -99,7 +99,7 @@ if SMP:
 
 def boot(name, qemu_args, fault, steps=None):
     os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = (qemu_args + SMP).strip(), fault
-    log = run_kernel.run(150, keys=KEYS, batch=None if fault else plain)
+    log = run_kernel.run(150, keys=KEYS, batch=None if fault else plain, ps2_flow=not fault and steps is None)
     if steps is not None:
         check(name, log, steps)
     elif fault == 'throw':
