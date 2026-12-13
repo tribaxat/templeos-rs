@@ -120,6 +120,9 @@ fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
         && put(b"Long/abcdefghijklmnopqrstuvwxyz0123456789/y", b"y")
         && dir_list(b"Long/abcdefghijklmnopqrstuvwxyz0123456789", &mut entries) == 3
         && &entries[..3] == b"fy\0"
+        // The unreachable sibling takes no room: `y` alone decides the fit.
+        && dir_list(b"Long/abcdefghijklmnopqrstuvwxyz0123456789", &mut entries[..3]) == 3
+        && dir_list(b"Long/abcdefghijklmnopqrstuvwxyz0123456789", &mut entries[..2]) == E_LIMIT
         && app_install(b"Hello/absent.XFILE", INSTALL_PACKAGE) == E_NOENT
         && app_install(b"Hello/src/absent.XFILE", INSTALL_PACKAGE) == E_INVAL
         && project_create(b"Hello") == E_EXIST

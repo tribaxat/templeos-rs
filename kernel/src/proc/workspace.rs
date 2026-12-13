@@ -979,32 +979,12 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
             // The service's directory appears with its first file; a project must exist.
             return Ok(if len == 0 { Ok(out) } else { Err(E_NOENT) });
         }
-        // Each entry takes at least 3 bytes, so `cap` bounds what is kept, and so does DIR_ENTRIES.
-        let max = DIR_ENTRIES.min(cap as usize / 3);
-        for (dirs, kind) in [(true, b'd'), (false, b'f')] {
-            let names = list(cx, &dir, dirs, max)?;
-            if names.len() > max {
-                return Ok(Err(E_LIMIT));
-            }
-            for n in names {
-                // A disk entry must be one name and reachable by its full service path.
-                if n.contains(&b'/') {
-                    continue;
-                }
-                let child = [&dir[FILES_DIR.len()..], &n].concat();
-                let valid = if dirs {
-                    app::directory(&child)
-                } else {
-                    app::path(&child)
-                };
-                if valid.is_ok() {
-                    out.push(kind);
-                    out.extend_from_slice(&n);
-                    out.push(0);
-                }
-                if out.len() as u64 > cap {
-                    return Ok(Err(E_LIMIT)); // nothing more is kept than `cap` allows
-                }
+        // DIR_ENTRIES bounds the names read and `cap` the records kept (`app::list_entries`).
+        for dirs in [true, false] {
+            let names = list(cx, &dir, dirs, DIR_ENTRIES)?;
+            let rel = &dir[FILES_DIR.len()..];
+            if let Err(e) = app::list_entries(&mut out, rel, &names, dirs, DIR_ENTRIES, cap) {
+                return Ok(Err(e));
             }
         }
         Ok(Ok(out))
