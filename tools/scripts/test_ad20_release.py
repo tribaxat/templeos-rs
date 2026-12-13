@@ -143,10 +143,19 @@ def snapshot():
     with tempfile.TemporaryDirectory() as tmp:
         ad.app_export.extract(DISK, tmp)
         base = Path(tmp) / 'Modern'
-        return {p.relative_to(base).as_posix(): ad.sha(p) for p in base.rglob('*') if p.is_file()
-                and (p.is_relative_to(base / 'Apps') or p.is_relative_to(base / 'History')
-                     or p.is_relative_to(base / 'Files' / 'Large')
-                     or p.name in ('Agent.CFG', 'Find.XFILE', 'Build.REC', 'App.TXT', 'App.ELF'))}
+        files = {p.relative_to(base).as_posix(): ad.sha(p) for p in base.rglob('*') if p.is_file()
+                 and (p.is_relative_to(base / 'Apps') or p.is_relative_to(base / 'History')
+                      or p.is_relative_to(base / 'Files' / 'Large')
+                      or p.name in ('Agent.CFG', 'Find.XFILE', 'Build.REC', 'App.TXT', 'App.ELF'))}
+        # Agent session files can change on refusal. Only bind the compiler's inputs.
+        record = base / 'Files/Find/Build.REC'
+        if record.is_file():
+            _, _, sources, _ = ad.app_export.record(record.read_bytes())
+            for name in sources:
+                if not ad.app_export.name_ok(name) or not (record.parent / name).is_file():
+                    raise SystemExit(f'invalid or missing Find source: {name}')
+                files[f'Files/Find/{name}'] = ad.sha(record.parent / name)
+        return files
 
 
 def retained():
@@ -237,6 +246,10 @@ def approvals():
     if 'build built: Find/App.ELF' not in log:
         raise SystemExit('missing valid staged build')
     before = snapshot()
+    build = {path.removeprefix('Files/Find/'): digest for path, digest in before.items()
+             if path.startswith('Files/Find/')}
+    if not {'App.ELF', 'App.TXT', 'Build.REC', 'main.rs', 'tos.rs'} <= build.keys():
+        raise SystemExit('incomplete staged Find build or missing recorded inputs')
     staged = OUT / 'staged.img'
     ad.ad19.copy(DISK, staged)
     ask = ad.RESUME + INSTALL + '\n'
@@ -256,7 +269,7 @@ def approvals():
                                           or 'app install refused: staged record differs from approval' not in log)
                 or case == 'expire' and ('panel confirmed Find' not in log or 'sup install expired' not in log)
                 or case == 'commit-expiry' and 'app install expired before journal header' not in log):
-            raise SystemExit(f'{case}: staged files, installed version, revision or history changed')
+            raise SystemExit(f'{case}: refusal failed or staged build, sources, installation or history changed')
 
     ad.ad19.copy(staged, DISK)
     path = variant('session_disconnect')
@@ -272,9 +285,16 @@ def approvals():
     log = boot('approve', question + 'y' + W(P + 'result 11 success') + close + panel
                + 'export Find\n' + W('panel export refused: Find.XFILE already exists') + close + quit_vm)
     after = snapshot()
+    source = hashlib.sha256(b'source 1\nproject Find\nimage project\nrevision 2\n').hexdigest()
     if ('app install: Find version 2' not in log or before['Files/Find.XFILE'] != after['Files/Find.XFILE']
-            or before['Apps/Find/Source.TXT'] == after['Apps/Find/Source.TXT']):
+            or before['Apps/Find/Source.TXT'] == after['Apps/Find/Source.TXT']
+            or after['Apps/Find/Source.TXT'] != source):
         raise SystemExit('approval did not advance the revision or changed the previous export')
+    for name, digest in build.items():
+        if after.get(f'History/Find/2/{name}') != digest:
+            raise SystemExit(f'Find checkpoint differs from staged {name}')
+        if name in ('App.ELF', 'App.TXT', 'Build.REC') and after.get(f'Apps/Find/{name}') != digest:
+            raise SystemExit(f'Find installation differs from staged {name}')
 
     ad.ad19.copy(staged, DISK)
     publication_slot()
