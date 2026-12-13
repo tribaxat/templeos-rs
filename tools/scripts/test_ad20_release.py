@@ -5,11 +5,14 @@ import os
 from pathlib import Path
 import queue
 import re
+import select
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ad20_product as ad  # noqa: E402
@@ -458,15 +461,68 @@ def x3_outputs(case, jobs, staged):
         raise SystemExit('Switch: unexpected fixture ELF size or digest')
 
 
+class X3Drain:
+    """Only the accepting thread can acknowledge an empty backlog after the cutoff."""
+    def __init__(self, modes):
+        self.cutoff = threading.Event()
+        self.empty = {mode: threading.Event() for mode in modes}
+
+    def after_poll(self, mode, listener):
+        if not self.cutoff.is_set() or self.empty[mode].is_set():
+            return
+        if not select.select([listener], [], [], 0)[0]:
+            self.empty[mode].set()
+
+    def wait(self, fixture, deadline):
+        for mode, ack in self.empty.items():
+            if not ack.wait(max(0, deadline - time.monotonic())):
+                raise SystemExit(f'Down: timed out draining {fixture}/{mode} TCP accepts')
+
+
+class X3Listener:
+    """Let the model server acknowledge the cutoff even when idle in accept()."""
+    def __init__(self, listener, mode, drain, accepts):
+        self.listener, self.mode = listener, mode
+        self.drain, self.accepts = drain, accepts
+
+    def accept(self):
+        while not self.drain.cutoff.is_set():
+            if select.select([self.listener], [], [], 0.1)[0]:
+                break
+        self.drain.after_poll(self.mode, self.listener)
+        conn, addr = self.listener.accept()
+        self.accepts.put(self.mode)
+        return conn, addr
+
+
+def x3_pending_control():
+    """Queue a connection before the cutoff, with no accept loop running yet."""
+    drain = X3Drain(['pending'])
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        listener.settimeout(5)
+        accepts = queue.Queue()
+        monitored = X3Listener(listener, 'pending', drain, accepts)
+        with socket.create_connection(listener.getsockname(), timeout=5):
+            drain.cutoff.set()
+            conn, _ = monitored.accept()
+            conn.close()
+            if drain.empty['pending'].is_set() or accepts.qsize() != 1:
+                raise SystemExit('pending TCP connection missed or acknowledged too early')
+            drain.after_poll('pending', listener)
+            drain.wait('control', time.monotonic() + 5)
+    print('pending control: acknowledged only after accepting the queued connection')
+
+
 class X3Model(ad.model_server.Server):
     def __init__(self, script):
         self.accepts = queue.Queue()
+        self.drain = X3Drain([*ad.model_server.MODES, 'agent'])
         super().__init__(script=script)
 
-    def handle(self, sock, mode):
-        # serve() hands us each accepted socket before reading any TLS bytes.
-        self.accepts.put(mode)
-        return super().handle(sock, mode)
+    def serve(self, listener, mode):
+        super().serve(X3Listener(listener, mode, self.drain, self.accepts), mode)
 
 
 def x3_accept_control(model, builder, builds):
@@ -487,8 +543,10 @@ def x3_accept_control(model, builder, builds):
 
 def x3():
     """One TCP slot. The model must release it to the builder and get it back."""
+    x3_pending_control()
     builds = queue.Queue()
-    service = ad.ad15.build_server.Service(on_accept=builds.put)
+    builder_drain = X3Drain(ad.ad15.build_server.MODES)
+    service = ad.ad15.build_server.Service(on_accept=builds.put, after_poll=builder_drain.after_poll)
     source = ('#![no_std]\n#![no_main]\n#[panic_handler]\n'
               'fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n'
               '#[unsafe(no_mangle)]\npub extern "C" fn _start() -> ! { loop {} }')
@@ -513,6 +571,12 @@ def x3():
         x3_seed(reserved, service, 'good')
         log = boot('Down', new('Down') + 'Build App.\n' + W(P + 'work incomplete model error') + close + quit_vm, 150)
         x3_down(log, reserved)
+        deadline = time.monotonic() + 5
+        srv.drain.cutoff.set()
+        builder_drain.cutoff.set()
+        srv.drain.wait('model', deadline)
+        builder_drain.wait('builder', deadline)
+        print('Down: all model and builder listeners acknowledged empty TCP backlogs')
         counts = srv.accepts.qsize(), builds.qsize()
         print(f'Down TCP accepts: model={counts[0]} builder={counts[1]}')
         if counts != (0, 0) or srv.log or service.log:
