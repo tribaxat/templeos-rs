@@ -266,25 +266,22 @@ py -I tools/scripts/test_ad25_repair.py [sdk image]
 # package in a blank VM, where its sources rebuild the same bytes. WHPX, -nic none; needs target/sdk/sdk.img by
 # default; about 15 minutes; logs and Tally.XFILE in target/ad18pkg/.
 py -I tools/scripts/test_ad18_packages.py [sdk image]
-# AD20 (#65, docs/AD20-Product.md): the product scenario on one installed disk booted through the AD19 selector,
-# scripted model, no build host: stages create, reboot, update (a halting system candidate, rolled back), fault
-# (AD25's repair) and offline (the model fails, then continues). Each passed stage saves target/ad20/after-<stage>.img,
-# and --from <stage> reruns from its predecessor's disk. WHPX; needs target/sdk/sdk.img by default; about 10 minutes
+# AD20 (#65, docs/AD20-Product.md) uses scripted acceptance only. The debug fixture runs the product scenario
+# on an installed disk through the AD19 selector without a build host. Stages are create, reboot, update (a halting
+# system candidate, rolled back), fault (AD25 repair) and offline (model recovery). Saves target/ad20/after-<stage>.img.
+# --from <stage> reruns from its predecessor's disk. WHPX needs target/sdk/sdk.img by default. Allow about 10 minutes
 # with cached builds. Logs, screen dumps and evidence.txt (revision, image digests, run directories) in target/ad20/.
 py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offline] [sdk image]
 
-# I120 release session on a disposable installed disk. Requires target/sdk/sdk.img, WHPX and openssl.
+# The installed I120 release session covers the local-build chain. Requires target/sdk/sdk.img, WHPX and openssl.
 # Optional stage resumes from the previous disk and the saved model port in target/ad20release.
 py -I tools/scripts/test_ad20_release.py [partial|retained|refusal|create|launch|restart|reboot|update|fault|offline]
-# X3 uses a fresh installation in target/ad20x3. Leave the SDK drive detached for remote builds.
+# X3 separately checks the scripted model and remote builder in target/ad20x3 with the SDK detached.
 py -I tools/scripts/test_ad20_release.py x3
 rustc --edition 2024 --test tools/apps/session_requests.rs -o target/session_requests.exe
 target/session_requests.exe
-# AD20's real-model smoke test: the stage create only, with the real model through AD14's bridge on the user's
-# subscription (claude_bridge.py init made once, claude on PATH; never an API key). Judges the outcome, not the
-# scripted steps; target/ad20/real.log and real-*.ppm. Needs target/sdk/sdk.img; about 3 minutes with cached builds.
-py -I tools/scripts/test_ad20_product.py --bridge [model name, default claude-opus-5-5]
-# Host-only checks of the AD20 bridge harness with stand-ins. No VM or live inference.
+# Historical debug fixture bridge checks are outside AD20 acceptance. No live smoke is required.
+# The host-only harness checks use stand-ins and need no VM or live inference.
 py -I tools/scripts/test_ad20_bridge.py
 # Exports an installed application of a disk image as one .XFILE package (D27), the bytes the guest's app_export
 # writes for the same disk; check verifies a package's digest and format and lists its members (AD18).

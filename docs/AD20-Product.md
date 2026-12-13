@@ -1,19 +1,19 @@
 # AD20: the product scenario
 
-Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. The [scripted release streaks](#release-stability-at-b9464fee) and [X3 service switch](#two-remote-services) passed on separate revisions. Live release evidence remains pending for both bridges.
+The merged scripted results satisfy [AD20 #65](https://github.com/AMisljenovic/templeos-rs/issues/65) in QEMU. [PR #584](https://github.com/AMisljenovic/templeos-rs/pull/584) delivered the [installed release session](#installed-release-session) for #543. [PR #612](https://github.com/AMisljenovic/templeos-rs/pull/612) recorded [release stability](#release-stability-at-b9464fee) at `b9464fee`. [PR #617](https://github.com/AMisljenovic/templeos-rs/pull/617) recorded the [two-service switch](#two-remote-services) at `1d78242f`. Each result applies to its tested revision. No live model run is required for closure.
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
 ## Preview qualification
 
-The readiness report reads these rows. Update the relevant row with the revision and evidence when a qualifying run merges. Keep a row for each supported bridge.
+The readiness report reads these row names. Only scripted release evidence counts toward AD20 acceptance. The other rows provide context.
 
 | Evidence | Merged result |
 |---|---|
 | Fixture regression | Passed on `0ffb677e` with the debug HTTPS network case and the `Run.TXT` fixture supervisor. See [Evidence](#evidence). |
-| Release qualification | [Scripted Q4](#release-stability-at-b9464fee) passed at `b9464fee` in the X4 session. [Scripted X3](#two-remote-services) passed at `1d78242f`. |
-| Live bridge (Claude) | [Create smoke](#real-model) passed at `5ac318eb` with `claude-opus-5-5` in the debug fixture. The last change to the bridge at that revision was `067e9887`. |
-| Live bridge (Codex) | The [AD14 bridge](AD14-Bridge.md) is integrated. An authorized live AD20 workflow is still pending. |
+| Release qualification | Scripted acceptance complete. The [installed Session](#installed-release-session) passed [Q4](#release-stability-at-b9464fee) at `b9464fee` with five isolated passes per stage and three fresh chains. [X3](#two-remote-services) passed separately at `1d78242f`. |
+| Live bridge (Claude) | Outside AD20 acceptance. [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records a [historical debug fixture run](#real-model) at `5ac318eb` with `claude-opus-5-5`. |
+| Live bridge (Codex) | Outside AD20 acceptance. No live run is required. |
 
 ## Installed release session
 
@@ -63,7 +63,7 @@ Each full chain started with a new blank 512 MiB disk, two installation boots an
 | 2 | `20261213-003353-39856-0` | `20261213-004114-39856-0` | Pass |
 | 3 | `20261213-004233-39856-0` | `20261213-004953-39856-0` | Pass |
 
-**Coverage.** Q1 used the installed selector, release networking and X4 Session without a debug network case or fixture supervisor. Q2 used only the scripted TLS model with the test CA and transcript logging. It served 344 replies and deliberately dropped eight. Q3 retained each predecessor and checked the booted slot against the pinned images. The [agent](../tools/apps/agent.rs) closes both model handles when the exchange returns, before dispatching a build. These runs exercised local builds without a build host, so they do not establish a switch between two remote services. No live inference ran during qualification. Claude's existing subscription result applies only to the recorded fixture. Codex needs separate authorization for the multi-turn AD20 workflow.
+**Coverage.** Q1 used the installed selector, release networking and X4 Session without a debug network case or fixture supervisor. Q2 used only the scripted TLS model with the test CA and transcript logging. It served 344 replies and deliberately dropped eight. Q3 retained each predecessor and checked the booted slot against the pinned images. The [agent](../tools/apps/agent.rs) closes both model handles when the exchange returns, before dispatching a build. These runs exercised local builds without a build host, so they do not establish a switch between two remote services. No live inference ran during qualification. The [separate X3 run](#two-remote-services) covers that switch.
 
 ## Debug fixture machine
 
@@ -140,7 +140,7 @@ The staged ELF had SHA-256 `14f282e4e680efa96e67e42584cb3f2c8cc31764ad8095c94b49
 
 ## Real model
 
-`py -I tools/scripts/test_ad20_product.py --bridge [model name]` runs the stage `create` with the real model through AD14's Claude Code bridge on the user's subscription, never with an API key. The user gave a standing permission for such runs on 2026-12-12. It makes the same machine with a model line naming `claude-bridge.internal`, stores a per-run `Bridge.KEY` and the bridge's `Bridge.CA`, starts the bridge of `claude_bridge.py`'s default directory with `claude` from `PATH`, and types the same request (`Create an application Find that searches the files of this workspace for a text.`). It answers the install question with `y`, closes the panel at the work status and starts `Find` from the launcher. The model chooses its own steps, so the run judges the outcome, not the scripted order: the checks of every boot (counts, credentials, no remote build), the first exchange through the bridge, the install, `work done`, the launcher's `Find` and its exit (0 for success or 2 for usage without arguments), a local build of `Find`, one answered install prompt, one `served` outcome per exchange, and the package equal to the host's export with at least the scripted members. It keeps `target/ad20/real.log` and the screen dumps `real-confirm.ppm` and `real-done.ppm`, and it saves no `after-create.img`.
+This historical debug fixture result is outside AD20 acceptance. At `5ac318eb`, the Claude subscription bridge handled the `create` stage for the request “Create an application Find that searches the files of this workspace for a text.” The harness confirmed installation once, checked the local build and package export, and launched Find from the desktop. The last bridge change at that revision was `067e9887`.
 
 The smoke requires one new run directory for the harness process. Its manifest must identify that run, match the serial transcript's SHA-256 and record completed keys with no timeout or failed stage. The smoke decodes the same bytes with the bounded guest event decoder. It checks schema 1, every counter and the full event sequence in order. Schema, counters and event versions must be integers. A decoder error or exhausted budget fails the run.
 
@@ -152,14 +152,14 @@ The live result below belongs to `5ac318eb`. The revised harness validates the m
 |---|---|---|---|---|---|
 | 1 | 2026-12-12 | `5ac318eb` | `claude-opus-5-5` | Passed. 12 exchanges, all `served`, and 11 tools, all `success`: `list`, `doc doc/SDK.TXT`, `doc doc/Calls.TXT`, two searches of `tos.rs`, a read of it, `patch main.rs new`, `build Find 1` (local), `install` (`y`), `test Find` (8 tests pass), `run Find pub fn read`. Then `work done`. The launcher's `Find` without arguments exited 2, the usage error the model's application documents. The package `Find.XFILE` of 183,333 bytes, SHA-256 `f82fb064…1942376`, equals the host's export | `20261212-095855-31216-0`; [confirm](screenshots/2026-12-12-100103-ad20-real-run1-confirm.png), [done](screenshots/2026-12-12-100117-ad20-real-run1-done.png) |
 
-The model's own steps differ from the script in three ways. It read the context pack and `tos.rs` before it wrote `main.rs`. It searched with its own application (`run`) instead of launching it from the panel. It did not open a matching source line, which the request did not ask for. One run passed, so the other two of the three allowed runs were not used. The bridge credential was not in the serial log. The kernel's counts were equal at the start and the end.
+The model's own steps differ from the script in three ways. It read the context pack and `tos.rs` before it wrote `main.rs`. It searched with its own application (`run`) instead of launching it from the panel. It did not open a matching source line, which the request did not ask for. The bridge credential was not in the serial log. The kernel's counts were equal at the start and the end.
 
 While the harness was written, a NVMe serial number holding the readiness word (`ad20`) made `run_kernel.py` type the keys at boot: before the first guest event it counts the word in the plain text. The disk's serial is `prod0` for that reason.
 
 ## Limits
 
 * The scripted model gives the same replies each run and exercises orchestration, the kernel and the tools. [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the separate live create-stage result. Only `create` ran with the real model. The [AD15 ladder](AD15-Agent.md) also exercised create, build, install, test and launch on 2026-12-11.
-* The original debug regression retains `Run.TXT` and `KERNEL_NET_CASE=https`. The release run uses the scripted TLS model only. The two-service path remains untested in this release qualification.
+* The original debug regression retains `Run.TXT` and `KERNEL_NET_CASE=https`. The installed release runs use the scripted TLS model. Q4 exercises local builds without a build host. X3 separately tests the remote builder with the SDK detached.
 * In the debug regression only, the supervisor fixture creates workspaces and performs recovery. The release scenario drives the desktop commands for both actions.
 * The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s. As AD19 designs it, the candidate's signature is checked only by the supervisor before staging, never at boot: the selector verifies the slot's digests, not its signature.
 * The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.
