@@ -7,6 +7,12 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 13:50:07 | [2026-12-13-135007-gui36-logs-minimum2.png](2026-12-13-135007-gui36-logs-minimum2.png) | 352b370182cd | `target/gui36/minimum2.ppm` | #387 Logs fault at launch and at its 616 by 228 minimum, scale 2 |
+| 2026-12-13 13:49:59 | [2026-12-13-134959-gui36-logs-argument2.png](2026-12-13-134959-gui36-logs-argument2.png) | 69568d4ac069 | `target/gui36/argument2.ppm` | #387 Logs fault at launch and at its 616 by 228 minimum, scale 2 |
+| 2026-12-13 13:49:53 | [2026-12-13-134953-gui36-logs-scale2.png](2026-12-13-134953-gui36-logs-scale2.png) | 2d7f47c53489 | `target/gui36/scale2.ppm` | #387 Launcher control with Probe filter at scale 2 |
+| 2026-12-13 13:49:14 | [2026-12-13-134914-gui36-logs-minimum1.png](2026-12-13-134914-gui36-logs-minimum1.png) | 1cc496e5e1f9 | `target/gui36/minimum1.ppm` | #387 Logs fault at launch and at its 616 by 228 minimum, scale 1 |
+| 2026-12-13 13:49:06 | [2026-12-13-134906-gui36-logs-argument1.png](2026-12-13-134906-gui36-logs-argument1.png) | 596680330db5 | `target/gui36/argument1.ppm` | #387 Logs fault at launch and at its 616 by 228 minimum, scale 1 |
+| 2026-12-13 13:49:00 | [2026-12-13-134900-gui36-logs-scale1.png](2026-12-13-134900-gui36-logs-scale1.png) | b0dec7d7f749 | `target/gui36/scale1.ppm` | #387 Launcher control with Probe filter at scale 1 |
 | 2026-12-13 13:35:23 | [2026-12-13-133523-gui36-logs-scale2.png](2026-12-13-133523-gui36-logs-scale2.png) | 9dee6cb46191 | `target/gui36/scale2.ppm` | #387 Installed Logs filters Probe diagnostics and its synthetic fault after reboot at scale 2 |
 | 2026-12-13 13:34:45 | [2026-12-13-133445-gui36-logs-scale1.png](2026-12-13-133445-gui36-logs-scale1.png) | 0b4ed6aced15 | `target/gui36/scale1.ppm` | #387 Installed Logs filters Probe diagnostics and its synthetic fault at scale 1 |
 | 2026-12-13 11:48:40 | [2026-12-13-114840-ad26-wasi-terminal.png](2026-12-13-114840-ad26-wasi-terminal.png) | 84e8375e359b | `target/ad26/terminal.ppm` | #489 C and Rust in Term, named call and growth refusals, cancellation and recovery |
