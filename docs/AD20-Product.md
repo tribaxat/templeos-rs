@@ -121,7 +121,9 @@ The separate WHPX regression at `25b407cc` also passed the full scripted chain w
 
 Run `py -I tools/scripts/test_ad20_release.py x3` after the SDK preflight. This separate scenario uses the installed release selector and Session with opt-in QEMU networking. A setup boot puts the AD15 RBuild adapter and fixture profiles on drive C. The SDK volume stays detached so the agent selects RBuild. Both TLS clients use test roots. The scripted model and builder listen on distinct loopback ports.
 
-`Down` points the model at a bound port with no listener. The task must stop without contacting the builder. `Control` uses only the model. `Refused` asks for a build against an untrusted certificate and checks that the model gets another turn without a job submission. `Switch` selects the trusted builder and requires a signed, verified build and a return to the model in the same boot. The harness compares the guest transcript with the requests seen by both servers. It keeps the slot hashes, run IDs and serial logs under `target/ad20x3/`. It neither installs the remote artifact nor runs live inference. Q4 evidence remains specific to `b9464fee`.
+`Down` checks that the guest names the selected model and exact reserved port before reporting a transport failure. Neither server may receive a request. `Control` uses only the model. `Refused` checks that an untrusted builder certificate leaves no job, `App.ELF` or `App.TXT` and that the model gets another turn.
+
+`Switch` selects the trusted builder and requires a signed, verified build and a return to the model in the same boot. The harness checks the guest transcript against both servers, pins the 2,184-byte fixture ELF by SHA-256 and compares both staged files on drive C byte for byte with the single successful job. It keeps the file sizes and hashes, slot hashes, run IDs and serial logs under `target/ad20x3/`. It neither installs the remote artifact nor runs live inference. Q4 evidence remains specific to `b9464fee`.
 
 ## Real model
 

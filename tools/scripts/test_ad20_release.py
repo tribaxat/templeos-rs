@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -381,6 +382,81 @@ def x3_seed(port, service, mode):
         raise SystemExit('X3 adapter or profile seed failed')
 
 
+X3_SHA = '14f282e4e680efa96e67e42584cb3f2c8cc31764ad8095c94b4937881f988d25'
+
+
+def x3_down(log, port):
+    lines = log.splitlines()
+    endpoint = f'proc 1: {P}exchange 1 inference remote model {ad.ad15.MODEL} at tls.test:{port}'
+    bad = []
+    ad.ui.ordered(bad, lines, ['select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+                               'proc 1: panel start Down', endpoint,
+                               'proc 1: ' + P + 'work incomplete model error Transport(', 'proc 1: sup AgentPanel exit 0'])
+    # ordered() matches prefixes. Require the whole port, and no second attempt elsewhere.
+    if bad or [l for l in lines if l.startswith('proc 1: ' + P + 'exchange ')] != [endpoint]:
+        raise SystemExit(f'Down: expected only {endpoint} before transport failure; {bad}')
+
+
+def x3_staged(project):
+    """Follow only Modern/Files/<project>. A full drive C export would copy Model.KEY."""
+    rs = ad.app_export.redsea_extract
+    with open(DISK, 'rb') as disk:
+        blocks = os.fstat(disk.fileno()).st_size // rs.BLK
+        _, data, last = ad.ci.parts_ok(disk, blocks)[4]
+
+        def read(cluster, size):
+            if not (data <= cluster <= last and 0 < size <= min(4 << 20, (last + 1 - cluster) * rs.BLK)):
+                raise SystemExit(f'{project}: invalid RedSea extent')
+            disk.seek(cluster * rs.BLK)
+            return disk.read(size)
+
+        def children(attr, cluster, size):
+            if not attr & rs.ATTR_DIR or size < 128 or size % 64:
+                raise SystemExit(f'{project}: invalid RedSea directory')
+            directory = read(cluster, size)
+            entries = {}
+            for flags, raw, start, length in struct.iter_unpack('<H38sqq8x', directory[128:]):
+                key = raw.split(b'\0', 1)[0].decode('latin-1')
+                if not key:
+                    break
+                if flags & rs.ATTR_DELETED:
+                    continue
+                if key in entries:
+                    raise SystemExit(f'{project}: duplicate directory entry')
+                entries[key] = flags, start, length
+            return entries
+
+        root, = struct.unpack_from('<q', read(data, rs.BLK), 24)
+        size, = struct.unpack_from('<q', read(root, 64), 48)
+        entries = children(rs.ATTR_DIR, root, size)
+        for name in ('Modern', 'Files', project):
+            if name not in entries:
+                raise SystemExit(f'{project}: missing {name} directory')
+            entries = children(*entries[name])
+        staged = {}
+        for name in ('App.ELF', 'App.TXT'):
+            if name in entries:
+                flags, start, length = entries[name]
+                if flags & rs.ATTR_DIR:
+                    raise SystemExit(f'{project}: {name} is a directory')
+                staged[name] = read(start, length)
+        return staged
+
+
+def x3_outputs(case, jobs, staged):
+    if case == 'Refused':
+        if jobs or staged:
+            raise SystemExit('Refused: unexpected job or staged output')
+        return
+    if set(jobs) != {'job-1'} or jobs['job-1']['mode'] != 'good' or jobs['job-1']['state'] != 'succeeded':
+        raise SystemExit('Switch: expected one successful trusted job')
+    if set(staged) != {'App.ELF', 'App.TXT'} or staged != jobs['job-1']['out']:
+        raise SystemExit('Switch: staged files differ from trusted job')
+    elf = staged['App.ELF']
+    if len(elf) != 2184 or hashlib.sha256(elf).hexdigest() != X3_SHA:
+        raise SystemExit('Switch: unexpected fixture ELF size or digest')
+
+
 def x3():
     """One TCP slot. The model must release it to the builder and get it back."""
     service = ad.ad15.build_server.Service()
@@ -404,8 +480,10 @@ def x3():
             print(name, ad.sha(OUT / name), file=f)
     with socket.socket() as down:
         down.bind(('127.0.0.1', 0))
-        x3_seed(down.getsockname()[1], service, 'good')
-        boot('Down', new('Down') + 'Build App.\n' + W(P + 'work incomplete model error') + close + quit_vm, 150)
+        reserved = down.getsockname()[1]
+        x3_seed(reserved, service, 'good')
+        log = boot('Down', new('Down') + 'Build App.\n' + W(P + 'work incomplete model error') + close + quit_vm, 150)
+        x3_down(log, reserved)
         if srv.log or service.log:
             raise SystemExit('unexpected fallback while model unavailable')
     for case, mode in [('Control', 'rogue'), ('Refused', 'rogue'), ('Switch', 'good')]:
@@ -424,7 +502,7 @@ def x3():
                 expected += ['| rbuild failed tls_identity:', 'result 2 failed']
                 events = ['handshake failed']
             else:
-                expected += ['| rbuild verified: Switch/App.ELF ', 'result 2 success']
+                expected += [f'| rbuild verified: Switch/App.ELF 2184 bytes sha256 {X3_SHA};', 'result 2 success']
                 events = ['submit job-1', 'built job-1', 'result job-1', 'artifact App.ELF', 'artifact App.TXT']
             expected += [f'exchange 3 inference remote model {ad.ad15.MODEL} at tls.test:{port}']
         bad = []
@@ -437,6 +515,11 @@ def x3():
             bad.append(f'unexpected builder events {actual}')
         if bad:
             raise SystemExit(bad)
+        if case != 'Control':
+            staged = x3_staged(case)
+            x3_outputs(case, service.jobs, staged)
+            with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+                print(case, 'staged', {n: (len(b), hashlib.sha256(b).hexdigest()) for n, b in staged.items()}, file=f)
         print(case, srv.log[start:], actual)
     print('test_ad20_release x3: ok')
 
