@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 20:41:52 | [2026-12-13-204152-ad12-terminal-1920x1080-completion.png](2026-12-13-204152-ad12-terminal-1920x1080-completion.png) | ad895660ace7 | `target/ad12term/1920x1080-completion.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
+| 2026-12-13 20:41:45 | [2026-12-13-204145-ad12-terminal-1920x1080-commands.png](2026-12-13-204145-ad12-terminal-1920x1080-commands.png) | 5eb320a5b883 | `target/ad12term/1920x1080-commands.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
+| 2026-12-13 20:36:18 | [2026-12-13-203618-ad12-terminal-1280x800-completion.png](2026-12-13-203618-ad12-terminal-1280x800-completion.png) | 58ce967bef9d | `target/ad12term/1280x800-completion.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
+| 2026-12-13 20:36:11 | [2026-12-13-203611-ad12-terminal-1280x800-commands.png](2026-12-13-203611-ad12-terminal-1280x800-commands.png) | 5c564fd345d7 | `target/ad12term/1280x800-commands.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
 | 2026-12-13 20:24:25 | [2026-12-13-202425-ad12-terminal-1280x800-completion.png](2026-12-13-202425-ad12-terminal-1280x800-completion.png) | 079b2fae352d | `target/ad12term/1280x800-completion.ppm` | #486 Paired clear drops the earlier error and keeps later output at scale 1 |
 | 2026-12-13 20:24:18 | [2026-12-13-202418-ad12-terminal-1280x800-commands.png](2026-12-13-202418-ad12-terminal-1280x800-commands.png) | 0becfd7308d0 | `target/ad12term/1280x800-commands.ppm` | #486 Paired clear drops the earlier error and keeps later output at scale 1 |
 | 2026-12-13 20:07:06 | [2026-12-13-200706-ad12-terminal-1920x1080-completion.png](2026-12-13-200706-ad12-terminal-1920x1080-completion.png) | a867d44d0e22 | `target/ad12term/1920x1080-completion.ppm` | #486 Scale 2 after clear, process listing, denied kill and nested completion |
