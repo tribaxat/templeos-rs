@@ -281,6 +281,39 @@ pub fn sdk_mounted() -> bool {
     !unsafe { (&raw const SDK_BD).read() }.is_null()
 }
 
+/// Firmware can restore a missing GPT copy from a survivor that omits
+/// the journal. AD8 already used DATA_TYPE before AD19 added state and slots.
+fn sdk_layout(gpt: &klib::gpt::Gpt) -> bool {
+    use klib::{
+        install::DATA_TYPE,
+        journal::TYPE as JOURNAL_TYPE,
+        update::{SLOT_TYPE, STATE_TYPE},
+    };
+    if gpt.degraded {
+        log!("nvme: sdk: degraded GPT refused");
+        return false;
+    }
+    let journals = gpt
+        .parts
+        .iter()
+        .filter(|p| p.type_guid == JOURNAL_TYPE)
+        .count();
+    if journals > 1 {
+        log!("nvme: sdk: multiple journals refused");
+        return false;
+    }
+    if journals == 0
+        && gpt
+            .parts
+            .iter()
+            .any(|p| matches!(p.type_guid, DATA_TYPE | STATE_TYPE | SLOT_TYPE))
+    {
+        log!("nvme: sdk: installed volume missing journal");
+        return false;
+    }
+    true
+}
+
 /// Mounts the SDK namespace from [`SDK_LET`] only after read-only journal admission.
 /// A write is refused by the drives' bounds and again by `rw_ns`.
 fn mount_sdk() {
@@ -299,19 +332,20 @@ fn mount_sdk() {
     let found = if ns.blocks > i64::MAX as u64 {
         Err(blk::Error::Unsupported)
     } else {
-        // Discovery only reads. Keep the namespace policy separate until
-        // admission: drives sets read_only for device policy OR degraded GPT.
-        // rw_ns independently rejects every namespace 2 write throughout.
-        blk::drives(&ns.dev(false), |lba, buf| {
-            d.rw_ns(
-                SDK_NSID,
-                false,
-                lba,
-                buf.len() / ns.blk_size,
-                buf.as_mut_ptr(),
-            )
-            .is_ok()
-        })
+        blk::drives_if(
+            &ns.dev(true),
+            |lba, buf| {
+                d.rw_ns(
+                    SDK_NSID,
+                    false,
+                    lba,
+                    buf.len() / ns.blk_size,
+                    buf.as_mut_ptr(),
+                )
+                .is_ok()
+            },
+            sdk_layout,
+        )
     };
     let mut drives = match found {
         Ok(ds) => ds,
@@ -320,31 +354,6 @@ fn mount_sdk() {
             return;
         }
     };
-    // A surviving table may omit the real journal. Never select one of
-    // several journals either, even if the first has a cleared header.
-    if drives.iter().any(|d| d.read_only) {
-        log!("nvme: sdk: degraded GPT refused");
-        return;
-    }
-    let journals = drives.iter().filter(|d| d.fs == blk::Fs::Journal).count();
-    if journals > 1 {
-        log!("nvme: sdk: multiple journals refused");
-        return;
-    }
-    // Firmware may already have restored a missing GPT copy from the
-    // survivor. AD19 boot state or system slots imply a journal even if
-    // both tables now agree on a layout that omits it.
-    if journals == 0
-        && drives
-            .iter()
-            .any(|d| matches!(d.fs, blk::Fs::BootState | blk::Fs::Slot))
-    {
-        log!("nvme: sdk: installed volume missing journal");
-        return;
-    }
-    for drive in &mut drives {
-        drive.read_only = true;
-    }
     let mounted = x86_64::instructions::interrupts::without_interrupts(|| {
         let cx = ramdisk::cx();
         // SAFETY: as for namespace 1 in `start`.

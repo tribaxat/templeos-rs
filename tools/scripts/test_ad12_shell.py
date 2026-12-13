@@ -331,6 +331,36 @@ def check_sdk_namespace(journal_start):
     refused(layout_image('restored-gpt', hidden, hidden), 'nvme: sdk: installed volume missing journal')
     print('ok   duplicate journals, split GPT, missing and restored backups refused without writes')
 
+    # AD8 before AD19 (dd0fb6a2): ESP, DATA_TYPE immediately after it,
+    # then the journal. Rebuild RedSea at its old absolute block offset.
+    legacy = bytearray(128 * 128)
+    legacy[:128] = array[:128]
+    legacy[128:384] = array[4*128:6*128]
+    start = check_install.STATE_START
+    struct.pack_into('<Q', legacy, 128 + 32, start)
+    if check_install.guid(legacy[128:144]) != check_install.DATA_TYPE:
+        sys.exit('wrong legacy installer data type')
+    shot = 'Shot0006.PPM'
+    partial = Path(OUT, 'pending', 'Modern', 'Files', shot).read_bytes()
+    tree = [('Modern', [('Files', [(shot, partial)])])]
+    volume, _ = test_sdk.redsea_mkiso.build_volume(tree, start)
+    for present in (True, False):
+        if not present:
+            legacy[256:384] = bytes(128)
+        image = layout_image('legacy-clean' if present else 'legacy-restored', legacy, legacy)
+        with open(image, 'r+b') as f:
+            f.seek(start * 512)
+            f.write(volume)
+            if present:
+                f.seek(journal_start * 512)
+                f.write(bytes(512))
+        if present:
+            log = boot(image, f'"visible=%d\\n",FileFind("L:/Modern/Files/{shot}");\n')
+            test_sdk.need(log, 'nvme: sdk: 1 of 3 partitions mounted read-only', 'visible=1', '=== end')
+        else:
+            refused(image, 'nvme: sdk: installed volume missing journal')
+    print('ok   legacy AD8 data readable with a cleared journal, refused without its GPT entry')
+
 
 def fault_boot(img, fault, follow, setup=''):
     """Hold a stable frame until a notice or the next input."""

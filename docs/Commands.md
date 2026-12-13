@@ -433,7 +433,8 @@ py -I tools/scripts/test_gui41_usb.py
 # through the QEMU monitor. Check the screen hash after Alerts opens on the failed launch, app notification and fault (150 s deadline per desktop boot).
 # Exercise shot-read alone and with a distinct same-boot retry, then shot-home and shot-replay.
 # Compare raw RedSea entries across the volume. Verify a small SDK fixture on namespace 2,
-# reject pending, damaged or duplicate journals and degraded GPTs, then check recovery and directory collisions on C.
+# reject pending, damaged or duplicate journals and degraded GPTs,
+# check restored AD8 and AD19 layouts for missing journals, then check recovery and directory collisions on C.
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
 # GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then five

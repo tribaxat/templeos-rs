@@ -103,9 +103,16 @@ pub struct Drive {
 /// The drives of a GPT disk. `read(lba, buf)` reads whole blocks; it is called only for
 /// blocks inside the device. Only 512-byte devices have compatibility drives (decision
 /// in docs/P7-Block-Readiness.md, "Units and block size").
-pub fn drives(
+pub fn drives(dev: &Dev, read: impl FnMut(u64, &mut [u8]) -> bool) -> Result<Vec<Drive>, Error> {
+    drives_if(dev, read, |_| true)
+}
+
+/// Like [`drives`], with a device-specific admission check on the same GPT
+/// snapshot, before probing filesystems loses the original partition types.
+pub fn drives_if(
     dev: &Dev,
     mut read: impl FnMut(u64, &mut [u8]) -> bool,
+    admit: impl FnOnce(&gpt::Gpt) -> bool,
 ) -> Result<Vec<Drive>, Error> {
     if dev.blk_size != SECTOR {
         return Err(Error::Unsupported);
@@ -118,6 +125,9 @@ pub fn drives(
             && read(lba, buf)
     };
     let g = gpt::parse(SECTOR, last, &mut read).map_err(Error::Gpt)?;
+    if !admit(&g) {
+        return Err(Error::Unsupported);
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(g.parts.len())
         .map_err(|_| Error::NoMemory)?;
@@ -299,6 +309,26 @@ mod tests {
         let mut img = disk();
         img[128 * 512 + 511] = 0;
         assert_eq!(run(&img, &dev(&img)).unwrap()[1].fs, Fs::Unknown);
+    }
+
+    #[test]
+    fn admission_sees_degradation_before_read_only_policy() {
+        let mut img = disk();
+        let d = Dev {
+            read_only: true,
+            ..dev(&img)
+        };
+        let discover = |image: &[u8]| {
+            drives_if(
+                &d,
+                |lba, buf| read_mem(&d, image, lba, buf).is_ok(),
+                |g| !g.degraded,
+            )
+        };
+        assert!(discover(&img).unwrap().iter().all(|p| p.read_only));
+        img[512 + 16] ^= 1;
+        assert_eq!(discover(&img), Err(Error::Unsupported));
+        assert_eq!(run(&img, &d).unwrap()[1].fs, Fs::RedSea);
     }
 
     #[test]
