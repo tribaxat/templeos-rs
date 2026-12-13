@@ -30,6 +30,7 @@ struct Service {
     /// Whether a window was ever opened: until then the status screen stays.
     live: bool,
     ticks: u64,
+    utc_offset: i16,
     mouse: Mouse,
     focus: Option<u32>,
     preview: Option<u32>,
@@ -103,6 +104,7 @@ pub fn init(i8042: bool, live: bool) {
             desk,
             live: false,
             ticks: 0,
+            utc_offset: 0,
             mouse: Mouse::new(wheel),
             focus: None,
             preview: None,
@@ -118,7 +120,24 @@ pub fn init(i8042: bool, live: bool) {
     };
 }
 
+/// Once drive C has mounted, before the first desktop frame.
+pub fn init_clock() {
+    let settings = super::read_file(b"C:/Modern/Settings.TXT", 4096).unwrap_or_default();
+    if let Some(s) = svc() {
+        s.utc_offset = klib::date::utc_offset(&settings);
+        s.update_clock();
+    }
+}
+
 impl Service {
+    fn update_clock(&mut self) {
+        if let Some(d) =
+            super::clock_time().and_then(|t| klib::date::Calendar::local(t, self.utc_offset))
+        {
+            self.desk.set_clock(d);
+        }
+    }
+
     /// A mouse byte; `gap` when mouse bytes before it were dropped (`klib::kbd::Mouse`).
     fn mouse(&mut self, b: u8, gap: bool) {
         if let Some((dx, dy, buttons, dz)) = self.mouse.byte(b, gap) {
@@ -134,6 +153,7 @@ impl Service {
             Some(Chrome::More) => "more",
             Some(Chrome::Launcher) => "launcher",
             Some(Chrome::Agent) => "agent",
+            Some(Chrome::Calendar) => "calendar",
             Some(Chrome::Keys) => "keys",
             None => "none",
         };
@@ -216,6 +236,9 @@ impl Service {
 pub fn tick() {
     let Some(s) = svc() else { return };
     s.ticks += 1;
+    if s.live && s.ticks.is_multiple_of(1000) {
+        s.update_clock();
+    }
     // shortcut: ticks taken in ring 3 or idle only, so a double click's 500 ms stretch in long
     // system calls; use a wall clock if one reaches this service.
     s.desk.set_time(s.ticks);

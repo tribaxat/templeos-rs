@@ -439,6 +439,11 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
     (out, false)
 }
 
+/// UTC seconds shared by call 34 and the modern panel.
+fn clock_time() -> Option<u64> {
+    crate::timer::modern_time()
+}
+
 /// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked, the PS/2
 /// keyboard and mouse routed at `kbd::PS2_ROUTES` when the FADT reports an i8042 (GUI12, I107),
 /// and the other local interrupt sources masked. Interrupts are taken in ring 3 and during calls;
@@ -535,6 +540,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     workspace::refresh_apps();
+    window::init_clock();
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
         Ok(p) => {
@@ -1168,12 +1174,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
         SYSTEM_INSTALL => system_install(a[0], a[1], a[2], a[3]),
-        CLOCK_TIME => {
-            let (reg, reg_b) = crate::timer::cmos_time();
-            klib::date::unix_time(reg, reg_b)
-                .map(|s| s as i64)
-                .ok_or(E_IO)
-        }
+        CLOCK_TIME => clock_time().map(|s| s as i64).ok_or(E_IO),
         _ => Err(E_NOSYS),
     };
     interrupts::disable();

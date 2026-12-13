@@ -94,7 +94,7 @@ The kernel's own faults are not contained: a fault with a ring-0 `cs` keeps the 
 | 32 | `file_remove(name, len)` | #46 | Removes a file of the file service, or an empty directory, in one transaction ([AD10-Files-Contract.md](AD10-Files-Contract.md), "Version 1") |
 | 33 | `file_rename(from, flen, to, tlen)` | #46 | Renames within one parent or moves a file across directories in one transaction |
 | 35 | `tcp_connect(ip, port, out)` | #55 | A TCP connection as a channel pair the kernel relays; confined callers need `LAUNCH_NET` ([AD13-TLS.md](AD13-TLS.md)) |
-| 34 | `clock_time()` | #55 | The CMOS real-time clock as Unix seconds, taken as UTC; `E_IO` for a reading that is no valid date ([AD13-TLS.md](AD13-TLS.md)) |
+| 34 | `clock_time()` | #55 | UTC Unix seconds from the CMOS real-time clock. Returns `E_IO` for an invalid reading, 12-hour mode or no consecutive matching pair within eight attempts ([AD13-TLS.md](AD13-TLS.md)). |
 | 36 | `file_read_at(h, off, ptr, cap)` | #301 | As `file_read` at offset `off`, the read position unchanged; 0 at or past the end ([AD7-Services.md](AD7-Services.md), X1) |
 | 37 | `update_stage(op, ptr, len)` | #310 | Supervisor only (`E_RIGHTS` otherwise): stages an AD19 update candidate into the slot that is not running (`BEGIN`, `DATA`, `END`, `ABORT`; [AD19-Update.md](AD19-Update.md) "The two calls") |
 | 38 | `boot_slot(op, slot, ptr, cap)` | #310 | Supervisor only (`E_RIGHTS` otherwise): the boot state (`STATUS`), activation of a staged slot as the trial (`ACTIVATE`) and confirmation of this boot's trial (`CONFIRM`) ([AD19-Update.md](AD19-Update.md)) |

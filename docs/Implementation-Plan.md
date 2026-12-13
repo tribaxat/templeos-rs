@@ -221,6 +221,7 @@ The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub is
 - [ ] GUI14 (#365) extends the [shared widgets](AD12-Shell.md#shared-widgets). Check boxes, radio groups and tabs form the first group. Menus, drop-downs, scroll views, sliders, progress bars, tooltips and multiline labels remain open.
 
 GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and shell to nested directories. The AD10 and AD16 scenarios cover tree operations and confinement. The terminal scenario runs its pipeline in a nested project at both scales. GUI31 owns the file manager.
+- [x] GUI16 (#367) — [Panel clock and month view](AD12-Shell.md) at both desktop scales.
 
 ## Order and dependencies
 

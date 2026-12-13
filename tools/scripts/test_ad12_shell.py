@@ -10,7 +10,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    which includes klib/src/ui.rs and klib/src/font.rs beside the SDK) as static PIE ELF images (D15).
 3. Boots the modern profile twice on that disk, at the firmware's 1280x800 (scale 1) and with
    Display.TXT asking for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host",
-   with no network device. The supervisor installs notes.rs as Notes, Pad and Gone and reports
+   with no network device. Between boots a compatibility boot seeds C:/Modern/Settings.TXT
+   with UTC+13. The supervisor installs notes.rs as Notes, Pad and Gone and reports
    "ready ad12"; the runner then types keys and moves and clicks QEMU's PS/2 mouse through the
    monitor (INPUT below), waiting two seconds where an application starts.
 4. The oracle is the serial log and the screen dump (STEPS): the launcher's list, each launch,
@@ -53,6 +54,7 @@ CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'192
 IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
 AGENT_W = 64
+CLOCK_W = 160
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
 LAUNCHER_BG = b'\x23\x28\x34'   # klib::ui::BG
 
@@ -110,7 +112,9 @@ def inputs(w, h):
         key('alt-tab'), key('alt-shift-tab'),                              # focus 1, then 2
         key('alt-p'), key('right'), key('ret'),                            # the panel, task 1: focus 1
         move(-4000, -4000), move(task2, y), click(),                       # task button 2: focus 2
-        move(agent - task2, 0), click(),                                   # the agent placeholder
+        move(agent - task2 - 100, 0), click(), move(-120, 0),              # uncover the date
+        '\x01', mon(f'screendump {calendar_shot(w)}'),
+        move(120, 0), click(), move(100, 0), click(),                      # close month, open Agent
         'x', key('esc'),                                                   # no key reaches a window
         '\n',                                                              # Notes: "text lo!" again
         key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
@@ -123,17 +127,53 @@ def inputs(w, h):
     ])
 
 
+def calendar_shot(w):
+    return os.path.join(OUT, f'calendar-{w}.ppm').replace(os.sep, '/')
+
+
+def calendar_pixels(path, size, scale):
+    if not os.path.exists(path):
+        return ['missing calendar dump']
+    w, h, px = ppm(path)
+    if (w, h) != size:
+        return ['wrong calendar size']
+
+    def pixel(x, y):
+        i = 3 * ((h + y * scale) * w + w + x * scale)
+        return px[i:i+3]
+
+    # Noon UTC on leap day becomes Friday 1 March at UTC+13.
+    expected = (4, 4) if scale == 1 else (5, 0)
+    selected = [(col, row) for row in range(6) for col in range(7)
+                if pixel(-244 + 12 + col * 32, -PANEL - 200 + 54 + row * 23).hex() == '5b9bff']
+    if selected != [expected]:
+        return [f'wrong calendar highlight {selected}, expected {expected}']
+    # Fingerprint the foreground masks of the verified GUI16 gallery crops.
+    # Sample one pixel per logical point and exclude minutes, which advance during boot.
+    for (left, top, right, bottom), control, local in [
+        ((-224, -22, -207, -6), ('12', 0x560baea9dc2a49b0), ('01', 0xf9d690f3cea20cdf)),
+        ((-181, -22, -96, -6), ('2024-02-29', 0xa8b6d0c3896e1b9e), ('2024-03-01', 0x8764484c5c8e1b87)),
+        ((-232, -222, -120, -202), ('February 2024', 0x01c879743ec2a21d), ('March 2024', 0x6f2e7c866da166e6)),
+    ]:
+        label, want = control if scale == 1 else local
+        got = fnv(pixel(x, y)[0] > 125 for y in range(top, bottom) for x in range(left, right))
+        if got != want:
+            return [f'expected {label!r} in calendar dump, got mask {got:016x}']
+    return []
+
+
 def task_shot(w):
     return os.path.join(OUT, f'tasks-{w}.ppm').replace('\\', '/')
 
 
 def task_inputs(w, h, agent):
     """Fill the desk, toggle Pad, raise the first overflow row and middle-click Pad."""
-    buttons = (w - TASK_X - AGENT_W - 4) // 80
-    step = (w - TASK_X - AGENT_W - 4) // buttons
+    buttons = (w - TASK_X - CLOCK_W - AGENT_W - 4) // 80
+    step = (w - TASK_X - CLOCK_W - AGENT_W - 4) // buttons
     first = TASK_X + 12
     more = first + (buttons - 1) * step
-    row = h - PANEL - 4 - (28 + 16 * (17 - buttons)) + 32
+    # More shares the launcher's eight-row viewport. Extra rows scroll.
+    row = h - PANEL - 4 - (28 + 16 * min(8, 17 - buttons)) + 32
     launch = key('alt-spc') + key('down') + key('ret') + WAIT
     return ''.join([
         key('ctrl-t'), '\x01',
@@ -154,8 +194,8 @@ def task_pixels(path, size, scale):
     if (w, h) != size:
         return ['wrong task dump size']
     width = w // scale
-    count = (width - TASK_X - AGENT_W - 4) // 80
-    step = (width - TASK_X - AGENT_W - 4) // count
+    count = (width - TASK_X - CLOCK_W - AGENT_W - 4) // 80
+    step = (width - TASK_X - CLOCK_W - AGENT_W - 4) // count
 
     def colours(x, y, dx, dy):
         return {px[i:i+3] for row in range(y * scale, (y + dy) * scale)
@@ -166,8 +206,8 @@ def task_pixels(path, size, scale):
         x = TASK_X + i * step
         if len(colours(x + 5, y + 6, step - 14, 16)) < 8 or colours(x + step - 4, y + 6, 4, 16) != {PANEL_BG}:
             return [f'blank task or label outside button {i}']
-    for i in range(17 - count):
-        if len(colours(width - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
+    for i in range(min(8, 17 - count)):
+        if len(colours(width - CLOCK_W - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
             return [f'blank overflow row {i}']
     return []
 
@@ -237,6 +277,7 @@ STEPS = [
     'proc {n}: probe -2 -2 -5 2',   # E_FAULT, E_FAULT, E_LIMIT, and the clipboard kept its 2 bytes
     'win focus 1', 'win focus 2',
     'shell focus panel', 'win focus 0', 'win focus 1', 'win focus 2',
+    'shell focus calendar', 'win focus 0', 'shell focus none', 'win focus 2',
     'shell focus agent', 'win focus 0', 'shell focus none', 'win focus 2', 'proc {n}: text lo!',
     'proc {n}: cleared', 'proc {n}: text z', 'proc {n}: bye', 'win 2 closed', 'shell tasks 1',
     'shell focus keys', 'shell focus none', 'proc {p}: text hello',
@@ -283,7 +324,7 @@ def judge(log, shot, size, boot):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clipboard_guard', 'shell.take_fault')
+    fails = [f'test {t} did not pass' for t in ('shell.install', 'shell.clock', 'shell.clipboard_guard', 'shell.take_fault')
              if f'test\t{t}\tpass' not in log]
     for need in ('modern input: PS/2 keyboard and mouse on interrupts', 'nvme: 1 of 6 partitions mounted'):
         if need not in log:
@@ -294,7 +335,7 @@ def judge(log, shot, size, boot):
         fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
-    pids = {'hidden': 15 if boot == 0 else 11}
+    pids = {'hidden': 13 if boot == 0 else 9}
     if log.count(': fifth window -5') != 5:
         fails.append('the five fifth windows were not refused')
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
@@ -347,10 +388,10 @@ def judge(log, shot, size, boot):
         panel = {at(x, y) for y in range(h - PANEL * CASES[boot][3], h) for x in range(w)}
         if len(panel) < 8:
             fails.append(f'the panel has {len(panel)} colours: no anti-aliased text')
-        # The notice ends 12 pixels before Agent's reserved width. Check for dim
+        # The notice ends 12 pixels before the clock and Agent. Check for dim
         # lettering across the line, clear of More, the pointer and the Agent button.
         scale = CASES[boot][3]
-        end = w - (AGENT_W + 12) * scale
+        end = w - (CLOCK_W + AGENT_W + 12) * scale
         ink = [x for x in range(end - 33 * 8 * scale, end)
                if any(at(x, y) == b'\x7c\x84\x94' for y in range(h - 22 * scale, h - 6 * scale))]
         if not ink or ink[-1] - ink[0] < 170 * scale or end - ink[-1] > 16 * scale:
@@ -368,15 +409,25 @@ def main():
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                   '-device nvme,serial=tosdesk0,drive=nv0')   # no "ad12": see ready below
     failed = False
     for boot, (name, display, size, scale) in enumerate(CASES):
+        if boot:
+            # Seed the installed volume between boots, not the read-only boot image.
+            test = os.path.join(OUT, 'Test.HC')
+            setting = 'utc_offset_minutes=780'
+            with open(test, 'w', newline='\n') as f:
+                f.write(f'"offset=%d\\n",FileWrite("C:/Modern/Settings.TXT","{setting}",{len(setting)})>0;\n')
+            if 'offset=1' not in ad7.boot(base, timeout=180, test=test).splitlines():
+                sys.exit('failed to seed C:/Modern/Settings.TXT')
+        os.environ['TOS_QEMU_ARGS'] = (f'{base} -rtc base=2024-02-29T12:00:00 -nic none '
+                                       f'-drive file={DISK},format=raw,if=none,id=nv0 '
+                                       '-device nvme,serial=tosdesk0,drive=nv0')   # no "ad12": see ready below
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         launcher = launcher_shot(size[0] // scale)
         keylist = keys_shot(size[0] // scale)
         tasks = task_shot(size[0] // scale)
-        for old in (shot, launcher, keylist, tasks):
+        calendar = calendar_shot(size[0] // scale)
+        for old in (shot, launcher, keylist, tasks, calendar):
             if os.path.exists(old):
                 os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)
@@ -386,6 +437,7 @@ def main():
         fails += launcher_open(launcher, size, scale)
         fails += keys_open(keylist, size, scale)
         fails += task_pixels(tasks, size, scale)
+        fails += calendar_pixels(calendar, size, scale)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
