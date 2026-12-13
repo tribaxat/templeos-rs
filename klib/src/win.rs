@@ -1117,7 +1117,7 @@ impl Desk {
     }
 
     fn agent_index(&self) -> usize {
-        self.layout().buttons + 1 + usize::from(self.clock.is_some()) + usize::from(!self.history.is_empty())
+        self.layout().buttons + 1 + usize::from(self.clock.is_some()) + usize::from(self.alerts_button())
     }
 
     /// The panel's element in the panel's own coordinates.
@@ -1213,7 +1213,7 @@ impl Desk {
         self.damage_shell();
     }
 
-    /// Activates Apps, a task, More, the calendar or Agent.
+    /// Activates Apps, a task, More, Alerts, the calendar or Agent.
     fn activate(&mut self, i: usize) {
         let layout = self.layout();
         if i == 0 {
@@ -1294,50 +1294,68 @@ impl Desk {
     fn shell_press(&mut self, pressed: u32) -> bool {
         let (px, py) = self.ptr;
         let was = self.chrome;
-        if let Some((x, y, w, h)) = self.popup() {
-            if Rect::new(x, y, w, h).contains(px, py) {
-                let (lx, ly) = (px - x, py - y);
-                if was == Some(Chrome::More) {
-                    if matches!(pressed, 1 | 4)
-                        && let Some(i) = self.more.click(lx, ly)
-                    {
-                        let slot = self.tasks()[self.layout().visible + i].0;
-                        self.task_press(slot, pressed);
-                    }
-                } else if pressed != 1 {
-                    return true;
-                } else if was == Some(Chrome::Alerts) && silence_button().contains(lx, ly) {
-                    self.silence();
-                } else if was == Some(Chrome::Launcher) {
-                    if let Some(i) = self.launcher.click(lx, ly) {
-                        self.launch(i);
-                    }
-                    self.damage_shell();
-                } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
-                    self.set_chrome(None);
+        let popup = self.popup();
+        let panel_y = py - (self.h - PANEL);
+        if let Some((x, y, w, h)) = popup
+            && Rect::new(x, y, w, h).contains(px, py)
+        {
+            let (lx, ly) = (px - x, py - y);
+            if was == Some(Chrome::More) {
+                if matches!(pressed, 1 | 4)
+                    && let Some(i) = self.more.click(lx, ly)
+                {
+                    let slot = self.tasks()[self.layout().visible + i].0;
+                    self.task_press(slot, pressed);
                 }
+            } else if pressed != 1 {
                 return true;
+            } else if was == Some(Chrome::Alerts) && silence_button().contains(lx, ly) {
+                self.silence();
+            } else if was == Some(Chrome::Launcher) {
+                if let Some(i) = self.launcher.click(lx, ly) {
+                    self.launch(i);
+                }
+                self.damage_shell();
+            } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
+                self.set_chrome(None);
             }
-            self.set_chrome(None);
+            return true;
         }
-        if py < self.h - PANEL {
+        if panel_y < 0 {
+            if popup.is_some() {
+                self.set_chrome(None);
+            }
             return false;
         }
+        // Closing More can reveal the first Alerts button. Hit-test the panel as drawn.
         let layout = self.layout();
         let n = layout.buttons;
-        let ly = py - (self.h - PANEL);
-        if let Some(i) = (0..=self.agent_index()).find(|&i| self.element(i).contains(px, ly)) {
-            if (1..=layout.visible).contains(&i) {
-                self.task_press(self.tasks()[i - 1].0, pressed);
+        let agent = self.agent_index();
+        let hit = (0..=agent).find(|&i| self.element(i).contains(px, panel_y));
+        let task = hit
+            .filter(|i| (1..=layout.visible).contains(i))
+            .map(|i| self.tasks()[i - 1].0);
+        if popup.is_some() {
+            self.set_chrome(None);
+        }
+        if let Some(i) = hit {
+            if let Some(slot) = task {
+                self.task_press(slot, pressed);
                 return true;
             }
             let toggle = (i == 0 && was == Some(Chrome::Launcher))
                 || (i == n && was == Some(Chrome::More))
                 || (i == n + 1 && was == Some(Chrome::Alerts))
-                || (i + 1 == self.agent_index() && was == Some(Chrome::Calendar))
-                || (i == self.agent_index() && was == Some(Chrome::Agent));
+                || (i + 1 == agent && was == Some(Chrome::Calendar))
+                || (i == agent && was == Some(Chrome::Agent));
             if !toggle && pressed == 1 {
-                self.activate(i);
+                if i == agent {
+                    self.activate(self.agent_index());
+                } else if self.clock.is_some() && i + 1 == agent {
+                    self.set_chrome(Some(Chrome::Calendar));
+                } else {
+                    self.activate(i);
+                }
             }
         }
         true
@@ -3849,6 +3867,51 @@ mod tests {
         d.set_notice(notice);
         d.key(32, 0);
         assert_eq!(d.chrome(), Some(Chrome::Agent));
+    }
+
+    #[test]
+    fn alert_preserves_panel_pointer_targets() {
+        for (pending, agent) in [(false, false), (true, false), (true, true)] {
+            let mut d = desk();
+            for i in 0..MAX_WINDOWS {
+                d.create(i as u32, 40, 20).unwrap();
+            }
+            let click = |d: &mut Desk, x, button| {
+                d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, button);
+                d.pointer(0, 0, 0);
+            };
+            let more = d.element(d.layout().buttons).parts().0 + 30;
+            click(&mut d, more, 1);
+            assert_eq!(d.chrome(), Some(Chrome::More));
+            if pending {
+                d.set_notice(b"Background");
+            }
+            let x = if agent { d.w - 20 } else { more };
+            click(&mut d, x, 1);
+            assert_eq!(d.chrome(), agent.then_some(Chrome::Agent));
+            assert_eq!(d.alerts_button(), pending);
+        }
+    }
+
+    #[test]
+    fn alert_middle_click_closes_the_displayed_task() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.activate(d.layout().buttons);
+        d.set_notice(b"Background");
+        // After the panel reflows this edge belongs to the previous task.
+        let x = d.element(4).parts().0 + 1;
+        let tasks = d.tasks();
+        let (previous, target) = (tasks[2].0, tasks[3].0);
+        events(&mut d, previous);
+        events(&mut d, target);
+        d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, 4);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.chrome(), None);
+        assert_eq!(events(&mut d, target), [Event::Close]);
+        assert!(events(&mut d, previous).is_empty());
     }
 
     #[test]
