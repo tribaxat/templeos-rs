@@ -1,5 +1,6 @@
 //! The shared widgets of the modern profile (AD12, docs/AD12-Shell.md): a canvas of `0xRRGGBB`
-//! pixels with the anti-aliased text and rounded shapes of `look.rs` (docs/AD12-Look.md), a button, a scrolling list and a one-line text field with
+//! pixels with the anti-aliased text and rounded shapes of `look.rs` (docs/AD12-Look.md),
+//! buttons, check boxes, radio groups, tabs, a scrolling list and a one-line text field with
 //! selection and the clipboard's actions, each with a keyboard focus indicator, and the focus
 //! order between them. The kernel's panel and launcher draw with them; an application includes
 //! this file, `font.rs`, `look.rs` and `display.rs` with `#[path]` beside `tools/sdk/tos.rs`, so both run the
@@ -330,13 +331,15 @@ impl<'a> Choice<'a> {
     // Give leftover pixels to the first cells. Use the same partition for hits and paint.
     fn cells(&self) -> impl Iterator<Item = Rect> {
         let r = self.r;
-        let n = if r.w > 0 && r.h > 0 {
-            self.labels.len() as i64
-        } else {
-            0
-        };
-        let edge = move |i: i64| r.x + i * (r.w / n) + i.min(r.w % n);
-        (0..n).map(move |i| Rect::new(edge(i), r.y, edge(i + 1) - edge(i), r.h))
+        let n = self.labels.len().max(1) as i64;
+        let (width, extra) = (r.w / n, r.w % n);
+        let mut x = r.x;
+        (0..self.labels.len()).map(move |i| {
+            let w = width + i64::from((i as i64) < extra);
+            let cell = Rect::new(x, r.y, w, r.h);
+            x += w;
+            cell
+        })
     }
 
     pub fn click(&mut self, x: i64, y: i64) -> bool {
@@ -356,7 +359,7 @@ impl<'a> Choice<'a> {
             } else {
                 c.chrome(r, if selected { SEL_IDLE } else { BG }, focus);
                 if r.h >= LINE + 2 * PAD {
-                    c.text(r.x + PAD, r.y + (r.h - LINE) / 2, label, r.cols(), FG);
+                    c.text(r.x + PAD, r.y + (r.h - LINE - 2) / 2, label, r.cols(), FG);
                 }
                 if selected && r.h >= 8 {
                     c.fill(Rect::new(r.x + PAD, r.y + r.h - 5, r.w - 2 * PAD, 2), FG);
@@ -724,6 +727,11 @@ mod tests {
             let mut c = Canvas::new(&mut px, 104).unwrap();
             group.draw(&mut c, true);
             assert_eq!((c.get(1, 10), c.get(53, 10)), (EDGE, FOCUS));
+            if kind == ChoiceKind::Tabs {
+                assert_eq!((c.get(8, 20), c.get(60, 20)), (BG, FG));
+            } else {
+                assert_eq!((c.get(13, 13), c.get(64, 13)), (FIELD, FOCUS));
+            }
             group.draw(&mut c, false);
             assert_eq!(
                 (c.get(52, 10), c.get(53, 10)),
