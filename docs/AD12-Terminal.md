@@ -13,6 +13,7 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 | Key | Effect |
 |---|---|
 | Enter | Sends the field's line |
+| Tab | Completes a built-in or a directory entry at the end of a word. Several matches appear in the scrollback and leave the field unchanged |
 | Up, Down | Recall the earlier and later lines of the last 32 sent (empty lines and repeats are not kept) |
 | Shift+Up, Shift+Down | Scroll the scrollback by a line |
 | The mouse wheel over the window (GUI9) | Scrolls the scrollback by 3 lines a step; the terminal logs `term wheel <steps>` |
@@ -22,6 +23,16 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 | Ctrl+Q, or a close request (the title bar's close button, Super+W, Alt+F4; GUI3) | Ends the terminal, and with it the shell and its stages |
 
 A left drag over the scrollback selects text. A copy places it on the clipboard and clears the selection. A copy and a cancel are never the same action: Ctrl+C copies whenever a selection exists, and only Ctrl+C with nothing selected cancels. The clipboard rules of AD12-Shell apply unchanged: the terminal can set or read the clipboard only while its window has the focus and the user has used it.
+
+## Completion and recall (GUI49)
+
+At an idle prompt, Tab uses the shell lexer on the text up to the caret. The first word of a stage matches built-ins. Installed application discovery is still pending. Later words match files and directories in the current directory or the directory named by a path prefix. Only the prompt immediately following the shell's completion boundary sets that directory. A queued command, a selection, a failed directory read, a miss or a suffix that would exceed the 240-byte field leaves the line alone. Directory listings have the shell's 64 KiB limit.
+
+For example, in a directory with `new file.txt` and `notes.txt`, type `cat n` and press Tab to see both names. Type `e` and press Tab again to get `cat new\ file.txt`. Tab inside an open single or double quote at the end of the field completes the name and closes the quote. Only Enter sends a line.
+
+Term reads `C:/Modern/Files/TermHistory.TXT` on startup. This root file lies outside all workspaces. It holds the header `Term history 1` and up to 32 printable ASCII lines of at most 240 bytes each, each record including the header ending in LF. The maximum size is 7,727 bytes. Submitted input to running commands is included. Unconfined applications can read the file. Do not type secrets into this terminal.
+
+Each window keeps its own recall position. Editing a recalled line or cancelling resets the position to the newest end. Before saving a nonempty submission, Term rereads the file, drops consecutive duplicates and evicts the oldest entry as needed. A single journal transaction replaces the file. Interleaved windows keep each other's submissions, though simultaneous read-modify-write operations can still lose an update because the last write wins. Closing a window never writes a stale snapshot. A missing file starts empty. A refused read, malformed file or failed write leaves recall available in memory. A confined terminal cannot reach the root file.
 
 ## Scrollback
 
@@ -68,6 +79,8 @@ Once both applications have ended, the supervisor logs the counts again. The fil
 
 ## Tests
 
+Before closing Term, the driver submits `args saved`. It then reboots the same NVMe image at each scale. The supervisor checks the last record and starts Term without reinstalling any application. Up, Up, Down and Enter run `args saved` again. Tab completes `unse`, lists the two names beginning with `n` in `/t/src`, completes `new file.txt` as one argument to `args` and `cat`, and preserves `missing`. In a fresh terminal confined to `/t`, Up retrieves nothing until the user submits `args local`. Up then recalls it. The supervisor compares the root history before and after this confined run.
+
 `cargo test -p klib --lib shell_session` checks the startup message, prompt text and binary output, queued commands, typed input and repeated cancellation.
 
 `cargo test -p klib --lib term`: wrapping and line ends; control bytes, tabs and stream marks; the line bound and a huge line without a newline; a selection that keeps its text while output arrives, in either direction, and an empty one; a selection cleared by eviction; pointer selection, clipping to the text, a press that began outside, and an empty scrollback; scrolling that keeps the view; the drawn text, error colour, selection, focus outline and scroll bar, and drawing at extreme rectangles; the recall's bound, repeats and walking; a new width that wraps every line again, keeps the stream marks, clears the selection and keeps at most `LINES` lines; a reader of the finished lines that reads each byte once across several resizes of an open line.
@@ -79,4 +92,4 @@ Once both applications have ended, the supervisor logs the counts again. The fil
 - A resize (a border, Alt+Shift+arrow, maximise or restore) changes the columns and the rows: the scrollback and the field follow the window's size, and the scrollback's lines wrap again at the new column count (`klib::term::Term::set_size`, GUI5). A reflow renumbers the lines, so it clears the selection and shows the bottom. The log keeps its place across a reflow: the parts of an unfinished line that the new width finishes are logged when they are finished, and a part holding bytes that were logged before the resize is logged from its first byte not yet logged, so no byte is logged twice (#432, #523). Tabs were expanded to spaces when the output arrived and keep their old stops.
 - Up and Down replace the field. The line being typed is not kept as a draft.
 - A forced restart loses the shell's current directory and variables. The scrollback is kept.
-- Recall and scrollback are lost when the terminal ends. Nothing is saved.
+- Scrollback is lost when the terminal ends. Recall persists only when the history file is writable and drive C survives reboot.

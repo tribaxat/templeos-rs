@@ -229,6 +229,8 @@ GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and s
 - [x] GUI36 (#387) — [Logs](Distribution.md) pages and filters caller-visible records from call 48. The two-scale Eve scenario checks a confined launch, diagnostics and a fault.
 - [x] GUI17 (#368) — [Post and silence notifications](AD12-Shell.md) and browse the last 32 messages, including failed launches and application faults.
 
+GUI49 (#485) adds [bounded terminal history and Tab completion](AD12-Terminal.md#completion-and-recall-gui49). Built-ins and directory entries use the existing shell and file services. The installed application catalogue remains open.
+
 ## Order and dependencies
 
 ```
