@@ -242,6 +242,12 @@ pub struct Calendar {
 }
 
 impl Calendar {
+    /// Leave the displayed minute unchanged on a busy read. The next panel
+    /// tick can try again without delaying input or scheduling.
+    pub fn sample(sample: impl FnMut() -> Option<([u8; 7], u8)>, offset: i16) -> Option<Self> {
+        Self::local(stable_time(sample, |_| false)?, offset)
+    }
+
     /// Call 34 returns seconds in the RTC's 2000..=2255 range.
     pub fn local(seconds: u64, offset: i16) -> Option<Self> {
         let epoch = year_start_date(1970);
@@ -340,6 +346,19 @@ mod tests {
         let mut stalled = [None, Some(valid), Some(valid)].into_iter();
         assert_eq!(stable_time(|| stalled.next().flatten(), |_| false), None);
         assert_eq!(stalled.len(), 2);
+    }
+
+    #[test]
+    fn panel_skips_busy_update() {
+        let midnight = ([0, 0, 0, 6, 1, 3, 24], 6);
+        let mut reads = [Some(midnight), None, Some(midnight), Some(midnight)].into_iter();
+        assert_eq!(Calendar::sample(|| reads.next().flatten(), 60), None);
+        assert_eq!(reads.len(), 2);
+        assert_eq!(
+            Calendar::sample(|| reads.next().flatten(), 60),
+            Calendar::local(1_709_251_200, 60)
+        );
+        assert_eq!(reads.len(), 0);
     }
 
     #[test]

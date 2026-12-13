@@ -201,6 +201,11 @@ pub fn modern_time() -> Option<u64> {
     klib::date::stable_time(cmos_sample, startup_delay)
 }
 
+/// The panel tick runs with interrupts masked. Never wait for an RTC update here.
+pub fn panel_clock(offset: i16) -> Option<klib::date::Calendar> {
+    klib::date::Calendar::sample(cmos_sample, offset)
+}
+
 fn cmos_sample() -> Option<([u8; 7], u8)> {
     use x86_64::instructions::port::Port;
     let (mut index, mut data) = (Port::<u8>::new(0x70), Port::<u8>::new(0x71));

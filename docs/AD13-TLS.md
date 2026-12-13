@@ -48,6 +48,8 @@ Call 34 `clock_time()` returns UTC Unix seconds from the CMOS real-time clock. T
 
 The call returns `E_IO` (-10) if a delay fails, the samples never agree or `klib::date::unix_time` rejects 12-hour mode, invalid BCD digits, out-of-range fields or an impossible date. The compatibility function `Now` can clamp invalid fields. The SDK's `tos::clock_time()` returns `Option<u64>` and supplies the clock for `tls::config`.
 
+The panel refresh runs with interrupts masked. It requires the same matching pair but skips the refresh immediately on a busy read. It keeps the last displayed value until a later refresh succeeds. Only call 34 waits between busy reads.
+
 Limits: the RTC is read as UTC with the years 2000 to 2255, as QEMU's default `-rtc base=utc` sets it. The RTC is as trustworthy as the host that sets it: nothing authenticates it, there is no NTP, no leap second, and no monotonic guarantee between two calls. A host clock that is wrong after `FLOOR` makes validation wrong by the same amount.
 
 ## Entropy
