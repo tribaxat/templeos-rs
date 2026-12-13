@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 17:22:34 | [2026-12-13-172234-gui49-1920x1080-completion.png](2026-12-13-172234-gui49-1920x1080-completion.png) | 1f8b55239a38 | `target/ad12term/1920x1080-completion.ppm` | #485 Tab completes args after X=1 and >out, cat reads redirected output and nested filenames retain spaces |
+| 2026-12-13 17:17:02 | [2026-12-13-171702-gui49-1280x800-completion.png](2026-12-13-171702-gui49-1280x800-completion.png) | 7aea1d1fa96b | `target/ad12term/1280x800-completion.ppm` | #485 Tab completes args after X=1 and >out, cat reads redirected output and nested filenames retain spaces |
 | 2026-12-13 17:10:20 | [2026-12-13-171020-ad25repair-panel-1920.png](2026-12-13-171020-ad25repair-panel-1920.png) | a5151cac784f | `target/ad25repair/panel-1920.ppm` | #365 Scripted repair at both display scales at cc3ae122 |
 | 2026-12-13 17:09:05 | [2026-12-13-170905-ad25repair-panel-1280.png](2026-12-13-170905-ad25repair-panel-1280.png) | b1c29c393fbc | `target/ad25repair/panel-1280.ppm` | #365 Scripted repair at both display scales at cc3ae122 |
 | 2026-12-13 17:05:42 | [2026-12-13-170542-ad20release-repaired.png](2026-12-13-170542-ad20release-repaired.png) | 48512d025c30 | `target/ad20release/repaired.ppm` | #365 Release session after creation and repair at cc3ae122 |
