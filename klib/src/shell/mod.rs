@@ -474,6 +474,7 @@ pub struct Completion {
     pub directory: Option<Vec<u8>>,
     prefix: Vec<u8>,
     quote: Option<u8>,
+    numeric_redirect: bool,
 }
 
 #[allow(
@@ -488,13 +489,15 @@ impl Completion {
         {
             return None;
         }
-        // Include a following '>' so the lexer can distinguish a word ending at the
-        // caret from the start of 2>, >>, 2>> or 2>&1. Other interiors are not word
-        // boundaries and were rejected above.
-        let lookahead = line.get(cursor) == Some(&b'>');
+        // Let the lexer distinguish a reserved descriptor from a word boundary
+        // or the interior of 2>, >>, 2>> or 2>&1.
+        let lookahead = line.get(cursor) == Some(&b'>')
+            || (line.get(cursor) == Some(&b'<')
+                && line[..cursor].last().is_some_and(u8::is_ascii_digit));
         let before = line.get(..cursor + usize::from(lookahead))?;
         // Reuse the command lexer, including escaped blanks and pipeline separators.
         let mut quote = None;
+        let mut numeric_redirect = false;
         let mut tokens = match lex(before) {
             Ok(mut tokens) if lookahead => {
                 if !matches!(tokens.pop(), Some(Tok::Redir(_, at)) if at == cursor) {
@@ -504,7 +507,10 @@ impl Completion {
             }
             // A reserved descriptor like 22> can still be an unfinished command
             // (22tool). Only accept it if the prefix itself lexes successfully.
-            Err(e) if lookahead && e.kind == ErrorKind::FdNumber => lex(&line[..cursor]).ok()?,
+            Err(e) if lookahead && e.kind == ErrorKind::FdNumber => {
+                numeric_redirect = true;
+                lex(&line[..cursor]).ok()?
+            }
             Ok(tokens) => tokens,
             Err(e) if e.kind == ErrorKind::UnterminatedQuote && cursor == line.len() => {
                 let q = *before.get(e.at)?;
@@ -549,6 +555,7 @@ impl Completion {
             directory,
             prefix,
             quote,
+            numeric_redirect,
         })
     }
 
@@ -574,6 +581,10 @@ impl Completion {
                     suffix.push(c);
                 }
                 suffix.extend(self.quote);
+                // Even an exact match needs a boundary so 223>out runs 223.
+                if self.numeric_redirect && suffix.iter().all(u8::is_ascii_digit) {
+                    suffix.push(b' ');
+                }
                 if suffix.len() > room || suffix.is_empty() {
                     return CompletionResult::Unchanged;
                 }
@@ -703,6 +714,31 @@ mod tests {
                 word.matches(names.into_iter(), 32),
                 CompletionResult::Insert(suffix.as_bytes().to_vec()),
                 "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_numeric_commands_round_trip_before_redirects() {
+        use CompletionResult::*;
+        for (redirect, op) in [(">out", Op::Out), (">>out", Op::Append), ("<out", Op::In)] {
+            let input = format!("22{redirect}");
+            let word = Completion::at(input.as_bytes(), 2, b"/t").unwrap();
+            assert_eq!(word.directory, None);
+            for name in ["223", "22"] {
+                let names = [name.as_bytes()];
+                let Insert(suffix) = word.matches(names.into_iter(), 32) else {
+                    panic!("no completion for {name} in {input}")
+                };
+                let line = format!("22{}{redirect}", core::str::from_utf8(&suffix).unwrap());
+                assert_eq!(args(&line), [name]);
+                assert_eq!(redirs(&line), [(op, Some("out".to_string()))]);
+                assert_eq!(word.matches(names.into_iter(), suffix.len() - 1), Unchanged);
+            }
+            assert_eq!(word.matches([b"3".as_slice()].into_iter(), 32), Unchanged);
+            assert_eq!(
+                word.matches([b"223".as_slice(), b"22"].into_iter(), 32),
+                List(b"22\n223".to_vec())
             );
         }
     }
