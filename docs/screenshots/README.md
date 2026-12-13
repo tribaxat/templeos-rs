@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 10:25:12 | [2026-12-13-102512-ad20-repaired.png](2026-12-13-102512-ad20-repaired.png) | d2ca45fadbe0 | `target/x3final/target/ad20release/repaired.ppm` | #65 Shared release regression at 1d78242f after local creation and repair |
+| 2026-12-13 10:11:28 | [2026-12-13-101128-ad20-created.png](2026-12-13-101128-ad20-created.png) | a628a46a2ddf | `target/x3final/target/ad20release/created.ppm` | #65 Shared release regression at 1d78242f after local creation and repair |
 | 2026-12-13 09:54:43 | [2026-12-13-095443-ad20-repaired.png](2026-12-13-095443-ad20-repaired.png) | 6a88c9fdd031 | `target/ad20release/repaired.ppm` | #364 Scripted AD20 release creation and recovery with the child-window SDK |
 | 2026-12-13 09:41:20 | [2026-12-13-094120-ad20-created.png](2026-12-13-094120-ad20-created.png) | 6c13d8cb805e | `target/ad20release/created.ppm` | #364 Scripted AD20 release creation and recovery with the child-window SDK |
 | 2026-12-13 09:35:05 | [2026-12-13-093505-ad20-offline-done.png](2026-12-13-093505-ad20-offline-done.png) | 41521ac966a5 | `target/ad20/offline-done.ppm` | #364 Scripted AD20 product regression with the child-window SDK |

@@ -3,10 +3,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
+import select
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ad20_product as ad  # noqa: E402
@@ -88,7 +94,7 @@ def prepare(srv):
 
 def boot(stage, keys, timeout=450, image=None, kernel='K.efi'):
     os.environ.update(NET)
-    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK).replace('drive=nv0 ', 'drive=nv0,bootindex=0 ')
+    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK).replace('drive=nv0', 'drive=nv0,bootindex=0')
     before = ad.smoke_runs()
     log = ad.run_kernel.run(timeout=timeout, keys=keys, ready=('proc 1: ready session', 1),
                             esp=False)
@@ -354,18 +360,285 @@ def judge(stage, log):
         raise SystemExit(bad)
 
 
+def x3_seed(port, service, mode):
+    """Provision the installed adapter and profiles outside the measured release boot."""
+    build = ad.ad15.build_server
+    cfg = (f'model 10.0.2.2 {port} tls.test {ad.ad15.MODEL}\n'
+           f'build {build.SERVICE} 10.0.2.2 {service.ports[mode]} tls.test {service.key_hex} '
+           f'{service.tool} {build.TARGET}\n')
+    tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
+    image = OUT / 'seed.img'
+    with tempfile.TemporaryDirectory() as tmp:
+        elf = (OUT / 'RBuild.ELF').read_bytes()
+        (Path(tmp) / 'App.ELF').write_bytes(elf)
+        (Path(tmp) / 'App.TXT').write_text(ad.ad15.manifest('RBuild', elf), newline='\n')
+        (Path(tmp) / 'Agent.CFG').write_text(cfg, newline='\n')
+        image.write_bytes(ad.mkimage.build_image([tree, str(ROOT / 'patches'), tmp]))
+    test = OUT / 'Seed.HC'
+    test.write_text('U8 *s;I64 z,n=0;\nDirMk("C:/Modern/Apps");DirMk("C:/Modern/Apps/RBuild");\n'
+                    + ''.join(f's=FileRead("B:/{name}",&z);n+=FileWrite("C:/Modern/{dest}/{name}",s,z)>0;\n'
+                              for name, dest in [('App.ELF', 'Apps/RBuild'), ('App.TXT', 'Apps/RBuild'),
+                                                 ('Agent.CFG', 'Files')])
+                    + '"seed=%d\\n",n;\n', newline='\n')
+    log = ad.ad15.ad14m.boot({'KERNEL_NVME': 'qemu'}, '-accel whpx -cpu host' + ad.ad15.DRIVE,
+                             timeout=180, test=str(test), image=str(image))
+    if 'seed=3' not in log:
+        raise SystemExit('X3 adapter or profile seed failed')
+
+
+X3_SHA = '14f282e4e680efa96e67e42584cb3f2c8cc31764ad8095c94b4937881f988d25'
+
+
+def x3_down(log, port):
+    lines = log.splitlines()
+    endpoint = f'proc 1: {P}exchange 1 inference remote model {ad.ad15.MODEL} at tls.test:{port}'
+    bad = []
+    ad.ui.ordered(bad, lines, ['select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+                               'proc 1: panel start Down', endpoint,
+                               'proc 1: ' + P + 'work incomplete model error Transport(', 'proc 1: sup AgentPanel exit 0'])
+    # ordered() matches prefixes. Require the whole port, and no second attempt elsewhere.
+    if bad or [l for l in lines if l.startswith('proc 1: ' + P + 'exchange ')] != [endpoint]:
+        raise SystemExit(f'Down: expected only {endpoint} before transport failure; {bad}')
+
+
+def x3_staged(project):
+    """Follow only Modern/Files/<project>. A full drive C export would copy Model.KEY."""
+    rs = ad.app_export.redsea_extract
+    with open(DISK, 'rb') as disk:
+        blocks = os.fstat(disk.fileno()).st_size // rs.BLK
+        _, data, last = ad.ci.parts_ok(disk, blocks)[4]
+
+        def read(cluster, size):
+            if not (data <= cluster <= last and 0 < size <= min(4 << 20, (last + 1 - cluster) * rs.BLK)):
+                raise SystemExit(f'{project}: invalid RedSea extent')
+            disk.seek(cluster * rs.BLK)
+            return disk.read(size)
+
+        def children(attr, cluster, size):
+            if not attr & rs.ATTR_DIR or size < 128 or size % 64:
+                raise SystemExit(f'{project}: invalid RedSea directory')
+            directory = read(cluster, size)
+            entries = {}
+            for flags, raw, start, length in struct.iter_unpack('<H38sqq8x', directory[128:]):
+                key = raw.split(b'\0', 1)[0].decode('latin-1')
+                if not key:
+                    break
+                if flags & rs.ATTR_DELETED:
+                    continue
+                if key in entries:
+                    raise SystemExit(f'{project}: duplicate directory entry')
+                entries[key] = flags, start, length
+            return entries
+
+        root, = struct.unpack_from('<q', read(data, rs.BLK), 24)
+        size, = struct.unpack_from('<q', read(root, 64), 48)
+        entries = children(rs.ATTR_DIR, root, size)
+        for name in ('Modern', 'Files', project):
+            if name not in entries:
+                raise SystemExit(f'{project}: missing {name} directory')
+            entries = children(*entries[name])
+        staged = {}
+        for name in ('App.ELF', 'App.TXT'):
+            if name in entries:
+                flags, start, length = entries[name]
+                if flags & rs.ATTR_DIR:
+                    raise SystemExit(f'{project}: {name} is a directory')
+                staged[name] = read(start, length)
+        return staged
+
+
+def x3_outputs(case, jobs, staged):
+    if case == 'Refused':
+        if jobs or staged:
+            raise SystemExit('Refused: unexpected job or staged output')
+        return
+    if set(jobs) != {'job-1'} or jobs['job-1']['mode'] != 'good' or jobs['job-1']['state'] != 'succeeded':
+        raise SystemExit('Switch: expected one successful trusted job')
+    if set(staged) != {'App.ELF', 'App.TXT'} or staged != jobs['job-1']['out']:
+        raise SystemExit('Switch: staged files differ from trusted job')
+    elf = staged['App.ELF']
+    if len(elf) != 2184 or hashlib.sha256(elf).hexdigest() != X3_SHA:
+        raise SystemExit('Switch: unexpected fixture ELF size or digest')
+
+
+class X3Drain:
+    """Only the accepting thread can acknowledge an empty backlog after the cutoff."""
+    def __init__(self, modes):
+        self.cutoff = threading.Event()
+        self.empty = {mode: threading.Event() for mode in modes}
+
+    def after_poll(self, mode, listener):
+        if not self.cutoff.is_set() or self.empty[mode].is_set():
+            return
+        if not select.select([listener], [], [], 0)[0]:
+            self.empty[mode].set()
+
+    def wait(self, fixture, deadline):
+        for mode, ack in self.empty.items():
+            if not ack.wait(max(0, deadline - time.monotonic())):
+                raise SystemExit(f'Down: timed out draining {fixture}/{mode} TCP accepts')
+
+
+class X3Listener:
+    """Let the model server acknowledge the cutoff even when idle in accept()."""
+    def __init__(self, listener, mode, drain, accepts):
+        self.listener, self.mode = listener, mode
+        self.drain, self.accepts = drain, accepts
+
+    def accept(self):
+        while not self.drain.cutoff.is_set():
+            if select.select([self.listener], [], [], 0.1)[0]:
+                break
+        self.drain.after_poll(self.mode, self.listener)
+        conn, addr = self.listener.accept()
+        self.accepts.put(self.mode)
+        return conn, addr
+
+
+def x3_pending_control():
+    """Queue a connection before the cutoff, with no accept loop running yet."""
+    drain = X3Drain(['pending'])
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        listener.settimeout(5)
+        accepts = queue.Queue()
+        monitored = X3Listener(listener, 'pending', drain, accepts)
+        with socket.create_connection(listener.getsockname(), timeout=5):
+            drain.cutoff.set()
+            conn, _ = monitored.accept()
+            conn.close()
+            if drain.empty['pending'].is_set() or accepts.qsize() != 1:
+                raise SystemExit('pending TCP connection missed or acknowledged too early')
+            drain.after_poll('pending', listener)
+            drain.wait('control', time.monotonic() + 5)
+    print('pending control: acknowledged only after accepting the queued connection')
+
+
+class X3Model(ad.model_server.Server):
+    def __init__(self, script):
+        self.accepts = queue.Queue()
+        self.drain = X3Drain([*ad.model_server.MODES, 'agent'])
+        super().__init__(script=script)
+
+    def serve(self, listener, mode):
+        super().serve(X3Listener(listener, mode, self.drain, self.accepts), mode)
+
+
+def x3_accept_control(model, builder, builds):
+    """Hold each connection open without starting TLS. Closing can log a handshake failure."""
+    for fixture, accepts, mode in [(model, model.accepts, 'agent'), (builder, builds, 'good')]:
+        events = len(fixture.log)
+        while not accepts.empty():
+            accepts.get_nowait()
+        with socket.create_connection(('127.0.0.1', fixture.ports[mode]), timeout=5):
+            try:
+                accepted = accepts.get(timeout=5)
+            except queue.Empty:
+                raise SystemExit(f'{mode}: missing TCP accept')
+            if accepted != mode or not accepts.empty() or len(fixture.log) != events:
+                raise SystemExit(f'{mode}: expected one TCP accept and no protocol event')
+            print(f'accept control {mode}: 1 TCP accept, 0 protocol events')
+
+
+def x3():
+    """One TCP slot. The model must release it to the builder and get it back."""
+    x3_pending_control()
+    builds = queue.Queue()
+    builder_drain = X3Drain(ad.ad15.build_server.MODES)
+    service = ad.ad15.build_server.Service(on_accept=builds.put, after_poll=builder_drain.after_poll)
+    source = ('#![no_std]\n#![no_main]\n#[panic_handler]\n'
+              'fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n'
+              '#[unsafe(no_mangle)]\npub extern "C" fn _start() -> ! { loop {} }')
+
+    def respond(req):
+        step = sum(m['role'] == 'assistant' for m in req['messages'])
+        replies = ['Ready.'] if case == 'Control' else [
+            '@tool patch main.rs new\n@with\n' + source + '\n@end', '@tool build App 1\n@end', 'Reviewed.']
+        return replies[step], f'{case} {step}'
+
+    srv = X3Model(script=respond)
+    prepare(srv)
+    ad.ad15.build_apps()
+    port = srv.ports['agent']
+    with (OUT / 'evidence.txt').open('w', newline='\n') as f:
+        print(ad.git('rev-parse', 'HEAD'), ad.git('status', '--porcelain', '--untracked-files=no'), file=f)
+        for name in ('Select.efi', 'K.efi', 'Slot.IMG', 'RBuild.ELF'):
+            print(name, ad.sha(OUT / name), file=f)
+    with socket.socket() as down:
+        down.bind(('127.0.0.1', 0))
+        reserved = down.getsockname()[1]
+        x3_seed(reserved, service, 'good')
+        log = boot('Down', new('Down') + 'Build App.\n' + W(P + 'work incomplete model error') + close + quit_vm, 150)
+        x3_down(log, reserved)
+        deadline = time.monotonic() + 5
+        srv.drain.cutoff.set()
+        builder_drain.cutoff.set()
+        srv.drain.wait('model', deadline)
+        builder_drain.wait('builder', deadline)
+        print('Down: all model and builder listeners acknowledged empty TCP backlogs')
+        counts = srv.accepts.qsize(), builds.qsize()
+        print(f'Down TCP accepts: model={counts[0]} builder={counts[1]}')
+        if counts != (0, 0) or srv.log or service.log:
+            raise SystemExit('unexpected fallback while model unavailable')
+    for case, mode in [('Control', 'rogue'), ('Refused', 'rogue'), ('Switch', 'good')]:
+        if case != 'Refused':
+            x3_seed(port, service, mode)
+        start, calls = len(srv.log), len(service.log)
+        prompt = 'Say ready.' if case == 'Control' else 'Build App.'
+        log = boot(case, new(case) + prompt + '\n' + W(P + 'work waiting the model waits') + close + quit_vm, 200)
+        expected = [f'exchange 1 inference remote model {ad.ad15.MODEL} at tls.test:{port}']
+        events = []
+        if case != 'Control':
+            expected += ['result 1 success', 'exchange 2 inference remote model',
+                         'tool 2 build App 1 location remote fixture-builder',
+                         f'| rbuild Build location: Remote - fixture-builder (https://tls.test:{service.ports[mode]}']
+            if case == 'Refused':
+                expected += ['| rbuild failed tls_identity:', 'result 2 failed']
+                events = ['handshake failed']
+            else:
+                expected += [f'| rbuild verified: Switch/App.ELF 2184 bytes sha256 {X3_SHA};', 'result 2 success']
+                events = ['submit job-1', 'built job-1', 'result job-1', 'artifact App.ELF', 'artifact App.TXT']
+            expected += [f'exchange 3 inference remote model {ad.ad15.MODEL} at tls.test:{port}']
+        bad = []
+        ad.ui.ordered(bad, log.splitlines(), ['select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+                                             *['proc 1: ' + P + e for e in expected], 'proc 1: sup AgentPanel exit 0'])
+        if srv.log[start:] != [('agent', f'served {case} {i}') for i in range(3 if events else 1)]:
+            bad.append('wrong model exchanges')
+        actual = service.log[calls:]
+        if len(actual) != len(events) or any(m != mode or not e.startswith(w) for (m, e), w in zip(actual, events)):
+            bad.append(f'unexpected builder events {actual}')
+        if bad:
+            raise SystemExit(bad)
+        if case != 'Control':
+            staged = x3_staged(case)
+            x3_outputs(case, service.jobs, staged)
+            with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+                print(case, 'staged', {n: (len(b), hashlib.sha256(b).hexdigest()) for n, b in staged.items()}, file=f)
+        print(case, srv.log[start:], actual)
+    x3_accept_control(srv, service, builds)
+    print('test_ad20_release x3: ok')
+
+
 def main():
+    global OUT, DISK
     os.chdir(ROOT)
+    remote = sys.argv[1:] == ['x3']
+    if remote:
+        OUT = ROOT / 'target/ad20x3'
+        DISK = 'target/ad20x3/disk.img'
     if not Path(SDK).is_file():
         raise SystemExit('missing target/sdk/sdk.img (docs/AD17-SDK.md)')
     OUT.mkdir(parents=True, exist_ok=True)
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = DISK
-    ad.DRIVE = ad.DRIVE.replace('target/ad20/', 'target/ad20release/')
-    ad.ad15.DRIVE = ad.ad15.DRIVE.replace('target/ad20/', 'target/ad20release/')
+    ad.ad15.DRIVE = ad.ad15.DRIVE.replace('target/ad20/disk.img', DISK)
+    ad.DRIVE = ad.ad15.DRIVE if remote else ad.DRIVE.replace('target/ad20/disk.img', DISK)
     for k in (*NET, 'KERNEL_NET_CASE', 'KERNEL_UPDATE_FAULT', 'KERNEL_NVME_FAULT',
               'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB', 'KERNEL_AD5', 'KERNEL_AHCI'):
         os.environ.pop(k, None)
+    if remote:
+        return x3()
     resume = sys.argv[1] if len(sys.argv) > 1 else None
     srv = ad.model_server.Server(script=script, agent_port=int((OUT / 'port.txt').read_text()) if resume else 0)
     if not resume:

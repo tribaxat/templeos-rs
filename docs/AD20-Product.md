@@ -1,6 +1,6 @@
 # AD20: the product scenario
 
-Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. The [scripted release streaks](#release-stability-at-b9464fee) passed. X3's two-service coverage and the Codex live smoke remain open.
+Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. The [scripted release streaks](#release-stability-at-b9464fee) and [X3 service switch](#two-remote-services) passed on separate revisions. Live release evidence remains pending for both bridges.
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
@@ -11,7 +11,7 @@ The readiness report reads these rows. Update the relevant row with the revision
 | Evidence | Merged result |
 |---|---|
 | Fixture regression | Passed on `0ffb677e` with the debug HTTPS network case and the `Run.TXT` fixture supervisor. See [Evidence](#evidence). |
-| Release qualification | [Scripted Q4](#release-stability-at-b9464fee) passed at `b9464fee` in the X4 session. X3 two-service coverage remains open. |
+| Release qualification | [Scripted Q4](#release-stability-at-b9464fee) passed at `b9464fee` in the X4 session. [Scripted X3](#two-remote-services) passed at `1d78242f`. |
 | Live bridge (Claude) | [Create smoke](#real-model) passed at `5ac318eb` with `claude-opus-5-5` in the debug fixture. The last change to the bridge at that revision was `067e9887`. |
 | Live bridge (Codex) | The [AD14 bridge](AD14-Bridge.md) is integrated. An authorized live AD20 workflow is still pending. |
 
@@ -116,6 +116,27 @@ The earlier debug runs did not establish isolation. On 2026-12-12 the full scrip
 All three passes exported the same `Find.XFILE`: 142,266 bytes, SHA-256 `6c038435…dc966053`.
 
 The separate WHPX regression at `25b407cc` also passed the full scripted chain with the same export. Its runs under `target/runs/` on 2026-12-12 were `20261212-104636-11628-0` (create), `20261212-104749-11628-0` (reboot), `20261212-104901-11628-0` and `20261212-104908-11628-0` (update), `20261212-104915-11628-0` (fault) and `20261212-105022-11628-0` (offline). The [screenshots index](screenshots/README.md) lists the six screens under that revision.
+
+## Two remote services
+
+Run `py -I tools/scripts/test_ad20_release.py x3` after the SDK preflight. This separate scenario uses the installed release selector and Session with opt-in QEMU networking. A setup boot puts the AD15 RBuild adapter and fixture profiles on drive C. The SDK volume stays detached so the agent selects RBuild. Both TLS clients use test roots. The scripted model and builder listen on distinct loopback ports.
+
+`Down` checks that the guest names the selected model and exact reserved port before reporting a transport failure. After QEMU exits, every model and builder listener has five seconds in total to acknowledge an empty TCP backlog. Both fixtures must then show zero accepts and zero protocol events. A control queues a connection before the listener starts and checks that the accept counts before acknowledgment. Two more controls connect without sending bytes and check that each fixture counts the accept before TLS starts.
+
+`Control` uses only the model. `Refused` checks that an untrusted builder certificate leaves no job, `App.ELF` or `App.TXT` and that the model gets another turn.
+
+`Switch` selects the trusted builder and requires a signed, verified build and a return to the model in the same boot. The harness checks the guest transcript against both servers, pins the 2,184-byte fixture ELF by SHA-256 and compares both staged files on drive C byte for byte with the single successful job. It keeps the file sizes and hashes, slot hashes, run IDs and serial logs under `target/ad20x3/`. It neither installs the remote artifact nor runs live inference. Q4 evidence remains specific to `b9464fee`.
+
+The four boots at `1d78242fcedaf676c3f86104520926da5760ca95` used the same installed disk. The kernel SHA-256 was `8ec830448e708a7d9a627bb25976c9fba84e8261b4d1183521c69b8c50d9676a` and the slot image SHA-256 was `1ab3e348a3cc42eeef6710d205ce736ba4a50ab13dd8c33f93aebad612bb4438`.
+
+| Case | Run under `target/runs/` | Observation |
+|---|---|---|
+| Down | `20261213-100124-30776-0` | The model at `tls.test:61040` failed in transport. All 20 listeners acknowledged. Both accept counts and both event counts were zero. |
+| Control | `20261213-100335-30776-0` | The model served one exchange. The builder logged no events. |
+| Refused | `20261213-100412-30776-0` | The builder saw only a failed handshake. Neither output was staged. The model served the third exchange. |
+| Switch | `20261213-100511-30776-0` | The builder served one job. Both staged files matched its outputs, and the model served the third exchange. |
+
+The staged ELF had SHA-256 `14f282e4e680efa96e67e42584cb3f2c8cc31764ad8095c94b4937881f988d25`. The 48-byte manifest had SHA-256 `1accd2f375fc88a5e998775e771b20179a175ccc9a29d63a43db5335d6132e41`.
 
 ## Real model
 
