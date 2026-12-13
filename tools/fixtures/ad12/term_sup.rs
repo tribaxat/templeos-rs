@@ -75,7 +75,8 @@ fn change_apps(size: &[u8], crc: &[u8]) -> bool {
 /// status. Only these test shells can receive the supervisor's grant.
 fn check_line(line: &[u8], grant: bool, status: i64, error: &[u8]) -> bool {
     let mut h = [0; 4];
-    if app_spawn(b"shell", SPAWN_STDERR, &mut h) != 0
+    let req = [&2u32.to_le_bytes()[..], b"shell\0--term-stderr-v1\0/\0"].concat();
+    if launch(&req, SPAWN_STDERR, &mut h) != 0
         || (grant && process_grant(h[0], procs::GRANT_END) != 0)
         || send(h[1], line) != 0
         || close(h[1]) != 0
@@ -91,13 +92,46 @@ fn check_line(line: &[u8], grant: bool, status: i64, error: &[u8]) -> bool {
         && next(h[2], b"/ $ ")
         && next(h[2], &[0, 1, 0, 0, 0, 0, 0, 0, 0])
         && next(h[2], b"/ $ ")
+        && next(h[3], &[0; 9])
         && (error.is_empty() || next(h[3], error))
+        && next(h[3], &[0; 9])
         && recv(h[2], &mut buf) == E_CLOSED
         && recv(h[3], &mut buf) == E_CLOSED;
     close(h[0]);
     close(h[2]);
     close(h[3]);
     ok
+}
+
+/// The old Term launch. Leave stderr unread past channel capacity, or close
+/// it outright. Each silent command must still produce the next prompt.
+fn legacy_shell(closed: bool) -> bool {
+    let req = [&1u32.to_le_bytes()[..], b"shell\0/\0"].concat();
+    let mut h = [0; 4];
+    if launch(&req, SPAWN_STDERR, &mut h) != 0 {
+        return false;
+    }
+    let [proc, input, output, errors] = h;
+    let mut buf = [0; CHUNK];
+    let mut prompt = |n| {
+        recv(output, &mut buf) == 9
+            && buf[..9] == [0, n, 0, 0, 0, 0, 0, 0, 0]
+            && recv(output, &mut buf) == 4
+            && &buf[..4] == b"/ $ "
+    };
+    let ok = prompt(0)
+        && (!closed || close(errors) == 0)
+        && (0..17).all(|_| {
+            send(input, b"cd /") == 0 && prompt(1) && (closed || wait_poll(&[errors]) == 1)
+        });
+    close(input);
+    if !closed {
+        close(errors);
+    }
+    close(output);
+    let status = wait(proc);
+    close(proc);
+    ok && status == 0
 }
 
 /// Close the reader after startup. An unsuccessful echo must not exit zero.
@@ -188,9 +222,16 @@ fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
         }
     }
     debug(b"history intact");
+    if !legacy_shell(false) || !legacy_shell(true) {
+        debug(b"legacy shell checks failed");
+        return 1;
+    }
+    debug(b"legacy stderr unread and closed ok");
     if !broken_output()
         || !check_line(b"echo 'a b' '' -n >t/msg", false, 0, b"")
         || !read_file(b"t/msg", 32).is_ok_and(|bytes| bytes == b"a b  -n\n")
+        || !check_line(b"kill 0 2>t/err", false, 2, b"")
+        || !read_file(b"t/err", 64).is_ok_and(|bytes| bytes == b"shell: usage: kill <id>\n")
     {
         debug(b"echo checks failed");
         return 1;
@@ -234,6 +275,10 @@ fn main() -> u32 {
     }
     ok &= put(b"t/src/notes.txt", b"error b\nok\nerror a\nerror b\n");
     ok &= put(b"t/src/new file.txt", b"spaced name\n");
+    ok &= put(
+        b"colour",
+        b"plain   build output   ...............................................\x1b[32mGREENREADY\x1b[0m plain\nbefore\x1b[2Jafter\n",
+    );
     let mut history = b"Term history 1\n".to_vec();
     for i in 0..32 {
         history.extend_from_slice(alloc::format!("seed{i}\n").as_bytes());

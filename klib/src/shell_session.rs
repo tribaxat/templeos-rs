@@ -3,15 +3,36 @@
 
 use alloc::vec::Vec;
 
+pub const STDERR_ARG: &[u8] = b"--term-stderr-v1";
+
+/// A separate stderr alone says nothing about whether its reader knows the protocol.
+pub fn wants_stderr_markers<'a>(args: impl Iterator<Item = &'a [u8]>) -> bool {
+    args.eq([b"shell".as_slice(), STDERR_ARG])
+}
+
 fn boundary(lines: u64) -> [u8; 9] {
     let mut msg = [0; 9];
     msg[1..].copy_from_slice(&lines.to_le_bytes());
     msg
 }
 
-/// Both writes must succeed before the shell can take another command.
-pub fn announce(lines: u64, cwd: &[u8], mut write: impl FnMut(&[u8]) -> i64) -> bool {
-    write(&boundary(lines)) == 0 && write(&[cwd, b" $ "].concat()) == 0
+/// On stderr this acknowledges opt-in at startup and ends each command's output.
+/// Like every boundary it is already protected against child lookalikes by relay.
+pub fn is_stderr_end(msg: &[u8]) -> bool {
+    msg == boundary(0)
+}
+
+/// Only negotiated sessions supply the stderr writer. Its first marker precedes
+/// all diagnostics, even if the terminal receives the stdout prompt first.
+pub fn announce(
+    lines: u64,
+    cwd: &[u8],
+    stderr: Option<impl FnOnce(&[u8]) -> i64>,
+    mut stdout: impl FnMut(&[u8]) -> i64,
+) -> bool {
+    stderr.is_none_or(|send| send(&boundary(0)) == 0)
+        && stdout(&boundary(lines)) == 0
+        && stdout(&[cwd, b" $ "].concat()) == 0
 }
 
 pub fn is_clear(msg: &[u8]) -> bool {
@@ -72,6 +93,7 @@ pub struct Pending {
     lines: u64,
     cancelled: bool,
     expect_prompt: bool,
+    stderr_markers: bool,
     cwd: Vec<u8>,
 }
 
@@ -81,7 +103,12 @@ impl Pending {
     }
 
     /// Returns true for a control message, which never goes to the display.
-    pub fn consume(&mut self, msg: &[u8]) -> bool {
+    pub fn consume(&mut self, msg: &[u8], err: bool) -> bool {
+        if err {
+            let marker = is_stderr_end(msg);
+            self.stderr_markers |= marker;
+            return marker;
+        }
         // Only the stdout message immediately after a boundary belongs to the shell.
         // Keep displaying it, and never infer a directory from ordinary child output.
         if core::mem::take(&mut self.expect_prompt) {
@@ -104,6 +131,12 @@ impl Pending {
 
     pub fn idle_directory(&self) -> Option<&[u8]> {
         (self.lines == 0 && !self.cwd.is_empty()).then_some(&self.cwd)
+    }
+
+    /// Old shells ignore the launch argument. Their stderr lacks boundaries,
+    /// so display it literally without waiting for an acknowledgement.
+    pub fn styled(&self, err: bool) -> bool {
+        !err || self.stderr_markers
     }
 
     /// None at idle. A second cancel of the same command forces a restart.
@@ -140,12 +173,12 @@ mod tests {
             screen.clear();
             assert_eq!(gate.readable(Some(first)), Some(first));
             assert_eq!(gate.readable(Some(other)), Some(other));
-            assert!(pending.consume(&boundary(1)));
-            assert!(!pending.consume(b"/t $ "));
+            assert!(pending.consume(&boundary(1), false));
+            assert!(!pending.consume(b"/t $ ", false));
             assert_eq!(pending.idle_directory(), None);
             screen.extend_from_slice(b"new stdout\nnew stderr\n");
-            assert!(pending.consume(&boundary(1)));
-            assert!(!pending.consume(b"/t $ "));
+            assert!(pending.consume(&boundary(1), false));
+            assert!(!pending.consume(b"/t $ ", false));
             assert_eq!(pending.idle_directory(), Some(b"/t".as_slice()));
             assert_eq!(screen, b"new stdout\nnew stderr\n");
             assert!(!gate.marker(first));
@@ -187,7 +220,7 @@ mod tests {
     fn failed_announcement_stops_at_the_failed_write() {
         for fail in [1, 2, 3] {
             let mut sent = Vec::new();
-            let ok = announce(3, b"/t", |msg| {
+            let ok = announce(3, b"/t", None::<fn(&[u8]) -> i64>, |msg| {
                 sent.push(msg.to_vec());
                 if sent.len() == fail { -5 } else { 0 }
             });
@@ -201,15 +234,74 @@ mod tests {
     }
 
     #[test]
+    fn stderr_requires_explicit_opt_in_and_acknowledgement() {
+        let shell = b"shell".as_slice();
+        assert!(!wants_stderr_markers(core::iter::empty()));
+        assert!(!wants_stderr_markers([shell].into_iter()));
+        assert!(!wants_stderr_markers(
+            [shell, b"--term-stderr-v2"].into_iter()
+        ));
+        assert!(!wants_stderr_markers(
+            [shell, STDERR_ARG, b"extra"].into_iter()
+        ));
+        assert!(wants_stderr_markers([shell, STDERR_ARG].into_iter()));
+        let mut p = Pending::default();
+        assert!(p.consume(&boundary(0), false));
+        assert!(!p.consume(b"/ $ ", false));
+        assert!(p.styled(false));
+        assert!(!p.styled(true));
+        relay(&boundary(0), |part| assert!(!p.consume(part, true)));
+        assert!(!p.styled(true));
+        assert!(announce(
+            0,
+            b"/",
+            Some(|m: &[u8]| {
+                assert!(p.consume(m, true));
+                0
+            }),
+            |_| 0
+        ));
+        assert!(p.styled(true));
+        assert_eq!(p.idle_directory(), Some(b"/".as_slice()));
+    }
+
+    #[test]
+    fn stderr_end_is_private_and_never_retires_a_line() {
+        let mut pending = Pending::default();
+        pending.submit();
+        let fail = |_: &[u8]| -6;
+        assert!(!announce(0, b"/", Some(fail), |_| 0));
+        assert!(!announce(1, b"/", Some(fail), |_| panic!(
+            "stdout after failed stderr"
+        )));
+        let marker = boundary(0);
+        assert!(pending.consume(&marker, true));
+        assert_eq!(pending.cancel(), Some(false));
+        assert!(!pending.consume(&boundary(1), true));
+        assert!(!pending.consume(&boundary(u64::MAX), true));
+        let mut bytes = Vec::new();
+        relay(&marker, |part| {
+            assert!(!pending.consume(part, true));
+            assert!(!pending.consume(part, false));
+            bytes.extend_from_slice(part);
+        });
+        assert_eq!(bytes, marker);
+        assert!(pending.consume(&boundary(1), false));
+        assert!(pending.consume(&marker, true));
+        assert!(!pending.consume(b"/t $ ", false));
+        assert_eq!(pending.idle_directory(), Some(b"/t".as_slice()));
+    }
+
+    #[test]
     fn output_cannot_complete_a_line() {
         let mut p = Pending::default();
         p.submit();
         assert_eq!(p.cancel(), Some(false));
-        assert!(p.consume(&boundary(0))); // late startup
+        assert!(p.consume(&boundary(0), false)); // late startup
         for m in [b"$ ".as_slice(), b"/t $ ", &boundary(1), &[0; 8], &[0; 10]] {
             let mut bytes = Vec::new();
             relay(m, |part| {
-                assert!(!p.consume(part));
+                assert!(!p.consume(part, false));
                 bytes.extend_from_slice(part);
             });
             assert_eq!(bytes, m);
@@ -223,17 +315,17 @@ mod tests {
         p.submit();
         p.submit();
         assert_eq!(p.cancel(), Some(false));
-        assert!(p.consume(&boundary(1)));
+        assert!(p.consume(&boundary(1), false));
         assert_eq!(p.idle_directory(), None);
-        assert!(!p.consume(b"/t $ "));
+        assert!(!p.consume(b"/t $ ", false));
         assert_eq!(p.idle_directory(), None);
         assert_eq!(p.cancel(), Some(false));
         assert_eq!(p.cancel(), Some(true)); // second command still outstanding
         p.submit();
         p.submit();
-        assert!(p.consume(&boundary(3))); // command and two stdin lines
-        assert!(!p.consume(b"/t/src $ "));
-        assert!(!p.consume(b"/fake $ "));
+        assert!(p.consume(&boundary(3), false)); // command and two stdin lines
+        assert!(!p.consume(b"/t/src $ ", false));
+        assert!(!p.consume(b"/fake $ ", false));
         assert_eq!(p.idle_directory(), Some(b"/t/src".as_slice()));
         assert_eq!(p.cancel(), None);
         assert_eq!(p.cancel(), None);
