@@ -294,7 +294,7 @@ impl Panel {
 // Only the copy launched here gets a reply channel. A shell launch of Install,
 // a startup file or another application cannot submit an install request.
 #[cfg(session_live)]
-fn installer(h: [u64; 4]) {
+fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
     let mut rows = alloc::vec::Vec::new();
     for disk in 0..9 {
         let mut row = [0u8; 96];
@@ -309,7 +309,20 @@ fn installer(h: [u64; 4]) {
         rows.extend_from_slice(b"No NVMe disks available");
     }
     let mut request = [0; 2];
-    if send(h[1], &rows) == 0 && recv(h[2], &mut request) == 2 {
+    let sent = send(h[1], &rows) == 0;
+    if sent {
+        // Keep other launcher entries responsive while the user decides.
+        while wait_any(&[h[2], u64::MAX]) == 1 {
+            let mut name = [0; 64];
+            if let Ok(n) = usize::try_from(shell_poll(&mut name))
+                && n > 0
+                && &name[..n] != b"Install"
+            {
+                start(b"launch", &name[..n], panel);
+            }
+        }
+    }
+    if sent && recv(h[2], &mut request) == 2 {
         let [disk, profile] = request;
         if matches!(profile, 1 | 2) {
             let result = sc(53, profile.into(), disk.into(), 0, 0);
@@ -389,7 +402,7 @@ fn main() -> u32 {
         if &name[..n as usize] == b"Install" {
             let mut h = [0; 4];
             if app_spawn(b"Install", 0, &mut h) == 0 {
-                installer(h);
+                installer(h, &mut panel);
             } else {
                 shell_notice(b"Cannot start Install");
             }

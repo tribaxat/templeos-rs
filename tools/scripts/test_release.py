@@ -262,8 +262,8 @@ def boots(files, tmp):
     require('LBA 0 is not all zero' in log, log[-2000:])
     eve = '\x05proc 1: ready session\n\x01'
     launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\n'
-              '\x05Select a blank NVMe disk by number.\n')
-    log = boot(launch + '1\x05Only a blank disk can be selected.\naey\x01', 'install-refused')
+              '\x05proc 4: Select a blank NVMe disk by number.\n')
+    log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
     require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])
     with disk.open('r+b') as f:
         f.write(bytes(512))
@@ -288,10 +288,10 @@ def boots(files, tmp):
     second = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
               'if=none,id=nv1 -device nvme,serial=ad30,drive=nv1')
     os.environ['TOS_QEMU_ARGS'] = base + nvme + second
-    log = boot(launch + '2a\x05with Adam as default?\n\x02sendkey esc\n\x01')
+    log = boot(launch + '2a\x05proc 4: Install on disk 2 with Adam as default?\n\x02sendkey esc\n\x01')
     require('544 MiB  blank' in log and '512 MiB  not blank' in log, log[-3000:])
-    log = boot(launch + '2e\x05with Eve as default?\n\x01\x02screendump target/live-install-confirm.ppm\n'
-               'y\x05Installed. Remove live media and reboot.\n\x01', 'install-eve', writes=True)
+    log = boot(launch + '2e\x05proc 4: Install on disk 2 with Eve as default?\n\x01\x02screendump target/live-install-confirm.ppm\n'
+               'y\x05proc 4: Installed. Remove live media and reboot.\n\x01', 'install-eve', writes=True)
     require('install: done' in log and run_kernel.sha256(other) == digest, log[-3000:])
     nvme = second
     expected.write_bytes(files['EFI/TOS/PROFILE.TXT'])

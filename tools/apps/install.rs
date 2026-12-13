@@ -68,7 +68,7 @@ fn main() -> u32 {
             );
             c.text(
                 24,
-                r.y + 3,
+                43 + 24 * i as i64,
                 row,
                 cols.saturating_sub(2),
                 if row.ends_with(b"  blank") {

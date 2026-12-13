@@ -489,8 +489,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         }
         log!("modern: live RAM drive C");
         crate::install::set_source(boot.install, true);
+        // BARs must be mapped before processes exist. Leave DMA disabled and
+        // defer controller initialization until the installer asks for a list.
         crate::nvme::attach(&boot);
-        crate::nvme::start();
     } else if crate::nvme::INSTALL {
         // Polled with HPET deadlines, so interrupts may stay off; the journal of drive C is
         // replayed before it is mounted (I59). Without a disk the file service answers `E_IO`.
@@ -2178,7 +2179,10 @@ fn system_install(op: u64, disk: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
         .ok_or(E_INVAL)?;
     let profile = match op {
         0 => {
-            let row = on_load_stack(|| crate::nvme::describe(index).ok_or(E_NOENT))?;
+            let row = on_load_stack(|| {
+                crate::nvme::start();
+                crate::nvme::describe(index).ok_or(E_NOENT)
+            })?;
             if cap < row.len() as u64 {
                 return Err(E_LIMIT);
             }

@@ -1,5 +1,6 @@
 //! The NVMe driver (docs/P7-DMA-Integration.md, docs/P7-NVMe-Host-Logic.md): one
-//! controller, namespace 1, one admin and one I/O queue pair, polled completions, one
+//! mounted controller (live installer targets stay unmounted), namespace 1,
+//! one admin and one I/O queue pair per controller, polled completions, one
 //! command at a time through a driver-owned bounce buffer. Its disk appears to HolyC as a
 //! `BDT_ATA` device on letters C to L whose RedSea partitions `klib::dsk::gpt_drvs_add`
 //! mounts; `klib::dsk` sends that device's blocks here through [`io`]. Namespace 2, when
@@ -55,7 +56,8 @@ struct Nvme {
 
 /// A mapped controller between `attach` and `start`.
 // SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
-// on Adam before other tasks, and `io` inside `klib::dsk` calls with interrupts off.
+// at boot or on the live supervisor's load stack under the disk lock, and
+// `io` inside `klib::dsk` calls with interrupts off.
 type Mapping = (pci::Device, *mut u8, usize, bool);
 static mut ATTACHED: alloc::vec::Vec<Mapping> = alloc::vec::Vec::new();
 // Live controllers never enter the mounted device or journal paths.
@@ -93,9 +95,12 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         return;
     };
     attach_one(boot, f);
-    for other in nvme {
-        if boot.live {
+    for (i, other) in nvme.enumerate() {
+        if boot.live && i < 8 {
             attach_one(boot, other);
+        } else if boot.live {
+            log!("nvme: live disk list full");
+            break;
         } else {
             log!("nvme: ignored, one controller only bdf={:?}", other.bdf);
         }
@@ -142,8 +147,7 @@ fn attach_one(boot: &crate::boot::BootInfo, f: &klib::pci::Function) {
     }
 }
 
-/// Brings the attached controller up and mounts its RedSea partitions. On Adam, after
-/// `task::init`, with interrupts on.
+/// Consume pending mappings once. Live targets skip all partition and mount logic.
 pub fn start() {
     // SAFETY: see the statics.
     for mapping in unsafe { (&raw mut ATTACHED).replace(alloc::vec::Vec::new()) } {
@@ -387,7 +391,7 @@ pub fn describe(index: usize) -> Option<alloc::string::String> {
         alloc::format!(
             "{}  {}  {} MiB  {}",
             index + 1,
-            d.ctrl.model,
+            d.ctrl.model.replace('$', "?"),
             d.ns.blocks.saturating_mul(d.ns.blk_size as u64) >> 20,
             status
         )

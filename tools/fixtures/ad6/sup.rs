@@ -178,7 +178,8 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         // unmapped output, and `window_draw` and `window_event` of a forged handle (#49);
         // `clip_set` and `clip_get` without a focused window, and `shell_take` and
         // `shell_notice` from a process that is not the supervisor (#50); `file_remove` and
-        // `file_rename` of an overlong name (#46); `files_write` of an overlong request (#299).
+        // `file_rename` of an overlong name (#46); `files_write` of an overlong request (#299);
+        // system_install from a process without supervisor rights (#494).
         &[
             E_LIMIT,
             E_INVAL,
@@ -205,6 +206,7 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
             E_INVAL,
             E_INVAL,
             E_LIMIT,
+            E_RIGHTS,
             E_NOSYS,
             E_NOSYS,
             E_NOSYS,

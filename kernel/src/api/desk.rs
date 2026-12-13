@@ -705,27 +705,31 @@ fn install_choice() -> Result<(), &'static str> {
         line.push(b'\n');
         super::strs::puts_vec(line);
     }
-    let key = || super::GetChar(null_mut(), true, false);
+    let key = || {
+        u8::try_from(super::GetChar(null_mut(), true, false))
+            .unwrap_or(0)
+            .to_ascii_lowercase()
+    };
     puts(b"Choose a blank NVMe disk (1-9), Esc cancels: ");
     crate::log!("install: choose disk");
     let n = key();
-    if !(49..=57).contains(&n) {
+    if !(b'1'..=b'9').contains(&n) {
         return Err("cancelled");
     }
-    let index = (n - 49) as usize;
+    let index = usize::from(n - b'1');
     locked(|| nvme::blank(index))?;
     puts(b"\nBoot by default: A Adam or E Eve? ");
     crate::log!("install: choose profile");
     let (name, profile) = match key() {
-        65 | 97 => ("Adam", install::ADAM),
-        69 | 101 => ("Eve", install::EVE),
+        b'a' => ("Adam", install::ADAM),
+        b'e' => ("Eve", install::EVE),
         _ => return Err("cancelled"),
     };
     super::strs::puts_vec(
         alloc::format!("\nInstall {name} on NVMe {}? Y confirms: ", index + 1).into_bytes(),
     );
     crate::log!("install: confirm {name}");
-    if !matches!(key(), 89 | 121) {
+    if key() != b'y' {
         return Err("cancelled");
     }
     locked(|| install::run(index, Some(profile)))
