@@ -354,11 +354,17 @@ class SerialEvidence(Fixture):
                                 # Another request's empty status must not override our busy reply.
                                 f.write('{"id":-1,"return":"portb[0x0064] = 0x18"}\n')
                             f.write(json.dumps({'id': request['id'], 'return': result or ''}) + '\n')
-                            if line == 'sendkey x\n':
+                            if line == 'sendkey ret\n':
+                                with open(os.path.join(os.path.dirname(self.log_path), 'ps2.trace'), 'ab') as trace:
+                                    trace.write(b'ps2_keyboard_event k lnx 28 down 1\nps2_read_data k\n'
+                                                b'pckbd_kbd_read_data 0x1c\n')
+                                    trace.write(getattr(owner, 'final_bytes', b''))
                                 reason = getattr(owner, 'reason', 'guest-reset')
                                 f.write(json.dumps({'event': 'SHUTDOWN', 'data': {
                                     'guest': reason == 'guest-reset', 'reason': reason}}) + '\n')
                                 self.exiting = True
+                                if getattr(owner, 'buffered_exit', False):
+                                    self.returncode = 0
                         return write(line)
                     self.stdin.write = respond
                 elif on_key:   # the guest's answer to a typed key, appended to the serial log
@@ -451,7 +457,7 @@ class SerialEvidence(Fixture):
                                               ('host-qmp-quit', 0), ('guest-shutdown', 0)):
             with self.assertRaisesRegex(SystemExit, 'no clean QEMU guest reset'):
                 self.keys_run(self.prompt(1) + self.prompt(2) + b'42\n392\nreset: keyboard controller\n',
-                              'x', on_key=answer, ps2_flow=True)
+                              '\n', on_key=answer, ps2_flow=True)
             self.assertEqual(self.record['result']['failed_stage'], 'result')
             shutil.rmtree(self.runs)
 
@@ -464,6 +470,57 @@ class SerialEvidence(Fixture):
             put(path, shift + event + b'\nps2_read_data k\npckbd_kbd_read_data 0xaa\n')
             with self.assertRaisesRegex(SystemExit, 'command or reset'):
                 run_kernel.ps2_drained(path, 0, 1)
+
+    def test_ps2_status_boundary(self):
+        path = os.path.join(self.root, 'ps2.trace')
+        chord = (b'ps2_keyboard_event k lnx 33 down 1\nps2_read_data k\npckbd_kbd_read_data 0x21\n'
+                 b'ps2_keyboard_event k lnx 33 down 0\nps2_read_data k\npckbd_kbd_read_data 0xa1\n')
+        reset = (b'ps2_write_keyboard k val 255\nps2_read_data k\npckbd_kbd_read_data 0xfa\n'
+                 b'ps2_read_data k\npckbd_kbd_read_data 0xaa\n')
+        parse = run_kernel.ps2_drained
+        for split in (0, 8, len(reset)):
+            put(path, chord)
+            monitor = mock.Mock()
+            monitor.process.poll.return_value = None
+
+            def after_eof(*args):
+                result = parse(*args)
+                if args[1] == 0:
+                    with open(path, 'ab') as f:
+                        f.write(reset[:split])
+                return result
+
+            def status(command):
+                with open(path, 'ab') as f:
+                    f.write(reset[split:])
+                return 'portb[0x0064] = 0x18'
+
+            monitor.command.side_effect = status
+            with mock.patch.object(run_kernel, 'ps2_drained', after_eof), \
+                    self.assertRaisesRegex(SystemExit, 'command or reset'):
+                run_kernel.ps2_wait(monitor, path, (0, 1), run_kernel.time.monotonic() + 1)
+
+    def test_matrix_final_return(self):
+        def answer(log, line):
+            return 'portb[0x0064] = 0x18' if line.startswith('i /b') else ''
+
+        def finish():
+            return self.keys_run(self.prompt(1) + self.prompt(2), '\n', on_key=answer, ps2_flow=True)
+
+        self.buffered_exit = True
+        self.final_bytes = b'pckbd_kbd_write_command 0xfe\n'
+        self.assertEqual(finish(), ['sendkey ret'])
+        for self.final_bytes in (b'ps2_kbd_reset k\n', b'ps2_write_key'):
+            shutil.rmtree(self.runs)
+            with self.assertRaisesRegex(SystemExit, 'PS/2 trace'):
+                finish()
+
+    def test_matrix_late_exit(self):
+        self.exit_at = 1.15
+        with self.assertRaisesRegex(SystemExit, 'no clean QEMU guest reset'):
+            self.keys_run(self.prompt(1) + self.prompt(2), '\n', ps2_flow=True,
+                          on_key=lambda log, line: 'portb[0x0064] = 0x18' if line.startswith('i /b') else '')
+        self.assertLessEqual(self.elapsed, 1.0)
 
     def test_ps2_read_order(self):
         path = os.path.join(self.root, 'ps2.trace')
@@ -501,7 +558,7 @@ class SerialEvidence(Fixture):
 
     def test_ps2_flow(self):
         start = self.prompt(1) + self.prompt(2)
-        sent = ['sendkey shift-f', 'sendkey x']
+        sent = ['sendkey shift-f', 'sendkey ret']
 
         def answer(log, line):
             with open(os.path.join(os.path.dirname(log), 'ps2.trace'), 'ab') as f:
@@ -514,21 +571,21 @@ class SerialEvidence(Fixture):
                         if key != 170 or drained:
                             f.write(b'ps2_read_data k\npckbd_kbd_read_data 0x%02x\n' % key)
 
-        self.assertEqual(self.keys_run(start, 'Fx'), sent)
+        self.assertEqual(self.keys_run(start, 'F\n'), sent)
         self.assertNotIn('-trace', self.record['qemu']['args'])
         shutil.rmtree(self.runs)
         busy, drained = True, True
         with self.assertRaisesRegex(SystemExit, 'PS/2 trace did not drain'):
-            self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True)
+            self.keys_run(start, 'F\n', on_key=answer, ps2_flow=True)
         self.assertNotIn('sendkey', self.process.stdin.getvalue())
         shutil.rmtree(self.runs)
         busy = False
-        self.assertEqual(self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True), sent)
+        self.assertEqual(self.keys_run(start, 'F\n', on_key=answer, ps2_flow=True), sent)
         self.assertTrue(self.record['ps2_flow'])
         shutil.rmtree(self.runs)
         drained = False
         with self.assertRaisesRegex(SystemExit, 'PS/2 trace did not drain'):
-            self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True)
+            self.keys_run(start, 'F\n', on_key=answer, ps2_flow=True)
         self.assertEqual(self.record['result']['failed_stage'], 'keys')
         self.assertAlmostEqual(self.elapsed, 1, delta=0.011)
         self.assertEqual([s for s in self.process.stdin.getvalue().splitlines() if s.startswith('sendkey')], sent[:1])
@@ -541,7 +598,7 @@ class SerialEvidence(Fixture):
         def sleep(seconds):
             clock[0] += seconds
             self.elapsed = clock[0]
-            if getattr(self.process, 'exiting', False):
+            if getattr(self.process, 'exiting', False) and clock[0] >= getattr(self, 'exit_at', 0):
                 self.process.returncode = getattr(self, 'exit_status', 0)
             while later and clock[0] >= later[0][0]:
                 with open(self.process.log_path, 'ab') as f:
