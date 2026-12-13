@@ -576,6 +576,10 @@ fn rm(c: &mut Cmd, args: &[&[u8]]) -> u32 {
             Ok(None) => c.fail(op, "not-found"),
             Ok(Some(true)) if !rec => c.fail(op, "is-a-directory"),
             Ok(Some(d)) => {
+                if d {
+                    // Let the shell handle a queued cancel before the first removal.
+                    yield_now();
+                }
                 erase(c, op, &sp, d);
             }
         }
