@@ -34,6 +34,10 @@ pub const READ_MAX: usize = 64 << 10;
 /// What the runtime needs of the system. Project paths are `<project>/<name>`, SDK paths are
 /// relative to the volume's root; errors are the kernel's.
 pub trait Sys {
+    /// A short read is allowed. The compiler has no input stream.
+    fn input(&mut self, _buf: &mut [u8]) -> Result<usize, i64> {
+        Ok(0)
+    }
     /// The whole project file.
     fn read(&mut self, path: &[u8]) -> Result<Vec<u8>, i64>;
     /// Opens the project file to write; nothing changes before [`Sys::commit`].
@@ -195,6 +199,8 @@ type R<T> = Result<T, u16>;
 /// The runtime's state across the modules it runs: the mounts, the memory tree and the SDK's
 /// files. Each run gets fresh descriptors.
 pub struct Wasi {
+    project_only: bool,
+    limits: wasmi::StoreLimits,
     sys: Box<dyn Sys>,
     mounts: Vec<(Vec<u8>, Src)>,
     mem: BTreeMap<Vec<u8>, Node>,
@@ -328,6 +334,8 @@ impl Wasi {
     /// mount names the SDK.
     pub fn new(sys: Box<dyn Sys>, mounts: Vec<(Vec<u8>, Src)>) -> Result<Self, String> {
         let mut w = Wasi {
+            project_only: false,
+            limits: Default::default(),
             sys,
             mounts: Vec::new(),
             mem: BTreeMap::new(),
@@ -352,6 +360,27 @@ impl Wasi {
                 .map_err(|e| format!("Manifest.TXT of the SDK: {}", error_name(e)))?;
             w.sdk = manifest(&m).map_err(|l| format!("Manifest.TXT of the SDK: line {l}"))?;
         }
+        Ok(w)
+    }
+
+    /// AD26 has one preopen, the current project. No SDK or temporary mounts.
+    pub fn project(sys: Box<dyn Sys>, project: &[u8]) -> Result<Self, String> {
+        if matches!(project, b"" | b"." | b"..") || project.contains(&b'/') || project.contains(&0)
+        {
+            return Err("run from a project directory".into());
+        }
+        let mut w = Self::new(sys, Vec::new())?;
+        w.mem.clear();
+        w.mounts
+            .push((b"/".to_vec(), Src::Project(project.to_vec())));
+        w.project_only = true;
+        w.limits = wasmi::StoreLimitsBuilder::new()
+            .memories(1)
+            .memory_size(64 << 20)
+            .tables(1)
+            .table_elements(1 << 18)
+            .trap_on_grow_failure(true)
+            .build();
         Ok(w)
     }
 
@@ -380,6 +409,9 @@ impl Wasi {
 
     /// The whole file at the guest path `path`: how a module is loaded.
     pub fn load(&mut self, path: &[u8]) -> Result<Vec<u8>, String> {
+        if self.project_only && path.starts_with(b"/") {
+            return Err("expected a project-relative module".into());
+        }
         let p = join(b"/", path.strip_prefix(b"/").unwrap_or(path))
             .map_err(|_| String::from("bad module path"))?;
         let name = String::from_utf8_lossy(&p).into_owned();
@@ -475,12 +507,15 @@ impl Wasi {
 
     /// The guest path `rel` from the directory `fd`, as read from memory.
     fn path(&mut self, m: &mut [u8], fd: i32, p: u32, n: u32) -> R<Vec<u8>> {
-        let rel = sl(m, p, n)?.to_vec();
+        if self.project_only && n > 4096 {
+            return Err(ENOTCAPABLE);
+        }
+        let rel = sl(m, p, n)?;
         let d = self.fd(fd)?;
         if !matches!(d.obj, Obj::Dir) {
             return Err(ENOTDIR);
         }
-        join(&d.path.clone(), &rel)
+        join(&d.path, rel)
     }
 
     /// A free descriptor, before anything is opened for it.
@@ -611,6 +646,9 @@ impl Wasi {
             .and_then(Option::as_mut)
             .ok_or(EBADF)?;
         let n = match &f.obj {
+            Obj::Stdin if self.project_only && !buf.is_empty() => {
+                sys.input(buf).map_err(|_| EIO)?
+            }
             Obj::Stdin => 0,
             Obj::Out(_) => return Err(EBADF),
             Obj::Dir => return Err(EISDIR),
@@ -654,6 +692,9 @@ impl Wasi {
                 }
                 let at = usize::try_from(f.pos).map_err(|_| EFAULT)?;
                 let end = at.checked_add(bytes.len()).ok_or(ENOSPC)?;
+                if self.project_only && end > 4 << 20 {
+                    return Err(ENOSPC);
+                }
                 let len = d.len();
                 if end > len {
                     d.try_reserve(end - len).map_err(|_| ENOSPC)?;
@@ -851,6 +892,9 @@ impl Wasi {
             Err(e) => return (w, Err(format!("invalid module: {e}"))),
         };
         let mut store = Store::new(&engine, w);
+        if store.data().project_only {
+            store.limiter(|w| &mut w.limits);
+        }
         let r = instantiate(&engine, &module, &mut store).and_then(|i| {
             i.get_typed_func::<(), ()>(&store, "_start")
                 .map_err(|e| format!("no _start: {e}"))
@@ -904,6 +948,9 @@ fn ret(r: R<()>) -> Result<i32, Error> {
 
 /// Each iovec of the list at `iovs`, as (address, length).
 fn iovecs(m: &mut [u8], iovs: u32, n: u32) -> R<Vec<(u32, u32)>> {
+    if n > 1024 {
+        return Err(EINVAL);
+    }
     (0..n)
         .map(|i| {
             let at = iovs

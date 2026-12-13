@@ -1,3 +1,4 @@
+//! `wasi run MODULE ARG...` runs a single project module with the shell's streams.
 //! The AD17 runtime (T6, #323, docs/AD17-WASI.md, decision I105): runs WebAssembly modules,
 //! `rustc.wasm` and `wild.wasm` of the SDK volume, with Wasmi (D25) and the `wasirt` WASI layer,
 //! one after the other in one process, so their temporary files stay in its memory.
@@ -108,9 +109,26 @@ unsafe impl GlobalAlloc for Heap {
 static HEAP: Heap = Heap;
 
 /// The file service and the SDK volume through the SDK's calls.
-struct Guest;
+#[derive(Default)]
+struct Guest {
+    pending: Vec<u8>,
+}
 
 impl Sys for Guest {
+    fn input(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
+        if self.pending.is_empty() {
+            let mut chunk = [0; CHUNK];
+            match stdin(&mut chunk) {
+                E_CLOSED => return Ok(0),
+                e if e < 0 => return Err(e),
+                n => self.pending.extend_from_slice(&chunk[..n as usize]),
+            }
+        }
+        let n = buf.len().min(self.pending.len());
+        buf[..n].copy_from_slice(&self.pending[..n]);
+        self.pending.drain(..n);
+        Ok(n)
+    }
     fn read(&mut self, path: &[u8]) -> Result<Vec<u8>, i64> {
         read_file(path, FILE_MAX)
     }
@@ -185,7 +203,7 @@ impl Sys for Guest {
 }
 
 fn note(text: &[u8]) {
-    Guest.note(text);
+    Guest::default().note(text);
 }
 
 /// A module and its arguments.
@@ -221,11 +239,23 @@ fn parse(project: &[u8]) -> Option<(Vec<(Vec<u8>, Src)>, Vec<Vec<u8>>, Vec<Cmd>)
 fn run() -> u32 {
     // The current directory `app_launch` gives is `/<project>`.
     let project = cwd().and_then(|d| d.strip_prefix(b"/")).unwrap_or_default();
-    let Some((maps, env, cmds)) = parse(project) else {
+    let mut args = args().skip(1);
+    let single = args.next() == Some(&b"run"[..]);
+    let sys = Box::new(Guest::default());
+    let (runtime, env, cmds) = if single {
+        let Some(module) = args.next() else {
+            note(b"usage: wasi run MODULE [ARG...]");
+            return FAILED;
+        };
+        let cmd: Cmd = (module.to_vec(), args.map(<[u8]>::to_vec).collect());
+        (Wasi::project(sys, project), Vec::new(), alloc::vec![cmd])
+    } else if let Some((maps, env, cmds)) = parse(project) {
+        (Wasi::new(sys, maps), env, cmds)
+    } else {
         note(b"wasirt: usage: wasi [--map GUEST=SRC]... [--env N=V]... MODULE ARG... [--then MODULE ARG...]...");
         return FAILED;
     };
-    let mut w = match Wasi::new(Box::new(Guest), maps) {
+    let mut w = match runtime {
         Ok(w) => w,
         Err(e) => {
             note(&[b"wasirt: ", e.as_bytes()].concat());
@@ -236,7 +266,7 @@ fn run() -> u32 {
     for (module, rest) in cmds {
         let file = module.rsplit(|&c| c == b'/').next().unwrap_or_default();
         let name = file.strip_suffix(b".wasm").unwrap_or(file);
-        let argv0 = name.to_vec();
+        let argv0 = if single { module.clone() } else { name.to_vec() };
         let start = clock_time().unwrap_or(0);
         let wasm = match w.load(&module) {
             Ok(b) => b,
@@ -252,6 +282,7 @@ fn run() -> u32 {
         let secs = clock_time().unwrap_or(0).saturating_sub(start);
         let done = alloc::format!(" after {secs} s");
         status = match r {
+            Ok(s) if single => return s as u32,
             Ok(s) => {
                 let line = alloc::format!(": exit {s}{done}");
                 note(&[b"wasirt: ", name, line.as_bytes()].concat());
