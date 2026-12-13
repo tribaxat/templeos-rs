@@ -33,6 +33,30 @@ pub fn name(n: &[u8]) -> Result<(), i64> {
     }
 }
 
+/// The launcher's directory scan bound, before the panel's shorter display limit.
+pub const APP_DIRS: usize = 64;
+
+/// Filter and sort the launcher's names in place. Call 55 gets the same names before
+/// panel truncation or synthetic entries. Never return a partial catalogue on overflow.
+pub fn catalogue(
+    names: &mut Vec<Vec<u8>>,
+    mut installed: impl FnMut(&[u8]) -> bool,
+) -> Result<Vec<u8>, i64> {
+    let overflow = names.len() > APP_DIRS;
+    names.retain(|n| name(n).is_ok() && installed(n));
+    names.sort_unstable();
+    names.dedup();
+    if overflow {
+        return Err(crate::sys::E_LIMIT);
+    }
+    let mut out = Vec::new();
+    for n in names {
+        out.extend_from_slice(n);
+        out.push(0);
+    }
+    Ok(out)
+}
+
 /// Checks a file's name (AD10): as `name`, and spaces are admitted inside it, not at its start
 /// or end, where `DirNameAbs` would strip them. Applications and projects keep `name`.
 pub fn file(n: &[u8]) -> Result<(), i64> {
@@ -382,6 +406,26 @@ impl Diag<'_> {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn catalogue_matches_launcher_before_panel_limit() {
+        let mut names = [b"z".as_slice(), b"../a", b"A", b"bad", b"z", b"a b"]
+            .map(<[u8]>::to_vec)
+            .to_vec();
+        let result = catalogue(&mut names, |n| {
+            assert!(name(n).is_ok());
+            n != b"bad"
+        });
+        assert_eq!(result, Ok(b"A\0z\0".to_vec()));
+        assert_eq!(names, [b"A", b"z"]);
+        let mut names: Vec<_> = (0..APP_DIRS)
+            .map(|i| format!("{i:037}").into_bytes())
+            .collect();
+        assert_eq!(catalogue(&mut names, |_| true).unwrap().len(), 2432);
+        names.push(b"extra".to_vec());
+        assert_eq!(catalogue(&mut names, |_| true), Err(crate::sys::E_LIMIT));
+        assert_eq!(catalogue(&mut Vec::new(), |_| true), Ok(Vec::new()));
+    }
 
     // The reply of one `dir_list` over `dirs` then `files`, as the kernel builds it.
     fn listing(

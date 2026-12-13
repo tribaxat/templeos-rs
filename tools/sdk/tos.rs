@@ -467,6 +467,13 @@ pub fn app_source(name: &[u8], buf: &mut [u8]) -> i64 {
     sc(49, name.as_ptr() as u64, name.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64)
 }
 
+/// Call 55 returns up to 64 installed names in byte order, each followed by NUL.
+/// E_RIGHTS when confined, E_LIMIT on overflow or short output. No partial copy.
+pub const APP_LIST_MAX: usize = 64 * 38;
+pub fn app_list(buf: &mut [u8]) -> i64 {
+    sc(55, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;

@@ -27,6 +27,96 @@ const TEXT: u64 = 3;
 const TOOL: u64 = 4;
 const NOTES: u64 = 5;
 
+fn catalogue_checks() -> bool {
+    let expected = b"Notes\0Term\0args\0cat\0grep\0shell\0sort\0spin\0uniq\0";
+    let mut buf = [0xcc; APP_LIST_MAX];
+    let n = expected.len();
+    if app_list(&mut buf[..n - 1]) != E_LIMIT
+        || buf != [0xcc; APP_LIST_MAX]
+        || app_list(&mut buf[..n]) != n as i64
+        || &buf[..n] != expected
+        || buf[n..].iter().any(|&c| c != 0xcc)
+    {
+        return false;
+    }
+    // A valid first byte and an unmapped second page. A partial copy would change it.
+    let Ok(base) = u64::try_from(sc(10, 8192, 0, 0, 0)) else {
+        return false;
+    };
+    if sc(11, base + 4096, 4096, 0, 0) != 0 {
+        return false;
+    }
+    let last = base + 4095;
+    let result = sc(55, last, n as u64, 0, 0);
+    // SAFETY: the last byte of our zero-filled first page is mapped until the unmap below.
+    let unchanged = unsafe { (last as *const u8).read_volatile() == 0 };
+    sc(11, base, 4096, 0, 0) == 0 && result == E_FAULT && unchanged
+}
+
+/// Two launcher requests for Notes synchronize the test with the running terminal.
+fn change_apps(size: &[u8], crc: &[u8]) -> bool {
+    let mut name = [0; 64];
+    let mut requested = || shell_take(&mut name) == 5 && &name[..5] == b"Notes";
+    if !requested() || !install(b"env", TOOL, size, crc) {
+        return false;
+    }
+    debug(b"installed env");
+    if !requested() || app_remove(b"env") != 0 {
+        return false;
+    }
+    debug(b"removed env");
+    true
+}
+
+/// Reuse the previous boot's installs and drive C. The second terminal must neither
+/// inherit nor modify the first one's disk history.
+fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
+    let history = || read_file(b"TermHistory.TXT", 8192);
+    if !history().is_ok_and(|data| {
+        data.ends_with(&[b"args small\nargs ".as_slice(), &[b'w'; 90], b"\n"].concat())
+            && data.len() <= 7727
+            && data.iter().filter(|&&b| b == b'\n').count() == 33
+            && !data.starts_with(b"Term history 1\nseed0\n")
+    }) {
+        debug(b"missing saved history");
+        return 1;
+    }
+    if !catalogue_checks() {
+        debug(b"catalogue checks failed");
+        return 1;
+    }
+    debug(b"catalogue and history bounds ok");
+    debug(b"ready termreboot");
+    for (flags, dir) in [(0, b"/".as_slice()), (LAUNCH_CONFINE, b"/t")] {
+        let before = history();
+        let req = [&2u32.to_le_bytes()[..], b"Term\0log\0", dir, b"\0"].concat();
+        let mut out = [0; 4];
+        if launch(&req, flags, &mut out) != 0 {
+            return 1;
+        }
+        close(out[1]);
+        close(out[2]);
+        if flags == 0 && !change_apps(size, crc) {
+            return 1;
+        }
+        if wait(out[0]) != 0 {
+            return 1;
+        }
+        close(out[0]);
+        if flags == 0 {
+            if !history().is_ok_and(|data| data.ends_with(b"args missing\n")) {
+                return 1;
+            }
+            debug(b"starting confined terminal");
+        } else if before != history() {
+            return 1;
+        }
+    }
+    debug(b"history intact");
+    debug(b"screen");
+    0
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
     if a.len() < 10 {
@@ -34,6 +124,9 @@ fn main() -> u32 {
         return 1;
     }
     let img = |i: u64| (a[2 * i as usize - 2], a[2 * i as usize - 1]);
+    if read_file(b"t/src/notes.txt", 128).is_ok() {
+        return reboot(img(TOOL));
+    }
     let apps: [(&[u8], u64); 9] = [
         (b"shell", SHELL),
         (b"Term", TERM),
@@ -45,13 +138,19 @@ fn main() -> u32 {
         (b"spin", TOOL),
         (b"Notes", NOTES),
     ];
-    let mut ok = project_create(b"Pkg") == 0 && project_create(b"t") == 0
-        && project_create(b"t/src") == 0;
+    let mut ok =
+        project_create(b"Pkg") == 0 && project_create(b"t") == 0 && project_create(b"t/src") == 0;
     for (name, i) in apps {
         let (size, crc) = img(i);
         ok &= install(name, i, size, crc);
     }
     ok &= put(b"t/src/notes.txt", b"error b\nok\nerror a\nerror b\n");
+    ok &= put(b"t/src/new file.txt", b"spaced name\n");
+    let mut history = b"Term history 1\n".to_vec();
+    for i in 0..32 {
+        history.extend_from_slice(alloc::format!("seed{i}\n").as_bytes());
+    }
+    ok &= put(b"TermHistory.TXT", &history);
     debug(if ok {
         b"session setup ok"
     } else {

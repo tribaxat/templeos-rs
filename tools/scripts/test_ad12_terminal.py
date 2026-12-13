@@ -9,7 +9,7 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
 1. Builds tools/fixtures/ad12/term_sup.rs (the session supervisor), tools/apps/shell.rs,
    tools/apps/term.rs, tools/apps/text.rs, tools/fixtures/ad9/tool.rs and tools/fixtures/ad12/notes.rs
    as static PIE ELF images (D15).
-2. For each of two boots, at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
+2. For each of two scales, at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
    1920x1080 (scale 2): makes target/ad12term/disk.img afresh and installs onto it with a
    compatibility boot (as test_ad7_services.py does), then boots the modern profile under
    TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"), with no network device. The supervisor
@@ -37,6 +37,8 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    launch, while the supervisor blocks in shell_take (#508). No "halted", "panic" or fault dump. The dumps are kept as
    target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-wheel.ppm, <size>-max.ppm, <size>-shown.ppm,
    <size>-hidden.ppm, <size>-back.ppm, <size>-minhover.ppm and <size>-close.ppm.
+4. Reboot the same drive C and verify bounded recall, catalogue output and confinement,
+   command changes during install and removal, and nested file completion (<size>-completion.ppm).
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -144,6 +146,8 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
     bx, by, side = close_box(origin)
     shown, hidden, back, hover = mins
+    # One full display in each direction reaches the origin from every pointer position.
+    home = move(-size[0], -size[1])
     return ''.join([
         key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
         typed('cd t/src\n'), typed(PIPELINE + '\n'), '\x01',
@@ -152,7 +156,7 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         'hi\n',                                                           # Notes answers
         key('alt-tab'), key('ctrl-c'), '\x01',                            # back to Term: cancel
         typed('args $?\n'), '\x01',                                       # [130]
-        move(-4000, -4000), move(text_x + 1, row2),
+        home, move(text_x + 1, row2),
         mon('mouse_button 1'), move(7 * 8, 0), mon('mouse_button 0'),     # select "error a"
         key('ctrl-c'),                                                    # copy
         typed('args '), key('ctrl-v'), '\n', '\x01',                      # [error][a]
@@ -160,6 +164,9 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         key('alt-tab'), key('ctrl-v'), '\n',                              # Notes: "text hierror a"
         key('alt-tab'),
         typed('spin <notes.txt\n'), WAIT, typed('spin mark\n'),           # queued command
+        # Term is the supervisor's first child. Wait until its pump has sent the queued
+        # line, so Ctrl+C cannot overtake it in the same batch of keyboard events.
+        '\x05proc 2: term out spin mark\n',
         key('ctrl-c'), WAIT, key('ctrl-c'), '\x01',                      # cancel each in turn
         typed('spin <notes.txt\n'), WAIT,                                 # its input is a file
         'x\n' * 16, '\x01',                                               # the shell holds 16 lines
@@ -174,18 +181,18 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         mon('mouse_move 0 0 -1'), '\x01',                                # and back down
         typed('args ' + 'w' * 90 + '\n'), '\x01',                          # two lines that wrap
         key('meta_l-up'), '\x01', dump(maxshot),                          # Super+Up: maximised
-        move(-4000, -4000), move(200, 10), click(), click(), '\x01',       # a double click restores
-        move(-4000, -4000), move(bx - side // 2, by + side // 2), click(), '\x01',  # the button
+        home, move(200, 10), click(), click(), '\x01',                    # a double click restores
+        home, move(bx - side // 2, by + side // 2), click(), '\x01',       # the button
         key('meta_l-up'), '\x01',                                          # Super+Up restores
-        move(-4000, -4000), move(*task1(size, scale)), '\x01', dump(shown),  # pointer on Term's task
+        home, move(*task1(size, scale)), '\x01', dump(shown),               # pointer on Term's task
         key('meta_l-down'), '\x01', dump(hidden),                         # Super+Down: Notes focused
         'yo\n', '\x01',                                                    # Notes takes the text
         click(), '\x01', dump(back),                                       # the task button restores
-        move(-4000, -4000), move(bx - 2 * side + side // 2, by + side // 2), '\x01', dump(hover),  # lighter
+        home, move(bx - 2 * side + side // 2, by + side // 2), '\x01', dump(hover),  # lighter
         click(), '\x01',                                                    # the button
         key('alt-p'), key('right'), key('ret'), '\x01',                    # the panel restores
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
-        move(-4000, -4000), move(bx + side // 2, by + side // 2), '\x01',  # over the close button
+        home, move(bx + side // 2, by + side // 2), '\x01',                # over the close button
         dump(closing), mon('mouse_button 1'), mon('mouse_button 0'), WAIT,  # a click: Term ends
     ])
 
@@ -422,6 +429,60 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     return fails, None
 
 
+def reboot(img, display, tag):
+    """Same drive C. Change the installed set while the first terminal stays open."""
+    capture = os.path.join(OUT, tag + '-completion.ppm')
+    if os.path.exists(capture):
+        os.remove(capture)
+    keys = ''.join([
+        WAIT, key('up') * 3, key('down'), '\n', '\x01',
+        'unse', key('tab'), ' v\n', '\x01',
+        key('alt-spc'), key('ret'), '\x05proc 1: installed env\n',
+        'en', key('tab'), '\n', '\x01',
+        key('alt-spc'), key('ret'), '\x05proc 1: removed env\n',
+        'en', key('tab'), '\n', '\x01',
+        'c', key('tab'), 'd t/src\n', '\x01',
+        'X=1 ar', key('tab'), ' assigned\n', '\x01',
+        '>out ar', key('tab'), ' redirected\n', '\x01',
+        # Tab between the two '>' bytes must neither list names nor move the caret.
+        # One Right then inserts the missing 'o' at the start of the append target.
+        'args more >>ut', key('left') * 3, key('tab'), key('right'), 'o\n', '\x01',
+        'cat out\n', '\x01',
+        'args n', key('tab'), 'e', key('tab'), '\n', '\x01',
+        'cat ne', key('tab'), '\n', '\x01', 'args missing', key('tab'), '\x01', dump(capture),
+        '\n', '\x01', key('ctrl-q'), WAIT,
+        key('up'), 'ar', key('tab'), 'gs local\n', '\x01', key('up'), '\n', '\x01', key('ctrl-q'), WAIT,
+    ])
+    log = run_kernel.run(timeout=100, keys=keys, ready=('termreboot', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    with open(os.path.join(OUT, tag + '-reboot.log'), 'w', newline='\n') as f:
+        f.write(log)
+    expected = [
+        'catalogue and history bounds ok', 'term out / $ args small', 'term out [small]', 'term out / $ unset v',
+        'installed env', 'term out / $ env', 'term out cwd=/', 'removed env', 'term out / $ en',
+        'term out / $ c', 'term out cat', 'term out cd', 'term out / $ cd t/src',
+        'term out /t/src $ X=1 args assigned', 'term out [assigned]',
+        'term out /t/src $ >out args redirected', 'term out /t/src $ args more >>out',
+        'term out /t/src $ cat out', 'term out [redirected]', 'term out [more]',
+        'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
+        r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
+        r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
+        'term out /t/src $ args missing', 'term out [missing]', 'starting confined terminal',
+        'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
+        'term out / $ args local', 'term out [local]', 'history intact',
+    ]
+    if 'term out /t/src $ args more >>ut' in log:
+        return ['Tab listed matches inside the append operator']
+    lines = iter(log.splitlines())
+    for step in expected:
+        if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):
+            return [f'reboot missing or out of order: {step}']
+    if not os.path.exists(capture) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
+        return ['reboot failed or missing completion capture']
+    print(f'ok   {tag} installed history, completion and confinement')
+    return []
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -455,6 +516,8 @@ def main():
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
+        if not fails:
+            fails += reboot(img, display, tag)
         for line in log.splitlines():
             if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
                 print(f'  [{name}] {line}')

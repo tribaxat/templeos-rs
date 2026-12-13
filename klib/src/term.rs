@@ -15,6 +15,9 @@ pub const COLS_MAX: usize = 256;
 /// Command lines the recall keeps, and the bytes of one: a longer line keeps its start.
 pub const HISTORY: usize = 32;
 pub const HISTORY_LINE: usize = 256;
+pub const FIELD_MAX: usize = 240;
+const HEADER: &[u8] = b"Term history 1\n";
+pub const HISTORY_BYTES: usize = HEADER.len() + HISTORY * (FIELD_MAX + 1);
 /// Text of standard error.
 pub const ERR: u32 = 0xF0_7070;
 /// Inner margin: the outline and a pixel, as in `ui`.
@@ -413,6 +416,55 @@ pub struct History {
 }
 
 impl History {
+    /// Reject a foreign file, an interrupted record or text the field would silently change.
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        let mut history = Self::default();
+        let records = data.strip_prefix(HEADER)?;
+        if records.is_empty() {
+            return Some(history);
+        }
+        let records = records.strip_suffix(b"\n")?;
+        for (i, line) in records.split(|&c| c == b'\n').enumerate() {
+            if i >= HISTORY
+                || !(1..=FIELD_MAX).contains(&line.len())
+                || !line.iter().all(|c| (32..=126).contains(c))
+            {
+                return None;
+            }
+            history.push(line);
+        }
+        Some(history)
+    }
+
+    /// Keep this window's recall independent. Merge only this submission into a fresh
+    /// snapshot so a second window never writes its whole stale session back on close.
+    pub fn record(
+        &mut self,
+        line: &[u8],
+        load: impl FnOnce() -> Option<Self>,
+        save: impl FnOnce(&[u8]) -> bool,
+    ) -> bool {
+        self.push(line);
+        if line.is_empty() {
+            return true;
+        }
+        let Some(mut disk) = load() else { return false };
+        if disk.items.back().is_some_and(|last| last == line) {
+            return true;
+        }
+        disk.push(line);
+        let mut data = HEADER.to_vec();
+        for item in disk.items {
+            data.extend_from_slice(&item);
+            data.push(b'\n');
+        }
+        save(&data)
+    }
+
+    pub fn reset_recall(&mut self) {
+        self.at = self.items.len();
+    }
+
     /// Keeps `line` unless it is empty or repeats the last; the place goes past the end.
     pub fn push(&mut self, line: &[u8]) {
         let line = &line[..line.len().min(HISTORY_LINE)];
@@ -422,7 +474,7 @@ impl History {
             }
             self.items.push_back(line.to_vec());
         }
-        self.at = self.items.len();
+        self.reset_recall();
     }
 
     /// The line before the place (Up); `None` at the oldest.
@@ -459,6 +511,82 @@ mod tests {
     /// A terminal of 10 columns (86 pixels wide) and 3 rows (54 pixels high).
     fn small() -> Term {
         Term::new(0, 0, 86, 54)
+    }
+
+    #[test]
+    fn persistent_recall_and_competing_windows() {
+        let (mut a, mut b) = (History::default(), History::default());
+        let mut file = Vec::new();
+        for i in 0..HISTORY + 2 {
+            let mut line = [b'x'; FIELD_MAX];
+            line[0] = b'A' + i as u8;
+            let previous = if i == 0 {
+                Some(History::default())
+            } else {
+                History::decode(&file)
+            };
+            let window = if i % 2 == 0 { &mut a } else { &mut b };
+            assert!(window.record(
+                &line,
+                || previous,
+                |data| {
+                    file = data.to_vec();
+                    true
+                }
+            ));
+        }
+        assert_eq!(file.len(), HISTORY_BYTES);
+        let mut restart = History::decode(&file).unwrap();
+        assert_eq!(restart.len(), HISTORY);
+        assert_eq!(restart.back().unwrap()[0], b'b');
+        assert_eq!(restart.back().unwrap()[0], b'a');
+        assert_eq!(restart.forward().unwrap()[0], b'b');
+        restart.reset_recall();
+        assert_eq!(restart.forward(), None);
+        for i in (2..HISTORY + 2).rev() {
+            assert_eq!(restart.back().unwrap()[0], b'A' + i as u8);
+        }
+        assert_eq!(restart.back(), None);
+        assert!(History::decode(&file[..file.len() - 1]).is_none());
+        file.extend_from_slice(b"x\n");
+        assert!(History::decode(&file).is_none());
+    }
+
+    #[test]
+    fn empty_history_can_persist_its_first_line() {
+        let mut h = History::decode(HEADER).unwrap();
+        assert_eq!(h.back(), None);
+        let mut file = Vec::new();
+        assert!(h.record(
+            b"args first",
+            || History::decode(HEADER),
+            |data| {
+                file.extend_from_slice(data);
+                true
+            }
+        ));
+        let mut reopened = History::decode(&file).unwrap();
+        assert_eq!(reopened.back(), Some(b"args first".as_slice()));
+        assert_eq!(reopened.back(), None);
+        for malformed in [b"\n".as_slice(), b"unfinished", b"one\n\n"] {
+            assert!(History::decode(&[HEADER, malformed].concat()).is_none());
+        }
+    }
+
+    #[test]
+    fn refusal_keeps_local_recall() {
+        let mut h = History::default();
+        assert!(!h.record(b"one", || None, |_| panic!("read refused")));
+        assert!(!h.record(b"two", || Some(History::default()), |_| false));
+        assert_eq!(h.back(), Some(b"two".as_slice()));
+        assert_eq!(h.back(), Some(b"one".as_slice()));
+        for bad in [
+            b"foreign\n".as_slice(),
+            b"Term history 1\nbad\0\n",
+            b"Term history 1\n\n",
+        ] {
+            assert!(History::decode(bad).is_none());
+        }
     }
 
     fn texts(t: &Term) -> Vec<Vec<u8>> {

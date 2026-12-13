@@ -66,6 +66,9 @@ granted the right), 47 process_grant. 41 is not assigned.
      1 installs Adam and 2 installs Eve as the default. Success returns 0.
      E_IO means refusal or failure before the MBR write. E_RECOVERY means
      the MBR may have persisted. Reboot and inspect the disk before retrying.
+55   app_list(buf)          sorted installed names, each NUL-terminated, up to 2432 bytes.
+                            Returns bytes copied. E_LIMIT past 64 directories or short buffer,
+                            E_RIGHTS when confined. No partial results.
 
 Bounds of the agent's tools
 - read and doc: a window of at most 15 KiB, 4096 bytes by default.
