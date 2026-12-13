@@ -52,6 +52,7 @@ import redsea_extract  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
+import test_sdk  # noqa: E402
 from test_display import PANEL, fnv, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
@@ -202,6 +203,88 @@ def inventory(root):
             for p in root.rglob('*')}
 
 
+def live_volume():
+    """Raw RedSea paths, attributes and file hashes, without host case folding or .Z expansion."""
+    with open(DISK, 'rb') as f:
+        _, first, last = check_install.parts_ok(f, os.path.getsize(DISK) // 512)[-2]
+
+        def read(block, size):
+            if size < 0 or (size and not first <= block <= last + 1 - (size + 511) // 512):
+                sys.exit('RedSea entry outside the data partition')
+            if not size:
+                return b''
+            f.seek(block * 512)
+            data = f.read(size)
+            if len(data) != size:
+                sys.exit('short RedSea entry')
+            return data
+
+        root, = struct.unpack_from('<q', read(first, 512), 24)
+        length, = struct.unpack_from('<q', read(root, 512), 48)
+        todo = [(b'', root, length)]
+        seen, entries = set(), {}
+        while todo:
+            prefix, block, size = todo.pop()
+            if block in seen or size < 128 or size % 64:
+                sys.exit('invalid or repeated RedSea directory')
+            seen.add(block)
+            directory = read(block, size)
+            for i in range(128, size, 64):
+                attr, field, start, n = struct.unpack_from('<H38sqq', directory, i)
+                name = field.split(b'\0', 1)[0]
+                if not name:
+                    break
+                if attr & redsea_extract.ATTR_DELETED:
+                    continue
+                path = prefix + name
+                if b'/' in name or path in entries:
+                    sys.exit(f'ambiguous RedSea entry {path!r}')
+                if attr & redsea_extract.ATTR_DIR:
+                    entries[path] = (attr, None)
+                    todo.append((path + b'/', start, n))
+                else:
+                    entries[path] = (attr, hashlib.sha256(read(start, n)).digest())
+        return entries
+
+
+def check_sdk_namespace(journal_start):
+    """Present the interrupted drive as L on a writable backend, never as C."""
+    test_sdk.DIR = OUT
+    scratch = 'target/ad12shell/ns1.img'
+    with open(scratch, 'wb') as f:
+        f.truncate(16 << 20)
+
+    def boot(image, test):
+        before = test_sdk.sdkimg.sha256_file(image)
+        log = test_sdk.boot(image, test, c=scratch, timeout=180)
+        if test_sdk.sdkimg.sha256_file(image) != before or 'panic' in log:
+            sys.exit(f'namespace 2 modified or panic: {image}')
+        return log
+
+    stage = Path(OUT, 'sdk-stage')
+    stage.mkdir(exist_ok=True)
+    (stage / 'tos.rs').write_bytes(test_sdk.FILES['tos.rs'])
+    fixture = 'target/ad12shell/sdk-fixture.img'
+    test_sdk.mksdk('build', str(stage), fixture)
+    log = boot(fixture, test_sdk.CHECK)
+    test_sdk.need(log, 'nvme: sdk: 1 of 1 partitions mounted read-only', 'sdk=1', '=== end')
+
+    torn = 'target/ad12shell/torn.img'
+    shutil.copyfile(DISK, torn)
+    with open(torn, 'r+b') as f:
+        f.seek(journal_start * 512)
+        f.write(b'\0')  # damage the magic but leave the rest of the committed header
+    for image in (DISK, torn):
+        log = boot(image, 'try { "visible=%d\\n",FileFind("L:/Modern/Files/Shot0006.PPM"); }\n'
+                          'catch { Fs->catch_except=TRUE; "drive unavailable\\n"; }\n')
+        test_sdk.need(log, 'journal: read-only volume needs a cleared header',
+                      'nvme: sdk: no drive mounted', '=== end')
+        if ('visible=1' in log or 'replayed ' in log
+                or not {'visible=0', 'drive unavailable'}.intersection(log.splitlines())):
+            sys.exit(f'namespace 2 exposed pending data: {image}')
+    print('ok   ordinary SDK readable, pending and torn journals refused, all images unchanged')
+
+
 def fault_boot(img, fault, follow, setup=''):
     """Hold a stable frame until a notice or the next input."""
     before, after = [capture_shot(1280, fault + suffix) for suffix in ('-before', '-after')]
@@ -233,9 +316,25 @@ def capture_faults(base, img, installed):
         subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)
         return inventory(data / 'Modern' / 'Files')
 
+    # The launcher removed Gone on the previous boot. The supervisor installs
+    # it again before accepting input, using the same executable as Notes.
+    volume = live_volume()
+    gone = b'Modern/Apps/Gone'
+    if gone in volume:
+        sys.exit('Gone still installed before the failure-only boot')
+    volume[gone] = volume[b'Modern/Apps/Notes']
+    volume[gone + b'/App.ELF'] = volume[b'Modern/Apps/Notes/App.ELF']
+    volume[gone + b'/App.TXT'] = volume[b'Modern/Files/Gone/App.TXT']
+    source = hashlib.sha256(b'source 1\nproject Gone\nimage boot 1\n').digest()
+    volume[gone + b'/Source.TXT'] = (volume[b'Modern/Apps/Notes/Source.TXT'][0], source)
     log, _ = fault_boot(img, 'shot-read', '')
+    actual = live_volume()
+    if actual != volume:
+        delta = sorted(p for p in actual.keys() | volume.keys() if actual.get(p) != volume.get(p))
+        sys.exit(f'failed save changed live RedSea entries: {delta!r}')
     if 'screenshot saved' in log or checked_files('failure-only') != expected:
         sys.exit('empty abort: failed save changed the directory or reported success')
+    print('ok   failed save preserved all live raw RedSea names and file bytes')
 
     retry = Path(capture_shot(1280, 'retry'))
     retry.unlink(missing_ok=True)
@@ -275,6 +374,7 @@ def capture_faults(base, img, installed):
     del snapshot[name]
     if snapshot != expected or partial[:512] != frame[:512] or partial == frame:
         sys.exit('wrong directory delta or fault did not interrupt pixel writes')
+    check_sdk_namespace(journal[1])
     test = Path(OUT, 'Test.HC')
     with test.open('w', newline='\n') as f:
         f.write('try {\n'

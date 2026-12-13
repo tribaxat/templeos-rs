@@ -164,14 +164,22 @@ pub fn attach(bd: *mut CBlkDev, drives: &mut [Drive]) {
         home,
         u64::from_le_bytes(id),
         |request| {
-            if !matches!(request, Io::Read(..)) {
-                if read_only {
+            if read_only {
+                // Only a cleared header proves no replay is needed. Even a
+                // torn header is indeterminate on media we cannot recover.
+                let Io::Read(lba, buf) = request else {
+                    return Err(Throw::BlkDev);
+                };
+                dev_io(bd)(Io::Read(lba, buf))?;
+                if lba == jp.offset as u64 && buf.iter().any(|&byte| byte != 0) {
+                    log!("journal: read-only volume needs a cleared header");
                     return Err(Throw::BlkDev);
                 }
-                if FAULT == Some("shot-replay") {
-                    log!("journal: fault shot-replay before home write");
-                    return Err(Throw::BlkDev);
-                }
+                return Ok(());
+            }
+            if FAULT == Some("shot-replay") && matches!(request, Io::Write(..)) {
+                log!("journal: fault shot-replay before home write");
+                return Err(Throw::BlkDev);
             }
             dev_io(bd)(request)
         },

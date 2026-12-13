@@ -281,8 +281,8 @@ pub fn sdk_mounted() -> bool {
     !unsafe { (&raw const SDK_BD).read() }.is_null()
 }
 
-/// Mounts the RedSea partitions of the SDK namespace from [`SDK_LET`], read-only: no journal
-/// is attached, and a write is refused by the drives' bounds and again by `rw_ns`.
+/// Mounts the SDK namespace from [`SDK_LET`] only after read-only journal admission.
+/// A write is refused by the drives' bounds and again by `rw_ns`.
 fn mount_sdk() {
     // SAFETY: see the statics.
     let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
@@ -310,7 +310,7 @@ fn mount_sdk() {
             .is_ok()
         })
     };
-    let drives = match found {
+    let mut drives = match found {
         Ok(ds) => ds,
         Err(e) => {
             log!("nvme: sdk: no drives: {e:?}");
@@ -325,6 +325,9 @@ fn mount_sdk() {
             (*bd).max_blk = ns.blocks as i64 - 1;
             (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
             (&raw mut SDK_BD).write(bd);
+            // ns.dev(true) marks every partition read-only. Admission can
+            // inspect the journal but must never replay it on namespace 2.
+            crate::journal::attach(bd, &mut drives);
             dsk::gpt_drvs_add(&cx, bd, &drives)
         }
     });
@@ -337,6 +340,10 @@ fn mount_sdk() {
             if FAULT.is_some_and(|f| same(f, "sdkwrite")) {
                 // Past every bound of `klib::dsk`: only `rw_ns` stands between this and LBA 0.
                 let mut b = [0u8; 512];
+                // SAFETY: reacquire after the mount's calls through device_io.
+                let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
+                    return;
+                };
                 let r = d.rw_ns(SDK_NSID, true, 0, 1, b.as_mut_ptr());
                 log!("nvme: sdk: injected write of lba 0: {r:?}");
             }
