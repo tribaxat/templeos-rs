@@ -34,6 +34,26 @@ fn table(addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
     Ok(t)
 }
 
+/// The optional probe requires an unambiguous, checksummed DMAR.
+#[cfg(debug_assertions)]
+pub fn dmar(rsdp: u64, top: u64) -> Result<&'static [u8], &'static str> {
+    let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;
+    let t = table(root.addr, top)?;
+    if t[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" })
+        || !(t.len() - HEADER).is_multiple_of(root.entry as usize)
+    {
+        return Err("invalid ACPI root");
+    }
+    let mut found = None;
+    for addr in acpi::entries(t, root.entry) {
+        let child = table(addr, top)?;
+        if child.starts_with(b"DMAR") && found.replace(child).is_some() {
+            return Err("duplicate DMAR");
+        }
+    }
+    found.ok_or("absent DMAR")
+}
+
 /// Reads the tables the kernel uses, starting at the root pointer the firmware gave.
 pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
     let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;

@@ -25,6 +25,8 @@ mod exports;
 mod hc;
 mod hda;
 mod install;
+#[cfg(debug_assertions)]
+mod iommu_probe;
 mod job;
 mod journal;
 mod kbd;
@@ -208,7 +210,7 @@ fn main() -> Status {
         ahci::attach(&boot);
     }
     usb::attach(&boot);
-    hda::attach(&boot);
+    hda::attach(&boot, top);
     // The compatibility profile has no network; only a debug build runs the NIC's self-tests (I119).
     if cfg!(debug_assertions) {
         net::attach(&boot);
