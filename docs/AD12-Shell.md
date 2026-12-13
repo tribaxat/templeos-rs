@@ -37,7 +37,7 @@ At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside
 
 ### Screenshots (GUI25)
 
-Installed Eve writes binary PPM files under `C:/Modern/Files/`. It picks the first free name from `Shot0001.PPM` through `Shot9999.PPM` under the disk lock, including after a reboot. The image contains the physical pixels of the next composed frame, including the pointer and any overlays. The window crop includes the title and borders, clips at the screen edges and excludes the shadow outside the frame. It requires the same focused window ID at composition.
+Installed Eve writes binary PPM files under `C:/Modern/Files/`. It picks the first free name from `Shot0001.PPM` through `Shot9999.PPM` under the disk lock, including after a reboot. A single listing checks both files and directories. More than 9,999 entries of either kind or exhaustion of the numbered names cancels the save. The image contains the physical pixels of the next composed frame, including the pointer and any overlays. The window crop includes the title and borders, clips at the screen edges and excludes the shadow outside the frame. It requires the same focused window ID at composition.
 
 The first request wins until composition. Holding Print Screen does not repeat it. The file must fit one journal transaction, including the RedSea metadata. Try Eve, an unavailable drive, insufficient space or a failed write produces no success notice. After a successful commit, Alerts records `Screenshot saved` and the filename. The new notice appears after the captured frame.
 
@@ -151,6 +151,8 @@ The supervisor's `shell.install`, `shell.clock`, `shell.clipboard_guard`, `shell
 ## Tests
 
 For GUI25 the installed test presses Alt+Print Screen with the key list open, then captures a focused window and the whole desktop with a full task panel. After each boot the host extracts drive C and compares both PPM files byte for byte with QEMU screen dumps taken immediately before each key press. It derives the crop from the focused window's logged position and content size. The second boot must leave the earlier names in place. Host tests also exercise padded scan lines, RGB and BGR, clipped frames, competing requests, repeats, slot reuse and a failed save.
+
+A reserved transaction with no writes releases its reservation on failure. The installed test fails the first read after reservation, retries immediately and checks that only the retry added a file. A second fault interrupts home writes after metadata and the first chunk of pixels. The host checks the interrupted image on the stopped disk, the guest's refusal of reads, and the absence of a success notice. A normal mount replays the transaction. The test checks the entire file tree against the original files plus the recovered image.
 
 The GUI7 host tests check the last pixel before overflow, title clipping at both scales, notice space, focus and clipboard engagement, middle clicks on minimised and unresponsive tasks, and keyboard and wheel navigation. They click a scrolled row after a title and responsiveness change and check redraw after a close. They also check mixed button presses crossing the panel and cancellation by minimise or close, including reuse of the closed slot. In QEMU `shell.notify` checks bad pointers, lengths, characters and rate limiting. `shell.fault` checks the page fault exit status of Crasher. Captures at both scales check the three titles and bodies above a full panel, first as toasts and then in history.
 

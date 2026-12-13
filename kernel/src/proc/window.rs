@@ -247,30 +247,32 @@ impl Service {
 fn save_screenshot(ppm: &[u8]) -> Option<String> {
     use super::{FILES_DIR, disk, workspace};
     use klib::dsk;
-    // SAFETY: disk supplies the locked context. Both slices are kernel-owned and
-    // file_find needs no output entry. No process switch occurs during composition.
+    // SAFETY: disk supplies the locked context and the drive stays live for
+    // the directory scan and write. Both slices are kernel-owned.
     let saved = disk(|cx| unsafe {
         let bd = dsk::drv_is_writable(cx, b'C')?;
-        // Allow for a full directory relocating to a run one block longer.
-        let dir = workspace::dir_blocks(cx, &FILES_DIR[..FILES_DIR.len() - 1])?;
-        let blocks = workspace::blocks(ppm.len()) + dir + 1;
+        let dv = dsk::let2drv(cx, b'C')?;
+        let clus = dsk::name2dir_clus(cx, dv, &FILES_DIR[2..])?;
+        let entries = if clus == 0 {
+            Default::default()
+        } else {
+            dsk::red_sea_dir_names(cx, dv, clus, klib::win::SHOT_LIMIT)?.ok_or(dsk::Throw::File)?
+        };
+        let name = klib::win::screenshot_name(&entries).ok_or(dsk::Throw::File)?;
+        let path = [FILES_DIR, name.as_bytes()].concat();
+        // Include both dot slots, the new entry and the end marker.
+        let slots = entries[0].len() + entries[1].len() + 4;
+        let blocks =
+            workspace::blocks(ppm.len()) + workspace::blocks(slots * klib::hc::CDIR_SIZE as usize);
         workspace::room(cx, blocks)?;
-        for n in 1..=9999 {
-            let name = alloc::format!("Shot{n:04}.PPM");
-            let path = [FILES_DIR, name.as_bytes()].concat();
-            if dsk::file_find(cx, &path, core::ptr::null_mut(), 0)? {
-                continue;
-            }
-            // Leave space for the bitmap updates and the parent directory entry.
-            if !crate::journal::begin_install(bd, blocks as usize + 16) {
-                return Err(dsk::Throw::Drv);
-            }
-            if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {
-                return Err(dsk::Throw::File);
-            }
-            return Ok(name);
+        // Leave space for the bitmap updates and the parent directory entry.
+        if !crate::journal::begin_install(bd, blocks as usize + 16) {
+            return Err(dsk::Throw::Drv);
         }
-        Err(dsk::Throw::File)
+        if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {
+            return Err(dsk::Throw::File);
+        }
+        Ok(name)
     });
     match saved {
         Ok(name) => {

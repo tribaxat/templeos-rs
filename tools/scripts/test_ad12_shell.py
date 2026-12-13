@@ -34,16 +34,21 @@ A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
 import filecmp
+import hashlib
 import os
+from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install  # noqa: E402
 import mkimage  # noqa: E402
+import redsea_extract  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
@@ -189,6 +194,84 @@ def check_captures(log, size, scale, boot, installed):
             if f.read() != f'P6\n{right-left} {bottom-top}\n255\n'.encode() + expected:
                 return [f'{name} differs from {kind} reference at scale {scale}']
     return []
+
+
+def inventory(root):
+    """Include directories and every file, even unexpected temporary or hidden names."""
+    return {p.relative_to(root).as_posix(): None if p.is_dir() else hashlib.sha256(p.read_bytes()).digest()
+            for p in root.rglob('*')}
+
+
+def fault_boot(img, fault, follow, setup=''):
+    """Hold a stable frame until a notice or the next input."""
+    before, after = [capture_shot(1280, fault + suffix) for suffix in ('-before', '-after')]
+    for path in (before, after):
+        Path(path).unlink(missing_ok=True)
+    keys = ''.join([setup, '\x01', mon(f'screendump {before}'), key('print'), '\x05screenshot failed\n',
+                    '\x01', mon(f'screendump {after}'), follow, mon('quit')])
+    os.environ['KERNEL_JOURNAL_FAULT'] = fault
+    try:
+        log = run_kernel.run(timeout=150, keys=keys, ready=('ad12', 1), image=img, boot_profile=b'modern\n')
+    finally:
+        os.environ.pop('KERNEL_JOURNAL_FAULT', None)
+    if (f'journal: fault {fault}' not in log or log.count('screenshot failed') != 1
+            or 'panic' in log or ppm(before) != ppm(after)):
+        sys.exit(f'{fault}: expected one failed save without a visible notice\n{log[-1500:]}')
+    w, h, pixels = ppm(before)
+    if (w, h, len(pixels)) != (1280, 800, 1280*800*3):
+        sys.exit(f'{fault}: wrong reference frame')
+    return log, b'P6\n1280 800\n255\n' + pixels
+
+
+def capture_faults(base, img, installed):
+    """Fail before staging, then during home writes after the durable commit header."""
+    expected = inventory(Path(OUT, 'captures-2', 'Modern', 'Files'))
+
+    def checked_files(stage):
+        data = Path(OUT, stage)
+        shutil.rmtree(data, ignore_errors=True)
+        subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)
+        return inventory(data / 'Modern' / 'Files')
+
+    log, frame = fault_boot(img, 'shot-read', key('print') + '\x05screenshot saved Shot0005.PPM\n')
+    expected['Shot0005.PPM'] = hashlib.sha256(frame).digest()
+    if log.count('screenshot saved') != 1 or checked_files('retry') != expected:
+        sys.exit('empty abort: expected only the retry to add one complete file')
+    print('ok   empty reservation released, immediate retry saved the only new file')
+
+    # Launching Notes reads its manifest through the same drive after the error.
+    launch = key('esc') + key('alt-spc') + key('down') + key('ret') + '\x05shell notice launch Notes failed\n'
+    log, frame = fault_boot(img, 'shot-home', launch, setup=key('meta_l-k'))
+    if ('screenshot saved' in log or 'journal: read blocked pending replay' not in log
+            or hashlib.sha256(frame).digest() == expected['Shot0005.PPM']):
+        sys.exit('late failure: success reported or guest reads still possible')
+    # Inspect raw home blocks with QEMU stopped. Prove the fault landed after
+    # directory publication and before all the pixels, not merely before commit.
+    raw = Path(OUT, 'pending')
+    shutil.rmtree(raw, ignore_errors=True)
+    with open(DISK, 'rb') as f:
+        data, journal = check_install.parts_ok(f, os.path.getsize(DISK) // 512)[-2:]
+        if check_install.journal_header(f, journal[1])[:8] != b'TOSJRNL1':
+            sys.exit('missing committed redo header')
+        root = struct.unpack_from('<q', check_install.read_blocks(f, data[1], 1), 24)[0]
+        size = struct.unpack_from('<q', check_install.read_blocks(f, root, 1), 48)[0]
+        redsea_extract.walk(f, root, size, str(raw), {'files': 0, 'bytes': 0, 'failed': []})
+    files = raw / 'Modern' / 'Files'
+    name = 'Shot0006.PPM'
+    partial = (files / name).read_bytes()
+    snapshot = inventory(files)
+    del snapshot[name]
+    if snapshot != expected or partial[:512] != frame[:512] or partial == frame:
+        sys.exit('wrong directory delta or fault did not interrupt pixel writes')
+    test = Path(OUT, 'Test.HC')
+    with test.open('w', newline='\n') as f:
+        f.write('"recovered=%d\\n",FileFind("C:/Modern/Files/Shot0006.PPM");\n')
+    log = ad7.boot(base, timeout=180, test=str(test))
+    expected[name] = hashlib.sha256(frame).digest()
+    if ('recovered=1' not in log.splitlines() or not re.search(r'replayed [1-9]\d* blocks', log)
+            or checked_files('recovered') != expected):
+        sys.exit('replay did not restore exactly the complete screenshot and prior directory')
+    print('ok   partial home data inaccessible, reboot replay restored the exact frame and prior files')
 
 
 def calendar_shot(w):
@@ -561,6 +644,8 @@ def main():
             print(f'FAILED [{name}]: ' + '; '.join(fails))
         else:
             print(f'ok   {name}')
+    if not failed:
+        capture_faults(base, img, installed)
     sys.exit(1 if failed else 0)
 
 

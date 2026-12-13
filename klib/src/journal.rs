@@ -227,6 +227,12 @@ impl Journal {
         self.pending.is_empty()
     }
 
+    /// The debug disk harness injects a read error before the first staged write.
+    #[cfg(debug_assertions)]
+    pub fn reserved(&self) -> bool {
+        self.single
+    }
+
     /// After an I/O failure the next mount must decide whether to replay.
     pub fn recovery_pending(&self) -> bool {
         self.failed && self.header_attempted
@@ -238,6 +244,15 @@ impl Journal {
             return false;
         }
         self.single = true;
+        true
+    }
+
+    /// Release an unused reservation without committing or discarding staged blocks.
+    pub fn abort_empty(&mut self) -> bool {
+        if !self.is_empty() || self.failed {
+            return false;
+        }
+        self.single = false;
         true
     }
 
@@ -554,6 +569,21 @@ mod tests {
         }
         assert!(j.commit_if(|r| d.io(r), || true).unwrap());
         assert_eq!(d.home(), new_home());
+    }
+
+    #[test]
+    fn empty_abort_allows_immediate_retry() {
+        let mut d = old();
+        let (mut j, _) = open(&mut d).unwrap();
+        assert!(j.begin_single(1));
+        assert!(j.abort_empty());
+        assert!(j.begin_single(1));
+        j.write(100, &[7; BLK], |r| d.io(r)).unwrap();
+        assert!(!j.abort_empty());
+        assert!(!j.begin_single(1));
+        assert_eq!(d.reqs, 1);
+        j.commit(|r| d.io(r)).unwrap();
+        assert!(j.begin_single(1));
     }
 
     #[test]

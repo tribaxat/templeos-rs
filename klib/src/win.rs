@@ -18,6 +18,28 @@ use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+pub const SHOT_LIMIT: usize = 9999;
+
+/// Files and directories share one RedSea namespace. Only exact four-digit
+/// names count. A populated directory costs one pass and a fixed-size bitmap.
+pub fn screenshot_name(entries: &[Vec<Vec<u8>>; 2]) -> Option<alloc::string::String> {
+    let mut used = alloc::vec![false; SHOT_LIMIT + 1];
+    for name in entries.iter().flatten() {
+        if let Some(digits) = name
+            .strip_prefix(b"Shot")
+            .and_then(|n| n.strip_suffix(b".PPM"))
+            && digits.len() == 4
+            && digits.iter().all(u8::is_ascii_digit)
+        {
+            let n = digits.iter().fold(0, |n, b| 10 * n + usize::from(b - b'0'));
+            used[n] = true;
+        }
+    }
+    (1..=SHOT_LIMIT)
+        .find(|&n| !used[n])
+        .map(|n| alloc::format!("Shot{n:04}.PPM"))
+}
+
 /// Windows on the desk, all owners together.
 pub const MAX_WINDOWS: usize = 16;
 /// Windows one owner may have.
@@ -723,7 +745,8 @@ impl Keys {
         let mods = self.mods() | other;
         // Extended Print Screen, or SysRq with Alt. Leave keypad * alone.
         if (e0 && code == 0x37) || (!e0 && code == 0x54) {
-            let held = core::mem::replace(&mut self.print, !up);
+            // USB Typists supply independent edges. Only PS/2 repeats makes.
+            let held = owners.is_none() && core::mem::replace(&mut self.print, !up);
             return (!up && !held).then_some((K_PRINT, mods));
         }
         if up {
@@ -3336,6 +3359,49 @@ mod tests {
             d.scan(b);
         }
         assert!(d.capture.is_none());
+    }
+
+    #[test]
+    fn screenshot_names() {
+        let mut entries = [
+            vec![b"Shot0001.PPM".to_vec()],
+            vec![
+                b"Shot0003.PPM".to_vec(),
+                b"Shot0002.PPM.tmp".to_vec(),
+                b"Shot0002x.PPM".to_vec(),
+                b"Shot0000.PPM".to_vec(),
+                b"Shot-002.PPM".to_vec(),
+            ],
+        ];
+        assert_eq!(screenshot_name(&entries).as_deref(), Some("Shot0002.PPM"));
+        entries[1] = (2..=SHOT_LIMIT)
+            .rev()
+            .map(|n| alloc::format!("Shot{n:04}.PPM").into_bytes())
+            .collect();
+        assert_eq!(screenshot_name(&entries), None);
+        entries[1].remove(0);
+        assert_eq!(screenshot_name(&entries).as_deref(), Some("Shot9999.PPM"));
+    }
+
+    #[test]
+    fn screenshot_two_keyboards() {
+        let mut d = desk();
+        let mut a = crate::hid::Typist::new(0);
+        let mut b = crate::hid::Typist::new(0);
+        let down = [0, 0, 0x46, 0, 0, 0, 0, 0];
+        for keyboard in [&mut a, &mut b] {
+            keyboard
+                .report(&down, 0, &mut |byte| d.usb_scan(byte))
+                .unwrap();
+            assert!(matches!(d.capture.take(), Some(Capture::Screen)));
+        }
+        b.report(&[0; 8], 1, &mut |byte| d.usb_scan(byte)).unwrap();
+        a.poll(1000, &mut |byte| d.usb_scan(byte));
+        a.report(&down, 1001, &mut |byte| d.usb_scan(byte)).unwrap();
+        d.usb_detach(&mut a);
+        assert!(d.capture.is_none());
+        a.report(&down, 1002, &mut |byte| d.usb_scan(byte)).unwrap();
+        assert!(matches!(d.capture, Some(Capture::Screen)));
     }
 
     #[test]

@@ -30,7 +30,7 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-const FAULTS: [&str; 4] = ["data", "commit", "home", "io"];
+const FAULTS: [&str; 6] = ["data", "commit", "home", "io", "shot-read", "shot-home"];
 
 // An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.
 const _: () = if let Some(f) = FAULT {
@@ -62,10 +62,29 @@ fn commit_io(bd: *mut CBlkDev) -> impl FnMut(Io) -> Result<(), Throw> {
     static ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
     let mut io = dev_io(bd);
     let (mut fault, mut flushes) = (None, 0);
+    let mut pixels = false;
     move |r| {
         let Some(armed) = FAULT else {
             return io(r);
         };
+        if armed == "shot-home" {
+            // The AD12 fixture writes metadata before the PPM. Apply and flush
+            // its first pixel chunk, then fail the following home request.
+            if flushes == 2
+                && let Io::Write(_, data) = &r
+            {
+                if pixels {
+                    io(Io::Flush)?;
+                    log!("journal: fault shot-home after first pixel chunk");
+                    return Err(Throw::BlkDev);
+                }
+                pixels = data
+                    .chunks_exact(BLK)
+                    .any(|b| b.starts_with(b"P6\n1280 800\n255\n"));
+            }
+            flushes += usize::from(matches!(r, Io::Flush));
+            return io(r);
+        }
         if flushes == 0 && fault.is_none() {
             // Taken at a commit's first request, not when a write merely holds a block.
             fault = ARMED
@@ -184,12 +203,29 @@ pub unsafe fn io(
         .iter_mut()
         .find(|s| s.as_ref().is_some_and(|(b, _)| *b == bd))?;
     let (_, j) = slot.as_mut()?;
+    // A durable header may cover only partly applied home blocks. Keep this
+    // device in dispatch until deletion so reads cannot fall through to them.
+    if j.recovery_pending() {
+        if FAULT == Some("shot-home") && matches!(op, Op::Read) {
+            log!("journal: read blocked pending replay");
+        }
+        return Some(Err(Throw::BlkDev));
+    }
     if blk < 0 || cnt < 0 {
         return Some(Err(Throw::Drv));
     }
     let r = match op {
         Op::Flush => Ok(()),
         Op::Read => {
+            #[cfg(debug_assertions)]
+            if FAULT == Some("shot-read") && j.reserved() && j.is_empty() {
+                static ARMED: core::sync::atomic::AtomicBool =
+                    core::sync::atomic::AtomicBool::new(true);
+                if ARMED.swap(false, core::sync::atomic::Ordering::Relaxed) {
+                    log!("journal: fault shot-read before staging");
+                    return Some(Err(Throw::BlkDev));
+                }
+            }
             // SAFETY: the caller's contract, forwarded.
             if let Err(t) = unsafe { ramdisk::device_io(bd, op, blk, cnt, buf) } {
                 return Some(Err(t));
@@ -206,12 +242,15 @@ pub unsafe fn io(
             j.write(blk as u64 + i, &b, commit_io(bd))
         }),
     };
+    let pending = j.recovery_pending();
     Some(r.map_err(|e| match e {
         // A block outside the drive: blocks of this request before it may be held; they
         // stay, with the journal, and are committed or not with the rest of the call.
         journal::Error::Outside => Throw::Drv,
         e => {
-            *slot = None;
+            if !pending {
+                *slot = None;
+            }
             fail(bd, e)
         }
     }))
@@ -224,8 +263,12 @@ pub fn commit() -> Result<(), Throw> {
     for slot in devs().iter_mut() {
         let Some((bd, j)) = slot else { continue };
         let bd = *bd;
-        if let Err(e) = j.commit(commit_io(bd)) {
-            *slot = None;
+        if !j.recovery_pending()
+            && let Err(e) = j.commit(commit_io(bd))
+        {
+            if !j.recovery_pending() {
+                *slot = None;
+            }
             res = res.and(Err(fail(bd, e)));
         }
     }
@@ -274,7 +317,9 @@ pub fn commit_install(bd: *mut CBlkDev, valid: impl FnOnce() -> bool) -> Result<
         Ok(true) => Ok(Install::Published),
         Err(e) => {
             let pending = j.recovery_pending();
-            *slot = None;
+            if !pending {
+                *slot = None;
+            }
             let error = fail(bd, e);
             if pending {
                 Ok(Install::RecoveryPending)
@@ -292,7 +337,8 @@ pub fn commit_install(bd: *mut CBlkDev, valid: impl FnOnce() -> bool) -> Result<
 pub fn abandon() {
     for slot in devs().iter_mut() {
         if let Some((bd, j)) = slot
-            && !j.is_empty()
+            && !j.recovery_pending()
+            && !j.abort_empty()
         {
             log!("journal: a failed call's writes are discarded; drive read-only for this boot");
             ramdisk::read_only(*bd);
@@ -307,7 +353,9 @@ pub fn forget(bd: *mut CBlkDev) {
         if let Some((b, j)) = slot
             && *b == bd
         {
-            if let Err(e) = j.commit(commit_io(bd)) {
+            if !j.recovery_pending()
+                && let Err(e) = j.commit(commit_io(bd))
+            {
                 log!("journal: {e:?} at device deletion; the next mount decides");
             }
             *slot = None;

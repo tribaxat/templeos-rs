@@ -278,7 +278,9 @@ impl Typist {
     /// The held key's repeat when it is due at `now`, then one each period. A caller that
     /// polls late gets one repeat, not the ones it missed.
     pub fn poll(&mut self, now: i64, emit: &mut impl FnMut(u8)) {
-        if self.held != 0 && now >= self.at {
+        // Print Screen is edge-triggered on Eve. Each pipe already emits its
+        // own make and break. Never synthesize a second make for a held key.
+        if !matches!(self.held, 0 | 0x46) && now >= self.at {
             self.kbd.repeat(emit);
             self.at = now + self.rate.1;
         }
