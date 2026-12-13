@@ -333,7 +333,6 @@ impl App {
                         b"Replace file",
                         Dialog::new(DialogKind::Confirm(b"Replace"), prompt, Vec::new()),
                     );
-                    // AD7 invalidates even a read at offset zero after removal or replacement.
                     let probe = read_at(h, 0, &mut [0]);
                     close(h);
                     if reply != Reply::Accept {
@@ -341,6 +340,16 @@ impl App {
                     }
                     if probe < 0 {
                         return Err(probe);
+                    }
+                    // An empty handle can report EOF before AD7 checks its identity.
+                    // Reopen through the same confined service and require an empty file.
+                    if probe == 0 {
+                        let current = open(service(p), OPEN_READ)?;
+                        let n = read(current, &mut [0]);
+                        close(current);
+                        if n != 0 {
+                            return Err(if n < 0 { n } else { E_IO });
+                        }
                     }
                 }
                 Err(E_NOENT) => {}

@@ -25,7 +25,7 @@ Open and Save As start in the current file's directory. The shell's AD9 join res
 
 Opening a file, following a location or quitting with dirty text offers Save, Discard and Cancel. Cancel has initial focus. Discard permits only that action. A failed open leaves the old buffer in place. Save continues only after success. Repeating a close request cancels the child. A message box reports service errors.
 
-Save compares the current disk bytes with the loaded or saved copy, including absence for a new path. Save As keeps a read handle across Replace and checks it again before writing. A stale read fails. Both operations submit one file to atomic call 40 and update the path and saved state only on success. The check and write are separate calls. The service offers no conditional write against a racing writer between them.
+Save compares the current disk bytes with the loaded or saved copy, including absence for a new path. Save As keeps a read handle across Replace and checks it again before writing. A stale read fails. An empty handle can report end of file before the service checks its identity, so Edit reopens the same path and requires an existing empty file. This cannot distinguish two empty files. Both operations submit one file to atomic call 40 and update the path and saved state only on success. The check and write are separate calls. The last writer wins if another write intervenes.
 
 ## Source locations
 
@@ -41,7 +41,9 @@ The path ends at the first colon, as no name of the file service holds one; the 
 
 ## Scenario
 
-`test_ad12_editor.py` installs on a QEMU NVMe image and boots the modern profile without networking at 1280x800 and 1920x1080. The supervisor installs Edit, prepares project w and starts the selected launcher entry.
+`test_ad12_editor.py` installs on a QEMU NVMe image and boots the modern profile without networking at 1280x800 and 1920x1080. At each scale the supervisor first launches Edit on a.txt. Save As replaces an unchanged empty file named ok. While two subsequent Replace prompts are open, launcher requests tell the supervisor to write competing bytes to change and delete gone. Both confirmations must fail. Save in the unsaved prompt then writes the preserved draft to ok. The supervisor checks all four paths.
+
+In a separate boot at each scale the supervisor prepares project w and starts the selected launcher entry.
 
 1. Refuse oversized Big.TXT, dismiss the error, reopen the picker and navigate into w. Capture Open.
 2. Open a.txt, copy alpha, paste, undo a typed exclamation mark and save 22 bytes. Follow hits.txt and build.txt to b.txt at 3:1 and 7:5 respectively.

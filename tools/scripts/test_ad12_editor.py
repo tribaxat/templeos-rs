@@ -102,7 +102,7 @@ def build():
         return f.read()
 
 
-def image(app):
+def image(app, scenario=''):
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
@@ -110,11 +110,40 @@ def image(app):
     for elf, _ in BUILDS:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/EditSup.ELF {len(app)} {zlib.crc32(app):08x}\n/Modern/Edit.ELF\n')
-    path = os.path.join(OUT, 'TempleOS.IMG')
+        f.write(f'/Modern/EditSup.ELF {len(app)} {zlib.crc32(app):08x}{scenario}\n/Modern/Edit.ELF\n')
+    path = os.path.join(OUT, 'Overwrite.IMG' if scenario else 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
+
+
+def overwrite(img, display):
+    """Trigger supervisor writes through the launcher while Replace owns focus."""
+    save_as = key('ctrl-shift-s') + PAUSE
+    confirm = keys('tab', 'ret') + PAUSE
+    writer = keys('alt-spc', 'ret')
+    actions = ''.join([
+        '\x05proc 2: open /w/a.txt\n', key('ctrl-a'), 'one',
+        save_as, 'ok\n', PAUSE, confirm, 'x',
+        save_as, 'change\n', PAUSE, writer, '\x05proc 1: target replaced\n', confirm, key('ret'),
+        save_as, 'gone\n', PAUSE, writer, '\x05proc 1: target deleted\n', confirm, key('ret'),
+        key('esc'), PAUSE, keys('tab', 'ret'), '\x05proc 1: overwrite done\n', mon('quit'),
+    ])
+    log = run_kernel.run(timeout=150, keys=actions, ready=('overwrite', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    for line in log.splitlines():
+        if line.startswith(('proc 2:', 'proc 1:', 'win ')):
+            print(line)
+    for case in ('setup', 'empty', 'exit', 'replaced', 'deleted', 'prompt'):
+        if f'test\tedit.{case}\tpass' not in log:
+            raise SystemExit(f'FAILED edit.{case}')
+    for name, event in [('change', 'replaced'), ('gone', 'deleted')]:
+        pattern = (rf'win (\d+) title Replace file\r?\n(?:(?!win \1 closed).)*?'
+                   rf'proc 1: target {event}.*?win \1 closed.*?proc 2: save failed /w/{name}:')
+        if not re.search(pattern, log, re.S):
+            raise SystemExit(f'missing live Replace refusal for {name}')
+    if not re.search(r'proc 2: unsaved /w/ok.*?title Unsaved changes.*?proc 2: saved /w/ok 4 bytes', log, re.S):
+        raise SystemExit('unsaved prompt did not save the preserved draft')
 
 
 def judge(log, shot, size):
@@ -194,7 +223,9 @@ def main():
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     ad7.OUT, ad7.DISK = OUT, DISK
     ad7.install(base)
-    img = image(build())
+    app = build()
+    img = image(app)
+    race = image(app, ' overwrite')
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
@@ -203,6 +234,7 @@ def main():
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
     for name, display, size, k in CASES:
+        overwrite(race, display)
         shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
         opened = asked.replace('-asks', '-open')
         for p in (shot, asked, opened):
