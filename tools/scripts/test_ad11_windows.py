@@ -17,7 +17,7 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
    once the supervisor logs "close", it widens the spinner, clicks its close button, waits for
    "win not responding 8", saves the screen and clicks the button again (GUI4); the screen is
-   saved after the final force-close result and its screen hash.
+   saved after the final child-window result and its screen hash.
 3. The oracle is the serial log and the screen dumps: the test events windows.malformed,
    windows.input, windows.busy, windows.resize and windows.force pass, and the kernel took more than 16 input bytes (QEMU's
    keyboard queue) on interrupts during the busy call and dropped none; the culprit ends with
@@ -54,12 +54,15 @@ BUILDS = [('WinSup.ELF', 'win_sup.rs'), ('WinApp.ELF', 'win_app.rs'), ('WinBad.E
 # Run.TXT: image 0 the supervisor, 1 and 2 the applications a and b, 3 the culprit, 4 the spinner.
 RUN = ['/Modern/WinSup.ELF', '/Modern/WinApp.ELF a', '/Modern/WinApp.ELF b', '/Modern/WinBad.ELF',
        '/Modern/WinApp.ELF spin', '/Modern/WinApp.ELF c', '/Modern/WinApp.ELF d']
-TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force']
+TESTS = ['windows.malformed', 'windows.input', 'windows.busy', 'windows.resize', 'windows.force',
+         'windows.children']
 # Every title the kernel logs (GUI1): each window starts with its image's name, and of the culprit's
 # calls only the valid one on its first window takes. The grids and spinner set distinct titles.
 TITLES = ['1 title WinApp', '1 title Red grid', '2 title WinApp', '2 title Green grid'] + [
     f'{w} title WinBad' for w in (3, 4, 5, 6, 7)] + [
     '3 title culprit', '8 title WinApp', '8 title Spinner', '9 title WinApp', '10 title WinApp']
+TITLES += ['11 title WinSup', '11 title Parent', '12 title WinSup', '12 title Modal dialog',
+           '13 title WinSup', '13 title Menu', '14 title WinSup']
 
 
 def mon(cmd):
@@ -147,6 +150,7 @@ def force_inputs(size, scale):
     then its close button clicked, which queues a Close it never reads; once it is marked not
     responding the screen is saved and the button clicked again, which ends it."""
     (sx, sy), _, _, _ = resize_points(size, scale)
+    x, y = placed(size, scale, 320, 180, 11)
     return ''.join([
         '\x05proc 1: close\n',
         move(sx + 68, sy + 30),                                     # the spinner's right border
@@ -155,6 +159,13 @@ def force_inputs(size, scale):
         mon('mouse_button 1'), mon('mouse_button 0'),               # Close, never read
         '\x05win not responding 8\n', '\x01', dump(shot_path(size, 'hung')),
         mon('mouse_button 1'), mon('mouse_button 0'),               # the second request ends it
+        '\x05proc 1: modal\n', move(-4000, -4000), move(x + 1, y + 50),
+        '\x01', dump(shot_path(size, 'modal')),                     # no resize cursor on the parent
+        move(19, 0),
+        mon('mouse_button 1'), mon('mouse_button 0'),               # blocked parent
+        mon('sendkey alt-tab'), '\x01', 'm',                       # restores the modal
+        '\x05proc 1: menu\n', '\x01', dump(shot_path(size, 'menu')),
+        mon('mouse_button 1'), mon('mouse_button 0'),               # dismiss, no click through
     ])
 
 
@@ -272,6 +283,25 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     if changes[:5] != ['win minimised 8', 'win focus 2', 'win minimised', 'win focus 8', 'win focus 1']:
         fails.append(f'unexpected switcher focus and restore: {changes[:5]}')
     before, after = counts(log, 'before'), counts(log, 'after')
+    start, end = counts(log, 'startchild'), counts(log, 'endchild')
+    if start is None or start != end:
+        fails.append(f'child cleanup: {start} vs {end}')
+    x, y = placed(size, scale, 320, 180, 11)
+    for name, wid, dx, dy, colour in [('modal', 12, 67, 56, 'ffdc92'), ('menu', 13, 35, 32, '70c0ac')]:
+        path = shot_path(size, name)
+        if not os.path.exists(path):
+            fails.append(f'missing {name} dump')
+            continue
+        w, h, px = ppm(path)
+        def sample(u, v):
+            offset = 3 * scale * ((y + v) * w + x + u)
+            return px[offset:offset + 3].hex()
+        if name == 'modal' and sample(1, 50) != '000000':
+            fails.append('expected the arrow over the blocked parent edge')
+        if ((w, h) != size or sample(dx + 10, dy + 32) != colour
+                or sample(280, 140) != '355578'
+                or f'win {wid} at {x + dx},{y + dy} size' not in log):
+            fails.append(f'{name} placement or stacking')
     if before is None or before != after:
         fails.append(f'counts before {before} and after {after} the culprit differ')
     if fonts is None and 'modern font: Sans.TTF loaded' not in log:
@@ -320,7 +350,7 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        for what in ('corner', 'text', 'hung', 'switcher'):
+        for what in ('corner', 'text', 'hung', 'switcher', 'modal', 'menu'):
             if os.path.exists(shot_path(size, what)):
                 os.remove(shot_path(size, what))
         log = run_kernel.run(timeout=130, shot=shot, keys=inputs(size, scale),

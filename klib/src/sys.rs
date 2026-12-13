@@ -85,6 +85,10 @@ pub const WINDOW_SET: u64 = 50;
 pub const WS_MIN: u64 = 1;
 /// The pointer is a text bar over the content's `x | y << 32` (`a`) by `w | h << 32` (`b`).
 pub const WS_TEXT: u64 = 2;
+/// Create a child of the supplied window. a points to [x, y, width, height], b to the handle.
+pub const WS_CHILD: u64 = 3;
+pub const WS_MENU: u64 = 4;
+pub const WS_MODAL: u64 = 5;
 /// The return to the previous version of an installed application (AD18, #63,
 /// docs/AD18-Packages.md, I116), appended to version 1: `app_previous(name, len)`, the supervisor
 /// only.

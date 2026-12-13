@@ -12,7 +12,7 @@ use crate::display::{self, Area, Surface};
 use crate::hc::SCF_SHIFT;
 use crate::kbd::scan_code2char;
 use crate::look::{self, Face, LINE, Look};
-use crate::sys::{E_INVAL, E_LIMIT};
+use crate::sys::{E_INVAL, E_LIMIT, WS_CHILD, WS_MENU, WS_MODAL};
 use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -357,6 +357,11 @@ pub struct Window {
     /// Numbered from 1 in creation order; shown in the title bar and the kernel's log.
     pub id: u32,
     pub owner: u32,
+    /// A transient belongs to one top-level window. The pair stays adjacent in z order.
+    parent: Option<usize>,
+    /// Requested frame displacement from the parent, before the screen clamp.
+    offset: (i64, i64),
+    kind: u64,
     /// The frame's top left corner.
     pub x: i64,
     pub y: i64,
@@ -714,7 +719,7 @@ pub struct Desk {
     click: Option<(usize, u64, (i64, i64))>,
     /// A shell press or cancelled grab reaches no other target before the last release.
     swallow: bool,
-    /// Buttons that dismissed the preview stay invisible to a grab until released.
+    /// Buttons that dismissed a preview or menu stay invisible to a grab until released.
     dismissed: u32,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
@@ -835,6 +840,27 @@ impl Desk {
         self.wins.get(slot)?.as_ref()
     }
 
+    /// Handles name ids because a dismissed child can outlive its slot in the handle table.
+    pub fn slot(&self, id: u32) -> Option<usize> {
+        self.stack().find(|(_, w)| w.id == id).map(|(s, _)| s)
+    }
+
+    fn root(&self, s: usize) -> usize {
+        self.window(s).and_then(|w| w.parent).unwrap_or(s)
+    }
+
+    fn child(&self, parent: usize) -> Option<usize> {
+        self.stack()
+            .find(|(_, w)| w.parent == Some(parent))
+            .map(|(s, _)| s)
+    }
+
+    fn target(&self, s: usize) -> usize {
+        self.child(s)
+            .filter(|&c| self.window(c).is_some_and(|w| w.kind != WS_CHILD))
+            .unwrap_or(s)
+    }
+
     /// The windows from the bottom of the stack to the top, with their slots.
     pub fn stack(&self) -> impl Iterator<Item = (usize, &Window)> + Clone {
         self.z.iter().filter_map(|&s| Some((s, self.window(s)?)))
@@ -901,15 +927,23 @@ impl Desk {
         self.launches.front().map(Vec::as_slice)
     }
 
+    /// One entry per group, most recently focused first, including minimised groups.
+    fn mru(&self) -> impl Iterator<Item = usize> + '_ {
+        self.z.iter().rev().copied().filter(|&s| self.root(s) == s)
+    }
+
     /// All tasks in creation order, including those under More.
     pub fn tasks(&self) -> Vec<(usize, u32)> {
-        let mut t: Vec<(usize, u32)> = self.stack().map(|(s, w)| (s, w.id)).collect();
+        let mut t: Vec<(usize, u32)> = self
+            .mru()
+            .filter_map(|s| Some((s, self.window(s)?.id)))
+            .collect();
         t.sort_by_key(|&(_, id)| id);
         t
     }
 
     fn layout(&self) -> Tasks {
-        Tasks::fit(self.w - self.notice_room(), self.z.len())
+        Tasks::fit(self.w - self.notice_room(), self.mru().count())
     }
 
     fn refresh_more(&mut self) {
@@ -940,7 +974,7 @@ impl Desk {
 
     fn switch_rows(&self) -> usize {
         let room = self.h - PANEL - 4 - HEADER - 6;
-        self.z.len().min((room / (LINE + 4)).max(1) as usize)
+        self.mru().count().min((room / (LINE + 4)).max(1) as usize)
     }
 
     /// The visible shell popup on the screen, as x, y, width and height.
@@ -1124,14 +1158,14 @@ impl Desk {
 
     fn task_press(&mut self, slot: usize, pressed: u32) {
         match pressed {
-            1 if self.focus.or(self.back) == Some(slot) => {
+            1 if self.focus.or(self.back).map(|s| self.root(s)) == Some(slot) => {
                 self.minimise(slot);
                 self.set_chrome(None);
             }
             1 => self.set_focus(Some(slot)),
             4 => {
                 self.set_chrome(None);
-                self.request_close(slot);
+                self.request_close(self.target(slot));
             }
             _ => {}
         }
@@ -1160,7 +1194,7 @@ impl Desk {
                 let t = win.task_label(&mut buf, &mut label);
                 // A minimised window's task button is dim (GUI6).
                 ui::button(c, r, t, at == Some(i + 1), !win.minimised);
-                if self.focus == Some(slot) {
+                if self.focus.map(|s| self.root(s)) == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
                     let (x, _, w, _) = r.parts();
                     c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::FOCUS);
@@ -1183,14 +1217,9 @@ impl Desk {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
                 c.text(12, 3, b"Windows", 12, ui::DIM);
                 let rows = self.switch_rows();
-                let at = self
-                    .z
-                    .iter()
-                    .rev()
-                    .position(|&s| s == selected)
-                    .unwrap_or(0);
+                let at = self.mru().position(|s| s == selected).unwrap_or(0);
                 let first = (at + 1).saturating_sub(rows);
-                for (i, &slot) in self.z.iter().rev().skip(first).take(rows).enumerate() {
+                for (i, slot) in self.mru().skip(first).take(rows).enumerate() {
                     let Some(win) = self.window(slot) else {
                         continue;
                     };
@@ -1291,6 +1320,37 @@ impl Desk {
     /// of 0 or over `MAX_SIDE`; `E_LIMIT` when the owner has `PER_OWNER`, the desk
     /// `MAX_WINDOWS`, the pixels would pass `MAX_PIXELS` or the heap has no room.
     pub fn create(&mut self, owner: u32, w: usize, h: usize) -> Result<usize, i64> {
+        self.open(owner, w, h, None)
+    }
+
+    /// A child frame at a signed offset from the parent's content origin (GUI13).
+    pub fn create_child(
+        &mut self,
+        owner: u32,
+        parent: usize,
+        kind: u64,
+        [x, y, w, h]: [i32; 4],
+    ) -> Result<usize, i64> {
+        let p = self.window(parent).ok_or(E_INVAL)?;
+        if p.owner != owner
+            || p.parent.is_some()
+            || p.minimised
+            || self.child(parent).is_some()
+            || !matches!(kind, WS_CHILD | WS_MENU | WS_MODAL)
+        {
+            return Err(E_INVAL);
+        }
+        let offset = (BORDER + i64::from(x), TITLE + i64::from(y));
+        self.open(owner, w as usize, h as usize, Some((parent, kind, offset)))
+    }
+
+    fn open(
+        &mut self,
+        owner: u32,
+        w: usize,
+        h: usize,
+        child: Option<(usize, u64, (i64, i64))>,
+    ) -> Result<usize, i64> {
         if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
             return Err(E_INVAL);
         }
@@ -1299,6 +1359,12 @@ impl Desk {
             return Err(E_LIMIT);
         }
         let slot = self.wins.iter().position(Option::is_none).ok_or(E_LIMIT)?;
+        let insert_at = if let Some((parent, ..)) = child {
+            self.z.iter().position(|&s| s == parent).ok_or(E_INVAL)? + 1
+        } else {
+            self.z.len()
+        };
+        let next = self.next_id.checked_add(1).ok_or(E_LIMIT)?;
         let px = content(w, h)?;
         // Centred above the panel, each next window 24 pixels lower right, eight in a cycle.
         let at = i64::from((self.next_id - 1) % 8) * 24;
@@ -1306,6 +1372,9 @@ impl Desk {
         self.wins[slot] = Some(Window {
             id: self.next_id,
             owner,
+            parent: child.map(|c| c.0),
+            offset: child.map_or((0, 0), |c| c.2),
+            kind: child.map_or(0, |c| c.1),
             x: ((self.w - ow) / 2 + at).max(8),
             y: ((self.h - PANEL - oh) / 2 + at).max(8),
             w,
@@ -1322,9 +1391,20 @@ impl Desk {
             close_at: None,
             hung: false,
         });
-        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        self.next_id = next;
         self.pixels += w * h;
-        self.set_focus(Some(slot));
+        if let Some((parent, kind, _)) = child {
+            // The validated parent is in the stack. Inserting beside it preserves the
+            // foreground task, including any switcher preview, for a plain transient.
+            self.z.insert(insert_at, slot);
+            self.place_child(parent, slot);
+            if kind != WS_CHILD {
+                self.cancel_grab(parent);
+                self.set_focus(Some(parent));
+            }
+        } else {
+            self.set_focus(Some(slot));
+        }
         self.damage_shell();
         Ok(slot)
     }
@@ -1384,6 +1464,18 @@ impl Desk {
                 self.switching = None;
             }
         }
+        if let Some(c) = self.child(slot) {
+            self.remove(c);
+        }
+        self.remove(slot);
+        if self.focus.is_some_and(|s| self.window(s).is_none()) {
+            self.focus = None;
+            self.set_focus(self.top());
+        }
+        self.reconcile_panel();
+    }
+
+    fn remove(&mut self, slot: usize) {
         self.damage_window(slot);
         let Some(win) = self.wins.get_mut(slot).and_then(Option::take) else {
             return;
@@ -1398,11 +1490,6 @@ impl Desk {
         if self.click.is_some_and(|c| c.0 == slot) {
             self.click = None; // a new window in this slot must not finish a double click
         }
-        if self.focus == Some(slot) {
-            self.focus = None;
-            self.set_focus(self.top());
-        }
-        self.reconcile_panel();
     }
 
     /// A close or a change in notice width can shift the tasks under More.
@@ -1486,12 +1573,16 @@ impl Desk {
     /// then loses; each side of a change gets a focus event.
     fn set_focus(&mut self, slot: Option<usize>) {
         self.dismiss_switcher();
+        let slot = slot.map(|s| self.target(s));
         if let Some(s) = slot {
-            if let Some(win) = self.wins[s].as_mut().filter(|w| w.minimised) {
-                win.minimised = false;
-                self.damage_shell();
+            let root = self.root(s);
+            for member in [Some(root), self.child(root)].into_iter().flatten() {
+                if let Some(win) = self.wins[member].as_mut().filter(|w| w.minimised) {
+                    win.minimised = false;
+                    self.damage_shell();
+                }
+                self.raise(member);
             }
-            self.raise(s);
             if self.chrome.is_some() {
                 self.damage_shell();
                 (self.chrome, self.back) = (None, None);
@@ -1522,6 +1613,31 @@ impl Desk {
     /// Moves the frame of `slot` to `(x, y)`, kept where its title bar can still be grabbed,
     /// above the panel.
     fn move_to(&mut self, slot: usize, x: i64, y: i64) {
+        if let Some(p) = self.window(slot).and_then(|w| self.window(w.parent?)) {
+            let (px, py) = (p.x, p.y);
+            if let Some(w) = &mut self.wins[slot] {
+                // A grab reports the visible, possibly clamped position on untouched axes.
+                if x != w.x {
+                    w.offset.0 = x - px;
+                }
+                if y != w.y {
+                    w.offset.1 = y - py;
+                }
+            }
+        }
+        self.place(slot, x, y);
+        if let Some(c) = self.child(slot) {
+            self.place_child(slot, c);
+        }
+    }
+
+    fn place_child(&mut self, parent: usize, child: usize) {
+        if let (Some(p), Some(w)) = (self.window(parent), self.window(child)) {
+            self.place(child, p.x + w.offset.0, p.y + w.offset.1);
+        }
+    }
+
+    fn place(&mut self, slot: usize, x: i64, y: i64) {
         let (sw, sh) = (self.w, self.h);
         self.damage_window(slot);
         if let Some(win) = self.wins[slot].as_mut() {
@@ -1689,14 +1805,16 @@ impl Desk {
     /// Hides `slot` with its content and place kept (GUI6): it is not composed and takes no
     /// input, a grab of it ends, and its focus passes to the topmost window still shown.
     fn minimise(&mut self, slot: usize) {
-        self.cancel_grab(slot);
-        let Some(win) = self.wins[slot].as_mut() else {
-            return;
-        };
-        win.minimised = true;
-        self.damage_window(slot);
+        let slot = self.root(slot);
+        for member in [Some(slot), self.child(slot)].into_iter().flatten() {
+            self.cancel_grab(member);
+            if let Some(win) = self.wins[member].as_mut() {
+                win.minimised = true;
+            }
+            self.damage_window(member);
+        }
         self.damage_shell();
-        if self.focus == Some(slot) {
+        if self.focus.map(|s| self.root(s)) == Some(slot) {
             self.set_focus(self.top());
         }
     }
@@ -1774,19 +1892,24 @@ impl Desk {
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
             Act::NextWindow | Act::PrevWindow => {
-                let n = self.z.len();
+                let n = self.mru().count();
                 if n == 0 {
                     return;
                 }
-                let current = self.switching.or(self.focus).or(self.back);
-                let at = self.z.iter().rev().position(|&s| Some(s) == current);
+                let current = self
+                    .switching
+                    .or(self.focus)
+                    .or(self.back)
+                    .map(|s| self.root(s));
+                let at = self.mru().position(|s| Some(s) == current);
                 let next = if act == Act::NextWindow {
                     at.map_or(0, |i| (i + 1) % n)
                 } else {
                     (at.unwrap_or(0) + n - 1) % n
                 };
                 self.damage_shell();
-                self.switching = Some(self.z[n - 1 - next]);
+                let selected = self.mru().nth(next);
+                self.switching = selected;
                 self.damage_shell();
             }
             Act::Close => {
@@ -1819,7 +1942,7 @@ impl Desk {
 
     /// The topmost window whose frame holds the pointer, unless the panel or an open launcher
     /// or agent area covers it.
-    fn hit(&self) -> Option<usize> {
+    fn frame_at_pointer(&self) -> Option<usize> {
         let (px, py) = self.ptr;
         let popup = self
             .popup()
@@ -1831,6 +1954,11 @@ impl Desk {
             self.window(s)
                 .is_some_and(|w| !w.minimised && w.contains(self.ptr))
         })
+    }
+
+    /// A modal blocks the parent's hover feedback, motion and wheel as well as its presses.
+    fn hit(&self) -> Option<usize> {
+        self.frame_at_pointer().filter(|&s| self.target(s) == s)
     }
 
     /// The window and its title-bar button under the pointer: the close button is drawn red,
@@ -1877,7 +2005,8 @@ impl Desk {
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
     /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
-    /// `Window::edges`). A content press owns every button through the last release.
+    /// `Window::edges`). A content press owns the grab through the last release. Buttons
+    /// that dismiss a menu or the switcher never reach the grab owner.
     /// Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
@@ -1895,6 +2024,22 @@ impl Desk {
         if pressed != 0 && self.switching.is_some() {
             self.dismiss_switcher();
             self.dismissed |= pressed;
+        } else if pressed != 0 && !self.swallow {
+            let menu = self.z.iter().rev().copied().find(|&s| {
+                self.window(s)
+                    .is_some_and(|w| w.kind == WS_MENU && !w.minimised)
+            });
+            if let Some(m) = menu
+                && self.hit() != Some(m)
+            {
+                self.close(m);
+                if self.grab.is_some() {
+                    // Another task still owns the original buttons and their releases.
+                    self.dismissed |= pressed;
+                } else {
+                    self.swallow = true;
+                }
+            }
         }
         let buttons = buttons & !self.dismissed;
         if (masked != 0 || self.dismissed != 0) && buttons == self.buttons && old == self.ptr {
@@ -1912,9 +2057,13 @@ impl Desk {
         }
         if pressed != 0
             && self.grab.is_none()
-            && let Some(s) = self.hit()
+            && let Some(s) = self.frame_at_pointer()
         {
             self.set_focus(Some(s));
+            if self.focus != Some(s) {
+                self.swallow = true;
+                return;
+            }
             self.engaged = true;
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
@@ -1973,7 +2122,18 @@ impl Desk {
         }
         match self.grab {
             Some(Grab::Move { slot, dx, dy }) => {
-                self.move_to(slot, self.ptr.0 - dx, self.ptr.1 - dy)
+                // The parent can move by keyboard during a child grab. Only apply
+                // the pointer anchor on axes the pointer actually moved along.
+                let (mut x, mut y) = (self.ptr.0 - dx, self.ptr.1 - dy);
+                if let Some(w) = self.window(slot).filter(|w| w.parent.is_some()) {
+                    if self.ptr.0 == old.0 {
+                        x = w.x;
+                    }
+                    if self.ptr.1 == old.1 {
+                        y = w.y;
+                    }
+                }
+                self.move_to(slot, x, y);
             }
             Some(Grab::Resize {
                 slot,
@@ -4507,6 +4667,266 @@ mod tests {
     fn geometry(d: &Desk, s: usize) -> (i64, i64, usize, usize) {
         let w = d.window(s).unwrap();
         (w.x, w.y, w.w, w.h)
+    }
+
+    #[test]
+    fn switcher_restores_modal_group() {
+        let (mut d, p) = one_window();
+        let c = d.create_child(1, p, WS_MODAL, [0, 0, 80, 40]).unwrap();
+        let b = d.create(2, 40, 20).unwrap();
+        let a = d.create(3, 40, 20).unwrap();
+        assert_eq!(d.mru().collect::<Vec<_>>(), [a, b, p]);
+        switch(&mut d, ALT | SHIFT);
+        assert_eq!(d.focus(), Some(c));
+        assert_eq!(d.z, [b, a, p, c]);
+        assert_eq!(d.switch_rows(), 3);
+        d.minimise(c);
+        assert_eq!(d.focus(), Some(a));
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(c));
+        assert!(d.shown(p) && d.shown(c));
+        events(&mut d, p);
+        events(&mut d, c);
+        d.key(65, 0);
+        assert_eq!(events(&mut d, c), [Event::Key { code: 65, mods: 0 }]);
+        assert!(!d.pending(p));
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(a));
+        d.scan(0x38);
+        d.scan(0x0f);
+        assert_eq!(d.switching, Some(p));
+        d.close(c);
+        d.scan(0xb8);
+        assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
+    fn child_offset_survives_clamping() {
+        let (mut d, p) = one_window();
+        let c = d.create_child(1, p, WS_CHILD, [50, 60, 80, 40]).unwrap();
+        let start = geometry(&d, c);
+        d.move_to(p, 616, 400);
+        assert_eq!(geometry(&d, c), (616, 480 - PANEL - TITLE, 80, 40));
+        to_at(&mut d, (630, 440));
+        d.pointer(0, 0, 1);
+        assert!(matches!(d.grab, Some(Grab::Move { slot, .. }) if slot == c));
+        d.pointer(0, 0, 0);
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, c), start);
+        d.move_to(p, 616, 400);
+        to_at(&mut d, (623, 440));
+        d.pointer(0, 0, 1);
+        d.pointer(0, -40, 1);
+        d.pointer(0, 0, 0);
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, c), (start.0, 88, 80, 40));
+        to_at(&mut d, (start.0 + 14, 100));
+        d.pointer(0, 0, 1);
+        d.pointer(60 - start.0, -18, 1);
+        d.pointer(0, 0, 0);
+        d.move_to(p, 0, 0);
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, c), (60, 70, 80, 40));
+    }
+
+    #[test]
+    fn child_grab_preserves_keyboard_parent_move() {
+        for dy in [0, 12] {
+            let (mut d, p) = one_window();
+            let c = d.create_child(1, p, WS_CHILD, [50, 60, 80, 40]).unwrap();
+            let (x, y, w, h) = geometry(&d, c);
+            to_at(&mut d, (x + 14, y + 12));
+            d.pointer(0, 0, 1);
+            d.create(2, 100, 50).unwrap();
+            switch(&mut d, ALT);
+            assert_eq!(d.focus(), Some(p));
+            assert!(matches!(d.grab, Some(Grab::Move { slot, .. }) if slot == c));
+            d.key(K_RIGHT, ALT);
+            assert_eq!(geometry(&d, c), (x + STEP, y, w, h));
+            d.pointer(0, dy, 0);
+            assert_eq!(geometry(&d, c), (x + STEP, y + dy, w, h));
+            d.key(K_LEFT, ALT);
+            assert_eq!(geometry(&d, c), (x, y + dy, w, h));
+        }
+    }
+
+    #[test]
+    fn background_child_keeps_focus_and_order() {
+        let (mut d, p) = one_window();
+        let a = d.create(2, 60, 40).unwrap();
+        let b = d.create(3, 80, 60).unwrap();
+        events(&mut d, p);
+        events(&mut d, b);
+        let c = d.create_child(1, p, WS_CHILD, [10, 10, 60, 30]).unwrap();
+        assert_eq!(d.z, [p, c, a, b]);
+        assert_eq!(d.mru().collect::<Vec<_>>(), [b, a, p]);
+        assert_eq!(d.focus(), Some(b));
+        d.key(65, 0);
+        assert_eq!(events(&mut d, b), [Event::Key { code: 65, mods: 0 }]);
+        assert!(!d.pending(p) && !d.pending(c));
+        d.close(c);
+        let dialog = d.create_child(1, p, WS_MODAL, [10, 10, 60, 30]).unwrap();
+        assert_eq!(d.z, [a, b, p, dialog]);
+        assert_eq!(d.focus(), Some(dialog));
+    }
+
+    #[test]
+    fn outside_chord_dismisses_grabbed_menu() {
+        let (mut d, p) = one_window();
+        let menu = d.create_child(1, p, WS_MENU, [60, 10, 120, 60]).unwrap();
+        to_at(&mut d, (175, 165));
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(menu)));
+        to_at(&mut d, (110, 130));
+        d.pointer(0, 0, 3);
+        assert!(d.window(menu).is_none() && d.grab.is_none());
+        assert_eq!(d.focus(), Some(p));
+        d.pointer(0, 0, 2);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, p), [Event::Focus(false), Event::Focus(true)]);
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(p)));
+    }
+
+    #[test]
+    fn outside_chord_keeps_other_tasks_grab() {
+        let (mut d, a) = one_window();
+        let b = d.create(2, 100, 50).unwrap();
+        to_at(&mut d, (120, 140));
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(a)));
+        let menu = d.create_child(2, b, WS_MENU, [0, 0, 80, 40]).unwrap();
+        events(&mut d, a);
+        d.pointer(0, 0, 3);
+        assert!(d.window(menu).is_none());
+        assert!(d.grab == Some(Grab::Content(a)));
+        d.pointer(0, 0, 2);
+        d.pointer(0, 0, 0);
+        assert!(matches!(
+            events(&mut d, a).as_slice(),
+            [Event::Pointer { buttons: 0, .. }]
+        ));
+        assert!(d.grab.is_none());
+        d.pointer(0, 0, 2);
+        assert!(d.grab == Some(Grab::Content(a)));
+        assert!(matches!(
+            events(&mut d, a).last(),
+            Some(Event::Pointer { buttons: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn stale_child_id_misses_reused_slot() {
+        let (mut d, p) = one_window();
+        let r = [0, 0, 8, 8];
+        let old = d.create_child(1, p, WS_MENU, r).unwrap();
+        let old_id = d.window(old).unwrap().id;
+        assert_eq!(d.slot(old_id), Some(old));
+        d.close(old);
+        let new = d.create_child(1, p, WS_CHILD, r).unwrap();
+        assert_eq!(new, old);
+        assert_eq!(d.slot(old_id), None);
+        assert_eq!(d.slot(d.window(new).unwrap().id), Some(new));
+    }
+
+    #[test]
+    fn transient_group() {
+        let (mut d, p) = one_window();
+        let r = [-10, 8, 72, 40];
+        for (owner, parent, kind, rect) in [
+            (2, p, WS_MODAL, r),
+            (1, 99, WS_CHILD, r),
+            (1, p, 0, r),
+            (1, p, WS_CHILD, [0, 0, -1, 1]),
+            (1, p, WS_CHILD, [0, 0, 1, 2049]),
+        ] {
+            assert_eq!(d.create_child(owner, parent, kind, rect), Err(E_INVAL));
+        }
+        assert_eq!(d.pixels, 5000);
+        assert!(!d.pending(p));
+        let c = d.create_child(1, p, WS_CHILD, r).unwrap();
+        assert_eq!(geometry(&d, c), (93, 132, 72, 40));
+        assert_eq!(d.focus(), Some(p));
+        assert_eq!(d.tasks(), [(p, 1)]);
+        for slot in [p, c] {
+            assert_eq!(d.create_child(1, slot, WS_MODAL, r), Err(E_INVAL));
+        }
+        d.move_to(p, 120, 90);
+        assert_eq!(geometry(&d, c), (113, 122, 72, 40));
+        let other = d.create(2, 50, 50).unwrap();
+        d.set_focus(Some(p));
+        assert_eq!(d.z, [other, p, c]);
+        d.minimise(c);
+        assert_eq!(d.focus(), Some(other));
+        assert!(!d.shown(p) && !d.shown(c));
+        d.set_focus(Some(p));
+        assert!(d.shown(p) && d.shown(c));
+        d.close(p);
+        assert_eq!(d.focus(), Some(other));
+        assert_eq!(d.pixels, 2500);
+        assert_eq!(d.z, [other]);
+        assert!(d.slot(2).is_none());
+    }
+
+    #[test]
+    fn child_bounds_and_id_exhaustion() {
+        let (mut d, p) = one_window();
+        let rect = [i32::MAX, i32::MIN, 16, 8];
+        d.minimise(p);
+        assert_eq!(d.create_child(1, p, WS_CHILD, rect), Err(E_INVAL));
+        d.set_focus(Some(p));
+        let c = d.create_child(1, p, WS_CHILD, rect).unwrap();
+        assert_eq!(geometry(&d, c), (616, 0, 16, 8));
+        d.close(c);
+        d.next_id = u32::MAX;
+        assert_eq!(d.create_child(1, p, WS_MENU, rect), Err(E_LIMIT));
+        assert_eq!(d.pixels, 5000);
+        assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
+    fn modal_and_menu_input() {
+        let (mut d, p) = one_window();
+        to_at(&mut d, (110, 130));
+        d.pointer(0, 0, 1);
+        let r = [60, 10, 120, 60];
+        let c = d.create_child(1, p, WS_MODAL, r).unwrap();
+        d.pointer(0, 0, 0);
+        assert!(matches!(
+            events(&mut d, p).as_slice(),
+            [.., Event::Pointer { buttons: 0, .. }, Event::Focus(false)]
+        ));
+        d.set_focus(Some(p));
+        to_at(&mut d, (101, 135));
+        assert!(d.hit().is_none());
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        to_at(&mut d, (110, 130));
+        d.pointer(0, 0, 1);
+        d.pointer(0, 0, 0);
+        d.wheel(1);
+        d.key(65, 0);
+        assert_eq!(
+            events(&mut d, c),
+            [Event::Focus(true), Event::Key { code: 65, mods: 0 }]
+        );
+        assert!(!d.pending(p));
+        d.close(c);
+        assert_eq!(events(&mut d, p), [Event::Focus(true)]);
+        let menu = d.create_child(1, p, WS_MENU, r).unwrap();
+        d.pointer(0, 0, 2);
+        assert!(d.window(menu).is_none());
+        assert_eq!(d.focus(), Some(p));
+        d.pointer(0, 0, 3);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, p), [Event::Focus(false), Event::Focus(true)]);
+        let c = d.create_child(1, p, WS_MODAL, r).unwrap();
+        to_at(&mut d, (175, 165));
+        d.pointer(0, 0, 1);
+        assert!(d.grab == Some(Grab::Content(c)));
+        d.close(p);
+        assert!(d.grab.is_none());
+        assert_eq!(d.focus(), None);
+        assert_eq!(d.pixels, 0);
     }
 
     /// GUI8: each border and corner resizes, with the opposite edges kept, and shows its shape.

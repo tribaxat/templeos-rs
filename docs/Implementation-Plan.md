@@ -213,6 +213,7 @@ See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, ac
 The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub issue per row (D23, D27, D30). The [interaction guide](Desktop-Experience.md) defines the approved design and the GUI72 workflow. GUI53 to GUI72 are planned guest work. The HTML demo is a visual reference only.
 
 - [x] GUI10 (#361) — [Preview window titles in focus order](AD11-Windows.md) and restore the selection on Alt release.
+- [x] GUI13 (#364) adds [transient windows](AD11-Windows.md#transient-windows-gui13) to the modern desk. Host tests and the two-scale AD11 scenario cover ownership, input and cleanup.
 
 GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and shell to nested directories. The AD10 and AD16 scenarios cover tree operations and confinement. The terminal scenario runs its pipeline in a nested project at both scales. GUI31 owns the file manager.
 

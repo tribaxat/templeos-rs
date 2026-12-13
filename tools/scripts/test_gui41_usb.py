@@ -87,7 +87,8 @@ def inputs(size, scale):
     """AD11's input, with the keyboard replaced, the mouse removed with a button held while c's keys are
     typed after the busy call, and replaced before c ends."""
     keys = ad11.inputs(size, scale, usb=True)
-    switch = ad11.mon('sendkey alt-tab')
+    # Unplug during the spinner switch only. The modal also gets Alt+Tab later.
+    switch = ad11.mon('sendkey alt-tab') + '\x05win focus 8\n'
     assert keys.count(switch) == 1
     keys = keys.replace(switch, unplug(size, 'alt-tab', 'hidden', 'usbkbd', 'usbkbd2') + switch)
     c = 'abcdefghijklq'
@@ -135,7 +136,7 @@ def main():
     for name, display, size, scale, fonts in ad11.CASES:
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         # The GUI8 dumps the AD11 oracle reads; a stale one must not pass.
-        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text', 'detach', 'hidden')]:
+        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text', 'detach', 'hidden', 'modal', 'menu')]:
             if os.path.exists(path):
                 os.remove(path)
         log = run_kernel.run(timeout=140, shot=shot, keys=inputs(size, scale),

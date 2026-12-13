@@ -13,12 +13,12 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `rustc.wasm` | 147,095,863 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 23,889 | `tools/sdk/tos.rs`, the application SDK |
+| `tos.rs` | 24,490 | `tools/sdk/tos.rs`, the application SDK |
 | `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 9,624 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 6,341 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,358,365 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The image of the files staged on 2026-12-12 with the soft-float patch, AD25's context pack and the `E_RECOVERY` status of #543 has SHA-256 `6523bbf9d9431313c17907f7898d4b346c76f9c62aab3901570f98a3e947bd9e`.
+The image is 244,318,208 bytes (233 MiB) with 242,358,966 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. With the soft-float patch, AD25's context pack, `E_RECOVERY` (#543) and `window_child` (#364), its SHA-256 is `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`.
 
 ### What drives the size
 
@@ -79,15 +79,15 @@ Step T9 (issue #326, AD17 #62) shows that the guest's build is the pinned SDK's 
 2. **Host.** It extracts every file of the SDK image, checked against `tools/sdk/Manifest.TXT`, precompiles both modules with Wasmtime 50.0.2 in the WSL distribution of T1, and runs them with the arguments the guest passes, read from the `RUSTC` and `WILD` constants of `tools/fixtures/ad17/sup.rs` and `tools/apps/build.rs`, so the two cannot drift apart. Each module gets the guest's `argv[0]` (`rustc`, `wild`), and the host builds in one tree preopened as `/` with the sources and the SDK at the guest's paths (`/src/tools/apps/files.rs`, `/src/tools/sdk/sysroot`, `/app/main.rs`, `/sdk/sysroot`).
 3. **Comparison.** Each pair is compared byte for byte. A differing range is printed with the ELF section that holds it and fails the test unless the script's `EXPLAINED` table gives the reason it cannot change code.
 
-Result on 2026-12-12, with the SDK image of `tools/sdk/Manifest.TXT` (SHA-256 `6523bbf9d9431313c17907f7898d4b346c76f9c62aab3901570f98a3e947bd9e`, staged with this checkout's `tos.rs` and the soft-float patch), the guest under WHPX: every pair is identical, and `EXPLAINED` is empty.
+On 2026-12-12 the WHPX guest and host built identical images for all three samples with the pinned SDK above (SHA-256 `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`). `EXPLAINED` is empty.
 
 | Sample | Guest build | Bytes | SHA-256 of both images |
 |---|---|---|---|
-| `hello.rs` | runtime, 1 crate | 46,472 | `75afbff6f8e937f5024d368f94a21f974191e1d68e0015d40116f32e75fd54c6` |
-| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `156582167d4ad10f39c3f9577ebff0f0bbb41e35c21eadc600073992f398f4bc` |
-| `app/main.rs` | `build Fixed 1` | 46,080 | `770899f0025a616d5bc915af44fab7e3db0a5bfe398bef7a50d0f89326987695` |
+| `hello.rs` | runtime, 1 crate | 46,472 | `37cd3e7f964586ee865ae723061ed0c185598be23995f8bed20a68f6abd4279e` |
+| `files.rs` (with `klib/src/shell`) | runtime | 293,112 | `137e500e0af99f0d73353c4fe881db16198aed1dc0a8d8705198d722f409b765` |
+| `app/main.rs` | `build Fixed 1` | 46,080 | `01ca00c77cc2e0b69c47f25070b9d69329fe35b6c6f6923b77e7feb3d34cfdae` |
 
-Two host runs gave the same three digests. What could have differed, and why it does not:
+The comparison accounts for the following possible differences.
 
 - **Path strings.** The images hold source paths: every panic location names its file as the compiler saw it (`/src/tools/apps/files.rs`, `/src/tools/apps/../sdk/tos.rs`, `/app/tos.rs`), and the sysroot's own as `library/core/src/...`. A host build at other paths would change `.rodata` and, through its length, the offsets after it. This is why the host builds at the guest's paths; it is the only input the comparison has to match by hand, and the image's code depends on the path only through these strings.
 - **Timestamps.** None reach the image. The archive between the two modules lives in `/tmp` and is not part of the output, and the ELF has no time field. The guest's real-time clock is whole seconds and its monotonic clock the uncalibrated time stamp counter, where Wasmtime gives the host's: the identical output shows that the compiler's timing calls do not reach it.
