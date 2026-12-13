@@ -496,6 +496,15 @@ impl Completion {
         // Reuse the command lexer, including escaped blanks and pipeline separators.
         let mut quote = None;
         let mut tokens = match lex(before) {
+            Ok(mut tokens) if lookahead => {
+                if !matches!(tokens.pop(), Some(Tok::Redir(_, at)) if at == cursor) {
+                    return None;
+                }
+                tokens
+            }
+            // A reserved descriptor like 22> can still be an unfinished command
+            // (22tool). Only accept it if the prefix itself lexes successfully.
+            Err(e) if lookahead && e.kind == ErrorKind::FdNumber => lex(&line[..cursor]).ok()?,
             Ok(tokens) => tokens,
             Err(e) if e.kind == ErrorKind::UnterminatedQuote && cursor == line.len() => {
                 let q = *before.get(e.at)?;
@@ -504,9 +513,6 @@ impl Completion {
             }
             Err(_) => return None,
         };
-        if lookahead && !matches!(tokens.pop(), Some(Tok::Redir(_, at)) if at == cursor) {
-            return None;
-        }
         let mut prefix = Vec::new();
         if matches!(tokens.last(), Some(Tok::Word(w)) if w.end >= cursor) {
             let Tok::Word(word) = tokens.pop()? else {
@@ -680,6 +686,7 @@ mod tests {
             ("2>>err ar", "2>>err ar", false, "gs"),
             ("2>&1 ar", "2>&1 ar", false, "gs"),
             ("ar>>out", "ar", false, "gs"),
+            ("22>out", "22", false, "tool"),
             ("args '2'>out", "args '2'", true, "tool"),
             ("args \\2>out", "args \\2", true, "tool"),
             ("args '2>>' er", "args '2>>' er", true, "ror"),
@@ -687,7 +694,11 @@ mod tests {
         ] {
             let word = Completion::at(line.as_bytes(), before.len(), b"/t").unwrap();
             assert_eq!(word.directory.is_some(), file, "{line}");
-            let names = [b"args".as_slice(), b"error", b"2tool"];
+            let names = if file {
+                [b"error".as_slice(), b"2tool"]
+            } else {
+                [b"args".as_slice(), b"22tool"]
+            };
             assert_eq!(
                 word.matches(names.into_iter(), 32),
                 CompletionResult::Insert(suffix.as_bytes().to_vec()),
