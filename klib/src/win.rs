@@ -2000,9 +2000,20 @@ impl Desk {
         let (sw, sh) = (self.w, self.h);
         self.damage_window(slot);
         if let Some(win) = self.wins[slot].as_mut() {
-            let lo = 24 - win.outer().2;
-            win.x = x.clamp(lo, (sw - 24).max(lo));
-            win.y = y.clamp(0, (sh - PANEL - TITLE).max(0));
+            let (_, _, w, h) = win.outer();
+            if win.kind == WS_MENU {
+                // Keep the rows accessible. Prefer the complete frame, then the
+                // content if only the decorations would exceed the work area.
+                let work = sh - PANEL;
+                let left = (sw - w).clamp(-BORDER, 0);
+                let top = (work - h).clamp(-TITLE, 0);
+                win.x = x.clamp(left, (sw - w).max(left));
+                win.y = y.clamp(top, (work - h).max(top));
+            } else {
+                let lo = 24 - w;
+                win.x = x.clamp(lo, (sw - 24).max(lo));
+                win.y = y.clamp(0, (sh - PANEL - TITLE).max(0));
+            }
         }
         self.damage_window(slot);
     }
@@ -5560,6 +5571,46 @@ mod tests {
         d.close(c);
         d.scan(0xb8);
         assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
+    fn menu_rows_stay_above_panel_and_follow_parent_back() {
+        let (mut d, p) = one_window();
+        let rect = [50, 60, 184, 54];
+        d.move_to(p, 616, 420);
+        for kind in [WS_CHILD, WS_MODAL] {
+            let child = d.create_child(1, p, kind, rect).unwrap();
+            assert_eq!(geometry(&d, child), (616, 480 - PANEL - TITLE, 184, 54));
+            d.close(child);
+        }
+        let m = d.create_child(1, p, WS_MENU, rect).unwrap();
+        let x = 640 - 184 - 2 * BORDER;
+        let y = 480 - PANEL - TITLE - 54 - BORDER;
+        assert_eq!(geometry(&d, m), (x, y, 184, 54));
+        assert_eq!(d.focus(), Some(m));
+        to_at(&mut d, (x + BORDER + 30, y + TITLE + 48));
+        d.pointer(0, 0, 1);
+        assert!(matches!(
+            events(&mut d, m).last(),
+            Some(Event::Pointer {
+                x: 30,
+                y: 48,
+                buttons: 1
+            })
+        ));
+        d.pointer(0, 0, 0);
+        d.move_to(p, 100, 100);
+        assert_eq!(geometry(&d, m), (150 + BORDER, 160 + TITLE, 184, 54));
+        d.move_to(m, -200, -200);
+        assert_eq!(geometry(&d, m), (0, 0, 184, 54));
+        d.close(m);
+        let m = d
+            .create_child(1, p, WS_MENU, [0, 0, 640, (480 - PANEL) as i32])
+            .unwrap();
+        assert_eq!(
+            geometry(&d, m),
+            (-BORDER, -TITLE, 640, (480 - PANEL) as usize)
+        );
     }
 
     #[test]

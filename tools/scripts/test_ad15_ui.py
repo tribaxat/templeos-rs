@@ -75,7 +75,7 @@ import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad17_wasi as ad17w  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-from test_display import BORDER, TITLE, placed, ppm  # noqa: E402
+from test_display import BORDER, PANEL, TITLE, placed, ppm  # noqa: E402
 
 ROOT = ad15.ROOT
 OUT = os.path.join(ROOT, 'target', 'ad15ui')
@@ -240,7 +240,11 @@ def menus():
             os.remove(path)
         x, y = placed(size, scale, 416, 194)
         x, y = x + BORDER, y + TITLE
-        last = 'popup 6 row 1'
+        bottom = size[1] // scale - PANEL
+        edge = os.path.join(OUT, f'menus-edge-{scale}.ppm')
+        if os.path.exists(edge):
+            os.remove(edge)
+        last = 'popup 9 row 2'
         keys = ''.join([
             key('ret'), wait('popup 1 row 0'), key('down'), wait('popup 1 row 1'),
             key('ret'), wait('menu 1 trigger 0 action 1 sort Some(1)'),
@@ -254,9 +258,20 @@ def menus():
             move(-200, -68), click, wait('menu 4 trigger 2 outside sort Some(1)'),
             move(0, 68), right, wait('popup 5 row 0'), key('down'), wait('popup 5 row 1'),
             key('ret'), wait('menu 5 trigger 2 action 1 sort Some(1)'),
-            key('shift-tab'), key('down'), wait('popup 6 row 0'), key('down'), wait(last),
+            # Dismiss between child creation and WS_MIN, then reopen the same trigger.
+            key('shift-tab'), key('down'), wait('before menu minimum'), click,
+            wait('menu 6 trigger 1 outside sort Some(1)'),
+            key('ret'), wait('popup 7 row 0'), key('down'), wait('popup 7 row 1'),
+            '\x01', shot(f'menus-{scale}'), key('ret'), wait('menu 7 trigger 1 action 1 sort Some(1)'),
+            # Drag the parent down until its context anchor would be behind the panel.
+            move(0, -124 - TITLE // 2), mon('mouse_button 1'), move(0, bottom - 136 - y),
+            mon('mouse_button 0'), f'\x05win 1 at {x - BORDER},{bottom - 136 - TITLE} size 416x194\n',
+            key('tab'), key('ret'), wait('popup 8 row 0'), key('down'), key('down'),
+            wait('popup 8 row 2'), move(0, 136 + TITLE // 2 - BORDER - 11), click,
+            wait('menu 8 trigger 2 action 2 sort Some(1)'),
+            key('ret'), wait('popup 9 row 0'), key('down'), key('down'), wait(last),
         ])
-        log = run_kernel.run(timeout=150, shot=path, keys=keys, image=img, ready=('gui14menus', 1),
+        log = run_kernel.run(timeout=150, shot=edge, keys=keys, image=img, ready=('gui14menus', 1),
                              boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: ' + last)
         if 'refused: CPU lacks' in log:
             return 2
@@ -265,7 +280,7 @@ def menus():
                 f'win 6 at {x + 60},{y + 124} size 184x54' not in log):
             raise SystemExit(f'GUI14 menus scale {scale}: wrong context menu anchor')
         actions = re.findall(r'proc 1: menu ([0-9]+) trigger', log)
-        if actions != ['1', '2', '3', '4', '5']:
+        if actions != [str(i) for i in range(1, 9)] or 'popup 6 row' in log:
             raise SystemExit(f'GUI14 menus scale {scale}: unexpected dismissals {actions}')
         w, h, px = ppm(path)
         # Idle parent outline, child focus border, highlighted second row and idle first row.
@@ -274,6 +289,11 @@ def menus():
             i = ((y + dy) * w + x + dx) * scale * 3
             if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
                 raise SystemExit(f'GUI14 menus scale {scale}: wrong size or pixel at {dx},{dy}')
+        w, h, px = ppm(edge)
+        for dy, rgb in [(11, '2c5a9e'), (27, '151920'), (1, '5b9bff')]:
+            i = ((bottom - BORDER - dy) * w + x + 160) * scale * 3
+            if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
+                raise SystemExit(f'GUI14 menus scale {scale}: missing bottom row or outline at {dy}')
         print(f'GUI14 menus scale {scale} ok')
     return 0
 

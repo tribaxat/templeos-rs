@@ -105,7 +105,9 @@ Pass keys only to the focused widget and call `click` once on the transition to 
 
 Menu triggers need at least 38 by 22 logical pixels and fit the 2,048-pixel child width limit. Empty menus skip traversal. Pass the rectangle from `open_key` or `open_press` to [GUI13](AD11-Windows.md#transient-windows-gui13) as a `WS_MENU` child. The child shows up to eight rows of the shared list. Up and Down move the highlight and scroll at the edges. The wheel scrolls the list and keeps the highlight in view. Enter, Space or a fresh primary press on a row commits it. Escape and Tab cancel.
 
-On creation failure, loss of child focus, close or outside dismissal, call `dismiss`. Release each acquired child handle even after `E_BADHANDLE`. Restore the trigger outline when the parent regains focus. The standalone `--menus` scenario exercises all three menu kinds.
+When placing a menu, the desk keeps its frame above the panel and within the screen when it fits. If only the content fits, the decorations can extend beyond the work area. Moving the parent back restores the requested offset.
+
+On creation failure, loss of child focus, close or outside dismissal, call `dismiss`. An outside press can dismiss the child before its minimum size is set. Treat `E_BADHANDLE` during setup as dismissal and release the acquired handle. Restore the trigger outline when the parent regains focus. The standalone `--menus` scenario exercises all three menu kinds.
 
 ## Scenario
 

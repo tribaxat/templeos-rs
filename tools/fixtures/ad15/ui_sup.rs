@@ -283,8 +283,26 @@ fn popup(
     serial: usize,
 ) -> Result<Option<usize>, i64> {
     let (_, _, w, h) = rect.parts();
-    if sc(50, child, 1, w as u64, h as u64) < 0 {
+    if serial == 6 {
+        // Hold setup until the host's outside press has invalidated this handle.
+        debug(b"before menu minimum");
+        loop {
+            match window_event(child) {
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    wait_any(&[child]);
+                }
+                Err(E_BADHANDLE) => break,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    let minimum = sc(50, child, 1, w as u64, h as u64);
+    if serial == 6 && minimum != E_BADHANDLE {
         return Err(E_INVAL);
+    }
+    if minimum < 0 {
+        return Err(minimum);
     }
     let mut px = alloc::vec![0; (w * h) as usize];
     let mut buttons = 0;
