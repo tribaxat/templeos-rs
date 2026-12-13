@@ -23,7 +23,7 @@ confirmed (B is the confirmed previous slot). That is base.img.
   startfail slot B holds a minimal EFI application that returns EFI_LOAD_ERROR: `b` loads it, StartImage fails,
            the pages and the record go back as above, and `a` then boots A from the same menu (#416)
   norecord both record copies zeroed: without a key the selector boots A and writes copy 0 (A active, sequence 1)
-The menu screen of `b` and the "no slot can be booted" screen are saved as menu.ppm and none.ppm.
+The menu, no-slot screen and one-boot confirmations are saved as menu.ppm, none.ppm, Adam.ppm and Eve.ppm.
 Exits 1 on the first failed oracle.
 """
 import hashlib
@@ -32,6 +32,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
@@ -177,6 +178,9 @@ def override(image, key, name, default, selected):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    confirmations = ('Adam', 'Eve')
+    for name in confirmations:
+        Path(OUT, f'{name}.ppm').unlink(missing_ok=True)
     os.makedirs(test_install.DIR, exist_ok=True)   # source_boot writes its Test.HC there
     for k in ('KERNEL_INSTALL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_NET', 'KERNEL_NET_CASE'):
         os.environ.pop(k, None)
@@ -264,9 +268,10 @@ def main():
     if record()[0] != 0:
         raise SystemExit('norecord: copy 0 is not the winner')
     expect(seq=1, active=0, trial=0xFF, tries=0, confirmed=1)
-    for name in ('menu', 'none'):
-        if not os.path.getsize(os.path.join(OUT, f'{name}.ppm')):
-            raise SystemExit(f'{name}.ppm is empty')
+    for name in ('menu', 'none', *confirmations):
+        path = Path(OUT, f'{name}.ppm')
+        if not path.is_file() or not path.stat().st_size:
+            raise SystemExit(f'{name}.ppm is missing or empty')
     print('test_ad19_menu: ok')
     return 0
 
