@@ -185,6 +185,7 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         click(), '\x01',                                                    # the button
         key('alt-p'), key('right'), key('ret'), '\x01',                    # the panel restores
         key('alt-tab'), key('esc'), '\x01',                               # Notes ends
+        typed('args saved\n'), '\x01',
         move(-4000, -4000), move(bx + side // 2, by + side // 2), '\x01',  # over the close button
         dump(closing), mon('mouse_button 1'), mon('mouse_button 0'), WAIT,  # a click: Term ends
     ])
@@ -227,7 +228,7 @@ STEPS = [
     # title bar's button, restored by the keyboard's panel.
     'win minimised 1', 'win focus 2', 'proc {n}: text hierror ayo', 'win minimised', 'win focus 1',
     'win minimised 1', 'win focus 2', 'win minimised', 'win focus 1',
-    'proc {n}: bye', 'win 2 closed', 'proc {t}: term bye', 'win 1 closed',
+    'proc {n}: bye', 'win 2 closed', 'proc {t}: term out [saved]', 'proc {t}: term bye', 'win 1 closed',
     'proc 1: counts after', 'win screen hash *',
 ]
 
@@ -422,6 +423,42 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     return fails, None
 
 
+def reboot(img, display, tag):
+    """Same NVMe image, no provisioning. Only the first terminal can read the root file."""
+    capture = os.path.join(OUT, tag + '-completion.ppm')
+    if os.path.exists(capture):
+        os.remove(capture)
+    keys = ''.join([
+        WAIT, key('up'), key('up'), key('down'), '\n', '\x01',
+        'unse', key('tab'), ' v\n', '\x01', 'cd t/src\n', '\x01',
+        'args n', key('tab'), 'e', key('tab'), '\n', '\x01',
+        'cat ne', key('tab'), '\n', '\x01', 'args missing', key('tab'), '\x01', dump(capture),
+        '\n', '\x01', key('ctrl-q'), WAIT,
+        key('up'), 'args local\n', '\x01', key('up'), '\n', '\x01', key('ctrl-q'), WAIT,
+    ])
+    log = run_kernel.run(timeout=100, keys=keys, ready=('termreboot', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    with open(os.path.join(OUT, tag + '-reboot.log'), 'w', newline='\n') as f:
+        f.write(log)
+    expected = [
+        'term out / $ args saved', 'term out [saved]', 'term out / $ unset v', 'term out / $ cd t/src',
+        'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
+        r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
+        r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
+        'term out /t/src $ args missing', 'term out [missing]', 'starting confined terminal',
+        'term history memory only', 'term out / $ args local', 'term out [local]',
+        'term out / $ args local', 'term out [local]', 'history intact',
+    ]
+    lines = iter(log.splitlines())
+    for step in expected:
+        if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):
+            return [f'reboot missing or out of order: {step}']
+    if not os.path.exists(capture) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
+        return ['reboot failed or missing completion capture']
+    print(f'ok   {tag} installed history, completion and confinement')
+    return []
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -455,6 +492,8 @@ def main():
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
+        if not fails:
+            fails += reboot(img, display, tag)
         for line in log.splitlines():
             if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
                 print(f'  [{name}] {line}')

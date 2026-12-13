@@ -1,6 +1,8 @@
 //! AD9 shell stdout protocol (GUI48). A boundary precedes each prompt. The count
 //! includes the command and its terminal input, but excludes queued commands.
 
+use alloc::vec::Vec;
+
 fn boundary(lines: u64) -> [u8; 9] {
     let mut msg = [0; 9];
     msg[1..].copy_from_slice(&lines.to_le_bytes());
@@ -31,6 +33,8 @@ pub fn relay(msg: &[u8], mut write: impl FnMut(&[u8])) {
 pub struct Pending {
     lines: u64,
     cancelled: bool,
+    expect_prompt: bool,
+    cwd: Vec<u8>,
 }
 
 impl Pending {
@@ -40,14 +44,28 @@ impl Pending {
 
     /// Returns true for a control message, which never goes to the display.
     pub fn consume(&mut self, msg: &[u8]) -> bool {
+        // Only the stdout message immediately after a boundary belongs to the shell.
+        // Keep displaying it, and never infer a directory from ordinary child output.
+        if core::mem::take(&mut self.expect_prompt) {
+            if let Some(path) = msg.strip_suffix(b" $ ").filter(|p| p.starts_with(b"/")) {
+                self.cwd.extend_from_slice(path);
+            }
+            return false;
+        }
         let Some(n) = completed(msg) else {
             return false;
         };
+        self.cwd.clear();
+        self.expect_prompt = true;
         if n > 0 && n <= self.lines {
             self.lines -= n;
             self.cancelled = false;
         }
         true
+    }
+
+    pub fn idle_directory(&self) -> Option<&[u8]> {
+        (self.lines == 0 && !self.cwd.is_empty()).then_some(&self.cwd)
     }
 
     /// None at idle. A second cancel of the same command forces a restart.
@@ -102,11 +120,17 @@ mod tests {
         p.submit();
         assert_eq!(p.cancel(), Some(false));
         assert!(p.consume(&boundary(1)));
+        assert_eq!(p.idle_directory(), None);
+        assert!(!p.consume(b"/t $ "));
+        assert_eq!(p.idle_directory(), None);
         assert_eq!(p.cancel(), Some(false));
         assert_eq!(p.cancel(), Some(true)); // second command still outstanding
         p.submit();
         p.submit();
         assert!(p.consume(&boundary(3))); // command and two stdin lines
+        assert!(!p.consume(b"/t/src $ "));
+        assert!(!p.consume(b"/fake $ "));
+        assert_eq!(p.idle_directory(), Some(b"/t/src".as_slice()));
         assert_eq!(p.cancel(), None);
         assert_eq!(p.cancel(), None);
     }

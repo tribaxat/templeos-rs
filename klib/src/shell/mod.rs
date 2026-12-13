@@ -464,10 +464,151 @@ fn var(s: &[u8], i: usize, parts: &mut Vec<Part>) -> Result<usize, Error> {
     }
 }
 
+/// A literal word up to the caret. A directory means file completion; otherwise
+/// the caller supplies application names alongside the shell built-ins.
+pub struct Completion {
+    pub directory: Option<Vec<u8>>,
+    prefix: Vec<u8>,
+    quote: Option<u8>,
+}
+
+impl Completion {
+    pub fn at(line: &[u8], cursor: usize, cwd: &[u8]) -> Option<Self> {
+        if line
+            .get(cursor)
+            .is_some_and(|c| !matches!(c, b' ' | b'|' | b'<' | b'>'))
+        {
+            return None;
+        }
+        let before = line.get(..cursor)?;
+        // Reuse the command lexer, including escaped blanks and pipeline separators.
+        let mut quote = None;
+        let mut tokens = match lex(before) {
+            Ok(tokens) => tokens,
+            Err(e) if e.kind == ErrorKind::UnterminatedQuote && cursor == line.len() => {
+                let q = *before.get(e.at)?;
+                quote = Some(q);
+                lex(&[before, &[q]].concat()).ok()?
+            }
+            Err(_) => return None,
+        };
+        let mut prefix = Vec::new();
+        if matches!(tokens.last(), Some(Tok::Word(w)) if w.end >= cursor) {
+            let Tok::Word(word) = tokens.pop()? else {
+                return None;
+            };
+            for part in word.parts {
+                let Part::Lit { bytes, .. } = part else {
+                    return None;
+                };
+                prefix.extend(bytes);
+            }
+        }
+        let directory = if matches!(tokens.last(), None | Some(Tok::Pipe(_))) {
+            None
+        } else if let Some(i) = prefix.iter().rposition(|&c| c == b'/') {
+            let path = expand::join(cwd, &prefix[..=i]);
+            prefix.drain(..=i);
+            Some(path)
+        } else {
+            Some(cwd.to_vec())
+        };
+        Some(Self {
+            directory,
+            prefix,
+            quote,
+        })
+    }
+
+    /// Borrow the names from one bounded listing. Avoid one guest allocation per entry.
+    pub fn matches<'a>(
+        &self,
+        names: impl Iterator<Item = &'a [u8]>,
+        room: usize,
+    ) -> CompletionResult {
+        let mut hits: Vec<_> = names
+            .filter(|name| name.starts_with(&self.prefix))
+            .collect();
+        hits.sort_unstable();
+        hits.dedup();
+        match hits.as_slice() {
+            [] => CompletionResult::Unchanged,
+            [name] => {
+                let mut suffix = Vec::new();
+                for &c in &name[self.prefix.len()..] {
+                    if c == b' ' && self.quote.is_none() {
+                        suffix.push(b'\\');
+                    }
+                    suffix.push(c);
+                }
+                suffix.extend(self.quote);
+                if suffix.len() > room || suffix.is_empty() {
+                    return CompletionResult::Unchanged;
+                }
+                CompletionResult::Insert(suffix)
+            }
+            _ => CompletionResult::List(hits.join(&b'\n')),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CompletionResult {
+    Unchanged,
+    Insert(Vec<u8>),
+    List(Vec<u8>),
+}
+
 #[cfg(test)]
 mod tests {
     use super::ErrorKind::*;
     use super::*;
+
+    #[test]
+    fn tab_candidates_and_boundaries() {
+        use CompletionResult::*;
+        let names = [b"cat".as_slice(), b"car", b"cat"];
+        let command = Completion::at(b"  ca", 4, b"/t").unwrap();
+        assert_eq!(command.directory, None);
+        assert_eq!(
+            command.matches(names.into_iter(), 4),
+            List(b"car\ncat".to_vec())
+        );
+        let command = Completion::at(b"x | c arg", 5, b"/t").unwrap();
+        assert_eq!(command.directory, None);
+        assert_eq!(
+            command.matches(expand::BUILTINS.into_iter(), 1),
+            Insert(b"d".to_vec())
+        );
+        assert_eq!(command.matches(names[..1].iter().copied(), 1), Unchanged);
+        assert_eq!(
+            command.matches(names[..1].iter().copied(), 2),
+            Insert(b"at".to_vec())
+        );
+        assert_eq!(
+            command.matches([b"other".as_slice()].into_iter(), 5),
+            Unchanged
+        );
+        assert!(Completion::at(b"cat", 1, b"/").is_none());
+        assert!(Completion::at(b"cat $x", 6, b"/").is_none());
+    }
+
+    #[test]
+    fn tab_spaces_round_trip_through_lexer() {
+        for input in ["cat a", "cat 'a b", "cat \"a", "cat a\\ b", "cat "] {
+            let word = Completion::at(input.as_bytes(), input.len(), b"/t/src").unwrap();
+            assert_eq!(word.directory.as_deref(), Some(b"/t/src".as_slice()));
+            let CompletionResult::Insert(suffix) =
+                word.matches([b"a b c".as_slice()].into_iter(), 32)
+            else {
+                panic!()
+            };
+            let line = [input.as_bytes(), &suffix].concat();
+            assert_eq!(args(core::str::from_utf8(&line).unwrap()), ["cat", "a b c"]);
+        }
+        let word = Completion::at(b"cat ../a", 8, b"/t/src").unwrap();
+        assert_eq!(word.directory.as_deref(), Some(b"/t".as_slice()));
+    }
     use alloc::{
         format,
         string::{String, ToString},

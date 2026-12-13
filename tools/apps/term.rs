@@ -30,6 +30,9 @@ mod font;
 #[path = "../../klib/src/look.rs"]
 mod look;
 #[allow(dead_code)]
+#[path = "../../klib/src/shell/mod.rs"]
+mod shell;
+#[allow(dead_code)]
 #[path = "../../klib/src/shell_session.rs"]
 mod shell_session;
 #[allow(dead_code)]
@@ -222,6 +225,48 @@ impl App {
         }
     }
 
+    fn complete(&mut self) {
+        use shell::CompletionResult;
+        let Some(cwd) = self
+            .shell
+            .as_ref()
+            .and_then(|sh| sh.pending.idle_directory())
+        else {
+            return;
+        };
+        if !self.field.selected().is_empty() {
+            return;
+        }
+        let line = self.field.text();
+        let Some(word) = shell::Completion::at(line, self.field.cursor(), cwd) else {
+            return;
+        };
+        let room = FIELD_MAX - line.len();
+        let result = if let Some(path) = &word.directory {
+            let mut buf = vec![0; 64 << 10];
+            let Ok(n) = usize::try_from(dir_list(&path[1..], &mut buf)) else {
+                return;
+            };
+            let names = buf[..n]
+                .split(|&b| b == 0)
+                .filter_map(|entry| entry.get(1..));
+            word.matches(names, room)
+        } else {
+            word.matches(shell::expand::BUILTINS.into_iter(), room)
+        };
+        match result {
+            CompletionResult::Insert(bytes) => {
+                self.field.insert(&bytes);
+                self.history.reset_recall();
+            }
+            CompletionResult::List(names) => {
+                self.term
+                    .push(&[line, b"\n", &names, b"\n", cwd, b" $ "].concat(), false);
+            }
+            CompletionResult::Unchanged => {}
+        }
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         let shift = mods & MOD_SHIFT != 0;
@@ -256,6 +301,7 @@ impl App {
             _ => {}
         }
         match code {
+            9 if mods == 0 => self.complete(),
             K_UP | K_DOWN if shift => self.term.scroll(1, code == K_UP),
             K_UP | K_DOWN if mods == 0 => {
                 let l = if code == K_UP {

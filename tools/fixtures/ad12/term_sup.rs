@@ -27,7 +27,46 @@ const TEXT: u64 = 3;
 const TOOL: u64 = 4;
 const NOTES: u64 = 5;
 
+/// Reuse the previous boot's installs and drive C. The second terminal must neither
+/// inherit nor modify the first one's disk history.
+fn reboot() -> u32 {
+    let history = || read_file(b"TermHistory.TXT", 8192);
+    if !history().is_ok_and(|data| data.ends_with(b"args saved\n")) {
+        debug(b"missing saved history");
+        return 1;
+    }
+    debug(b"ready termreboot");
+    for (flags, dir) in [(0, b"/".as_slice()), (LAUNCH_CONFINE, b"/t")] {
+        let before = history();
+        let req = [&2u32.to_le_bytes()[..], b"Term\0log\0", dir, b"\0"].concat();
+        let mut out = [0; 4];
+        if launch(&req, flags, &mut out) != 0 {
+            return 1;
+        }
+        close(out[1]);
+        close(out[2]);
+        if wait(out[0]) != 0 {
+            return 1;
+        }
+        close(out[0]);
+        if flags == 0 {
+            if !history().is_ok_and(|data| data.ends_with(b"args missing\n")) {
+                return 1;
+            }
+            debug(b"starting confined terminal");
+        } else if before != history() {
+            return 1;
+        }
+    }
+    debug(b"history intact");
+    debug(b"screen");
+    0
+}
+
 fn main() -> u32 {
+    if read_file(b"t/src/notes.txt", 128).is_ok() {
+        return reboot();
+    }
     let a: Vec<&[u8]> = args().collect();
     if a.len() < 10 {
         debug(b"session: needs the size and crc of images 1 to 5");
@@ -45,13 +84,14 @@ fn main() -> u32 {
         (b"spin", TOOL),
         (b"Notes", NOTES),
     ];
-    let mut ok = project_create(b"Pkg") == 0 && project_create(b"t") == 0
-        && project_create(b"t/src") == 0;
+    let mut ok =
+        project_create(b"Pkg") == 0 && project_create(b"t") == 0 && project_create(b"t/src") == 0;
     for (name, i) in apps {
         let (size, crc) = img(i);
         ok &= install(name, i, size, crc);
     }
     ok &= put(b"t/src/notes.txt", b"error b\nok\nerror a\nerror b\n");
+    ok &= put(b"t/src/new file.txt", b"spaced name\n");
     debug(if ok {
         b"session setup ok"
     } else {
