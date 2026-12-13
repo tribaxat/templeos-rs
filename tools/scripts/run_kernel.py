@@ -352,6 +352,11 @@ def ps2_drained(path, start, size):
             if not line.endswith(b'\n'):
                 return False
             fields = line.split()
+            # A keyboard self-test reply (0xaa) aliases left Shift up. Never
+            # attribute bytes across a reset or controller/keyboard command.
+            if fields and fields[0] in (b'ps2_write_keyboard', b'ps2_kbd_reset', b'ps2_reset_keyboard',
+                                        b'pckbd_kbd_write_command', b'pckbd_kbd_write_data'):
+                raise SystemExit('keys: command or reset interrupted PS/2 trace chord')
             if fields[:1] == [b'ps2_keyboard_event']:
                 if (len(fields) < 6 or fields[2] != b'lnx' or not fields[3].isdigit()
                         or fields[4] != b'down' or fields[5] not in (b'0', b'1')
@@ -373,35 +378,64 @@ def ps2_drained(path, start, size):
         return events == 2 * size and not expected
 
 
-def ps2_empty(p, trace, end):
-    """Read i8042 status without consuming data. Ignore status samples before the query."""
-    with open(trace, 'rb') as f:
-        f.seek(0, os.SEEK_END)
-        p.stdin.write('i /b 0x64\n')
-        p.stdin.flush()
-        while p.poll() is None and time.monotonic() < end:
-            pos = f.tell()
-            line = f.readline()
-            if not line.endswith(b'\n'):
-                f.seek(pos)
-                time.sleep(0.01)
-                continue
-            status = re.fullmatch(rb'pckbd_kbd_read_status 0x([0-9a-f]{2})', line.strip())
-            if status:
-                return None if int(status[1], 16) & 1 else f.tell()
-    return None
+class MatrixMonitor:
+    """QMP supplies request-specific HMP replies and the reason for -no-reboot exit."""
+    def __init__(self, process, path, end):
+        self.process, self.path, self.end = process, path, end
+        self.sequence = 0
+        self.offset = 0
+
+    def command(self, line=None):
+        self.sequence += 1
+        request = {'execute': 'qmp_capabilities', 'id': self.sequence}
+        if line is not None:
+            request.update(execute='human-monitor-command', arguments={'command-line': line})
+        self.process.stdin.write(json.dumps(request) + '\n')
+        self.process.stdin.flush()
+        with open(self.path, 'rb') as f:
+            f.seek(self.offset)
+            while self.process.poll() is None and time.monotonic() < self.end:
+                pos = f.tell()
+                raw = f.readline()
+                if not raw.endswith(b'\n'):
+                    f.seek(pos)
+                    time.sleep(0.01)
+                    continue
+                reply = json.loads(raw)
+                if 'error' in reply:
+                    raise SystemExit(f'keys: QMP error: {reply}')
+                if reply.get('id') == self.sequence:
+                    self.offset = f.tell()
+                    return reply['return']
+        raise SystemExit('keys: QMP stopped or deadline passed before reply')
+
+    def guest_reset(self):
+        with open(self.path, 'rb') as f:
+            for raw in f:
+                if raw.endswith(b'\n'):
+                    message = json.loads(raw)
+                    if message.get('event') == 'SHUTDOWN':
+                        data = message['data']
+                        return data.get('guest') is True and data.get('reason') == 'guest-reset'
+        return False
 
 
-def ps2_wait(p, trace, pending, end):
+def ps2_wait(monitor, trace, pending, end):
     """Start empty and check for an empty output buffer after the last translated
     release. HMP reads status (port 0x64), never data (0x60), so it consumes no key."""
     try:
         if pending is None:
-            p.stdin.write('trace-event pckbd_kbd_read_data on\ntrace-event pckbd_kbd_read_status on\n')
-        while p.poll() is None and time.monotonic() < end:
+            monitor.command()
+            monitor.command('trace-event pckbd_kbd_* on')
+        while monitor.process.poll() is None and time.monotonic() < end:
             if pending is None or ps2_drained(trace, *pending):
-                start = ps2_empty(p, trace, end)
-                if start is not None:
+                # Include commands that race the status request in the next chord's trace.
+                start = os.path.getsize(trace)
+                status = monitor.command('i /b 0x64')
+                match = re.fullmatch(r'portb\[0x0064\] = 0x([0-9a-f]{2})', status.strip())
+                if not match:
+                    raise SystemExit(f'keys: unexpected PS/2 status reply: {status!r}')
+                if not int(match[1], 16) & 1:
                     return start
             time.sleep(0.01)
     except OSError as exc:
@@ -587,7 +621,12 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 *(['-drive', f'if=none,id=esp,format=raw,file=fat:rw:{run_dir}/esp',
                    '-device', 'ide-hd,drive=esp,bootindex=0'] if esp and selector else
                   ['-drive', f'format=raw,file=fat:rw:{run_dir}/esp'] if esp else []),
-                '-serial', f'file:{run_dir}/serial.log', '-display', 'none', '-monitor', 'stdio', '-no-reboot']
+                '-serial', f'file:{run_dir}/serial.log', '-display', 'none']
+        if ps2_flow:
+            args += ['-chardev', f'stdio,id=matrix,logfile={run_dir}/qmp.log', '-qmp', 'chardev:matrix']
+        else:
+            args += ['-monitor', 'stdio']
+        args.append('-no-reboot')
         if debug_exit:
             args += ['-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
         if ps2_flow:
@@ -601,6 +640,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         stage = 'run'
         end, seen, typed, found = time.monotonic() + timeout, 0, keys, 0
+        if ps2_flow:
+            monitor = MatrixMonitor(p, os.path.join(abs_dir, 'qmp.log'), end)
         complete = False
         while p.poll() is None and time.monotonic() < end:
             time.sleep(0.2)
@@ -627,7 +668,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     # Gate the next chord, not the final Return that reboots.
                     if ps2_flow and key[0] != '\x02':
                         stage = 'keys'
-                        start = ps2_wait(p, trace, pending, end)
+                        start = ps2_wait(monitor, trace, pending, end)
                         stage = 'run'
                     if p.poll() is not None or time.monotonic() >= end:
                         stage = 'keys'
@@ -636,8 +677,14 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
                     if ps2_flow and key[0] != '\x02':
                         pending = start, len(name.split('-'))
-                    p.stdin.write(key[1:] + '\n' if key[0] == '\x02' else f'sendkey {name}\n')
-                    p.stdin.flush()
+                    command = key[1:] if key[0] == '\x02' else f'sendkey {name}'
+                    if ps2_flow:
+                        stage = 'keys'
+                        monitor.command(command)
+                        stage = 'run'
+                    else:
+                        p.stdin.write(command + '\n')
+                        p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms
                     # #184: keys typed before the new terminal prompts can be lost or garbled. A typing that
                     # stops half way fails the run, so a caller cannot take it for a typed one.
@@ -650,6 +697,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             stage = 'keys'
             raise SystemExit('keys: QEMU did not create the PS/2 trace')
         timed_out = not complete and p.poll() is None
+        if ps2_flow and (timed_out or complete or p.returncode != 0 or typed is not None or not monitor.guest_reset()):
+            stage = 'result'
+            raise SystemExit(f'matrix: no clean QEMU guest reset (timeout={timed_out}, exit={p.returncode})')
         if timed_out or complete:
             if shot:
                 p.stdin.write('screendump ' + os.path.abspath(shot).replace(os.sep, '/') + '\n')

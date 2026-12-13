@@ -112,9 +112,12 @@ def boot(name, qemu_args, fault, steps=None):
             steps[-2:-2] = [f'cr2=0x{int(target.group(1), 16):016x}' if target else 'writing to unmapped address']
         check(name, log, steps)
     else:
-        tail = check(name, log, BRING_UP + TASKS)
-        if not re.search(r'(?m)^reset: (?:ACPI reset register|keyboard controller|triple fault)\r?$', tail):
-            fail(name, log, 'no reset after 392')
+        tail = check(name, log, BRING_UP + TASKS[:-2])
+        for pattern in (r'42', r'392', r'reset: (?:ACPI reset register|keyboard controller|triple fault)'):
+            match = re.search(r'\n' + pattern + r'(?=\r?\n)', tail)
+            if not match:
+                fail(name, log, f'missing or incomplete line: {pattern}')
+            tail = tail[match.end():]
         # QEMU's emulated timer loses ticks on a Windows host (28 to 76 of 100 were seen, and 6 right
         # after the firmware read the 55 MB RAM disk image), so only the hardware-assisted machine must
         # count every one. No machine may count too many, and every machine must tick.

@@ -341,7 +341,27 @@ class SerialEvidence(Fixture):
                     path = args[args.index('-trace') + 1].split('file=')[1]
                     put(os.path.join(cwd, path), b'ps2_keyboard_event k\nps2_read_data k\n' * 4)
                 self.stdin = io.StringIO()
-                if on_key:   # the guest's answer to a typed key, appended to the serial log
+                if ps2_flow:
+                    qmp = os.path.join(os.path.dirname(self.log_path), 'qmp.log')
+                    write = self.stdin.write
+
+                    def respond(raw):
+                        request = json.loads(raw)
+                        line = request.get('arguments', {}).get('command-line', '') + '\n'
+                        result = on_key(self.log_path, line) if on_key else ''
+                        with open(qmp, 'a', newline='\n') as f:
+                            if line.startswith('i /b'):
+                                # Another request's empty status must not override our busy reply.
+                                f.write('{"id":-1,"return":"portb[0x0064] = 0x18"}\n')
+                            f.write(json.dumps({'id': request['id'], 'return': result or ''}) + '\n')
+                            if line == 'sendkey x\n':
+                                reason = getattr(owner, 'reason', 'guest-reset')
+                                f.write(json.dumps({'event': 'SHUTDOWN', 'data': {
+                                    'guest': reason == 'guest-reset', 'reason': reason}}) + '\n')
+                                self.exiting = True
+                        return write(line)
+                    self.stdin.write = respond
+                elif on_key:   # the guest's answer to a typed key, appended to the serial log
                     write = self.stdin.write
                     self.stdin.write = lambda s: (on_key(os.path.join(cwd, log), s), write(s))[1]
                 if mode == 'control-error':
@@ -416,10 +436,34 @@ class SerialEvidence(Fixture):
             run.return_value = log + reset
             test_kernel.boot('matrix', '-m 256', '')
             self.assertTrue(run.call_args.kwargs['ps2_flow'])
-            for bad in (log, '392\n' + reset + log, log + 'reset: no ACPI reset register\n'):
+            for bad in (log, '392\n' + reset + log, log + 'reset: no ACPI reset register\n', log + reset.rstrip(),
+                        log.replace('\n42\n', '\n142\n') + reset, log.replace('392', '1392') + reset,
+                        log.replace('\n42\n', '\n') + reset, log.replace('392', '39') + reset,
+                        log.replace('42\n392', '392\n42') + reset):
                 run.return_value = bad
-                with self.assertRaisesRegex(SystemExit, 'no reset after 392'):
+                with self.assertRaisesRegex(SystemExit, 'missing or incomplete line'):
                     test_kernel.boot('matrix', '-m 256', '')
+
+    def test_matrix_requires_clean_guest_reset(self):
+        def answer(log, line):
+            return 'portb[0x0064] = 0x18' if line.startswith('i /b') else ''
+        for self.reason, self.exit_status in (('guest-reset', None), ('guest-reset', 17),
+                                              ('host-qmp-quit', 0), ('guest-shutdown', 0)):
+            with self.assertRaisesRegex(SystemExit, 'no clean QEMU guest reset'):
+                self.keys_run(self.prompt(1) + self.prompt(2) + b'42\n392\nreset: keyboard controller\n',
+                              'x', on_key=answer, ps2_flow=True)
+            self.assertEqual(self.record['result']['failed_stage'], 'result')
+            shutil.rmtree(self.runs)
+
+    def test_ps2_command_cannot_supply_shift_release(self):
+        path = os.path.join(self.root, 'ps2.trace')
+        shift = (b'ps2_keyboard_event k lnx 42 down 1\nps2_read_data k\npckbd_kbd_read_data 0x2a\n'
+                 b'ps2_keyboard_event k lnx 42 down 0\n')
+        for event in (b'ps2_kbd_reset k', b'ps2_reset_keyboard k', b'ps2_write_keyboard k val 255',
+                      b'pckbd_kbd_write_command 0xd2'):
+            put(path, shift + event + b'\nps2_read_data k\npckbd_kbd_read_data 0xaa\n')
+            with self.assertRaisesRegex(SystemExit, 'command or reset'):
+                run_kernel.ps2_drained(path, 0, 1)
 
     def test_ps2_read_order(self):
         path = os.path.join(self.root, 'ps2.trace')
@@ -449,8 +493,7 @@ class SerialEvidence(Fixture):
                 if (line.startswith('trace-event') and when == 'ready') or line.startswith('sendkey'):
                     os.remove(path)
                 elif line.startswith('i /b'):
-                    with open(path, 'ab') as f:
-                        f.write(b'pckbd_kbd_read_status 0x18\n')
+                    return 'portb[0x0064] = 0x18'
             with self.assertRaisesRegex(SystemExit, 'PS/2 trace unavailable'):
                 self.keys_run(self.prompt(1) + self.prompt(2), 'Fx', on_key=remove_trace, ps2_flow=True)
             self.assertEqual(self.record['result']['failed_stage'], 'keys')
@@ -463,7 +506,8 @@ class SerialEvidence(Fixture):
         def answer(log, line):
             with open(os.path.join(os.path.dirname(log), 'ps2.trace'), 'ab') as f:
                 if line == 'i /b 0x64\n':
-                    f.write(b'pckbd_kbd_read_status 0x19\n' if busy else b'pckbd_kbd_read_status 0x18\n')
+                    f.write(b'pckbd_kbd_read_status 0x18\n')
+                    return 'portb[0x0064] = 0x19' if busy else 'portb[0x0064] = 0x18'
                 elif line == 'sendkey shift-f\n':
                     for key in (42, 33, 161, 170):
                         f.write(b'ps2_keyboard_event k lnx %d down %d\n' % (key & 127, key < 128))
@@ -497,6 +541,8 @@ class SerialEvidence(Fixture):
         def sleep(seconds):
             clock[0] += seconds
             self.elapsed = clock[0]
+            if getattr(self.process, 'exiting', False):
+                self.process.returncode = getattr(self, 'exit_status', 0)
             while later and clock[0] >= later[0][0]:
                 with open(self.process.log_path, 'ab') as f:
                     f.write(later.pop(0)[1])
