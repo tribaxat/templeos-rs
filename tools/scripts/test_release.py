@@ -352,7 +352,8 @@ def boots(files, tmp):
                     media.ROOT / 'tools/fixtures/ad30/install.rs'], check=True)
     (over / 'Run.TXT').write_bytes(b'/Modern/Probe.ELF\n/Modern/Probe.ELF child\n')
     subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--target', arch,
-                    '-p', 'kernel', '--features', 'dev-guest-events'], cwd=media.ROOT, check=True)
+                    '-p', 'kernel', '--features', 'dev-guest-events'], cwd=media.ROOT, check=True,
+                   env=dict(os.environ, KERNEL_INSTALL_FAULT='flush'))
     probe = tmp / 'probe.img'
     with probe.open('xb') as f:
         media.write_disk(f, {
@@ -360,9 +361,24 @@ def boots(files, tmp):
                 b'BOOT       ': {b'BOOTX64 EFI': files['EFI/BOOT/BOOTX64.EFI']},
                 b'TOS        ': {b'KERNEL  EFI': (media.TARGET / arch / 'debug/kernel.efi').read_bytes()}},
             b'TEMPLEOSIMG': mkimage.build_image([over.parent])})
-    os.environ['TOS_QEMU_ARGS'] = medium(probe) + nvme
+    # The debug kernel loses the final flush acknowledgement on disk 2.
+    # Disk 3 remains readable but the boot-wide latch must prevent another write.
+    uncertain, retry = tmp / 'uncertain.img', tmp / 'retry.img'
+    devices = medium(probe) + nvme
+    for name, path in [('uncertain', uncertain), ('retry', retry)]:
+        with path.open('xb') as f:
+            f.truncate(512 << 20)
+        devices += (f' -drive file={path.relative_to(media.ROOT).as_posix()},format=raw,'
+                    f'if=none,id={name} -device nvme,serial={name},drive={name}')
+    before = run_kernel.sha256(retry)
+    os.environ['TOS_QEMU_ARGS'] = devices
     log = boot('e\x05proc 1: install rights\n')
     require('proc 1: install rights pass' in log and 'LBA 0 is not all zero' in log, log[-3000:])
+    require('install: MBR persistence uncertain: simulated lost flush acknowledgement' in log
+            and 'install: done' not in log, log[-3000:])
+    with uncertain.open('rb') as f:
+        require(f.read(512)[510:] == bytes([0x55, 0xaa]), 'missing committed MBR')
+    require(run_kernel.sha256(retry) == before, 'second attempt wrote disk 3')
 
 
 if __name__ == '__main__':

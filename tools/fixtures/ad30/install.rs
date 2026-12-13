@@ -20,7 +20,13 @@ fn main() -> u32 {
         && wait(h[0]) == 0
         && sc(53, 3, 0, 0, 0) == E_INVAL
         && sc(53, 1, 9, 0, 0) == E_INVAL
-        && sc(53, 2, 0, 0, 0) == E_IO;
+        && sc(53, 2, 0, 0, 0) == E_IO
+        // The occupied refusal leaves the write attempt available. Lose the
+        // final acknowledgement on disk 2, then inspect both disks again.
+        && sc(53, 2, 1, 0, 0) == E_RECOVERY
+        && listed(1, b"  not blank")
+        && listed(2, b"  blank")
+        && sc(53, 1, 2, 0, 0) == E_IO;
     debug(if ok {
         b"install rights pass"
     } else {
@@ -29,4 +35,10 @@ fn main() -> u32 {
     loop {
         yield_now();
     }
+}
+
+fn listed(disk: u64, suffix: &[u8]) -> bool {
+    let mut row = [0u8; 96];
+    let n = sc(53, 0, disk, row.as_mut_ptr() as u64, row.len() as u64);
+    n > 0 && row[..n as usize].ends_with(suffix)
 }

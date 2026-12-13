@@ -169,14 +169,14 @@ fn main() -> u32 {
                 && let Some(i) = selected =>
             {
                 let mut reply = [0; CHUNK];
-                status = if stdout(&[i as u8, profile]) == 0
-                    && stdin(&mut reply) == 1
-                    && reply[0] == 1
-                {
-                    // The supervisor sends a single byte on success.
-                    "Installed. Remove live media and reboot."
+                status = if stdout(&[i as u8, profile]) != 0 {
+                    "Could not send install request."
                 } else {
-                    "Install failed. Check the system log."
+                    match (stdin(&mut reply), reply[0]) {
+                        (1, 1) => "Installed. Remove live media and reboot.",
+                        (1, 0) => "Install stopped. Check the system log.",
+                        _ => "Install uncertain. Disk may have changed. Reboot and check.",
+                    }
                 };
                 done = true;
             }

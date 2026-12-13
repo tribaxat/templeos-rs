@@ -11,9 +11,9 @@ On the [live medium](Commands.md#nvme-and-install), choose Install from the Eve 
 The live supervisor sends the list to the Install package it launches and accepts one disk index and profile on that child's private output channel. Only the supervisor may use [call 53](AD6-Process-Contract.md). The kernel validates the index and profile, checks the entire first sector again under the disk lock and holds that lock through the final flush. Adam prompts outside the lock and enters the same writer. Direct development boots keep the unattended source profile.
 
 * The installer writes only through the NVMe driver, and the driver admits only QEMU's own NVMe model (1b36:0010) in a kernel built with `KERNEL_NVME=qemu` (decision I43). The installer also requires the Identify model string `QEMU NVMe Ctrl` and 512-byte blocks. A default build has no controller, and its `NVMeInstall` returns FALSE without a write.
-* It writes only a **blank** disk: one whose LBA 0 is all zero, so it has neither the 0xAA55 signature (`klib::gpt::Error::NoMbr`) nor anything else, such as the start of another file system or a key header. An interrupted install never writes LBA 0, so its disk stays blank; any disk with something in LBA 0 is never written. Outside live boots, a disk whose GPT has a RedSea partition is mounted as drive C instead, as before.
-* One attempt per boot: the first call ends the blank state whatever its outcome.
-* All testing uses image files under `target/install/`. Host disks, physical partitions and the host EFI partition are never touched; `check_install.py` refuses any path outside `target/`.
+* The installer requires every byte of LBA 0 to be zero. Even a partial MBR without a valid signature, another file system or a key header makes the disk ineligible. Outside live boots, the driver mounts a GPT RedSea partition as drive C.
+* Cancellation and failed checks leave the disk unchanged and allow another choice. The first write attempt consumes the boot-wide permission to install, even if the write fails. Live disk lists still read LBA 0 on each online target.
+* Tests use disposable images under `target/`. Host disks, physical partitions and the host EFI partition are never touched.
 
 ## Supported layout
 
@@ -56,9 +56,9 @@ The boot drive stays the RAM disk B, now the image the selector read from the bo
 4. The backup array and header, the primary array and header, a flush.
 5. The protective MBR, a flush.
 
-The write order is the recovery design. Until step 5 the disk has no MBR signature: the firmware sees no partitions, and the kernel's NVMe driver sees a blank disk that the installer may write again. An install interrupted at any point before step 5 is recovered by booting the source medium again and calling `NVMeInstall()`. The source medium itself is only read. After step 5 the disk is complete, because everything else was flushed first.
+Before step 5, an interruption can leave partial data but LBA 0 remains zero. Boot the source medium again to retry. Once the protective MBR write starts, a failed write or flush leaves persistence uncertain. Some or all of LBA 0 may have reached disk. Adam warns and returns FALSE. Eve receives `E_RECOVERY` and warns the user. Reboot and inspect the target before deciding what to do. Only an entirely zero LBA 0 permits a retry. A successful final flush completes the install.
 
-`KERNEL_INSTALL_FAULT=stop` (debug builds only) stops after step 4, as a power cut just before the MBR would.
+Debug builds support two fault points. `KERNEL_INSTALL_FAULT=stop` stops after step 4. `KERNEL_INSTALL_FAULT=flush` simulates a lost acknowledgement after the final flush. `test_release.py` verifies that the latter reports uncertainty despite a persisted MBR, lists a separate blank disk and refuses to write it during the same boot.
 
 ## Installed boot
 

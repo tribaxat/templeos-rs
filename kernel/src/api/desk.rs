@@ -665,7 +665,11 @@ pub fn PowerOff() -> bool {
 /// FALSE, with the reason in the serial log, when it cannot install.
 pub fn NVMeInstall() -> bool {
     match install_choice() {
-        Ok(()) => {
+        Ok(crate::install::Outcome::Uncertain) => {
+            puts(b"Install uncertain. Disk may have changed. Reboot and check before retrying.\n");
+            false
+        }
+        Ok(crate::install::Outcome::Installed) => {
             crate::log!("install: done");
             if crate::install::live() {
                 puts(b"Installed. Remove live media and reboot.\n");
@@ -682,7 +686,7 @@ pub fn NVMeInstall() -> bool {
     }
 }
 
-fn install_choice() -> Result<(), &'static str> {
+fn install_choice() -> Result<crate::install::Outcome, &'static str> {
     use super::dsk::locked;
     use crate::{install, nvme};
     // SAFETY: GS is this core's CCPU. Only CPU0 owns the controller state.

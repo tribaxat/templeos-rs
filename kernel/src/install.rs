@@ -9,11 +9,9 @@
 //! unsigned manifest, and the boot-state record names it active and confirmed
 //! (docs/AD19-Update.md, "Installer"); slot B stays empty.
 //!
-//! Write order makes an interrupted install a blank disk again: the partitions' contents,
+//! Write order keeps LBA 0 blank until the final step: the partitions' contents,
 //! a flush, slot A's header, a flush, both GPT copies, a flush, and last the protective
-//! MBR and a flush. Until the MBR's signature is on the disk, `nvme` sees a blank disk and
-//! the firmware sees no partitions, so the install can be repeated from the boot medium,
-//! which is never written.
+//! MBR and a flush. Once the MBR write starts, failure leaves persistence uncertain.
 use crate::{cpu, log, nvme, ramdisk};
 use alloc::vec::Vec;
 use klib::install::{
@@ -64,17 +62,20 @@ pub fn set_source(s: Source, live: bool) {
     unsafe { (&raw mut SOURCE).write(s) };
 }
 
-/// Development fault injection (`KERNEL_INSTALL_FAULT=stop`, debug builds only): the
-/// install stops before the protective MBR, as a power cut there would leave it.
-const STOP: bool = match option_env!("KERNEL_INSTALL_FAULT") {
+pub enum Outcome {
+    Installed,
+    Uncertain,
+}
+
+const FAULT: &str = match option_env!("KERNEL_INSTALL_FAULT") {
     Some(f) => {
         assert!(
-            nvme::same(f, "stop"),
-            "KERNEL_INSTALL_FAULT takes only stop"
+            nvme::same(f, "stop") || nvme::same(f, "flush"),
+            "KERNEL_INSTALL_FAULT takes stop or flush"
         );
-        cfg!(debug_assertions)
+        if cfg!(debug_assertions) { f } else { "" }
     }
-    None => false,
+    None => "",
 };
 
 /// Blocks per write command batch: 64 KiB.
@@ -138,7 +139,7 @@ fn guids() -> [[u8; 16]; 7] {
 
 /// Installs onto the blank disk. Runs with the disk lock held and interrupts off, on CPU0
 /// (`nvme`'s state is CPU0's); no HolyC code runs inside.
-pub fn run(index: usize, choice: Option<&'static [u8]>) -> Result<(), &'static str> {
+pub fn run(index: usize, choice: Option<&'static [u8]>) -> Result<Outcome, &'static str> {
     let blocks = nvme::blank(index)?;
     // SAFETY: written once before tasks run.
     let src = unsafe { (&raw const SOURCE).read() };
@@ -168,7 +169,9 @@ pub fn run(index: usize, choice: Option<&'static [u8]>) -> Result<(), &'static s
         .ok_or("the kernel or drive B does not fit slot A")?;
     let slot = Slot::new(&manifest, &[], efi, ramdisk::image(), stamp)
         .ok_or("the kernel or drive B does not fit slot A")?;
-    nvme::take_blank();
+    if !nvme::take_blank() {
+        return Err("install already attempted this boot");
+    }
     log!(
         "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes, selector {} bytes",
         blocks,
@@ -214,10 +217,21 @@ pub fn run(index: usize, choice: Option<&'static [u8]>) -> Result<(), &'static s
     nvme::install_write(index, 2, &g.array, false)?;
     nvme::install_write(index, 1, &g.primary, true)?;
     log!("install: GPT written and flushed");
-    if STOP {
+    if FAULT == "stop" {
         log!("install: fault stop before the protective MBR");
         return Err("stopped by KERNEL_INSTALL_FAULT");
     }
-    nvme::install_write(index, 0, &g.mbr, true)?;
-    Ok(())
+    // Losing the final acknowledgement cannot tell us whether LBA 0 persisted.
+    let result = nvme::install_write(index, 0, &g.mbr, true).and_then(|()| {
+        if FAULT == "flush" {
+            Err("simulated lost flush acknowledgement")
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(why) = result {
+        log!("install: MBR persistence uncertain: {why}");
+        return Ok(Outcome::Uncertain);
+    }
+    Ok(Outcome::Installed)
 }

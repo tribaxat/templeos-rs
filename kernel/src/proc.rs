@@ -2195,10 +2195,13 @@ fn system_install(op: u64, disk: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
         _ => return Err(E_INVAL),
     };
     on_load_stack(|| {
-        crate::install::run(index, Some(profile)).map_err(|why| {
+        let outcome = crate::install::run(index, Some(profile)).map_err(|why| {
             log!("install: refused or failed: {why}");
             E_IO
         })?;
+        if matches!(outcome, crate::install::Outcome::Uncertain) {
+            return Err(E_RECOVERY);
+        }
         log!("install: done");
         Ok(0)
     })

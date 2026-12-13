@@ -326,7 +326,12 @@ fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
         let [disk, profile] = request;
         if matches!(profile, 1 | 2) {
             let result = sc(53, profile.into(), disk.into(), 0, 0);
-            send(h[1], &[u8::from(result == 0)]);
+            let reply = match result {
+                0 => 1,
+                E_RECOVERY => 2,
+                _ => 0,
+            };
+            send(h[1], &[reply]);
         }
     }
     for handle in &h[..3] {

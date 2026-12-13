@@ -370,6 +370,9 @@ const QEMU_MODEL: &str = "QEMU NVMe Ctrl";
 /// The blocks of the blank disk the installer may write: QEMU's model with 512-byte
 /// blocks, online, LBA 0 all zero. The caller holds the disk lock on CPU0 with interrupts off.
 pub fn blank(index: usize) -> Result<u64, &'static str> {
+    if !BLANK.load(Ordering::Relaxed) {
+        return Err("no blank NVMe disk admitted by the QEMU development route");
+    }
     target(index, check_blank).ok_or("no blank NVMe disk admitted by the QEMU development route")?
 }
 
@@ -403,7 +406,7 @@ pub fn describe(index: usize) -> Option<alloc::string::String> {
 }
 
 fn check_blank(d: &mut Nvme) -> Result<u64, &'static str> {
-    if BLANK.load(Ordering::Relaxed) && !d.offline {
+    if !d.offline {
         let mut lba0 = [0u8; 512];
         if !d.ctrl.model.starts_with(QEMU_MODEL) {
             Err("the disk is not QEMU's NVMe model")
@@ -412,8 +415,7 @@ fn check_blank(d: &mut Nvme) -> Result<u64, &'static str> {
         } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
             Err("LBA 0 cannot be read")
         } else if lba0.iter().any(|&b| b != 0) {
-            // Another file system or a key header may start there; an interrupted
-            // install never writes LBA 0, so its disk still passes.
+            // Even a partial MBR without a signature makes the disk occupied.
             Err("LBA 0 is not all zero")
         } else {
             Ok(d.ns.blocks)
