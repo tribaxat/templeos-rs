@@ -149,7 +149,7 @@ impl App {
 
     /// Shows a line of the terminal's own in the scrollback.
     fn say(&mut self, text: &[u8]) {
-        self.term.push(&[b"[", text, b"]\n"].concat(), true);
+        self.term.plain(&[b"[", text, b"]\n"].concat(), true);
     }
 
     fn start_shell(&mut self) {
@@ -169,6 +169,7 @@ impl App {
     fn submit(&mut self) {
         let line = self.field.text().to_vec();
         let Some(sh) = &mut self.shell else {
+            self.history.reset_recall();
             self.field = TextField::new(field_rect(self.size), FIELD_MAX);
             return self.start_shell();
         };
@@ -184,7 +185,7 @@ impl App {
         }) {
             self.note(b"history memory only");
         }
-        self.term.push(&line_nl, false);
+        self.term.plain(&line_nl, false);
         // A selection left over from before would turn the next Ctrl+C into a copy.
         self.term.clear_selection();
         self.field = TextField::new(field_rect(self.size), FIELD_MAX);
@@ -200,7 +201,9 @@ impl App {
             if let Some(sh) = self.shell.take() {
                 sh.end();
             }
-            self.term.push(b"^C\n", false);
+            self.term.finish_stream(false);
+            self.term.finish_stream(true);
+            self.term.plain(b"^C\n", false);
             self.say(b"shell restarted");
             self.note(b"restart");
             return self.start_shell();
@@ -210,7 +213,7 @@ impl App {
             sh.out.push_front(vec![CANCEL]);
         }
         self.field = TextField::new(field_rect(self.size), FIELD_MAX);
-        self.term.push(b"^C\n", false);
+        self.term.plain(b"^C\n", false);
         self.note(if cancel.is_some() {
             b"cancel"
         } else {
@@ -276,7 +279,7 @@ impl App {
             }
             CompletionResult::List(names) => {
                 self.term
-                    .push(&[line, b"\n", &names, b"\n", cwd, b" $ "].concat(), false);
+                    .plain(&[line, b"\n", &names, b"\n", cwd, b" $ "].concat(), false);
             }
             CompletionResult::Unchanged => {}
         }
@@ -320,7 +323,7 @@ impl App {
             K_UP | K_DOWN if shift => self.term.scroll(1, code == K_UP),
             K_UP | K_DOWN if mods == 0 => {
                 let l = if code == K_UP {
-                    self.history.back()
+                    self.history.back(self.field.text())
                 } else {
                     self.history.forward()
                 };
@@ -381,6 +384,7 @@ impl App {
             let n = recv(h, &mut buf);
             changed = true;
             if n < 0 {
+                self.term.finish_stream(err);
                 sh.clear.closed();
                 if err {
                     sh.errs = None;
@@ -402,6 +406,7 @@ impl App {
                 continue;
             }
             if !err && sh.pending.consume(m) {
+                self.term.finish_stream(false);
                 continue;
             }
             self.term.push(m, err);

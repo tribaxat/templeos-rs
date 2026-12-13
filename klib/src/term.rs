@@ -20,6 +20,17 @@ const HEADER: &[u8] = b"Term history 1\n";
 pub const HISTORY_BYTES: usize = HEADER.len() + HISTORY * (FIELD_MAX + 1);
 /// Text of standard error.
 pub const ERR: u32 = 0xF0_7070;
+// SGR 30..37 on the dark terminal surface, followed by the two stream defaults.
+const INK: [u32; 10] = [
+    0x89_92A5, ERR, 0x70_DBA0, 0xFF_D166, 0x78_ABFF, 0xE6_92ED, 0x63_DCE6, 0xFF_FFFF, FG, ERR,
+];
+
+#[derive(Default)]
+struct Sgr {
+    // Only ESC, ESC [, and up to two digits can be pending.
+    prefix: Vec<u8>,
+    colour: Option<u8>,
+}
 /// Inner margin: the outline and a pixel, as in `ui`.
 const PAD: i64 = 3;
 /// Position and size are cut to this magnitude, as `ui::Rect` cuts them, so no arithmetic here
@@ -32,6 +43,7 @@ pub type Pos = (u64, usize);
 
 struct Line {
     text: Vec<u8>,
+    ink: Vec<u8>,
     /// Standard error wrote a byte of it.
     err: bool,
     /// It continues the line before it, which reached the column count.
@@ -46,6 +58,7 @@ pub struct Term {
     h: i64,
     cols: usize,
     lines: VecDeque<Line>,
+    streams: [Sgr; 2],
     /// The number of `lines[0]`.
     first: u64,
     /// The last line takes more bytes: no newline has ended it.
@@ -72,6 +85,7 @@ impl Term {
             h,
             cols,
             lines: VecDeque::new(),
+            streams: Default::default(),
             first: 0,
             open: false,
             sel: None,
@@ -139,6 +153,7 @@ impl Term {
                             held = Some((k - 1, t.text.len() + byte));
                         }
                         t.text.extend_from_slice(&l.text);
+                        t.ink.extend_from_slice(&l.ink);
                         t.err |= l.err;
                     }
                     _ => {
@@ -165,6 +180,7 @@ impl Term {
                 for (i, p) in parts.enumerate() {
                     self.lines.push_back(Line {
                         text: p.to_vec(),
+                        ink: t.ink[i * cols..i * cols + p.len()].to_vec(),
                         err: t.err,
                         cont: i > 0,
                     });
@@ -207,6 +223,7 @@ impl Term {
     fn start(&mut self, cont: bool) {
         self.lines.push_back(Line {
             text: Vec::new(),
+            ink: Vec::new(),
             err: false,
             cont,
         });
@@ -226,41 +243,86 @@ impl Term {
             .min(self.lines.len().saturating_sub(self.rows()));
     }
 
-    /// Appends output of standard output, or of standard error with `err`. A newline ends a
-    /// line, a carriage return is dropped, a tab moves to the next multiple of 8 columns and
-    /// any other byte outside printable ASCII shows as `?`, so output can draw nothing but its
-    /// text; a line that reaches the column count continues on the next.
+    /// Parse only foreground and reset. Replay a rejected prefix as printable text
+    /// and reconsider the offending byte, which might itself start an escape.
     pub fn push(&mut self, data: &[u8], err: bool) {
+        let stream = usize::from(err);
+        let mut sgr = core::mem::take(&mut self.streams[stream]);
         for &b in data {
-            match b {
-                b'\n' => {
-                    if !self.open {
-                        self.start(false);
-                    }
-                    if let Some(l) = self.lines.back_mut() {
-                        l.err |= err;
-                    }
-                    self.open = false;
+            match (sgr.prefix.as_slice(), b) {
+                (b"\x1b", b'[') | (b"\x1b[" | b"\x1b[3", b'0'..=b'9') => {
+                    sgr.prefix.push(b);
+                    continue;
                 }
-                b'\r' => {}
-                b'\t' => {
-                    // To the next multiple of 8 within the line: at its end a tab adds nothing.
-                    let at = if self.open {
-                        self.lines.back().map_or(0, |l| l.text.len())
-                    } else {
-                        0
-                    };
-                    for _ in 0..(8 - at % 8).min(self.cols.saturating_sub(at)) {
-                        self.put(b' ', err);
-                    }
+                (b"\x1b[" | b"\x1b[0" | b"\x1b[39", b'm') => {
+                    sgr.colour = None;
+                    sgr.prefix.clear();
+                    continue;
                 }
-                0x20..=0x7E => self.put(b, err),
-                _ => self.put(b'?', err),
+                ([0x1b, b'[', b'3', digit @ b'0'..=b'7'], b'm') => {
+                    sgr.colour = Some(digit - b'0');
+                    sgr.prefix.clear();
+                    continue;
+                }
+                _ => {}
             }
+            let ink = sgr.colour.unwrap_or(8 + err as u8);
+            for p in sgr.prefix.drain(..) {
+                self.write_byte(p, err, ink);
+            }
+            if b == 0x1b {
+                sgr.prefix.push(b);
+            } else {
+                self.write_byte(b, err, ink);
+            }
+        }
+        self.streams[stream] = sgr;
+    }
+
+    /// A shell boundary ends any partial sequence before the next prompt.
+    pub fn finish_stream(&mut self, err: bool) {
+        let sgr = core::mem::take(&mut self.streams[usize::from(err)]);
+        for b in sgr.prefix {
+            self.write_byte(b, err, sgr.colour.unwrap_or(8 + err as u8));
         }
     }
 
-    fn put(&mut self, b: u8, err: bool) {
+    /// Local echoes and diagnostics are independent of the shell's streams.
+    pub fn plain(&mut self, data: &[u8], err: bool) {
+        for &b in data {
+            self.write_byte(b, err, 8 + err as u8);
+        }
+    }
+
+    fn write_byte(&mut self, b: u8, err: bool, ink: u8) {
+        match b {
+            b'\n' => {
+                if !self.open {
+                    self.start(false);
+                }
+                if let Some(l) = self.lines.back_mut() {
+                    l.err |= err;
+                }
+                self.open = false;
+            }
+            b'\r' => {}
+            b'\t' => {
+                // To the next multiple of 8 within the line: at its end a tab adds nothing.
+                let at = if self.open {
+                    self.lines.back().map_or(0, |l| l.text.len())
+                } else {
+                    0
+                };
+                for _ in 0..(8 - at % 8).min(self.cols.saturating_sub(at)) {
+                    self.put(b' ', err, ink);
+                }
+            }
+            0x20..=0x7E => self.put(b, err, ink),
+            _ => self.put(b'?', err, ink),
+        }
+    }
+
+    fn put(&mut self, b: u8, err: bool, ink: u8) {
         if !self.open {
             self.start(false);
         } else if self.lines.back().is_some_and(|l| l.text.len() >= self.cols) {
@@ -268,6 +330,7 @@ impl Term {
         }
         if let Some(l) = self.lines.back_mut() {
             l.text.push(b);
+            l.ink.push(ink);
             l.err |= err;
         }
     }
@@ -398,8 +461,18 @@ impl Term {
                     c.fill(Rect::new(x, y, 8 * (to - from) as i64, ROW), SEL);
                 }
             }
-            let fg = if l.err { ERR } else { FG };
-            c.mono(self.x + PAD, y, &l.text, self.cols, fg);
+            let mut x = 0;
+            for run in l.ink.chunk_by(|a, b| a == b) {
+                let end = x + run.len();
+                c.mono(
+                    self.x + PAD + 8 * x as i64,
+                    y,
+                    &l.text[x..end],
+                    run.len(),
+                    INK[run[0] as usize],
+                );
+                x = end;
+            }
         }
         if self.lines.len() > self.rows() {
             // The scroll bar: its thumb's place and length show the visible part.
@@ -416,6 +489,7 @@ impl Term {
 #[derive(Default)]
 pub struct History {
     items: VecDeque<Vec<u8>>,
+    draft: Vec<u8>,
     /// `items.len()` is the line being typed.
     at: usize,
 }
@@ -468,6 +542,7 @@ impl History {
 
     pub fn reset_recall(&mut self) {
         self.at = self.items.len();
+        self.draft.clear();
     }
 
     /// Keeps `line` unless it is empty or repeats the last; the place goes past the end.
@@ -483,20 +558,24 @@ impl History {
     }
 
     /// The line before the place (Up); `None` at the oldest.
-    pub fn back(&mut self) -> Option<&[u8]> {
-        self.at = self.at.checked_sub(1)?;
+    pub fn back(&mut self, field: &[u8]) -> Option<&[u8]> {
+        let previous = self.at.checked_sub(1)?;
+        if self.at == self.items.len() {
+            self.draft.clear();
+            self.draft
+                .extend_from_slice(&field[..field.len().min(FIELD_MAX)]);
+        }
+        self.at = previous;
         Some(&self.items[self.at])
     }
 
-    /// The line after the place (Down); past the newest an empty line, and `None` when the
-    /// place is already there. No draft is kept: the caller keeps the line being typed if it
-    /// wants it back.
+    /// Down returns to the draft once, then leaves the field alone.
     pub fn forward(&mut self) -> Option<&[u8]> {
         if self.at >= self.items.len() {
             return None;
         }
         self.at += 1;
-        Some(self.items.get(self.at).map_or(&[][..], |l| &l[..]))
+        Some(self.items.get(self.at).unwrap_or(&self.draft))
     }
 
     pub fn len(&self) -> usize {
@@ -556,15 +635,15 @@ mod tests {
         assert_eq!(file.len(), HISTORY_BYTES);
         let mut restart = History::decode(&file).unwrap();
         assert_eq!(restart.len(), HISTORY);
-        assert_eq!(restart.back().unwrap()[0], b'b');
-        assert_eq!(restart.back().unwrap()[0], b'a');
+        assert_eq!(restart.back(b"").unwrap()[0], b'b');
+        assert_eq!(restart.back(b"").unwrap()[0], b'a');
         assert_eq!(restart.forward().unwrap()[0], b'b');
         restart.reset_recall();
         assert_eq!(restart.forward(), None);
         for i in (2..HISTORY + 2).rev() {
-            assert_eq!(restart.back().unwrap()[0], b'A' + i as u8);
+            assert_eq!(restart.back(b"").unwrap()[0], b'A' + i as u8);
         }
-        assert_eq!(restart.back(), None);
+        assert_eq!(restart.back(b""), None);
         assert!(History::decode(&file[..file.len() - 1]).is_none());
         file.extend_from_slice(b"x\n");
         assert!(History::decode(&file).is_none());
@@ -573,7 +652,7 @@ mod tests {
     #[test]
     fn empty_history_can_persist_its_first_line() {
         let mut h = History::decode(HEADER).unwrap();
-        assert_eq!(h.back(), None);
+        assert_eq!(h.back(b""), None);
         let mut file = Vec::new();
         assert!(h.record(
             b"args first",
@@ -584,8 +663,8 @@ mod tests {
             }
         ));
         let mut reopened = History::decode(&file).unwrap();
-        assert_eq!(reopened.back(), Some(b"args first".as_slice()));
-        assert_eq!(reopened.back(), None);
+        assert_eq!(reopened.back(b""), Some(b"args first".as_slice()));
+        assert_eq!(reopened.back(b""), None);
         for malformed in [b"\n".as_slice(), b"unfinished", b"one\n\n"] {
             assert!(History::decode(&[HEADER, malformed].concat()).is_none());
         }
@@ -596,8 +675,8 @@ mod tests {
         let mut h = History::default();
         assert!(!h.record(b"one", || None, |_| panic!("read refused")));
         assert!(!h.record(b"two", || Some(History::default()), |_| false));
-        assert_eq!(h.back(), Some(b"two".as_slice()));
-        assert_eq!(h.back(), Some(b"one".as_slice()));
+        assert_eq!(h.back(b""), Some(b"two".as_slice()));
+        assert_eq!(h.back(b""), Some(b"one".as_slice()));
         for bad in [
             b"foreign\n".as_slice(),
             b"Term history 1\nbad\0\n",
@@ -632,6 +711,63 @@ mod tests {
             ]
         );
         assert!(t.lines[2].cont && !t.lines[1].cont && !t.lines[3].cont);
+    }
+
+    #[test]
+    fn foreground_across_chunks_and_reflow() {
+        let data = b"x\x1b[32mabcdefghijk\x1b[0mz";
+        for split in 0..=data.len() {
+            let mut t = small();
+            t.push(&data[..split], false);
+            t.push(&data[split..], false);
+            for cols in [10, 3, 20, 10] {
+                t.set_size(6 + cols * 8, 54, (0, 0));
+                t.select((0, 0), (t.done(), 100));
+                assert_eq!(t.selected(), b"xabcdefghijkz");
+                let ink: Vec<_> = t.lines.iter().flat_map(|l| l.ink.iter().copied()).collect();
+                assert_eq!(ink, [8, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 8]);
+            }
+        }
+    }
+
+    #[test]
+    fn independent_foregrounds_and_boundaries() {
+        let mut t = small();
+        for n in 0..8 {
+            t.push(alloc::format!("\x1b[3{n}mx").as_bytes(), false);
+        }
+        t.push(b"\x1b[mx\x1b[3", false);
+        t.push(b"e\x1b[34m", true);
+        t.push(b"6mc", false);
+        t.plain(b"p", false);
+        t.push(b"b\x1b[39me", true);
+        t.push(b"c", false);
+        t.finish_stream(false);
+        t.push(b"x", false);
+        assert_eq!(t.lines[0].ink, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(t.lines[1].ink, [6, 8, 4, 9, 6, 8]);
+        t.push(b"\x1b[32m\x1b[3", false);
+        t.push(b"\x1b[35m", true);
+        t.clear();
+        t.push(b"1m", false);
+        t.push(b"e", true);
+        assert_eq!(t.lines[0].ink, [8, 8, 9]);
+    }
+
+    #[test]
+    fn rejected_and_partial_controls_are_text() {
+        let mut t = small();
+        t.push(b"a\x1b[2Jb\x1b[31;9mc\x1b\x1b[31md\x1b[3", false);
+        t.finish_stream(false);
+        t.push(b"2me", false);
+        t.select((0, 0), (t.done(), 100));
+        assert_eq!(t.selected(), b"a?[2Jb?[31;9mc?d?[32me");
+        for _ in 0..4096 {
+            t.push(b"\x1b[333333333", false);
+            assert!(t.streams[0].prefix.len() <= 4);
+        }
+        assert_eq!(t.lines.len(), LINES);
+        assert!(t.lines.iter().all(|l| l.ink.len() == l.text.len()));
     }
 
     #[test]
@@ -784,16 +920,51 @@ mod tests {
     }
 
     #[test]
+    fn draft_is_local_and_only_submission_changes_history() {
+        let mut h = History::default();
+        assert_eq!(h.back(b"none"), None);
+        h.push(b"one");
+        h.push(b"two");
+        let draft = [b'x'; FIELD_MAX + 1];
+        assert_eq!(h.back(&draft), Some(b"two".as_slice()));
+        assert_eq!(h.back(b"two"), Some(b"one".as_slice()));
+        assert_eq!(h.back(b"one"), None);
+        assert_eq!(h.forward(), Some(b"two".as_slice()));
+        assert_eq!(h.forward(), Some(&draft[..FIELD_MAX]));
+        assert_eq!(h.forward(), None);
+        h.back(b"discard");
+        h.reset_recall(); // editing the recalled line makes it the new draft
+        assert_eq!(h.forward(), None);
+        assert_eq!(h.back(b"two!"), Some(b"two".as_slice()));
+        assert_eq!(h.forward(), Some(b"two!".as_slice()));
+        h.back(b"discard");
+        let mut file = [HEADER, b"one\ntwo\n"].concat();
+        let old = file.clone();
+        assert!(h.record(
+            b"two!",
+            || History::decode(&old),
+            |data| {
+                file = data.to_vec();
+                true
+            }
+        ));
+        assert_eq!(file, [HEADER, b"one\ntwo\ntwo!\n"].concat());
+        assert_eq!(h.forward(), None);
+        assert_eq!(h.back(b""), Some(b"two!".as_slice()));
+        assert_eq!(h.forward(), Some(b"".as_slice()));
+    }
+
+    #[test]
     fn history_is_bounded_and_walks() {
         let mut h = History::default();
-        assert_eq!(h.back(), None);
+        assert_eq!(h.back(b""), None);
         for l in [&b"a"[..], b"b", b"b", b""] {
             h.push(l);
         }
         assert_eq!(h.len(), 2);
-        assert_eq!(h.back(), Some(&b"b"[..]));
-        assert_eq!(h.back(), Some(&b"a"[..]));
-        assert_eq!(h.back(), None);
+        assert_eq!(h.back(b""), Some(&b"b"[..]));
+        assert_eq!(h.back(b""), Some(&b"a"[..]));
+        assert_eq!(h.back(b""), None);
         assert_eq!(h.forward(), Some(&b"b"[..]));
         assert_eq!(h.forward(), Some(&b""[..]));
         assert_eq!(h.forward(), None);
@@ -801,7 +972,10 @@ mod tests {
             h.push(alloc::format!("{i}").as_bytes());
         }
         assert_eq!(h.len(), HISTORY);
-        assert_eq!(h.back(), Some(alloc::format!("{}", HISTORY + 2).as_bytes()));
+        assert_eq!(
+            h.back(b""),
+            Some(alloc::format!("{}", HISTORY + 2).as_bytes())
+        );
     }
 
     #[test]
@@ -985,6 +1159,6 @@ mod tests {
         assert_eq!(t.selected(), b"abc".to_vec());
         let mut h = History::default();
         h.push(&vec![b'y'; 1 << 20]);
-        assert_eq!(h.back().map(<[u8]>::len), Some(HISTORY_LINE));
+        assert_eq!(h.back(b"").map(<[u8]>::len), Some(HISTORY_LINE));
     }
 }

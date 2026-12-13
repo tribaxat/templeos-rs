@@ -234,6 +234,10 @@ fn main() -> u32 {
     }
     ok &= put(b"t/src/notes.txt", b"error b\nok\nerror a\nerror b\n");
     ok &= put(b"t/src/new file.txt", b"spaced name\n");
+    ok &= put(
+        b"colour",
+        b"plain   build output   ...............................................\x1b[32mGREENREADY\x1b[0m plain\nbefore\x1b[2Jafter\n",
+    );
     let mut history = b"Term history 1\n".to_vec();
     for i in 0..32 {
         history.extend_from_slice(alloc::format!("seed{i}\n").as_bytes());

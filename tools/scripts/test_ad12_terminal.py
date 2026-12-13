@@ -177,6 +177,8 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
         typed('sort\n'), '\x01', 'b\na\n', key('ctrl-d'), '\x01',          # typed input, then its end
         key('ctrl-c'), '\x01',                                            # no pending input remains
         key('alt-shift-left') * 3, key('alt-shift-up') * 5, '\x01',       # smaller: 456x260
+        typed('cat colour'), key('up') * 2, key('down') * 2, '\n',
+        '\x05proc 2: term out before?[2Jafter\n',
         typed('args small\n'), '\x01', dump(resized),
         mon('mouse_move 0 0 1'), '\x01', dump(wheeled),                  # a wheel step up (GUI9)
         mon('mouse_move 0 0 -1'), '\x01',                                # and back down
@@ -223,7 +225,10 @@ STEPS = [
     # sort reads the typed lines, as lines, until Ctrl+D: the echo, then the sorted output.
     'proc {t}: term out / $ sort', 'proc {t}: term out b', 'proc {t}: term out a', 'proc {t}: term out a',
     'proc {t}: term out b', 'proc {t}: term cancel idle', 'proc {t}: term out / $ ^C',
-    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out args small',
+    'win 1 at {wx},{wy} size ' + f'{RESIZED[0]}x{RESIZED[1]}', 'proc {t}: term out cat colour',
+    'proc {t}: term out plain   build output   ' + '.' * 47 + 'GREEN',
+    'proc {t}: term out READY plain', 'proc {t}: term out before?[2Jafter',
+    'proc {t}: term out / $ args small',
     'proc {t}: term out [small]', 'proc {t}: term wheel -1', 'proc {t}: term wheel 1',
     'proc {t}: term out / $ args www*',
     # Maximised, restored by the double click, maximised by the button, restored by Super+Up.
@@ -351,6 +356,24 @@ def rendering(session, resized, wheeled, maxshot, mins, closing, size, scale, or
     # Maximised: the field spans the screen at the bottom of the area above the panel.
     m = ppm(maxshot)
     mw, mh = maxed(size, scale)
+    # GREENREADY crosses column 75. Find GREEN, then check READY and the reset
+    # on the next row when narrow and the same row after reflow.
+    green = b'\x70\xdb\xa0'
+    for shot, (ox, oy), dims in ((r, origin, RESIZED), (m, (BORDER, TITLE), (mw, mh)),
+                                  (ppm(mins[0]), origin, RESIZED)):
+        cols, rows = grid(*dims)
+
+        def span(row, col, count):
+            return colours(shot, (ox + 7 + col * 8, oy + 7 + row * ROW, count * 8, ROW), scale)
+
+        matches = [row for row in range(rows) if green in span(row, 70, 5)]
+        if len(matches) != 1:
+            fails.append(f'{cols} columns: expected one GREEN, got rows {matches}')
+            continue
+        row, col = matches[0] + 75 // cols, 75 % cols
+        plain = span(row, col + 5, 6)
+        if green not in span(row, col, 5) or FG not in plain or green in plain:
+            fails.append(f'{cols} columns: wrong READY colour or reset')
     for x in (BORDER + 4, BORDER + mw - 5):
         y = TITLE + mh - 28 + 12
         if pixel(m, x, y, scale) != FOCUS:
@@ -374,7 +397,8 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     if 'refused: CPU lacks' in log:
         return [], next((line for line in lines if line.startswith('modern CPU:')), 'CPU check refused')
     fails = [f'missing {need!r}' for need in ('modern input: PS/2 keyboard and mouse on interrupts',
-                                              'nvme: 1 of 6 partitions mounted') if need not in log]
+                                              'nvme: 1 of 6 partitions mounted',
+                                              'nvme: sdk: 1 of 1 partitions mounted read-only') if need not in log]
     # Until the first launch only the supervisor runs, blocked in shell_take: the idle desk halts (#508).
     ready = re.search(r'\tready\tad12term\r?$', log, re.M)
     if not ready or IDLE not in log[ready.end():].split('proc 1: launched', 1)[0]:
@@ -444,6 +468,8 @@ def reboot(img, display, tag, size, scale):
 
     keys = ''.join([
         seen('shell started'), key('up') * 3, key('down'), '\n', seen('out [small]'),
+        'args draft', key('up'), key('down'), '\n', seen('out [draft]'),
+        key('up'), 'ed', key('down'), '\n', seen('out [drafted]'),
         'unse', key('tab'), ' v\n', seen('out / $ unset v'),
         key('alt-spc'), key('ret'), '\x05proc 1: installed env\n',
         'en', key('tab'), '\n', seen('out cwd=/'),
@@ -473,7 +499,9 @@ def reboot(img, display, tag, size, scale):
     with open(os.path.join(OUT, tag + '-reboot.log'), 'w', newline='\n') as f:
         f.write(log)
     expected = [
-        'catalogue and history bounds ok', 'term out / $ args small', 'term out [small]', 'term out / $ unset v',
+        'catalogue and history bounds ok', 'term out / $ args small', 'term out [small]',
+        'term out / $ args draft', 'term out [draft]', 'term out / $ args drafted', 'term out [drafted]',
+        'term out / $ unset v',
         'installed env', 'term out / $ env', 'term out cwd=/', 'removed env', 'term out / $ en',
         'term out / $ c', 'term out cat', 'term out cd', 'term out clear', 'term out / $ cd t/src',
         'term out /t/src $ X=1 args assigned', 'term out [assigned]',
@@ -541,7 +569,9 @@ def main():
             os.environ.pop(k, None)
         os.environ['KERNEL_NVME'] = 'qemu'
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                       '-device nvme,serial=tosterm0,drive=nv0')
+                                       '-drive file=target/sdk/sdk.img,format=raw,if=none,id=sdk,readonly=on '
+                                       '-device nvme,serial=tosterm0,id=nvme0,drive=nv0 '
+                                       '-device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
         tag = f'{size[0]}x{size[1]}'
         shot, session, resized, wheeled, maxshot, closing, *mins = (
             os.path.join(OUT, f'{tag}{s}.ppm')
