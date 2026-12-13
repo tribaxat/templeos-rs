@@ -339,6 +339,36 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     return fails, None
 
 
+def check_mouse_reset(trace):
+    """Check the last identification through report enable, excluding firmware setup."""
+    exchange = []
+    mouse = pending = None
+    with open(trace, encoding='ascii') as events:
+        for line in events:
+            fields = line.split()
+            if fields[0] == 'ps2_write_mouse':
+                command = int(fields[3])
+                if command == 0xF2:
+                    mouse = fields[1]
+                    exchange.clear()
+                if mouse == fields[1]:
+                    exchange.append(('write', command))
+            elif fields[0] == 'ps2_read_data':
+                pending = fields[1]
+            elif fields[0] == 'pckbd_kbd_read_data':
+                if mouse and pending == mouse:
+                    exchange.append(('read', int(fields[1], 16)))
+                pending = None
+    expected = [
+        ('write', 0xF2), ('read', 0xFA), ('read', 3),
+        ('write', 0xFF), ('read', 0xFA), ('read', 0xAA), ('read', 0),
+        ('write', 0xF3), ('read', 0xFA), ('write', 100), ('read', 0xFA),
+        ('write', 0xF4), ('read', 0xFA),
+    ]
+    if exchange[:len(expected)] != expected:
+        sys.exit(f'FAILED: missing mouse reset or invalid replies in {trace}: {exchange[:len(expected)]}')
+
+
 def main():
     build()
     img = image()
@@ -368,8 +398,11 @@ def main():
             print(f'FAILED [{name}]: ' + '; '.join(fails))
         else:
             print(f'ok   {name}')
-    # Lose the ID after QEMU has actually switched to four-byte reports. A guessed
-    # three-byte parser cannot track the drag. Wait for each move before the next.
+    # A drag alone can pass even when the parser skips the fourth byte as noise.
+    trace = 'target/ad11win/fallback.trace'
+    if os.path.exists(trace):
+        os.remove(trace)
+    os.environ['TOS_QEMU_ARGS'] = base + f' -trace enable=ps2_* -trace enable=pckbd_kbd_read_data,file={trace}'
     os.environ['KERNEL_FAULT'] = 'mouse_id'
     ax, ay = placed((1280, 800), 1, 160, 100)
     keys = ''.join([
@@ -384,7 +417,8 @@ def main():
     if ('PS/2 test: dropped wheel id' not in log
             or 'modern input: PS/2 keyboard and mouse on interrupts, no wheel' not in log):
         sys.exit('FAILED: expected reset to three-byte reports after lost wheel id')
-    print('ok   three-byte mouse drag and keyboard move after lost wheel id')
+    check_mouse_reset(trace)
+    print('ok   reset trace, three-byte mouse drag and keyboard move after lost wheel id')
     sys.exit(1 if failed else 0)
 
 

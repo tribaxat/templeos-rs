@@ -111,6 +111,23 @@ pub(crate) fn cmd_flush() {
     }
 }
 
+/// Disabling the keyboard clock does not drain a scan byte already buffered.
+/// All intervening keys share the mouse reply's original timeout.
+fn mouse_reply() -> Option<u8> {
+    let end = timer::hpet_after(125_000);
+    input(|ring| {
+        ring.mouse_reply(|| {
+            while timer::hpet() < end {
+                let st = status();
+                if st & 1 != 0 {
+                    return Some((st, data()));
+                }
+            }
+            None
+        })
+    })
+}
+
 /// The modern profile's set-up (AD11, docs/AD11-Windows.md): the keyboard and the mouse
 /// enabled with their interrupts on, which `modern_irq` takes into a ring (GUI12, I107); translation to
 /// scan code set 1 on, the mouse reporting 4-byte IntelliMouse packets with the wheel when it
@@ -145,7 +162,7 @@ pub fn modern_init(ps2: bool) -> Option<bool> {
                 cmd_send(KBD_PORT, b).ok()
             },
             || {
-                let reply = cmd_read().ok()?;
+                let reply = mouse_reply()?;
                 #[cfg(debug_assertions)]
                 if reply == 3 && option_env!("KERNEL_FAULT") == Some("mouse_id") {
                     log!("PS/2 test: dropped wheel id");
@@ -168,8 +185,8 @@ static mut INPUT: InputRing = InputRing::new();
 
 fn input<T>(f: impl FnOnce(&mut InputRing) -> T) -> T {
     let ring = &raw mut INPUT;
-    // SAFETY: one core, and every user runs with interrupts off (the PS/2 interrupt, the tick
-    // and the supervisor's `busy`), so the reference is the only one while `f` runs.
+    // SAFETY: one core, and every user runs with interrupts off (initial setup, the PS/2
+    // interrupt, the tick and the supervisor's `busy`). No caller re-enters while `f` runs.
     f(unsafe { &mut *ring })
 }
 

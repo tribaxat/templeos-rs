@@ -248,6 +248,17 @@ impl InputRing {
         }
     }
 
+    /// Read a mouse reply from (controller status, data) pairs under one deadline.
+    pub fn mouse_reply(&mut self, mut next: impl FnMut() -> Option<(u8, u8)>) -> Option<u8> {
+        while let Some((status, byte)) = next() {
+            if status & 0x20 != 0 {
+                return Some(byte);
+            }
+            self.push(false, byte);
+        }
+        None
+    }
+
     pub fn push(&mut self, mouse: bool, b: u8) {
         if self.len == INPUT_RING {
             self.dropped += 1;
@@ -528,6 +539,28 @@ mod tests {
         assert_eq!(sent, commands);
         assert_eq!(replies.len(), 0);
         result
+    }
+
+    #[test]
+    fn mouse_reply_preserves_keys() {
+        let mut ring = InputRing::new();
+        // A make and break straddle the ACK. Neither is an AUX reply.
+        let mut bytes = [(1, 0x1E), (0x21, 0xFA), (1, 0x9E), (0x21, 3)].into_iter();
+        assert_eq!(ring.mouse_reply(|| bytes.next()), ACK);
+        assert_eq!(ring.mouse_reply(|| bytes.next()), Some(3));
+        assert_eq!(ring.pop(), Some((Src::Kbd, 0x1E)));
+        assert_eq!(ring.pop(), Some((Src::Kbd, 0x9E)));
+        assert!(ring.is_empty());
+
+        // A keyboard byte equal to ACK cannot make an absent mouse answer.
+        let mut bytes = [(1, 0xFA)].into_iter();
+        assert_eq!(ring.mouse_reply(|| bytes.next()), None);
+        assert_eq!(ring.pop(), Some((Src::Kbd, 0xFA)));
+        for reply in [0xFA, 0xFE] {
+            let mut bytes = [(0x21, reply)].into_iter();
+            assert_eq!(ring.mouse_reply(|| bytes.next()), Some(reply));
+            assert!(ring.is_empty());
+        }
     }
 
     #[test]
