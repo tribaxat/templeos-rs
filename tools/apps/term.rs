@@ -46,7 +46,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use look::Look;
-use term::{History, Term};
+use term::{FIELD_MAX, History, Term};
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
 
@@ -59,6 +59,15 @@ const OUT_MAX: usize = 16;
 const READS: usize = 16;
 const CANCEL: u8 = 3;
 const EOF: u8 = 4;
+const HISTORY_FILE: &[u8] = b"TermHistory.TXT";
+
+fn load_history() -> Option<History> {
+    match read_file(HISTORY_FILE, term::HISTORY_BYTES) {
+        Ok(data) => History::decode(&data),
+        Err(E_NOENT) => Some(History::default()),
+        Err(_) => None,
+    }
+}
 
 /// The running shell: its process and its standard input, output and error.
 struct Shell {
@@ -155,7 +164,7 @@ impl App {
     fn submit(&mut self) {
         let line = self.field.text().to_vec();
         let Some(sh) = &mut self.shell else {
-            self.field = TextField::new(field_rect(self.size), 240);
+            self.field = TextField::new(field_rect(self.size), FIELD_MAX);
             return self.start_shell();
         };
         if sh.out.len() >= OUT_MAX {
@@ -165,15 +174,20 @@ impl App {
         let line_nl = [&line[..], b"\n"].concat();
         sh.out.push_back(line_nl.clone());
         sh.pending.submit();
-        self.history.push(&line);
+        if !self.history.record(&line, load_history, |data| {
+            files_write(&[(HISTORY_FILE, data)]) == 1
+        }) {
+            self.note(b"history memory only");
+        }
         self.term.push(&line_nl, false);
         // A selection left over from before would turn the next Ctrl+C into a copy.
         self.term.clear_selection();
-        self.field = TextField::new(field_rect(self.size), 240);
+        self.field = TextField::new(field_rect(self.size), FIELD_MAX);
     }
 
     /// Ctrl+C without a selection.
     fn cancel(&mut self) {
+        self.history.reset_recall();
         let Some(sh) = &mut self.shell else { return };
         let cancel = sh.pending.cancel();
         if cancel == Some(true) {
@@ -190,7 +204,7 @@ impl App {
         if sh.out.front().is_none_or(|m| m[..] != [CANCEL]) {
             sh.out.push_front(vec![CANCEL]);
         }
-        self.field = TextField::new(field_rect(self.size), 240);
+        self.field = TextField::new(field_rect(self.size), FIELD_MAX);
         self.term.push(b"^C\n", false);
         self.note(if cancel.is_some() {
             b"cancel"
@@ -250,7 +264,7 @@ impl App {
                     self.history.forward()
                 };
                 if let Some(l) = l.map(<[u8]>::to_vec) {
-                    self.field = TextField::new(field_rect(self.size), 240);
+                    self.field = TextField::new(field_rect(self.size), FIELD_MAX);
                     self.field.insert(&l);
                 }
             }
@@ -260,18 +274,20 @@ impl App {
                 Edit::Cut(b) => {
                     if clip_set(&b) == 0 {
                         self.field.delete_selection();
+                        self.history.reset_recall();
                     }
                 }
                 Edit::Paste => {
                     let mut buf = vec![0u8; CLIP_MAX];
                     let n = clip_get(&mut buf);
-                    if n > 0 {
-                        self.field.insert(&buf[..(n as usize).min(buf.len())]);
+                    if n > 0 && self.field.insert(&buf[..(n as usize).min(buf.len())]) {
+                        self.history.reset_recall();
                     }
                     let m = format!("paste {n}");
                     self.note(m.as_bytes());
                 }
-                Edit::None | Edit::Changed => {}
+                Edit::Changed => self.history.reset_recall(),
+                Edit::None => {}
             },
         }
     }
@@ -408,8 +424,8 @@ fn main() -> u32 {
     let mut app = App {
         h,
         term: Term::new(4, 4, W as i64 - 8, H as i64 - 36),
-        field: TextField::new(field_rect((W, H)), 240),
-        history: History::default(),
+        field: TextField::new(field_rect((W, H)), FIELD_MAX),
+        history: load_history().unwrap_or_default(),
         shell: None,
         active: true,
         log: args().nth(1) == Some(b"log"),
