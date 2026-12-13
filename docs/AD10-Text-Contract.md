@@ -41,7 +41,7 @@ The [AD9 shell](AD9-Shell-Contract.md#built-ins) runs these four commands itself
 |---|---|---|
 | G1 | `echo` and `echo 'a b' '' -n >t/msg` | The first writes LF. The file contains `a b  -n` and LF. There is one space between expanded arguments, including empty ones. No file bytes appear on screen. |
 | G2 | Close the reader after the startup prompt, then send `echo lost` | The shell exits with status 1. |
-| G3 | `clear` after output in `/t/src` | One [control message](AD9-Shell-Contract.md#command-completion-gui48-i121) clears the scrollback and selection. The next prompt is `/t/src $ `. Recall and queued lines survive. |
+| G3 | `clear` after output in `/t/src` | The [two markers](AD9-Shell-Contract.md#command-completion-gui48-i121) clear scrollback and selection after all earlier stdout and stderr. Later output remains visible. The next prompt is `/t/src $ `. Recall and queued lines survive. |
 | G4 | `ps` | `PID NAME` and LF, then decimal ID, space, name and LF for each [GUI26](AD6-Process-Contract.md) record in order. A confined shell prints only its own row. A failed or incomplete snapshot produces no listing. |
 | G5 | `kill` with no ID, two IDs, `0`, `+1`, `-1` or `4294967296` | Status 2. Exactly one positive decimal 32-bit ID is required. Extra arguments to `clear` or `ps` also give 2. |
 | G6 | `kill <id>` without the grant, or against the supervisor | `kill: permission denied`, status 1. The live target remains running. A granted shell targeting itself gets `kill: invalid process` and status 1. |

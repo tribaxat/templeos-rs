@@ -48,9 +48,9 @@ The shell reads a cancel only while it has room for more input: 16 waiting lines
 
 ## Terminal commands (GUI50)
 
-The [four built-ins](AD10-Text-Contract.md#terminal-built-ins-gui50) appear in Tab completion alongside `cd` and `unset`. Term consumes the [clear request](AD9-Shell-Contract.md#command-completion-gui48-i121) on shell stdout before counting completions. It drops all rows, including the open line, resets the selection, scroll position and transcript cursor, and keeps the window geometry, input field and recall. A relayed child cannot clear the terminal by writing the same bytes.
+The [four built-ins](AD10-Text-Contract.md#terminal-built-ins-gui50) appear in Tab completion alongside `cd` and `unset`. Term consumes the [clear request](AD9-Shell-Contract.md#command-completion-gui48-i121) on both shell streams. When it reaches the first marker, Term stops reading that stream and leaves newer bytes in the channel until the other marker arrives. If the other stream closes instead, Term abandons the incomplete clear and resumes reading. Once both markers have arrived, Term clears the view before reading further output. It drops all rows, including the open line, resets the selection, scroll position and transcript cursor, and keeps the window geometry, input field and recall. A relayed child cannot clear the terminal by writing the same bytes.
 
-The two-scale reboot checks `echo` through a file and on screen, clears in `/t/src`, lists processes, and checks the denied `kill 1` and `$?`. The confined run repeats the listing and refusal. The supervisor checks a closed reader, exact file bytes, a live target with and without a grant, an ended record and a stale ID. The command captures are `target/ad12term/<size>-commands.ppm`.
+The two-scale reboot checks `echo` through a file and on screen, clears the `kill 0` diagnostic in `/t/src`, checks that `echo fresh` appears at the top, lists processes, and checks the denied `kill 1` and `$?`. The confined run repeats the listing and refusal. The supervisor checks a closed reader, exact file bytes, a live target with and without a grant, an ended record and a stale ID. The command captures are `target/ad12term/<size>-commands.ppm`.
 
 ## Calls
 
