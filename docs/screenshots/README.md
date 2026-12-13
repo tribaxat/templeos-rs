@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 15:02:36 | [2026-12-13-150236-ad20release-repaired.png](2026-12-13-150236-ad20release-repaired.png) | 5a22d49c84ea | `target/ad20release/repaired.ppm` | #646 Repaired App after release approval and launch |
+| 2026-12-13 14:50:27 | [2026-12-13-145027-ad20release-created.png](2026-12-13-145027-ad20release-created.png) | 844bbe8522e2 | `target/ad20release/created.ppm` | #646 Find after timely install and launch approvals |
 | 2026-12-13 13:52:59 | [2026-12-13-135259-gui36-logs-minimum2.png](2026-12-13-135259-gui36-logs-minimum2.png) | 56883c0acab5 | `target/gui36/minimum2.ppm` | #387 One fault and all controls at the 616 by 228 minimum |
 | 2026-12-13 13:52:51 | [2026-12-13-135251-gui36-logs-argument2.png](2026-12-13-135251-gui36-logs-argument2.png) | bb0c72cb63ab | `target/gui36/argument2.ppm` | #387 Logs fault opens with one matching record at both scales |
 | 2026-12-13 13:52:45 | [2026-12-13-135245-gui36-logs-scale2.png](2026-12-13-135245-gui36-logs-scale2.png) | 85f8ca483525 | `target/gui36/scale2.ppm` | #387 Installed Logs launched from Eve and filtered to Probe |
