@@ -3,16 +3,30 @@
 #![allow(dead_code)]
 extern crate alloc;
 
-#[cfg(test)]
-use klib::syslog;
-#[cfg(not(test))]
 #[path = "../../klib/src/procs.rs"]
 mod procs;
-#[cfg(not(test))]
+#[cfg(test)]
+#[path = "../../klib/src/sys.rs"]
+mod sys;
 #[path = "../../klib/src/syslog.rs"]
 mod syslog;
 
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
+#[cfg(not(test))]
+#[path = "../../klib/src/display.rs"]
+mod display;
+#[cfg(not(test))]
+#[path = "../../klib/src/font.rs"]
+mod font;
+#[cfg(not(test))]
+#[path = "../../klib/src/look.rs"]
+mod look;
+#[cfg(not(test))]
+#[path = "../sdk/tos.rs"]
+mod tos;
+#[cfg(not(test))]
+#[path = "../../klib/src/ui.rs"]
+mod ui;
 use syslog::{Line, kind_name};
 
 type Snapshot = Result<Vec<Line>, &'static str>;
@@ -44,6 +58,189 @@ fn page(total: usize, rows: usize, requested: usize) -> core::ops::Range<usize> 
     let last = total.saturating_sub(1) / rows;
     let start = requested.min(last) * rows;
     start..(start + rows).min(total)
+}
+
+#[cfg(not(test))]
+fn refresh() -> Snapshot {
+    let mut buf = alloc::vec![0; syslog::READ_MAX];
+    decode(tos::log_read(&mut buf, 0), &buf)
+}
+
+#[cfg(not(test))]
+fn main() -> u32 {
+    use alloc::{format, vec};
+    use tos::*;
+    use ui::{Canvas, Rect, TextField};
+    let (mut w, mut h) = (744usize, 408usize);
+    let Ok(win) = window_create(w as u64, h as u64) else {
+        return 1;
+    };
+    window_title(win, b"System log");
+    let mut look = look::Look::new(
+        include_bytes!("../fonts/Sans.TTF"),
+        include_bytes!("../fonts/Mono.TTF"),
+    );
+    let mut pixels = vec![ui::BG; w * h];
+    let mut filter = TextField::new(Rect::new(0, 0, 0, 0), 64);
+    if let Some(query) = args().nth(1) {
+        filter.insert(query);
+    }
+    let mut log = refresh();
+    let mut index = 0usize;
+    let mut pressed = false;
+    loop {
+        let cols = (w.saturating_sub(32) / 8).max(1);
+        let rows = (h.saturating_sub(100) / 20).max(1);
+        let lines = log.as_deref().unwrap_or_default();
+        let found: Vec<_> = lines.iter().filter(|l| matches(l, filter.text())).collect();
+        // Wrap the kernel line without dropping a long diagnostic's tail.
+        let total = found
+            .iter()
+            .map(|l| 1 + l.text.len().div_ceil(cols))
+            .sum::<usize>();
+        let range = page(total, rows, index);
+        index = range.start / rows;
+        let status = match &log {
+            Err(e) => format!("{e}  -  Enter to retry"),
+            Ok(_) if lines.is_empty() => format!("No visible records"),
+            Ok(_) if found.is_empty() => format!("No matches  -  Esc to clear"),
+            Ok(_) => format!(
+                "{} records    Page {} of {}",
+                found.len(),
+                index + 1,
+                total.div_ceil(rows)
+            ),
+        };
+        pixels.fill(ui::BG);
+        let Some(c) = Canvas::new(&mut pixels, w) else {
+            return 1;
+        };
+        let mut c = c.styled(&mut look, 1);
+        let bw = ((w as i64 - 48) / 4).clamp(1, 116);
+        let button = |i: i64| Rect::new(w as i64 - 16 - (4 - i) * bw, 12, bw - 4, 32);
+        let buttons: [(&[u8], bool); 4] = [
+            (b"Esc   Clear", !filter.text().is_empty()),
+            (b"Enter   Refresh", true),
+            (b"Up   Newer", index > 0),
+            (b"Down   Older", range.end < total),
+        ];
+        for (i, (label, enabled)) in buttons.iter().enumerate() {
+            ui::button(&mut c, button(i as i64), label, false, *enabled);
+        }
+        filter.r = Rect::new(16, 12, (w as i64 - 40 - 4 * bw).max(1), 32);
+        filter.draw(&mut c, true);
+        if filter.text().is_empty() {
+            c.text(
+                26,
+                20,
+                b"Filter by app, kind or text",
+                (w.saturating_sub(56 + 4 * bw as usize)) / 8,
+                ui::DIM,
+            );
+        }
+        c.text(16, 56, status.as_bytes(), cols, ui::FG);
+        c.fill(Rect::new(12, 84, w as i64 - 24, h as i64 - 96), ui::FIELD);
+        let mut row = 0;
+        for l in &found {
+            let end = row + 1 + l.text.len().div_ceil(cols);
+            if row >= range.end {
+                break;
+            }
+            if end > range.start {
+                let header = format!(
+                    "#{}   {}   {}   PID {}",
+                    l.seq,
+                    kind_name(l.kind),
+                    core::str::from_utf8(&l.name).unwrap_or("?"),
+                    l.pid
+                );
+                for (i, text) in core::iter::once(header.as_bytes())
+                    .chain(l.text.chunks(cols))
+                    .enumerate()
+                {
+                    if range.contains(&(row + i)) {
+                        let color = match (i, l.kind) {
+                            (0, syslog::FAULT) => 0xff9988,
+                            (0, _) => 0x90beff,
+                            _ => ui::FG,
+                        };
+                        c.mono(
+                            16,
+                            88 + 20 * (row + i - range.start) as i64,
+                            text,
+                            cols,
+                            color,
+                        );
+                    }
+                }
+            }
+            row = end;
+        }
+        if window_draw(win, 0, 0, w as u32, &pixels) < 0 {
+            return 1;
+        }
+        // Report only navigation state, never a query or record.
+        debug(format!("logs page {} matches {}", index + 1, found.len()).as_bytes());
+        let action = loop {
+            let ev = match window_event(win) {
+                Ok(Some(ev)) => ev,
+                Ok(None) => {
+                    wait_any(&[win]);
+                    continue;
+                }
+                Err(_) => return 1,
+            };
+            match ev[0] {
+                EV_CLOSE => return 0,
+                EV_RESIZE => {
+                    (w, h) = (ev[1] as usize, ev[2] as usize);
+                    pixels.resize(w * h, ui::BG);
+                    break 0;
+                }
+                EV_KEY => match ev[1] {
+                    27 if filter.text().is_empty() => return 0,
+                    27 => break 1,
+                    10 => break 2,
+                    ui::K_UP => break 3,
+                    ui::K_DOWN => break 4,
+                    code => {
+                        if filter.key(code, ev[2]) == ui::Edit::Changed {
+                            index = 0;
+                        }
+                        break 5;
+                    }
+                },
+                EV_POINTER => {
+                    let (x, y) = (ev[1] as i32 as i64, ev[2] as i32 as i64);
+                    filter.pointer(x, y, ev[3]);
+                    let down = ev[3] & 1 != 0;
+                    let click = down && !pressed;
+                    pressed = down;
+                    if click && let Some(i) = (0..4).find(|&i| button(i).contains(x, y)) {
+                        break i + 1;
+                    }
+                    if down {
+                        break 5;
+                    }
+                }
+                _ => {}
+            }
+        };
+        match action {
+            0 => index = 0,
+            1 => {
+                filter = TextField::new(filter.r, 64);
+                index = 0;
+            }
+            2 => {
+                log = refresh();
+                index = 0;
+            }
+            3 => index = index.saturating_sub(1),
+            4 if range.end < total => index += 1,
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -89,7 +286,7 @@ mod tests {
         let buf = Log::new().read(1, false, 0, READ_MAX as u64).unwrap();
         assert_eq!(decode(1, &buf), Err("Malformed log"));
         assert_eq!(decode(0, &buf[..HEAD - 1]), Err("Malformed log"));
-        assert_eq!(decode(klib::sys::E_RIGHTS, &buf), Err("Log unavailable"));
+        assert_eq!(decode(sys::E_RIGHTS, &buf), Err("Log unavailable"));
         assert_eq!(decode(0, &buf), Ok(vec![]));
     }
 }
