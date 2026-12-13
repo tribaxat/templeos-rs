@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 15:57:58 | [2026-12-13-155758-gui17-build-built.png](2026-12-13-155758-gui17-build-built.png) | c9ab0547304f | `target/ad17local/build-built.ppm` | #368 AD17 local build after #646 at b982796c. Compiler diagnostic and corrected build on a fresh guest disk. |
+| 2026-12-13 15:57:20 | [2026-12-13-155720-gui17-build-error.png](2026-12-13-155720-gui17-build-error.png) | 149600d45d40 | `target/ad17local/build-error.ppm` | #368 AD17 local build after #646 at b982796c. Compiler diagnostic and corrected build on a fresh guest disk. |
 | 2026-12-13 15:23:01 | [2026-12-13-152301-ad20release-created.png](2026-12-13-152301-ad20release-created.png) | d8b8a0d3014e | `target/ad20release/created.ppm` | #646 Find launched after timely approval with the non-waiting panel clock |
 | 2026-12-13 15:17:41 | [2026-12-13-151741-ad12shell-1920x1080.png](2026-12-13-151741-ad12shell-1920x1080.png) | bf7a9dee4f19 | `target/ad12shell/1920x1080.ppm` | #646 Desktop shell during panel clock checks |
 | 2026-12-13 15:17:37 | [2026-12-13-151737-ad12shell-launcher-960.png](2026-12-13-151737-ad12shell-launcher-960.png) | 955e2fb76119 | `target/ad12shell/launcher-960.ppm` | #646 Desktop shell during panel clock checks |
