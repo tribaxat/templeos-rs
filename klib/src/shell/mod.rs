@@ -466,12 +466,20 @@ fn var(s: &[u8], i: usize, parts: &mut Vec<Part>) -> Result<usize, Error> {
 
 /// A literal word up to the caret. A directory means file completion; otherwise
 /// the caller supplies application names alongside the shell built-ins.
+#[allow(
+    dead_code,
+    reason = "Only Term uses completion in the shared shell source"
+)]
 pub struct Completion {
     pub directory: Option<Vec<u8>>,
     prefix: Vec<u8>,
     quote: Option<u8>,
 }
 
+#[allow(
+    dead_code,
+    reason = "Only Term uses completion in the shared shell source"
+)]
 impl Completion {
     pub fn at(line: &[u8], cursor: usize, cwd: &[u8]) -> Option<Self> {
         if line
@@ -504,7 +512,18 @@ impl Completion {
                 prefix.extend(bytes);
             }
         }
-        let directory = if matches!(tokens.last(), None | Some(Tok::Pipe(_))) {
+        // Classify the completed tokens of this stage with the same assignment and
+        // redirection rules as execution. An unfinished redirect still needs a file.
+        if let Some(pipe) = tokens.iter().rposition(|t| matches!(t, Tok::Pipe(_))) {
+            tokens.drain(..=pipe);
+        }
+        let command = match stage(tokens, 0, 1, cursor) {
+            Ok(st) => st.words.is_empty(),
+            Err(e) if e.kind == ErrorKind::MissingCommand => true,
+            Err(e) if e.kind == ErrorKind::MissingTarget => false,
+            Err(_) => return None,
+        };
+        let directory = if command {
             None
         } else if let Some(i) = prefix.iter().rposition(|&c| c == b'/') {
             let path = expand::join(cwd, &prefix[..=i]);
@@ -553,6 +572,10 @@ impl Completion {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "Only Term uses completion in the shared shell source"
+)]
 pub enum CompletionResult {
     Unchanged,
     Insert(Vec<u8>),
@@ -591,6 +614,41 @@ mod tests {
         );
         assert!(Completion::at(b"cat", 1, b"/").is_none());
         assert!(Completion::at(b"cat $x", 6, b"/").is_none());
+    }
+
+    #[test]
+    fn tab_uses_the_command_position_of_the_current_stage() {
+        for line in [
+            "X=1 ar",
+            ">out ar",
+            "X=1 >out Y='a b' ar",
+            "2>&1 ar",
+            "cat f | X=1 2>err ar",
+            "<in ar",
+        ] {
+            let word = Completion::at(line.as_bytes(), line.len(), b"/t/src").unwrap();
+            assert_eq!(word.directory, None, "{line}");
+            assert_eq!(
+                word.matches([b"args".as_slice()].into_iter(), 2),
+                CompletionResult::Insert(b"gs".to_vec()),
+                "{line}"
+            );
+        }
+        for line in [
+            "args ar",
+            "X=1 args ar",
+            ">ar",
+            "X=1 > ar",
+            ">out args ar",
+            "'X=1' ar",
+        ] {
+            let word = Completion::at(line.as_bytes(), line.len(), b"/t/src").unwrap();
+            assert_eq!(
+                word.directory.as_deref(),
+                Some(b"/t/src".as_slice()),
+                "{line}"
+            );
+        }
     }
 
     #[test]

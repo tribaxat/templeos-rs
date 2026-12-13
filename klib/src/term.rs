@@ -419,7 +419,11 @@ impl History {
     /// Reject a foreign file, an interrupted record or text the field would silently change.
     pub fn decode(data: &[u8]) -> Option<Self> {
         let mut history = Self::default();
-        let records = data.strip_prefix(HEADER)?.strip_suffix(b"\n")?;
+        let records = data.strip_prefix(HEADER)?;
+        if records.is_empty() {
+            return Some(history);
+        }
+        let records = records.strip_suffix(b"\n")?;
         for (i, line) in records.split(|&c| c == b'\n').enumerate() {
             if i >= HISTORY
                 || !(1..=FIELD_MAX).contains(&line.len())
@@ -546,6 +550,27 @@ mod tests {
         assert!(History::decode(&file[..file.len() - 1]).is_none());
         file.extend_from_slice(b"x\n");
         assert!(History::decode(&file).is_none());
+    }
+
+    #[test]
+    fn empty_history_can_persist_its_first_line() {
+        let mut h = History::decode(HEADER).unwrap();
+        assert_eq!(h.back(), None);
+        let mut file = Vec::new();
+        assert!(h.record(
+            b"args first",
+            || History::decode(HEADER),
+            |data| {
+                file.extend_from_slice(data);
+                true
+            }
+        ));
+        let mut reopened = History::decode(&file).unwrap();
+        assert_eq!(reopened.back(), Some(b"args first".as_slice()));
+        assert_eq!(reopened.back(), None);
+        for malformed in [b"\n".as_slice(), b"unfinished", b"one\n\n"] {
+            assert!(History::decode(&[HEADER, malformed].concat()).is_none());
+        }
     }
 
     #[test]
