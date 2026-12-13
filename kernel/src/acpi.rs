@@ -1,7 +1,7 @@
 //! Finds the ACPI tables and hands them to the parser in `klib::acpi`. The firmware's
 //! tables lie inside the identity map, so nothing is mapped here. This module also owns
 //! the ACPI registers that reset the machine and turn it off.
-use crate::{cpu, kbd, log, pci, timer};
+use crate::{acpi_span, boot::BootInfo, cpu, kbd, log, pci, timer};
 use klib::acpi::{self, Fadt, HEADER, Madt, Mcfg, ResetReg, SlpTyp};
 use x86_64::instructions::interrupts;
 use x86_64::instructions::port::Port;
@@ -16,18 +16,19 @@ pub struct Tables {
     pub fadt: Option<Fadt>,
 }
 
-/// The `len` bytes at `addr`, if they lie inside the identity map, which ends at `top`.
-fn bytes(addr: u64, len: usize, top: u64) -> Result<&'static [u8], &'static str> {
-    if addr == 0 || addr.checked_add(len as u64).is_none_or(|end| end > top) {
-        return Err("ACPI table lies outside the mapped memory");
+/// Validate each span before reading it, including the header that supplies the length.
+fn bytes(boot: &BootInfo, addr: u64, len: usize, top: u64) -> Result<&'static [u8], &'static str> {
+    if !acpi_span::contains(&boot.map, addr, len, top) {
+        return Err("ACPI table lies outside mapped ACPI memory");
     }
     // SAFETY: the range is identity-mapped, and firmware tables are never written or freed.
     Ok(unsafe { core::slice::from_raw_parts(addr as *const u8, len) })
 }
 
 /// A whole table: its length comes from its header and its checksum must hold.
-fn table(addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
-    let t = bytes(addr, acpi::table_len(bytes(addr, HEADER, top)?)?, top)?;
+fn table(boot: &BootInfo, addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
+    let len = acpi::table_len(bytes(boot, addr, HEADER, top)?)?;
+    let t = bytes(boot, addr, len, top)?;
     if !acpi::sum_ok(t) {
         return Err("ACPI table has a bad checksum");
     }
@@ -36,9 +37,9 @@ fn table(addr: u64, top: u64) -> Result<&'static [u8], &'static str> {
 
 /// The optional probe requires an unambiguous, checksummed DMAR.
 #[cfg(debug_assertions)]
-pub fn dmar(rsdp: u64, top: u64) -> Result<&'static [u8], &'static str> {
-    let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;
-    let t = table(root.addr, top)?;
+pub fn dmar(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
+    let root = acpi::rsdp(bytes(boot, boot.acpi_rsdp, HEADER, top)?)?;
+    let t = table(boot, root.addr, top)?;
     if t[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" })
         || !(t.len() - HEADER).is_multiple_of(root.entry as usize)
     {
@@ -46,7 +47,7 @@ pub fn dmar(rsdp: u64, top: u64) -> Result<&'static [u8], &'static str> {
     }
     let mut found = None;
     for addr in acpi::entries(t, root.entry) {
-        let child = table(addr, top)?;
+        let child = table(boot, addr, top)?;
         if child.starts_with(b"DMAR") && found.replace(child).is_some() {
             return Err("duplicate DMAR");
         }
@@ -55,18 +56,20 @@ pub fn dmar(rsdp: u64, top: u64) -> Result<&'static [u8], &'static str> {
 }
 
 /// Reads the tables the kernel uses, starting at the root pointer the firmware gave.
-pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
-    let root = acpi::rsdp(bytes(rsdp, HEADER, top)?)?;
+pub fn read(boot: &BootInfo, top: u64) -> Result<Tables, &'static str> {
+    let root = acpi::rsdp(bytes(boot, boot.acpi_rsdp, HEADER, top)?)?;
     let (mut madt, mut hpet, mut mcfg, mut fadt) = (None, Err("no HPET table"), None, None);
     let mut madt_bytes = None;
     let mut ssdt_s5 = Err("no _S5_ in the DSDT or an SSDT");
-    let root_table = table(root.addr, top)?;
+    let root_table = table(boot, root.addr, top)?;
     if root_table[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" }) {
         return Err("ACPI root table has the wrong signature");
     }
     for addr in acpi::entries(root_table, root.entry) {
         // A broken table that the kernel does not need must not stop the boot.
-        let Ok(t) = table(addr, top) else { continue };
+        let Ok(t) = table(boot, addr, top) else {
+            continue;
+        };
         match &t[..4] {
             b"APIC" => {
                 madt = Some(acpi::madt(t)?);
@@ -83,7 +86,7 @@ pub fn read(rsdp: u64, top: u64) -> Result<Tables, &'static str> {
             _ => {}
         }
     }
-    power_init(fadt, ssdt_s5, top);
+    power_init(boot, fadt, ssdt_s5, top);
     Ok(Tables {
         madt: madt.ok_or("no MADT")?,
         madt_bytes: madt_bytes.ok_or("no MADT")?,
@@ -109,11 +112,16 @@ static mut POWER: Power = Power {
 };
 
 /// The S5 sleep types come from the DSDT, else from the first SSDT with a usable `_S5_`.
-fn power_init(fadt: Option<Fadt>, ssdt_s5: Result<SlpTyp, &'static str>, top: u64) {
+fn power_init(
+    boot: &BootInfo,
+    fadt: Option<Fadt>,
+    ssdt_s5: Result<SlpTyp, &'static str>,
+    top: u64,
+) {
     let Some(f) = fadt else { return };
     let dsdt_s5 = match f.dsdt {
         0 => Ok(None),
-        addr => table(addr, top).and_then(|t| match &t[..4] {
+        addr => table(boot, addr, top).and_then(|t| match &t[..4] {
             b"DSDT" => acpi::s5(t),
             _ => Err("DSDT has the wrong signature"),
         }),

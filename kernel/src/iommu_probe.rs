@@ -21,7 +21,10 @@ fn check_dmar(t: &[u8]) -> Result<()> {
     {
         return Err("unsupported DMAR");
     }
-    let mut covered = false;
+    // Only the fresh q35 fixture: host bridge, VGA, HDA, LPC, SATA and
+    // SMBus. No hotplug, no additional requester or subordinate bridge.
+    let expected = [[0, 0], [1, 0], [6, 0], [31, 0], [31, 2], [31, 3]];
+    let mut seen = [false; 6];
     for scope in t[64..].chunks_exact(8) {
         if scope == [3, 8, 0, 0, 0, 255, 0, 0] {
             continue;
@@ -29,15 +32,16 @@ fn check_dmar(t: &[u8]) -> Result<()> {
         if scope[..6] != [1, 8, 0, 0, 0, 0] || scope[6] > 31 || scope[7] > 7 {
             return Err("invalid DMAR scope");
         }
-        if scope[6..] == [6, 0] {
-            if covered {
-                return Err("duplicate controller scope");
-            }
-            covered = true;
+        let index = expected
+            .iter()
+            .position(|e| scope[6..] == *e)
+            .ok_or("unexpected DMA endpoint")?;
+        if core::mem::replace(&mut seen[index], true) {
+            return Err("duplicate controller scope");
         }
     }
-    if !covered {
-        return Err("uncovered controller");
+    if !seen.into_iter().all(|present| present) {
+        return Err("incomplete fixture scopes");
     }
     Ok(())
 }
@@ -50,7 +54,19 @@ pub struct Unit {
 
 impl Unit {
     pub fn new(boot: &BootInfo, top: u64) -> Result<Self> {
-        let t = acpi::dmar(boot.acpi_rsdp, top)?;
+        // The temporary root covers the entire unit, including drivers
+        // which attach later but can be active by the time Adam runs.
+        if [
+            option_env!("KERNEL_NVME"),
+            option_env!("KERNEL_AHCI"),
+            option_env!("KERNEL_USB"),
+            option_env!("KERNEL_NET"),
+        ]
+        .contains(&Some("qemu"))
+        {
+            return Err("competing DMA driver");
+        }
+        let t = acpi::dmar(boot, top)?;
         log!(
             "iommu: DMAR len={} body={:02x?}",
             t.len(),

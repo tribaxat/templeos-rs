@@ -43,6 +43,13 @@ remain untested.
 
 ## Guest evidence
 
+Before reading a signature, header or table body, the kernel checks that
+the whole span fits within one ACPI reclaim or ACPI nonvolatile descriptor.
+It rejects holes, conflicting descriptors, arithmetic overflow and spans
+outside the mapping. The [host checks](Commands.md#durability-ahci-usb-audio-and-the-network-device)
+use synthetic descriptors, including a header that fits while its body
+would extend into MMIO.
+
 Both boots found the same checksummed 120-byte DMAR. Host address width
 was 38 plus one, flags zero. Its single 72-byte DRHD had flags zero and
 segment zero. Eight-byte scopes named the IOAPIC on bus ff and endpoints
@@ -55,7 +62,9 @@ used three levels and one read/write identity leaf for the command and
 response rings. The driver queried the codec vendor ID, stopped the
 response ring, moved only its destination to the adjacent unmapped
 fixture page, and repeated the same query. The second response advanced
-the device pointer to slot 2. QEMU reported a write at IOVA 0x101010.
+the device pointer to slot 2. The configured response address was
+0x101010 (base 0x101000 plus two eight-byte slots). The retained VT-d
+record identifies page 0x101000 and does not resolve the byte offset.
 The guest checked the pending primary fault, write direction, requester,
 reason 5 and page address, cleared the fault and checked the entire
 sentinel page. A timeout cannot satisfy this test.
@@ -76,7 +85,11 @@ iommu: result=Ok(()) cleanup=Ok(())
 ## Failure and shutdown controls
 
 The WHPX cases below require a healthy compatibility desktop after each
-refusal or shutdown. The host bounds each boot at 120 seconds. The
+refusal or shutdown. The host requires the case markers in order before
+the first prompt event, desktop readiness, a reboot request, and a zero
+QEMU exit without timeout in the same run manifest. Run
+`py -I tools/scripts/test_iommu_probe.py --host` for synthetic checks
+of the exit and log requirements. The host bounds each boot at 120 seconds. The
 VT-d command waits have a fixed poll limit. HDA uses its existing
 bounded engine waits.
 
@@ -86,8 +99,14 @@ bounded engine waits.
 | unsupported | Set `aw-bits=48` | Bus mastering cleared, unsupported DMAR |
 | nodevice | Omit HDA | Absent controller before claim |
 | ich9 | Substitute `ich9-intel-hda` | Unsupported controller before claim |
+| competing | Enable `KERNEL_USB=qemu` | Refuse competing driver before publishing the root |
+| extra | Attach `qemu-xhci` at 00:07.0 | Refuse the extra endpoint before publishing the root |
 | abort | Set `KERNEL_IOMMU_ABORT=after-enable` | Stop after enabling translation, before enabling DMA, then confirm shutdown |
 | default | Omit both build flags | No HDA or probe activity |
+
+The kernel rejects NVMe, AHCI, USB or network driver opt-ins and requires
+the six endpoint scopes above. This assumes a fresh machine with idle
+firmware devices, no hotplug and no migration.
 
 Shutdown stops the rings, checks bus mastering and stable positions, resets
 the controller and disables translation before freeing the two data pages.

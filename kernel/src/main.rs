@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod acpi;
+mod acpi_span;
 mod ad5;
 mod ahci;
 mod ap_startup;
@@ -281,7 +282,7 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<&'static [u8], &'static s
         a == b
     );
 
-    let tables = acpi::read(boot.acpi_rsdp, top)?;
+    let tables = acpi::read(boot, top)?;
     let madt = &tables.madt;
     log!(
         "ACPI: {} processors, local APIC {:#x}, {} IOAPIC, HPET {:x?}, PCI Express {:x?}",

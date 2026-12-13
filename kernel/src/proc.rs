@@ -451,7 +451,7 @@ fn clock_time() -> Option<u64> {
 /// this runs before `ring3::init` loads the IDT that handles them, which is safe only because IF
 /// stays clear until the first entry to ring 3.
 fn start_timer(boot: &boot::BootInfo, top: u64) -> Result<(), &'static str> {
-    let tables = crate::acpi::read(boot.acpi_rsdp, top)?;
+    let tables = crate::acpi::read(boot, top)?;
     let i8042 = !tables.fadt.is_some_and(|f| !f.i8042);
     let ps2: &[(u8, u8)] = if i8042 { &crate::kbd::PS2_ROUTES } else { &[] };
     crate::apic::init(&tables.madt, top, ps2)?;
