@@ -551,12 +551,34 @@ impl Window {
         (px - self.x - BORDER, py - self.y - TITLE)
     }
 
+    /// Unread transitions plus one future release per owned button must fit
+    /// alongside focus, resize and close. A release alone spends at least one
+    /// reservation, so only a report adding buttons can exceed this budget.
+    fn transition_fits(&self, buttons: u32) -> bool {
+        let needed = 1 + buttons.count_ones() as usize + 3;
+        if self.queue.len() + needed <= QUEUE {
+            return true;
+        }
+        let pending = self
+            .queue
+            .iter()
+            .filter(|(_, kind)| matches!(kind, QueueKind::Press | QueueKind::Release))
+            .count();
+        pending + needed <= QUEUE
+    }
+
     /// Queues `e`. A press keeps its own slot. Subsequent motion with the same buttons
     /// costs one more slot. A wheel event adds its steps to a queued last one.
     /// A resize replaces any queued resize, and a close request replaces any queued one.
-    /// Returns whether the event was admitted. Keep room for release by reclaiming
-    /// motion first, then ordinary input before button transitions.
+    /// Returns whether the event was admitted. Only polling removes a transition.
     fn push(&mut self, e: Event, kind: QueueKind) -> bool {
+        if let Event::Pointer { buttons, .. } = e
+            && matches!(kind, QueueKind::Press | QueueKind::Release)
+            && !self.transition_fits(buttons)
+        {
+            self.dropped = self.dropped.saturating_add(1);
+            return false;
+        }
         if let (Event::Pointer { buttons, .. }, Some((last @ Event::Pointer { .. }, prior))) =
             (e, self.queue.back_mut())
             && matches!(last, Event::Pointer { buttons: b, .. } if *b == buttons)
@@ -590,22 +612,23 @@ impl Window {
             {
                 return false;
             }
-            // Ties evict the oldest. Only a queue saturated with state changes
-            // can lose a focus event. Keep the unique close and resize requests.
-            if let Some((i, _)) = self
+            // The transition budget leaves space for the latest window state.
+            // Reclaim motion first, then ordinary input, then stale focus.
+            let Some((i, _)) = self
                 .queue
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, entry)| match entry {
-                    (_, QueueKind::Motion) => 0,
-                    (Event::Key { .. } | Event::Wheel { .. }, _) => 1,
-                    (Event::Pointer { .. }, _) => 2,
-                    (Event::Focus(_), _) => 3,
-                    _ => 4,
+                .filter_map(|(i, entry)| match entry {
+                    (_, QueueKind::Motion) => Some((i, 0)),
+                    (Event::Key { .. } | Event::Wheel { .. }, _) => Some((i, 1)),
+                    (Event::Focus(_), _) => Some((i, 2)),
+                    _ => None,
                 })
-            {
-                self.queue.remove(i);
-            }
+                .min_by_key(|&(_, priority)| priority)
+            else {
+                return false;
+            };
+            self.queue.remove(i);
         }
         self.queue.push_back((e, kind));
         true
@@ -2566,6 +2589,11 @@ impl Desk {
                 };
                 if self.pointer_event(slot, held | pressed, kind) {
                     self.owned_buttons = held | pressed;
+                } else if kind == QueueKind::Release && pressed != 0 {
+                    // A mixed report may lack room for the new press. The
+                    // release is already reserved at this report's position.
+                    self.pointer_event(slot, held, QueueKind::Release);
+                    self.owned_buttons = held;
                 }
                 if self.owned_buttons == 0 {
                     self.grab = None;
@@ -3401,6 +3429,61 @@ mod tests {
         assert_eq!(got[QUEUE - 1], pointer_at_row_six(27, 2));
         d.pointer(1, 0, 0);
         assert_eq!(events(&mut d, w), [pointer_at_row_six(28, 0)]);
+    }
+
+    #[test]
+    fn saturated_swaps_keep_first_release_and_decline_new_presses() {
+        let (mut d, w) = one_window();
+        let p = pointer_at_row_six;
+        d.pointer(110 - d.ptr.0, 130 - d.ptr.1, 1);
+        assert_eq!(events(&mut d, w), [p(7, 1)]);
+        // The reader stops after primary down. Each swap may need a release
+        // and a new press at the same position.
+        for i in 0..=QUEUE {
+            d.pointer(1, 0, if i % 2 == 0 { 2 } else { 4 });
+        }
+        let got = events(&mut d, w);
+        // Sixty mixed transitions leave room for the last owed release
+        // and three window state events. Further presses are declined.
+        assert_eq!(got.len(), 61);
+        for (i, event) in got[..60].iter().enumerate() {
+            assert_eq!(*event, p(8 + i as i32, if i % 2 == 0 { 2 } else { 4 }));
+        }
+        assert_eq!(got[60], p(68, 0));
+        // Draining the queue cannot revive the last rejected press.
+        d.pointer(1, 0, 2);
+        d.pointer(1, 0, 0);
+        d.pointer(1, 0, 2);
+        d.pointer(1, 0, 0);
+        assert_eq!(events(&mut d, w), [p(74, 0), p(75, 2), p(76, 0)]);
+    }
+
+    #[test]
+    fn saturated_swaps_keep_unread_press_and_remaining_release() {
+        let (mut d, w) = one_window();
+        let p = pointer_at_row_six;
+        d.pointer(110 - d.ptr.0, 130 - d.ptr.1, 1);
+        d.pointer(20, 0, 3);
+        for i in 0..QUEUE - 1 {
+            d.pointer(0, 0, if i % 2 == 0 { 5 } else { 3 });
+        }
+        // The original primary stays held across all swaps. Its release
+        // must still fit, even with competing state events and no polling.
+        d.request_close(w);
+        d.send(w, Event::Resize { w: 100, h: 50 });
+        d.create(2, 40, 40).unwrap();
+        d.pointer(1, 0, 0);
+        let got = events(&mut d, w);
+        assert_eq!(&got[..2], &[p(7, 1), p(27, 3)]);
+        assert_eq!(got.len(), QUEUE);
+        assert_eq!(got[59], p(27, 1));
+        assert!(got.ends_with(&[
+            Event::Close,
+            Event::Resize { w: 100, h: 50 },
+            Event::Focus(false),
+            p(28, 0)
+        ]));
+        assert!(d.grab.is_none());
     }
 
     #[test]
