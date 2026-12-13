@@ -279,6 +279,45 @@ fn project_append_progress() {
 }
 
 #[test]
+fn empty_append_before_cap_error() {
+    let (s, _) = setup();
+    let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+    let file = w
+        .open(b"/m.rs".to_vec(), O_TRUNC, RIGHT_FD_WRITE, FD_APPEND)
+        .unwrap() as i32;
+    let cap = 4 << 20;
+    w.set_size(file, cap - 1).unwrap();
+    assert_eq!(w.write(file, b"!"), Ok(1));
+    w.fd(file).unwrap().pos = 1;
+    let mut m = *b"x";
+    assert_eq!(w.writev(file, &mut m, vec![(0, 0), (0, 1)]), Err(ENOSPC));
+    assert_eq!(w.fd(file).unwrap().pos, 1);
+    w.close(file).unwrap();
+    let f = s.0.borrow();
+    let data = &f.files[b"p/m.rs".as_slice()];
+    assert_eq!(data.len(), cap as usize);
+    assert_eq!(data.last(), Some(&b'!'));
+    assert!(data[..data.len() - 1].iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn empty_write_past_eof() {
+    let (s, _) = setup();
+    let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+    let file = w
+        .open(b"/m.rs".to_vec(), O_TRUNC, RIGHT_FD_WRITE, 0)
+        .unwrap() as i32;
+    assert_eq!(w.write(file, b"abc"), Ok(3));
+    w.fd(file).unwrap().pos = 9;
+    assert_eq!(w.writev(file, &mut [], vec![(0, 0)]), Ok(0));
+    assert_eq!(w.fd(file).unwrap().pos, 9);
+    assert!(matches!(w.size(file), Ok(Kind::File(3))));
+    w.close(file).unwrap();
+    assert_eq!(s.0.borrow().files[b"p/m.rs".as_slice()], b"abc");
+    assert_eq!(w.write(file, b""), Err(EBADF));
+}
+
+#[test]
 fn stream_buffers_checked_before_io() {
     // Forward four i32 arguments to each import and return its errno.
     let wasm = b"\0asm\x01\0\0\0\x01\x09\x01\x60\x04\x7f\x7f\x7f\x7f\x01\x7f\

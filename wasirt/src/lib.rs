@@ -711,6 +711,9 @@ impl Wasi {
                 f.pos += bytes.len() as u64;
             }
             Obj::File(d, _) if f.write => {
+                if bytes.is_empty() {
+                    return Ok(0);
+                }
                 let mut d = d.borrow_mut();
                 let at = if f.append {
                     d.len()
