@@ -6,7 +6,7 @@ The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInsta
 
 ## Scope and safety
 
-On the [live medium](Commands.md#nvme-and-install), choose Install from the Eve launcher or run `NVMeInstall()` in the Adam session enabled by the Install menu. Each row shows a one-based number, Identify model, size in MiB and blank status. The list covers namespace 1 of up to nine admitted QEMU controllers in PCI order. Namespace 2 remains reserved for the SDK. Select a blank row, choose Adam (`compatibility`) or Eve (`modern`) and confirm with Y. Esc cancels. Neither profile mounts these targets.
+On the [live medium](Commands.md#nvme-and-install), choose Install from the Eve launcher or run `NVMeInstall()` in the Adam session enabled by the Install menu. Each row shows a one-based number, Identify model, size in MiB and blank status. The list covers namespace 1 of up to five admitted QEMU controllers in PCI order, the [DMA limit](P7-DMA-Integration.md). Namespace 2 remains reserved for the SDK. Select a blank row, choose Adam (`compatibility`) or Eve (`modern`) and confirm with Y. Esc cancels. Neither profile mounts these targets.
 
 The live supervisor sends the list to the Install package it launches and accepts one disk index and profile on that child's private output channel. Only the supervisor may use [call 53](AD6-Process-Contract.md). The kernel validates the index and profile, checks the entire first sector again under the disk lock and holds that lock through the final flush. Adam prompts outside the lock and enters the same writer. Direct development boots keep the unattended source profile.
 

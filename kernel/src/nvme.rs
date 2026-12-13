@@ -29,7 +29,7 @@ use klib::nvme::{self as n, Cap, Cqe, Ctrl, Ns, Queue, Sqe};
 use klib::pci::Controller;
 
 /// DMA pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
-const PAGES: usize = 6 + n::MAX_TRANSFER / n::PAGE;
+const PAGES: usize = Owner::Nvme.cap();
 const ASQ: usize = 0;
 const ACQ: usize = 1;
 const IDENT: usize = 2;
@@ -37,6 +37,8 @@ const IOSQ: usize = 3;
 const IOCQ: usize = 4;
 const PRP: usize = 5;
 const BOUNCE: usize = 6;
+// Each controller needs its own queues and at least one bounce page.
+const LIVE_TARGETS: usize = PAGES / (BOUNCE + 1);
 /// QEMU's NVMe model: Red Hat's vendor ID and device 0x0010.
 const QEMU_NVME: (u16, u16) = (0x1b36, 0x0010);
 
@@ -96,7 +98,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     };
     attach_one(boot, f);
     for (i, other) in nvme.enumerate() {
-        if boot.live && i < 8 {
+        if boot.live && i + 1 < LIVE_TARGETS {
             attach_one(boot, other);
         } else if boot.live {
             log!("nvme: live disk list full");
@@ -150,13 +152,15 @@ fn attach_one(boot: &crate::boot::BootInfo, f: &klib::pci::Function) {
 /// Consume pending mappings once. Live targets skip all partition and mount logic.
 pub fn start() {
     // SAFETY: see the statics.
-    for mapping in unsafe { (&raw mut ATTACHED).replace(alloc::vec::Vec::new()) } {
-        start_one(mapping);
+    let mappings = unsafe { (&raw mut ATTACHED).replace(alloc::vec::Vec::new()) };
+    let pages = PAGES / mappings.len().max(1);
+    for mapping in mappings {
+        start_one(mapping, pages);
     }
 }
 
-fn start_one((dev, regs, len, live): Mapping) {
-    let mut d = match init(dev, regs, len) {
+fn start_one((dev, regs, len, live): Mapping, pages: usize) {
+    let mut d = match init(dev, regs, len, pages) {
         Ok(d) => d,
         Err((mut dev, e)) => {
             log!("nvme: init failed: {e}; offline");
@@ -636,7 +640,7 @@ fn wait_rdy(regs: *mut u8, rdy: bool, ms: u32) -> Result<(), &'static str> {
 
 /// The controller up to an enabled admin queue, Identify and the I/O queue pair. The
 /// state table and stop proof are those of P7-DMA-Integration.md.
-fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
+fn init(dev: pci::Device, regs: *mut u8, len: usize, pages: usize) -> Result<Nvme, Fail> {
     let mut dev = dev;
     let fail = |dev, e| Err((dev, e));
     let cap = match Cap::decode(r64(regs, n::REG_CAP)) {
@@ -675,7 +679,7 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
     let Ok(aqa) = n::aqa(entries, entries) else {
         return fail(dev, "AQA refused");
     };
-    let Ok(mem) = dma::alloc(Owner::Nvme, PAGES) else {
+    let Ok(mem) = dma::alloc(Owner::Nvme, pages) else {
         return fail(dev, "no DMA memory");
     };
     let base = mem.phys();
@@ -929,10 +933,15 @@ impl Nvme {
         let bounce = self.page(BOUNCE);
         let (bounce_phys, prp_page) = (bounce as u64, self.page(PRP) as u64);
         let mut done = 0;
-        for (at, k) in n::chunks(lba, cnt as u64, ns.max_blocks(&self.ctrl)) {
+        let capacity = (self.mem.bytes() - BOUNCE * n::PAGE) / bs;
+        if capacity == 0 {
+            return Err(Throw::BlkDev);
+        }
+        let max = ns.max_blocks(&self.ctrl).min(capacity as u32);
+        for (at, k) in n::chunks(lba, cnt as u64, max) {
             let bytes = k as usize * bs;
             // SAFETY: `buf` holds the request's `total` bytes as its caller says;
-            // `done + bytes <= total` by `chunks`; the bounce buffer holds MAX_TRANSFER.
+            // `chunks` bounds both the request offset and this controller's bounce space.
             let user = unsafe { buf.add(done) };
             if write {
                 crate::api::MemCpy(bounce, user, bytes as i64);
