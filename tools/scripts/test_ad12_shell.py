@@ -254,9 +254,9 @@ def check_sdk_namespace(journal_start):
     with open(scratch, 'wb') as f:
         f.truncate(16 << 20)
 
-    def boot(image, test):
+    def boot(image, test, read_only=False):
         before = test_sdk.sdkimg.sha256_file(image)
-        log = test_sdk.boot(image, test, c=scratch, timeout=180)
+        log = test_sdk.boot(image, test, c=scratch, timeout=180, read_only=read_only)
         if test_sdk.sdkimg.sha256_file(image) != before or 'panic' in log:
             sys.exit(f'namespace 2 modified or panic: {image}')
         return log
@@ -274,15 +274,62 @@ def check_sdk_namespace(journal_start):
     with open(torn, 'r+b') as f:
         f.seek(journal_start * 512)
         f.write(b'\0')  # damage the magic but leave the rest of the committed header
-    for image in (DISK, torn):
+
+    def refused(image, *markers, read_only=False):
         log = boot(image, 'try { "visible=%d\\n",FileFind("L:/Modern/Files/Shot0006.PPM"); }\n'
-                          'catch { Fs->catch_except=TRUE; "drive unavailable\\n"; }\n')
-        test_sdk.need(log, 'journal: read-only volume needs a cleared header',
-                      'nvme: sdk: no drive mounted', '=== end')
-        if ('visible=1' in log or 'replayed ' in log
+                          'catch { Fs->catch_except=TRUE; "drive unavailable\\n"; }\n',
+                   read_only=read_only)
+        test_sdk.need(log, *markers, '=== end')
+        if ('visible=1' in log or 'replayed ' in log or 'partitions mounted read-only' in log
                 or not {'visible=0', 'drive unavailable'}.intersection(log.splitlines())):
             sys.exit(f'namespace 2 exposed pending data: {image}')
+
+    for image in (DISK, torn):
+        refused(image, 'journal: read-only volume needs a cleared header', 'nvme: sdk: no drive mounted')
     print('ok   ordinary SDK readable, pending and torn journals refused, all images unchanged')
+
+    # Use the stopped AD19 disk's actual entries. Slot B precedes the true
+    # journal and is unused, so it can masquerade as a second, clear journal.
+    blocks = os.path.getsize(DISK) // 512
+    with open(DISK, 'rb') as f:
+        header = check_install.read_blocks(f, 1, 1)
+        array = check_install.read_blocks(f, 2, 32)
+        if (struct.unpack_from('<QII', header, 72) != (2, 128, 128)
+                or check_install.journal_header(f, check_install.SLOT_B) != bytes(512)):
+            sys.exit('unexpected AD19 partition table or nonempty slot B header')
+    duplicate = bytearray(array)
+    duplicate[3*128:3*128+16] = array[5*128:5*128+16]
+    hidden = bytearray(array)
+    hidden[5*128:6*128] = bytes(128)
+
+    def layout_image(name, primary, backup):
+        image = f'target/ad12shell/{name}.img'
+        shutil.copyfile(DISK, image)
+        tables = test_sdk.sdkimg.gpt_tables(blocks, header[56:72], primary)
+        other = test_sdk.sdkimg.gpt_tables(blocks, header[56:72], backup)
+        for lba in (blocks - 33, blocks - 1):
+            tables[lba] = other[lba]
+        with open(image, 'r+b') as f:
+            for lba, data in tables.items():
+                f.seek(lba * 512)
+                f.write(data)
+        return image
+
+    refused(layout_image('two-journals', duplicate, duplicate), 'nvme: sdk: multiple journals refused')
+    # Either two independently valid copies disagree, or only the copy
+    # concealing the committed journal survives. Neither permits a mount.
+    split = layout_image('split-gpt', hidden, array)
+    refused(split, 'nvme: sdk: degraded GPT refused')
+    single = 'target/ad12shell/single-gpt.img'
+    shutil.copyfile(split, single)
+    with open(single, 'r+b') as f:
+        f.seek((blocks - 1) * 512)
+        f.write(bytes(512))
+    # OVMF can restore a missing backup before the kernel runs. Preserve
+    # the missing copy for this boot, then test the restored layout writable.
+    refused(single, 'nvme: sdk: degraded GPT refused', read_only=True)
+    refused(layout_image('restored-gpt', hidden, hidden), 'nvme: sdk: installed volume missing journal')
+    print('ok   duplicate journals, split GPT, missing and restored backups refused without writes')
 
 
 def fault_boot(img, fault, follow, setup=''):

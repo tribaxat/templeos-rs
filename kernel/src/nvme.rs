@@ -299,7 +299,10 @@ fn mount_sdk() {
     let found = if ns.blocks > i64::MAX as u64 {
         Err(blk::Error::Unsupported)
     } else {
-        blk::drives(&ns.dev(true), |lba, buf| {
+        // Discovery only reads. Keep the namespace policy separate until
+        // admission: drives sets read_only for device policy OR degraded GPT.
+        // rw_ns independently rejects every namespace 2 write throughout.
+        blk::drives(&ns.dev(false), |lba, buf| {
             d.rw_ns(
                 SDK_NSID,
                 false,
@@ -317,6 +320,31 @@ fn mount_sdk() {
             return;
         }
     };
+    // A surviving table may omit the real journal. Never select one of
+    // several journals either, even if the first has a cleared header.
+    if drives.iter().any(|d| d.read_only) {
+        log!("nvme: sdk: degraded GPT refused");
+        return;
+    }
+    let journals = drives.iter().filter(|d| d.fs == blk::Fs::Journal).count();
+    if journals > 1 {
+        log!("nvme: sdk: multiple journals refused");
+        return;
+    }
+    // Firmware may already have restored a missing GPT copy from the
+    // survivor. AD19 boot state or system slots imply a journal even if
+    // both tables now agree on a layout that omits it.
+    if journals == 0
+        && drives
+            .iter()
+            .any(|d| matches!(d.fs, blk::Fs::BootState | blk::Fs::Slot))
+    {
+        log!("nvme: sdk: installed volume missing journal");
+        return;
+    }
+    for drive in &mut drives {
+        drive.read_only = true;
+    }
     let mounted = x86_64::instructions::interrupts::without_interrupts(|| {
         let cx = ramdisk::cx();
         // SAFETY: as for namespace 1 in `start`.
@@ -325,8 +353,7 @@ fn mount_sdk() {
             (*bd).max_blk = ns.blocks as i64 - 1;
             (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
             (&raw mut SDK_BD).write(bd);
-            // ns.dev(true) marks every partition read-only. Admission can
-            // inspect the journal but must never replay it on namespace 2.
+            // All partitions are now read-only, so admission cannot replay.
             crate::journal::attach(bd, &mut drives);
             dsk::gpt_drvs_add(&cx, bd, &drives)
         }
