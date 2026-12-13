@@ -1,8 +1,11 @@
 """Boots the kernel in QEMU in several machine set-ups and checks the serial log of each.
 
-Usage: py -I tools/scripts/test_kernel.py [--smoke]
+Usage: py -I tools/scripts/test_kernel.py [--smoke | --typing smp4|ram5g|q35|ram256|cpu-max|whpx [count]]
 
 --smoke runs only the WHPX desktop and typing check. The default still runs the full gate.
+--typing boots one machine set-up of the gate, unchanged, count times (default 1), and stops at the first
+failure, whose run record is the last "recorded in" line. It isolates an intermittent typing failure and
+never replaces the full gate.
 
 With TOS_SMP set to a core count, every boot gets "-smp <count>" as well, and the "-smp 4" set-up is left out.
 
@@ -122,17 +125,35 @@ plain = {}
 if sys.argv[1:] == ['--smoke']:
     boot('WHPX smoke', '-accel whpx', '')
     sys.exit(0)
-if sys.argv[1:]:
-    sys.exit(__doc__)
 
-for fault in sorted(FAULTS) + ['throw']:
-    boot(f'fault {fault}', '', fault)
-for args, steps in MACHINES:   # the plain build comes last, so target/ ends up holding it
+
+def machine(args, steps):
     log = boot(args, args, '', steps)
     if args == '-m 5120':
         number(args, log, r'data pool (\d+) MB', 2048, 4096)   # the RAM above 4 GB is in the heap
     if args == '-machine q35' and 'PCI Express Some(' not in log:
         fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
+
+
+if sys.argv[1:2] == ['--typing']:
+    variants = {'smp4': '-smp 4', 'ram5g': '-m 5120', 'q35': '-machine q35',
+                'ram256': '-m 256', 'cpu-max': '-cpu max', 'whpx': '-accel whpx'}
+    args = variants.get(sys.argv[2]) if len(sys.argv) in (3, 4) else None
+    count = sys.argv[3] if len(sys.argv) == 4 else '1'
+    # TOS_SMP changes every set-up, so a run under it would not be the gate's configuration.
+    if SMP or (args, None) not in MACHINES or not (count.isascii() and count.isdigit() and 0 < int(count) <= 50):
+        sys.exit('Choose one typing configuration, a count of 1 to 50, and unset TOS_SMP.\n' + __doc__)
+    for i in range(int(count)):
+        machine(args, None)
+        print(f'typing {sys.argv[2]}: {i + 1} of {count} passed', flush=True)
+    sys.exit(0)
+if sys.argv[1:]:
+    sys.exit(__doc__)
+
+for fault in sorted(FAULTS) + ['throw']:
+    boot(f'fault {fault}', '', fault)
+for args, steps in MACHINES:
+    machine(args, steps)
 os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = SMP.strip(), ''
 check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC'), batch=plain), JOBS)
 print('ok   jobs')

@@ -8,6 +8,11 @@ use alloc::string::String;
 /// Bytes of a file name: RedSea's 38-byte name field less its NUL (`CDIR_FILENAME_LEN`).
 pub const NAME_MAX: usize = 37;
 
+/// Check the clock at publication, after staging. Only guarded operations use this.
+pub fn approval_valid(now: Option<u64>, deadline: u64) -> bool {
+    now.is_some_and(|t| t < deadline)
+}
+
 /// Whether `c` may appear in a file name or a diagnostic's source path.
 fn plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')
@@ -323,6 +328,15 @@ impl Diag<'_> {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn approval_expires_at_publication() {
+        assert!(approval_valid(Some(99), 100));
+        assert!(!approval_valid(Some(100), 100));
+        assert!(!approval_valid(Some(101), 100));
+        assert!(!approval_valid(None, 100));
+        assert!(!approval_valid(Some(0), 0));
+    }
 
     #[test]
     fn source_records() {

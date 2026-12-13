@@ -630,6 +630,7 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 | `/implement recommendations --ship` | `$templeos-implement recommendations --ship` | Implement agreed work, validate and deliver through merge and cleanup. |
 | `/ship --pr` | `$templeos-ship --pr` | Open or update a PR and stop before merge. |
 | `/review-change #123` | `$templeos-review-change #123` | Review a TempleOS diff, branch, commit or PR for concrete regressions. |
+| `/issues #123` | `$templeos-issues #123` | Show the proposed edge cases, acceptance, dependencies, overlap and review checkpoints without publishing. |
 | `/roadmap-audit 13 --issues` | `$templeos-roadmap-audit 13 --issues` | Compare phase 13 with evidence and draft issues without publishing. |
 | `/agent-doctor --context` | `$templeos-agent-doctor --context` | Diagnose TempleOS agent setup, command discovery and context overhead. |
 | `/cleanup --worktrees` | `$templeos-cleanup --worktrees` | Preview eligible worktrees without deleting anything. |
@@ -641,6 +642,7 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 - Investigation reports in chat unless --md is requested. Review defaults to the local branch. Roadmap audit accepts a phase and optional --issues for drafts. These workflows never dispatch workers or publish reviews.
 - Implement accepts an issue, plan or agreed recommendations and stops at a local commit unless --ship is explicit. Agent doctor diagnoses by default. Use --fix for repository repairs and --fix --ship for repairs with full delivery.
 - [Ship](../.claude/skills/ship/SKILL.md) accepts one mode. Use --commit for a local commit, --pr through publication, --merge for an existing PR or --full for delivery through cleanup. Completion checks alone never authorize publication.
+- [Issues](../.claude/skills/issues/SKILL.md) accepts an issue number, a plan ID or a description and is a dry run by default. With --apply and authorization it creates or updates the issue, replacing only its own marked block. `py -I .claude/skills/issues/block.py --test` checks the merge tool.
 - Cleanup only handles finished worktrees. Explicit --worktrees --apply invokes the policy helper after ownership checks. Preview first to see exclusions. Unknown or conflicting options never authorize changes.
 
 ## Codex setup and verification
@@ -677,13 +679,26 @@ without checking. Verify the revision directly before merging in that case.
 
 1. During edits, pass a repository-relative path to `--focus` or omit paths for the branch. The command prints suggestions. Pick the smallest check that exercises the change. For host code, narrow the suggested crate test by test name and check that it ran at least one test.
 2. Exercise the feature when it works. Use the relevant scenario from this guide. A WHPX smoke boot checks desktop startup, terminal input and the timer bounds. It omits the other machines, fault injections, jobs and debugger.
-3. Before a PR, check merge order and use `--gates`. Run each selected command on stable inputs once. Keep feature evidence for an identical command on the same inputs. Review the diff while long runs execute. After a rebase use `--gated` as described below.
+3. In coordinated work, commit a stable snapshot and report the focused checkpoint of [Fast path item 21](Coordination-Policy.md). The independent review runs before any long gate.
+4. Before a PR, check merge order and use `--gates`. Run each selected command on stable inputs once. Keep feature evidence for an identical command on the same inputs. Review the diff while long runs execute. After a rebase use `--gated` as described below.
 
 ```sh
 py -I tools/scripts/gate_overlap.py --focus [path ...]
 py -I tools/scripts/gate_overlap.py --focus tools/fixtures/ad6/sched.rs
 py -I tools/scripts/test_kernel.py --smoke
+# AD17 preflight, no VM, a few seconds. --focus and --gates print it first when a listed test boots the volume.
+py -I tools/scripts/gate_overlap.py --sdk [image]
+# Shared inputs before dispatch or a scope change. Each group after -- is another owner's reservation or edits.
+py -I tools/scripts/gate_overlap.py --plan [path ...] [-- path ...]...
+# One machine set-up of the kernel gate, unchanged, up to count times. A diagnostic, never the gate.
+py -I tools/scripts/test_kernel.py --typing smp4|ram5g|q35|ram256|cpu-max|whpx [count]
 ```
+
+The preflight compares `tools/sdk/Manifest.TXT` with this checkout's `tools/sdk/tos.rs`, the three files of `tools/sdk/doc/`, the patches in `tools/prototypes/ad17/patches/rust/` and `tools/prototypes/ad17/bootstrap.toml`. It then rereads every file of the volume against that manifest with `mksdk.py check`. The volume defaults to `target/sdk/sdk.img` of the checkout that holds the script. A worktree without one passes the image of another checkout, and passes the same path to the test. It exits 1 when a source, a pin or the image belongs to another generation. Restage and rebuild as in [AD17-SDK.md](AD17-SDK.md#commands) before any boot. It also prints a `stale` line for each disk image in `target/ad17wasi/`, `target/ad20/` and `target/ad20release/` that is older than the volume. Run those tests from the start, without `--from`, a stage argument or `--reuse`. Run the preflight before the first boot and again after any of these inputs change.
+
+`--plan` prints JSON. `inputs` lists the gated paths of the first group and the generated artifact they feed: `tools/sdk/Manifest.TXT` for `tools/sdk/` and the compiler pins, and both generated bindings for `hcbindgen/` and `kernel/exports.txt`. A path that ends in `/` reserves a directory. Without a path the first group is this branch's edits, which shows whether an owner stayed inside its reservation. `conflicts` names each later group that shares an input, counted from 1, and the exit status is 1. Ungated paths never conflict. Two owners with a shared input run in sequence unless the coordinator records independent sections and an integration order.
+
+`--typing` isolates an intermittent failure of a typed step. It stops at the first failing boot and leaves that run's directory under `target/runs/`. It refuses `TOS_SMP`, because that changes every set-up. The [kernel-gates](../.claude/skills/kernel-gates/SKILL.md) skill gives the order of the comparison with `main`.
 
 The final selector reads the literal AD6 and AD12 image lists for individual fixture entry points. Unknown or shared inputs keep directory coverage. A change confined to the AD11 window or AD12 shell driver's main body or module description runs the driver alone when its known importers use only helpers. Shared code edits and unfamiliar importers keep transitive coverage. Changes to the selector run its self-test.
 
@@ -694,7 +709,7 @@ The full kernel gate builds each fault independently. For the nine ordinary boot
 ```sh
 # Before a long gate: open pull requests that share files with this branch, and the merge order to fix first (needs gh).
 # After a late rebase: whether the gate run finished at <sha> still stands. --gates lists the gates the
-# branch's changed files need. --test is its self-check.
+# branch's changed files need. --test is its self-check. --sdk and --plan are under "Focused checks".
 py -I tools/scripts/gate_overlap.py [--gated <sha>|--gates|--test]
 # The documentation check (a second, no VM): every docs/*.md and directory of docs/ is linked from docs/README.md,
 # shared skills and Codex entries are paired and linked from their guides, local rules are linked,

@@ -19,7 +19,7 @@ Follow [focused search](CLAUDE.md#code-search). Incidental matches alone do not 
 | Area | Codex skills (prefix each with `$templeos-`) |
 |---|---|
 | Status | [progress](.agents/skills/templeos-progress/SKILL.md), [fleet](.agents/skills/templeos-fleet/SKILL.md), [blockers](.agents/skills/templeos-blockers/SKILL.md), [next](.agents/skills/templeos-next/SKILL.md) |
-| Delivery | [investigate](.agents/skills/templeos-investigate/SKILL.md), [implement](.agents/skills/templeos-implement/SKILL.md), [ship](.agents/skills/templeos-ship/SKILL.md), [review-change](.agents/skills/templeos-review-change/SKILL.md) |
+| Delivery | [investigate](.agents/skills/templeos-investigate/SKILL.md), [implement](.agents/skills/templeos-implement/SKILL.md), [ship](.agents/skills/templeos-ship/SKILL.md), [review-change](.agents/skills/templeos-review-change/SKILL.md), [issues](.agents/skills/templeos-issues/SKILL.md) |
 | Project | [roadmap-audit](.agents/skills/templeos-roadmap-audit/SKILL.md), [agent-doctor](.agents/skills/templeos-agent-doctor/SKILL.md), [cleanup](.agents/skills/templeos-cleanup/SKILL.md), [screenshots](.agents/skills/templeos-screenshots/SKILL.md) |
 | Support | [kernel-gates](.agents/skills/templeos-kernel-gates/SKILL.md), [debug-hung-kernel](.agents/skills/templeos-debug-hung-kernel/SKILL.md), [ref-check](.agents/skills/templeos-ref-check/SKILL.md), [delegate-brief](.agents/skills/templeos-delegate-brief/SKILL.md), [coordinator](.agents/skills/templeos-coordinator/SKILL.md), [guide-maintenance](.agents/skills/templeos-guide-maintenance/SKILL.md) |
 

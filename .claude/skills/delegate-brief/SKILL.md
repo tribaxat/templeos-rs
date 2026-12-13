@@ -23,10 +23,10 @@ the AD17 guest volume or both. Keep generated output out of the patch.
 
 Name all applicable local guides from the [root routes](../../../CLAUDE.md#read-before-working) and repeat the relevant constraints for implementers and reviewers.
 
-1. The goal, the acceptance criteria and the stop condition.
-2. The files it owns, and the files it must not touch.
+1. The goal, the acceptance criteria, the issue's edge cases and state transitions ([issues](../issues/SKILL.md)) and the stop condition. Under a coordinator the stop is the focused checkpoint of Fast path item 21: focused tests, the affected scenario, a committed snapshot and a report of base, head, changed paths, evidence and remaining gates, before any long gate.
+2. The files it owns, and the files it must not touch. Give the reserved inputs from `py -I tools/scripts/gate_overlap.py --plan`, and tell the owner to report a new path before editing it.
 3. What is already known and ruled out, and the documents to read: the row for its area in `docs/Decision-Index.md` and the index `docs/README.md`.
-4. The focused test for the edit (`py -I tools/scripts/gate_overlap.py --focus path`), the feature scenario, and the final gates (`py -I tools/scripts/gate_overlap.py --gates`). Run each final command once on stable inputs, review the combined diff during long runs and report what actually ran.
+4. The focused test for the edit (`py -I tools/scripts/gate_overlap.py --focus path`), the feature scenario, and the final gates (`py -I tools/scripts/gate_overlap.py --gates`). An AD17 consumer runs `py -I tools/scripts/gate_overlap.py --sdk` before its first boot and after its inputs change. Run each final command once on stable inputs, after the focused review is cleared, review the combined diff during long runs and report what actually ran.
 5. "Commit work in progress early in your worktree."
 6. The blocks below, verbatim.
 
@@ -36,7 +36,8 @@ Use this template for TempleOS reviews and rechecks. Keep the brief short by lin
 
 - **Scope.** Give the issue and PR links, acceptance criteria, explicit exclusions and relevant contracts. State whether this is the first review, a recheck or a continuation.
 - **Source.** Supply the base and head commit IDs. Verify the checkout matches the head. Use `git diff --name-status BASE...HEAD` and `git diff BASE...HEAD` locally to see the complete change, even if the PR viewer truncates it. Inspect the affected source, tests and callers. If revisions are missing or required coverage is incomplete, report the gap and withhold approval.
-- **Evidence.** List commands, tested commits, results, limitations and paths to full logs. Check the evidence independently.
+- **Evidence.** List commands, tested commits, results, limitations and paths to full logs. Check the evidence independently. At the focused checkpoint give a branch or readable checkout instead of a PR, name the gates still to run, and say that their logs are not expected yet.
+- **Edge cases.** Ask the reviewer to derive the invariant and transitions independently and to test the reverse operation, interruption, stale input, boundaries and competing events against the diff and its tests.
 - **Recheck only.** Include the previous head, `git diff OLD_HEAD HEAD`, stable finding IDs, violated criteria, impact, reproductions and factual objections. Verify each finding and inspect the repair and affected paths.
 - **Continuation only.** Pass the checkpoint and remaining scope.
 - **Report.** Review without editing or committing. Return the reviewed head, checks run, coverage gaps and all findings together. Give the location, evidence, impact, severity and smallest correction for each finding. Above 200,000 context tokens, return an incomplete checkpoint at a safe boundary with inspected files, findings, evidence and remaining work.

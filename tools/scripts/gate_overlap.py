@@ -4,7 +4,20 @@ Usage: py -I tools/scripts/gate_overlap.py            before starting a long gat
        py -I tools/scripts/gate_overlap.py --gated SHA after rebasing a branch whose gates ran at SHA
        py -I tools/scripts/gate_overlap.py --gates     the gates this branch's changed files need
        py -I tools/scripts/gate_overlap.py --focus [path ...]   development checks, never PR evidence alone
+       py -I tools/scripts/gate_overlap.py --sdk [image]        AD17 preflight before the first boot
+       py -I tools/scripts/gate_overlap.py --plan [path ...] [-- path ...]...   shared inputs before dispatch
        py -I tools/scripts/gate_overlap.py --test      self-check, no git or network
+
+With --sdk it checks, without a VM, that tools/sdk/Manifest.TXT describes this checkout's copied SDK files
+and compiler pins, and that the volume (target/sdk/sdk.img of this checkout, or the given image) holds exactly
+that manifest's files. It exits 1 on any difference. It names cached consumer disks older than the volume,
+which a resumed stage or --reuse must not boot. --focus and --gates print it first whenever a listed test
+boots the volume.
+
+With --plan it prints as JSON the gated inputs of the planned paths, with the generated artifact they feed
+(the SDK manifest, the generated bindings). A path that ends in "/" reserves a directory. Without a path it
+uses this branch's edits. Each group after "--" is another owner's reservation or edits; a shared input is
+listed under "conflicts" with that group's number, and the exit status is 1.
 
 Before a gate it fetches origin/main and lists every open pull request that shares files with this
 branch (needs gh). A request that shares gated files must merge first, or be held until this branch
@@ -28,6 +41,7 @@ rest; AD17's guest build lists test_ad17_wasi.py, test_ad17_local.py and test_ad
 """
 import ast
 import functools
+import hashlib
 import json
 import os
 import re
@@ -200,6 +214,105 @@ def gates(paths, base=None, focus=False):
     return list(dict.fromkeys(out + [f'py -I {p}' for p in tests]))
 
 
+SDK_MANIFEST = 'tools/sdk/Manifest.TXT'
+SDK_IMAGE = 'target/sdk/sdk.img'
+SDK_CHECK = 'py -I tools/scripts/gate_overlap.py --sdk'
+# The repository inputs of the AD17 volume (tools/sdk/stage.sh): the files it copies verbatim and
+# the compiler pins it hashes. The pins are ungated, yet they change the generation every consumer boots.
+SDK_PINS = ('tools/prototypes/ad17/patches/rust/', 'tools/prototypes/ad17/bootstrap.toml')
+SDK_THIRD_PARTY = '0001-wasm-run-compiler-and-codegen-on-calling-thread.patch'
+# Disks that --from, a stage argument or --reuse boot again instead of rebuilding.
+SDK_CACHES = ('target/ad17wasi', 'target/ad20', 'target/ad20release')
+# One generated artifact per row: two owners that change its inputs change the same output.
+SHARED = {('tools/sdk/',) + SDK_PINS: (SDK_MANIFEST,),
+          ('hcbindgen/', 'kernel/exports.txt'): ('klib/src/hc.rs', 'kernel/src/exports.rs')}
+
+
+def sdk_sources(root):
+    """The pinned manifest must describe this checkout's copied files and compiler pins."""
+    rows = Path(root, SDK_MANIFEST).read_text(encoding='ascii').splitlines()
+
+    def stale(name):
+        raise SystemExit(f'AD17 SDK mismatch: {name} differs from {SDK_MANIFEST}. Restage and rebuild the '
+                         'volume (docs/AD17-SDK.md), then commit the new manifest.')
+
+    def digest(path):
+        return hashlib.sha256(Path(root, path).read_bytes()).hexdigest()
+
+    for name in ('tos.rs', 'doc/Calls.TXT', 'doc/Hello.rs', 'doc/SDK.TXT'):
+        size = Path(root, 'tools/sdk', name).stat().st_size
+        if [row for row in rows if row.endswith(' ' + name)] != [f'{digest("tools/sdk/" + name)} {size} {name}']:
+            stale(name)
+    # stage.sh lists this checkout's patches after the last third-party one, in name order.
+    patches = sorted(p.name for p in Path(root, SDK_PINS[0]).glob('*.patch'))
+    pinned = [row for row in rows if row.startswith('# rust-patch ')]
+    last = [i for i, row in enumerate(pinned) if row.endswith(' ' + SDK_THIRD_PARTY)]
+    if len(last) != 1 or pinned[last[0] + 1:] != [f'# rust-patch {digest(SDK_PINS[0] + p)} {p}' for p in patches]:
+        stale(SDK_PINS[0])
+    if f'# bootstrap.toml {digest(SDK_PINS[1])}' not in rows:
+        stale(SDK_PINS[1])
+
+
+def stale_caches(root, image):
+    """Cached consumer disks older than the volume: they were built from another generation."""
+    built = os.path.getmtime(image)
+    return sorted(p.relative_to(root).as_posix() for d in SDK_CACHES for p in Path(root, d).glob('*.img')
+                  if p.stat().st_mtime < built)
+
+
+def check_sdk(image):
+    sdk_sources(ROOT)
+    if not os.path.isfile(image):
+        raise SystemExit(f'Missing AD17 volume {image}. Build it (docs/AD17-SDK.md) or pass the image of '
+                         f'another checkout: {SDK_CHECK} <image>, and the same path to the test.')
+    # mksdk.py rereads every file of the image, so a volume from an older stage fails here.
+    done = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools/scripts/mksdk.py'),
+                           'check', image, '--expect', os.path.join(ROOT, SDK_MANIFEST)])
+    if done.returncode:
+        raise SystemExit(f'AD17 volume {image} is not the generation of {SDK_MANIFEST}. Rebuild it before any boot.')
+    for path in stale_caches(ROOT, image):
+        print(f'stale {path}: older than the volume. Run its test from the start, without --from, a stage or --reuse.')
+
+
+@functools.cache
+def sdk_users():
+    """The test scripts that boot the real volume. test_sdk.py does so only with --real."""
+    d = Path(ROOT, 'tools/scripts')
+    return {p.name for p in d.glob('test_*.py')
+            if p.name != 'test_sdk.py' and 'sdk.img' in p.read_text(encoding='utf-8')}
+
+
+def with_sdk(commands):
+    """Put the preflight before the first command when any of them boots the AD17 volume."""
+    if any(cmd.rsplit('/', 1)[-1] in sdk_users() for cmd in commands):
+        return [SDK_CHECK] + commands
+    return commands
+
+
+def plan(paths):
+    """The gated inputs of planned or edited `paths`, with each generated artifact they feed."""
+    inputs = {p for p in paths if gated(p)}
+    for sources, outputs in SHARED.items():
+        if any(p.startswith(sources) or p.endswith('/') and s.startswith(p) for p in paths for s in sources):
+            inputs.update(outputs)
+    return sorted(inputs)
+
+
+def shared_inputs(mine, theirs):
+    """Inputs two plans share. A path that ends in '/' reserves everything below it."""
+    def meet(a, b):
+        return a == b or a.endswith('/') and b.startswith(a)
+    return sorted({a if len(a) >= len(b) else b for a in mine for b in theirs if meet(a, b) or meet(b, a)})
+
+
+def plan_report(groups):
+    """The first group is the candidate; every later one is another owner's reservation or edits."""
+    mine = plan(groups[0])
+    found = [{'reservation': i, 'shared': shared} for i, other in enumerate(groups[1:], 1)
+             if (shared := shared_inputs(mine, plan(other)))]
+    return {'inputs': mine, 'conflicts': found}
+
+
 def overlaps(mine, prs):
     """[(number, title, shared gated files, shared ungated files)] for requests sharing any file."""
     out = []
@@ -259,6 +372,65 @@ def before():
 
 def test():
     from unittest.mock import patch
+    import tempfile
+    import shutil
+
+    # Planning: generated artifacts are shared even when the edited files differ.
+    assert plan(['docs/foo.md', 'tools/sdk/tos.rs']) == [SDK_MANIFEST, 'tools/sdk/tos.rs']
+    assert plan([SDK_PINS[1]]) == [SDK_MANIFEST] and plan(['tools/']) == ['tools/', SDK_MANIFEST]
+    assert plan(['hcbindgen/src/parser.rs'])[-2:] == ['kernel/src/exports.rs', 'klib/src/hc.rs']
+    assert plan(['docs/x.md', 'tools/prototypes/ad5/run.py']) == []
+    report = plan_report([['tools/sdk/doc/SDK.TXT', 'klib/src/hid.rs'], ['kernel/src/proc.rs', 'docs/x.md'],
+                          [SDK_PINS[0] + 'new.patch'], ['klib/src/']])
+    assert report['conflicts'] == [{'reservation': 2, 'shared': [SDK_MANIFEST]},
+                                   {'reservation': 3, 'shared': ['klib/src/hid.rs']}]
+    assert plan_report([['klib/src/hid.rs'], ['klib/src/hid2.rs'], ['klib/src/hid.rs/']])['conflicts'] == []
+    assert shared_inputs(['kernel/'], ['kernel/src/cpu.rs', 'klib/src/app.rs']) == ['kernel/src/cpu.rs']
+    # The preflight leads every selection that boots the volume, and no other.
+    assert with_sdk(gates(['tools/sdk/tos.rs']))[0] == SDK_CHECK
+    assert with_sdk(gates(['tools/sdk/tos.rs'], focus=True))[0] == SDK_CHECK
+    assert with_sdk(['py -I tools/scripts/test_ad25_repair.py'])[0] == SDK_CHECK
+    for quiet in (gates(['klib/src/hid.rs']), ['py -I tools/scripts/test_sdk.py'], []):
+        assert with_sdk(quiet) == quiet
+    with tempfile.TemporaryDirectory() as tmp:
+        for part in ('tools/sdk', SDK_PINS[0]):
+            shutil.copytree(Path(ROOT, part), Path(tmp, part))
+        shutil.copy(Path(ROOT, SDK_PINS[1]), Path(tmp, SDK_PINS[1]))
+        sdk_sources(tmp)
+        patch_file = sorted(Path(tmp, SDK_PINS[0]).glob('*.patch'))[0]
+        for source, named in ((Path(tmp, 'tools/sdk/tos.rs'), 'tos.rs'),
+                              (Path(tmp, 'tools/sdk/doc/Hello.rs'), 'doc/Hello.rs'),
+                              (patch_file, SDK_PINS[0]), (Path(tmp, SDK_PINS[1]), SDK_PINS[1])):
+            data = source.read_bytes()
+            source.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+            try:
+                sdk_sources(tmp)
+            except SystemExit as error:
+                assert f': {named} differs' in str(error), error
+            else:
+                raise AssertionError(f'accepted a stale {named}')
+            source.write_bytes(data)
+        # A removed patch and an added one are both a new generation.
+        off = patch_file.with_suffix('.off')
+        for change in (lambda: patch_file.rename(off),
+                       lambda: (off.rename(patch_file), Path(tmp, SDK_PINS[0], '9999-new.patch').write_bytes(b'x'))):
+            change()
+            try:
+                sdk_sources(tmp)
+            except SystemExit as error:
+                assert SDK_PINS[0] in str(error)
+            else:
+                raise AssertionError('accepted a changed patch set')
+        # Only a cached disk older than the volume is stale; an equal or newer one is kept.
+        image = Path(tmp, 'sdk.img')
+        cache = Path(tmp, SDK_CACHES[1])
+        cache.mkdir(parents=True)
+        for name, age in (('sdk.img', 0), ('after-create.img', -60), ('after-reboot.img', 0), ('disk.img', 60),
+                          ('old.log', -60)):
+            made = image if name == 'sdk.img' else cache / name
+            made.write_bytes(b'')
+            os.utime(made, (1000 + age, 1000 + age))
+        assert stale_caches(tmp, image) == [SDK_CACHES[1] + '/after-create.img']
 
     sched = 'tools/fixtures/ad6/sched.rs'
     assert gates([sched]) == ['cargo fmt', 'py -I tools/scripts/test_ad6_sched.py']
@@ -339,14 +511,31 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args == ['--test']:
         sys.exit(test())
+    if args[:1] == ['--sdk'] and len(args) <= 2:
+        check_sdk(args[1] if len(args) == 2 else os.path.join(ROOT, SDK_IMAGE))
+        print('AD17 preflight ok')
+        sys.exit(0)
+    if args[:1] == ['--plan']:
+        groups = [[]]
+        for arg in args[1:]:
+            if arg == '--':
+                groups.append([])
+            else:
+                groups[-1].append(arg.replace(os.sep, '/'))
+        # No candidate path: this branch's actual edits, to compare with what was reserved.
+        groups[0] = groups[0] or sorted(changed())
+        report = plan_report(groups)
+        print(json.dumps(report, indent=1))
+        sys.exit(1 if report['conflicts'] else 0)
     if args[:1] == ['--focus']:
         paths = [p.replace(os.sep, '/') for p in args[1:]] or sorted(changed())
-        print('\n'.join(gates(paths, focus=True) or ['py -I tools/scripts/check_docs.py']))
+        print('\n'.join(with_sdk(gates(paths, focus=True)) or ['py -I tools/scripts/check_docs.py']))
         sys.exit(0)
     if args == ['--gates']:
         # The documentation check takes a second and applies to every branch, ungated files included.
         base = sh('git', 'merge-base', 'origin/main', 'HEAD')
-        print('\n'.join(gates(sorted(changed(base)), base) + ['py -I tools/scripts/check_docs.py']))
+        commands = with_sdk(gates(sorted(changed(base)), base))
+        print('\n'.join(commands + ['py -I tools/scripts/check_docs.py']))
         sys.exit(0)
     if len(args) == 2 and args[0] == '--gated':
         sys.exit(after(args[1]))

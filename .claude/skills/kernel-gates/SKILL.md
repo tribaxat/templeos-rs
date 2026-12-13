@@ -11,6 +11,10 @@ The rules are in "Testing" and "Git and shipping" of `CLAUDE.md`. This is the or
 
 Use `py -I tools/scripts/gate_overlap.py --focus path` for the file being edited. Start with the smallest relevant host test or one named scenario. For a desktop boot check use `py -I tools/scripts/test_kernel.py --smoke`. Run the affected feature scenario once the behavior works. Keep the result if the tested inputs stay unchanged. A focused run never stands in for a broader final command.
 
+`--focus` and `--gates` print `py -I tools/scripts/gate_overlap.py --sdk` first when a listed test boots the AD17 volume. Run it before the first boot and again after `tools/sdk/`, the compiler pins or the image change. It needs no VM. A failure means the manifest, the pins or the image are of different generations: rebuild before booting, because the guest would otherwise fail minutes later for a reason unrelated to the change. It also names cached consumer disks older than the volume. Start their tests from the beginning, without `--from`, a stage argument or `--reuse`.
+
+Under a coordinator, stop at the focused checkpoint of Fast path item 21 and start no long gate until the independent review is cleared.
+
 Read the area rules once. Reopen them when relevant instructions change. Inspect the first failure and fix it before repeating diagnostics. Review the combined diff while the final commands run and collect findings together. The coordinator's independent review and rebase rules still apply.
 
 ## Before a final run
@@ -52,6 +56,17 @@ Do not blame the change yet, and do not bisect.
 3. Only a gate that passes on `main` and fails on the branch under WHPX is a regression of the branch.
 
 On 2026-12-07 the plain TCG run of `test_kernel_diff.py` and the `-cpu max` and `-m 256` set-ups of `test_kernel.py` failed on `main` itself, each at a different point. Two sessions lost 55 and 28 minutes bisecting them as regressions. Never loosen a timing bound only to make TCG pass.
+
+### An intermittent typing failure
+
+When one machine set-up of `test_kernel.py` fails at a typed step (`'42'` or `'392'` missing, or a run that fails at stage keys) and the others pass, isolate that set-up instead of repeating the whole gate:
+
+1. Keep the failed run's directory from the last "recorded in" line. Its `run.json` holds the typed keys, the guest events and the stage that failed.
+2. Run `py -I tools/scripts/test_kernel.py --typing <set-up> 10` with `smp4`, `ram5g`, `q35`, `ram256`, `cpu-max` or `whpx`. It boots that set-up unchanged up to ten times and stops at the first failure. Unset `TOS_SMP` first.
+3. Run the same command on clean `main`. A failure rate that `main` shares is not a regression of the branch: file it with both rates and the run records, name the issue in the pull request, and keep the gate's result as it was.
+4. A failure only the branch shows is a regression. Compare the failed and a passed `run.json` before changing code.
+
+An isolated run is a diagnostic. It never replaces the full gate, and it is never a reason to loosen a timing bound.
 
 When the failure is a hang, a reset or corrupted memory, use the [debug-hung-kernel](../debug-hung-kernel/SKILL.md) skill. When the question is what the original does, use [ref-check](../ref-check/SKILL.md).
 

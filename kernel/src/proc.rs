@@ -2286,7 +2286,7 @@ fn spawn(
             }
             t.max(deadline)
         });
-        if now.is_none_or(|now| now >= deadline) {
+        if !app::approval_valid(now, deadline) {
             if let Some(space) = child.space.take() {
                 space.free();
             }
