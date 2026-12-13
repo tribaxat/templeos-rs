@@ -3,6 +3,7 @@
 Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --widgets  (standalone GUI14, no agent or SDK volume)
        py -I tools/scripts/test_ad15_ui.py --menus    (GUI14 menus in GUI13 children)
+       py -I tools/scripts/test_ad15_ui.py --reading  (GUI14 on installed drive C)
        py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
        py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
@@ -315,6 +316,64 @@ def menus():
                 raise SystemExit(f'GUI14 menus scale {scale}: missing bottom row or outline at {dy}')
         print(f'GUI14 menus scale {scale} ok')
     return 0
+
+
+def reading():
+    """Use a fresh installed drive C at both scales, with no agent or network."""
+    import test_ad7_services as ad7
+    from test_ad11_windows import move
+    img = widget_image('Reading.ELF', '--cfg', 'reading')
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none'
+    ad7.OUT, ad7.DISK = OUT, 'target/ad15ui/reading.img'
+    ad7.install(base)
+    os.environ['TOS_QEMU_ARGS'] = (base + f' -drive file={ad7.DISK},format=raw,if=none,id=nv0'
+                                   ' -device nvme,serial=reading0,drive=nv0')
+    for scale, size, display in [(1, (1280, 800), None), (2, (1920, 1080), b'1920x1080\n')]:
+        name = f'reading-help-{scale}'
+        help_path = os.path.join(OUT, name + '.ppm')
+        path = os.path.join(OUT, f'reading-{scale}.ppm')
+        for old in (path, help_path):
+            if os.path.exists(old):
+                os.remove(old)
+        x, y = placed(size, scale, 416, 284)
+        x, y = x + BORDER, y + TITLE
+        last = 'reading 1 1 3 false'
+        keys = ''.join([
+            key('down'), wait('reading 0 1 2 false'), key('down'), wait('reading 0 2 2 false'),
+            key('down'), key('spc'), wait('reading 0 2 2 true'), '\x01', shot(name),
+            key('tab'), wait('reading 1 2 2 false'), key('spc'), wait('reading 1 2 2 true'),
+            key('esc'), wait('reading 1 2 2 false'),
+            key('left'), key('left'), key('left'), wait('reading 1 2 0 false'),
+            key('right'), wait('reading 1 2 1 false'),
+            move(-4000, -4000), move(x + 24, y + 161), mon('mouse_button 1'),
+            wait('reading 1 2 0 false'), move(368, 0), wait('reading 1 2 4 false'),
+            mon('mouse_button 0'), key('right'), key('shift-tab'), wait('reading 0 2 4 false'),
+            key('up'), wait('reading 0 1 4 false'), key('tab'), key('left'), wait(last),
+        ])
+        log = run_kernel.run(timeout=150, shot=path, keys=keys, image=img, ready=('gui14reading', 1),
+                             boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: ' + last)
+        if 'refused: CPU lacks' in log:
+            return 2
+        for capture, samples in [
+            (help_path, [(17, 65, '5b9bff'), (17, 161, '151920'), (390, 250, '2c5a9e'),
+                         (395, 106, '7c8494')]),
+            (path, [(16, 65, '3e4553'), (17, 161, '5b9bff'), (300, 161, 'e8eaee'),
+                    (300, 213, '5b9bff'), (310, 213, '151920'), (390, 250, '232834')]),
+        ]:
+            w, h, px = ppm(capture)
+            for dx, dy, rgb in samples:
+                i = ((y + dy) * w + x + dx) * scale * 3
+                if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
+                    raise SystemExit(f'{capture}: pixel {dx},{dy} got {px[i:i+3].hex()}, expected {rgb}')
+            # Both rows of the hint or label have ink.
+            ink = bytes.fromhex('e8eaee' if capture == help_path else '7c8494')
+            for row in (234, 250):
+                if not any(ink in px[((y + dy) * w + x + 20) * scale * 3:
+                                     ((y + dy) * w + x + 365) * scale * 3] for dy in range(row, row + 12)):
+                    raise SystemExit(f'{capture}: missing text near {row}')
+        print(f'GUI14 reading scale {scale} ok')
+    return 0
+
 
 
 def widgets():
@@ -644,6 +703,8 @@ def main():
         return widgets()
     if sys.argv[1:] == ['--menus']:
         return menus()
+    if sys.argv[1:] == ['--reading']:
+        return reading()
     if sys.argv[1:2] == ['--real-model']:
         return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
     if sys.argv[1:2] == ['--bridge']:

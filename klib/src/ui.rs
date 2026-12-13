@@ -1,8 +1,8 @@
 //! The shared widgets of the modern profile (AD12, docs/AD12-Shell.md): a canvas of `0xRRGGBB`
 //! pixels with the anti-aliased text and rounded shapes of `look.rs` (docs/AD12-Look.md),
-//! buttons, check boxes, radio groups, tabs, a scrolling list and a one-line text field with
-//! selection and the clipboard's actions, each with a keyboard focus indicator, and the focus
-//! order between them. The kernel's panel and launcher draw with them; an application includes
+//! buttons, choices, menus, lists, scroll views, sliders, progress bars, tooltips, labels
+//! and a one-line text field with selection and clipboard actions. Interactive controls
+//! share keyboard traversal and focus outlines. The kernel and applications share
 //! this file, `font.rs`, `look.rs` and `display.rs` with `#[path]` beside `tools/sdk/tos.rs`, so both run the
 //! same code.
 //! Nothing here touches hardware or calls the kernel: a widget returns what the user asked for
@@ -824,7 +824,7 @@ pub fn progress(c: &mut Canvas, r: Rect, done: i32, total: i32) {
 /// draw only complete rows. Like TextField, input is single-byte text.
 pub fn multiline(c: &mut Canvas, r: Rect, text: &[u8], colour: u32) {
     let cols = (r.w / CELL).max(0) as usize;
-    if cols == 0 {
+    if cols == 0 || r.h < LINE {
         return;
     }
     let mut y = r.y;
@@ -1082,6 +1082,125 @@ impl TextField {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn scroll_view_bounds_layout_and_focus() {
+        let r = Rect::new(0, 0, 80, 38);
+        let lines: [&[u8]; 5] = [b"a", b"b", b"c", b"d", b"last"];
+        let mut v = ScrollView::new(r, &lines);
+        let mut px = [0; 80 * 38];
+        let mut c = Canvas::new(&mut px, 80).unwrap();
+        v.key(K_UP);
+        assert_eq!(v.top(), 0);
+        v.key(K_DOWN);
+        assert_eq!(v.top(), 1);
+        v.wheel(i32::MAX);
+        v.key(K_DOWN);
+        assert_eq!(v.top(), 3);
+        v.draw(&mut c, true);
+        assert_eq!((c.get(1, 16), c.get(75, 34)), (FOCUS, DIM));
+        v.wheel(i32::MIN);
+        assert_eq!(v.top(), 0);
+        v.wheel(1);
+        v.layout(r, &lines[..3]);
+        assert_eq!(v.top(), 1);
+        v.layout(r, &[]);
+        v.key(K_DOWN);
+        v.wheel(1);
+        assert!(!v.focusable());
+        assert_eq!(v.top(), 0);
+        v.draw(&mut c, true);
+        assert_eq!(count(&c, FG) + count(&c, FOCUS) + count(&c, DIM), 0);
+        v.layout(r, &lines[..2]);
+        assert!(!v.focusable());
+        v.layout(Rect::new(0, 0, 80, 21), &lines);
+        assert!(!v.focusable());
+    }
+
+    #[test]
+    fn slider_keys_drag_and_focus() {
+        let r = Rect::new(0, 0, 96, 24);
+        let mut s = Slider::new(r, -2, 2, -9);
+        let mut px = [0; 96 * 24];
+        let mut c = Canvas::new(&mut px, 96).unwrap();
+        for (key, want) in [(K_LEFT, -2), (K_UP, -1), (K_RIGHT, 0)] {
+            s.key(key);
+            assert_eq!(s.value(), want);
+        }
+        s.draw(&mut c, true);
+        assert_eq!((c.get(1, 12), c.get(48, 12)), (FOCUS, FG));
+        s.drag(i64::MAX);
+        s.key(K_RIGHT);
+        assert_eq!(s.value(), 2);
+        s.key(K_DOWN);
+        assert_eq!(s.value(), 1);
+        s.drag(i64::MIN);
+        assert_eq!(s.value(), -2);
+        s.drag(48);
+        assert_eq!(s.value(), 0);
+        let mut full = Slider::new(r, i32::MIN, i32::MAX, 0);
+        full.drag(88);
+        full.key(K_UP);
+        assert_eq!(full.value(), i32::MAX);
+        full.drag(8);
+        full.key(K_LEFT);
+        assert_eq!(full.value(), i32::MIN);
+        assert!(!Slider::new(r, 2, 1, 0).focusable());
+        s.r = Rect::new(0, 0, 15, 24);
+        s.drag(99);
+        s.key(K_RIGHT);
+        assert_eq!(s.value(), 0);
+    }
+
+    #[test]
+    fn progress_clamps_and_clears_old_fill() {
+        let mut px = [0; 106 * 10];
+        let mut c = Canvas::new(&mut px, 106).unwrap();
+        for (done, total, width) in [(1, 4, 25), (i32::MAX, 4, 100), (-1, 4, 0), (1, 0, 0)] {
+            progress(&mut c, Rect::new(0, 0, 106, 10), done, total);
+            assert_eq!(count(&c, FOCUS), width * 4);
+        }
+    }
+
+    #[test]
+    fn tooltip_dismissal_is_sticky() {
+        let mut help = Tooltip::default();
+        let mut px = [0; 80 * 24];
+        let mut c = Canvas::new(&mut px, 80).unwrap();
+        let r = Rect::new(0, 0, 80, 24);
+        for (focus, cancel) in [(Some(1), false), (None, false), (Some(0), true)] {
+            help.show(0);
+            help.update(Some(0), false);
+            help.draw(&mut c, r, b"Help");
+            assert!(count(&c, FG) > 0);
+            help.update(focus, cancel);
+            help.update(Some(0), false);
+            c.fill(r, BG);
+            help.draw(&mut c, r, b"Help");
+            assert!(!help.visible());
+            assert_eq!(count(&c, BG), 80 * 24);
+        }
+    }
+
+    #[test]
+    fn multiline_wraps_and_clips_to_complete_cells() {
+        let mut px = [0; 32 * 80];
+        let mut expected = px;
+        let mut c = Canvas::new(&mut px, 32).unwrap();
+        let mut e = Canvas::new(&mut expected, 32).unwrap();
+        multiline(
+            &mut c,
+            Rect::new(4, 3, 19, 4 * LINE + 7),
+            b"ABC\r\n\nDE\nF",
+            FG,
+        );
+        e.mono(4, 3, b"AB", 2, FG);
+        e.mono(4, 3 + LINE, b"C", 2, FG);
+        e.mono(4, 3 + 3 * LINE, b"DE", 2, FG);
+        multiline(&mut c, Rect::new(0, 0, CELL - 1, 80), b"X", FG);
+        assert!(count(&c, FG) > 0);
+        assert_eq!(px, expected);
+    }
 
     #[test]
     fn check_box_activation_and_focus() {
