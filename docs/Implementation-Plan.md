@@ -31,7 +31,7 @@ Phases 0 to 7 and 9 to 11 are done. Phase 8 physical validation waits for Phase 
 - [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) follows the three Phase 13 QEMU checkpoints and precedes Phase 14 QEMU acceptance. AD34.1 to AD34.6 (#622 to #627) cover direct provider access, credentials, account settings, subscription feasibility and a live installed repair run with host services stopped.
 - [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications) is planned after AD20. AD26 and its first three follow-ups cover the runner, compatibility measurements, offline workflows and module packages. Browser evaluation is optional.
 
-- The opt-in [OpenCode pilot](Agent-Desktop-Plan.md#opencode-pilot-alongside-phase-13) is tracked as AD33 (#618) and can proceed alongside Phase 13. The scripted proof of concept passed on installed QEMU. Live sign-in and the AD20 fault-and-repair comparison remain open.
+- AD33 (#618), the [OpenCode host pilot](Agent-Desktop-Plan.md#retired-opencode-host-pilot), is retired. The scripted Windows-to-Eve feasibility result remains recorded.
 
 ## Change from the first plan
 
