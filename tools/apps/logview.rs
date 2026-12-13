@@ -24,6 +24,11 @@ mod look;
 #[cfg(not(test))]
 #[path = "../sdk/tos.rs"]
 mod tos;
+#[cfg(test)]
+#[path = "../fixtures/gui36/events.rs"]
+mod tos;
+#[cfg(test)]
+use klib::{look, ui};
 #[cfg(not(test))]
 #[path = "../../klib/src/ui.rs"]
 mod ui;
@@ -60,13 +65,11 @@ fn page(total: usize, rows: usize, requested: usize) -> core::ops::Range<usize> 
     start..(start + rows).min(total)
 }
 
-#[cfg(not(test))]
 fn refresh() -> Snapshot {
     let mut buf = alloc::vec![0; syslog::READ_MAX];
     decode(tos::log_read(&mut buf, 0), &buf)
 }
 
-#[cfg(not(test))]
 fn main() -> u32 {
     use alloc::{format, vec};
     use tos::*;
@@ -75,13 +78,19 @@ fn main() -> u32 {
     let Ok(win) = window_create(w as u64, h as u64) else {
         return 1;
     };
+    // GUI8 window_set(WS_MIN): four buttons, a 112px field and six log rows.
+    if sc(50, win, 1, 616, 228) < 0 {
+        return 1;
+    }
     window_title(win, b"System log");
     let mut look = look::Look::new(
         include_bytes!("../fonts/Sans.TTF"),
         include_bytes!("../fonts/Mono.TTF"),
     );
     let mut pixels = vec![ui::BG; w * h];
-    let mut filter = TextField::new(Rect::new(0, 0, 0, 0), 64);
+    const BW: i64 = 116;
+    let field = |width: usize| Rect::new(16, 12, width as i64 - 40 - 4 * BW, 32);
+    let mut filter = TextField::new(field(w), 64);
     if let Some(query) = args().nth(1) {
         filter.insert(query);
     }
@@ -116,31 +125,27 @@ fn main() -> u32 {
             return 1;
         };
         let mut c = c.styled(&mut look, 1);
-        let bw = ((w as i64 - 128) / 4).clamp(1, 116);
-        let button = |i: i64| Rect::new(w as i64 - 16 - (4 - i) * bw, 12, bw - 4, 32);
-        let buttons: [(u32, &[u8], &[u8], bool); 4] = [
-            (27, b"Esc   Clear", b"Clear", !filter.text().is_empty()),
-            (10, b"Enter   Refresh", b"Refresh", true),
-            (ui::K_UP, b"Up   Newer", b"Newer", index > 0),
-            (ui::K_DOWN, b"Down   Older", b"Older", range.end < total),
+        let button = |i: i64| Rect::new(w as i64 - 16 - (4 - i) * BW, 12, BW - 4, 32);
+        let buttons: [(u32, &[u8], bool); 4] = [
+            (27, b"Esc   Clear", !filter.text().is_empty()),
+            (10, b"Enter   Refresh", true),
+            (ui::K_UP, b"Up   Newer", index > 0),
+            (ui::K_DOWN, b"Down   Older", range.end < total),
         ];
-        for (i, &(_, label, short, enabled)) in buttons.iter().enumerate() {
-            ui::button(
-                &mut c,
-                button(i as i64),
-                if bw < 112 { short } else { label },
-                false,
-                enabled,
-            );
+        for (i, &(_, label, enabled)) in buttons.iter().enumerate() {
+            ui::button(&mut c, button(i as i64), label, false, enabled);
         }
-        filter.r = Rect::new(16, 12, (w as i64 - 40 - 4 * bw).max(1), 32);
         filter.draw(&mut c, true);
         if filter.text().is_empty() {
             c.text(
                 26,
                 20,
-                b"Filter by app, kind or text",
-                (w.saturating_sub(56 + 4 * bw as usize)) / 8,
+                if w < 704 {
+                    b"Filter"
+                } else {
+                    b"Filter by app, kind or text"
+                },
+                (w.saturating_sub(56 + 4 * BW as usize)) / 8,
                 ui::DIM,
             );
         }
@@ -182,14 +187,18 @@ fn main() -> u32 {
             }
             row = end;
         }
-        if window_draw(win, 0, 0, w as u32, &pixels) < 0 {
+        // A shrink can invalidate this full-sized frame before its Resize
+        // reaches us. Consume the queued events in order, never retry in place.
+        let draw = window_draw(win, 0, 0, w as u32, &pixels);
+        if draw >= 0 {
+            debug(format!("logs page {} matches {}", index + 1, found.len()).as_bytes());
+        } else if draw != E_INVAL {
             return 1;
         }
-        // Report only navigation state, never a query or record.
-        debug(format!("logs page {} matches {}", index + 1, found.len()).as_bytes());
         let (code, mods) = loop {
             let ev = match window_event(win) {
                 Ok(Some(ev)) => ev,
+                Ok(None) if draw == E_INVAL => return 1,
                 Ok(None) => {
                     wait_any(&[win]);
                     continue;
@@ -200,6 +209,13 @@ fn main() -> u32 {
                 EV_CLOSE => return 0,
                 EV_RESIZE => {
                     (w, h) = (ev[1] as usize, ev[2] as usize);
+                    // TextField scrolls on edits, not on rectangle assignment.
+                    // Refit the current query when its available width changes.
+                    if filter.r != field(w) {
+                        let mut resized = TextField::new(field(w), 64);
+                        resized.insert(filter.text());
+                        filter = resized;
+                    }
                     pixels.resize(w * h, ui::BG);
                     index = 0;
                     break (0, 0);
@@ -216,7 +232,7 @@ fn main() -> u32 {
                     pressed = down;
                     if click
                         && let Some(i) = (0..buttons.len())
-                            .find(|&i| button(i as i64).contains(x, y) && buttons[i].3)
+                            .find(|&i| button(i as i64).contains(x, y) && buttons[i].2)
                     {
                         break (buttons[i].0, 0);
                     }
