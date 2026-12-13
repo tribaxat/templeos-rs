@@ -9,7 +9,7 @@ Usage: py -I tools/scripts/gate_overlap.py            before starting a long gat
        py -I tools/scripts/gate_overlap.py --test      self-check, no git or network
 
 With --sdk it checks, without a VM, that tools/sdk/Manifest.TXT describes this checkout's copied SDK files
-and compiler pins, and that the volume (target/sdk/sdk.img of this checkout, or the given image) holds exactly
+and compiler pins, and that the volume (target/sdk/sdk.img or another image under this checkout's target/) holds exactly
 that manifest's files. It exits 1 on any difference. It names cached consumer disks older than the volume,
 which a resumed stage or --reuse must not boot. --focus and --gates print it first whenever a listed test
 boots the volume.
@@ -286,7 +286,7 @@ def sdk_users():
 
 def with_sdk(commands):
     """Put the preflight before the first command when any of them boots the AD17 volume."""
-    if any(cmd.rsplit('/', 1)[-1] in sdk_users() for cmd in commands):
+    if any(arg.rsplit('/', 1)[-1] in sdk_users() for cmd in commands for arg in cmd.split() if arg.endswith('.py')):
         return [SDK_CHECK] + commands
     return commands
 
@@ -401,6 +401,7 @@ def test():
     assert with_sdk(gates(['tools/sdk/tos.rs']))[0] == SDK_CHECK
     assert with_sdk(gates(['tools/sdk/tos.rs'], focus=True))[0] == SDK_CHECK
     assert with_sdk(['py -I tools/scripts/test_ad25_repair.py'])[0] == SDK_CHECK
+    assert with_sdk(['py -I tools/scripts/test_ad25_repair.py --from x'])[0] == SDK_CHECK
     for quiet in (gates(['klib/src/hid.rs']), ['py -I tools/scripts/test_sdk.py'], []):
         assert with_sdk(quiet) == quiet
     with tempfile.TemporaryDirectory() as tmp:

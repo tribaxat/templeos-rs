@@ -17,6 +17,8 @@ Without `--apply` this is a dry run: it prints the title, the labels and the pro
 
 ## 2. Write the managed block
 
+For existing tickets, use the whole issue as the specification. Keep the existing outcome, scope and exclusions in place and add only missing details. A compact update can combine acceptance and edge cases with dependencies, overlap and review checkpoints. For active work spell out the invariant and a concrete Given/when/then transition. Distinguish a proposed overlap check from a confirmed dependency. Supersede stale routing or readiness instructions inside the block and preserve the original body.
+
 Write the block to a file with Write or Edit. Use numbered lists, not task-list checkboxes, so nobody edits the block by ticking it. Cite original sources as `Kernel/KMain.HC:216` and say "unchecked" for behaviour nobody verified. Leave out personal details, credentials, absolute paths of this machine and private conversation.
 
 - **Outcome.** One sentence a user or a test can observe.
