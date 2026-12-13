@@ -18,6 +18,28 @@ use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+pub const SHOT_LIMIT: usize = 9999;
+
+/// Files and directories share one RedSea namespace. Only exact four-digit
+/// names count. A populated directory costs one pass and a fixed-size bitmap.
+pub fn screenshot_name(entries: &[Vec<Vec<u8>>; 2]) -> Option<alloc::string::String> {
+    let mut used = alloc::vec![false; SHOT_LIMIT + 1];
+    for name in entries.iter().flatten() {
+        if let Some(digits) = name
+            .strip_prefix(b"Shot")
+            .and_then(|n| n.strip_suffix(b".PPM"))
+            && digits.len() == 4
+            && digits.iter().all(u8::is_ascii_digit)
+        {
+            let n = digits.iter().fold(0, |n, b| 10 * n + usize::from(b - b'0'));
+            used[n] = true;
+        }
+    }
+    (1..=SHOT_LIMIT)
+        .find(|&n| !used[n])
+        .map(|n| alloc::format!("Shot{n:04}.PPM"))
+}
+
 /// Windows on the desk, all owners together.
 pub const MAX_WINDOWS: usize = 16;
 /// Windows one owner may have.
@@ -76,6 +98,7 @@ const DOUBLE_PX: i64 = 4;
 pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
 /// F4, for Alt+F4; an application that gets it alone may ignore it.
 pub const K_F4: u32 = 0x104;
+const K_PRINT: u32 = 0x105;
 
 /// What a global key does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,6 +123,8 @@ pub enum Act {
     Minimise,
     /// Shows the list of these keys, or hides it when shown (GUI23).
     Keys,
+    Screenshot,
+    WindowShot,
 }
 
 impl Act {
@@ -122,6 +147,8 @@ impl Act {
             Act::Maximise => b"Maximise or restore window",
             Act::Minimise => b"Minimise window",
             Act::Keys => b"Show or hide this list",
+            Act::Screenshot => b"Save screen",
+            Act::WindowShot => b"Save focused window",
         }
     }
 }
@@ -149,6 +176,7 @@ pub fn key_name(mods: u32, code: u32) -> Vec<u8> {
         K_LEFT => b"Left",
         K_RIGHT => b"Right",
         K_F4 => b"F4",
+        K_PRINT => b"Print Screen",
         0x21..0x7F => {
             s.push((code as u8).to_ascii_uppercase());
             return s;
@@ -181,6 +209,8 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, K_UP, Act::Maximise),
     (SUPER, K_DOWN, Act::Minimise),
     (SUPER, 0x6B, Act::Keys), // Super+K
+    (0, K_PRINT, Act::Screenshot),
+    (ALT, K_PRINT, Act::WindowShot),
 ];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
@@ -648,6 +678,7 @@ fn content(w: usize, h: usize) -> Result<Vec<u32>, i64> {
 #[derive(Default)]
 pub struct Keys {
     e0: bool,
+    print: bool,
     /// The modifiers held by the left keys and by the right ones, so releasing one of a pair
     /// keeps the other's bit.
     held: [u32; 2],
@@ -712,6 +743,12 @@ impl Keys {
             return None;
         }
         let mods = self.mods() | other;
+        // Extended Print Screen, or SysRq with Alt. Leave keypad * alone.
+        if (e0 && code == 0x37) || (!e0 && code == 0x54) {
+            // USB Typists supply independent edges. Only PS/2 repeats makes.
+            let held = owners.is_none() && core::mem::replace(&mut self.print, !up);
+            return (!up && !held).then_some((K_PRINT, mods));
+        }
         if up {
             return None;
         }
@@ -732,6 +769,11 @@ impl Keys {
         };
         Some((key, mods))
     }
+}
+
+enum Capture {
+    Screen,
+    Window(u32),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -776,6 +818,7 @@ pub struct Desk {
     /// The logical area to compose again, as x0, y0, x1, y1.
     damage: Option<(i64, i64, i64, i64)>,
     ps2: Keys,
+    capture: Option<Capture>,
     usb: Keys,
     usb_owners: [[u8; 4]; 2],
     /// See `engaged`.
@@ -834,6 +877,7 @@ impl Desk {
             next_id: 1,
             damage: Some((0, 0, w, h)),
             ps2: Keys::default(),
+            capture: None,
             usb: Keys::default(),
             usb_owners: Default::default(),
             engaged: false,
@@ -2003,6 +2047,9 @@ impl Desk {
         if self.focus == slot {
             return;
         }
+        if matches!(self.capture, Some(Capture::Window(_))) {
+            self.capture = None;
+        }
         self.damage_shell();
         if let Some(old) = self.focus {
             self.send(old, Event::Focus(false));
@@ -2312,6 +2359,9 @@ impl Desk {
         if let Some(act) = action {
             return self.act(act);
         }
+        if code == K_PRINT {
+            return;
+        }
         if let Some(c) = self.chrome {
             return self.chrome_key(c, code, mods);
         }
@@ -2323,6 +2373,15 @@ impl Desk {
 
     fn act(&mut self, act: Act) {
         match act {
+            Act::Screenshot => {
+                self.capture.get_or_insert(Capture::Screen);
+            }
+            Act::WindowShot => {
+                if let Some(w) = self.focus.and_then(|slot| self.window(slot)) {
+                    let id = w.id;
+                    self.capture.get_or_insert(Capture::Window(id));
+                }
+            }
             Act::Launcher if self.chrome == Some(Chrome::Launcher) => self.set_chrome(None),
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
@@ -2657,6 +2716,60 @@ impl Desk {
             && let Some((x, y)) = self.local_ptr(s)
         {
             self.send(s, Event::Wheel { x, y, dz });
+        }
+    }
+
+    /// Consume at most one request after composition, including frames without damage.
+    /// The writer returns the name only after the guest drive commits the whole file.
+    pub fn capture(
+        &mut self,
+        s: &Surface,
+        save: impl FnOnce(&[u8]) -> Option<alloc::string::String>,
+    ) {
+        let Some(request) = self.capture.take() else {
+            return;
+        };
+        if self.live_session {
+            return;
+        }
+        let (x0, y0, x1, y1) = match request {
+            Capture::Screen => (0, 0, s.width(), s.height()),
+            Capture::Window(id) => {
+                let Some(win) = self
+                    .focus
+                    .and_then(|slot| self.window(slot))
+                    .filter(|w| w.id == id)
+                else {
+                    return;
+                };
+                let (x, y, w, h) = win.outer();
+                let edge = |v: i64, end: usize| (v.max(0) as usize * self.scale).min(end);
+                (
+                    edge(x, s.width()),
+                    edge(y, s.height()),
+                    edge(x + w, s.width()),
+                    edge(y + h, s.height()),
+                )
+            }
+        };
+        let (w, h) = (x1 - x0, y1 - y0);
+        let mut ppm = alloc::format!("P6\n{w} {h}\n255\n").into_bytes();
+        // Surface dimensions are bounded. Refuse images larger than one journal.
+        let bytes = w * h * 3;
+        use crate::journal::{BLK, MAX_BLKS, capacity};
+        if bytes == 0
+            || ppm.len() + bytes > capacity(MAX_BLKS) * BLK
+            || ppm.try_reserve_exact(bytes).is_err()
+        {
+            return;
+        }
+        for y in y0..y1 {
+            for &pixel in s.row(y, x0, x1) {
+                ppm.extend_from_slice(&s.pack(pixel).to_be_bytes()[1..]);
+            }
+        }
+        if let Some(name) = save(&ppm) {
+            self.post(b"Screenshot saved", name.as_bytes());
         }
     }
 
@@ -3179,6 +3292,149 @@ mod tests {
         );
         // An overrun releases every modifier.
         assert_eq!(keys(&[0x38, 0x2A, 0xFF, 0x1E]), [(97, 0)]);
+    }
+
+    #[test]
+    fn screenshot_edges() {
+        let mut d = desk();
+        let mut px = vec![0; 640 * 480];
+        let s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        d.key(K_PRINT, ALT);
+        let a = d.create(1, 80, 40).unwrap();
+        d.capture(&s, |_| panic!("no focus at request"));
+        d.key(K_PRINT, ALT);
+        d.close(a);
+        assert_eq!(d.create(1, 80, 40).unwrap(), a);
+        d.capture(&s, |_| panic!("reused slot"));
+        d.key(K_PRINT, ALT);
+        d.key(0x6b, SUPER);
+        d.key(0x1b, 0);
+        d.capture(&s, |_| panic!("interrupted focus"));
+        d.set_live_session(true);
+        d.key(K_PRINT, 0);
+        d.capture(&s, |_| panic!("no installed drive"));
+        d.set_live_session(false);
+        for b in [0xe0, 0x2a, 0xe0, 0x37] {
+            d.scan(b);
+        }
+        d.key(K_PRINT, ALT); // cannot replace a pending screen
+        let mut calls = 0;
+        d.capture(&s, |p| {
+            assert!(p.starts_with(b"P6\n640 480\n255\n"));
+            calls += 1;
+            None // failed commit
+        });
+        assert_eq!(calls, 1);
+        assert!(d.history.is_empty());
+        for b in [0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa] {
+            d.scan(b);
+        }
+        d.capture(&s, |_| panic!("repeat or release"));
+        for b in [0x38, 0x54, 0xd4, 0xb8] {
+            d.scan(b);
+        }
+        assert_eq!(d.ps2.mods(), 0);
+        d.capture(&s, |p| {
+            assert!(p.starts_with(b"P6\n86 67\n255\n"));
+            Some("Shot0001.PPM".into())
+        });
+        assert_eq!(d.notice(), b"Shot0001.PPM");
+        assert_eq!(d.history.len(), 1);
+        assert_eq!(d.history[0].title, b"Screenshot saved");
+        d.capture(&s, |_| panic!("already consumed"));
+
+        // Alt from PS/2 and Print Screen from USB share modifiers. Typematic
+        // makes and the synthetic release on detach must not take another shot.
+        let mut usb = crate::hid::Typist::new(0);
+        d.scan(0x38);
+        usb.report(&[0, 0, 0x46, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
+            .unwrap();
+        assert!(matches!(d.capture.take(), Some(Capture::Window(_))));
+        usb.poll(1000, &mut |b| d.usb_scan(b));
+        d.usb_detach(&mut usb);
+        d.scan(0xb8);
+        assert!(d.capture.is_none());
+        assert_eq!(d.usb.mods() | d.ps2.mods(), 0);
+        for b in [0x1d, 0xe0, 0x37, 0xe0, 0xb7, 0x9d] {
+            d.scan(b);
+        }
+        assert!(d.capture.is_none());
+    }
+
+    #[test]
+    fn screenshot_names() {
+        let mut entries = [
+            vec![b"Shot0001.PPM".to_vec()],
+            vec![
+                b"Shot0003.PPM".to_vec(),
+                b"Shot0002.PPM.tmp".to_vec(),
+                b"Shot0002x.PPM".to_vec(),
+                b"Shot0000.PPM".to_vec(),
+                b"Shot-002.PPM".to_vec(),
+            ],
+        ];
+        assert_eq!(screenshot_name(&entries).as_deref(), Some("Shot0002.PPM"));
+        entries[1] = (2..=SHOT_LIMIT)
+            .rev()
+            .map(|n| alloc::format!("Shot{n:04}.PPM").into_bytes())
+            .collect();
+        assert_eq!(screenshot_name(&entries), None);
+        entries[1].remove(0);
+        assert_eq!(screenshot_name(&entries).as_deref(), Some("Shot9999.PPM"));
+    }
+
+    #[test]
+    fn screenshot_two_keyboards() {
+        let mut d = desk();
+        let mut a = crate::hid::Typist::new(0);
+        let mut b = crate::hid::Typist::new(0);
+        let down = [0, 0, 0x46, 0, 0, 0, 0, 0];
+        for keyboard in [&mut a, &mut b] {
+            keyboard
+                .report(&down, 0, &mut |byte| d.usb_scan(byte))
+                .unwrap();
+            assert!(matches!(d.capture.take(), Some(Capture::Screen)));
+        }
+        b.report(&[0; 8], 1, &mut |byte| d.usb_scan(byte)).unwrap();
+        a.poll(1000, &mut |byte| d.usb_scan(byte));
+        a.report(&down, 1001, &mut |byte| d.usb_scan(byte)).unwrap();
+        d.usb_detach(&mut a);
+        assert!(d.capture.is_none());
+        a.report(&down, 1002, &mut |byte| d.usb_scan(byte)).unwrap();
+        assert!(matches!(d.capture, Some(Capture::Screen)));
+    }
+
+    #[test]
+    fn screenshot_pixels() {
+        for scale in [1, 2] {
+            let (w, h) = (320 * scale + 1, 240 * scale + 1);
+            for bgr in [false, true] {
+                let mut px = vec![0xDEADBEEF; (w + 7) * h];
+                let mut s = Surface::new(w, h, w + 7, bgr, &mut px).unwrap();
+                let mut d = Desk::new(w, h, scale);
+                let a = d.create(1, 80, 40).unwrap();
+                put(&mut d, a, -3, 19);
+                d.compose(&mut s);
+                for (mods, x1, y0, y1) in [(0, w, 0, h), (ALT, 83 * scale, 19 * scale, 86 * scale)]
+                {
+                    let mut want = alloc::format!("P6\n{x1} {}\n255\n", y1 - y0).into_bytes();
+                    for y in y0..y1 {
+                        for x in 0..x1 {
+                            let rgb = s.get(x, y);
+                            want.extend([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+                        }
+                    }
+                    d.key(K_PRINT, mods);
+                    let mut saved = false;
+                    d.capture(&s, |p| {
+                        assert!(p == want);
+                        saved = true;
+                        Some("test.PPM".into())
+                    });
+                    assert!(saved);
+                }
+            }
+        }
     }
 
     #[test]

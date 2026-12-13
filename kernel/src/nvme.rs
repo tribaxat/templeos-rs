@@ -281,8 +281,41 @@ pub fn sdk_mounted() -> bool {
     !unsafe { (&raw const SDK_BD).read() }.is_null()
 }
 
-/// Mounts the RedSea partitions of the SDK namespace from [`SDK_LET`], read-only: no journal
-/// is attached, and a write is refused by the drives' bounds and again by `rw_ns`.
+/// Firmware can restore a missing GPT copy from a survivor that omits
+/// the journal. AD8 already used DATA_TYPE before AD19 added state and slots.
+fn sdk_layout(gpt: &klib::gpt::Gpt) -> bool {
+    use klib::{
+        install::DATA_TYPE,
+        journal::TYPE as JOURNAL_TYPE,
+        update::{SLOT_TYPE, STATE_TYPE},
+    };
+    if gpt.degraded {
+        log!("nvme: sdk: degraded GPT refused");
+        return false;
+    }
+    let journals = gpt
+        .parts
+        .iter()
+        .filter(|p| p.type_guid == JOURNAL_TYPE)
+        .count();
+    if journals > 1 {
+        log!("nvme: sdk: multiple journals refused");
+        return false;
+    }
+    if journals == 0
+        && gpt
+            .parts
+            .iter()
+            .any(|p| matches!(p.type_guid, DATA_TYPE | STATE_TYPE | SLOT_TYPE))
+    {
+        log!("nvme: sdk: installed volume missing journal");
+        return false;
+    }
+    true
+}
+
+/// Mounts the SDK namespace from [`SDK_LET`] only after read-only journal admission.
+/// A write is refused by the drives' bounds and again by `rw_ns`.
 fn mount_sdk() {
     // SAFETY: see the statics.
     let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
@@ -299,18 +332,22 @@ fn mount_sdk() {
     let found = if ns.blocks > i64::MAX as u64 {
         Err(blk::Error::Unsupported)
     } else {
-        blk::drives(&ns.dev(true), |lba, buf| {
-            d.rw_ns(
-                SDK_NSID,
-                false,
-                lba,
-                buf.len() / ns.blk_size,
-                buf.as_mut_ptr(),
-            )
-            .is_ok()
-        })
+        blk::drives_if(
+            &ns.dev(true),
+            |lba, buf| {
+                d.rw_ns(
+                    SDK_NSID,
+                    false,
+                    lba,
+                    buf.len() / ns.blk_size,
+                    buf.as_mut_ptr(),
+                )
+                .is_ok()
+            },
+            sdk_layout,
+        )
     };
-    let drives = match found {
+    let mut drives = match found {
         Ok(ds) => ds,
         Err(e) => {
             log!("nvme: sdk: no drives: {e:?}");
@@ -325,6 +362,8 @@ fn mount_sdk() {
             (*bd).max_blk = ns.blocks as i64 - 1;
             (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
             (&raw mut SDK_BD).write(bd);
+            // All partitions are now read-only, so admission cannot replay.
+            crate::journal::attach(bd, &mut drives);
             dsk::gpt_drvs_add(&cx, bd, &drives)
         }
     });
@@ -337,6 +376,10 @@ fn mount_sdk() {
             if FAULT.is_some_and(|f| same(f, "sdkwrite")) {
                 // Past every bound of `klib::dsk`: only `rw_ns` stands between this and LBA 0.
                 let mut b = [0u8; 512];
+                // SAFETY: reacquire after the mount's calls through device_io.
+                let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
+                    return;
+                };
                 let r = d.rw_ns(SDK_NSID, true, 0, 1, b.as_mut_ptr());
                 log!("nvme: sdk: injected write of lba 0: {r:?}");
             }

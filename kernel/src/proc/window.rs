@@ -225,13 +225,64 @@ impl Service {
     }
 
     fn present(&mut self, hash: bool) -> Option<u64> {
-        let result = display::compose(|s| self.desk.compose(s), hash);
+        let result = display::compose(
+            |s| {
+                let damage = self.desk.compose(s);
+                self.desk.capture(s, save_screenshot);
+                damage
+            },
+            hash,
+        );
         let preview = self.desk.preview();
         if self.preview != preview {
             self.preview = preview;
             log!("win preview {}", preview.unwrap_or(0));
         }
         result
+    }
+}
+
+/// Pick an unused name under the same disk lock as the write. The single-transaction
+/// guard prevents an oversized write from publishing a prefix before an error.
+fn save_screenshot(ppm: &[u8]) -> Option<String> {
+    use super::{FILES_DIR, disk, workspace};
+    use klib::dsk;
+    // SAFETY: disk supplies the locked context and the drive stays live for
+    // the directory scan and write. Both slices are kernel-owned.
+    let saved = disk(|cx| unsafe {
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        let dv = dsk::let2drv(cx, b'C')?;
+        let clus = dsk::name2dir_clus(cx, dv, &FILES_DIR[2..])?;
+        let entries = if clus == 0 {
+            Default::default()
+        } else {
+            dsk::red_sea_dir_names(cx, dv, clus, klib::win::SHOT_LIMIT)?.ok_or(dsk::Throw::File)?
+        };
+        let name = klib::win::screenshot_name(&entries).ok_or(dsk::Throw::File)?;
+        let path = [FILES_DIR, name.as_bytes()].concat();
+        // Include both dot slots, the new entry and the end marker.
+        let slots = entries[0].len() + entries[1].len() + 4;
+        let blocks =
+            workspace::blocks(ppm.len()) + workspace::blocks(slots * klib::hc::CDIR_SIZE as usize);
+        workspace::room(cx, blocks)?;
+        // Leave space for the bitmap updates and the parent directory entry.
+        if !crate::journal::begin_install(bd, blocks as usize + 16) {
+            return Err(dsk::Throw::Drv);
+        }
+        if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {
+            return Err(dsk::Throw::File);
+        }
+        Ok(name)
+    });
+    match saved {
+        Ok(name) => {
+            log!("screenshot saved {name}");
+            Some(name)
+        }
+        Err(_) => {
+            log!("screenshot failed");
+            None
+        }
     }
 }
 

@@ -28,22 +28,31 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    gradient at the top left, the panel's colour at the bottom right and anti-aliased text in the
    panel; the kernel's line that the idle desk halts the processor, before the first launch while
    the supervisor blocks in shell_take (#508); no "halted" or "panic" line.
+5. Extract drive C after each boot. Compare the saved window and screen against independent
+   QEMU dumps, including the physical crop of the focused frame (GUI25).
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
+import filecmp
+import hashlib
 import os
+from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install  # noqa: E402
 import mkimage  # noqa: E402
+import redsea_extract  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
+import test_sdk  # noqa: E402
 from test_display import PANEL, fnv, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
@@ -124,8 +133,14 @@ def inputs(w, h):
         key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
         key('esc'), '\x01',                                                # Notes ends
         key('meta_l-k'), '\x01', mon(f'screendump {keys_shot(w)}'),        # Super+K, a dump of the key list
+        key('alt-print'),                                                  # shell focus: no file
         'x', key('esc'), '\n',                                             # Esc closes it; Pad: "text hello"
         task_inputs(w, h, agent),
+        mon(f'screendump {capture_shot(w, "window")}'), key('alt-print'),
+        '\x05screenshot saved \n', '\x01',
+        mon(f'screendump {capture_shot(w, "screen")}'), key('print'),
+        '\x05screenshot saved \n', '\x01',
+        mon(f'screendump {capture_shot(w, "saved")}'),
         key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
         key('ret'), '\x05shell notice launch Gone failed\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w)}'),
@@ -134,6 +149,342 @@ def inputs(w, h):
         mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'),
         key('alt-p'), key('left'), key('left'), key('left'), key('ret'),   # Agent, clock, Alerts
     ])
+
+
+def capture_shot(w, kind):
+    return os.path.join(OUT, f'capture-{kind}-{w}.ppm').replace(os.sep, '/')
+
+
+def check_captures(log, size, scale, boot, installed):
+    """Read the installed RedSea files independently, after QEMU releases the disk."""
+    data = os.path.join(OUT, f'captures-{scale}')
+    shutil.rmtree(data, ignore_errors=True)
+    check = subprocess.run(ad7.CHECK + ['check', DISK, *installed, data], capture_output=True, text=True)
+    if check.returncode:
+        return [f'check_install: {check.stdout[-500:]}{check.stderr[-500:]}']
+    files = os.path.join(data, 'Modern', 'Files')
+    names = [f'Shot{i:04}.PPM' for i in range(1, 2 * boot + 3)]
+    if sorted(n for n in os.listdir(files) if n.endswith('.PPM')) != names:
+        return [f'expected exactly {names} on drive C']
+    for name in names[:-2]:
+        previous = os.path.join(OUT, 'captures-1', 'Modern', 'Files', name)
+        if not filecmp.cmp(previous, os.path.join(files, name), shallow=False):
+            return [f'{name} changed after reboot']
+    if re.findall(r'^screenshot saved (\S+)', log, re.M) != names[-2:] or 'screenshot failed' in log:
+        return ['unexpected screenshot results']
+    before = log.split('screenshot saved', 1)[0]
+    focus = re.findall(r'^win focus (\d+)', before, re.M)
+    geometry = re.findall(rf'^win {focus[-1]} at (-?\d+),(-?\d+) size (\d+)x(\d+)', before, re.M) if focus else []
+    if not geometry:
+        return ['missing focused frame geometry']
+    x, y, cw, ch = map(int, geometry[-1])
+    w, h = size
+    # Window logs give the outer origin and content size. Include the 3-pixel
+    # borders and 24-pixel title, excluding shadow and off-screen pixels.
+    crop = (max(0, x*scale), max(0, y*scale), min(w, (x+cw+6)*scale), min(h, (y+ch+27)*scale))
+    for kind, name, (left, top, right, bottom) in [
+            ('window', names[-2], crop), ('screen', names[-1], (0, 0, w, h))]:
+        ref = capture_shot(w // scale, kind)
+        if not os.path.isfile(ref):
+            return [f'missing {kind} reference']
+        width, height, pixels = ppm(ref)
+        if (width, height) != size or len(pixels) != w*h*3:
+            return [f'wrong size {kind} reference']
+        expected = b''.join(pixels[3*(r*w+left):3*(r*w+right)] for r in range(top, bottom))
+        with open(os.path.join(files, name), 'rb') as f:
+            if f.read() != f'P6\n{right-left} {bottom-top}\n255\n'.encode() + expected:
+                return [f'{name} differs from {kind} reference at scale {scale}']
+    return []
+
+
+def inventory(root):
+    """Include directories and every file, even unexpected temporary or hidden names."""
+    return {p.relative_to(root).as_posix(): None if p.is_dir() else hashlib.sha256(p.read_bytes()).digest()
+            for p in root.rglob('*')}
+
+
+def live_volume():
+    """Raw RedSea paths, attributes and file hashes, without host case folding or .Z expansion."""
+    with open(DISK, 'rb') as f:
+        _, first, last = check_install.parts_ok(f, os.path.getsize(DISK) // 512)[-2]
+
+        def read(block, size):
+            if size < 0 or (size and not first <= block <= last + 1 - (size + 511) // 512):
+                sys.exit('RedSea entry outside the data partition')
+            if not size:
+                return b''
+            f.seek(block * 512)
+            data = f.read(size)
+            if len(data) != size:
+                sys.exit('short RedSea entry')
+            return data
+
+        root, = struct.unpack_from('<q', read(first, 512), 24)
+        length, = struct.unpack_from('<q', read(root, 512), 48)
+        todo = [(b'', root, length)]
+        seen, entries = set(), {}
+        while todo:
+            prefix, block, size = todo.pop()
+            if block in seen or size < 128 or size % 64:
+                sys.exit('invalid or repeated RedSea directory')
+            seen.add(block)
+            directory = read(block, size)
+            for i in range(128, size, 64):
+                attr, field, start, n = struct.unpack_from('<H38sqq', directory, i)
+                name = field.split(b'\0', 1)[0]
+                if not name:
+                    break
+                if attr & redsea_extract.ATTR_DELETED:
+                    continue
+                path = prefix + name
+                if b'/' in name or path in entries:
+                    sys.exit(f'ambiguous RedSea entry {path!r}')
+                if attr & redsea_extract.ATTR_DIR:
+                    entries[path] = (attr, None)
+                    todo.append((path + b'/', start, n))
+                else:
+                    entries[path] = (attr, hashlib.sha256(read(start, n)).digest())
+        return entries
+
+
+def check_sdk_namespace(journal_start):
+    """Present the interrupted drive as L on a writable backend, never as C."""
+    test_sdk.DIR = OUT
+    scratch = 'target/ad12shell/ns1.img'
+    with open(scratch, 'wb') as f:
+        f.truncate(16 << 20)
+
+    def boot(image, test, read_only=False):
+        before = test_sdk.sdkimg.sha256_file(image)
+        log = test_sdk.boot(image, test, c=scratch, timeout=180, read_only=read_only)
+        if test_sdk.sdkimg.sha256_file(image) != before or 'panic' in log:
+            sys.exit(f'namespace 2 modified or panic: {image}')
+        return log
+
+    stage = Path(OUT, 'sdk-stage')
+    stage.mkdir(exist_ok=True)
+    (stage / 'tos.rs').write_bytes(test_sdk.FILES['tos.rs'])
+    fixture = 'target/ad12shell/sdk-fixture.img'
+    test_sdk.mksdk('build', str(stage), fixture)
+    log = boot(fixture, test_sdk.CHECK)
+    test_sdk.need(log, 'nvme: sdk: 1 of 1 partitions mounted read-only', 'sdk=1', '=== end')
+
+    torn = 'target/ad12shell/torn.img'
+    shutil.copyfile(DISK, torn)
+    with open(torn, 'r+b') as f:
+        f.seek(journal_start * 512)
+        f.write(b'\0')  # damage the magic but leave the rest of the committed header
+
+    def refused(image, *markers, read_only=False):
+        log = boot(image, 'try { "visible=%d\\n",FileFind("L:/Modern/Files/Shot0006.PPM"); }\n'
+                          'catch { Fs->catch_except=TRUE; "drive unavailable\\n"; }\n',
+                   read_only=read_only)
+        test_sdk.need(log, *markers, '=== end')
+        if ('visible=1' in log or 'replayed ' in log or 'partitions mounted read-only' in log
+                or not {'visible=0', 'drive unavailable'}.intersection(log.splitlines())):
+            sys.exit(f'namespace 2 exposed pending data: {image}')
+
+    for image in (DISK, torn):
+        refused(image, 'journal: read-only volume needs a cleared header', 'nvme: sdk: no drive mounted')
+    print('ok   ordinary SDK readable, pending and torn journals refused, all images unchanged')
+
+    # Use the stopped AD19 disk's actual entries. Slot B precedes the true
+    # journal and is unused, so it can masquerade as a second, clear journal.
+    blocks = os.path.getsize(DISK) // 512
+    with open(DISK, 'rb') as f:
+        header = check_install.read_blocks(f, 1, 1)
+        array = check_install.read_blocks(f, 2, 32)
+        if (struct.unpack_from('<QII', header, 72) != (2, 128, 128)
+                or check_install.journal_header(f, check_install.SLOT_B) != bytes(512)):
+            sys.exit('unexpected AD19 partition table or nonempty slot B header')
+    duplicate = bytearray(array)
+    duplicate[3*128:3*128+16] = array[5*128:5*128+16]
+    hidden = bytearray(array)
+    hidden[5*128:6*128] = bytes(128)
+
+    def layout_image(name, primary, backup):
+        image = f'target/ad12shell/{name}.img'
+        shutil.copyfile(DISK, image)
+        tables = test_sdk.sdkimg.gpt_tables(blocks, header[56:72], primary)
+        other = test_sdk.sdkimg.gpt_tables(blocks, header[56:72], backup)
+        for lba in (blocks - 33, blocks - 1):
+            tables[lba] = other[lba]
+        with open(image, 'r+b') as f:
+            for lba, data in tables.items():
+                f.seek(lba * 512)
+                f.write(data)
+        return image
+
+    refused(layout_image('two-journals', duplicate, duplicate), 'nvme: sdk: multiple journals refused')
+    # Either two independently valid copies disagree, or only the copy
+    # concealing the committed journal survives. Neither permits a mount.
+    split = layout_image('split-gpt', hidden, array)
+    refused(split, 'nvme: sdk: degraded GPT refused')
+    single = 'target/ad12shell/single-gpt.img'
+    shutil.copyfile(split, single)
+    with open(single, 'r+b') as f:
+        f.seek((blocks - 1) * 512)
+        f.write(bytes(512))
+    # OVMF can restore a missing backup before the kernel runs. Preserve
+    # the missing copy for this boot, then test the restored layout writable.
+    refused(single, 'nvme: sdk: degraded GPT refused', read_only=True)
+    refused(layout_image('restored-gpt', hidden, hidden), 'nvme: sdk: installed volume missing journal')
+    print('ok   duplicate journals, split GPT, missing and restored backups refused without writes')
+
+    # AD8 before AD19 (dd0fb6a2): ESP, DATA_TYPE immediately after it,
+    # then the journal. Rebuild RedSea at its old absolute block offset.
+    legacy = bytearray(128 * 128)
+    legacy[:128] = array[:128]
+    legacy[128:384] = array[4*128:6*128]
+    start = check_install.STATE_START
+    struct.pack_into('<Q', legacy, 128 + 32, start)
+    if check_install.guid(legacy[128:144]) != check_install.DATA_TYPE:
+        sys.exit('wrong legacy installer data type')
+    shot = 'Shot0006.PPM'
+    partial = Path(OUT, 'pending', 'Modern', 'Files', shot).read_bytes()
+    tree = [('Modern', [('Files', [(shot, partial)])])]
+    volume, _ = test_sdk.redsea_mkiso.build_volume(tree, start)
+    for present in (True, False):
+        if not present:
+            legacy[256:384] = bytes(128)
+        image = layout_image('legacy-clean' if present else 'legacy-restored', legacy, legacy)
+        with open(image, 'r+b') as f:
+            f.seek(start * 512)
+            f.write(volume)
+            if present:
+                f.seek(journal_start * 512)
+                f.write(bytes(512))
+        if present:
+            log = boot(image, f'"visible=%d\\n",FileFind("L:/Modern/Files/{shot}");\n')
+            test_sdk.need(log, 'nvme: sdk: 1 of 3 partitions mounted read-only', 'visible=1', '=== end')
+        else:
+            refused(image, 'nvme: sdk: installed volume missing journal')
+    print('ok   legacy AD8 data readable with a cleared journal, refused without its GPT entry')
+
+
+def fault_boot(img, fault, follow, setup=''):
+    """Hold a stable frame until a notice or the next input."""
+    before, after = [capture_shot(1280, fault + suffix) for suffix in ('-before', '-after')]
+    for path in (before, after):
+        Path(path).unlink(missing_ok=True)
+    keys = ''.join([setup, '\x01', mon(f'screendump {before}'), key('print'), '\x05screenshot failed\n',
+                    '\x01', mon(f'screendump {after}'), follow, mon('quit')])
+    os.environ['KERNEL_JOURNAL_FAULT'] = fault
+    try:
+        log = run_kernel.run(timeout=150, keys=keys, ready=('ad12', 1), image=img, boot_profile=b'modern\n')
+    finally:
+        os.environ.pop('KERNEL_JOURNAL_FAULT', None)
+    if (f'journal: fault {fault}' not in log or log.count('screenshot failed') != 1
+            or 'panic' in log or ppm(before) != ppm(after)):
+        sys.exit(f'{fault}: expected one failed save without a visible notice\n{log[-1500:]}')
+    w, h, pixels = ppm(before)
+    if (w, h, len(pixels)) != (1280, 800, 1280*800*3):
+        sys.exit(f'{fault}: wrong reference frame')
+    return log, b'P6\n1280 800\n255\n' + pixels
+
+
+def capture_faults(base, img, installed):
+    """Fail before staging, then during home writes after the durable commit header."""
+    expected = inventory(Path(OUT, 'captures-2', 'Modern', 'Files'))
+
+    def checked_files(stage):
+        data = Path(OUT, stage)
+        shutil.rmtree(data, ignore_errors=True)
+        subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)
+        return inventory(data / 'Modern' / 'Files')
+
+    # The launcher removed Gone on the previous boot. The supervisor installs
+    # it again before accepting input, using the same executable as Notes.
+    volume = live_volume()
+    gone = b'Modern/Apps/Gone'
+    if gone in volume:
+        sys.exit('Gone still installed before the failure-only boot')
+    volume[gone] = volume[b'Modern/Apps/Notes']
+    volume[gone + b'/App.ELF'] = volume[b'Modern/Apps/Notes/App.ELF']
+    volume[gone + b'/App.TXT'] = volume[b'Modern/Files/Gone/App.TXT']
+    source = hashlib.sha256(b'source 1\nproject Gone\nimage boot 1\n').digest()
+    volume[gone + b'/Source.TXT'] = (volume[b'Modern/Apps/Notes/Source.TXT'][0], source)
+    log, _ = fault_boot(img, 'shot-read', '')
+    actual = live_volume()
+    if actual != volume:
+        delta = sorted(p for p in actual.keys() | volume.keys() if actual.get(p) != volume.get(p))
+        sys.exit(f'failed save changed live RedSea entries: {delta!r}')
+    if 'screenshot saved' in log or checked_files('failure-only') != expected:
+        sys.exit('empty abort: failed save changed the directory or reported success')
+    print('ok   failed save preserved all live raw RedSea names and file bytes')
+
+    retry = Path(capture_shot(1280, 'retry'))
+    retry.unlink(missing_ok=True)
+    follow = (key('esc') + '\x01' + mon(f'screendump {retry.as_posix()}')
+              + key('print') + '\x05screenshot saved Shot0005.PPM\n')
+    log, failed = fault_boot(img, 'shot-read', follow, setup=key('meta_l-k'))
+    w, h, pixels = ppm(str(retry))
+    frame = b'P6\n1280 800\n255\n' + pixels
+    if (w, h) != (1280, 800) or len(frame) != len(failed) or frame == failed:
+        sys.exit('empty abort: retry needs different pixels at the same size')
+    expected['Shot0005.PPM'] = hashlib.sha256(frame).digest()
+    if log.count('screenshot saved') != 1 or checked_files('retry') != expected:
+        sys.exit('empty abort: expected only the retry to add one complete file')
+    print('ok   empty reservation released, immediate retry saved the only new file')
+
+    # Launching Notes reads its manifest through the same drive after the error.
+    launch = key('esc') + key('alt-spc') + key('down') + key('ret') + '\x05shell notice launch Notes failed\n'
+    log, frame = fault_boot(img, 'shot-home', launch, setup=key('meta_l-k'))
+    if ('screenshot saved' in log or 'journal: read blocked pending replay' not in log
+            or hashlib.sha256(frame).digest() == expected['Shot0005.PPM']):
+        sys.exit('late failure: success reported or guest reads still possible')
+    # Inspect raw home blocks with QEMU stopped. Prove the fault landed after
+    # directory publication and before all the pixels, not merely before commit.
+    raw = Path(OUT, 'pending')
+    shutil.rmtree(raw, ignore_errors=True)
+    with open(DISK, 'rb') as f:
+        data, journal = check_install.parts_ok(f, os.path.getsize(DISK) // 512)[-2:]
+        if check_install.journal_header(f, journal[1])[:8] != b'TOSJRNL1':
+            sys.exit('missing committed redo header')
+        root = struct.unpack_from('<q', check_install.read_blocks(f, data[1], 1), 24)[0]
+        size = struct.unpack_from('<q', check_install.read_blocks(f, root, 1), 48)[0]
+        redsea_extract.walk(f, root, size, str(raw), {'files': 0, 'bytes': 0, 'failed': []})
+    files = raw / 'Modern' / 'Files'
+    name = 'Shot0006.PPM'
+    partial = (files / name).read_bytes()
+    snapshot = inventory(files)
+    del snapshot[name]
+    if snapshot != expected or partial[:512] != frame[:512] or partial == frame:
+        sys.exit('wrong directory delta or fault did not interrupt pixel writes')
+    check_sdk_namespace(journal[1])
+    test = Path(OUT, 'Test.HC')
+    with test.open('w', newline='\n') as f:
+        f.write('try {\n'
+                '  "visible=%d\\n",FileFind("C:/Modern/Files/Shot0006.PPM");\n'
+                '} catch { Fs->catch_except=TRUE; "drive unavailable\\n"; }\n')
+    log = ad7.boot(base, fault='shot-replay', timeout=180, test=str(test))
+    if ('journal: fault shot-replay before home write' not in log
+            or 'journal: recovery refused:' not in log or 'nvme: no drive mounted' not in log
+            or 'visible=1' in log or 'replayed ' in log
+            or not {'visible=0', 'drive unavailable'}.intersection(log.splitlines())):
+        sys.exit(f'failed replay exposed the drive or reported recovery\n{log[-1500:]}')
+    print('ok   failed replay kept the partial drive unavailable')
+    with test.open('w', newline='\n') as f:
+        f.write('"recovered=%d\\n",FileFind("C:/Modern/Files/Shot0006.PPM");\n')
+        # Exercise the same implicit directory creation as screenshot writes.
+        f.write('FileWrite("C:/Block","first",5);\n'
+                'FileWrite("C:/Nested/Block","second",6);\n'
+                '"first=%d\\n",FileWrite("C:/Block/Files/Shot.PPM","bad",3);\n'
+                '"second=%d\\n",FileWrite("C:/Nested/Block/Shot.PPM","bad",3);\n'
+                'FileWrite("C:/Absent/Files/Shot.PPM","ok",2);\n')
+    log = ad7.boot(base, timeout=180, test=str(test))
+    expected[name] = hashlib.sha256(frame).digest()
+    if ('recovered=1' not in log.splitlines() or not re.search(r'replayed [1-9]\d* blocks', log)
+            or checked_files('recovered') != expected):
+        sys.exit('replay did not restore exactly the complete screenshot and prior directory')
+    print('ok   partial home data inaccessible, reboot replay restored the exact frame and prior files')
+    root = Path(OUT, 'recovered')
+    if (not {'first=0', 'second=0'}.issubset(log.splitlines())
+            or (root / 'Block').read_bytes() != b'first'
+            or (root / 'Nested' / 'Block').read_bytes() != b'second'
+            or (root / 'Absent' / 'Files' / 'Shot.PPM').read_bytes() != b'ok'):
+        sys.exit('directory creation replaced a regular file or failed on absent components')
+    print('ok   both file collisions preserved, absent directories created')
 
 
 def calendar_shot(w):
@@ -427,17 +778,23 @@ def judge(log, shot, size, boot):
                         if normal[start:end] != above[start-offset:end-offset]:
                             fails.append(f'calendar obscured toast {i}')
                             break
-            for label, pixels, gap in [('toast', ppm(path)[2], 6), ('history', px, 4)]:
-                for i in range(3):
+            saved = capture_shot(w // scale, 'saved')
+            if not os.path.isfile(saved):
+                return fails + ['missing screenshot notifications'], None
+            for label, pixels, gap, count in [('toast', ppm(path)[2], 6, 3),
+                                              ('history', px, 4, 5), ('saved', ppm(saved)[2], 6, 2)]:
+                for i in range(count):
                     top = h - (PANEL + gap + (i + 1) * 56) * scale
                     for line, ink in [(0, b'\x5b\x9b\xff'), (1, b'\xe8\xea\xee')]:
                         y = top + (3 + line * 16) * scale
                         if not any(ink in pixels[(r*w+w-298*scale)*3:(r*w+w-20*scale)*3]
                                    for r in range(y, y + 16*scale)):
                             fails.append(f'{label} row {i} missing line {line}')
-                # The fault is the middle card in either order. Its 37th cell must contain ink.
+                if label == 'saved':
+                    continue
+                # The fault is second newest. History also contains the two captures.
                 x = w - 17 * scale
-                y = h - (PANEL + gap + 2 * 56 - 3) * scale
+                y = h - (PANEL + gap + (count - 1) * 56 - 3) * scale
                 if not any(b > r + 60 and b > g + 30
                            for row in range(y, y + 16 * scale)
                            for col in range(x, x + 8 * scale)
@@ -450,7 +807,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     ad7.OUT, ad7.DISK = OUT, DISK
-    ad7.install(base)
+    installed = ad7.install(base)
     img = image(build())
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
@@ -475,6 +832,7 @@ def main():
         tasks = task_shot(size[0] // scale)
         calendar = calendar_shot(size[0] // scale)
         for old in (shot, launcher, keylist, tasks, calendar, toast_shot(size[0] // scale),
+                    *(capture_shot(size[0] // scale, k) for k in ('window', 'screen', 'saved')),
                     toast_shot(size[0] // scale, calendar=True)):
             if os.path.exists(old):
                 os.remove(old)
@@ -486,6 +844,7 @@ def main():
         fails += keys_open(keylist, size, scale)
         fails += task_pixels(tasks, size, scale)
         fails += calendar_pixels(calendar, size, scale)
+        fails += check_captures(log, size, scale, boot, installed)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
@@ -498,6 +857,8 @@ def main():
             print(f'FAILED [{name}]: ' + '; '.join(fails))
         else:
             print(f'ok   {name}')
+    if not failed:
+        capture_faults(base, img, installed)
     sys.exit(1 if failed else 0)
 
 
