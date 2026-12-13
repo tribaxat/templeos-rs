@@ -2,6 +2,7 @@
 
 Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --widgets  (standalone GUI14, no agent or SDK volume)
+       py -I tools/scripts/test_ad15_ui.py --menus    (GUI14 menus in GUI13 children)
        py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
        py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
@@ -74,7 +75,7 @@ import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad17_wasi as ad17w  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-from test_display import BORDER, TITLE, placed, ppm  # noqa: E402
+from test_display import BORDER, PANEL, TITLE, placed, ppm  # noqa: E402
 
 ROOT = ad15.ROOT
 OUT = os.path.join(ROOT, 'target', 'ad15ui')
@@ -219,13 +220,106 @@ def compile_app(src, elf, opt):
     subprocess.run([ad6.RUSTC, *flags, *opt, '-o', os.path.join(OUT, elf), os.path.join(ROOT, src)], check=True)
 
 
+def widget_image(elf, *options):
+    src = 'tools/fixtures/ad15/ui_sup.rs'
+    compile_app(src, elf, ['--cfg', 'widgets', *options, '-C', 'opt-level=1', *ad6.look_args()])
+    ad6.OUT = OUT
+    os.environ['TOS_QEMU_ARGS'] = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none'
+    return ad6.image([(elf, src)])
+
+
+def menus():
+    """Exercise selection, cancellation, outside dismissal and child reuse at each scale."""
+    from test_ad11_windows import move
+    img = widget_image('Menus.ELF', '--cfg', 'menus')
+    click = mon('mouse_button 1') + mon('mouse_button 0')
+    right = mon('mouse_button 2') + mon('mouse_button 0')
+    for scale, size, display in [(1, (1280, 800), None), (2, (1920, 1080), b'1920x1080\n')]:
+        path = os.path.join(OUT, f'menus-{scale}.ppm')
+        if os.path.exists(path):
+            os.remove(path)
+        x, y = placed(size, scale, 416, 194)
+        x, y = x + BORDER, y + TITLE
+        bottom = size[1] // scale - PANEL
+        edge = os.path.join(OUT, f'menus-edge-{scale}.ppm')
+        if os.path.exists(edge):
+            os.remove(edge)
+        last = 'popup 10 row 2'
+        edge_y = bottom - TITLE - BORDER - 54
+        keys = ''.join([
+            key('ret'), wait('popup 1 row 0'), key('down'), wait('popup 1 row 1'),
+            key('ret'), wait('menu 1 trigger 0 action 1 sort Some(1)'),
+            key('spc'), wait('popup 2 row 1'), key('down'), wait('popup 2 row 2'),
+            key('esc'), wait('menu 2 trigger 0 cancel sort Some(1)'),
+            # Press Actions, then Refresh in the child's second row.
+            move(-4000, -4000), move(x + 260, y + 56), click, wait('popup 3 row 0'),
+            move(0, 68), click, wait('menu 3 trigger 1 action 1 sort Some(1)'),
+            # Keyboard context menu. The outside press on Sort by must not open it.
+            key('tab'), key('ret'), wait('popup 4 row 0'),
+            move(-200, -68), click, wait('menu 4 trigger 2 outside sort Some(1)'),
+            move(0, 68), right, wait('popup 5 row 0'), key('down'), wait('popup 5 row 1'),
+            key('ret'), wait('menu 5 trigger 2 action 1 sort Some(1)'),
+            # Dismiss between child creation and WS_MIN, then reopen the same trigger.
+            key('shift-tab'), key('down'), wait('before menu minimum'), click,
+            wait('menu 6 trigger 1 outside sort Some(1)'),
+            key('ret'), wait('popup 7 row 0'), key('down'), wait('popup 7 row 1'),
+            '\x01', shot(f'menus-{scale}'), key('ret'), wait('menu 7 trigger 1 action 1 sort Some(1)'),
+            # Drag the parent down until its context anchor would be behind the panel.
+            move(0, -124 - TITLE // 2), mon('mouse_button 1'), move(0, bottom - 136 - y),
+            mon('mouse_button 0'), f'\x05win 1 at {x - BORDER},{bottom - 136 - TITLE} size 416x194\n',
+            key('tab'), key('ret'), wait('popup 8 row 0'), key('down'), key('down'),
+            wait('popup 8 row 2'), key('alt-shift-down'), wait('popup 8 resize 184x62'),
+            # Shrink from the bottom and reverse the drag. The top stays put.
+            move(0, 136 + TITLE // 2 - 1), mon('mouse_button 1'),
+            move(0, -8), wait('popup 8 resize 184x54'),
+            move(0, 8), wait('popup 8 resize 184x62'), mon('mouse_button 0'),
+            # Keyboard shrink returns to the requested parent anchor.
+            key('alt-shift-up'), wait('popup 8 resize 184x54'),
+            move(0, 1 - BORDER - 11), click,
+            wait('menu 8 trigger 2 action 2 sort Some(1)'),
+            # Press Open, move with the button held to Properties and release.
+            key('ret'), wait('popup 9 row 0'), move(0, -36), mon('mouse_button 1'),
+            move(0, 36), mon('mouse_button 0'), wait('menu 9 trigger 2 action 0 sort Some(1)'),
+            key('ret'), wait('popup 10 row 0'), key('down'), key('down'), wait(last),
+        ])
+        log = run_kernel.run(timeout=150, shot=edge, keys=keys, image=img, ready=('gui14menus', 1),
+                             boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: ' + last)
+        if 'refused: CPU lacks' in log:
+            return 2
+        # The fourth popup is keyboard anchored and the fifth opens at the pointer.
+        if (f'win 5 at {x + 16},{y + 142} size 184x54' not in log or
+                f'win 6 at {x + 60},{y + 124} size 184x54' not in log):
+            raise SystemExit(f'GUI14 menus scale {scale}: wrong context menu anchor')
+        grown = f'win 9 at {x + 16},{edge_y - 8} size 184x62'
+        restored = f'win 9 at {x + 16},{edge_y} size 184x54'
+        dragged = f'win 9 at {x + 16},{edge_y - 8} size 184x54'
+        remaining = log
+        for frame in (restored, grown, dragged, grown, restored):
+            _, found, remaining = remaining.partition(frame)
+            if not found:
+                raise SystemExit(f'GUI14 menus scale {scale}: missing resize step {frame}')
+        actions = re.findall(r'proc 1: menu ([0-9]+) trigger', log)
+        if actions != [str(i) for i in range(1, 10)] or 'popup 6 row' in log:
+            raise SystemExit(f'GUI14 menus scale {scale}: unexpected dismissals {actions}')
+        w, h, px = ppm(path)
+        # Idle parent outline, child focus border, highlighted second row and idle first row.
+        for dx, dy, rgb in [(216, 56, '3e4553'), (220, 122, '5b9bff'),
+                            (360, 122, '2c5a9e'), (360, 106, '151920')]:
+            i = ((y + dy) * w + x + dx) * scale * 3
+            if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
+                raise SystemExit(f'GUI14 menus scale {scale}: wrong size or pixel at {dx},{dy}')
+        w, h, px = ppm(edge)
+        for dy, rgb in [(11, '2c5a9e'), (27, '151920'), (1, '5b9bff')]:
+            i = ((bottom - BORDER - dy) * w + x + 160) * scale * 3
+            if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
+                raise SystemExit(f'GUI14 menus scale {scale}: missing bottom row or outline at {dy}')
+        print(f'GUI14 menus scale {scale} ok')
+    return 0
+
+
 def widgets():
     """Check GUI14 selection, traversal and the focused radio cell at both desktop scales."""
-    src = 'tools/fixtures/ad15/ui_sup.rs'
-    compile_app(src, 'Choices.ELF', ['--cfg', 'widgets', '-C', 'opt-level=1', *ad6.look_args()])
-    ad6.OUT = OUT
-    img = ad6.image([('Choices.ELF', src)])
-    os.environ['TOS_QEMU_ARGS'] = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none'
+    img = widget_image('Choices.ELF')
     steps = [('right', '0 Some(1) false Some(0)'), ('tab', '1 Some(1) false Some(0)'),
              ('spc', '1 Some(1) true Some(0)'), ('tab', '2 Some(1) true Some(0)'),
              ('down', '2 Some(1) true Some(1)')]
@@ -548,6 +642,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     if sys.argv[1:] == ['--widgets']:
         return widgets()
+    if sys.argv[1:] == ['--menus']:
+        return menus()
     if sys.argv[1:2] == ['--real-model']:
         return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
     if sys.argv[1:2] == ['--bridge']:

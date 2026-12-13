@@ -506,6 +506,167 @@ impl List {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MenuKind {
+    DropDown,
+    Commands,
+    Context,
+}
+
+/// One GUI13 menu. The owner creates a WS_MENU child at the returned parent-relative
+/// rectangle, then forwards child events only. Call dismiss on creation failure,
+/// lost focus, close or a stale handle. Release the child handle on every exit.
+pub struct Menu {
+    trigger: Rect,
+    kind: MenuKind,
+    list: List,
+    value: usize,
+    open: bool,
+}
+
+impl Menu {
+    pub fn new(trigger: Rect, kind: MenuKind, items: Vec<Vec<u8>>) -> Self {
+        let height = 2 * PAD + ROW * items.len().min(8) as i64;
+        Self {
+            trigger,
+            kind,
+            list: List::new(Rect::new(0, 0, trigger.w, height), items),
+            value: 0,
+            open: false,
+        }
+    }
+
+    fn fits(&self) -> bool {
+        (2 * PAD + 4 * CELL..=2048).contains(&self.trigger.w) && self.trigger.h >= 2 * PAD + LINE
+    }
+
+    pub fn focusable(&self) -> bool {
+        self.fits() && !self.list.items.is_empty()
+    }
+
+    /// Only a drop-down retains a value. Commands return their index once.
+    pub fn selected(&self) -> Option<usize> {
+        (self.kind == MenuKind::DropDown && !self.list.items.is_empty()).then_some(self.value)
+    }
+
+    pub fn highlighted(&self) -> Option<usize> {
+        self.open.then_some(self.list.sel)
+    }
+
+    fn open_at(&mut self, x: i64, y: i64) -> Option<Rect> {
+        if self.open || !self.focusable() {
+            return None;
+        }
+        self.open = true;
+        self.list.top = 0;
+        self.list.select(self.value);
+        Some(Rect::new(x, y, self.list.r.w, self.list.r.h))
+    }
+
+    /// Enter, Space or Down on the focused trigger. Keyboard context menus open below it.
+    pub fn open_key(&mut self, code: u32) -> Option<Rect> {
+        if !activates(code) && code != K_DOWN {
+            return None;
+        }
+        self.open_at(self.trigger.x, self.trigger.y + self.trigger.h)
+    }
+
+    /// A fresh button press in parent coordinates. Context menus use the secondary button.
+    pub fn open_press(&mut self, x: i64, y: i64, button: u32) -> Option<Rect> {
+        if !self.trigger.contains(x, y) {
+            return None;
+        }
+        match (self.kind, button) {
+            (MenuKind::Context, 2) => self.open_at(x, y),
+            (MenuKind::Commands | MenuKind::DropDown, 1) => {
+                self.open_at(self.trigger.x, self.trigger.y + self.trigger.h)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn dismiss(&mut self) {
+        self.open = false;
+    }
+
+    fn commit(&mut self, index: usize) -> Option<usize> {
+        if self.kind == MenuKind::DropDown {
+            self.value = index;
+        }
+        self.dismiss();
+        Some(index)
+    }
+
+    pub fn key(&mut self, code: u32) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
+        if matches!(code, 0x1B | 9) {
+            self.dismiss();
+            return None;
+        }
+        let index = self.list.key(code)?;
+        self.commit(index)
+    }
+
+    /// Scroll long menus without leaving an invisible row armed for Enter.
+    pub fn wheel(&mut self, dz: i32) {
+        if self.open {
+            self.list.wheel(dz);
+            let top = self.list.top;
+            self.list
+                .select(self.list.sel.clamp(top, top + self.list.rows() - 1));
+        }
+    }
+
+    /// A fresh primary press in child content coordinates. Ignore the outline and bar.
+    pub fn click(&mut self, x: i64, y: i64) -> Option<usize> {
+        let r = self.list.r;
+        if !self.open || !r.contains(x, y) {
+            return None;
+        }
+        let bar = if self.list.items.len() > self.list.rows() {
+            3
+        } else {
+            0
+        };
+        if x < PAD || x >= r.w - PAD - bar || y >= r.h - PAD {
+            return None;
+        }
+        let index = self.list.click(x, y)?;
+        self.commit(index)
+    }
+
+    pub fn draw(&self, c: &mut Canvas, label: &[u8], focused: bool) {
+        let r = self.trigger;
+        if !self.fits() {
+            return;
+        }
+        let enabled = self.focusable();
+        c.chrome(r, BG, enabled && focused && !self.open);
+        let text = self.selected().map_or(label, |i| &self.list.items[i]);
+        let y = r.y + (r.h - LINE) / 2;
+        let color = if enabled { FG } else { DIM };
+        c.text(r.x + PAD, y, text, r.cols() - 2, color);
+        let x = r.x + r.w - PAD - CELL;
+        if self.kind == MenuKind::Context {
+            for i in 0..3 {
+                c.fill(Rect::new(x - 6 + i * 4, y + 7, 2, 2), color);
+            }
+        } else {
+            for i in 0..4 {
+                c.fill(Rect::new(x - 4 + i, y + 6 + i, 8 - 2 * i, 1), color);
+            }
+        }
+    }
+
+    pub fn draw_child(&self, c: &mut Canvas) {
+        if self.open {
+            self.list.draw(c, true);
+        }
+    }
+}
+
 /// What a key did to a text field.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Edit {
@@ -836,6 +997,117 @@ mod tests {
             assert_eq!(canvas.get(8, 1), FOCUS);
             assert_eq!(canvas.get(10, 0), 0);
             assert_eq!(canvas.get(0, 3), 0);
+        }
+    }
+
+    #[test]
+    fn menu_focus_bounds_and_cancel() {
+        let trigger = Rect::new(2, 2, 96, 24);
+        for kind in [MenuKind::DropDown, MenuKind::Commands, MenuKind::Context] {
+            for (r, items) in [
+                (trigger, vec![]),
+                (Rect::new(0, 0, 37, 22), vec![b"A".to_vec()]),
+                (Rect::new(0, 0, 38, 21), vec![b"A".to_vec()]),
+                (Rect::new(0, 0, 2049, 24), vec![b"A".to_vec()]),
+            ] {
+                let mut menu = Menu::new(r, kind, items);
+                assert!(!menu.focusable());
+                assert_eq!(menu.open_key(10), None);
+                assert_eq!(menu.open_press(2, 2, 1), None);
+                assert_eq!(menu.open_press(2, 2, 2), None);
+                assert_eq!(menu.highlighted(), None);
+                let mut px = [0; 100 * 28];
+                let mut c = Canvas::new(&mut px, 100).unwrap();
+                menu.draw(&mut c, b"Empty", true);
+                assert_eq!(count(&c, FOCUS), 0);
+            }
+            let mut menu = Menu::new(trigger, kind, vec![b"A".to_vec(), b"B".to_vec()]);
+            let initial = (kind == MenuKind::DropDown).then_some(0);
+            assert!(menu.focusable());
+            let mut px = [0; 100 * 40];
+            let mut c = Canvas::new(&mut px, 100).unwrap();
+            menu.draw(&mut c, b"Menu", true);
+            assert_eq!(c.get(3, 12), FOCUS);
+            assert_eq!(menu.open_key(K_LEFT), None);
+            assert_eq!(menu.open_key(32), Some(Rect::new(2, 26, 96, 38)));
+            assert_eq!(menu.open_key(10), None);
+            menu.draw(&mut c, b"Menu", true);
+            assert_eq!(c.get(3, 12), BG);
+            menu.key(K_UP);
+            assert_eq!(menu.highlighted(), Some(0));
+            menu.key(K_DOWN);
+            menu.key(K_DOWN);
+            assert_eq!(menu.highlighted(), Some(1));
+            assert_eq!(menu.selected(), initial);
+            let mut child = [0; 100 * 40];
+            let mut c = Canvas::new(&mut child, 100).unwrap();
+            menu.draw_child(&mut c);
+            assert_eq!(
+                (c.get(1, 12), c.get(80, 20), c.get(96, 20)),
+                (FOCUS, SEL, 0)
+            );
+            assert_eq!(menu.key(27), None);
+            assert_eq!(menu.highlighted(), None);
+            assert_eq!(menu.key(10), None);
+            assert_eq!(menu.click(4, 20), None);
+            assert_eq!(menu.selected(), initial);
+            menu.open_key(K_DOWN);
+            assert_eq!(menu.highlighted(), Some(0));
+            menu.key(K_DOWN);
+            assert_eq!(menu.key(10), Some(1));
+            assert_eq!(menu.key(10), None);
+            let saved = (kind == MenuKind::DropDown).then_some(1);
+            assert_eq!(menu.selected(), saved);
+            menu.open_key(10);
+            assert_eq!(menu.highlighted(), Some(saved.unwrap_or(0)));
+            menu.key(K_UP);
+            menu.dismiss();
+            assert_eq!(menu.selected(), saved);
+            assert_eq!(menu.highlighted(), None);
+        }
+    }
+
+    #[test]
+    fn menu_press_origin_scroll_and_edges() {
+        for kind in [MenuKind::DropDown, MenuKind::Commands, MenuKind::Context] {
+            let mut menu = Menu::new(Rect::new(4, 5, 38, 22), kind, vec![vec![b'A']; 10]);
+            let context = kind == MenuKind::Context;
+            let button = if context { 2 } else { 1 };
+            assert_eq!(menu.open_press(42, 5, button), None);
+            assert_eq!(menu.open_press(4, 27, button), None);
+            assert_eq!(menu.open_press(41, 26, 3 - button), None);
+            let (x, y) = if context { (41, 26) } else { (4, 27) };
+            assert_eq!(
+                menu.open_press(41, 26, button),
+                Some(Rect::new(x, y, 38, 134))
+            );
+            menu.wheel(i32::MAX);
+            assert_eq!(menu.highlighted(), Some(2));
+            menu.wheel(i32::MIN);
+            assert_eq!(menu.click(3, 3), Some(0));
+            menu.wheel(1);
+            assert_eq!(menu.highlighted(), None);
+            menu.open_key(10);
+            for _ in 0..12 {
+                menu.key(K_DOWN);
+            }
+            for (x, y) in [(2, 3), (32, 3), (3, 2), (3, 131), (i64::MAX, i64::MIN)] {
+                assert_eq!(menu.click(x, y), None);
+                assert_eq!(menu.highlighted(), Some(9));
+            }
+            assert_eq!(menu.click(31, 130), Some(9));
+            assert_eq!(menu.click(31, 130), None);
+            menu.open_key(10);
+            menu.wheel(i32::MAX);
+            assert_eq!(menu.click(31, 130), Some(9));
+            menu.open_key(10);
+            menu.key(9);
+            assert_eq!(menu.highlighted(), None);
+            menu.open_key(10);
+            for _ in 0..10 {
+                menu.key(K_UP);
+            }
+            assert_eq!(menu.click(3, 3), Some(0));
         }
     }
 
