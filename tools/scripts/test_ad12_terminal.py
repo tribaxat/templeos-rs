@@ -457,7 +457,7 @@ def reboot(img, display, tag, size, scale):
         'args more >>ut', key('left') * 3, key('tab'), key('right'), 'o\n', '\x01',
         'cat out\n', seen('out [more]'),
         'ec', key('tab'), ' saved >msg\n', 'cat msg\n', seen('out saved'),
-        'cl', key('tab'), '\n', seen('cleared'),
+        'kill 0\n', 'cl', key('tab'), '\n', seen('cleared'),
         'echo fresh\n', seen('out fresh'),
         'ps\n', seen('out PID NAME'),
         'kill 1\n', seen('err shell: kill: permission denied'),
@@ -480,6 +480,7 @@ def reboot(img, display, tag, size, scale):
         'term out /t/src $ >out args redirected', 'term out /t/src $ args more >>out',
         'term out /t/src $ cat out', 'term out [redirected]', 'term out [more]',
         'term out /t/src $ echo saved >msg', 'term out /t/src $ cat msg', 'term out saved',
+        'term out /t/src $ kill 0', 'term err shell: usage: kill <id>',
         'term cleared', 'term out /t/src $ echo fresh', 'term out fresh',
         'term out /t/src $ ps', 'term out PID NAME', 'term out /t/src $ kill 1',
         'term err shell: kill: permission denied', 'term out /t/src $ echo status $?', 'term out status 1',
@@ -499,6 +500,8 @@ def reboot(img, display, tag, size, scale):
         if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):
             return [f'reboot missing or out of order: {step}']
     normal, _, confined = log.partition('starting confined terminal')
+    if 'usage: kill' in normal.partition('term cleared')[2]:
+        return ['old stderr survived clear']
 
     def listing(part):
         rows = part.split('term out PID NAME', 1)[1].split(' $ kill 1', 1)[0]

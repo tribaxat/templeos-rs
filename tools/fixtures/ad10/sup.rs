@@ -220,10 +220,14 @@ impl Shell {
                 continue;
             }
             let m = &buf[..n as usize];
+            if shell_session::is_clear(m) {
+                continue;
+            }
             if s == 0 && shell_session::completed(m).is_some() {
                 self.flush(step);
-                // The next message is the display prompt, whatever its text.
-                return recv(self.h[2], &mut buf) >= 0;
+                // Check that the next message is a prompt, never another control.
+                let n = recv(self.h[2], &mut buf);
+                return n > 0 && buf[0] != 0;
             }
             let (acc, kind) = if s == 0 {
                 (&mut self.out, "out")
@@ -377,6 +381,12 @@ fn main() -> u32 {
         h,
         count: None,
     };
+    // Consume startup. The first scripted command must wait for clear's
+    // real completion and prompt, skipping both control messages.
+    if !sh.read(0) || send(h[1], b"clear") != 0 {
+        debug(b"clear setup failed");
+        return 1;
+    }
     for (i, (line, then)) in SCRIPT.iter().enumerate() {
         let step = i + 1;
         if !sh.read(step - 1) {

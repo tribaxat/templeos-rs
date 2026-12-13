@@ -8,10 +8,6 @@ use core::mem;
 
 pub mod expand;
 
-/// GUI48 stdout control frame with a count no command can consume. Child
-/// lookalikes already get split by the relay. A real completion still follows.
-pub const CLEAR: &[u8; 9] = b"\0\xff\xff\xff\xff\xff\xff\xff\xff";
-
 /// Only positive decimal process IDs fit the GUI26 records.
 pub fn kill_pid(args: &[Vec<u8>]) -> Option<u32> {
     let [id] = args else { return None };
@@ -45,12 +41,6 @@ fn terminal_commands() {
     }
     assert_eq!(kill_pid(&[b"01".to_vec()]), Some(1));
     assert_eq!(kill_pid(&[b"4294967295".to_vec()]), Some(u32::MAX));
-    let mut bytes = Vec::new();
-    crate::shell_session::relay(CLEAR, |part| {
-        assert_ne!(part, CLEAR);
-        bytes.extend_from_slice(part);
-    });
-    assert_eq!(bytes, CLEAR);
 }
 
 /// Contract "Limits": line length in bytes, without the newline.

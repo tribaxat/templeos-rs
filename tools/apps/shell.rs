@@ -357,7 +357,14 @@ impl Sh {
                 if !args.is_empty() {
                     return no(b"usage: clear", 2);
                 }
-                return u8::from(stdout(shell::CLEAR) != 0);
+                return u8::from(!shell_session::clear(stderr, |marker| {
+                    let result = stdout(marker);
+                    if result != 0 {
+                        // Never continue a session with just the stderr marker.
+                        close(block().handles[0]);
+                    }
+                    result
+                }));
             }
             b"ps" => {
                 if !args.is_empty() {
@@ -615,17 +622,15 @@ fn label(cmds: &[Cmd], k: usize, m: &[u8]) -> Vec<u8> {
 /// False on a failed write or when the pipe buffer would pass its bound.
 fn deliver(d: Dest, data: &[u8], files: &mut [Wfile], piped: &mut Vec<u8>) -> bool {
     match d {
-        Dest::Out => {
+        Dest::Out | Dest::Err => {
+            let send = if d == Dest::Out { stdout } else { stderr };
             let mut ok = true;
             for chunk in data.chunks(CHUNK) {
-                shell_session::relay(chunk, |part| ok &= stdout(part) == 0);
+                shell_session::relay(chunk, |part| ok &= send(part) == 0);
                 if !ok {
                     return false;
                 }
             }
-        }
-        Dest::Err => {
-            return stderr(data) == 0;
         }
         Dest::Pipe => {
             if piped.len() + data.len() > PIPE_MAX {

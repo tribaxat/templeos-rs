@@ -81,6 +81,7 @@ struct Shell {
     /// Command lines and input not yet sent.
     out: VecDeque<Vec<u8>>,
     pending: shell_session::Pending,
+    clear: shell_session::Clear,
 }
 
 impl Shell {
@@ -98,6 +99,7 @@ impl Shell {
             errs: Some(h[3]),
             out: VecDeque::new(),
             pending: shell_session::Pending::default(),
+            clear: shell_session::Clear::default(),
         })
     }
 
@@ -366,7 +368,10 @@ impl App {
                 [sh.from, sh.errs]
             };
             self.errs_first = !self.errs_first;
-            let hs: Vec<u64> = order.into_iter().flatten().collect();
+            let hs: Vec<u64> = order
+                .into_iter()
+                .filter_map(|h| sh.clear.readable(h))
+                .collect();
             let i = if hs.is_empty() { -1 } else { wait_poll(&hs) };
             if i < 0 || i as usize >= hs.len() {
                 break;
@@ -376,6 +381,7 @@ impl App {
             let n = recv(h, &mut buf);
             changed = true;
             if n < 0 {
+                sh.clear.closed();
                 if err {
                     sh.errs = None;
                 } else {
@@ -385,11 +391,13 @@ impl App {
                 continue;
             }
             let m = &buf[..n as usize];
-            if !err && m == shell::CLEAR {
-                self.term.clear();
-                self.logged = (0, 0);
-                if self.log {
-                    debug(b"term cleared");
+            if shell_session::is_clear(m) {
+                if sh.from.is_some() && sh.errs.is_some() && sh.clear.marker(h) {
+                    self.term.clear();
+                    self.logged = (0, 0);
+                    if self.log {
+                        debug(b"term cleared");
+                    }
                 }
                 continue;
             }
@@ -422,8 +430,8 @@ impl App {
     fn waits(&self) -> Vec<u64> {
         let mut hs = vec![self.h];
         if let Some(sh) = &self.shell {
-            hs.extend(sh.from);
-            hs.extend(sh.errs);
+            hs.extend(sh.clear.readable(sh.from));
+            hs.extend(sh.clear.readable(sh.errs));
             if !sh.out.is_empty() {
                 hs.push(sh.to);
             }
