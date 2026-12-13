@@ -198,15 +198,32 @@ fn sqlite_snapshot() {
     let wasm = std::fs::read("../target/ad26/sql.wasm").unwrap();
     let s = Shared::default();
     let run = |sql: &[u8], expected| {
+        s.0.borrow_mut().out.clear();
         s.0.borrow_mut().input = vec![vec![], sql.to_vec()];
         let w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
         let (_, status) = w.run(wasm.clone(), vec![b"sql".to_vec(), b"db".to_vec()], vec![]);
         assert_eq!(status, Ok(expected), "{:?}", s.0.borrow().out);
+        core::mem::take(&mut s.0.borrow_mut().out)
     };
     let db = || s.0.borrow().files[&b"p/db"[..]].clone();
     run(b"create table t(x); insert into t values(42);\n", 0);
     let first = db();
     assert!(first.starts_with(b"SQLite format 3\0"));
+    for ending in [&b""[..], b"\n"] {
+        let mut batch = b"select sum(x) from t;".to_vec();
+        batch.resize(4095, b' ');
+        assert_eq!(run(&[&batch[..], ending].concat(), 0), b"42\n");
+        let mut too_long = b"insert into t values(1);".to_vec();
+        too_long.resize(4096, b' ');
+        for invalid in [
+            &b"insert into t values(2); select 42;\0ignored"[..],
+            &too_long,
+        ] {
+            let input = [&b"insert into t values(3);\n"[..], invalid, ending].concat();
+            assert!(run(&input, 6).is_empty());
+            assert_eq!(db(), first);
+        }
+    }
     run(b"begin; insert into t values(1);\n", 8);
     assert_eq!(db(), first);
     s.0.borrow_mut().fail_commit = true;
@@ -218,8 +235,8 @@ fn sqlite_snapshot() {
     s.0.borrow_mut().replace_on_input = Some(first.clone());
     run(b"insert into t values(3);\n", 10);
     assert_eq!(db(), first);
-    run(b"select sum(x) from t;\n", 0);
-    assert!(s.0.borrow().out.ends_with(b"42\n"));
+    assert_eq!(run(b"select 142;\n", 0), b"142\n");
+    assert_eq!(run(b"select sum(x) from t;\n", 0), b"42\n");
     s.0.borrow_mut()
         .files
         .insert(b"p/db".to_vec(), b"bad".to_vec());

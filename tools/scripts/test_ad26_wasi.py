@@ -47,15 +47,35 @@ C = r'''
 __attribute__((import_module("fixture"), import_name("unsupported")))
 extern void unsupported(void);
 
+// Compare a fresh interval after calibration against two later RTC edges.
+static int next_second(__wasi_timestamp_t *wall) {
+    for (int i = 0; i < 2000000; ++i) {
+        __wasi_timestamp_t next;
+        if (__wasi_clock_time_get(0, 1, &next)) return 0;
+        if (next == *wall) continue;
+        if (next < *wall || next - *wall != 1000000000) return 0;
+        *wall = next;
+        return 1;
+    }
+    return 0;
+}
+
+static int one_second(__wasi_timestamp_t start, __wasi_timestamp_t end) {
+    return end > start && end - start >= 900000000 && end - start <= 1100000000;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
     if (!strcmp(argv[1], "sources")) {
         unsigned char a[32], b[32];
         __wasi_timestamp_t t, u, wall;
         if (__wasi_random_get(a, sizeof a) || __wasi_random_get(b, sizeof b) ||
-            !memcmp(a,b,sizeof a) || __wasi_clock_time_get(0,1,&wall) || !wall ||
-            __wasi_clock_time_get(1,1,&t) || __wasi_clock_time_get(1,1,&u) ||
-            u < t || t < 1000000000 || t > 2000000000) return 12;
+            !memcmp(a,b,sizeof a) || __wasi_clock_time_get(1,1,&t) ||
+            __wasi_clock_time_get(0,1,&wall) || !wall ||
+            !next_second(&wall) || __wasi_clock_time_get(1,1,&t) ||
+            !next_second(&wall) || __wasi_clock_time_get(1,1,&u) ||
+            one_second(t,t) || !one_second(t,u)) return 12;
+        printf("monotonic delta %llu ns\n", (unsigned long long)(u-t));
         puts("guest sources ok");
         return 0;
     }
@@ -179,6 +199,26 @@ def build():
     return term.image()
 
 
+def check_results(lines):
+    prefix = 'proc 2: term '
+    first = prefix + 'out /demo $ wasi run lua.wasm data.lua | wasi run jq.wasm .answer'
+    if first not in lines:
+        raise SystemExit('missing jq pipeline')
+    actual = [line[len(prefix):] for line in lines[lines.index(first) + 1:]
+              if line.startswith((prefix + 'out ', prefix + 'err '))]
+    expected = [
+        'out 42',
+        'out /demo $ wasi run jq.wasm . <input',
+        'err jq: parse error: Invalid numeric literal at EOF at line 1, column 4',
+        'out /demo $ wasi run sql.wasm db <init',
+        'out /demo $ wasi run sql.wasm db <check', 'out saved 42',
+        'out /demo $ wasi run sql.wasm db <hold', 'out pending 142', 'out ^C',
+        'out /demo $ wasi run sql.wasm db <check', 'out saved 42',
+    ]
+    if actual != expected:
+        raise SystemExit(f'unexpected jq or SQLite transcript: {actual!r}')
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     tools()
@@ -238,12 +278,18 @@ def main():
                    'term out Rust again data', 'term out both lines read'):
         if marker not in log:
             raise SystemExit('missing ' + marker)
-    for marker in ('out guest sources ok', 'out Lua 42', 'out QuickJS 49', 'out 42',
-                   'err jq: parse error', 'out pending 142'):
-        if 'proc 2: term ' + marker not in log:
+    for marker in ('out guest sources ok', 'out Lua 42', 'out QuickJS 49'):
+        if 'proc 2: term ' + marker not in lines:
             raise SystemExit('missing ' + marker)
-    if lines.count('proc 2: term out saved 42') != 2 or 'term out jq: parse error' in log:
-        raise SystemExit('wrong SQLite data or jq stream')
+    check_results(lines)
+    for wrong in ('out 42', 'out pending 142', 'out saved 42'):
+        changed = lines.copy()
+        changed[changed.index('proc 2: term ' + wrong)] += '0'
+        try:
+            check_results(changed)
+        except SystemExit:
+            continue
+        raise SystemExit('accepted wrong result for ' + wrong)
     if not shot.exists() or 'panic' in log or 'fault 0x' in log:
         raise SystemExit('missing screenshot or guest failure')
     print('test_ad26_wasi: ok')

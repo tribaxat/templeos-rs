@@ -22,10 +22,22 @@ Writes already closed remain visible.
 Project programs use the [AD13](AD13-TLS.md) RTC and RDRAND policy. The first
 monotonic read measures TSC ticks across two consecutive RTC second boundaries.
 Later reads scale elapsed ticks to nanoseconds and clamp regressions. Calibration
-can take two seconds and scheduling delays affect accuracy. A missing or stuck
-RTC, skipped calibration second or failed RDRAND check returns `EIO` for the
-affected call. CPU clocks return `ENOTSUP`. Only the compiler invocation below
-keeps the fixed random seed and raw ticks.
+can take two seconds and scheduling delays affect accuracy. A failed RTC read
+returns `EIO`. A readable but frozen RTC can still return a wall time. It
+prevents initial monotonic calibration, as do skipped or backward seconds.
+After calibration, monotonic reads use only the TSC. An unavailable RDRAND
+source, failed health check or exhausted retries returns `EIO`. CPU clocks
+return `ENOTSUP`. Only the compiler invocation below keeps the fixed random
+seed and raw ticks.
+
+The WHPX fixture measures a new RTC second after calibration and requires a
+monotonic delta of 900 to 1100 ms (10% tolerance). The same check rejects
+identical timestamps. This tests scaling against a separate interval on the
+same RTC. It cannot detect drift shared by both clocks. Two successful,
+distinct 32-byte draws exercise the guest entropy path. Host tests inject
+unavailable time and entropy through `Sys` and check for `EIO`. They do not
+simulate a stuck hardware RTC, a missing CPU feature, repeated native RDRAND
+values or exhausted hardware retries.
 
 ### Offline commands
 
@@ -42,6 +54,10 @@ digests. The [build recipe](../tools/fixtures/ad26/build.sh) uses wasi-sdk 34.
 | jq 1.8.1 | Upstream release source, MIT with bundled notices in COPYING | `wasi run lua.wasm data.lua \| wasi run jq.wasm .answer`. No oniguruma or decnum. Malformed JSON reports a parse error on stderr and exits 5. |
 | SQLite 3.50.4 | Upstream amalgamation, public domain | `wasi run sql.wasm db <init`. The [command adapter](../tools/fixtures/ad26/sql.c) accepts SQL on stdin, one complete batch per line up to 4095 bytes. |
 
+The SQLite input limit excludes the optional final LF. The adapter checks
+each batch before execution. A NUL or a 4096th byte returns status 6 and
+discards changes from all batches in that invocation.
+
 SQLite operates on a private deserialized image, with temporary storage in
 memory. End input with all transactions closed to publish the invocation as
 one unit. SQL COMMIT alone does not publish it. An error or cancellation before
@@ -53,13 +69,17 @@ snapshot, but the service has no lock or atomic compare-and-swap between that
 check and close. Concurrent writers, WAL, ATTACH and the sqlite3 shell's dot
 commands are unsupported.
 
-In the [offline run](screenshots/2026-12-14-001345-ad26-offline-terminal.png)
-on 2026-12-14, Lua printed 42 and QuickJS printed 49. jq extracted 42 from
+In the [offline run](screenshots/2026-12-14-002721-ad26-offline-terminal.png)
+on 2026-12-14, the monotonic clock advanced 1,000,032,492 ns across one RTC
+second. Lua printed 42 and QuickJS printed 49. jq extracted 42 from
 Lua's output and returned 5 for malformed input. SQLite reopened a committed
 42, showed 142 inside a transaction, then reopened 42 after Ctrl+C. File,
 handle, channel, queued byte and window counts returned to baseline.
-The host snapshot test also exercises failed publication, unfinished SQL,
-stale writes and a damaged image.
+The transcript check rejects extra digits in jq and SQLite results. The host
+snapshot test checks each invocation separately, including failed publication,
+unfinished SQL, stale writes and a damaged image. With and without a final LF,
+4095 bytes pass, while 4096 bytes and embedded NULs leave the original database
+byte-for-byte intact.
 
 ## Compiler invocation
 

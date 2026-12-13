@@ -43,14 +43,22 @@ int main(int argc, char **argv) {
     if (sqlite3_deserialize(db, "main", data, len, LIMIT, SQLITE_DESERIALIZE_FREEONCLOSE)
         || sqlite3_set_authorizer(db, authorize, NULL)) return 5;
     char sql[4096];
-    while (fgets(sql, sizeof sql, stdin)) {
-        if (!strchr(sql, '\n') && !feof(stdin)) return 6;
+    for (;;) {
+        size_t used = 0;
+        int c;
+        while ((c = getchar()) != EOF && c != '\n') {
+            if (!c || used == sizeof sql - 1) return 6;
+            sql[used++] = (char)c;
+        }
+        if (ferror(stdin)) return 8;
+        if (c == EOF && !used) break;
+        sql[used] = '\0';
         if (sqlite3_exec(db, sql, row, NULL, NULL)) {
             fprintf(stderr, "sqlite: %s\n", sqlite3_errmsg(db));
             return 7;
         }
     }
-    if (ferror(stdin) || !sqlite3_get_autocommit(db)) return 8;
+    if (!sqlite3_get_autocommit(db)) return 8;
     sqlite3_int64 size;
     unsigned char *image = sqlite3_serialize(db, "main", &size, SQLITE_SERIALIZE_NOCOPY);
     if (!image || size <= 0 || size > LIMIT) return 9;
