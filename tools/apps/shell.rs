@@ -168,7 +168,8 @@ fn request(cmd: &Cmd, cwd: &[u8]) -> Option<Vec<u8>> {
 impl Sh {
     /// A failed announcement ends the session before even a queued line can run.
     fn line(&mut self) -> Option<Vec<u8>> {
-        let errors = (block().handles[2] != 0).then_some(stderr);
+        let errors = (block().handles[2] != 0 && shell_session::wants_stderr_markers(args()))
+            .then_some(stderr);
         if !shell_session::announce(self.consumed, &self.cwd, errors, stdout) {
             return None;
         }

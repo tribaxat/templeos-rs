@@ -86,7 +86,13 @@ struct Shell {
 
 impl Shell {
     fn start() -> Result<Shell, i64> {
-        let req = [&1u32.to_le_bytes()[..], b"shell\0/\0"].concat();
+        let req = [
+            &2u32.to_le_bytes()[..],
+            b"shell\0",
+            shell_session::STDERR_ARG,
+            b"\0/\0",
+        ]
+        .concat();
         let mut h = [0u64; 4];
         let r = launch(&req, SPAWN_STDERR, &mut h);
         if r < 0 {
@@ -409,7 +415,11 @@ impl App {
                 self.term.finish_stream(err);
                 continue;
             }
-            self.term.push_shell(m, err);
+            if sh.pending.styled(err) {
+                self.term.push_shell(m, err);
+            } else {
+                self.term.push(m, err);
+            }
         }
         while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
             if let Some(m) = sh.out.pop_front()

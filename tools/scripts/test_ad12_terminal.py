@@ -519,6 +519,7 @@ def reboot(img, display, tag, size, scale):
         'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
         'term out / $ args local', 'term out [local]', 'term out / $ ps', 'term out PID NAME',
         'term out / $ kill 1', 'term err shell: kill: permission denied', 'history intact',
+        'legacy stderr unread and closed ok',
         'echo file and closed reader ok', 'kill denied, granted, ended and stale ok',
     ]
     if 'term out /t/src $ args more >>ut' in log:
