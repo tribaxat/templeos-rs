@@ -62,68 +62,128 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
     }
 }
 
+#[cfg(distribution)]
+#[derive(PartialEq)]
+enum SetupError {
+    Full,
+    Service(i64),
+}
+
 /// Publish the directory only after close commits the file. A power cut before
 /// rename can leave a scratch directory. Never reuse or clean up someone else's.
 #[cfg(distribution)]
-fn publish(project: &[u8], file: &[u8], bytes: &[u8]) -> Result<(), i64> {
+fn publish(project: &[u8], file: &[u8], bytes: &[u8]) -> Result<(), SetupError> {
     for i in 0..64 {
         let temp = format!("Setup{i}");
         let temp = temp.as_bytes();
         match project_create(temp) {
             E_EXIST => continue,
             0 => (),
-            e => return Err(e),
+            e => return Err(SetupError::Service(e)),
         }
-        let h = open(&[temp, b"/", file].concat(), OPEN_WRITE)?;
-        let written = write(h, bytes);
-        if close(h) != 0 || written != bytes.len() as i64 {
-            return Err(E_IO);
-        }
-        return match rename(temp, project) {
-            0 => Ok(()),
-            e => Err(e),
+        let path = [temp, b"/", file].concat();
+        let result = match open(&path, OPEN_WRITE) {
+            Ok(h) => {
+                let written = write(h, bytes);
+                if close(h) == 0 && written == bytes.len() as i64 {
+                    rename(temp, project)
+                } else {
+                    E_IO
+                }
+            }
+            Err(e) => e,
         };
+        if result == 0 {
+            return Ok(());
+        }
+        // No startup apps yet. Only this attempt could have populated temp.
+        remove(&path);
+        remove(temp);
+        return Err(SetupError::Service(result));
     }
-    Err(E_LIMIT)
+    Err(SetupError::Full)
 }
 
 #[cfg(distribution)]
-fn install_tool(name: &[u8], bytes: &[u8]) -> Result<(), i64> {
+fn install_tool(name: &[u8], bytes: &[u8], installed: bool) -> Result<(), SetupError> {
     let project = [b"Base-", name].concat();
     let path = [&project[..], b"/Pending.XFILE"].concat();
     // Only the supervisor runs here, before startup. Never install arbitrary
     // data from drive C, even if it is a valid package with the expected name.
     let mut entries = [0; 64];
     match dir_list(&project, &mut entries) {
-        E_NOENT => publish(&project, b"Pending.XFILE", bytes)?,
+        E_NOENT if !installed => publish(&project, b"Pending.XFILE", bytes)?,
         n if n == b"fPending.XFILE\0".len() as i64
             && entries.starts_with(b"fPending.XFILE\0")
             && read_file(&path, bytes.len()).as_deref() == Ok(bytes) =>
         {
             ()
         }
-        E_LIMIT | 0.. => return Err(E_EXIST),
-        e => return Err(e),
+        _ if installed => return Ok(()),
+        E_LIMIT | 0.. => return Err(SetupError::Service(E_EXIST)),
+        e => return Err(SetupError::Service(e)),
     }
-    #[cfg(session_interrupted)]
-    {
-        debug(b"setup interrupted before install");
-        return Err(E_IO);
-    }
-    #[cfg(not(session_interrupted))]
-    {
+    if !installed {
+        if cfg!(session_interrupted) {
+            debug(b"setup interrupted before install");
+            return Err(SetupError::Service(E_IO));
+        }
         const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
         let result = app_install(&path, INSTALL_PACKAGE);
         if result != 0 {
-            return Err(result);
+            return Err(SetupError::Service(result));
         }
-        // The only entry was Pending.XFILE. A completed Base project blocks
-        // automatic reinstallation after an intentional removal.
-        if rename(&path, &[&project[..], b"/App.XFILE"].concat()) != 0 {
-            debug(b"installed but package still pending");
+        if cfg!(session_committed) {
+            debug(b"setup interrupted after install");
+            return Err(SetupError::Service(E_RECOVERY));
         }
-        Ok(())
     }
+    // The only entry was Pending.XFILE. A completed Base project blocks
+    // automatic reinstallation after an intentional removal.
+    if rename(&path, &[&project[..], b"/App.XFILE"].concat()) != 0 {
+        debug(b"installed but package still pending");
+    }
+    Ok(())
+}
+
+#[cfg(distribution)]
+fn setup_notice(name: &[u8], error: SetupError) -> alloc::vec::Vec<u8> {
+    match error {
+        SetupError::Full => [name, b": free a Setup0-63 name"].concat(),
+        SetupError::Service(E_EXIST) if name == b"Sample" => {
+            b"Move Sample aside, then reboot".to_vec()
+        }
+        SetupError::Service(E_EXIST) => [name, b" missing: move Base-", name, b" aside"].concat(),
+        SetupError::Service(E_IO) => [name, b": check drive C and reboot"].concat(),
+        SetupError::Service(e) => [name, b": ", error_name(e), b". Reboot to retry"].concat(),
+    }
+}
+
+#[cfg(session_interrupted)]
+fn obstruct_sample() -> bool {
+    // Leave just one scratch name available. Two failed renames must not
+    // consume it or change either the obstruction or a neighbouring project.
+    for i in 0..64 {
+        if project_create(format!("Setup{i}").as_bytes()) != 0 {
+            return false;
+        }
+    }
+    if files_write(&[(b"Sample", b"private"), (b"Setup0/keep", b"original")]) != 2
+        || publish(b"Sample", b"hello.txt", b"test") != Err(SetupError::Full)
+        || remove(b"Setup63") != 0
+    {
+        return false;
+    }
+    for _ in 0..2 {
+        if publish(b"Sample", b"hello.txt", b"test") != Err(SetupError::Service(E_EXIST))
+            || dir_list(b"Setup63", &mut [0; 64]) != E_NOENT
+        {
+            return false;
+        }
+    }
+    rename(b"Sample", b"Original") == 0
+        && publish(b"Sample", b"hello.txt", b"keep me").is_ok()
+        && publish(b"Base-Logs", b"App.XFILE", b"private").is_ok()
 }
 
 /// Distribution images carry binary packages in the supervisor.
@@ -132,12 +192,14 @@ fn provision() -> Option<alloc::vec::Vec<u8>> {
     const PACKAGES: &[(&[u8], &[u8])] = include!(env!("TOS_PACKAGES"));
     let desktop = !cfg!(session_live) && PACKAGES.iter().any(|p| p.0 == b"Edit");
     let mut notice = None;
-    let mut available = false;
+    let mut essential = None;
     #[cfg(session_interrupted)]
-    {
-        // Only the disposable GUI53 fixture carries these competing projects.
-        let _ = publish(b"Sample", b"hello.txt", b"keep me");
-        let _ = publish(b"Base-Logs", b"App.XFILE", b"private");
+    if obstruct_sample() {
+        debug(b"setup scratch controls passed");
+    }
+    #[cfg(session_removed)]
+    if app_remove(b"shell") == 0 {
+        debug(b"setup removed shell");
     }
     if desktop && dir_list(b"Sample", &mut [0; 64]) == E_NOENT {
         match publish(
@@ -146,35 +208,29 @@ fn provision() -> Option<alloc::vec::Vec<u8>> {
             b"Welcome to Eve! Try Edit notes.txt\n",
         ) {
             Ok(()) => notice = Some(b"Try: cd Sample then Edit hello.txt".to_vec()),
-            Err(_) => notice = Some(b"Sample unavailable. Check drive C".to_vec()),
+            Err(e) => notice = Some(setup_notice(b"Sample", e)),
         }
     }
     for &(name, bytes) in PACKAGES {
         let req = [&1u32.to_le_bytes()[..], name, b"\0/\0"].concat();
         let result = match launch(&req, LAUNCH_CHECK, &mut [0; 4]) {
-            0 => Ok(()),
-            E_NOENT => install_tool(name, bytes),
-            e => Err(e),
+            0 => install_tool(name, bytes, true),
+            E_NOENT => install_tool(name, bytes, false),
+            e => Err(SetupError::Service(e)),
         };
-        match result {
-            Ok(()) => available = true,
-            Err(e) => {
-                let msg = if e == E_EXIST {
-                    [name, b" missing: check Base-", name].concat()
-                } else {
-                    [name, b" missing: ", error_name(e), b". Reboot to retry"].concat()
-                };
-                debug(&msg);
+        if let Err(e) = result {
+            let msg = setup_notice(name, e);
+            debug(&msg);
+            if matches!(name, b"Term" | b"shell" | b"Edit") {
+                essential.get_or_insert(msg);
+            } else {
                 notice = Some(msg);
-                #[cfg(session_interrupted)]
-                break;
             }
+            #[cfg(any(session_interrupted, session_committed))]
+            break;
         }
     }
-    if desktop && !available {
-        return Some(b"No tools. Reboot to retry setup".to_vec());
-    }
-    notice
+    essential.or(notice)
 }
 
 fn source(app: &[u8]) -> Option<(alloc::vec::Vec<u8>, u64)> {

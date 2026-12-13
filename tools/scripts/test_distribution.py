@@ -43,26 +43,47 @@ def scale_two(disk):
         assert ci.fat_read(f, start)([b'DISPLAY TXT']) == mode
 
 
-def interrupted_image(directory, tmp):
+def interrupted_image(directory, tmp, stage):
     """Boot the fault fixture separately. Leave the installed slot unchanged."""
-    modern = tmp / 'Modern'
-    modern.mkdir()
+    overlay = tmp / stage
+    modern = overlay / 'Modern'
+    shutil.copytree(directory / 'overlay/Modern', modern)
+    product = ['--cfg', 'session_product'] if (modern / 'AgentPanel.ELF').exists() else []
     subprocess.run(['rustc', *dist.guest_sdk.FLAGS, '-C', 'opt-level=z',
-                    '--cfg', 'distribution', '--cfg', 'session_interrupted',
+                    '--cfg', 'distribution', '--cfg', 'session_' + stage, *product,
                     '-o', modern / 'Session.ELF', dist.ROOT / 'tools/apps/session.rs'],
                    env=dict(os.environ, TOS_PACKAGES=str(directory / 'packages/packages.rs')), check=True)
-    image = tmp / 'cut.img'
-    image.write_bytes(dist.mkimage.build_image([str(tmp)]))
+    image = tmp / (stage + '.img')
+    image.write_bytes(dist.mkimage.build_image([str(overlay)]))
     return str(image)
 
 
-def verify_files(disk, retry):
+def check_pending(files, package, committed):
+    pending = files / 'Base-shell/Pending.XFILE'
+    assert pending.is_file() and pending.read_bytes() == package
+    assert not (files / 'Base-shell/App.XFILE').exists()
+    shell = files.parent / 'Apps/shell'
+    if committed:
+        assert (shell / 'App.ELF').read_bytes() == dict(app_export.unpack(package))['App.ELF']
+    else:
+        assert not shell.exists()
+
+
+def verify_files(disk, retry, package, stage=None):
     with tempfile.TemporaryDirectory() as tmp:
         app_export.extract(disk, tmp)
         files = Path(tmp) / 'Modern/Files'
-        assert (files / 'Base-shell/App.XFILE').is_file()
-        assert not (files / 'Base-shell/Pending.XFILE').exists()
+        if stage in ('interrupted', 'committed'):
+            check_pending(files, package, stage == 'committed')
+        else:
+            assert (files / 'Base-shell/App.XFILE').read_bytes() == package
+            assert not (files / 'Base-shell/Pending.XFILE').exists()
+            if stage == 'removed':
+                assert not (files.parent / 'Apps/shell').exists()
         if retry:
+            assert (files / 'Original').read_bytes() == b'private'
+            assert (files / 'Setup0/keep').read_bytes() == b'original'
+            assert (files / 'Setup62').is_dir() and not (files / 'Setup63').exists()
             assert (files / 'Base-Logs/App.XFILE').read_bytes() == b'private'
             assert (files / 'Sample/hello.txt').read_bytes() == b'keep me'
         else:
@@ -79,45 +100,77 @@ def first_use(directory, disk, args, packages):
     out = disk.parent / directory.name
     out.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        fixture = interrupted_image(directory, Path(tmp))
+        fixtures = {stage: interrupted_image(directory, Path(tmp), stage)
+                    for stage in ('interrupted', 'committed', 'removed')}
+        package = (directory / 'packages/shell.XFILE').read_bytes()
+        launcher = 'shell launcher:' + (' AgentPanel' if 'AgentPanel' in packages else '')
+        installed = args.replace(disk.as_posix(), work.as_posix())
+        ready = ('proc 1: ready session', 1)
+        quit_vm = '\x01\x02quit\n'
         for scale in (1, 2):
             def capture(name):
                 path = out / f'{name}-{scale}.ppm'
                 path.unlink(missing_ok=True)
                 return f'\x01\x02screendump {path.as_posix()}\n'
 
+            def fixture(stage, keys=''):
+                os.environ['TOS_QEMU_ARGS'] = installed.replace(',bootindex=0', '').replace('-machine q35 ', '')
+                log = run_kernel.run(timeout=180, image=fixtures[stage], boot_profile=b'modern\n',
+                                     boot_display=b'1920x1080\n' if scale == 2 else None,
+                                     ready=ready, keys=keys + quit_vm)
+                need(log, f'scale {scale},', 'proc 1: ready session')
+                verify_files(work, True, package, stage)
+                return log
+
+            def boot_installed(keys):
+                os.environ['TOS_QEMU_ARGS'] = installed
+                log = run_kernel.run(timeout=180, esp=False, ready=ready, keys=keys + quit_vm)
+                need(log, 'select: starting slot A', f'scale {scale},', 'proc 1: start-up Term')
+                return log
+
             for retry in (False, True):
                 work.unlink(missing_ok=True)
                 shutil.copyfile(disk, work)
                 if scale == 2:
                     scale_two(work)
-                installed = args.replace(disk.as_posix(), work.as_posix())
-                ready = ('proc 1: ready session', 1)
-                quit_vm = '\x01\x02quit\n'
+                expected = packages.copy()
                 if retry:
-                    os.environ['TOS_QEMU_ARGS'] = installed.replace(',bootindex=0', '').replace('-machine q35 ', '')
-                    log = run_kernel.run(timeout=180, image=fixture, boot_profile=b'modern\n',
-                                         boot_display=b'1920x1080\n' if scale == 2 else None,
-                                         ready=ready, keys='\x02sendkey meta_l-spc\n' + capture('empty') + quit_vm)
-                    need(log, 'setup interrupted before install', 'shell notice No tools. Reboot to retry setup',
-                         'shell launcher:', f'scale {scale},')
+                    log = fixture('interrupted', '\x02sendkey meta_l-spc\n' + capture('launcher'))
+                    need(log, 'setup scratch controls passed', 'setup interrupted before install',
+                         'shell notice shell: check drive C and reboot')
                     assert 'app install:' not in log
-                    assert any(line.rstrip() == 'shell launcher:' for line in log.splitlines())
-                os.environ['TOS_QEMU_ARGS'] = installed
+                    assert [s.rstrip() for s in log.splitlines() if s.startswith('shell launcher:')] == [launcher]
+                    expected.remove('Logs')
+                    if scale == 1:
+                        log = fixture('committed')
+                        need(log, 'setup interrupted after install', 'app install: shell version 1')
+                        expected.remove('shell')
                 keys = '\x01cd Sample\nEdit hello.txt\n'
                 if retry:
                     keys += capture('recovered')
                 else:
                     keys += ('\x01\x02sendkey esc\n\x01Edit notes.txt\n\x01offline'
                              '\x02sendkey ctrl-s\n' + capture('saved'))
-                log = run_kernel.run(timeout=180, esp=False, ready=ready, keys=keys + quit_vm)
-                need(log, 'select: starting slot A', f'scale {scale},', 'proc 1: start-up Term',
-                     'open /Sample/hello.txt line 1 col 1',
-                     'shell notice Logs missing: check Base-Logs' if retry else 'saved /Sample/notes.txt 7 bytes')
-                expected = packages - ({'Logs'} if retry else set())
+                log = boot_installed(keys)
+                need(log, 'open /Sample/hello.txt line 1 col 1',
+                     'shell notice Logs missing: move Base-Logs aside' if retry else 'saved /Sample/notes.txt 7 bytes')
                 assert sorted(line.split()[2] for line in log.splitlines()
                               if line.startswith('app install:')) == sorted(expected)
-                verify_files(work, retry)
+                verify_files(work, retry, package)
+                if not retry:
+                    log = boot_installed('\x01Edit Sample/notes.txt\n' + capture('reopened'))
+                    need(log, 'open /Sample/notes.txt line 1 col 1')
+                    assert 'app install:' not in log
+                    verify_files(work, False, package)
+                elif scale == 1:
+                    log = fixture('removed', capture('removed'))
+                    need(log, 'setup removed shell', 'Logs missing: move Base-Logs aside',
+                         'shell notice shell missing: move Base-shell aside')
+                    assert 'app install:' not in log
+                    log = boot_installed('')
+                    need(log, 'shell notice shell missing: move Base-shell aside')
+                    assert 'app install:' not in log
+                    verify_files(work, True, package, 'removed')
                 print(f'ok: scale {scale} {"recovery" if retry else "first use"}')
 
 
@@ -193,6 +246,17 @@ def check():
         subprocess.run([sys.executable, '-I', 'build.py', 'sdk/Hello.rs', 'Hello.XFILE', '--version', '2'],
                        cwd=kit, check=True)
         hello = dict(app_export.unpack((kit / 'Hello.XFILE').read_bytes()))
+        # A boot that only logs the interruption must fail the disk oracle.
+        files = Path(tmp) / 'Files'
+        (files / 'Base-shell').mkdir(parents=True)
+        with TestCase().assertRaises(AssertionError):
+            check_pending(files, data, False)
+        pending = files / 'Base-shell/Pending.XFILE'
+        pending.write_bytes(data[:-1])
+        with TestCase().assertRaises(AssertionError):
+            check_pending(files, data, False)
+        pending.write_bytes(data)
+        check_pending(files, data, False)
         assert hello['App.TXT'].startswith(b'name=Hello\nabi=1\nversion=2\n')
         tree = Path(tmp) / 'base'
         tree.mkdir()
