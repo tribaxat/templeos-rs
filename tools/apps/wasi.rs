@@ -109,25 +109,16 @@ unsafe impl GlobalAlloc for Heap {
 static HEAP: Heap = Heap;
 
 /// The file service and the SDK volume through the SDK's calls.
-#[derive(Default)]
-struct Guest {
-    pending: Vec<u8>,
-}
+struct Guest;
 
 impl Sys for Guest {
-    fn input(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
-        if self.pending.is_empty() {
-            let mut chunk = [0; CHUNK];
-            match stdin(&mut chunk) {
-                E_CLOSED => return Ok(0),
-                e if e < 0 => return Err(e),
-                n => self.pending.extend_from_slice(&chunk[..n as usize]),
-            }
+    fn input(&mut self) -> Result<Vec<u8>, i64> {
+        let mut chunk = [0; CHUNK];
+        match stdin(&mut chunk) {
+            E_CLOSED => Ok(Vec::new()),
+            e if e < 0 => Err(e),
+            n => Ok(chunk[..n as usize].to_vec()),
         }
-        let n = buf.len().min(self.pending.len());
-        buf[..n].copy_from_slice(&self.pending[..n]);
-        self.pending.drain(..n);
-        Ok(n)
     }
     fn read(&mut self, path: &[u8]) -> Result<Vec<u8>, i64> {
         read_file(path, FILE_MAX)
@@ -181,10 +172,19 @@ impl Sys for Guest {
         close(h);
     }
     fn output(&mut self, fd: u32, bytes: &[u8]) {
+        let _ = self.try_output(fd, bytes);
+    }
+    fn try_output(&mut self, fd: u32, bytes: &[u8]) -> Result<usize, i64> {
         let h = block().handles[if fd == 1 { 0 } else { 2 }];
-        if h != 0 {
-            write_all(h, bytes);
+        let mut sent = 0;
+        for chunk in bytes.chunks(CHUNK) {
+            let r = send(h, chunk);
+            if r < 0 {
+                return if sent == 0 { Err(r) } else { Ok(sent) };
+            }
+            sent += chunk.len();
         }
+        Ok(sent)
     }
     fn now(&mut self, realtime: bool) -> u64 {
         if realtime {
@@ -203,7 +203,7 @@ impl Sys for Guest {
 }
 
 fn note(text: &[u8]) {
-    Guest::default().note(text);
+    Guest.note(text);
 }
 
 /// A module and its arguments.
@@ -241,7 +241,7 @@ fn run() -> u32 {
     let project = cwd().and_then(|d| d.strip_prefix(b"/")).unwrap_or_default();
     let mut args = args().skip(1);
     let single = args.next() == Some(&b"run"[..]);
-    let sys = Box::new(Guest::default());
+    let sys = Box::new(Guest);
     let (runtime, env, cmds) = if single {
         let Some(module) = args.next() else {
             note(b"usage: wasi run MODULE [ARG...]");

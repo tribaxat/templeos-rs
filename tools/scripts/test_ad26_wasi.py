@@ -19,12 +19,29 @@ C = r'''
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <wasi/api.h>
 
 __attribute__((import_module("fixture"), import_name("unsupported")))
 extern void unsupported(void);
 
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
+    if (!strcmp(argv[1], "line")) {
+        // Keep stdin open. An exact first-buffer read must not wait for another line.
+        unsigned char line[8] = {0};
+        __wasi_iovec_t parts[] = {{line, 4}, {line + 4, 4}};
+        size_t n;
+        puts("ready for input");
+        fflush(stdout);
+        if (__wasi_fd_read(0, parts, 2, &n) || n != 4 || memcmp(line, "abc\n", 4)) return 10;
+        parts[0].buf_len = 2;
+        puts("first line read");
+        fflush(stdout);
+        if (__wasi_fd_read(0, parts, 2, &n) || n != 4 ||
+            memcmp(line, "de", 2) || memcmp(line + 4, "f\n", 2)) return 11;
+        puts("both lines read");
+        return 17;
+    }
     if (!strcmp(argv[1], "grow")) {
         __builtin_wasm_memory_grow(0, 1024);
         return 2;
@@ -129,6 +146,7 @@ def main():
                                   '-device nvme,serial=ad26,drive=nv0')
     shot = OUT / 'terminal.ppm'
     shot.unlink(missing_ok=True)
+
     def terminal(text):
         return wait('proc 2: term ' + text)
 
@@ -138,7 +156,9 @@ def main():
         'wasi run c.wasm missing\n', terminal('err wasirt: c: trap:'),
         'wasi run c.wasm grow\n', terminal('err wasirt: c: trap:'),
         'wasi run c.wasm hold\n', terminal('err holding file'), key('ctrl-c'), terminal('cancel'),
-        '\x01', 'wasi run r.wasm again\n', terminal('out Rust again data'), '\x01',
+        '\x01', 'wasi run r.wasm again\n', terminal('out Rust again data'),
+        'wasi run c.wasm line\n', terminal('out ready for input'), 'abc\n',
+        terminal('out first line read'), 'def\n', terminal('out both lines read'), '\x01',
         mon('screendump ' + shot.as_posix()), '\x01', key('ctrl-q'),
     ])
     log = run_kernel.run(timeout=180, keys=keys, ready=('ad26', 1), image=image, boot_profile=b'modern')
@@ -149,9 +169,16 @@ def main():
     before = term.counts(log, 'before')
     if None in before or before != term.counts(log, 'after'):
         raise SystemExit('missing or unequal resource counts')
+    # The supervisor, Term and shell are 1..3. Each command launches exactly one child.
+    lines = log.splitlines()
+    for pid, result in enumerate(('exit 0', 'exit 0', 'exit 125', 'exit 125', 'cancelled',
+                                  'exit 0', 'exit 17'), start=4):
+        if f'proc {pid} {result}' not in lines:
+            raise SystemExit(f'expected proc {pid} {result}')
     for marker in ('term err outside refused', 'term out C hello data', 'term out Rust first data',
-                   'fixture::unsupported', 'growth operation limited', 'term cancel', 'cancelled',
-                   'term out Rust again data'):
+                   'proc 6: wasirt: c: trap: call outside the recorded set: fixture::unsupported',
+                   'proc 7: wasirt: c: trap: growth operation limited', 'term cancel',
+                   'term out Rust again data', 'term out both lines read'):
         if marker not in log:
             raise SystemExit('missing ' + marker)
     if not shot.exists() or 'panic' in log or 'fault 0x' in log:

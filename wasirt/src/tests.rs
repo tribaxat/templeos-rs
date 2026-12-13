@@ -45,6 +45,8 @@ const HI: &[u8] = &[
 
 #[derive(Default)]
 struct Fake {
+    input: Vec<Vec<u8>>,
+    output_limit: Option<usize>,
     files: Map<Vec<u8>, Vec<u8>>,
     sdk: Map<Vec<u8>, Vec<u8>>,
     open: Vec<Vec<u8>>,
@@ -57,6 +59,23 @@ struct Fake {
 struct Shared(Rc<RefCell<Fake>>);
 
 impl Sys for Shared {
+    fn input(&mut self) -> Result<Vec<u8>, i64> {
+        self.0.borrow_mut().input.pop().ok_or(E_IO)
+    }
+    fn try_output(&mut self, fd: u32, bytes: &[u8]) -> Result<usize, i64> {
+        let f = self.0.borrow();
+        let n = f
+            .output_limit
+            .unwrap_or(usize::MAX)
+            .saturating_sub(f.out.len())
+            .min(bytes.len());
+        drop(f);
+        if n == 0 && !bytes.is_empty() {
+            return Err(E_IO);
+        }
+        self.output(fd, &bytes[..n]);
+        Ok(n)
+    }
     fn read(&mut self, path: &[u8]) -> Result<Vec<u8>, i64> {
         if path.starts_with(b"other/") {
             return Err(E_RIGHTS);
@@ -220,9 +239,46 @@ fn project_file_boundaries() {
     assert_eq!(w.write(file, b"x"), Err(ENOSPC));
     w.fd(file).unwrap().pos = 0;
     assert_eq!(w.write(file, b"new"), Ok(3));
+    assert_eq!(w.set_size(file, (4 << 20) + 1), Err(ENOSPC));
+    assert_eq!(w.fd(file).unwrap().pos, 3);
+    assert!(matches!(w.size(file), Ok(Kind::File(3))));
+    assert_eq!(w.set_size(file, 4 << 20), Ok(()));
+    assert!(matches!(w.size(file), Ok(Kind::File(4_194_304))));
+    assert_eq!(w.set_size(file, 3), Ok(()));
     assert_eq!(s.0.borrow().files[b"p/m.rs".as_slice()], b"fn");
     w.close(file).unwrap();
     assert_eq!(s.0.borrow().files[b"p/m.rs".as_slice()], b"new");
+}
+
+#[test]
+fn project_stream_progress() {
+    let (s, _) = setup();
+    let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+    for obj in [Obj::Stdin(Vec::new()), Obj::Out(1), Obj::Out(2)] {
+        w.fds.push(Some(Fd {
+            obj,
+            path: vec![],
+            pos: 0,
+            append: false,
+            write: true,
+        }));
+    }
+    s.0.borrow_mut().input = vec![b"cdef".to_vec(), b"ab".to_vec()];
+    let mut m = *b"......";
+    assert_eq!(w.readv(0, &mut m, vec![(0, 0), (0, 2), (2, 4)]), Ok(2));
+    assert_eq!(&m, b"ab....");
+    assert_eq!(s.0.borrow().input.len(), 1);
+    assert_eq!(w.readv(0, &mut m, vec![(2, 1), (3, 2)]), Ok(3));
+    assert_eq!(w.readv(0, &mut m, vec![(5, 1), (0, 1)]), Ok(1));
+    assert_eq!(&m, b"abcdef");
+    assert_eq!(w.readv(0, &mut m, vec![(0, 1)]), Err(EIO));
+
+    s.0.borrow_mut().output_limit = Some(2);
+    assert_eq!(w.writev(1, &mut m, vec![(0, 2), (2, 1)]), Ok(2));
+    assert_eq!(w.writev(2, &mut m, vec![(2, 1)]), Err(EIO));
+    s.0.borrow_mut().output_limit = Some(4);
+    assert_eq!(w.writev(2, &mut m, vec![(2, 3), (5, 1)]), Ok(2));
+    assert_eq!(s.0.borrow().out, b"abcd");
 }
 
 #[test]
@@ -262,7 +318,7 @@ fn reads_the_sdk_and_refuses_to_change_it() {
     w.fds = vec![None, None, None, None];
     let fd = w.open(b"/src/sdk/lib/a.rlib".to_vec(), 0, 0, 0).unwrap() as i32;
     let mut b = [0u8; 8];
-    assert_eq!(w.read(fd, &mut b), Ok(5));
+    assert_eq!(w.read(fd, &mut b, true), Ok(5));
     assert_eq!(&b[..5], b"hello");
     assert_eq!(w.write(fd, b"x"), Err(EBADF));
     assert_eq!(w.open(b"/src/sdk/top".to_vec(), O_TRUNC, 0, 0), Err(EROFS));
