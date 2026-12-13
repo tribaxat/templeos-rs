@@ -242,7 +242,9 @@ fn widgets() -> u32 {
         };
         match ev[0] {
             EV_CLOSE => return 0,
-            EV_RESIZE => debug(format!("resize {}x{}", ev[1], ev[2]).as_bytes()),
+            EV_RESIZE => {
+                debug(format!("resize {}x{}", ev[1], ev[2]).as_bytes());
+            }
             EV_FOCUS => active = ev[1] == 1,
             EV_KEY if active => match ev[1] {
                 9 => {
