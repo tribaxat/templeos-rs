@@ -117,7 +117,8 @@ def parse(body):
 class Service:
     """All modes, one listening port each; `log` records (mode, event) in order."""
 
-    def __init__(self):
+    def __init__(self, *, on_accept=None):
+        self.on_accept = on_accept
         self.tmp = tempfile.TemporaryDirectory()
         self.log, self.jobs, self.ports = [], {}, {}
         self.lock = threading.Lock()
@@ -191,6 +192,8 @@ class Listener(socketserver.ThreadingTCPServer):
 
     def get_request(self):
         sock, addr = super().get_request()
+        if self.service.on_accept is not None:
+            self.service.on_accept(self.mode)
         sock.settimeout(https_server.TIMEOUT)
         return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
 

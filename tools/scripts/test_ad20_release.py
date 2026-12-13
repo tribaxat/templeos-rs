@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import socket
 import struct
@@ -457,9 +458,37 @@ def x3_outputs(case, jobs, staged):
         raise SystemExit('Switch: unexpected fixture ELF size or digest')
 
 
+class X3Model(ad.model_server.Server):
+    def __init__(self, script):
+        self.accepts = queue.Queue()
+        super().__init__(script=script)
+
+    def handle(self, sock, mode):
+        # serve() hands us each accepted socket before reading any TLS bytes.
+        self.accepts.put(mode)
+        return super().handle(sock, mode)
+
+
+def x3_accept_control(model, builder, builds):
+    """Hold each connection open without starting TLS. Closing can log a handshake failure."""
+    for fixture, accepts, mode in [(model, model.accepts, 'agent'), (builder, builds, 'good')]:
+        events = len(fixture.log)
+        while not accepts.empty():
+            accepts.get_nowait()
+        with socket.create_connection(('127.0.0.1', fixture.ports[mode]), timeout=5):
+            try:
+                accepted = accepts.get(timeout=5)
+            except queue.Empty:
+                raise SystemExit(f'{mode}: missing TCP accept')
+            if accepted != mode or not accepts.empty() or len(fixture.log) != events:
+                raise SystemExit(f'{mode}: expected one TCP accept and no protocol event')
+            print(f'accept control {mode}: 1 TCP accept, 0 protocol events')
+
+
 def x3():
     """One TCP slot. The model must release it to the builder and get it back."""
-    service = ad.ad15.build_server.Service()
+    builds = queue.Queue()
+    service = ad.ad15.build_server.Service(on_accept=builds.put)
     source = ('#![no_std]\n#![no_main]\n#[panic_handler]\n'
               'fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n'
               '#[unsafe(no_mangle)]\npub extern "C" fn _start() -> ! { loop {} }')
@@ -470,7 +499,7 @@ def x3():
             '@tool patch main.rs new\n@with\n' + source + '\n@end', '@tool build App 1\n@end', 'Reviewed.']
         return replies[step], f'{case} {step}'
 
-    srv = ad.model_server.Server(script=respond)
+    srv = X3Model(script=respond)
     prepare(srv)
     ad.ad15.build_apps()
     port = srv.ports['agent']
@@ -484,7 +513,9 @@ def x3():
         x3_seed(reserved, service, 'good')
         log = boot('Down', new('Down') + 'Build App.\n' + W(P + 'work incomplete model error') + close + quit_vm, 150)
         x3_down(log, reserved)
-        if srv.log or service.log:
+        counts = srv.accepts.qsize(), builds.qsize()
+        print(f'Down TCP accepts: model={counts[0]} builder={counts[1]}')
+        if counts != (0, 0) or srv.log or service.log:
             raise SystemExit('unexpected fallback while model unavailable')
     for case, mode in [('Control', 'rogue'), ('Refused', 'rogue'), ('Switch', 'good')]:
         if case != 'Refused':
@@ -521,6 +552,7 @@ def x3():
             with (OUT / 'evidence.txt').open('a', newline='\n') as f:
                 print(case, 'staged', {n: (len(b), hashlib.sha256(b).hexdigest()) for n, b in staged.items()}, file=f)
         print(case, srv.log[start:], actual)
+    x3_accept_control(srv, service, builds)
     print('test_ad20_release x3: ok')
 
 
