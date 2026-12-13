@@ -6,6 +6,10 @@ The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInsta
 
 ## Scope and safety
 
+On the [live medium](Commands.md#nvme-and-install), choose Install from the Eve launcher or run `NVMeInstall()` in the Adam session enabled by the Install menu. Each row shows a one-based number, Identify model, size in MiB and blank status. The list covers namespace 1 of up to nine admitted QEMU controllers in PCI order. Namespace 2 remains reserved for the SDK. Select a blank row, choose Adam (`compatibility`) or Eve (`modern`) and confirm with Y. Esc cancels. Neither profile mounts these targets.
+
+The live supervisor sends the list to the Install package it launches and accepts one disk index and profile on that child's private output channel. Only the supervisor may use [call 53](AD6-Process-Contract.md). The kernel validates the index and profile, checks the entire first sector again under the disk lock and holds that lock through the final flush. Adam prompts outside the lock and enters the same writer. Direct development boots keep the unattended source profile.
+
 * The installer writes only through the NVMe driver, and the driver admits only QEMU's own NVMe model (1b36:0010) in a kernel built with `KERNEL_NVME=qemu` (decision I43). The installer also requires the Identify model string `QEMU NVMe Ctrl` and 512-byte blocks. A default build has no controller, and its `NVMeInstall` returns FALSE without a write.
 * It writes only a **blank** disk: one whose LBA 0 is all zero, so it has neither the 0xAA55 signature (`klib::gpt::Error::NoMbr`) nor anything else, such as the start of another file system or a key header. An interrupted install never writes LBA 0, so its disk stays blank; any disk with something in LBA 0 is never written. Outside live boots, a disk whose GPT has a RedSea partition is mounted as drive C instead, as before.
 * One attempt per boot: the first call ends the blank state whatever its outcome.
@@ -85,7 +89,7 @@ Evidence of the accepted run is under "Evidence" below.
 * A release kernel installed with the profile `modern` boots only if that image holds `/Modern/Session.ELF`, which only `mkimage.py --session` puts there; the cached `target/esp/TempleOS.IMG` of `run_kernel.py` lacks it, and the modern profile then refuses ([AD12-Shell.md](AD12-Shell.md)).
 * Crash consistency is per disk operation, through the journal; its limits are in [AD8-Durability.md](AD8-Durability.md).
 * A kernel over 15 MiB or a RAM disk image over 112 MiB does not fit slot A and is refused.
-* An installed slot and either live Try choice are never install sources. Direct kernel boots provide `EFI/BOOT/BOOTX64.EFI` as the kernel and `EFI/TOS/SELECT.EFI` as the selector. A [confirmed live boot](AD19-Update.md#hand-over-to-the-kernel) provides `EFI/TOS/KERNEL.EFI` as the kernel and `EFI/BOOT/BOOTX64.EFI` as the selector. It never mounts the target or replays a journal. The user still runs `NVMeInstall()` in Adam.
+* An installed slot and Try Adam are never install sources. Direct kernel boots provide `EFI/BOOT/BOOTX64.EFI` as the kernel and `EFI/TOS/SELECT.EFI` as the selector. Try Eve or a [confirmed live Adam boot](AD19-Update.md#hand-over-to-the-kernel) provides `EFI/TOS/KERNEL.EFI` as the kernel and `EFI/BOOT/BOOTX64.EFI` as the selector. It never mounts the target or replays a journal. The user still runs `NVMeInstall()` in Adam.
 
 ## Evidence
 

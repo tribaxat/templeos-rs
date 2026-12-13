@@ -19,7 +19,7 @@ Keep these source locations while Phase 13 work continues. When moving a compone
 
 The builder combines the original tree, patches and selected applications into a RedSea RAM disk named `TempleOS.IMG`. Add `--boot` to wrap it in a QEMU boot medium named `Boot.img` with the [AD27 builder](../tools/scripts/mkrelease.py). That medium includes the kernel, selector and fonts. It starts in compatibility mode so Adam can run the installer. The installed system uses the [boot profile](AD6-Process-Contract.md) below. Keep the firmware and writable NVMe image separate. The default AD27 build remains available independently.
 
-The standalone [release medium](Commands.md#nvme-and-install) includes a second supervisor, `/Modern/Live.ELF`, with the desktop package set below. Only Try Eve runs it. It provisions a fresh RAM drive C on each boot. The four first-use slots stay empty. The Agent button shows the local unavailable message and leaves the power-off notice visible. Installed Eve still runs `/Modern/Session.ELF` against its own drive C.
+The standalone [release medium](Commands.md#nvme-and-install) includes a second supervisor, `/Modern/Live.ELF`, with the desktop package set below plus Install. Only Try Eve runs it. The launcher gives Install a private channel to request a confirmed [disk installation](P7-Install.md). It provisions a fresh RAM drive C on each boot. The four first-use slots stay empty. The Agent button shows the local unavailable message and leaves the power-off notice visible. Installed Eve still runs `/Modern/Session.ELF` against its own drive C.
 
 | Image | Boot profile | Default applications on a fresh drive C |
 |---|---|---|
