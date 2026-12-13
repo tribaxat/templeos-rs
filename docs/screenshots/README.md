@@ -7,6 +7,9 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 21:08:01 | [2026-12-13-210801-gui50-build-built.png](2026-12-13-210801-gui50-build-built.png) | 12c16e8f2950 | `target/ad17local/build-built.ppm` | #486 Local build diagnostics and corrected guest application |
+| 2026-12-13 21:07:18 | [2026-12-13-210718-gui50-build-error.png](2026-12-13-210718-gui50-build-error.png) | 1e2b54a5f7b5 | `target/ad17local/build-error.ppm` | #486 Local build diagnostics and corrected guest application |
+| 2026-12-13 21:05:09 | [2026-12-13-210509-gui50-terminal.png](2026-12-13-210509-gui50-terminal.png) | da0bcdb0be9b | `target/ad26/terminal.ppm` | #486 WASI commands, cancellation and terminal input |
 | 2026-12-13 20:41:52 | [2026-12-13-204152-ad12-terminal-1920x1080-completion.png](2026-12-13-204152-ad12-terminal-1920x1080-completion.png) | ad895660ace7 | `target/ad12term/1920x1080-completion.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
 | 2026-12-13 20:41:45 | [2026-12-13-204145-ad12-terminal-1920x1080-commands.png](2026-12-13-204145-ad12-terminal-1920x1080-commands.png) | 5eb320a5b883 | `target/ad12term/1920x1080-commands.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
 | 2026-12-13 20:36:18 | [2026-12-13-203618-ad12-terminal-1280x800-completion.png](2026-12-13-203618-ad12-terminal-1280x800-completion.png) | 58ce967bef9d | `target/ad12term/1280x800-completion.ppm` | #486 Output and nested completion after clearing old stderr and stdout |
