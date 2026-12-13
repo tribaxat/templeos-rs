@@ -3273,20 +3273,56 @@ mod tests {
     #[test]
     fn panel_clock() {
         let (mut d, _, b) = shell_desk();
-        let leap = Calendar::local(1_709_164_800, 0).unwrap();
+        // Local midnight arrives an hour before UTC midnight.
+        let midnight = 1_709_251_200 - 3600;
+        let leap = Calendar::local(midnight - 1, 60).unwrap();
         d.set_clock(leap);
         d.key(u32::from(b'p'), ALT);
         d.key(K_LEFT, 0);
         d.key(K_LEFT, 0);
         d.key(u32::from(b' '), 0);
         assert_eq!(d.chrome(), Some(Chrome::Calendar));
+        assert_eq!(
+            (leap.month, leap.day, leap.days, leap.first),
+            (2, 29, 29, 4)
+        );
         d.damage = None;
         d.set_clock(leap);
         assert!(d.damage.is_none());
-        d.set_clock(Calendar::local(1_709_251_200, 0).unwrap());
+        d.set_clock(Calendar::local(midnight, 60).unwrap());
+        assert_eq!(d.chrome(), Some(Chrome::Calendar));
+        let march = d.clock.unwrap();
+        assert_eq!(
+            (march.month, march.day, march.days, march.first),
+            (3, 1, 31, 5)
+        );
         assert!(d.damage.is_some());
         d.key(0x1b, 0);
         assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+    }
+
+    #[test]
+    fn panel_clock_with_overflow() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        let before = d.layout().buttons;
+        d.set_clock(Calendar::local(1_704_067_200, -30).unwrap());
+        let layout = d.layout();
+        assert!(layout.buttons < before);
+        assert_eq!(layout.visible + 1, layout.buttons);
+        let (more, _, mw, _) = d.element(layout.buttons).parts();
+        let (clock, _, cw, _) = d.element(layout.buttons + 1).parts();
+        assert!(more + mw <= clock && clock + cw <= d.element(d.agent_index()).parts().0);
+        d.activate(layout.buttons);
+        assert_eq!(d.chrome(), Some(Chrome::More));
+        d.key(0x1b, 0);
+        d.pointer(clock + 10 - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Calendar));
+        let date = d.clock.unwrap();
+        assert_eq!((date.year, date.month, date.day), (2023, 12, 31));
     }
 
     #[test]

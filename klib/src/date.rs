@@ -257,6 +257,7 @@ mod tests {
 
     #[test]
     fn panel_calendar() {
+        assert_eq!(utc_offset(b"other=60"), 0);
         assert_eq!(utc_offset(b"other=x\nutc_offset_minutes=+345\r\n"), 345);
         assert_eq!(utc_offset(b"utc_offset_minutes=-720"), -720);
         assert_eq!(utc_offset(b"utc_offset_minutes=840"), 840);
@@ -264,6 +265,18 @@ mod tests {
             assert_eq!(utc_offset(format!("utc_offset_minutes={v}").as_bytes()), 0);
         }
         assert_eq!(Calendar::local(u64::MAX, 0), None);
+        assert_eq!(
+            Calendar::local(1_704_067_200 - 1800, utc_offset(b"utc_offset_minutes=60")),
+            Some(Calendar {
+                year: 2024,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 30,
+                first: 1,
+                days: 31,
+            })
+        );
         assert_eq!(
             Calendar::local(1_704_067_200, -30),
             Some(Calendar {
