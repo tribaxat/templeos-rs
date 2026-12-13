@@ -31,8 +31,8 @@ pub const NAME_MAX: usize = 64;
 pub const VALUE_MAX: usize = 4096;
 pub const ENV_BYTES: usize = 32 << 10;
 
-/// The commands that change the shell itself (contract "Built-ins").
-pub const BUILTINS: [&[u8]; 2] = [b"cd", b"unset"];
+/// Resolved inside the shell, also used by Term for command completion.
+pub const BUILTINS: [&[u8]; 6] = [b"cd", b"clear", b"echo", b"kill", b"ps", b"unset"];
 
 /// One expanded stage. `env` is the shell's variables with the stage's assignments applied:
 /// the command's environment, or the shell's new variables for a line of assignments only.

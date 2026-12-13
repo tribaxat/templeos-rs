@@ -8,6 +8,51 @@ use core::mem;
 
 pub mod expand;
 
+/// GUI48 stdout control frame with a count no command can consume. Child
+/// lookalikes already get split by the relay. A real completion still follows.
+pub const CLEAR: &[u8; 9] = b"\0\xff\xff\xff\xff\xff\xff\xff\xff";
+
+/// Only positive decimal process IDs fit the GUI26 records.
+pub fn kill_pid(args: &[Vec<u8>]) -> Option<u32> {
+    let [id] = args else { return None };
+    if !id.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(id)
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|&n| n != 0)
+}
+
+pub fn echo(args: &[Vec<u8>]) -> Vec<u8> {
+    let mut line = args.join(&b' ');
+    line.push(b'\n');
+    line
+}
+
+#[test]
+fn terminal_commands() {
+    assert_eq!(echo(&[]), b"\n");
+    assert_eq!(
+        echo(&[b"a b".to_vec(), vec![], b"-n".to_vec()]),
+        b"a b  -n\n"
+    );
+    assert_eq!(kill_pid(&[]), None);
+    assert_eq!(kill_pid(&[vec![b'1'], vec![b'2']]), None);
+    for id in ["", "+1", "-1", "0", " 1", "1a", "4294967296"] {
+        assert_eq!(kill_pid(&[id.as_bytes().to_vec()]), None);
+    }
+    assert_eq!(kill_pid(&[b"01".to_vec()]), Some(1));
+    assert_eq!(kill_pid(&[b"4294967295".to_vec()]), Some(u32::MAX));
+    let mut bytes = Vec::new();
+    crate::shell_session::relay(CLEAR, |part| {
+        assert_ne!(part, CLEAR);
+        bytes.extend_from_slice(part);
+    });
+    assert_eq!(bytes, CLEAR);
+}
+
 /// Contract "Limits": line length in bytes, without the newline.
 pub const MAX_LINE: usize = 4096;
 /// Contract "Limits": pipeline stages.
@@ -636,7 +681,7 @@ mod tests {
         assert_eq!(command.directory, None);
         assert_eq!(
             command.matches(expand::BUILTINS.into_iter(), 1),
-            Insert(b"d".to_vec())
+            List(b"cd\nclear".to_vec())
         );
         assert_eq!(command.matches(names[..1].iter().copied(), 1), Unchanged);
         assert_eq!(

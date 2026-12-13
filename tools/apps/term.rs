@@ -385,6 +385,14 @@ impl App {
                 continue;
             }
             let m = &buf[..n as usize];
+            if !err && m == shell::CLEAR {
+                self.term.clear();
+                self.logged = (0, 0);
+                if self.log {
+                    debug(b"term cleared");
+                }
+                continue;
+            }
             if !err && sh.pending.consume(m) {
                 continue;
             }
