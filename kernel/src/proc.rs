@@ -2017,20 +2017,46 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let mut buf = [0; SETTINGS_MAX];
     let line = &mut buf[..len as usize];
     copy_in(ptr, line)?;
-    let old = state().utc_offset;
-    if let Some(new) = settings::change(old, line, |bytes| {
-        // SAFETY: disk supplies Adam's locked context. Both slices are kernel-owned.
-        disk(|cx| unsafe {
-            if dsk::is_dir(cx, settings::PATH)? {
-                return Ok(Err(E_IO));
-            }
-            workspace::room(cx, workspace::blocks(bytes.len()))?;
-            if dsk::file_write(cx, settings::PATH, bytes, 0, 0)? == 0 {
-                return Err(dsk::Throw::File);
-            }
-            Ok(Ok(()))
-        })?
-    })? {
+    let new = settings::parse(line)?;
+    let changed = new != state().utc_offset;
+    // SAFETY: disk supplies Adam's locked context. The device stays mounted
+    // throughout this call and both path and data are kernel-owned.
+    disk(|cx| unsafe {
+        use crate::journal::{self, Install};
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        // Even a no-op requires a persistent drive. The normal disk epilogue
+        // releases its empty reservation. RAM C has no journal.
+        // Allow for /Modern growing by one block, bitmap updates and its
+        // parent entry. Single mode refuses overflow instead of rolling over.
+        let required = if changed {
+            workspace::blocks(settings::FILE_MAX)
+                + workspace::dir_blocks(cx, b"C:/Modern")?
+                + 1
+                + 16
+        } else {
+            0
+        };
+        if !journal::begin_install(bd, required as usize) {
+            return Err(dsk::Throw::Drv);
+        }
+        if !changed {
+            return Ok(Ok(()));
+        }
+        if dsk::is_dir(cx, settings::PATH)? {
+            return Err(dsk::Throw::File);
+        }
+        let bytes = settings::encode(new);
+        workspace::room(cx, workspace::blocks(bytes.len()))?;
+        if dsk::file_write(cx, settings::PATH, &bytes, 0, 0)? <= 0 {
+            return Err(dsk::Throw::File);
+        }
+        match journal::commit_install(bd, || true)? {
+            Install::Published => Ok(Ok(())),
+            Install::RecoveryPending => Ok(Err(E_RECOVERY)),
+            Install::Expired => Err(dsk::Throw::Drv),
+        }
+    })??;
+    if changed {
         state().utc_offset = new;
         window::apply_settings(new, true);
     }

@@ -1,13 +1,21 @@
-"""GUI28. Commit on installed C, fail a commit, reboot and restore UTC at scale 2."""
+"""GUI28. Refuse journal-free C, then check commit, rollback and replay on installed C."""
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import zlib
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_install
 import mkimage
+import mknvme_fixture as nvme
+import mkrelease
+import redsea_mkiso
+import run_kernel
 import test_ad6_memory as ad6
 import test_ad7_services as ad7
 from test_display import fnv, ppm
@@ -45,30 +53,110 @@ def check_clock(w, h, pixels, east):
             sys.exit(f'wrong panel clock at {left}: {mask:016x}')
 
 
+def plain_disk():
+    """A writable RedSea partition with the GUI16 file but no journal."""
+    disk = bytearray(nvme.BLOCKS * 512)
+    nvme.gpt(disk)
+    tree = [('Modern', [('Settings.TXT', b' \tutc_offset_minutes=780 \r\n')])]
+    vol, _ = redsea_mkiso.build_volume(tree, nvme.P2[0], 8192)
+    start = nvme.P2[0] * 512
+    disk[start:start + len(vol)] = vol
+    Path(nvme.image_path(OUT / 'plain.img')).write_bytes(disk)
+    return disk
+
+
+def live_disk(base):
+    """Reuse the plain boot's debug kernel and selector on a disposable AD27 medium."""
+    esp = Path(ad7.latest_run()) / 'esp'
+    ram = image('live')
+    tree = {
+        b'EFI        ': {
+            b'BOOT       ': {b'BOOTX64 EFI': (esp / 'EFI/TOS/SELECT.EFI').read_bytes()},
+            b'TOS        ': {b'KERNEL  EFI': (esp / 'EFI/BOOT/BOOTX64.EFI').read_bytes(),
+                             b'PROFILE TXT': b'modern\n'},
+        },
+        b'TEMPLEOSIMG': Path(ram).read_bytes(),
+    }
+    with open(nvme.image_path(OUT / 'live.img'), 'wb') as f:
+        mkrelease.write_disk(f, tree)
+    args = (base + ' -drive file=target/gui28/live.img,format=raw,if=none,id=src,snapshot=on'
+            ' -device ide-hd,drive=src,bootindex=0')
+    with patch.dict(os.environ, TOS_QEMU_ARGS=args, KERNEL_NVME='qemu'):
+        log = run_kernel.run(timeout=150, esp=False, image=ram, ready=('select', 0),
+                             keys='\x05select: waiting for A, E or I\ne', finish_after='proc 1: gui28 done')
+    if not all(s in log for s in ('modern: live RAM drive C', 'write -10 read true changes Some(0)',
+                                  'proc 1: gui28 pass')):
+        sys.exit(f'live refusal failed\n{log[-1600:]}')
+    print('GUI28 live RAM refusal pass')
+
+
+def scenario(base, mode, shot):
+    # Only the recovery boot uses X4's existing failure on the first home
+    # write after the header flush. Reboot with the normal kernel for replay.
+    flags = {}
+    if mode == 'recover':
+        flags['CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS'] = '--cfg x4_publication_test'
+    with patch.dict(os.environ, flags):
+        return ad7.boot(base, fault='io' if mode == 'fail' else None, timeout=150, image=image(mode), shot=shot,
+                        boot_profile=b'modern\n', boot_display=b'1920x1080\n' if mode in ('reboot', 'recover') else None,
+                        ready=('modern', 1), finish_after='proc 1: gui28 done')
+
+
+def check_storage(mode, installed, offset):
+    """Verify the stopped disk independently of the session's cached readback."""
+    disk = OUT / 'disk.img'
+    if mode == 'recover':
+        with disk.open('rb') as f:
+            journal = check_install.parts_ok(f, disk.stat().st_size // 512)[-1]
+            if not check_install.journal_header(f, journal[1]).startswith(b'TOSJRNL1'):
+                sys.exit('missing committed journal header before recovery')
+        return
+    # check_install also verifies the cleared journal and both GPT copies.
+    with tempfile.TemporaryDirectory(dir=OUT) as extracted:
+        subprocess.run(ad7.CHECK + ['check', str(disk), *installed, extracted],
+                       check=True, stdout=subprocess.DEVNULL)
+        expected = f'settings=1\nutc_offset_minutes={offset}\n'.encode()
+        if Path(extracted, 'Modern/Settings.TXT').read_bytes() != expected:
+            sys.exit(f'wrong settings on disk after {mode}')
+
+
 def main():
     ad6.OUT = ad7.OUT = str(OUT)
-    ad7.DISK = 'target/gui28/disk.img'
+    ad7.DISK = 'target/gui28/plain.img'
     ad6.build_fixtures({}, [(ELF, str(Path(ROOT, 'tools/fixtures/gui28/settings.rs')))])
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none -rtc base=2024-02-29T12:00:00'
-    ad7.install(base)
+    original = plain_disk()
+    log = scenario(base, 'plain', None)
+    if ('nvme: 1 of 2 partitions mounted' not in log or 'proc 1: gui28 pass' not in log
+            or 'write -10 read true changes Some(0)' not in log
+            or (OUT / 'plain.img').read_bytes() != original):
+        sys.exit(f'journal-free refusal failed\n{log[-1600:]}')
+    print('GUI28 journal-free refusal pass, disk unchanged')
+    live_disk(base)
+    ad7.DISK = 'target/gui28/disk.img'
+    installed = ad7.install(base)
     for mode, offsets, size in [('initial', ['0', '780'], (1280, 800)),
                                 ('fail', ['780'], (1280, 800)),
-                                ('reboot', ['780', '0'], (1920, 1080))]:
+                                ('reboot', ['780', '0'], (1920, 1080)),
+                                ('recover', ['0'], (1920, 1080)),
+                                ('replay', ['780'], (1280, 800))]:
         shot = str(OUT / f'{mode}.ppm')
         Path(shot).unlink(missing_ok=True)
-        log = ad7.boot(base, fault='io' if mode == 'fail' else None, timeout=150, image=image(mode), shot=shot,
-                       boot_profile=b'modern\n', boot_display=b'1920x1080\n' if mode == 'reboot' else None,
-                       ready=('modern', 1), finish_after='proc 1: gui28 done')
+        log = scenario(base, mode, shot)
         w, h, pixels = ppm(shot)
         if (re.findall(r'^desk utc_offset_minutes=(-?\d+)', log, re.M) != offsets
                 or 'proc 1: gui28 pass' not in log
                 or (mode == 'initial' and 'proc 1: confined pass' not in log)
                 or (mode == 'fail' and 'journal: fault io fails a write' not in log)
+                or (mode == 'recover' and ('test: install home write failed after header flush' not in log
+                                           or 'write -12 read true changes Some(0)' not in log))
+                or (mode == 'replay' and not re.search(r'replayed [1-9]\d* blocks', log))
                 or 'nvme: 1 of 6 partitions mounted' not in log
                 or (w, h) != size or f'win screen hash {fnv(pixels):016x}' not in log
                 or re.search(r'^halted|^fault 0x|panic|gui28 fail|^proc \d+ fault', log, re.M)):
             sys.exit(f'GUI28 {mode} failed\n{log[-2500:]}')
         check_clock(w, h, pixels, offsets[-1] == '780')
+        check_storage(mode, installed, offsets[-1])
         print(f'GUI28 {mode} {w}x{h} pass, offsets {offsets}')
 
 

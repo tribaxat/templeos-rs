@@ -490,8 +490,9 @@ py -I tools/scripts/test_ad16_policy.py
 # not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib procs
 py -I tools/scripts/test_gui26_procs.py
 
-# GUI28 (#379). Install on target/gui28/disk.img, write at scale 1, fail a
-# journal commit, reboot and restore UTC at scale 2.
+# GUI28 (#379). Refuse live RAM and journal-free C, then install on target/gui28/disk.img.
+# Check a successful write, pre-header failure and reset at scale 2. Use X4's
+# post-header home-write fault, reboot normally and verify the replayed file.
 py -I tools/scripts/test_gui28_settings.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,

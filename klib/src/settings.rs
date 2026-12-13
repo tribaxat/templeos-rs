@@ -11,12 +11,14 @@ pub fn load(file: &[u8]) -> i16 {
     let line = match file.strip_prefix(HEADER) {
         Some(line) if line.ends_with(b"\n") => line,
         Some(_) => return 0,
-        None => file,
+        // GUI16 trimmed ASCII whitespace. Bound the original line first.
+        None if file.len() <= SETTINGS_MAX => file.trim_ascii(),
+        None => return 0,
     };
     parse(line).unwrap_or_default()
 }
 
-fn parse(line: &[u8]) -> Result<i16, i64> {
+pub fn parse(line: &[u8]) -> Result<i16, i64> {
     if line.len() > SETTINGS_MAX {
         return Err(E_LIMIT);
     }
@@ -36,18 +38,8 @@ pub fn text(offset: i16) -> alloc::string::String {
     format!("utc_offset_minutes={offset}\n")
 }
 
-/// A caller can publish only after persistence succeeds.
-pub fn change(
-    old: i16,
-    line: &[u8],
-    save: impl FnOnce(&[u8]) -> Result<(), i64>,
-) -> Result<Option<i16>, i64> {
-    let new = parse(line)?;
-    if new == old {
-        return Ok(None);
-    }
-    save(&[HEADER, text(new).as_bytes()].concat())?;
-    Ok(Some(new))
+pub fn encode(offset: i16) -> alloc::vec::Vec<u8> {
+    [HEADER, text(offset).as_bytes()].concat()
 }
 
 #[cfg(test)]
@@ -59,6 +51,16 @@ mod tests {
     }
 
     #[test]
+    fn legacy_whitespace() {
+        assert_eq!(load(b" \tutc_offset_minutes=+345 \r\n"), 345);
+        assert_eq!(load(b"\tutc_offset_minutes=-720\t"), -720);
+        assert_eq!(load(b"  utc_offset_minutes=60             "), 0);
+        assert_eq!(load(b" utc_offset_minutes=60\n x"), 0);
+        assert_eq!(load(b"settings=1\n utc_offset_minutes=60\n"), 0);
+        assert_eq!(parse(b" utc_offset_minutes=60 "), Err(E_INVAL));
+    }
+
+    #[test]
     fn reject_duplicate() {
         assert_eq!(
             super::load(b"utc_offset_minutes=780\nutc_offset_minutes=1"),
@@ -67,39 +69,26 @@ mod tests {
     }
 
     #[test]
-    fn bounds_and_commit() {
+    fn bounds_and_round_trip() {
         let longest = b"utc_offset_minutes=000000000840\n";
         assert_eq!(longest.len(), SETTINGS_MAX);
         assert_eq!(parse(longest), Ok(840));
         assert_eq!(load(b""), 0);
         assert_eq!(load(b"settings=2\nutc_offset_minutes=60\n"), 0);
         assert_eq!(load(b"utc_offset_minutes=60\nx"), 0);
-        for v in [-720, 840, 345] {
-            assert_eq!(
-                change(0, text(v).as_bytes(), |file| {
-                    assert_eq!(load(file), v);
-                    for n in 0..file.len() {
-                        assert_eq!(load(&file[..n]), 0);
-                    }
-                    Ok(())
-                }),
-                Ok(Some(v))
-            );
+        for v in [-720, 840, 345, 0] {
+            let file = encode(v);
+            assert_eq!(load(&file), v);
+            for n in 0..file.len() {
+                assert_eq!(load(&file[..n]), 0);
+            }
         }
         for v in ["-721", "841", "", "9x", "2\nunknown=3", "32768", "1\0"] {
             let line = format!("utc_offset_minutes={v}");
-            assert_eq!(change(60, line.as_bytes(), |_| panic!()), Err(E_INVAL));
+            assert_eq!(parse(line.as_bytes()), Err(E_INVAL));
             assert_eq!(load(line.as_bytes()), 0);
         }
         assert_eq!(parse(&[0; SETTINGS_MAX + 1]), Err(E_LIMIT));
-        assert_eq!(
-            change(60, b"utc_offset_minutes=+60\r\n", |_| panic!()),
-            Ok(None)
-        );
-        assert_eq!(
-            change(60, text(0).as_bytes(), |_| Err(crate::sys::E_IO)),
-            Err(crate::sys::E_IO)
-        );
-        assert_eq!(change(60, text(0).as_bytes(), |_| Ok(())), Ok(Some(0)));
+        assert_eq!(parse(b"utc_offset_minutes=+60\r\n"), Ok(60));
     }
 }

@@ -483,6 +483,8 @@ pub fn settings_read(buf: &mut [u8]) -> i64 {
 }
 
 /// Replace the settings with one line (minutes east of UTC, -720..=840).
+/// Requires writable journaled C. On E_RECOVERY reboot and reread after
+/// replay. Errors leave the current session and window events unchanged.
 pub fn settings_write(line: &[u8]) -> i64 {
     sc(57, line.as_ptr() as u64, line.len() as u64, 0, 0)
 }

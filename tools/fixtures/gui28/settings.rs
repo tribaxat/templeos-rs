@@ -53,8 +53,8 @@ fn writer() -> bool {
     };
     let mode = &m[..n];
     let (before, after) = match mode {
-        b"initial" => (ZERO, EAST),
-        b"reboot" | b"fail" => (EAST, ZERO),
+        b"initial" | b"recover" | b"live" => (ZERO, EAST),
+        b"reboot" | b"fail" | b"plain" => (EAST, ZERO),
         _ => return false,
     };
     let Ok(w) = window_create(200, 60) else {
@@ -70,21 +70,30 @@ fn writer() -> bool {
     {
         return false;
     }
-    if mode == b"fail" {
-        return settings_write(after) == E_IO && reads(before) && changes(w) == Some(0);
+    if matches!(mode, b"plain" | b"live") && settings_write(before) != E_IO {
+        return false;
     }
     let result = settings_write(after);
-    let read = reads(after);
+    let expected = match mode {
+        b"plain" | b"fail" | b"live" => E_IO,
+        b"recover" => E_RECOVERY,
+        _ => 0,
+    };
+    let read = reads(if expected == 0 { after } else { before });
     let events = changes(w);
     debug(alloc::format!("write {result} read {read} changes {events:?}").as_bytes());
-    result == 0 && read && events == Some(1) && settings_write(after) == 0 && changes(w) == Some(0)
+    result == expected
+        && read
+        && events == Some(usize::from(expected == 0))
+        && (expected != 0 || (settings_write(after) == 0 && changes(w) == Some(0)))
 }
 
 fn supervisor(mode: &[u8]) -> bool {
     let (before, after) = match mode {
         b"initial" => (ZERO, EAST),
         b"reboot" => (EAST, ZERO),
-        b"fail" => (EAST, EAST),
+        b"plain" | b"fail" | b"replay" => (EAST, EAST),
+        b"recover" | b"live" => (ZERO, ZERO),
         _ => return false,
     };
     if !reads(before) || settings_write(EAST) != E_RIGHTS {
@@ -114,6 +123,9 @@ fn supervisor(mode: &[u8]) -> bool {
     let Ok(w) = window_create(300, 60) else {
         return false;
     };
+    if mode == b"replay" {
+        return changes(w) == Some(0) && window_title(w, before.trim_ascii()) == 0;
+    }
     let mut m = [0; CHUNK];
     if spawn(1, 0, &mut h) != 0
         || recv(h[2], &mut m) != 5

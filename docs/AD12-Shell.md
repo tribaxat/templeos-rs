@@ -37,9 +37,13 @@ The modern panel samples the same UTC seconds as call 34 at startup and every 1,
 
 Before the first frame the kernel reads `C:/Modern/Settings.TXT`, outside the file service root `C:/Modern/Files/`. A missing, unreadable, oversized or malformed file selects UTC. The panel clock and calendar use the offset. Call 34 stays in UTC.
 
-The [application calls](AD6-Process-Contract.md) exchange one ASCII line of at most 32 bytes, for example `utc_offset_minutes=330`. The decimal offset in minutes east of UTC can have a sign and ranges from -720 through +840. Input accepts an optional LF or CRLF. Call 56 returns canonical decimal with LF, including to confined readers. The on-disk version starts with `settings=1` and LF followed by the line with a required final newline. This rejects every truncated prefix of a file the kernel writes. A single unversioned GUI16 line remains readable.
+The [application calls](AD6-Process-Contract.md) exchange one ASCII line of at most 32 bytes, for example `utc_offset_minutes=330`. The decimal offset in minutes east of UTC can have a sign and ranges from -720 through +840. Input accepts an optional LF or CRLF. Call 56 returns canonical decimal with LF, including to confined readers. The on-disk version starts with `settings=1` and LF followed by the line with a required final newline. This rejects every truncated prefix of a file the kernel writes. A single unversioned GUI16 line may include surrounding ASCII whitespace within its 32-byte limit. Duplicate values invalidate the file.
 
-The supervisor grants right 4 explicitly to the intended settings process. No process starts with it and children do not inherit it. The settings application belongs to GUI29. Call 57 validates the whole replacement and commits it through the drive C journal before changing the desk or signalling windows. An unchanged value skips disk I/O. Invalid, refused, failed and unchanged writes send no event. Each open window has one pending change bit, independent of its input queue. Event 7 tells a reader to fetch the latest value.
+The supervisor grants right 4 explicitly to the intended settings process. No process starts with it and children do not inherit it. The settings application belongs to GUI29. Call 57 requires writable journaled C even for an unchanged value. Live RAM and journal-free volumes return `E_IO`. The kernel reserves one transaction before replacing the file. An unchanged value writes no blocks.
+
+Only a successful commit changes the desk and signals windows. Each open window has one pending change bit, independent of its input queue. Event 7 tells a reader to fetch the latest value. Invalid, refused, failed and unchanged writes send no event.
+
+A failure before the journal header is written returns `E_IO` and leaves the previous file in place. If the header may already be durable, call 57 returns `E_RECOVERY` and the drive stays unavailable for the rest of the boot. Call 56 and the clock retain the old session value. Reboot and read again after recovery. A valid committed header replays the replacement before the first frame.
 
 ### Screenshots (GUI25)
 
