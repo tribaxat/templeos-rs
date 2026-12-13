@@ -23,6 +23,9 @@ py -I tools/scripts/test_distribution.py
 # QEMU only. Recreates target/install/distribution.img, installs and boots twice.
 # Requires the UEFI target, QEMU with WHPX and the original tree.
 py -I tools/scripts/test_distribution.py --boot target/distributions/developer
+# GUI53 uses disposable copies of the installed disk at scales 1 and 2.
+py -I tools/scripts/test_distribution.py --first-use target/distributions/desktop
+py -I tools/scripts/test_distribution.py --first-use target/distributions/developer
 ```
 
 With `--boot`, the AD27 builder also writes a QEMU boot medium named `Boot.img` inside the output directory. It requires Python 3.11 or newer, the UEFI target and cached release dependencies. Omit the flag for the RedSea RAM disk alone. The installed-image test uses the boot medium when available. Modern outputs include a packages directory. The optional `--memory MiB` argument applies to binary package builds. The guest compiler still requires the [AD17 SDK volume](AD17-SDK.md).

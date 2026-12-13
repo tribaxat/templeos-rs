@@ -62,29 +62,119 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
     }
 }
 
-/// Distribution images carry binary packages in the supervisor. Only create fresh
-/// projects. An existing project or an installed app belongs to the user.
+/// Publish the directory only after close commits the file. A power cut before
+/// rename can leave a scratch directory. Never reuse or clean up someone else's.
 #[cfg(distribution)]
-fn provision() {
-    const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
-    const PACKAGES: &[(&[u8], &[u8])] = include!(env!("TOS_PACKAGES"));
-    for &(name, bytes) in PACKAGES {
-        let req = [&1u32.to_le_bytes()[..], name, b"\0/\0"].concat();
-        if launch(&req, LAUNCH_CHECK, &mut [0; 4]) != E_NOENT {
-            continue;
+fn publish(project: &[u8], file: &[u8], bytes: &[u8]) -> Result<(), i64> {
+    for i in 0..64 {
+        let temp = format!("Setup{i}");
+        let temp = temp.as_bytes();
+        match project_create(temp) {
+            E_EXIST => continue,
+            0 => (),
+            e => return Err(e),
         }
-        let project = [b"Base-", name].concat();
-        let path = [&project[..], b"/App.XFILE"].concat();
-        let installed = project_create(&project) == 0
-            && open(&path, OPEN_WRITE).is_ok_and(|h| {
-                let written = write(h, bytes);
-                close(h) == 0 && written == bytes.len() as i64
-            })
-            && app_install(&path, INSTALL_PACKAGE) == 0;
-        if !installed {
-            shell_notice(&[b"Cannot install ", name].concat());
+        let h = open(&[temp, b"/", file].concat(), OPEN_WRITE)?;
+        let written = write(h, bytes);
+        if close(h) != 0 || written != bytes.len() as i64 {
+            return Err(E_IO);
+        }
+        return match rename(temp, project) {
+            0 => Ok(()),
+            e => Err(e),
+        };
+    }
+    Err(E_LIMIT)
+}
+
+#[cfg(distribution)]
+fn install_tool(name: &[u8], bytes: &[u8]) -> Result<(), i64> {
+    let project = [b"Base-", name].concat();
+    let path = [&project[..], b"/Pending.XFILE"].concat();
+    // Only the supervisor runs here, before startup. Never install arbitrary
+    // data from drive C, even if it is a valid package with the expected name.
+    let mut entries = [0; 64];
+    match dir_list(&project, &mut entries) {
+        E_NOENT => publish(&project, b"Pending.XFILE", bytes)?,
+        n if n == b"fPending.XFILE\0".len() as i64
+            && entries.starts_with(b"fPending.XFILE\0")
+            && read_file(&path, bytes.len()).as_deref() == Ok(bytes) =>
+        {
+            ()
+        }
+        E_LIMIT | 0.. => return Err(E_EXIST),
+        e => return Err(e),
+    }
+    #[cfg(session_interrupted)]
+    {
+        debug(b"setup interrupted before install");
+        return Err(E_IO);
+    }
+    #[cfg(not(session_interrupted))]
+    {
+        const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
+        let result = app_install(&path, INSTALL_PACKAGE);
+        if result != 0 {
+            return Err(result);
+        }
+        // The only entry was Pending.XFILE. A completed Base project blocks
+        // automatic reinstallation after an intentional removal.
+        if rename(&path, &[&project[..], b"/App.XFILE"].concat()) != 0 {
+            debug(b"installed but package still pending");
+        }
+        Ok(())
+    }
+}
+
+/// Distribution images carry binary packages in the supervisor.
+#[cfg(distribution)]
+fn provision() -> Option<alloc::vec::Vec<u8>> {
+    const PACKAGES: &[(&[u8], &[u8])] = include!(env!("TOS_PACKAGES"));
+    let desktop = !cfg!(session_live) && PACKAGES.iter().any(|p| p.0 == b"Edit");
+    let mut notice = None;
+    let mut available = false;
+    #[cfg(session_interrupted)]
+    {
+        // Only the disposable GUI53 fixture carries these competing projects.
+        let _ = publish(b"Sample", b"hello.txt", b"keep me");
+        let _ = publish(b"Base-Logs", b"App.XFILE", b"private");
+    }
+    if desktop && dir_list(b"Sample", &mut [0; 64]) == E_NOENT {
+        match publish(
+            b"Sample",
+            b"hello.txt",
+            b"Welcome to Eve! Try Edit notes.txt\n",
+        ) {
+            Ok(()) => notice = Some(b"Try: cd Sample then Edit hello.txt".to_vec()),
+            Err(_) => notice = Some(b"Sample unavailable. Check drive C".to_vec()),
         }
     }
+    for &(name, bytes) in PACKAGES {
+        let req = [&1u32.to_le_bytes()[..], name, b"\0/\0"].concat();
+        let result = match launch(&req, LAUNCH_CHECK, &mut [0; 4]) {
+            0 => Ok(()),
+            E_NOENT => install_tool(name, bytes),
+            e => Err(e),
+        };
+        match result {
+            Ok(()) => available = true,
+            Err(e) => {
+                let msg = if e == E_EXIST {
+                    [name, b" missing: check Base-", name].concat()
+                } else {
+                    [name, b" missing: ", error_name(e), b". Reboot to retry"].concat()
+                };
+                debug(&msg);
+                notice = Some(msg);
+                #[cfg(session_interrupted)]
+                break;
+            }
+        }
+    }
+    if desktop && !available {
+        return Some(b"No tools. Reboot to retry setup".to_vec());
+    }
+    notice
 }
 
 fn source(app: &[u8]) -> Option<(alloc::vec::Vec<u8>, u64)> {
@@ -361,7 +451,7 @@ fn main() -> u32 {
     }
     if !restarted {
         #[cfg(distribution)]
-        provision();
+        let notice = provision();
         // A user list takes precedence over distribution defaults, even if empty.
         let startup = read_file(STARTUP, STARTUP_MAX);
         #[cfg(distribution)]
@@ -375,6 +465,10 @@ fn main() -> u32 {
                     start(b"start-up", name, &mut panel);
                 }
             }
+        }
+        #[cfg(distribution)]
+        if let Some(msg) = notice {
+            shell_notice(&msg);
         }
     }
     // Take the baseline after the first heap allocation has mapped its page tables.

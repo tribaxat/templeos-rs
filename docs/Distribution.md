@@ -34,7 +34,15 @@ Open **Logs** from the launcher or run `Logs fault` to start with a filter. Type
 
 The developer image also carries the four [I120 first-use images](AD12-Shell.md#session-supervisor-gui24) in `/Modern`. Their bytes match the packaged apps. The session uses the panel directly from the selected image for its control channel and preserves installed versions. Minimal and desktop omit these images.
 
-Each modern image contains a session built with the selected binary packages. It uses the existing supervisor install call on first boot, without a development launch list. It skips installed names and only writes into newly created `Base-<name>` projects. A conflicting project or a failed installation produces a notice. Preserve the project and inspect it before retrying a failed install. No automatic overwrite or upgrade is attempted. Removing an application leaves its project in place. A missing startup file starts Term. An existing list, including an empty one, takes precedence. A session restart skips provisioning and startup.
+Each modern image contains a session built with the selected binary packages. It uses the existing supervisor install call on first boot, without a development launch list. A missing startup file starts Term. An existing list, including an empty one, takes precedence. A session restart skips provisioning and startup.
+
+### Offline first boot (GUI53)
+
+On desktop and developer, enter `cd Sample` in Terminal and run `Edit hello.txt`. Press Esc to return to the shell. Run `Edit notes.txt`, type a note and press Ctrl+S. Close Editor and run `cat notes.txt` to read it. This needs neither networking nor the compiler volume. An existing Sample project stays untouched.
+
+If the launcher is empty, reboot to retry setup from the image. The supervisor skips installed names. It stages each file in a fresh directory, then renames the directory to publish it. An interruption can leave a scratch directory named Setup0 through Setup63. Setup skips occupied names and leaves their contents alone.
+
+Only a `Base-<name>` project containing just `Pending.XFILE` with exactly the bundled bytes can resume. After installation the package becomes `App.XFILE`. Removing an app leaves its completed project in place. If the panel names a conflicting project, inspect it and preserve its data before moving it aside and rebooting. A different package, additional files or a completed project block automatic installation. No automatic upgrade is attempted.
 
 Changing images leaves the existing applications and projects on drive C. Use a fresh disposable image to measure default contents. The modern variants retain the shared base tree, so their size difference measures the additional software. The builder prints the image size in bytes. The [AD17 volume](AD17-SDK.md) must be attached separately for guest compilation. The developer image grants wasi 1024 MiB when launched. It contains no provider configuration or credentials. The [AD20 release workflow](Hard-Work-Decomposition.md#release-session-x4) has separate acceptance criteria.
 
