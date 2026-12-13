@@ -667,6 +667,220 @@ impl Menu {
     }
 }
 
+/// A read-only viewport over borrowed rows. No selection moves with the viewport.
+pub struct ScrollView<'a> {
+    r: Rect,
+    lines: &'a [&'a [u8]],
+    top: usize,
+}
+
+impl<'a> ScrollView<'a> {
+    pub fn new(r: Rect, lines: &'a [&'a [u8]]) -> Self {
+        Self { r, lines, top: 0 }
+    }
+
+    fn rows(&self) -> usize {
+        ((self.r.h - 2 * PAD) / ROW).max(0) as usize
+    }
+
+    fn last(&self) -> usize {
+        self.lines.len().saturating_sub(self.rows())
+    }
+
+    pub fn focusable(&self) -> bool {
+        self.r.cols() >= 2 && self.rows() > 0 && self.last() > 0
+    }
+
+    pub fn top(&self) -> usize {
+        self.top
+    }
+
+    pub fn layout(&mut self, r: Rect, lines: &'a [&'a [u8]]) {
+        self.r = r;
+        self.lines = lines;
+        self.top = self.top.min(self.last());
+    }
+
+    pub fn key(&mut self, code: u32) {
+        if self.focusable() {
+            match code {
+                K_UP => self.top = self.top.saturating_sub(1),
+                K_DOWN => self.top = (self.top + 1).min(self.last()),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn wheel(&mut self, dz: i32) {
+        if self.focusable() {
+            self.top = wheel_top(self.top, dz, self.last());
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        let r = self.r;
+        if r.cols() < 2 || self.rows() == 0 {
+            return;
+        }
+        let bar = self.focusable();
+        c.chrome(r, FIELD, focused && bar);
+        for (i, line) in self.lines[self.top..].iter().take(self.rows()).enumerate() {
+            c.text(
+                r.x + PAD,
+                r.y + PAD + i as i64 * ROW,
+                line,
+                r.cols() - usize::from(bar),
+                FG,
+            );
+        }
+        if bar {
+            let track = r.h - 2 * PAD;
+            let thumb = (track * self.rows() as i64 / self.lines.len() as i64).max(2);
+            let offset = (track - thumb) * self.top as i64 / self.last() as i64;
+            c.fill(
+                Rect::new(r.x + r.w - PAD - 3, r.y + PAD + offset, 3, thumb),
+                DIM,
+            );
+        }
+    }
+}
+
+/// An inclusive horizontal range. An empty or reversed range is disabled.
+pub struct Slider {
+    pub r: Rect,
+    min: i32,
+    max: i32,
+    value: i32,
+}
+
+impl Slider {
+    pub fn new(r: Rect, min: i32, max: i32, value: i32) -> Self {
+        let max = max.max(min);
+        Self {
+            r,
+            min,
+            max,
+            value: value.clamp(min, max),
+        }
+    }
+
+    pub fn value(&self) -> i32 {
+        self.value
+    }
+
+    pub fn focusable(&self) -> bool {
+        self.max > self.min && self.r.w >= 24 && self.r.h >= 2 * PAD + LINE
+    }
+
+    pub fn key(&mut self, code: u32) {
+        if self.focusable() {
+            match code {
+                K_LEFT | K_DOWN => self.value = self.value.saturating_sub(1).max(self.min),
+                K_RIGHT | K_UP => self.value = self.value.saturating_add(1).min(self.max),
+                _ => {}
+            }
+        }
+    }
+
+    /// Pass a primary press inside the control, then the captured drag until release.
+    pub fn drag(&mut self, x: i64) {
+        if self.focusable() {
+            let span = self.r.w - 16;
+            let dx = x.saturating_sub(self.r.x + 8).clamp(0, span);
+            let range = i64::from(self.max) - i64::from(self.min);
+            self.value = (i64::from(self.min) + (dx * range + span / 2) / span) as i32;
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        let r = self.r;
+        if !self.focusable() {
+            return;
+        }
+        c.chrome(r, FIELD, focused);
+        let y = r.y + r.h / 2;
+        let span = r.w - 16;
+        let range = i64::from(self.max) - i64::from(self.min);
+        let dx = (span * (i64::from(self.value) - i64::from(self.min)) + range / 2) / range;
+        c.fill(Rect::new(r.x + 8, y - 2, span, 4), EDGE);
+        c.fill(Rect::new(r.x + 8, y - 2, dx, 4), FOCUS);
+        c.round(Rect::new(r.x + 3 + dx, y - 7, 10, 14), 4, FG);
+    }
+}
+
+/// A determinate progress bar. A nonpositive total leaves the track empty.
+pub fn progress(c: &mut Canvas, r: Rect, done: i32, total: i32) {
+    if r.w <= 2 * PAD || r.h <= 2 * PAD {
+        return;
+    }
+    c.chrome(r, FIELD, false);
+    if total > 0 {
+        let width = (r.w - 2 * PAD) * i64::from(done.clamp(0, total)) / i64::from(total);
+        c.fill(Rect::new(r.x + PAD, r.y + PAD, width, r.h - 2 * PAD), FOCUS);
+    }
+}
+
+/// Wrap fixed-width text at cell boundaries. Preserve explicit blank lines and
+/// draw only complete rows. Like TextField, input is single-byte text.
+pub fn multiline(c: &mut Canvas, r: Rect, text: &[u8], colour: u32) {
+    let cols = (r.w / CELL).max(0) as usize;
+    if cols == 0 {
+        return;
+    }
+    let mut y = r.y;
+    for line in text.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            y += LINE;
+        }
+        for part in line.chunks(cols) {
+            if y + LINE > r.y + r.h {
+                return;
+            }
+            c.mono(r.x, y, part, cols, colour);
+            y += LINE;
+        }
+        if y >= r.y + r.h {
+            return;
+        }
+    }
+}
+
+/// Help belongs to one focus stop and never takes focus itself.
+#[derive(Default)]
+pub struct Tooltip {
+    owner: Option<usize>,
+}
+
+impl Tooltip {
+    pub fn show(&mut self, owner: usize) {
+        self.owner = Some(owner);
+    }
+
+    /// Call on every focus transition (None for an inactive window) and Escape.
+    pub fn update(&mut self, focus: Option<usize>, cancel: bool) {
+        if cancel || self.owner != focus {
+            self.owner = None;
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: Rect, text: &[u8]) {
+        if self.visible() && r.cols() > 0 && r.h >= 2 * PAD + LINE {
+            c.chrome(r, SEL, false);
+            multiline(
+                c,
+                Rect::new(r.x + PAD, r.y + PAD, r.w - 2 * PAD, r.h - 2 * PAD),
+                text,
+                FG,
+            );
+        }
+    }
+}
+
 /// What a key did to a text field.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Edit {
