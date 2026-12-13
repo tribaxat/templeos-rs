@@ -95,7 +95,7 @@ def check(log, shot, first, small, size, scale):
     assert count == 20
     expected = [(1, count), (2, count), (3, count), (3, count), (2, count),
                 (1, count), (1, count), (1, 0), (1, count),
-                (1, 12), (1, count), (1, 1), (1, count), (1, 14)]
+                (1, 12), (1, count), (1, 1), (1, count), (1, 14), (1, count)]
     seen = iter(pages)
     assert all(step in seen for step in expected) and pages[-1] == expected[-1], pages
     w, h, px = ppm(shot)

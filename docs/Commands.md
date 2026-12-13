@@ -471,8 +471,10 @@ py -I tools/scripts/test_ad16_policy.py
 # boot ends at its 150 s timeout with a screen dump whose hash must equal the logged one (about 8 minutes). Exit 2 means
 # not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib procs
 py -I tools/scripts/test_gui26_procs.py
-# GUI36 (#387). Run host tests, install a disposable desktop with a synthetic fault
-# fixture and drive Logs at both scales. See target/gui36/ for logs and screen dumps.
+# GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
+# The full run also installs a disposable desktop with a synthetic fault fixture,
+# launches Logs from Eve and the shell, and checks its initial filter and minimum
+# size at both scales. See target/gui36/ for logs and screen dumps.
 py -I tools/scripts/test_gui36_log.py
 ```
 
