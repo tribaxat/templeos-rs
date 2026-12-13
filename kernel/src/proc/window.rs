@@ -225,13 +225,59 @@ impl Service {
     }
 
     fn present(&mut self, hash: bool) -> Option<u64> {
-        let result = display::compose(|s| self.desk.compose(s), hash);
+        let result = display::compose(
+            |s| {
+                let damage = self.desk.compose(s);
+                self.desk.capture(s, save_screenshot);
+                damage
+            },
+            hash,
+        );
         let preview = self.desk.preview();
         if self.preview != preview {
             self.preview = preview;
             log!("win preview {}", preview.unwrap_or(0));
         }
         result
+    }
+}
+
+/// Pick an unused name under the same disk lock as the write. The single-transaction
+/// guard prevents an oversized write from publishing a prefix before an error.
+fn save_screenshot(ppm: &[u8]) -> Option<String> {
+    use super::{FILES_DIR, disk, workspace};
+    use klib::dsk;
+    // SAFETY: disk supplies the locked context. Both slices are kernel-owned and
+    // file_find needs no output entry. No process switch occurs during composition.
+    let saved = disk(|cx| unsafe {
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        let blocks = workspace::blocks(ppm.len());
+        workspace::room(cx, blocks)?;
+        for n in 1..=9999 {
+            let name = alloc::format!("Shot{n:04}.PPM");
+            let path = [FILES_DIR, name.as_bytes()].concat();
+            if dsk::file_find(cx, &path, core::ptr::null_mut(), 0)? {
+                continue;
+            }
+            if !crate::journal::begin_install(bd, blocks as usize) {
+                return Err(dsk::Throw::Drv);
+            }
+            if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {
+                return Err(dsk::Throw::File);
+            }
+            return Ok(name);
+        }
+        Err(dsk::Throw::File)
+    });
+    match saved {
+        Ok(name) => {
+            log!("screenshot saved {name}");
+            Some(name)
+        }
+        Err(_) => {
+            log!("screenshot failed");
+            None
+        }
     }
 }
 

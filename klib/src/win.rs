@@ -76,6 +76,7 @@ const DOUBLE_PX: i64 = 4;
 pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
 /// F4, for Alt+F4; an application that gets it alone may ignore it.
 pub const K_F4: u32 = 0x104;
+const K_PRINT: u32 = 0x105;
 
 /// What a global key does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,6 +101,8 @@ pub enum Act {
     Minimise,
     /// Shows the list of these keys, or hides it when shown (GUI23).
     Keys,
+    Screenshot,
+    WindowShot,
 }
 
 impl Act {
@@ -122,6 +125,8 @@ impl Act {
             Act::Maximise => b"Maximise or restore window",
             Act::Minimise => b"Minimise window",
             Act::Keys => b"Show or hide this list",
+            Act::Screenshot => b"Save screen",
+            Act::WindowShot => b"Save focused window",
         }
     }
 }
@@ -149,6 +154,7 @@ pub fn key_name(mods: u32, code: u32) -> Vec<u8> {
         K_LEFT => b"Left",
         K_RIGHT => b"Right",
         K_F4 => b"F4",
+        K_PRINT => b"Print Screen",
         0x21..0x7F => {
             s.push((code as u8).to_ascii_uppercase());
             return s;
@@ -181,6 +187,8 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, K_UP, Act::Maximise),
     (SUPER, K_DOWN, Act::Minimise),
     (SUPER, 0x6B, Act::Keys), // Super+K
+    (0, K_PRINT, Act::Screenshot),
+    (ALT, K_PRINT, Act::WindowShot),
 ];
 
 /// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
@@ -648,6 +656,7 @@ fn content(w: usize, h: usize) -> Result<Vec<u32>, i64> {
 #[derive(Default)]
 pub struct Keys {
     e0: bool,
+    print: bool,
     /// The modifiers held by the left keys and by the right ones, so releasing one of a pair
     /// keeps the other's bit.
     held: [u32; 2],
@@ -712,6 +721,11 @@ impl Keys {
             return None;
         }
         let mods = self.mods() | other;
+        // Extended Print Screen, or SysRq with Alt. Leave keypad * alone.
+        if (e0 && code == 0x37) || (!e0 && code == 0x54) {
+            let held = core::mem::replace(&mut self.print, !up);
+            return (!up && !held).then_some((K_PRINT, mods));
+        }
         if up {
             return None;
         }
@@ -732,6 +746,11 @@ impl Keys {
         };
         Some((key, mods))
     }
+}
+
+enum Capture {
+    Screen,
+    Window(u32),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -776,6 +795,7 @@ pub struct Desk {
     /// The logical area to compose again, as x0, y0, x1, y1.
     damage: Option<(i64, i64, i64, i64)>,
     ps2: Keys,
+    capture: Option<Capture>,
     usb: Keys,
     usb_owners: [[u8; 4]; 2],
     /// See `engaged`.
@@ -834,6 +854,7 @@ impl Desk {
             next_id: 1,
             damage: Some((0, 0, w, h)),
             ps2: Keys::default(),
+            capture: None,
             usb: Keys::default(),
             usb_owners: Default::default(),
             engaged: false,
@@ -2312,6 +2333,9 @@ impl Desk {
         if let Some(act) = action {
             return self.act(act);
         }
+        if code == K_PRINT {
+            return;
+        }
         if let Some(c) = self.chrome {
             return self.chrome_key(c, code, mods);
         }
@@ -2323,6 +2347,15 @@ impl Desk {
 
     fn act(&mut self, act: Act) {
         match act {
+            Act::Screenshot => {
+                self.capture.get_or_insert(Capture::Screen);
+            }
+            Act::WindowShot => {
+                if let Some(w) = self.focus.and_then(|slot| self.window(slot)) {
+                    let id = w.id;
+                    self.capture.get_or_insert(Capture::Window(id));
+                }
+            }
             Act::Launcher if self.chrome == Some(Chrome::Launcher) => self.set_chrome(None),
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
@@ -2657,6 +2690,59 @@ impl Desk {
             && let Some((x, y)) = self.local_ptr(s)
         {
             self.send(s, Event::Wheel { x, y, dz });
+        }
+    }
+
+    /// Consume at most one request after composition, including frames without damage.
+    /// The writer returns the name only after the guest drive commits the whole file.
+    pub fn capture(
+        &mut self,
+        s: &Surface,
+        save: impl FnOnce(&[u8]) -> Option<alloc::string::String>,
+    ) {
+        let Some(request) = self.capture.take() else {
+            return;
+        };
+        if self.live_session {
+            return;
+        }
+        let (x0, y0, x1, y1) = match request {
+            Capture::Screen => (0, 0, s.width(), s.height()),
+            Capture::Window(id) => {
+                let Some(win) = self
+                    .focus
+                    .and_then(|slot| self.window(slot))
+                    .filter(|w| w.id == id)
+                else {
+                    return;
+                };
+                let (x, y, w, h) = win.outer();
+                let edge = |v: i64, end: usize| (v.max(0) as usize * self.scale).min(end);
+                (
+                    edge(x, s.width()),
+                    edge(y, s.height()),
+                    edge(x + w, s.width()),
+                    edge(y + h, s.height()),
+                )
+            }
+        };
+        let (w, h) = (x1 - x0, y1 - y0);
+        let mut ppm = alloc::format!("P6\n{w} {h}\n255\n").into_bytes();
+        // Surface dimensions are bounded. Refuse images larger than one journal.
+        let bytes = w * h * 3;
+        if bytes == 0
+            || bytes > crate::journal::MAX_BLKS as usize * 512
+            || ppm.try_reserve_exact(bytes).is_err()
+        {
+            return;
+        }
+        for y in y0..y1 {
+            for &pixel in s.row(y, x0, x1) {
+                ppm.extend_from_slice(&s.pack(pixel).to_be_bytes()[1..]);
+            }
+        }
+        if let Some(name) = save(&ppm) {
+            self.post(b"Screenshot saved", name.as_bytes());
         }
     }
 
