@@ -1173,6 +1173,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         PROCESS_GRANT => process_grant(a[0], a[1]),
         LOG_READ => log_read(a[0], a[1], a[2]),
         APP_SOURCE => workspace::app_source(a[0], a[1], a[2], a[3]),
+        APP_LIST => workspace::app_list(a[0], a[1]),
         APP_PREVIOUS => workspace::app_previous(a[0], a[1]),
         APP_EXPORT => workspace::app_export(a[0], a[1], a[2], a[3]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),

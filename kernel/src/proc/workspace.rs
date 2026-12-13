@@ -394,6 +394,25 @@ fn product_session() -> bool {
     k.restarts.is_some() && matches!(&k.images[2].elf, Elf::Mem(v) if !v.is_empty())
 }
 
+/// Snapshot at startup and each successful install, rollback or removal. Tab never
+/// rereads or hashes application images. The launcher may shorten its own copy.
+static mut CATALOGUE: Result<Vec<u8>, i64> = Ok(Vec::new());
+
+pub(super) fn app_list(buf: u64, cap: u64) -> Result<i64, i64> {
+    unconfined()?;
+    // SAFETY: As for proc::state, one core, no interrupt access or switch during the copy.
+    let data = unsafe { &*(&raw const CATALOGUE) }
+        .as_ref()
+        .map_err(|&e| e)?;
+    let len = data.len() as u64;
+    if cap < len {
+        return Err(E_LIMIT);
+    }
+    writable(state(), buf, len)?;
+    copy_out(buf, data)?;
+    Ok(len as i64)
+}
+
 /// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
 /// manifest and image check (`installed`), in name order. None without drive C.
 pub(super) fn refresh_apps() {
@@ -404,20 +423,23 @@ pub(super) fn refresh_apps() {
                 return Ok(Vec::new());
             }
             // Room for some directories that fail the checks below; each is read in full.
-            list(cx, APPS, true, 4 * klib::win::APPS_MAX)
-        })
-        .unwrap_or_else(|e| {
-            log!("shell apps: drive C unreadable ({e}), none listed");
-            Vec::new()
+            list(cx, APPS, true, app::APP_DIRS)
         })
     } else {
-        Vec::new()
+        Ok(Vec::new())
     };
-    let mut ok: Vec<Vec<u8>> = names
-        .into_iter()
-        .filter(|n| app::name(n).is_ok() && installed(n).is_ok())
-        .collect();
-    ok.sort();
+    let mut ok = Vec::new();
+    let snapshot = names
+        .inspect_err(|e| {
+            log!("shell apps: drive C unreadable ({e}), none listed");
+        })
+        .and_then(|dirs| {
+            ok = dirs;
+            app::catalogue(&mut ok, |n| installed(n).is_ok())
+        });
+    // SAFETY: As for proc::state, no interrupt handler or other core accesses this
+    // snapshot, and app_list never holds a reference across a process switch.
+    unsafe { CATALOGUE = snapshot };
     // Keep the Agent button reachable even before provisioning or with a full launcher.
     if product_session()
         && !ok

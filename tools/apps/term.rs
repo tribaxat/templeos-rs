@@ -252,7 +252,20 @@ impl App {
                 .filter_map(|entry| entry.get(1..));
             word.matches(names, room)
         } else {
-            word.matches(shell::expand::BUILTINS.into_iter(), room)
+            let mut buf = [0; APP_LIST_MAX];
+            let n = app_list(&mut buf);
+            let names = match n {
+                E_RIGHTS => {
+                    if self.log {
+                        debug(b"term catalogue denied");
+                    }
+                    &[][..]
+                }
+                n if n >= 0 => &buf[..n as usize],
+                _ => return, // A partial catalogue could turn ambiguity into a false hit.
+            };
+            let apps = names.split(|&b| b == 0).filter(|s| !s.is_empty());
+            word.matches(shell::expand::BUILTINS.into_iter().chain(apps), room)
         };
         match result {
             CompletionResult::Insert(bytes) => {

@@ -424,29 +424,36 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
 
 
 def reboot(img, display, tag):
-    """Same NVMe image, no provisioning. Only the first terminal can read the root file."""
+    """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
     if os.path.exists(capture):
         os.remove(capture)
     keys = ''.join([
         WAIT, key('up'), key('up'), key('down'), '\n', '\x01',
-        'unse', key('tab'), ' v\n', '\x01', 'cd t/src\n', '\x01',
+        'unse', key('tab'), ' v\n', '\x01',
+        key('alt-spc'), key('ret'), '\x05proc 1: installed env\n',
+        'en', key('tab'), '\n', '\x01',
+        key('alt-spc'), key('ret'), '\x05proc 1: removed env\n',
+        'en', key('tab'), '\n', '\x01',
+        'c', key('tab'), 'd t/src\n', '\x01',
         'args n', key('tab'), 'e', key('tab'), '\n', '\x01',
         'cat ne', key('tab'), '\n', '\x01', 'args missing', key('tab'), '\x01', dump(capture),
         '\n', '\x01', key('ctrl-q'), WAIT,
-        key('up'), 'args local\n', '\x01', key('up'), '\n', '\x01', key('ctrl-q'), WAIT,
+        key('up'), 'ar', key('tab'), 'gs local\n', '\x01', key('up'), '\n', '\x01', key('ctrl-q'), WAIT,
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termreboot', 1), image=img,
                          boot_profile=b'modern\n', boot_display=display)
     with open(os.path.join(OUT, tag + '-reboot.log'), 'w', newline='\n') as f:
         f.write(log)
     expected = [
-        'term out / $ args saved', 'term out [saved]', 'term out / $ unset v', 'term out / $ cd t/src',
+        'catalogue and history bounds ok', 'term out / $ args saved', 'term out [saved]', 'term out / $ unset v',
+        'installed env', 'term out / $ env', 'term out cwd=/', 'removed env', 'term out / $ en',
+        'term out / $ c', 'term out cat', 'term out cd', 'term out / $ cd t/src',
         'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
         r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
         r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
         'term out /t/src $ args missing', 'term out [missing]', 'starting confined terminal',
-        'term history memory only', 'term out / $ args local', 'term out [local]',
+        'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
         'term out / $ args local', 'term out [local]', 'history intact',
     ]
     lines = iter(log.splitlines())
