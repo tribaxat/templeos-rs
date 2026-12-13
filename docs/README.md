@@ -14,7 +14,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [Codex documentation entry](AGENTS.md) | Reference | Local guide discovery |
 | [RustPort-Plan.md](RustPort-Plan.md) | Plan | Phases, architecture, risks, and every decision (section 10) |
 | [Implementation-Plan.md](Implementation-Plan.md) | Plan | The same plan as tasks with ticks; the status of each phase |
-| [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile covers AD1 to AD34, phases 9 to 15, Eve Developer Preview 1, Phase 13.5 AI independence, third-party WASI applications and the retired OpenCode host pilot. |
+| [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile covers AD1 to AD35, phases 9 to 15, Eve Developer Preview 1, Phase 13.5 AI independence, first internet access on hardware, third-party WASI applications and the retired OpenCode host pilot. |
 | [Decision-Index.md](Decision-Index.md) | Index | Each area's decisions and the document that describes it |
 | [Layout.md](Layout.md) | Reference | What each top-level path holds and the rule that applies to it |
 | [Distribution.md](Distribution.md) | Contract | Monorepo boundaries, SDK export, application packages and image contents |

@@ -90,6 +90,14 @@ Firmware blobs: the agent can load a vendor's firmware file into a chip but cann
 - A run against a real device needs the user's approval for that device and machine. Writes to storage go only to test media the user names; the development machine's own disks and EFI partition are never touched (D16 and the safety rules in `CLAUDE.md`). Registers that write device flash or firmware are refused.
 - Phase 14 QEMU acceptance comes before Phase 8. Before Phase 8, demonstrate isolation in QEMU for the drivers enabled by the hardware test candidate, including DMA confinement where applicable (D31). The physical AD24 follow-up waits for Phase 8 and AD21.
 
+## First connection on hardware
+
+[AD35](Agent-Desktop-Plan.md#ad35-first-internet-connection) breaks the dependency between a missing network driver and the agent that could write it. The connected preparation host can research the device using the AD23 sources. Ask before sharing selected hardware IDs. Keep provider credentials out of the image and manifest. Record the source revision, driver build, exact device match and validation status. A stale or unknown match must remain visible as unsupported.
+
+Use a reviewed driver already on the candidate image for AD21. Keep agent-generated experiments separate until the physical AD24 follow-up after AD21. Test the shared network interface first, then USB Ethernet and tethering against the same disconnect and retry cases. Only the isolated controller driver owns xHCI registers and DMA. USB clients need a bounded transfer interface and must discard completions from earlier attachments.
+
+Use simulations for missing models and QEMU wherever modeled. Follow D31 before physical tests. Record the machine, controller and peripheral revisions, image, negotiated protocol and results separately for link, address, DNS, verified HTTPS and a live agent turn. A successful QEMU run or a matching hardware ID alone cannot establish physical support.
+
 ## Cost
 
 Each new chip family costs one agent task in the order of an existing phase 7 driver: the NVMe, AHCI and xHCI drivers each took one to several agent sessions with review and QEMU gates. Covering "everything" is not a fixed amount of work: the PC device space is open-ended, and the infeasible rows above stay infeasible however much agent time is spent. A useful target is a named list of supported machines, extended one device at a time on request.
