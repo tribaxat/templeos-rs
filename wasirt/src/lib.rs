@@ -706,22 +706,26 @@ impl Wasi {
             .ok_or(EBADF)?;
         match &f.obj {
             &Obj::Out(n) if self.project_only => return sys.try_output(n, bytes).map_err(|_| EIO),
-            &Obj::Out(n) => sys.output(n, bytes),
+            &Obj::Out(n) => {
+                sys.output(n, bytes);
+                f.pos += bytes.len() as u64;
+            }
             Obj::File(d, _) if f.write => {
                 let mut d = d.borrow_mut();
-                if f.append {
-                    f.pos = d.len() as u64;
-                }
-                let at = usize::try_from(f.pos).map_err(|_| EFAULT)?;
+                let at = if f.append {
+                    d.len()
+                } else {
+                    usize::try_from(f.pos).map_err(|_| EFAULT)?
+                };
                 let end = at.checked_add(bytes.len()).ok_or(ENOSPC)?;
                 if end > d.len() {
                     resize_file(&mut d, end, self.project_only)?;
                 }
                 d[at..end].copy_from_slice(bytes);
+                f.pos = end as u64;
             }
             _ => return Err(EBADF),
         }
-        f.pos += bytes.len() as u64;
         Ok(bytes.len())
     }
 
@@ -741,7 +745,7 @@ impl Wasi {
         let mut total = 0;
         for (p, len) in buffers {
             let sent = match self.write(fd, sl(m, p, len)?) {
-                Err(EIO) if total != 0 => break,
+                Err(EIO | ENOSPC) if total != 0 => break,
                 result => result?,
             };
             total += sent;
@@ -1002,17 +1006,21 @@ fn ret(r: R<()>) -> Result<i32, Error> {
     })
 }
 
-/// Each iovec of the list at `iovs`, as (address, length).
-fn iovecs(m: &mut [u8], iovs: u32, n: u32) -> R<Vec<(u32, u32)>> {
+/// Validate the count destination and all buffers before irreversible stream I/O.
+fn iovecs(m: &mut [u8], iovs: u32, n: u32, out: u32) -> R<Vec<(u32, u32)>> {
     if n > 1024 {
         return Err(EINVAL);
     }
+    sl(m, out, 4)?;
     (0..n)
         .map(|i| {
             let at = iovs
                 .checked_add(i.checked_mul(8).ok_or(EFAULT)?)
                 .ok_or(EFAULT)?;
-            Ok((get32(m, at)?, get32(m, at.checked_add(4).ok_or(EFAULT)?)?))
+            let p = get32(m, at)?;
+            let len = get32(m, at.checked_add(4).ok_or(EFAULT)?)?;
+            sl(m, p, len)?;
+            Ok((p, len))
         })
         .collect()
 }
@@ -1099,7 +1107,7 @@ fn instantiate(
                          iovs: i32,
                          n: i32,
                          out: i32| {
-        let buffers = iovecs(m, iovs as u32, n as u32)?;
+        let buffers = iovecs(m, iovs as u32, n as u32, out as u32)?;
         let total = w.readv(fd, m, buffers)?;
         put32(m, out as u32, total)
     });
@@ -1109,7 +1117,7 @@ fn instantiate(
                           iovs: i32,
                           n: i32,
                           out: i32| {
-        let buffers = iovecs(m, iovs as u32, n as u32)?;
+        let buffers = iovecs(m, iovs as u32, n as u32, out as u32)?;
         let total = w.writev(fd, m, buffers)?;
         put32(m, out as u32, total)
     });

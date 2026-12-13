@@ -251,7 +251,73 @@ fn project_file_boundaries() {
 }
 
 #[test]
-fn project_stream_progress() {
+fn project_append_progress() {
+    let (s, _) = setup();
+    let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+    let file = w
+        .open(b"/m.rs".to_vec(), O_TRUNC, RIGHT_FD_WRITE, FD_APPEND)
+        .unwrap() as i32;
+    let mut m = *b"abcd";
+    let buffers = vec![(0, 2), (2, 2)];
+    assert_eq!(w.writev(file, &mut m, buffers.clone()), Ok(4));
+    assert_eq!(w.fd(file).unwrap().pos, 4);
+
+    let cap = 4 << 20;
+    w.set_size(file, cap - 3).unwrap();
+    assert_eq!(w.writev(file, &mut m, buffers), Ok(2));
+    assert_eq!(w.fd(file).unwrap().pos, (cap - 1) as u64);
+    w.fd(file).unwrap().pos = 1;
+    assert_eq!(w.writev(file, &mut m, vec![(2, 2)]), Err(ENOSPC));
+    assert_eq!(w.fd(file).unwrap().pos, 1);
+    assert_eq!(w.write(file, b"!"), Ok(1));
+    assert_eq!(w.fd(file).unwrap().pos, cap as u64);
+    w.close(file).unwrap();
+    let f = s.0.borrow();
+    let data = &f.files[b"p/m.rs".as_slice()];
+    assert_eq!(&data[..4], b"abcd");
+    assert_eq!(&data[cap as usize - 3..], b"ab!");
+}
+
+#[test]
+fn stream_buffers_checked_before_io() {
+    // Forward four i32 arguments to each import and return its errno.
+    let wasm = b"\0asm\x01\0\0\0\x01\x09\x01\x60\x04\x7f\x7f\x7f\x7f\x01\x7f\
+                 \x02\x44\x02\x16wasi_snapshot_preview1\x07fd_read\0\0\
+                 \x16wasi_snapshot_preview1\x08fd_write\0\0\
+                 \x03\x03\x02\0\0\x05\x03\x01\0\x01\
+                 \x07\x19\x03\x04read\0\x02\x05write\0\x03\x06memory\x02\0\
+                 \x0a\x1b\x02\x0c\0\x20\0\x20\x01\x20\x02\x20\x03\x10\0\x0b\
+                 \x0c\0\x20\0\x20\x01\x20\x02\x20\x03\x10\x01\x0b";
+    let (s, w) = project_streams();
+    s.0.borrow_mut().input.push(b"xy".to_vec());
+    let engine = Engine::default();
+    let module = Module::new(&engine, wasm).unwrap();
+    let mut store = Store::new(&engine, w);
+    let instance = instantiate(&engine, &module, &mut store).unwrap();
+    let memory = instance.get_memory(&store, "memory").unwrap();
+    let m = memory.data_mut(&mut store);
+    for (at, value) in [(0, 20), (4, 1), (8, 65535), (12, 2)] {
+        put32(m, at, value).unwrap();
+    }
+    for (fd, name, queued) in [(0, "read", 1), (1, "write", 0)] {
+        let call = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&store, name)
+            .unwrap();
+        for (n, out) in [(1, 65533), (2, 16)] {
+            assert_eq!(
+                call.call(&mut store, (fd, 0, n, out)).unwrap(),
+                i32::from(EFAULT)
+            );
+            assert_eq!(s.0.borrow().input.len(), queued);
+            assert!(s.0.borrow().out.is_empty());
+        }
+        assert_eq!(call.call(&mut store, (fd, 0, 1, 16)).unwrap(), 0);
+        assert_eq!(get32(memory.data_mut(&mut store), 16), Ok(1));
+    }
+    assert_eq!(s.0.borrow().out, b"x");
+}
+
+fn project_streams() -> (Shared, Wasi) {
     let (s, _) = setup();
     let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
     for obj in [Obj::Stdin(Vec::new()), Obj::Out(1), Obj::Out(2)] {
@@ -263,6 +329,12 @@ fn project_stream_progress() {
             write: true,
         }));
     }
+    (s, w)
+}
+
+#[test]
+fn project_stream_progress() {
+    let (s, mut w) = project_streams();
     s.0.borrow_mut().input = vec![b"cdef".to_vec(), b"ab".to_vec()];
     let mut m = *b"......";
     assert_eq!(w.readv(0, &mut m, vec![(0, 0), (0, 2), (2, 4)]), Ok(2));
