@@ -53,7 +53,7 @@ fn writer() -> bool {
     };
     let mode = &m[..n];
     let (before, after) = match mode {
-        b"initial" | b"recover" | b"live" => (ZERO, EAST),
+        b"initial" | b"recover" | b"live" | b"small" | b"large" => (ZERO, EAST),
         b"reboot" | b"fail" | b"plain" => (EAST, ZERO),
         _ => return false,
     };
@@ -75,7 +75,7 @@ fn writer() -> bool {
     }
     let result = settings_write(after);
     let expected = match mode {
-        b"plain" | b"fail" | b"live" => E_IO,
+        b"plain" | b"fail" | b"live" | b"small" => E_IO,
         b"recover" => E_RECOVERY,
         _ => 0,
     };
@@ -90,10 +90,10 @@ fn writer() -> bool {
 
 fn supervisor(mode: &[u8]) -> bool {
     let (before, after) = match mode {
-        b"initial" => (ZERO, EAST),
+        b"initial" | b"large" => (ZERO, EAST),
         b"reboot" => (EAST, ZERO),
         b"plain" | b"fail" | b"replay" => (EAST, EAST),
-        b"recover" | b"live" => (ZERO, ZERO),
+        b"recover" | b"live" | b"small" => (ZERO, ZERO),
         _ => return false,
     };
     if !reads(before) || settings_write(EAST) != E_RIGHTS {
@@ -135,6 +135,10 @@ fn supervisor(mode: &[u8]) -> bool {
         || wait(h[0]) != 0
         || !reads(after)
     {
+        return false;
+    }
+    if matches!(mode, b"small" | b"large") && !session::put(b"Probe.TXT", b"writable") {
+        debug(b"follow-up write failed");
         return false;
     }
     changes(w) == Some(usize::from(before != after)) && window_title(w, after.trim_ascii()) == 0

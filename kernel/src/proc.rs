@@ -2026,10 +2026,15 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         let bd = dsk::drv_is_writable(cx, b'C')?;
         // Even a no-op requires a persistent drive. The normal disk epilogue
         // releases its empty reservation. RAM C has no journal.
-        // Allow for /Modern growing by one block, bitmap updates and its
-        // parent entry. Single mode refuses overflow instead of rolling over.
+        // Replacement frees the old allocation, even when it was too large
+        // to load at boot. Inspect only its directory entry before mutation.
         let required = if changed {
+            let release = dsk::file_read_at(cx, settings::PATH, 0, &mut [])?
+                .map_or(0, |run| settings::release_bitmap_blocks(run.size as usize));
+            // Also allow for /Modern growing by one block, the new allocation
+            // and directory bitmap updates, and the parent entry.
             workspace::blocks(settings::FILE_MAX)
+                + release as i64
                 + workspace::dir_blocks(cx, b"C:/Modern")?
                 + 1
                 + 16

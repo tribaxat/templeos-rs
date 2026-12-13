@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 import zlib
 from unittest.mock import patch
 
@@ -14,6 +15,8 @@ import check_install
 import mkimage
 import mknvme_fixture as nvme
 import mkrelease
+import mksdk
+import redsea_extract
 import redsea_mkiso
 import run_kernel
 import test_ad6_memory as ad6
@@ -120,6 +123,41 @@ def check_storage(mode, installed, offset):
             sys.exit(f'wrong settings on disk after {mode}')
 
 
+def capacity_cases(base):
+    """Freeing the old run touches at least 24 bitmap blocks before the new data."""
+    old = b'x' * (48 << 20)
+    tree = [('Modern', [('Files', []), ('Settings.TXT', old)])]
+    start = mksdk.START
+    volume, root = redsea_mkiso.build_volume(tree, start, 8192)
+    journal = start + len(volume) // 512
+    ad7.DISK = 'target/gui28/capacity.img'
+    disk = Path(nvme.image_path(OUT / 'capacity.img'))
+    for mode, length in [('large', 64), ('small', 22)]:
+        # The same RedSea volume, with capacity for 62 or 20 home blocks.
+        parts = [(start, journal - 1), (journal, journal + length - 1)]
+        entries = bytearray(mksdk.gpt(nvme.BLOCKS, parts)[2])
+        entries[128:144] = uuid.UUID(check_install.JOURNAL_TYPE).bytes_le
+        with disk.open('wb') as f:
+            for block, data in mksdk.gpt_tables(nvme.BLOCKS, mksdk.DISK_GUID, entries).items():
+                f.seek(block * 512)
+                f.write(data)
+            f.seek(start * 512)
+            f.write(volume)
+        log = scenario(base, mode, None)
+        if ('proc 1: gui28 pass' not in log or 'drive read-only' in log
+                or f'journal: partition 1 at {journal} ' not in log):
+            sys.exit(f'GUI28 {mode} journal failed\n{log[-1600:]}')
+        with disk.open('rb') as f, tempfile.TemporaryDirectory(dir=OUT) as out:
+            if check_install.journal_header(f, journal) != bytes(512):
+                sys.exit(f'uncleared {mode} journal')
+            redsea_extract.walk(f, root, 512, out, dict(files=0, bytes=0, failed=[]))
+            expected = old if mode == 'small' else b'settings=1\nutc_offset_minutes=780\n'
+            if (Path(out, 'Modern/Settings.TXT').read_bytes() != expected
+                    or Path(out, 'Modern/Files/Probe.TXT').read_bytes() != b'writable'):
+                sys.exit(f'wrong files after {mode} journal test')
+        print(f'GUI28 {mode} journal pass, settings and follow-up write verified')
+
+
 def main():
     ad6.OUT = ad7.OUT = str(OUT)
     ad7.DISK = 'target/gui28/plain.img'
@@ -133,6 +171,7 @@ def main():
         sys.exit(f'journal-free refusal failed\n{log[-1600:]}')
     print('GUI28 journal-free refusal pass, disk unchanged')
     live_disk(base)
+    capacity_cases(base)
     ad7.DISK = 'target/gui28/disk.img'
     installed = ad7.install(base)
     for mode, offsets, size in [('initial', ['0', '780'], (1280, 800)),

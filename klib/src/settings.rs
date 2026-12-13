@@ -7,6 +7,16 @@ pub const PATH: &[u8] = b"C:/Modern/Settings.TXT";
 const HEADER: &[u8] = b"settings=1\n";
 pub const FILE_MAX: usize = HEADER.len() + SETTINGS_MAX;
 
+/// Bitmap blocks touched when RedSea frees an old contiguous file. Its first
+/// block can be the last bit in a bitmap block, leaving all but one to cover.
+pub fn release_bitmap_blocks(size: usize) -> usize {
+    const BLOCK: usize = crate::hc::BLK_SIZE as usize;
+    match size.div_ceil(BLOCK) {
+        0 => 0,
+        blocks => 1 + (blocks - 1).div_ceil(BLOCK * 8),
+    }
+}
+
 pub fn load(file: &[u8]) -> i16 {
     let line = match file.strip_prefix(HEADER) {
         Some(line) if line.ends_with(b"\n") => line,
@@ -45,6 +55,22 @@ pub fn encode(offset: i16) -> alloc::vec::Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_includes_unaligned_first_block() {
+        for (size, expected) in [
+            (0, 0),
+            (1, 1),
+            (512, 1),
+            (513, 2),
+            (4097 * 512, 2),
+            (4097 * 512 + 1, 3),
+            (48 << 20, 25),
+        ] {
+            assert_eq!(release_bitmap_blocks(size), expected);
+        }
+    }
+
     #[test]
     fn gui16_control() {
         assert_eq!(super::load(b"utc_offset_minutes=780"), 780);

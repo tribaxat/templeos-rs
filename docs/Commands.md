@@ -490,7 +490,9 @@ py -I tools/scripts/test_ad16_policy.py
 # not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib procs
 py -I tools/scripts/test_gui26_procs.py
 
-# GUI28 (#379). Refuse live RAM and journal-free C, then install on target/gui28/disk.img.
+# GUI28 (#379). Refuse live RAM and journal-free C. Replace a 48 MiB settings file
+# with 62 journal slots and refuse with 20, then verify a separate write in each case.
+# Install on target/gui28/disk.img.
 # Check a successful write, pre-header failure and reset at scale 2. Use X4's
 # post-header home-write fault, reboot normally and verify the replayed file.
 py -I tools/scripts/test_gui28_settings.py
