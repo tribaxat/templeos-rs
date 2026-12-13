@@ -7,6 +7,15 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 15:23:01 | [2026-12-13-152301-ad20release-created.png](2026-12-13-152301-ad20release-created.png) | d8b8a0d3014e | `target/ad20release/created.ppm` | #646 Find launched after timely approval with the non-waiting panel clock |
+| 2026-12-13 15:17:41 | [2026-12-13-151741-ad12shell-1920x1080.png](2026-12-13-151741-ad12shell-1920x1080.png) | bf7a9dee4f19 | `target/ad12shell/1920x1080.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:17:37 | [2026-12-13-151737-ad12shell-launcher-960.png](2026-12-13-151737-ad12shell-launcher-960.png) | 955e2fb76119 | `target/ad12shell/launcher-960.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:17:23 | [2026-12-13-151723-ad12shell-tasks-960.png](2026-12-13-151723-ad12shell-tasks-960.png) | 70b69bd8f82d | `target/ad12shell/tasks-960.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:16:54 | [2026-12-13-151654-ad12shell-keys-960.png](2026-12-13-151654-ad12shell-keys-960.png) | 10e870e7aea3 | `target/ad12shell/keys-960.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:15:41 | [2026-12-13-151541-ad12shell-1280x800.png](2026-12-13-151541-ad12shell-1280x800.png) | d2fdbdf5bed7 | `target/ad12shell/1280x800.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:15:36 | [2026-12-13-151536-ad12shell-launcher-1280.png](2026-12-13-151536-ad12shell-launcher-1280.png) | fa72e898612b | `target/ad12shell/launcher-1280.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:15:23 | [2026-12-13-151523-ad12shell-tasks-1280.png](2026-12-13-151523-ad12shell-tasks-1280.png) | cb6ed78c2b20 | `target/ad12shell/tasks-1280.ppm` | #646 Desktop shell during panel clock checks |
+| 2026-12-13 15:14:52 | [2026-12-13-151452-ad12shell-keys-1280.png](2026-12-13-151452-ad12shell-keys-1280.png) | 29f06fbfe5fc | `target/ad12shell/keys-1280.ppm` | #646 Desktop shell during panel clock checks |
 | 2026-12-13 15:02:36 | [2026-12-13-150236-ad20release-repaired.png](2026-12-13-150236-ad20release-repaired.png) | 5a22d49c84ea | `target/ad20release/repaired.ppm` | #646 Repaired App after release approval and launch |
 | 2026-12-13 14:50:27 | [2026-12-13-145027-ad20release-created.png](2026-12-13-145027-ad20release-created.png) | 844bbe8522e2 | `target/ad20release/created.ppm` | #646 Find after timely install and launch approvals |
 | 2026-12-13 13:52:59 | [2026-12-13-135259-gui36-logs-minimum2.png](2026-12-13-135259-gui36-logs-minimum2.png) | 56883c0acab5 | `target/gui36/minimum2.ppm` | #387 One fault and all controls at the 616 by 228 minimum |
