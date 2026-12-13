@@ -443,7 +443,11 @@ def reboot(img, display, tag):
         'en', key('tab'), '\n', '\x01',
         'c', key('tab'), 'd t/src\n', '\x01',
         'X=1 ar', key('tab'), ' assigned\n', '\x01',
-        '>out ar', key('tab'), ' redirected\n', '\x01', 'cat out\n', '\x01',
+        '>out ar', key('tab'), ' redirected\n', '\x01',
+        # Tab between the two '>' bytes must neither list names nor move the caret.
+        # One Right then inserts the missing 'o' at the start of the append target.
+        'args more >>ut', key('left') * 3, key('tab'), key('right'), 'o\n', '\x01',
+        'cat out\n', '\x01',
         'args n', key('tab'), 'e', key('tab'), '\n', '\x01',
         'cat ne', key('tab'), '\n', '\x01', 'args missing', key('tab'), '\x01', dump(capture),
         '\n', '\x01', key('ctrl-q'), WAIT,
@@ -458,7 +462,8 @@ def reboot(img, display, tag):
         'installed env', 'term out / $ env', 'term out cwd=/', 'removed env', 'term out / $ en',
         'term out / $ c', 'term out cat', 'term out cd', 'term out / $ cd t/src',
         'term out /t/src $ X=1 args assigned', 'term out [assigned]',
-        'term out /t/src $ >out args redirected', 'term out /t/src $ cat out', 'term out [redirected]',
+        'term out /t/src $ >out args redirected', 'term out /t/src $ args more >>out',
+        'term out /t/src $ cat out', 'term out [redirected]', 'term out [more]',
         'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
         r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
         r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
@@ -466,6 +471,8 @@ def reboot(img, display, tag):
         'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
         'term out / $ args local', 'term out [local]', 'history intact',
     ]
+    if 'term out /t/src $ args more >>ut' in log:
+        return ['Tab listed matches inside the append operator']
     lines = iter(log.splitlines())
     for step in expected:
         if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):

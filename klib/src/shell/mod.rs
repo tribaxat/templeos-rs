@@ -488,7 +488,11 @@ impl Completion {
         {
             return None;
         }
-        let before = line.get(..cursor)?;
+        // Include a following '>' so the lexer can distinguish a word ending at the
+        // caret from the start of 2>, >>, 2>> or 2>&1. Other interiors are not word
+        // boundaries and were rejected above.
+        let lookahead = line.get(cursor) == Some(&b'>');
+        let before = line.get(..cursor + usize::from(lookahead))?;
         // Reuse the command lexer, including escaped blanks and pipeline separators.
         let mut quote = None;
         let mut tokens = match lex(before) {
@@ -500,6 +504,9 @@ impl Completion {
             }
             Err(_) => return None,
         };
+        if lookahead && !matches!(tokens.pop(), Some(Tok::Redir(_, at)) if at == cursor) {
+            return None;
+        }
         let mut prefix = Vec::new();
         if matches!(tokens.last(), Some(Tok::Word(w)) if w.end >= cursor) {
             let Tok::Word(word) = tokens.pop()? else {
@@ -646,6 +653,44 @@ mod tests {
             assert_eq!(
                 word.directory.as_deref(),
                 Some(b"/t/src".as_slice()),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_never_splits_a_redirect() {
+        for op in ["2>", ">>", "2>>", "2>&1"] {
+            let target = if op == "2>&1" { "" } else { "err" };
+            let line = alloc::format!("X=1 {op}{target} args hello");
+            for offset in 1..op.len() {
+                let cursor = "X=1 ".len() + offset;
+                let hit = Completion::at(line.as_bytes(), cursor, b"/t")
+                    .map(|word| word.matches([b"2tool".as_slice()].into_iter(), 32));
+                assert_eq!(hit, None, "{line} at {cursor}");
+            }
+        }
+    }
+
+    #[test]
+    fn tab_at_redirect_edges_and_literal_words() {
+        for (line, before, file, suffix) in [
+            ("2>er args", "2>er", true, "ror"),
+            (">>er args", ">>er", true, "ror"),
+            ("2>>err ar", "2>>err ar", false, "gs"),
+            ("2>&1 ar", "2>&1 ar", false, "gs"),
+            ("ar>>out", "ar", false, "gs"),
+            ("args '2'>out", "args '2'", true, "tool"),
+            ("args \\2>out", "args \\2", true, "tool"),
+            ("args '2>>' er", "args '2>>' er", true, "ror"),
+            ("args \">>\" er", "args \">>\" er", true, "ror"),
+        ] {
+            let word = Completion::at(line.as_bytes(), before.len(), b"/t").unwrap();
+            assert_eq!(word.directory.is_some(), file, "{line}");
+            let names = [b"args".as_slice(), b"error", b"2tool"];
+            assert_eq!(
+                word.matches(names.into_iter(), 32),
+                CompletionResult::Insert(suffix.as_bytes().to_vec()),
                 "{line}"
             );
         }
