@@ -412,7 +412,9 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             .flatten();
     }
     let live = handover.is_some_and(|(h, _)| h.slot == update::NONE);
-    let install = if crate::nvme::INSTALL && handover.is_none_or(|(h, _)| h.install) {
+    let live_eve =
+        live && profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern);
+    let install = if crate::nvme::INSTALL && (live_eve || handover.is_none_or(|(h, _)| h.install)) {
         let file = |name, max| load(name, max).ok().flatten().map(|b| &*b);
         let boot = uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI");
         let (kernel, selector) = if live {

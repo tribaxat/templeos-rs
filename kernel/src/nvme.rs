@@ -56,7 +56,10 @@ struct Nvme {
 /// A mapped controller between `attach` and `start`.
 // SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
 // on Adam before other tasks, and `io` inside `klib::dsk` calls with interrupts off.
-static mut ATTACHED: Option<(pci::Device, *mut u8, usize, bool)> = None;
+type Mapping = (pci::Device, *mut u8, usize, bool);
+static mut ATTACHED: alloc::vec::Vec<Mapping> = alloc::vec::Vec::new();
+// Live controllers never enter the mounted device or journal paths.
+static mut TARGETS: alloc::vec::Vec<Nvme> = alloc::vec::Vec::new();
 static mut NVME: Option<Nvme> = None;
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
@@ -89,9 +92,17 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         log!("nvme: none");
         return;
     };
+    attach_one(boot, f);
     for other in nvme {
-        log!("nvme: ignored, one controller only bdf={:?}", other.bdf);
+        if boot.live {
+            attach_one(boot, other);
+        } else {
+            log!("nvme: ignored, one controller only bdf={:?}", other.bdf);
+        }
     }
+}
+
+fn attach_one(boot: &crate::boot::BootInfo, f: &klib::pci::Function) {
     let qemu = (f.header.vendor, f.header.device) == QEMU_NVME;
     if option_env!("KERNEL_NVME") != Some("qemu") || !qemu {
         log!(
@@ -125,7 +136,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     match mapped {
         Ok((dev, regs, len)) => {
             // SAFETY: see the statics.
-            unsafe { (&raw mut ATTACHED).write(Some((dev, regs, len, boot.live))) };
+            unsafe { (*(&raw mut ATTACHED)).push((dev, regs, len, boot.live)) };
         }
         Err(e) => log!("nvme: attach failed: {e:?}"),
     }
@@ -135,9 +146,12 @@ pub fn attach(boot: &crate::boot::BootInfo) {
 /// `task::init`, with interrupts on.
 pub fn start() {
     // SAFETY: see the statics.
-    let Some((dev, regs, len, live)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
-        return;
-    };
+    for mapping in unsafe { (&raw mut ATTACHED).replace(alloc::vec::Vec::new()) } {
+        start_one(mapping);
+    }
+}
+
+fn start_one((dev, regs, len, live): Mapping) {
     let mut d = match init(dev, regs, len) {
         Ok(d) => d,
         Err((mut dev, e)) => {
@@ -159,6 +173,12 @@ pub fn start() {
         ns.blocks,
         ns.blk_size
     );
+    if live {
+        // SAFETY: still single-threaded on CPU0. Never inspect partition metadata.
+        unsafe { (*(&raw mut TARGETS)).push(d) };
+        BLANK.store(true, Ordering::Relaxed);
+        return;
+    }
     let dev = ns.dev(false);
     // `CBlkDev.max_blk` is an I64.
     let found = if ns.blocks > i64::MAX as u64 {
@@ -175,13 +195,6 @@ pub fn start() {
     let fail = d.offline;
     // SAFETY: see the statics.
     unsafe { (&raw mut NVME).write(Some(d)) };
-    if live {
-        // The live installer may inspect a blank target, never mount or replay a journal.
-        if !fail && matches!(found, Err(blk::Error::Gpt(klib::gpt::Error::NoMbr))) {
-            BLANK.store(true, Ordering::Relaxed);
-        }
-        return;
-    }
     mount_sdk();
     let mut drives = match found {
         Ok(ds) => {
@@ -340,8 +353,7 @@ pub const INSTALL: bool = match option_env!("KERNEL_NVME") {
     None => false,
 };
 
-/// Set by `start` for a disk with no MBR signature in LBA 0, which no drive uses; only
-/// the installer writes it, once a boot ([`take_blank`]).
+/// One attempt per boot on unmounted targets. Always reread LBA 0 before writing.
 static BLANK: AtomicBool = AtomicBool::new(false);
 
 /// The model string of QEMU's NVMe device (`hw/nvme/ctrl.c`).
@@ -349,27 +361,57 @@ const QEMU_MODEL: &str = "QEMU NVMe Ctrl";
 
 /// The blocks of the blank disk the installer may write: QEMU's model with 512-byte
 /// blocks, online, LBA 0 all zero. The caller holds the disk lock on CPU0 with interrupts off.
-pub fn blank() -> Result<u64, &'static str> {
-    // SAFETY: see the statics.
-    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
-    match d {
-        Some(d) if BLANK.load(Ordering::Relaxed) && !d.offline => {
-            let mut lba0 = [0u8; 512];
-            if !d.ctrl.model.starts_with(QEMU_MODEL) {
-                Err("the disk is not QEMU's NVMe model")
-            } else if d.ns.blk_size != 512 {
-                Err("the disk's blocks are not 512 bytes")
-            } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
-                Err("LBA 0 cannot be read")
-            } else if lba0.iter().any(|&b| b != 0) {
-                // Another file system or a key header may start there; an interrupted
-                // install never writes LBA 0, so its disk still passes.
-                Err("LBA 0 is not all zero")
-            } else {
-                Ok(d.ns.blocks)
-            }
+pub fn blank(index: usize) -> Result<u64, &'static str> {
+    target(index, check_blank).ok_or("no blank NVMe disk admitted by the QEMU development route")?
+}
+
+fn target<T>(index: usize, f: impl FnOnce(&mut Nvme) -> T) -> Option<T> {
+    // SAFETY: CPU0 under the disk lock. No reference escapes the operation.
+    unsafe {
+        let live = &mut *(&raw mut TARGETS);
+        if live.is_empty() && index == 0 {
+            (*(&raw mut NVME)).as_mut().map(f)
+        } else {
+            live.get_mut(index).map(f)
         }
-        _ => Err("no blank NVMe disk admitted by the QEMU development route"),
+    }
+}
+
+pub fn describe(index: usize) -> Option<alloc::string::String> {
+    target(index, |d| {
+        let status = match check_blank(d) {
+            Ok(_) => "blank",
+            Err("LBA 0 is not all zero") => "not blank",
+            Err(_) => "unavailable",
+        };
+        alloc::format!(
+            "{}  {}  {} MiB  {}",
+            index + 1,
+            d.ctrl.model,
+            d.ns.blocks.saturating_mul(d.ns.blk_size as u64) >> 20,
+            status
+        )
+    })
+}
+
+fn check_blank(d: &mut Nvme) -> Result<u64, &'static str> {
+    if BLANK.load(Ordering::Relaxed) && !d.offline {
+        let mut lba0 = [0u8; 512];
+        if !d.ctrl.model.starts_with(QEMU_MODEL) {
+            Err("the disk is not QEMU's NVMe model")
+        } else if d.ns.blk_size != 512 {
+            Err("the disk's blocks are not 512 bytes")
+        } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
+            Err("LBA 0 cannot be read")
+        } else if lba0.iter().any(|&b| b != 0) {
+            // Another file system or a key header may start there; an interrupted
+            // install never writes LBA 0, so its disk still passes.
+            Err("LBA 0 is not all zero")
+        } else {
+            Ok(d.ns.blocks)
+        }
+    } else {
+        Err("no blank NVMe disk admitted by the QEMU development route")
     }
 }
 
@@ -380,21 +422,19 @@ pub fn take_blank() -> bool {
 
 /// Writes whole blocks to the disk [`blank`] admitted, then, with `flush`, flushes. Same
 /// caller contract as [`blank`]; a failure is handled as for any other command.
-pub fn install_write(lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static str> {
-    // SAFETY: see the statics.
-    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
-    let Some(d) = d else {
-        return Err("no NVMe controller");
-    };
-    if !buf.is_empty() {
-        // `rw` only reads `buf` for a write.
-        d.rw(true, lba, buf.len() / 512, buf.as_ptr().cast_mut())
-            .map_err(|_| "write failed")?;
-    }
-    if flush {
-        d.flush().map_err(|_| "flush failed")?;
-    }
-    Ok(())
+pub fn install_write(index: usize, lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static str> {
+    target(index, |d| {
+        if !buf.is_empty() {
+            // `rw` only reads `buf` for a write.
+            d.rw(true, lba, buf.len() / 512, buf.as_ptr().cast_mut())
+                .map_err(|_| "write failed")?;
+        }
+        if flush {
+            d.flush().map_err(|_| "flush failed")?;
+        }
+        Ok(())
+    })
+    .ok_or("no NVMe controller")?
 }
 
 /// AD19 (docs/AD19-Update.md "Hand-over to the kernel"): runs `f` with block I/O on the

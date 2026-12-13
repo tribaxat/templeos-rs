@@ -1,4 +1,4 @@
-//! The installer of the compatibility profile (docs/P7-Install.md): copies the running
+//! The installer for Adam and live Eve (docs/P7-Install.md): copies the running
 //! system onto the blank QEMU NVMe disk that `nvme` admitted, in the layout of
 //! `klib::install`. The ESP gets the boot volume's AD19 boot
 //! selector, as `\EFI\BOOT\BOOTX64.EFI`, and, when the boot volume has them,
@@ -46,8 +46,20 @@ impl Source {
 
 /// Set by `main` before any task runs.
 static mut SOURCE: Source = Source::NONE;
+static LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-pub fn set_source(s: Source) {
+pub fn live() -> bool {
+    LIVE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub const ADAM: &[u8] = b"compatibility\n";
+pub const EVE: &[u8] = b"modern\n";
+
+pub fn set_source(s: Source, live: bool) {
+    LIVE.store(
+        live && s.efi.is_some(),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     // SAFETY: called once by `main` before tasks run.
     unsafe { (&raw mut SOURCE).write(s) };
 }
@@ -73,7 +85,12 @@ const CHUNK: u64 = 128;
 const FLUSH_BLKS: u64 = 16 << 11;
 
 /// Writes blocks `lba` to `lba + n` from `fill(i, block)`, `i` counted from `lba`.
-fn write(lba: u64, n: u64, mut fill: impl FnMut(u64, &mut [u8])) -> Result<(), &'static str> {
+fn write(
+    index: usize,
+    lba: u64,
+    n: u64,
+    mut fill: impl FnMut(u64, &mut [u8]),
+) -> Result<(), &'static str> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(CHUNK as usize * BLK)
         .map_err(|_| "no memory")?;
@@ -91,7 +108,7 @@ fn write(lba: u64, n: u64, mut fill: impl FnMut(u64, &mut [u8])) -> Result<(), &
             fill(i + j as u64, b);
         }
         let flush = (i + k).is_multiple_of(FLUSH_BLKS);
-        nvme::install_write(lba + i, &buf[..k as usize * BLK], flush)?;
+        nvme::install_write(index, lba + i, &buf[..k as usize * BLK], flush)?;
         i += k;
     }
     Ok(())
@@ -121,88 +138,86 @@ fn guids() -> [[u8; 16]; 7] {
 
 /// Installs onto the blank disk. Runs with the disk lock held and interrupts off, on CPU0
 /// (`nvme`'s state is CPU0's); no HolyC code runs inside.
-pub fn run() -> Result<(), &'static str> {
-    // SAFETY: GS is this core's CCPU.
-    if unsafe { (*cpu::gs()).num } != 0 {
-        return Err("the installer runs on core 0 only");
+pub fn run(index: usize, choice: Option<&'static [u8]>) -> Result<(), &'static str> {
+    let blocks = nvme::blank(index)?;
+    // SAFETY: written once before tasks run.
+    let src = unsafe { (&raw const SOURCE).read() };
+    let efi = src.efi.ok_or("no source kernel was loaded")?;
+    let select = src.select.ok_or("no source selector was loaded")?;
+    let profile = choice.or(src
+        .profile
+        .map_err(|_| "EFI/TOS/PROFILE.TXT cannot be read or is over 64 bytes")?);
+    if profile.is_some() && klib::profile::select(profile).is_err() {
+        return Err("EFI/TOS/PROFILE.TXT names no known profile");
     }
-    crate::api::dsk::locked(|| {
-        let blocks = nvme::blank()?;
-        // SAFETY: written once before tasks run.
-        let src = unsafe { (&raw const SOURCE).read() };
-        let efi = src.efi.ok_or("no source kernel was loaded")?;
-        let select = src.select.ok_or("no source selector was loaded")?;
-        let profile = src
-            .profile
-            .map_err(|_| "EFI/TOS/PROFILE.TXT cannot be read or is over 64 bytes")?;
-        if profile.is_some() && klib::profile::select(profile).is_err() {
-            return Err("EFI/TOS/PROFILE.TXT names no known profile");
-        }
-        let l = Layout::new(blocks).map_err(|e| match e {
-            klib::install::Error::TooSmall => "the disk is too small",
-            klib::install::Error::TooBig => "the disk is too large",
-        })?;
-        let esp = Esp::new(select, None, profile, src.fonts)
-            .map_err(|_| "the files do not fit the ESP")?;
-        let data = Data::new(&l, crate::api::Now());
-        let ids = guids();
-        let g = Gpt::new(&l, ids);
-        // RDRAND when the CPU has it (QEMU's default model lacks it); otherwise as random as
-        // the GUIDs. Never zero.
-        let mut last = [0; 8];
-        last.copy_from_slice(&ids[6][8..]);
-        let stamp = cpu::rdrand64().unwrap_or(u64::from_le_bytes(last)).max(1);
-        let manifest = klib::install::manifest(efi, ramdisk::image())
-            .ok_or("the kernel or drive B does not fit slot A")?;
-        let slot = Slot::new(&manifest, &[], efi, ramdisk::image(), stamp)
-            .ok_or("the kernel or drive B does not fit slot A")?;
-        nvme::take_blank();
-        log!(
-            "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes, selector {} bytes",
-            blocks,
-            ESP_START,
-            esp.used(),
-            DATA_START,
-            l.data_blks(),
-            l.journal_start(),
-            efi.len(),
-            ramdisk::image().len(),
-            select.len()
-        );
-        let len = |f: Option<&[u8]>| f.map_or(0, <[u8]>::len);
-        log!(
-            "install: profile {} bytes, fonts Sans.TTF {} Mono.TTF {} bytes",
-            len(profile),
-            len(src.fonts[0]),
-            len(src.fonts[1])
-        );
-        // First, since the blank check reads only LBA 0: a reused disk may still hold a slot
-        // header that verifies or a record copy with a higher sequence number.
-        for lba in [SLOT_B, STATE_START + COPY_AT[1], SLOT_A] {
-            write(lba, 1, |_, b| b.fill(0))?;
-        }
-        write(ESP_START, esp.used(), |s, b| esp.sector(s, b))?;
-        let rec = Record::installed(stamp).encode();
-        write(STATE_START + COPY_AT[0], 1, |_, b| b.copy_from_slice(&rec))?;
-        write(SLOT_A + 1, slot.used() - 1, |i, b| slot.block(i + 1, b))?;
-        write(DATA_START, data.used(), |i, b| data.sector(i, b))?;
-        // A clear journal header: no transaction to replay (docs/AD8-Durability.md).
-        write(l.journal_start(), 1, |_, b| b.fill(0))?;
-        nvme::install_write(0, &[], true)?;
-        log!("install: partitions written and flushed");
-        // Only once its body is durable, so a valid header never describes lost bytes.
-        nvme::install_write(SLOT_A, &slot.header.encode(), true)?;
-        log!("install: slot A stamp {:#018x} written and flushed", stamp);
-        nvme::install_write(Gpt::backup_array_lba(&l), &g.array, false)?;
-        nvme::install_write(blocks - 1, &g.backup, false)?;
-        nvme::install_write(2, &g.array, false)?;
-        nvme::install_write(1, &g.primary, true)?;
-        log!("install: GPT written and flushed");
-        if STOP {
-            log!("install: fault stop before the protective MBR");
-            return Err("stopped by KERNEL_INSTALL_FAULT");
-        }
-        nvme::install_write(0, &g.mbr, true)?;
-        Ok(())
-    })
+    let l = Layout::new(blocks).map_err(|e| match e {
+        klib::install::Error::TooSmall => "the disk is too small",
+        klib::install::Error::TooBig => "the disk is too large",
+    })?;
+    let esp =
+        Esp::new(select, None, profile, src.fonts).map_err(|_| "the files do not fit the ESP")?;
+    let data = Data::new(&l, crate::api::Now());
+    let ids = guids();
+    let g = Gpt::new(&l, ids);
+    // RDRAND when the CPU has it (QEMU's default model lacks it); otherwise as random as
+    // the GUIDs. Never zero.
+    let mut last = [0; 8];
+    last.copy_from_slice(&ids[6][8..]);
+    let stamp = cpu::rdrand64().unwrap_or(u64::from_le_bytes(last)).max(1);
+    let manifest = klib::install::manifest(efi, ramdisk::image())
+        .ok_or("the kernel or drive B does not fit slot A")?;
+    let slot = Slot::new(&manifest, &[], efi, ramdisk::image(), stamp)
+        .ok_or("the kernel or drive B does not fit slot A")?;
+    nvme::take_blank();
+    log!(
+        "install: {} blocks, ESP at {} {} blocks used, data at {} size {}, journal at {}, efi {} bytes, image {} bytes, selector {} bytes",
+        blocks,
+        ESP_START,
+        esp.used(),
+        DATA_START,
+        l.data_blks(),
+        l.journal_start(),
+        efi.len(),
+        ramdisk::image().len(),
+        select.len()
+    );
+    let len = |f: Option<&[u8]>| f.map_or(0, <[u8]>::len);
+    log!(
+        "install: profile {} bytes, fonts Sans.TTF {} Mono.TTF {} bytes",
+        len(profile),
+        len(src.fonts[0]),
+        len(src.fonts[1])
+    );
+    // First, since the blank check reads only LBA 0: a reused disk may still hold a slot
+    // header that verifies or a record copy with a higher sequence number.
+    for lba in [SLOT_B, STATE_START + COPY_AT[1], SLOT_A] {
+        write(index, lba, 1, |_, b| b.fill(0))?;
+    }
+    write(index, ESP_START, esp.used(), |s, b| esp.sector(s, b))?;
+    let rec = Record::installed(stamp).encode();
+    write(index, STATE_START + COPY_AT[0], 1, |_, b| {
+        b.copy_from_slice(&rec)
+    })?;
+    write(index, SLOT_A + 1, slot.used() - 1, |i, b| {
+        slot.block(i + 1, b)
+    })?;
+    write(index, DATA_START, data.used(), |i, b| data.sector(i, b))?;
+    // A clear journal header: no transaction to replay (docs/AD8-Durability.md).
+    write(index, l.journal_start(), 1, |_, b| b.fill(0))?;
+    nvme::install_write(index, 0, &[], true)?;
+    log!("install: partitions written and flushed");
+    // Only once its body is durable, so a valid header never describes lost bytes.
+    nvme::install_write(index, SLOT_A, &slot.header.encode(), true)?;
+    log!("install: slot A stamp {:#018x} written and flushed", stamp);
+    nvme::install_write(index, Gpt::backup_array_lba(&l), &g.array, false)?;
+    nvme::install_write(index, blocks - 1, &g.backup, false)?;
+    nvme::install_write(index, 2, &g.array, false)?;
+    nvme::install_write(index, 1, &g.primary, true)?;
+    log!("install: GPT written and flushed");
+    if STOP {
+        log!("install: fault stop before the protective MBR");
+        return Err("stopped by KERNEL_INSTALL_FAULT");
+    }
+    nvme::install_write(index, 0, &g.mbr, true)?;
+    Ok(())
 }
