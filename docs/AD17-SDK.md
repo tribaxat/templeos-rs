@@ -6,7 +6,7 @@ Status: done on 2026-12-11 (issue #322, step T5 of [Hard-Work-Decomposition.md](
 
 ## What the volume is
 
-The inventory and image digest below describe the **combined AD30 and GUI17 image** with the live installer and notification calls. See [the pinned manifest](../tools/sdk/Manifest.TXT) for individual file hashes and [the T9 comparison](#host-and-guest-builds-t9) for the historical SDK digest used to verify reproducibility.
+The inventory and image digest below describe the **GUI49 image** with the installed application catalogue. See [the pinned manifest](../tools/sdk/Manifest.TXT) for individual file hashes and [the T9 comparison](#host-and-guest-builds-t9) for the historical SDK digest used to verify reproducibility.
 
 A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe controller, beside drive C on namespace 1. Its one partition, at block 2048, holds a RedSea file system formatted in place:
 
@@ -15,12 +15,12 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `rustc.wasm` | 147,095,863 | The compiler for `wasm32-wasip1` with Cranelift, T1's build with T2's patch 0004 ([AD17-Route-Probe.md](AD17-Route-Probe.md)); Wasmi runs it in the guest (D25) |
 | `wild.wasm` | 9,551,125 | The linker, Wild without its default features (D24, [AD17-Linker.md](AD17-Linker.md)) |
 | `sysroot/lib/rustlib/x86_64-unknown-none/lib/` | 85,648,415 | `libcore`, `liballoc` and `libcompiler_builtins`, each as `.rlib` and `.rmeta` |
-| `tos.rs` | 25,083 | `tools/sdk/tos.rs`, the application SDK |
-| `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 10,171 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
+| `tos.rs` | 25,392 | `tools/sdk/tos.rs`, the application SDK |
+| `doc/SDK.TXT`, `doc/Calls.TXT`, `doc/Hello.rs` | 10,429 | The agent's context pack (AD25, I113), from `tools/sdk/doc/`: the SDK reference, the system calls with their limits and an example application ([AD15-Agent.md](AD15-Agent.md), "System context and observation") |
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 6,341 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,360,106 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The SDK with `window_child` (#364), `notify` (#368) and `system_install` (#494) has SHA-256 `0a0decd76468299c38b2ca47c8192de4824b8156d521ee2a23cff56dd2bb884c`.
+The image is 244,318,208 bytes (233 MiB): 242,360,673 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The SDK with `window_child` (#364), `notify` (#368), `system_install` (#494) and `app_list` (#485) has SHA-256 `03d4091d77778f0635e13680be7e33799a8f77981c0a5dbb0d57e6ecfe38bc51`.
 
 ### What drives the size
 
