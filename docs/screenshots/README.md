@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 18:49:34 | [2026-12-13-184934-gui49-1920x1080-completion.png](2026-12-13-184934-gui49-1920x1080-completion.png) | 5260416ae2f6 | `target/ad12term/1920x1080-completion.ppm` | #485 Installed completion after reboot. Tab preserves >> and cat out shows the redirected and appended lines. |
+| 2026-12-13 18:43:51 | [2026-12-13-184351-gui49-1280x800-completion.png](2026-12-13-184351-gui49-1280x800-completion.png) | ec3b7f3cff22 | `target/ad12term/1280x800-completion.ppm` | #485 Installed completion after reboot. Tab preserves >> and cat out shows the redirected and appended lines. |
 | 2026-12-13 18:31:45 | [2026-12-13-183145-gui49-1920x1080-completion.png](2026-12-13-183145-gui49-1920x1080-completion.png) | 2f798fac93e9 | `target/ad12term/1920x1080-completion.ppm` | #485 Installed terminal after reboot. Tab inside >> leaves the append operator intact and cat out shows both lines. |
 | 2026-12-13 18:25:53 | [2026-12-13-182553-gui49-1280x800-completion.png](2026-12-13-182553-gui49-1280x800-completion.png) | 7a15fa813895 | `target/ad12term/1280x800-completion.ppm` | #485 Installed terminal after reboot. Tab inside >> leaves the append operator intact and cat out shows both lines. |
 | 2026-12-13 18:06:15 | [2026-12-13-180615-gui49-1920x1080-completion.png](2026-12-13-180615-gui49-1920x1080-completion.png) | 79bef5134ef1 | `target/ad12term/1920x1080-completion.ppm` | #485 Installed terminal after reboot. Tab inside >> preserves append output when editing the redirection. |

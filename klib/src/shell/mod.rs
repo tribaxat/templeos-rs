@@ -474,6 +474,7 @@ pub struct Completion {
     pub directory: Option<Vec<u8>>,
     prefix: Vec<u8>,
     quote: Option<u8>,
+    after_dup: bool,
     numeric_redirect: bool,
 }
 
@@ -519,6 +520,9 @@ impl Completion {
             }
             Err(_) => return None,
         };
+        // Unlike a redirect expecting a target, 2>&1 must end at a delimiter.
+        let after_dup = matches!(tokens.last(), Some(Tok::Redir(Op::ErrToOut, at))
+            if *at + b"2>&1".len() == cursor);
         let mut prefix = Vec::new();
         if matches!(tokens.last(), Some(Tok::Word(w)) if w.end >= cursor) {
             let Tok::Word(word) = tokens.pop()? else {
@@ -530,6 +534,9 @@ impl Completion {
                 };
                 prefix.extend(bytes);
             }
+        } else {
+            // A newly inserted numeric word can also become a descriptor.
+            numeric_redirect = matches!(line.get(cursor), Some(b'<' | b'>'));
         }
         // Classify the completed tokens of this stage with the same assignment and
         // redirection rules as execution. An unfinished redirect still needs a file.
@@ -555,6 +562,7 @@ impl Completion {
             directory,
             prefix,
             quote,
+            after_dup,
             numeric_redirect,
         })
     }
@@ -574,6 +582,9 @@ impl Completion {
             [] => CompletionResult::Unchanged,
             [name] => {
                 let mut suffix = Vec::new();
+                if self.after_dup {
+                    suffix.push(b' ');
+                }
                 for &c in &name[self.prefix.len()..] {
                     if c == b' ' && self.quote.is_none() {
                         suffix.push(b'\\');
@@ -582,7 +593,7 @@ impl Completion {
                 }
                 suffix.extend(self.quote);
                 // Even an exact match needs a boundary so 223>out runs 223.
-                if self.numeric_redirect && suffix.iter().all(u8::is_ascii_digit) {
+                if self.numeric_redirect && name.iter().all(u8::is_ascii_digit) {
                     suffix.push(b' ');
                 }
                 if suffix.len() > room || suffix.is_empty() {
@@ -714,6 +725,41 @@ mod tests {
                 word.matches(names.into_iter(), 32),
                 CompletionResult::Insert(suffix.as_bytes().to_vec()),
                 "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_words_at_redirect_boundaries() {
+        use CompletionResult::*;
+        for (before, after, name, insert, expected) in [
+            ("args 2>&1", "", "file", " file", "args 2>&1 file"),
+            ("args 2>&1", ">out", "file", " file", "args 2>&1 file >out"),
+            ("args 2>&1", ">out", "2", " 2 ", "args 2>&1 2 >out"),
+            ("args 2>&1", " x", "a b", " a\\ b", "args 2>&1 'a b' x"),
+            ("args 2>&1 ", "", "file", "file", "args 2>&1 file"),
+            ("args 2>&1 f", "<in", "file", "ile", "args 2>&1 file <in"),
+            ("args 2>", "<in", "file", "file", "args 2>file <in"),
+            ("args >>", "", "file", "file", "args >>file"),
+            ("args '2>&1'", "", "2>&1x", "x", "args '2>&1x'"),
+        ] {
+            let input = format!("{before}{after}");
+            let word = Completion::at(input.as_bytes(), before.len(), b"/t").unwrap();
+            assert_eq!(word.directory.as_deref(), Some(b"/t".as_slice()));
+            let names = [name.as_bytes()];
+            let Insert(bytes) = word.matches(names.into_iter(), insert.len()) else {
+                panic!("no completion for {name} in {input}")
+            };
+            let line = format!("{before}{}{after}", core::str::from_utf8(&bytes).unwrap());
+            assert_eq!(args(&line), args(expected));
+            assert_eq!(redirs(&line), redirs(expected));
+            assert_eq!(bytes, insert.as_bytes());
+            assert_eq!(word.matches(names.into_iter(), insert.len() - 1), Unchanged);
+            assert_eq!(word.matches(core::iter::empty(), 32), Unchanged);
+            let other = format!("{name}x");
+            assert_eq!(
+                word.matches([other.as_bytes(), name.as_bytes()].into_iter(), 32),
+                List(format!("{name}\n{other}").into_bytes())
             );
         }
     }
