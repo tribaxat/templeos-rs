@@ -2026,22 +2026,21 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         let bd = dsk::drv_is_writable(cx, b'C')?;
         // Even a no-op requires a persistent drive. The normal disk epilogue
         // releases its empty reservation. RAM C has no journal.
-        // Replacement frees the old allocation, even when it was too large
-        // to load at boot. Inspect only its directory entry before mutation.
         let required = if changed {
-            let release = dsk::file_read_at(cx, settings::PATH, 0, &mut [])?
-                .map_or(0, |run| settings::release_bitmap_blocks(run.size as usize));
-            // Also allow for /Modern growing by one block, the new allocation
-            // and directory bitmap updates, and the parent entry.
-            workspace::blocks(settings::FILE_MAX)
-                + release as i64
-                + workspace::dir_blocks(cx, b"C:/Modern")?
-                + 1
-                + 16
+            // FileWrite implicitly creates Modern when missing. Allow for
+            // the growing directory, the new file and any new directory.
+            let missing = !dsk::is_dir(cx, b"C:/Modern")?;
+            let parent: &[u8] = if missing { b"C:/" } else { b"C:/Modern" };
+            let blocks = workspace::dir_blocks(cx, parent)?;
+            workspace::room(cx, blocks + 2 + i64::from(missing))?;
+            // Count even an oversized file without reading its contents.
+            let old = dsk::file_read_at(cx, settings::PATH, 0, &mut [])?
+                .map_or(0, |run| run.size as usize);
+            settings::journal_blocks(blocks as usize, old)
         } else {
             0
         };
-        if !journal::begin_install(bd, required as usize) {
+        if !journal::begin_install(bd, required) {
             return Err(dsk::Throw::Drv);
         }
         if !changed {
@@ -2051,7 +2050,6 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
             return Err(dsk::Throw::File);
         }
         let bytes = settings::encode(new);
-        workspace::room(cx, workspace::blocks(bytes.len()))?;
         if dsk::file_write(cx, settings::PATH, &bytes, 0, 0)? <= 0 {
             return Err(dsk::Throw::File);
         }

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -60,7 +61,7 @@ def plain_disk():
     """A writable RedSea partition with the GUI16 file but no journal."""
     disk = bytearray(nvme.BLOCKS * 512)
     nvme.gpt(disk)
-    tree = [('Modern', [('Settings.TXT', b' \tutc_offset_minutes=780 \r\n')])]
+    tree = [('Modern', [('Settings.TXT', b'other=x\n \tutc_offset_minutes=+780 \r\nmore=y\n')])]
     vol, _ = redsea_mkiso.build_volume(tree, nvme.P2[0], 8192)
     start = nvme.P2[0] * 512
     disk[start:start + len(vol)] = vol
@@ -127,13 +128,21 @@ def capacity_cases(base):
     """Freeing the old run touches at least 24 bitmap blocks before the new data."""
     old = b'x' * (48 << 20)
     tree = [('Modern', [('Files', []), ('Settings.TXT', old)])]
+    capacity_pair(base, tree, old, 64)
+    # Self, parent and the last free slot complete a 24-block root. Creating
+    # Modern must move it to a 25-block run and update the boot block.
+    full_root = [(f'Item{i}', b'') for i in range(24 * 8 - 3)]
+    capacity_pair(base, full_root, None, 37)
+
+
+def capacity_pair(base, tree, old, adequate):
     start = mksdk.START
-    volume, root = redsea_mkiso.build_volume(tree, start, 8192)
+    volume, _ = redsea_mkiso.build_volume(tree, start, 8192)
     journal = start + len(volume) // 512
     ad7.DISK = 'target/gui28/capacity.img'
     disk = Path(nvme.image_path(OUT / 'capacity.img'))
-    for mode, length in [('large', 64), ('small', 22)]:
-        # The same RedSea volume, with capacity for 62 or 20 home blocks.
+    for mode, length in [('large', adequate), ('small', 22)]:
+        # The same RedSea volume with adequate space or just 20 home blocks.
         parts = [(start, journal - 1), (journal, journal + length - 1)]
         entries = bytearray(mksdk.gpt(nvme.BLOCKS, parts)[2])
         entries[128:144] = uuid.UUID(check_install.JOURNAL_TYPE).bytes_le
@@ -150,12 +159,19 @@ def capacity_cases(base):
         with disk.open('rb') as f, tempfile.TemporaryDirectory(dir=OUT) as out:
             if check_install.journal_header(f, journal) != bytes(512):
                 sys.exit(f'uncleared {mode} journal')
-            redsea_extract.walk(f, root, 512, out, dict(files=0, bytes=0, failed=[]))
+            root, = struct.unpack_from('<q', check_install.read_blocks(f, start, 1), 24)
+            size, = struct.unpack_from('<q', check_install.read_blocks(f, root, 1), 48)
+            redsea_extract.walk(f, root, size, out, dict(files=0, bytes=0, failed=[]))
             expected = old if mode == 'small' else b'settings=1\nutc_offset_minutes=780\n'
-            if (Path(out, 'Modern/Settings.TXT').read_bytes() != expected
+            settings = Path(out, 'Modern/Settings.TXT')
+            if ((settings.read_bytes() if settings.exists() else None) != expected
                     or Path(out, 'Modern/Files/Probe.TXT').read_bytes() != b'writable'):
                 sys.exit(f'wrong files after {mode} journal test')
-        print(f'GUI28 {mode} journal pass, settings and follow-up write verified')
+        if old is None and mode == 'large':
+            log = scenario(base, 'replay', None)
+            if 'proc 1: gui28 pass' not in log or 'desk utc_offset_minutes=780' not in log:
+                sys.exit(f'new settings directory lost at reboot\n{log[-1600:]}')
+        print(f'GUI28 {mode} journal ({length} blocks, root {size // 512}) pass, settings and follow-up write verified')
 
 
 def main():

@@ -492,6 +492,8 @@ py -I tools/scripts/test_gui26_procs.py
 
 # GUI28 (#379). Refuse live RAM and journal-free C. Replace a 48 MiB settings file
 # with 62 journal slots and refuse with 20, then verify a separate write in each case.
+# With Modern absent and a full 24-block root, verify creation and reboot with
+# 35 slots, refusal with 20 and a follow-up write in both cases.
 # Install on target/gui28/disk.img.
 # Check a successful write, pre-header failure and reset at scale 2. Use X4's
 # post-header home-write fault, reboot normally and verify the replayed file.
