@@ -653,6 +653,24 @@ mod tests {
     }
 
     #[test]
+    fn rejected_open_preserves_dirty_selection_and_undo() {
+        let mut t = area(b"old");
+        typed(&mut t, b"x");
+        t.key(K_RIGHT, SHIFT);
+        let before = (t.cursor(), t.selection());
+        assert!(!t.load(vec![b'a'; 65]));
+        assert_eq!(t.text(), b"xold");
+        assert_eq!((t.cursor(), t.selection()), before);
+        assert!(t.modified());
+        assert!(t.undo());
+        assert_eq!(t.text(), b"old");
+        assert!(t.load(vec![b'a'; 64]));
+        assert!(!t.modified());
+        assert_eq!(t.cursor(), 0);
+        assert!(!t.undo());
+    }
+
+    #[test]
     fn undo_and_the_saved_state() {
         let mut t = area(b"base");
         assert!(!t.modified());

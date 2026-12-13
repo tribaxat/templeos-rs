@@ -71,7 +71,8 @@ fn main() -> u32 {
         ]
         .iter()
         .all(|(n, d)| put(n, d));
-    verdict(b"edit.setup", installed && files);
+    let clean = matches!(remove(b"w/copy.txt"), 0 | E_NOENT);
+    verdict(b"edit.setup", installed && files && clean);
     // A stage name no earlier line holds: before the first event the runner counts plain text.
     debug(b"ready editor");
     let mut name = [0u8; 64];
@@ -93,6 +94,29 @@ fn main() -> u32 {
     debug(&[b"edit exit ", &num(wait(out[0]))[..]].concat());
     verdict(b"edit.saved", get(b"w/a.txt") == SAVED);
     verdict(b"edit.discarded", get(b"w/b.txt") == B);
+    let expected = [&B[..46], b"xy", &B[47..]].concat();
+    verdict(b"edit.copy", get(b"w/copy.txt") == expected);
+    // Exercise the same AD7 stale read and AD11 dead child errors the editor must refuse.
+    if let Ok(file) = open(b"w/copy.txt", OPEN_READ) {
+        verdict(
+            b"edit.stale",
+            put(b"w/copy.txt", &expected) && read_at(file, 0, &mut [0]) == E_IO,
+        );
+        close(file);
+    }
+    if let Ok(parent) = window_create(160, 100) {
+        if let Ok(child) = window_child(parent, WS_MODAL, [0, 0, 120, 80]) {
+            close(parent);
+            verdict(
+                b"edit.closed",
+                window_event(child) == Err(E_BADHANDLE)
+                    && window_child(parent, WS_MODAL, [0, 0, 120, 80]) == Err(E_BADHANDLE),
+            );
+            close(child);
+        } else {
+            close(parent);
+        }
+    }
     // The editor started with a location argument, resolved against its current directory.
     let req = [&2u32.to_le_bytes()[..], b"Edit\0hits.txt:2\0/w\0"].concat();
     if launch(&req, 0, &mut out) != 0 {

@@ -1,31 +1,5 @@
-"""AD12 editor and file browser, issue #52 (docs/AD12-Editor.md): browsing, opening, editing and
-saving workspace files with selection, the clipboard, undo and save feedback, and search results
-and compiler diagnostics that open their source line, by keyboard only, in modern-profile boots
-of the debug KERNEL_NVME=qemu kernel under QEMU without a network device.
-
-Usage: py -I tools/scripts/test_ad12_editor.py
-
-1. Makes target/ad12edit/disk.img and installs onto it with a compatibility boot (as
-   test_ad7_services.py does): drive C on QEMU's NVMe disk, with Big.TXT (70,000 bytes) in the
-   file service's directory.
-2. Builds tools/fixtures/ad12/edit_sup.rs (the session supervisor) and tools/apps/edit.rs (the
-   editor, which includes klib/src/edit.rs, ui.rs, font.rs and shell/ beside the SDK) as static
-   PIE ELF images (D15).
-3. Boots the modern profile twice on that disk, at the firmware's 1280x800 (scale 1) and with
-   Display.TXT asking for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host",
-   with "-nic none". The supervisor installs the editor as Edit, writes the project w (a.txt,
-   b.txt, hits.txt with two grep -n results, build.txt with a rustc diagnostic) and reports
-   "ready editor"; the runner then types keys through the QEMU monitor (INPUT below).
-4. The oracle is the serial log and the screen dump (STEPS): the refusal of a file over 64 KiB,
-   each file opened at its line and column, copy, paste, undo, the save and its feedback, a line
-   without a location, the warning before unsaved changes are dropped (by Esc, Super+W and Alt+F4,
-   with a screen dump of it kept as target/ad12edit/<size>-asks.ppm), the editor closed by a click
-   on its close button, the supervisor's check of the saved and the discarded file, a second
-   editor started with "hits.txt:2" in /w, left open, and the screen dump's size and hash against
-   the kernel's last composition; the kernel's line that the idle desk halts the processor
-   (GUI11); no "halted" or "panic".
-A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
-Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
+"""Exercise installed Edit and its modal children on the same NVMe disk at both scales.
+See docs/AD12-Editor.md for the input sequence, disk checks and screenshot oracles.
 """
 import os
 import re
@@ -55,37 +29,38 @@ def keys(*names):
     return ''.join(key(n) for n in names)
 
 
-# The launcher lists only Edit. The browser starts at / (Edit/, w/, Big.TXT, Zip.TXT) and in /w
-# lists .., a.txt, b.txt, build.txt, hits.txt. `asked` is the screen dump taken while the editor
-# asks about unsaved text after a close request. The first editor's close button (klib::win
-# close_box: 18 square, 3 in from the frame's right border and its top) is clicked at its centre,
-# in logical pixels.
 def inputs(asked, size, k):
     wx, wy = placed(size, k, 640, 400)
     bx, by = wx + 640 + BORDER - 3 - 9, wy + 3 + 9
+    save_as = key('ctrl-shift-s') + PAUSE
     return ''.join([
-        keys('alt-spc', 'ret'), WAIT,                         # the editor: window 1, the browser at /
-        keys('down', 'down', 'ret'),                          # Big.TXT: over 64 KiB
-        keys('up', 'ret'),                                    # w/
-        keys('down', 'ret'), PAUSE,                           # a.txt, the focus to the editor
-        keys(*['shift-right'] * 5, 'ctrl-c'),                 # copy "alpha"
-        keys('down', 'down', 'down', 'ctrl-v'),               # paste it on the empty last line
-        '!', keys('ctrl-z'),                                  # undo the "!"
-        keys('ctrl-s'), PAUSE,                                # save: 22 bytes; keys during the write can be lost
-        keys('tab', 'down', 'down', 'down', 'ret'), PAUSE,    # hits.txt
-        keys('down', 'ctrl-g'), PAUSE,                        # its second result: b.txt line 3
-        keys('tab', 'up', 'ret'), PAUSE,                      # build.txt
-        keys('ctrl-g'),                                       # "error[E0425]: ...": no location
-        keys('down', 'ctrl-g'), PAUSE,                        # " --> /w/b.txt:7:5"
-        'x', keys('shift-right', 'ctrl-x'),                   # "line x7", then cut the "7"
-        keys('tab', 'ret'),                                   # open build.txt: unsaved, a warning
-        keys('tab', 'meta_l-w'), PAUSE,                       # Tab withdrew it: Super+W (GUI3) warns again
+        keys('alt-spc', 'ret'), WAIT,
+        keys('down', 'down', 'ret'), PAUSE, key('ret'),          # oversized file, dismiss message
+        key('ctrl-o'), PAUSE, keys('down', 'ret'), PAUSE,       # w/
+        mon('screendump ' + asked.replace('-asks', '-open').replace(os.sep, '/')),
+        keys('down', 'ret'), PAUSE,                             # a.txt
+        keys(*['shift-right'] * 5, 'ctrl-c'),
+        keys('down', 'down', 'down', 'ctrl-v'), '!', keys('ctrl-z', 'ctrl-s'), PAUSE,
+        key('ctrl-o'), PAUSE, keys('tab'), 'hits.txt\n', PAUSE,
+        keys('down', 'ctrl-g'), PAUSE,
+        key('ctrl-o'), PAUSE, keys('tab'), 'build.txt\n', PAUSE,
+        keys('ctrl-g', 'down', 'ctrl-g'), PAUSE,
+        'x', keys('shift-right', 'ctrl-x'),
+        key('ctrl-o'), PAUSE, keys('down', 'ret'), PAUSE, key('esc'),  # dirty Open cancelled
+        key('meta_l-w'), PAUSE,
+        move(-4000, -4000), move(wx + 72, wy + TITLE + 34), click(), 'z',
         mon('screendump ' + asked.replace(os.sep, '/')),
-        keys('tab', 'alt-f4'), PAUSE,                         # withdrawn again: Alt+F4 warns again
-        move(-4000, -4000), move(bx, by), click(), WAIT,      # its close button, a second request: dropped
-        keys('ctrl-g'), PAUSE,                                # the second editor, at hits.txt:2: b.txt line 3
-        keys(*['alt-shift-left'] * 3, *['alt-shift-up'] * 3), PAUSE,  # shrink it by 24 by 24
-        keys('ctrl-g'),                                       # "line 3": no location; the editor stays
+        key('alt-f4'), PAUSE,                                  # closes only the modal
+        save_as, 'missing/file\n', PAUSE, key('ret'),           # no parent
+        save_as, 'b.txt\n', PAUSE, key('ret'),                  # default Cancel
+        save_as, 'copy.txt\n', PAUSE, 'y',                      # focus and cursor restored
+        save_as, 'copy.txt\n', PAUSE, keys('tab', 'ret'), PAUSE,
+        'q', key('alt-f4'), PAUSE, key('esc'),
+        move(-4000, -4000), move(bx, by), click(), PAUSE,
+        keys('shift-tab', 'ret'), WAIT,                         # explicit Discard
+        key('ctrl-g'), PAUSE,
+        keys(*['alt-shift-left'] * 3, *['alt-shift-up'] * 3), PAUSE,
+        key('ctrl-g'),
     ])
 
 
@@ -100,13 +75,16 @@ STEPS = [
     'proc {e}: saved /w/a.txt 22 bytes',
     'proc {e}: open /w/hits.txt line 1 col 1', 'proc {e}: open /w/b.txt line 3 col 1',
     'proc {e}: open /w/build.txt line 1 col 1', 'proc {e}: no location', 'proc {e}: open /w/b.txt line 7 col 5',
-    'proc {e}: cut 1: 0', 'proc {e}: unsaved /w/b.txt: again to discard',
-    'proc {e}: unsaved /w/b.txt: again to discard', 'proc {e}: unsaved /w/b.txt: again to discard',
+    'proc {e}: cut 1: 0', 'proc {e}: unsaved /w/b.txt', 'title Unsaved changes',
+    'proc {e}: unsaved /w/b.txt', 'title Unsaved changes',
+    'title Save As', 'proc {e}: save failed /w/missing/file: not-found', 'title Edit - Error',
+    'title Save As', 'title Replace file', 'title Save As', 'proc {e}: saved /w/copy.txt 63 bytes',
+    'title Save As', 'title Replace file', 'proc {e}: saved /w/copy.txt 64 bytes',
+    'proc {e}: unsaved /w/copy.txt', 'proc {e}: unsaved /w/copy.txt',
     'proc {e}: bye', 'win 1 closed', 'proc 1: edit exit 0',
-    'test\tedit.saved\tpass', 'test\tedit.discarded\tpass',
-    # The supervisor's "launched" and the kernel's "win 2 open" may log in either order, and so
-    # may "launched" and the second editor's first lines: LAUNCHED is checked apart (below).
-    'win 2 title /w/hits.txt - Edit', 'proc {f}: open /w/hits.txt line 2 col 1',
+    'test\tedit.saved\tpass', 'test\tedit.discarded\tpass', 'test\tedit.copy\tpass',
+    'test\tedit.stale\tpass', 'test\tedit.closed\tpass',
+    'win {second} title /w/hits.txt - Edit', 'proc {f}: open /w/hits.txt line 2 col 1',
     'proc {f}: open /w/b.txt line 3 col 1', 'size 616x376', 'proc {f}: no location', 'win screen hash',
 ]
 
@@ -149,12 +127,28 @@ def judge(log, shot, size):
                  'modern idle: the processor halts until input'):
         if need not in log:
             fails.append(f'missing {need!r}')
-    pids = {}
-    for tag, n in (('e', 1), ('f', 2)):
+    second = re.search(r'^win (\d+) title /w/hits.txt - Edit', log[log.find('edit.closed'):], re.M)
+    if not second:
+        return fails + ['second editor missing after stale handle checks'], None
+    pids = {'second': int(second[1])}
+    for tag, n in (('e', 1), ('f', pids['second'])):
         m = re.search(rf'^win {n} open: proc (\d+)', log, re.M)
         if not m:
             return fails + [f'window {n} did not open'], None
         pids[tag] = m[1]
+    # The second dirty prompt receives Alt+F4 while the pointer is over its parent.
+    # Require the child to hold focus until close, then return it to the editor.
+    prompts = re.findall(r'^win (\d+) title Unsaved changes\r?$', log, re.M)
+    if len(prompts) != 4:
+        fails.append(f'expected four unsaved prompts, got {len(prompts)}')
+    else:
+        child = prompts[1]
+        modal = log.split(f'win {child} title Unsaved changes', 1)[1].split('title Save As', 1)[0]
+        transitions = re.findall(r'^win (focus \d+|\d+ closed)\r?$', modal, re.M)
+        if transitions[:3] != [f'focus {child}', f'{child} closed', 'focus 1']:
+            fails.append(f'wrong modal focus order {transitions}')
+    if ': saved /w/b.txt ' in log or 'dialog unavailable' in log:
+        fails.append('cancelled overwrite or dialog failure')
     pos = 0
     for step in STEPS:
         s = step.format(**pids)
@@ -184,12 +178,12 @@ def judge(log, shot, size):
         w, h, px = ppm(shot)
         if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
             fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
-        # The second editor, on top, shows hits.txt in anti-aliased text (docs/AD12-Look.md):
-        # white and in shades, in its text area 168 + 4 logical pixels into the content.
+        # The second editor shows anti-aliased text in its full-width text area.
         k = 1 if size[0] <= 1280 else 2
-        x0, y0 = placed(size, k, 640, 400, 2)
-        x0, y0 = x0 + BORDER + 172, y0 + TITLE + 28
-        seen = {bytes(px[((y0 + y) * k * w + (x0 + x) * k) * 3:][:3]) for y in range(300) for x in range(400)}
+        x0, y0 = placed(size, k, 640, 400, pids['second'])
+        x0, y0 = x0 + BORDER + 8, y0 + TITLE + 28
+        offsets = (((y0 + y) * k * w + (x0 + x) * k) * 3 for y in range(300) for x in range(400))
+        seen = {px[i:i + 3] for i in offsets}
         if FG not in seen or len(seen) < 8:
             fails.append(f'the editor shows {len(seen)} colours, white {FG in seen}: not anti-aliased text')
     return fails, None
@@ -210,14 +204,16 @@ def main():
     failed = False
     for name, display, size, k in CASES:
         shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
-        for p in (shot, asked):
+        opened = asked.replace('-asks', '-open')
+        for p in (shot, asked, opened):
             if os.path.exists(p):
                 os.remove(p)
         log = run_kernel.run(timeout=150, shot=shot, keys=inputs(asked, size, k), ready=('editor', 1), image=img,
                              boot_profile=b'modern\n', boot_display=display)
         fails, not_run = judge(log, shot, size)
-        if not not_run and not os.path.exists(asked):
-            fails.append('no screen dump of the warning after Super+W')
+        for capture in (asked, opened):
+            if not not_run and (not os.path.exists(capture) or ppm(capture)[:2] != size):
+                fails.append(f'missing or wrong-sized dialog capture {capture}')
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)
