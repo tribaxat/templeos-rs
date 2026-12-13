@@ -623,6 +623,13 @@ py -I tools/scripts/test_usb.py compat
 # QEMU-only HD Audio tone: one WHPX boot per case with a WAV audiodev under target/hda/, checked by hda_wav.py;
 # square, sine, silence, early stop, absent codec, default build, and injected timeout, frozen clock and stop faults.
 py -I tools/scripts/test_hda.py [case ...]
+# Debug q35 VT-d and HD Audio, disposable compatibility boots. See AD22-IOMMU-Probe.md.
+# Cases are whpx, tcg, absent, unsupported, nodevice, ich9, competing, extra, abort and default.
+py -I tools/scripts/test_iommu_probe.py --host
+# Synthetic ACPI memory descriptors, run from the root after creating target/.
+rustc --edition=2024 --test kernel/src/acpi_span.rs -o target/acpi_span.exe
+target/acpi_span.exe
+py -I tools/scripts/test_iommu_probe.py [case ...]
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
 # ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern

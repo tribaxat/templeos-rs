@@ -18,6 +18,8 @@ const CASE: &str = match option_env!("KERNEL_HDA_CASE") {
 static mut ATTACHED: Option<Hda> = None;
 
 struct Hda {
+    #[cfg(debug_assertions)]
+    probe: Option<crate::iommu_probe::Unit>,
     dev: pci::Device,
     regs: *mut u8,
     mem: Option<dma::Region>,
@@ -28,7 +30,8 @@ struct Hda {
 
 /// Development fixture only: fresh QEMU/OVMF, no firmware audio driver (OVMF may
 /// leave BME set; it is cleared at claim), no hotplug/migration. The explicit flag is not hardware detection.
-pub fn attach(boot: &crate::boot::BootInfo) {
+pub fn attach(boot: &crate::boot::BootInfo, _top: u64) {
+    let probe = option_env!("KERNEL_IOMMU") == Some("qemu");
     if !cfg!(debug_assertions) || option_env!("KERNEL_HDA") != Some("qemu") {
         return;
     }
@@ -47,6 +50,9 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         if (f.header.vendor, f.header.device) != (0x8086, 0x2668) {
             return Err("unsupported controller");
         }
+        if probe && Ok(f.bdf) != klib::pci::Bdf::new(0, 6, 0) {
+            return Err("unsupported probe BDF");
+        }
         // 8086:2668 is also a real ICH6; QEMU's subsystem 1af4:1100 is required before any claim.
         let subsystem = pci::config_dword(f.bdf, 0x2c);
         if !subsystem.is_ok_and(hda::qemu_subsystem) {
@@ -59,6 +65,13 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         // of ours is published. CPU0 alone owns the page tables here. Debug builds only.
         let mut dev = unsafe { pci::Device::claim(f.bdf) }.map_err(|_| "PCI claim")?;
         dev.disable_master().map_err(|_| "PCI master off")?;
+        #[cfg(debug_assertions)]
+        let probe = if probe {
+            log!("iommu: claimed 00:06.0 bme=0");
+            Some(crate::iommu_probe::Unit::new(boot, _top)?)
+        } else {
+            None
+        };
         // SAFETY: same exclusive, quiescent development admission as claim.
         let bars = unsafe { dev.probe_bars() }.map_err(|_| "BAR probe")?;
         let bar = bars.iter().find(|b| b.index == 0).ok_or("BAR0 missing")?;
@@ -72,6 +85,8 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         // and controller interrupts will be masked before any engine is enabled.
         unsafe { dev.enable_decode() }.map_err(|_| "PCI decode")?;
         Ok(Hda {
+            #[cfg(debug_assertions)]
+            probe,
             dev,
             regs,
             mem: None,
@@ -100,6 +115,24 @@ pub fn start() {
     };
     let result = d.play();
     let stop = d.stop();
+    #[cfg(debug_assertions)]
+    if let Some(unit) = d.probe.take() {
+        if stop.is_err() {
+            let _ = d.dev.disable_master();
+            log!("iommu: stop failed {stop:?}, quarantined");
+            crate::cpu::halt();
+        }
+        let cleanup = unit.finish();
+        log!("iommu: result={result:?} cleanup={cleanup:?}");
+        if cleanup.is_err() {
+            crate::cpu::halt();
+        }
+        if let Some(mem) = d.mem.take() {
+            // SAFETY: both engines stopped, BME clear, translation disabled.
+            unsafe { mem.free() };
+        }
+        return;
+    }
     if stop.is_ok()
         && let Some(mem) = d.mem.take()
     {
@@ -210,7 +243,7 @@ impl Hda {
         }
         Ok((mem.phys() as *mut u8).wrapping_add(off))
     }
-    fn verb(&mut self, node: u8, body: u32) -> Result<u32> {
+    fn submit(&mut self, node: u8, body: u32) -> Result<()> {
         if node > 127 || body > 0xfffff {
             return Err("verb range");
         }
@@ -226,6 +259,10 @@ impl Hda {
         compiler_fence(Ordering::Release);
         self.write(0x48, 2, u32::from(next))?;
         self.wp = next;
+        Ok(())
+    }
+    fn verb(&mut self, node: u8, body: u32) -> Result<u32> {
+        self.submit(node, body)?;
         wait(50_000, false, || {
             if self.read(0x4d, 1)? & 1 != 0 || self.read(0x5d, 1)? & 4 != 0 {
                 return Err("ring error");
@@ -315,10 +352,23 @@ impl Hda {
         if self.read(0x4e, 1)? != 0x42 || self.read(0x5e, 1)? != 0x42 {
             return Err("ring size");
         }
-        self.mem = Some(dma::alloc(Owner::Hda, 48).map_err(|_| "DMA allocation")?);
+        let pages = if option_env!("KERNEL_IOMMU") == Some("qemu") {
+            2
+        } else {
+            48
+        };
+        self.mem = Some(dma::alloc(Owner::Hda, pages).map_err(|_| "DMA allocation")?);
         let base = self.base()?;
-        if base & 4095 != 0 || base.checked_add(48 * 4096).is_none_or(|e| e > 1u64 << 32) {
+        if base & 4095 != 0
+            || base
+                .checked_add(pages as u64 * 4096)
+                .is_none_or(|e| e > 1u64 << 32)
+        {
             return Err("DMA extent");
+        }
+        #[cfg(debug_assertions)]
+        if let Some(unit) = &mut self.probe {
+            unit.enable(self.mem.as_ref().ok_or("no probe buffers")?)?;
         }
         for (off, address) in [(0x40, base), (0x50, base + 0x400)] {
             self.write(off, 4, address as u32)?;
@@ -343,6 +393,10 @@ impl Hda {
         // Kept deliberately: repeats the immediate-command id check above, but is the
         // first CORB/RIRB round trip, so a broken ring fails here on a known answer.
         self.expect(0, 0xf0000, u32::MAX, 0x1af40022)?;
+        #[cfg(debug_assertions)]
+        if self.probe.is_some() {
+            return self.check_response_page();
+        }
         self.expect(0, 0xf0004, u32::MAX, 0x00010001)?;
         self.expect(1, 0xf0005, 255, 1)?;
         self.expect(1, 0xf0004, u32::MAX, 0x00020004)?;
@@ -428,6 +482,32 @@ impl Hda {
             return Err("no stream progress");
         }
         log!("hda: progress bytes={pos}");
+        Ok(())
+    }
+    #[cfg(debug_assertions)]
+    fn check_response_page(&mut self) -> Result<()> {
+        self.probe.as_ref().ok_or("no unit")?.mapped()?;
+        self.write(0x5c, 1, 0)?;
+        self.bit(0x5c, 1, 2, 0)?;
+        let page = self.dma_ptr(4096, 4096)?;
+        // SAFETY: second owned page, outside the single translated leaf,
+        // RIRB stopped. A successful response would overwrite this sentinel.
+        unsafe { page.write_bytes(0xa5, 4096) };
+        compiler_fence(Ordering::Release);
+        self.write(0x50, 4, page as u32)?;
+        self.write(0x5c, 1, 7)?;
+        self.submit(0, 0xf0000)?;
+        self.bit(0x58, 2, 255, 2)?;
+        self.write(0x5c, 1, 0)?;
+        self.bit(0x5c, 1, 2, 0)?;
+        self.probe.as_ref().ok_or("no unit")?.denied(page as u64)?;
+        for i in 0..4096 {
+            // SAFETY: within the still pinned page, after RIRB stop.
+            if unsafe { page.add(i).read_volatile() } != 0xa5 {
+                return Err("protected page changed");
+            }
+        }
+        log!("iommu: protected page unchanged bytes=4096");
         Ok(())
     }
     fn stop(&mut self) -> Result<()> {

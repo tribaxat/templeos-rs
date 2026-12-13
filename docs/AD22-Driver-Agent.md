@@ -10,7 +10,7 @@ Driver isolation is a goal in itself: a driver that runs as a protected process 
 
 - AD22 does not wait for phase 13. It needs only the protected-process runtime, which exists, and QEMU proves it. It may run beside phases 11 and 12.
 - Its prerequisites are done: X1, large files (#301, I84), and X2, memory by grant (#321, I90, merged in #336). Both changed kernel process and paging code, as AD22 will.
-- A feasibility probe comes first ([issue #315](https://github.com/AMisljenovic/templeos-rs/issues/315)): whether QEMU's IOMMU models work under WHPX on the development host, and whether a DMA access outside a domain is really refused there. If the IOMMU works only under TCG, the plan is reconsidered before any kernel work. A model that starts has passed only the first step. [AD22 implementation](https://github.com/AMisljenovic/templeos-rs/issues/642) waits for evidence of enforcement.
+- The [feasibility probe](AD22-IOMMU-Probe.md) demonstrated DMA enforcement for emulated HD Audio under WHPX and TCG. [AD22 implementation](https://github.com/AMisljenovic/templeos-rs/issues/642) can assume this QEMU fixture for polling tests.
 
 ## What the kernel offers today
 
@@ -20,7 +20,7 @@ Driver isolation is a goal in itself: a driver that runs as a protected process 
   - device registers are mapped only in the kernel half, with the user bit clear;
   - `in`, `out`, `cli` and `hlt` in ring 3 end the process (S6);
   - device interrupts are not routed to processes; vectors 33 to 254 are counted as stray.
-- No IOMMU is programmed anywhere. Every DMA address a driver gives a device is a raw physical address, and `map_mmio` cannot translate a bus address through an IOMMU ([P7-Audio-Integration.md](P7-Audio-Integration.md)). A driver bug, or a hostile driver, can make a device overwrite any memory, the kernel included.
+- Outside the opt-in debug probe, drivers use raw physical DMA addresses. The kernel provides no per-driver DMA isolation ([P7-Audio-Integration.md](P7-Audio-Integration.md)).
 
 An agent-written driver therefore cannot be run safely today: it would be kernel code without review, with unrestricted DMA.
 

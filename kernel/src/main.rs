@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod acpi;
+mod acpi_span;
 mod ad5;
 mod ahci;
 mod ap_startup;
@@ -25,6 +26,8 @@ mod exports;
 mod hc;
 mod hda;
 mod install;
+#[cfg(debug_assertions)]
+mod iommu_probe;
 mod job;
 mod journal;
 mod kbd;
@@ -208,7 +211,7 @@ fn main() -> Status {
         ahci::attach(&boot);
     }
     usb::attach(&boot);
-    hda::attach(&boot);
+    hda::attach(&boot, top);
     // The compatibility profile has no network; only a debug build runs the NIC's self-tests (I119).
     if cfg!(debug_assertions) {
         net::attach(&boot);
@@ -279,7 +282,7 @@ fn bring_up(boot: &boot::BootInfo, top: u64) -> Result<&'static [u8], &'static s
         a == b
     );
 
-    let tables = acpi::read(boot.acpi_rsdp, top)?;
+    let tables = acpi::read(boot, top)?;
     let madt = &tables.madt;
     log!(
         "ACPI: {} processors, local APIC {:#x}, {} IOAPIC, HPET {:x?}, PCI Express {:x?}",
