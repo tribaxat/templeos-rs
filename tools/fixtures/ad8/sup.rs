@@ -113,7 +113,15 @@ fn run_hello() -> bool {
 }
 
 fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
+    let mut entries = [0; 128];
+    const INSTALL_PACKAGE: u64 = 1 << 62;
     let ok = project_create(b"Hello") == 0
+        && dir_list(b"Deep/d/d/d/d/d/d/d", &mut entries) == 0
+        && put(b"Long/abcdefghijklmnopqrstuvwxyz0123456789/y", b"y")
+        && dir_list(b"Long/abcdefghijklmnopqrstuvwxyz0123456789", &mut entries) == 3
+        && &entries[..3] == b"fy\0"
+        && app_install(b"Hello/absent.XFILE", INSTALL_PACKAGE) == E_NOENT
+        && app_install(b"Hello/src/absent.XFILE", INSTALL_PACKAGE) == E_INVAL
         && project_create(b"Hello") == E_EXIST
         && project_create(b"../Hello") == E_INVAL
         && project_create(b"") == E_INVAL

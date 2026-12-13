@@ -429,14 +429,16 @@ fn plan<'a>(c: &mut Cmd, ops: &[&'a [u8]]) -> Option<Plan<'a>> {
     Some(p)
 }
 
-/// Checks before anything is written for one source: the root, the same entry, a directory
-/// into itself.
+/// A directory merge must not write into a subtree that it is still reading.
 fn refuse(c: &mut Cmd, op: &[u8], sp: &[u8], d: bool, t: &[u8]) -> bool {
+    let below = |path: &[u8], parent: &[u8]| {
+        path.starts_with(parent) && path.get(parent.len()) == Some(&b'/')
+    };
     let cl = if sp.is_empty() {
         "refused"
     } else if sp == t {
         "same-file"
-    } else if d && t.starts_with(sp) && t.get(sp.len()) == Some(&b'/') {
+    } else if d && (below(t, sp) || (c.name == b"cp" && below(sp, t))) {
         "into-self"
     } else {
         return false;

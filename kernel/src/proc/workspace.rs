@@ -472,6 +472,8 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         let path = path_in(ptr, len)?;
         let rel = &path[FILES_DIR.len()..];
         let slash = rel.iter().position(|&c| c == b'/').ok_or(E_INVAL)?;
+        // AD18 imports only a direct file of the project.
+        app::file(&rel[slash + 1..])?;
         (rel[..slash].to_vec(), Some(read_file(&path, xfile::MAX)?))
     } else {
         (name_in(ptr, len)?, None)
@@ -985,13 +987,17 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
                 return Ok(Err(E_LIMIT));
             }
             for n in names {
-                // A project keeps the stricter rule of application names (`app::name`).
-                let ok = if dirs && len == 0 {
-                    app::name(&n)
+                // A disk entry must be one name and reachable by its full service path.
+                if n.contains(&b'/') {
+                    continue;
+                }
+                let child = [&dir[FILES_DIR.len()..], &n].concat();
+                let valid = if dirs {
+                    app::directory(&child)
                 } else {
-                    app::file(&n)
+                    app::path(&child)
                 };
-                if ok.is_ok() {
+                if valid.is_ok() {
                     out.push(kind);
                     out.extend_from_slice(&n);
                     out.push(0);
