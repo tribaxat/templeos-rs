@@ -41,7 +41,9 @@ Phase 6 adds multicore, Phase 7 supplies storage and modern input, and Phase 8 v
 | 11: connectivity and native agent | AD13 to AD16 | Phase 9 isolation and storage; phase 10 UI | Agent in the guest reads, edits, builds, tests and launches an application |
 | 12: native builds and recovery | AD17 to AD19, AD25 | Phase 11; selected toolchain port | Application builds without the build host, a bad update is recoverable, and the agent finds and repairs a faulting application |
 | 13: integrated release | AD20 to AD21 | Phases 9 to 12 | Repeatable end-to-end acceptance in QEMU, followed by the explicitly supported hardware |
+| 13.5: AI independence | AD34 | 13A through 13C in QEMU | Eve reaches a cloud provider directly without host services |
 | 14: isolated and agent-written drivers | AD22 to AD24 | Phase 9 processes, X1 and X2 (done), and the IOMMU probe #315. QEMU acceptance precedes Phase 8. The physical AD24 follow-up requires Phase 8 and AD21 | A driver runs as an isolated process behind an IOMMU, and an agent writes a driver for a device the kernel lacks |
+| First internet connection | AD35 | Prepare before Phase 8. Validate modern networking during AD21 and the agent afterwards | Eve can reach its provider even when the onboard adapter lacks a driver |
 | 15: third-party WASI applications | AD26 and AD26.1 to AD26.3 | AD17, AD18 and AD20 acceptance. Can proceed alongside Phase 14 | Third-party offline tools install, run and roll back on a fresh Eve installation in QEMU |
 | Live medium and installer | AD27 to AD32 | AD27 for the live medium. Phase 8 governs the AD32 hardware run | The release image offers Adam or Eve from memory and installs onto a blank NVMe disk the user picks |
 
@@ -131,7 +133,7 @@ The feasibility probe at `a461a414` ran OpenCode 1.19.6 on Windows with determin
 
 D34 places this phase after the 13A to 13C QEMU checkpoints and before Phase 14 QEMU acceptance. Waiting for AD21 here would create a cycle because physical validation follows Phase 14. Independent driver probes can continue.
 
-- [ ] **AD34 — Run the native agent without a host adapter.** Eve owns provider configuration, the conversation, workspace tools, local builds and installation approval. Only inference runs at the selected cloud provider. The [AD14 bridges](AD14-Bridge.md) remain available for optional host-assisted use. A WASI port and offline model execution are separate work.
+- [ ] **AD34 — Run the native agent without a host adapter.** Eve owns provider configuration, the conversation, workspace tools, local builds and installation approval. Only inference runs at the selected cloud provider. The [AD14 bridges](AD14-Bridge.md) remain available for optional host-assisted use. Offline inference is out of scope. A WASI port remains separate.
 
 ### Direct access and accounts
 
@@ -162,6 +164,21 @@ Accepted as D22. The user proposed it on 2026-12-10 and set its goal and order o
 - [ ] **AD24 — Prove it on a device the kernel lacks.** A host agent writes the first driver for a device with a QEMU model the kernel does not support, such as Intel `e1000e` or Realtek `rtl8139`, from its datasheet and open-driver summaries, as the phase 7 drivers were written, and it passes in QEMU behind the IOMMU. The guest agent repeats it later. After phase 8 and AD21, the same driver runs on one user-authorized machine.
 
 Done when a driver for a device the kernel lacks passes its QEMU acceptance as an isolated process, with the sources it was learned from recorded, and the guest agent, asked for support of a named device, does the same. This acceptance precedes Phase 8. Before a physical boot or install, confirm that the candidate isolates the drivers enabled for that test, with DMA confined for DMA-capable devices (D31). Wi-Fi, Bluetooth and GPU acceleration are out of scope (closed firmware and stack size); drivers never write device firmware.
+
+## AD35: First internet connection
+
+Eve needs a working connection before its cloud agent can help write a missing driver. D35 puts the first driver on the image. Adam stays offline. This work leaves AD34.6 and Phase 14 QEMU acceptance independent of physical hardware.
+
+- [ ] **AD35 — Connect Eve on a machine without a working onboard driver.** Complete AD35.1 through AD35.5 with a prepared image and evidence for each route. Track optional AD35.6 separately.
+
+- [ ] **AD35.1 — Prepare an image on Windows and Linux ([#633](https://github.com/AMisljenovic/templeos-rs/issues/633)).** Before Phase 8, match the target machine’s PCI and USB IDs and revisions against tested drivers. Show unsupported hardware and suggest a tested alternative. On request, research missing drivers online and build candidates separately. Produce an image file and a reproducible manifest without modifying the host installation.
+- [ ] **AD35.2 — Support native Ethernet ([#634](https://github.com/AMisljenovic/templeos-rs/issues/634)).** Evaluate Intel e1000e and igb and Realtek RTL8168/8111 and RTL8125. Select one documented revision first. Prove address acquisition, DNS, verified HTTPS and link recovery with the isolated driver.
+- [ ] **AD35.3 — Support a USB Ethernet adapter ([#635](https://github.com/AMisljenovic/templeos-rs/issues/635)).** With onboard networking unavailable, validate one named adapter revision through isolated xHCI. Unplug it during traffic and reconnect without losing keyboard input or reusing stale transfers.
+- [ ] **AD35.4 — Support Android USB tethering ([#636](https://github.com/AMisljenovic/templeos-rs/issues/636)).** Compare CDC-ECM, CDC-NCM and RNDIS. Record one working phone, OS and protocol combination. Require explicit selection before using mobile data. Handle disabled tethering and disconnection.
+- [ ] **AD35.5 — Prove recovery on hardware ([#637](https://github.com/AMisljenovic/templeos-rs/issues/637)).** After Phase 8 and AD21, boot installed Eve with only the route under test. With host bridges stopped and billing approved, obtain a live provider reply. Interrupt another turn, preserve the project and retry explicitly without repeating actions. Repeat for each claimed route and publish redacted results. With no route, explain how to reconnect and keep manual tools usable.
+- [ ] **AD35.6 — Assess optional paths ([#638](https://github.com/AMisljenovic/templeos-rs/issues/638)).** Evaluate a companion over serial or USB alongside Phase 13.5, including serial recovery. Later assess preboot UEFI networking and its kernel handoff, a dedicated bridge and a shared driver repository. Record prerequisites and a verdict for each. These studies do not gate direct access.
+
+Use the [driver workbench and validation rules](AD22-Driver-Agent.md#first-connection-on-hardware). AD21 can validate one prepared, reviewed driver after Phase 8. It need not wait for all three routes or the agent test.
 
 ## Phase 15: third-party WASI applications
 
