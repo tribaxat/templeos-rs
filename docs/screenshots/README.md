@@ -7,6 +7,12 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 13:52:59 | [2026-12-13-135259-gui36-logs-minimum2.png](2026-12-13-135259-gui36-logs-minimum2.png) | 56883c0acab5 | `target/gui36/minimum2.ppm` | #387 One fault and all controls at the 616 by 228 minimum |
+| 2026-12-13 13:52:51 | [2026-12-13-135251-gui36-logs-argument2.png](2026-12-13-135251-gui36-logs-argument2.png) | bb0c72cb63ab | `target/gui36/argument2.ppm` | #387 Logs fault opens with one matching record at both scales |
+| 2026-12-13 13:52:45 | [2026-12-13-135245-gui36-logs-scale2.png](2026-12-13-135245-gui36-logs-scale2.png) | 85f8ca483525 | `target/gui36/scale2.ppm` | #387 Installed Logs launched from Eve and filtered to Probe |
+| 2026-12-13 13:52:06 | [2026-12-13-135206-gui36-logs-minimum1.png](2026-12-13-135206-gui36-logs-minimum1.png) | 5dd73e36d02c | `target/gui36/minimum1.ppm` | #387 One fault and all controls at the 616 by 228 minimum |
+| 2026-12-13 13:51:58 | [2026-12-13-135158-gui36-logs-argument1.png](2026-12-13-135158-gui36-logs-argument1.png) | 3b47ad338e44 | `target/gui36/argument1.ppm` | #387 Logs fault opens with one matching record at both scales |
+| 2026-12-13 13:51:52 | [2026-12-13-135152-gui36-logs-scale1.png](2026-12-13-135152-gui36-logs-scale1.png) | 95909d5ab39c | `target/gui36/scale1.ppm` | #387 Installed Logs launched from Eve and filtered to Probe |
 | 2026-12-13 13:50:07 | [2026-12-13-135007-gui36-logs-minimum2.png](2026-12-13-135007-gui36-logs-minimum2.png) | 352b370182cd | `target/gui36/minimum2.ppm` | #387 Logs fault at launch and at its 616 by 228 minimum, scale 2 |
 | 2026-12-13 13:49:59 | [2026-12-13-134959-gui36-logs-argument2.png](2026-12-13-134959-gui36-logs-argument2.png) | 69568d4ac069 | `target/gui36/argument2.ppm` | #387 Logs fault at launch and at its 616 by 228 minimum, scale 2 |
 | 2026-12-13 13:49:53 | [2026-12-13-134953-gui36-logs-scale2.png](2026-12-13-134953-gui36-logs-scale2.png) | 2d7f47c53489 | `target/gui36/scale2.ppm` | #387 Launcher control with Probe filter at scale 2 |
