@@ -49,9 +49,11 @@ from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12shell')
 DISK = 'target/ad12shell/disk.img'
-SRC = 'tools/fixtures/ad12/'
-CRASHER = 'CrasherWithAnApplicationNameOf37Bytes'
-BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs'), (CRASHER, '../ad7/svc_crash.rs')]
+# Keep this table literal so the gate selector can discover each fixture.
+BUILDS = [('ShellSup.ELF', 'tools/fixtures/ad12/shell_sup.rs'),
+          ('Notes.ELF', 'tools/fixtures/ad12/notes.rs'),
+          ('CrasherWithAnApplicationNameOf37Bytes', 'tools/fixtures/ad7/svc_crash.rs')]
+CRASHER = BUILDS[-1][0]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
 IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
@@ -311,7 +313,7 @@ def build():
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
-               '-o', os.path.join(OUT, elf), SRC + src] + look
+               '-o', os.path.join(OUT, elf), src] + look
         subprocess.run(cmd, check=True, cwd=ROOT)
     with open(os.path.join(OUT, 'Notes.ELF'), 'rb') as f:
         return f.read()
