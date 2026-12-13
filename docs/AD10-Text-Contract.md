@@ -33,6 +33,22 @@ no case on the guest, and one rule is met by the kernel instead of the commands:
 Standard output is held up to 4 KiB and written before every read, so a command reading
 typed input answers line by line.
 
+## Terminal built-ins (GUI50)
+
+The [AD9 shell](AD9-Shell-Contract.md#built-ins) runs these four commands itself, including in the minimal image. They use the shell's expansion and redirection rules. None accepts options. Success sets status 0. A usage error sets 2 before any process or terminal request. A failed call or output write sets 1. Diagnostics begin with `shell: ` on the selected error stream. Every line still gets its completion and prompt while the output channel remains open.
+
+| Vector | Input or condition | Expected result |
+|---|---|---|
+| G1 | `echo` and `echo 'a b' '' -n >t/msg` | The first writes LF. The file contains `a b  -n` and LF. There is one space between expanded arguments, including empty ones. No file bytes appear on screen. |
+| G2 | Close the reader after the startup prompt, then send `echo lost` | The shell exits with status 1. |
+| G3 | `clear` after output in `/t/src` | One [control message](AD9-Shell-Contract.md#command-completion-gui48-i121) clears the scrollback and selection. The next prompt is `/t/src $ `. Recall and queued lines survive. |
+| G4 | `ps` | `PID NAME` and LF, then decimal ID, space, name and LF for each [GUI26](AD6-Process-Contract.md) record in order. A confined shell prints only its own row. A failed or incomplete snapshot produces no listing. |
+| G5 | `kill` with no ID, two IDs, `0`, `+1`, `-1` or `4294967296` | Status 2. Exactly one positive decimal 32-bit ID is required. Extra arguments to `clear` or `ps` also give 2. |
+| G6 | `kill <id>` without the grant, or against the supervisor | `kill: permission denied`, status 1. The live target remains running. A granted shell targeting itself gets `kill: invalid process` and status 1. |
+| G7 | Granted test shell targets a waiting `sort`, repeats before the supervisor closes its handle, then retries after close | The first two calls succeed silently. The supervisor observes cancellation (-200). The released ID gives `kill: no such process` and status 1. |
+
+Only the test supervisor grants `GRANT_END` to a separate shell. Term starts the ordinary shell without that grant. The kernel checks each `process_end` request independently of any previous listing.
+
 ## Evidence and reuse boundaries
 
 The original source was inspected read-only at

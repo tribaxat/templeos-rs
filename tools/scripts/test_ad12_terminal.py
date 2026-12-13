@@ -430,7 +430,7 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     return fails, None
 
 
-def reboot(img, display, tag):
+def reboot(img, display, tag, size, scale):
     """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
     commands = os.path.join(OUT, tag + '-commands.ppm')
@@ -499,9 +499,11 @@ def reboot(img, display, tag):
         if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):
             return [f'reboot missing or out of order: {step}']
     normal, _, confined = log.partition('starting confined terminal')
+
     def listing(part):
         rows = part.split('term out PID NAME', 1)[1].split(' $ kill 1', 1)[0]
         return re.findall(r'^proc \d+: term out (\d+) (.*)$', rows, re.M)
+
     rows = listing(confined)
     if len(rows) != 1 or rows[0][1].strip() != 'shell':
         return [f'confined ps exposed {rows}']
@@ -511,6 +513,13 @@ def reboot(img, display, tag):
         return ['redirected echo leaked output']
     if not all(map(os.path.exists, (capture, commands))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
         return ['reboot failed or missing completion capture']
+    # The three visible processes, prompts and replies fit in the first
+    # thirteen rows after clear. Previously the window was full.
+    screen = ppm(commands)
+    x, y = content(size, scale)
+    if FG not in colours(screen, (x + 7, y + 7, 160, ROW), scale) or len(
+            colours(screen, (x + 7, y + 7 + 14 * ROW, 400, 5 * ROW), scale)) != 1:
+        return ['clear did not leave fresh output at the top and empty rows below']
     print(f'ok   {tag} installed history, completion and confinement')
     return []
 
@@ -549,7 +558,7 @@ def main():
             print(f'not run: {not_run}')
             sys.exit(2)
         if not fails:
-            fails += reboot(img, display, tag)
+            fails += reboot(img, display, tag, size, scale)
         for line in log.splitlines():
             if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
                 print(f'  [{name}] {line}')

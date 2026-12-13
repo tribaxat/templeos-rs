@@ -436,6 +436,10 @@ mod tests {
         assert_eq!(run("X=1 unset Y").unwrap_err(), AssignBuiltin);
         assert_eq!(run("cd /w | p").unwrap_err(), BuiltinInPipeline);
         assert_eq!(run("p | unset X").unwrap_err(), BuiltinInPipeline);
+        for name in ["echo", "clear", "ps", "kill"] {
+            assert_eq!(run(&format!("X=1 {name}")).unwrap_err(), AssignBuiltin);
+            assert_eq!(run(&format!("{name} | p")).unwrap_err(), BuiltinInPipeline);
+        }
         assert_eq!(args("cd /w"), ["cd", "/w"]);
     }
 

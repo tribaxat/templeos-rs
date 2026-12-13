@@ -453,7 +453,8 @@ py -I tools/scripts/test_ad12_editor.py
 # and restores (GUI5), minimises and restores (GUI6) the window, turns the mouse wheel one step up and back (GUI9) and ends both applications; the counts before
 # and after must match, nine dumps are checked by their pixels and
 # the first boot ends with a screen dump whose hash must equal the logged one. A reboot of the same drive C
-# checks recall, call 55 output bounds, install and removal during Tab completion, nested files and confinement.
+# checks recall, call 55 output bounds, install and removal during Tab completion, nested files, confinement,
+# echo, clear, ps and kill (#486), including a separate test shell with the right to end a process.
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term
 # cargo test -p klib --lib shell_session
