@@ -10,7 +10,8 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    which includes klib/src/ui.rs and klib/src/font.rs beside the SDK) as static PIE ELF images (D15).
 3. Boots the modern profile twice on that disk, at the firmware's 1280x800 (scale 1) and with
    Display.TXT asking for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host",
-   with no network device. The supervisor installs notes.rs as Notes, Pad and Gone and reports
+   with no network device. Between boots a compatibility boot seeds C:/Modern/Settings.TXT
+   with UTC+13. The supervisor installs notes.rs as Notes, Pad and Gone and reports
    "ready ad12"; the runner then types keys and moves and clicks QEMU's PS/2 mouse through the
    monitor (INPUT below), waiting two seconds where an application starts.
 4. The oracle is the serial log and the screen dump (STEPS): the launcher's list, each launch,
@@ -147,9 +148,17 @@ def calendar_pixels(path, size, scale):
                 if pixel(-244 + 12 + col * 32, -PANEL - 200 + 54 + row * 23).hex() == '5b9bff']
     if selected != [expected]:
         return [f'wrong calendar highlight {selected}, expected {expected}']
-    for start, end in [(-218, -182), (-166, -92)]:
-        if len({pixel(x, y) for x in range(start, end) for y in range(-21, -7)}) < 8:
-            return ['blank clock time or date']
+    # Fingerprint the foreground masks of the verified GUI16 gallery crops.
+    # Sample one pixel per logical point and exclude minutes, which advance during boot.
+    for (left, top, right, bottom), control, local in [
+        ((-224, -22, -207, -6), ('12', 0x560baea9dc2a49b0), ('01', 0xf9d690f3cea20cdf)),
+        ((-181, -22, -96, -6), ('2024-02-29', 0xa8b6d0c3896e1b9e), ('2024-03-01', 0x8764484c5c8e1b87)),
+        ((-232, -222, -120, -202), ('February 2024', 0x01c879743ec2a21d), ('March 2024', 0x6f2e7c866da166e6)),
+    ]:
+        label, want = control if scale == 1 else local
+        got = fnv(pixel(x, y)[0] > 125 for y in range(top, bottom) for x in range(left, right))
+        if got != want:
+            return [f'expected {label!r} in calendar dump, got mask {got:016x}']
     return []
 
 
