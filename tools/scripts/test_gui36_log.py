@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE))
 import distribution as dist
 import mkimage
 import run_kernel
-import test_ad7_services as ad7
+import test_install as install
 from test_display import fnv, ppm
 
 ROOT = dist.ROOT
@@ -43,16 +43,18 @@ def key(name):
 
 
 def launch(name):
-    return key('meta_l-spc') + '\x01' + name + key('ret')
+    # The AD12 launcher lists installed names in byte order.
+    apps = sorted(['Probe', *(app for names in dist.DESKTOP.values() for app in names.split())])
+    return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret')
 
 
 def scenario():
     # Session, Term and shell precede Probe. Its confined Logs sees only its own
     # start. Closing it lets Probe fault. Launch Logs again from the desktop.
     esc = key('esc')
-    return ('\x01' + launch('probe') + '\x05proc 5: logs page 1 matches 1\n'
+    return ('\x01' + launch('Probe') + '\x05proc 5: logs page 1 matches 1\n'
             + 'synthetic' + '\x05proc 5: logs page 1 matches 0\n' + esc + esc
-            + '\x05proc 4 fault 6 ' + '\n' + launch('logs') + '\x05proc 6: logs page 1 matches \n'
+            + '\x05proc 4 fault 6 \n' + launch('Logs') + '\x05proc 6: logs page 1 matches \n'
             + key('down') + key('up') + 'zzzz' + esc + key('ret')
             + 'synthetic' + esc + 'fault' + esc + 'probe' + '\x01')
 
@@ -85,8 +87,13 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     image = build()
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none'
-    ad7.OUT, ad7.DISK = str(OUT), DISK
-    ad7.install(base)
+    install.env()
+    install.DIR = str(OUT)
+    os.environ['TOS_RELEASE'] = '1'
+    os.environ['TOS_QEMU_ARGS_BASE'] = base
+    install.blank(DISK, '512M')
+    install.need(install.source_boot(DISK, image=image, install_profile=b'modern\n'),
+                 'install: done', 'r=1')
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=gui36,drive=nv0')
     for scale, display, size in [(1, None, (1280, 800)), (2, b'1920x1080\n', (1920, 1080))]:

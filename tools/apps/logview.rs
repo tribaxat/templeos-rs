@@ -71,7 +71,7 @@ fn main() -> u32 {
     use alloc::{format, vec};
     use tos::*;
     use ui::{Canvas, Rect, TextField};
-    let (mut w, mut h) = (744usize, 408usize);
+    let (mut w, mut h) = (744usize, 388usize);
     let Ok(win) = window_create(w as u64, h as u64) else {
         return 1;
     };
@@ -116,16 +116,22 @@ fn main() -> u32 {
             return 1;
         };
         let mut c = c.styled(&mut look, 1);
-        let bw = ((w as i64 - 48) / 4).clamp(1, 116);
+        let bw = ((w as i64 - 128) / 4).clamp(1, 116);
         let button = |i: i64| Rect::new(w as i64 - 16 - (4 - i) * bw, 12, bw - 4, 32);
-        let buttons: [(&[u8], bool); 4] = [
-            (b"Esc   Clear", !filter.text().is_empty()),
-            (b"Enter   Refresh", true),
-            (b"Up   Newer", index > 0),
-            (b"Down   Older", range.end < total),
+        let buttons: [(u32, &[u8], &[u8], bool); 4] = [
+            (27, b"Esc   Clear", b"Clear", !filter.text().is_empty()),
+            (10, b"Enter   Refresh", b"Refresh", true),
+            (ui::K_UP, b"Up   Newer", b"Newer", index > 0),
+            (ui::K_DOWN, b"Down   Older", b"Older", range.end < total),
         ];
-        for (i, (label, enabled)) in buttons.iter().enumerate() {
-            ui::button(&mut c, button(i as i64), label, false, *enabled);
+        for (i, &(_, label, short, enabled)) in buttons.iter().enumerate() {
+            ui::button(
+                &mut c,
+                button(i as i64),
+                if bw < 112 { short } else { label },
+                false,
+                enabled,
+            );
         }
         filter.r = Rect::new(16, 12, (w as i64 - 40 - 4 * bw).max(1), 32);
         filter.draw(&mut c, true);
@@ -181,7 +187,7 @@ fn main() -> u32 {
         }
         // Report only navigation state, never a query or record.
         debug(format!("logs page {} matches {}", index + 1, found.len()).as_bytes());
-        let action = loop {
+        let (code, mods) = loop {
             let ev = match window_event(win) {
                 Ok(Some(ev)) => ev,
                 Ok(None) => {
@@ -195,20 +201,12 @@ fn main() -> u32 {
                 EV_RESIZE => {
                     (w, h) = (ev[1] as usize, ev[2] as usize);
                     pixels.resize(w * h, ui::BG);
-                    break 0;
+                    index = 0;
+                    break (0, 0);
                 }
                 EV_KEY => match ev[1] {
                     27 if filter.text().is_empty() => return 0,
-                    27 => break 1,
-                    10 => break 2,
-                    ui::K_UP => break 3,
-                    ui::K_DOWN => break 4,
-                    code => {
-                        if filter.key(code, ev[2]) == ui::Edit::Changed {
-                            index = 0;
-                        }
-                        break 5;
-                    }
+                    code => break (code, ev[2]),
                 },
                 EV_POINTER => {
                     let (x, y) = (ev[1] as i32 as i64, ev[2] as i32 as i64);
@@ -216,28 +214,31 @@ fn main() -> u32 {
                     let down = ev[3] & 1 != 0;
                     let click = down && !pressed;
                     pressed = down;
-                    if click && let Some(i) = (0..4).find(|&i| button(i).contains(x, y)) {
-                        break i + 1;
+                    if click
+                        && let Some(i) = (0..buttons.len())
+                            .find(|&i| button(i as i64).contains(x, y) && buttons[i].3)
+                    {
+                        break (buttons[i].0, 0);
                     }
                     if down {
-                        break 5;
+                        break (0, 0);
                     }
                 }
                 _ => {}
             }
         };
-        match action {
-            0 => index = 0,
-            1 => {
+        match code {
+            27 => {
                 filter = TextField::new(filter.r, 64);
                 index = 0;
             }
-            2 => {
+            10 => {
                 log = refresh();
                 index = 0;
             }
-            3 => index = index.saturating_sub(1),
-            4 if range.end < total => index += 1,
+            ui::K_UP => index = index.saturating_sub(1),
+            ui::K_DOWN if range.end < total => index += 1,
+            _ if filter.key(code, mods) == ui::Edit::Changed => index = 0,
             _ => {}
         }
     }
