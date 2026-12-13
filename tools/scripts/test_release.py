@@ -183,12 +183,12 @@ def try_eve(boot):
     close = '\x02sendkey alt-f4\n\x01'
     save = '\x02sendkey ctrl-s\n\x01'
     edit = 'Edit live.txt\n\x01'
-    # The desktop package names sort bytewise, Edit then Term before the lower-case tools.
+    # Bytewise order puts Install and Logs between Edit and Term.
     apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close
-            + launcher + '\x02sendkey down\n\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
+            + launcher + '\x02sendkey down\n' * 3 + '\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
     listings = [line for line in log.splitlines() if line.startswith('shell launcher:')]
-    require(listings == ['shell launcher: Edit Install Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
+    require(listings == ['shell launcher: Edit Install Logs Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
     for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
                  'shell launch Edit', 'shell launch Term', 'new /live.txt', 'open /live.txt line 1 col 1'):
         require(line in log, log[-3000:])
