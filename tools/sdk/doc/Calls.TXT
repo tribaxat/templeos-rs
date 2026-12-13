@@ -70,6 +70,14 @@ granted the right), 47 process_grant. 41 is not assigned.
                             Returns bytes copied. E_LIMIT past 64 directories or short buffer,
                             E_RIGHTS when confined. No partial results.
 
+56   settings_read(buf)     all apps, including confined. Returns bytes copied, E_LIMIT
+                            for short output. One utc_offset_minutes=N line with LF.
+57   settings_write(line)   unconfined holder of process_grant right 4 only (E_RIGHTS).
+                            At most 32 bytes, decimal -720 through 840, optional LF or
+                            CRLF. Invalid input gives E_INVAL, oversize E_LIMIT.
+                            Returns 0 on success. A committed change signals event
+                            [7,0,0,0] once per window until read. Reread with 56.
+
 Bounds of the agent's tools
 - read and doc: a window of at most 15 KiB, 4096 bytes by default.
 - Every tool's output: 16 KiB; more is cut and counted as dropped.

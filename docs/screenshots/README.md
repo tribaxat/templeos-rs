@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 23:13:07 | [2026-12-13-231307-gui28-reboot.png](2026-12-13-231307-gui28-reboot.png) | 56519f48fc90 | `target/gui28/reboot.ppm` | #379 Scale 2 after reboot retains UTC+13 through a failed commit and the writer restores UTC |
+| 2026-12-13 23:12:06 | [2026-12-13-231206-gui28-initial.png](2026-12-13-231206-gui28-initial.png) | f8ae58be1ffb | `target/gui28/initial.ppm` | #379 Scale 1 after the granted writer sets UTC+13 and both windows receive event 7 |
 | 2026-12-13 22:50:06 | [2026-12-13-225006-ad12-editor-1920x1080.png](2026-12-13-225006-ad12-editor-1920x1080.png) | 8348143ad699 | `target/ad12edit/1920x1080.ppm` | #376 Editor remains open after switching files and resizing |
 | 2026-12-13 22:48:22 | [2026-12-13-224822-ad12-editor-1920x1080-asks.png](2026-12-13-224822-ad12-editor-1920x1080-asks.png) | 227164114b37 | `target/ad12edit/1920x1080-asks.ppm` | #376 Editor prompts before closing unsaved text |
 | 2026-12-13 22:46:59 | [2026-12-13-224659-ad12-editor-1280x800.png](2026-12-13-224659-ad12-editor-1280x800.png) | 4e3a70f20418 | `target/ad12edit/1280x800.ppm` | #376 Editor remains open after switching files and resizing |

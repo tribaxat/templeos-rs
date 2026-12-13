@@ -1,0 +1,152 @@
+//! GUI28 installed-disk scenario. The same image runs as supervisor, writer and confined reader.
+#![no_std]
+#![no_main]
+extern crate alloc;
+#[allow(dead_code)]
+#[path = "../session.rs"]
+mod session;
+#[path = "../../sdk/tos.rs"]
+mod tos;
+use tos::*;
+
+const ZERO: &[u8] = b"utc_offset_minutes=0\n";
+const EAST: &[u8] = b"utc_offset_minutes=780\n";
+const BAD: u64 = 0x0000_0090_0000_0000;
+
+fn reads(line: &[u8]) -> bool {
+    let mut buf = [0xaa; SETTINGS_MAX];
+    settings_read(&mut buf[..line.len() - 1]) == E_LIMIT
+        && buf == [0xaa; SETTINGS_MAX]
+        && settings_read(&mut buf) == line.len() as i64
+        && buf.starts_with(line)
+}
+
+fn denied() -> bool {
+    settings_write(EAST) == E_RIGHTS
+        && process_grant(0, GRANT_SETTINGS) == E_RIGHTS
+        && [OPEN_READ, OPEN_WRITE].into_iter().all(|mode| {
+            open(b"C:/Modern/Settings.TXT", mode) == Err(E_INVAL)
+                && open(b"../Settings.TXT", mode) == Err(E_INVAL)
+        })
+}
+
+fn changes(w: u64) -> Option<usize> {
+    let mut count = 0;
+    while let Some(e) = window_event(w).ok()? {
+        if e[0] == EV_SETTINGS {
+            if e != [EV_SETTINGS, 0, 0, 0] {
+                return None;
+            }
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
+fn writer() -> bool {
+    let mut m = [0; CHUNK];
+    if !denied() || stdout(b"ready") != 0 {
+        return false;
+    }
+    let Ok(n) = usize::try_from(stdin(&mut m)) else {
+        return false;
+    };
+    let mode = &m[..n];
+    let (before, after) = match mode {
+        b"initial" => (ZERO, EAST),
+        b"reboot" | b"fail" => (EAST, ZERO),
+        _ => return false,
+    };
+    let Ok(w) = window_create(200, 60) else {
+        return false;
+    };
+    if !reads(before)
+        || sc(56, BAD, 32, 0, 0) != E_FAULT
+        || sc(57, BAD, 1, 0, 0) != E_FAULT
+        || sc(57, BAD, u64::MAX, 0, 0) != E_LIMIT
+        || settings_write(b"utc_offset_minutes=841") != E_INVAL
+        || !reads(before)
+        || changes(w) != Some(0)
+    {
+        return false;
+    }
+    if mode == b"fail" {
+        return settings_write(after) == E_IO && reads(before) && changes(w) == Some(0);
+    }
+    let result = settings_write(after);
+    let read = reads(after);
+    let events = changes(w);
+    debug(alloc::format!("write {result} read {read} changes {events:?}").as_bytes());
+    result == 0 && read && events == Some(1) && settings_write(after) == 0 && changes(w) == Some(0)
+}
+
+fn supervisor(mode: &[u8]) -> bool {
+    let (before, after) = match mode {
+        b"initial" => (ZERO, EAST),
+        b"reboot" => (EAST, ZERO),
+        b"fail" => (EAST, EAST),
+        _ => return false,
+    };
+    if !reads(before) || settings_write(EAST) != E_RIGHTS {
+        return false;
+    }
+    let mut h = [0; 4];
+    if mode == b"initial" {
+        let req = [&2u32.to_le_bytes()[..], b"reader\0confined\0/ws\0"].concat();
+        let mut a = args().skip(1);
+        if project_create(b"Pkg") != 0
+            || !session::install(
+                b"reader",
+                1,
+                a.next().unwrap_or_default(),
+                a.next().unwrap_or_default(),
+            )
+            || project_create(b"ws") != 0
+            || launch(&req, LAUNCH_CONFINE, &mut h) != 0
+            || process_grant(h[0], GRANT_SETTINGS) != E_RIGHTS
+            || send(h[1], b"go") != 0
+            || wait(h[0]) != 0
+        {
+            return false;
+        }
+        debug(b"confined pass");
+    }
+    let Ok(w) = window_create(300, 60) else {
+        return false;
+    };
+    let mut m = [0; CHUNK];
+    if spawn(1, 0, &mut h) != 0
+        || recv(h[2], &mut m) != 5
+        || &m[..5] != b"ready"
+        || process_grant(h[0], GRANT_SETTINGS) != 0
+        || send(h[1], mode) != 0
+        || wait(h[0]) != 0
+        || !reads(after)
+    {
+        return false;
+    }
+    changes(w) == Some(usize::from(before != after)) && window_title(w, after.trim_ascii()) == 0
+}
+
+fn main() -> u32 {
+    match args().last().unwrap_or_default() {
+        b"writer" => return u32::from(!writer()),
+        b"confined" => {
+            let mut m = [0; CHUNK];
+            return u32::from(
+                !(stdin(&mut m) == 2
+                    && denied()
+                    && reads(ZERO)
+                    && open(b"Modern/Settings.TXT", OPEN_READ) == Err(E_RIGHTS)),
+            );
+        }
+        _ => {}
+    }
+    let ok = supervisor(args().next().unwrap_or_default());
+    debug(if ok { b"gui28 pass" } else { b"gui28 fail" });
+    debug(b"gui28 done");
+    debug(b"screen");
+    loop {
+        yield_now();
+    }
+}

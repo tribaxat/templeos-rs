@@ -33,7 +33,13 @@ Task buttons shrink together from 100 to 76 logical pixels, with a gap of four p
 
 The modern panel samples the same UTC seconds as call 34 at startup and every 1,000 desktop ticks. The reader requires two consecutive matching sets of RTC fields and mode within eight attempts. An update in progress breaks the pair. If the reading fails, call 34 returns `E_IO` and the panel retains its last valid time. The button appears with the first valid reading and preserves keyboard selection of Agent. The panel repaints on a minute change.
 
-At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside workspaces. The first `utc_offset_minutes=` line sets a fixed offset in minutes east of UTC from -720 through +840, for example `utc_offset_minutes=330`. Missing, oversized or invalid settings give UTC. Call 34 stays in UTC. GUI28 and GUI29 cover writing settings and changing them interactively.
+### Settings (GUI28)
+
+Before the first frame the kernel reads `C:/Modern/Settings.TXT`, outside the file service root `C:/Modern/Files/`. A missing, unreadable, oversized or malformed file selects UTC. The panel clock and calendar use the offset. Call 34 stays in UTC.
+
+The [application calls](AD6-Process-Contract.md) exchange one ASCII line of at most 32 bytes, for example `utc_offset_minutes=330`. The decimal offset in minutes east of UTC can have a sign and ranges from -720 through +840. Input accepts an optional LF or CRLF. Call 56 returns canonical decimal with LF, including to confined readers. The on-disk version starts with `settings=1` and LF followed by the line with a required final newline. This rejects every truncated prefix of a file the kernel writes. A single unversioned GUI16 line remains readable.
+
+The supervisor grants right 4 explicitly to the intended settings process. No process starts with it and children do not inherit it. The settings application belongs to GUI29. Call 57 validates the whole replacement and commits it through the drive C journal before changing the desk or signalling windows. An unchanged value skips disk I/O. Invalid, refused, failed and unchanged writes send no event. Each open window has one pending change bit, independent of its input queue. Event 7 tells a reader to fetch the latest value.
 
 ### Screenshots (GUI25)
 

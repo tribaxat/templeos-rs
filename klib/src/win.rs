@@ -342,6 +342,8 @@ pub enum Event {
     /// The user asked to close the window (its close button, Super+W, Alt+F4); the owner
     /// decides what to do, so it may ask about unsaved work first (GUI3).
     Close,
+    /// Reread the committed desk settings (GUI28).
+    Settings,
     /// Steps of the mouse wheel over the window, at the pointer in content coordinates
     /// (negative over the frame); `dz` is positive toward the user (GUI9).
     Wheel {
@@ -353,7 +355,7 @@ pub enum Event {
 
 impl Event {
     /// The record the kernel copies out: four little-endian `u32`, the kind (1 key, 2 pointer,
-    /// 3 focus, 4 resize, 5 close, 6 wheel) and its fields in the order above.
+    /// 3 focus, 4 resize, 5 close, 6 wheel, 7 settings) and its fields in the order above.
     pub fn record(self) -> [u8; EVENT_SIZE] {
         let f = match self {
             Event::Key { code, mods } => [1, code, mods, 0],
@@ -361,6 +363,7 @@ impl Event {
             Event::Focus(on) => [3, on as u32, 0, 0],
             Event::Resize { w, h } => [4, w, h, 0],
             Event::Close => [5, 0, 0, 0],
+            Event::Settings => [7, 0, 0, 0],
             Event::Wheel { x, y, dz } => [6, x as u32, y as u32, dz as u32],
         };
         let mut r = [0; EVENT_SIZE];
@@ -440,6 +443,7 @@ pub struct Window {
     pub h: usize,
     px: Vec<u32>,
     queue: VecDeque<(Event, QueueKind)>,
+    settings_pending: bool,
     /// Events dropped because the queue was full.
     dropped: u32,
     /// Shown in the title bar and the task button; empty until `Desk::set_title`.
@@ -1823,6 +1827,7 @@ impl Desk {
             h,
             px,
             queue: VecDeque::new(),
+            settings_pending: false,
             dropped: 0,
             title: Vec::new(),
             restore: None,
@@ -1981,9 +1986,20 @@ impl Desk {
         Ok(())
     }
 
+    /// One coalesced wakeup per window, independent of the input queue's
+    /// reservations for button releases, focus, resize and close.
+    pub fn settings_changed(&mut self) {
+        for w in self.wins.iter_mut().flatten() {
+            w.settings_pending = true;
+        }
+    }
+
     /// The next event of `slot`'s queue.
     pub fn event(&mut self, slot: usize) -> Option<Event> {
         let win = self.wins.get_mut(slot)?.as_mut()?;
+        if core::mem::take(&mut win.settings_pending) {
+            return Some(Event::Settings);
+        }
         win.since = self.now; // the application reads: the next event has waited no longer
         let e = win.queue.pop_front().map(|(event, _)| event);
         if e == Some(Event::Close) {
@@ -1999,7 +2015,7 @@ impl Desk {
         self.wins
             .get(slot)
             .and_then(Option::as_ref)
-            .is_none_or(|w| !w.queue.is_empty())
+            .is_none_or(|w| w.settings_pending || !w.queue.is_empty())
     }
 
     fn send(&mut self, slot: usize, e: Event) {
@@ -3808,6 +3824,30 @@ mod tests {
         d.close(b);
         assert_eq!(d.event(b), None);
         assert_eq!(d.create(2, MAX_SIDE, MAX_SIDE - 1), Ok(b));
+    }
+
+    #[test]
+    fn settings_wakes_every_window_even_with_full_input() {
+        let (mut d, a) = one_window();
+        let b = d.create(2, 20, 20).unwrap();
+        events(&mut d, a);
+        events(&mut d, b);
+        for _ in 0..QUEUE {
+            d.key(b'x' as u32, 0);
+        }
+        d.send(b, Event::Close);
+        for _ in 0..QUEUE {
+            d.settings_changed();
+        }
+        assert!(d.pending(a));
+        assert_eq!(events(&mut d, a), [Event::Settings]);
+        assert!(!d.pending(a));
+        assert_eq!(d.event(b), Some(Event::Settings));
+        let input = events(&mut d, b);
+        assert_eq!(input.len(), QUEUE);
+        assert_eq!(input.last(), Some(&Event::Close));
+        assert!(!input.contains(&Event::Settings));
+        assert_eq!(Event::Settings.record(), 7u128.to_le_bytes());
     }
 
     /// A full queue keeps the last size and every focus change; old input makes room.
