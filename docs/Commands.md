@@ -115,6 +115,10 @@ py -I tools/scripts/test_sdk.py --real
 cargo build -p wasirt --release --target x86_64-unknown-none
 cargo test -p wasirt --release --test host -- --ignored --nocapture
 py -I tools/scripts/test_ad17_wasi.py
+# AD26 runs project programs from Term, for example "cd demo" then "wasi run hello.wasm world".
+# The WHPX test builds C and Rust fixtures with the existing templeos-build WSL distribution
+# (wasi-sdk 34 in /work and rustup's wasm32-wasip1 target). It uses target/ad26 and no SDK drive.
+py -I tools/scripts/test_ad26_wasi.py
 # T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
 # while rustc runs, then the supervisor builds and runs a floating-point program, cancels a build during its link,

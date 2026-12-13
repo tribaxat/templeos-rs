@@ -7,6 +7,7 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 11:48:40 | [2026-12-13-114840-ad26-wasi-terminal.png](2026-12-13-114840-ad26-wasi-terminal.png) | 84e8375e359b | `target/ad26/terminal.ppm` | #489 C and Rust in Term, named call and growth refusals, cancellation and recovery |
 | 2026-12-13 11:41:17 | [2026-12-13-114117-ad25repair-panel-1920.png](2026-12-13-114117-ad25repair-panel-1920.png) | b926d7671563 | `target/ad25repair/panel-1920.ppm` | #365 Scripted ad25repair regression with the shared controls at 27d0f5db |
 | 2026-12-13 11:39:50 | [2026-12-13-113950-ad25repair-panel-1280.png](2026-12-13-113950-ad25repair-panel-1280.png) | 28d60a45c87b | `target/ad25repair/panel-1280.ppm` | #365 Scripted ad25repair regression with the shared controls at 27d0f5db |
 | 2026-12-13 11:35:45 | [2026-12-13-113545-ad20release-repaired.png](2026-12-13-113545-ad20release-repaired.png) | bb1df633f701 | `target/ad20release/repaired.ppm` | #365 Scripted ad20release regression with the shared controls at 27d0f5db |

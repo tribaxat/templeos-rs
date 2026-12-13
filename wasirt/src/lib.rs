@@ -34,6 +34,10 @@ pub const READ_MAX: usize = 64 << 10;
 /// What the runtime needs of the system. Project paths are `<project>/<name>`, SDK paths are
 /// relative to the volume's root; errors are the kernel's.
 pub trait Sys {
+    /// Receive one stream message. An empty message denotes EOF.
+    fn input(&mut self) -> Result<Vec<u8>, i64> {
+        Ok(Vec::new())
+    }
     /// The whole project file.
     fn read(&mut self, path: &[u8]) -> Result<Vec<u8>, i64>;
     /// Opens the project file to write; nothing changes before [`Sys::commit`].
@@ -50,6 +54,11 @@ pub trait Sys {
     fn close(&mut self, h: u64);
     /// Standard output (1) or error (2).
     fn output(&mut self, fd: u32, bytes: &[u8]);
+    /// Project programs need the actual count even when the receiver closes.
+    fn try_output(&mut self, fd: u32, bytes: &[u8]) -> Result<usize, i64> {
+        self.output(fd, bytes);
+        Ok(bytes.len())
+    }
     /// Nanoseconds: since 1970 for the real-time clock, from any start for the monotonic one.
     fn now(&mut self, realtime: bool) -> u64;
     /// A line for the system's log: the runtime's own errors, named.
@@ -156,7 +165,7 @@ enum Node {
 }
 
 enum Obj {
-    Stdin,
+    Stdin(Vec<u8>),
     Out(u32),
     Dir,
     /// A file in memory: one of the memory tree, or a copy of a project file; with a handle, the
@@ -192,9 +201,21 @@ enum Kind {
 
 type R<T> = Result<T, u16>;
 
+fn resize_file(data: &mut Vec<u8>, size: usize, project_only: bool) -> R<()> {
+    if project_only && size > 4 << 20 {
+        return Err(ENOSPC);
+    }
+    data.try_reserve(size.saturating_sub(data.len()))
+        .map_err(|_| ENOSPC)?;
+    data.resize(size, 0);
+    Ok(())
+}
+
 /// The runtime's state across the modules it runs: the mounts, the memory tree and the SDK's
 /// files. Each run gets fresh descriptors.
 pub struct Wasi {
+    project_only: bool,
+    limits: wasmi::StoreLimits,
     sys: Box<dyn Sys>,
     mounts: Vec<(Vec<u8>, Src)>,
     mem: BTreeMap<Vec<u8>, Node>,
@@ -328,6 +349,8 @@ impl Wasi {
     /// mount names the SDK.
     pub fn new(sys: Box<dyn Sys>, mounts: Vec<(Vec<u8>, Src)>) -> Result<Self, String> {
         let mut w = Wasi {
+            project_only: false,
+            limits: Default::default(),
             sys,
             mounts: Vec::new(),
             mem: BTreeMap::new(),
@@ -352,6 +375,27 @@ impl Wasi {
                 .map_err(|e| format!("Manifest.TXT of the SDK: {}", error_name(e)))?;
             w.sdk = manifest(&m).map_err(|l| format!("Manifest.TXT of the SDK: line {l}"))?;
         }
+        Ok(w)
+    }
+
+    /// AD26 has one preopen, the current project. No SDK or temporary mounts.
+    pub fn project(sys: Box<dyn Sys>, project: &[u8]) -> Result<Self, String> {
+        if matches!(project, b"" | b"." | b"..") || project.contains(&b'/') || project.contains(&0)
+        {
+            return Err("run from a project directory".into());
+        }
+        let mut w = Self::new(sys, Vec::new())?;
+        w.mem.clear();
+        w.mounts
+            .push((b"/".to_vec(), Src::Project(project.to_vec())));
+        w.project_only = true;
+        w.limits = wasmi::StoreLimitsBuilder::new()
+            .memories(1)
+            .memory_size(64 << 20)
+            .tables(1)
+            .table_elements(1 << 18)
+            .trap_on_grow_failure(true)
+            .build();
         Ok(w)
     }
 
@@ -380,6 +424,9 @@ impl Wasi {
 
     /// The whole file at the guest path `path`: how a module is loaded.
     pub fn load(&mut self, path: &[u8]) -> Result<Vec<u8>, String> {
+        if self.project_only && path.starts_with(b"/") {
+            return Err("expected a project-relative module".into());
+        }
         let p = join(b"/", path.strip_prefix(b"/").unwrap_or(path))
             .map_err(|_| String::from("bad module path"))?;
         let name = String::from_utf8_lossy(&p).into_owned();
@@ -475,12 +522,15 @@ impl Wasi {
 
     /// The guest path `rel` from the directory `fd`, as read from memory.
     fn path(&mut self, m: &mut [u8], fd: i32, p: u32, n: u32) -> R<Vec<u8>> {
-        let rel = sl(m, p, n)?.to_vec();
+        if self.project_only && n > 4096 {
+            return Err(ENOTCAPABLE);
+        }
+        let rel = sl(m, p, n)?;
         let d = self.fd(fd)?;
         if !matches!(d.obj, Obj::Dir) {
             return Err(ENOTDIR);
         }
-        join(&d.path.clone(), &rel)
+        join(&d.path, rel)
     }
 
     /// A free descriptor, before anything is opened for it.
@@ -604,14 +654,23 @@ impl Wasi {
     }
 
     /// Reads up to `n` bytes into `buf` from the descriptor's position.
-    fn read(&mut self, fd: i32, buf: &mut [u8]) -> R<usize> {
+    fn read(&mut self, fd: i32, buf: &mut [u8], may_receive: bool) -> R<usize> {
         let Wasi { fds, sys, .. } = self;
         let f = fds
             .get_mut(usize::try_from(fd).map_err(|_| EBADF)?)
             .and_then(Option::as_mut)
             .ok_or(EBADF)?;
-        let n = match &f.obj {
-            Obj::Stdin => 0,
+        let n = match &mut f.obj {
+            Obj::Stdin(pending) => {
+                // Once any iovec made progress, drain only the current message.
+                if pending.is_empty() && self.project_only && may_receive && !buf.is_empty() {
+                    *pending = sys.input().map_err(|_| EIO)?;
+                }
+                let n = pending.len().min(buf.len());
+                buf[..n].copy_from_slice(&pending[..n]);
+                pending.drain(..n);
+                n
+            }
             Obj::Out(_) => return Err(EBADF),
             Obj::Dir => return Err(EISDIR),
             Obj::File(d, _) => {
@@ -621,7 +680,7 @@ impl Wasi {
                 buf[..n].copy_from_slice(&d[at..at + n]);
                 n
             }
-            &Obj::Sdk(h, size) => {
+            &mut Obj::Sdk(h, size) => {
                 let want = (size.saturating_sub(f.pos)).min(buf.len() as u64) as usize;
                 let mut done = 0;
                 while done < want {
@@ -646,25 +705,70 @@ impl Wasi {
             .and_then(Option::as_mut)
             .ok_or(EBADF)?;
         match &f.obj {
-            &Obj::Out(n) => sys.output(n, bytes),
+            &Obj::Out(n) if self.project_only => return sys.try_output(n, bytes).map_err(|_| EIO),
+            &Obj::Out(n) => {
+                sys.output(n, bytes);
+                f.pos += bytes.len() as u64;
+            }
             Obj::File(d, _) if f.write => {
-                let mut d = d.borrow_mut();
-                if f.append {
-                    f.pos = d.len() as u64;
+                if bytes.is_empty() {
+                    return Ok(0);
                 }
-                let at = usize::try_from(f.pos).map_err(|_| EFAULT)?;
+                let mut d = d.borrow_mut();
+                let at = if f.append {
+                    d.len()
+                } else {
+                    usize::try_from(f.pos).map_err(|_| EFAULT)?
+                };
                 let end = at.checked_add(bytes.len()).ok_or(ENOSPC)?;
-                let len = d.len();
-                if end > len {
-                    d.try_reserve(end - len).map_err(|_| ENOSPC)?;
-                    d.resize(end, 0);
+                if end > d.len() {
+                    resize_file(&mut d, end, self.project_only)?;
                 }
                 d[at..end].copy_from_slice(bytes);
+                f.pos = end as u64;
             }
             _ => return Err(EBADF),
         }
-        f.pos += bytes.len() as u64;
         Ok(bytes.len())
+    }
+
+    fn readv(&mut self, fd: i32, m: &mut [u8], buffers: Vec<(u32, u32)>) -> R<u32> {
+        let mut total = 0;
+        for (p, len) in buffers {
+            let got = self.read(fd, sl(m, p, len)?, total == 0)?;
+            total += got;
+            if got < len as usize {
+                break;
+            }
+        }
+        Ok(total as u32)
+    }
+
+    fn writev(&mut self, fd: i32, m: &mut [u8], buffers: Vec<(u32, u32)>) -> R<u32> {
+        let mut total = 0;
+        for (p, len) in buffers {
+            let sent = match self.write(fd, sl(m, p, len)?) {
+                Err(EIO | ENOSPC) if total != 0 => break,
+                result => result?,
+            };
+            total += sent;
+            if sent < len as usize {
+                break;
+            }
+        }
+        Ok(total as u32)
+    }
+
+    fn set_size(&mut self, fd: i32, size: i64) -> R<()> {
+        let project_only = self.project_only;
+        let f = self.fd(fd)?;
+        match &f.obj {
+            Obj::File(d, _) if f.write => {
+                let size = usize::try_from(size).map_err(|_| EINVAL)?;
+                resize_file(&mut d.borrow_mut(), size, project_only)
+            }
+            _ => Err(EBADF),
+        }
     }
 
     fn size(&mut self, fd: i32) -> R<Kind> {
@@ -840,7 +944,7 @@ impl Wasi {
                 write: true,
             })
         };
-        w.fds.push(root(Obj::Stdin, b"<stdin>"));
+        w.fds.push(root(Obj::Stdin(Vec::new()), b"<stdin>"));
         w.fds.push(root(Obj::Out(1), b"<stdout>"));
         w.fds.push(root(Obj::Out(2), b"<stderr>"));
         w.fds.push(root(Obj::Dir, b"/"));
@@ -851,6 +955,9 @@ impl Wasi {
             Err(e) => return (w, Err(format!("invalid module: {e}"))),
         };
         let mut store = Store::new(&engine, w);
+        if store.data().project_only {
+            store.limiter(|w| &mut w.limits);
+        }
         let r = instantiate(&engine, &module, &mut store).and_then(|i| {
             i.get_typed_func::<(), ()>(&store, "_start")
                 .map_err(|e| format!("no _start: {e}"))
@@ -902,14 +1009,21 @@ fn ret(r: R<()>) -> Result<i32, Error> {
     })
 }
 
-/// Each iovec of the list at `iovs`, as (address, length).
-fn iovecs(m: &mut [u8], iovs: u32, n: u32) -> R<Vec<(u32, u32)>> {
+/// Validate the count destination and all buffers before irreversible stream I/O.
+fn iovecs(m: &mut [u8], iovs: u32, n: u32, out: u32) -> R<Vec<(u32, u32)>> {
+    if n > 1024 {
+        return Err(EINVAL);
+    }
+    sl(m, out, 4)?;
     (0..n)
         .map(|i| {
             let at = iovs
                 .checked_add(i.checked_mul(8).ok_or(EFAULT)?)
                 .ok_or(EFAULT)?;
-            Ok((get32(m, at)?, get32(m, at.checked_add(4).ok_or(EFAULT)?)?))
+            let p = get32(m, at)?;
+            let len = get32(m, at.checked_add(4).ok_or(EFAULT)?)?;
+            sl(m, p, len)?;
+            Ok((p, len))
         })
         .collect()
 }
@@ -996,15 +1110,9 @@ fn instantiate(
                          iovs: i32,
                          n: i32,
                          out: i32| {
-        let mut total = 0usize;
-        for (p, len) in iovecs(m, iovs as u32, n as u32)? {
-            let got = w.read(fd, sl(m, p, len)?)?;
-            total += got;
-            if got < len as usize {
-                break;
-            }
-        }
-        put32(m, out as u32, total as u32)
+        let buffers = iovecs(m, iovs as u32, n as u32, out as u32)?;
+        let total = w.readv(fd, m, buffers)?;
+        put32(m, out as u32, total)
     });
     wasi!(l, "fd_write", |w,
                           m,
@@ -1012,11 +1120,9 @@ fn instantiate(
                           iovs: i32,
                           n: i32,
                           out: i32| {
-        let mut total = 0usize;
-        for (p, len) in iovecs(m, iovs as u32, n as u32)? {
-            total += w.write(fd, sl(m, p, len)?)?;
-        }
-        put32(m, out as u32, total as u32)
+        let buffers = iovecs(m, iovs as u32, n as u32, out as u32)?;
+        let total = w.writev(fd, m, buffers)?;
+        put32(m, out as u32, total)
     });
     wasi!(l, "fd_seek", |w,
                          m,
@@ -1029,7 +1135,7 @@ fn instantiate(
             Kind::Dir => return Err(EISDIR),
         };
         let f = w.fd(fd)?;
-        if matches!(f.obj, Obj::Stdin | Obj::Out(_)) {
+        if matches!(f.obj, Obj::Stdin(_) | Obj::Out(_)) {
             return Err(ESPIPE);
         }
         let base = match whence {
@@ -1045,7 +1151,7 @@ fn instantiate(
     wasi!(l, "fd_fdstat_get", |w, m, fd: i32, out: i32| {
         let f = w.fd(fd)?;
         let ty = match f.obj {
-            Obj::Stdin | Obj::Out(_) => CHAR,
+            Obj::Stdin(_) | Obj::Out(_) => CHAR,
             Obj::Dir => DIR,
             _ => FILE,
         };
@@ -1068,19 +1174,7 @@ fn instantiate(
         filestat(m, out as u32, &p, &k)
     });
     wasi!(l, "fd_filestat_set_size", |w, _m, fd: i32, size: i64| {
-        let f = w.fd(fd)?;
-        match &f.obj {
-            Obj::File(d, _) if f.write => {
-                let size = usize::try_from(size).map_err(|_| EINVAL)?;
-                let mut d = d.borrow_mut();
-                let len = d.len();
-                d.try_reserve(size.saturating_sub(len))
-                    .map_err(|_| ENOSPC)?;
-                d.resize(size, 0);
-                Ok(())
-            }
-            _ => Err(EBADF),
-        }
+        w.set_size(fd, size)
     });
     wasi!(l, "fd_prestat_get", |w, m, fd: i32, out: i32| {
         if fd as usize != ROOT_FD || w.fd(fd)?.path != b"/" {
