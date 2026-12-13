@@ -1,6 +1,7 @@
 """AD15 desktop agent panel and phase 11 close in QEMU (#60, docs/AD15-Agent.md); WHPX.
 
 Usage: py -I tools/scripts/test_ad15_ui.py
+       py -I tools/scripts/test_ad15_ui.py --widgets  (standalone GUI14, no agent or SDK volume)
        py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
        py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
@@ -211,15 +212,59 @@ KEYS_SECOND = ''.join([
 ])
 
 
-def build(agent_root='agent_test_root'):
-    sizes = ad15.build_apps(agent_root)
+def compile_app(src, elf, opt):
     flags = ['--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
              '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
              '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo']
+    subprocess.run([ad6.RUSTC, *flags, *opt, '-o', os.path.join(OUT, elf), os.path.join(ROOT, src)], check=True)
+
+
+def widgets():
+    """Check GUI14 selection, traversal and the focused radio cell at both desktop scales."""
+    src = 'tools/fixtures/ad15/ui_sup.rs'
+    compile_app(src, 'Choices.ELF', ['--cfg', 'widgets', '-C', 'opt-level=1', *ad6.look_args()])
+    ad6.OUT = OUT
+    img = ad6.image([('Choices.ELF', src)])
+    os.environ['TOS_QEMU_ARGS'] = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none'
+    steps = [('right', '0 Some(1) false Some(0)'), ('tab', '1 Some(1) false Some(0)'),
+             ('spc', '1 Some(1) true Some(0)'), ('tab', '2 Some(1) true Some(0)'),
+             ('down', '2 Some(1) true Some(1)')]
+    # Prove resize works, return to the minimum, then try to shrink both axes before input.
+    keys = (key('alt-shift-right') + wait('resize 392x172') +
+            key('alt-shift-left') + wait('resize 384x172') +
+            key('alt-shift-left') + key('alt-shift-up') +
+            ''.join(key(k) + wait('choices ' + state) for k, state in steps))
+    for scale, size, display in [(1, (1280, 800), None), (2, (1920, 1080), b'1920x1080\n')]:
+        path = os.path.join(OUT, f'choices-{scale}.ppm')
+        if os.path.exists(path):
+            os.remove(path)
+        log = run_kernel.run(timeout=120, shot=path, keys=keys, image=img, ready=('gui14', 1),
+                             boot_profile=b'modern\n', boot_display=display,
+                             finish_after='proc 1: choices ' + steps[-1][1])
+        if 'refused: CPU lacks' in log:
+            return 2
+        sizes = re.findall(r'proc 1: resize ([0-9]+)x([0-9]+)', log)
+        if ('win 1 min 384x172' not in log or
+                any(int(w) < 384 or int(h) < 172 for w, h in sizes)):
+            raise SystemExit(f'GUI14 scale {scale}: minimum size failed, resizes {sizes}')
+        w, h, px = ppm(path)
+        x, y = placed(size, scale, 384, 172)
+        # Selected tab underline, checked mark, idle edge and second radio's inner focus stroke.
+        for dx, dy, rgb in [(200, 43, 'e8eaee'), (28, 103, '5b9bff'),
+                            (16, 103, '3e4553'), (135, 140, '5b9bff')]:
+            i = ((y + TITLE + dy) * w + x + BORDER + dx) * scale * 3
+            if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
+                raise SystemExit(f'GUI14 scale {scale}: wrong size or pixel at {dx},{dy}')
+        print(f'GUI14 choices scale {scale} ok')
+    return 0
+
+
+def build(agent_root='agent_test_root'):
+    sizes = ad15.build_apps(agent_root)
     look = ad6.look_args()   # the panel includes klib/src/look.rs
     for src, elf, opt in (('tools/apps/agentpanel.rs', 'Panel.ELF', ['-C', 'opt-level=1', *look]),
                           ('tools/fixtures/ad15/ui_sup.rs', 'UiSup.ELF', [])):
-        subprocess.run([ad6.RUSTC, *flags, *opt, '-o', os.path.join(OUT, elf), os.path.join(ROOT, src)], check=True)
+        compile_app(src, elf, opt)
     data = open(os.path.join(OUT, 'Panel.ELF'), 'rb').read()
     sizes['Panel.ELF'] = f'{len(data)} {ad15.zlib.crc32(data):08x}'
     return sizes
@@ -501,6 +546,8 @@ def real(model, key_file=None, bridge_dir=None, cli=None, step=None):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    if sys.argv[1:] == ['--widgets']:
+        return widgets()
     if sys.argv[1:2] == ['--real-model']:
         return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
     if sys.argv[1:2] == ['--bridge']:

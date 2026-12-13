@@ -238,6 +238,10 @@ py -I tools/scripts/test_ad15_agent.py
 # session supervisor, and two modern boots driven by keys through the QEMU monitor, each key after the log line
 # it waits for (run_kernel.py's byte 0x05). Logs and the confirmation's screen dump in target/ad15ui/.
 py -I tools/scripts/test_ad15_ui.py
+# GUI14 choices use the same fixture in standalone mode without networking or an SDK volume.
+# Run this explicitly during focused and final validation. Both WHPX boots try to shrink below
+# 384x172 before checking keyboard selection and focus at scales 1 and 2. See target/ad15ui/choices-*.ppm.
+py -I tools/scripts/test_ad15_ui.py --widgets
 # The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
 # with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's
 # roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge and keeps
