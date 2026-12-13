@@ -6,7 +6,7 @@ Usage: py -I tools/scripts/test_ad11_windows.py
 1. Builds the fixtures with rustc for x86_64-unknown-none as static PIE ELF images (D15): the
    supervisor tools/fixtures/ad11/win_sup.rs, the application win_app.rs (as "a", "b", "spin", "c" and "d")
    and the culprit win_bad.rs, all on the SDK tools/sdk/tos.rs.
-2. Boots the modern profile twice, at the firmware's 1280x800 (scale 1) and with Display.TXT asking
+2. Runs the wheel scenario at the firmware's 1280x800 (scale 1) and with Display.TXT asking
    for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host"; the second boot has
    a damaged Sans.TTF and no Mono.TTF on the boot volume. Once the supervisor reports "ready
    windows", the runner types keys and moves and clicks QEMU's PS/2 mouse through the monitor
@@ -31,6 +31,7 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    (docs/AD12-Look.md) and passes the rest without a fault; the screen dump has the size of the
    frame buffer and the hash the kernel logged for its last composition; no "halted" or "panic"
    line.
+4. Drops the wheel id in a third boot. The keyboard moves b after a three-byte mouse drag.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
@@ -344,6 +345,7 @@ def main():
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     for k in ('KERNEL_NVME', 'KERNEL_AHCI', 'KERNEL_USB', 'KERNEL_AD5'):
         os.environ.pop(k, None)
+    os.environ.pop('KERNEL_FAULT', None)
     os.environ['TOS_QEMU_ARGS'] = base
     failed = False
     for name, display, size, scale, fonts in CASES:
@@ -366,6 +368,23 @@ def main():
             print(f'FAILED [{name}]: ' + '; '.join(fails))
         else:
             print(f'ok   {name}')
+    # Lose the ID after QEMU has actually switched to four-byte reports. A guessed
+    # three-byte parser cannot track the drag. Wait for each move before the next.
+    os.environ['KERNEL_FAULT'] = 'mouse_id'
+    ax, ay = placed((1280, 800), 1, 160, 100)
+    keys = ''.join([
+        '\x05proc 1: ready windows\n', mon('sendkey meta_l-down'), '\x05win focus 2\n',
+        move(-4000, -4000), move(ax + 84, ay + 41),
+        mon('mouse_button 1'), move(100, 50), mon('mouse_button 0'),
+        f'\x05win 2 at {ax + 124},{ay + 74} size 160x100\n',
+        mon('sendkey alt-right'), f'\x05win 2 at {ax + 132},{ay + 74} size 160x100\n',
+        mon('quit'),
+    ])
+    log = run_kernel.run(timeout=130, keys=keys, ready=('windows', 1), image=img, boot_profile=b'modern\n')
+    if ('PS/2 test: dropped wheel id' not in log
+            or 'modern input: PS/2 keyboard and mouse on interrupts, no wheel' not in log):
+        sys.exit('FAILED: expected reset to three-byte reports after lost wheel id')
+    print('ok   three-byte mouse drag and keyboard move after lost wheel id')
     sys.exit(1 if failed else 0)
 
 

@@ -114,17 +114,12 @@ pub(crate) fn cmd_flush() {
 /// The modern profile's set-up (AD11, docs/AD11-Windows.md): the keyboard and the mouse
 /// enabled with their interrupts on, which `modern_irq` takes into a ring (GUI12, I107); translation to
 /// scan code set 1 on, the mouse reporting 4-byte IntelliMouse packets with the wheel when it
-/// takes the sample rates 200, 100 and 80 and then gives id 3, else 3-byte packets (GUI9).
+/// gives id 3, or 3-byte packets after id 0 or a confirmed reset (GUI9).
 /// `None` without a controller or when a step is not acknowledged, else whether the wheel is on.
 pub fn modern_init(ps2: bool) -> Option<bool> {
     PS2.store(ps2, Ordering::Relaxed);
     let acked = || cmd_read() == Ok(0xFA);
-    let mouse = |b: u8| -> Result<bool, ()> {
-        cmd_send(KBD_CTRL, 0xD4)?;
-        cmd_send(KBD_PORT, b)?;
-        Ok(acked())
-    };
-    let set_up = || -> Result<(bool, bool), ()> {
+    let set_up = || -> Result<bool, ()> {
         cmd_send(KBD_CTRL, 0xAD)?; // both ports off while the controller is set up
         cmd_send(KBD_CTRL, 0xA7)?;
         cmd_flush();
@@ -139,23 +134,31 @@ pub fn modern_init(ps2: bool) -> Option<bool> {
         let mut ok = acked();
         cmd_send(KBD_PORT, 0x02)?;
         ok &= acked();
-        ok &= mouse(0xF6)?; // the mouse's defaults
-        // The IntelliMouse knock: set sample rates 200, 100, 80, then ask the id.
-        let mut knock = true;
-        for rate in [200, 100, 80] {
-            knock &= mouse(0xF3)? & mouse(rate)?; // both sent, so the mouse stays in step
+        if !ok {
+            return Err(());
         }
-        let wheel = knock && mouse(0xF2)? && cmd_read() == Ok(3);
-        ok &= mouse(0xF3)? & mouse(100)?; // back to the default rate the knock changed
-        ok &= mouse(0xF4)?; // its reports
-        Ok((ok, wheel))
+        // Keep scan codes out of the mouse replies (Mouse.HC:131,171).
+        cmd_send(KBD_CTRL, 0xAD)?;
+        let wheel = klib::kbd::mouse_setup(
+            |b| {
+                cmd_send(KBD_CTRL, 0xD4).ok()?;
+                cmd_send(KBD_PORT, b).ok()
+            },
+            || {
+                let reply = cmd_read().ok()?;
+                #[cfg(debug_assertions)]
+                if reply == 3 && option_env!("KERNEL_FAULT") == Some("mouse_id") {
+                    log!("PS/2 test: dropped wheel id");
+                    return None;
+                }
+                Some(reply)
+            },
+        );
+        cmd_send(KBD_CTRL, 0xAE)?;
+        wheel.ok_or(())
     };
     // A controller that failed its set-up is left alone: nothing polls it.
-    let r = if ps2 { set_up() } else { Err(()) };
-    let wheel = match r {
-        Ok((true, wheel)) => Some(wheel),
-        _ => None,
-    };
+    let wheel = if ps2 { set_up().ok() } else { None };
     PS2.store(wheel.is_some(), Ordering::Relaxed);
     wheel
 }
