@@ -14,7 +14,7 @@ A window has an owner (the kernel's process id), an id numbered from 1 in creati
 | Windows | 4 per owner, 16 in all | `E_LIMIT` |
 | Content pixels of all windows | 4 Mi pixels (16 MiB) | `E_LIMIT`; a 2,048 by 2,048 window takes all of it |
 | Heap | reserved with `try_reserve_exact` | `E_LIMIT` when it fails; a resize that cannot allocate changes nothing |
-| Events queued per window | 64 | A further key, pointer or wheel event is dropped; a focus, resize or close event takes the place of the oldest key, pointer or wheel event. Drops are counted |
+| Events queued per window | 64 | A release, focus change, resize or close displaces the oldest replaceable pointer motion first. If none remains, only focus, resize and close can displace the oldest input event. Other new input is dropped. Drops are counted |
 | Resize | from 16 by 8, or the minimum the application set (GUI8), or the current side if smaller, up to 2,048 a side | Clamped; a size past the pixel bound is refused and nothing changes |
 
 `draw` copies a rectangle of pixels into a content. It returns `E_INVAL` and changes nothing when the rectangle is not wholly inside the content (with checked arithmetic, so huge values cannot wrap) or the pixel count is not exactly its width times its height. This is the malformed-surface rule: a bad draw affects neither its own window nor any other.
@@ -51,7 +51,7 @@ The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whos
 | Left press on a border, on the top 3 rows of the title bar, or within 16 logical pixels of a corner along an edge | Raises and focuses; moving the pointer moves those edges, one or a corner's two, until the release, and the opposite edges stay (GUI8) |
 | Any press in a window's content | Raises and focuses the window. It gets `Pointer` events for all buttons, even outside its content, until the last release. Minimising it first sends a release. After a minimise or close cancels the grab, the remaining presses and releases reach no other window or shell control. |
 | Other presses on a window | Raise and focus it |
-| Pointer motion without a press | A `Pointer` event to the topmost window whose content is under the pointer, without changing the focus |
+| Pointer motion without a grab | A `Pointer` event to the topmost window whose content is under the pointer, without changing the focus. A primary button held from the wallpaper arrives as hover with the primary bit clear |
 | Mouse wheel | While a press held in a content lasts, a `Wheel` event to that window, and during a move or resize none; else over an open launcher it scrolls the launcher's list, over the agent placeholder or the panel it is dropped, and elsewhere a `Wheel` event goes to the topmost window whose frame is under the pointer. Focus and stacking do not change (GUI9, I112) |
 
 The pointer has a shape (GUI8, I114), chosen in this order: during a resize the shape of the edges held; over an edge of a frame that edge's shape, left and right, top and bottom, or one of the two diagonals for a corner; the busy mark, an hourglass, over a window whose application has left an event unread for a second (`BUSY_MS`, measured in the kernel's ring-3 ticks); the text bar over the area of the content an application named with `window_set`; and the arrow elsewhere, during a move, over the panel and while a minimise press is held. A shape that changes with time alone, the busy mark, is drawn at the next composition. An application with several fields sets the area again as pointer events cross them.

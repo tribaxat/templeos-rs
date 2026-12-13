@@ -385,6 +385,14 @@ impl Cursor {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueueKind {
+    Press,
+    Motion,
+    Release,
+    Other,
+}
+
 pub struct Window {
     /// Numbered from 1 in creation order; shown in the title bar and the kernel's log.
     pub id: u32,
@@ -401,9 +409,7 @@ pub struct Window {
     pub w: usize,
     pub h: usize,
     px: Vec<u32>,
-    queue: VecDeque<Event>,
-    /// An unread press at the tail must keep its original hit-test coordinates.
-    tail_press: bool,
+    queue: VecDeque<(Event, QueueKind)>,
     /// Events dropped because the queue was full.
     dropped: u32,
     /// Shown in the title bar and the task button; empty until `Desk::set_title`.
@@ -548,14 +554,14 @@ impl Window {
     /// Queues `e`. A press keeps its own slot. Subsequent motion with the same buttons
     /// costs one more slot. A wheel event adds its steps to a queued last one.
     /// A resize replaces any queued resize, and a close request replaces any queued one.
-    /// A focus, resize or close event is never lost: in a full queue the oldest key, pointer or
-    /// wheel event makes room for it. Every event dropped is counted.
-    fn push(&mut self, e: Event, pressed: bool) {
-        if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
+    /// A release can displace motion. Focus, resize and close can also displace other
+    /// input. Every event dropped is counted.
+    fn push(&mut self, e: Event, kind: QueueKind) {
+        if let (Event::Pointer { buttons, .. }, Some((last @ Event::Pointer { .. }, prior))) =
             (e, self.queue.back_mut())
             && matches!(last, Event::Pointer { buttons: b, .. } if *b == buttons)
-            && !self.tail_press
-            && !pressed
+            && *prior != QueueKind::Press
+            && kind == QueueKind::Motion
         {
             *last = e;
             return;
@@ -567,7 +573,7 @@ impl Window {
                 y: ly,
                 dz: ld,
             }),
-        ) = (e, self.queue.back_mut())
+        ) = (e, self.queue.back_mut().map(|(event, _)| event))
         {
             (*lx, *ly, *ld) = (x, y, ld.saturating_add(dz));
             return;
@@ -580,18 +586,24 @@ impl Window {
         };
         if matches!(e, Event::Resize { .. } | Event::Close) {
             let kind = core::mem::discriminant(&e);
-            self.queue.retain(|q| core::mem::discriminant(q) != kind);
+            self.queue
+                .retain(|(q, _)| core::mem::discriminant(q) != kind);
         }
         if self.queue.len() == QUEUE {
             self.dropped = self.dropped.saturating_add(1);
-            if input(&e) {
+            if input(&e) && kind != QueueKind::Release {
                 return;
             }
-            let i = self.queue.iter().position(input).unwrap_or(0);
+            let i = if let Some(i) = self.queue.iter().position(|(_, k)| *k == QueueKind::Motion) {
+                i
+            } else if kind == QueueKind::Release {
+                return;
+            } else {
+                self.queue.iter().position(|(q, _)| input(q)).unwrap_or(0)
+            };
             self.queue.remove(i);
         }
-        self.tail_press = pressed;
-        self.queue.push_back(e);
+        self.queue.push_back((e, kind));
     }
 }
 
@@ -1736,7 +1748,6 @@ impl Desk {
             h,
             px,
             queue: VecDeque::new(),
-            tail_press: false,
             dropped: 0,
             title: Vec::new(),
             restore: None,
@@ -1899,7 +1910,7 @@ impl Desk {
     pub fn event(&mut self, slot: usize) -> Option<Event> {
         let win = self.wins.get_mut(slot)?.as_mut()?;
         win.since = self.now; // the application reads: the next event has waited no longer
-        let e = win.queue.pop_front();
+        let e = win.queue.pop_front().map(|(event, _)| event);
         if e == Some(Event::Close) {
             win.close_at = None;
             self.age();
@@ -1917,10 +1928,10 @@ impl Desk {
     }
 
     fn send(&mut self, slot: usize, e: Event) {
-        self.enqueue(slot, e, false);
+        self.enqueue(slot, e, QueueKind::Other);
     }
 
-    fn enqueue(&mut self, slot: usize, e: Event, pressed: bool) {
+    fn enqueue(&mut self, slot: usize, e: Event, kind: QueueKind) {
         if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut) {
             if w.queue.is_empty() {
                 w.since = self.now;
@@ -1928,7 +1939,7 @@ impl Desk {
             if e == Event::Close {
                 w.close_at.get_or_insert(self.now); // a repeated request replaces, not restarts
             }
-            w.push(e, pressed);
+            w.push(e, kind);
         }
     }
 
@@ -2188,7 +2199,7 @@ impl Desk {
         if self.grab.is_some_and(|g| grab_slot(g) == slot) {
             // Release before hiding. A closed slot has already lost its event queue.
             if self.grab == Some(Grab::Content(slot)) {
-                self.pointer_event(slot, 0, false);
+                self.pointer_event(slot, 0, QueueKind::Release);
             }
             self.grab = None;
             self.swallow = true;
@@ -2379,11 +2390,11 @@ impl Desk {
         Some((clamp(x), clamp(y)))
     }
 
-    fn pointer_event(&mut self, slot: usize, buttons: u32, pressed: bool) {
+    fn pointer_event(&mut self, slot: usize, buttons: u32, kind: QueueKind) {
         let Some((x, y)) = self.local_ptr(slot) else {
             return;
         };
-        self.enqueue(slot, Event::Pointer { x, y, buttons }, pressed);
+        self.enqueue(slot, Event::Pointer { x, y, buttons }, kind);
     }
 
     /// Only the report that dismisses the preview loses its accompanying wheel steps.
@@ -2439,6 +2450,7 @@ impl Desk {
             return;
         }
         let pressed = buttons & !self.buttons;
+        let released = self.buttons & !buttons;
         self.buttons = buttons;
         if self.swallow {
             self.swallow = buttons != 0;
@@ -2535,7 +2547,14 @@ impl Desk {
                 frame,
             }) => self.drag_edges(slot, edges, at, frame),
             Some(Grab::Content(slot)) => {
-                self.pointer_event(slot, buttons, pressed != 0);
+                let kind = if pressed != 0 {
+                    QueueKind::Press
+                } else if released != 0 {
+                    QueueKind::Release
+                } else {
+                    QueueKind::Motion
+                };
+                self.pointer_event(slot, buttons, kind);
                 if buttons != 0 {
                     return;
                 }
@@ -2548,7 +2567,8 @@ impl Desk {
                     })
                 });
                 if let Some(s) = over {
-                    self.pointer_event(s, buttons, pressed != 0);
+                    // A primary press outside content never starts a drag on entry.
+                    self.pointer_event(s, buttons & !1, QueueKind::Motion);
                 }
             }
         }
@@ -3270,6 +3290,65 @@ mod tests {
                 pointer(410, 1),
                 pointer(24, 1),
                 pointer(24, 0),
+            ]
+        );
+        assert!(d.grab.is_none());
+    }
+
+    #[test]
+    fn slider_release_displaces_motion_at_capacity() {
+        for keys in [QUEUE - 3, QUEUE - 2] {
+            let mut d = desk();
+            let w = d.create(1, 416, 284).unwrap();
+            put(&mut d, w, 16, 16);
+            to_at(&mut d, (19 + 24, 40 + 161));
+            events(&mut d, w);
+            for _ in 0..keys {
+                d.key(u32::from(b'k'), 0);
+            }
+            d.pointer(0, 0, 1);
+            d.pointer(90, 0, 1);
+            d.pointer(90, 0, 1);
+            d.pointer(1, 0, 0);
+            let got = events(&mut d, w);
+            let pointer = |x, buttons| Event::Pointer { x, y: 161, buttons };
+            assert_eq!(got.len(), QUEUE);
+            assert!(got[..keys].iter().all(|e| matches!(e, Event::Key { .. })));
+            assert_eq!(got[keys], pointer(24, 1));
+            if keys == QUEUE - 3 {
+                assert_eq!(got[keys + 1], pointer(204, 1));
+            }
+            assert_eq!(got[QUEUE - 1], pointer(205, 0));
+            assert_eq!(d.window(w).unwrap().dropped, u32::from(keys == QUEUE - 2));
+        }
+    }
+
+    #[test]
+    fn wallpaper_hold_over_slider_is_hover_until_a_content_press() {
+        let mut d = desk();
+        let w = d.create(1, 416, 284).unwrap();
+        put(&mut d, w, 16, 16);
+        events(&mut d, w);
+        let pointer = |x, buttons| Event::Pointer { x, y: 161, buttons };
+        d.pointer(-1000, -1000, 1);
+        d.pointer(19 + 24, 40 + 161, 1);
+        assert_eq!(events(&mut d, w), [pointer(24, 0)]);
+        assert_eq!(d.focus(), Some(w));
+        let other = d.create(2, 40, 40).unwrap();
+        d.pointer(10, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(events(&mut d, w), [Event::Focus(false), pointer(34, 0)]);
+        assert_eq!(d.focus(), Some(other));
+        d.pointer(0, 0, 1);
+        d.pointer(410, 0, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(
+            events(&mut d, w),
+            [
+                Event::Focus(true),
+                pointer(34, 1),
+                pointer(444, 1),
+                pointer(444, 0)
             ]
         );
         assert!(d.grab.is_none());
