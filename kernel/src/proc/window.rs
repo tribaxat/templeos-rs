@@ -131,9 +131,7 @@ pub fn init_clock() {
 
 impl Service {
     fn update_clock(&mut self) {
-        if let Some(d) =
-            super::clock_time().and_then(|t| klib::date::Calendar::local(t, self.utc_offset))
-        {
+        if let Some(d) = crate::timer::panel_clock(self.utc_offset) {
             self.desk.set_clock(d);
         }
     }

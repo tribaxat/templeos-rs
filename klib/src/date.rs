@@ -197,11 +197,18 @@ pub fn unix_time(reg: [u8; 7], reg_b: u8) -> Option<u64> {
 }
 
 /// Call 34 and the panel need two consecutive identical readings, including
-/// the mode byte. A busy RTC breaks the pair. Never wait indefinitely for it.
-pub fn stable_time(mut sample: impl FnMut() -> Option<([u8; 7], u8)>) -> Option<u64> {
+/// the mode byte. A busy RTC breaks the pair. Space retries in elapsed
+/// microseconds so fast port reads cannot exhaust the budget during an update.
+pub fn stable_time(
+    mut sample: impl FnMut() -> Option<([u8; 7], u8)>,
+    mut delay_us: impl FnMut(u32) -> bool,
+) -> Option<u64> {
     let mut previous = None;
-    for _ in 0..8 {
+    for remaining in (0..8).rev() {
         let current = sample();
+        if current.is_none() && (remaining < 2 || !delay_us(500)) {
+            return None;
+        }
         if let Some((reg, mode)) = current
             && current == previous
         {
@@ -235,6 +242,12 @@ pub struct Calendar {
 }
 
 impl Calendar {
+    /// Leave the displayed minute unchanged on a busy read. The next panel
+    /// tick can try again without delaying input or scheduling.
+    pub fn sample(sample: impl FnMut() -> Option<([u8; 7], u8)>, offset: i16) -> Option<Self> {
+        Self::local(stable_time(sample, |_| false)?, offset)
+    }
+
     /// Call 34 returns seconds in the RTC's 2000..=2255 range.
     pub fn local(seconds: u64, offset: i16) -> Option<Self> {
         let epoch = year_start_date(1970);
@@ -277,12 +290,75 @@ mod tests {
         let mixed = ([59, 59, 23, 6, 1, 3, 24], 6);
         let midnight = ([0, 0, 0, 6, 1, 3, 24], 6);
         let mut samples = [mixed, midnight, midnight].into_iter();
-        assert_eq!(stable_time(|| samples.next()), Some(1_709_251_200));
+        assert_eq!(
+            stable_time(|| samples.next(), |_| false),
+            Some(1_709_251_200)
+        );
         let mut alternating = [mixed, midnight].into_iter().cycle().take(8);
-        assert_eq!(stable_time(|| Some(alternating.next().unwrap())), None);
+        assert_eq!(stable_time(|| alternating.next(), |_| false), None);
         assert_eq!(alternating.next(), None);
         let mut busy = [Some(midnight), None].into_iter().cycle().take(8);
-        assert_eq!(stable_time(|| busy.next().unwrap()), None);
+        assert_eq!(stable_time(|| busy.next().flatten(), |_| true), None);
+    }
+
+    #[test]
+    fn stable_after_update() {
+        use core::cell::Cell;
+        let midnight = ([0, 0, 0, 6, 1, 3, 24], 6);
+        let elapsed = Cell::new(0);
+        let mut reads = 0;
+        let time = stable_time(
+            || {
+                reads += 1;
+                (elapsed.get() >= 2_500).then_some(midnight)
+            },
+            |us| {
+                elapsed.set(elapsed.get() + us);
+                true
+            },
+        );
+        assert_eq!(time, Some(1_709_251_200));
+        assert_eq!(reads, 7);
+        assert_eq!(elapsed.get(), 2_500);
+    }
+
+    #[test]
+    fn stable_limits() {
+        let valid = ([0, 0, 0, 6, 1, 3, 24], 6);
+        let invalid = ([0, 0, 0, 6, 31, 2, 24], 6);
+        for (sample, expected) in [(valid, Some(1_709_251_200)), (invalid, None)] {
+            let mut pair = [sample; 2].into_iter();
+            assert_eq!(stable_time(|| pair.next(), |_| panic!()), expected);
+            assert_eq!(pair.next(), None);
+        }
+        let mut waited = 0;
+        assert_eq!(
+            stable_time(
+                || None,
+                |us| {
+                    waited += us;
+                    true
+                }
+            ),
+            None
+        );
+        assert_eq!(waited, 3_000);
+        let mut stalled = [None, Some(valid), Some(valid)].into_iter();
+        assert_eq!(stable_time(|| stalled.next().flatten(), |_| false), None);
+        assert_eq!(stalled.len(), 2);
+    }
+
+    #[test]
+    fn panel_skips_busy_update() {
+        let midnight = ([0, 0, 0, 6, 1, 3, 24], 6);
+        let mut reads = [Some(midnight), None, Some(midnight), Some(midnight)].into_iter();
+        assert_eq!(Calendar::sample(|| reads.next().flatten(), 60), None);
+        assert_eq!(reads.len(), 2);
+        assert_eq!(
+            Calendar::sample(|| reads.next().flatten(), 60),
+            Calendar::local(1_709_251_200, 60)
+        );
+        assert_eq!(reads.len(), 0);
     }
 
     #[test]

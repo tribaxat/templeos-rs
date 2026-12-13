@@ -196,7 +196,14 @@ pub fn cmos_time() -> ([u8; 7], u8) {
 /// A completed update can fit between the two UIP checks. Modern callers
 /// require agreement across complete samples and may reject a busy RTC.
 pub fn modern_time() -> Option<u64> {
-    klib::date::stable_time(cmos_sample)
+    // The HPET delay also bounds polls if the counter stops. Each sample
+    // releases the date semaphore before the delay starts.
+    klib::date::stable_time(cmos_sample, startup_delay)
+}
+
+/// The panel tick runs with interrupts masked. Never wait for an RTC update here.
+pub fn panel_clock(offset: i16) -> Option<klib::date::Calendar> {
+    klib::date::Calendar::sample(cmos_sample, offset)
 }
 
 fn cmos_sample() -> Option<([u8; 7], u8)> {
@@ -212,8 +219,8 @@ fn cmos_sample() -> Option<([u8; 7], u8)> {
         // SAFETY: the address of an entry of the semaphore array; nothing is read here.
         let sema = unsafe { &raw mut crate::task::SYS_SEMAS[klib::hc::SEMA_SYS_DATE as usize] };
         // SAFETY: a lock bit of the semaphore array, which lives for good.
-        while unsafe { klib::que::lbts(sema, 0) } {
-            core::hint::spin_loop();
+        if unsafe { klib::que::lbts(sema, 0) } {
+            return None;
         }
         let r = if read(0x0A) & 0x80 != 0 {
             None
