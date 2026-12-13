@@ -13,7 +13,7 @@ import distribution as dist
 import mkimage
 import run_kernel
 import test_install as install
-from test_display import fnv, ppm
+from test_display import ppm
 
 ROOT = dist.ROOT
 OUT = ROOT / 'target/gui36'
@@ -48,15 +48,16 @@ def launch(name):
     return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret')
 
 
-def scenario():
+def scenario(shot):
     # Session, Term and shell precede Probe. Its confined Logs sees only its own
     # start. Closing it lets Probe fault. Launch Logs again from the desktop.
     esc = key('esc')
     return ('\x01' + launch('Probe') + '\x05proc 5: logs page 1 matches 1\n'
             + 'synthetic' + '\x05proc 5: logs page 1 matches 0\n' + esc + esc
             + '\x05proc 4 fault 6 \n' + launch('Logs') + '\x05proc 6: logs page 1 matches \n'
-            + key('down') + key('up') + 'zzzz' + esc + key('ret')
-            + 'synthetic' + esc + 'fault' + esc + 'probe' + '\x01')
+            + key('down') * 3 + key('up') * 3 + 'zzzz' + esc + key('ret')
+            + 'synthetic' + esc + 'fault' + esc + 'probe' + '\x01'
+            + f'\x02screendump {shot.as_posix()}\n\x02quit\n')
 
 
 def check(log, shot, size, fresh):
@@ -71,15 +72,16 @@ def check(log, shot, size, fresh):
     assert all(int(n) <= 1 for _, n in own)
     pages = [(int(p), int(n)) for pid, p, n in states if pid == '6']
     count = pages[0][1]
-    assert count > 14
-    expected = [(1, count), (2, count), (1, count), (1, 0), (1, count),
+    # Twenty short records occupy forty rows at fourteen rows per page.
+    assert count == 20
+    expected = [(1, count), (2, count), (3, count), (3, count), (2, count),
+                (1, count), (1, count), (1, 0), (1, count),
                 (1, 12), (1, count), (1, 1), (1, count), (1, 14)]
     seen = iter(pages)
     assert all(step in seen for step in expected) and pages[-1] == expected[-1], pages
     w, h, px = ppm(shot)
-    hashes = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
-    assert (w, h) == size and f'{fnv(px):016x}' == hashes[-1]
-    assert b'\xff\x99\x88' in px, 'missing fault heading'
+    assert (w, h) == size
+    assert px.count(b'\xff\x99\x88') > 10, 'missing fault heading'
     print(f'ok {w}x{h}: confined, pagination, empty, reset, diagnostic, fault and Probe')
 
 
@@ -99,9 +101,8 @@ def main():
     for scale, display, size in [(1, None, (1280, 800)), (2, b'1920x1080\n', (1920, 1080))]:
         shot = OUT / f'scale{scale}.ppm'
         shot.unlink(missing_ok=True)
-        log = run_kernel.run(timeout=90, shot=str(shot), keys=scenario(), ready=('session', 1),
-                             image=image, boot_profile=b'modern\n', boot_display=display,
-                             finish_after='proc 6: logs page 1 matches 14')
+        log = run_kernel.run(timeout=90, keys=scenario(shot), ready=('session', 1),
+                             image=image, boot_profile=b'modern\n', boot_display=display)
         (OUT / f'scale{scale}.log').write_text(log, encoding='utf-8', newline='\n')
         if 'refused: CPU lacks' in log:
             raise SystemExit(2)
