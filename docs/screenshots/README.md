@@ -7,6 +7,14 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 09:54:43 | [2026-12-13-095443-ad20-repaired.png](2026-12-13-095443-ad20-repaired.png) | 6a88c9fdd031 | `target/ad20release/repaired.ppm` | #364 Scripted AD20 release creation and recovery with the child-window SDK |
+| 2026-12-13 09:41:20 | [2026-12-13-094120-ad20-created.png](2026-12-13-094120-ad20-created.png) | 6c13d8cb805e | `target/ad20release/created.ppm` | #364 Scripted AD20 release creation and recovery with the child-window SDK |
+| 2026-12-13 09:35:05 | [2026-12-13-093505-ad20-offline-done.png](2026-12-13-093505-ad20-offline-done.png) | 41521ac966a5 | `target/ad20/offline-done.ppm` | #364 Scripted AD20 product regression with the child-window SDK |
+| 2026-12-13 09:34:12 | [2026-12-13-093412-ad20-offline-model-down.png](2026-12-13-093412-ad20-offline-model-down.png) | 47ca0f71a88d | `target/ad20/offline-model-down.ppm` | #364 Scripted AD20 product regression with the child-window SDK |
+| 2026-12-13 09:33:32 | [2026-12-13-093332-ad20-fault-repaired.png](2026-12-13-093332-ad20-fault-repaired.png) | f753982f9d2b | `target/ad20/fault-repaired.ppm` | #364 Scripted AD20 product regression with the child-window SDK |
+| 2026-12-13 09:31:52 | [2026-12-13-093152-ad20-reboot-failed.png](2026-12-13-093152-ad20-reboot-failed.png) | 34c8fccb3548 | `target/ad20/reboot-failed.ppm` | #364 Scripted AD20 product regression with the child-window SDK |
+| 2026-12-13 09:30:26 | [2026-12-13-093026-ad20-create-done.png](2026-12-13-093026-ad20-create-done.png) | 16d5e839defd | `target/ad20/create-done.ppm` | #364 Scripted AD20 product regression with the child-window SDK |
+| 2026-12-13 09:29:45 | [2026-12-13-092945-ad20-create-diff.png](2026-12-13-092945-ad20-create-diff.png) | ec76b1df9090 | `target/ad20/create-diff.ppm` | #364 Scripted AD20 product regression with the child-window SDK |
 | 2026-12-13 00:49:46 | [2026-12-13-004946-ad20-q4-repaired.png](2026-12-13-004946-ad20-q4-repaired.png) | 6bb973fec8ce | `target/q4-b9464fee/chain-3-fault/repaired.ppm` | #65 b9464fee release chain-3-fault after local build and confirmed launch |
 | 2026-12-13 00:41:06 | [2026-12-13-004106-ad20-q4-repaired.png](2026-12-13-004106-ad20-q4-repaired.png) | 1b736a7a27f0 | `target/q4-b9464fee/chain-2-fault/repaired.ppm` | #65 b9464fee release chain-2-fault after local build and confirmed launch |
 | 2026-12-13 00:37:31 | [2026-12-13-003731-ad29-live-eve-agent.png](2026-12-13-003731-ad29-live-eve-agent.png) | 1586cdf53b04 | `target/live-eve-agent.ppm` | #493 Try Eve opens the local Agent placeholder with the power-off warning still visible |
