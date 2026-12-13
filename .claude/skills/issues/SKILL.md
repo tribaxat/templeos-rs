@@ -42,7 +42,7 @@ It replaces only the text between its two markers and keeps everything else byte
 
 1. Check `gh auth status` and that `gh repo view --json viewerPermission` allows writing. Without it, stop and report the dry run.
 2. Show the user the difference the tool printed when the change removes or rewrites existing block text.
-3. Create with `gh issue create --title TITLE --body-file OUT`, or update with `gh issue edit N --body-file OUT`. Change the title, labels, milestone, assignees or state only when the request names that change. Never close, transfer, lock or delete.
+3. Immediately before writing, compare the current body and open state with the snapshot. If either changed, re-read and rebuild the proposal. After an ambiguous write, check GitHub before retrying. Create with `gh issue create --title TITLE --body-file OUT`, or update with `gh issue edit N --body-file OUT`. Change the title, labels, milestone, assignees or state only when the request names that change. Never close, transfer, lock or delete.
 4. Read the issue back and run the merge again on the new body: it must report "unchanged". Link the issue to the thread when the host offers that.
 5. Record a scope change as a comment that says what changed and why, so subscribers see it.
 

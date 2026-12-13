@@ -41,14 +41,17 @@ def merge(current, block, replace_edited=False):
     if current.count(MARK) != 2 * len(begins) or current.count(END) != len(begins) or len(begins) > 1:
         return None, 'the body has damaged or repeated markers: repair it by hand'
     if not begins:
-        body = current.rstrip('\r\n')
-        return (body + '\n\n' if body else '') + new + '\n', None
+        tail = current.replace('\r\n', '\n')
+        gap = '' if not tail or tail.endswith('\n\n') else '\n' if tail.endswith('\n') else '\n\n'
+        return current + gap + new + '\n', None
     start, end = begins[0].start(), current.find(END)
     if end < begins[0].end():
         return None, 'the end marker comes before the begin marker: repair it by hand'
     old = clean(current[begins[0].end():end])
     if hashlib.sha256(old.encode('utf-8')).hexdigest() != begins[0][1] and not replace_edited:
         return None, 'the block was edited by hand: read that edit, then pass --replace-edited'
+    if old == clean(block) and begins[0][1] == hashlib.sha256(old.encode('utf-8')).hexdigest():
+        return current, None
     return current[:start] + new + current[end + len(END):], None
 
 
@@ -59,12 +62,14 @@ def test():
     assert merge(body, block) == (body, None)                       # idempotent
     user = 'User text\r\n\r\n- [x] theirs\r\n'
     first, _ = merge(user, block)
-    assert first.startswith('User text\r\n\r\n- [x] theirs\n\n<!-- templeos-issues:begin')
+    assert first.startswith(user + '\n<!-- templeos-issues:begin')
+    assert merge(user + '\r\n\r\n', block)[0].startswith(user + '\r\n\r\n')
     after = first + '\r\nA later note by the user\r\n'
     second, why = merge(after, 'Outcome\n\n1. Two')
-    assert why is None and second.startswith('User text\r\n\r\n- [x] theirs\n\n')
+    assert why is None and second.startswith(user + '\n')
     assert second.endswith('\r\nA later note by the user\r\n') and '1. Two' in second and '1. One' not in second
-    assert merge(second.replace('\n', '\r\n'), 'Outcome\n\n1. Two')[1] is None   # line endings alone are no edit
+    crlf = body.replace('\n', '\r\n')
+    assert merge(crlf, block) == (crlf, None)
     edited = second.replace('1. Two', '1. Two, and a hand edit')
     assert merge(edited, block)[0] is None and 'by hand' in merge(edited, block)[1]
     assert '1. One' in merge(edited, block, True)[0]

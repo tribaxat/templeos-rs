@@ -262,9 +262,11 @@ def stale_caches(root, image):
 
 def check_sdk(image):
     sdk_sources(ROOT)
+    if not Path(image).resolve().is_relative_to(Path(ROOT, 'target').resolve()):
+        raise SystemExit('Copy the AD17 image under target/ in this checkout before checking it.')
     if not os.path.isfile(image):
-        raise SystemExit(f'Missing AD17 volume {image}. Build it (docs/AD17-SDK.md) or pass the image of '
-                         f'another checkout: {SDK_CHECK} <image>, and the same path to the test.')
+        raise SystemExit(f'Missing AD17 volume {image}. Build it (docs/AD17-SDK.md) or copy a matching '
+                         'image to target/sdk/sdk.img in this checkout.')
     # mksdk.py rereads every file of the image, so a volume from an older stage fails here.
     done = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools/scripts/mksdk.py'),
                            'check', image, '--expect', os.path.join(ROOT, SDK_MANIFEST)])
@@ -374,6 +376,15 @@ def test():
     from unittest.mock import patch
     import tempfile
     import shutil
+
+    with patch(__name__ + '.sdk_sources'), patch.object(subprocess, 'run') as run:
+        try:
+            check_sdk(Path(ROOT, 'other.img'))
+        except SystemExit as error:
+            assert 'under target/' in str(error)
+        else:
+            raise AssertionError('accepted image outside target/')
+        run.assert_not_called()
 
     # Planning: generated artifacts are shared even when the edited files differ.
     assert plan(['docs/foo.md', 'tools/sdk/tos.rs']) == [SDK_MANIFEST, 'tools/sdk/tos.rs']
