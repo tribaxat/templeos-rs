@@ -7,6 +7,11 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 19:25:36 | [2026-12-13-192536-gui49-build-built.png](2026-12-13-192536-gui49-build-built.png) | 2b89e1477bba | `target/ad17local/build-built.ppm` | #485 Local build diagnostics and corrected build in the installed desktop. |
+| 2026-12-13 19:24:51 | [2026-12-13-192451-gui49-build-error.png](2026-12-13-192451-gui49-build-error.png) | b06931bd37df | `target/ad17local/build-error.ppm` | #485 Local build diagnostics and corrected build in the installed desktop. |
+| 2026-12-13 19:22:36 | [2026-12-13-192236-gui49-terminal.png](2026-12-13-192236-gui49-terminal.png) | bcc597db82ec | `target/ad26/terminal.ppm` | #485 Term runs local WASI programs with redirected input and output. |
+| 2026-12-13 19:20:17 | [2026-12-13-192017-gui49-1920x1080-completion.png](2026-12-13-192017-gui49-1920x1080-completion.png) | 8d30a4eadb81 | `target/ad12term/1920x1080-completion.ppm` | #485 Installed terminal after reboot with command and path completion at both scales. |
+| 2026-12-13 19:14:33 | [2026-12-13-191433-gui49-1280x800-completion.png](2026-12-13-191433-gui49-1280x800-completion.png) | c6f039c92af4 | `target/ad12term/1280x800-completion.ppm` | #485 Installed terminal after reboot with command and path completion at both scales. |
 | 2026-12-13 18:49:34 | [2026-12-13-184934-gui49-1920x1080-completion.png](2026-12-13-184934-gui49-1920x1080-completion.png) | 5260416ae2f6 | `target/ad12term/1920x1080-completion.ppm` | #485 Installed completion after reboot. Tab preserves >> and cat out shows the redirected and appended lines. |
 | 2026-12-13 18:43:51 | [2026-12-13-184351-gui49-1280x800-completion.png](2026-12-13-184351-gui49-1280x800-completion.png) | ec3b7f3cff22 | `target/ad12term/1280x800-completion.ppm` | #485 Installed completion after reboot. Tab preserves >> and cat out shows the redirected and appended lines. |
 | 2026-12-13 18:31:45 | [2026-12-13-183145-gui49-1920x1080-completion.png](2026-12-13-183145-gui49-1920x1080-completion.png) | 2f798fac93e9 | `target/ad12term/1920x1080-completion.ppm` | #485 Installed terminal after reboot. Tab inside >> leaves the append operator intact and cat out shows both lines. |
