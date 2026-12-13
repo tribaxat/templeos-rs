@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -88,7 +89,7 @@ def prepare(srv):
 
 def boot(stage, keys, timeout=450, image=None, kernel='K.efi'):
     os.environ.update(NET)
-    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK).replace('drive=nv0 ', 'drive=nv0,bootindex=0 ')
+    os.environ['TOS_QEMU_ARGS'] = ad.QEMU + ad.DRIVE.format(sdk=SDK).replace('drive=nv0', 'drive=nv0,bootindex=0')
     before = ad.smoke_runs()
     log = ad.run_kernel.run(timeout=timeout, keys=keys, ready=('proc 1: ready session', 1),
                             esp=False)
@@ -354,18 +355,111 @@ def judge(stage, log):
         raise SystemExit(bad)
 
 
+def x3_seed(port, service, mode):
+    """Provision the installed adapter and profiles outside the measured release boot."""
+    build = ad.ad15.build_server
+    cfg = (f'model 10.0.2.2 {port} tls.test {ad.ad15.MODEL}\n'
+           f'build {build.SERVICE} 10.0.2.2 {service.ports[mode]} tls.test {service.key_hex} '
+           f'{service.tool} {build.TARGET}\n')
+    tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
+    image = OUT / 'seed.img'
+    with tempfile.TemporaryDirectory() as tmp:
+        elf = (OUT / 'RBuild.ELF').read_bytes()
+        (Path(tmp) / 'App.ELF').write_bytes(elf)
+        (Path(tmp) / 'App.TXT').write_text(ad.ad15.manifest('RBuild', elf), newline='\n')
+        (Path(tmp) / 'Agent.CFG').write_text(cfg, newline='\n')
+        image.write_bytes(ad.mkimage.build_image([tree, str(ROOT / 'patches'), tmp]))
+    test = OUT / 'Seed.HC'
+    test.write_text('U8 *s;I64 z,n=0;\nDirMk("C:/Modern/Apps");DirMk("C:/Modern/Apps/RBuild");\n'
+                    + ''.join(f's=FileRead("B:/{name}",&z);n+=FileWrite("C:/Modern/{dest}/{name}",s,z)>0;\n'
+                              for name, dest in [('App.ELF', 'Apps/RBuild'), ('App.TXT', 'Apps/RBuild'),
+                                                 ('Agent.CFG', 'Files')])
+                    + '"seed=%d\\n",n;\n', newline='\n')
+    log = ad.ad15.ad14m.boot({'KERNEL_NVME': 'qemu'}, '-accel whpx -cpu host' + ad.ad15.DRIVE,
+                             timeout=180, test=str(test), image=str(image))
+    if 'seed=3' not in log:
+        raise SystemExit('X3 adapter or profile seed failed')
+
+
+def x3():
+    """One TCP slot. The model must release it to the builder and get it back."""
+    service = ad.ad15.build_server.Service()
+    source = ('#![no_std]\n#![no_main]\n#[panic_handler]\n'
+              'fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n'
+              '#[unsafe(no_mangle)]\npub extern "C" fn _start() -> ! { loop {} }')
+
+    def respond(req):
+        step = sum(m['role'] == 'assistant' for m in req['messages'])
+        replies = ['Ready.'] if case == 'Control' else [
+            '@tool patch main.rs new\n@with\n' + source + '\n@end', '@tool build App 1\n@end', 'Reviewed.']
+        return replies[step], f'{case} {step}'
+
+    srv = ad.model_server.Server(script=respond)
+    prepare(srv)
+    ad.ad15.build_apps()
+    port = srv.ports['agent']
+    with (OUT / 'evidence.txt').open('w', newline='\n') as f:
+        print(ad.git('rev-parse', 'HEAD'), ad.git('status', '--porcelain', '--untracked-files=no'), file=f)
+        for name in ('Select.efi', 'K.efi', 'Slot.IMG', 'RBuild.ELF'):
+            print(name, ad.sha(OUT / name), file=f)
+    with socket.socket() as down:
+        down.bind(('127.0.0.1', 0))
+        x3_seed(down.getsockname()[1], service, 'good')
+        boot('Down', new('Down') + 'Build App.\n' + W(P + 'work incomplete model error') + close + quit_vm, 150)
+        if srv.log or service.log:
+            raise SystemExit('unexpected fallback while model unavailable')
+    for case, mode in [('Control', 'rogue'), ('Refused', 'rogue'), ('Switch', 'good')]:
+        if case != 'Refused':
+            x3_seed(port, service, mode)
+        start, calls = len(srv.log), len(service.log)
+        prompt = 'Say ready.' if case == 'Control' else 'Build App.'
+        log = boot(case, new(case) + prompt + '\n' + W(P + 'work waiting the model waits') + close + quit_vm, 200)
+        expected = [f'exchange 1 inference remote model {ad.ad15.MODEL} at tls.test:{port}']
+        events = []
+        if case != 'Control':
+            expected += ['result 1 success', 'exchange 2 inference remote model',
+                         'tool 2 build App 1 location remote fixture-builder',
+                         f'| rbuild Build location: Remote - fixture-builder (https://tls.test:{service.ports[mode]}']
+            if case == 'Refused':
+                expected += ['| rbuild failed tls_identity:', 'result 2 failed']
+                events = ['handshake failed']
+            else:
+                expected += ['| rbuild verified: Switch/App.ELF ', 'result 2 success']
+                events = ['submit job-1', 'built job-1', 'result job-1', 'artifact App.ELF', 'artifact App.TXT']
+            expected += [f'exchange 3 inference remote model {ad.ad15.MODEL} at tls.test:{port}']
+        bad = []
+        ad.ui.ordered(bad, log.splitlines(), ['select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+                                             *['proc 1: ' + P + e for e in expected], 'proc 1: sup AgentPanel exit 0'])
+        if srv.log[start:] != [('agent', f'served {case} {i}') for i in range(3 if events else 1)]:
+            bad.append('wrong model exchanges')
+        actual = service.log[calls:]
+        if len(actual) != len(events) or any(m != mode or not e.startswith(w) for (m, e), w in zip(actual, events)):
+            bad.append(f'unexpected builder events {actual}')
+        if bad:
+            raise SystemExit(bad)
+        print(case, srv.log[start:], actual)
+    print('test_ad20_release x3: ok')
+
+
 def main():
+    global OUT, DISK
     os.chdir(ROOT)
+    remote = sys.argv[1:] == ['x3']
+    if remote:
+        OUT = ROOT / 'target/ad20x3'
+        DISK = 'target/ad20x3/disk.img'
     if not Path(SDK).is_file():
         raise SystemExit('missing target/sdk/sdk.img (docs/AD17-SDK.md)')
     OUT.mkdir(parents=True, exist_ok=True)
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = DISK
-    ad.DRIVE = ad.DRIVE.replace('target/ad20/', 'target/ad20release/')
-    ad.ad15.DRIVE = ad.ad15.DRIVE.replace('target/ad20/', 'target/ad20release/')
+    ad.ad15.DRIVE = ad.ad15.DRIVE.replace('target/ad20/disk.img', DISK)
+    ad.DRIVE = ad.ad15.DRIVE if remote else ad.DRIVE.replace('target/ad20/disk.img', DISK)
     for k in (*NET, 'KERNEL_NET_CASE', 'KERNEL_UPDATE_FAULT', 'KERNEL_NVME_FAULT',
               'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB', 'KERNEL_AD5', 'KERNEL_AHCI'):
         os.environ.pop(k, None)
+    if remote:
+        return x3()
     resume = sys.argv[1] if len(sys.argv) > 1 else None
     srv = ad.model_server.Server(script=script, agent_port=int((OUT / 'port.txt').read_text()) if resume else 0)
     if not resume:
