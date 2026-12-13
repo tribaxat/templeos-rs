@@ -229,7 +229,11 @@ def widgets():
     steps = [('right', '0 Some(1) false Some(0)'), ('tab', '1 Some(1) false Some(0)'),
              ('spc', '1 Some(1) true Some(0)'), ('tab', '2 Some(1) true Some(0)'),
              ('down', '2 Some(1) true Some(1)')]
-    keys = ''.join(key(k) + wait('choices ' + state) for k, state in steps)
+    # Prove resize works, return to the minimum, then try to shrink both axes before input.
+    keys = (key('alt-shift-right') + wait('resize 392x172') +
+            key('alt-shift-left') + wait('resize 384x172') +
+            key('alt-shift-left') + key('alt-shift-up') +
+            ''.join(key(k) + wait('choices ' + state) for k, state in steps))
     for scale, size, display in [(1, (1280, 800), None), (2, (1920, 1080), b'1920x1080\n')]:
         path = os.path.join(OUT, f'choices-{scale}.ppm')
         if os.path.exists(path):
@@ -239,6 +243,10 @@ def widgets():
                              finish_after='proc 1: choices ' + steps[-1][1])
         if 'refused: CPU lacks' in log:
             return 2
+        sizes = re.findall(r'proc 1: resize ([0-9]+)x([0-9]+)', log)
+        if ('win 1 min 384x172' not in log or
+                any(int(w) < 384 or int(h) < 172 for w, h in sizes)):
+            raise SystemExit(f'GUI14 scale {scale}: minimum size failed, resizes {sizes}')
         w, h, px = ppm(path)
         x, y = placed(size, scale, 384, 172)
         # Selected tab underline, checked mark, idle edge and second radio's inner focus stroke.

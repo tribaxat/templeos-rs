@@ -84,7 +84,9 @@ The clipboard actions of `TextField::key`: Ctrl+C with a selection returns `Edit
 
 `klib::win` takes its key codes (`K_UP`, `K_DOWN`, `K_LEFT`, `K_RIGHT`) and modifier bits (`SHIFT`, `CTRL`, `ALT`) from `klib::ui`, so the events a window reads are the codes the widgets expect. Ctrl with a letter arrives as the letter with the `CTRL` bit, which is what `TextField` matches.
 
-For the GUI14 controls, pass keys only to the focused widget and call `click` once on the transition to a pressed primary button. Pass false for focus when the window loses focus. The [standalone scenario](Commands.md#ad15-agent-and-ad25-repair) in `test_ad15_ui.py --widgets` exercises the three controls without starting an agent.
+For GUI14, pass each control's `focusable()` result to `next_focus` and move focus if a layout or label change disables the current stop. Each check box or radio cell needs at least 35 by 22 logical pixels. Each tab needs 14 by 24. These sizes leave room for one text cell, the selection mark and the focus outline. Empty groups and controls below those limits skip drawing and ignore input. A resize preserves the selection.
+
+Pass keys only to the focused widget and call `click` once on the transition to a pressed primary button. Pass false for focus when the window loses focus. The [standalone scenario](Commands.md#ad15-agent-and-ad25-repair) in `test_ad15_ui.py --widgets` exercises the three controls without starting an agent.
 
 ## Scenario
 

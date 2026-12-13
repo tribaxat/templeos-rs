@@ -242,14 +242,18 @@ pub struct CheckBox {
 }
 
 impl CheckBox {
+    pub fn focusable(&self) -> bool {
+        self.r.w >= MARKED_WIDTH && self.r.h >= LINE + 2 * PAD
+    }
+
     pub fn key(&mut self, code: u32) {
-        if activates(code) {
+        if self.focusable() && activates(code) {
             self.checked = !self.checked;
         }
     }
 
     pub fn click(&mut self, x: i64, y: i64) -> bool {
-        if !self.r.contains(x, y) {
+        if !self.focusable() || !self.r.contains(x, y) {
             return false;
         }
         self.checked = !self.checked;
@@ -257,15 +261,17 @@ impl CheckBox {
     }
 
     pub fn draw(&self, c: &mut Canvas, label: &[u8], focused: bool) {
-        marked_label(c, self.r, label, focused, self.checked, 0);
+        if self.focusable() {
+            marked_label(c, self.r, label, focused, self.checked, 0);
+        }
     }
 }
 
+// Leave one text cell beyond the mark and its margins.
+const MARKED_WIDTH: i64 = 24 + CELL + PAD;
+
 fn marked_label(c: &mut Canvas, r: Rect, label: &[u8], focused: bool, selected: bool, radius: i64) {
     c.chrome(r, BG, focused);
-    if r.h < LINE + 2 * PAD || r.w < 24 {
-        return;
-    }
     let x = r.x + 6;
     let y = r.y + (r.h - 12) / 2;
     c.round(Rect::new(x, y, 12, 12), radius, FG);
@@ -320,7 +326,22 @@ impl<'a> Choice<'a> {
         self.index = index.min(self.labels.len().saturating_sub(1));
     }
 
+    /// Include in next_focus only when every cell can show the selection and focus.
+    /// A temporary lack of space preserves the selection but disables input and paint.
+    pub fn focusable(&self) -> bool {
+        let (width, height) = match self.kind {
+            ChoiceKind::Radio => (MARKED_WIDTH, LINE + 2 * PAD),
+            ChoiceKind::Tabs => (CELL + 2 * PAD, LINE + 2 * PAD + 2),
+        };
+        !self.labels.is_empty()
+            && self.r.h >= height
+            && self.r.w / self.labels.len() as i64 >= width
+    }
+
     pub fn key(&mut self, code: u32) {
+        if !self.focusable() {
+            return;
+        }
         match code {
             K_UP | K_LEFT => self.select(self.index.saturating_sub(1)),
             K_DOWN | K_RIGHT => self.select(self.index + 1),
@@ -343,6 +364,9 @@ impl<'a> Choice<'a> {
     }
 
     pub fn click(&mut self, x: i64, y: i64) -> bool {
+        if !self.focusable() {
+            return false;
+        }
         let hit = self.cells().position(|r| r.contains(x, y));
         if let Some(i) = hit {
             self.index = i;
@@ -351,6 +375,9 @@ impl<'a> Choice<'a> {
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        if !self.focusable() {
+            return;
+        }
         for (i, (r, label)) in self.cells().zip(self.labels).enumerate() {
             let selected = i == self.index;
             let focus = selected && focused;
@@ -358,10 +385,8 @@ impl<'a> Choice<'a> {
                 marked_label(c, r, label, focus, selected, RADIUS);
             } else {
                 c.chrome(r, if selected { SEL_IDLE } else { BG }, focus);
-                if r.h >= LINE + 2 * PAD {
-                    c.text(r.x + PAD, r.y + (r.h - LINE - 2) / 2, label, r.cols(), FG);
-                }
-                if selected && r.h >= 8 {
+                c.text(r.x + PAD, r.y + (r.h - LINE - 2) / 2, label, r.cols(), FG);
+                if selected {
                     c.fill(Rect::new(r.x + PAD, r.y + r.h - 5, r.w - 2 * PAD, 2), FG);
                 }
             }
@@ -708,6 +733,53 @@ mod tests {
     }
 
     #[test]
+    fn choice_focus_requires_room_for_every_cell() {
+        let mut check = CheckBox {
+            r: Rect::new(0, 0, 35, 22),
+            checked: false,
+        };
+        assert!(check.focusable());
+        check.r = Rect::new(0, 0, 34, 22);
+        check.key(32);
+        assert!(!check.click(0, 0));
+        assert!(!check.checked);
+        for (kind, w, h) in [(ChoiceKind::Radio, 35, 22), (ChoiceKind::Tabs, 14, 24)] {
+            let full = Rect::new(0, 0, 2 * w, h);
+            let mut group = Choice::new(full, kind, &[]);
+            let stops = |g: &Choice| [true, g.focusable(), check.focusable(), true];
+            assert_eq!(next_focus(0, &stops(&group), false), 3);
+            group.set_items(&[b"A", b"B"]);
+            group.key(K_RIGHT);
+            assert_eq!(group.selected(), Some(1));
+            for rect in [
+                Rect::new(0, 0, 1, h),
+                Rect::new(0, 0, 2 * w - 1, h),
+                Rect::new(0, 0, 2 * w, h - 1),
+            ] {
+                group.r = rect;
+                assert_eq!(next_focus(0, &stops(&group), false), 3);
+                assert_eq!(next_focus(3, &stops(&group), true), 0);
+                group.key(K_LEFT);
+                assert!(!group.click(0, 0));
+                assert_eq!(group.selected(), Some(1));
+                let mut px = [0; 70 * 24];
+                let mut canvas = Canvas::new(&mut px, 70).unwrap();
+                group.draw(&mut canvas, true);
+                assert_eq!(count(&canvas, FOCUS), 0);
+            }
+            group.r = full;
+            assert_eq!(next_focus(0, &stops(&group), false), 1);
+            assert_eq!(next_focus(3, &stops(&group), true), 1);
+            let mut px = [0; 70 * 24];
+            let mut canvas = Canvas::new(&mut px, 70).unwrap();
+            group.draw(&mut canvas, true);
+            assert_eq!(canvas.get(w as usize + 1, 10), FOCUS);
+            assert!(group.click(w - 1, 0));
+            assert_eq!(group.selected(), Some(0));
+        }
+    }
+
+    #[test]
     fn choice_edges_focus_and_replacement() {
         for kind in [ChoiceKind::Radio, ChoiceKind::Tabs] {
             let mut group = Choice::new(Rect::new(1, 1, 101, 24), kind, &[b"One", b"Two"]);
@@ -757,10 +829,11 @@ mod tests {
             assert_eq!(group.selected(), None);
             group.draw(&mut c, true);
             group.set_items(&[b"long label"]);
-            group.r = Rect::new(-2, -2, 12, 5);
+            group.r = Rect::new(-30, -21, 40, 24);
             let mut tiny = [0; 16 * 8];
             let mut canvas = Canvas::new(&mut tiny, 16).unwrap();
             group.draw(&mut canvas, true);
+            assert_eq!(canvas.get(8, 1), FOCUS);
             assert_eq!(canvas.get(10, 0), 0);
             assert_eq!(canvas.get(0, 3), 0);
         }

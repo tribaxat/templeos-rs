@@ -26,12 +26,12 @@
 extern crate alloc;
 
 #[cfg(widgets)]
-#[path = "../../../klib/src/font.rs"]
-mod font;
-#[cfg(widgets)]
 #[allow(dead_code)]
 #[path = "../../../klib/src/display.rs"]
 mod display;
+#[cfg(widgets)]
+#[path = "../../../klib/src/font.rs"]
+mod font;
 #[cfg(widgets)]
 #[allow(dead_code)]
 #[path = "../../../klib/src/look.rs"]
@@ -166,7 +166,13 @@ fn widgets() -> u32 {
     use ui::{Canvas, CheckBox, Choice, ChoiceKind, Rect};
     const W: usize = 384;
     const H: usize = 172;
-    let Ok(h) = window_create(W as u64, H as u64) else { return 1 };
+    let Ok(h) = window_create(W as u64, H as u64) else {
+        return 1;
+    };
+    // GUI8 window_set(WS_MIN). Every frame submits the entire fixed canvas.
+    if sc(50, h, 1, W as u64, H as u64) < 0 {
+        return 6;
+    }
     if window_draw(h, W as u32, 0, 1, &[0]) != E_INVAL {
         return 2;
     }
@@ -175,10 +181,20 @@ fn widgets() -> u32 {
         include_bytes!("../../fonts/Sans.TTF"),
         include_bytes!("../../fonts/Mono.TTF"),
     );
-    let mut tabs = Choice::new(Rect::new(16, 16, 352, 32), ChoiceKind::Tabs, &[b"Files", b"Folders"]);
-    let mut check = CheckBox { r: Rect::new(16, 88, 352, 30), checked: false };
-    let mut radio = Choice::new(Rect::new(16, 126, 352, 30), ChoiceKind::Radio,
-                                &[b"Compact", b"Regular", b"Large"]);
+    let mut tabs = Choice::new(
+        Rect::new(16, 16, 352, 32),
+        ChoiceKind::Tabs,
+        &[b"Files", b"Folders"],
+    );
+    let mut check = CheckBox {
+        r: Rect::new(16, 88, 352, 30),
+        checked: false,
+    };
+    let mut radio = Choice::new(
+        Rect::new(16, 126, 352, 30),
+        ChoiceKind::Radio,
+        &[b"Compact", b"Regular", b"Large"],
+    );
     let mut focus = 0;
     let mut active = true;
     let mut buttons = 0;
@@ -190,14 +206,26 @@ fn widgets() -> u32 {
             return 3;
         };
         tabs.draw(&mut c, active && focus == 0);
-        let title: &[u8] = if tabs.selected() == Some(0) { b"File previews" } else { b"Folder previews" };
+        let title: &[u8] = if tabs.selected() == Some(0) {
+            b"File previews"
+        } else {
+            b"Folder previews"
+        };
         c.text(20, 60, title, 40, ui::FG);
         check.draw(&mut c, b"Show hidden items", active && focus == 1);
         radio.draw(&mut c, active && focus == 2);
         if window_draw(h, 0, 0, W as u32, &px) < 0 {
             return 4;
         }
-        debug(format!("choices {focus} {:?} {} {:?}", tabs.selected(), check.checked, radio.selected()).as_bytes());
+        debug(
+            format!(
+                "choices {focus} {:?} {} {:?}",
+                tabs.selected(),
+                check.checked,
+                radio.selected()
+            )
+            .as_bytes(),
+        );
         debug(b"screen");
         if !ready {
             debug(b"ready gui14");
@@ -206,15 +234,21 @@ fn widgets() -> u32 {
         let ev = loop {
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
-                Ok(None) => { wait_any(&[h]); }
+                Ok(None) => {
+                    wait_any(&[h]);
+                }
                 Err(_) => return 5,
             }
         };
         match ev[0] {
             EV_CLOSE => return 0,
+            EV_RESIZE => debug(format!("resize {}x{}", ev[1], ev[2]).as_bytes()),
             EV_FOCUS => active = ev[1] == 1,
             EV_KEY if active => match ev[1] {
-                9 => focus = ui::next_focus(focus, &[true; 3], ev[2] & MOD_SHIFT != 0),
+                9 => {
+                    let enabled = [tabs.focusable(), check.focusable(), radio.focusable()];
+                    focus = ui::next_focus(focus, &enabled, ev[2] & MOD_SHIFT != 0);
+                }
                 code if focus == 0 => tabs.key(code),
                 code if focus == 1 => check.key(code),
                 code => radio.key(code),
