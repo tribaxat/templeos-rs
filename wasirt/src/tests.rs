@@ -45,6 +45,8 @@ const HI: &[u8] = &[
 
 #[derive(Default)]
 struct Fake {
+    replace_on_input: Option<Vec<u8>>,
+    fail_commit: bool,
     input: Vec<Vec<u8>>,
     output_limit: Option<usize>,
     files: Map<Vec<u8>, Vec<u8>>,
@@ -60,7 +62,11 @@ struct Shared(Rc<RefCell<Fake>>);
 
 impl Sys for Shared {
     fn input(&mut self) -> Result<Vec<u8>, i64> {
-        self.0.borrow_mut().input.pop().ok_or(E_IO)
+        let mut f = self.0.borrow_mut();
+        if let Some(image) = f.replace_on_input.take() {
+            f.files.insert(b"p/db".to_vec(), image);
+        }
+        f.input.pop().ok_or(E_IO)
     }
     fn try_output(&mut self, fd: u32, bytes: &[u8]) -> Result<usize, i64> {
         let f = self.0.borrow();
@@ -89,6 +95,9 @@ impl Sys for Shared {
     }
     fn commit(&mut self, h: u64, data: &[u8]) -> Result<(), i64> {
         let mut f = self.0.borrow_mut();
+        if f.fail_commit {
+            return Err(E_IO);
+        }
         let p = f.open[h as usize - 1].clone();
         f.files.insert(p, data.to_vec());
         Ok(())
@@ -181,6 +190,62 @@ fn runs_a_module_and_names_an_unrecorded_call() {
     );
     let (_, r) = setup().1.run(b"\0asm\x02".to_vec(), Vec::new(), Vec::new());
     assert!(r.unwrap_err().starts_with("invalid module"));
+}
+
+#[test]
+#[ignore = "prepare target/ad26 with test_ad26_wasi.py --fetch"]
+fn sqlite_snapshot() {
+    let wasm = std::fs::read("../target/ad26/sql.wasm").unwrap();
+    let s = Shared::default();
+    let run = |sql: &[u8], expected| {
+        s.0.borrow_mut().input = vec![vec![], sql.to_vec()];
+        let w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+        let (_, status) = w.run(wasm.clone(), vec![b"sql".to_vec(), b"db".to_vec()], vec![]);
+        assert_eq!(status, Ok(expected), "{:?}", s.0.borrow().out);
+    };
+    let db = || s.0.borrow().files[&b"p/db"[..]].clone();
+    run(b"create table t(x); insert into t values(42);\n", 0);
+    let first = db();
+    assert!(first.starts_with(b"SQLite format 3\0"));
+    run(b"begin; insert into t values(1);\n", 8);
+    assert_eq!(db(), first);
+    s.0.borrow_mut().fail_commit = true;
+    run(b"begin; insert into t values(1); commit;\n", 12);
+    assert_eq!(db(), first);
+    s.0.borrow_mut().fail_commit = false;
+    run(b"insert into t values(2);\n", 0);
+    assert_ne!(db(), first);
+    s.0.borrow_mut().replace_on_input = Some(first.clone());
+    run(b"insert into t values(3);\n", 10);
+    assert_eq!(db(), first);
+    run(b"select sum(x) from t;\n", 0);
+    assert!(s.0.borrow().out.ends_with(b"42\n"));
+    s.0.borrow_mut()
+        .files
+        .insert(b"p/db".to_vec(), b"bad".to_vec());
+    run(b"select sum(x) from t;\n", 7);
+    assert_eq!(db(), b"bad");
+}
+
+#[test]
+fn project_sources_fail_closed_and_builds_repeat() {
+    let mut project = Wasi::project(Box::new(Shared::default()), b"p").unwrap();
+    let mut a = [0; 32];
+    assert_eq!(project.random(&mut a), Err(EIO));
+    assert_eq!(a, [0; 32]);
+    assert_eq!(project.time(0), Err(EIO));
+    assert_eq!(project.time(1), Err(EIO));
+    assert_eq!(project.time(2), Err(ENOTSUP));
+    assert_eq!(project.time(4), Err(EINVAL));
+    let mut b = [0; 32];
+    for out in [&mut a, &mut b] {
+        Wasi::new(Box::new(Shared::default()), vec![])
+            .unwrap()
+            .random(out)
+            .unwrap();
+    }
+    assert_ne!(a, [0; 32]);
+    assert_eq!(a, b);
 }
 
 #[test]

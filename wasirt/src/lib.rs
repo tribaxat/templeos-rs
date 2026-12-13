@@ -61,6 +61,13 @@ pub trait Sys {
     }
     /// Nanoseconds: since 1970 for the real-time clock, from any start for the monotonic one.
     fn now(&mut self, realtime: bool) -> u64;
+    /// Project programs must never fall back to compiler ticks or seeded bytes.
+    fn project_time(&mut self, _realtime: bool) -> Option<u64> {
+        None
+    }
+    fn entropy(&mut self, _bytes: &mut [u8]) -> Option<()> {
+        None
+    }
     /// A line for the system's log: the runtime's own errors, named.
     fn note(&mut self, text: &[u8]);
 }
@@ -912,6 +919,25 @@ impl Wasi {
         }
     }
 
+    fn random(&mut self, bytes: &mut [u8]) -> R<()> {
+        if self.project_only {
+            return self.sys.entropy(bytes).ok_or(EIO);
+        }
+        for byte in bytes {
+            *byte = self.next_random();
+        }
+        Ok(())
+    }
+
+    fn time(&mut self, id: i32) -> R<u64> {
+        match id {
+            0 | 1 if self.project_only => self.sys.project_time(id == 0).ok_or(EIO),
+            2 | 3 if self.project_only => Err(ENOTSUP),
+            0..=3 => Ok(self.sys.now(id == 0)),
+            _ => Err(EINVAL),
+        }
+    }
+
     fn next_random(&mut self) -> u8 {
         // xorshift64*: names of temporary files and hash seeds, not secrets.
         self.rng ^= self.rng >> 12;
@@ -1083,18 +1109,10 @@ fn instantiate(
         m, &w.env, p as u32, b as u32
     ));
     wasi!(l, "clock_time_get", |w, m, id: i32, _p: i64, out: i32| {
-        let t = match id {
-            0 => w.sys.now(true),
-            1..=3 => w.sys.now(false),
-            _ => return Err(EINVAL),
-        };
-        put64(m, out as u32, t)
+        put64(m, out as u32, w.time(id)?)
     });
     wasi!(l, "random_get", |w, m, p: i32, n: i32| {
-        for c in sl(m, p as u32, n as u32)? {
-            *c = w.next_random();
-        }
-        Ok(())
+        w.random(sl(m, p as u32, n as u32)?)
     });
     wasi!(l, "sched_yield", |_w, _m| Ok(()));
     l.func_wrap(

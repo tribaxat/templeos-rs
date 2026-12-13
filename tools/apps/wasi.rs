@@ -109,7 +109,44 @@ unsafe impl GlobalAlloc for Heap {
 static HEAP: Heap = Heap;
 
 /// The file service and the SDK volume through the SDK's calls.
-struct Guest;
+#[derive(Default)]
+struct Guest {
+    calibration: Option<(u64, u64)>,
+    last_ns: u64,
+}
+
+fn ticks() -> u64 {
+    // SAFETY: the guest permits ring 3 reads of the time stamp counter.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+// Measure one complete RTC second once per process. Bound a stuck clock and
+// reject skipped/backward seconds instead of returning raw ticks as nanoseconds.
+fn calibrate() -> Option<(u64, u64)> {
+    let mut second = clock_time()?;
+    let mut start = None;
+    let initial = ticks();
+    for _ in 0..2_000_000 {
+        let next = clock_time()?;
+        let now = ticks();
+        if now.checked_sub(initial)? > 32_000_000_000 {
+            break;
+        }
+        if next != second {
+            if next != second.checked_add(1)? {
+                return None;
+            }
+            if let Some(first) = start {
+                let hz = now.checked_sub(first)?;
+                return (hz > 0).then_some((first, hz));
+            }
+            start = Some(now);
+            second = next;
+        }
+        yield_now();
+    }
+    None
+}
 
 impl Sys for Guest {
     fn input(&mut self) -> Result<Vec<u8>, i64> {
@@ -190,11 +227,58 @@ impl Sys for Guest {
         if realtime {
             clock_time().unwrap_or(0).saturating_mul(1_000_000_000)
         } else {
-            // shortcut: time stamp counter ticks, not calibrated nanoseconds; WASI only needs a
-            // clock that never goes back, and the compiler's timings are not used.
-            // SAFETY: `rdtsc` only reads the counter, which the kernel leaves readable.
-            unsafe { core::arch::x86_64::_rdtsc() }
+            ticks() // AD17 compiler timing only
         }
+    }
+    fn project_time(&mut self, realtime: bool) -> Option<u64> {
+        if realtime {
+            return clock_time()?.checked_mul(1_000_000_000);
+        }
+        if self.calibration.is_none() {
+            self.calibration = Some(calibrate()?);
+        }
+        let (first, hz) = self.calibration?;
+        let ns = u128::from(ticks().saturating_sub(first)) * 1_000_000_000 / u128::from(hz);
+        self.last_ns = self.last_ns.max(u64::try_from(ns).ok()?);
+        Some(self.last_ns)
+    }
+    fn entropy(&mut self, bytes: &mut [u8]) -> Option<()> {
+        use core::arch::x86_64::{__cpuid, _rdrand64_step};
+        let cpu = __cpuid(0);
+        if cpu.eax < 1 {
+            return None;
+        }
+        let features = __cpuid(1);
+        let amd =
+            [cpu.ebx, cpu.edx, cpu.ecx] == [*b"Auth", *b"enti", *b"cAMD"].map(u32::from_le_bytes);
+        let family = (features.eax >> 8) & 15;
+        if features.ecx & (1 << 30) == 0
+            || (amd && (family != 15 || (features.eax >> 20) & 255 < 8))
+        {
+            return None;
+        }
+        let word = || {
+            let mut value = 0;
+            // SAFETY: CPUID above confirms RDRAND on this guest CPU.
+            (0..10)
+                .find(|_| unsafe { _rdrand64_step(&mut value) } == 1)
+                .map(|_| value)
+        };
+        // AD13 health check, including the all-ones failure mode.
+        let mut previous = u64::MAX;
+        let mut repeats = 0;
+        for _ in 0..8 {
+            let next = word()?;
+            repeats += u8::from(next == previous);
+            previous = next;
+        }
+        if repeats > 2 {
+            return None;
+        }
+        for chunk in bytes.chunks_mut(8) {
+            chunk.copy_from_slice(&word()?.to_le_bytes()[..chunk.len()]);
+        }
+        Some(())
     }
     fn note(&mut self, text: &[u8]) {
         debug(text);
@@ -203,7 +287,7 @@ impl Sys for Guest {
 }
 
 fn note(text: &[u8]) {
-    Guest.note(text);
+    Guest::default().note(text);
 }
 
 /// A module and its arguments.
@@ -241,7 +325,7 @@ fn run() -> u32 {
     let project = cwd().and_then(|d| d.strip_prefix(b"/")).unwrap_or_default();
     let mut args = args().skip(1);
     let single = args.next() == Some(&b"run"[..]);
-    let sys = Box::new(Guest);
+    let sys = Box::new(Guest::default());
     let (runtime, env, cmds) = if single {
         let Some(module) = args.next() else {
             note(b"usage: wasi run MODULE [ARG...]");
@@ -266,7 +350,11 @@ fn run() -> u32 {
     for (module, rest) in cmds {
         let file = module.rsplit(|&c| c == b'/').next().unwrap_or_default();
         let name = file.strip_suffix(b".wasm").unwrap_or(file);
-        let argv0 = if single { module.clone() } else { name.to_vec() };
+        let argv0 = if single {
+            module.clone()
+        } else {
+            name.to_vec()
+        };
         let start = clock_time().unwrap_or(0);
         let wasm = match w.load(&module) {
             Ok(b) => b,

@@ -17,8 +17,49 @@ Wasmi permits one linear memory up to 64 MiB and one table up to 262144 entries.
 These limits apply at instantiation and on growth. The application's existing
 process grant also bounds interpreter and file buffers. Ctrl+C cancels the
 process. The kernel drops open write handles without committing their buffers.
-Writes already closed remain visible. The call list and deterministic random
-generator below also apply to project programs. Do not use this generator for secrets.
+Writes already closed remain visible.
+
+Project programs use the [AD13](AD13-TLS.md) RTC and RDRAND policy. The first
+monotonic read measures TSC ticks across two consecutive RTC second boundaries.
+Later reads scale elapsed ticks to nanoseconds and clamp regressions. Calibration
+can take two seconds and scheduling delays affect accuracy. A missing or stuck
+RTC, skipped calibration second or failed RDRAND check returns `EIO` for the
+affected call. CPU clocks return `ENOTSUP`. Only the compiler invocation below
+keeps the fixed random seed and raw ticks.
+
+### Offline commands
+
+The [WHPX scenario](Commands.md#ad17-guest-toolchain-and-sdk) seeds a disposable
+project with these modules. A fresh developer image contains the runtime only.
+The modules are neither installed packages nor part of the compiler volume.
+The [test](../tools/scripts/test_ad26_wasi.py) pins source URLs and SHA-256
+digests. The [build recipe](../tools/fixtures/ad26/build.sh) uses wasi-sdk 34.
+
+| Program | Input and licence | Scope |
+|---|---|---|
+| Lua 5.4.8 | Upstream source, MIT | `wasi run lua.wasm test.lua`. Wasmi lacks exception handling, so Lua throws trap, including protected calls and coroutine yields. Temporary files and system commands are unavailable. |
+| QuickJS-ng 0.18.0 | Upstream `qjs-wasi.wasm`, MIT | `wasi run js.wasm test.js`. Script mode only. |
+| jq 1.8.1 | Upstream release source, MIT with bundled notices in COPYING | `wasi run lua.wasm data.lua \| wasi run jq.wasm .answer`. No oniguruma or decnum. Malformed JSON reports a parse error on stderr and exits 5. |
+| SQLite 3.50.4 | Upstream amalgamation, public domain | `wasi run sql.wasm db <init`. The [command adapter](../tools/fixtures/ad26/sql.c) accepts SQL on stdin, one complete batch per line up to 4095 bytes. |
+
+SQLite operates on a private deserialized image, with temporary storage in
+memory. End input with all transactions closed to publish the invocation as
+one unit. SQL COMMIT alone does not publish it. An error or cancellation before
+publication leaves the previous image intact. Publication is the file service's
+atomic handle close. A fresh process sees the complete replacement afterwards.
+Readers can use the previous image while a transaction runs. Use a single writer.
+The adapter compares the original image again before writing and refuses a stale
+snapshot, but the service has no lock or atomic compare-and-swap between that
+check and close. Concurrent writers, WAL, ATTACH and the sqlite3 shell's dot
+commands are unsupported.
+
+In the [offline run](screenshots/2026-12-14-001345-ad26-offline-terminal.png)
+on 2026-12-14, Lua printed 42 and QuickJS printed 49. jq extracted 42 from
+Lua's output and returned 5 for malformed input. SQLite reopened a committed
+42, showed 142 inside a transaction, then reopened 42 after Ctrl+C. File,
+handle, channel, queued byte and window counts returned to baseline.
+The host snapshot test also exercises failed publication, unfinished SQL,
+stale writes and a damaged image.
 
 ## Compiler invocation
 
