@@ -1086,7 +1086,7 @@ mod tests {
     #[test]
     fn scroll_view_bounds_layout_and_focus() {
         let r = Rect::new(0, 0, 80, 38);
-        let lines: [&[u8]; 5] = [b"a", b"b", b"c", b"d", b"last"];
+        let lines: [&[u8]; 6] = [b"a", b"b", b"c", b"d", b"e", b"last"];
         let mut v = ScrollView::new(r, &lines);
         let mut px = [0; 80 * 38];
         let mut c = Canvas::new(&mut px, 80).unwrap();
@@ -1096,12 +1096,28 @@ mod tests {
         assert_eq!(v.top(), 1);
         v.wheel(i32::MAX);
         v.key(K_DOWN);
-        assert_eq!(v.top(), 3);
-        v.draw(&mut c, true);
-        assert_eq!((c.get(1, 16), c.get(75, 34)), (FOCUS, DIM));
+        assert_eq!(v.top(), 4);
+        for want in [[b"e".as_slice(), b"last"], [b"d", b"e"]] {
+            v.draw(&mut c, true);
+            if v.top() == 4 {
+                assert_eq!((c.get(1, 16), c.get(75, 34)), (FOCUS, DIM));
+            }
+            let mut expected = [FIELD; 80 * 38];
+            let mut e = Canvas::new(&mut expected, 80).unwrap();
+            for (row, text) in want.iter().enumerate() {
+                e.text(PAD, PAD + row as i64 * ROW, text, 8, FG);
+            }
+            for y in 3..35 {
+                for x in 3..74 {
+                    assert_eq!(c.get(x, y), e.get(x, y), "row {} at {x},{y}", v.top());
+                }
+            }
+            v.key(K_UP);
+        }
         v.wheel(i32::MIN);
         assert_eq!(v.top(), 0);
         v.wheel(1);
+        assert_eq!(v.top(), WHEEL_ROWS);
         v.layout(r, &lines[..3]);
         assert_eq!(v.top(), 1);
         v.layout(r, &[]);
@@ -1156,8 +1172,17 @@ mod tests {
     fn progress_clamps_and_clears_old_fill() {
         let mut px = [0; 106 * 10];
         let mut c = Canvas::new(&mut px, 106).unwrap();
-        for (done, total, width) in [(1, 4, 25), (i32::MAX, 4, 100), (-1, 4, 0), (1, 0, 0)] {
-            progress(&mut c, Rect::new(0, 0, 106, 10), done, total);
+        let r = Rect::new(0, 0, 106, 10);
+        for (done, total, width) in [
+            (1, 4, 25),
+            (i32::MAX, 4, 100),
+            (-1, 4, 0),
+            (1, 0, 0),
+            (1, -1, 0),
+        ] {
+            progress(&mut c, r, 4, 4);
+            assert_eq!(count(&c, FOCUS), 400);
+            progress(&mut c, r, done, total);
             assert_eq!(count(&c, FOCUS), width * 4);
         }
     }

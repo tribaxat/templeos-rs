@@ -114,7 +114,9 @@ When placing or resizing a menu, the desk keeps its frame above the panel and wi
 
 On creation failure, loss of child focus, close or outside dismissal, call `dismiss`. An outside press can dismiss the child before its minimum size is set. Treat `E_BADHANDLE` during setup as dismissal and release the acquired handle. Restore the trigger outline when the parent regains focus. The standalone `--menus` scenario exercises all three menu kinds.
 
-The scroll view needs at least 22 by 22 logical pixels and the slider needs 24 by 22. Both use the keyboard focus outline. Progress, labels and help are readouts and do not take focus. The installed-drive `--reading` scenario binds Space to help for the focused control. Tab and Shift+Tab switch controls and dismiss the hint.
+The scroll view needs at least 22 by 22 logical pixels and the slider needs 24 by 22. Both use the keyboard focus outline. Start a slider drag only on a primary press inside the control. Keep dragging beyond its edges until release or focus loss. A held button cannot start another drag on focus return. Route the wheel to the view under the pointer without moving focus.
+
+Progress, labels and help are readouts and do not take focus. The installed-drive `--reading` scenario binds Space to help for the focused control. Tab and Shift+Tab switch controls and dismiss the hint. Losing window focus also dismisses help.
 
 ## Scenario
 

@@ -59,6 +59,7 @@ target/ad15ui/ladder-<n>.log and the screen dumps panel-ladder-<n>*.ppm.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, openssl, and the x86_64-unknown-none target.
 """
 import glob
+import hashlib
 import os
 import re
 import socket
@@ -345,12 +346,27 @@ def reading():
             key('esc'), wait('reading 1 2 2 false'),
             key('left'), key('left'), key('left'), wait('reading 1 2 0 false'),
             key('right'), wait('reading 1 2 1 false'),
-            move(-4000, -4000), move(x + 24, y + 161), mon('mouse_button 1'),
-            wait('reading 1 2 0 false'), move(368, 0), wait('reading 1 2 4 false'),
-            mon('mouse_button 0'), key('right'), key('shift-tab'), wait('reading 0 2 4 false'),
+            # Losing focus while holding the slider cancels help and capture.
+            move(-4000, -4000), move(x + 24, y + 161), key('spc'), wait('reading 1 2 1 true'),
+            mon('mouse_button 1'), wait('drag 24 true true 0'), key('alt-spc'),
+            wait('active false help false drag false'), key('esc'), wait('active true help false drag false'),
+            move(368, 0), wait('drag 392 true false 0'), mon('mouse_button 0'), wait('drag 392 false false 0'),
+            key('right'), wait('reading 1 2 1 false'),
+            # The fixture waits on a separate child while the parent queues both drags.
+            move(-368, 0), key('q'), wait('queue ready'),
+            mon('mouse_button 1'), move(386, 0), mon('mouse_button 0'),
+            mon('mouse_button 1'), move(-386, 0), mon('mouse_button 0'), move(0, -121),
+            wait('queue drain'), wait('drag 24 true true 0'), wait('drag 410 true true 4'),
+            wait('drag 410 false false 4'), wait('drag 410 true false 4'),
+            wait('drag 24 true false 4'), wait('drag 24 false false 4'),
+            # Wheel over the slider is ignored. Over the view it scrolls without taking focus.
+            move(0, 121), mon('mouse_move 0 0 1'), wait('wheel 161 top 2'),
+            move(0, -96), mon('mouse_move 0 0 1'), wait('wheel 65 top 0'),
+            mon('mouse_move 0 0 -1'), wait('wheel 65 top 2'), move(368, 96),
+            key('right'), key('shift-tab'), wait('reading 0 2 4 false'),
             key('up'), wait('reading 0 1 4 false'), key('tab'), key('left'), wait(last),
         ])
-        log = run_kernel.run(timeout=150, shot=path, keys=keys, image=img, ready=('gui14reading', 1),
+        log = run_kernel.run(timeout=180, shot=path, keys=keys, image=img, ready=('gui14reading', 1),
                              boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: ' + last)
         if 'refused: CPU lacks' in log:
             return 2
@@ -365,6 +381,18 @@ def reading():
                 i = ((y + dy) * w + x + dx) * scale * 3
                 if (w, h) != size or px[i:i+3] != bytes.fromhex(rgb):
                     raise SystemExit(f'{capture}: pixel {dx},{dy} got {px[i:i+3].hex()}, expected {rgb}')
+            # The first and last visible lines in the reviewed GUI14 captures.
+            # Sample one RGB triple per logical pixel, excluding the frame and thumb.
+            expected = (('2096eed44d94', '82cd3b72e9c6') if capture == help_path
+                        else ('1a6c55120bc2', '6e94d88514e6'))
+            for row, digest in zip((45, 93), expected):
+                pixels = bytearray()
+                for dy in range(row, row + 16):
+                    start = ((y + dy) * w + x + 19) * scale * 3
+                    for i in range(start, start + 200 * scale * 3, scale * 3):
+                        pixels.extend(px[i:i+3])
+                if hashlib.sha256(pixels).hexdigest()[:12] != digest:
+                    raise SystemExit(f'{capture}: wrong scroll text at {row}')
             # Both rows of the hint or label have ink.
             ink = bytes.fromhex('e8eaee' if capture == help_path else '7c8494')
             for row in (234, 250):

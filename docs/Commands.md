@@ -254,8 +254,8 @@ py -I tools/scripts/test_ad15_ui.py --widgets
 # panel, and drag from Open to Properties. The press selects Open. See target/ad15ui/menus-*.ppm.
 py -I tools/scripts/test_ad15_ui.py --menus
 # GUI14 reading preferences use the AD7 installer on target/ad15ui/reading.img and two modern
-# WHPX boots with networking disabled. Check keyboard and pointer controls, tooltip dismissal,
-# progress and multiline text at both scales. See target/ad15ui/reading-*.ppm.
+# WHPX boots with networking disabled. Check visible scroll rows, wheel routing, queued drags
+# in both directions, focus interruption, progress and multiline text. See target/ad15ui/reading-*.ppm.
 py -I tools/scripts/test_ad15_ui.py --reading
 # The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
 # with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's

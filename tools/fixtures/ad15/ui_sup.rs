@@ -568,6 +568,23 @@ fn reading() -> Result<(), i64> {
                     focus = ui::next_focus(focus, &enabled, ev[2] & MOD_SHIFT != 0);
                 }
                 32 => tip.show(focus),
+                113 => {
+                    // Q: leave both drags queued in the parent until the host
+                    // moves over this plain child's content after the releases.
+                    let gate = window_child(h, WS_CHILD, [0, 0, 80, 40])?;
+                    debug(b"queue ready");
+                    loop {
+                        if let Some(event) = window_event(gate)? {
+                            if event[0] == EV_POINTER && event[3] == 0 {
+                                break;
+                            }
+                        } else {
+                            wait_any(&[gate]);
+                        }
+                    }
+                    close(gate);
+                    debug(b"queue drain");
+                }
                 code if focus == 0 => view.key(code),
                 code => slider.key(code),
             },
@@ -577,6 +594,7 @@ fn reading() -> Result<(), i64> {
                     if area.contains(x, y) {
                         view.wheel(ev[3] as i32);
                     }
+                    debug(format!("wheel {y} top {}", view.top()).as_bytes());
                 } else {
                     let down = ev[3] & 1 != 0;
                     if down && buttons & 1 == 0 && active {
@@ -590,6 +608,9 @@ fn reading() -> Result<(), i64> {
                     if dragging && down {
                         slider.drag(x);
                     }
+                    if down || buttons & 1 != 0 {
+                        debug(format!("drag {x} {down} {} {}", dragging && down, slider.value()).as_bytes());
+                    }
                     dragging &= down;
                     buttons = ev[3];
                 }
@@ -597,6 +618,9 @@ fn reading() -> Result<(), i64> {
             _ => {}
         }
         tip.update(active.then_some(focus), ev[0] == EV_KEY && ev[1] == 27);
+        if ev[0] == EV_FOCUS {
+            debug(format!("active {active} help {} drag {dragging}", tip.visible()).as_bytes());
+        }
     }
 }
 

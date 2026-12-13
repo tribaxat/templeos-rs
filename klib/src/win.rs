@@ -402,8 +402,8 @@ pub struct Window {
     pub h: usize,
     px: Vec<u32>,
     queue: VecDeque<Event>,
-    /// The last queued event is a menu press whose row must survive motion.
-    menu_press: bool,
+    /// An unread press at the tail must keep its original hit-test coordinates.
+    tail_press: bool,
     /// Events dropped because the queue was full.
     dropped: u32,
     /// Shown in the title bar and the task button; empty until `Desk::set_title`.
@@ -545,18 +545,17 @@ impl Window {
         (px - self.x - BORDER, py - self.y - TITLE)
     }
 
-    /// Queues `e`. A pointer event replaces a queued last one with the same buttons, so motion
-    /// costs one slot after any menu press. A wheel event adds its steps to a queued last one.
+    /// Queues `e`. A press keeps its own slot. Subsequent motion with the same buttons
+    /// costs one more slot. A wheel event adds its steps to a queued last one.
     /// A resize replaces any queued resize, and a close request replaces any queued one.
     /// A focus, resize or close event is never lost: in a full queue the oldest key, pointer or
     /// wheel event makes room for it. Every event dropped is counted.
     fn push(&mut self, e: Event, pressed: bool) {
-        let menu_press = self.kind == WS_MENU && pressed;
         if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
             (e, self.queue.back_mut())
             && matches!(last, Event::Pointer { buttons: b, .. } if *b == buttons)
-            && !self.menu_press
-            && !menu_press
+            && !self.tail_press
+            && !pressed
         {
             *last = e;
             return;
@@ -591,7 +590,7 @@ impl Window {
             let i = self.queue.iter().position(input).unwrap_or(0);
             self.queue.remove(i);
         }
-        self.menu_press = menu_press;
+        self.tail_press = pressed;
         self.queue.push_back(e);
     }
 }
@@ -1737,7 +1736,7 @@ impl Desk {
             h,
             px,
             queue: VecDeque::new(),
-            menu_press: false,
+            tail_press: false,
             dropped: 0,
             title: Vec::new(),
             restore: None,
@@ -3209,10 +3208,15 @@ mod tests {
             events(&mut d, a),
             [
                 Event::Pointer {
+                    x: 5,
+                    y: 7,
+                    buttons: 1
+                },
+                Event::Pointer {
                     x: -5,
                     y: 7,
                     buttons: 1
-                }, // the press, coalesced with the motion
+                },
                 Event::Pointer {
                     x: -5,
                     y: 7,
@@ -3239,6 +3243,36 @@ mod tests {
             }]
         );
         assert_eq!(d.focus(), Some(a));
+    }
+
+    #[test]
+    fn queued_slider_drags_keep_the_press_and_last_motion() {
+        let mut d = desk();
+        let w = d.create(1, 416, 284).unwrap();
+        let (x, y, _, _) = geometry(&d, w);
+        to_at(&mut d, (x + BORDER + 24, y + TITLE + 161));
+        events(&mut d, w);
+        // Neither drag is polled until after both releases. Only the first
+        // starts inside the slider (16..400).
+        for dx in [193, -193] {
+            d.pointer(0, 0, 1);
+            d.pointer(dx, 0, 1);
+            d.pointer(dx, 0, 1);
+            d.pointer(0, 0, 0);
+        }
+        let pointer = |x, buttons| Event::Pointer { x, y: 161, buttons };
+        assert_eq!(
+            events(&mut d, w),
+            [
+                pointer(24, 1),
+                pointer(410, 1),
+                pointer(410, 0),
+                pointer(410, 1),
+                pointer(24, 1),
+                pointer(24, 0),
+            ]
+        );
+        assert!(d.grab.is_none());
     }
 
     #[test]
