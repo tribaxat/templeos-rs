@@ -183,10 +183,10 @@ def try_eve(boot):
     edit = 'Edit live.txt\n\x01'
     # The desktop package names sort bytewise, Edit then Term before the lower-case tools.
     apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close
-            + launcher + '\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
+            + launcher + '\x02sendkey down\n\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
     listings = [line for line in log.splitlines() if line.startswith('shell launcher:')]
-    require(listings == ['shell launcher: Edit Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
+    require(listings == ['shell launcher: Edit Install Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
     for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
                  'shell launch Edit', 'shell launch Term', 'new /live.txt', 'open /live.txt line 1 col 1'):
         require(line in log, log[-3000:])
@@ -254,19 +254,50 @@ def boots(files, tmp):
     log = boot(confirm + 'n' + menu)
     require('starting live' not in log, log[-2000:])
     command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
-               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=')
+               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05install: choose disk\n1')
     with disk.open('r+b') as f:
-        f.write(b'occupied')
-    log = boot(command + '0\n')
+        f.seek(511)
+        f.write(b'X')
+    log = boot(command + '\x05installed=0\n')
     require('LBA 0 is not all zero' in log, log[-2000:])
+    eve = '\x05proc 1: ready session\n\x01'
+    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\n'
+              '\x05Select a blank NVMe disk by number.\n')
+    log = boot(launch + '1\x05Only a blank disk can be selected.\naey\x01', 'install-refused')
+    require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])
     with disk.open('r+b') as f:
         f.write(bytes(512))
-    log = boot(command + '1\n', writes=True)
+    command += '\x05install: choose profile\n'
+    log = boot(command + 'e\x05install: confirm Eve\nn\x05installed=0\n')
+    require('install: refused or failed: cancelled' in log, log[-2000:])
+    log = boot(command + 'a\x05install: confirm Adam\ny\x05installed=1\n', 'install-adam', writes=True)
     require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
+    expected = tmp / 'EFI/TOS/PROFILE.TXT'
+    expected.write_bytes(b'compatibility\n')
+    check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
+    os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=adam + quit_vm, ready=('select', 0))
+    require('boot profile: compatibility' in log and 'hand-over: slot A,' in log
+            and 'Adam serves' in log and 'panic' not in log, log[-2000:])
+    # Keep the Adam disk as disk 1. Select disk 2 and verify disk 1 byte for byte.
+    other = disk
+    digest = run_kernel.sha256(other)
+    disk = tmp / 'eve.img'
+    with disk.open('xb') as f:
+        f.truncate(544 << 20)
+    second = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+              'if=none,id=nv1 -device nvme,serial=ad30,drive=nv1')
+    os.environ['TOS_QEMU_ARGS'] = base + nvme + second
+    log = boot(launch + '2a\x05with Adam as default?\n\x02sendkey esc\n\x01')
+    require('544 MiB  blank' in log and '512 MiB  not blank' in log, log[-3000:])
+    log = boot(launch + '2e\x05with Eve as default?\n\x01\x02screendump target/live-install-confirm.ppm\n'
+               'y\x05Installed. Remove live media and reboot.\n\x01', 'install-eve', writes=True)
+    require('install: done' in log and run_kernel.sha256(other) == digest, log[-3000:])
+    nvme = second
+    expected.write_bytes(files['EFI/TOS/PROFILE.TXT'])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
     # Boot the installed NVMe alone before disturbing its record for the isolation check.
     os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
-    eve = '\x05proc 1: ready session\n\x01'
     installed = media.TARGET / 'installed-eve.ppm'
     installed.unlink(missing_ok=True)
     log = run_kernel.run(timeout=180, esp=False, image=str(ram),
@@ -280,7 +311,7 @@ def boots(files, tmp):
     # An installed selector would repair this missing record. A live boot must ignore it.
     check.write_record(disk, 0, ['zero'])
     log = boot('e' + eve + 'Edit live.txt\n\x01hello\x02sendkey ctrl-s\n\x01', 'eve')
-    require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
+    require('boot profile: modern' in log and 'hand-over: live, installer=true' in log
             and 'modern: live RAM drive C' in log and 'saved /live.txt 5 bytes' in log
             and 'nvme: 1 of 6 partitions mounted' not in log, log[-2000:])
 

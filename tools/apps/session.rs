@@ -291,6 +291,36 @@ impl Panel {
     }
 }
 
+// Only the copy launched here gets a reply channel. A shell launch of Install,
+// a startup file or another application cannot submit an install request.
+#[cfg(session_live)]
+fn installer(h: [u64; 4]) {
+    let mut rows = alloc::vec::Vec::new();
+    for disk in 0..9 {
+        let mut row = [0u8; 96];
+        let n = sc(53, 0, disk, row.as_mut_ptr() as u64, row.len() as u64);
+        if n <= 0 {
+            break;
+        }
+        rows.extend_from_slice(&row[..n as usize]);
+        rows.push(b'\n');
+    }
+    if rows.is_empty() {
+        rows.extend_from_slice(b"No NVMe disks available");
+    }
+    let mut request = [0; 2];
+    if send(h[1], &rows) == 0 && recv(h[2], &mut request) == 2 {
+        let [disk, profile] = request;
+        if matches!(profile, 1 | 2) {
+            let result = sc(53, profile.into(), disk.into(), 0, 0);
+            send(h[1], &[u8::from(result == 0)]);
+        }
+    }
+    for handle in &h[..3] {
+        close(*handle);
+    }
+}
+
 fn main() -> u32 {
     let mut panel = None;
     let restarted = args().next().is_some_and(|a| a == b"restart");
@@ -354,6 +384,16 @@ fn main() -> u32 {
         // ends at its first launch request, so a test reaches the kernel's restart (#467).
         if cfg!(session_test) && !restarted {
             return 4;
+        }
+        #[cfg(session_live)]
+        if &name[..n as usize] == b"Install" {
+            let mut h = [0; 4];
+            if app_spawn(b"Install", 0, &mut h) == 0 {
+                installer(h);
+            } else {
+                shell_notice(b"Cannot start Install");
+            }
+            continue;
         }
         start(b"launch", &name[..n as usize], &mut panel);
     }
