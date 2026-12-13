@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_install as check
+import guest_sdk
+import mkimage
 import mkrelease as media
 import mknvme_fixture as fixture
 import mksdk
@@ -341,6 +343,26 @@ def boots(files, tmp):
                 and 'ahci: admitted' not in log, log[-2000:])
         require(run_kernel.sha256(sata) == before, 'live boot changed the AHCI disk')
         print('live AHCI skipped, installer', installer, 'unchanged SHA-256', before)
+
+    # A debug-only Run.TXT can exercise the raw call as both supervisor and child.
+    # Use the same occupied disk. Even a supervisor bypassing the UI cannot write it.
+    over = tmp / 'probe/Modern'
+    over.mkdir(parents=True)
+    subprocess.run([mkimage.RUSTC, *guest_sdk.FLAGS, '-O', '-o', over / 'Probe.ELF',
+                    media.ROOT / 'tools/fixtures/ad30/install.rs'], check=True)
+    (over / 'Run.TXT').write_bytes(b'/Modern/Probe.ELF\n/Modern/Probe.ELF child\n')
+    subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--target', arch,
+                    '-p', 'kernel', '--features', 'dev-guest-events'], cwd=media.ROOT, check=True)
+    probe = tmp / 'probe.img'
+    with probe.open('xb') as f:
+        media.write_disk(f, {
+            b'EFI        ': {
+                b'BOOT       ': {b'BOOTX64 EFI': files['EFI/BOOT/BOOTX64.EFI']},
+                b'TOS        ': {b'KERNEL  EFI': (media.TARGET / arch / 'debug/kernel.efi').read_bytes()}},
+            b'TEMPLEOSIMG': mkimage.build_image([over.parent])})
+    os.environ['TOS_QEMU_ARGS'] = medium(probe) + nvme
+    log = boot('e\x05proc 1: install rights\n')
+    require('proc 1: install rights pass' in log and 'LBA 0 is not all zero' in log, log[-3000:])
 
 
 if __name__ == '__main__':
