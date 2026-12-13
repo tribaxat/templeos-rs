@@ -1083,35 +1083,18 @@ pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
 }
 
 /// A longer directory name must not put descendants beyond the service path limit.
-/// Bound the work even on compatibility-created trees. Only follow validated names.
+/// One budget covers files and directories across the whole subtree.
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
-unsafe fn fits(cx: &dsk::Ctx, root: &[u8], extra: usize) -> Result<bool, dsk::Throw> {
-    let mut pending = alloc::vec![root.to_vec()];
-    let mut left = DIR_ENTRIES;
-    while let Some(mut dir) = pending.pop() {
-        dir.push(b'/');
-        for dirs in [true, false] {
-            // SAFETY: the caller's.
-            let names = unsafe { list(cx, &dir, dirs, left)? };
-            if names.len() > left {
-                return Ok(false);
-            }
-            left -= names.len();
-            for n in names {
-                if app::file(&n).is_err()
-                    || dir.len() + n.len() + extra > FILES_DIR.len() + app::PATH_MAX
-                {
-                    return Ok(false);
-                }
-                if dirs {
-                    pending.push([&dir[..], &n].concat());
-                }
-            }
-        }
+unsafe fn fits(cx: &dsk::Ctx, root: &[u8], new_len: usize) -> Result<bool, dsk::Throw> {
+    let room = FILES_DIR.len() + app::PATH_MAX - new_len;
+    // SAFETY: both paths were validated under FILES_DIR and the disk context is live.
+    unsafe {
+        let dv = dsk::let2drv(cx, root[0])?;
+        let clus = dsk::name2dir_clus(cx, dv, &root[2..])?;
+        dsk::red_sea_tree_fits(cx, dv, clus, DIR_ENTRIES, room, |n| app::file(n).is_ok())
     }
-    Ok(true)
 }
 
 /// `file_rename(from, flen, to, tlen)` (AD10): gives the file or directory `from` the path `to`
@@ -1149,7 +1132,7 @@ pub(super) fn file_rename(from: u64, flen: u64, to: u64, tlen: u64) -> Result<i6
             return Ok(Err(E_EXIST));
         }
         if same {
-            if directory && b.len() > a.len() && !fits(cx, &a, b.len() - a.len())? {
+            if directory && b.len() > a.len() && !fits(cx, &a, b.len())? {
                 return Ok(Err(E_LIMIT));
             }
             if taken {

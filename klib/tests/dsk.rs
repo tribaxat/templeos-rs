@@ -817,12 +817,42 @@ fn original_iso() {
 }
 
 #[test]
+fn bounded_listing_preserves_files_find_ties() {
+    let mut disk = image("listing-ties", &small_tree(), "1");
+    let root = i64::from_le_bytes(disk[24..32].try_into().unwrap());
+    let start = root as usize * 512 + 128;
+    // Write directly so a host filesystem cannot normalize the trailing dot.
+    disk[start..start + 192].fill(0);
+    disk[start + 2] = b'a';
+    disk[start + 66..start + 68].copy_from_slice(b"a.");
+    let m = machine(disk, 0).unwrap();
+    let expected: Vec<_> = m
+        .list("/*", 0)
+        .unwrap()
+        .into_iter()
+        .filter(|(n, _)| n != "/." && n != "/..")
+        .map(|(n, _)| n.as_bytes()[1..].to_vec())
+        .collect();
+    assert_eq!(expected.len(), 2);
+    // SAFETY: the machine owns the mounted disk.
+    let names = unsafe { red_sea_dir_names(&m.cx, m.dv, root, 2) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(names[1], expected);
+}
+
+#[test]
 fn bounded_directory_stops_before_unreadable_tail() {
     const LIMIT: usize = 4096;
     let mut disk = image("bounded", &small_tree(), "1");
     // Advertise one more block than is readable. A whole-directory read fails.
     let bytes = (LIMIT / 8 + 1) * 512;
     let start = disk.len() - bytes;
+    let child = &mut disk[start - 512..start];
+    child.fill(0);
+    child[48..56].copy_from_slice(&512i64.to_le_bytes());
+    child[66..68].copy_from_slice(b"..");
+    child[130] = b'y';
     let dir = &mut disk[start..];
     dir[66..68].copy_from_slice(b"..");
     dir[48..56].copy_from_slice(&((bytes + 512) as i64).to_le_bytes());
@@ -833,6 +863,7 @@ fn bounded_directory_stops_before_unreadable_tail() {
             e[..2].copy_from_slice(&(RS_ATTR_DELETED as u16).to_le_bytes());
         } else if i == 3 {
             e[..2].copy_from_slice(&(RS_ATTR_DIR as u16).to_le_bytes());
+            e[40..48].copy_from_slice(&((start / 512 - 1) as i64).to_le_bytes());
         }
     }
     let next = start + (4 + LIMIT) * 64;
@@ -856,7 +887,27 @@ fn bounded_directory_stops_before_unreadable_tail() {
         let [dirs, files] = scan(LIMIT).unwrap().unwrap();
         assert_eq!(dirs, [b"x"]);
         assert_eq!(files.len(), LIMIT);
+        let fits = |limit, room| {
+            red_sea_tree_fits(&m.cx, m.dv, (start / 512) as i64, limit, room, |name| {
+                klib::app::file(name).is_ok()
+            })
+        };
+        // 4094 files, one directory and its one child share the rename budget.
+        m.disk[next - 128 + 2] = 0;
+        assert_eq!(fits(LIMIT, 4), Ok(true));
+        assert_eq!(fits(LIMIT, 3), Ok(false)); // "/x/y" needs four bytes
+        assert_eq!(fits(LIMIT - 1, 4), Ok(false));
+        m.disk[next - 128 + 2] = b'x';
         m.disk[next + 2..next + 6].copy_from_slice(b".hid");
+        let before = m.disk.clone();
+        let checked = std::cell::Cell::new(0);
+        let result = red_sea_tree_fits(&m.cx, m.dv, (start / 512) as i64, LIMIT, 75, |_| {
+            checked.set(checked.get() + 1);
+            true
+        });
+        assert_eq!(result, Ok(false)); // overflow before the unreadable tail
+        assert_eq!(checked.get(), LIMIT);
+        assert_eq!(m.disk, before);
         assert_eq!(scan(LIMIT), Ok(None)); // hidden, still a live file
         assert_eq!(scan(LIMIT + 4), Err(Throw::Drv)); // reaches the missing block
     }

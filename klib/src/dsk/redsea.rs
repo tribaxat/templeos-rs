@@ -110,15 +110,13 @@ fn entries(buf: &[u8]) -> impl Iterator<Item = &[u8]> {
     entries.take_while(|e| e[NAME] != 0)
 }
 
-/// Workspace listing in FilesFind order, directories then files. Stop at the first
-/// live child over either limit, before sorting or reading any further blocks.
-pub unsafe fn red_sea_dir_names(
+/// Visit live slots in disk order, stopping immediately when the visitor refuses one.
+unsafe fn scan_dir(
     cx: &Ctx,
     dv: *mut CDrv,
     clus: i64,
-    limit: usize,
-) -> Result<Option<[Vec<Vec<u8>>; 2]>, Throw> {
-    let mut names = [Vec::new(), Vec::new()];
+    mut visit: impl FnMut(bool, &[u8], i64) -> bool,
+) -> Result<bool, Throw> {
     let mut block = [0; BLK];
     // SAFETY: the drive is checked and each read fills exactly one block.
     unsafe {
@@ -141,19 +139,94 @@ pub unsafe fn red_sea_dir_names(
                     break 'blocks;
                 }
                 let (attr, name) = (ent_attr(e), ent_name(e));
-                if attr & RS_ATTR_DELETED != 0 || matches!(name, b"." | b"..") {
-                    continue;
+                if attr & RS_ATTR_DELETED == 0
+                    && !visit(attr & RS_ATTR_DIR != 0, name, ent_i64(e, CLUS))
+                {
+                    return Ok(false);
                 }
-                let kind = &mut names[usize::from(attr & RS_ATTR_DIR == 0)];
-                if kind.len() == limit {
-                    return Ok(None);
-                }
-                kind.push(name.to_vec());
             }
         }
     }
-    for kind in &mut names {
-        kind.sort_unstable_by(|a, b| file::name_key(a).cmp(&file::name_key(b)));
+    Ok(true)
+}
+
+/// Check a proposed rename without writing, sorting or resolving child paths again.
+/// Each descendant costs one entry and its name plus a slash on its branch.
+pub unsafe fn red_sea_tree_fits(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    root: i64,
+    mut left: usize,
+    room: usize,
+    valid: impl Fn(&[u8]) -> bool,
+) -> Result<bool, Throw> {
+    let mut pending = alloc::vec![(root, room)];
+    while let Some((clus, room)) = pending.pop() {
+        let check = |dir, name: &[u8], child| {
+            if matches!(name, b"." | b"..") {
+                return true;
+            }
+            if left == 0 || name.len() >= room || !valid(name) {
+                return false;
+            }
+            left -= 1;
+            if dir {
+                pending.push((child, room - name.len() - 1));
+            }
+            true
+        };
+        // SAFETY: the caller owns the drive. scan_dir checks each block before use.
+        if clus <= 0 || !unsafe { scan_dir(cx, dv, clus, check)? } {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Workspace listing in FilesFind order. Keep the reverse insertion order and
+/// dot slots during QSortI64 because both affect ties such as "a" and "a.".
+pub unsafe fn red_sea_dir_names(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    clus: i64,
+    limit: usize,
+) -> Result<Option<[Vec<Vec<u8>>; 2]>, Throw> {
+    let mut entries = Vec::new();
+    let mut counts = [0; 2];
+    let mut dots = 0;
+    let collect = |dir: bool, name: &[u8], _| {
+        let kind = usize::from(!dir);
+        if matches!(name, b"." | b"..") {
+            // Only the two metadata slots may consume space outside the budget.
+            if dots == 2 {
+                return true;
+            }
+            dots += 1;
+        } else {
+            if counts[kind] == limit {
+                return false;
+            }
+            counts[kind] += 1;
+        }
+        entries.push((kind, name.to_vec()));
+        true
+    };
+    // SAFETY: the caller's drive and context stay live for the scan.
+    if !unsafe { scan_dir(cx, dv, clus, collect)? } {
+        return Ok(None);
+    }
+    let mut order: Vec<_> = (0..entries.len() as i64).rev().collect();
+    let key = |i: i64| {
+        let (kind, name) = &entries[i as usize];
+        (*kind, file::name_key(name))
+    };
+    crate::qsort::qsort_i64(&mut order, &mut |a, b| key(a).cmp(&key(b)) as i64);
+    let mut names = [Vec::new(), Vec::new()];
+    for i in order {
+        let (kind, name) = &mut entries[i as usize];
+        if !matches!(name.as_slice(), b"." | b"..") {
+            names[*kind].push(core::mem::take(name));
+        }
     }
     Ok(Some(names))
 }
