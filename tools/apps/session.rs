@@ -298,7 +298,7 @@ fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
     let mut rows = alloc::vec::Vec::new();
     for disk in 0..9 {
         let mut row = [0u8; 96];
-        let n = sc(53, 0, disk, row.as_mut_ptr() as u64, row.len() as u64);
+        let n = system_install(0, disk, &mut row);
         if n <= 0 {
             break;
         }
@@ -325,7 +325,7 @@ fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
     if sent && recv(h[2], &mut request) == 2 {
         let [disk, profile] = request;
         if matches!(profile, 1 | 2) {
-            let result = sc(53, profile.into(), disk.into(), 0, 0);
+            let result = system_install(profile.into(), disk.into(), &mut []);
             let reply = match result {
                 0 => 1,
                 E_RECOVERY => 2,

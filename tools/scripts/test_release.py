@@ -379,6 +379,10 @@ def boots(files, tmp):
     with uncertain.open('rb') as f:
         require(f.read(512)[510:] == bytes([0x55, 0xaa]), 'missing committed MBR')
     require(run_kernel.sha256(retry) == before, 'second attempt wrote disk 3')
+    for line in log.splitlines():
+        if line.startswith(('install: MBR persistence uncertain', 'proc 1: install rights')):
+            print(line)
+    print('protective MBR present, retry refused, disk 3 unchanged SHA-256', before)
 
 
 if __name__ == '__main__':

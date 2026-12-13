@@ -209,6 +209,20 @@ pub fn boot_slot(op: u64, slot: u64, buf: &mut [u8]) -> i64 {
     sc(38, op, slot, buf.as_mut_ptr() as u64, buf.len() as u64)
 }
 
+/// Live supervisor only. List disk `disk` (0) or install Adam (1) or Eve (2).
+/// E_RECOVERY means the protective MBR may have persisted.
+pub const SYSTEM_INSTALL: u64 = 54;
+
+pub fn system_install(op: u64, disk: u64, row: &mut [u8]) -> i64 {
+    sc(
+        SYSTEM_INSTALL,
+        op,
+        disk,
+        row.as_mut_ptr() as u64,
+        row.len() as u64,
+    )
+}
+
 /// Writes all of `bytes` to stream `h` in messages of at most [`CHUNK`] bytes; 0 or an error.
 pub fn write_all(h: u64, bytes: &[u8]) -> i64 {
     for c in bytes.chunks(CHUNK) {

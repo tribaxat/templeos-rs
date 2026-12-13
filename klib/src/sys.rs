@@ -98,7 +98,7 @@ pub const APP_PREVIOUS: u64 = 51;
 /// package its first argument names (`<project>/<file>`).
 pub const APP_EXPORT: u64 = 52;
 /// Live supervisor only. Query a zero-based disk (0), install Adam (1) or Eve (2).
-pub const SYSTEM_INSTALL: u64 = 53;
+pub const SYSTEM_INSTALL: u64 = 54;
 pub const INSTALL_PACKAGE: u64 = 1 << 62;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
@@ -374,7 +374,7 @@ mod tests {
             (48, 49, 51, 52)
         );
         assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (50, 1, 2));
-        assert_eq!(SYSTEM_INSTALL, 53);
+        assert_eq!(SYSTEM_INSTALL, 54);
     }
 
     #[test]
