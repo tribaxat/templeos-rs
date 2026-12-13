@@ -3888,6 +3888,85 @@ mod tests {
     }
 
     #[test]
+    fn alert_33_drops_only_the_oldest() {
+        let mut d = desk();
+        for i in 0..32 {
+            d.set_notice(&[b'A' + i]);
+        }
+        assert_eq!(
+            (d.history.len(), d.history[31].body.as_slice()),
+            (32, &b"A"[..])
+        );
+        let kept: Vec<Vec<u8>> = d.history.iter().take(31).map(|n| n.body.clone()).collect();
+        let mut rate = NoticeRate::default();
+        assert_eq!(d.notify(&mut rate, b"App", b"newest"), Ok(()));
+        assert_eq!(d.history.len(), 32);
+        assert_eq!(
+            (d.history[0].title.as_slice(), d.notice()),
+            (&b"App"[..], &b"newest"[..])
+        );
+        assert!(d.history.iter().skip(1).map(|n| &n.body).eq(kept.iter()));
+    }
+
+    #[test]
+    fn alert_refusals_leave_history_and_rate_alone() {
+        let mut d = desk();
+        let mut rate = NoticeRate::default();
+        for (title, body) in [
+            (&[b'a'; NOTICE_TITLE + 1][..], &b"x"[..]),
+            (b"x", &[b'a'; NOTICE_MAX + 1]),
+            (b"", b"x"),
+            (b"x", b""),
+            (b"x\n", b"x"),
+            (b"x", b"\x7f"),
+        ] {
+            assert_eq!(d.notify(&mut rate, title, body), Err(E_INVAL));
+        }
+        assert!(d.history.is_empty());
+        d.set_time(10);
+        assert_eq!(d.notify(&mut rate, b"x", b"first"), Ok(()));
+        // A refusal does not restart the second.
+        for (ms, want) in [
+            (1009, Err(E_LIMIT)),
+            (1010, Ok(())),
+            (1011, Err(E_LIMIT)),
+            (2500, Ok(())),
+        ] {
+            d.set_time(ms);
+            assert_eq!(d.notify(&mut rate, b"x", b"next"), want, "{ms}");
+        }
+        assert_eq!(d.history.len(), 3);
+    }
+
+    #[test]
+    fn alerts_keep_focus_and_stay_hidden_when_silenced() {
+        let (w, h) = (640, 480);
+        let mut d = desk();
+        let mut px = vec![0; w * h];
+        let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+        let slot = d.create(1, 40, 20).unwrap();
+        d.set_focus(Some(slot));
+        d.set_notice(b"launch Gone failed");
+        assert_eq!(d.history[0].title, b"Shell");
+        assert_eq!((d.focus(), d.chrome()), (Some(slot), None));
+        d.set_chrome(Some(Chrome::Launcher));
+        d.post(b"Crasher", b"Fault 14: page fault");
+        assert_eq!(d.chrome(), Some(Chrome::Launcher));
+        d.set_chrome(None);
+        assert_eq!(d.focus(), Some(slot));
+        d.silence();
+        d.compose(&mut s);
+        let muted = s.hash();
+        d.set_notice(b"unseen");
+        d.compose(&mut s);
+        assert_eq!((muted, d.history.len()), (s.hash(), 3));
+        d.silence();
+        d.set_notice(b"seen");
+        d.compose(&mut s);
+        assert_ne!(muted, s.hash());
+    }
+
+    #[test]
     fn content_owns_chord_until_release_or_cancellation() {
         for (first, second) in [(2, 1), (4, 1), (1, 4)] {
             let (mut d, a, b) = shell_desk();

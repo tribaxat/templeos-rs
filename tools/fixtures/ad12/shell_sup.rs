@@ -98,6 +98,8 @@ fn main() -> u32 {
                 b"shell.notify",
                 sc(53, KERNEL_HALF, 1, ptr, 1) == E_FAULT
                     && sc(53, ptr, 1, KERNEL_HALF, 1) == E_FAULT
+                    && sc(53, ptr, u64::MAX, ptr, 1) == E_INVAL
+                    && sc(53, ptr, 1, ptr, u64::MAX) == E_INVAL
                     && notify(&[b'a'; 33], b"x") == E_INVAL
                     && notify(b"x", &[b'a'; 65]) == E_INVAL
                     && notify(b"", b"x") == E_INVAL
