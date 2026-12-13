@@ -1036,13 +1036,28 @@ impl Desk {
             !self.history.is_empty()
         }
     }
+    fn live_warning(&self) -> &'static [u8] {
+        // Reserve room for More even on a 640-wide desktop with a clock and Alerts.
+        let room =
+            self.w - self.clock_room() - AGENT_W - 4 - TASK_X - TASK_MIN - self.alerts_room();
+        if room >= LIVE_WARNING.len() as i64 * look::CELL + 8 {
+            LIVE_WARNING
+        } else {
+            b"Live: changes lost"
+        }
+    }
+
+    fn alerts_room(&self) -> i64 {
+        if self.alerts_button() { 76 } else { 0 }
+    }
+
     fn notice_room(&self) -> i64 {
         let warning = if self.live_session {
-            LIVE_WARNING.len() as i64 * look::CELL + 8
+            self.live_warning().len() as i64 * look::CELL + 8
         } else {
             0
         };
-        warning + if self.alerts_button() { 76 } else { 0 }
+        warning + self.alerts_room()
     }
 
     fn toast_area(&self) -> (i64, i64, i64, i64) {
@@ -1117,7 +1132,10 @@ impl Desk {
     }
 
     fn agent_index(&self) -> usize {
-        self.layout().buttons + 1 + usize::from(self.clock.is_some()) + usize::from(self.alerts_button())
+        self.layout().buttons
+            + 1
+            + usize::from(self.clock.is_some())
+            + usize::from(self.alerts_button())
     }
 
     /// The panel's element in the panel's own coordinates.
@@ -1409,11 +1427,12 @@ impl Desk {
                 ui::button(c, self.element(n), b"More", at == Some(n), true);
             }
             if self.live_session {
+                let warning = self.live_warning();
                 c.mono(
                     self.w - self.clock_room() - AGENT_W - self.notice_room(),
                     (PANEL - LINE) / 2,
-                    LIVE_WARNING,
-                    LIVE_WARNING.len(),
+                    warning,
+                    warning.len(),
                     ui::FG,
                 );
             }
@@ -1813,7 +1832,9 @@ impl Desk {
     fn reconcile_panel(&mut self, old_buttons: usize, first_notice: bool) {
         if let Some(Chrome::Panel(i)) = self.chrome {
             let buttons = self.layout().buttons;
-            let i = if i > old_buttons {
+            let i = if self.history.is_empty() {
+                i.min(self.agent_index())
+            } else if i > old_buttons {
                 buttons + (i - old_buttons) + usize::from(first_notice)
             } else {
                 i.min(buttons)
@@ -3894,6 +3915,26 @@ mod tests {
     }
 
     #[test]
+    fn alert_reflow_keeps_clock_and_agent_clicks() {
+        // At 860 both layouts fit six buttons. Alerts shifts the clock and Agent indices.
+        for (x, expected) in [(840, Chrome::Agent), (720, Chrome::Calendar)] {
+            let mut d = Desk::new(860, 600, 1);
+            d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+            for i in 0..MAX_WINDOWS {
+                d.create(i as u32, 40, 20).unwrap();
+            }
+            d.activate(d.layout().buttons);
+            assert_eq!(d.chrome(), Some(Chrome::More));
+            let agent = d.agent_index();
+            d.set_notice(b"Background");
+            d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!(d.agent_index(), agent + 1);
+            assert_eq!(d.chrome(), Some(expected));
+        }
+    }
+
+    #[test]
     fn alert_middle_click_closes_the_displayed_task() {
         let mut d = desk();
         for i in 0..MAX_WINDOWS {
@@ -3936,6 +3977,25 @@ mod tests {
         assert!(d.alerts_button());
         d.key(32, 0);
         assert_eq!(d.focus(), Some(d.tasks()[d.layout().visible].0));
+    }
+
+    #[test]
+    fn alert_live_clock_leaves_room_for_more() {
+        let mut d = desk();
+        d.set_live_session(true);
+        d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.set_notice(b"Background");
+        assert_eq!(d.live_warning(), b"Live: changes lost");
+        let layout = d.layout();
+        assert_eq!(layout.buttons, layout.visible + 1);
+        let (x, _, w, _) = d.element(layout.buttons).parts();
+        let alerts = d.element(layout.buttons + 1).parts().0;
+        assert!(x + w + d.live_warning().len() as i64 * look::CELL <= alerts);
+        d.activate(layout.buttons);
+        assert_eq!(d.chrome(), Some(Chrome::More));
     }
 
     #[test]

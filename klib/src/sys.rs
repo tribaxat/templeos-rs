@@ -376,6 +376,7 @@ mod tests {
             (48, 49, 51, 52)
         );
         assert_eq!((WINDOW_SET, WS_MIN, WS_TEXT), (50, 1, 2));
+        assert_eq!(NOTIFY, 53);
         assert_eq!(SYSTEM_INSTALL, 54);
     }
 

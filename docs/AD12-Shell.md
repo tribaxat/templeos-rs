@@ -27,7 +27,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Super+K | Opens the key list, or closes it when open; Enter and space close it too |
 | Esc | Closes the launcher, overflow list, agent area or key list, or leaves the panel |
 
-Task buttons shrink together from 100 to 76 logical pixels, with a gap of four pixels (GUI7, #358). The first notification reserves 76 pixels before the clock and `Agent` for `Alerts`. If `More` is open, the button waits until the list closes so the selected task stays under the same key or pointer. In Try Eve the panel always shows “Live Eve: changes lost at power-off”. This warning is independent of notifications and stays visible when they are silenced.
+Task buttons shrink together from 100 to 76 logical pixels, with a gap of four pixels (GUI7, #358). The first notification reserves 76 pixels before the clock and `Agent` for `Alerts`. If `More` is open, the button waits until the list closes so the selected task stays under the same key or pointer. In Try Eve the panel shows “Live Eve: changes lost at power-off” or “Live: changes lost” when the full warning would displace the last task button. This warning is independent of notifications and stays visible when they are silenced.
 
 The modern panel samples the same UTC seconds as call 34 at startup and every 1,000 desktop ticks. The reader requires two consecutive matching sets of RTC fields and mode within eight attempts. An update in progress breaks the pair. If the reading fails, call 34 returns `E_IO` and the panel retains its last valid time. The button appears with the first valid reading and preserves keyboard selection of Agent. The panel repaints on a minute change.
 
@@ -37,9 +37,9 @@ At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside
 
 Call `notify(title, text)` from an application. The service stacks up to three toasts above the right end of the panel. Each expires after 5,000 desktop ticks. Toasts posted during startup get their full time when the first window or shell request enables desktop composition. The per-process limit still runs from the successful call. A tick is about a millisecond and the clock pauses during long system calls. `shell_notice` posts under `Shell`. A process fault posts the full application name (up to 37 bytes), exception vector and reason. Normal exit and cancellation do not post.
 
-Click `Alerts` or press Alt+P, Left twice and Enter to read up to 32 entries, newest first. Scroll with Up, Down or the wheel. Click `Silence` or press Enter or Space to dismiss current toasts and suppress new ones. Messages still enter history. `Unmute` restores future toasts. Escape restores focus. The history and switch last for the desktop session.
+Click `Alerts` or press Alt+P, Left three times (twice without a clock) and Enter to read up to 32 entries, newest first. Scroll with Up, Down or the wheel. Click `Silence` or press Enter or Space to dismiss current toasts and suppress new ones. Messages still enter history. `Unmute` restores future toasts. Escape restores focus. The history and switch last for the desktop session.
 
-If the tasks do not fit, the last button becomes `More`. Its list shows the remaining titles and scrolls like the launcher. A title or responsiveness change updates the labels without moving the rows under the pointer. Up and Down select a row. Enter or space raises and restores it. Closing a window or changing the notice reservation dismisses the list so a row cannot silently change its target.
+If the tasks do not fit, the last button becomes `More`. Its list shows the remaining titles and scrolls like the launcher. A title or responsiveness change updates the labels without moving the rows under the pointer. Up and Down select a row. Enter or space raises and restores it. Closing a window or adding the clock dismisses the list so a row cannot silently change its target.
 
 A left press on a task or overflow row minimises the focused window or raises and restores another. In the list the focused window means the one that had focus before the shell opened. A middle press asks the owner to close the window without raising it. The same [unread request rule](AD11-Windows.md) applies as for the title bar (GUI4). A shell press stays in the shell through release. A left press on `Apps`, `More` or `Agent` toggles that area. A press outside an open area closes it and then acts as usual.
 
@@ -65,7 +65,7 @@ The kernel holds one clipboard of at most 64 KiB of bytes (text, as AD10 has not
 
 ## Calls
 
-Version 1 of the call table gains four numbers; an application that does not use them sees no change.
+Version 1 includes these five calls.
 
 | No. | Call | Meaning |
 |---|---|---|
@@ -120,7 +120,7 @@ Pass keys only to the focused widget and call `click` once on the transition to 
 | Task buttons (GUI7) | Use Ctrl+T in Pad and three new copies of Notes to open four windows each. Click Pad three times, open More, choose its first row and middle-click Pad. Start another copy of Notes to replace Pad's four windows. | Each 65-byte title gets `E_INVAL` and each fifth window gets `E_LIMIT`. Pad takes focus, minimises and returns. The dump shows text inside 12 buttons at scale 1 or 8 at scale 2, including More, with clear gaps and five or eight visible overflow rows. At scale 2 the ninth row requires scrolling. The first row raises window 13 or 9. Pad logs `close requested` and window 1 closes. Windows 6 to 21 fill the panel again. |
 | Failed launch | Super+Space (the left Windows key), Enter | the launcher opens (a screen dump `target/ad12shell/launcher-<w>.ppm` is taken, and has the launcher's background at its computed place and anti-aliased text in its box), `shell launch Gone`; the supervisor removes `Gone` first, so `shell apps: Notes Pad` and `shell notice launch Gone failed: not installed` |
 
-The supervisor's `shell.install`, `shell.clock`, `shell.clipboard_guard` and `shell.take_fault` events pass. The second boot lists `Notes Pad` from the disk before the supervisor installs anything. After all input, the host waits for Alerts to take focus and a subsequent complete screen hash, captures the screen and ends QEMU. The size must match the display and the hash must match the last logged composition. Missing that frame by the deadline fails the run. The final dump and hash are separate observations. A minute change between them can fail this comparison even when the earlier calendar check passes.
+The supervisor's `shell.install`, `shell.clock`, `shell.clipboard_guard`, `shell.take_fault`, `shell.notify` and `shell.fault` events pass. The second boot lists `Notes Pad` from the disk before the supervisor installs anything. After all input, the host waits for Alerts to take focus and a subsequent complete screen hash, captures the screen and ends QEMU. The size must match the display and the hash must match the last logged composition. Missing that frame by the deadline fails the run. The final dump and hash are separate observations. A minute change between them can fail this comparison even when the earlier calendar check passes.
 
 ## Tests
 

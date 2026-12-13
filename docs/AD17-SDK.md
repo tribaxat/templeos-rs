@@ -20,7 +20,7 @@ A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe co
 | `licenses/rust/`, `licenses/wild/` | 23,108 | `COPYRIGHT`, `LICENSE-APACHE` and `LICENSE-MIT` of the two projects |
 | `Manifest.TXT` | 6,341 | Every other file's SHA-256 and size, and the pins |
 
-The image is 244,318,208 bytes (233 MiB): 242,360,106 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The GUI17 image with the notification call and reference has SHA-256 `0a0decd76468299c38b2ca47c8192de4824b8156d521ee2a23cff56dd2bb884c`.
+The image is 244,318,208 bytes (233 MiB): 242,360,106 bytes of files, the RedSea directories and bitmap, the GPT and padding to a whole MiB. The SDK with `window_child` (#364), `notify` (#368) and `system_install` (#494) has SHA-256 `0a0decd76468299c38b2ca47c8192de4824b8156d521ee2a23cff56dd2bb884c`.
 
 ### What drives the size
 
@@ -81,7 +81,7 @@ Step T9 (issue #326, AD17 #62) shows that the guest's build is the pinned SDK's 
 2. **Host.** It extracts every file of the SDK image, checked against `tools/sdk/Manifest.TXT`, precompiles both modules with Wasmtime 50.0.2 in the WSL distribution of T1, and runs them with the arguments the guest passes, read from the `RUSTC` and `WILD` constants of `tools/fixtures/ad17/sup.rs` and `tools/apps/build.rs`, so the two cannot drift apart. Each module gets the guest's `argv[0]` (`rustc`, `wild`), and the host builds in one tree preopened as `/` with the sources and the SDK at the guest's paths (`/src/tools/apps/files.rs`, `/src/tools/sdk/sysroot`, `/app/main.rs`, `/sdk/sysroot`).
 3. **Comparison.** Each pair is compared byte for byte. A differing range is printed with the ELF section that holds it and fails the test unless the script's `EXPLAINED` table gives the reason it cannot change code.
 
-On 2026-12-12 the WHPX guest and host built identical images for all three samples with the pinned SDK above (SHA-256 `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`). `EXPLAINED` is empty.
+On 2026-12-12 the WHPX guest and host built identical images for all three samples with the SDK pinned that day (SHA-256 `45a0930fdac74053b723c90cfee8aee69365ca5886660ee6aa9758c4311a36f2`). `EXPLAINED` is empty.
 
 | Sample | Guest build | Bytes | SHA-256 of both images |
 |---|---|---|---|
