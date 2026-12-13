@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guest_events  # noqa: E402
 import run_kernel  # noqa: E402
 
 STOP = 'hda: stopped run=0 srst=1,0 corb=0 rirb=0 bme=0'
@@ -82,14 +83,18 @@ def check(case, log, result):
         raise AssertionError('unexpected translation')
     if case == 'abort' and 'iommu: mapped' in log:
         raise AssertionError('abort continued')
-    lines = log.replace('\r\n', '\n').split('\n')
-    if REBOOT not in lines:
+    raw_lines = log.split('\n')
+    lines = [line.removesuffix('\r') for line in raw_lines]
+    if REBOOT not in lines[:-1]:
         raise AssertionError(f'{case}: missing reboot event')
-    before_reboot = lines[:lines.index(REBOOT)]
-    # Require exact protocol lines before consulting the shared decoder, which
-    # also accepts legacy logs containing only plain prompt text.
-    if (before_reboot.count(READY) < 2 or 'Adam serves' not in before_reboot
-            or run_kernel.readiness('\n'.join(before_reboot) + '\n', 'prompt')[0] < 2):
+    reboot = lines.index(REBOOT)
+    # Keep the original CR bytes so the decoder applies its actual serial budget.
+    decoder = guest_events.Decoder()
+    events = decoder.feed(('\n'.join(raw_lines[:reboot + 1]) + '\n').encode('latin-1'))
+    if (decoder.limit or decoder.malformed_lines or decoder.oversized_lines
+            or not events or events[-1].get('code') != 'termination.reboot'
+            or sum(event.get('stage') == 'prompt' for event in events) < 2
+            or 'Adam serves' not in lines[:reboot]):
         raise AssertionError(f'{case}: missing readiness or reboot sequence')
     before_ready = iter(lines[:lines.index(READY)])
     for marker in CASES[case]:
@@ -101,14 +106,24 @@ def test_oracle():
     ok = dict(timed_out=False, qemu_exit=0, keys_typed=True)
     tail = [READY, READY, 'Adam serves', REBOOT]
     good = PASS + tail
-    check('whpx', '\n'.join(good), ok)
+    check('whpx', '\n'.join(good) + '\n', ok)
+    check('whpx', '\r\n'.join(good) + '\r\n', ok)
     late = PASS + ['prompt', 'prompt', 'Adam serves', REBOOT, READY, READY]
-    for lines, result in [(good, dict(ok, timed_out=True)), (good, dict(ok, qemu_exit=1)),
-                          (late, ok), (PASS + [READY, 'Adam serves', REBOOT, READY], ok),
-                          (PASS + [READY, READY, REBOOT, 'Adam serves', REBOOT], ok),
-                          (PASS[::-1] + tail, ok), (tail + PASS, ok), (good[:-1], ok)]:
+    invalid = [(good, dict(ok, timed_out=True)), (good, dict(ok, qemu_exit=1)),
+               (late, ok), (PASS + [READY, 'Adam serves', REBOOT, READY], ok),
+               (PASS + [READY, READY, REBOOT, 'Adam serves', REBOOT], ok),
+               (PASS[::-1] + tail, ok), (tail + PASS, ok), (good[:-1], ok)]
+    prefix = '\n'.join(good[:-1]) + '\n'
+    # The prompts fit inside the budget, but the complete reboot frame does not.
+    width = guest_events.MAX_LINE_BYTES
+    remaining = guest_events.MAX_SERIAL_BYTES - len(prefix) - 1
+    repeats, extra = divmod(remaining - 1, width)
+    noise = ('x' * (width - 1) + '\n') * repeats + 'x' * extra + '\n'
+    invalid_logs = [('\n'.join(lines) + '\n', result) for lines, result in invalid]
+    invalid_logs.extend([(prefix + REBOOT, ok), (prefix + noise + REBOOT + '\n', ok)])
+    for log, result in invalid_logs:
         try:
-            check('whpx', '\n'.join(lines), result)
+            check('whpx', log, result)
         except AssertionError:
             continue
         raise AssertionError('invalid evidence accepted')
